@@ -1,14 +1,18 @@
-import type { Result } from './api';
-import type { ManualImportRequest, MediaTarget, MediaDomain, Operation, ManualImportCommand, ManualImportReconciliation, CommandPriority } from './api.generated';
+import type { ExtendedManualImportRequest, Result } from './api';
+import type { MediaDomain, Operation, ManualImportCommand, ManualImportReconciliation, CommandPriority } from './api.generated';
 
 export const MANUAL_IMPORT_LIMIT = 100;
+export const MANUAL_IMPORT_MAX_EPISODES = 200;
 export const MANUAL_IMPORT_RECEIPT_BYTES = 2 * 1024 * 1024;
 const encoder = new TextEncoder();
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const phases = ['preview', 'staging', 'staged', 'published', 'committed', 'complete'];
 const activeStatuses = ['queued', 'running', 'retry_wait'];
 export type ManualImportOwner = Readonly<{ domain: MediaDomain; id: number }>;
-type CapturedRequest = Readonly<Omit<ManualImportRequest, 'target'>> & { readonly target: Readonly<ManualImportRequest['target']> };
+type CapturedRequest = Readonly<Omit<ExtendedManualImportRequest, 'target' | 'episode_ids'>> & {
+  readonly target: Readonly<ExtendedManualImportRequest['target']>;
+  readonly episode_ids?: readonly number[];
+};
 export type ManualImportEntry = Readonly<{
   operationId: string; request: CapturedRequest; owner: ManualImportOwner | null; label: string;
   authorized: boolean; commands: readonly Readonly<{ id: string; batchId: string }>[];
@@ -31,26 +35,39 @@ const sameId = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 function path(v: unknown): v is string {
   return typeof v === 'string' && !/[\uD800-\uDFFF]/u.test(v) && encoder.encode(v).length <= 4096 && !v.includes('\0') && v.startsWith('/') && v !== '/' && v.slice(1).split('/').every(p => p !== '' && p !== '.' && p !== '..');
 }
-function request(v: unknown): v is ManualImportRequest {
-  return object(v) && keys(v, ['target', 'source', 'destination', 'mode',
-    ...(Object.hasOwn(v,'quality_id') ? ['quality_id'] : []), ...(Object.hasOwn(v,'languages') ? ['languages'] : [])]) && object(v.target)
-    && keys(v.target, ['media_type', 'id']) && member(v.target.media_type, ['episode', 'movie'])
-    && positive(v.target.id) && path(v.source) && path(v.destination)
-    && (v.quality_id === undefined || integer(v.quality_id))
-    && (v.languages === undefined || (Array.isArray(v.languages) && v.languages.length <= 64
+function request(v: unknown): v is ExtendedManualImportRequest {
+  if (!object(v) || !keys(v, ['target', 'source', 'destination', 'mode',
+    ...(Object.hasOwn(v,'quality_id') ? ['quality_id'] : []), ...(Object.hasOwn(v,'languages') ? ['languages'] : []),
+    ...(Object.hasOwn(v,'episode_ids') ? ['episode_ids'] : []), ...(Object.hasOwn(v,'replace') ? ['replace'] : [])])
+    || !object(v.target) || !keys(v.target, ['media_type', 'id']) || !member(v.target.media_type, ['episode', 'movie'])
+    || !positive(v.target.id) || !path(v.source) || !path(v.destination)
+    || !(v.quality_id === undefined || integer(v.quality_id))
+    || !(v.languages === undefined || (Array.isArray(v.languages) && v.languages.length <= 64
       && v.languages.every(integer) && new Set(v.languages).size === v.languages.length))
-    && member(v.mode, ['copy', 'move', 'hardlink']);
+    || !(v.replace === undefined || typeof v.replace === 'boolean')
+    || !member(v.mode, ['copy', 'move', 'hardlink'])) return false;
+  if (v.episode_ids !== undefined) {
+    if (v.target.media_type !== 'episode' || !Array.isArray(v.episode_ids) || v.episode_ids.length < 1
+      || v.episode_ids.length > MANUAL_IMPORT_MAX_EPISODES || !v.episode_ids.every(positive)
+      || new Set(v.episode_ids).size !== v.episode_ids.length || !v.episode_ids.includes(v.target.id)) return false;
+  }
+  return true;
 }
-function owner(v: unknown, req: ManualImportRequest): v is ManualImportOwner | null {
+function owner(v: unknown, req: ExtendedManualImportRequest): v is ManualImportOwner | null {
   if (v === null) return true; // Legacy receipts do not know the series owner.
   return object(v) && keys(v, ['domain', 'id']) && positive(v.id)
     && v.domain === (req.target.media_type === 'movie' ? 'movies' : 'tv')
     && (req.target.media_type !== 'movie' || v.id === req.target.id);
 }
-function capture(req: ManualImportRequest): CapturedRequest {
-  return Object.freeze({ ...req, ...(req.languages ? {languages: [...req.languages]} : {}), target: Object.freeze({ ...req.target }) });
+function capture(req: ExtendedManualImportRequest): CapturedRequest {
+  return Object.freeze({
+    ...req,
+    ...(req.languages ? { languages: [...req.languages] } : {}),
+    ...(req.episode_ids ? { episode_ids: Object.freeze([...req.episode_ids]) } : {}),
+    target: Object.freeze({ ...req.target }),
+  });
 }
-export function createManualImportEntry(operationId: string, input: ManualImportRequest, label: string, libraryOwner: ManualImportOwner | null): Result<ManualImportEntry> {
+export function createManualImportEntry(operationId: string, input: ExtendedManualImportRequest, label: string, libraryOwner: ManualImportOwner | null): Result<ManualImportEntry> {
   if (!uuid(operationId) || !request(input) || !owner(libraryOwner, input) || !text(label, 1024) || [...label].length > 256)
     return fail('Invalid captured import request, target, owner, label or operation ID.');
   return good({ operationId: operationId.toLowerCase(), request: capture(input), label,
@@ -64,7 +81,7 @@ function entry(v: unknown): Result<ManualImportEntry> {
     || !Array.isArray(v.commands) || v.commands.length > MANUAL_IMPORT_LIMIT
     || !Array.isArray(v.cancelUncertainIds) || v.cancelUncertainIds.length > MANUAL_IMPORT_LIMIT)
     return fail('Invalid import receipt entry.');
-  const created = createManualImportEntry(v.operationId as string, v.request as ManualImportRequest, v.label as string, v.owner as ManualImportOwner | null);
+  const created = createManualImportEntry(v.operationId as string, v.request as ExtendedManualImportRequest, v.label as string, v.owner as ManualImportOwner | null);
   if (!created.ok) return created;
   const commands: { id: string; batchId: string }[] = [];
   for (const c of v.commands) {
@@ -110,7 +127,7 @@ export function migrateLegacyManualImportReceipt(raw: string): Result<ManualImpo
   if (typeof raw !== 'string' || raw.length > 16384 || encoder.encode(raw).length > 16384) return fail('Legacy import receipt exceeds 16 KiB.');
   let v: unknown; try { v = JSON.parse(raw); } catch { return fail('Legacy import receipt is not valid JSON.'); }
   if (!object(v) || !keys(v, ['request', 'label', 'operation', 'authorized']) || typeof v.authorized !== 'boolean' || !object(v.operation)) return fail('Invalid legacy import receipt.');
-  const created = createManualImportEntry(v.operation.id as string, v.request as ManualImportRequest, v.label as string, null);
+  const created = createManualImportEntry(v.operation.id as string, v.request as ExtendedManualImportRequest, v.label as string, null);
   if (!created.ok) return created;
   const checked = validateManualImportOperation(created.data, v.operation); if (!checked.ok) return checked;
   // The operation observation is deliberately discarded. Neither old nor new receipts are fresh.
@@ -121,11 +138,14 @@ export function validateManualImportSelection(entries: readonly ManualImportEntr
   const ids = new Set<string>(), targets = new Set<string>(), destinations = new Set<string>(), sources = new Map<string, string>();
   for (const value of entries) {
     const checked = entry(value); if (!checked.ok) return checked;
-    const e = checked.data, target = `${e.request.target.media_type}:${e.request.target.id}`;
-    if (ids.has(e.operationId) || targets.has(target) || destinations.has(e.request.destination)) return fail('Selected imports repeat an operation, target or destination.');
+    const e = checked.data;
+    const targetKeys = e.request.target.media_type === 'episode' && e.request.episode_ids?.length
+      ? e.request.episode_ids.map(id => `episode:${id}`)
+      : [`${e.request.target.media_type}:${e.request.target.id}`];
+    if (ids.has(e.operationId) || targetKeys.some(t => targets.has(t)) || destinations.has(e.request.destination)) return fail('Selected imports repeat an operation, target or destination.');
     const previousMode = sources.get(e.request.source);
     if (previousMode && (previousMode === 'move' || e.request.mode === 'move')) return fail('A moved source cannot be shared by selected imports.');
-    ids.add(e.operationId); targets.add(target); destinations.add(e.request.destination); sources.set(e.request.source, e.request.mode);
+    ids.add(e.operationId); for (const t of targetKeys) targets.add(t); destinations.add(e.request.destination); sources.set(e.request.source, e.request.mode);
   }
   return good([...ids]);
 }
@@ -219,7 +239,7 @@ export function resolveCancelUncertain(e: ManualImportEntry, commandId: string, 
 }
 
 // Only warn on explicit episode numbers or a movie release year. A manual import can have an arbitrary filename.
-export function importNameMismatch(source: string, target: MediaTarget, label: string): boolean {
+export function importNameMismatch(source: string, target: import('./api.generated').MediaTarget, label: string): boolean {
   const name = source.slice(source.lastIndexOf('/') + 1);
   const episode = /(?:^|[ ._-])(?:s(\d{1,3})e(\d{1,4})|(\d{1,3})x(\d{1,3}))(?!\d)/i;
   const year = /[ ._(-]((?:19|20)\d{2})(?=$|[ ._)\]-])/;

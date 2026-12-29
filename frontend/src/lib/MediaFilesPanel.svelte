@@ -2,15 +2,15 @@
   import { confirmation } from './confirmation';
   import { onDestroy, untrack } from 'svelte';
   import ExtraFilesPanel from './ExtraFilesPanel.svelte';
-  import type { ApiPage, FilePatch, FileResource, MediaDomain } from './api.generated';
-  import type { SettingsWriteState } from './api';
-  import { listMediaFiles, getMediaFile, readMediaFiles, updateMediaFile, editMediaFiles, listQualityDefinitions, getCustomFormatSchema, getRecycleBin, deleteMediaFile, deleteMediaFiles } from './api';
+  import type { ApiPage, MediaDomain } from './api.generated';
+  import type { FileScenePatch, MediaFileResource, SeriesFileDeleteCommand, SettingsWriteState } from './api';
+  import { listMediaFiles, getMediaFile, readMediaFiles, updateMediaFile, editMediaFiles, listQualityDefinitions, getCustomFormatSchema, getRecycleBin, deleteMediaFile, deleteMediaFiles, createSeriesFileDeleteCommand, getSeriesFileDeleteCommand } from './api';
   import { deletionOwnerMatches, deletionPlan, describeDeletionFailure, describeDeletions, MAX_DELETE_FILES, type DeletionPlan } from './recycle-bin-draft';
   import { emptyFileMetadataDraft, fileMetadataCatalogs, buildFileMetadataPatch, validateFileReadback, mixedFileValue, fileValueLabel, type FileMetadataCatalogs } from './file-metadata-draft';
 
   type Owner = { domain: MediaDomain; id: number; title: string };
   type Action = 'keep' | 'clear' | 'set';
-  type Field = 'quality' | 'languages' | 'release_group' | 'edition' | 'indexer_flags' | 'release_type';
+  type Field = 'quality' | 'languages' | 'release_group' | 'scene_name' | 'edition' | 'indexer_flags' | 'release_type';
   let { target, active = true, relatedWrite = 'idle', discardVersion = 0, refreshVersion = 0, onwrite = () => {}, ondirty = () => {}, onsaved = () => {}, ondeleted = () => {} }: {
     target: Owner | null; active?: boolean; relatedWrite?: SettingsWriteState; discardVersion?: number; refreshVersion?: number;
     onwrite?: (state: SettingsWriteState) => void; ondirty?: (dirty: boolean) => void;
@@ -18,27 +18,30 @@
     ondeleted?: (target: { domain: MediaDomain; id: number }) => void;
   } = $props();
 
-  const freshActions = (): Record<Field, Action> => ({ quality: 'keep', languages: 'keep', release_group: 'keep', edition: 'keep', indexer_flags: 'keep', release_type: 'keep' });
-  let owner = $state<Owner | null>(null), page = $state<ApiPage<FileResource> | null>(null), catalogs = $state<FileMetadataCatalogs | null>(null);
-  let offset = $state(0), selected = $state<number[]>([]), editing = $state<FileResource[]>([]), inspected = $state<FileResource | null>(null);
+  const freshActions = (): Record<Field, Action> => ({ quality: 'keep', languages: 'keep', release_group: 'keep', scene_name: 'keep', edition: 'keep', indexer_flags: 'keep', release_type: 'keep' });
+  let owner = $state<Owner | null>(null), page = $state<ApiPage<MediaFileResource> | null>(null), catalogs = $state<FileMetadataCatalogs | null>(null);
+  let offset = $state(0), selected = $state<number[]>([]), editing = $state<MediaFileResource[]>([]), inspected = $state<MediaFileResource | null>(null);
   let actions = $state(freshActions()), qualityId = $state(''), revisionMode = $state<'unknown' | 'known'>('unknown');
   let revisionVersion = $state(''), revisionReal = $state(''), repack = $state(false);
-  let languageIds = $state<number[]>([]), group = $state(''), edition = $state(''), flags = $state<number[]>([]), releaseType = $state('');
+  let languageIds = $state<number[]>([]), group = $state(''), sceneName = $state(''), edition = $state(''), flags = $state<number[]>([]), releaseType = $state('');
   let loading = $state(false), busy = $state(false), uncertain = $state(false), error = $state(''), notice = $state(''), contextError = $state('');
-  let attempted = $state<{ ids: number[]; patch: FilePatch } | null>(null), reconciled = $state(false);
+  let attempted = $state<{ ids: number[]; patch: FileScenePatch } | null>(null), reconciled = $state(false);
   let seenRefresh = $state(0);
   // Deletion: confirmation is bound to the owner whose files were prepared.
   let confirming = $state<{ owner: Owner; ids: number[]; paths: string[]; opener: HTMLButtonElement; plan: DeletionPlan } | null>(null), deleting = $state(false), preparing = $state(false);
+  let confirmingSeriesDelete = $state<{ owner: Owner; mode: 'recycle' | 'permanent'; total: number; opener: HTMLButtonElement } | null>(null);
+  let seriesDeleteCommand = $state<SeriesFileDeleteCommand | null>(null), seriesDeleteBusy = $state(false);
+  let seriesDeleteTimer: ReturnType<typeof setTimeout> | undefined;
   const stale = $derived(refreshVersion !== seenRefresh);
   let alive = true, epoch = 0, seenDiscard = -1, wasActive = false;
   const dirty = $derived(Object.values(actions).some(action => action !== 'keep'));
-  const locked = $derived(loading || busy || uncertain || deleting || preparing || !!confirming || relatedWrite !== 'idle' || !active || !!contextError);
+  const locked = $derived(loading || busy || uncertain || deleting || preparing || !!confirming || !!confirmingSeriesDelete || seriesDeleteBusy || relatedWrite !== 'idle' || !active || !!contextError);
   const fields = $derived<{ key: Field; label: string }[]>([
     { key: 'quality', label: 'Quality' }, { key: 'languages', label: 'Languages' },
-    { key: 'release_group', label: 'Release group' }, { key: 'indexer_flags', label: 'Indexer flags' },
+    { key: 'release_group', label: 'Release group' }, { key: 'scene_name', label: 'Scene name' }, { key: 'indexer_flags', label: 'Indexer flags' },
     ...(owner?.domain === 'tv' ? [{ key: 'release_type' as const, label: 'Release type' }] : [{ key: 'edition' as const, label: 'Edition' }]),
   ]);
-  $effect(() => onwrite(busy || deleting || preparing || confirming ? 'busy' : uncertain ? 'uncertain' : 'idle'));
+  $effect(() => onwrite(busy || deleting || preparing || confirming || confirmingSeriesDelete || seriesDeleteBusy ? 'busy' : uncertain ? 'uncertain' : 'idle'));
   $effect(() => ondirty(dirty));
   $effect(() => {
     if (stale && owner && same(owner, target) && active && !editing.length && !dirty && !loading && !busy && !uncertain && relatedWrite === 'idle' && !error)
@@ -49,7 +52,7 @@
   function clearDraft() {
     editing = []; actions = freshActions(); attempted = null; reconciled = false;
     qualityId = ''; revisionMode = 'unknown'; revisionVersion = ''; revisionReal = ''; repack = false;
-    languageIds = []; group = ''; edition = ''; flags = []; releaseType = '';
+    languageIds = []; group = ''; sceneName = ''; edition = ''; flags = []; releaseType = '';
   }
   function discard(): boolean { return !dirty || window.confirm('Discard unsaved file metadata changes?'); }
 
@@ -64,8 +67,8 @@
             : 'Finish or reconcile the retained file edit before changing its library owner.';
           return;
         }
-        ++epoch; owner = { ...next }; offset = 0; page = null; catalogs = null; selected = []; inspected = null;
-        loading = false; preparing = false; confirming = null; clearDraft(); error = ''; notice = ''; contextError = ''; seenDiscard = version;
+        ++epoch; clearTimeout(seriesDeleteTimer); owner = { ...next }; offset = 0; page = null; catalogs = null; selected = []; inspected = null;
+        loading = false; preparing = false; confirming = null; confirmingSeriesDelete = null; seriesDeleteCommand = null; seriesDeleteBusy = false; clearDraft(); error = ''; notice = ''; contextError = ''; seenDiscard = version;
         wasActive = shown; if (shown) void load(); return;
       }
       if (next && same(owner, next)) { owner = { ...next }; contextError = ''; }
@@ -76,12 +79,12 @@
   });
 
   let pollError = $state('');
-  function checkedPage(captured: Owner, data: ApiPage<FileResource>) {
+  function checkedPage(captured: Owner, data: ApiPage<MediaFileResource>) {
     const items = data?.items;
     if (!Array.isArray(items) || items.length > 25 || data.offset !== offset || data.limit !== 25 || !Number.isSafeInteger(data.total) || data.total < items.length) {
       return { ok: false as const, error: 'File listing returned an invalid page. Reload before editing.' };
     }
-    return items.length ? validateFileReadback(captured.domain, captured.id, items.map(item => item.id), items) : { ok: true as const, data: [] as FileResource[] };
+    return items.length ? validateFileReadback(captured.domain, captured.id, items.map(item => item.id), items) : { ok: true as const, data: [] as MediaFileResource[] };
   }
   // Replace the visible page only. The editor owns its original file snapshot until save or discard.
   export async function pollFiles() {
@@ -140,14 +143,14 @@
     if (locked || !discard()) return;
     clearDraft(); selected = []; inspected = null; offset = next; await load();
   }
-  function begin(files: FileResource[]) {
+  function begin(files: MediaFileResource[]) {
     if (locked || !catalogs || !files.length || !discard()) return;
     clearDraft(); editing = structuredClone($state.snapshot(files)); error = ''; notice = '';
     // Single-file values are convenience prefills only: every field still starts at Keep unchanged.
     if (files.length === 1) {
       const file = files[0]; qualityId = file.quality ? String(file.quality.quality_id) : '';
       if (file.quality?.revision) { revisionMode = 'known'; revisionVersion = String(file.quality.revision.version); revisionReal = String(file.quality.revision.real); repack = file.quality.revision.is_repack; }
-      languageIds = [...(file.languages ?? [])]; group = file.release_group ?? '';
+      languageIds = [...(file.languages ?? [])]; group = file.release_group ?? ''; sceneName = file.scene_name ?? '';
       edition = 'edition' in file ? file.edition ?? '' : '';
       releaseType = 'release_type' in file && file.release_type !== null ? String(file.release_type) : '';
       flags = catalogs.indexer_flags.filter(choice => ((file.indexer_flags ?? 0) & choice.value) !== 0).map(choice => choice.value);
@@ -158,18 +161,19 @@
     const number = (text: string) => text.trim() === '' ? NaN : Number(text);
     const values = {
       quality: { quality_id: number(qualityId), revision: revisionMode === 'unknown' ? null : { version: number(revisionVersion), real: number(revisionReal), is_repack: repack } },
-      languages: [...languageIds], release_group: group, edition,
+      languages: [...languageIds], release_group: group, scene_name: sceneName, edition,
       indexer_flags: flags.reduce((mask, flag) => mask | flag, 0), release_type: number(releaseType),
     };
     draft.quality = actions.quality === 'set' ? { action: 'set', value: values.quality } : { action: actions.quality };
     draft.languages = actions.languages === 'set' ? { action: 'set', value: values.languages } : { action: actions.languages };
     draft.release_group = actions.release_group === 'set' ? { action: 'set', value: group } : { action: actions.release_group };
+    draft.scene_name = actions.scene_name === 'set' ? { action: 'set', value: sceneName } : { action: actions.scene_name };
     draft.indexer_flags = actions.indexer_flags === 'set' ? { action: 'set', value: values.indexer_flags } : { action: actions.indexer_flags };
     if (owner?.domain === 'movies') draft.edition = actions.edition === 'set' ? { action: 'set', value: edition } : { action: actions.edition };
     else draft.release_type = actions.release_type === 'set' ? { action: 'set', value: values.release_type } : { action: actions.release_type };
     return buildFileMetadataPatch(owner!.domain, draft, catalogs!);
   }
-  function merge(files: FileResource[]) {
+  function merge(files: MediaFileResource[]) {
     if (page) page = { ...page, items: page.items.map(file => files.find(saved => saved.id === file.id) ?? file) };
     if (inspected && files.some(file => file.id === inspected?.id)) inspected = null;
   }
@@ -208,7 +212,7 @@
     clearDraft(); notice = 'Current metadata retained. Select files to start a new edit.';
   }
   function closeEdit() { if (!locked && discard()) { clearDraft(); error = ''; } }
-  async function askDelete(opener: HTMLButtonElement, files: FileResource[]) {
+  async function askDelete(opener: HTMLButtonElement, files: MediaFileResource[]) {
     if (!owner || locked || editing.length || !files.length || files.length > MAX_DELETE_FILES) return;
     const captured = { ...owner }, token = ++epoch; preparing = true; error = ''; notice = '';
     const settings = await getRecycleBin(captured.domain);
@@ -250,7 +254,70 @@
     await load();
     if (current(epoch, captured) && !error) notice = kept;
   }
-  function shownValue(files: FileResource[], field: Field) {
+  async function askDeleteAllSeriesFiles(opener: HTMLButtonElement) {
+    if (!owner || owner.domain !== 'tv' || locked || editing.length || !page || page.total === 0) return;
+    const captured = { ...owner }, token = ++epoch, total = page.total;
+    preparing = true; error = ''; notice = '';
+    const settings = await getRecycleBin('tv');
+    preparing = false;
+    if (!current(token, captured)) return;
+    if (!settings.ok) { error = `Recycle bin settings could not be read, so series files will not be deleted. ${settings.error}`; return; }
+    if (settings.data.media_type !== 'tv') { error = 'Recycle bin settings did not match TV; nothing will be deleted.'; return; }
+    const mode = deletionPlan(settings.data, [1]).mode;
+    confirmingSeriesDelete = { owner: captured, mode, total, opener };
+  }
+  function cancelSeriesDelete() {
+    if (!seriesDeleteBusy) { confirmingSeriesDelete = null; notice = 'Series file deletion cancelled; nothing was changed.'; }
+  }
+  async function pollSeriesDelete(commandId: string, captured: Owner, token: number) {
+    const result = await getSeriesFileDeleteCommand(commandId);
+    if (!current(token, captured)) return;
+    if (!result.ok) { error = `Could not check series file deletion status: ${result.error}`; return; }
+    seriesDeleteCommand = result.data;
+    if (['queued', 'running', 'retry_wait'].includes(result.data.status)) {
+      seriesDeleteTimer = setTimeout(() => { void pollSeriesDelete(commandId, captured, token); }, 1500);
+      return;
+    }
+    if (result.data.status === 'succeeded') {
+      notice = `Deleted ${result.data.files_deleted} series ${result.data.files_deleted === 1 ? 'file' : 'files'}. Series, seasons and episodes were kept.`;
+      selected = []; inspected = null; offset = 0;
+      ondeleted(captured);
+      await load();
+      if (current(epoch, captured) && !error) notice = `Deleted ${result.data.files_deleted} series ${result.data.files_deleted === 1 ? 'file' : 'files'}. Series, seasons and episodes were kept.`;
+    } else {
+      error = `Series file deletion ${result.data.status}${result.data.error_code ? ` (${result.data.error_code})` : ''}.`;
+    }
+  }
+  async function confirmDeleteAllSeriesFiles() {
+    const request = confirmingSeriesDelete;
+    if (!owner || !request || seriesDeleteBusy) return;
+    if (!deletionOwnerMatches(request.owner, owner)) {
+      confirmingSeriesDelete = null;
+      error = 'The library item changed while the series file deletion was pending; nothing was deleted.';
+      return;
+    }
+    const captured = { ...request.owner }, token = ++epoch;
+    seriesDeleteBusy = true; error = ''; notice = '';
+    const result = await createSeriesFileDeleteCommand({ series_id: captured.id, priority: 'normal' });
+    if (!current(token, captured)) { seriesDeleteBusy = false; confirmingSeriesDelete = null; return; }
+    seriesDeleteBusy = false; confirmingSeriesDelete = null;
+    if (!result.ok) {
+      error = `Series file deletion could not be queued: ${result.error}`;
+      return;
+    }
+    seriesDeleteCommand = result.data;
+    notice = `Series file deletion ${result.data.status} (command ${result.data.id}).`;
+    if (['queued', 'running', 'retry_wait'].includes(result.data.status)) {
+      seriesDeleteTimer = setTimeout(() => { void pollSeriesDelete(result.data.id, captured, token); }, 1000);
+    } else if (result.data.status === 'succeeded') {
+      notice = `Deleted ${result.data.files_deleted} series ${result.data.files_deleted === 1 ? 'file' : 'files'}. Series, seasons and episodes were kept.`;
+      selected = []; inspected = null; offset = 0;
+      ondeleted(captured);
+      await load();
+      if (current(epoch, captured) && !error) notice = `Deleted ${result.data.files_deleted} series ${result.data.files_deleted === 1 ? 'file' : 'files'}. Series, seasons and episodes were kept.`;
+    }
+  }
+  function shownValue(files: MediaFileResource[], field: Field) {
     const value = mixedFileValue(files, field);
     if (value.kind === 'mixed') return 'Mixed values';
     const file = files[0];
@@ -269,12 +336,12 @@
     if (field === 'release_type' && 'release_type' in file && file.release_type !== null) return catalogs?.release_types.find(choice => choice.value === file.release_type)?.label ?? `Unrecognized release type ${file.release_type}`;
     return fileValueLabel(value.value);
   }
-  function qualityLabel(file: FileResource) {
+  function qualityLabel(file: MediaFileResource) {
     if (!file.quality) return 'Unknown';
     return catalogs?.qualities.find(choice => choice.value === file.quality!.quality_id)?.label ?? `Unrecognized quality ${file.quality.quality_id}`;
   }
   const languageLabel = (ids: number[] | null) => ids === null ? 'Unknown' : ids.length === 0 ? 'Known empty' : ids.map(id => catalogs?.languages.find(choice => choice.value === id)?.label ?? `Unrecognized language ${id}`).join(', ');
-  onDestroy(() => { alive = false; ++epoch; });
+  onDestroy(() => { alive = false; ++epoch; clearTimeout(seriesDeleteTimer); });
 </script>
 
 <svelte:window onbeforeunload={event => { if (dirty || busy || uncertain || deleting) { event.preventDefault(); event.returnValue = ''; } }} />
@@ -300,11 +367,13 @@
         {#each page.items as file (file.id)}<tr>
           <td><input type="checkbox" aria-label={`Select file ${file.id}`} value={file.id} bind:group={selected} disabled={locked || editing.length > 0} /></td>
           <td>File {file.id}<span class="path">{file.relative_path ?? file.path}</span><span>{file.size === null ? 'Size unknown' : `${file.size} stored bytes`}</span>
+            {#if file.scene_name}<span class="path">Scene: {file.scene_name}</span>{/if}
             {#if !locked}
               {#key file}<ExtraFilesPanel domain={owner.domain} ownerId={owner.id} fileId={file.id} />{/key}
             {/if}
           </td>
           <td>{qualityLabel(file)}<br />{languageLabel(file.languages)}
+            {#if file.custom_format_score !== null}<br />CF score: {file.custom_format_score > 0 ? `+${file.custom_format_score}` : file.custom_format_score}{/if}
             {#if file.quality_cutoff_not_met !== null}<br />{file.quality_cutoff_not_met ? 'Below quality cutoff' : 'Quality cutoff met'}{/if}
           </td>
           <td><button type="button" disabled={locked} onclick={() => inspect(file.id)}>Inspect file {file.id}</button><button type="button" disabled={locked || !catalogs} onclick={() => begin([file])}>Edit file {file.id}</button><button type="button" class="danger" disabled={locked || editing.length > 0} onclick={event => askDelete(event.currentTarget, [file])}>Delete file {file.id}</button></td>
@@ -312,8 +381,26 @@
       </tbody></table></div>
       <div class="actions"><button type="button" disabled={locked || !catalogs || !selected.length} onclick={() => begin(page!.items.filter(file => selected.includes(file.id)))}>Edit selected files ({selected.length})</button>
         <button type="button" class="danger" disabled={locked || editing.length > 0 || !selected.length || selected.length > MAX_DELETE_FILES} onclick={event => askDelete(event.currentTarget, page!.items.filter(file => selected.includes(file.id)))}>Delete selected files ({selected.length})</button>
+        {#if owner.domain === 'tv' && page.total > 0}
+          <button type="button" class="danger" disabled={locked || editing.length > 0} onclick={event => askDeleteAllSeriesFiles(event.currentTarget)}>Delete all series files</button>
+        {/if}
         <button type="button" disabled={locked || offset === 0} onclick={() => changePage(Math.max(0, offset - 25))}>Previous files</button>
         <button type="button" disabled={locked || offset + 25 >= page.total} onclick={() => changePage(offset + 25)}>Next files</button></div>
+    {/if}
+    {#if seriesDeleteCommand}
+      <p role="status">Series file deletion ({seriesDeleteCommand.id}): {seriesDeleteCommand.status}{seriesDeleteCommand.status === 'succeeded' ? ` · ${seriesDeleteCommand.files_deleted} deleted` : ''}{seriesDeleteCommand.error_code ? ` · ${seriesDeleteCommand.error_code}` : ''}.
+        {#if ['queued', 'running', 'retry_wait'].includes(seriesDeleteCommand.status)}
+          <button type="button" onclick={() => owner && pollSeriesDelete(seriesDeleteCommand!.id, { ...owner }, epoch)}>Check series deletion status</button>
+        {/if}
+      </p>
+    {/if}
+    {#if confirmingSeriesDelete}
+      <div class="confirm" role="alertdialog" aria-modal="false" aria-labelledby="series-delete-title" aria-describedby="series-delete-detail" tabindex="-1"
+        {@attach confirmation(cancelSeriesDelete, confirmingSeriesDelete.opener)}>
+        <h3 id="series-delete-title">Delete all files for {confirmingSeriesDelete.owner.title}?</h3>
+        <p id="series-delete-detail">Queue deletion of all {confirmingSeriesDelete.total} episode {confirmingSeriesDelete.total === 1 ? 'file' : 'files'} for this series ({confirmingSeriesDelete.mode === 'recycle' ? 'moved to the TV recycle bin' : 'permanently deleted from disk'}). The series, seasons, and episode records will be kept.</p>
+        <div class="actions"><button type="button" class="danger" disabled={seriesDeleteBusy} onclick={confirmDeleteAllSeriesFiles}>Confirm delete all series files</button><button type="button" disabled={seriesDeleteBusy} onclick={cancelSeriesDelete}>Cancel deletion</button></div>
+      </div>
     {/if}
     {#if preparing}<p role="status">Reading recycle bin settings before confirming deletion…</p>{/if}
     {#if deleting}<p role="status">Deleting files… Cross-device recycling copies and verifies each file and can take a while.</p>{/if}
@@ -332,7 +419,6 @@
           {#if 'season_number' in inspected}<dt>Season</dt><dd>{inspected.season_number ?? 'Unknown'}</dd>{/if}
           {#if 'original_file_path' in inspected}<dt>Original path</dt><dd>{inspected.original_file_path ?? 'Unknown'}</dd>{/if}
           {#each fields as field}<dt>{field.label}</dt><dd>{shownValue([inspected], field.key)}</dd>{/each}
-          <dt>Scene name</dt><dd>{inspected.scene_name ?? 'Unknown'}</dd>
           <dt>Custom-format score</dt><dd>{inspected.custom_format_score ?? 'Unknown'}</dd>
           <dt>Matching format IDs</dt><dd>{inspected.custom_formats === null ? 'Unknown' : inspected.custom_formats.join(', ') || 'None'}</dd>
           <dt>Quality cutoff</dt><dd>{inspected.quality_cutoff_not_met === null ? 'Unknown' : inspected.quality_cutoff_not_met ? 'Below cutoff' : 'Met'}</dd>
@@ -358,6 +444,7 @@
                 {:else if field.key === 'languages'}
                   <fieldset><legend>Concrete languages</legend><div class="choices">{#each catalogs.languages as choice}<label class="check"><input type="checkbox" value={choice.value} bind:group={languageIds} />{choice.label}</label>{/each}</div>{#if languageIds.some(id => !catalogs!.languages.some(choice => choice.value === id))}<p role="alert">The retained language selection contains unsupported values. Clear the selection and choose concrete languages before saving this field.</p>{/if}<button type="button" onclick={() => languageIds = []}>Clear language selection</button><p>No selected languages sets a known empty list. Unknown language is a concrete entry, distinct from clearing the field.</p></fieldset>
                 {:else if field.key === 'release_group'}<label>Release group<input bind:value={group} /></label><p>An empty value is saved as an empty string.</p>
+                {:else if field.key === 'scene_name'}<label>Scene name<input maxlength="4096" bind:value={sceneName} /></label><p>Enter 1–4096 UTF-8 bytes without NUL, or choose Clear to unknown to erase the scene name.</p>
                 {:else if field.key === 'edition'}<label>Edition<input bind:value={edition} /></label><p>An empty value is saved as an empty string.</p>
                 {:else if field.key === 'indexer_flags'}<fieldset><legend>Indexer flags</legend><div class="choices">{#each catalogs.indexer_flags as choice}<label class="check"><input type="checkbox" value={choice.value} bind:group={flags} />{choice.label}</label>{/each}</div><p>No selected flags records known no flags.</p></fieldset>
                 {:else if field.key === 'release_type'}<label>Release type<select bind:value={releaseType}><option value="">Choose a release type</option>{#each catalogs.release_types as choice}<option value={String(choice.value)}>{choice.label}</option>{/each}</select></label>{/if}

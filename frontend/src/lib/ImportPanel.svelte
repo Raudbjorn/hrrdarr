@@ -1,10 +1,9 @@
 <script lang="ts">
   import { formatSeconds } from './instant';
   import { onMount, tick, untrack } from 'svelte';
-  import type { ManualImportRequest, MediaTarget, Operation, Mode, CommandPriority, ManualImportCommand } from './api.generated';
+  import type { Episode, MediaTarget, Operation, Mode, CommandPriority, ManualImportCommand } from './api.generated';
   import {fileMetadataCatalogs, type FileMetadataCatalogs} from './file-metadata-draft';
-  import { listQualityDefinitions, getCustomFormatSchema, previewManualImport, executeImport, createManualImportCommands, getManualImportCommand, cancelManualImportCommand, reconcileManualImports } from './api';
-  import type { SettingsWriteState } from './api';
+  import { listQualityDefinitions, getCustomFormatSchema, previewManualImport, executeImport, createManualImportCommands, getManualImportCommand, cancelManualImportCommand, reconcileManualImports, type ExtendedManualImportRequest, type SettingsWriteState } from './api';
   import { manualImportAction, pathDiagnostic } from './pathDiagnostics';
   import {
     MANUAL_IMPORT_LIMIT, MANUAL_IMPORT_RECEIPT_BYTES, importNameMismatch, createManualImportEntry, decodeManualImportReceipt,
@@ -14,8 +13,8 @@
   } from './manual-import-state';
   import type { ManualImportEntry, ManualImportOwner } from './manual-import-state';
 
-  let { target, label, owner = null, active = true, relatedWrite = 'idle', onwrite, ondirty, onrestore, oncomplete }: {
-    target: MediaTarget | null; label: string; owner?: ManualImportOwner | null; active?: boolean;
+  let { target, label, owner = null, episodes = [], targetHasFile = false, active = true, relatedWrite = 'idle', onwrite, ondirty, onrestore, oncomplete }: {
+    target: MediaTarget | null; label: string; owner?: ManualImportOwner | null; episodes?: Episode[]; targetHasFile?: boolean; active?: boolean;
     relatedWrite?: SettingsWriteState; onwrite?: (state: SettingsWriteState) => void; ondirty?: (dirty: boolean) => void;
     onrestore?: ()=>void;
     oncomplete: (event: {operationId:string;target:MediaTarget;owner:ManualImportOwner|null}) => void;
@@ -34,8 +33,12 @@
   let error = $state(''), notice = $state(''), storageError = $state(''), storageBlocked = $state(false);
   let exportText = $state(''), exportOpen = $state(false);
   let quality = $state(''), languages = $state<number[]>([]);
+  let extraEpisodeIds = $state<number[]>([]), replaceExisting = $state(false);
   let catalogs = $state.raw<FileMetadataCatalogs|null>(null), catalogError = $state('');
   const draftDomain = $derived(draftTarget?.media_type === 'movie' ? 'movies' : 'tv');
+  const otherEpisodes = $derived(draftTarget?.media_type === 'episode' ? episodes.filter(e => e.id !== draftTarget!.id) : []);
+  const selectedEpisodeIds = $derived(draftTarget?.media_type === 'episode' ? [draftTarget.id, ...extraEpisodeIds.filter(id => id !== draftTarget!.id)] : []);
+  const anySelectedHasFile = $derived(targetHasFile || extraEpisodeIds.some(id => episodes.find(e => e.id === id)?.has_file));
   $effect(() => {
     if (!active || !draftTarget) return;
     const domain = draftDomain;
@@ -52,7 +55,7 @@
     });
     return () => {stale = true;};
   });
-  const draftDirty = $derived(!!quality || languages.length > 0 || !!source || !!destination || mode !== 'copy');
+  const draftDirty = $derived(!!quality || languages.length > 0 || extraEpisodeIds.length > 0 || replaceExisting || !!source || !!destination || mode !== 'copy');
   const mutationBlocked = $derived(busy || !ready || relatedWrite !== 'idle' || storageBlocked || !!storageError);
   const incomingKey = $derived(target ? `${target.media_type}:${target.id}` : '');
   const draftKey = $derived(draftTarget ? `${draftTarget.media_type}:${draftTarget.id}` : '');
@@ -88,7 +91,7 @@
   function captureTarget() {
     if (!target || busy) return;
     draftTarget = {...target}; draftOwner = owner ? {...owner} : null; draftLabel = label;
-    quality=''; languages=[]; source = ''; destination = ''; mode = 'copy'; keptTarget = '';
+    quality=''; languages=[]; extraEpisodeIds=[]; replaceExisting=false; source = ''; destination = ''; mode = 'copy'; keptTarget = '';
   }
   function discardAndChange() {
     if (busy || !target) return;
@@ -250,11 +253,18 @@
   }
   async function preview() {
     if (mutationBlocked || targetChanged || !draftTarget || entries.length>=MANUAL_IMPORT_LIMIT) return;
-    const request:ManualImportRequest = {target:{...draftTarget},source,destination,mode,
-      ...(quality ? {quality_id:Number(quality)} : {}), ...(languages.length ? {languages:[...languages]} : {})};
+    if (anySelectedHasFile && !replaceExisting) {
+      error = 'This target already has an associated file. Check "Replace existing file" to explicitly authorize replacement.';
+      return;
+    }
+    const episodeList = draftTarget.media_type === 'episode' && extraEpisodeIds.length > 0 ? selectedEpisodeIds : undefined;
+    const request:ExtendedManualImportRequest = {target:{...draftTarget},source,destination,mode,
+      ...(quality ? {quality_id:Number(quality)} : {}), ...(languages.length ? {languages:[...languages]} : {}),
+      ...(episodeList ? {episode_ids:episodeList} : {}), ...(replaceExisting ? {replace:true} : {})};
     // Local request validation uses a disposable UUID only as a validator; it is never stored or sent.
     const prepared = createManualImportEntry('00000000-0000-4000-8000-000000000000',request,draftLabel,draftOwner);
     if (!prepared.ok) {error=prepared.error;return;}
+    if (replaceExisting && !window.confirm(`Replace the existing file for ${draftLabel}${episodeList && episodeList.length > 1 ? ` (${episodeList.length} episodes)` : ''}? The original file is preserved until the new import commits, then retired according to your recycle bin settings.`)) return;
     if(importNameMismatch(source,draftTarget,draftLabel) &&
       !window.confirm(`The filename does not match the selected target.\nFile: ${source.slice(source.lastIndexOf('/')+1)}\nTarget: ${draftLabel}\nPreview this import anyway?`))return;
     const capturedLabel=draftLabel, capturedOwner=draftOwner;
@@ -273,7 +283,7 @@
     const valid=validateManualImportOperation(created.data,response.data);
     if (!valid.ok || response.data.status!=='preview' || entries.some(e=>e.operationId===created.data.operationId)) {error=valid.ok?'Preview response did not identify a new unexecuted operation.':valid.error;schedule();return;}
     save([...entries,created.data]); acceptOperation(created.data,response.data,false,null);
-    selected=[...selected,created.data.operationId]; quality='';languages=[];source='';destination='';mode='copy';draftTarget=null;keptTarget='';
+    selected=[...selected,created.data.operationId]; quality='';languages=[];extraEpisodeIds=[];replaceExisting=false;source='';destination='';mode='copy';draftTarget=null;keptTarget='';
     notice='Preview added. Review its captured paths and mode before authorizing execution or queueing.';
     await check();
   }
@@ -372,6 +382,8 @@
     invalidate([e.operationId]);dropViews(e);
     selected=selected.filter(id=>id!==e.operationId);draftTarget={...e.request.target};draftOwner=e.owner;draftLabel=e.label;
     quality=e.request.quality_id?.toString() ?? '';languages=[...(e.request.languages ?? [])];
+    extraEpisodeIds=(e.request.episode_ids ?? []).filter(id=>id!==e.request.target.id);
+    replaceExisting=e.request.replace === true;
     source=e.request.source;destination=e.request.destination;mode=e.request.mode;keptTarget='';
     notice='Editing creates a new preview. The old unexecuted preview remains on the server and was not authorized.';
   }
@@ -408,17 +420,38 @@
 
 <section aria-labelledby="import-heading" class="import-panel">
   <h2 id="import-heading">Manual import</h2>
-  <p>Preview files for empty episode or movie targets, then explicitly execute one or queue selected imports. Use existing library and destination directories. Replacement, automatic matching and directory creation are not supported.</p>
+  <p>Preview files for episode or movie targets, then explicitly execute one or queue selected imports. You can associate one file with multiple episodes of the same series, and explicitly confirm replacing an existing file.</p>
   <p>{entries.length} / {MANUAL_IMPORT_LIMIT} retained imports. Reviewed rows keep their captured targets when you navigate.</p>
   {#if targetChanged}
     <div class="target-notice" role="status"><p>The selected library target changed. This form still belongs to {draftLabel}.</p><div class="actions"><button bind:this={keepButton} disabled={busy} onclick={()=>{keptTarget=incomingKey;sourceField.focus();}}>Keep current draft</button><button disabled={busy} onclick={discardAndChange}>Discard form and use {label}</button></div></div>
   {/if}
   <form onsubmit={(event)=>{event.preventDefault();void preview();}}>
-    <h3>Prepare an import</h3><p>{draftTarget?`Selected target: ${draftLabel} (${draftTarget.media_type} ${draftTarget.id})`:'Select a movie or an episode without a file.'}</p>
+    <h3>Prepare an import</h3><p>{draftTarget?`Selected target: ${draftLabel} (${draftTarget.media_type} ${draftTarget.id})`:'Select a movie or an episode to import.'}</p>
     <label>Source file<textarea bind:this={sourceField} bind:value={source} required maxlength="4096" rows="2" disabled={busy}></textarea></label>
     <label>Destination file<textarea bind:value={destination} required maxlength="4096" rows="2" disabled={busy}></textarea></label>
     <label>Transfer mode<select bind:value={mode} disabled={busy}><option value="copy">Copy (keep source)</option><option value="move">Move (retire source after import)</option><option value="hardlink">Hardlink (same filesystem)</option></select></label>
+    {#if draftTarget?.media_type === 'episode' && otherEpisodes.length}
+      <fieldset disabled={busy}>
+        <legend>Additional episodes for this file (multi-episode)</legend>
+        <p>The primary episode ({draftTarget.id}) is always included. Check extra episodes in this series that share the same file.</p>
+        <div class="episode-choices">
+          {#each otherEpisodes as ep (ep.id)}
+            <label class="select-row">
+              <input type="checkbox" value={ep.id} bind:group={extraEpisodeIds} />
+              S{String(ep.season).padStart(2,'0')}E{String(ep.number).padStart(2,'0')} · {ep.title}{ep.has_file ? ' (has file)' : ''}
+            </label>
+          {/each}
+        </div>
+      </fieldset>
+    {/if}
     {#if draftTarget}
+      <label class="select-row">
+        <input type="checkbox" bind:checked={replaceExisting} disabled={busy} />
+        Replace existing file if present
+      </label>
+      {#if anySelectedHasFile}
+        <p role="note">At least one selected target already has a file. Check "Replace existing file if present" to stage the replacement and retire the original only after commit.</p>
+      {/if}
       <fieldset disabled={busy}>
         <legend>File information</legend>
         <label>Import quality<select bind:value={quality}><option value="">Detect from filename</option>
@@ -450,6 +483,8 @@
           <h3>Confirmed import: {entry.label}</h3>
           <label class="select-row"><input type="checkbox" checked={selected.includes(entry.operationId)} disabled={busy || (!queueEligible(entry) && !selected.includes(entry.operationId))} onchange={event=>toggle(entry,event.currentTarget.checked)} />Select {entry.label} for queued import</label>
           <dl><dt>Target</dt><dd>{entry.request.target.media_type} {entry.request.target.id}</dd><dt>Source</dt><dd>{entry.request.source}</dd><dt>Destination</dt><dd>{entry.request.destination}</dd><dt>Transfer mode</dt><dd>{entry.request.mode}</dd><dt>Operation ID</dt><dd>{entry.operationId}</dd><dt>Status</dt><dd>{op?.status??'Not yet verified'}{op?.error_code?` (${op.error_code})`:''}{view?.fresh?'':' — refresh required'}</dd></dl>
+          {#if entry.request.episode_ids && entry.request.episode_ids.length > 1}<p>Multi-episode targets: {entry.request.episode_ids.join(', ')}</p>{/if}
+          {#if entry.request.replace}<p>Replacement authorized: existing file will be retired after commit.</p>{/if}
           {#if entry.request.quality_id !== undefined}<p>Quality override: {catalogs?.domain===entry.owner?.domain ? catalogs?.qualities.find(q=>q.value===entry.request.quality_id)?.label ?? entry.request.quality_id : entry.request.quality_id}</p>{/if}
           {#if entry.request.languages}<p>Language overrides: {entry.request.languages.map(id=>catalogs?.domain===entry.owner?.domain ? catalogs?.languages.find(l=>l.value===id)?.label ?? id : id).join(', ')}</p>{/if}
           {#if view?.error}<p role="alert">{view.error}</p>{/if}

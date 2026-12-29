@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {parseHash,hashFor,scanHash,VIEW_IDS,VIEW_PATHS,SETTINGS_SECTIONS,UNAVAILABLE_SECTIONS,MAX_DISPLAY_LENGTH,MAX_HASH_LENGTH} from '../src/lib/routes.ts';
+import {parseHash,hashFor,scanHash,slugHash,titleSlug,matchesTitleSlug,VIEW_IDS,VIEW_PATHS,SETTINGS_SECTIONS,UNAVAILABLE_SECTIONS,MAX_DISPLAY_LENGTH,MAX_HASH_LENGTH} from '../src/lib/routes.ts';
 
 // Movie discovery is addressable independently of the current library.
 // System status is a directly addressable view, separate from health diagnostics.
@@ -153,4 +153,22 @@ test('components render path as text and link real anchors',()=>{
   assert.doesNotMatch(nf+si,/\{@html/);
   assert.match(si,/<a href=\{hashFor\(section\.view\)\}>/);
   assert.match(si,/aria-label="Settings sections"/);
+});
+
+test('slug routes parse series and movie slugs while keeping reserved and invalid segments rejected',()=>{
+  assert.deepEqual(parseHash('#/series/breaking-bad'),{kind:'detail-slug',domain:'tv',slug:'breaking-bad'});
+  assert.deepEqual(parseHash('#/series/24'),{kind:'detail-slug',domain:'tv',slug:'24'});
+  assert.deepEqual(parseHash('#/movies/the-matrix'),{kind:'detail-slug',domain:'movies',slug:'the-matrix'});
+  assert.deepEqual(parseHash('#/movies/2001-a-space-odyssey'),{kind:'detail-slug',domain:'movies',slug:'2001-a-space-odyssey'});
+  assert.equal(parseHash('#/series/scans').kind,'not-found');
+  assert.equal(parseHash('#/movies/scans').kind,'not-found');
+  assert.equal(parseHash('#/series/Bad-Case').kind,'not-found');
+  assert.equal(parseHash('#/movies/1e2').kind,'not-found');
+  assert.equal(slugHash('tv','breaking-bad'),'#/series/breaking-bad');
+  assert.equal(slugHash('movies','the-matrix'),'#/movies/the-matrix');
+  assert.equal(titleSlug("Bob's Burgers & Fries",123),'bobs-burgers-and-fries');
+  assert.equal(titleSlug('日本語',456),'456');
+  assert.equal(matchesTitleSlug({media_type:'tv',title:'Breaking Bad',year:2008,tvdb_id:81189},'breaking-bad'),true);
+  assert.equal(matchesTitleSlug({media_type:'movies',title:'The Matrix',year:1999,tmdb_id:603},'the-matrix-1999'),true);
+  assert.equal(matchesTitleSlug({media_type:'movies',title:'The Matrix',year:1999,tmdb_id:603},'dune'),false);
 });

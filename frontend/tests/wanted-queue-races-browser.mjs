@@ -99,7 +99,8 @@ try {
   // The warning belongs to the dated client scope even when command history is filtered.
   const warning=page.getByRole('alert').filter({hasText:'Fixture client · TV · Refresh failed'});
   await warning.waitFor();
-  const times=await page.evaluate(()=>[3601,1].map(n=>new Date(n*1000).toLocaleString()));
+  // Align with formatSeconds(...) in frontend/src/lib/instant.ts (medium date & time style).
+  const times=await page.evaluate(()=>[3601,1].map(n=>new Intl.DateTimeFormat(undefined,{dateStyle:'medium',timeStyle:'medium'}).format(new Date(n*1000))));
   for(const text of [...times,'authentication and protocol settings','earlier observation']) assert.ok((await warning.innerText()).includes(text));
   await button('Next observations').click();
   await page.getByText('Download 2').waitFor();

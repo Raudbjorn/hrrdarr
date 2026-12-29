@@ -1,18 +1,18 @@
 <script lang="ts">
   import {onMount} from 'svelte';
-  import type {ImportPolicy,MediaDomain} from './api.generated';
-  import {getImportPolicy,updateImportPolicy,type SettingsWriteState} from './api';
-  import {importPolicyUpdate,MIN_FREE_SPACE_MIB,MAX_FREE_SPACE_MIB,type ImportPolicyDraft} from './import-policy-draft';
+  import type {MediaDomain} from './api.generated';
+  import {getImportPolicy,updateImportPolicy,type ExtendedImportPolicy,type SettingsWriteState} from './api';
+  import {DEFAULT_CHMOD_FOLDER,FILE_DATE_CHOICES,importPolicyUpdate,MIN_FREE_SPACE_MIB,MAX_FREE_SPACE_MIB,type ImportPolicyDraft} from './import-policy-draft';
 
-  let domain=$state<MediaDomain>('tv'),saved=$state<ImportPolicy|null>(null);
-  let draft=$state<ImportPolicyDraft>({skip_free_space_check_when_importing:false,minimum_free_space_mib:MIN_FREE_SPACE_MIB,download_client_working_folders:'',use_hardlinks:true,import_extra_files:false,extra_file_extensions:'srt'});
+  let domain=$state<MediaDomain>('tv'),saved=$state<ExtendedImportPolicy|null>(null);
+  let draft=$state<ImportPolicyDraft>({skip_free_space_check_when_importing:false,minimum_free_space_mib:MIN_FREE_SPACE_MIB,download_client_working_folders:'',use_hardlinks:true,import_extra_files:false,extra_file_extensions:'srt',set_permissions_linux:false,chmod_folder:DEFAULT_CHMOD_FOLDER,chown_group:'',file_date:'none'});
   let write=$state<SettingsWriteState>('idle'),loading=$state(false),stale=$state(false),dirty=$state(false),error=$state(''),notice=$state('');
   const busy=$derived(write==='busy'),uncertain=$derived(write==='uncertain');
   let alive=true,epoch=0;
 
-  function fill(policy:ImportPolicy) {
+  function fill(policy:ExtendedImportPolicy) {
     saved=policy;
-    draft={skip_free_space_check_when_importing:policy.skip_free_space_check_when_importing,minimum_free_space_mib:policy.minimum_free_space_mib,download_client_working_folders:policy.download_client_working_folders,use_hardlinks:policy.use_hardlinks,import_extra_files:policy.import_extra_files,extra_file_extensions:policy.extra_file_extensions};
+    draft={skip_free_space_check_when_importing:policy.skip_free_space_check_when_importing,minimum_free_space_mib:policy.minimum_free_space_mib,download_client_working_folders:policy.download_client_working_folders,use_hardlinks:policy.use_hardlinks,import_extra_files:policy.import_extra_files,extra_file_extensions:policy.extra_file_extensions,set_permissions_linux:policy.set_permissions_linux??false,chmod_folder:policy.chmod_folder??DEFAULT_CHMOD_FOLDER,chown_group:policy.chown_group??'',file_date:policy.file_date??'none'};
     dirty=false;stale=false;write='idle';
   }
   async function load() {
@@ -31,7 +31,7 @@
   }
   async function save() {
     if(!saved||busy||loading||uncertain||stale)return;
-    const input=importPolicyUpdate(saved.revision,draft);
+    const input=importPolicyUpdate(saved.revision,draft,domain);
     if(!input.ok){error=input.error;return;}
     write='busy';error='';notice='';
     const version=++epoch,scope=domain,result=await updateImportPolicy(scope,input.data);
@@ -67,6 +67,16 @@
       <p id="import-space-hint">One MiB is 1,048,576 bytes. The minimum is retained when skipping the check.</p>
       <label>Download-client working folder prefixes<textarea rows="2" bind:value={draft.download_client_working_folders} aria-describedby="import-folders-hint"></textarea></label>
       <p id="import-folders-hint">Separate case-sensitive literal folder-name prefixes with |. Whitespace and empty segments between separators are preserved. Leaving the entire field empty restores _UNPACK_|_FAILED_. Maximum 4096 UTF-8 bytes.</p>
+      <label>Change file date<select bind:value={draft.file_date} aria-describedby="import-file-date-hint">
+        {#each FILE_DATE_CHOICES[domain] as option (option.value)}<option value={option.value}>{option.label}</option>{/each}
+      </select></label>
+      <p id="import-file-date-hint">Rewrite the imported file’s modification time from {domain==='tv'?'its episode air date':'its cinema or release date'} when available.</p>
+      <label class="check"><input type="checkbox" bind:checked={draft.set_permissions_linux} aria-describedby="import-perms-hint"/>Set permissions (Linux / POSIX)</label>
+      <p id="import-perms-hint">Apply octal folder/file permissions and optional group ownership after importing media on POSIX filesystems.</p>
+      <label>chmod folder<input type="text" maxlength="64" bind:value={draft.chmod_folder} disabled={!draft.set_permissions_linux} aria-describedby="import-chmod-hint"/></label>
+      <p id="import-chmod-hint">3- or 4-digit octal mode applied to imported folders (files drop execute bits), for example 755 or 0775.</p>
+      <label>chown group<input type="text" maxlength="256" bind:value={draft.chown_group} disabled={!draft.set_permissions_linux} aria-describedby="import-chown-hint"/></label>
+      <p id="import-chown-hint">Optional POSIX group name or numeric GID. Leave blank to keep the service’s default group.</p>
       <button>Save import policy</button>
     </fieldset>
   </form>

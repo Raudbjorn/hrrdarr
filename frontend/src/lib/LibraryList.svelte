@@ -45,6 +45,7 @@
   }
 
   let checked=$state<number[]>([]);
+  let selectedMap=$state<Record<number,LibraryItem>>({});
   let search=$state('');
   const collection=$derived(domain==='tv'?'Series':'Movies');
   // The editor accepts up to 200 titles in one atomic write. Capture them in
@@ -52,19 +53,43 @@
   const editorLimit=200;
   let choosing=$state(false), selectionError=$state(''), selectionVersion=0;
   let captured=$state.raw<{scope:string;result:LibraryPage}|null>(null);
+  let lastSignature=$state('');
   const signature=$derived(JSON.stringify([domain,query,savedFilter?.id,savedFilter?.revision,sort,descending]));
   function identity(item:LibraryItem){return item?.media_type===domain?item.id:undefined;}
   const complete=$derived(captured && page && captured.scope===signature &&
     completeSelection(page,captured.result,editorLimit,identity));
-  const owners=$derived(captured ? (complete ? captured.result.items : []) : page?.items??[]);
+  const owners=$derived.by(()=>{
+    if(captured)return complete ? captured.result.items : [];
+    const byId=new Map<number,LibraryItem>();
+    for(const item of Object.values(selectedMap)) if(item.media_type===domain) byId.set(item.id,item);
+    for(const item of page?.items ?? []) byId.set(item.id,item);
+    return [...byId.values()];
+  });
   const ids=$derived(checked.filter(id=>owners.some(item=>item.id===id)));
-  function clearSelection() {++selectionVersion;checked=[];captured=null;preset='';selectionError='';}
+  const pageIds=$derived(new Set((page?.items ?? []).map(item=>item.id)));
+  const otherPageCount=$derived(ids.filter(id=>!pageIds.has(id)).length);
+  function clearSelection() {++selectionVersion;checked=[];selectedMap={};captured=null;preset='';selectionError='';}
   let reloaded=$state(false);
   function load(offset=0, paging=false) {
     reloaded=false;
-    if(!paging||!captured)clearSelection();
+    if(!paging)clearSelection();
     onload(offset);
   }
+  $effect(()=>{
+    const currentSignature=signature;
+    if(lastSignature && lastSignature!==currentSignature) clearSelection();
+    lastSignature=currentSignature;
+  });
+  $effect(()=>{
+    if(page && !captured){
+      const next={...selectedMap};
+      let changed=false;
+      for(const item of page.items){
+        if(item.id in next && next[item.id]!==item){next[item.id]=item;changed=true;}
+      }
+      if(changed)selectedMap=next;
+    }
+  });
   $effect(()=>{
     if(captured && !complete){
       clearSelection();
@@ -85,9 +110,33 @@
     if(!matches){selectionError='The result changed or was incomplete. Refresh the library and select again.';return;}
     captured={scope,result:response.data};
     checked=matches;
+    selectedMap=Object.fromEntries(response.data.items.map(item=>[item.id,item]));
+  }
+  function selectPage(){
+    if(!page||locked||loading)return;
+    captured=null;selectionError='';
+    const nextMap={...selectedMap};
+    const nextIds=[...checked];
+    for(const item of page.items){
+      if(nextIds.includes(item.id)){nextMap[item.id]=item;continue;}
+      if(nextIds.length>=editorLimit)break;
+      nextIds.push(item.id);
+      nextMap[item.id]=item;
+    }
+    checked=nextIds;
+    selectedMap=nextMap;
   }
   function toggle(item:LibraryItem){
-    checked=checked.includes(item.id)?checked.filter(id=>id!==item.id):[...checked,item.id];
+    captured=null;
+    if(checked.includes(item.id)){
+      checked=checked.filter(id=>id!==item.id);
+      const next={...selectedMap};
+      delete next[item.id];
+      selectedMap=next;
+    }else if(ids.length<editorLimit){
+      checked=[...checked,item.id];
+      selectedMap={...selectedMap,[item.id]:item};
+    }
   }
   let preset=$state<EpisodeMonitoringPreset | ''>('');
   let pending=$state(false);
@@ -136,7 +185,7 @@
     </div>
     <p class="muted" aria-live="polite">{page.total} {query||savedFilter?'matches':'in library'}</p>
     {#if page.items.length}
-      <button disabled={locked||loading||page.items.length>editorLimit} onclick={()=>{clearSelection();checked=page.items.map(item=>item.id);}}>Select titles on this page</button>
+      <button disabled={locked||loading||page.items.length>editorLimit} onclick={selectPage}>Select titles on this page</button>
       {#if page.total>page.items.length && page.total<=editorLimit}
         <button disabled={locked||loading} onclick={selectMatches}>Select all {page.total} matches</button>
       {:else if page.total>editorLimit}
@@ -147,7 +196,7 @@
     {/if}
     {#if ids.length}
       <div class="actions" role="group" aria-label="Selected titles">
-        <strong>{ids.length} selected{captured?' across all pages':''}</strong>
+        <strong>{ids.length} selected{captured?' across all pages':otherPageCount?` (${otherPageCount} on other pages)`:''}</strong>
         <button disabled={locked||loading||ids.length>20} onclick={()=>onmove(ids,owners)}>Move selected folders</button>
         <button disabled={locked||loading||presetLocked||refreshingTitles} onclick={()=>onremove(owners.filter(item=>ids.includes(item.id)))}>Remove selected from library</button>
         {#if ids.length>20}<span>Select at most 20 titles for a folder move.</span>{/if}
@@ -167,7 +216,7 @@
             <SelectedSeasons owners={owners.filter(item=>ids.includes(item.id))}
               disabled={locked||loading||presetLocked||refreshingTitles} apply={monitor}/>
           {/if}
-          <LibraryBulkEditor {domain} count={ids.length} disabled={locked||loading||presetLocked||refreshingTitles} apply={async patch=>{await monitor(patch);}}/>
+          <LibraryBulkEditor {domain} count={ids.length} otherPagesCount={otherPageCount} disabled={locked||loading||presetLocked||refreshingTitles} apply={async patch=>{await monitor(patch);}}/>
         {/key}
       </div>
     {/if}

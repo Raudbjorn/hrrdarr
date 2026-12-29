@@ -20,6 +20,11 @@
   let tagSections=$state(createTagSections(()=>alive));
   let deliveries=$state({items:[] as NotificationDelivery[],loaded:false,loading:false,error:''});
   let draft=$state<NotificationDraft|null>(null),editing=$state<Notification|null>(null);
+  let selectedIds=$state<string[]>([]);
+  let bulkEnabled=$state<''|'true'|'false'>('');
+  let bulkTagDomain=$state<''|MediaDomain>('');
+  let bulkTagMode=$state<'add'|'remove'|'replace'>('add');
+  let bulkTagIds=$state<number[]>([]);
   let loading=$state(false),write=$state<SettingsWriteState|'conflict'|'review'>('idle'),error=$state(''),notice=$state(''),testing=$state(false),testNote=$state('');
   // A revision conflict requires a fresh snapshot even though the rejection is definite.
   let pending=$state.raw<PendingWrite|null>(null);
@@ -339,6 +344,45 @@
     if(n.movies)parts.push(`Movies ${triggersOn(n.movies.triggers as Record<string,boolean>)} triggers${n.movies.tag_ids.length?`, ${n.movies.tag_ids.length} tags`:''}`);
     return parts.join('; ');
   }
+  function toggleSelect(id:string){selectedIds=selectedIds.includes(id)?selectedIds.filter(x=>x!==id):[...selectedIds,id];}
+  function toggleBulkTag(id:number){bulkTagIds=bulkTagIds.includes(id)?bulkTagIds.filter(x=>x!==id):[...bulkTagIds,id];}
+  const selectedNotifications=$derived(items.filter(n=>selectedIds.includes(n.id)));
+  const bulkReady=$derived(selectedNotifications.length>0&&(bulkEnabled!==''||(bulkTagDomain!==''&&(bulkTagMode==='replace'||bulkTagIds.length>0))));
+  async function applyBulk(){
+    if(writeLocked||!bulkReady)return;
+    write='busy';error='';notice='';
+    let updated=0;
+    for(const item of selectedNotifications){
+      const nextTv=item.tv?{...item.tv}:null;
+      const nextMovies=item.movies?{...item.movies}:null;
+      const applyTags=(current:number[])=>bulkTagMode==='replace'?[...bulkTagIds]:bulkTagMode==='add'?[...new Set([...current,...bulkTagIds])]:current.filter(id=>!bulkTagIds.includes(id));
+      if(bulkTagDomain==='tv'&&nextTv)nextTv.tag_ids=applyTags(nextTv.tag_ids);
+      if(bulkTagDomain==='movies'&&nextMovies)nextMovies.tag_ids=applyTags(nextMovies.tag_ids);
+      const r=await updateNotification(item.id,{
+        name:item.name,
+        implementation:item.implementation,
+        enabled:bulkEnabled===''?item.enabled:bulkEnabled==='true',
+        settings:item.settings,
+        secrets:{},
+        tv:nextTv??undefined,
+        movies:nextMovies??undefined,
+        revision:item.revision,
+      });
+      if(!alive)return;
+      if(!r.ok){
+        write='idle';
+        error=`Stopped after ${updated} of ${selectedNotifications.length} notifications (${item.name}): ${r.error}`;
+        if(uncertainFailure(r))pending={kind:'update',id:item.id,revision:item.revision,name:item.name};
+        await load();
+        return;
+      }
+      updated++;
+    }
+    write='idle';
+    selectedIds=[];bulkEnabled='';bulkTagDomain='';bulkTagIds=[];
+    await load();
+    if(alive&&!error)notice=`Updated ${updated} selected ${updated===1?'notification':'notifications'}.`;
+  }
   onMount(()=>{
     void load();
     void completeFromAddress();
@@ -363,6 +407,7 @@
     <ul class="notification-list" aria-label="Configured notifications">
       {#each items as n (n.id)}
         <li>
+          <input type="checkbox" aria-label={`Select notification ${n.name}`} checked={selectedIds.includes(n.id)} disabled={writeLocked} onchange={()=>toggleSelect(n.id)} />
           <strong>{n.name}</strong> <span>{schema.find(s=>s.implementation===n.implementation)?.label??n.implementation}</span>
           <span>{n.enabled?'Enabled':'Disabled'}</span> <span>{summary(n)}</span>
           <button disabled={writeLocked} onclick={()=>startEdit(n)} aria-label={`Edit ${n.name}`}>Edit</button>
@@ -416,6 +461,43 @@
         {#if !loading}<li>No notifications are configured.</li>{/if}
       {/each}
     </ul>
+    {#if selectedNotifications.length}
+      <fieldset disabled={writeLocked} aria-label="Bulk edit notifications">
+        <legend>Bulk edit ({selectedNotifications.length} selected)</legend>
+        <label>Enabled state
+          <select aria-label="Bulk enabled state" bind:value={bulkEnabled}>
+            <option value="">Keep current</option>
+            <option value="true">Enable selected</option>
+            <option value="false">Disable selected</option>
+          </select>
+        </label>
+        <label>Tag domain
+          <select aria-label="Bulk tag domain" bind:value={bulkTagDomain} onchange={()=>{bulkTagIds=[];}}>
+            <option value="">Do not change tags</option>
+            <option value="tv">TV scope tags</option>
+            <option value="movies">Movies scope tags</option>
+          </select>
+        </label>
+        {#if bulkTagDomain}
+          <label>Tag action
+            <select aria-label="Bulk tag action" bind:value={bulkTagMode}>
+              <option value="add">Add tags</option>
+              <option value="remove">Remove tags</option>
+              <option value="replace">Replace tags</option>
+            </select>
+          </label>
+          <div role="group" aria-label={`Bulk ${bulkTagDomain} tags`}>
+            {#each tagSections[bulkTagDomain].items as t (t.id)}
+              <label class="inline"><input type="checkbox" checked={bulkTagIds.includes(t.id)} onchange={()=>toggleBulkTag(t.id)} /> {t.label}</label>
+            {/each}
+          </div>
+        {/if}
+        <div class="actions">
+          <button type="button" class="primary" disabled={!bulkReady} onclick={applyBulk}>Apply to selected notifications</button>
+          <button type="button" onclick={()=>{selectedIds=[];bulkEnabled='';bulkTagDomain='';bulkTagIds=[];}}>Clear selection</button>
+        </div>
+      </fieldset>
+    {/if}
     <label>Add notification
       <select disabled={writeLocked} onchange={e=>{if(e.currentTarget.value)startAdd(e.currentTarget.value);}} aria-label="Add notification">
         <option value="">Choose an implementation…</option>

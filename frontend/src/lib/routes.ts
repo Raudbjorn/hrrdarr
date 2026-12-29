@@ -12,6 +12,7 @@ export type Route =
   | { kind: 'view'; view: ViewId }
   | { kind: 'collection'; domain: MediaDomain }
   | { kind: 'detail'; domain: MediaDomain; id: number }
+  | { kind: 'detail-slug'; domain: MediaDomain; slug: string }
   | { kind: 'add'; domain: MediaDomain }
   | { kind: 'import-root'; domain: MediaDomain; id: number }
   | { kind: 'receipt'; id: string }
@@ -145,6 +146,14 @@ export function parseHash(hash: string): Route {
     const id = Number(library[2]);
     if (Number.isSafeInteger(id)) return { kind: 'detail', domain, id };
   }
+  const seriesSlug = /^\/series\/([a-z0-9]+(?:-[a-z0-9]+)*)$/.exec(decoded);
+  if (seriesSlug && seriesSlug[1] !== 'scans') {
+    return { kind: 'detail-slug', domain: 'tv', slug: seriesSlug[1] };
+  }
+  const movieSlug = /^\/movies\/([a-z0-9]+(?:-[a-z0-9]+)*)$/.exec(decoded);
+  if (movieSlug && movieSlug[1] !== 'scans' && /[a-z]/.test(movieSlug[1]) && !/^\d+e\d+$/.test(movieSlug[1])) {
+    return { kind: 'detail-slug', domain: 'movies', slug: movieSlug[1] };
+  }
   const receipt = /^\/activity\/queue\/receipts\/([\da-fA-F]{8}-(?:[\da-fA-F]{4}-){3}[\da-fA-F]{12})$/.exec(decoded);
   if (receipt) return { kind: 'receipt', id: receipt[1].toLowerCase() };
   const scan = /^\/(tv\/series|movies)\/scans\/([\da-fA-F]{8}-(?:[\da-fA-F]{4}-){3}[\da-fA-F]{12})$/.exec(decoded);
@@ -158,6 +167,33 @@ export function hashFor(view: ViewId): string {
 
 export function libraryHash(domain: MediaDomain, id?: number): string {
   return `#/${domain === 'tv' ? 'tv/series' : 'movies'}${id === undefined ? '' : `/${id}`}`;
+}
+
+/** URL slug derived from a title (ASCII lowercase words joined by hyphens), falling back to catalog ID. */
+export function titleSlug(title: string, externalId?: number | null): string {
+  const folded = title
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/['’]/g, '')
+    .replace(/&/g, ' and ')
+    .toLowerCase();
+  const slug = folded.split(/[^a-z0-9]+/).filter(Boolean).join('-');
+  if (slug) return slug;
+  return externalId != null && Number.isSafeInteger(externalId) && externalId > 0 ? String(externalId) : '';
+}
+
+export function slugHash(domain: MediaDomain, slug: string): string {
+  return `#/${domain === 'tv' ? 'series' : 'movies'}/${slug}`;
+}
+
+export function matchesTitleSlug(
+  item: { media_type: MediaDomain; title: string; year?: number | null; tvdb_id?: number | null; tmdb_id?: number | null },
+  slug: string,
+): boolean {
+  const external = item.media_type === 'tv' ? item.tvdb_id : item.tmdb_id;
+  if (titleSlug(item.title, external) === slug) return true;
+  if (item.year != null && titleSlug(`${item.title} ${item.year}`, external) === slug) return true;
+  return external != null && String(external) === slug;
 }
 
 export const importRootHash = (domain: MediaDomain, id: number) => `${hashFor('import-existing')}/${domain}/${id}`;

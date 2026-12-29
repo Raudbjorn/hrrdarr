@@ -30,7 +30,9 @@
   import { AVAILABILITIES, landsAuthorizationAnswer } from './lib/import-list-draft';
   import { landsNotificationAnswer } from './lib/notification-draft';
   import EpisodePreset from './lib/EpisodePreset.svelte';
-  import type { EpisodeMonitoringPreset } from './lib/api.generated';
+  import AddSeasonPicker from './lib/AddSeasonPicker.svelte';
+  import TitleHistoryTab from './features/library/TitleHistoryTab.svelte';
+  import type { EpisodeMonitoringPreset, LibrarySeasonInput } from './lib/api.generated';
   import LookupResults from './lib/LookupResults.svelte';
   import {changedSettings, type TitleSettings} from './lib/title-settings';
   import LibraryDestination from './lib/LibraryDestination.svelte';
@@ -44,7 +46,7 @@
   import SetupWizard from './lib/SetupWizard.svelte';
   import NotFound from './lib/NotFound.svelte';
   import { targetLabel as namedTarget } from './lib/target-label';
-  import { parseHash, hashFor, importRootHash, libraryHash, SETTINGS_INDEX_HASH, SETTINGS_SECTIONS, type Route, type ViewId } from './lib/routes';
+  import { parseHash, hashFor, importRootHash, libraryHash, matchesTitleSlug, slugHash, titleSlug, SETTINGS_INDEX_HASH, SETTINGS_SECTIONS, type Route, type ViewId } from './lib/routes';
   import type { CollectionMovie, MovieCollection, QualityProfilePage, Episode, LibraryItem, LibraryPage, LibraryPatch, LibraryUpdate, LookupResult, MediaDomain, MediaTarget, SeriesType, MinimumAvailability } from './lib/api.generated';
   import type { SettingsWriteState } from './lib/api';
   import { listQualityProfiles, listLibrary, getLibrary, lookupLibrary, addLibrary, updateLibrary, EPISODE_PAGE_SIZE, listEpisodes, monitorEpisode, monitorEpisodes } from './lib/api';
@@ -109,6 +111,7 @@
   let importHref = $state(hashFor('import-existing'));
   let content: HTMLElement;
   let settingsDirty = $state(false);
+  let detailTab = $state<'overview' | 'history'>('overview');
   // The detail unmounts while paging through a series. Keep its draft with the owner.
   let seasonChoices = $state<SeasonChoices>({});
   const seasonDirty = $derived(Object.values(seasonChoices).some(Boolean));
@@ -152,10 +155,10 @@
     const parsed = parseHash(hash);
     // Returning from another workspace resumes its draft. Home within Library closes the detail.
     const next:Route = view==='library' && parsed.kind==='view' && parsed.view==='library' ? {kind:'collection',domain} : parsed;
-    if (next.kind==='collection'||next.kind==='detail'||next.kind==='add') {
+    if (next.kind==='collection'||next.kind==='detail'||next.kind==='detail-slug'||next.kind==='add') {
       const returning = next.kind==='collection' && next.domain===domain && (selectionOwner || view!=='library');
       const nextId = next.kind==='detail' ? next.id : null;
-      const changesOwner = next.domain!==domain || nextId!==(selectionOwner?.id??null);
+      const changesOwner = next.kind==='detail-slug' || next.domain!==domain || nextId!==(selectionOwner?.id??null);
       const closeAdd = adding && (next.kind!=='add'||next.domain!==domain);
       if ((changesOwner || closeAdd || (next.kind==='add' && !adding)) && libraryLocked) {
         notice='A library change was still in progress, so this page stayed open. Try again when it has finished.';
@@ -166,7 +169,7 @@
       if (changesOwner && seasonDirty && !window.confirm('Discard unsaved season changes?')) return false;
       if (changesOwner && !admitFileOwner(next.domain,nextId)) return false;
       if (changesOwner) {
-        settingsDirty=false; seasonChoices={}; episodeDescending=false;
+        settingsDirty=false; seasonChoices={}; episodeDescending=false; detailTab='overview';
         selectionOwner=null; selected=null; fileTarget=null; searchTarget=null;
         ++detailVersion; detailLoading=false; episodes=[]; episodeId=null;
         notice=''; error='';
@@ -180,6 +183,7 @@
       showView('library');
       if (returning && !loading) void load(page?.offset ?? 0);
       if (next.kind==='detail' && (changesOwner || (!selected && !detailLoading))) void select(next.id);
+      if (next.kind==='detail-slug') void selectBySlug(next.domain, next.slug);
     } else if (next.kind==='import-root' || (next.kind==='view' && next.view==='import-existing')) {
       if (importPanel && !importPanel.openRoot(next.kind==='import-root' ? next : null)) return false;
       importHref=next.kind==='import-root' ? importRootHash(next.domain, next.id) : hashFor('import-existing');
@@ -298,6 +302,7 @@
   let newMonitored=$state(true), createFolder=$state(false), openSearch=$state(false);
   let newAvailability=$state<MinimumAvailability>('released');
   let newPreset=$state<EpisodeMonitoringPreset | ''>('');
+  let newSeasons=$state<LibrarySeasonInput[] | null>(null);
   let conflictingItem=$state<LibraryItem|null>(null), searchAddedId:number|null=null;
   let scanAdded=$state('');
   function consumeAddedScan() {
@@ -341,7 +346,7 @@
   function resetDestination() {
     memberPolicy=null; memberSearch=false;
     path='';rootId=null;newProfileId=null;newMonitored=true;createFolder=false;
-    newPreset='';newAvailability='released';
+    newPreset='';newSeasons=null;newAvailability='released';
     openSearch=false;creationIds=[];creationReady=true;conflictingItem=null;
   }
   let episodeDescending = $state(false);
@@ -393,7 +398,8 @@
   let profiles: QualityProfilePage | null = $state(null), profileId: number | null = $state(null), profilesLoading = $state(false), profilesError = $state('');
   let profileVersion = 0;
   let listVersion = 0, detailVersion = 0, searchVersion = 0, alive = true;
-  const target: MediaTarget | null = $derived.by(() => selected ? domain === 'movies' ? selected.statistics.file_count === 0 ? {media_type:'movie',id:selected.id} : null : episodeId !== null && episodes.some(e => e.id === episodeId && !e.has_file) ? {media_type:'episode',id:episodeId} : null : null);
+  const target: MediaTarget | null = $derived.by(() => selected ? domain === 'movies' ? {media_type:'movie',id:selected.id} : episodeId !== null && episodes.some(e => e.id === episodeId) ? {media_type:'episode',id:episodeId} : null : null);
+  const targetHasFile = $derived.by(() => !selected ? false : domain === 'movies' ? selected.statistics.file_count > 0 : episodeId !== null && episodes.some(e => e.id === episodeId && e.has_file));
   const searchLabel = $derived.by(() => {
     if (!selected || !searchTarget) return '';
     const {title,year}=selected;
@@ -546,6 +552,36 @@
     ++searchVersion; page=null; adding=false; results=[]; choice=null;
     searching=false; searched=false; resetDestination(); void load();
   }
+  async function selectBySlug(scope: MediaDomain, slug: string) {
+    if (libraryLocked) return;
+    const version = ++detailVersion;
+    selectionOwner = { domain: scope, id: 0 };
+    detailLoading = true;
+    error = '';
+    selected = null;
+    const fromPage = page && domain === scope ? page.items.find(item => item.media_type === scope && matchesTitleSlug(item, slug)) : undefined;
+    if (fromPage) {
+      detailLoading = false;
+      await select(fromPage.id);
+      return;
+    }
+    const queryTerm = slug.replaceAll('-', ' ');
+    const first = await listLibrary(scope, 0, { q: queryTerm, limit: 100 });
+    if (!alive || version !== detailVersion) return;
+    let match = first.ok ? first.data.items.find(item => matchesTitleSlug(item, slug)) : undefined;
+    if (!match) {
+      const broader = await listLibrary(scope, 0, { limit: 200 });
+      if (!alive || version !== detailVersion) return;
+      match = broader.ok ? broader.data.items.find(item => matchesTitleSlug(item, slug)) : undefined;
+      if (!match && !first.ok && !broader.ok) error = first.error;
+    }
+    detailLoading = false;
+    if (match) {
+      await select(match.id);
+    } else if (!error) {
+      error = `No ${scope === 'tv' ? 'series' : 'movie'} matched slug "${slug}".`;
+    }
+  }
   async function select(id: number, offset = 0, descending = episodeDescending) {
     if(libraryLocked || !admitFileOwner(domain,id))return;
     selectedEpisodes=[];selectionOwner={domain,id};searchTarget = null; const version = ++detailVersion, scope = domain; detailLoading = true; error = ''; episodeId = null; selected = null; episodes = [];
@@ -613,7 +649,10 @@
     const settings:LibraryPatch={tags:{mode:'replace',ids:creationIds},monitored:newMonitored};
     if(newProfileId!==null)settings.quality_profile_id=newProfileId;
     if(scope==='movies')settings.minimum_availability=newAvailability;
-    if(scope==='tv'&&newPreset)settings.episode_monitor=newPreset;
+    if(scope==='tv'){
+      if(newSeasons)settings.seasons=newSeasons;
+      else if(newPreset)settings.episode_monitor=newPreset;
+    }
     const result=await addLibrary(scope, externalId, path, settings,
       rootId===null?{}:{root_folder_id:rootId,create_folder:createFolder},
       memberPolicy ? {member_of:memberPolicy.id,search_on_add:memberSearch && newMonitored} : {});
@@ -748,7 +787,7 @@
     if(owner!==null && selected?.id===owner && item?.ok) {
       // Refresh import observations without replacing local library settings or file drafts.
       selected={...selected,path:item.data.path,statistics:item.data.statistics};
-      if(rows?.ok){episodes=rows.data.items;episodeTotal=rows.data.total;if(episodeId!==null && !episodes.some(e=>e.id===episodeId && !e.has_file))episodeId=null;}
+      if(rows?.ok){episodes=rows.data.items;episodeTotal=rows.data.total;if(episodeId!==null && !episodes.some(e=>e.id===episodeId))episodeId=null;}
       if(importVersions[scope]===revision)importDetailOwner=null;
     }
   }
@@ -809,7 +848,7 @@
   {#if visited.metadatasource}<div hidden={view!=='metadatasource'}><TvMetadataSource /></div>{/if}
   {#if view === 'collections'}<CollectionsPanel onadd={addMember} target={collectionTarget} ontaken={()=>collectionTarget=null} />{/if}
   {#if view === 'autotagging'}<AutoTaggingPanel target={autoTagTarget} ontaken={()=>autoTagTarget=null} />{/if}
-  {#if view === 'wanted-missing' || view === 'wanted-cutoff'}<WantedPanel kind={view === 'wanted-cutoff' ? 'cutoff' : 'missing'} onkind={(next) => navigate(next === 'cutoff' ? 'wanted-cutoff' : 'wanted-missing')} />{/if}
+  {#if view === 'wanted-missing' || view === 'wanted-cutoff'}<WantedPanel kind={view === 'wanted-cutoff' ? 'cutoff' : 'missing'} onkind={(next) => navigate(next === 'cutoff' ? 'wanted-cutoff' : 'wanted-missing')} onsettings={openDelay} />{/if}
   {#if visited.providers}<div hidden={view!=='providers'}><ProviderPanel relatedWrite={providerRelatedWrite} {tagVersions} onwrite={state=>providerWrite=state} onchange={()=>providerVersion++}/></div>{/if}
   {#if visited.activity}<div hidden={view!=='activity'||route.kind==='receipt'}><ActivityPanel request={healthSettingsRequest} onnavigate={(nonce,accepted)=>{if(nonce===healthSettingsRequest?.nonce)healthNavigation=accepted?'':'Requested settings navigation was declined or its readback failed. Return to Health to request it again.';}} active={view==='activity'&&route.kind!=='receipt'} relatedWrite={providerWrite} {providerVersion} onwrite={state=>activityWrite=state}/></div>{/if}
   {#if visited.health}<div hidden={view!=='health'}><HealthPanel active={view==='health'} onsettings={openHealthSettings}/></div>{/if}
@@ -840,7 +879,7 @@
   {#if refreshError}<p role="alert">{refreshError}</p>{/if}
   {#if refreshingTitles}<button disabled={stopRefresh} onclick={()=>stopRefresh=true}>Stop after current title</button>{/if}
   {#if !preferences}<p role="note">Library preferences unavailable. Using defaults. <a href={hashFor('ui')}>Reload UI settings</a></p>{/if}
-  {#if route.kind==='detail'}<a class="back-to-list" href={libraryHash(domain)}>Back to {domain==='tv'?'series':'movies'} list</a>{/if}
+  {#if route.kind==='detail' || route.kind==='detail-slug'}<a class="back-to-list" href={libraryHash(domain)}>Back to {domain==='tv'?'series':'movies'} list</a>{/if}
   <div class="toolbar"><nav aria-label="Library type"><button disabled={libraryLocked} aria-pressed={domain === 'tv'} onclick={() => transition(libraryHash('tv'))}>TV</button><button disabled={libraryLocked} aria-pressed={domain === 'movies'} onclick={() => transition(libraryHash('movies'))}>Movies</button></nav><button class="primary" disabled={libraryLocked} onclick={() => transition(adding ? libraryHash(domain) : `#/add/${domain}`)}>{adding ? 'Close add form' : domain === 'tv' ? 'Add series' : 'Add movie'}</button></div>
   {#if error}<p role="alert" class="error">{error}</p>{/if}{#if notice}<p role="status">{notice}</p>{/if}{#if saving}<p role="status">Saving library changes…</p>{/if}
   {#if bulkError}<p class="error" role="alert">{bulkError}</p>{/if}
@@ -863,6 +902,7 @@
             {#if domain==='tv'}
               <p>Season folders are enabled by default for Rename. Automatic imports put episodes directly in the series folder.</p>
               <EpisodePreset bind:value={newPreset} adding disabled={libraryLocked} />
+              <AddSeasonPicker tvdbId={choice.external_id} disabled={libraryLocked} presetActive={newPreset !== ''} bind:seasons={newSeasons} oncustomize={()=>{newPreset='';}} />
             {:else}
               <label>Minimum availability<select bind:value={newAvailability} disabled={libraryLocked}>
                 {#each AVAILABILITIES as option}<option value={option.value}>{option.label}</option>{/each}
@@ -905,7 +945,19 @@
           disabled={!selected || detailLoading || libraryLocked || fileDirty} oncomplete={command=>{refreshAfterScan({domain:command.media_type,commandId:command.id,owners:[(command.series_id??command.movie_id)!]});}} />{/key}
       {/if}
       {#if selected && !detailLoading}
-        <h2>{selected.title}</h2><p class="path">{selected.path}</p><p>{selected.statistics.file_count} associated {selected.statistics.file_count===1?'file':'files'} · {selected.monitored ? 'Monitored' : 'Unmonitored'}</p>
+        {@const itemSlug = titleSlug(selected.title, domain === 'tv' ? selected.tvdb_id : selected.tmdb_id)}
+        <h2>{selected.title}</h2>
+        <p class="path">{selected.path}{#if itemSlug}{' · '}<a href={slugHash(domain, itemSlug)}>Permalink</a>{/if}</p>
+        <p>{selected.statistics.file_count} associated {selected.statistics.file_count===1?'file':'files'} · {selected.monitored ? 'Monitored' : 'Unmonitored'}</p>
+        <div class="detail-tabs" role="tablist" aria-label="Title views">
+          <button type="button" role="tab" aria-selected={detailTab === 'overview'} onclick={() => { detailTab = 'overview'; }}>Overview</button>
+          <button type="button" role="tab" aria-selected={detailTab === 'history'} onclick={() => { detailTab = 'history'; }}>History</button>
+        </div>
+        {#if detailTab === 'history'}
+          {#key `${selected.media_type}:${selected.id}`}
+            <TitleHistoryTab domain={selected.media_type} id={selected.id} title={selected.title} />
+          {/key}
+        {:else}
         {#if selected.monitored && selected.settings.quality_profile_id === null}<p role="note">No quality profile is assigned, so every release for this title is rejected. Choose one under <strong>Library settings</strong>.</p>{/if}
         <button disabled={libraryLocked || fileDirty || settingsDirty || seasonDirty} onclick={()=>selected && moveEditor?.choose([selected])}>Move folder</button>
         <button disabled={libraryLocked || fileDirty || settingsDirty || seasonDirty} onclick={()=>selected && removal?.choose([selected])}>Remove from library</button>
@@ -914,7 +966,7 @@
           <!-- What a movie page is opened for comes first; facts, credits and maintenance follow. -->
           <MovieFileStatus movieId={selected.id} count={selected.statistics.file_count} refreshVersion={filePollVersion+(movieFileVersion.id===selected.id?movieFileVersion.version:0)} />
           <button class="primary" onclick={() => searchTarget = {media_type:'movie',id:selected!.id}}>Search movie releases</button>
-          {#if selected.statistics.file_count === 0}<button disabled={manualWrite!=='idle'} onclick={()=>openImport(null)}>Import movie</button>{/if}
+          {#if selected.statistics.file_count === 0}<button disabled={manualWrite!=='idle'} onclick={()=>openImport(null)}>Import movie</button>{:else}<button disabled={manualWrite!=='idle'} onclick={()=>openImport(null)}>Replace movie file</button>{/if}
           {@render releaseSearch()}
           {#if view === 'library'}{#key `movies:${selected.id}`}<MovieFactsPanel movieId={selected.id} {clock} />{/key}{/if}
         {:else}
@@ -1019,6 +1071,7 @@
                             <details><summary>Full path</summary><span class="path">{episode.file_path}</span></details>
                           {:else}<span class="path">{episode.file_path}</span>{/if}
                         {/if}
+                        <button aria-pressed={episodeId === episode.id} disabled={manualWrite!=='idle'} onclick={() => openImport(episode.id)}>Replace {episode.title} file</button>
                       {:else}
                         <button aria-pressed={episodeId === episode.id} disabled={manualWrite!=='idle'} onclick={() => openImport(episode.id)}>Import {episode.title}</button>
                       {/if}
@@ -1030,12 +1083,13 @@
           </div>
           {@render releaseSearch()}
         {/if}
-      {:else if !detailLoading}<div class="empty">{#if route.kind==='detail'}<h2>Title unavailable</h2><a href={libraryHash(domain)}>Return to Library</a>{:else}<h2>Select a title</h2><p>Review monitoring, inspect episodes and import an existing media file.</p>{/if}</div>{/if}
-      {#if fileTarget}<div hidden={view!=='library' || detailLoading || !selected || selected.id!==fileTarget.id || domain!==fileTarget.domain}>
-        <MediaFilesPanel bind:this={filePanel} target={fileTarget} active={view==='library' && !detailLoading && !!selected && selected.id===fileTarget.id && domain===fileTarget.domain}
+        {/if}
+      {:else if !detailLoading}<div class="empty">{#if route.kind==='detail' || route.kind==='detail-slug'}<h2>Title unavailable</h2><a href={libraryHash(domain)}>Return to Library</a>{:else}<h2>Select a title</h2><p>Review monitoring, inspect episodes and import an existing media file.</p>{/if}</div>{/if}
+      {#if fileTarget}<div hidden={view!=='library' || detailTab!=='overview' || detailLoading || !selected || selected.id!==fileTarget.id || domain!==fileTarget.domain}>
+        <MediaFilesPanel bind:this={filePanel} target={fileTarget} active={view==='library' && detailTab==='overview' && !detailLoading && !!selected && selected.id===fileTarget.id && domain===fileTarget.domain}
           relatedWrite={fileRelatedWrite} discardVersion={fileDiscardVersion} refreshVersion={fileRefresh.domain===fileTarget.domain && fileRefresh.id===fileTarget.id?fileRefresh.version:0} onwrite={state=>{if(state!=='idle')++importReadEpoch;fileWrite=state;}} ondirty={dirty=>fileDirty=dirty} onsaved={filesSaved} ondeleted={filesDeleted} />
       </div>{/if}
-      {#if selected && !detailLoading && view === 'library' && domain === 'movies'}
+      {#if selected && !detailLoading && view === 'library' && detailTab === 'overview' && domain === 'movies'}
         {@render metadataRefresh(selected)}
         {#key `movies:${selected.id}`}<MovieCreditsPanel movieId={selected.id} />{/key}
       {/if}
@@ -1050,7 +1104,7 @@
     {#if pollError}<p role="status">Library data may be out of date. Retrying automatically. {pollError}</p>{/if}
     {#if importRefreshError}<p role="alert">Library changes were saved, but the refresh failed: {importRefreshError}</p><button disabled={libraryLocked || importRefreshing} onclick={()=>importRefreshError=''}>Retry library refresh</button>{/if}
     <details bind:open={manualOpen}><summary>Manual import</summary>
-    <ImportPanel bind:this={importEditor} onrestore={()=>manualOpen=true} {target} label={targetLabel} owner={selected?{domain,id:selected.id}:null} active={view==='library'&&manualOpen} relatedWrite={manualRelatedWrite} onwrite={state=>{if(state!=='idle')++importReadEpoch;manualWrite=state;}} oncomplete={refreshAfterImport} />
+    <ImportPanel bind:this={importEditor} onrestore={()=>manualOpen=true} {target} label={targetLabel} owner={selected?{domain,id:selected.id}:null} episodes={domain==='tv'?episodes:[]} {targetHasFile} active={view==='library'&&manualOpen} relatedWrite={manualRelatedWrite} onwrite={state=>{if(state!=='idle')++importReadEpoch;manualWrite=state;}} oncomplete={refreshAfterImport} />
     </details>
     <details bind:open={scanOpen}><summary bind:this={scanSection}>Downloaded scan</summary>
     <DownloadedScanPanel {domain} active={view==='library'&&scanOpen} request={scanRequest} relatedWrite={scanRelatedWrite} onwrite={state=>{if(state!=='idle')++importReadEpoch;scanWrite=state;}} oncomplete={refreshAfterScan} />
@@ -1062,6 +1116,8 @@
 <style>
   .series-facts{display:grid;grid-template-columns:auto minmax(0,1fr);gap:.3rem 1rem;overflow-wrap:anywhere}
   .series-facts dd{margin:0}
+  .detail-tabs{display:flex;gap:.5rem;margin:.75rem 0 1rem;border-bottom:1px solid #cbd5de;padding-bottom:.5rem}
+  .detail-tabs button[aria-selected=true]{background:#e0ebfb;border-color:#245ba8;color:#173f79;font-weight:650}
   td details{margin:.5rem 0;overflow-wrap:anywhere}
 
   :global(*){box-sizing:border-box} :global(body){margin:0;background:#f3f6f8;color:#243746;font:15px/1.5 Inter,"Segoe UI",sans-serif} :global(button),:global(input),:global(select){font:inherit} :global(button){border:1px solid #98a9b8;border-radius:5px;padding:.5rem .8rem;background:#fff;color:#243746;cursor:pointer} :global(button:hover:not(:disabled)){background:#e7eef7} :global(button:disabled){opacity:.55;cursor:default} :global(button[aria-pressed=true]),:global(button[aria-current=true]){background:#e0ebfb;border-color:#245ba8;color:#173f79} :global(:focus-visible){outline:3px solid #245ba8;outline-offset:3px} :global(.primary){background:#245ba8;color:#fff;border-color:#245ba8} :global(.primary:hover:not(:disabled)){background:#194a8e} :global(h1){font-size:1.65rem;line-height:1.2;margin:0 0 1rem} :global(h2){font-size:1.15rem;margin:1.5rem 0 .6rem} :global(h3){font-size:1rem} :global(p){max-width:76ch} :global(.error){color:#a12637;background:#fff0f2;padding:.8rem;border-left:3px solid #a12637} :global(.muted), :global(.path){overflow-wrap:anywhere} :global(form){display:grid;gap:.8rem;max-width:620px;margin:1rem 0} :global(label){display:grid;gap:.3rem;font-weight:600} :global(input),:global(select){width:100%;padding:.6rem;border:1px solid #8e9faa;border-radius:4px;background:#fff;color:#243746} :global(form button){justify-self:start} :global(.actions){display:flex;flex-wrap:wrap;gap:.6rem} :global(.import-panel){background:#fff;border-top:3px solid #245ba8;padding:1.5rem;margin-top:1.5rem} :global(.import-panel h2){margin-top:0} :global(dl){display:grid;grid-template-columns:130px 1fr;gap:.4rem} :global(dt){font-weight:600} :global(dd){margin:0;overflow-wrap:anywhere}

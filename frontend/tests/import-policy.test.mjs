@@ -40,3 +40,24 @@ test('failed or unreadable policy writes retain uncertain/conflict evidence and 
     assert.equal(calls,3);
   } finally {globalThis.fetch=original;}
 });
+
+test('import policy validates POSIX permissions and domain-scoped file_date choices',()=>{
+  const tvOk=importPolicyUpdate(2,{...draft,set_permissions_linux:true,chmod_folder:'0775',chown_group:'media_grp',file_date:'utc_air_date'},'tv');
+  assert.equal(tvOk.ok,true);
+  assert.equal(tvOk.data.set_permissions_linux,true);
+  assert.equal(tvOk.data.chmod_folder,'0775');
+  assert.equal(tvOk.data.chown_group,'media_grp');
+  assert.equal(tvOk.data.file_date,'utc_air_date');
+  const clearedGroup=importPolicyUpdate(2,{...draft,set_permissions_linux:false,chmod_folder:'755',chown_group:'   ',file_date:'cinemas'},'movies');
+  assert.equal(clearedGroup.ok,true);
+  assert.equal(clearedGroup.data.chown_group,null);
+  assert.equal(clearedGroup.data.file_date,'cinemas');
+  for(const badChmod of ['','78','77777','rwxr-xr-x','758','755\0']){
+    assert.equal(importPolicyUpdate(2,{...draft,chmod_folder:badChmod},'tv').ok,false,badChmod);
+  }
+  for(const badGroup of ['bad group','grp:1','a\0b']){
+    assert.equal(importPolicyUpdate(2,{...draft,chown_group:badGroup},'tv').ok,false,badGroup);
+  }
+  assert.equal(importPolicyUpdate(2,{...draft,file_date:'cinemas'},'tv').ok,false);
+  assert.equal(importPolicyUpdate(2,{...draft,file_date:'local_air_date'},'movies').ok,false);
+});

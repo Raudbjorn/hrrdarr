@@ -86,3 +86,15 @@ test('mixed, unknown, empty and zero remain distinct without initializing replac
  assert.deepEqual(mixedFileValue([{...a,languages:[1,0]},{...b,languages:[0,1]}],'languages'),{kind:'value',value:[1,0]});
  assert.equal(fileValueLabel(null),'Unknown'); assert.equal(fileValueLabel(''),'Empty text'); assert.equal(fileValueLabel([]),'Known empty'); assert.equal(fileValueLabel(0),'0');
 });
+test('scene_name supports set, clear, UTF-8 byte cap and readback across both domains',()=>{
+  for(const domain of ['tv','movies']){
+    assert.deepEqual(build(domain,{scene_name:set('Harbor.S01E01.1080p.WEB-DL-GRP')}),{ok:true,data:{scene_name:'Harbor.S01E01.1080p.WEB-DL-GRP'}});
+    assert.deepEqual(build(domain,{scene_name:clear}),{ok:true,data:{scene_name:null}});
+    assert.equal(build(domain,{scene_name:set('')}).ok,false);
+    assert.equal(build(domain,{scene_name:set('bad\0name')}).ok,false);
+    assert.equal(build(domain,{scene_name:set('é'.repeat(2048))}).ok,true);
+    assert.equal(build(domain,{scene_name:set('é'.repeat(2049))}).ok,false);
+    assert.equal(validateFileReadback(domain,9,[1],[{...resource(domain),scene_name:'Harbor.2026.1080p'}]).ok,true);
+    assert.equal(validateFileReadback(domain,9,[1],[{...resource(domain),scene_name:''}]).ok,false);
+  }
+});

@@ -4,11 +4,12 @@
   // Nothing here retries a write automatically; an uncertain search is resent only as the SAME
   // request after the user asks, which the server reads back instead of admitting twice.
   import { onMount, untrack } from 'svelte';
-  import type { ApiPage, ClientSelection, MediaDomain, MovieWantedItem, Provider, WantedProgressItem, TvWantedItem, WantedKind, WantedPage, WantedSearchInput, WantedSearchReceipt } from './api.generated';
+  import type { ApiPage, ClientSelection, MediaDomain, MediaTarget, MovieWantedItem, Provider, WantedProgressItem, TvWantedItem, WantedKind, WantedPage, WantedSearchInput, WantedSearchReceipt } from './api.generated';
   import { createWantedSearch, getWantedProgress, listProviders, listWanted, monitorEpisodes, monitorMovies } from './api';
   import { eligibleDownloadClient, indexerScope, isIndexer, mergeProviderPages } from './provider-draft';
   import { WANTED_PAGE_SIZES, MAX_WANTED_SEARCH_TARGETS, availabilityLabel, cutoffLabel, defaultOptions, episodeLabel, formatDate, lastSearchLabel, monitoredLabel, receiptSummary, retainVisible, sameWantedWork, searchBody, selectedIds, sortChoices, savedWantedOptions, wantedQuery, type WantedOptions } from './wanted-view';
   import SavedViews from './SavedViews.svelte';
+  import ReleaseSearchPanel from './ReleaseSearchPanel.svelte';
   import { receiptHash } from './routes';
   import {completeSelection} from './saved-views';
   type Item = TvWantedItem | MovieWantedItem;
@@ -17,7 +18,8 @@
   let captured = $state<number[] | null>(null), choosing = $state(false);
   function clearSelection() { selection = new Set(); captured = null; }
 
-  let { kind, onkind }: { kind: WantedKind; onkind: (kind: WantedKind) => void } = $props();
+  let { kind, onkind, onsettings = () => {} }: { kind: WantedKind; onkind: (kind: WantedKind) => void; onsettings?: (domain: MediaDomain) => void } = $props();
+  let interactiveTarget = $state<{ target: MediaTarget; label: string } | null>(null);
 
   let domain = $state<MediaDomain>('tv');
   let options = $state<WantedOptions>(defaultOptions('tv'));
@@ -83,7 +85,7 @@
     } else providerError = result.error;
   }
   function resetScope() {
-    ++readVersion; page = null; clearSelection(); choosing = false; confirmAll = false; monitorNotice = ''; monitorError = '';
+    ++readVersion; page = null; clearSelection(); choosing = false; confirmAll = false; monitorNotice = ''; monitorError = ''; interactiveTarget = null;
   }
   function changeDomain(next: MediaDomain) {
     // An unreconciled request keeps its own domain; switching would retarget a retained body.
@@ -269,7 +271,7 @@
         <th scope="col"><label><input type="checkbox" aria-label="Select all on this page" checked={allVisibleSelected} indeterminate={visibleIds.some(id=>selection.has(id)) && !allVisibleSelected} disabled={busy || !currentResults || !visibleIds.length} onchange={toggleAll} /><span class="narrow">Select all on this page</span></label></th>
         {#if domain === 'tv'}<th scope="col">Series</th><th scope="col">Episode</th><th scope="col">Title</th><th scope="col">Air date</th>
         {:else}<th scope="col">Title</th><th scope="col">Year</th><th scope="col">Releases</th>{#if kind === 'missing'}<th scope="col">Availability</th>{/if}{/if}
-        <th scope="col">Last searched</th><th scope="col">Monitoring</th>{#if kind === 'cutoff'}<th scope="col">Current quality</th>{/if}
+        <th scope="col">Last searched</th><th scope="col">Monitoring</th>{#if kind === 'cutoff'}<th scope="col">Current quality</th>{/if}<th scope="col">Interactive search</th>
       </tr></thead>
       <tbody>
         {#each page.items as item (`${item.target.media_type}:${item.target.id}`)}
@@ -282,9 +284,10 @@
             {/if}
             <td data-label="Last searched">{#if item.last_search_time}<time datetime={item.last_search_time}>{lastSearchLabel(item)}</time>{:else}{lastSearchLabel(item)}{/if}</td>
             <td data-label="Monitoring">{monitoredLabel(item)}</td>{#if kind === 'cutoff'}<td data-label="Current quality">{cutoffLabel(item)}{#if item.file}<small class="path">File {item.file.id}</small>{/if}</td>{/if}
+            <td data-label="Interactive search"><button type="button" disabled={busy} aria-pressed={interactiveTarget?.target.media_type === item.target.media_type && interactiveTarget?.target.id === item.target.id} onclick={() => { interactiveTarget = { target: item.target, label: rowName(item) }; }}>Interactive search for {rowName(item)}</button></td>
           </tr>
         {:else}
-          <tr><td colspan={domain === 'tv' && kind === 'cutoff' ? 8 : 7}>{loading ? 'Loading…' : `Nothing ${kind === 'missing' ? 'missing' : 'below cutoff'} here.`}</td></tr>
+          <tr><td colspan={domain === 'tv' && kind === 'cutoff' ? 9 : 8}>{loading ? 'Loading…' : `Nothing ${kind === 'missing' ? 'missing' : 'below cutoff'} here.`}</td></tr>
         {/each}
       </tbody>
     </table></div>
@@ -308,6 +311,15 @@
       <button disabled={busy || !currentResults || !selection.size} onclick={() => setMonitored(false)}>Unmonitor selected</button>
     </div>
     {#if monitoring}<p role="status">Saving monitoring…</p>{/if}{#if monitorNotice}<p role="status">{monitorNotice}</p>{/if}{#if monitorError}<p role="alert" class="error">{monitorError}</p>{/if}
+  {/if}
+
+  {#if interactiveTarget}
+    <div class="interactive-panel">
+      <button type="button" onclick={() => { interactiveTarget = null; }}>Close interactive search</button>
+      {#key `${interactiveTarget.target.media_type}:${interactiveTarget.target.id}`}
+        <ReleaseSearchPanel target={interactiveTarget.target} label={interactiveTarget.label} {onsettings} />
+      {/key}
+    </div>
   {/if}
 
   <section class="search" aria-label="Wanted search">

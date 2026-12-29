@@ -134,6 +134,16 @@ export function historySearch(query: HistoryQuery): string {
 // ---- event view-model ----
 
 export type HistoryFact = { label: string; value: string; recorded: boolean };
+export type HistoryMarkFailed = {
+  receipt_id: string;
+  provider_id: string;
+  provider_revision: number;
+  media_type: MediaDomain;
+  target: MediaTarget;
+  command_id: string | null;
+  policy_revision: number | null;
+  title: string;
+};
 export type HistoryEventView = {
   key: string;
   origin: HistoryOrigin;
@@ -145,9 +155,36 @@ export type HistoryEventView = {
   sourceCodeNote: string | null;
   time: string;
   timeLabel: string;
+  customFormatScore: number | null;
+  customFormats: string[];
+  markFailed: HistoryMarkFailed | null;
   facts: HistoryFact[];
   warnings: string[];
 };
+
+export function formatCustomFormatScore(score: number | null): string {
+  if (score === null) return NOT_RECORDED;
+  return score > 0 ? `+${score}` : String(score);
+}
+
+function readCustomFormats(raw: unknown): { score: number | null; formats: string[] } {
+  if (!raw || typeof raw !== 'object') return { score: null, formats: [] };
+  const record = raw as Record<string, unknown>;
+  const score = typeof record.custom_format_score === 'number' && Number.isSafeInteger(record.custom_format_score)
+    ? record.custom_format_score
+    : null;
+  const formats: string[] = [];
+  if (Array.isArray(record.custom_formats)) {
+    for (const item of record.custom_formats) {
+      if (typeof item === 'string' && item.trim()) formats.push(item.trim());
+      else if (typeof item === 'number' && Number.isSafeInteger(item)) formats.push(`Format #${item}`);
+      else if (item && typeof item === 'object' && typeof (item as { name?: unknown }).name === 'string') {
+        formats.push((item as { name: string }).name);
+      }
+    }
+  }
+  return { score, formats };
+}
 
 /** Events hrrdarr records itself, as the filter names them. */
 export const NATIVE_EVENT_LABELS = {
@@ -201,12 +238,29 @@ function describeReceipt(event: NativeReceiptEvent): HistoryFact[] {
 
 export function describeEvent(event: NamedHistoryEvent): HistoryEventView {
   const domain = LIBRARY[event.target.media_type], label = targetLabel(event.target, event.target_name);
-  const receipt = (at: string, timeLabel: string, extra: HistoryFact[] = []): HistoryEventView => ({
+  const { score: customFormatScore, formats: customFormats } = readCustomFormats(event);
+  const mediaDomain: MediaDomain = event.target.media_type === 'episode' ? 'tv' : 'movies';
+  const receipt = (at: string, timeLabel: string, extra: HistoryFact[] = [], markFailed: HistoryMarkFailed | null = null): HistoryEventView => ({
     key: `${event.origin}:${(event as NativeReceiptEvent).receipt_id}:${event.target.id}`, origin: event.origin, originLabel: 'Recorded by hrrdarr', domain, target: label,
     eventLabel: ORIGIN_LABELS[event.origin], sourceEventType: null, sourceCodeNote: null, time: at, timeLabel,
+    customFormatScore, customFormats, markFailed,
     facts: [...extra, ...describeReceipt(event as NativeReceiptEvent)], warnings: [],
   });
-  if (event.origin === 'native_grab') return receipt(event.observed_at, 'Seen in the download client');
+  if (event.origin === 'native_grab') {
+    const canFail: HistoryMarkFailed | null = !event.failed_at && !event.vanished && !event.released
+      ? {
+          receipt_id: event.receipt_id,
+          provider_id: event.client_id,
+          provider_revision: event.client_revision,
+          media_type: mediaDomain,
+          target: event.target,
+          command_id: event.command_id,
+          policy_revision: event.policy_revision,
+          title: event.title,
+        }
+      : null;
+    return receipt(event.observed_at, 'Seen in the download client', [], canFail);
+  }
   if (event.origin === 'native_failure') return event.vanished || event.released
     ? { ...receipt(event.failed_at ?? event.observed_at, 'Given up'), eventLabel: event.released ? 'Unconfirmed download given up' : 'No longer in the client' }
     : receipt(event.failed_at ?? event.observed_at, 'Failed');
@@ -222,6 +276,7 @@ export function describeEvent(event: NamedHistoryEvent): HistoryEventView {
       key: `native:${event.id}`, origin: 'native_import', originLabel: 'Recorded by hrrdarr', domain, target: label,
       eventLabel: 'File imported',
       sourceEventType: null, sourceCodeNote: null, time: event.imported_at, timeLabel: 'Imported',
+      customFormatScore, customFormats, markFailed: null,
       facts: [
         fact('Operation', event.id), ...(event.import_anyway ? [fact('Import anyway', 'You imported this file although the profile refused it')] : []), fact('Historical file', `${fileDomain} file ${event.file.id}`),
         fact('Source path (as recorded)', event.source), fact('Destination path (as recorded)', event.destination),
@@ -238,6 +293,7 @@ export function describeEvent(event: NamedHistoryEvent): HistoryEventView {
       key: `deletion:${event.id}`, origin: 'native_deletion', originLabel: 'Recorded by hrrdarr', domain, target: label,
       eventLabel: event.reason === 'upgrade' ? 'Replaced file moved to recycle bin' : event.recycle_path === null ? 'File deleted' : 'File deleted (moved to recycle bin)',
       sourceEventType: null, sourceCodeNote: null, time: event.deleted_at, timeLabel: 'Removed',
+      customFormatScore, customFormats, markFailed: null,
       facts: [
         fact('Deletion', event.deletion_id), fact('Reason', event.reason === 'manual' ? 'Manual (explicit request)' : event.reason === 'upgrade' ? 'Upgrade (an import replaced this file)' : event.reason),
         fact('Historical file', `${fileDomain} file ${event.file.id}`), fact('Path (as recorded)', event.path),
@@ -253,6 +309,7 @@ export function describeEvent(event: NamedHistoryEvent): HistoryEventView {
     originLabel: `From a ${APPLICATION_LABELS[id.application] ?? id.application} backup`, domain, target: label,
     eventLabel: semantic, sourceEventType: `${event.source_event_type}`, sourceCodeNote: sourceCodeNote(event.source_event_type, event.target),
     time: event.occurred_at, timeLabel: 'Occurred',
+    customFormatScore, customFormats, markFailed: null,
     facts: [
       fact('Source event ID', id.source_id), fact('Snapshot fingerprint', id.fingerprint),
       fact('Source title', event.source_title), fact('Download ID', event.download_id),

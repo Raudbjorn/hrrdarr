@@ -181,10 +181,14 @@
 </section>
 
 {#snippet sizes(leaf: QualityProfileLeafInput)}
+  {@const globalDef = catalog.find(d => d.quality.id === leaf.quality_id)}
+  {@const hasOverride = leaf.min_size != null || leaf.preferred_size != null || leaf.max_size != null}
   <fieldset class="sizes"><legend>{title(leaf.quality_id)} size limits (MB/min, 0–{domain==='tv' ? 1000 : 2000}; blank uses global limits)</legend>
-    <label>Minimum <input aria-label={`${title(leaf.quality_id)} minimum size`} type="number" min="0" max={domain==='tv'?1000:2000} step="any" value={leaf.min_size ?? ''} oninput={e=>leaf.min_size=e.currentTarget.value===''?null:Number(e.currentTarget.value)} /></label>
-    <label>Preferred <input aria-label={`${title(leaf.quality_id)} preferred size`} type="number" min="0" max={domain==='tv'?1000:2000} step="any" value={leaf.preferred_size ?? ''} oninput={e=>leaf.preferred_size=e.currentTarget.value===''?null:Number(e.currentTarget.value)} /></label>
-    <label>Maximum <input aria-label={`${title(leaf.quality_id)} maximum size`} type="number" min="0" max={domain==='tv'?1000:2000} step="any" value={leaf.max_size ?? ''} oninput={e=>leaf.max_size=e.currentTarget.value===''?null:Number(e.currentTarget.value)} /></label>
+    {#if globalDef}<small class="global-sizes">Global defaults: min {globalDef.min_size ?? 'unset'} · preferred {globalDef.preferred_size ?? 'unset'} · max {globalDef.max_size ?? 'unset'} MB/min</small>{/if}
+    <label>Minimum <input aria-label={`${title(leaf.quality_id)} minimum size`} type="number" min="0" max={domain==='tv'?1000:2000} step="any" placeholder={globalDef?.min_size != null ? String(globalDef.min_size) : ''} value={leaf.min_size ?? ''} oninput={e=>{leaf.min_size=e.currentTarget.value===''?null:Number(e.currentTarget.value);dirty=true;}} /></label>
+    <label>Preferred <input aria-label={`${title(leaf.quality_id)} preferred size`} type="number" min="0" max={domain==='tv'?1000:2000} step="any" placeholder={globalDef?.preferred_size != null ? String(globalDef.preferred_size) : ''} value={leaf.preferred_size ?? ''} oninput={e=>{leaf.preferred_size=e.currentTarget.value===''?null:Number(e.currentTarget.value);dirty=true;}} /></label>
+    <label>Maximum <input aria-label={`${title(leaf.quality_id)} maximum size`} type="number" min="0" max={domain==='tv'?1000:2000} step="any" placeholder={globalDef?.max_size != null ? String(globalDef.max_size) : ''} value={leaf.max_size ?? ''} oninput={e=>{leaf.max_size=e.currentTarget.value===''?null:Number(e.currentTarget.value);dirty=true;}} /></label>
+    {#if hasOverride}<button type="button" onclick={()=>{leaf.min_size=null;leaf.preferred_size=null;leaf.max_size=null;dirty=true;}}>Reset {title(leaf.quality_id)} sizes to global</button>{/if}
   </fieldset>
 {/snippet}
 {#snippet move(index: number, child: number | null, quality: number)}

@@ -79,8 +79,22 @@
     collection_name: 'Add the collection name',
     movie_images: 'Movie images',
   };
+  type ArtworkOptionKey = 'series_images' | 'season_images' | 'episode_images' | 'episode_image_thumb' | 'movie_images';
+  const artworkKeys = new Set<keyof ConsumerOptions>(['series_images', 'season_images', 'episode_images', 'episode_image_thumb', 'movie_images']);
   const optionKeys = (value: ConsumerOptions) =>
     (Object.keys(optionLabels) as (keyof ConsumerOptions)[]).filter((key) => value[key] !== undefined);
+  const documentOptionKeys = (value: ConsumerOptions) => optionKeys(value).filter((key) => !artworkKeys.has(key));
+  const artworkOptionKeys = (value: ConsumerOptions) =>
+    optionKeys(value).filter((key): key is ArtworkOptionKey => artworkKeys.has(key));
+  function setAllArtwork(checked: boolean) {
+    if (!saved) return;
+    const patch: Partial<ConsumerOptions> = {};
+    for (const key of artworkOptionKeys(saved.options)) {
+      (patch as Record<string, boolean>)[key] = checked;
+    }
+    options = { ...options, ...patch };
+    changed();
+  }
   const sameOptions = (a: ConsumerOptions, b: ConsumerOptions) =>
     optionKeys(a).length === optionKeys(b).length && optionKeys(a).every((key) => a[key] === b[key]);
   let writers = $state<string[]>([]);
@@ -489,24 +503,43 @@
       <legend>Writer settings</legend>
       <label><input type="checkbox" bind:checked={enabled} onchange={changed}/> Enable writer</label>
       {#if writer==='plex'}<label><input type="checkbox" bind:checked={episodes} onchange={changed}/> Include episode mappings</label>{/if}
-      {#each optionKeys(saved.options) as key (key)}
-        {#if key === 'certification_country'}
-          <label>{optionLabels[key]}
-            <select bind:value={options.certification_country} onchange={changed}>
-              <option value="global">Use library setting</option>
-              {#each Object.entries(certificationCountries) as [code, name]}<option value={code}>{name}</option>{/each}
-            </select>
-          </label>
-        {:else if key === 'movie_metadata_language'}
-          <label>{optionLabels[key]}
-            <select bind:value={options.movie_metadata_language} onchange={changed}>
-              {#each languages as language}<option value={language.value}>{language.label}</option>{/each}
-            </select>
-          </label>
-        {:else}
-          <label><input type="checkbox" checked={options[key]} onchange={event=>{options={...options,[key]:event.currentTarget.checked};changed();}}/> {optionLabels[key]}</label>
-        {/if}
-      {/each}
+      {#if documentOptionKeys(saved.options).length}
+        <fieldset class="option-group" disabled={locked}>
+          <legend>Metadata documents and options</legend>
+          {#each documentOptionKeys(saved.options) as key (key)}
+            {#if key === 'certification_country'}
+              <label>{optionLabels[key]}
+                <select bind:value={options.certification_country} onchange={changed}>
+                  <option value="global">Use library setting</option>
+                  {#each Object.entries(certificationCountries) as [code, name]}<option value={code}>{name}</option>{/each}
+                </select>
+              </label>
+            {:else if key === 'movie_metadata_language'}
+              <label>{optionLabels[key]}
+                <select bind:value={options.movie_metadata_language} onchange={changed}>
+                  {#each languages as language}<option value={language.value}>{language.label}</option>{/each}
+                </select>
+              </label>
+            {:else}
+              <label><input type="checkbox" checked={options[key]} onchange={event=>{options={...options,[key]:event.currentTarget.checked};changed();}}/> {optionLabels[key]}</label>
+            {/if}
+          {/each}
+        </fieldset>
+      {/if}
+      {#if artworkOptionKeys(saved.options).length}
+        <fieldset class="option-group" disabled={locked}>
+          <legend>Artwork and images</legend>
+          {#each artworkOptionKeys(saved.options) as key (key)}
+            <label><input type="checkbox" checked={options[key]} onchange={event=>{options={...options,[key]:event.currentTarget.checked};changed();}}/> {optionLabels[key]}</label>
+          {/each}
+          {#if artworkOptionKeys(saved.options).length > 1}
+            <div class="actions">
+              <button type="button" onclick={()=>setAllArtwork(true)}>Enable all artwork</button>
+              <button type="button" onclick={()=>setAllArtwork(false)}>Disable all artwork</button>
+            </div>
+          {/if}
+        </fieldset>
+      {/if}
       <button disabled={!dirty} onclick={save}>Save metadata settings</button>
     </fieldset>
     {#if saved.enabled&&titles&&roots}

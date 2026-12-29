@@ -2,12 +2,13 @@
   import type { LibraryPatch, MediaDomain, MinimumAvailability, MonitorNewItems, QualityProfilePage, SeriesType } from './api.generated';
   import { listQualityProfiles } from './api';
 
-  let {domain, count, disabled, apply}: {
-    domain: MediaDomain; count: number; disabled: boolean;
+  let {domain, count, otherPagesCount = 0, disabled, apply}: {
+    domain: MediaDomain; count: number; otherPagesCount?: number; disabled: boolean;
     apply: (patch: LibraryPatch) => Promise<void>;
   } = $props();
   let profiles = $state<QualityProfilePage | null>(null);
   let pending = $state(false), error = $state('');
+  let monitored = $state<boolean | ''>('');
   let profile = $state<number | '' | null>('');
   let series = $state<SeriesType | ''>('');
   let future = $state<MonitorNewItems | ''>('');
@@ -34,6 +35,7 @@
 
   const changes = $derived.by(() => {
     const patch: LibraryPatch = {};
+    if (monitored !== '') patch.monitored = monitored;
     if (profile !== '') patch.quality_profile_id = profile;
     if (domain === 'tv') {
       if (series) patch.series_type = series;
@@ -51,8 +53,11 @@
 <details>
   <summary>Edit selected titles</summary>
   <fieldset disabled={disabled || pending}>
-    <legend>{domain === 'tv' ? 'TV series' : 'Movies'} · {count} selected</legend>
-    <p>Only changed fields apply. Changing the selection resets this form.</p>
+    <legend>{domain === 'tv' ? 'TV series' : 'Movies'} · {count} selected{otherPagesCount ? ` (${otherPagesCount} on other pages)` : ''}</legend>
+    <p>Only changed fields apply. Selection persists across library pages; changing the selection resets this form.</p>
+    <label>Monitoring<select bind:value={monitored}>
+      <option value="">Keep current</option><option value={true}>Monitored</option><option value={false}>Unmonitored</option>
+    </select></label>
     {#if domain === 'tv'}
       <label>Series type<select bind:value={series}>
         <option value="">Keep current</option><option value="standard">Standard</option>

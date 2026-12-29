@@ -1,4 +1,4 @@
-import type { ClientControlAction, ClientControlInput, ClientControlResult } from './api.generated';
+import type { ClientControlAction, ClientControlInput, ClientControlResult, CommandStatus, ReleaseTarget, TvFileResource, MovieFileResource, ImportPolicy, ImportPolicyUpdate } from './api.generated';
 import type { UncertainAction, WaitingDownloads } from './api.generated';
 import type { ProviderBatchResult, ProviderBulkResult, ProviderBulkUpdate, ProviderFilter, ProviderSelection } from './api.generated';
 import type { TvSearchGroup, TvSearchGroupInput } from './api.generated';
@@ -434,6 +434,17 @@ export async function lookupLibrary(domain: MediaDomain, term: string, signal?: 
     return {ok: false, error: 'Invalid catalogue response.'};
   return result;
 }
+export type SeriesLookupDetail = {
+  tvdb_id: number;
+  title: string;
+  year: number | null;
+  imdb_id: string | null;
+  seasons: number[];
+};
+export const lookupSeriesDetail = (tvdbId: number, signal?: AbortSignal) =>
+  validId(tvdbId)
+    ? send<SeriesLookupDetail>(`/api/v1/tv/series/lookup/${tvdbId}`, { signal }, undefined, true, 35_000)
+    : invalid<SeriesLookupDetail>();
 export function addLibrary(domain: MediaDomain, id: number, path: string, settings: LibraryPatch = {}, destination: Pick<SeriesLookupAdd,'root_folder_id'|'create_folder'> = {}, member: Pick<MovieLookupAdd,'member_of'|'search_on_add'> = {}) {
   if (!validId(id)) return invalid<LibraryItem>();
   const body: SeriesLookupAdd | MovieLookupAdd = domain === 'tv'
@@ -453,7 +464,11 @@ const SEASON_EPISODES = 500;
 /** The episodes of one season, up to the API's page limit. */
 export const listSeasonEpisodes = (seriesId: number, season: number) => validId(seriesId) ? request<ApiPage<Episode>>(`/api/v1/episodes?series_id=${seriesId}&season=${season}&limit=${SEASON_EPISODES}`, undefined, undefined, true) : invalid<ApiPage<Episode>>();
 export const monitorEpisode = (id: number, monitored: boolean) => validId(id) ? request<Episode>(`/api/v1/episodes/${id}`, {monitored}, 'PUT', true) : invalid<Episode>();
-export const previewManualImport = (body: ManualImportRequest) => validId(body.target.id) ? request<Operation>('/api/v1/imports', body, 'POST', true) : invalid<Operation>();
+export type ExtendedManualImportRequest = ManualImportRequest & {
+  episode_ids?: number[];
+  replace?: boolean;
+};
+export const previewManualImport = (body: ExtendedManualImportRequest) => validId(body.target.id) ? request<Operation>('/api/v1/imports', body, 'POST', true) : invalid<Operation>();
 const validOperation = (id: string) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id);
 export const getImport = (id: string) => validOperation(id) ? request<Operation>(`/api/v1/imports/${id}`, undefined, undefined, true) : Promise.resolve<Result<Operation>>({ok:false,error:'Invalid operation ID.'});
 export const executeImport = (id: string) => validOperation(id) ? request<Operation>(`/api/v1/imports/${id}/execute`, undefined, 'POST', true) : Promise.resolve<Result<Operation>>({ok:false,error:'Invalid operation ID.'});
@@ -751,7 +766,12 @@ export const cancelTvSearchGroup = (id:string) => validOperation(id)
   ? request<TvSearchGroup>(`${tvGroups}/${id}/cancel`,{},'POST',true) : invalid<TvSearchGroup>();
 export const cancelSearchCommand = (id:string) => validOperation(id) ? request<SearchCommand>(`/api/v1/search/commands/${id}/cancel`,{},'POST',true) : invalidProvider<SearchCommand>();
 export const listSearchResults = (id:string,offset=0) => validOperation(id) ? request<ApiPage<SearchResult>>(`/api/v1/search/commands/${id}/results?limit=25&offset=${offset}`,undefined,undefined,true) : invalidProvider<ApiPage<SearchResult>>();
-export const grabSearchResult = (id:string) => validOperation(id) ? request<RssCandidate>(`/api/v1/search/results/${id}/grab`,{},'POST',true) : invalidProvider<RssCandidate>();
+export type SearchGrabInput = {
+  target?: ReleaseTarget;
+  quality_id?: number;
+  languages?: number[];
+};
+export const grabSearchResult = (id:string, input: SearchGrabInput = {}) => validOperation(id) ? request<RssCandidate>(`/api/v1/search/results/${id}/grab`,input,'POST',true) : invalidProvider<RssCandidate>();
 export const deleteSearchCommand = (id:string) => validOperation(id) ? request<void>(`/api/v1/search/commands/${id}`,undefined,'DELETE',true) : invalidProvider<void>();
 
 // Existing-library import wizard: point at a root folder, list its unmapped subfolders, match
@@ -807,8 +827,21 @@ export const createDelayProfile = (domain: MediaDomain, input: import('./api.gen
 export const updateDelayProfile = (domain: MediaDomain, id: number, input: import('./api.generated').DelayProfileWrite) => validId(id) ? request<import('./api.generated').DelayProfileCatalog>(`${delayPath(domain)}/${id}`, input, 'PUT', true) : invalid<import('./api.generated').DelayProfileCatalog>();
 export const deleteDelayProfile = (domain: MediaDomain, id: number, revision: number) => validId(id)&&validId(revision) ? request<import('./api.generated').DelayProfileCatalog>(`${delayPath(domain)}/${id}?revision=${revision}`, undefined, 'DELETE', true) : invalid<import('./api.generated').DelayProfileCatalog>();
 export const reorderDelayProfiles = (domain: MediaDomain, input: import('./api.generated').DelayProfileReorder) => request<import('./api.generated').DelayProfileCatalog>(`${delayPath(domain)}/reorder`, input, 'PUT', true);
-export const getImportPolicy = (domain: MediaDomain) => request<import('./api.generated').ImportPolicy>(`/api/v1/${domain}/import-policy`, undefined, undefined, true);
-export const updateImportPolicy = (domain: MediaDomain, input: import('./api.generated').ImportPolicyUpdate) => request<import('./api.generated').ImportPolicy>(`/api/v1/${domain}/import-policy`, input, 'PUT', true);
+export type FileDateMode = 'none' | 'local_air_date' | 'utc_air_date' | 'cinemas' | 'release';
+export type ExtendedImportPolicy = ImportPolicy & {
+  set_permissions_linux?: boolean;
+  chmod_folder?: string;
+  chown_group?: string | null;
+  file_date?: FileDateMode;
+};
+export type ExtendedImportPolicyUpdate = ImportPolicyUpdate & {
+  set_permissions_linux?: boolean;
+  chmod_folder?: string;
+  chown_group?: string | null;
+  file_date?: FileDateMode;
+};
+export const getImportPolicy = (domain: MediaDomain) => request<ExtendedImportPolicy>(`/api/v1/${domain}/import-policy`, undefined, undefined, true);
+export const updateImportPolicy = (domain: MediaDomain, input: ExtendedImportPolicyUpdate) => request<ExtendedImportPolicy>(`/api/v1/${domain}/import-policy`, input, 'PUT', true);
 
 export const getRevisionPolicy = (domain: MediaDomain) => request<import('./api.generated').RevisionPolicy>(`/api/v1/${domain}/revision-policy`, undefined, undefined, true);
 export const updateRevisionPolicy = (domain: MediaDomain, input: import('./api.generated').RevisionPolicyUpdate) => request<import('./api.generated').RevisionPolicy>(`/api/v1/${domain}/revision-policy`, input, 'PUT', true);
@@ -848,7 +881,7 @@ export async function readDownloadHandling(providerId?: string): Promise<Result<
 }
 
 // Native health is scoped by registry identity, never by a synthetic media ID.
-import type { HealthScope, HealthSnapshot, HealthAdmission, HealthSelectionToken, HealthCommand, HealthTransitions, CommandStatus } from './api.generated';
+import type { HealthScope, HealthSnapshot, HealthAdmission, HealthSelectionToken, HealthCommand, HealthTransitions } from './api.generated';
 const healthScope = (scope:HealthScope) => ['all','tv','movies','system'].includes(scope);
 const healthOffset = (value:number,max:number) => Number.isSafeInteger(value)&&value>=0&&value<=max;
 const invalidHealth = <T>():Promise<Result<T>> => Promise.resolve({ok:false,error:'Invalid health scope, identifier or pagination.'});
@@ -987,19 +1020,23 @@ export async function saveHostPreferences(input: HostWrite): Promise<Result<Host
 }
 
 // File IDs are scoped by domain; owner-qualified readback is required after uncertain writes.
-import type { ExtraFileList, FilePatch, FileResource } from './api.generated';
+import type { ExtraFileList, FilePatch } from './api.generated';
+export type FileScenePatch = FilePatch & { scene_name?: string | null };
+export type MediaFileResource =
+  | (Omit<TvFileResource, 'scene_name'> & { scene_name: string | null })
+  | (Omit<MovieFileResource, 'scene_name'> & { scene_name: string | null });
 import { FILE_PAGE_SIZE, validFileIds, validFileResource, validateFileReadback } from './file-metadata-draft.ts';
 const fileDomain = (domain: MediaDomain) => domain === 'tv' || domain === 'movies';
 const invalidFiles = <T>(error = 'Invalid file request.'): Result<T> => ({ ok: false, error });
-const filePageValid = (value: unknown): value is ApiPage<FileResource> => {
+const filePageValid = (value: unknown): value is ApiPage<MediaFileResource> => {
   if (!value || typeof value !== 'object') return false;
-  const page = value as ApiPage<FileResource>;
+  const page = value as ApiPage<MediaFileResource>;
   return Array.isArray(page.items) && page.items.length <= FILE_PAGE_SIZE && Number.isSafeInteger(page.total) && page.total >= 0 && page.limit === FILE_PAGE_SIZE && Number.isSafeInteger(page.offset) && page.offset >= 0 && page.offset <= 4294967295 && page.items.length === Math.min(FILE_PAGE_SIZE, Math.max(0, page.total - page.offset));
 };
-export async function listMediaFiles(domain: MediaDomain, ownerId: number, offset = 0): Promise<Result<ApiPage<FileResource>>> {
+export async function listMediaFiles(domain: MediaDomain, ownerId: number, offset = 0): Promise<Result<ApiPage<MediaFileResource>>> {
   if (!fileDomain(domain) || !validId(ownerId) || !Number.isInteger(offset) || offset < 0 || offset > 4294967295) return invalidFiles();
   const query = new URLSearchParams({ [domain === 'tv' ? 'series_id' : 'movie_ids']: String(ownerId), limit: String(FILE_PAGE_SIZE), offset: String(offset) });
-  const result = await request<ApiPage<FileResource>>(`/api/v1/${domain}/files?${query}`, undefined, undefined, true);
+  const result = await request<ApiPage<MediaFileResource>>(`/api/v1/${domain}/files?${query}`, undefined, undefined, true);
   if (!result.ok) return result;
   if (!filePageValid(result.data) || result.data.offset !== offset) return invalidFiles('Invalid file page response.');
   if (result.data.items.length) {
@@ -1025,34 +1062,60 @@ export async function listExtraFiles(domain: MediaDomain, ownerId: number, fileI
   }
   return result;
 }
-export async function getMediaFile(domain: MediaDomain, fileId: number): Promise<Result<FileResource>> {
+export async function getMediaFile(domain: MediaDomain, fileId: number): Promise<Result<MediaFileResource>> {
   if (!fileDomain(domain) || !validId(fileId)) return invalidFiles();
-  const result = await request<FileResource>(`/api/v1/${domain}/files/${fileId}`, undefined, undefined, true);
+  const result = await request<MediaFileResource>(`/api/v1/${domain}/files/${fileId}`, undefined, undefined, true);
   return !result.ok || (validFileResource(domain, result.data) && result.data.id === fileId) ? result : invalidFiles('Invalid file detail response.');
 }
-export async function updateMediaFile(domain: MediaDomain, fileId: number, patch: FilePatch): Promise<Result<FileResource>> {
+export async function updateMediaFile(domain: MediaDomain, fileId: number, patch: FileScenePatch): Promise<Result<MediaFileResource>> {
   if (!fileDomain(domain) || !validId(fileId) || !patch || !Object.keys(patch).length) return invalidFiles();
-  const result = await request<FileResource>(`/api/v1/${domain}/files/${fileId}`, patch, 'PUT', true);
+  const result = await request<MediaFileResource>(`/api/v1/${domain}/files/${fileId}`, patch, 'PUT', true);
   return !result.ok || (validFileResource(domain, result.data) && result.data.id === fileId) ? result : invalidFiles('Invalid file update response; read back before another write.');
 }
-export async function editMediaFiles(domain: MediaDomain, fileIds: number[], patch: FilePatch): Promise<Result<FileResource[]>> {
+export async function editMediaFiles(domain: MediaDomain, fileIds: number[], patch: FileScenePatch): Promise<Result<MediaFileResource[]>> {
   if (!fileDomain(domain) || !validFileIds(fileIds) || !patch || !Object.keys(patch).length) return invalidFiles();
   const ids = [...fileIds];
-  const result = await request<FileResource[]>(`/api/v1/${domain}/files/editor`, { ...patch, file_ids: ids }, 'PUT', true);
+  const result = await request<MediaFileResource[]>(`/api/v1/${domain}/files/editor`, { ...patch, file_ids: ids }, 'PUT', true);
   if (!result.ok) return result;
   if (!Array.isArray(result.data) || result.data.length !== ids.length || new Set(result.data.map(file => file?.id)).size !== ids.length || result.data.some(file => !validFileResource(domain, file) || !ids.includes(file.id))) return invalidFiles('Invalid file editor response; read back every attempted file before another write.');
   return result;
 }
-export async function readMediaFiles(domain: MediaDomain, ownerId: number, fileIds: number[]): Promise<Result<FileResource[]>> {
+export async function readMediaFiles(domain: MediaDomain, ownerId: number, fileIds: number[]): Promise<Result<MediaFileResource[]>> {
   if (!fileDomain(domain) || !validId(ownerId) || !validFileIds(fileIds)) return invalidFiles();
   // Snapshot the selection before awaiting; callers may change their local selection.
   const ids = [...fileIds];
   const query = new URLSearchParams({ file_ids: ids.join(','), limit: String(FILE_PAGE_SIZE), offset: '0' });
-  const result = await request<ApiPage<FileResource>>(`/api/v1/${domain}/files?${query}`, undefined, undefined, true);
+  const result = await request<ApiPage<MediaFileResource>>(`/api/v1/${domain}/files?${query}`, undefined, undefined, true);
   if (!result.ok) return result;
   if (!filePageValid(result.data) || result.data.offset !== 0 || result.data.total !== ids.length) return invalidFiles('Readback did not return the complete attempted selection.');
   return validateFileReadback(domain, ownerId, ids, result.data.items);
 }
+
+export type SeriesFileDeleteCommandInput = {
+  series_id: number;
+  priority?: CommandPriority;
+};
+export type SeriesFileDeleteCommand = {
+  id: string;
+  series_id: number;
+  priority: CommandPriority;
+  status: CommandStatus;
+  attempts: number;
+  next_attempt_at: number;
+  created_at: number;
+  started_at: number | null;
+  completed_at: number | null;
+  error_code: string | null;
+  files_deleted: number;
+};
+export const createSeriesFileDeleteCommand = (input: SeriesFileDeleteCommandInput) =>
+  validId(input.series_id)
+    ? request<SeriesFileDeleteCommand>('/api/v1/tv/series-file-delete-commands', input, 'POST', true)
+    : Promise.resolve(invalidFiles<SeriesFileDeleteCommand>('Invalid series ID.'));
+export const getSeriesFileDeleteCommand = (id: string) =>
+  validOperation(id)
+    ? request<SeriesFileDeleteCommand>(`/api/v1/tv/series-file-delete-commands/${id}`, undefined, undefined, true)
+    : Promise.resolve(invalidFiles<SeriesFileDeleteCommand>('Invalid command ID.'));
 
 // Recycle bin settings, explicit file deletion and CleanUpRecycleBin. Deletion always carries the
 // mode the user confirmed; the server refuses it when current settings disagree.

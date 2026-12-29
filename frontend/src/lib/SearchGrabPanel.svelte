@@ -8,10 +8,11 @@
 <script lang="ts">
   import { onMount, type Snippet } from 'svelte';
   import RankedReleases from './RankedReleases.svelte';
+  import GrabOverrideForm from './GrabOverrideForm.svelte';
   import {interactiveIndexers} from './interactive-indexers';
   import {clientAttemptLabel,eligibleDownloadClient,indexerScope,isIndexer} from './provider-draft';
   import type { ApiPage, EvaluatedRelease, MediaTarget, Provider, SearchCommand, SearchMode, SearchResult } from './api.generated';
-  import { getProvider, listProviders, listSearchCommands, getSearchCommand, deleteSearchCommand, createSearchCommand, cancelSearchCommand, listSearchResults, grabSearchResult } from './api';
+  import { getProvider, listProviders, listSearchCommands, getSearchCommand, deleteSearchCommand, createSearchCommand, cancelSearchCommand, listSearchResults, grabSearchResult, type SearchGrabInput } from './api';
   import { hashFor, receiptHash } from './routes';
   import { isActiveSearch as active } from './search-activity';
   import { providerLabel } from './target-label';
@@ -21,6 +22,7 @@
   let providers:ApiPage<Provider>|null=$state(null), indexer:Provider|null=$state(null), client:Provider|null=$state(null);
   let indexerId=$state(''), clientId=$state(''), providerBusy=$state(false), providerError=$state('');
   let commands:ApiPage<SearchCommand>|null=$state(null), selected:SearchCommand|null=$state(null), results:(SearchResult & {indexer:string,command:SearchCommand})[]|null=$state(null);
+  let overrideResultId=$state<string|null>(null);
   let batch=$state<string[]>([]), batchStatus=$state<string[]>([]), batchActive=$state(false);
   const all=$derived(indexerId==='all');
   let commandOffset=$state(0), reading=$state(false), saving=$state(false), uncertain=$state(false);
@@ -161,14 +163,14 @@
     if(!uncertain&&batch.length)await read();
     else poll();
   }
-  async function act(action:'grab'|'cancel'|'delete',id:string,owner=selected){
+  async function act(action:'grab'|'cancel'|'delete',id:string,owner=selected,grabOverride?:SearchGrabInput){
     if(!owner||reading||saving||uncertain||pending)return;
     if(action==='delete'&&!confirm('Remove this search history and its unused offers?'))return;
-    selected=owner;batch=[];batchStatus=[];results=null;
+    selected=owner;batch=[];batchStatus=[];results=null;overrideResultId=null;
     saving=true;clearTimeout(timer);error='';notice='';
     const write={id:selected.id,input:null,writing:true};
     unresolved.set(key,write);
-    const response=action==='grab'?await grabSearchResult(id):action==='delete'?await deleteSearchCommand(id):await cancelSearchCommand(id);
+    const response=action==='grab'?await grabSearchResult(id,grabOverride):action==='delete'?await deleteSearchCommand(id):await cancelSearchCommand(id);
     write.writing=false;if(!alive)return;saving=false;
     if(response.ok){
       unresolved.delete(key);
@@ -240,7 +242,24 @@
       <RankedReleases items={results}>{#snippet children(result)}
       {@render releaseSummary(result,result.indexer)}
       {#if result.selected_candidate_id}<p>Selected for download.</p>{:else}<p>Offer expires {formatSeconds(result.expires_at)}.</p>{/if}
-      {#if result.command.mode==='interactive'&&result.command.status==='succeeded'&&result.decision.disposition==='accept'}<button disabled={reading||saving||uncertain||pending!==null||result.command.selected_candidate_id!==null||result.expires_at*1000<=Date.now()} onclick={()=>act('grab',result.id,result.command)}>Download {result.metadata.title??'release'}</button>{/if}
+      {#if result.command.mode==='interactive'&&result.command.status==='succeeded'}
+        {@const grabDisabled = reading||saving||uncertain||pending!==null||result.command.selected_candidate_id!==null||result.expires_at*1000<=Date.now()}
+        <div class="actions">
+          {#if result.decision.disposition==='accept'}
+            <button disabled={grabDisabled} onclick={()=>act('grab',result.id,result.command)}>Download {result.metadata.title??'release'}</button>
+          {/if}
+          {#if !result.selected_candidate_id}
+            <button type="button" disabled={grabDisabled} aria-expanded={overrideResultId===result.id} onclick={()=>{overrideResultId=overrideResultId===result.id?null:result.id;}}>
+              {overrideResultId===result.id?'Hide override':'Override match'} for {result.metadata.title??'release'}
+            </button>
+          {/if}
+        </div>
+        {#if overrideResultId===result.id && !grabDisabled}
+          <GrabOverrideForm {domain} defaultTarget={target} matchedTarget={result.decision.target} disabled={grabDisabled}
+            onsubmit={overrideInput=>act('grab',result.id,result.command,overrideInput)}
+            oncancel={()=>{overrideResultId=null;}} />
+        {/if}
+      {/if}
       {/snippet}</RankedReleases>
       {#if !results.length}<p>{!batchActive&&selected.fetch_complete?selected.fetched===0?'No releases found.':'No retained offers. Unselected offers expire after 30 minutes.':'Results appear after the complete search finishes.'}</p>{/if}
     {/if}

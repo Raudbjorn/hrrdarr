@@ -72,12 +72,13 @@ const fault = (key, behaviour) => { if (!queued.has(key)) queued.set(key, []); q
 const takeFault = (key) => sticky.get(key) ?? queued.get(key)?.shift();
 const writeCount = (prefix) => writes.filter((w) => w.startsWith(prefix)).length;
 
-const urlField = { name: 'url', label: 'URL', kind: 'url', required: true, secret: false, help: '', default: null, options: [], min: null, max: null, max_length: 2048 };
-const secretField = (name, label) => ({ name, label, kind: 'text', required: false, secret: true, help: '', default: null, options: [], min: null, max: null, max_length: 1024 });
+const urlField = { name: 'url', label: 'URL', kind: 'url', required: true, secret: false, help: '', default: null, options: [], option_labels: {}, discontinued_options: [], min: null, max: null, max_length: 2048 };
+const presetField = { name: 'preset', label: 'Source', kind: 'select', required: false, secret: false, help: '', default: 'custom', options: ['custom'], option_labels: { custom: 'Custom RSS URL' }, discontinued_options: [], min: null, max: null, max_length: null };
+const secretField = (name, label) => ({ name, label, kind: 'text', required: false, secret: true, help: '', default: null, options: [], option_labels: {}, discontinued_options: [], min: null, max: null, max_length: 1024 });
 const NOTIF_SCHEMA = { items: [{ implementation: 'webhook', label: 'Webhook', description: 'HTTP webhook', kind: 'structured', domains: ['tv', 'movies'], tv_events: ['grab', 'import'], movie_events: ['grab', 'import'],
   fields: [urlField, secretField('password', 'Password')] }] };
-const LIST_SCHEMA = { items: [{ implementation: 'rss', label: 'RSS list', description: 'Generic RSS list', domains: ['tv', 'movies'], default_interval_minutes: 360, min_interval_minutes: 60,
-  fields: [urlField, secretField('bearer_token', 'Bearer token')] }] };
+const LIST_SCHEMA = { items: [{ implementation: 'rss', label: 'RSS list', description: 'Generic RSS list', domains: ['tv', 'movies'], default_interval_minutes: 360, min_interval_minutes: 60, domain_min_interval_minutes: [], authorization: null, discontinued: null,
+  fields: [presetField, urlField, secretField('bearer_token', 'Bearer token')] }] };
 
 const json = (route, body, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
 async function serveRead(route, key, produce) {

@@ -227,3 +227,49 @@ test('manual quality and language choices survive receipt recovery without shari
   assert.equal(decoded.entries[0].request.quality_id,4);
   bad(state.decodeManualImportReceipt(JSON.stringify(receipt([{...e,request:{...e.request,languages:[1,1]}}]))));
 });
+
+test('multi-episode episode_ids and replacement opt-in validate bounds and detect overlapping episodes', () => {
+  const multi = ok(state.createManualImportEntry(id(1), {
+    target: { media_type: 'episode', id: 10 },
+    episode_ids: [10, 11, 12],
+    replace: true,
+    source: '/in/show.s01e10-e12.mkv',
+    destination: '/lib/show.s01e10-e12.mkv',
+    mode: 'copy',
+  }, 'Show S01E10', { domain: 'tv', id: 1 }));
+  assert.deepEqual(multi.request.episode_ids, [10, 11, 12]);
+  assert.equal(multi.request.replace, true);
+  const decoded = ok(state.decodeManualImportReceipt(ok(state.encodeManualImportReceipt(receipt([multi])))));
+  assert.deepEqual(decoded.entries[0].request.episode_ids, [10, 11, 12]);
+  assert.equal(decoded.entries[0].request.replace, true);
+  // Overlapping episode 11 across two selected imports must be rejected.
+  const overlap = ok(state.createManualImportEntry(id(2), {
+    target: { media_type: 'episode', id: 11 },
+    source: '/in/show.s01e11.mkv',
+    destination: '/lib/show.s01e11.mkv',
+    mode: 'copy',
+  }, 'Show S01E11', { domain: 'tv', id: 1 }));
+  bad(state.validateManualImportSelection([multi, overlap]));
+  // Movie cannot carry episode_ids; episode_ids must include target.id and have no duplicates.
+  bad(state.createManualImportEntry(id(3), {
+    target: { media_type: 'movie', id: 5 },
+    episode_ids: [5],
+    source: '/in/m.mkv',
+    destination: '/lib/m.mkv',
+    mode: 'copy',
+  }, 'Movie', { domain: 'movies', id: 5 }));
+  bad(state.createManualImportEntry(id(4), {
+    target: { media_type: 'episode', id: 10 },
+    episode_ids: [11, 12],
+    source: '/in/a.mkv',
+    destination: '/lib/a.mkv',
+    mode: 'copy',
+  }, 'Missing anchor', { domain: 'tv', id: 1 }));
+  bad(state.createManualImportEntry(id(5), {
+    target: { media_type: 'episode', id: 10 },
+    episode_ids: [10, 10],
+    source: '/in/a.mkv',
+    destination: '/lib/a.mkv',
+    mode: 'copy',
+  }, 'Dup episode', { domain: 'tv', id: 1 }));
+});

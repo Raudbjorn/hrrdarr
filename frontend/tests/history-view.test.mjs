@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {buildHistoryQuery,emptyHistoryForm,describeEvent,describeHistoryPage,describeHistoryFailure,pageNavigation,NOT_RECORDED,HISTORY_NOTES} from '../src/lib/history-view.ts';
+import {buildHistoryQuery,emptyHistoryForm,describeEvent,describeHistoryPage,describeHistoryFailure,formatCustomFormatScore,pageNavigation,NOT_RECORDED,HISTORY_NOTES} from '../src/lib/history-view.ts';
 import {getHistory} from '../src/lib/api.ts';
 import {showTimesIn} from '../src/lib/instant.ts';
 
@@ -154,4 +154,16 @@ test('getHistory sends a GET with encoded plus and surfaces envelope codes',asyn
     assert.equal(r.ok,false);assert.equal(r.code,'history_timeout');assert.equal(r.status,503);
     await getHistory();assert.equal(calls[1].path,'/api/v1/history');
   }finally{globalThis.fetch=old;}
+});
+test('history view extracts custom format scores and native_grab mark-failed context',()=>{
+  assert.equal(formatCustomFormatScore(null),NOT_RECORDED);
+  assert.equal(formatCustomFormatScore(0),'0');
+  assert.equal(formatCustomFormatScore(45),'+45');
+  assert.equal(formatCustomFormatScore(-10),'-10');
+  const grab=describeEvent(receipt({command_id:'cmd-1',policy_revision:3,custom_format_score:45,custom_formats:['WEB-DL',{id:2,name:'x265'}]}));
+  assert.equal(grab.customFormatScore,45);
+  assert.deepEqual(grab.customFormats,['WEB-DL','x265']);
+  assert.deepEqual(grab.markFailed,{receipt_id:'r1',provider_id:'c1',provider_revision:1,media_type:'tv',target:{media_type:'episode',id:5},command_id:'cmd-1',policy_revision:3,title:'Harbor.S01E05'});
+  const failed=describeEvent(receipt({origin:'native_failure',failed_at:'2026-01-02T04:00:00Z'}));
+  assert.equal(failed.markFailed,null);
 });

@@ -1,17 +1,20 @@
 <script lang="ts">
+  import { confirmation } from './confirmation';
   import { formatInstant } from './instant';
   import {onMount} from 'svelte';
   import { onReconnect } from './connection';
-  import {getHistory,getLibrary,listLanguages,listQualityDefinitions,listSeasonEpisodes,selectedSeriesSeasons} from './api';
+  import {failurePolicy,getHistory,getLibrary,listLanguages,listQualityDefinitions,listSeasonEpisodes,markQueueFailed,selectedSeriesSeasons} from './api';
   import TitlePicker from './TitlePicker.svelte';
   import {episodeCode} from './wanted-view';
   import SavedViews from './SavedViews.svelte';
   import type {Episode,HistoryOrigin,HistoryQuery,LibraryItem,MediaDomain,SourceHistoryEventType} from './api.generated';
-  import {buildHistoryQuery,describeHistoryFailure,describeHistoryPage,emptyHistoryForm,savedHistoryView,NATIVE_EVENT_LABELS,ORIGIN_LABELS,SOURCE_EVENT_LABELS,type HistoryForm,HISTORY_DEFAULT_LIMIT,HISTORY_MAX_OFFSET,HISTORY_NOTES,type HistoryErrorView,type HistoryPageView} from './history-view';
+  import {buildHistoryQuery,describeHistoryFailure,describeHistoryPage,emptyHistoryForm,formatCustomFormatScore,savedHistoryView,NATIVE_EVENT_LABELS,ORIGIN_LABELS,SOURCE_EVENT_LABELS,type HistoryForm,HISTORY_DEFAULT_LIMIT,HISTORY_MAX_OFFSET,HISTORY_NOTES,type HistoryErrorView,type HistoryEventView,type HistoryMarkFailed,type HistoryPageView} from './history-view';
   let form=$state(emptyHistoryForm()),formErrors=$state<string[]>([]);
   let applied=$state<HistoryQuery|null>(null),page=$state<HistoryPageView|null>(null),failure=$state<HistoryErrorView|null>(null),loading=$state(false);
   let alive=true,epoch=0,attempted:HistoryQuery={limit:HISTORY_DEFAULT_LIMIT,offset:0};
   let eventType=$state(''), quality=$state(''), languages=$state('');
+  let markCandidate=$state<{event:HistoryEventView;ctx:HistoryMarkFailed;policyRevision:number|null;summary:string;opener:HTMLButtonElement}|null>(null);
+  let marking=$state(false), markNotice=$state(''), markError=$state('');
   const events=$derived(page?.events ?? []);
   const types=$derived([...new Set(events.map(event=>event.eventLabel))].sort());
   const visible=$derived(events.filter(event=>{
@@ -85,6 +88,46 @@
     return()=>{current=false;};
   });
   function clearPageFilters(){eventType=quality=languages='';}
+  async function requestMarkFailed(event:HistoryEventView, opener:HTMLButtonElement){
+    const ctx=event.markFailed;
+    if(!ctx||!ctx.command_id||marking||loading)return;
+    marking=true;markError='';markNotice='';
+    const policy=await failurePolicy(ctx.provider_id,ctx.media_type);
+    if(!alive)return;
+    marking=false;
+    if(!policy.ok){markError=`Could not check failure policy before marking failed: ${policy.error}`;return;}
+    if(policy.data.provider_revision!==ctx.provider_revision){
+      markError='The download client settings changed since this grab. Refresh Queue or History before marking failed.';
+      return;
+    }
+    const actions=[
+      policy.data.blocklist?'Block this title.':'Block only this release from its indexer.',
+      policy.data.retry?'Request an automatic replacement search.':'Do not search automatically.',
+    ];
+    markCandidate={event,ctx,policyRevision:policy.data.revision,summary:actions.join(' '),opener};
+  }
+  async function confirmMarkFailed(){
+    const pending=markCandidate;
+    const commandId=pending?.ctx.command_id;
+    if(!pending||!commandId||marking)return;
+    marking=true;markError='';markNotice='';
+    const {ctx,policyRevision}=pending;
+    const result=await markQueueFailed({
+      receipt_id:ctx.receipt_id,
+      provider_id:ctx.provider_id,
+      provider_revision:ctx.provider_revision,
+      media_type:ctx.media_type,
+      target:ctx.target,
+      command_id:commandId,
+      policy_revision:policyRevision,
+      confirm:true,
+    });
+    if(!alive)return;
+    marking=false;markCandidate=null;
+    if(!result.ok){markError=`Could not mark "${ctx.title}" as failed: ${result.error}`;return;}
+    markNotice=`Marked "${ctx.title}" as failed. Client job and files remain in place.`;
+    void run(applied??attempted);
+  }
   async function run(query:HistoryQuery){
     const version=++epoch;
     attempted=query;
@@ -178,12 +221,65 @@
         <button onclick={clearPageFilters}>Clear page filters</button>
       </fieldset>
       <p role="status">{visible.length} of {events.length} events on this page match.</p>
+      {#if markNotice}<p role="status">{markNotice}</p>{/if}
+      {#if markError}<p role="alert">{markError}</p>{/if}
+      {#if markCandidate}
+        <div class="confirm" role="alertdialog" aria-labelledby="history-mark-failed-title" aria-describedby="history-mark-failed-detail" tabindex="-1"
+          {@attach confirmation(()=>{if(!marking)markCandidate=null;},markCandidate.opener)}>
+          <h3 id="history-mark-failed-title">Mark {markCandidate.ctx.title} as failed?</h3>
+          <p id="history-mark-failed-detail">This prevents import from this receipt and cannot be undone. {markCandidate.summary} Client job and files remain in place.</p>
+          <div class="actions">
+            <button type="button" class="danger" disabled={marking} onclick={confirmMarkFailed}>Confirm mark as failed</button>
+            <button type="button" disabled={marking} onclick={()=>{markCandidate=null;}}>Cancel</button>
+          </div>
+        </div>
+      {/if}
+      <div class="table-scroll">
+        <table class="history-summary" aria-label="History summary">
+          <thead>
+            <tr>
+              <th scope="col">Event</th>
+              <th scope="col">Target</th>
+              <th scope="col">Custom format score</th>
+              <th scope="col">Time</th>
+              <th scope="col">Actions</th>
+            </tr>
+          </thead>
+          <tbody>
+            {#each visible as event (event.key)}
+              <tr>
+                <td>{event.eventLabel} <small>({event.domain})</small></td>
+                <td>{event.target}</td>
+                <td>
+                  {#if event.customFormatScore!==null}
+                    <span class="cf-score">{formatCustomFormatScore(event.customFormatScore)}</span>
+                  {:else}
+                    <em>{formatCustomFormatScore(null)}</em>
+                  {/if}
+                  {#if event.customFormats.length}
+                    <span class="cf-list">{event.customFormats.join(', ')}</span>
+                  {/if}
+                </td>
+                <td><time datetime={event.time}>{formatInstant(event.time)}</time></td>
+                <td>
+                  {#if event.markFailed && event.markFailed.command_id}
+                    <button type="button" class="danger" disabled={loading||marking||!!markCandidate} onclick={e=>requestMarkFailed(event,e.currentTarget)}>Mark as failed</button>
+                  {:else}
+                    —
+                  {/if}
+                </td>
+              </tr>
+            {/each}
+          </tbody>
+        </table>
+      </div>
       <ol class="history-list" aria-label="History events">
         {#each visible as event (event.key)}
           <li>
             <h2>{event.eventLabel}: {event.target} <small>({event.domain})</small></h2>
             <p>{event.originLabel}</p>
             <p>{event.timeLabel}: <time datetime={event.time}>{formatInstant(event.time)}</time></p>
+            <p>Custom format score: {#if event.customFormatScore!==null}<code>{formatCustomFormatScore(event.customFormatScore)}</code>{#if event.customFormats.length}{' '}({event.customFormats.join(', ')}){/if}{:else}<em>{formatCustomFormatScore(null)}</em>{/if}</p>
             {#if event.sourceEventType!==null}<p>Original source event type: <code>{event.sourceEventType}</code>{#if event.sourceCodeNote} — {event.sourceCodeNote}{/if}</p>{/if}
             {#each event.warnings as warning (warning)}<p role="alert">{warning}</p>{/each}
             <dl>{#each event.facts as item (item.label)}<dt>{item.label}</dt><dd>{#if item.recorded}<code>{item.value}</code>{:else}<em>{item.value}</em>{/if}</dd>{/each}</dl>
@@ -209,4 +305,11 @@
   fieldset input,fieldset select{min-width:0;width:100%}
   .history{overflow-wrap:anywhere}
   summary{cursor:pointer;font-weight:600;padding:.5rem 0}
+  .table-scroll{overflow-x:auto;margin:.75rem 0}
+  .history-summary{width:100%;border-collapse:collapse;text-align:left}
+  .history-summary th,.history-summary td{padding:.5rem;border-bottom:1px solid #cbd5de;vertical-align:top}
+  .cf-score{font-weight:600;font-variant-numeric:tabular-nums}
+  .cf-list{display:block;font-size:.85rem;color:var(--muted,#4b6173)}
+  .confirm{border:2px solid #a12637;padding:1rem;margin:.75rem 0;background:#fff7f8}
+  .danger{color:var(--danger,#a12637)}
 </style>
