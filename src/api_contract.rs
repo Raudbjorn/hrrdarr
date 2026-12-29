@@ -74,6 +74,7 @@ pub fn render() -> String {
     registry.visit::<crate::revision_policy::Update>();
     registry.visit::<crate::import_policy::Policy>();
     registry.visit::<crate::import_policy::Update>();
+    registry.visit::<crate::import_policy::PolicyUpdate>();
     registry.visit::<crate::recycle_bin::Settings>();
     registry.visit::<crate::recycle_bin::Update>();
     registry.visit::<crate::recycle_bin::deletion::DeleteInput>();
@@ -156,6 +157,9 @@ pub fn render() -> String {
         crate::commands::search::SearchCommandQuery,
         crate::api::ApiPage<crate::commands::search::SearchCommand>,
         crate::api::ApiPage<crate::commands::search::SearchResult>,
+        crate::search::InteractiveGrabOverride,
+        crate::commands::series_file_delete::CommandInput,
+        crate::commands::series_file_delete::CommandResponse,
         crate::commands::failures::DownloadFailurePolicy,
         crate::commands::failures::MarkFailedInput,
         crate::commands::failures::FailureRecoveryInput,

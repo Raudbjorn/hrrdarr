@@ -5371,10 +5371,10 @@ BEGIN SELECT RAISE(ABORT,'invalid rqbit root owner'); END;
 CREATE TRIGGER rqbit_roots_replace BEFORE UPDATE ON rqbit_roots
 BEGIN SELECT RAISE(ABORT,'replace rqbit root instead'); END;
 CREATE TRIGGER rqbit_scope_insert BEFORE INSERT ON provider_scopes
-WHEN NEW.implementation='rqbit' AND (NEW.category IN ('.','..') OR NEW.recent_priority IS NOT 0 OR NEW.older_priority IS NOT 0 OR NEW.initial_state IS NOT 'started' OR NOT EXISTS(SELECT 1 FROM rqbit_roots WHERE provider_id=NEW.provider_id))
+WHEN NEW.implementation='rqbit' AND (NEW.category IN ('.','..') OR NEW.recent_priority NOT IN (0,1) OR NEW.older_priority NOT IN (0,1) OR NEW.initial_state NOT IN ('started','stopped') OR NOT EXISTS(SELECT 1 FROM rqbit_roots WHERE provider_id=NEW.provider_id))
 BEGIN SELECT RAISE(ABORT,'invalid rqbit scope'); END;
 CREATE TRIGGER rqbit_scope_update BEFORE UPDATE ON provider_scopes
-WHEN NEW.implementation='rqbit' AND (NEW.category IN ('.','..') OR NEW.recent_priority IS NOT 0 OR NEW.older_priority IS NOT 0 OR NEW.initial_state IS NOT 'started' OR NOT EXISTS(SELECT 1 FROM rqbit_roots WHERE provider_id=NEW.provider_id))
+WHEN NEW.implementation='rqbit' AND (NEW.category IN ('.','..') OR NEW.recent_priority NOT IN (0,1) OR NEW.older_priority NOT IN (0,1) OR NEW.initial_state NOT IN ('started','stopped') OR NOT EXISTS(SELECT 1 FROM rqbit_roots WHERE provider_id=NEW.provider_id))
 BEGIN SELECT RAISE(ABORT,'invalid rqbit scope'); END;
 CREATE TRIGGER rss_add_dispatch_admit BEFORE INSERT ON rss_add_dispatches
 WHEN NOT EXISTS(SELECT 1 FROM rss_candidates c WHERE c.id=NEW.candidate_id AND c.status='submitting' AND c.client_id=NEW.client_id AND c.client_revision=NEW.client_revision)

@@ -809,4 +809,8 @@ pub(super) const MIGRATIONS: &[(&str, &str)] = &[
         "readiness_schema",
         include_str!("../../migrations/0255_readiness_schema.sql"),
     ),
+    (
+        "rqbit_scope_options",
+        include_str!("../../migrations/0256_rqbit_scope_options.sql"),
+    ),
 ];

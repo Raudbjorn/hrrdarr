@@ -648,3 +648,148 @@ async fn initial_pause_and_priority_options_wire_cleanly_in_both_domains() {
     );
     server.abort();
 }
+
+#[tokio::test]
+async fn rqbit_provider_api_persists_initial_pause_and_priority_options() {
+    use super::rqbit_rpc::serve;
+    use hrrdarr::{db::Database, providers};
+    use std::{sync::Arc, time::Duration};
+
+    let scratch = Scratch::new();
+    let db = Arc::new(Database::open_local(scratch.0.join("db")).await.unwrap());
+    let (base, _server) = serve(providers::router(db.clone(), None)).await;
+    let http = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(6))
+        .build()
+        .unwrap();
+
+    let create_body = json!({
+        "name": "RQBit Options",
+        "enabled": true,
+        "priority": 1,
+        "settings": {
+            "implementation": "rqbit",
+            "endpoint": "http://127.0.0.1:3030",
+            "download_root": "/remote",
+            "tv": {
+                "category": "series",
+                "add_paused": true,
+                "recent_priority": "first",
+                "older_priority": "last"
+            },
+            "movies": {
+                "category": "films",
+                "add_paused": false,
+                "recent_priority": "last",
+                "older_priority": "first"
+            }
+        }
+    });
+    let resp = http
+        .post(format!("{base}/api/v1/providers"))
+        .header("content-type", "application/json")
+        .body(create_body.to_string())
+        .send()
+        .await
+        .unwrap();
+    let status = resp.status().as_u16();
+    let created: Value = serde_json::from_str(&resp.text().await.unwrap()).unwrap();
+    assert_eq!(status, 201, "{created}");
+    assert_eq!(created["settings"]["tv"]["add_paused"], true);
+    assert_eq!(created["settings"]["tv"]["recent_priority"], "first");
+    assert_eq!(created["settings"]["tv"]["older_priority"], "last");
+    assert_eq!(created["settings"]["movies"]["add_paused"], false);
+    assert_eq!(created["settings"]["movies"]["recent_priority"], "last");
+    assert_eq!(created["settings"]["movies"]["older_priority"], "first");
+
+    let provider_id = created["id"].as_str().unwrap().to_owned();
+    let conn = db.connect().await.unwrap();
+    let mut rows = conn
+        .query(
+            "SELECT media_type, initial_state, recent_priority, older_priority
+             FROM provider_scopes WHERE provider_id=? ORDER BY media_type",
+            [provider_id.as_str()],
+        )
+        .await
+        .unwrap();
+    let mut persisted = Vec::new();
+    while let Some(row) = rows.next().await.unwrap() {
+        persisted.push((
+            row.get::<String>(0).unwrap(),
+            row.get::<String>(1).unwrap(),
+            row.get::<i64>(2).unwrap(),
+            row.get::<i64>(3).unwrap(),
+        ));
+    }
+    assert_eq!(
+        persisted,
+        vec![
+            ("movies".into(), "started".into(), 0, 1),
+            ("tv".into(), "stopped".into(), 1, 0),
+        ]
+    );
+
+    // Exercise rqbit_scope_update via PUT /api/v1/providers/{id}.
+    let update_body = json!({
+        "revision": created["revision"],
+        "name": "RQBit Options",
+        "enabled": true,
+        "priority": 1,
+        "settings": {
+            "implementation": "rqbit",
+            "endpoint": "http://127.0.0.1:3030",
+            "download_root": "/remote",
+            "tv": {
+                "category": "series",
+                "add_paused": false,
+                "recent_priority": "last",
+                "older_priority": "first"
+            },
+            "movies": {
+                "category": "films",
+                "add_paused": true,
+                "recent_priority": "first",
+                "older_priority": "first"
+            }
+        }
+    });
+    let resp = http
+        .put(format!("{base}/api/v1/providers/{provider_id}"))
+        .header("content-type", "application/json")
+        .body(update_body.to_string())
+        .send()
+        .await
+        .unwrap();
+    let status = resp.status().as_u16();
+    let updated: Value = serde_json::from_str(&resp.text().await.unwrap()).unwrap();
+    assert_eq!(status, 200, "{updated}");
+    assert_eq!(updated["settings"]["movies"]["add_paused"], true);
+    assert_eq!(updated["settings"]["movies"]["recent_priority"], "first");
+    assert_eq!(updated["settings"]["movies"]["older_priority"], "first");
+
+    let mut rows = conn
+        .query(
+            "SELECT media_type, initial_state, recent_priority, older_priority
+             FROM provider_scopes WHERE provider_id=? ORDER BY media_type",
+            [provider_id.as_str()],
+        )
+        .await
+        .unwrap();
+    let mut after = Vec::new();
+    while let Some(row) = rows.next().await.unwrap() {
+        after.push((
+            row.get::<String>(0).unwrap(),
+            row.get::<String>(1).unwrap(),
+            row.get::<i64>(2).unwrap(),
+            row.get::<i64>(3).unwrap(),
+        ));
+    }
+    assert_eq!(
+        after,
+        vec![
+            ("movies".into(), "stopped".into(), 1, 1),
+            ("tv".into(), "started".into(), 0, 1),
+        ]
+    );
+}

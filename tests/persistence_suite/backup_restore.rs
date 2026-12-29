@@ -1995,7 +1995,20 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
         let previous_uncertain;
         let previous_event_subjects;
         let previous_readiness;
+        let previous_rqbit;
         let undo = match name.as_str() {
+            // 0256 relaxes rqbit_scope_insert/update; restore 0107's trigger definitions verbatim.
+            "rqbit_scope_options" => {
+                let rqbit_src = include_str!("../../migrations/0107_rqbit.sql");
+                let start = rqbit_src
+                    .find("CREATE TRIGGER rqbit_scope_insert ")
+                    .unwrap();
+                previous_rqbit = format!(
+                    "DROP TRIGGER rqbit_scope_insert; DROP TRIGGER rqbit_scope_update; {}",
+                    &rqbit_src[start..]
+                );
+                previous_rqbit.as_str()
+            }
             // 0255 adds new tables, columns, widens four triggers and expands v3 batch families.
             "readiness_schema" => {
                 let scan_src = include_str!("../../migrations/0054_downloaded_scan.sql");

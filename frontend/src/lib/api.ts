@@ -1,4 +1,4 @@
-import type { ClientControlAction, ClientControlInput, ClientControlResult, CommandStatus, ReleaseTarget, TvFileResource, MovieFileResource, ImportPolicy, ImportPolicyUpdate } from './api.generated';
+import type { ClientControlAction, ClientControlInput, ClientControlResult, CommandStatus, ExtendedManualImportRequest, FileResource, ImportFileDate, ImportPolicy, ImportPolicyFullUpdate, SearchGrabInput, SeriesFileDeleteCommand, SeriesFileDeleteCommandInput } from './api.generated';
 import type { UncertainAction, WaitingDownloads } from './api.generated';
 import type { ProviderBatchResult, ProviderBulkResult, ProviderBulkUpdate, ProviderFilter, ProviderSelection } from './api.generated';
 import type { TvSearchGroup, TvSearchGroupInput } from './api.generated';
@@ -464,10 +464,7 @@ const SEASON_EPISODES = 500;
 /** The episodes of one season, up to the API's page limit. */
 export const listSeasonEpisodes = (seriesId: number, season: number) => validId(seriesId) ? request<ApiPage<Episode>>(`/api/v1/episodes?series_id=${seriesId}&season=${season}&limit=${SEASON_EPISODES}`, undefined, undefined, true) : invalid<ApiPage<Episode>>();
 export const monitorEpisode = (id: number, monitored: boolean) => validId(id) ? request<Episode>(`/api/v1/episodes/${id}`, {monitored}, 'PUT', true) : invalid<Episode>();
-export type ExtendedManualImportRequest = ManualImportRequest & {
-  episode_ids?: number[];
-  replace?: boolean;
-};
+export type { ExtendedManualImportRequest };
 export const previewManualImport = (body: ExtendedManualImportRequest) => validId(body.target.id) ? request<Operation>('/api/v1/imports', body, 'POST', true) : invalid<Operation>();
 const validOperation = (id: string) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id);
 export const getImport = (id: string) => validOperation(id) ? request<Operation>(`/api/v1/imports/${id}`, undefined, undefined, true) : Promise.resolve<Result<Operation>>({ok:false,error:'Invalid operation ID.'});
@@ -766,11 +763,7 @@ export const cancelTvSearchGroup = (id:string) => validOperation(id)
   ? request<TvSearchGroup>(`${tvGroups}/${id}/cancel`,{},'POST',true) : invalid<TvSearchGroup>();
 export const cancelSearchCommand = (id:string) => validOperation(id) ? request<SearchCommand>(`/api/v1/search/commands/${id}/cancel`,{},'POST',true) : invalidProvider<SearchCommand>();
 export const listSearchResults = (id:string,offset=0) => validOperation(id) ? request<ApiPage<SearchResult>>(`/api/v1/search/commands/${id}/results?limit=25&offset=${offset}`,undefined,undefined,true) : invalidProvider<ApiPage<SearchResult>>();
-export type SearchGrabInput = {
-  target?: ReleaseTarget;
-  quality_id?: number;
-  languages?: number[];
-};
+export type { SearchGrabInput };
 export const grabSearchResult = (id:string, input: SearchGrabInput = {}) => validOperation(id) ? request<RssCandidate>(`/api/v1/search/results/${id}/grab`,input,'POST',true) : invalidProvider<RssCandidate>();
 export const deleteSearchCommand = (id:string) => validOperation(id) ? request<void>(`/api/v1/search/commands/${id}`,undefined,'DELETE',true) : invalidProvider<void>();
 
@@ -827,19 +820,9 @@ export const createDelayProfile = (domain: MediaDomain, input: import('./api.gen
 export const updateDelayProfile = (domain: MediaDomain, id: number, input: import('./api.generated').DelayProfileWrite) => validId(id) ? request<import('./api.generated').DelayProfileCatalog>(`${delayPath(domain)}/${id}`, input, 'PUT', true) : invalid<import('./api.generated').DelayProfileCatalog>();
 export const deleteDelayProfile = (domain: MediaDomain, id: number, revision: number) => validId(id)&&validId(revision) ? request<import('./api.generated').DelayProfileCatalog>(`${delayPath(domain)}/${id}?revision=${revision}`, undefined, 'DELETE', true) : invalid<import('./api.generated').DelayProfileCatalog>();
 export const reorderDelayProfiles = (domain: MediaDomain, input: import('./api.generated').DelayProfileReorder) => request<import('./api.generated').DelayProfileCatalog>(`${delayPath(domain)}/reorder`, input, 'PUT', true);
-export type FileDateMode = 'none' | 'local_air_date' | 'utc_air_date' | 'cinemas' | 'release';
-export type ExtendedImportPolicy = ImportPolicy & {
-  set_permissions_linux?: boolean;
-  chmod_folder?: string;
-  chown_group?: string | null;
-  file_date?: FileDateMode;
-};
-export type ExtendedImportPolicyUpdate = ImportPolicyUpdate & {
-  set_permissions_linux?: boolean;
-  chmod_folder?: string;
-  chown_group?: string | null;
-  file_date?: FileDateMode;
-};
+export type FileDateMode = ImportFileDate;
+export type ExtendedImportPolicy = ImportPolicy;
+export type ExtendedImportPolicyUpdate = ImportPolicyFullUpdate;
 export const getImportPolicy = (domain: MediaDomain) => request<ExtendedImportPolicy>(`/api/v1/${domain}/import-policy`, undefined, undefined, true);
 export const updateImportPolicy = (domain: MediaDomain, input: ExtendedImportPolicyUpdate) => request<ExtendedImportPolicy>(`/api/v1/${domain}/import-policy`, input, 'PUT', true);
 
@@ -1021,10 +1004,8 @@ export async function saveHostPreferences(input: HostWrite): Promise<Result<Host
 
 // File IDs are scoped by domain; owner-qualified readback is required after uncertain writes.
 import type { ExtraFileList, FilePatch } from './api.generated';
-export type FileScenePatch = FilePatch & { scene_name?: string | null };
-export type MediaFileResource =
-  | (Omit<TvFileResource, 'scene_name'> & { scene_name: string | null })
-  | (Omit<MovieFileResource, 'scene_name'> & { scene_name: string | null });
+export type FileScenePatch = FilePatch;
+export type MediaFileResource = FileResource;
 import { FILE_PAGE_SIZE, validFileIds, validFileResource, validateFileReadback } from './file-metadata-draft.ts';
 const fileDomain = (domain: MediaDomain) => domain === 'tv' || domain === 'movies';
 const invalidFiles = <T>(error = 'Invalid file request.'): Result<T> => ({ ok: false, error });
@@ -1091,23 +1072,7 @@ export async function readMediaFiles(domain: MediaDomain, ownerId: number, fileI
   return validateFileReadback(domain, ownerId, ids, result.data.items);
 }
 
-export type SeriesFileDeleteCommandInput = {
-  series_id: number;
-  priority?: CommandPriority;
-};
-export type SeriesFileDeleteCommand = {
-  id: string;
-  series_id: number;
-  priority: CommandPriority;
-  status: CommandStatus;
-  attempts: number;
-  next_attempt_at: number;
-  created_at: number;
-  started_at: number | null;
-  completed_at: number | null;
-  error_code: string | null;
-  files_deleted: number;
-};
+export type { SeriesFileDeleteCommandInput, SeriesFileDeleteCommand };
 export const createSeriesFileDeleteCommand = (input: SeriesFileDeleteCommandInput) =>
   validId(input.series_id)
     ? request<SeriesFileDeleteCommand>('/api/v1/tv/series-file-delete-commands', input, 'POST', true)
@@ -1166,8 +1131,11 @@ export function getWantedProgress(domain: MediaDomain, id: string) {
     : Promise.resolve<Result<import('./api.generated').WantedProgress>>({ ok: false, error: 'Invalid Wanted request ID.' });
 }
 export const createWantedSearch = (domain: MediaDomain, input: WantedSearchInput) =>
-  (domain === 'tv' || domain === 'movies') && validOperation(input.request_id) && validOperation(input.indexer_id) && validId(input.indexer_revision)
-    && validClientSelection({ client_selection: input.client_selection }) && validWantedSelection(domain, input)
+  (domain === 'tv' || domain === 'movies') && validOperation(input.request_id)
+    && ((input.indexer_id === undefined && input.indexer_revision === undefined)
+      || (input.indexer_id !== undefined && input.indexer_revision !== undefined && validOperation(input.indexer_id) && validId(input.indexer_revision)))
+    && (input.client_selection === undefined || validClientSelection({ client_selection: input.client_selection }))
+    && validWantedSelection(domain, input)
     ? request<WantedSearchReceipt>(`/api/v1/${domain}/wanted/search`, input, 'POST', true)
     : Promise.resolve<Result<WantedSearchReceipt>>({ ok: false, error: 'Invalid Wanted search request.' });
 const validMonitorIds = (ids: number[]) => ids.length >= 1 && ids.length <= 100 && ids.every(validId) && new Set(ids).size === ids.length;
