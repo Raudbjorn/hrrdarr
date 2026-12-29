@@ -54,6 +54,7 @@ async fn killed_mid_write_leaves_only_a_complete_claim_and_never_republishes() {
                 "x".repeat(8192)
             )),
             options: Default::default(),
+            title: "Harbor.S01E01.1080p.WEB-DL".into(),
         },
     )
     .await
@@ -96,6 +97,7 @@ async fn killed_mid_write_leaves_only_a_complete_claim_and_never_republishes() {
             ReleaseSource::Torrent {
                 source: AddSource::Magnet(format!("magnet:?xt=urn:btih:{}", "1".repeat(40))),
                 options: Default::default(),
+                title: "Harbor.S01E02.1080p.WEB-DL".into(),
             },
         )
         .await

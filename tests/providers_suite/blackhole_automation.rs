@@ -177,7 +177,33 @@ async fn shared(kind: &str) {
             .filter(|p| p.extension().is_some_and(|s| s == ext))
             .collect::<Vec<_>>();
         assert_eq!(paths.len(), 1);
-        let id = paths[0].file_stem().unwrap().to_str().unwrap().to_owned();
+        // The receipt token stays the download identity; the public request file is named
+        // after the release title for watch-folder clients, and after the token for Pneumatic.
+        let marker = fs::read_dir(&handoff)
+            .unwrap()
+            .map(|v| v.unwrap().path())
+            .find(|p| {
+                p.file_name()
+                    .unwrap()
+                    .to_str()
+                    .unwrap()
+                    .ends_with(".receipt")
+            })
+            .unwrap();
+        let id = marker
+            .file_name()
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .strip_prefix(".hrrdarr-")
+            .unwrap()
+            .strip_suffix(".receipt")
+            .unwrap()
+            .to_owned();
+        assert_eq!(
+            paths[0].file_stem().unwrap().to_str().unwrap(),
+            if pneumatic { id.as_str() } else { title }
+        );
         assert_eq!(
             fs::read_to_string(&paths[0]).unwrap(),
             if torrent { magnet.as_str() } else { NZB }

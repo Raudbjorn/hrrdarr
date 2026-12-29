@@ -21,6 +21,8 @@ pub(crate) enum ReleaseSource {
     Torrent {
         source: qbittorrent::AddSource,
         options: qbittorrent::QbitOptions,
+        /// The release title, for clients that name a handoff file after it.
+        title: String,
     },
     Usenet {
         url: String,

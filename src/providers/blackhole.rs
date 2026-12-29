@@ -27,7 +27,7 @@ type Result<T> = std::result::Result<T, Error>;
 pub(super) const GRACE_SECONDS: u32 = 30;
 const MAX_ENTRIES: usize = 10000;
 const MAX_OUTPUTS: usize = 1000;
-const MAX_RECEIPT_BYTES: u64 = 2048;
+const MAX_RECEIPT_BYTES: u64 = 4096;
 const MAX_FILE_BYTES: u64 = 9_007_199_254_740_991;
 
 #[derive(Serialize, ts_rs::TS)]
@@ -41,6 +41,95 @@ pub(crate) struct Prepared {
     payload: Vec<u8>,
     title: Option<String>,
     extension: &'static str,
+    /// Public handoff file name stem, cleaned from the release title. `None` keeps the
+    /// legacy token name (Pneumatic, whose Kodi pointer references `<token>.nzb`).
+    file_stem: Option<String>,
+    /// Cleaned names the downloader may give the finished output, matched against the
+    /// watch folder's directories and loose video files.
+    output_names: Vec<String>,
+}
+
+const MAX_TITLE_BYTES: usize = 512;
+const MAX_STEM_BYTES: usize = 200;
+const MAX_NAME_BYTES: usize = 255;
+const MAX_OUTPUT_DEPTH: usize = 6;
+
+/// The reference's default file-name cleaning: smart colon replacement, illegal-character
+/// substitution, then trimming leading spaces/dots and trailing spaces.
+fn clean_file_name(name: &str) -> String {
+    let mut result = name.replace(": ", " - ").replace(':', "-");
+    for (bad, good) in [
+        ('\\', "+"),
+        ('/', "+"),
+        ('<', ""),
+        ('>', ""),
+        ('?', "!"),
+        ('*', "-"),
+        ('|', ""),
+        ('"', ""),
+    ] {
+        result = result.replace(bad, good);
+    }
+    result
+        .trim_start_matches([' ', '.'])
+        .trim_end_matches(' ')
+        .to_owned()
+}
+
+fn naming_title(title: &str) -> Result<()> {
+    if title.trim().is_empty()
+        || title.len() > MAX_TITLE_BYTES
+        || title.chars().any(char::is_control)
+        || clean_file_name(title).is_empty()
+    {
+        return Err(Error::InvalidRequest);
+    }
+    Ok(())
+}
+
+/// A file name stem that fits the filesystem's per-entry limit together with its extension.
+fn handoff_stem(title: &str) -> String {
+    let cleaned = clean_file_name(title);
+    let mut end = cleaned.len().min(MAX_STEM_BYTES);
+    while !cleaned.is_char_boundary(end) {
+        end -= 1;
+    }
+    cleaned[..end].to_owned()
+}
+
+/// Every cleaned name the finished output may carry: the release title, the torrent's own
+/// content name or magnet display name, and the (possibly shortened) handoff stem.
+fn observation_names(title: &str, extra: &[String], stem: &str) -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    for raw in std::iter::once(title).chain(extra.iter().map(String::as_str)) {
+        let cleaned = clean_file_name(raw);
+        if !cleaned.is_empty()
+            && cleaned.len() <= MAX_NAME_BYTES
+            && !cleaned.chars().any(char::is_control)
+            && !names.contains(&cleaned)
+        {
+            names.push(cleaned);
+        }
+    }
+    if !stem.is_empty() && !names.iter().any(|n| n == stem) {
+        names.push(stem.to_owned());
+    }
+    names
+}
+
+async fn fetch_nzb(operation: &HttpOperation<'_>, url: &str) -> Result<Vec<u8>> {
+    let address = url::Url::parse(url).map_err(|_| Error::InvalidRequest)?;
+    if !matches!(address.scheme(), "http" | "https")
+        || !address.username().is_empty()
+        || address.password().is_some()
+        || address.fragment().is_some()
+    {
+        return Err(Error::InvalidRequest);
+    }
+    // Preserve the signed NZB query and apply the locator DNS policy.
+    let bytes = operation.get_locator(&address, &[]).await?;
+    nzb(&bytes)?;
+    Ok(bytes)
 }
 
 pub(crate) fn overlap(a: &str, b: &str) -> bool {
@@ -383,8 +472,17 @@ pub(super) async fn prepare_source(
 ) -> Result<Prepared> {
     let paths = folder(settings, qb::target_domain(&target)?)?;
     let mut title = None;
+    let mut file_stem = None;
+    let mut output_names = Vec::new();
     let (payload, extension) = match (settings, source) {
-        (ProviderSettings::TorrentBlackhole { .. }, ReleaseSource::Torrent { source, options }) => {
+        (
+            ProviderSettings::TorrentBlackhole { .. },
+            ReleaseSource::Torrent {
+                source,
+                options,
+                title: name,
+            },
+        ) => {
             if !options.tags.is_empty()
                 || options.ratio_limit.is_some()
                 || options.seeding_minutes.is_some()
@@ -392,32 +490,44 @@ pub(super) async fn prepare_source(
             {
                 return Err(Error::UnsupportedFeature);
             }
-            match qb::resolve_source(operation, source).await?.0 {
-                AddSource::Torrent { bytes, .. } => (bytes, "torrent"),
-                AddSource::Magnet(link) if paths.magnets => (link.into_bytes(), "magnet"),
+            naming_title(&name)?;
+            let (bytes, extension, extra) = match qb::resolve_source(operation, source).await?.0 {
+                AddSource::Torrent { bytes, .. } => {
+                    let extra = qb::torrent_content_name(&bytes)
+                        .into_iter()
+                        .collect::<Vec<_>>();
+                    (bytes, "torrent", extra)
+                }
+                AddSource::Magnet(link) if paths.magnets => {
+                    let extra = url::Url::parse(&link)
+                        .ok()
+                        .and_then(|u| {
+                            u.query_pairs()
+                                .find(|(k, _)| k == "dn")
+                                .map(|(_, v)| v.into_owned())
+                        })
+                        .into_iter()
+                        .collect::<Vec<_>>();
+                    (link.into_bytes(), "magnet", extra)
+                }
                 _ => return Err(Error::UnsupportedFeature),
-            }
+            };
+            let stem = handoff_stem(&name);
+            output_names = observation_names(&name, &extra, &stem);
+            file_stem = Some(stem);
+            (bytes, extension)
         }
-        (
-            ProviderSettings::UsenetBlackhole { .. } | ProviderSettings::Pneumatic { .. },
-            ReleaseSource::Usenet { url, title: name },
-        ) => {
-            if paths.pneumatic {
-                pneumatic::validate_title(&name, paths.domain)?;
-                title = Some(name);
-            }
-            let address = url::Url::parse(&url).map_err(|_| Error::InvalidRequest)?;
-            if !matches!(address.scheme(), "http" | "https")
-                || !address.username().is_empty()
-                || address.password().is_some()
-                || address.fragment().is_some()
-            {
-                return Err(Error::InvalidRequest);
-            }
-            // Preserve the signed NZB query and apply the locator DNS policy.
-            let bytes = operation.get_locator(&address, &[]).await?;
-            nzb(&bytes)?;
-            (bytes, "nzb")
+        (ProviderSettings::Pneumatic { .. }, ReleaseSource::Usenet { url, title: name }) => {
+            pneumatic::validate_title(&name, paths.domain)?;
+            title = Some(name);
+            (fetch_nzb(operation, &url).await?, "nzb")
+        }
+        (ProviderSettings::UsenetBlackhole { .. }, ReleaseSource::Usenet { url, title: name }) => {
+            naming_title(&name)?;
+            let stem = handoff_stem(&name);
+            output_names = observation_names(&name, &[], &stem);
+            file_stem = Some(stem);
+            (fetch_nzb(operation, &url).await?, "nzb")
         }
         _ => return Err(Error::ScopeConflict),
     };
@@ -430,6 +540,8 @@ pub(super) async fn prepare_source(
         title,
         payload,
         extension,
+        file_stem,
+        output_names,
     })
 }
 
@@ -441,6 +553,13 @@ fn token(identity: &SubmissionIdentity) -> Result<&str> {
         return Err(Error::InvalidRequest);
     }
     Ok(id)
+}
+/// The public handoff file name: the cleaned release title, or the legacy token stem.
+fn published_name(id: &str, stem: Option<&str>, extension: &str) -> String {
+    match stem {
+        Some(stem) => format!("{stem}.{extension}"),
+        None => format!("{id}.{extension}"),
+    }
 }
 fn exists(dir: &File, name: &str) -> Result<bool> {
     match fs::statat(dir, name, AtFlags::SYMLINK_NOFOLLOW) {
@@ -532,6 +651,11 @@ struct Claim {
     extension: String,
     device: u64,
     inode: u64,
+    // Receipts written before title-named handoffs carry neither field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    file_stem: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    output_names: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -540,6 +664,14 @@ enum Marker {
     Bound(Claim),
     // Existing finalized receipts predate the staged-inode witness.
     Legacy(SubmissionIdentity),
+}
+
+/// What a durable receipt authorizes: the journaled identity, plus the names under which
+/// the finished output may appear. Legacy receipts only authorize the token directory.
+pub(super) struct Receipt {
+    pub(super) identity: SubmissionIdentity,
+    file_stem: Option<String>,
+    output_names: Vec<String>,
 }
 
 impl OpenFolders {
@@ -561,7 +693,7 @@ impl OpenFolders {
         Ok(())
     }
 
-    fn receipt(&self, id: &str) -> Result<SubmissionIdentity> {
+    fn receipt(&self, id: &str) -> Result<Receipt> {
         let mut name = format!(".hrrdarr-{id}.receipt");
         let pending = !exists(&self.handoff, &name)?;
         if pending {
@@ -572,7 +704,7 @@ impl OpenFolders {
         }
         let data = read_private(&self.handoff, &name, MAX_RECEIPT_BYTES, None)?;
         let marker: Marker = serde_json::from_slice(&data).map_err(|_| Error::InvalidResponse)?;
-        let receipt = match marker {
+        let (receipt, file_stem, output_names) = match marker {
             Marker::Bound(claim) => {
                 // A kill between link and receipt rename leaves a claim. A
                 // matching filename alone (or a copy of the bytes) is not proof.
@@ -580,7 +712,7 @@ impl OpenFolders {
                     if !matches!(claim.extension.as_str(), "torrent" | "magnet" | "nzb") {
                         return Err(Error::ScopeConflict);
                     }
-                    let dest = format!("{id}.{}", claim.extension);
+                    let dest = published_name(id, claim.file_stem.as_deref(), &claim.extension);
                     if !exists(&self.handoff, &dest)? {
                         return Err(Error::NotFound);
                     }
@@ -594,10 +726,10 @@ impl OpenFolders {
                         return Err(Error::ScopeConflict);
                     }
                 }
-                claim.identity
+                (claim.identity, claim.file_stem, claim.output_names)
             }
             Marker::Legacy(_) if pending && !self.paths.pneumatic => return Err(Error::NotFound),
-            Marker::Legacy(identity) => identity,
+            Marker::Legacy(identity) => (identity, None, Vec::new()),
         };
         // The token covers the provider and the folders as they were at the handoff. The database
         // knows its downloads by that token, so an edit of the client does not make a receipt
@@ -615,16 +747,41 @@ impl OpenFolders {
         {
             return Err(Error::ScopeConflict);
         }
-        Ok(receipt)
+        // A receipt is read back as authority over file names; never let one name a path.
+        if let Some(stem) = &file_stem
+            && (stem.is_empty()
+                || stem.len() > MAX_STEM_BYTES
+                || stem.contains(['/', '\\'])
+                || stem.chars().any(char::is_control))
+        {
+            return Err(Error::ScopeConflict);
+        }
+        if output_names.len() > 8
+            || output_names.iter().any(|n| {
+                n.is_empty()
+                    || n.len() > MAX_NAME_BYTES
+                    || n.contains(['/', '\\'])
+                    || n.chars().any(char::is_control)
+            })
+        {
+            return Err(Error::ScopeConflict);
+        }
+        Ok(Receipt {
+            identity: receipt,
+            file_stem,
+            output_names,
+        })
     }
     fn publish(self, prepared: Prepared) -> Result<AddOutcome> {
         let id = token(&prepared.identity)?;
         let dir = &self.handoff;
         let receipt = format!(".hrrdarr-{id}.receipt");
         let claim = format!(".hrrdarr-{id}.claim");
-        let dest = format!("{id}.{}", prepared.extension);
+        let dest = published_name(id, prepared.file_stem.as_deref(), prepared.extension);
         if prepared.identity.settings_fingerprint() != self.fingerprint
             || self.paths.pneumatic != prepared.title.is_some()
+            || self.paths.pneumatic == prepared.file_stem.is_some()
+            || (!self.paths.pneumatic && prepared.output_names.is_empty())
             || pneumatic::digest(&prepared.payload, prepared.title.as_deref())
                 != prepared.identity.payload_sha256()
         {
@@ -633,7 +790,7 @@ impl OpenFolders {
         if exists(dir, &receipt)? {
             let prior = self.receipt(id)?;
             if self.paths.pneumatic {
-                self.verify_pair(id, &prior)?;
+                self.verify_pair(id, &prior.identity)?;
             }
             return Ok(AddOutcome::AlreadyPresent {
                 hash: id.to_owned(),
@@ -663,6 +820,8 @@ impl OpenFolders {
             extension: prepared.extension.to_owned(),
             device: stat.dev(),
             inode: stat.ino(),
+            file_stem: prepared.file_stem,
+            output_names: prepared.output_names,
         };
         let id = token(&record.identity)?;
         let encoded = serde_json::to_vec(&record).map_err(io)?;
@@ -746,9 +905,9 @@ pub(super) async fn reconcile(
             result => result?,
         };
         if dirs.paths.pneumatic {
-            dirs.verify_pair(&id, &recorded)?;
+            dirs.verify_pair(&id, &recorded.identity)?;
         }
-        if serde_json::to_vec(&recorded).map_err(io)? != expected {
+        if serde_json::to_vec(&recorded.identity).map_err(io)? != expected {
             return Err(Error::ScopeConflict);
         }
         Ok(Reconciliation::Observed { hash: id })
@@ -771,81 +930,209 @@ fn entries(dir: &File, remaining: &mut usize) -> Result<Vec<String>> {
     Ok(names)
 }
 
+struct WatchEntry {
+    name: String,
+    kind: fs::FileType,
+}
+
+/// One bounded listing of the watch folder, shared by every receipt of a refresh.
+fn watch_listing(dir: &File, remaining: &mut usize) -> Result<Vec<WatchEntry>> {
+    let mut listing = Vec::new();
+    for name in entries(dir, remaining)? {
+        let meta = fs::statat(dir, name.as_str(), AtFlags::SYMLINK_NOFOLLOW).map_err(io)?;
+        listing.push(WatchEntry {
+            name,
+            kind: fs::FileType::from_raw_mode(meta.st_mode),
+        });
+    }
+    Ok(listing)
+}
+
+fn partial_artifact(name: &str) -> bool {
+    name.starts_with('.')
+        || [".part", ".partial", ".tmp", ".!qb"]
+            .iter()
+            .any(|suffix| name.to_ascii_lowercase().ends_with(suffix))
+}
+
+/// Collects the regular files below a job directory, recursing through the downloader's
+/// own subfolders. Links and special files are skipped, as in the import scan; they never
+/// turn into partial "complete" listings.
+#[allow(clippy::too_many_arguments)]
+fn walk_output(
+    dir: &File,
+    prefix: &str,
+    depth: usize,
+    remaining: &mut usize,
+    cutoff: i64,
+    files: &mut Vec<TorrentFile>,
+    size: &mut u64,
+    settled: &mut bool,
+) -> Result<()> {
+    for name in entries(dir, remaining)? {
+        if name.contains('\\') || name.chars().any(char::is_control) {
+            return Err(Error::InvalidResponse);
+        }
+        let meta = fs::statat(dir, name.as_str(), AtFlags::SYMLINK_NOFOLLOW).map_err(io)?;
+        let kind = fs::FileType::from_raw_mode(meta.st_mode);
+        let relative = if prefix.is_empty() {
+            name.clone()
+        } else {
+            format!("{prefix}/{name}")
+        };
+        if kind == fs::FileType::Directory {
+            // An import that moves a file out leaves its own folder here, now empty.
+            if name.starts_with(".hrrdarr-move-") {
+                continue;
+            }
+            if depth + 1 >= MAX_OUTPUT_DEPTH {
+                return Err(Error::InvalidResponse);
+            }
+            let sub: File = fs::openat(
+                dir,
+                name.as_str(),
+                OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::DIRECTORY | OFlags::CLOEXEC,
+                Mode::empty(),
+            )
+            .map_err(io)?
+            .into();
+            walk_output(
+                &sub,
+                &relative,
+                depth + 1,
+                remaining,
+                cutoff,
+                files,
+                size,
+                settled,
+            )?;
+            continue;
+        }
+        if kind != fs::FileType::RegularFile {
+            continue;
+        }
+        if files.len() >= 2048 {
+            return Err(Error::InvalidResponse);
+        }
+        let bytes = u64::try_from(meta.st_size).map_err(io)?;
+        *size = size
+            .checked_add(bytes)
+            .filter(|v| *v <= MAX_FILE_BYTES)
+            .ok_or(Error::InvalidResponse)?;
+        // Importing with a hardlink adds a link to this file and changes its ctime, but not its
+        // contents or its mtime. Without a second link, a new ctime means that it was rewritten.
+        let changed = if meta.st_nlink > 1 {
+            meta.st_mtime
+        } else {
+            meta.st_ctime.max(meta.st_mtime)
+        };
+        if bytes == 0 || i128::from(changed) > i128::from(cutoff) || partial_artifact(&name) {
+            *settled = false;
+        }
+        files.push(TorrentFile {
+            index: files.len() as u32,
+            name: relative,
+            size_bytes: bytes,
+            progress: 1.0,
+            priority: 1,
+        });
+    }
+    Ok(())
+}
+
 impl OpenFolders {
-    // Only a directory with the exact receipt stem may supply completed data.
-    // Unsupported trees and links never turn into partial "complete" listings.
-    fn inspect(&self, id: &str, remaining: &mut usize, now: i64) -> Result<DownloadDetails> {
+    // A durable receipt authorizes completed data under its token directory (the original
+    // convention) or under a name the downloader took from the handoff: a job folder named
+    // after the torrent or NZB, or a loose video file. The reference lists every folder and
+    // loose video file in the watch folder; matching by name keeps the receipt the authority.
+    fn inspect(
+        &self,
+        receipt: &Receipt,
+        watch: &[WatchEntry],
+        remaining: &mut usize,
+        now: i64,
+    ) -> Result<DownloadDetails> {
+        let id = token(&receipt.identity)?;
         if self.paths.pneumatic {
             return self.pneumatic_details(id);
+        }
+        let cutoff = now - i64::from(GRACE_SECONDS);
+        let mut folder: Option<&str> = None;
+        let mut loose: Option<&str> = None;
+        for entry in watch {
+            // The original token-directory convention keeps its exact authority.
+            if entry.name == id {
+                if entry.kind == fs::FileType::Directory {
+                    folder = Some(&entry.name);
+                    break;
+                }
+                return Err(Error::Unstable);
+            }
+            if receipt.output_names.is_empty() {
+                continue;
+            }
+            let cleaned = clean_file_name(&entry.name);
+            let video = entry.name.rsplit_once('.').is_some_and(|(stem, ext)| {
+                crate::search::downloaded::scan_extension_supported(
+                    ext,
+                    self.paths.domain == MediaDomain::Tv,
+                ) && (receipt.output_names.contains(&cleaned)
+                    || receipt.output_names.contains(&clean_file_name(stem)))
+            });
+            let named = receipt.output_names.contains(&cleaned);
+            if !named && !video {
+                continue;
+            }
+            if entry.kind == fs::FileType::Directory {
+                if folder.is_none() && named {
+                    folder = Some(&entry.name);
+                }
+            } else if entry.kind == fs::FileType::RegularFile {
+                if loose.is_none() && video {
+                    loose = Some(&entry.name);
+                }
+            } else {
+                // A link or special file under an authorized name blocks observation,
+                // as it always has; it never becomes a partial "complete" listing.
+                return Err(Error::Unstable);
+            }
         }
         let mut files = Vec::new();
         let mut size = 0u64;
         let mut settled = false;
-        let cutoff = now - i64::from(GRACE_SECONDS);
-        let target = format!("{}/{}", self.paths.watch, id);
-        if exists(&self.watch, id)? {
+        let mut own_folder = true;
+        let mut save_path = format!(
+            "{}/{}",
+            self.paths.watch,
+            receipt.file_stem.as_deref().unwrap_or(id)
+        );
+        let mut name = receipt
+            .file_stem
+            .clone()
+            .unwrap_or_else(|| format!("Blackhole {}", &id[..12]));
+        if let Some(entry) = folder {
             let dir: File = fs::openat(
                 &self.watch,
-                id,
+                entry,
                 OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::DIRECTORY | OFlags::CLOEXEC,
                 Mode::empty(),
             )
             .map_err(io)?
             .into();
             let before = dir.metadata().map_err(io)?;
-            if before.uid() != rustix::process::geteuid().as_raw() || before.mode() & 0o022 != 0 {
-                return Err(Error::ScopeConflict);
-            }
             settled = before.ctime().max(before.mtime()) <= cutoff;
-            for name in entries(&dir, remaining)? {
-                if files.len() >= 2048 || name.contains('\\') || name.chars().any(char::is_control)
-                {
-                    return Err(Error::InvalidResponse);
-                }
-                let meta =
-                    fs::statat(&dir, name.as_str(), AtFlags::SYMLINK_NOFOLLOW).map_err(io)?;
-                let kind = fs::FileType::from_raw_mode(meta.st_mode);
-                // An import that moves a file out leaves its own folder here, now empty.
-                if kind == fs::FileType::Directory && name.starts_with(".hrrdarr-move-") {
-                    continue;
-                }
-                if kind != fs::FileType::RegularFile
-                    || meta.st_uid != before.uid()
-                    || meta.st_mode & 0o022 != 0
-                {
-                    return Err(Error::ScopeConflict);
-                }
-                let bytes = u64::try_from(meta.st_size).map_err(io)?;
-                size = size
-                    .checked_add(bytes)
-                    .filter(|v| *v <= MAX_FILE_BYTES)
-                    .ok_or(Error::InvalidResponse)?;
-                // Importing with a hardlink adds a link to this file and changes its ctime, but not its
-                // contents or its mtime. Without a second link, a new ctime means that it was rewritten.
-                let changed = if meta.st_nlink > 1 {
-                    meta.st_mtime
-                } else {
-                    meta.st_ctime.max(meta.st_mtime)
-                };
-                if bytes == 0
-                    || i128::from(changed) > i128::from(cutoff)
-                    || name.starts_with('.')
-                    || [".part", ".partial", ".tmp", ".!qb"]
-                        .iter()
-                        .any(|suffix| name.to_ascii_lowercase().ends_with(suffix))
-                {
-                    settled = false
-                }
-                files.push(TorrentFile {
-                    index: files.len() as u32,
-                    name,
-                    size_bytes: bytes,
-                    progress: 1.0,
-                    priority: 1,
-                });
-            }
+            walk_output(
+                &dir,
+                "",
+                0,
+                remaining,
+                cutoff,
+                &mut files,
+                &mut size,
+                &mut settled,
+            )?;
             let after = dir.metadata().map_err(io)?;
-            let current = fs::statat(&self.watch, id, AtFlags::SYMLINK_NOFOLLOW).map_err(io)?;
+            let current = fs::statat(&self.watch, entry, AtFlags::SYMLINK_NOFOLLOW).map_err(io)?;
             if current.st_ino != after.ino() || current.st_dev != after.dev() {
                 return Err(Error::Unstable);
             }
@@ -853,6 +1140,37 @@ impl OpenFolders {
                 return Err(Error::Unstable);
             }
             settled &= !files.is_empty();
+            save_path = format!("{}/{}", self.paths.watch, entry);
+            name = if entry == id {
+                format!("Blackhole {}", &id[..12])
+            } else {
+                clean_file_name(entry)
+            };
+        } else if let Some(entry) = loose {
+            let meta = fs::statat(&self.watch, entry, AtFlags::SYMLINK_NOFOLLOW).map_err(io)?;
+            let bytes = u64::try_from(meta.st_size).map_err(io)?;
+            if bytes > MAX_FILE_BYTES {
+                return Err(Error::InvalidResponse);
+            }
+            let changed = if meta.st_nlink > 1 {
+                meta.st_mtime
+            } else {
+                meta.st_ctime.max(meta.st_mtime)
+            };
+            settled =
+                bytes > 0 && i128::from(changed) <= i128::from(cutoff) && !partial_artifact(entry);
+            size = bytes;
+            files.push(TorrentFile {
+                index: 0,
+                name: entry.to_owned(),
+                size_bytes: bytes,
+                progress: 1.0,
+                priority: 1,
+            });
+            // A loose file shares the watch folder with other downloads; the scan takes only it.
+            save_path = self.paths.watch.clone();
+            own_folder = false;
+            name = clean_file_name(entry);
         }
         if !settled {
             files.clear();
@@ -860,7 +1178,7 @@ impl OpenFolders {
         let item = DownloadItem {
             hash: id.to_owned(),
             domain: self.paths.domain,
-            name: format!("Blackhole {}", &id[..12]),
+            name,
             category: self.paths.category.clone(),
             status: if settled {
                 DownloadStatus::Completed
@@ -881,9 +1199,9 @@ impl OpenFolders {
         };
         Ok(DownloadDetails {
             item,
-            save_path: target,
+            save_path,
             files,
-            own_folder: true,
+            own_folder,
         })
     }
 }
@@ -902,11 +1220,18 @@ pub(super) async fn details(
     let id = id.to_owned();
     blocking(move || {
         let dirs = paths.open(provider)?;
-        if serde_json::to_vec(dirs.receipt(&id)?.target()).map_err(io)? != key {
+        let receipt = dirs.receipt(&id)?;
+        if serde_json::to_vec(receipt.identity.target()).map_err(io)? != key {
             return Err(Error::ScopeConflict);
         }
         let mut remaining = MAX_ENTRIES;
-        dirs.inspect(&id, &mut remaining, chrono::Utc::now().timestamp())
+        let watch = watch_listing(&dirs.watch, &mut remaining)?;
+        dirs.inspect(
+            &receipt,
+            &watch,
+            &mut remaining,
+            chrono::Utc::now().timestamp(),
+        )
     })
     .await
 }
@@ -922,6 +1247,7 @@ pub(super) async fn refresh(
         let deadline = Instant::now() + Duration::from_secs(10);
         let mut remaining = MAX_ENTRIES;
         let mut items = vec![];
+        let mut watch: Option<Vec<WatchEntry>> = None;
         for name in entries(&dirs.handoff, &mut remaining)? {
             if Instant::now() >= deadline {
                 return Err(Error::Unstable);
@@ -944,13 +1270,22 @@ pub(super) async fn refresh(
             if items.len() >= MAX_OUTPUTS {
                 return Err(Error::Unstable);
             }
-            match dirs.receipt(id) {
+            let receipt = match dirs.receipt(id) {
                 Err(Error::NotFound) if name.ends_with(".claim") => continue,
                 result => result?,
             };
+            let listing: &[WatchEntry] = match &watch {
+                Some(listing) => listing,
+                None => watch.insert(watch_listing(&dirs.watch, &mut remaining)?),
+            };
             items.push(
-                dirs.inspect(id, &mut remaining, chrono::Utc::now().timestamp())?
-                    .item,
+                dirs.inspect(
+                    &receipt,
+                    listing,
+                    &mut remaining,
+                    chrono::Utc::now().timestamp(),
+                )?
+                .item,
             );
         }
         Ok(items)
@@ -1014,12 +1349,14 @@ mod tests {
         let client = super::super::http::HttpClient::new().unwrap();
         let operation = client.operation(provider).unwrap();
         let metainfo=b"d4:infod6:lengthi1e4:name5:x.mkv12:piece lengthi16384e6:pieces20:01234567890123456789ee";
+        let title = "Harbor.S01E01.1080p.WEB-DL";
         let source = || ReleaseSource::Torrent {
             source: AddSource::Torrent {
                 filename: "ignored.torrent".into(),
                 bytes: metainfo.to_vec(),
             },
             options: Default::default(),
+            title: title.into(),
         };
         let target = || MediaTarget::Episode(1);
         let prepared = prepare_source(provider, &operation, &settings, target(), source())
@@ -1029,7 +1366,7 @@ mod tests {
         let journal = serde_json::to_vec(&prepared.identity).unwrap();
         // Drop the reply as though submission timed out immediately after publication.
         let _ = submit(provider, &settings, prepared).await.unwrap();
-        let handoff = root.0.join("in/tv").join(format!("{id}.torrent"));
+        let handoff = root.0.join("in/tv").join(format!("{title}.torrent"));
         assert_eq!(std::fs::read(&handoff).unwrap(), metainfo);
         std::fs::remove_file(&handoff).unwrap();
         let identity = serde_json::from_slice(&journal).unwrap();
@@ -1081,14 +1418,12 @@ mod tests {
             ReleaseSource::Torrent {
                 source: AddSource::Magnet(format!("magnet:?xt=urn:btih:{}", "a".repeat(40))),
                 options: Default::default(),
+                title: title.into(),
             },
         )
         .await
         .unwrap();
-        let path = root
-            .0
-            .join("in/tv")
-            .join(format!("{}.magnet", token(&magnet.identity).unwrap()));
+        let path = root.0.join("in/tv").join(format!("{title}.magnet"));
         if let ProviderSettings::TorrentBlackhole {
             save_magnet_files, ..
         } = &mut settings
@@ -1122,10 +1457,15 @@ mod tests {
             .open(provider)
             .unwrap();
         let mut budget = MAX_ENTRIES;
+        let inspect = |dirs: &OpenFolders, budget: &mut usize, at: i64| {
+            let receipt = dirs.receipt(&id).unwrap();
+            let watch = watch_listing(&dirs.watch, budget).unwrap();
+            dirs.inspect(&receipt, &watch, budget, at).unwrap()
+        };
         let now = output.metadata().unwrap().ctime();
         let settled = now + i64::from(GRACE_SECONDS) + 1;
-        assert!(!dirs.inspect(&id, &mut budget, now).unwrap().item.completed);
-        let ready = dirs.inspect(&id, &mut budget, settled).unwrap();
+        assert!(!inspect(&dirs, &mut budget, now).item.completed);
+        let ready = inspect(&dirs, &mut budget, settled);
         assert!(ready.item.completed);
         assert_eq!(ready.files[0].name, "x.mkv");
         std::thread::sleep(Duration::from_millis(1100));
@@ -1137,12 +1477,12 @@ mod tests {
             .set_modified(modified)
             .unwrap();
         // A rewrite that restores the old modification time still starts the wait again.
-        let rewritten = dirs.inspect(&id, &mut budget, settled - 1).unwrap();
+        let rewritten = inspect(&dirs, &mut budget, settled - 1);
         assert!(!rewritten.item.completed);
         // An import that links the file into the library, even just now, leaves it complete.
         std::fs::hard_link(output.join("x.mkv"), root.0.join("library.mkv")).unwrap();
         assert!(output.join("x.mkv").metadata().unwrap().ctime() > now);
-        let linked = dirs.inspect(&id, &mut budget, settled - 1).unwrap();
+        let linked = inspect(&dirs, &mut budget, settled - 1);
         assert!(linked.item.completed);
         std::fs::remove_file(root.0.join("library.mkv")).unwrap();
         std::fs::write(output.join("active.part"), b"unfinished").unwrap();
@@ -1151,16 +1491,147 @@ mod tests {
             std::fs::Permissions::from_mode(0o600),
         )
         .unwrap();
-        assert!(
-            !dirs
-                .inspect(&id, &mut budget, settled)
-                .unwrap()
-                .item
-                .completed
-        );
+        assert!(!inspect(&dirs, &mut budget, settled).item.completed);
         std::fs::rename(root.0.join("out/tv"), root.0.join("out/original")).unwrap();
         std::fs::create_dir(root.0.join("out/tv")).unwrap();
         assert!(reconcile(provider, &settings, &identity).await.is_err());
+    }
+
+    /// #644: a torrent client names the finished job after the torrent, not after the receipt
+    /// token. The handoff carries the release title, and the watch scan matches folders and
+    /// loose video files by name, including nested folders and group-writable files.
+    #[tokio::test]
+    async fn output_named_after_the_torrent_is_found_and_listed() {
+        let root = Scratch(std::env::temp_dir().join(format!("hrrdarr-named-{}", Uuid::new_v4())));
+        for parent in ["in", "out"] {
+            for category in ["tv", "movies"] {
+                let path = root.0.join(parent).join(category);
+                std::fs::create_dir_all(&path).unwrap();
+                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+            }
+        }
+        let settings: ProviderSettings = serde_json::from_value(serde_json::json!({
+            "implementation":"torrentblackhole","handoff_folder":root.0.join("in"),"watch_folder":root.0.join("out"),
+            "tv":{"category":"tv"},"movies":{"category":"movies"},"save_magnet_files":false
+        }))
+        .unwrap();
+        let provider = Uuid::new_v4();
+        let client = super::super::http::HttpClient::new().unwrap();
+        let operation = client.operation(provider).unwrap();
+        // A multi-file torrent: the client creates a folder named after the content name.
+        let metainfo = b"d4:infod5:filesld6:lengthi1e4:pathl8:subs.srteed6:lengthi2e4:pathl10:Harbor.mkveee4:name26:Harbor.S01E01.1080p.WEB-DL12:piece lengthi16384e6:pieces20:01234567890123456789ee";
+        let prepared = prepare_source(
+            provider,
+            &operation,
+            &settings,
+            MediaTarget::Episode(1),
+            ReleaseSource::Torrent {
+                source: AddSource::Torrent {
+                    filename: "ignored.torrent".into(),
+                    bytes: metainfo.to_vec(),
+                },
+                options: Default::default(),
+                title: "Harbor.S01E01.1080p.WEB-DL".into(),
+            },
+        )
+        .await
+        .unwrap();
+        let id = token(&prepared.identity).unwrap().to_owned();
+        submit(provider, &settings, prepared).await.unwrap();
+        let handoff = root.0.join("in/tv/Harbor.S01E01.1080p.WEB-DL.torrent");
+        assert!(handoff.is_file());
+        std::fs::remove_file(&handoff).unwrap();
+
+        let watch = root.0.join("out/tv");
+        let job = watch.join("Harbor.S01E01.1080p.WEB-DL");
+        std::fs::create_dir(&job).unwrap();
+        std::fs::set_permissions(&job, std::fs::Permissions::from_mode(0o775)).unwrap();
+        std::fs::create_dir(job.join("Subs")).unwrap();
+        std::fs::write(job.join("Harbor.mkv"), b"aa").unwrap();
+        std::fs::write(job.join("Subs/subs.srt"), b"s").unwrap();
+        // The downloader's umask leaves group-writable files; they must not fail the queue.
+        for path in [job.join("Harbor.mkv"), job.join("Subs/subs.srt")] {
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o664)).unwrap();
+        }
+        // A folder of another program is never listed.
+        std::fs::create_dir(watch.join("Unrelated.Show")).unwrap();
+        std::fs::write(watch.join("Unrelated.Show/other.mkv"), b"z").unwrap();
+
+        let listed = refresh(provider, &settings, MediaDomain::Tv).await.unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].hash, id);
+        assert_eq!(listed[0].name, "Harbor.S01E01.1080p.WEB-DL");
+        let dirs = folder(&settings, MediaDomain::Tv)
+            .unwrap()
+            .open(provider)
+            .unwrap();
+        let receipt = dirs.receipt(&id).unwrap();
+        let mut budget = MAX_ENTRIES;
+        let listing = watch_listing(&dirs.watch, &mut budget).unwrap();
+        let now = job.metadata().unwrap().ctime();
+        let at = now + i64::from(GRACE_SECONDS) + 1;
+        let ready = dirs.inspect(&receipt, &listing, &mut budget, at).unwrap();
+        assert!(ready.item.completed);
+        assert_eq!(ready.save_path, job.to_str().unwrap());
+        assert!(ready.own_folder);
+        let names: Vec<_> = ready.files.iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(names, ["Harbor.mkv", "Subs/subs.srt"]);
+
+        // A single-file torrent finishes as a loose video file named after the content name.
+        let single = b"d4:infod6:lengthi2e4:name14:Movie.2020.mkv12:piece lengthi16384e6:pieces20:01234567890123456789ee";
+        let prepared = prepare_source(
+            provider,
+            &operation,
+            &settings,
+            MediaTarget::Movie(1),
+            ReleaseSource::Torrent {
+                source: AddSource::Torrent {
+                    filename: "ignored.torrent".into(),
+                    bytes: single.to_vec(),
+                },
+                options: Default::default(),
+                title: "Movie.2020.1080p.WEB-DL".into(),
+            },
+        )
+        .await
+        .unwrap();
+        let movie_id = token(&prepared.identity).unwrap().to_owned();
+        submit(provider, &settings, prepared).await.unwrap();
+        std::fs::remove_file(root.0.join("in/movies/Movie.2020.1080p.WEB-DL.torrent")).unwrap();
+        let loose = root.0.join("out/movies/Movie.2020.mkv");
+        std::fs::write(&loose, b"mm").unwrap();
+        std::fs::set_permissions(&loose, std::fs::Permissions::from_mode(0o664)).unwrap();
+        let dirs = folder(&settings, MediaDomain::Movies)
+            .unwrap()
+            .open(provider)
+            .unwrap();
+        let receipt = dirs.receipt(&movie_id).unwrap();
+        let mut budget = MAX_ENTRIES;
+        let listing = watch_listing(&dirs.watch, &mut budget).unwrap();
+        let at = loose.metadata().unwrap().ctime() + i64::from(GRACE_SECONDS) + 1;
+        let ready = dirs.inspect(&receipt, &listing, &mut budget, at).unwrap();
+        assert!(ready.item.completed);
+        assert!(!ready.own_folder);
+        assert_eq!(ready.save_path, root.0.join("out/movies").to_str().unwrap());
+        assert_eq!(ready.files[0].name, "Movie.2020.mkv");
+        // A loose file still awaits the grace period right after it appears.
+        let fresh = dirs
+            .inspect(
+                &receipt,
+                &listing,
+                &mut budget,
+                at - i64::from(GRACE_SECONDS) - 1,
+            )
+            .unwrap();
+        assert!(!fresh.item.completed);
+    }
+
+    #[test]
+    fn file_name_cleaning_matches_the_reference_defaults() {
+        assert_eq!(clean_file_name("Show: The Movie?"), "Show - The Movie!");
+        assert_eq!(clean_file_name("A/B\\C<D>E|F*G\"H"), "A+B+CDEF-GH");
+        assert_eq!(clean_file_name(" .dots and spaces "), "dots and spaces");
+        assert_eq!(clean_file_name("Colon:Space"), "Colon-Space");
     }
 
     #[test]

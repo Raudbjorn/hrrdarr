@@ -2491,6 +2491,122 @@ pub(crate) fn torrent_hashes(bytes: &[u8]) -> Result<Vec<String>> {
     }
     Ok(result)
 }
+/// The output name a torrent client takes from the metainfo: `info.name`, preferring its
+/// `name.utf-8` variant. Naming input only; the info hashes remain the download identities.
+pub(crate) fn torrent_content_name(bytes: &[u8]) -> Option<String> {
+    struct Walk<'a> {
+        bytes: &'a [u8],
+        pos: usize,
+        nodes: usize,
+    }
+    impl<'a> Walk<'a> {
+        fn string(&mut self) -> Option<&'a [u8]> {
+            let start = self.pos;
+            while self.bytes.get(self.pos).is_some_and(u8::is_ascii_digit) {
+                self.pos += 1;
+            }
+            if self.pos == start || self.pos - start > 8 || self.bytes.get(self.pos) != Some(&b':')
+            {
+                return None;
+            }
+            let length: usize = std::str::from_utf8(&self.bytes[start..self.pos])
+                .ok()?
+                .parse()
+                .ok()?;
+            self.pos += 1;
+            let end = self
+                .pos
+                .checked_add(length)
+                .filter(|n| *n <= self.bytes.len())?;
+            let slice = &self.bytes[self.pos..end];
+            self.pos = end;
+            Some(slice)
+        }
+        fn skip(&mut self, depth: usize) -> Option<()> {
+            self.nodes += 1;
+            if depth > 32 || self.nodes > 20000 {
+                return None;
+            }
+            match self.bytes.get(self.pos).copied()? {
+                b'0'..=b'9' => {
+                    self.string()?;
+                }
+                b'i' => {
+                    self.pos += 1;
+                    let start = self.pos;
+                    while self.bytes.get(self.pos) != Some(&b'e') {
+                        self.pos += 1;
+                        if self.pos - start > 20 {
+                            return None;
+                        }
+                    }
+                    self.pos += 1;
+                }
+                b'l' => {
+                    self.pos += 1;
+                    while self.bytes.get(self.pos) != Some(&b'e') {
+                        self.skip(depth + 1)?;
+                    }
+                    self.pos += 1;
+                }
+                b'd' => {
+                    self.pos += 1;
+                    while self.bytes.get(self.pos) != Some(&b'e') {
+                        self.string()?;
+                        self.skip(depth + 1)?;
+                    }
+                    self.pos += 1;
+                }
+                _ => return None,
+            }
+            Some(())
+        }
+    }
+    if bytes.first() != Some(&b'd') {
+        return None;
+    }
+    let mut walk = Walk {
+        bytes,
+        pos: 1,
+        nodes: 0,
+    };
+    let mut info = None;
+    while walk.bytes.get(walk.pos) != Some(&b'e') {
+        let key = walk.string()?;
+        let start = walk.pos;
+        walk.skip(1)?;
+        if key == b"info" && bytes.get(start) == Some(&b'd') {
+            info = Some(&bytes[start..walk.pos]);
+        }
+    }
+    let info = info?;
+    let mut fields = Walk {
+        bytes: info,
+        pos: 1,
+        nodes: 0,
+    };
+    let mut name = None;
+    let mut utf8 = None;
+    while fields.bytes.get(fields.pos) != Some(&b'e') {
+        let key = fields.string()?;
+        let start = fields.pos;
+        fields.skip(1)?;
+        if key == b"name" || key == b"name.utf-8" {
+            let mut value = Walk {
+                bytes: info,
+                pos: start,
+                nodes: 0,
+            };
+            let text = std::str::from_utf8(value.string()?).ok()?.to_owned();
+            if key == b"name.utf-8" {
+                utf8 = Some(text);
+            } else {
+                name = Some(text);
+            }
+        }
+    }
+    utf8.or(name)
+}
 // None denotes an omitted field; Some("") explicitly advertises no such hash kind.
 fn remote_alias(item: &Value, key: &str, length: usize) -> Result<Option<String>> {
     let Some(value) = item.get(key) else {
