@@ -1367,7 +1367,7 @@ async fn health_import_and_manual_events_flow_end_to_end() {
     assert!(
         health_events
             .iter()
-            .any(|j| j["eventType"] == "HealthIssue" && j["level"] == "Warning")
+            .any(|j| j["eventType"] == "Health" && j["level"] == "warning")
     );
     assert!(
         health_events
@@ -1379,7 +1379,7 @@ async fn health_import_and_manual_events_flow_end_to_end() {
         1,
         "warnings are excluded unless include_health_warnings"
     );
-    assert_eq!(hooks("errors")[0]["level"], "Error");
+    assert_eq!(hooks("errors")[0]["level"], "error");
     assert_eq!(hooks("errors")[0]["message"], "Indexers unavailable");
 
     // A system health event matches only the movie scope of this notification. Delivery must
@@ -1708,7 +1708,7 @@ async fn system_health_event_uses_the_matching_scope() {
         "the delivery API reports the matched domain, not the event's system scope"
     );
     let env = std::fs::read_to_string(&out).unwrap();
-    assert!(env.contains("radarr_eventtype=HealthIssue"), "{env}");
+    assert!(env.contains("radarr_eventtype=Health"), "{env}");
     assert!(
         !env.contains("sonarr_"),
         "the TV scope did not ask for health events: {env}"
@@ -1757,7 +1757,7 @@ async fn health_restored_respects_include_health_warnings() {
         .collect();
     assert_eq!(
         kinds,
-        ["HealthIssue", "HealthRestored"],
+        ["Health", "HealthRestored"],
         "only the error and its recovery"
     );
 }
@@ -2154,7 +2154,7 @@ async fn system_notification_scope_survives_restart_filter_edits_and_retry() {
             .any(|c| c.target == "/api/v1/notification/radarr")
     );
     let env = std::fs::read_to_string(out).unwrap();
-    assert!(env.contains("radarr_eventtype=HealthIssue"), "{env}");
+    assert!(env.contains("radarr_eventtype=Health"), "{env}");
     assert!(!env.contains("sonarr_"), "{env}");
     *h.fake.fail_status.lock().unwrap() = 200;
     h.sql("UPDATE notification_deliveries SET next_attempt_at=0 WHERE state='pending';")

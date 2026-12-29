@@ -805,4 +805,8 @@ pub(super) const MIGRATIONS: &[(&str, &str)] = &[
         "wanted_held",
         include_str!("../../migrations/0254_wanted_held.sql"),
     ),
+    (
+        "webhook_movie_folder_size",
+        include_str!("../../migrations/0255_webhook_movie_folder_size.sql"),
+    ),
 ];

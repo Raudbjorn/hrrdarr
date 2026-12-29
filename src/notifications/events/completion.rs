@@ -41,12 +41,16 @@ pub(super) async fn render(c: &Connection, event: &EventRow) -> Result<Message, 
     let season = i(&event.payload, "season").ok_or(BuildError::Storage)?;
     let v = series(c, id, &event.payload).await?;
     let mut rows=c.query(
-        "SELECT e.id,e.season,e.number,e.title,e.air_date,h.episode_file_id,h.destination,h.source,h.size,p.source_path
+        "SELECT e.id,e.season,e.number,e.title,e.air_date,h.episode_file_id,h.destination,h.source,h.size,p.source_path,
+                (SELECT q.name FROM file_metadata fm JOIN quality_definitions q ON q.media_type=fm.media_type AND q.quality_id=fm.quality_id WHERE fm.episode_file_id=h.episode_file_id),
+                client.name, client.implementation, r.observed_hash
          FROM downloaded_scan_child_episodes m
          JOIN downloaded_scan_children x ON x.id=m.child_id AND x.command_id=m.command_id AND x.series_id=m.series_id
          JOIN downloaded_scan_commands p ON p.id=x.command_id
          JOIN episodes e ON e.id=m.episode_id AND e.series_id=m.series_id
          JOIN import_history h ON h.operation_id=x.operation_id AND h.media_type='episode'
+         LEFT JOIN rss_candidates r ON r.id=p.candidate_id
+         LEFT JOIN providers client ON client.id=r.client_id
          WHERE m.command_id=? AND m.series_id=? AND e.season=? AND x.disposition='imported'
            AND (h.episode_id=e.id OR EXISTS(SELECT 1 FROM import_history_episodes he WHERE he.operation_id=h.operation_id AND he.episode_id=e.id))
          ORDER BY e.number,e.id LIMIT 1001",
@@ -57,6 +61,9 @@ pub(super) async fn render(c: &Connection, event: &EventRow) -> Result<Message, 
     let mut files = Vec::new();
     let mut paths = Vec::new();
     let mut source = String::new();
+    let mut client_name: Option<String> = None;
+    let mut client_type: Option<String> = None;
+    let mut download_id: Option<String> = None;
     while let Some(r) = rows.next().await? {
         eps.push(Episode {
             id: r.get(0)?,
@@ -70,9 +77,15 @@ pub(super) async fn render(c: &Connection, event: &EventRow) -> Result<Message, 
         let file: i64 = r.get(5)?;
         if ids.insert(file) {
             let path: String = r.get(6)?;
-            files.push(json!({"id":file,"path":path,"relativePath":relative(&path,&v.path),"sourcePath":r.get::<String>(7)?,"size":r.get::<i64>(8)?}));
+            let quality: Option<String> = r.get(10)?;
+            files.push(json!({"id":file,"path":&path,"relativePath":relative(&path,&v.path),"sourcePath":r.get::<String>(7)?,"size":r.get::<i64>(8)?,"quality":quality.clone().or_else(|| quality_from_path(&path, true))}));
             paths.push(path);
             source = r.get(9)?;
+            if client_name.is_none() {
+                client_name = r.get(11)?;
+                client_type = r.get(12)?;
+                download_id = r.get(13)?;
+            }
         }
     }
     // Refuse truncated groups and changed membership rather than advertising
@@ -134,8 +147,14 @@ pub(super) async fn render(c: &Connection, event: &EventRow) -> Result<Message, 
             eps.len(),
             files.len()
         ),
-        json: json!({"eventType":"Download","instanceName":INSTANCE_NAME,"applicationUrl":"","mediaType":"tv",
-            "series":series_json(&v,true),"episodes":episodes_json(&eps),"episodeFiles":files,"sourcePath":source}),
+        json: {
+            let mut json = json!({"eventType":"Download","instanceName":INSTANCE_NAME,"applicationUrl":"","mediaType":"tv",
+                "series":series_json(&v,true),"episodes":episodes_json(&eps),"episodeFiles":files,"sourcePath":source,
+                "downloadClient":client_name,"downloadClientType":client_type,"downloadId":download_id});
+            let url = application_url(c).await;
+            stamp_url(&mut json, &mut env, &url);
+            json
+        },
         paths,
         env,
         severity: None,
