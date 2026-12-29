@@ -594,7 +594,7 @@ const QUEUE_SQL:&str="
         EXISTS(SELECT 1 FROM download_failures f WHERE f.candidate_id=r.id),
         s.observed_at,r.title,r.created_at,i.name,d.status,d.error_code,x.season,
         CASE WHEN s.media_type='tv' THEN x.episode_file_id IS NOT NULL
-             ELSE EXISTS(SELECT 1 FROM movie_files m WHERE m.movie_id=r.movie_id) END
+             ELSE EXISTS(SELECT 1 FROM movie_files m WHERE m.movie_id=r.movie_id) END,r.id
  FROM download_refresh_snapshots s
  JOIN providers p ON p.id=s.provider_id AND p.enabled=1 AND p.revision=s.provider_revision
  JOIN provider_scopes sc ON sc.provider_id=p.id AND sc.media_type=s.media_type

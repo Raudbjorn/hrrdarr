@@ -307,14 +307,21 @@ async fn pending_queue_cancellation_never_submits_or_removes_client_data() {
         let one = format!("{base}{path}/{id}");
         let url = format!("{one}?removeFromClient=false");
         let send = |url: &str| http.delete(url).send();
-        assert_eq!(send(&one).await.unwrap().status(), 400);
-        assert_eq!(
-            send(&format!("{url}&blocklist=true"))
-                .await
-                .unwrap()
-                .status(),
-            400
-        );
+        // The category belongs to a job in a client, and only a downloaded release can fail.
+        for (query, status) in [
+            ("changeCategory=true", 400),
+            ("skipRedownload=maybe", 400),
+            ("blocklist=true", 409),
+        ] {
+            let response = send(&format!("{url}&{query}")).await.unwrap();
+            assert_eq!(response.status(), status, "{query}");
+            let flag = query.split('=').next().unwrap();
+            let body = response.text().await.unwrap();
+            assert!(
+                body.contains("cannot be blocked") || body.contains(flag),
+                "{query}: {body}"
+            );
+        }
         assert_eq!(
             send(&url.replace(mount, other)).await.unwrap().status(),
             404
@@ -339,7 +346,8 @@ async fn pending_queue_cancellation_never_submits_or_removes_client_data() {
             assert_eq!(bulk(vec![id]).await.unwrap().status(), 200);
         } else {
             assert_eq!(bulk(vec![id]).await.unwrap().status(), 200);
-            assert_eq!(send(&url).await.unwrap().status(), 200);
+            // Upstream's default asks for the client job to go too. There is none.
+            assert_eq!(send(&one).await.unwrap().status(), 200);
         }
         // Cancellation is replayable, but that receipt can no longer be grabbed.
         assert_eq!(

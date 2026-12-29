@@ -310,6 +310,114 @@ pub(super) async fn request(
     finish(tx, result).await
 }
 
+/// Ask the client to remove a tracked download, as the V3 queue does. The files go too when the
+/// client can delete them. Repeating a removal that is under way succeeds.
+pub(crate) async fn remove_tracked(
+    c: &Connection,
+    receipt: &str,
+    media: MediaDomain,
+    blocklist: bool,
+    search: bool,
+) -> Result<()> {
+    let (o, command, item) = tracked(c, receipt, media).await?;
+    if blocklist && !o.unclaimed {
+        return Err(Error(StatusCode::CONFLICT, "download_import_started"));
+    }
+    if let Some(row) = c
+        .query(
+            "SELECT id,status FROM client_controls WHERE candidate_id=? AND action IN ('remove_keep','remove_delete')
+             AND (status IN ('pending','running') OR (command_id=? AND status!='rejected')) ORDER BY id DESC LIMIT 1",
+            params![receipt, command.clone()],
+        )
+        .await?
+        .next()
+        .await?
+    {
+        let id = row.get::<i64>(0)?;
+        c.execute(
+            "UPDATE client_controls SET blocklist=max(blocklist,?),search=max(search,?) WHERE id=?",
+            params![i64::from(blocklist), i64::from(search), id],
+        )
+        .await?;
+        if row.get::<String>(1)? == "confirmed" {
+            if search {
+                failures::reconsider(c, receipt).await?;
+            }
+            given_up(c, id).await?;
+        }
+        return Ok(());
+    }
+    let action = [
+        ClientControlAction::RemoveDelete,
+        ClientControlAction::RemoveKeep,
+    ]
+    .into_iter()
+    .find(|action| o.actions(&item).contains(action))
+    .ok_or(Error(StatusCode::CONFLICT, "download_not_removable"))?;
+    if c.query(
+        "SELECT 1 FROM client_controls WHERE candidate_id=? AND (status IN ('pending','running') OR command_id=?)",
+        params![receipt, command.clone()],
+    )
+    .await?
+    .next()
+    .await?
+    .is_some()
+    {
+        return Err(conflict());
+    }
+    c.execute(
+        "INSERT OR REPLACE INTO client_controls(candidate_id,automatic,command_id,action,blocklist,search) VALUES(?,0,?,?,?,?)",
+        params![receipt, command, action.name(), i64::from(blocklist), i64::from(search)],
+    )
+    .await?;
+    Ok(())
+}
+
+/// Give up a tracked download and block its release, but leave the job in the client.
+pub(crate) async fn block_tracked(
+    c: &Connection,
+    receipt: &str,
+    media: MediaDomain,
+    search: bool,
+) -> Result<()> {
+    let (o, ..) = tracked(c, receipt, media).await?;
+    if !o.unclaimed {
+        return Err(Error(StatusCode::CONFLICT, "download_import_started"));
+    }
+    if search {
+        failures::reconsider(c, receipt).await?;
+    }
+    failures::give_up(c, receipt, true, search).await
+}
+
+/// The receipt's owner with its job in the latest listing of that client.
+async fn tracked(
+    c: &Connection,
+    receipt: &str,
+    media: MediaDomain,
+) -> Result<(Owner, String, DownloadItem)> {
+    let o = owner(c, receipt)
+        .await?
+        .filter(|o| o.media() == media)
+        .ok_or(Error(StatusCode::CONFLICT, "download_not_tracked"))?;
+    let row = c
+        .query(
+            "SELECT command_id,items_json FROM download_refresh_snapshots WHERE provider_id=? AND media_type=? AND provider_revision=? AND length(CAST(items_json AS BLOB))<=?",
+            params![o.provider.clone(), domain(media), o.revision, MAX_BYTES as i64],
+        )
+        .await?
+        .next()
+        .await?
+        .ok_or_else(conflict)?;
+    let items: Vec<DownloadItem> =
+        serde_json::from_str(&row.get::<String>(1)?).map_err(|_| bad())?;
+    let mut matching = items.into_iter().filter(|item| item.hash == o.hash);
+    match (matching.next(), matching.next()) {
+        (Some(item), None) => Ok((o, row.get(0)?, item)),
+        _ => Err(conflict()),
+    }
+}
+
 pub(super) struct Claim {
     id: i64,
     owner: Option<Owner>,
