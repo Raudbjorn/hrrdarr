@@ -10,8 +10,8 @@ use super::{
     qbittorrent::{
         AddOutcome, ClientStatus, ClientStatusSnapshot, Control, DownloadDiagnostic, DownloadItem,
         DownloadPage, DownloadQuery, DownloadStatus, QbitError, Reconciliation, RootSource,
-        SubmissionError, SubmissionIdentity, digest_hex, endpoint_locality, remote_root,
-        target_domain,
+        SubmissionError, SubmissionIdentity, client_message, digest_hex, endpoint_locality,
+        remote_root, target_domain,
     },
     sabnzbd::{UsenetJob, fetch_nzb_url, is_job_folder, name_has_token, output_path},
     transmission::base64,
@@ -614,6 +614,7 @@ fn queue_item(
         category,
         status: progress.status,
         diagnostic: progress.diagnostic,
+        message: None,
         progress: if progress.size == 0 {
             0.0
         } else {
@@ -798,6 +799,11 @@ fn history_item(rpc: &Rpc<'_, '_>, entry: &Value, domain: MediaDomain) -> Result
         }
         .to_owned()
     };
+    let message = if status == DownloadStatus::Failed {
+        client_message(&summary)
+    } else {
+        None
+    };
     let item = DownloadItem {
         hash: remote_id(id),
         domain,
@@ -805,6 +811,7 @@ fn history_item(rpc: &Rpc<'_, '_>, entry: &Value, domain: MediaDomain) -> Result
         category,
         status,
         diagnostic,
+        message,
         progress: if completed { 1.0 } else { 0.0 },
         size_bytes: size,
         remaining_bytes: Some(0),

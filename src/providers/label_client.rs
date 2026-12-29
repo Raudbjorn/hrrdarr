@@ -322,6 +322,7 @@ fn item<W: Wire>(wire: &W, torrent: &RawTorrent, domain: MediaDomain) -> Result<
         category: torrent.label.clone(),
         status,
         diagnostic,
+        message: None,
         progress,
         size_bytes: size,
         remaining_bytes: Some(left),

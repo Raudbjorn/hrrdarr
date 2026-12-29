@@ -299,6 +299,7 @@ impl<'o, 'a> Api<'o, 'a> {
             category: group.to_owned(),
             diagnostic: matches!(status, DownloadStatus::Failed | DownloadStatus::Warning)
                 .then_some(DownloadDiagnostic::Error),
+            message: None,
             status,
             completed,
             size_bytes: size,

@@ -1015,6 +1015,7 @@ mod tests {
             category: "movies".into(),
             status: DownloadStatus::Failed,
             diagnostic: Some(DownloadDiagnostic::Error),
+            message: None,
             progress: 0.0,
             size_bytes: 1,
             remaining_bytes: Some(0),

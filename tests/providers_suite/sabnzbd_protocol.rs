@@ -436,7 +436,7 @@ async fn recorded_queue_and_history_map_status_per_domain_category() {
             "tv",
             "Failed",
             "",
-            "Repair failed, not enough repair blocks",
+            "Repair failed,\n not enough repair blocks http://indexer.invalid/get?apikey=hidden",
         ));
         m.history.push(history_slot(
             "SABnzbd_nzo_full",
@@ -509,6 +509,12 @@ async fn recorded_queue_and_history_map_status_per_domain_category() {
         by("SABnzbd_nzo_fail").diagnostic,
         Some(DownloadDiagnostic::Error)
     );
+    // The reason reaches the queue on one line and without the address (#322).
+    assert_eq!(
+        by("SABnzbd_nzo_fail").message.as_deref(),
+        Some("Repair failed, not enough repair blocks (address)")
+    );
+    assert_eq!(done.message, None);
     assert_eq!(by("SABnzbd_nzo_full").status, DownloadStatus::Warning);
     assert_eq!(
         by("SABnzbd_nzo_full").diagnostic,

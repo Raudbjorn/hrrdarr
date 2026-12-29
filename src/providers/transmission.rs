@@ -18,7 +18,7 @@ use super::{
         self, AddOutcome, AddSource, ClientStatus, ClientStatusSnapshot, Control,
         DownloadDiagnostic, DownloadItem, DownloadPage, DownloadQuery, DownloadStatus, QbitError,
         QbitOptions, Reconciliation, RootSource, SubmissionError, SubmissionIdentity, TorrentFile,
-        digest_hex, endpoint_locality, target_domain, validate_remote_path,
+        client_message, digest_hex, endpoint_locality, target_domain, validate_remote_path,
     },
 };
 use crate::{api::MediaDomain, db::MediaTarget};
@@ -78,6 +78,8 @@ const ITEM_FIELDS: [&str; 24] = [
 ];
 
 /// Torrent status codes from the RPC specification (RPC 14+).
+/// `error` of a torrent whose own files or disk have a problem.
+const LOCAL_ERROR: u64 = 3;
 const STOPPED: u64 = 0;
 const CHECK_WAIT: u64 = 1;
 const CHECK: u64 = 2;
@@ -673,14 +675,14 @@ fn item(
         return Err(QbitError::InvalidResponse);
     }
     let error = optional_number(value, "error")?.unwrap_or(0);
-    let warning = match value.get("errorString") {
-        None | Some(Value::Null) => false,
-        Some(Value::String(message)) => !message.trim().is_empty(),
+    let problem = match value.get("errorString") {
+        None | Some(Value::Null) => "",
+        Some(Value::String(message)) => message.trim(),
         Some(_) => return Err(QbitError::InvalidResponse),
     };
     let stalled = optional_bool(value, "isStalled")?.unwrap_or(false);
     let data_complete = left == 0 && percent >= 1.0 && size > 0 && metadata >= 1.0;
-    let (status, diagnostic) = if error != 0 || warning {
+    let (status, diagnostic) = if error != 0 || !problem.is_empty() {
         (DownloadStatus::Warning, Some(DownloadDiagnostic::Error))
     } else if metadata < 1.0 || size == 0 {
         (
@@ -725,6 +727,12 @@ fn item(
         category: category.to_owned(),
         status,
         diagnostic,
+        // Errors 1 and 2 quote the tracker, whose text can carry a passkey in any form.
+        message: if error == LOCAL_ERROR {
+            client_message(&rpc.redact(problem.to_owned()))
+        } else {
+            None
+        },
         progress: percent,
         size_bytes: size,
         remaining_bytes: Some(left.min(size)),

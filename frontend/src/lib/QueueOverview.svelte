@@ -4,6 +4,7 @@
   import type { Snippet } from 'svelte';
   import PendingReleases from './PendingReleases.svelte';
   import SavedViews from './SavedViews.svelte';
+  import { reason, statusLabel, transfer } from './download-status';
   import {savedQueueView, type QueueView} from './saved-views';
   import { failurePolicy, markQueueFailed, recoverDownloadFailure, getQueueSnapshot, listQueueClients, processDownloads } from './api';
   import type { MediaDomain, QueueObservation, QueueSnapshot, RefreshSchedule } from './api.generated';
@@ -201,7 +202,7 @@
             <thead><tr><th>Download</th><th>Client status</th><th>Library</th><th>Client actions</th></tr></thead>
             <tbody>{#each snapshot.items as item (item.download.hash)}
               <tr><th scope="row">{item.download.name}<small>{scope.media} · {item.download.category}</small></th>
-                <td>{item.download.status} · {Math.round(item.download.progress * 100)}%{#if item.download.diagnostic}<small>{item.download.diagnostic}</small>{/if}</td>
+                <td>{statusLabel(item.download)}{#if reason(item.download)}<small>{reason(item.download)}</small>{/if}<small>{transfer(item.download)}</small></td>
                 <td>{#if item.receipt_id && item.association && item.download.domain === snapshot.target.media_type}
                   <a href={receiptHash(item.receipt_id)}>{targetLabel(item.association, item.association_name)} · {item.failed ? 'failed' : item.processing ?? 'observed'}</a>
                   {#if item.processing === 'blocked' && !item.failed}
