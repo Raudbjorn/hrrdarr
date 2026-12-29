@@ -28,7 +28,11 @@ export type ApplicationKeyList = { items: Array<ApplicationKeyStatus>, };
 
 export type ApplicationKeyStatus = { application: KeyApplication, revision: number, configured: boolean, };
 
-export type AuthLogin = { username: string, password: string, };
+export type AuthLogin = { username: string, password: string,
+/**
+ * Stay signed in across restarts and for longer.
+ */
+keep?: boolean, };
 
 export type AuthSetup = { setup_token: string, username: string, password: string, };
 

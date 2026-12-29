@@ -31,7 +31,7 @@
     const result = await manageProcess(action);
     if (result.ok && result.data) {
       message = action === 'restart'
-        ? 'Restart accepted. Reload after the service returns and sign in again.'
+        ? 'Restart accepted. Reload after the service returns. Unless you chose to stay signed in, sign in again.'
         : 'Shutdown accepted. Both libraries will go offline.';
     } else if (!result.ok && result.status) {
       if (action === 'restart' && result.status === 503) {

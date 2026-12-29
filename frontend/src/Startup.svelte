@@ -13,6 +13,7 @@
   let oidc = $state(false);
   let basic = $state(false);
   let useBasic = $state(false);
+  let keep = $state(false);
   let setupToken = $state('');
   let message = $state('');
   let busy = $state(false);
@@ -148,7 +149,7 @@
     message = '';
     const result = setup
       ? await (reset ? resetOwner : setupOwner)({ username, password, setup_token: setupToken.trim() })
-      : await (useBasic ? signInBasic : signIn)({ username, password });
+      : await (useBasic ? signInBasic : signIn)({ username, password, keep });
     password = setupToken = '';
     busy = false;
     if (result.ok) enter(result.data);
@@ -166,7 +167,7 @@
     if (busy || !oidc || stage !== 'login') return;
     busy = true;
     message = password = '';
-    const result = await startOidc();
+    const result = await startOidc(keep);
     // Back may restore this page without mounting it again.
     busy = false;
     const url = result.ok && typeof result.data?.authorization_url === 'string' &&
@@ -181,14 +182,14 @@
     }
   }
 
-  async function logout() {
+  async function logout(everywhere = false) {
     if (stage !== 'ready') return;
     ++generation;
     stage = 'leaving';
     initialSettings = undefined;
     username = '';
     const proof = sharedProof();
-    const result = await signOut();
+    const result = await signOut(everywhere);
     if (result.ok && result.data?.authenticated === false) {
       forgetSessionProof(proof);
       enter(result.data);
@@ -220,7 +221,7 @@
 </div>
 
 {#if stage === 'ready' && initialSettings}
-  <App {initialSettings} account={installed ? { username, renamed: name => { username = name; }, logout } : undefined} />
+  <App {initialSettings} account={installed ? { username, renamed: name => { username = name; }, logout: () => void logout(), logoutEverywhere: () => void logout(true) } : undefined} />
 {:else if stage === 'loading'}
   <p role="status">Loading library preferences…</p>
   <button type="button" onclick={skipPreferences}>Continue with defaults</button>
@@ -252,6 +253,10 @@
           </label>
           {#if !setup && basic}
             <label class="basic"><input type="checkbox" disabled={busy} bind:checked={useBasic} /> Use HTTP Basic for sign-in</label>
+          {/if}
+          {#if !setup}
+            <label class="basic"><input type="checkbox" aria-describedby="keep-help" disabled={busy} bind:checked={keep} /> Keep me signed in</label>
+            <small id="keep-help">For up to 30 days without use, also after a restart. Leave it off on a shared device.</small>
           {/if}
           {#if setup}<small id="password-help">Use 12 to 256 bytes. Some characters use more than one byte.</small>{/if}
           {#if message}<p role="alert">{message}</p>{/if}

@@ -1,6 +1,6 @@
 //! The operator binds one external (issuer, subject) to the installed administrator.
 use super::*;
-use axum::{extract::Query, response::Redirect};
+use axum::response::Redirect;
 use openidconnect::{
     AuthorizationCode, ClientId, ClientSecret, CsrfToken, EndpointMaybeSet, EndpointNotSet,
     EndpointSet, HttpRequest, HttpResponse, IssuerUrl, Nonce, PkceCodeChallenge, PkceCodeVerifier,
@@ -46,6 +46,7 @@ struct Flow {
     state: CsrfToken,
     browser: String,
     proof: String,
+    keep: bool,
     nonce: Nonce,
     verifier: PkceCodeVerifier,
     expires: Instant,
@@ -172,6 +173,21 @@ impl Provider {
         output.body(bytes).map_err(io::Error::other)
     }
 
+    /// A digest of who may sign in: another issuer, client or subject is another identity.
+    pub(super) fn identity(&self) -> String {
+        let Config {
+            issuer,
+            client_id,
+            subject,
+            ..
+        } = &self.config;
+        let parts = [issuer.as_str(), client_id.as_str(), subject.as_str()];
+        sha256_hex(
+            serde_json::json!(["hrrdarr:external-identity:v1", parts])
+                .to_string()
+                .as_bytes(),
+        )
+    }
     pub(super) fn accepts(&self, ctx: &EffectiveRequestContext) -> bool {
         ctx.authority
             .as_ref()
@@ -219,6 +235,7 @@ impl Provider {
         &self,
         metadata: CoreProviderMetadata,
         generation: u64,
+        keep: bool,
     ) -> Result<Response, Response> {
         let client = self.client(metadata)?;
         let (challenge, verifier) = PkceCodeChallenge::new_random_sha256();
@@ -249,6 +266,7 @@ impl Provider {
             verifier,
             browser,
             proof: proof.clone(),
+            keep,
             expires: Instant::now() + Duration::from_secs(FLOW_SECONDS),
         });
         Ok((
@@ -280,7 +298,7 @@ impl Provider {
         flow: Flow,
         code: String,
         send: impl Fn(HttpRequest) -> F,
-    ) -> Result<(u64, String), Response>
+    ) -> Result<(u64, String, bool), Response>
     where
         F: Future<Output = io::Result<HttpResponse>>,
     {
@@ -300,7 +318,7 @@ impl Provider {
         if flow.expires <= Instant::now() {
             return Err(denied());
         }
-        Ok((flow.generation, flow.proof))
+        Ok((flow.generation, flow.proof, flow.keep))
     }
 
     async fn take(&self, headers: &HeaderMap, state: &str) -> Option<Flow> {
@@ -334,6 +352,7 @@ async fn owner(auth: &Auth) -> Result<String, Response> {
 pub(super) async fn start(
     State(auth): State<Auth>,
     Extension(ctx): Extension<EffectiveRequestContext>,
+    Query(Keep { keep }): Query<Keep>,
     headers: HeaderMap,
 ) -> Result<Response, Response> {
     let provider = auth.0.oidc.as_ref().ok_or_else(forbidden)?;
@@ -346,7 +365,7 @@ pub(super) async fn start(
     let generation = *auth.0.credentials.read().await;
     owner(&auth).await?;
     let metadata = provider.discover().await?;
-    provider.authorize(metadata, generation).await
+    provider.authorize(metadata, generation, keep).await
 }
 
 #[derive(Deserialize)]
@@ -409,7 +428,7 @@ async fn complete(
         .clone()
         .try_acquire_owned()
         .map_err(|_| limited())?;
-    let (issued_for, proof) = provider
+    let (issued_for, proof, keep) = provider
         .exchange(flow, input.code, |req| {
             Provider::send(provider.config.http.clone(), req)
         })
@@ -418,7 +437,13 @@ async fn complete(
     if *generation != issued_for {
         return Err(denied());
     }
-    let mut session = auth.issue_with_proof(owner(auth).await?, ctx, proof).await;
+    let grant = Grant {
+        name: owner(auth).await?,
+        proof,
+        keep,
+        external: true,
+    };
+    let mut session = auth.issue(grant, ctx).await?;
     let mut redirect = Redirect::to(&format!("{}/", provider.config.url_base)).into_response();
     redirect.headers_mut().insert(
         SET_COOKIE,
@@ -512,7 +537,7 @@ mod tests {
         let metadata: CoreProviderMetadata = serde_json::from_value(metadata()).unwrap();
         let keys = serde_json::from_value(json!({"keys":[]})).unwrap();
         let response = provider
-            .authorize(metadata.set_jwks(keys), 1)
+            .authorize(metadata.set_jwks(keys), 1, false)
             .await
             .unwrap();
         let bytes = axum::body::to_bytes(response.into_body(), 16 * 1024)
@@ -543,7 +568,7 @@ mod tests {
         }]}))
         .unwrap();
         let response = provider
-            .authorize(metadata.set_jwks(keys), 1)
+            .authorize(metadata.set_jwks(keys), 1, true)
             .await
             .unwrap();
         let (parts, body) = response.into_parts();
@@ -599,7 +624,7 @@ mod tests {
         // Supply the token endpoint in memory. Only a signed result for the local
         // account can release the same proof returned to the initiating tab.
         let id = signed("operator", nonce, "test-client", now + 60);
-        let (generation, returned) = provider
+        let (generation, returned, keep) = provider
             .exchange(flow, token(), |request| {
                 assert_eq!(request.uri(), "https://issuer.test/token");
                 assert_eq!(request.method(), axum::http::Method::POST);
@@ -619,5 +644,6 @@ mod tests {
             .unwrap();
         assert_eq!(generation, 1);
         assert!(returned == proof);
+        assert!(keep, "the choice to stay signed in must survive the flow");
     }
 }

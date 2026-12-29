@@ -1995,6 +1995,7 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
                 ALTER TABLE rescan_commands DROP COLUMN files_unmatched;",
             // naming_defaults only fills in empty settings, which the preceding schema accepts.
             "naming_defaults" => "SELECT 1;",
+            "administrator_sessions" => "DROP TABLE administrator_sessions;",
             // 0242 adds four columns and has five event triggers fill them.
             "event_subjects" => {
                 let restore = |name: &str, source: &str| {

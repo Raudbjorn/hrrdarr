@@ -14,6 +14,15 @@ CREATE TABLE administrator_reset (
     digest TEXT NOT NULL CHECK(length(digest)=64 AND digest NOT GLOB '*[^0-9a-f]*'),
     expires_at INTEGER NOT NULL CHECK(typeof(expires_at)='integer' AND expires_at>0)
 );
+CREATE TABLE administrator_sessions (
+ token_digest TEXT PRIMARY KEY CHECK(length(token_digest)=64),
+ proof_digest TEXT NOT NULL CHECK(length(proof_digest)=64),
+ created_at INTEGER NOT NULL CHECK(created_at BETWEEN 0 AND 9007199254740991),
+ used_at INTEGER NOT NULL CHECK(used_at BETWEEN 0 AND 9007199254740991),
+ -- The configured external identity that signed in, or NULL for the local password. Removing or
+ -- changing that identity ends the session.
+ external_identity TEXT CHECK(length(external_identity)=64)
+) STRICT;
 CREATE TABLE application_credentials (
  application TEXT PRIMARY KEY CHECK(application IN ('native','sonarr','radarr')),
  revision INTEGER NOT NULL DEFAULT 0 CHECK(typeof(revision)='integer' AND revision BETWEEN 0 AND 9007199254740991),

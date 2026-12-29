@@ -162,7 +162,8 @@ private. See [host configuration](docs/host-api.md).
    Save the password in a password manager. Select **Create administrator**.
    The service consumes the token, removes the setup file and signs you in.
 4. Use **Sign out** before leaving a shared browser. Sign back in with the same username
-   and password. Sessions expire after eight hours or when the process restarts. If a
+   and password. A session ends after eight hours without
+   use or when the process restarts, unless you select **Keep me signed in**. If a
    session ends during a save, sign in and check the saved state before trying again.
    The tabs of one browser share the session: signing in or out in one tab applies to
    all of them. With site storage blocked, each tab and each reload needs its own sign-in.

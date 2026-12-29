@@ -18,7 +18,8 @@ backup/restore endpoint returns 503 `backup_local_only`; use the provider's own 
 | --- | --- |
 | The whole database: TV and movie libraries, files, history, commands, profiles, settings, provider, notification and import-list configuration | Media files, subtitles, sidecars, recycle-bin contents |
 | Provider, notification and import-list credentials **as AEAD ciphertext**, exactly as stored | The credential key (`HRRDARR_PROVIDER_KEY`) or any other key material |
-| The administrator's username and Argon2 password hash, and SHA-256 digests of application keys | Sign-in sessions (memory only) and external sign-in settings (environment only) |
+| The administrator's username and Argon2 password hash, and SHA-256 digests of application keys | External sign-in settings (environment only) |
+| Sessions of an administrator who chose to stay signed in: SHA-256 digests and times, never the token. A restore deletes them | Other sign-in sessions (memory only) |
 | `manifest.json` describing the archive | Environment configuration (bind address, allowed hosts, trusted networks, database path) |
 | | External service state (download clients, indexers, notification targets), browser preferences |
 

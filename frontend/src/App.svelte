@@ -78,7 +78,7 @@
   import AutoTaggingPanel from './lib/AutoTaggingPanel.svelte';
   const { initialSettings, account }: {
     initialSettings: UiResult<UiSettings>;
-    account?: { username: string; renamed: (username: string) => void; logout: () => void };
+    account?: { username: string; renamed: (username: string) => void; logout: () => void; logoutEverywhere: () => void };
   } = $props();
   let colorImpairedDomains = $state(untrack(() => initialSettings.ok ? initialSettings.data.color_impaired_domains ?? [] : []));
   let preferences = $state(untrack(() => initialSettings.ok ? initialSettings.data.library : null));
