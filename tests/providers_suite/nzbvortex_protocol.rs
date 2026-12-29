@@ -200,3 +200,174 @@ async fn version_group_and_remote_ownership_are_checked_before_removal() {
     );
     server.abort();
 }
+
+#[tokio::test]
+async fn group_output_roots_and_both_domain_submissions_are_checked() {
+    use axum::routing::any;
+    use hrrdarr::providers::qbittorrent::AddOutcome;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    let data = Arc::new(Mutex::new(json!({
+        "groups": [
+            {"groupName": "TV Shows", "savePath": "/downloads/vortex/tv/"},
+            {"groupName": "Movies", "destinationPath": "/downloads/vortex/movies"}
+        ],
+        "nzbs": [],
+        "adds": []
+    })));
+    let shared = data.clone();
+    let app = Router::new().fallback(any(move |uri: Uri, body: axum::body::Bytes| {
+        let state = shared.clone();
+        async move {
+            let mut s = state.lock().unwrap();
+            let params: std::collections::HashMap<_, _> =
+                url::form_urlencoded::parse(uri.query().unwrap_or("").as_bytes())
+                    .into_owned()
+                    .collect();
+            if uri.path() == "/release.nzb" {
+                return (
+                    axum::http::StatusCode::OK,
+                    "<nzb><file><segments><segment>a@b.invalid</segment></segments></file></nzb>",
+                )
+                    .into_response();
+            }
+            let path = uri.path().strip_prefix("/api/").unwrap();
+            let value = match path {
+                "app/appversion" => json!({"version":"3.4.1"}),
+                "app/apilevel" => json!({"apiLevel":"2.3"}),
+                "auth/nonce" => json!({"authNonce":"sample"}),
+                "auth/login" => json!({"loginResult":"successful","sessionId":"private-session"}),
+                "group" => json!({"groups":s["groups"]}),
+                "nzb" => json!({"nzbs":s["nzbs"]}),
+                "nzb/add" => {
+                    let group = params.get("groupname").cloned().unwrap_or_default();
+                    let raw = String::from_utf8_lossy(&body);
+                    let name = raw
+                        .split("filename=\"")
+                        .nth(1)
+                        .and_then(|rest| rest.split('"').next())
+                        .unwrap_or("")
+                        .to_owned();
+                    let prio = params.get("priority").cloned().unwrap_or_default();
+                    let id = s["adds"].as_array().unwrap().len() + 31;
+                    let uuid = format!("vortex-add-{id}");
+                    s["adds"].as_array_mut().unwrap().push(json!({
+                        "group": group,
+                        "name": name,
+                        "priority": prio
+                    }));
+                    s["nzbs"].as_array_mut().unwrap().push(json!({
+                        "id": id,
+                        "addUUID": uuid,
+                        "state": 2,
+                        "uiTitle": "Release",
+                        "nzbFilename": name,
+                        "groupName": group,
+                        "totalDownloadSize": 100,
+                        "downloadedSize": 0
+                    }));
+                    json!({"result":"ok","add_uuid":uuid})
+                }
+                other => panic!("unexpected path {other}"),
+            };
+            Json(value).into_response()
+        }
+    }));
+    use axum::response::IntoResponse;
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let cfg: ProviderSettings = serde_json::from_value(json!({
+        "implementation": "nzbvortex",
+        "endpoint": endpoint,
+        "tv": {"category": "TV Shows", "recent_priority": "high", "older_priority": "low"},
+        "movies": {"category": "Movies", "recent_priority": "normal", "older_priority": "low"}
+    }))
+    .unwrap();
+    let credentials = Credentials::ApiKey {
+        api_key: "PRIVATE-VORTEX-KEY".into(),
+    };
+    let creds = Some(&credentials);
+    let client = HttpClient::new().unwrap();
+    let provider = Uuid::new_v4();
+    let op = client.operation(provider).unwrap();
+
+    // Group output roots are discovered cleanly for both TV (savePath) and Movies (destinationPath).
+    assert_eq!(
+        vortex::client_status_snapshot_for_tests(&op, &cfg, creds, MediaDomain::Tv)
+            .await
+            .unwrap(),
+        Some(("/downloads/vortex/tv".to_owned(), true))
+    );
+    assert_eq!(
+        vortex::client_status_snapshot_for_tests(&op, &cfg, creds, MediaDomain::Movies)
+            .await
+            .unwrap(),
+        Some(("/downloads/vortex/movies".to_owned(), true))
+    );
+
+    // Missing savePath/destinationPath yields OutputMissing (None), while invalid paths fail.
+    data.lock().unwrap()["groups"] = json!([
+        {"groupName": "TV Shows"},
+        {"groupName": "Movies", "savePath": "/downloads/../escape"}
+    ]);
+    assert_eq!(
+        vortex::client_status_snapshot_for_tests(&op, &cfg, creds, MediaDomain::Tv)
+            .await
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        vortex::client_status_snapshot_for_tests(&op, &cfg, creds, MediaDomain::Movies)
+            .await
+            .unwrap_err(),
+        QbitError::InvalidResponse
+    );
+    data.lock().unwrap()["groups"] = json!([
+        {"groupName": "TV Shows", "savePath": "/downloads/vortex/tv"},
+        {"groupName": "Movies", "destinationPath": "/downloads/vortex/movies"}
+    ]);
+
+    // Both domains submit with scoped group + priority, and duplicate submission reports AlreadyPresent.
+    for (tv, recent, expected_group, expected_prio) in [
+        (true, true, "TV Shows", "1"),
+        (false, false, "Movies", "-1"),
+    ] {
+        let make_target = || {
+            if tv {
+                MediaTarget::Episode(7)
+            } else {
+                MediaTarget::Movie(7)
+            }
+        };
+        let prepared = sabnzbd::prepare(
+            provider,
+            &cfg,
+            make_target(),
+            format!("{endpoint}/release.nzb"),
+            "Release",
+            recent,
+        )
+        .unwrap();
+        let outcome = sabnzbd::submit(&op, &cfg, creds, prepared).await.unwrap();
+        let AddOutcome::Observed { hash } = outcome else {
+            panic!("expected Observed, got {outcome:?}");
+        };
+        let replay = sabnzbd::prepare(
+            provider,
+            &cfg,
+            make_target(),
+            format!("{endpoint}/release.nzb"),
+            "Release",
+            recent,
+        )
+        .unwrap();
+        assert_eq!(
+            sabnzbd::submit(&op, &cfg, creds, replay).await.unwrap(),
+            AddOutcome::AlreadyPresent { hash }
+        );
+        let adds = data.lock().unwrap()["adds"].as_array().unwrap().clone();
+        let last = adds.last().unwrap();
+        assert_eq!(last["group"], expected_group);
+        assert_eq!(last["priority"], expected_prio);
+    }
+    server.abort();
+}

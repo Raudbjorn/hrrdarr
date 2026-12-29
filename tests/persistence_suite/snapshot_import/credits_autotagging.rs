@@ -1,0 +1,312 @@
+//! Radarr movie credits (`api.037`) and Sonarr/Radarr AutoTagging rules (`api.002`) snapshot
+//! import tests: dry-run parity, ID remapping, headshot persistence, unknown/unsupported
+//! reporting, replay idempotency, conflict protection, and rule evaluation.
+use super::{IMPORT_LOCK, Sandbox, count, fixture};
+use axum::{body::Body, http::Request};
+use hrrdarr::{
+    db::{Database, Error},
+    snapshots::{self, Application},
+};
+use serde_json::Value;
+use std::sync::Arc;
+use tower_service::Service;
+
+const RADARR_CREDITS_AND_AUTOTAGGING: &str = r#"
+CREATE TABLE VersionInfo (Version INTEGER); INSERT INTO VersionInfo VALUES(242);
+CREATE TABLE CustomFormats (Id INTEGER PRIMARY KEY, Name TEXT);
+CREATE TABLE QualityProfiles (Id INTEGER PRIMARY KEY, Name TEXT, Items TEXT, UpgradeAllowed INTEGER, Cutoff INTEGER, MinFormatScore INTEGER, CutoffFormatScore INTEGER, MinUpgradeFormatScore INTEGER, FormatItems TEXT, Language INTEGER);
+INSERT INTO QualityProfiles VALUES(10,'HD-1080p','[{"id":0,"quality":7,"items":[],"allowed":true}]',1,7,0,0,1,'[]',-2);
+CREATE TABLE Tags (Id INTEGER PRIMARY KEY, Label TEXT);
+INSERT INTO Tags VALUES(4,'british-12a'),(5,'a24-studio'),(6,'classic-tag');
+CREATE TABLE MovieMetadata (Id INTEGER PRIMARY KEY, TmdbId INTEGER, ImdbId TEXT, Title TEXT, Year INTEGER, Certification TEXT, Studio TEXT, Genres TEXT, Status INTEGER, Runtime INTEGER);
+INSERT INTO MovieMetadata VALUES(101,5501,'tt5501','Harbor Light',2024,'12A','A24','["Drama","Thriller"]',2,118);
+CREATE TABLE Movies (Id INTEGER PRIMARY KEY, MovieMetadataId INTEGER, Path TEXT, Monitored INTEGER, MovieFileId INTEGER, QualityProfileId INTEGER, Tags TEXT);
+INSERT INTO Movies VALUES(1,101,'/movies/Harbor Light (2024)',1,0,10,'[6]');
+CREATE TABLE MovieFiles (Id INTEGER PRIMARY KEY, MovieId INTEGER, RelativePath TEXT, Edition TEXT);
+CREATE TABLE Credits (
+    Id INTEGER PRIMARY KEY,
+    CreditTmdbId TEXT,
+    PersonTmdbId INTEGER,
+    MovieMetadataId INTEGER,
+    PersonName TEXT,
+    Images TEXT,
+    Department TEXT,
+    Job TEXT,
+    Character TEXT,
+    "Order" INTEGER,
+    Type INTEGER,
+    ExtraNote TEXT
+);
+INSERT INTO Credits VALUES
+    (1,'cred-cast-1',9001,101,'Sora Lind','[{"coverType":"headshot","remoteUrl":"https://image.tmdb.org/t/p/original/sora.jpg","url":"/MediaCover/9001.jpg"}]',NULL,NULL,'Captain',0,0,'unmapped-col'),
+    (2,'cred-crew-1',9002,101,'Maren Holm','[{"coverType":"headshot","url":"/MediaCover/local-only.jpg"}]','Directing','Director',NULL,1,1,NULL);
+CREATE TABLE AutoTagging (
+    Id INTEGER PRIMARY KEY,
+    Name TEXT,
+    RemoveTagsAutomatically INTEGER,
+    Tags TEXT,
+    Specifications TEXT,
+    ExtraColumn TEXT
+);
+INSERT INTO AutoTagging VALUES
+    (1,'A24 GB 12A',1,'[4,5]','[
+        {"name":"Studio","implementation":"StudioSpecification","negate":false,"required":true,"fields":{"value":["A24"]}},
+        {"name":"Cert","implementation":"CertificationSpecification","negate":false,"required":true,"fields":[{"name":"value","value":["GB:12A"]}]},
+        {"name":"Profile","implementation":"QualityProfileSpecification","negate":false,"required":true,"fields":{"value":[10]}},
+        {"name":"HasClassic","implementation":"TagSpecification","negate":false,"required":false,"fields":{"value":[6]}},
+        {"name":"Runtime","implementation":"RuntimeSpecification","negate":false,"required":false,"fields":{"min":90,"max":180}}
+    ]','extra-meta'),
+    (2,'Unsupported Spec Rule',0,'[4]','[
+        {"name":"Future","implementation":"UnknownFutureSpecification","negate":false,"required":true,"fields":{"value":["x"]}}
+    ]',NULL),
+    (3,'Missing Tag Ref Rule',0,'[999]','[
+        {"name":"Genre","implementation":"GenreSpecification","negate":false,"required":true,"fields":{"value":["Drama"]}}
+    ]',NULL);
+"#;
+
+const SONARR_AUTOTAGGING: &str = r#"
+CREATE TABLE VersionInfo (Version INTEGER); INSERT INTO VersionInfo VALUES(233);
+CREATE TABLE CustomFormats (Id INTEGER PRIMARY KEY, Name TEXT);
+CREATE TABLE QualityProfiles (Id INTEGER PRIMARY KEY, Name TEXT, Items TEXT, UpgradeAllowed INTEGER, Cutoff INTEGER, MinFormatScore INTEGER, CutoffFormatScore INTEGER, MinUpgradeFormatScore INTEGER, FormatItems TEXT);
+INSERT INTO QualityProfiles VALUES(12,'WEB-1080p','[{"quality":3,"items":[],"allowed":true}]',1,3,0,0,1,'[]');
+CREATE TABLE Tags (Id INTEGER PRIMARY KEY, Label TEXT);
+INSERT INTO Tags VALUES(2,'bbc-uk'),(3,'seed-tag');
+CREATE TABLE Series (Id INTEGER PRIMARY KEY, TvdbId INTEGER, Title TEXT, Year INTEGER, Path TEXT, Monitored INTEGER, Seasons TEXT, QualityProfileId INTEGER, Tags TEXT, SeriesType INTEGER);
+INSERT INTO Series VALUES(7,8801,'North Sea',2023,'/tv/North Sea',1,'[{"seasonNumber":1,"monitored":true}]',12,'[3]',0);
+CREATE TABLE Episodes (Id INTEGER PRIMARY KEY, SeriesId INTEGER, SeasonNumber INTEGER, EpisodeNumber INTEGER, Title TEXT, Monitored INTEGER, EpisodeFileId INTEGER);
+INSERT INTO Episodes VALUES(1,7,1,1,'Pilot',1,0);
+CREATE TABLE EpisodeFiles (Id INTEGER PRIMARY KEY, SeriesId INTEGER, RelativePath TEXT, Quality TEXT);
+CREATE TABLE AutoTagging (
+    Id INTEGER PRIMARY KEY,
+    Name TEXT,
+    RemoveTagsAutomatically INTEGER,
+    Tags TEXT,
+    Specifications TEXT
+);
+INSERT INTO AutoTagging VALUES
+    (1,'BBC Standard',1,'[2]','[
+        {"name":"Network","implementation":"NetworkSpecification","negate":false,"required":true,"fields":[{"name":"value","value":["BBC"]}]},
+        {"name":"Type","implementation":"SeriesTypeSpecification","negate":false,"required":true,"fields":{"value":[0]}},
+        {"name":"Root","implementation":"RootFolderSpecification","negate":false,"required":false,"fields":{"value":"/tv"}},
+        {"name":"Year","implementation":"YearSpecification","negate":false,"required":false,"fields":{"min":2020,"max":2026}},
+        {"name":"Profile","implementation":"QualityProfileSpecification","negate":false,"required":true,"fields":{"value":[12]}},
+        {"name":"Tag","implementation":"TagSpecification","negate":false,"required":true,"fields":{"value":[3]}},
+        {"name":"Monitored","implementation":"MonitoredSpecification","negate":false,"required":false,"fields":{"value":true}}
+    ]');
+"#;
+
+#[tokio::test]
+async fn radarr_credits_and_both_domain_autotagging_snapshots_import_and_replay_cleanly()
+-> Result<(), Error> {
+    let _guard = IMPORT_LOCK.lock().await;
+    let files = Sandbox::new();
+    let radarr_bytes = fixture(&files, "radarr-ca.db", RADARR_CREDITS_AND_AUTOTAGGING).await;
+    let sonarr_bytes = fixture(&files, "sonarr-at.db", SONARR_AUTOTAGGING).await;
+    let db = Arc::new(Database::open_local(files.0.join("dest.db")).await?);
+    let c = db.connect().await?;
+    // Seed pre-existing tags/profiles with distinct IDs so destination remapping is forced.
+    c.execute_batch(
+        "INSERT INTO tags(id,media_type,label) VALUES (100,'movies','existing-mv'),(101,'tv','existing-tv');
+         INSERT INTO root_folders(id,media_type,path) VALUES (1,'tv','/tv'),(2,'movies','/movies');",
+    )
+    .await?;
+
+    // Dry run must leave movie_credits and autotagging_rules untouched.
+    let dry = snapshots::import(&db, Application::Radarr, radarr_bytes.clone(), true).await?;
+    assert!(!dry.applied && dry.conflicts == 0);
+    assert_eq!(count(&c, "SELECT count(*) FROM movie_credits").await, 0);
+    assert_eq!(count(&c, "SELECT count(*) FROM autotagging_rules").await, 0);
+
+    // Apply Radarr snapshot.
+    let report = snapshots::import(&db, Application::Radarr, radarr_bytes.clone(), false).await?;
+    assert!(report.applied && report.conflicts == 0, "{report:?}");
+    assert_eq!(dry.mapped, report.mapped);
+    assert_eq!(dry.unsupported.len(), report.unsupported.len());
+    assert_eq!(count(&c, "SELECT count(*) FROM movie_credits").await, 2);
+    assert_eq!(
+        count(
+            &c,
+            "SELECT count(*) FROM snapshot_mappings WHERE destination_table='movie_credits'"
+        )
+        .await,
+        2
+    );
+    // Extra column and local-only credit image are reported in unsupported.
+    assert!(
+        report
+            .unsupported
+            .iter()
+            .any(|u| u.table == "Credits" && u.columns.iter().any(|col| col == "ExtraNote"))
+    );
+    assert!(report.unsupported.iter().any(|u| {
+        u.table == "Credits" && u.columns.iter().any(|col| col.contains("local-only"))
+    }));
+    // Native credits endpoint serves both imported credits and preserves remote headshot URL.
+    let mut credits_api = hrrdarr::credits::router(db.clone());
+    let movie_id = count(&c, "SELECT id FROM movies LIMIT 1").await;
+    let resp = credits_api
+        .call(
+            Request::get(format!("/api/v1/movies/credits?movie_id={movie_id}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 200);
+    let body: Value = serde_json::from_slice(
+        &axum::body::to_bytes(resp.into_body(), 1 << 20)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    let items = body["items"].as_array().unwrap();
+    assert_eq!(items.len(), 2, "{body}");
+    let cast = items
+        .iter()
+        .find(|item| item["credit_tmdb_id"] == "cred-cast-1")
+        .unwrap();
+    assert_eq!(cast["person_name"], "Sora Lind");
+    assert_eq!(cast["character"], "Captain");
+    assert_eq!(cast["type"], "cast");
+    assert_eq!(
+        cast["images"][0]["url"],
+        "https://image.tmdb.org/t/p/original/sora.jpg"
+    );
+    let crew = items
+        .iter()
+        .find(|item| item["credit_tmdb_id"] == "cred-crew-1")
+        .unwrap();
+    assert_eq!(crew["type"], "crew");
+    assert_eq!(crew["job"], "Director");
+
+    // Only the valid AutoTagging rule is imported; unsupported spec & unmapped tag stay archived.
+    assert_eq!(
+        count(
+            &c,
+            "SELECT count(*) FROM autotagging_rules WHERE media_type='movies'"
+        )
+        .await,
+        1
+    );
+    assert!(
+        report
+            .unsupported
+            .iter()
+            .any(|u| u.table == "AutoTagging" && u.columns.iter().any(|col| col == "ExtraColumn"))
+    );
+    assert!(report.unsupported.iter().any(|u| {
+        u.table == "AutoTagging"
+            && u.columns
+                .iter()
+                .any(|col| col.contains("unsupported specification"))
+    }));
+    assert!(report.unsupported.iter().any(|u| {
+        u.table == "AutoTagging"
+            && u.columns
+                .iter()
+                .any(|col| col.contains("tag_ids") || col.contains("unmapped"))
+    }));
+
+    // Verify imported Radarr rule via native API and remapped IDs.
+    let mut at_api = hrrdarr::autotagging::router(db.clone());
+    let resp = at_api
+        .call(
+            Request::get("/api/v1/movies/autotagging")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 200);
+    let mv_rules: Value = serde_json::from_slice(
+        &axum::body::to_bytes(resp.into_body(), 1 << 20)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    let mv_rule = &mv_rules[0];
+    assert_eq!(mv_rule["name"], "A24 GB 12A");
+    assert_eq!(mv_rule["remove_tags_automatically"], true);
+    assert_eq!(mv_rule["tag_ids"].as_array().unwrap().len(), 2);
+    assert_eq!(mv_rule["specifications"].as_array().unwrap().len(), 5);
+
+    // Import Sonarr snapshot into the same DB: equal AutoTagging source Id=1 stays isolated in TV.
+    let tv_report =
+        snapshots::import(&db, Application::Sonarr, sonarr_bytes.clone(), false).await?;
+    assert!(
+        tv_report.applied && tv_report.conflicts == 0,
+        "{tv_report:?}"
+    );
+    assert_eq!(
+        count(
+            &c,
+            "SELECT count(*) FROM autotagging_rules WHERE media_type='tv'"
+        )
+        .await,
+        1
+    );
+    // Credits remain untouched by Sonarr snapshot.
+    assert_eq!(count(&c, "SELECT count(*) FROM movie_credits").await, 2);
+
+    let resp = at_api
+        .call(
+            Request::get("/api/v1/tv/autotagging")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 200);
+    let tv_rules: Value = serde_json::from_slice(
+        &axum::body::to_bytes(resp.into_body(), 1 << 20)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    let tv_rule = &tv_rules[0];
+    assert_eq!(tv_rule["name"], "BBC Standard");
+    assert_eq!(tv_rule["specifications"].as_array().unwrap().len(), 7);
+
+    // Replays of both snapshots are strictly idempotent.
+    let mv_replay =
+        snapshots::import(&db, Application::Radarr, radarr_bytes.clone(), false).await?;
+    assert!(mv_replay.applied && mv_replay.mapped == 0 && mv_replay.conflicts == 0);
+    let tv_replay =
+        snapshots::import(&db, Application::Sonarr, sonarr_bytes.clone(), false).await?;
+    assert!(tv_replay.applied && tv_replay.mapped == 0 && tv_replay.conflicts == 0);
+
+    // Local edits to imported credits or rules trigger conflicts on replay instead of overwriting.
+    c.execute(
+        "UPDATE movie_credits SET character='Local Edit' WHERE credit_tmdb_id='cred-cast-1'",
+        (),
+    )
+    .await?;
+    let credit_conflict =
+        snapshots::import(&db, Application::Radarr, radarr_bytes.clone(), false).await?;
+    assert!(!credit_conflict.applied && credit_conflict.conflicts > 0);
+    assert_eq!(
+        count(
+            &c,
+            "SELECT count(*) FROM movie_credits WHERE character='Local Edit'"
+        )
+        .await,
+        1
+    );
+
+    c.execute(
+        "UPDATE autotagging_rules SET remove_tags_automatically=0 WHERE media_type='tv'",
+        (),
+    )
+    .await?;
+    let rule_conflict = snapshots::import(&db, Application::Sonarr, sonarr_bytes, false).await?;
+    assert!(!rule_conflict.applied && rule_conflict.conflicts > 0);
+    assert_eq!(
+        count(
+            &c,
+            "SELECT remove_tags_automatically FROM autotagging_rules WHERE media_type='tv'"
+        )
+        .await,
+        0
+    );
+    Ok(())
+}

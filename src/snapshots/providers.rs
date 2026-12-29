@@ -594,7 +594,7 @@ pub(super) fn read(
             }
             let contract = match implementation {
                 "TriblerDownloadClient" => "TriblerDownload",
-                "TorrentDownloadStation" => "DownloadStation",
+                "TorrentDownloadStation" | "UsenetDownloadStation" => "DownloadStation",
                 "TorrentFreeboxDownload" => "FreeboxDownload",
                 "RQBit" => "RQbit",
                 "Vuze" => "Transmission",

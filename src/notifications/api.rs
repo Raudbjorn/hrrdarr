@@ -252,7 +252,9 @@ pub(crate) async fn test_draft(
     });
     let id = if grant_setting_changed
         || v.secret_changes.keys().any(|name| {
-            name == "access_token" || super::authorization::APP_SECRETS.contains(&name.as_str())
+            name == "access_token"
+                || (v.implementation == "plex" && name == "auth_token")
+                || super::authorization::APP_SECRETS.contains(&name.as_str())
         }) {
         Uuid::nil()
     } else {

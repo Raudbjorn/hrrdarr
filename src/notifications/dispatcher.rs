@@ -81,10 +81,15 @@ impl From<script::ScriptError> for DeliveryError {
         }
     }
 }
-/// `rt` with its access token replaced by an account connection's.
+/// `rt` with its access/auth token replaced by an account connection's.
 fn with_token(rt: &Runtime, token: &str) -> Runtime {
     let mut secrets = rt.secrets.clone();
-    secrets.insert("access_token".into(), token.to_owned());
+    let key = if rt.notification.implementation == "plex" {
+        "auth_token"
+    } else {
+        "access_token"
+    };
+    secrets.insert(key.into(), token.to_owned());
     Runtime {
         notification: rt.notification.clone(),
         secrets,
@@ -388,6 +393,9 @@ impl Dispatcher {
             // Rediscover sections on retry, then skip already accepted refreshes
             // using the delivery's persisted request identities below.
             Plan::Plex => {
+                if config.opt("auth_token").is_none() {
+                    return Err(permanent("missing_credentials"));
+                }
                 let requests = catalog::plex(&self.transport, &config, msg).await?;
                 if msg.kind == EventKind::Test {
                     return Ok(!requests.is_empty());

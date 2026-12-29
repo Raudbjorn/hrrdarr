@@ -7,6 +7,8 @@ use std::path::PathBuf;
 
 use super::IMPORT_LOCK;
 
+mod credits_autotagging;
+
 struct Sandbox(PathBuf);
 impl Sandbox {
     fn new() -> Self {

@@ -432,15 +432,16 @@ async fn torrent_exports_keep_each_app_placement_tags_and_sealed_access_on_repla
             let report =
                 snapshots::import_with_providers(&db, app, bytes.clone(), false, Some(&key))
                     .await?;
-            if !report.provider_conflicts.is_empty() {
-                // Vuze's Sonarr and Radarr layouts are distinct source authorities. Do not
-                // silently merge them into one destination client; preserve the conflict report.
-                assert!(!report.applied);
-                assert!(report.provider_conflicts.iter().any(|c| c.source_id == 2));
-                assert!(!serde_json::to_string(&report)?.contains("PRIVATE_"));
-                return Ok(());
-            }
-            assert!(report.applied, "{report:?}");
+            // Reasoning: previously returned early on a Vuze replay conflict because
+            // `providers::import_configuration` omitted `ProviderSettings::Vuze` when assigning
+            // `download_client_tags`, causing replay to see mismatched tags. With Vuze tag
+            // assignment wired, both Sonarr and Radarr Vuze exports apply and replay idempotently.
+            assert!(report.applied, "{media} replay={replay}: {report:?}");
+            assert!(
+                report.provider_conflicts.is_empty(),
+                "{media} replay={replay}: {:?}",
+                report.provider_conflicts
+            );
             assert!(!serde_json::to_string(&report)?.contains("PRIVATE_"));
             assert!(
                 !report
@@ -452,9 +453,6 @@ async fn torrent_exports_keep_each_app_placement_tags_and_sealed_access_on_repla
             if replay {
                 assert_eq!(report.mapped, 0);
             }
-        }
-        if matches!(app, Application::Radarr) {
-            continue;
         }
         let response = api
             .call(
@@ -679,6 +677,191 @@ async fn unscoped_torrent_exports_do_not_gain_authority_or_release_indexer_prefe
             )
             .await,
             expected as i64
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn usenet_downloadstation_and_vuze_exports_round_trip_disabled_sealed_and_replay_safe()
+-> Result<(), Error> {
+    let _guard = IMPORT_LOCK.lock().await;
+    let scratch = Sandbox::new();
+    let key = CredentialKey::from_hex(&"58".repeat(32)).unwrap();
+    let db = Arc::new(destination(&scratch.0.join("vuze-dsm.db")).await);
+    let conn = db.connect().await?;
+    let mut api = hrrdarr::providers::router(db.clone(), None);
+    for (app, media, other) in [
+        (Application::Sonarr, "tv", "movies"),
+        (Application::Radarr, "movies", "tv"),
+    ] {
+        let tv = media == "tv";
+        let (cat_key, dir_key) = if tv {
+            ("tvCategory", "tvDirectory")
+        } else {
+            ("movieCategory", "movieDirectory")
+        };
+        let dsm_settings = json!({
+            "host": "nas.local",
+            "port": 5001,
+            "useSsl": true,
+            "username": "PRIVATE_DSM_USER",
+            "password": "PRIVATE_DSM_PASS",
+            (cat_key): format!("usenet-{media}")
+        });
+        let vuze_settings = if tv {
+            json!({
+                "host": "vuze.local",
+                "port": 9091,
+                "urlBase": "/transmission/",
+                "username": "PRIVATE_VUZE_USER",
+                "password": "PRIVATE_VUZE_PASS",
+                "tvCategory": "vuze-tv",
+                "recentTvPriority": 1,
+                "olderTvPriority": 0,
+                "addPaused": true
+            })
+        } else {
+            json!({
+                "host": "vuze.local",
+                "port": 9091,
+                "urlBase": "/transmission/",
+                "username": "PRIVATE_VUZE_USER",
+                "password": "PRIVATE_VUZE_PASS",
+                "movieDirectory": "/downloads/vuze-movies",
+                "recentMoviePriority": 0,
+                "olderMoviePriority": 1,
+                "addPaused": false
+            })
+        };
+        let rows = vec![
+            (
+                "UsenetDownloadStation",
+                "DownloadStationSettings",
+                dsm_settings,
+            ),
+            ("Vuze", "TransmissionSettings", vuze_settings),
+            // Unsupported UsenetDownloadStation entries stay archived and reported unsupported.
+            (
+                "UsenetDownloadStation",
+                "DownloadStationSettings",
+                json!({
+                    "host": "nas.local",
+                    "port": 5000,
+                    "username": "PRIVATE_DSM_USER",
+                    "password": "PRIVATE_DSM_PASS",
+                    (dir_key): "shared/usenet"
+                }),
+            ),
+            (
+                "UsenetDownloadStation",
+                "DownloadStationSettings",
+                json!({
+                    "host": "nas.local",
+                    "port": 5000,
+                    "username": "PRIVATE_DSM_USER",
+                    "password": "********",
+                    (cat_key): "masked"
+                }),
+            ),
+        ];
+        let path = scratch.0.join(format!("vuze-dsm-{media}.db"));
+        let bytes = torrent_archive(&path, app, rows).await?;
+        let preview =
+            snapshots::import_with_providers(&db, app, bytes.clone(), true, Some(&key)).await?;
+        assert!(!preview.applied && preview.conflicts == 0);
+        let report =
+            snapshots::import_with_providers(&db, app, bytes.clone(), false, Some(&key)).await?;
+        assert!(
+            report.applied && report.provider_conflicts.is_empty(),
+            "{report:?}"
+        );
+        assert!(!serde_json::to_string(&report)?.contains("PRIVATE_"));
+        assert_eq!(
+            report
+                .unsupported
+                .iter()
+                .filter(|u| u.table == "DownloadClients"
+                    && u.columns.iter().any(|c| c.contains("not reconstructed")))
+                .count(),
+            2
+        );
+        assert!(!report.unsupported.iter().any(|u| {
+            u.table == "DownloadClients"
+                && u.columns
+                    .iter()
+                    .any(|c| c == "Settings (unsupported fields)")
+        }));
+        let replay =
+            snapshots::import_with_providers(&db, app, bytes.clone(), false, Some(&key)).await?;
+        assert!(replay.applied && replay.mapped == 0 && replay.provider_conflicts.is_empty());
+
+        let response = api
+            .call(
+                Request::get(format!("/api/v1/providers?media_type={media}")).body(Body::empty())?,
+            )
+            .await
+            .unwrap();
+        let body = axum::body::to_bytes(response.into_body(), 1 << 20).await?;
+        assert!(!String::from_utf8_lossy(&body).contains("PRIVATE_"));
+        let page: Value = serde_json::from_slice(&body)?;
+        let items = page["items"].as_array().unwrap();
+        let dsm = items
+            .iter()
+            .find(|p| p["settings"]["implementation"] == "usenetdownloadstation")
+            .expect("usenetdownloadstation imported");
+        assert_eq!(dsm["enabled"], false);
+        assert_eq!(dsm["test_status"], "never_tested");
+        assert_eq!(dsm["has_credentials"], true);
+        assert_eq!(dsm["settings"]["endpoint"], "https://nas.local:5001");
+        assert_eq!(
+            dsm["settings"][media]["category"],
+            format!("usenet-{media}")
+        );
+        assert_eq!(dsm["settings"][media]["tags"].as_array().unwrap().len(), 1);
+        assert!(dsm["settings"][other].is_null());
+
+        let vuze = items
+            .iter()
+            .find(|p| p["settings"]["implementation"] == "vuze")
+            .expect("vuze imported");
+        assert_eq!(vuze["enabled"], false);
+        assert_eq!(vuze["test_status"], "never_tested");
+        assert_eq!(vuze["has_credentials"], true);
+        assert_eq!(
+            vuze["settings"]["endpoint"],
+            "http://vuze.local:9091/transmission"
+        );
+        assert_eq!(vuze["settings"][media]["tags"].as_array().unwrap().len(), 1);
+        assert!(vuze["settings"][other].is_null());
+        assert_eq!(
+            scalar(
+                &conn,
+                &format!(
+                    "SELECT count(*) FROM providers p JOIN provider_scopes s ON p.id=s.provider_id
+                     WHERE s.media_type='{media}' AND s.implementation IN ('usenetdownloadstation','vuze')
+                     AND typeof(p.credentials)='blob' AND instr(p.credentials,cast('PRIVATE_' AS BLOB))=0"
+                )
+            )
+            .await,
+            2
+        );
+
+        // Changing password on a subsequent export raises a blocking conflict instead of overwriting.
+        let changed = edit(
+            &path,
+            "UPDATE DownloadClients SET Settings=json_set(Settings,'$.password','PRIVATE_ROTATED') WHERE Id=1;",
+        )
+        .await;
+        let conflict =
+            snapshots::import_with_providers(&db, app, changed, false, Some(&key)).await?;
+        assert!(!conflict.applied && conflict.conflicts == 1);
+        assert!(!serde_json::to_string(&conflict)?.contains("PRIVATE_"));
+        assert!(
+            conflict
+                .provider_conflicts
+                .iter()
+                .any(|c| c.table == "DownloadClients" && c.source_id == 1 && c.blocking)
         );
     }
     Ok(())

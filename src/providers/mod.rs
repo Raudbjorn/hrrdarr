@@ -4454,7 +4454,9 @@ pub(crate) async fn import_configuration(
         scope.tags = download_client_tags;
     } else if let ProviderSettings::Nzbget { tv, movies, .. } = &mut settings {
         tv.as_mut().or(movies.as_mut()).ok_or(INVALID)?.tags = download_client_tags;
-    } else if let ProviderSettings::Transmission { tv, movies, .. } = &mut settings {
+    } else if let ProviderSettings::Transmission { tv, movies, .. }
+    | ProviderSettings::Vuze { tv, movies, .. } = &mut settings
+    {
         tv.as_mut().or(movies.as_mut()).ok_or(INVALID)?.tags = download_client_tags;
     } else if let ProviderSettings::Hadouken { tv, movies, .. }
     | ProviderSettings::Aria2 { tv, movies, .. }
@@ -4470,6 +4472,7 @@ pub(crate) async fn import_configuration(
         tv.as_mut().or(movies.as_mut()).ok_or(INVALID)?.tags = download_client_tags;
     } else if let ProviderSettings::NzbVortex { tv, movies, .. }
     | ProviderSettings::Sabnzbd { tv, movies, .. }
+    | ProviderSettings::UsenetDownloadStation { tv, movies, .. }
     | ProviderSettings::TorrentBlackhole { tv, movies, .. }
     | ProviderSettings::UsenetBlackhole { tv, movies, .. }
     | ProviderSettings::Pneumatic { tv, movies, .. } = &mut settings

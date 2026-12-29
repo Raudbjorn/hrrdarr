@@ -280,6 +280,9 @@ pub fn validate(input: &NotificationInput, stored_secrets: &BTreeSet<String>) ->
     if implementation.name == "twitter" {
         super::catalog::twitter::validate(&settings).map_err(ApiError::invalid)?;
     }
+    if matches!(implementation.name, "media_browser" | "plex") {
+        super::catalog::library::validate_path_map(&settings).map_err(ApiError::invalid)?;
+    }
     Ok(Validated {
         name: name.to_owned(),
         implementation: implementation.name,
@@ -325,7 +328,7 @@ impl Store {
             ids.push(r.get::<String>(0)?);
         }
         for id in ids {
-            if let Some(n) = read(&c, &id).await? {
+            if let Some(n) = read_inner(&c, self.key.as_deref(), &id).await? {
                 out.push(n);
             }
         }
@@ -334,7 +337,9 @@ impl Store {
     pub async fn get(&self, id: &str) -> Result<Notification> {
         let id = parse_id(id)?.to_string();
         let c = self.db.connect().await?;
-        read(&c, &id).await?.ok_or_else(ApiError::not_found)
+        read_inner(&c, self.key.as_deref(), &id)
+            .await?
+            .ok_or_else(ApiError::not_found)
     }
 
     pub async fn create(&self, input: &NotificationInput) -> Result<Notification> {
@@ -384,7 +389,9 @@ impl Store {
             crate::health::movie_slack_changed(&tx).await?;
         }
         tx.commit().await?;
-        read(&c, &id).await?.ok_or_else(ApiError::not_found)
+        read_inner(&c, self.key.as_deref(), &id)
+            .await?
+            .ok_or_else(ApiError::not_found)
     }
 
     pub async fn update(&self, id: &str, input: &NotificationInput) -> Result<Notification> {
@@ -513,7 +520,9 @@ impl Store {
             .await?;
         }
         tx.commit().await?;
-        read(&c, &id).await?.ok_or_else(ApiError::not_found)
+        read_inner(&c, self.key.as_deref(), &id)
+            .await?
+            .ok_or_else(ApiError::not_found)
     }
 
     pub async fn delete(&self, id: &str) -> Result<()> {
@@ -546,7 +555,7 @@ impl Store {
 
     /// Stored definition with decrypted secrets, for delivery and saved-notification tests.
     pub async fn runtime(&self, c: &Connection, id: &str) -> Result<Option<Runtime>> {
-        let Some(notification) = read(c, id).await? else {
+        let Some(notification) = read_inner(c, self.key.as_deref(), id).await? else {
             return Ok(None);
         };
         catalog::find(&notification.implementation)
@@ -561,10 +570,11 @@ impl Store {
             Some(r) => r.get::<Option<Vec<u8>>>(0)?,
             None => return Ok(None),
         };
-        let secrets = match blob {
+        let mut secrets = match blob {
             Some(blob) => self.open(id, &notification.implementation, &blob)?,
             None => BTreeMap::new(),
         };
+        secrets.retain(|k, _| !super::plex_auth::is_internal_secret(k));
         Ok(Some(Runtime {
             notification,
             secrets,
@@ -583,7 +593,11 @@ impl Store {
                 }
             }
         }
-        let names: Vec<String> = merged.keys().cloned().collect();
+        let names: Vec<String> = merged
+            .keys()
+            .filter(|k| !super::plex_auth::is_internal_secret(k))
+            .cloned()
+            .collect();
         if merged.is_empty() {
             return Ok(Sealed { names, blob: None });
         }
@@ -713,6 +727,14 @@ async fn write_scopes(c: &Connection, id: &str, v: &Validated) -> Result<()> {
 }
 
 pub(crate) async fn read(c: &Connection, id: &str) -> Result<Option<Notification>> {
+    read_inner(c, None, id).await
+}
+
+async fn read_inner(
+    c: &Connection,
+    key: Option<&CredentialKey>,
+    id: &str,
+) -> Result<Option<Notification>> {
     let mut rows = c
         .query(
             "SELECT name,implementation,enabled,revision,settings_json,secret_names,created_at,updated_at FROM notifications WHERE id=?",
@@ -743,7 +765,7 @@ pub(crate) async fn read(c: &Connection, id: &str) -> Result<Option<Notification
         created_at: r.get(6)?,
         updated_at: r.get(7)?,
     };
-    n.authorization = super::authorization::state(c, id, &n.implementation).await?;
+    n.authorization = super::authorization::state_with_key(c, key, id, &n.implementation).await?;
     let mut rows = c
         .query(
             "SELECT media_type,on_grab,on_import,on_upgrade,on_import_complete,on_rename,on_add,on_delete,on_file_delete,on_file_delete_for_upgrade,on_health_issue,on_health_restored,include_health_warnings,on_application_update,on_manual_interaction FROM notification_scopes WHERE notification_id=?",

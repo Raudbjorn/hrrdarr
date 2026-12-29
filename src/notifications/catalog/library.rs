@@ -4,11 +4,70 @@ use crate::{
     api::MediaDomain,
     notifications::{
         events::{EventKind, Message},
-        model::{Field, ImplementationKind},
+        model::{Field, ImplementationKind, SettingValue},
         transport::{Body, Method, Outgoing, SendError, Transport, basic_auth},
     },
 };
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
+
+fn valid_map_path(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    let drive = bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && matches!(bytes[2], b'/' | b'\\');
+    let rest = if drive {
+        &value[3..]
+    } else if let Some(rest) = value.strip_prefix('/') {
+        rest
+    } else {
+        return false;
+    };
+    !value.is_empty()
+        && value.len() <= 512
+        && !value.chars().any(char::is_control)
+        && !rest
+            .split(['/', '\\'])
+            .any(|part| matches!(part, "." | ".."))
+}
+
+pub(crate) fn validate_path_map(
+    settings: &BTreeMap<String, SettingValue>,
+) -> Result<(), &'static str> {
+    let secrets = BTreeMap::new();
+    let c = Config {
+        settings,
+        secrets: &secrets,
+    };
+    match (c.opt("map_from"), c.opt("map_to")) {
+        (None, None) => Ok(()),
+        (Some(from), Some(to)) if valid_map_path(from) && valid_map_path(to) => Ok(()),
+        (Some(_), None) | (None, Some(_)) => {
+            Err("Set both map_from and map_to to remap media server paths")
+        }
+        _ => Err("Path mappings must be absolute paths without traversal segments"),
+    }
+}
+
+fn remap_path(c: &Config<'_>, path: &str) -> String {
+    let (Some(from), Some(to)) = (c.opt("map_from"), c.opt("map_to")) else {
+        return path.to_owned();
+    };
+    let from = from.trim_end_matches('/');
+    let to = to.trim_end_matches('/');
+    if path == from {
+        return if to.is_empty() {
+            "/".to_owned()
+        } else {
+            to.to_owned()
+        };
+    }
+    if let Some(rest) = path.strip_prefix(from).and_then(|r| r.strip_prefix('/')) {
+        return format!("{to}/{rest}");
+    }
+    path.to_owned()
+}
 
 fn join_path(base: &str, tail: &str) -> String {
     format!(
@@ -126,7 +185,7 @@ fn media_browser(c: &Config, m: &Message) -> Result<Vec<Outgoing>, &'static str>
             let updates: Vec<Value> = m
                 .paths
                 .iter()
-                .map(|p| json!({"Path":p,"UpdateType":update}))
+                .map(|p| json!({"Path":remap_path(c, p),"UpdateType":update}))
                 .collect();
             out.push(authed(Outgoing::post_json(
                 join_path(c.text("url"), "Library/Media/Updated"),
@@ -157,7 +216,9 @@ pub async fn plex_requests(
         return Ok(vec![]);
     }
     let base = c.text("url").to_owned();
-    let token = c.text("auth_token").to_owned();
+    let Some(token) = c.opt("auth_token").map(str::to_owned) else {
+        return Err(SendError::InvalidRequest);
+    };
     let listing = transport
         .send_limited(
             &Outgoing::get(join_path(&base, "library/sections"))
@@ -195,7 +256,8 @@ pub async fn plex_requests(
             requests.insert(refresh);
             continue;
         }
-        for path in &m.paths {
+        for raw_path in &m.paths {
+            let path = remap_path(c, raw_path);
             let dir = if matches!(
                 m.kind,
                 EventKind::Import
@@ -203,7 +265,7 @@ pub async fn plex_requests(
                     | EventKind::FileDelete
                     | EventKind::Rename
             ) {
-                parent(path)
+                parent(&path)
             } else {
                 path.as_str()
             };
@@ -272,6 +334,11 @@ pub fn implementations() -> Vec<Implementation> {
                     Field::secret("api_key", "API key").required(),
                     Field::boolean("update_library", "Update library", true),
                     Field::boolean("notify", "Send admin notification", false),
+                    Field::text("map_from", "Map paths from").help(
+                        "Optional local library prefix to rewrite before notifying Emby/Jellyfin.",
+                    ),
+                    Field::text("map_to", "Map paths to")
+                        .help("Optional remote prefix as seen by Emby/Jellyfin."),
                 ]
             },
             build: Build::Http(media_browser),
@@ -279,14 +346,20 @@ pub fn implementations() -> Vec<Implementation> {
         Implementation {
             name: "plex",
             label: "Plex Media Server",
-            description: "Refresh matching Plex sections. Test reads the section list without refreshing any library.",
+            description: "Refresh matching Plex sections. Sign in with Plex.tv PIN authorization or paste a server token. Test reads the section list without refreshing any library.",
             kind: library,
             domains: BOTH,
             fields: || {
                 vec![
                     Field::url("url", "Server URL").required(),
-                    Field::secret("auth_token", "Auth token").required(),
+                    Field::secret("auth_token", "Auth token").help(
+                        "Optional static Plex token, used only while no Plex.tv account is connected.",
+                    ),
                     Field::boolean("update_library", "Update library", true),
+                    Field::text("map_from", "Map paths from")
+                        .help("Optional local library prefix to rewrite before matching Plex sections."),
+                    Field::text("map_to", "Map paths to")
+                        .help("Optional remote prefix as seen by Plex."),
                 ]
             },
             build: Build::Plex,

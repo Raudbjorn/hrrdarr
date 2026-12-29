@@ -7,7 +7,7 @@ use crate::api::MediaDomain;
 use libsql::{Connection, params};
 use serde_json::{Value, json};
 
-pub(crate) mod completion;
+pub mod completion;
 pub(crate) mod import;
 
 pub const INSTANCE_NAME: &str = "hrrdarr";
@@ -1028,8 +1028,26 @@ pub async fn emit(
         EventKind::HealthIssue => "on_health_issue",
         EventKind::HealthRestored => "on_health_restored",
         EventKind::ManualInteraction => "on_manual_interaction",
-        // Only downloaded scan settlement may publish grouped receipts.
-        EventKind::Test | EventKind::ImportComplete => return Ok(None),
+        EventKind::ImportComplete => {
+            if scope != Scope::Domain(MediaDomain::Tv) {
+                return Ok(None);
+            }
+            let Some(ops) = payload
+                .get("operation_ids")
+                .and_then(Value::as_array)
+                .map(|arr| arr.iter().filter_map(Value::as_str).collect::<Vec<_>>())
+                .filter(|ops| !ops.is_empty())
+            else {
+                return Ok(None);
+            };
+            let inserted = completion::record_tv_import_complete(c, &ops).await?;
+            if inserted == 0 {
+                return Ok(None);
+            }
+            let mut rows = c.query("SELECT last_insert_rowid()", ()).await?;
+            return rows.next().await?.map(|r| r.get(0)).transpose();
+        }
+        EventKind::Test => return Ok(None),
     };
     // `flag` is chosen from the closed list above, never from input.
     let sql = format!(
@@ -1052,4 +1070,26 @@ pub async fn emit(
     .await?;
     let mut rows = c.query("SELECT last_insert_rowid()", ()).await?;
     rows.next().await?.map(|r| r.get(0)).transpose()
+}
+
+/// Records an `ApplicationUpdate` system notification event when any enabled notification
+/// subscribes to `on_application_update` in either domain.
+pub async fn emit_application_update(
+    c: &Connection,
+    previous_version: &str,
+    new_version: &str,
+    message: &str,
+) -> Result<Option<i64>, libsql::Error> {
+    emit(
+        c,
+        EventKind::ApplicationUpdate,
+        Scope::System,
+        None,
+        &json!({
+            "previous_version": previous_version,
+            "new_version": new_version,
+            "message": message,
+        }),
+    )
+    .await
 }

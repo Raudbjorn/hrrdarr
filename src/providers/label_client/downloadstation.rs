@@ -22,6 +22,8 @@ const INFO_PATH: &str = "/webapi/DownloadStation/info.cgi";
 const ENTRY_PATH: &str = "/webapi/entry.cgi";
 const FOLDER_API: &str = "SYNO.FileStation.CreateFolder";
 const FOLDER_API_VERSION: u32 = 2;
+const DELETE_API: &str = "SYNO.FileStation.Delete";
+const DELETE_API_VERSION: u32 = 2;
 const MAX_SEGMENT_BYTES: usize = 255;
 const MAX_SID_BYTES: usize = 256;
 pub(crate) const VISIBLE_ATTEMPTS: u32 = 15;
@@ -29,6 +31,8 @@ pub(crate) const VISIBLE_INTERVAL: Duration = Duration::from_millis(200);
 // Synology API error codes (common and task APIs).
 const SESSION_ERRORS: [i64; 5] = [105, 106, 107, 119, 120];
 const NO_SUCH_TASK: i64 = 404;
+// File Station: path already removed (no such file or directory).
+const FILE_NOT_FOUND: i64 = 408;
 // File Station: the requested API, method or version does not exist on this DSM.
 const FOLDER_API_UNAVAILABLE: [i64; 3] = [102, 103, 104];
 // File Station: this account may not create folders there (403-405 invalid user/group for the
@@ -398,6 +402,69 @@ impl<'o, 'a> DownloadStationWire<'o, 'a> {
             return Err(QbitError::MutationUnknown);
         }
         Ok(())
+    }
+    /// Verify DSM exposes `SYNO.FileStation.Delete` v2 before removing a task with `delete_files`.
+    pub(crate) async fn check_file_delete(&self) -> Result<()> {
+        let data = self
+            .call(
+                "/webapi/query.cgi",
+                "SYNO.API.Info",
+                1,
+                "query",
+                &[("query", DELETE_API.to_owned())],
+            )
+            .await?;
+        let delete = data.get(DELETE_API).ok_or(QbitError::UnsupportedFeature)?;
+        let min = delete["minVersion"]
+            .as_u64()
+            .ok_or(QbitError::InvalidResponse)?;
+        let max = delete["maxVersion"]
+            .as_u64()
+            .ok_or(QbitError::InvalidResponse)?;
+        if !(min..=max).contains(&u64::from(DELETE_API_VERSION)) {
+            return Err(QbitError::UnsupportedFeature);
+        }
+        Ok(())
+    }
+    /// Remove the private per-submission folder `/<root>/<category>/<token>` via File Station.
+    /// Never addresses a shared category root or default destination.
+    pub(crate) async fn delete_destination(&self, category: &str, token: &str) -> Result<()> {
+        if !safe_segment(category)
+            || !crate::providers::sabnzbd::hex_token(token)
+            || self.root.is_empty()
+            || !self.root.split('/').all(safe_segment)
+        {
+            return Err(QbitError::InvalidRequest);
+        }
+        let target = format!("/{}/{category}/{token}", self.root);
+        match self
+            .call_mapped(
+                ENTRY_PATH,
+                DELETE_API,
+                DELETE_API_VERSION,
+                "delete",
+                &[("path", target), ("recursive", "true".to_owned())],
+                |code| {
+                    if code == FILE_NOT_FOUND {
+                        QbitError::NotFound
+                    } else if FOLDER_API_UNAVAILABLE.contains(&code) {
+                        QbitError::UnsupportedFeature
+                    } else if FOLDER_DENIED.contains(&code) {
+                        HttpError::Authentication.into()
+                    } else {
+                        QbitError::MutationUnknown
+                    }
+                },
+            )
+            .await
+        {
+            Ok(_) | Err(QbitError::NotFound) => Ok(()),
+            Err(
+                error
+                @ (QbitError::UnsupportedFeature | QbitError::Http(HttpError::Authentication)),
+            ) => Err(error),
+            Err(_) => Err(QbitError::MutationUnknown),
+        }
     }
     async fn tasks(&mut self) -> Result<Vec<(String, RawTorrent)>> {
         let rows = self.task_rows(true).await?;

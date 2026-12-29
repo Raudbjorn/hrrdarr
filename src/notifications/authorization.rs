@@ -55,7 +55,7 @@ use std::{
 use subtle::ConstantTimeEq;
 use uuid::Uuid;
 
-/// Implementations with an authorization flow (the database admits exactly these).
+/// Implementations backed by the OAuth tables (the database triggers admit exactly these).
 pub const IMPLEMENTATIONS: [&str; 2] = ["trakt", "twitter"];
 
 /// The service a notification grant belongs to.
@@ -63,12 +63,14 @@ pub const IMPLEMENTATIONS: [&str; 2] = ["trakt", "twitter"];
 pub enum Provider {
     Trakt,
     X,
+    Plex,
 }
 impl Provider {
     pub fn of(implementation: &str) -> Option<Self> {
         match implementation {
             "trakt" => Some(Self::Trakt),
             "twitter" => Some(Self::X),
+            "plex" => Some(Self::Plex),
             _ => None,
         }
     }
@@ -76,7 +78,7 @@ impl Provider {
     /// (approve, then the service sends the browser back with a code).
     pub fn method(self) -> &'static str {
         match self {
-            Self::Trakt => "device",
+            Self::Trakt | Self::Plex => "device",
             Self::X => "redirect",
         }
     }
@@ -84,6 +86,7 @@ impl Provider {
         match self {
             Self::Trakt => "Trakt",
             Self::X => "X",
+            Self::Plex => "Plex",
         }
     }
     /// Sealing contexts: distinct from the notification's own secrets (sealed under its
@@ -92,12 +95,14 @@ impl Provider {
         match self {
             Self::Trakt => "trakt-oauth-tokens",
             Self::X => "x-oauth-tokens",
+            Self::Plex => "plex-oauth-tokens",
         }
     }
     fn session_context(self) -> &'static str {
         match self {
             Self::Trakt => "trakt-oauth-device",
             Self::X => "x-oauth-pkce",
+            Self::Plex => "plex-oauth-pin",
         }
     }
 }
@@ -329,6 +334,15 @@ pub async fn access(
     let Some(provider) = implementation(&c, id).await?.and_then(|i| Provider::of(&i)) else {
         return Ok(Ok(None));
     };
+    if provider == Provider::Plex {
+        // Plex account tokens do not expire or rotate; a reactive refresh is not applicable.
+        if rejected.is_some() {
+            return Ok(Ok(None));
+        }
+        return Ok(Ok(super::plex_auth::token(store, &c, id)
+            .await?
+            .map(|token| Current { token, revision: 1 })));
+    }
     // Two passes: a claim lost to a concurrent writer re-reads once.
     for _ in 0..2 {
         let Some(row) = load_connection(&c, id).await? else {
@@ -462,6 +476,7 @@ async fn rotate(
                 .await
             }
             Provider::X => x_auth::refresh(&transport, &app.x(), &refresh_token).await,
+            Provider::Plex => Refresh::Rejected,
         }
     };
     let outcome = tokio::time::timeout(REFRESH_DEADLINE, exchange)
@@ -548,8 +563,20 @@ pub async fn state(
     id: &str,
     implementation: &str,
 ) -> Result<Option<AuthorizationState>> {
+    state_with_key(c, None, id, implementation).await
+}
+
+pub(crate) async fn state_with_key(
+    c: &Connection,
+    key: Option<&crate::providers::CredentialKey>,
+    id: &str,
+    implementation: &str,
+) -> Result<Option<AuthorizationState>> {
     if !supported(implementation) {
         return Ok(None);
+    }
+    if implementation == "plex" {
+        return super::plex_auth::state(c, key, id).await;
     }
     let mut rows = c
         .query(
@@ -575,6 +602,9 @@ fn parse_state(state: &str) -> AuthorizationState {
 pub async fn status(store: &Store, id: &str) -> Result<Authorization> {
     let id = parse_id(id)?;
     let c = store.db.connect().await?;
+    if implementation(&c, &id).await?.as_deref() == Some("plex") {
+        return super::plex_auth::status(store, &c, &id).await;
+    }
     read_status(&c, &id).await
 }
 
@@ -645,10 +675,13 @@ async fn app_of(store: &Store, c: &Connection, id: &str, purpose: Purpose) -> Re
                     "Save the notification with its Trakt client id before authorizing"
                 }
                 Provider::X => "Save the notification with its X client id before authorizing",
+                Provider::Plex => "Plex sign-in uses the PIN flow directly",
             })
         })?;
     let (redirect_uri, scope) = match (provider, purpose) {
-        (Provider::Trakt, _) | (Provider::X, Purpose::Refresh) => (String::new(), ""),
+        (Provider::Trakt | Provider::Plex, _) | (Provider::X, Purpose::Refresh) => {
+            (String::new(), "")
+        }
         (Provider::X, Purpose::Authorize) => {
             let config = super::catalog::Config {
                 settings: &runtime.notification.settings,
@@ -728,8 +761,12 @@ pub async fn start(store: &Store, transport: &Transport, id: &str) -> Result<Aut
     if store.key.is_none() {
         return Err(ApiError::key_unavailable());
     }
+    if implementation == "plex" {
+        return super::plex_auth::start(store, transport, &c, &id).await;
+    }
     let app = app_of(store, &c, &id, Purpose::Authorize).await?;
     let started = match app.provider {
+        Provider::Plex => unreachable!("handled above"),
         Provider::Trakt => {
             let device = trakt_auth::device_code(transport, &app.app())
                 .await
@@ -868,6 +905,11 @@ async fn fail_interrupted_completion(
 pub async fn poll(store: &Store, transport: &Transport, id: &str) -> Result<Authorization> {
     let id = parse_id(id)?;
     let c = store.db.connect().await?;
+    if implementation(&c, &id).await?.as_deref() == Some("plex") {
+        let serial = lock(LockKind::Session, &id);
+        let _serial = serial.lock().await;
+        return super::plex_auth::poll(store, transport, &c, &id).await;
+    }
     let Some(session) = load_session(&c, &id).await? else {
         return read_status(&c, &id).await;
     };
@@ -1156,9 +1198,12 @@ pub async fn cancel(store: &Store, id: &str) -> Result<Authorization> {
     let serial = lock(LockKind::Session, &id);
     let _serial = serial.lock().await;
     let c = store.db.connect().await?;
-    implementation(&c, &id)
+    let imp = implementation(&c, &id)
         .await?
         .ok_or_else(ApiError::not_found)?;
+    if imp == "plex" {
+        return super::plex_auth::cancel(store, &c, &id).await;
+    }
     c.execute(
         "DELETE FROM notification_oauth_sessions WHERE notification_id=?",
         [id.clone()],
@@ -1174,9 +1219,12 @@ pub async fn disconnect(store: &Store, id: &str) -> Result<Authorization> {
     let serial = lock(LockKind::Session, &id);
     let _serial = serial.lock().await;
     let c = store.db.connect().await?;
-    implementation(&c, &id)
+    let imp = implementation(&c, &id)
         .await?
         .ok_or_else(ApiError::not_found)?;
+    if imp == "plex" {
+        return super::plex_auth::disconnect(store, &c, &id).await;
+    }
     let tx = c
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .await?;
@@ -1211,18 +1259,22 @@ mod tests {
 
     #[test]
     fn trakt_and_x_have_flows_and_the_database_admits_exactly_them() {
-        // 0170 replaced 0168's Trakt-only triggers with ones admitting exactly these.
+        // 0170 replaced 0168's Trakt-only triggers with ones admitting exactly these for the
+        // OAuth tables; Plex PIN sign-in seals its session/token inside notifications.credentials.
         let migration = include_str!("../../migrations/0170_notification_x_authorization.sql");
         assert_eq!(migration.matches("NOT IN ('trakt','twitter')").count(), 2);
         assert_eq!(IMPLEMENTATIONS, ["trakt", "twitter"]);
         assert_eq!(method("trakt"), Some("device"));
         assert_eq!(method("twitter"), Some("redirect"));
-        for other in ["webhook", "plex", "mal", ""] {
+        assert_eq!(method("plex"), Some("device"));
+        assert!(supported("plex"));
+        // Reasoning: Plex gained PIN sign-in (ntf.011); non-OAuth implementations stay unsupported.
+        for other in ["webhook", "mal", ""] {
             assert!(!supported(other) && method(other).is_none(), "{other}");
         }
         // Sealed apart from each other, between providers and from the notification's own
         // secrets (sealed under the implementation name).
-        let contexts = [Provider::Trakt, Provider::X]
+        let contexts = [Provider::Trakt, Provider::X, Provider::Plex]
             .iter()
             .flat_map(|p| [p.token_context(), p.session_context()])
             .collect::<Vec<_>>();

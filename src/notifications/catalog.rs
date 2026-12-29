@@ -10,7 +10,7 @@ use crate::api::MediaDomain;
 use std::{collections::BTreeMap, sync::OnceLock};
 
 pub(crate) mod email;
-mod library;
+pub(crate) mod library;
 mod push;
 mod structured;
 pub(crate) mod synology;

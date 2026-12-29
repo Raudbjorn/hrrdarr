@@ -60,19 +60,19 @@ async fn jobs(
     Ok(jobs_inner(wire, info, settings, domain, expected)
         .await?
         .into_iter()
-        .map(|(job, _)| job)
+        .map(|(job, _, _)| job)
         .collect())
 }
 
-// Like `jobs`, but also returns the DSM task id so a scoped removal can address
-// the exact task that ownership matching selected.
+// Like `jobs`, but also returns the DSM task id and verified submission token so a scoped
+// removal can address only the exact task and private destination folder selected by ownership.
 async fn jobs_inner(
     wire: &mut DownloadStationWire<'_, '_>,
     info: &WireInfo,
     settings: &ProviderSettings,
     domain: MediaDomain,
     expected: Option<&str>,
-) -> Result<Vec<(UsenetJob, String)>> {
+) -> Result<Vec<(UsenetJob, String, String)>> {
     let configured = sabnzbd::scope(settings, domain)?;
     let directory = root(info, &configured.category)?;
     let mut seen = BTreeSet::new();
@@ -179,7 +179,7 @@ async fn jobs_inner(
             own_folder: true,
             single_file: false,
         };
-        results.push((job, id.to_owned()));
+        results.push((job, id.to_owned(), token.to_owned()));
         if results.len() > MAX_ITEMS {
             return Err(HttpError::ResponseTooLarge.into());
         }
@@ -335,9 +335,10 @@ pub async fn reconcile(
 
 /// Scoped removal of one NZB task. Ownership is re-established by the submitted
 /// marker and exact destination before the DSM id is addressed, so a torrent or a
-/// moved/duplicate task on the same host can never be removed in its place. Only
-/// keep-data removal is offered; deleting the output or pausing/resuming an NZB
-/// task is refused (the torrent adapter likewise refuses data deletion).
+/// moved/duplicate task on the same host can never be removed in its place. When
+/// `delete_files` is requested, File Station v2 availability is checked first and
+/// only the private `<root>/<category>/<token>` folder is deleted after the task is
+/// confirmed gone. Pause/resume remain refused for NZB tasks.
 pub async fn control(
     op: &HttpOperation<'_>,
     settings: &ProviderSettings,
@@ -347,28 +348,30 @@ pub async fn control(
     action: Control,
 ) -> Result<()> {
     let domain = target_domain(target)?;
-    sabnzbd::scope(settings, domain)?;
+    let configured = sabnzbd::scope(settings, domain)?;
     if !sabnzbd::hex_token(expected) {
         return Err(QbitError::InvalidRequest);
     }
     let Control::Remove { delete_files } = action else {
         return Err(QbitError::UnsupportedFeature);
     };
-    if delete_files {
-        return Err(QbitError::UnsupportedFeature);
-    }
     let mut wire = wire(op, settings, credentials)?;
     let result = async {
         let info = wire.open_session().await?;
         // `expected` is the receipt hash, not the filename marker: list the owned
         // tasks and select the one whose derived hash matches, then address its id.
-        let Some((_, id)) = jobs_inner(&mut wire, &info, settings, domain, None)
+        let Some((_, id, token)) = jobs_inner(&mut wire, &info, settings, domain, None)
             .await?
             .into_iter()
-            .find(|(job, _)| job.item.hash == expected)
+            .find(|(job, _, _)| job.item.hash == expected)
         else {
             return Err(QbitError::NotFound);
         };
+        if delete_files {
+            // Confirm File Station Delete support before removing the task so an
+            // unsupported NAS never loses its queue entry while keeping its data.
+            wire.check_file_delete().await?;
+        }
         match wire.delete_nzb(&id).await {
             // An unreadable or unexpected reply arrives after dispatch: the delete may
             // have run, so only the listing below can say what happened.
@@ -387,6 +390,11 @@ pub async fn control(
             .any(|row| row["id"].as_str() == Some(id.as_str()))
         {
             return Err(QbitError::MutationUnknown);
+        }
+        if delete_files {
+            wire.delete_destination(&configured.category, &token)
+                .await
+                .map_err(|_| QbitError::MutationUnknown)?;
         }
         Ok(())
     }

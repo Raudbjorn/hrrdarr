@@ -457,4 +457,288 @@ mod tests {
             .unwrap();
         assert_eq!(result, Ok(true));
     }
+
+    #[tokio::test]
+    async fn email_delivers_grouped_tv_import_complete_and_movie_events_over_verified_tls() {
+        use crate::{
+            api::MediaDomain,
+            db::Database,
+            notifications::events::{self, EventKind as K, EventRow, Scope},
+        };
+        use lettre::transport::smtp::client::Certificate;
+        use rustls::pki_types::{CertificateDer, PrivatePkcs8KeyDer};
+        use serde_json::json;
+        use std::sync::{Arc, Mutex};
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+        const CA: &[u8] = include_bytes!("../../../tests/fixtures/remote-tls/ca.cert.der");
+        const LEAF: &[u8] = include_bytes!("../../../tests/fixtures/remote-tls/leaf.cert.der");
+        const KEY: &[u8] = include_bytes!("../../../tests/fixtures/remote-tls/leaf.key.der");
+
+        let dir =
+            std::env::temp_dir().join(format!("hrrdarr-email-events-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        let db = Database::open_local(dir.join("db")).await.unwrap();
+        let c = db.connect().await.unwrap();
+        c.execute_batch(
+            "INSERT INTO series(id,tvdb_id,title,year,path) VALUES (1,1001,'North Sea',2024,'/tv/North Sea');
+             INSERT INTO seasons(series_id,number) VALUES (1,1);
+             INSERT INTO episode_files(id,series_id,path) VALUES (1,1,'/tv/North Sea/S01E01.mkv'),(2,1,'/tv/North Sea/S01E02.mkv');
+             INSERT INTO episodes(id,series_id,season,number,title,episode_file_id) VALUES
+               (1,1,1,1,'Pilot',1),(2,1,1,2,'Tide',2),(3,1,1,3,'Storm',2);
+             INSERT INTO operations VALUES
+               ('op-1','episode',1,NULL,'/dl/s01e01.mkv','copy','/tv/North Sea/S01E01.mkv','preview',''),
+               ('op-2','episode',2,NULL,'/dl/s01e02-03.mkv','copy','/tv/North Sea/S01E02.mkv','preview','');
+             INSERT INTO operation_episodes(operation_id,episode_id) VALUES ('op-2',2),('op-2',3);
+             INSERT INTO import_journal(operation_id,plan_json,phase,stage_json) VALUES
+               ('op-1','{}','staging','{}'),('op-2','{}','staging','{}');
+             INSERT INTO import_history(operation_id,media_type,episode_id,episode_file_id,source,destination,size,sha256) VALUES
+               ('op-1','episode',1,1,'/dl/s01e01.mkv','/tv/North Sea/S01E01.mkv',100,'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'),
+               ('op-2','episode',2,2,'/dl/s01e02-03.mkv','/tv/North Sea/S01E02.mkv',200,'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb');
+             INSERT INTO import_history_episodes(operation_id,episode_id,episode_file_id) VALUES ('op-2',2,2),('op-2',3,2);
+             INSERT INTO movie_metadata(id,tmdb_id,title,year) VALUES (10,5510,'Harbor Film',2025);
+             INSERT INTO movies(id,metadata_id,path) VALUES (10,10,'/movies/Harbor Film (2025)');
+             INSERT INTO movie_files(id,movie_id,path) VALUES (10,10,'/movies/Harbor Film (2025)/Harbor.mkv');
+             INSERT INTO operations VALUES
+               ('op-mv','movie',NULL,10,'/dl/harbor.mkv','copy','/movies/Harbor Film (2025)/Harbor.mkv','preview','');
+             INSERT INTO import_journal(operation_id,plan_json,phase,stage_json) VALUES
+               ('op-mv','{}','staging','{}');
+             INSERT INTO import_history(operation_id,media_type,movie_id,movie_file_id,source,destination,size,sha256) VALUES
+               ('op-mv','movie',10,10,'/dl/harbor.mkv','/movies/Harbor Film (2025)/Harbor.mkv',300,'cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc');",
+        )
+        .await
+        .unwrap();
+
+        let messages = vec![
+            // Grouped TV import_complete across 2 files / 3 episodes.
+            events::build(
+                &c,
+                &EventRow {
+                    sequence: 1,
+                    kind: K::ImportComplete,
+                    scope: Scope::Domain(MediaDomain::Tv),
+                    subject_id: Some(1),
+                    payload: json!({
+                        "subtype": "import_complete_v1",
+                        "operation_ids": ["op-1", "op-2"],
+                        "season": 1,
+                        "episode_count": 3,
+                        "file_count": 2,
+                        "source_path": "/dl/s01e01.mkv"
+                    }),
+                    tag_ids: None,
+                },
+                MediaDomain::Tv,
+            )
+            .await
+            .unwrap(),
+            // Movie import.
+            events::build(
+                &c,
+                &EventRow {
+                    sequence: 2,
+                    kind: K::Import,
+                    scope: Scope::Domain(MediaDomain::Movies),
+                    subject_id: Some(10),
+                    payload: json!({
+                        "operation_id": "op-mv",
+                        "movie_id": 10,
+                        "movie_file_id": 10,
+                        "path": "/movies/Harbor Film (2025)/Harbor.mkv",
+                        "source": "/dl/harbor.mkv",
+                        "is_upgrade": 0
+                    }),
+                    tag_ids: None,
+                },
+                MediaDomain::Movies,
+            )
+            .await
+            .unwrap(),
+            // Movie add.
+            events::build(
+                &c,
+                &EventRow {
+                    sequence: 3,
+                    kind: K::Add,
+                    scope: Scope::Domain(MediaDomain::Movies),
+                    subject_id: Some(10),
+                    payload: json!({"title": "Harbor Film", "year": 2025, "path": "/movies/Harbor Film (2025)"}),
+                    tag_ids: None,
+                },
+                MediaDomain::Movies,
+            )
+            .await
+            .unwrap(),
+            // Movie delete.
+            events::build(
+                &c,
+                &EventRow {
+                    sequence: 4,
+                    kind: K::Delete,
+                    scope: Scope::Domain(MediaDomain::Movies),
+                    subject_id: Some(10),
+                    payload: json!({"title": "Harbor Film", "year": 2025, "path": "/movies/Harbor Film (2025)", "deleted_files": true}),
+                    tag_ids: None,
+                },
+                MediaDomain::Movies,
+            )
+            .await
+            .unwrap(),
+            // Application update in movie domain.
+            events::build(
+                &c,
+                &EventRow {
+                    sequence: 5,
+                    kind: K::ApplicationUpdate,
+                    scope: Scope::System,
+                    subject_id: None,
+                    payload: json!({"previous_version": "0.1.0", "new_version": "0.2.0", "message": "Release ready"}),
+                    tag_ids: None,
+                },
+                MediaDomain::Movies,
+            )
+            .await
+            .unwrap(),
+        ];
+
+        let server = rustls::ServerConfig::builder_with_provider(Arc::new(
+            rustls::crypto::aws_lc_rs::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(
+            vec![CertificateDer::from(LEAF.to_vec())],
+            PrivatePkcs8KeyDer::from(KEY.to_vec()).into(),
+        )
+        .unwrap();
+        let server = Arc::new(server);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let captured = Arc::new(Mutex::new(Vec::<(Vec<String>, String)>::new()));
+        let seen = captured.clone();
+        let expected_count = messages.len();
+        let relay = tokio::spawn(async move {
+            for _ in 0..expected_count {
+                let (stream, _) = listener.accept().await.unwrap();
+                let tls = tokio_rustls::TlsAcceptor::from(server.clone())
+                    .accept(stream)
+                    .await
+                    .unwrap();
+                let mut client = BufReader::new(tls);
+                client.write_all(b"220 fixture ESMTP\r\n").await.unwrap();
+                let mut line = String::new();
+                client.read_line(&mut line).await.unwrap();
+                assert!(line.starts_with("EHLO "));
+                client.write_all(b"250 fixture\r\n").await.unwrap();
+                line.clear();
+                client.read_line(&mut line).await.unwrap();
+                assert!(line.starts_with("MAIL FROM:<sender@example.com>"));
+                client.write_all(b"250 OK\r\n").await.unwrap();
+                let mut rcpts = Vec::new();
+                loop {
+                    line.clear();
+                    client.read_line(&mut line).await.unwrap();
+                    if line.starts_with("RCPT TO:") {
+                        rcpts.push(line.trim().to_owned());
+                        client.write_all(b"250 OK\r\n").await.unwrap();
+                    } else {
+                        assert!(line.starts_with("DATA"), "{line}");
+                        client.write_all(b"354 Continue\r\n").await.unwrap();
+                        break;
+                    }
+                }
+                let mut data = String::new();
+                while !data.ends_with("\r\n.\r\n") {
+                    assert!(data.len() < MAX_BODY_BYTES);
+                    assert_ne!(client.read_line(&mut data).await.unwrap(), 0);
+                }
+                seen.lock().unwrap().push((rcpts, data));
+                client.write_all(b"250 Accepted\r\n").await.unwrap();
+                line.clear();
+                client.read_line(&mut line).await.unwrap();
+                assert_eq!(line.trim(), "QUIT");
+                client.write_all(b"221 bye\r\n").await.unwrap();
+            }
+        });
+
+        let settings = BTreeMap::from([
+            (
+                "from".into(),
+                SettingValue::Text("sender@example.com".into()),
+            ),
+            ("to".into(), SettingValue::Text("viewer@example.com".into())),
+            ("bcc".into(), SettingValue::Text("audit@example.com".into())),
+            ("server".into(), SettingValue::Text("127.0.0.1".into())),
+            ("port".into(), SettingValue::Int(i64::from(port))),
+            ("encryption".into(), SettingValue::Text("tls".into())),
+        ]);
+        let secrets = BTreeMap::new();
+        let config = Config {
+            settings: &settings,
+            secrets: &secrets,
+        };
+        for message in &messages {
+            let params = TlsParameters::builder("127.0.0.1".into())
+                .add_root_certificate(Certificate::from_der(CA.to_vec()).unwrap())
+                .build()
+                .unwrap();
+            assert_eq!(
+                tokio::time::timeout(DEADLINE, send_inner(&config, message, params))
+                    .await
+                    .unwrap(),
+                Ok(true)
+            );
+        }
+        // Rename is skipped without opening an SMTP connection.
+        let mut rename = crate::notifications::events::test_message(MediaDomain::Movies);
+        rename.kind = K::Rename;
+        assert_eq!(send(&config, &rename).await, Ok(false));
+
+        tokio::time::timeout(DEADLINE, relay)
+            .await
+            .unwrap()
+            .unwrap();
+        let received = captured.lock().unwrap().clone();
+        assert_eq!(received.len(), 5);
+        for (rcpts, body) in &received {
+            assert_eq!(rcpts.len(), 2);
+            assert!(
+                !body.contains("audit@example.com"),
+                "Bcc must stay out of headers"
+            );
+        }
+        assert!(
+            received[0].1.contains("North Sea"),
+            "grouped TV import_complete: {}",
+            received[0].1
+        );
+        assert!(
+            received[0].1.contains("3 episode(s) imported in 2 file(s)"),
+            "grouped TV episode count: {}",
+            received[0].1
+        );
+        assert!(
+            received[1].1.contains("Harbor Film"),
+            "movie import: {}",
+            received[1].1
+        );
+        assert!(
+            received[2].1.contains("Movie Added") && received[2].1.contains("Harbor Film"),
+            "{}",
+            received[2].1
+        );
+        assert!(
+            received[3].1.contains("Movie Deleted") && received[3].1.contains("Harbor Film"),
+            "{}",
+            received[3].1
+        );
+        assert!(
+            received[4].1.contains("Application Updated")
+                && received[4].1.contains("Release ready"),
+            "application update: {}",
+            received[4].1
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
