@@ -263,22 +263,35 @@ pub(super) async fn project(
     Ok(())
 }
 
-// Recheck the exact observed job under the writer lock at both admission and dispatch.
+/// The command of the latest listing, when it holds the job once and still allows the action.
+/// Checked under the writer lock at both admission and dispatch: a refresh may have replaced the
+/// listing that the request was built from.
 async fn authorized(
     c: &Connection,
     o: &Owner,
-    command: &str,
     action: ClientControlAction,
-) -> Result<bool> {
-    let Some(row)=c.query("SELECT items_json FROM download_refresh_snapshots WHERE provider_id=? AND media_type=? AND provider_revision=? AND command_id=? AND length(CAST(items_json AS BLOB))<=?",
-        params![o.provider.clone(),domain(o.media()),o.revision,command,MAX_BYTES as i64]).await?.next().await? else {return Ok(false)};
-    let items: Vec<DownloadItem> =
-        serde_json::from_str(&row.get::<String>(0)?).map_err(|_| bad())?;
-    let mut matching = items.iter().filter(|item| item.hash == o.hash);
-    Ok(matching
-        .next()
-        .is_some_and(|item| o.actions(item).contains(&action))
-        && matching.next().is_none())
+) -> Result<Option<String>> {
+    Ok(listed(c, o)
+        .await?
+        .filter(|(_, item)| o.actions(item).contains(&action))
+        .map(|(command, _)| command))
+}
+
+/// Whether the user may still act on what the listing `seen` showed. It must be a refresh of the
+/// receipt's client, and newer than the listing that the receipt's last action used. That keeps a
+/// repeated request from applying twice.
+async fn unused(c: &Connection, o: &Owner, id: &str, seen: &str, current: &str) -> Result<bool> {
+    Ok(c.query(
+        "SELECT 1 FROM commands s WHERE s.id=?1 AND s.provider_id=?2 AND s.media_type=?3 AND s.provider_revision=?4
+         AND s.status='succeeded' AND NOT EXISTS(SELECT 1 FROM client_controls k LEFT JOIN commands u ON u.id=k.command_id
+          WHERE k.candidate_id=?5 AND (k.status IN ('pending','running') OR k.automatic=0 AND (k.command_id=?1
+           OR k.command_id=?6 OR (?1!=?6 AND (u.created_at IS NULL OR u.created_at>=s.created_at)))))",
+        params![seen, o.provider.clone(), domain(o.media()), o.revision, id, current],
+    )
+    .await?
+    .next()
+    .await?
+    .is_some())
 }
 
 pub(super) async fn request(
@@ -299,12 +312,12 @@ pub(super) async fn request(
         if (input.blocklist||input.search)&&!(removal&&o.unclaimed) {
             return Err(bad());
         }
-        if o.provider!=input.target.provider_id.to_string() || o.revision!=input.provider_revision || o.media()!=input.target.media_type
-            || !authorized(&tx,&o,&command,input.action).await?
-            || tx.query("SELECT 1 FROM client_controls WHERE candidate_id=? AND (status IN ('pending','running') OR command_id=?)",params![id.clone(),command.clone()]).await?.next().await?.is_some() {
+        if o.provider!=input.target.provider_id.to_string() || o.revision!=input.provider_revision || o.media()!=input.target.media_type {
             return Err(conflict());
         }
-        tx.execute("INSERT OR REPLACE INTO client_controls(candidate_id,automatic,command_id,action,blocklist,search) VALUES(?,0,?,?,?,?)",params![id,command,input.action.name(),i64::from(input.blocklist),i64::from(input.search)]).await?;
+        let current=authorized(&tx,&o,input.action).await?.ok_or_else(conflict)?;
+        if !unused(&tx,&o,&id,&command,&current).await? { return Err(conflict()); }
+        tx.execute("INSERT OR REPLACE INTO client_controls(candidate_id,automatic,command_id,action,blocklist,search) VALUES(?,0,?,?,?,?)",params![id,current,input.action.name(),i64::from(input.blocklist),i64::from(input.search)]).await?;
         Ok(Json(ClientControlResult{action:input.action,status:ClientControlStatus::Pending}))
     }.await;
     finish(tx, result).await
@@ -408,22 +421,31 @@ async fn tracked(
         .await?
         .filter(|o| o.media() == media)
         .ok_or(Error(StatusCode::CONFLICT, "download_not_tracked"))?;
-    let row = c
+    let (command, item) = listed(c, &o).await?.ok_or_else(conflict)?;
+    Ok((o, command, item))
+}
+
+/// The owner's job in the latest listing of its client, with the command that read the listing.
+async fn listed(c: &Connection, o: &Owner) -> Result<Option<(String, DownloadItem)>> {
+    let Some(row) = c
         .query(
-            "SELECT command_id,items_json FROM download_refresh_snapshots WHERE provider_id=? AND media_type=? AND provider_revision=? AND length(CAST(items_json AS BLOB))<=?",
-            params![o.provider.clone(), domain(media), o.revision, MAX_BYTES as i64],
+            "SELECT command_id,items_json FROM download_refresh_snapshots WHERE provider_id=? AND media_type=? AND provider_revision=?
+             AND command_id IS NOT NULL AND length(CAST(items_json AS BLOB))<=?",
+            params![o.provider.clone(), domain(o.media()), o.revision, MAX_BYTES as i64],
         )
         .await?
         .next()
         .await?
-        .ok_or_else(conflict)?;
+    else {
+        return Ok(None);
+    };
     let items: Vec<DownloadItem> =
         serde_json::from_str(&row.get::<String>(1)?).map_err(|_| bad())?;
     let mut matching = items.into_iter().filter(|item| item.hash == o.hash);
-    match (matching.next(), matching.next()) {
-        (Some(item), None) => Ok((o, row.get(0)?, item)),
-        _ => Err(conflict()),
-    }
+    Ok(match (matching.next(), matching.next()) {
+        (Some(item), None) => Some((row.get(0)?, item)),
+        _ => None,
+    })
 }
 
 pub(super) struct Claim {
@@ -437,9 +459,15 @@ pub(super) async fn claim(c: &Connection) -> Result<Option<Claim>> {
     let id = row.get::<i64>(0)?;
     let action = ClientControlAction::parse(&row.get::<String>(2)?)?;
     let mut current = owner(c, &row.get::<String>(1)?).await?;
+    let mut used = row.get::<Option<String>>(3)?;
     if let Some(o) = &current {
-        let allowed = match row.get::<Option<String>>(3)? {
-            Some(command) => authorized(c, o, &command, action).await?,
+        let allowed = match used {
+            Some(_) => {
+                let listing = authorized(c, o, action).await?;
+                let allowed = listing.is_some();
+                used = listing.or(used);
+                allowed
+            }
             None => {
                 action == ClientControlAction::MarkImported
                     && o.imported
@@ -451,8 +479,8 @@ pub(super) async fn claim(c: &Connection) -> Result<Option<Claim>> {
         }
     }
     if c.execute(
-        "UPDATE client_controls SET status='running' WHERE id=? AND status='pending'",
-        [id],
+        "UPDATE client_controls SET status='running',command_id=? WHERE id=? AND status='pending'",
+        params![used, id],
     )
     .await?
         != 1

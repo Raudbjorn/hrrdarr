@@ -127,6 +127,8 @@
   // Both tables can show the same receipt. A reread, filter or navigation must not
   // unlock that receipt on the same observation, even if the POST reply was lost.
   const attempts = new SvelteMap<string, Result<ClientControlResult> | null>();
+  // A refused action keeps its explanation when the next listing replaces the row.
+  const refusals = new SvelteMap<string, string>();
   const storageKey = (receipt: string) => `hrrdarr:client-control:${receipt}`;
   function attemptFor(receipt: string | null, command: string | null): Result<ClientControlResult> | null | undefined {
     if (!receipt || !command) return;
@@ -144,11 +146,14 @@
     clearTimeout(timer);
     notice = error = '';
     attempts.set(key, null);
+    refusals.delete(receipt);
     try { sessionStorage.setItem(storageKey(receipt), input.command_id); }
     catch { notice = 'This tab cannot save the pending action across a page reload.'; }
     const result = await controlDownload(receipt, input);
     attempts.set(key, result);
     if (result.ok || (result.status !== undefined && result.status >= 400 && result.status < 500)) {
+      if (!result.ok) refusals.set(receipt, result.code === 'command_conflict'
+        ? 'The download changed in the meantime. Nothing was sent to the client. Check the row, then try again.' : result.error);
       try { sessionStorage.removeItem(storageKey(receipt)); }
       catch { /* A retained marker only blocks the old observation. */ }
     }
@@ -205,7 +210,9 @@
   {#if reading}<p role="status">Reading activity…</p>{/if}{#if mutating}<p role="status">Saving request…</p>{/if}{#if error}<p class="error" role="alert">{error}</p>{/if}{#if readError}<p class="error" role="alert">{readError}</p>{/if}{#if notice}<p role="status">{notice}</p>{/if}
   {#snippet clientControls(source: QueueSnapshot, item: QueueObservation, client: string, busy: boolean)}
     <ClientActions snapshot={source} {item} {client} disabled={busy || reading || locked}
-      attempt={attemptFor(item.receipt_id, source.command_id)} oncontrol={control} />
+      attempt={attemptFor(item.receipt_id, source.command_id)} oncontrol={control}
+      refused={item.receipt_id ? refusals.get(item.receipt_id) : undefined}
+      ondismiss={() => { if (item.receipt_id) refusals.delete(item.receipt_id); }} />
   {/snippet}
   {#if active}
     <QueueOverview {schedules} {providerVersion} {clientControls} disabled={reading || locked} onrefresh={scope => mutate('refresh', scope)} />
