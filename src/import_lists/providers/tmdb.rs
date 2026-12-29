@@ -248,6 +248,21 @@ pub fn validate(settings: &BTreeMap<String, SettingValue>) -> Result<(), &'stati
             );
         }
     }
+    if list_type == "company"
+        && let (Some(SettingValue::Int(primary)), Some(extra)) =
+            (settings.get("target_id"), text(settings, "with_companies"))
+    {
+        let sep = if extra.contains('|') { '|' } else { ',' };
+        let mut seen = BTreeSet::from([*primary]);
+        for part in extra.split(sep) {
+            if let Ok(id) = part.parse::<i64>() {
+                seen.insert(id);
+            }
+        }
+        if seen.len() > GENRE_IDS_MAX {
+            return Err("Company IDs (including target_id) must have at most 50 distinct TMDb IDs");
+        }
+    }
     if text(settings, "original_language")
         .is_some_and(|v| v.len() != 2 || !v.bytes().all(|b| b.is_ascii_lowercase()))
     {

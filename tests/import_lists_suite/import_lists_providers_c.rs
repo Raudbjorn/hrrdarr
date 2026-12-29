@@ -1406,6 +1406,37 @@ async fn tmdb_company_filters_apply_to_company_and_chart_lists_and_validate_stri
         refused(&h, tmdb(&h, settings), needle).await;
     }
 
+    // Combined target_id + 50 distinct other with_companies IDs (51 total) is refused on save.
+    let fifty_other: String = (100..150)
+        .map(|n| n.to_string())
+        .collect::<Vec<_>>()
+        .join(",");
+    refused(
+        &h,
+        tmdb(
+            &h,
+            json!({"list_type": "company", "target_id": 77, "with_companies": fifty_other}),
+        ),
+        "at most 50",
+    )
+    .await;
+    // Overlapping target_id + 50 IDs including target_id (50 distinct total) is accepted.
+    let mut fifty_including_primary: Vec<String> = (100..149).map(|n| n.to_string()).collect();
+    fifty_including_primary.push("77".into());
+    let mut fifty_save = tmdb(
+        &h,
+        json!({
+            "list_type": "company",
+            "target_id": 77,
+            "with_companies": fifty_including_primary.join(",")
+        }),
+    );
+    fifty_save["name"] = json!("Fifty distinct companies");
+    assert_eq!(
+        h.call("POST", "/api/v1/importlist", fifty_save).await.0,
+        201
+    );
+
     // Valid company filter configuration saves cleanly and preserves settings.
     let mut save = tmdb(
         &h,
