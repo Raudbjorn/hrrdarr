@@ -2,10 +2,12 @@
   import { formatInstant } from './instant';
   import {onMount} from 'svelte';
   import { onReconnect } from './connection';
-  import {getHistory} from './api';
+  import {getHistory,getLibrary,listLanguages,listQualityDefinitions,listSeasonEpisodes,selectedSeriesSeasons} from './api';
+  import TitlePicker from './TitlePicker.svelte';
+  import {episodeCode} from './wanted-view';
   import SavedViews from './SavedViews.svelte';
-  import type {HistoryQuery} from './api.generated';
-  import {buildHistoryQuery,describeHistoryFailure,describeHistoryPage,emptyHistoryForm,savedHistoryView,SOURCE_EVENT_LABELS,type HistoryForm,HISTORY_DEFAULT_LIMIT,HISTORY_MAX_LIMIT,HISTORY_MAX_OFFSET,HISTORY_NOTES,type HistoryErrorView,type HistoryPageView} from './history-view';
+  import type {Episode,HistoryOrigin,HistoryQuery,LibraryItem,MediaDomain,SourceHistoryEventType} from './api.generated';
+  import {buildHistoryQuery,describeHistoryFailure,describeHistoryPage,emptyHistoryForm,savedHistoryView,NATIVE_EVENT_LABELS,ORIGIN_LABELS,SOURCE_EVENT_LABELS,type HistoryForm,HISTORY_DEFAULT_LIMIT,HISTORY_MAX_OFFSET,HISTORY_NOTES,type HistoryErrorView,type HistoryPageView} from './history-view';
   let form=$state(emptyHistoryForm()),formErrors=$state<string[]>([]);
   let applied=$state<HistoryQuery|null>(null),page=$state<HistoryPageView|null>(null),failure=$state<HistoryErrorView|null>(null),loading=$state(false);
   let alive=true,epoch=0,attempted:HistoryQuery={limit:HISTORY_DEFAULT_LIMIT,offset:0};
@@ -19,6 +21,69 @@
       return !term || event.facts.some(fact=>fact.recorded && fact.label===(index===0?'Quality':'Languages') && fact.value.toLocaleLowerCase().includes(term));
     });
   }));
+  const PAGE_SIZES=[25,50,100];
+  const both:readonly MediaDomain[]=['tv','movies'];
+  type Choice={value:number;label:string};
+  let title=$state(''),seasons=$state.raw<number[]>([]),episodes=$state.raw<Episode[]>([]),choiceError=$state('');
+  let qualities=$state.raw<Choice[]>([]),recordedLanguages=$state.raw<Choice[]>([]);
+  const domains=$derived<readonly MediaDomain[]>(form.mediaType?[form.mediaType]:both);
+  const shownEvent=$derived(form.sourceEvent?'source:'+form.sourceEvent:form.origin);
+  const named=(item:{title:string;year:number|null})=>item.title+(item.year===null?'':` (${item.year})`);
+  function chooseEvent(value:string){
+    const source=value.startsWith('source:');
+    form.origin=source?'source_snapshot':value as HistoryOrigin|'';
+    form.sourceEvent=source?value.slice(7) as SourceHistoryEventType:'';
+    if(form.origin!=='source_snapshot')form.qualityId=form.languageId='';
+  }
+  function chooseMedia(){forgetTitle();form.qualityId=form.languageId='';}
+  function forgetTitle(){form.seriesId=form.movieId=form.season=form.episodeId='';title='';choiceError='';}
+  function chooseTitle(item:LibraryItem|null){
+    forgetTitle();
+    if(!item)return;
+    title=named(item);
+    form.mediaType=item.media_type;
+    if(item.media_type==='tv')form.seriesId=String(item.id);else form.movieId=String(item.id);
+  }
+  // A saved view restores IDs only, so names and choices follow the form.
+  $effect(()=>{
+    const id=Number(form.seriesId||form.movieId),domain:MediaDomain=form.seriesId?'tv':'movies';
+    seasons=[];
+    if(!id)return;
+    let current=true;
+    void Promise.all([getLibrary(domain,id),domain==='tv'?selectedSeriesSeasons([id]):null]).then(([item,page])=>{
+      if(!current)return;
+      title=item.ok?named(item.data):`${domain==='tv'?'Series':'Movie'} ${id}`;
+      if(!item.ok)choiceError=`The title could not be read. ${item.error}`;
+      else if(page?.ok)seasons=(page.data.items[0]?.seasons??[]).map(season=>season.number).sort((a,b)=>a-b);
+      else if(page)choiceError=`Seasons could not be read. ${page.error}`;
+    });
+    return()=>{current=false;};
+  });
+  $effect(()=>{
+    const id=Number(form.seriesId),season=form.season;
+    episodes=[];
+    if(!id||season==='')return;
+    let current=true;
+    void listSeasonEpisodes(id,Number(season)).then(page=>{
+      if(!current)return;
+      if(page.ok)episodes=page.data.items;else choiceError=`Episodes could not be read. ${page.error}`;
+    });
+    return()=>{current=false;};
+  });
+  $effect(()=>{
+    const domain=form.mediaType;
+    qualities=[];recordedLanguages=[];
+    if(!domain||form.origin!=='source_snapshot')return;
+    let current=true;
+    void Promise.all([listQualityDefinitions(domain),listLanguages(domain)]).then(([quality,language])=>{
+      if(!current)return;
+      if(quality.ok)qualities=quality.data.map(row=>({value:row.quality.id,label:row.title}));
+      if(language.ok)recordedLanguages=language.data.filter(row=>row.value>=0);
+      const failed=[quality,language].find(result=>!result.ok);
+      if(failed&&!failed.ok)choiceError=`Qualities and languages could not be read. ${failed.error}`;
+    });
+    return()=>{current=false;};
+  });
   function clearPageFilters(){eventType=quality=languages='';}
   async function run(query:HistoryQuery){
     const version=++epoch;
@@ -34,20 +99,21 @@
   }
   function apply(event?:SubmitEvent){
     event?.preventDefault();
+    if(event)form.offset='0';
     const built=buildHistoryQuery(form);
     if(!built.ok){formErrors=built.errors;return;}
     formErrors=[];
-    form.limit=String(built.query.limit);form.offset=String(built.query.offset);
+    form.offset=String(built.query.offset);
     void run(built.query);
   }
-  function reset(){form=emptyHistoryForm();formErrors=[];void run({limit:HISTORY_DEFAULT_LIMIT,offset:0});}
+  function reset(){forgetTitle();form=emptyHistoryForm();formErrors=[];void run({limit:HISTORY_DEFAULT_LIMIT,offset:0});}
   function go(offset:number|null){if(offset===null||!applied||loading)return;form.offset=String(offset);void run({...applied,offset});}
   function retry(){void run(attempted);}
-  function restore(saved:HistoryForm){form=saved;apply();}
+  function restore(saved:HistoryForm){forgetTitle();form=saved;apply();}
   onMount(()=>{void run({limit:HISTORY_DEFAULT_LIMIT,offset:0});const forget=onReconnect(()=>{if(!loading)void run(applied??attempted);});return()=>{forget();alive=false;++epoch;};});
 </script>
 <section class="history" aria-label="History" aria-busy={loading}>
-  <p>Read-only history of native imports, deletions and events from uploaded Sonarr/Radarr snapshots. Nothing here can be changed.</p>
+  <p>What was grabbed, imported, deleted or failed, together with the events from imported Sonarr and Radarr backups.</p>
   {#if loading}<p role="status">Loading history…</p>{/if}
   {#if failure}
     <div role="alert">
@@ -58,38 +124,42 @@
     </div>
   {/if}
   {#if page}
-    <p role="status">{page.events.length || page.total===0 ? page.rangeLabel : 'No events at this offset. Try the previous page.'}{#if failure} (previous results, may be out of date){/if}</p>
+    <p role="status">{page.events.length || page.total===0 ? page.rangeLabel : 'No events on this page. Try the previous page.'}{#if failure} (previous results, may be out of date){/if}</p>
   {/if}
   <details>
     <summary>How to read history</summary>
     <ul>{#each HISTORY_NOTES as note (note)}<li>{note}</li>{/each}</ul>
   </details>
   <form onsubmit={apply} aria-label="History filters">
-    <label>Media type
-      <select bind:value={form.mediaType}><option value="">Any</option><option value="tv">TV</option><option value="movies">Movies</option></select>
+    <label>Library
+      <select bind:value={form.mediaType} onchange={chooseMedia}><option value="">TV and movies</option><option value="tv">TV</option><option value="movies">Movies</option></select>
     </label>
-    <label>History order<select bind:value={form.order}>
+    <label>Event<select value={shownEvent} onchange={event=>chooseEvent(event.currentTarget.value)}>
+      <option value="">All events</option>
+      {#each Object.entries(NATIVE_EVENT_LABELS) as [key,label] (key)}<option value={key}>{label}</option>{/each}
+      <optgroup label="From Sonarr and Radarr backups">
+        <option value="source_snapshot">{ORIGIN_LABELS.source_snapshot}</option>
+        {#each Object.entries(SOURCE_EVENT_LABELS) as [key,label] (key)}<option value={'source:'+key}>{label} (backup)</option>{/each}
+      </optgroup>
+    </select></label>
+    {#if form.origin==='source_snapshot' && form.mediaType}
+      <label>Recorded quality<select bind:value={form.qualityId}><option value="">Any</option>{#each qualities as choice (choice.value)}<option value={String(choice.value)}>{choice.label}</option>{/each}</select></label>
+      <label>Recorded language<select bind:value={form.languageId}><option value="">Any</option>{#each recordedLanguages as choice (choice.value)}<option value={String(choice.value)}>{choice.label}</option>{/each}</select></label>
+    {/if}
+    <TitlePicker {domains} chosen={title} onpick={chooseTitle} />
+    {#if form.seriesId}
+      <label>Season<select bind:value={form.season} onchange={()=>{form.episodeId='';}}><option value="">All seasons</option>{#each seasons as season (season)}<option value={String(season)}>{season===0?'Specials':`Season ${season}`}</option>{/each}</select></label>
+      {#if form.season!==''}<label>Episode<select bind:value={form.episodeId}><option value="">All episodes</option>{#each episodes as episode (episode.id)}<option value={String(episode.id)}>{episodeCode(episode.season,episode.number)} {episode.title??''}</option>{/each}</select></label>{/if}
+    {/if}
+    <label>From<input type="date" bind:value={form.from} max={form.to||undefined} /></label>
+    <label>To<input type="date" bind:value={form.to} min={form.from||undefined} /></label>
+    <label>Order<select bind:value={form.order}>
       <option value="newest">Newest first</option><option value="oldest">Oldest first</option>
     </select></label>
-    <label>Event origin<select bind:value={form.origin}>
-      <option value="">All origins</option><option value="native_import">Native imports</option>
-      <option value="native_deletion">Native deletions</option><option value="source_snapshot">Source snapshots</option>
+    <label>Events per page<select bind:value={form.limit}>
+      <option value="">{HISTORY_DEFAULT_LIMIT}</option>{#each PAGE_SIZES.filter(size=>size!==HISTORY_DEFAULT_LIMIT) as size (size)}<option value={String(size)}>{size}</option>{/each}
     </select></label>
-    <label>Snapshot event<select bind:value={form.sourceEvent}>
-      <option value="">Any recorded event</option>
-      {#each Object.entries(SOURCE_EVENT_LABELS) as [key,label] (key)}<option value={key}>{label}</option>{/each}
-    </select></label>
-    <label>Snapshot quality ID<input bind:value={form.qualityId} inputmode="numeric" /></label>
-    <label>Snapshot language ID<input bind:value={form.languageId} inputmode="numeric" /></label>
-    <label>Series ID<input bind:value={form.seriesId} inputmode="numeric" autocomplete="off" /></label>
-    <label>Season (requires series)<input bind:value={form.season} inputmode="numeric" autocomplete="off" /></label>
-    <label>Episode ID<input bind:value={form.episodeId} inputmode="numeric" autocomplete="off" /></label>
-    <label>Movie ID<input bind:value={form.movieId} inputmode="numeric" autocomplete="off" /></label>
-    <label>From (inclusive, RFC3339 with timezone)<input bind:value={form.from} placeholder="2026-01-02T03:04:05Z" autocomplete="off" /></label>
-    <label>To (exclusive, RFC3339 with timezone)<input bind:value={form.to} placeholder="2026-01-03T03:04:05+02:00" autocomplete="off" /></label>
-    <label>Limit (1–{HISTORY_MAX_LIMIT})<input bind:value={form.limit} inputmode="numeric" placeholder={String(HISTORY_DEFAULT_LIMIT)} autocomplete="off" /></label>
-    <label>Offset (0–{HISTORY_MAX_OFFSET})<input bind:value={form.offset} inputmode="numeric" placeholder="0" autocomplete="off" /></label>
-    <p>Movie ID cannot be combined with TV selectors or media type TV; TV selectors cannot be combined with media type Movies.</p>
+    {#if choiceError}<p role="alert">{choiceError}</p>{/if}
     {#if formErrors.length}<div role="alert"><p>Fix these filters before applying:</p><ul>{#each formErrors as message (message)}<li>{message}</li>{/each}</ul></div>{/if}
     <button type="submit" disabled={loading}>Apply filters</button>
     <button type="button" disabled={loading} onclick={reset}>Reset</button>
@@ -111,8 +181,8 @@
       <ol class="history-list" aria-label="History events">
         {#each visible as event (event.key)}
           <li>
-            <h2>{event.eventLabel} <small>({event.domain}: {event.target})</small></h2>
-            <p><strong>{event.originLabel}</strong></p>
+            <h2>{event.eventLabel}: {event.target} <small>({event.domain})</small></h2>
+            <p>{event.originLabel}</p>
             <p>{event.timeLabel}: <time datetime={event.time}>{formatInstant(event.time)}</time></p>
             {#if event.sourceEventType!==null}<p>Original source event type: <code>{event.sourceEventType}</code>{#if event.sourceCodeNote} — {event.sourceCodeNote}{/if}</p>{/if}
             {#each event.warnings as warning (warning)}<p role="alert">{warning}</p>{/each}
@@ -127,7 +197,7 @@
       <button type="button" disabled={loading||page.nextOffset===null} onclick={()=>go(page?.nextOffset??null)}>Next page</button>
     </nav>
     {/if}
-    {#if page.beyondOffsetCap}<p>More events exist beyond offset {HISTORY_MAX_OFFSET}, which the API cannot page to. Narrow the media type, selectors or dates.</p>{/if}
+    {#if page.beyondOffsetCap}<p>There are more than {HISTORY_MAX_OFFSET} events. Choose a title or dates to reach the rest.</p>{/if}
   {:else if !loading && !failure}
     <p role="status">History has not been loaded.</p>
   {/if}

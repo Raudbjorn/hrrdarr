@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {buildHistoryQuery,emptyHistoryForm,parseTimestamp,describeEvent,describeHistoryPage,describeHistoryFailure,pageNavigation,NOT_RECORDED,HISTORY_NOTES} from '../src/lib/history-view.ts';
+import {buildHistoryQuery,emptyHistoryForm,describeEvent,describeHistoryPage,describeHistoryFailure,pageNavigation,NOT_RECORDED,HISTORY_NOTES} from '../src/lib/history-view.ts';
 import {getHistory} from '../src/lib/api.ts';
+import {showTimesIn} from '../src/lib/instant.ts';
 
 const form=over=>({...emptyHistoryForm(),...over});
 const built=over=>buildHistoryQuery(form(over));
@@ -11,34 +12,23 @@ test('empty form uses default limit and offset',()=>{
   const r=built({});assert.equal(r.ok,true);
   assert.deepEqual(r.query,{limit:50,offset:0});assert.equal(r.search,'limit=50&offset=0');
 });
-test('timezone plus is percent-encoded and fractions are kept verbatim',()=>{
-  const r=built({from:'2026-01-02T03:04:05.100+02:00',to:'2026-01-02T03:04:05.1234Z'});
-  assert.equal(r.ok,true);
-  assert.match(r.search,/from=2026-01-02T03%3A04%3A05\.100%2B02%3A00/);
+const zone=time_zone=>showTimesIn({locale:'en',time_zone,date_style:'medium',time_style:'locale'});
+test('dates cover whole days in the saved time zone',()=>{
+  zone('Europe/Berlin');
+  const r=built({from:'2026-03-29',to:'2026-03-29'});assert.equal(r.ok,true);
+  // Clocks go forward on this day, so it has 23 hours.
+  assert.deepEqual([r.query.from,r.query.to],['2026-03-29T00:00:00+01:00','2026-03-30T00:00:00+02:00']);
   assert.ok(!r.search.includes('+0'));
+  zone('UTC');
+  assert.equal(built({from:'2026-01-02'}).query.to,undefined);
 });
-test('timezone-less, malformed and leap-second timestamps are rejected',()=>{
-  assert.match(errors({from:'2026-01-02T03:04:05'}),/explicit timezone/);
-  assert.match(errors({to:'2026-01-02'}),/RFC3339/);
-  assert.match(errors({from:'2026-01-02 03:04:05Z'}),/RFC3339/);
-  assert.match(errors({from:'2026-01-02T03:04:60Z'}),/leap/);
-  assert.match(errors({from:'2026-02-30T03:04:05Z'}),/calendar/);
-  assert.match(errors({from:'2026-01-02T03:04:05.1234567891Z'}),/RFC3339/);
-  assert.match(errors({from:'0001-01-01T00:00:00+01:00'}),/year/);
-});
-test('from must be strictly before to, comparing across offsets and fractions',()=>{
-  assert.match(errors({from:'2026-01-02T00:00:00Z',to:'2026-01-02T00:00:00Z'}),/earlier/);
-  assert.match(errors({from:'2026-01-02T02:00:00+02:00',to:'2026-01-02T00:00:00Z'}),/earlier/);
-  assert.match(errors({from:'2026-01-02T00:00:00.5Z',to:'2026-01-02T00:00:00.4999Z'}),/earlier/);
-  assert.equal(built({from:'2026-01-02T00:00:00.1Z',to:'2026-01-02T00:00:00.100000001Z'}).ok,true);
-  assert.equal(built({from:'2026-01-02T00:00:00Z'}).ok,true);
-});
-test('parseTimestamp normalises offsets',()=>{
-  const a=parseTimestamp('2026-01-02T02:00:00+02:00'),b=parseTimestamp('2026-01-02T00:00:00z');
-  assert.equal(a.ok&&b.ok&&a.seconds===b.seconds,true);
+test('invalid and reversed dates are rejected',()=>{
+  assert.match(errors({from:'2026-02-30'}),/From must be a date/);
+  assert.match(errors({to:'yesterday'}),/To must be a date/);
+  assert.match(errors({from:'2026-01-03',to:'2026-01-02'}),/later than To/);
 });
 test('season requires series; zero season is allowed with series',()=>{
-  assert.match(errors({season:'1'}),/Season requires a Series ID/);
+  assert.match(errors({season:'1'}),/Season requires a series/);
   const r=built({seriesId:'3',season:'0'});assert.equal(r.ok,true);assert.equal(r.query.season,0);
   assert.match(errors({seriesId:'3',season:'-1'}),/Season/);
 });
@@ -66,22 +56,21 @@ test('multiple errors are all reported',()=>{
 });
 
 const source=over=>({origin:'source_snapshot',id:{application:'sonarr',fingerprint:'f'.repeat(8),source_id:7},event_type:'file_renamed',source_event_type:6,
-  target:{media_type:'episode',id:5},occurred_at:'2026-01-02T03:04:05.1Z',source_title:null,download_id:null,quality:null,languages:null,...over});
+  target:{media_type:'episode',id:5},occurred_at:'2026-01-02T03:04:05.1Z',source_title:null,download_id:null,quality:null,languages:null,target_name:undefined,...over});
 const native=over=>({origin:'native_import',id:'op-1',event_type:'file_imported',target:{media_type:'movie',id:5},file:{media_type:'movies',id:5},
   source:'/in/a.mkv',destination:'/lib/a.mkv',size_bytes:123,sha256:'ab'.repeat(32),imported_at:'2026-01-02T03:04:05Z',...over});
 
 test('native events render paths, size, hash and domain-qualified ids',()=>{
   const v=describeEvent(native());
   assert.equal(v.origin,'native_import');assert.equal(v.domain,'Movies');assert.equal(v.target,'Movie 5');
-  assert.match(v.timeLabel,/Association committed/);
   const f=Object.fromEntries(v.facts.map(x=>[x.label,x.value]));
-  assert.equal(f['Size (bytes)'],'123');assert.equal(f['Historical file'],'Movies file 5');assert.equal(f['Destination path (as recorded)'],'/lib/a.mkv');
+  assert.equal(f['Size'],'123 B');assert.equal(f['Historical file'],'Movies file 5');assert.equal(f['Destination path (as recorded)'],'/lib/a.mkv');
   assert.equal(v.sourceEventType,null);assert.deepEqual(v.warnings,[]);
 });
 test('equal numeric ids never merge targets or keys across domains',()=>{
   const tv=describeEvent(native({target:{media_type:'episode',id:5},file:{media_type:'tv',id:5}}));
   const mv=describeEvent(native({id:'op-2'}));
-  assert.equal(tv.target,'TV episode 5');assert.equal(mv.target,'Movie 5');
+  assert.equal(tv.target,'Episode 5');assert.equal(mv.target,'Movie 5');
   const a=describeEvent(source()),b=describeEvent(source({id:{application:'radarr',fingerprint:'f'.repeat(8),source_id:7},target:{media_type:'movie',id:5}}));
   assert.notEqual(a.key,b.key);
 });
@@ -94,7 +83,6 @@ test('source events have no paths and show not recorded for null facts',()=>{
   const labels=v.facts.map(f=>f.label).join('|');
   assert.ok(!/path|SHA|Size \(bytes\)/i.test(labels.replace('Paths, size, hash, local import time','')));
   for(const l of ['Source title','Download ID','Quality','Languages'])assert.equal(v.facts.find(f=>f.label===l).value,NOT_RECORDED);
-  assert.match(v.timeLabel,/source/);
 });
 test('source facts render when present, including empty language list',()=>{
   const v=describeEvent(source({source_title:'T',download_id:'D1',quality:{quality_id:7,revision:{version:2,real:1,is_repack:true}},languages:[1,2]}));
@@ -109,6 +97,21 @@ test('source code 6 is a rename for TV and a deletion for movies; semantic type 
   const mv=describeEvent(source({id:{application:'radarr',fingerprint:'abcd1234',source_id:8},event_type:'file_deleted',target:{media_type:'movie',id:9}}));
   assert.equal(mv.eventLabel,'File deleted');assert.equal(mv.sourceEventType,'6');assert.match(mv.sourceCodeNote,/deletion for movies/);
   assert.equal(describeEvent(source({source_event_type:1,event_type:'grabbed'})).sourceCodeNote,null);
+});
+const receipt=over=>({origin:'native_grab',receipt_id:'r1',client_id:'c1',client_revision:1,target:{media_type:'episode',id:5},hash:'h1',title:'Harbor.S01E05',
+  command_id:null,policy_revision:null,observed_at:'2026-01-02T03:04:05Z',failed_at:null,indexer:'Indexer',client:null,
+  target_name:{title:'Harbor',year:null,episodes:[{season:1,number:5,title:null}]},...over});
+test('grabs, failures and blocked imports name the release, its source and the reason',()=>{
+  const facts=v=>Object.fromEntries(v.facts.map(x=>[x.label,x.value]));
+  const grab=describeEvent(receipt());
+  assert.equal(grab.eventLabel,'Release grabbed');assert.equal(grab.target,'Harbor · S01E05');
+  assert.equal(facts(grab)['Release'],'Harbor.S01E05');assert.equal(facts(grab)['Indexer'],'Indexer');assert.equal(facts(grab)['Download client'],'Deleted client');
+  const failure=describeEvent(receipt({origin:'native_failure',failed_at:'2026-01-02T04:00:00Z'}));
+  assert.equal(failure.eventLabel,'Download failed');assert.equal(failure.time,'2026-01-02T04:00:00Z');
+  const blocked=describeEvent(receipt({origin:'native_blocked',blocked_at:'2026-01-02T05:00:00Z',error_code:'quality_rejected',reasons:['hc021_x','not_quality_upgrade']}));
+  assert.equal(blocked.eventLabel,'Import blocked');assert.equal(facts(blocked)['Reason'],'This release would not improve quality');
+  assert.equal(new Set([grab,failure,blocked].map(v=>v.key)).size,3);
+  assert.equal(describeEvent(receipt({target_name:null})).target,'Episode 5 (no longer in the library)');
 });
 test('page view validates shape and computes range and navigation',()=>{
   const ok=describeHistoryPage({items:[native(),source()],total:120,limit:50,offset:50});
@@ -138,13 +141,13 @@ test('error codes map to retry advice',()=>{
 });
 test('limits wording states commit semantics, path caveat and non-snapshot paging',()=>{
   const text=HISTORY_NOTES.join(' ');
-  assert.match(text,/association was committed/);assert.match(text,/cleanup/);assert.match(text,/currently exists/);assert.match(text,/not a frozen snapshot/);
+  assert.match(text,/joined the library/);assert.match(text,/only while it is blocked/);assert.match(text,/cleanup/);assert.match(text,/currently exists/);assert.match(text,/not a frozen snapshot/);
 });
 test('getHistory sends a GET with encoded plus and surfaces envelope codes',async()=>{
   const old=globalThis.fetch,calls=[];
   try{
     globalThis.fetch=async(path,options)=>{calls.push({path,options});return new Response(JSON.stringify({error:{code:'history_timeout',message:'slow'}}),{status:503});};
-    const q=built({from:'2026-01-02T03:04:05+02:00'}).query;
+    const q={limit:50,offset:0,from:'2026-01-02T00:00:00+02:00'};
     const r=await getHistory(q);
     assert.match(calls[0].path,/^\/api\/v1\/history\?/);assert.match(calls[0].path,/%2B02%3A00/);
     assert.equal(calls[0].options.method,undefined);assert.equal(calls[0].options.body,undefined);

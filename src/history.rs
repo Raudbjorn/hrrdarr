@@ -1,7 +1,8 @@
-//! Native import receipts, explicit file-deletion events and provenance-tagged source events;
-//! none of them proves completed cleanup.
+//! Native grabs, failures, blocked and finished imports, file deletions and provenance-tagged
+//! source events; none of them proves completed cleanup.
 use crate::{
     api::{ApiErrorEnvelope, ApiPage, MediaDomain},
+    commands::names::TargetName,
     db::{Database, MediaTarget},
 };
 use axum::{
@@ -46,6 +47,9 @@ fn storage() -> Error {
 pub enum HistoryOrigin {
     NativeImport,
     NativeDeletion,
+    NativeGrab,
+    NativeFailure,
+    NativeBlocked,
     SourceSnapshot,
 }
 #[derive(Clone, Default, Deserialize, ts_rs::TS)]
@@ -142,6 +146,19 @@ pub struct NativeReceiptEvent {
     pub policy_revision: Option<i64>,
     pub observed_at: String,
     pub failed_at: Option<String>,
+    /// Null once the indexer or client has been deleted.
+    pub indexer: Option<String>,
+    pub client: Option<String>,
+}
+/// A finished download that waits because it could not be imported. This is its current state:
+/// the event goes away once the download is imported or dismissed.
+#[derive(Serialize, ts_rs::TS)]
+pub struct NativeBlockedEvent {
+    #[serde(flatten)]
+    pub receipt: NativeReceiptEvent,
+    pub blocked_at: String,
+    pub error_code: String,
+    pub reasons: Vec<String>,
 }
 #[derive(Serialize, ts_rs::TS)]
 #[serde(tag = "origin", rename_all = "snake_case")]
@@ -151,6 +168,25 @@ pub enum HistoryEvent {
     NativeDeletion(NativeDeletionEvent),
     NativeGrab(NativeReceiptEvent),
     NativeFailure(NativeReceiptEvent),
+    NativeBlocked(NativeBlockedEvent),
+}
+impl HistoryEvent {
+    pub(crate) fn target(&self) -> &MediaTarget {
+        match self {
+            Self::NativeImport(e) => &e.target,
+            Self::SourceSnapshot(e) => &e.target,
+            Self::NativeDeletion(e) => &e.target,
+            Self::NativeGrab(e) | Self::NativeFailure(e) => &e.target,
+            Self::NativeBlocked(e) => &e.receipt.target,
+        }
+    }
+}
+#[derive(Serialize, ts_rs::TS)]
+pub struct NamedHistoryEvent {
+    #[serde(flatten)]
+    pub event: HistoryEvent,
+    /// Null when the target is no longer in the library.
+    pub target_name: Option<TargetName>,
 }
 #[derive(Serialize, ts_rs::TS)]
 pub struct SourceHistoryIdentity {
@@ -470,6 +506,19 @@ fn receipt_event(row: libsql::Row, failed: bool) -> Result<NativeReceiptEvent> {
         policy_revision,
         observed_at: epoch(row.get(31)?)?,
         failed_at,
+        indexer: row.get(35)?,
+        client: row.get(36)?,
+    })
+}
+fn blocked_event(row: libsql::Row) -> Result<NativeBlockedEvent> {
+    let blocked_at = epoch(row.get(37)?)?;
+    let error_code = row.get(38)?;
+    let reasons = serde_json::from_str(&row.get::<String>(39)?).map_err(|_| storage())?;
+    Ok(NativeBlockedEvent {
+        receipt: receipt_event(row, false)?,
+        blocked_at,
+        error_code,
+        reasons,
     })
 }
 fn event(row: libsql::Row) -> Result<HistoryEvent> {
@@ -480,7 +529,27 @@ fn event(row: libsql::Row) -> Result<HistoryEvent> {
         3 => deletion_event(row, DeletionReason::Upgrade).map(HistoryEvent::NativeDeletion),
         4 => receipt_event(row, false).map(HistoryEvent::NativeGrab),
         5 => receipt_event(row, true).map(HistoryEvent::NativeFailure),
+        6 => blocked_event(row).map(HistoryEvent::NativeBlocked),
         _ => Err(storage()),
+    }
+}
+/// Which download receipts a feed lists.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Receipts {
+    None,
+    /// Grabs and failures, the event types that upstream clients know.
+    Settled,
+    /// Also finished downloads that could not be imported.
+    All,
+}
+impl Receipts {
+    /// How many times the receipt filters are bound.
+    fn branches(self) -> usize {
+        match self {
+            Self::None => 0,
+            Self::Settled => 2,
+            Self::All => 3,
+        }
     }
 }
 // Observed, hash-claimed receipts only: the same admission rule as the
@@ -489,10 +558,12 @@ const RECEIPT_ROWS: &str = "
  SELECT r.id AS candidate_id,e.episode_id,r.movie_id,r.observed_hash AS download_id,
         CASE r.media_type WHEN 'tv' THEN 'episode' ELSE 'movie' END AS media_type,
         strftime('%Y-%m-%d %H:%M:%S',r.updated_at,'unixepoch') AS grabbed_at,
-        strftime('%Y-%m-%d %H:%M:%S',f.failed_at,'unixepoch') AS failed_at
+        strftime('%Y-%m-%d %H:%M:%S',f.failed_at,'unixepoch') AS failed_at,
+        strftime('%Y-%m-%d %H:%M:%S',p.updated_at,'unixepoch') AS blocked_at
  FROM rss_candidates r
  LEFT JOIN rss_candidate_episodes e ON e.candidate_id=r.id
  LEFT JOIN download_failures f ON f.candidate_id=r.id
+ LEFT JOIN download_processing p ON p.candidate_id=r.id AND p.status='blocked'
  WHERE r.status='observed' AND EXISTS(SELECT 1 FROM rss_hash_claims cl INDEXED BY rss_hash_claims_candidate WHERE cl.candidate_id=r.id AND cl.client_id=r.client_id)";
 // History event-type integers shared by the Sonarr and Radarr enums for the
 // origins this union produces natively. Snapshot events carry their own
@@ -534,6 +605,44 @@ fn et_source(predicate: &str, event_types: Option<&[i64]>) -> String {
         None => predicate.to_string(),
     }
 }
+/// Filters on facts that only snapshot events carry.
+fn snapshot_facts(q: &HistoryQuery) -> bool {
+    q.source_event.is_some() || q.quality_id.is_some() || q.language_id.is_some()
+}
+/// Predicates over `RECEIPT_ROWS` for grabs, failures and blocked imports.
+fn receipt_predicates(
+    predicate: &str,
+    event_types: Option<&[i64]>,
+    q: &HistoryQuery,
+) -> [String; 3] {
+    let on = |column: &str, origin| {
+        let mut sql = predicate.replace("h.imported_at", column);
+        let mut constrain = |clause: &str| {
+            sql.push_str(if sql.is_empty() { " WHERE " } else { " AND " });
+            sql.push_str(clause);
+        };
+        if origin != HistoryOrigin::NativeGrab {
+            constrain(&format!("{column} IS NOT NULL"));
+        }
+        if q.origin.is_some_and(|v| v != origin) || snapshot_facts(q) {
+            constrain("0");
+        }
+        sql
+    };
+    [
+        et_fixed(
+            &on("h.grabbed_at", HistoryOrigin::NativeGrab),
+            event_types,
+            ET_GRABBED,
+        ),
+        et_fixed(
+            &on("h.failed_at", HistoryOrigin::NativeFailure),
+            event_types,
+            ET_FAILED,
+        ),
+        on("h.blocked_at", HistoryOrigin::NativeBlocked),
+    ]
+}
 // Apply the same predicates to the count and each compact identity scan. Source-only
 // facts never match native events where those facts were not recorded.
 fn branch_predicates(
@@ -569,14 +678,11 @@ fn branch_predicates(
         sql.push_str(if sql.is_empty() { " WHERE " } else { " AND " });
         sql.push_str(clause);
     };
-    let source_only = q.origin == Some(HistoryOrigin::SourceSnapshot)
-        || q.source_event.is_some()
-        || q.quality_id.is_some()
-        || q.language_id.is_some();
-    if source_only || q.origin == Some(HistoryOrigin::NativeDeletion) {
+    let excluded = |origin| q.origin.is_some_and(|v| v != origin) || snapshot_facts(q);
+    if excluded(HistoryOrigin::NativeImport) {
         constrain(&mut import_predicate, "0");
     }
-    if source_only || q.origin == Some(HistoryOrigin::NativeImport) {
+    if excluded(HistoryOrigin::NativeDeletion) {
         constrain(&mut deletion_predicate, "0");
     }
     if q.origin.is_some_and(|v| v != HistoryOrigin::SourceSnapshot) {
@@ -608,14 +714,14 @@ fn branch_predicates(
     (import_predicate, deletion_predicate, source_predicate)
 }
 #[cfg(test)]
-pub(crate) fn page_sql(predicate: &str, receipts: bool, event_types: Option<&[i64]>) -> String {
+pub(crate) fn page_sql(predicate: &str, receipts: Receipts, event_types: Option<&[i64]>) -> String {
     ordered_page_sql(predicate, receipts, event_types, &HistoryQuery::default())
 }
 // Bound compact identities before combining origins; fetching paths/metadata before LIMIT
 // made SQLite materialize and sort the entire historical payload in the measured union plan.
 fn ordered_page_sql(
     predicate: &str,
-    receipts: bool,
+    receipts: Receipts,
     event_types: Option<&[i64]>,
     q: &HistoryQuery,
 ) -> String {
@@ -636,40 +742,30 @@ fn ordered_page_sql(
         receipt_movie,
         receipt_columns,
         receipt_joins,
-    ) = if receipts {
-        let grab_predicate = et_fixed(
-            &predicate.replace("h.imported_at", "h.grabbed_at"),
-            event_types,
-            ET_GRABBED,
-        );
-        let failure_predicate = predicate.replace("h.imported_at", "h.failed_at");
-        let failure_filter = et_fixed(
-            &if predicate.is_empty() {
-                "WHERE h.failed_at IS NOT NULL".to_string()
-            } else {
-                format!("{failure_predicate} AND h.failed_at IS NOT NULL")
-            },
-            event_types,
-            ET_FAILED,
-        );
+    ) = if receipts != Receipts::None {
+        let [grabs, failures, blocked] = receipt_predicates(predicate, event_types, q);
+        let mut branches = vec![
+            (4, "grab_keys", "grabbed_at", grabs),
+            (5, "failure_keys", "failed_at", failures),
+        ];
+        if receipts == Receipts::All {
+            branches.push((6, "blocked_keys", "blocked_at", blocked));
+        }
+        let keys = branches.iter().map(|(_, name, at, filter)| format!(", {name} AS (
+        SELECT h.candidate_id AS native_id,h.episode_id AS extra_id,h.{at} AS event_at FROM receipt_rows h {filter}
+        ORDER BY h.{at} {direction},h.candidate_id DESC,h.episode_id DESC LIMIT ?
+    )")).collect::<String>();
+        let union = branches.iter().map(|(rank, name, ..)| format!(" UNION ALL SELECT {rank},native_id,event_at,NULL,NULL,NULL,extra_id FROM {name}")).collect::<String>();
         (
-            format!(
-                ", receipt_rows AS ({RECEIPT_ROWS}), grab_keys AS (
-        SELECT h.candidate_id AS native_id,h.episode_id AS extra_id,h.grabbed_at AS event_at FROM receipt_rows h {grab_predicate}
-        ORDER BY h.grabbed_at {direction},h.candidate_id DESC,h.episode_id DESC LIMIT ?
-    ), failure_keys AS (
-        SELECT h.candidate_id AS native_id,h.episode_id AS extra_id,h.failed_at AS event_at FROM receipt_rows h {failure_filter}
-        ORDER BY h.failed_at {direction},h.candidate_id DESC,h.episode_id DESC LIMIT ?
-    )"
-            ),
+            format!(", receipt_rows AS ({RECEIPT_ROWS}){keys}"),
             ",NULL AS extra_id".to_string(),
-            " UNION ALL SELECT 4,native_id,event_at,NULL,NULL,NULL,extra_id FROM grab_keys UNION ALL SELECT 5,native_id,event_at,NULL,NULL,NULL,extra_id FROM failure_keys".to_string(),
+            union,
             ",extra_id DESC".to_string(),
             ",CASE WHEN r.id IS NOT NULL THEN CASE r.media_type WHEN 'tv' THEN 'episode' ELSE 'movie' END END".to_string(),
             ",s.extra_id".to_string(),
             ",r.movie_id".to_string(),
-            ",r.id,r.client_id,r.tracking_revision,r.observed_hash,r.title,r.updated_at,rs.command_id,rp.revision,rf.failed_at".to_string(),
-            " LEFT JOIN tracked_downloads r ON s.origin_rank IN (4,5) AND r.id=s.native_id LEFT JOIN download_refresh_snapshots rs ON rs.provider_id=r.client_id AND rs.media_type=r.media_type AND rs.provider_revision=r.tracking_revision LEFT JOIN download_failure_policies rp ON rp.provider_id=r.client_id AND rp.media_type=r.media_type LEFT JOIN download_failures rf ON rf.candidate_id=r.id".to_string(),
+            ",r.id,r.client_id,r.tracking_revision,r.observed_hash,r.title,r.updated_at,rs.command_id,rp.revision,rf.failed_at,(SELECT name FROM providers WHERE id=r.indexer_id),(SELECT name FROM providers WHERE id=r.client_id),pb.updated_at,pb.error_code,pb.reasons_json".to_string(),
+            " LEFT JOIN tracked_downloads r ON s.origin_rank IN (4,5,6) AND r.id=s.native_id LEFT JOIN download_refresh_snapshots rs ON rs.provider_id=r.client_id AND rs.media_type=r.media_type AND rs.provider_revision=r.tracking_revision LEFT JOIN download_failure_policies rp ON rp.provider_id=r.client_id AND rp.media_type=r.media_type LEFT JOIN download_failures rf ON rf.candidate_id=r.id LEFT JOIN download_processing pb ON s.origin_rank=6 AND pb.candidate_id=r.id".to_string(),
         )
     } else {
         (
@@ -719,7 +815,7 @@ fn ordered_page_sql(
 }
 fn count_sql(
     predicate: &str,
-    receipts: bool,
+    receipts: Receipts,
     event_types: Option<&[i64]>,
     q: &HistoryQuery,
 ) -> String {
@@ -728,68 +824,114 @@ fn count_sql(
     let base = format!(
         "SELECT (SELECT count(*) FROM import_history h {import_predicate}) + (SELECT count(*) FROM snapshot_history_events h {source_predicate}) + (SELECT count(*) FROM file_deletion_history h {deletion_predicate}) + (SELECT count(*) FROM upgrade_recycle_history h {deletion_predicate})"
     );
-    if !receipts {
+    if receipts == Receipts::None {
         return base;
     }
-    let grab_predicate = et_fixed(
-        &predicate.replace("h.imported_at", "h.grabbed_at"),
-        event_types,
-        ET_GRABBED,
-    );
-    let failure_predicate = predicate.replace("h.imported_at", "h.failed_at");
-    let failure_filter = et_fixed(
-        &if predicate.is_empty() {
-            "WHERE h.failed_at IS NOT NULL".to_string()
-        } else {
-            format!("{failure_predicate} AND h.failed_at IS NOT NULL")
-        },
-        event_types,
-        ET_FAILED,
-    );
-    format!(
-        "WITH receipt_rows AS ({RECEIPT_ROWS}) {base} + (SELECT count(*) FROM receipt_rows h {grab_predicate}) + (SELECT count(*) FROM receipt_rows h {failure_filter})"
-    )
+    let counts = receipt_predicates(predicate, event_types, q)
+        .iter()
+        .take(receipts.branches())
+        .map(|filter| format!(" + (SELECT count(*) FROM receipt_rows h {filter})"))
+        .collect::<String>();
+    format!("WITH receipt_rows AS ({RECEIPT_ROWS}) {base}{counts}")
 }
 pub fn router(db: Arc<Database>) -> Router {
     Router::new()
         .route("/api/v1/history", get(list))
         .with_state(db)
 }
-/// V3 activity feeds additionally expose retained native grab and failure
-/// receipts. The native HTTP contract keeps the three provenance origins.
 /// Bytes one V3 page may hold before it is rendered.
 const MAX_RANGE_BYTES: usize = 64 * 1024 * 1024;
 
 /// One V3 page, up to the caller's own limit. It is read in one snapshot: smaller reads would
-/// repeat or skip events when something is recorded between them.
+/// repeat or skip events when something is recorded between them. Blocked imports are left out,
+/// because upstream has no event type for them.
 pub(crate) async fn read_page_with_receipts(
     db: Arc<Database>,
     query: HistoryQuery,
     event_types: Option<Vec<i64>>,
     download: Option<String>,
 ) -> std::result::Result<ApiPage<HistoryEvent>, axum::response::Response> {
-    read(db, query, true, event_types.as_deref(), download)
-        .await
-        .map(|page| page.0)
-        .map_err(axum::response::IntoResponse::into_response)
+    read(
+        db,
+        query,
+        Receipts::Settled,
+        event_types.as_deref(),
+        download,
+    )
+    .await
+    .map(|(page, _)| page)
+    .map_err(axum::response::IntoResponse::into_response)
 }
 
 async fn list(
     State(db): State<Arc<Database>>,
     query: std::result::Result<Query<HistoryQuery>, QueryRejection>,
-) -> Result<Json<ApiPage<HistoryEvent>>> {
+) -> Result<Json<ApiPage<NamedHistoryEvent>>> {
+    use HistoryOrigin::*;
     let q = query.map_err(|_| bad())?.0;
-    read(db, q, false, None, None).await
+    // Receipts cost a join per grab, so a feed that cannot show them does not read them.
+    let receipts = if snapshot_facts(&q)
+        || matches!(
+            q.origin,
+            Some(NativeImport | NativeDeletion | SourceSnapshot)
+        ) {
+        Receipts::None
+    } else {
+        Receipts::All
+    };
+    let (page, names) = read(db, q, receipts, None, None).await?;
+    bounded(
+        ApiPage {
+            items: page
+                .items
+                .into_iter()
+                .zip(names)
+                .map(|(event, target_name)| NamedHistoryEvent { event, target_name })
+                .collect(),
+            total: page.total,
+            limit: page.limit,
+            offset: page.offset,
+        },
+        MAX_RESPONSE_BYTES,
+    )
+    .map(Json)
+}
+
+const NAMES: &str = concat!(
+    "SELECT ",
+    crate::commands::names::target_name_sql!(
+        "json_extract(t.value,'$[1]')",
+        "=json_extract(t.value,'$[0]')"
+    ),
+    " FROM json_each(?) t ORDER BY t.key"
+);
+async fn names(c: &libsql::Connection, items: &[HistoryEvent]) -> Result<Vec<Option<TargetName>>> {
+    let targets: Vec<_> = items
+        .iter()
+        .map(|event| match event.target() {
+            MediaTarget::Episode(id) => (Some(*id), None),
+            MediaTarget::Movie(id) => (None, Some(*id)),
+        })
+        .collect();
+    let targets = serde_json::to_string(&targets).map_err(|_| storage())?;
+    let mut rows = c.query(NAMES, [targets]).await?;
+    let mut names = Vec::with_capacity(items.len());
+    while let Some(row) = rows.next().await? {
+        names.push(crate::commands::names::target(&row, 0).map_err(|_| storage())?);
+    }
+    Ok(names)
 }
 
 async fn read(
     db: Arc<Database>,
     q: HistoryQuery,
-    receipts: bool,
+    receipts: Receipts,
     event_types: Option<&[i64]>,
     download: Option<String>,
-) -> Result<Json<ApiPage<HistoryEvent>>> {
-    let (predicate, values) = if receipts {
+) -> Result<(ApiPage<HistoryEvent>, Vec<Option<TargetName>>)> {
+    // Only V3 asks for settled receipts; its callers set their own page size and need no names.
+    let v3 = receipts == Receipts::Settled;
+    let (predicate, values) = if v3 {
         let (mut predicate, values) = filter(
             &HistoryQuery {
                 limit: q.limit.min(100),
@@ -811,7 +953,7 @@ async fn read(
     } else {
         filter(&q, download)?
     };
-    let max_bytes = if receipts {
+    let max_bytes = if v3 {
         MAX_RANGE_BYTES
     } else {
         MAX_RESPONSE_BYTES
@@ -829,8 +971,8 @@ async fn read(
                 .chain(values.iter())
                 .cloned()
                 .collect::<Vec<_>>();
-            if receipts {
-                count_values.extend(values.iter().chain(values.iter()).cloned());
+            for _ in 0..receipts.branches() {
+                count_values.extend(values.clone());
             }
             let total = tx
                 .query(
@@ -847,9 +989,9 @@ async fn read(
             }
             let candidate_limit = i64::from(q.offset) + i64::from(q.limit);
             // Parameter order follows the CTEs: native, deletion, upgrade recycle, source,
-            // then (when enabled) grab and failure keys.
+            // then (when enabled) grab, failure and blocked keys.
             let mut page_values = Vec::new();
-            for _ in 0..if receipts { 6 } else { 4 } {
+            for _ in 0..4 + receipts.branches() {
                 page_values.extend(values.clone());
                 page_values.push(Value::Integer(candidate_limit));
             }
@@ -865,13 +1007,19 @@ async fn read(
             while let Some(row) = rows.next().await? {
                 items.push(event(row)?)
             }
+            drop(rows);
+            let names = if v3 {
+                vec![]
+            } else {
+                names(&tx, &items).await?
+            };
             let page = ApiPage {
                 items,
                 total,
                 limit: q.limit,
                 offset: q.offset,
             };
-            bounded(page, max_bytes)
+            Ok((bounded(page, max_bytes)?, names))
         }
         .await;
         match result {
@@ -889,14 +1037,14 @@ async fn read(
     .map_err(|_| Error(StatusCode::SERVICE_UNAVAILABLE, "history_timeout"))?
 }
 
-fn bounded(page: ApiPage<HistoryEvent>, max_bytes: usize) -> Result<Json<ApiPage<HistoryEvent>>> {
+fn bounded<T: Serialize>(page: ApiPage<T>, max_bytes: usize) -> Result<ApiPage<T>> {
     if serde_json::to_vec(&page).map_err(|_| storage())?.len() > max_bytes {
         return Err(Error(
             StatusCode::PAYLOAD_TOO_LARGE,
             "history_response_limit",
         ));
     }
-    Ok(Json(page))
+    Ok(page)
 }
 #[cfg(test)]
 mod tests {
@@ -909,7 +1057,7 @@ mod tests {
                 oldest_first: Some(oldest_first),
                 ..HistoryQuery::default()
             };
-            let sql = ordered_page_sql("", true, None, &q);
+            let sql = ordered_page_sql("", Receipts::All, None, &q);
             assert!(!sql.contains(wrong), "{sql}");
         }
     }

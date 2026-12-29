@@ -448,6 +448,9 @@ export const listMovieAlternativeTitles = (movieId: number) => validId(movieId) 
 /** Descriptive facts of a library movie: titles, overview, certification, ratings and artwork routes. Read-only. */
 export const getMovieFacts = (movieId: number) => validId(movieId) ? request<import('./api.generated').MovieFacts>(`/api/v1/movies/${movieId}/facts`, undefined, undefined, true) : invalid<import('./api.generated').MovieFacts>();
 export const listMovieCredits = (movieId: number) => validId(movieId) ? request<ApiPage<MovieCredit>>(`/api/v1/movies/credits?movie_id=${movieId}&limit=500`, undefined, undefined, true) : invalid<ApiPage<MovieCredit>>();
+const SEASON_EPISODES = 500;
+/** The episodes of one season, up to the API's page limit. */
+export const listSeasonEpisodes = (seriesId: number, season: number) => validId(seriesId) ? request<ApiPage<Episode>>(`/api/v1/episodes?series_id=${seriesId}&season=${season}&limit=${SEASON_EPISODES}`, undefined, undefined, true) : invalid<ApiPage<Episode>>();
 export const monitorEpisode = (id: number, monitored: boolean) => validId(id) ? request<Episode>(`/api/v1/episodes/${id}`, {monitored}, 'PUT', true) : invalid<Episode>();
 export const previewManualImport = (body: ManualImportRequest) => validId(body.target.id) ? request<Operation>('/api/v1/imports', body, 'POST', true) : invalid<Operation>();
 const validOperation = (id: string) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id);
@@ -947,11 +950,11 @@ export const getMovieRenamePreview = (movieIds: number[]): Promise<Result<import
   return request<import('./api.generated').MovieRenamePreview>(`/api/v1/movies/rename-preview?${query}`, undefined, undefined, true);
 };
 
-export const getHistory = (query: import('./api.generated').HistoryQuery = {}): Promise<Result<ApiPage<import('./api.generated').HistoryEvent>>> => {
+export const getHistory = (query: import('./api.generated').HistoryQuery = {}): Promise<Result<ApiPage<import('./api.generated').NamedHistoryEvent>>> => {
   const params = new URLSearchParams();
   for (const [key, value] of Object.entries(query)) if (value !== undefined) params.set(key, String(value));
   const suffix = params.size ? `?${params}` : '';
-  return request<ApiPage<import('./api.generated').HistoryEvent>>(`/api/v1/history${suffix}`, undefined, undefined, true);
+  return request<ApiPage<import('./api.generated').NamedHistoryEvent>>(`/api/v1/history${suffix}`, undefined, undefined, true);
 };
 export const getHostSettings =(): Promise<Result<import('./api.generated').HostSettings>> =>
   request<import('./api.generated').HostSettings>('/api/v1/config/host', undefined, undefined, true);

@@ -204,7 +204,7 @@ export function startOfMonth(date: LocalDate): LocalDate {
 	return `${date.slice(0, 8)}01`;
 }
 /** Reuse one set of formatters across all entries on the page. */
-export function calendarClock(display: LibraryDisplay) {
+export function calendarClock(display: Pick<LibraryDisplay, 'locale' | 'time_zone' | 'date_style' | 'time_style'>) {
 	const requested = display.time_zone === "local" ? undefined : display.time_zone;
 	let timeZone = requested;
 	// A newer editor may have a newer time-zone database. Keep the original setting editable.

@@ -829,7 +829,13 @@ async fn default_flow(search: bool) {
     let (_, after_imports) =
         request(&base, "GET", "/api/v1/download-processing", Value::Null).await;
     let current = library_files(&base, &roots, &sources).await;
-    let (code, history) = request(&base, "GET", "/api/v1/history", Value::Null).await;
+    let (code, history) = request(
+        &base,
+        "GET",
+        "/api/v1/history?origin=native_import",
+        Value::Null,
+    )
+    .await;
     assert_eq!(code, 200, "{history}");
     assert_eq!(history["total"], 2);
     // A count of two would also pass for two TV imports. Link each scoped receipt to
@@ -964,9 +970,33 @@ async fn default_flow(search: bool) {
         assert_eq!(code, 204, "{title}: {removed}");
         assert_eq!(request(&base, "GET", title, Value::Null).await.0, 404);
     }
-    let (code, retained) = request(&base, "GET", "/api/v1/history", Value::Null).await;
+    let (code, mut retained) = request(
+        &base,
+        "GET",
+        "/api/v1/history?origin=native_import",
+        Value::Null,
+    )
+    .await;
     assert_eq!(code, 200, "{retained}");
-    assert_eq!(retained, history);
+    // V3 names a live title in every record, so the records of removed titles leave that feed.
+    for app in ["sonarr", "radarr"] {
+        let (code, feed) =
+            request(&base, "GET", &format!("/{app}/api/v3/history"), Value::Null).await;
+        assert_eq!(code, 200, "{app}: {feed}");
+        assert_eq!(feed["totalRecords"], 0, "{app}: {feed}");
+    }
+    // Reasoning: History shows the library's current names (#330), so a removed title has none.
+    // Everything that the event itself recorded stays.
+    let mut recorded = history;
+    for item in recorded["items"].as_array_mut().unwrap() {
+        assert!(item["target_name"].is_object(), "{item}");
+        item["target_name"] = Value::Null;
+    }
+    for item in retained["items"].as_array_mut().unwrap() {
+        assert!(item["target_name"].is_null(), "{item}");
+        item["target_name"] = Value::Null;
+    }
+    assert_eq!(retained, recorded);
     let (code, receipts) = request(&base, "GET", "/api/v1/download-processing", Value::Null).await;
     assert_eq!(code, 200, "{receipts}");
     assert_eq!(receipts["total"], 2);

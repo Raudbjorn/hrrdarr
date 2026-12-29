@@ -44,6 +44,9 @@ export function showTimesIn(display: TimeDisplay | undefined) {
   changed();
 }
 
+/** The preference that times are shown in now. */
+export const timeDisplay = (): TimeDisplay => shown;
+
 function parse(value: number | string | Date): Date {
   // SQLite writes UTC without saying so. A browser would read it as local time.
   if (typeof value === 'string' && /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}/.test(value) && !/(Z|[+-]\d{2}:?\d{2})$/i.test(value)) {

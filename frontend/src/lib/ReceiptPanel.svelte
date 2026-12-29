@@ -64,7 +64,7 @@
   async function historyFor(owner: ReleaseTarget, operation: string) {
     const movie = owner.media_type === 'movies';
     const targetId = movie ? owner.movie_id : owner.episode_ids[0];
-    const history = await getHistory({ media_type: owner.media_type, limit: HISTORY_DEFAULT_LIMIT,
+    const history = await getHistory({ media_type: owner.media_type, origin: 'native_import', limit: HISTORY_DEFAULT_LIMIT,
       ...(movie ? { movie_id: targetId } : { episode_id: targetId }) });
     if (!history.ok) return history;
     const event = history.data.items.find(item => item.origin === 'native_import' && item.id === operation &&

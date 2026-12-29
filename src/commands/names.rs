@@ -33,9 +33,9 @@ macro_rules! target_name_sql {
         )
     };
 }
-pub(super) use target_name_sql;
+pub(crate) use target_name_sql;
 
-pub(super) fn target(row: &libsql::Row, column: i32) -> super::Result<Option<TargetName>> {
+pub(crate) fn target(row: &libsql::Row, column: i32) -> super::Result<Option<TargetName>> {
     row.get::<Option<String>>(column)?
         .map(|json| serde_json::from_str(&json).map_err(|_| super::bad()))
         .transpose()

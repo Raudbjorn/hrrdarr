@@ -20,6 +20,9 @@ impl Facts {
         for (index, event) in events.iter().enumerate() {
             let (target, operation, receipt) = match event {
                 HistoryEvent::NativeImport(e) => (&e.target, Some(e.id), None),
+                HistoryEvent::NativeBlocked(e) => {
+                    (&e.receipt.target, None, Some(e.receipt.receipt_id))
+                }
                 HistoryEvent::NativeGrab(e) | HistoryEvent::NativeFailure(e) => {
                     (&e.target, None, Some(e.receipt_id))
                 }
@@ -127,6 +130,8 @@ impl Facts {
                     row["sourceTitle"] = json!("");
                 }
             }
+            // Never read for V3, which has no event type for it.
+            HistoryEvent::NativeBlocked(_) => {}
             HistoryEvent::NativeGrab(_) | HistoryEvent::NativeFailure(_) => {
                 row["data"]["indexer"] = json!(facts["indexer"].as_str().unwrap_or_default());
                 row["data"]["downloadClient"] = json!(facts["client"].as_str().unwrap_or_default());
