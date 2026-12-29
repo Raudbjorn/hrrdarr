@@ -577,7 +577,7 @@ async fn detail(
     id: std::result::Result<Path<i64>, PathRejection>,
 ) -> Result<Json<Collection>> {
     let id = positive(id.map_err(|_| bad("Invalid collection id"))?.0)?;
-    Ok(Json(read(&db.connect().await?, id, true).await?))
+    Ok(Json(read(&*db.connect().await?, id, true).await?))
 }
 async fn update(
     State(db): State<Arc<Database>>,
@@ -1118,7 +1118,7 @@ mod tests {
             )
             .unwrap()
         };
-        let sources = |c: libsql::Connection| async move {
+        let sources = |c: crate::db::PooledConnection| async move {
             let mut rows = c
                 .query(
                     "SELECT domain,owner_id,cover_type,remote_url FROM artwork_sources ORDER BY domain,owner_id,cover_type",

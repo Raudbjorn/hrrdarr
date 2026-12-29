@@ -1240,7 +1240,7 @@ async fn execute_with_authority(
     Uuid::parse_str(opid).map_err(|_| Error::bad("Operation ID must be a UUID"))?;
     // Scan ownership is immutable once the operation exists: its child link, parent
     // cancellation and resume generations are the only authority that may start it.
-    if scan_owned::is_scan(&db.connect().await?, opid).await? {
+    if scan_owned::is_scan(&*db.connect().await?, opid).await? {
         return Err(Error::conflict(
             "scan_recovery_required",
             "This import belongs to a downloaded-folder scan; resume it through the scan command",

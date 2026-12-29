@@ -34,7 +34,7 @@ tar = { version = "=0.4.47", default-features = false }
 tower-service = "=0.3.3"
 tokio-rustls = { version = "=0.26.5", default-features = false }
 rustls-platform-verifier = "=0.7.1"
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "fs", "sync", "time", "io-util"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "fs", "sync", "time", "io-util", "signal"] }
 tower-http = { version = "0.6", features = ["fs", "cors", "compression-gzip"] }
 uuid = { version = "1", features = ["v4", "serde"] }
 ts-rs = { version = "=12.0.1", features = ["uuid-impl", "no-serde-warnings"] }

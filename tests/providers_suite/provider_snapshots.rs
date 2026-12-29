@@ -309,7 +309,7 @@ async fn provider_reconstruction_is_opt_in_atomic_scoped_private_and_replay_safe
     );
     assert_eq!(
         scalar(
-            &trusted.connect().await?,
+            &*trusted.connect().await?,
             "SELECT count(*) FROM providers WHERE credentials IS NULL AND enabled=0"
         )
         .await,
@@ -317,7 +317,7 @@ async fn provider_reconstruction_is_opt_in_atomic_scoped_private_and_replay_safe
     );
     assert_eq!(
         scalar(
-            &trusted.connect().await?,
+            &*trusted.connect().await?,
             "SELECT count(*) FROM download_client_tags"
         )
         .await,
@@ -683,7 +683,7 @@ async fn indexer_client_snapshots_remap_both_domains_and_preserve_unknown_intent
         assert_eq!(report.mapped, core_mapped);
         assert_eq!(
             scalar(
-                &unsupported.connect().await?,
+                &*unsupported.connect().await?,
                 "SELECT count(*) FROM providers"
             )
             .await,
@@ -891,7 +891,7 @@ async fn credential_presence_difference_is_classified_without_the_key() -> Resul
             );
         }
         assert_eq!(
-            scalar(&db.connect().await?, "SELECT count(*) FROM providers WHERE implementation='qbittorrent' AND credentials IS NOT NULL").await,
+            scalar(&*db.connect().await?, "SELECT count(*) FROM providers WHERE implementation='qbittorrent' AND credentials IS NOT NULL").await,
             1,
             "{label}: the native client is untouched"
         );

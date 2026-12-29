@@ -12,7 +12,7 @@ impl Drop for Scratch {
         std::fs::remove_dir_all(&self.0).unwrap();
     }
 }
-async fn database() -> (Scratch, Database, Connection) {
+async fn database() -> (Scratch, Database, hrrdarr::db::PooledConnection) {
     let scratch =
         Scratch(std::env::temp_dir().join(format!("indexer-client-health-{}", Uuid::new_v4())));
     std::fs::create_dir_all(&scratch.0).unwrap();

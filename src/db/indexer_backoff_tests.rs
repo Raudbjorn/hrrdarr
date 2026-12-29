@@ -174,7 +174,7 @@ async fn indexer_backoff_upgrade49_rollback_and_reopen_preserve_existing_state()
     // Compare later registrations with a fresh installation, including the scoped
     // checks from 0127. The historical prefix must still survive byte for byte.
     let fresh = Database::open_local(&scratch.0.join("fresh")).await?;
-    let registry = rows(&fresh.connect().await?, "health_checks").await?;
+    let registry = rows(&*fresh.connect().await?, "health_checks").await?;
     for _ in 0..2 {
         let db = Database::open_local(&path).await?;
         let c = db.connect().await?;

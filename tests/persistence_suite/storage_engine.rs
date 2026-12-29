@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 
 #[derive(Clone)]
 struct Fixture {
-    conn: libsql::Connection,
+    conn: Arc<hrrdarr::db::PooledConnection>,
     version: &'static str,
     source_id: &'static str,
     reject_json: bool,
@@ -115,7 +115,7 @@ async fn engine_preflight_local_and_remote_rejection_before_migration() {
     let dir = std::env::temp_dir().join(format!("hrrdarr-engine-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir(&dir).unwrap();
     let local = Database::open_local(dir.join("db")).await.unwrap();
-    let conn = local.connect().await.unwrap();
+    let conn = Arc::new(local.connect().await.unwrap());
     let identity = conn
         .query("SELECT sqlite_version(), sqlite_source_id()", ())
         .await
@@ -317,7 +317,7 @@ async fn remote_transport_verifies_tls_for_https_and_libsql_urls_and_keeps_plain
     let local = Database::open_local(dir.join("db")).await.unwrap();
     let requests = Arc::new(Mutex::new(Vec::new()));
     let fixture = Fixture {
-        conn: local.connect().await.unwrap(),
+        conn: Arc::new(local.connect().await.unwrap()),
         version: "3.45.1",
         source_id: "abcdef",
         reject_json: false,

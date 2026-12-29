@@ -480,7 +480,7 @@ async fn detail(
 ) -> Result<Json<RescanCommand>> {
     q.map_err(|_| bad())?;
     let id = Uuid::parse_str(&id).map_err(|_| bad())?;
-    bounded(read_scoped(&connection(&db).await?, id, media).await?)
+    bounded(read_scoped(&*connection(&db).await?, id, media).await?)
 }
 async fn cancel(
     State(db): State<Arc<Database>>,

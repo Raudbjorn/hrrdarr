@@ -253,7 +253,7 @@ async fn iteration(
     Err(IterationFailed)
 }
 async fn recover_rss(db: &Database, code: &str) -> Result<()> {
-    rss::recover(&connection(db).await?, now()?, code).await
+    rss::recover(&*connection(db).await?, now()?, code).await
 }
 async fn recover(db: &Database, code: &str) -> Result<()> {
     let c = connection(db).await?;
@@ -580,7 +580,7 @@ async fn run_claimed(
         }
     };
     let id = command.id;
-    let result = if !snapshot_capacity(&connection(db).await?, command.target).await? {
+    let result = if !snapshot_capacity(&*connection(db).await?, command.target).await? {
         Err(RefreshError {
             code: "refresh_limit",
             retryable: false,
@@ -603,7 +603,7 @@ async fn run_claimed(
             tokio::select! {
                 value=&mut probe=>break value,
                 _=cancellation.tick()=>{
-                    let Some(current)=retained_command(&connection(db).await?,id).await? else {return Ok(())};
+                    let Some(current)=retained_command(&*connection(db).await?,id).await? else {return Ok(())};
                     if !matches!(current.status,CommandStatus::Running){return Ok(())}
                 }
             }
@@ -712,7 +712,8 @@ mod tests {
         }
     }
 
-    async fn health_refresh_fixture() -> (Scratch, Arc<Database>, Connection, Uuid) {
+    async fn health_refresh_fixture() -> (Scratch, Arc<Database>, crate::db::PooledConnection, Uuid)
+    {
         let path = std::env::temp_dir().join(format!("hrrdarr-health-refresh-{}", Uuid::new_v4()));
         std::fs::create_dir(&path).unwrap();
         let db = Arc::new(Database::open_local(path.join("db")).await.unwrap());
@@ -2198,7 +2199,7 @@ mod tests {
             claim(&db).await.unwrap().is_none(),
             "a cancelled wait never runs"
         );
-        assert_eq!(state(c).await, ("cancelled".into(), 0, 1, true));
+        assert_eq!(state(c.clone()).await, ("cancelled".into(), 0, 1, true));
     }
 
     // #65: simulate command time only. Both domains go through the public routes, the real

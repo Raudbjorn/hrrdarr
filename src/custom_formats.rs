@@ -649,7 +649,7 @@ pub(crate) async fn schema(
     }
     choices.insert("indexer_flag".into(), flag_choices(movies));
     let mut presets = built_in_presets();
-    for format in catalog(&db.connect().await?, domain).await? {
+    for format in catalog(&*db.connect().await?, domain).await? {
         for specification in format.definition.specifications {
             presets
                 .entry(condition_kind(&specification.condition).into())

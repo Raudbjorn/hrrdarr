@@ -11,9 +11,8 @@ pub(super) async fn discovery() -> Json<Value> {
     Json(json!({"current":"v3","deprecated":[]}))
 }
 async fn database_status(db: &Database) -> Result<(String, i32)> {
-    let row = db
-        .connect()
-        .await?
+    let c = db.connect().await?;
+    let row = c
         .query(
             "SELECT sqlite_version(),max(version) FROM schema_migrations",
             (),
@@ -106,10 +105,8 @@ pub(super) async fn duplicates(
 pub(super) async fn health(State(app): State<Application>) -> Result {
     // Project just the last recorded non-OK observations. No command bodies,
     // provider settings or other-domain issues are returned.
-    let mut rows = app
-        .db
-        .connect()
-        .await?
+    let c = app.db.connect().await?;
+    let mut rows = c
         .query(
             "SELECT rowid,compatibility_type,severity,message,wiki_url FROM health_checks
          WHERE scope IN ('system',?) AND severity>0 ORDER BY scope,check_key LIMIT 128",

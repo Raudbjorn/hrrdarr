@@ -721,7 +721,7 @@ async fn run(
     let snapshot = staging.path().join(DATABASE_NAME);
     match source {
         Source::Live => {
-            let conn = db.connect().await.map_err(|_| STORAGE)?;
+            let conn = db.open().await.map_err(|_| STORAGE)?;
             let pages = |sql: &'static str| {
                 let conn = conn.clone();
                 async move {

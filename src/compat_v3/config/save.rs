@@ -60,7 +60,7 @@ pub(super) async fn host(
         .and_then(|v| v.as_i64())
         .filter(|r| *r > 0)
         .ok_or_else(invalid)?;
-    let old = crate::backup::read_settings(&app.db.connect().await?)
+    let old = crate::backup::read_settings(&*app.db.connect().await?)
         .await
         .map_err(native_error)?;
     if old.revision != revision {

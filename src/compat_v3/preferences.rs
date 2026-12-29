@@ -141,7 +141,7 @@ fn output(rule: native::Rule) -> Result<Value> {
 }
 pub(super) async fn tags(State(app): State<Application>, path: Option<Path<String>>) -> Result {
     let id = checked_id(path, None)?;
-    let rows = native::load_rules(&app.db.connect().await?, app.domain, id.map(i64::from))
+    let rows = native::load_rules(&*app.db.connect().await?, app.domain, id.map(i64::from))
         .await
         .map_err(error)?;
     if id.is_some() {

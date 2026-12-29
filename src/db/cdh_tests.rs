@@ -209,7 +209,7 @@ async fn cdh_upgrade40_false_intent_rollback_reopen_and_capacity_recovery() -> R
     drop(db);
     let db = Database::open_local(&path).await?;
     assert_eq!(
-        version(&db.connect().await?).await?,
+        version(&*db.connect().await?).await?,
         crate::db::latest_schema_version()
     );
     Ok(())

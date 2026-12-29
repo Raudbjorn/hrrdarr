@@ -97,7 +97,7 @@ async fn delay_upgrade38_rollback_reopen_preserves_legacy_facts() -> Result<(), 
     drop(db);
     let reopened = Database::open_local(&path).await?;
     assert_eq!(
-        version(&reopened.connect().await?).await?,
+        version(&*reopened.connect().await?).await?,
         crate::db::latest_schema_version()
     );
     Ok(())

@@ -226,7 +226,7 @@ async fn receipt(
     q.map_err(|_| bad())?;
     validate(&key)?;
     bounded(
-        runs::read(&connection(&db).await?, &checks, &key, Some(id))
+        runs::read(&*connection(&db).await?, &checks, &key, Some(id))
             .await?
             .ok_or_else(missing)?,
     )

@@ -386,7 +386,7 @@ pub(super) async fn page(
 /// unpaged compatibility feeds.
 pub(crate) async fn all(db: &Database, sources: Sources) -> Result<Vec<DiscoveryMovie>> {
     let page = query(
-        &db.connect().await?,
+        &*db.connect().await?,
         DiscoveryQuery::default(),
         sources,
         None,
@@ -466,7 +466,7 @@ type Named = BTreeMap<i64, (String, ItemNamingFacts)>;
 /// text of a list, which can lack the year or hold a stand-in title. Runs before the write.
 async fn look_up(ctx: &MetadataContext, movies: &[DiscoverySelection]) -> LookupHttp<Named> {
     let ids: Vec<_> = movies.iter().map(|movie| movie.tmdb_id).collect();
-    let rows = async { candidates(&ctx.db.connect().await?, &ids).await }
+    let rows = async { candidates(&*ctx.db.connect().await?, &ids).await }
         .await
         .map_err(IntoResponse::into_response)?;
     let unknown: Vec<_> = rows
@@ -595,7 +595,7 @@ pub(super) async fn change(
         DiscoveryBatch::Add {
             movies, revision, ..
         } => {
-            let current = async { self::revision(&ctx.db.connect().await?).await }.await;
+            let current = async { self::revision(&*ctx.db.connect().await?).await }.await;
             // The write checks this again. A stale selection needs no lookup.
             if current.map_err(IntoResponse::into_response)? != *revision {
                 return Err(feed_changed().into_response());

@@ -338,7 +338,7 @@ async fn schema56_actual55_rollback_backup_reopen_and_constraints() -> Result<()
     assert_eq!(
         kept,
         dump(
-            &reopened.connect().await?,
+            &*reopened.connect().await?,
             "SELECT * FROM import_policies ORDER BY media_type"
         )
         .await?
@@ -563,7 +563,7 @@ async fn snapshots_policy_defaults_supported_shapes_and_whole_policy_rejection()
     );
     assert_eq!(
         scalar(
-            &target.connect().await?,
+            &*target.connect().await?,
             "SELECT count(*) FROM snapshot_imports"
         )
         .await?,
@@ -580,7 +580,7 @@ async fn historical_policy_exact_archive_activation_local_edit_and_late_rollback
     let bytes=source(&s,"source.db",Application::Sonarr,false,"INSERT INTO Config VALUES(1,'skipfreespacecheckwhenimporting','true'),(2,'minimumfreespacewhenimporting','200'),(3,'downloadclientworkingfolders','x||y'),(4,'unknown','PRIVATE_POLICY_SENTINEL');").await?;
     let latest = Database::open_local(s.0.join("latest.db")).await?;
     let path = s.0.join("historical.db");
-    let old = predecessor(&latest.connect().await?, &path).await?;
+    let old = predecessor(&*latest.connect().await?, &path).await?;
     let c = old.connect()?;
     archive_historical(&c, &bytes, &s.0.join("source.db")).await?;
     let retained = dump(

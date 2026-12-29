@@ -560,7 +560,7 @@ async fn list(
     Query(q): Query<BTreeMap<String, String>>,
 ) -> Result<Json<Catalog>> {
     no_query(&q)?;
-    bounded(async { Ok(Json(catalog(&db.connect().await?, m).await?)) }).await
+    bounded(async { Ok(Json(catalog(&*db.connect().await?, m).await?)) }).await
 }
 async fn schema(Query(q): Query<BTreeMap<String, String>>) -> Result<Json<Input>> {
     no_query(&q)?;
@@ -576,7 +576,7 @@ async fn one(
     valid_id(id)?;
     bounded(async {
         Ok(Json(
-            catalog(&db.connect().await?, m)
+            catalog(&*db.connect().await?, m)
                 .await?
                 .profiles
                 .into_iter()

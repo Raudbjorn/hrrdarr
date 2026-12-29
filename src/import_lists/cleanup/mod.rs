@@ -216,7 +216,7 @@ pub(super) async fn status(
     q: RawQuery,
 ) -> Result<Json<CleanupStatus>> {
     let (d, id) = target(auth, path, q)?;
-    read(&engine.store.db.connect().await?, d, &id)
+    read(&*engine.store.db.connect().await?, d, &id)
         .await
         .map(Json)
 }

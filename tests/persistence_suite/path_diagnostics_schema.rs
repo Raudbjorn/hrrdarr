@@ -299,9 +299,12 @@ async fn schema53_fresh_actual52_upgrade_backup_and_reopen_preserve_existing_sta
     drop(upgraded);
     let reopened = Database::open_local(&path).await?;
     assert!(reopened.migration_backup().is_none());
-    assert_eq!(data_with(&reopened.connect().await?, &queries).await?, rows);
     assert_eq!(
-        schema(&reopened.connect().await?, false).await?,
+        data_with(&*reopened.connect().await?, &queries).await?,
+        rows
+    );
+    assert_eq!(
+        schema(&*reopened.connect().await?, false).await?,
         committed_schema
     );
     Ok(())

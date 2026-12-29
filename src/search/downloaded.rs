@@ -2528,7 +2528,7 @@ mod scan_tests {
             let _ = std::fs::remove_dir_all(&self.0);
         }
     }
-    async fn fixture() -> (Scratch, crate::db::Database, Connection) {
+    async fn fixture() -> (Scratch, crate::db::Database, crate::db::PooledConnection) {
         let s = Scratch(
             std::env::temp_dir().join(format!("hrrdarr-scan-decision-{}", uuid::Uuid::new_v4())),
         );

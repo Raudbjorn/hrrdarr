@@ -289,7 +289,7 @@ async fn schema6_upgrade_activates_only_exact_library_settings_and_preserves_pri
     let reopened = Database::open_local(&path).await?;
     assert_eq!(
         scalar(
-            &reopened.connect().await?,
+            &*reopened.connect().await?,
             "SELECT count(*) FROM library_settings WHERE series_type IS NULL"
         )
         .await,

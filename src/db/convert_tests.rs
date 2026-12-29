@@ -634,7 +634,7 @@ async fn every_supported_prefix_converts() -> Result<(), Error> {
         assert_eq!(
             count(&c, "SELECT count(*) FROM provider_implementations").await?,
             count(
-                &Database::open_local(s.file("fresh.db"))
+                &*Database::open_local(s.file("fresh.db"))
                     .await?
                     .connect()
                     .await?,

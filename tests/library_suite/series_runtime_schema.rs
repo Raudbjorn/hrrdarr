@@ -248,7 +248,7 @@ async fn schema55_actual54_backup_rollback_reopen_preserve_both_domains() -> Res
     let reopened = Database::open_local(&path).await?;
     assert!(reopened.migration_backup().is_none());
     assert_eq!(
-        scalar(&reopened.connect().await?, "SELECT runtime FROM series").await?,
+        scalar(&*reopened.connect().await?, "SELECT runtime FROM series").await?,
         2147483647
     );
     Ok(())
@@ -351,7 +351,7 @@ async fn snapshot_runtime_fresh_absent_null_zero_bounds_and_local_conflicts() ->
         );
         assert_eq!(
             scalar(
-                &db.connect().await?,
+                &*db.connect().await?,
                 "SELECT count(*) FROM snapshot_imports"
             )
             .await?,
@@ -370,7 +370,7 @@ async fn snapshot_runtime_actual54_exact_archive_replay_is_once_only_and_atomic(
     let bytes = source(&s, "source.db", Some("0")).await?;
     let current = Database::open_local(s.0.join("current.db")).await?;
     let path = s.0.join("historical.db");
-    let old = predecessor(&current.connect().await?, &path).await?;
+    let old = predecessor(&*current.connect().await?, &path).await?;
     let c = old.connect()?;
     seed_historical(&c, &bytes, &source_path).await?;
     let archive = dump(

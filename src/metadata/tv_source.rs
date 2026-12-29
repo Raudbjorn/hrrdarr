@@ -259,8 +259,12 @@ async fn folder(
     if !(1..=MAX_SAFE_ID).contains(&input.revision) {
         return Err(invalid().into());
     }
-    let selected =
-        preview_selection(&db.connect().await.map_err(Error::from)?, series_id, &input).await?;
+    let selected = preview_selection(
+        &*db.connect().await.map_err(Error::from)?,
+        series_id,
+        &input,
+    )
+    .await?;
     // Release the connection during catalog I/O. A language draft never changes the
     // stored series, its override or the settings used by a concurrent refresh.
     let detail = client.series_in(selected.tvdb_id, &selected.language).await;
@@ -294,7 +298,7 @@ async fn show(
     q: RawQuery,
 ) -> Result<Json<TvMetadataSource>, Error> {
     let id = selector(path, q)?;
-    Ok(Json(read(&db.connect().await?, id).await?))
+    Ok(Json(read(&*db.connect().await?, id).await?))
 }
 async fn save(
     State(db): State<Arc<Database>>,

@@ -179,7 +179,7 @@ async fn tags_schema36_rollback_reopen_archive_backfill_and_empty_local_edit() -
             drop(db);
             let reopened = Database::open_local(&path).await?;
             assert_eq!(
-                version_of(&reopened.connect().await?).await?,
+                version_of(&*reopened.connect().await?).await?,
                 crate::db::latest_schema_version() as i64
             );
         }

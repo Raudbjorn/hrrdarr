@@ -292,7 +292,7 @@ async fn list(
     State(db): State<Arc<Database>>,
     Extension(m): Extension<String>,
 ) -> Result<Json<Vec<Tag>>> {
-    Ok(Json(catalog(&db.connect().await?, domain(&m)?).await?))
+    Ok(Json(catalog(&*db.connect().await?, domain(&m)?).await?))
 }
 async fn find(c: &Connection, d: MediaDomain, id: i64) -> Result<Tag> {
     catalog(c, d)
@@ -307,7 +307,7 @@ async fn read(
     Path(raw): Path<String>,
 ) -> Result<Json<Tag>> {
     Ok(Json(
-        find(&db.connect().await?, domain(&m)?, id(&raw)?).await?,
+        find(&*db.connect().await?, domain(&m)?, id(&raw)?).await?,
     ))
 }
 async fn create(

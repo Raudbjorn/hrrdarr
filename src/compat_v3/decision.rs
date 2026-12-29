@@ -54,7 +54,7 @@ fn selected(mut rows: Vec<Value>, id: Option<i32>) -> Result {
     Ok(Json(Value::Array(rows)))
 }
 async fn read_delays(app: Application, key: Option<i32>) -> Result {
-    let catalog = delay::catalog(&app.db.connect().await?, app.domain)
+    let catalog = delay::catalog(&*app.db.connect().await?, app.domain)
         .await
         .map_err(|_| Failure::new(StatusCode::SERVICE_UNAVAILABLE))?;
     delay_output(catalog, key)
@@ -100,7 +100,7 @@ pub(super) async fn one_delay(State(app): State<Application>, Path(id): Path<Str
 }
 
 async fn read_releases(app: Application, key: Option<i32>) -> Result {
-    let catalog = release::catalog(&app.db.connect().await?, app.domain)
+    let catalog = release::catalog(&*app.db.connect().await?, app.domain)
         .await
         .map_err(|_| Failure::new(StatusCode::SERVICE_UNAVAILABLE))?;
     release_output(&app, catalog, key).await

@@ -79,7 +79,7 @@ async fn status(
     q: std::result::Result<Query<Empty>, QueryRejection>,
 ) -> Result<Json<SceneRefreshSchedule>> {
     q.map_err(|_| bad())?;
-    bounded(read(&connection(&db).await?, id).await?)
+    bounded(read(&*connection(&db).await?, id).await?)
 }
 
 async fn update(

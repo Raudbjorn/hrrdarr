@@ -3666,7 +3666,7 @@ async fn unresolved_folders(
                 path: path.clone(),
                 direction: crate::remote_paths::Direction::RemoteToLocal,
             };
-            let mapped = crate::remote_paths::resolve(&db.connect().await?, *domain, input).await;
+            let mapped = crate::remote_paths::resolve(&*db.connect().await?, *domain, input).await;
             if let Ok(mapped) = mapped
                 && (mapped.mapping_id.is_some() || crate::remote_paths::loopback(&host))
                 && let Some(local) = local_download_root(&mapped.output)

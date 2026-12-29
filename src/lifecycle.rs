@@ -242,6 +242,29 @@ fn supervisor_socket() -> io::Result<tokio::net::UnixStream> {
     tokio::net::UnixStream::from_std(socket)
 }
 
+/// SIGTERM or SIGINT, as `systemctl stop` and Ctrl-C send them. The first one starts the same stop
+/// as the API, so that the write-ahead log is folded into the database. A second one ends at once.
+fn terminated() -> io::Result<mpsc::Receiver<()>> {
+    use tokio::signal::unix::{SignalKind, signal};
+    const FORCED: i32 = 130;
+    let mut term = signal(SignalKind::terminate())?;
+    let mut interrupt = signal(SignalKind::interrupt())?;
+    let (tx, rx) = mpsc::channel(1);
+    tokio::spawn(async move {
+        for forced in [false, true] {
+            tokio::select! {
+                _ = term.recv() => {},
+                _ = interrupt.recv() => {},
+            }
+            if forced {
+                std::process::exit(FORCED);
+            }
+            let _ = tx.send(()).await;
+        }
+    });
+    Ok(rx)
+}
+
 pub fn channel(
     args: &[OsString],
     loopback: bool,
@@ -272,14 +295,19 @@ pub fn channel(
         launcher: launcher.clone(),
         trial,
     };
+    let mut terminated = terminated()?;
     Ok((control, async move {
         loop {
             let next = match &mut parent {
                 Some(socket) => tokio::select! {
                     request=rx.recv()=>request,
+                    _=terminated.recv()=>{println!("event=stop_signal");return None;},
                     _=socket.read_u8()=>{eprintln!("event=supervisor_disconnected");return None;},
                 },
-                None => rx.recv().await,
+                None => tokio::select! {
+                    request=rx.recv()=>request,
+                    _=terminated.recv()=>{println!("event=stop_signal");return None;},
+                },
             };
             let (action, reply) = next?;
             let restart = !matches!(action, Action::Stop);

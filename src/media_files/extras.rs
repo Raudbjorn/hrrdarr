@@ -100,7 +100,7 @@ pub(crate) async fn scan(
     root: &str,
     media: &str,
 ) -> Result<Vec<ExtraFile>> {
-    let policy = crate::import_policy::read(&db.connect().await?, domain)
+    let policy = crate::import_policy::read(&*db.connect().await?, domain)
         .await
         .map_err(|_| unavailable())?;
     let path = DiskPath::new(media);

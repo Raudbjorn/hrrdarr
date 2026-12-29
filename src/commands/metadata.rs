@@ -301,7 +301,7 @@ async fn detail(
     q.map_err(|_| bad())?;
     bounded(
         read(
-            &connection(&db).await?,
+            &*connection(&db).await?,
             Uuid::parse_str(&id).map_err(|_| bad())?,
         )
         .await?,
@@ -626,7 +626,7 @@ pub(super) async fn run(
         tokio::select! {
             result=&mut probe=>break result.map_err(remote_failure),
             _=cancellation.tick()=>{
-                let Some(current)=retained(&connection(db).await?,command.id).await? else{return Ok(())};
+                let Some(current)=retained(&*connection(db).await?,command.id).await? else{return Ok(())};
                 if !matches!(current.status,CommandStatus::Running){return Ok(())}
             }
         }

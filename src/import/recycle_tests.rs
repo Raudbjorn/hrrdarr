@@ -180,7 +180,7 @@ impl Case {
             destination,
         }
     }
-    async fn c(&self) -> Connection {
+    async fn c(&self) -> crate::db::PooledConnection {
         self.db.connect().await.unwrap()
     }
     async fn crash_after_transfer(&self, op: &str) {
@@ -588,7 +588,7 @@ fn interrupted_recycle_never_credits_changed_bytes_or_unlinks_an_unproven_artifa
                 match mutation {
                     "legacy" => {
                         std::fs::hard_link(&recycled, &artifact).unwrap();
-                        owned_cases::remove_legacy_digest(&case.c().await, &case.op).await;
+                        owned_cases::remove_legacy_digest(&*case.c().await, &case.op).await;
                     }
                     "replacement" => {
                         std::fs::hard_link(&recycled, &artifact).unwrap();
@@ -1056,7 +1056,7 @@ async fn missing_or_unwritable_bin_retains_artifact_and_reports() {
         let health = format!(
             "SELECT generation FROM health_checks WHERE check_key='recycle_bin' AND scope='{scope}'"
         );
-        let before = scalar(&case.c().await, &health).await;
+        let before = scalar(&*case.c().await, &health).await;
         let done = execute_owned(&case.db, &case.op).await.unwrap();
         if unwritable {
             std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();

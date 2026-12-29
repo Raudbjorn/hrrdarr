@@ -379,7 +379,7 @@ pub(crate) async fn updates(db: &Database) -> Result<UpdateStatus, Error> {
         version: VERSION.to_string(),
         operator_managed: true,
         installable: false,
-        observations: versions(&db.connect().await?, false).await?,
+        observations: versions(&*db.connect().await?, false).await?,
     })
 }
 pub(crate) async fn contents(

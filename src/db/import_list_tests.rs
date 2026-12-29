@@ -99,7 +99,7 @@ async fn import_lists_upgrade_from_previous_schema_is_atomic_and_preserves_rows(
     // Reopening is a no-op.
     let db = Database::open_local(&path).await?;
     assert_eq!(
-        version(&db.connect().await?).await?,
+        version(&*db.connect().await?).await?,
         crate::db::latest_schema_version()
     );
     Ok(())

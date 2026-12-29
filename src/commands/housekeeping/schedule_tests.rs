@@ -11,7 +11,7 @@ impl Drop for Scratch {
 }
 
 const NOW: i64 = 10_000;
-async fn fixture() -> (Scratch, Database, Connection) {
+async fn fixture() -> (Scratch, Database, crate::db::PooledConnection) {
     let path = std::env::temp_dir().join(format!("hrrdarr-maintenance-{}", Uuid::new_v4()));
     std::fs::create_dir(&path).unwrap();
     let db = Database::open_local(path.join("db")).await.unwrap();

@@ -552,7 +552,7 @@ async fn run_with_deadline(
             tokio::select! {
                 biased;
                 _=tokio::time::sleep_until(until)=>break None,
-                _=tick.tick()=>{if !still_running(&db.connect().await?,&cmd).await? { return Ok(()); }},
+                _=tick.tick()=>{if !still_running(&*db.connect().await?,&cmd).await? { return Ok(()); }},
                 value=&mut probe=>break Some(value),
             }
         };
@@ -564,7 +564,7 @@ async fn run_with_deadline(
             }
         }
     }
-    publish_deferred(&db.connect().await?, &cmd, results, cooldowns, now()?).await
+    publish_deferred(&*db.connect().await?, &cmd, results, cooldowns, now()?).await
 }
 /// The second value is the remaining provider cooldown behind a `PROVIDER_COOLDOWN` outcome.
 async fn evaluate(
