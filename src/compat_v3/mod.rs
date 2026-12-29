@@ -32,6 +32,7 @@ mod releases;
 mod system;
 mod tag_details;
 mod transport;
+pub(crate) use activity::sentence;
 pub(crate) use system::{instance_ping, reported_version};
 
 #[derive(Clone)]

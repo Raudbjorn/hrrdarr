@@ -641,6 +641,15 @@ async fn requeue(
     c.execute("UPDATE download_processing SET status='queued',policy_revision=?,import_anyway=?,preflight_attempts=0,error_code=NULL,reasons_json=?,next_attempt_at=?,updated_at=? WHERE candidate_id=?",params![policy_revision,i64::from(item.import_anyway),encoded_reasons(&reasons)?,timestamp,timestamp,item.receipt_id.to_string()]).await?;
     changed(c, item, crate::health::PathDiagnosticChange::Progress).await
 }
+/// The user asked for another attempt, so a block for the same reason is news again.
+async fn forget_block_notice(c: &Connection, id: Uuid) -> Result<()> {
+    c.execute(
+        "DELETE FROM download_block_notices WHERE candidate_id=?",
+        [id.to_string()],
+    )
+    .await?;
+    Ok(())
+}
 /// A saved mapping may be the one these imports were waiting for, so each is checked once more.
 /// One that still has no usable path blocks again. The newest 100 are taken, as in one retry.
 pub(crate) async fn requeue_mapping_blocked(
@@ -715,6 +724,7 @@ async fn process(
                     if resume_guard.is_none() {
                         resume_guard = Some(crate::import::acquire_resume_guard(&db).map_err(|e| Error(StatusCode::CONFLICT,e.code()))?);
                     }
+                    forget_block_notice(&tx, id).await?;
                     // A linked journal retains recovery authority when new-import policy is disabled.
                     if tx.execute("UPDATE download_processing SET resume_requested=1,next_attempt_at=?,updated_at=? WHERE candidate_id=? AND status='importing' AND total_preflight_attempts=?",params![timestamp,timestamp,id.to_string(),item.total_preflight_attempts]).await? != 1 { return Err(conflict()); }
                     changed(&tx,item,crate::health::PathDiagnosticChange::Progress).await?;
@@ -732,6 +742,7 @@ async fn process(
                     }
                     item.import_anyway |= input.import_anyway;
                     if matches!(item.status,ProcessingStatus::Blocked|ProcessingStatus::Cancelled) {
+                        forget_block_notice(&tx, id).await?;
                         requeue(&tx,&item,revision,timestamp).await?;
                     }
                 } else {

@@ -1102,3 +1102,144 @@ async fn blocked_downloads_can_be_removed_blocked_and_replaced() {
         assert_eq!(processing["status"], "cancelled");
     }
 }
+
+// A finished download that cannot be imported asks for a person, once per reason (#442).
+#[tokio::test]
+async fn blocked_imports_send_one_manual_interaction_event() {
+    use hrrdarr::notifications::{api, dispatcher::Dispatcher, transport::Transport};
+    type Seen = Arc<std::sync::Mutex<Vec<Value>>>;
+    let seen = Seen::default();
+    let hook = axum::Router::new()
+        .fallback(
+            |axum::extract::State(seen): axum::extract::State<Seen>, body: String| async move {
+                seen.lock()
+                    .unwrap()
+                    .push(serde_json::from_str(&body).unwrap());
+            },
+        )
+        .with_state(seen.clone());
+    let (url, _hook) = serve(hook).await;
+    let dispatcher = |db: Arc<Database>| {
+        Arc::new(Dispatcher::new(
+            db,
+            Some(Arc::new(
+                providers::CredentialKey::from_hex(&"11".repeat(32)).unwrap(),
+            )),
+            Transport::new().unwrap(),
+        ))
+    };
+
+    let app = mixed_client(false).await;
+    let worker = app.worker().await;
+    let receipts = app.grab_both(&worker).await;
+    let (base, notifications) = serve(api::router(dispatcher(app.db.clone()))).await;
+    let scope = json!({"triggers":{"on_manual_interaction_required":true}});
+    let (code, created) = request(
+        &base,
+        "POST",
+        "/api/v1/notifications",
+        json!({"name":"hook","enabled":true,"implementation":"webhook","settings":{"url":url},
+            "tv":scope,"movies":scope}),
+    )
+    .await;
+    assert_eq!(code, 201, "{created}");
+    notifications.stop().await;
+
+    for (i, receipt) in receipts.iter().enumerate() {
+        app.block(&worker, i, receipt).await;
+    }
+    // The events outlive a restart between the block and the delivery.
+    let app = app.reopen(worker).await;
+    let worker = app.worker().await;
+    let sender = dispatcher(app.db.clone());
+    sender.tick().await;
+    let first = std::mem::take(&mut *seen.lock().unwrap());
+    assert_eq!(first.len(), 2, "{first:?}");
+    for (i, media) in MEDIA.into_iter().enumerate() {
+        let event = first.iter().find(|e| e["mediaType"] == media).unwrap();
+        assert_eq!(event["eventType"], "ManualInteractionRequired");
+        assert_eq!(event["release"]["downloadId"], HASHES[i]);
+        assert!(event["release"]["downloadClient"].is_string(), "{event}");
+        assert_eq!(event["downloadStatus"], "Warning");
+        assert_eq!(
+            event["downloadStatusMessages"][0]["messages"],
+            json!(["Custom format minimum score"])
+        );
+        let owner = if i == 0 { "series" } else { "movie" };
+        assert!(event[owner]["title"].is_string(), "{event}");
+    }
+
+    // hrrdarr checks the same download again by itself: nothing new to say.
+    let c = app.db.connect().await.unwrap();
+    let path = format!("/api/v1/download-processing/{}", receipts[0]);
+    c.execute(
+        "UPDATE download_processing SET status='queued',preflight_attempts=0,error_code=NULL,reasons_json='[]',next_attempt_at=0 WHERE candidate_id=?",
+        [receipts[0].clone()],
+    )
+    .await
+    .unwrap();
+    blocked_again(&app, &worker, &path).await;
+    sender.tick().await;
+    assert_eq!(*seen.lock().unwrap(), Vec::<Value>::new());
+
+    // The user retries it, and it is blocked again.
+    let input = json!({"provider_id":app.download["id"],"provider_revision":app.download["revision"],
+        "media_type":"tv","receipt_ids":[receipts[0]]});
+    let (code, queued) = request(&app.base, "POST", "/api/v1/download-processing", input).await;
+    assert_eq!(code, 202, "{queued}");
+    sender.tick().await;
+    assert_eq!(*seen.lock().unwrap(), Vec::<Value>::new());
+    blocked_again(&app, &worker, &path).await;
+    sender.tick().await;
+    assert_eq!(seen.lock().unwrap().len(), 1);
+
+    // A new reason is news. Switched-off processing is the user's own choice.
+    // An import that an edit of the client stopped continues by itself.
+    for (reason, sent) in [
+        ("source_unavailable", 2),
+        ("processing_disabled", 2),
+        ("provider_changed", 2),
+    ] {
+        c.execute(
+            "UPDATE download_processing SET status='queued',preflight_attempts=0,error_code=NULL,reasons_json='[]' WHERE candidate_id=?",
+            [receipts[0].clone()],
+        )
+        .await
+        .unwrap();
+        c.execute(
+            "UPDATE download_processing SET status='blocked',error_code=?1,reasons_json=json_array(?1) WHERE candidate_id=?2",
+            [reason.to_owned(), receipts[0].clone()],
+        )
+        .await
+        .unwrap();
+        sender.tick().await;
+        assert_eq!(seen.lock().unwrap().len(), sent, "{reason}");
+    }
+
+    // A new reason says nothing any more once the title is gone.
+    remove_title(&app, "/api/v1/tv/series/1").await;
+    c.execute(
+        "UPDATE download_processing SET status='queued',preflight_attempts=0,error_code=NULL,reasons_json='[]' WHERE candidate_id=?",
+        [receipts[0].clone()],
+    )
+    .await
+    .unwrap();
+    c.execute(
+        "UPDATE download_processing SET status='blocked',error_code='target_changed',reasons_json='[\"title_removed\"]' WHERE candidate_id=?",
+        [receipts[0].clone()],
+    )
+    .await
+    .unwrap();
+    sender.tick().await;
+    assert_eq!(seen.lock().unwrap().len(), 2);
+}
+
+async fn blocked_again(app: &MixedClient, worker: &commands::Driver, path: &str) {
+    for _ in 0..64 {
+        worker.step().await.unwrap();
+        if app.get(path).await["status"] == "blocked" {
+            return;
+        }
+    }
+    panic!("not blocked again: {}", app.get(path).await);
+}

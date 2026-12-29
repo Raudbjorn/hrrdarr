@@ -67,9 +67,20 @@ notification has the matching trigger for that domain.
 | Series delete / Movie delete | delete from `series` / `movies` (title, path, tags snapshotted) |
 | File delete | manual deletion of `episode_files` / `movie_files`, or retirement of a replaced original; reason `Manual` (an unfinished `file_deletions` journal: `admitted`, `copied` or `committed`; aborted and completed journals do not count), `Upgrade` (replacement retirement), `NoLinkedEpisodes`, else `MissingFromDisk` |
 | Health issue / restored | insert into `health_transitions` with `in_grace=0` (the 1024-row health ring is not an outbox, so the trigger copies what is needed) |
-| Manual interaction | `rss_candidates.status` becomes `needs_attention` |
+| Manual interaction | `rss_candidates.status` becomes `needs_attention`, or a finished download is blocked from importing: `download_processing` becomes `blocked`, or its started import fails (see [Blocked imports](#blocked-imports)) |
 | Rename | a `rename_commands` row settling (`succeeded`, `failed` or `cancelled`) with `items_renamed > 0`; one event per series or movie listing the paths its `rename_events` rows renamed, cut to the 16 KiB event cap (`rename_events` stays the complete record). Items recovered after the command settled are not announced |
 | Application update | the supervisor's confirmed update trial (`src/lifecycle.rs`), system scope, in the same transaction that records the new version |
+
+### Blocked imports
+
+A blocked download is announced once per reason. `download_block_notices` keeps the last announced
+reason, so an automatic check that ends the same way, such as the one after saving a remote path
+mapping, sends nothing. Another reason is announced, and so is the same reason after the user
+retried the import. Automatic retries send nothing while they last. Neither do downloads that wait
+because completed download handling is switched off, or because an edit of their client stopped the
+import, which the next refresh continues. Downloads of a title that is no longer in
+the library send nothing either. Downloads that were already blocked when
+the connection was created are announced the next time they are checked.
 
 A successful TV downloaded scan writes an `import` row with subtype `scan_complete_v1`.
 Fan-out, retries and delivery history distinguish it as `import_complete`, separate from per-file
@@ -324,7 +335,9 @@ community contract (`research/wiki/custom-scripts.md`):
 * **File delete** (`EpisodeFileDelete` / `MovieFileDelete`): `*_deletereason`, identity, file id/path/relativepath. TV file deletions recorded since 0171 when the episode file row is deleted (manual deletion, missing from disk, no linked episodes, rescan replacement) also carry `episodes` (id, season and episode number, title, air date and `hasFile`) and the `sonarr_episodefile_episodecount`, `…_episodeids`, `…_seasonnumber`, `…_episodenumbers`, `…_episodeairdates` and `…_episodetitles` variables. Two kinds of TV event carry neither: the `Upgrade` retirements emitted when an RSS or downloaded-scan import quarantines the file it replaced, and a deletion whose list would not fit the event (more than 400 episodes, or a path long enough that the list would push the payload past 16 KiB): its message has no `episodes`, though the episode count is still recorded.
 * **Add/Delete** (`SeriesAdd`, `SeriesDelete`, `MovieAdded`, `MovieDelete`): identity fields (+ path on delete/movie add). Deletions add `sonarr_series_deletedfiles` / `radarr_movie_deletedfiles` (`True`/`False`), and the webhook body carries `deletedFiles`: true only when the removal deleted the owner's files (migration 0169; earlier events say false).
 * **Health** (`HealthIssue`/`HealthRestored`): `<app>_health_issue_level|message|type|wiki` (or `restored`).
-* **ManualInteractionRequired**: identity plus release/client fields as for Grab.
+* **ManualInteractionRequired**: identity plus release/client fields as for Grab. A blocked import adds
+  `download_status` (`Warning`) and `download_statusmessages` (the reasons in words, `; `-joined). The
+  webhook body has them as `downloadStatus` and `downloadStatusMessages`.
 * **Rename**: `*_episodefile_paths` / `*_moviefile_paths` and the `previous` variants, `|`-joined. **ApplicationUpdate**: rendered, but no emitter exists yet.
 * **Test**: only the three base variables.
 

@@ -785,4 +785,8 @@ pub(super) const MIGRATIONS: &[(&str, &str)] = &[
         "import_anyway",
         include_str!("../../migrations/0249_import_anyway.sql"),
     ),
+    (
+        "blocked_import_notice",
+        include_str!("../../migrations/0250_blocked_import_notice.sql"),
+    ),
 ];

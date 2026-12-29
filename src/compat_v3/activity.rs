@@ -627,7 +627,7 @@ fn tracked_state(
     }
 }
 /// Diagnostic codes are fixed snake-case words; clients show this text to people.
-fn sentence(code: &str) -> String {
+pub(crate) fn sentence(code: &str) -> String {
     let mut text = code.replace('_', " ");
     if let Some(first) = text.get_mut(..1) {
         first.make_ascii_uppercase();
