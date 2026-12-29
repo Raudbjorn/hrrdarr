@@ -23,6 +23,14 @@ pub struct ParsedRelease {
     pub revision_marker: bool,
     #[serde(default)]
     pub technical_start: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub video_codec: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub audio_codec: Option<String>,
+    #[serde(default)]
+    pub languages: Vec<String>,
 }
 fn revision_field<'de, D: serde::Deserializer<'de>>(
     d: D,
@@ -231,24 +239,197 @@ fn daily_date(tokens: &[&str]) -> Option<(String, usize)> {
     Some((date.to_string(), width))
 }
 
-fn edition_phrase(tokens: &[String]) -> usize {
+fn edition_phrase(tokens: &[String], allow_short: bool) -> usize {
     let word = |i: usize| tokens.get(i).map(String::as_str).unwrap_or("");
-    match (word(0), word(1)) {
-        ("director's" | "directors" | "final" | "assembly" | "extended" | "theatrical", "cut")
+    match (word(0), word(1), word(2)) {
+        ("ultimate" | "limited" | "special", "collector's" | "collectors", "edition")
+        | ("special", "extended", "edition")
+        | ("criterion", "collection", "edition")
+        | ("black", "and", "chrome" | "white")
         | (
-            "special" | "extended" | "diamond" | "signature" | "collector's" | "collectors",
+            "10th" | "15th" | "20th" | "25th" | "30th" | "35th" | "40th" | "50th",
+            "anniversary",
+            "edition" | "remastered",
+        ) => return 3,
+        _ => {}
+    }
+    match (word(0), word(1)) {
+        (
+            "director's" | "directors" | "final" | "assembly" | "extended" | "theatrical"
+            | "unrated" | "uncut" | "ultimate" | "alternate" | "rogue" | "producer's" | "producers"
+            | "rough",
+            "cut",
+        )
+        | (
+            "special" | "extended" | "diamond" | "signature" | "collector's" | "collectors"
+            | "ultimate" | "anniversary" | "limited" | "deluxe" | "definitive" | "platinum"
+            | "remastered" | "restored" | "unrated" | "uncut" | "theatrical" | "alternate"
+            | "international" | "superbit" | "imax",
             "edition",
         )
-        | ("theatrical" | "extended", "version")
+        | (
+            "theatrical" | "extended" | "unrated" | "uncut" | "international" | "alternate"
+            | "censored" | "uncensored",
+            "version",
+        )
+        | ("criterion", "collection")
+        | ("imax", "enhanced")
         | ("fan", "edit")
-        | ("open", "matte") => 2,
+        | ("open", "matte")
+        | ("3d", "hsbs" | "sbs" | "hou" | "ou")
+        | ("10th" | "15th" | "20th" | "25th" | "30th" | "35th" | "40th" | "50th", "anniversary") => {
+            2
+        }
         (
             "extended" | "unrated" | "uncut" | "imax" | "restored" | "remastered" | "fanedit"
-            | "redux" | "despecialized" | "2in1",
+            | "redux" | "despecialized" | "2in1" | "criterion" | "uncensored" | "superbit"
+            | "hybrid",
             _,
         ) => 1,
+        ("dc", _) if allow_short => 1,
         _ => 0,
     }
+}
+
+/// Resolves scene/release language tokens from the technical section of a release name.
+/// Stops at the trailing `-GROUP` boundary and never inspects words before `technical_start`.
+pub(crate) fn parse_language_ids(value: &str, technical_start: usize, tv: bool) -> Vec<i32> {
+    let media = if tv {
+        crate::api::MediaDomain::Tv
+    } else {
+        crate::api::MediaDomain::Movies
+    };
+    let tail = value.get(technical_start..).unwrap_or("");
+    let mut ids = Vec::new();
+    let mut push = |id: Option<i32>| {
+        if let Some(id) = id.filter(|v| *v > 0)
+            && !ids.contains(&id)
+        {
+            ids.push(id);
+        }
+    };
+    // 1. Explicit bracketed tags like `[EN]`, `[JA]`, `[PT-BR]`, `[ES-MX]`.
+    let mut rest = tail;
+    while let Some(open) = rest.find('[') {
+        let after = &rest[open + 1..];
+        let Some(close) = after.find(']') else { break };
+        let inside = after[..close].trim();
+        for part in inside.split([',', '/', '+', ' ']).filter(|s| !s.is_empty()) {
+            push(crate::languages::iso_language_id(media, part));
+            push(crate::languages::language_id(media, part));
+            push(scene_language_tag(media, part));
+        }
+        rest = &after[close + 1..];
+    }
+    // 2. Technical tokens up to trailing `-GROUP` (preserving hyphenated region tags and sources).
+    let raw_tokens: Vec<&str> = tail
+        .split(|c: char| c.is_whitespace() || matches!(c, '.' | '_' | '(' | ')' | '[' | ']'))
+        .filter(|s| !s.is_empty())
+        .collect();
+    let lower: Vec<String> = raw_tokens.iter().map(|s| s.to_ascii_lowercase()).collect();
+    let mut words: Vec<String> = Vec::new();
+    for token in &lower {
+        if token == "-" {
+            break;
+        }
+        let region_tag = matches!(
+            token.as_str(),
+            "pt-br" | "es-mx" | "zh-cn" | "en-us" | "en-gb" | "fr-fr" | "de-de" | "pt-pt"
+        );
+        let compound = [
+            "web-dl", "web-rip", "blu-ray", "br-disk", "raw-hd", "dvd-r", "mpeg-2", "vc-1",
+            "dts-hd", "dts-x", "e-ac-3", "ac-3",
+        ]
+        .into_iter()
+        .find(|c| token.as_str() == *c || token.starts_with(&format!("{c}-")));
+        if region_tag {
+            words.push(token.clone());
+        } else if let Some(c) = compound {
+            words.push(c.to_owned());
+            if token.len() > c.len() {
+                break;
+            }
+        } else if let Some((head, _)) = token.split_once('-') {
+            if !head.is_empty() {
+                words.push(head.to_owned());
+            }
+            break;
+        } else {
+            words.push(token.clone());
+        }
+    }
+    for (i, w) in words.iter().enumerate() {
+        let next = words.get(i + 1).map(String::as_str).unwrap_or("");
+        match (w.as_str(), next) {
+            ("pt", "br") => {
+                push(crate::languages::language_id(media, "Portuguese (Brazil)"));
+                continue;
+            }
+            ("es", "mx") => {
+                push(crate::languages::language_id(media, "Spanish (Latino)"));
+                continue;
+            }
+            ("zh", "cn") => {
+                push(crate::languages::language_id(media, "Chinese"));
+                continue;
+            }
+            ("en", "us" | "gb") => {
+                push(crate::languages::language_id(media, "English"));
+                continue;
+            }
+            _ => {}
+        }
+        if w.contains('-') {
+            push(crate::languages::iso_language_id(media, w));
+            continue;
+        }
+        if let Some(id) = scene_language_tag(media, w) {
+            push(Some(id));
+            continue;
+        }
+        if w.len() > 2 {
+            push(
+                crate::languages::language_id(media, w)
+                    .or_else(|| crate::languages::iso_language_id(media, w)),
+            );
+        }
+    }
+    ids
+}
+
+fn scene_language_tag(media: crate::api::MediaDomain, token: &str) -> Option<i32> {
+    let lower = token.to_ascii_lowercase();
+    let name = match lower.as_str() {
+        "vostfr" | "truefrench" | "subfrench" | "vff" | "vfq" | "vf2" | "vfi" => "French",
+        "latino" | "lat" => "Spanish (Latino)",
+        "espanol" | "castellano" => "Spanish",
+        "ptbr" | "dublado" | "nacional" => "Portuguese (Brazil)",
+        "deutsch" => "German",
+        "jap" => "Japanese",
+        "mandarin" | "cantonese" | "chs" | "cht" => "Chinese",
+        "pldub" | "lektor" => "Polish",
+        _ => return None,
+    };
+    crate::languages::language_id(media, name)
+}
+
+/// Human-readable canonical language labels recognized from a release title.
+pub(crate) fn parse_language_names(value: &str, technical_start: usize, tv: bool) -> Vec<String> {
+    let media = if tv {
+        crate::api::MediaDomain::Tv
+    } else {
+        crate::api::MediaDomain::Movies
+    };
+    let choices = crate::languages::language_choices(media);
+    parse_language_ids(value, technical_start, tv)
+        .into_iter()
+        .filter_map(|id| {
+            choices
+                .iter()
+                .find(|(choice_id, _)| *choice_id == id)
+                .map(|(_, label)| (*label).to_owned())
+        })
+        .collect()
 }
 
 fn tokenize(value: &str) -> Vec<&str> {
@@ -310,8 +491,8 @@ pub(crate) fn release_hash(value: &str) -> Option<&str> {
 /// Consider only complete edition phrases. Each cut leaves at least one title token.
 fn movie_title_ends(lower: &[String], year: usize) -> impl Iterator<Item = usize> + '_ {
     std::iter::successors(Some(year), |&end| {
-        (end.saturating_sub(2).max(1)..end)
-            .find(|&start| edition_phrase(&lower[start..end]) == end - start)
+        (end.saturating_sub(3).max(1)..end)
+            .find(|&start| edition_phrase(&lower[start..end], false) == end - start)
     })
 }
 
@@ -324,7 +505,7 @@ fn movie_edition(
     let mut words = tokens[title_end..year].to_vec();
     let mut cursor = year + 1;
     while cursor < lower.len() {
-        let width = edition_phrase(&lower[cursor..]);
+        let width = edition_phrase(&lower[cursor..], true);
         if width == 0 {
             if !words.is_empty() {
                 break;
@@ -453,11 +634,16 @@ pub fn parse(value: &str, tv: bool) -> Result<ParsedRelease, &'static str> {
                     episodes: vec![episode],
                 });
                 identity_end = Some(i + 4);
-            } else if tail.is_empty()
-                || tail
-                    .first()
-                    .is_some_and(|s| s == "complete" || quality::is_technical(s))
+            } else if !partial_season(tail)
+                && (tail.is_empty()
+                    || tail
+                        .first()
+                        .is_some_and(|s| s == "complete" || quality::is_technical(s))
+                    || tail.iter().any(|s| quality::is_technical(s)))
             {
+                if i > 1 && lower[i - 1] == "complete" {
+                    boundary = i - 1;
+                }
                 parsed_numbering = Some(Numbering::Season { season });
                 identity_end = Some(i + 2);
             }
@@ -566,6 +752,10 @@ fn finish_parse(
     }
     let (revision, revision_marker) =
         revision_tokens(&lower[boundary + identity_tokens..], attached, tv)?;
+    let tail = &lower[(boundary + identity_tokens).min(lower.len())..];
+    let video_codec = quality::parse_video_codec(tail);
+    let audio_codec = quality::parse_audio_codec(tail);
+    let languages = parse_language_names(value, technical_start.unwrap_or(value.len()), tv);
     Ok(ParsedRelease {
         technical_start,
         title,
@@ -575,6 +765,9 @@ fn finish_parse(
         edition,
         revision: Some(revision),
         revision_marker,
+        video_codec,
+        audio_codec,
+        languages,
     })
 }
 

@@ -5098,3 +5098,6 @@ async fn a_pushed_pack_owns_every_episode_it_covers() {
     assert_eq!(status, 409, "{refused}");
     assert_eq!(refused["error"]["code"], "target_conflict", "{refused}");
 }
+
+#[path = "rss_usenet_pack_tests.rs"]
+mod usenet_pack_tests;

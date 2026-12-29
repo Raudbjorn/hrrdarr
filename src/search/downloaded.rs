@@ -1836,7 +1836,9 @@ async fn scan_receipt(c: &Connection, authority: &ScanAuthority) -> super::Resul
         .map_err(|_| SearchError("release_authority_changed"))?;
     let origin = match origin {
         super::SearchContext::Rss => "rss",
-        super::SearchContext::UserSearch => "user_search",
+        super::SearchContext::UserSearch | super::SearchContext::InteractiveOverride(_) => {
+            "user_search"
+        }
     };
     let fingerprint = decision::facts_digest(&(
         authority,

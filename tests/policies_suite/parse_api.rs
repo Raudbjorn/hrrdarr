@@ -326,3 +326,392 @@ async fn hostile_oversized_title_parses_cleanly_to_no_match_over_real_http() {
     server.abort();
     let _ = server.await;
 }
+
+async fn get_param(
+    client: &reqwest::Client,
+    addr: SocketAddr,
+    route: &str,
+    param: &str,
+    value: &str,
+) -> (u16, Value) {
+    let response = client
+        .get(format!(
+            "http://{addr}{route}?{param}={}",
+            encode_query_value(value)
+        ))
+        .send()
+        .await
+        .unwrap();
+    let status = response.status().as_u16();
+    let text = response.text().await.unwrap();
+    (
+        status,
+        if text.is_empty() {
+            Value::Null
+        } else {
+            serde_json::from_str(&text).unwrap()
+        },
+    )
+}
+
+#[tokio::test]
+async fn tv_route_matches_series_scene_aliases_and_movie_alternative_titles() {
+    let sandbox = Sandbox::new();
+    let db = Arc::new(Database::open_local(sandbox.0.join("db")).await.unwrap());
+    let c = db.connect().await.unwrap();
+    c.execute_batch(
+        "INSERT INTO series(id,tvdb_id,title,path) VALUES
+            (1,101,'Harbor','/tv/harbor'),
+            (2,102,'Beacon','/tv/beacon');
+         INSERT INTO seasons(series_id,number) VALUES(1,1),(1,2),(2,2);
+         INSERT INTO episodes(id,series_id,season,number,title) VALUES
+            (1,1,1,1,'S1E1'),(2,1,2,1,'S2E1'),(3,2,2,1,'Beacon S2E1');
+         INSERT INTO series_scene_aliases(series_id,alias,normalized_alias,scene_season,source) VALUES
+            (1,'The Harbour','theharbour',-1,'xem'),
+            (1,'Shared Alias','sharedalias',1,'xem'),
+            (2,'Shared Alias','sharedalias',2,'xem');
+         INSERT INTO movie_metadata(id,title,year) VALUES(1,'Harbor',1982);
+         INSERT INTO movie_alternative_titles(metadata_id,title) VALUES(1,'Safe Harbour');
+         INSERT INTO movies(id,metadata_id,path) VALUES(1,1,'/movies/harbor-1982');",
+    )
+    .await
+    .unwrap();
+    let (addr, server) = serve(db).await;
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(10))
+        .build()
+        .unwrap();
+
+    // Global (-1) TV scene alias resolves across seasons.
+    let (status, body) = get(
+        &client,
+        addr,
+        "/api/v1/tv/parse",
+        "The.Harbour.S01E01.1080p.WEB-DL",
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["series"]["id"], 1, "{body}");
+    assert_eq!(body["episodes"][0]["id"], 1, "{body}");
+
+    // Season-scoped scene aliases disambiguate colliding alias names cleanly.
+    let (status, body) = get(
+        &client,
+        addr,
+        "/api/v1/tv/parse",
+        "Shared.Alias.S01E01.1080p.WEB-DL",
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["series"]["id"], 1, "{body}");
+    assert_eq!(body["episodes"][0]["id"], 1, "{body}");
+
+    let (status, body) = get(
+        &client,
+        addr,
+        "/api/v1/tv/parse",
+        "Shared.Alias.S02E01.1080p.WEB-DL",
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["series"]["id"], 2, "{body}");
+    assert_eq!(body["episodes"][0]["id"], 3, "{body}");
+
+    // Movie alternative title matching.
+    let (status, body) = get(
+        &client,
+        addr,
+        "/api/v1/movies/parse",
+        "Safe.Harbour.1982.1080p.BluRay",
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["movie"]["id"], 1, "{body}");
+
+    server.abort();
+    let _ = server.await;
+}
+
+#[tokio::test]
+async fn both_routes_evaluate_custom_formats_and_profile_scores_over_real_http() {
+    let sandbox = Sandbox::new();
+    let db = Arc::new(Database::open_local(sandbox.0.join("db")).await.unwrap());
+    let c = db.connect().await.unwrap();
+    c.execute_batch(
+        "INSERT INTO quality_profiles VALUES(1,'tv','HD'),(2,'movies','HD');
+         INSERT INTO quality_profile_items(profile_id,media_type,quality_id,position,allowed) VALUES
+            (1,'tv',3,0,1),(2,'movies',3,0,1),(2,'movies',19,1,1);
+         INSERT INTO quality_profile_policies(profile_id,media_type,upgrade_allowed,cutoff_quality_id,min_format_score,cutoff_format_score,min_upgrade_format_score,language_id) VALUES
+            (1,'tv',1,3,0,0,1,NULL),(2,'movies',1,19,0,0,1,-1);
+         INSERT INTO series(id,tvdb_id,title,path) VALUES(1,101,'Harbor','/tv/harbor');
+         INSERT INTO seasons(series_id,number) VALUES(1,1);
+         INSERT INTO episodes(id,series_id,season,number,title) VALUES(1,1,1,2,'Two');
+         INSERT INTO library_settings(media_type,series_id,quality_profile_id,series_type,use_scene_numbering)
+            VALUES('tv',1,1,'standard',0);
+         INSERT INTO movie_metadata(id,title,year) VALUES(1,'Harbor',1982);
+         INSERT INTO movies(id,metadata_id,path) VALUES(1,1,'/movies/harbor-1982');
+         INSERT INTO library_settings(media_type,movie_id,quality_profile_id,minimum_availability)
+            VALUES('movies',1,2,'released');",
+    )
+    .await
+    .unwrap();
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let app = parse::router(db.clone()).merge(hrrdarr::custom_formats::router(db.clone()));
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(10))
+        .build()
+        .unwrap();
+
+    for (media, profile_id, cf_name, spec_impl, spec_val, score) in [
+        ("tv", 1i64, "HEVC Codec", "release_title", "x265", 75i64),
+        (
+            "movies",
+            2i64,
+            "Criterion Edition",
+            "edition",
+            "Criterion",
+            120i64,
+        ),
+    ] {
+        let resp = client
+            .post(format!("http://{addr}/api/v1/{media}/custom-formats"))
+            .header("content-type", "application/json")
+            .body(
+                serde_json::json!({
+                    "name": cf_name,
+                    "include_when_renaming": false,
+                    "specifications": [{
+                        "name": "Match",
+                        "negate": false,
+                        "required": true,
+                        "condition": {
+                            "kind": spec_impl,
+                            "pattern": spec_val
+                        }
+                    }]
+                })
+                .to_string(),
+            )
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status().as_u16(), 201);
+        let cf: Value = serde_json::from_str(&resp.text().await.unwrap()).unwrap();
+        c.execute(
+            "INSERT INTO quality_profile_format_scores(profile_id,media_type,format_id,score) VALUES(?,?,?,?)",
+            libsql::params![profile_id, media, cf["id"].as_i64().unwrap(), score],
+        )
+        .await
+        .unwrap();
+    }
+
+    // Matched TV release receives its library profile's CF score.
+    let (status, tv_body) = get(
+        &client,
+        addr,
+        "/api/v1/tv/parse",
+        "Harbor.S01E02.1080p.WEB-DL.x265-GRP",
+    )
+    .await;
+    assert_eq!(status, 200, "{tv_body}");
+    assert_eq!(tv_body["custom_format_score"], 75, "{tv_body}");
+    assert_eq!(tv_body["custom_formats"][0]["name"], "HEVC Codec");
+    assert_eq!(tv_body["custom_formats"][0]["score"], 75);
+
+    // Unmatched TV release still lists matched CFs with zero profile score.
+    let (status, unmatched_tv) = get(
+        &client,
+        addr,
+        "/api/v1/tv/parse",
+        "UnknownShow.S01E02.1080p.WEB-DL.x265-GRP",
+    )
+    .await;
+    assert_eq!(status, 200, "{unmatched_tv}");
+    assert!(unmatched_tv["series"].is_null());
+    assert_eq!(unmatched_tv["custom_format_score"], 0, "{unmatched_tv}");
+    assert_eq!(unmatched_tv["custom_formats"][0]["name"], "HEVC Codec");
+    assert_eq!(unmatched_tv["custom_formats"][0]["score"], 0);
+
+    // Matched Movie release receives its edition CF score.
+    let (status, mv_body) = get(
+        &client,
+        addr,
+        "/api/v1/movies/parse",
+        "Harbor.1982.Criterion.Collection.2160p.UHD.BluRay.x265.TrueHD.Atmos-GRP",
+    )
+    .await;
+    assert_eq!(status, 200, "{mv_body}");
+    assert_eq!(mv_body["movie"]["id"], 1, "{mv_body}");
+    assert_eq!(mv_body["custom_format_score"], 120, "{mv_body}");
+    assert_eq!(mv_body["custom_formats"][0]["name"], "Criterion Edition");
+    assert_eq!(mv_body["custom_formats"][0]["score"], 120);
+
+    server.abort();
+    let _ = server.await;
+}
+
+#[tokio::test]
+async fn both_routes_support_safe_filesystem_path_mode_and_extended_tokens() {
+    let sandbox = Sandbox::new();
+    let db = Arc::new(Database::open_local(sandbox.0.join("db")).await.unwrap());
+    let c = db.connect().await.unwrap();
+    c.execute_batch(
+        "INSERT INTO series(id,tvdb_id,title,path) VALUES(1,101,'Harbor','/tv/harbor');
+         INSERT INTO seasons(series_id,number) VALUES(1,1);
+         INSERT INTO episodes(id,series_id,season,number,title) VALUES(1,1,1,1,'One'),(2,1,1,2,'Two');
+         INSERT INTO movie_metadata(id,title,year) VALUES(1,'Harbor',1982),(2,'Harbor',2011);
+         INSERT INTO movies(id,metadata_id,path) VALUES(1,1,'/movies/harbor-1982'),(2,2,'/movies/harbor-2011');",
+    )
+    .await
+    .unwrap();
+    let (addr, server) = serve(db).await;
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(10))
+        .build()
+        .unwrap();
+
+    // TV path= mode with nested season folder (nonexistent path, no disk access).
+    let (status, body) = get_param(
+        &client,
+        addr,
+        "/api/v1/tv/parse",
+        "path",
+        "/nonexistent/Shows/Harbor/Season 01/Harbor.S01E02.1080p.WEB-DL.x265.EAC3.PT-BR.mkv",
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["series"]["id"], 1, "{body}");
+    assert_eq!(body["episodes"][0]["id"], 2, "{body}");
+    assert_eq!(body["parsed"]["video_codec"], "x265", "{body}");
+    assert_eq!(body["parsed"]["audio_codec"], "EAC3", "{body}");
+    assert_eq!(
+        body["parsed"]["languages"],
+        serde_json::json!(["Portuguese (Brazil)"]),
+        "{body}"
+    );
+
+    // TV path= mode with obfuscated filename inside a descriptive release folder.
+    let (status, body) = get_param(
+        &client,
+        addr,
+        "/api/v1/tv/parse",
+        "path",
+        "/nonexistent/Harbor.S01E02.1080p.WEB-DL.DDP5.1.Atmos/a9f3c2d81e.mkv",
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["series"]["id"], 1, "{body}");
+    assert_eq!(body["episodes"][0]["id"], 2, "{body}");
+    assert_eq!(body["parsed"]["audio_codec"], "EAC3 Atmos", "{body}");
+
+    // TV path= mode with Windows backslashes.
+    let (status, body) = get_param(
+        &client,
+        addr,
+        "/api/v1/tv/parse",
+        "path",
+        r"C:\Media\Harbor\Season 1\Harbor - 1x02 - Two 720p HDTV.mkv",
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["series"]["id"], 1, "{body}");
+    assert_eq!(body["episodes"][0]["id"], 2, "{body}");
+
+    // Movie path= mode combining parent folder year with filename quality/codecs.
+    let (status, body) = get_param(
+        &client,
+        addr,
+        "/api/v1/movies/parse",
+        "path",
+        "/nonexistent/Movies/Harbor (1982)/Harbor.2160p.UHD.BluRay.x265.TrueHD.Atmos.mkv",
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["movie"]["id"], 1, "{body}");
+    assert_eq!(body["parsed"]["quality_name"], "Bluray-2160p", "{body}");
+    assert_eq!(body["parsed"]["video_codec"], "x265", "{body}");
+    assert_eq!(body["parsed"]["audio_codec"], "TrueHD Atmos", "{body}");
+
+    // Safety & validation: traversal segments never resolve; empty or both title+path are 400.
+    let (status, traversal) = get_param(
+        &client,
+        addr,
+        "/api/v1/tv/parse",
+        "path",
+        "/tv/../etc/Harbor.S01E02.1080p.WEB-DL.mkv",
+    )
+    .await;
+    assert_eq!(status, 200, "{traversal}");
+    assert!(traversal["parsed"].is_null(), "{traversal}");
+
+    let (status, _) = get_param(&client, addr, "/api/v1/movies/parse", "path", "").await;
+    assert_eq!(status, 400);
+    let both = client
+        .get(format!(
+            "http://{addr}/api/v1/tv/parse?title=Harbor.S01E01&path=/tv/Harbor.S01E01.mkv"
+        ))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(both.status().as_u16(), 400);
+
+    // Extended grb.001 tokens: Complete Season pack, UHD/4K, AV1, H.265, VC-1, DTS-HD MA,
+    // DTS-X, FLAC, VOSTFR, TRUEFRENCH, LATINO, DEUTSCH, multi-word editions.
+    let (status, pack) = get(
+        &client,
+        addr,
+        "/api/v1/tv/parse",
+        "Harbor.Complete.Season.1.2160p.UHD.WEB-DL.AV1.DTS-HD.MA.VOSTFR-GRP",
+    )
+    .await;
+    assert_eq!(status, 200, "{pack}");
+    assert_eq!(
+        pack["parsed"]["numbering"],
+        serde_json::json!({"kind": "season", "season": 1})
+    );
+    assert_eq!(pack["parsed"]["quality_name"], "WEBDL-2160p");
+    assert_eq!(pack["parsed"]["video_codec"], "AV1");
+    assert_eq!(pack["parsed"]["audio_codec"], "DTS-HD MA");
+    assert_eq!(pack["parsed"]["languages"], serde_json::json!(["French"]));
+    assert_eq!(pack["episodes"].as_array().unwrap().len(), 2, "{pack}");
+
+    let (status, mv_ed) = get(
+        &client,
+        addr,
+        "/api/v1/movies/parse",
+        "Harbor.2011.Ultimate.Collectors.Edition.1080p.BluRay.H.265.FLAC.LATINO-GRP",
+    )
+    .await;
+    assert_eq!(status, 200, "{mv_ed}");
+    assert_eq!(mv_ed["movie"]["id"], 2, "{mv_ed}");
+    assert_eq!(mv_ed["parsed"]["edition"], "Ultimate Collectors Edition");
+    assert_eq!(mv_ed["parsed"]["video_codec"], "H.265");
+    assert_eq!(mv_ed["parsed"]["audio_codec"], "FLAC");
+    assert_eq!(
+        mv_ed["parsed"]["languages"],
+        serde_json::json!(["Spanish (Latino)"])
+    );
+
+    let (status, mv_dc) = get(
+        &client,
+        addr,
+        "/api/v1/movies/parse",
+        "Harbor.1982.DC.1080p.BluRay.VC-1.DTS-X.DEUTSCH-GRP",
+    )
+    .await;
+    assert_eq!(status, 200, "{mv_dc}");
+    assert_eq!(mv_dc["movie"]["id"], 1, "{mv_dc}");
+    assert_eq!(mv_dc["parsed"]["edition"], "DC");
+    assert_eq!(mv_dc["parsed"]["video_codec"], "VC-1");
+    assert_eq!(mv_dc["parsed"]["audio_codec"], "DTS-X");
+    assert_eq!(mv_dc["parsed"]["languages"], serde_json::json!(["German"]));
+
+    server.abort();
+    let _ = server.await;
+}

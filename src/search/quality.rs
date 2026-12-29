@@ -84,7 +84,7 @@ fn resolution(word: &str) -> Option<i64> {
         "576p" | "576i" => Some(576),
         "720p" => Some(720),
         "1080p" | "1080i" => Some(1080),
-        "2160p" => Some(2160),
+        "2160p" | "4k" => Some(2160),
         _ => None,
     }
 }
@@ -117,6 +117,123 @@ pub(super) fn is_technical(token: &str) -> bool {
                 .strip_prefix(word)
                 .is_some_and(|rest| rest.is_empty() || rest.starts_with('-'))
         })
+        || matches!(
+            token.split('-').next().unwrap_or(token),
+            "x264"
+                | "x265"
+                | "h264"
+                | "h265"
+                | "hevc"
+                | "av1"
+                | "xvid"
+                | "divx"
+                | "remux"
+                | "bdmv"
+                | "raw-hd"
+                | "rawhd"
+                | "dvd5"
+                | "dvd9"
+                | "dvdr"
+                | "camrip"
+                | "telesync"
+                | "telecine"
+                | "workprint"
+        )
+}
+
+/// Technical tokens in `tail` up to (not including) the release-group suffix after `-`.
+fn technical_words(tail: &[String]) -> Vec<String> {
+    let mut words = Vec::new();
+    for token in tail {
+        if token == "-" {
+            break;
+        }
+        let compound = [
+            "web-dl", "web-rip", "blu-ray", "br-disk", "raw-hd", "dvd-r", "mpeg-2", "vc-1",
+            "dts-hd", "dts-x", "e-ac-3", "ac-3", "dd+",
+        ]
+        .into_iter()
+        .find(|c| token.as_str() == *c || token.starts_with(&format!("{c}-")));
+        if let Some(c) = compound {
+            words.push(c.to_owned());
+            if token.len() > c.len() {
+                let rest = &token[c.len() + 1..];
+                if token_resolution(rest).is_some() {
+                    words.push(rest.to_owned());
+                }
+                break;
+            }
+        } else if let Some((head, _)) = token.split_once('-') {
+            if !head.is_empty() {
+                words.push(head.to_owned());
+            }
+            break;
+        } else {
+            words.push(token.clone());
+        }
+    }
+    words
+}
+
+/// Recognized normalized video codec token from technical tokens following the title/identity.
+pub(super) fn parse_video_codec(tail: &[String]) -> Option<String> {
+    let words = technical_words(tail);
+    for (i, w) in words.iter().enumerate() {
+        let next = words.get(i + 1).map(String::as_str).unwrap_or("");
+        match (w.as_str(), next) {
+            ("x265", _) | ("x", "265") => return Some("x265".into()),
+            ("h265" | "hevc", _) | ("h", "265") => return Some("H.265".into()),
+            ("x264", _) | ("x", "264") => return Some("x264".into()),
+            ("h264" | "avc", _) | ("h", "264") => return Some("H.264".into()),
+            ("av1", _) => return Some("AV1".into()),
+            ("vp9", _) => return Some("VP9".into()),
+            ("xvid", _) => return Some("XviD".into()),
+            ("divx", _) => return Some("DivX".into()),
+            ("vc1" | "vc-1", _) | ("vc", "1") => return Some("VC-1".into()),
+            ("mpeg2" | "mpeg-2", _) | ("mpeg", "2") => return Some("MPEG2".into()),
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Recognized normalized audio codec token from technical tokens following the title/identity.
+pub(super) fn parse_audio_codec(tail: &[String]) -> Option<String> {
+    let words = technical_words(tail);
+    let has_atmos = words.iter().any(|w| w == "atmos");
+    for (i, w) in words.iter().enumerate() {
+        let next = words.get(i + 1).map(String::as_str).unwrap_or("");
+        let next2 = words.get(i + 2).map(String::as_str).unwrap_or("");
+        match (w.as_str(), next, next2) {
+            ("truehd", _, _) => {
+                return Some(if has_atmos { "TrueHD Atmos" } else { "TrueHD" }.into());
+            }
+            ("dts-hd", "ma", _) | ("dts", "hd", "ma") | ("dtshdma", _, _) => {
+                return Some("DTS-HD MA".into());
+            }
+            ("dts-x" | "dtsx", _, _) | ("dts", "x", _) => return Some("DTS-X".into()),
+            ("dts-hd" | "dtshd", _, _) | ("dts", "hd", _) => return Some("DTS-HD".into()),
+            ("dts", _, _) => return Some("DTS".into()),
+            (
+                "eac3" | "e-ac-3" | "ec3" | "ddp" | "dd+" | "ddp5" | "ddp2" | "ddp7" | "dd+5"
+                | "dd+2",
+                _,
+                _,
+            )
+            | ("dd", "plus", _) => {
+                return Some(if has_atmos { "EAC3 Atmos" } else { "EAC3" }.into());
+            }
+            ("ac3" | "ac-3" | "dd5" | "dd2", _, _) => return Some("AC3".into()),
+            ("dd", n, _) if matches!(n, "5" | "2" | "1" | "7") => return Some("AC3".into()),
+            ("flac", _, _) => return Some("FLAC".into()),
+            ("opus", _, _) => return Some("Opus".into()),
+            ("lpcm" | "pcm", _, _) => return Some("PCM".into()),
+            ("aac" | "aac2" | "aac5", _, _) => return Some("AAC".into()),
+            ("mp3", _, _) => return Some("MP3".into()),
+            _ => {}
+        }
+    }
+    has_atmos.then(|| "Atmos".into())
 }
 
 /// `tokens` are the lowercase words of the whole name; those from `technical` on follow the
@@ -127,11 +244,19 @@ pub(super) fn name(
     tv: bool,
 ) -> Result<Option<String>, &'static str> {
     let mut height = None;
-    for found in tokens.iter().filter_map(|token| token_resolution(token)) {
-        if height.is_some_and(|known| known != found) {
-            return Err("ambiguous_quality");
+    for (index, token) in tokens.iter().enumerate() {
+        // Only treat `4k` as resolution in the technical tail, never inside a title.
+        let found = if token == "4k" && index < technical {
+            None
+        } else {
+            token_resolution(token)
+        };
+        if let Some(found) = found {
+            if height.is_some_and(|known| known != found) {
+                return Err("ambiguous_quality");
+            }
+            height = Some(found);
         }
-        height = Some(found);
     }
     let tail = &tokens[technical.min(tokens.len())..];
     // The last word of a name can carry its group, as in `MPEG2-GROUP`.
@@ -180,9 +305,7 @@ pub(super) fn name(
         None if remux => Some(Bluray),
         None => None,
     };
-    let encoded = ["x264", "x265", "h264", "h265", "hevc", "xvid"]
-        .iter()
-        .any(|codec| has(codec));
+    let encoded = parse_video_codec(tail).is_some();
     // `COMPLETE.BLURAY` is an untouched disc. A season pack is also called complete, but it
     // names its encoding or resolution.
     let complete = tail.iter().enumerate().any(|(index, token)| {
@@ -194,6 +317,10 @@ pub(super) fn name(
     }) && !encoded
         && !remux
         && (!tv || height.is_none());
+    // `UHD` implies 2160p for encoded/remux/web releases, but leaves `COMPLETE.UHD.BLURAY` as BR-DISK.
+    if height.is_none() && !complete && has("uhd") && (source.is_some() || encoded || remux) {
+        height = Some(2160);
+    }
     let sized = |prefix: &str, height: i64| Some(format!("{prefix}-{height}p"));
     let web = |prefix: &str| match height {
         // There is no 576p web quality.
@@ -223,7 +350,15 @@ pub(super) fn name(
         Some(WebDl) => web("WEBDL"),
         Some(WebRip) => web("WEBRip"),
         Some(RawHd) => Some("Raw-HD".to_owned()),
-        Some(Hdtv) if has("mpeg2") || has("mpeg-2") => Some("Raw-HD".to_owned()),
+        Some(Hdtv)
+            if has("mpeg2")
+                || has("mpeg-2")
+                || tail
+                    .windows(2)
+                    .any(|w| w[0] == "mpeg" && (w[1] == "2" || w[1].starts_with("2-"))) =>
+        {
+            Some("Raw-HD".to_owned())
+        }
         Some(Hdtv | Sdtv) => television(),
         Some(DvdR) if !tv => movie("DVD-R"),
         Some(Dvd | DvdR) => Some("DVD".to_owned()),

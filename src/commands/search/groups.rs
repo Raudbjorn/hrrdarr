@@ -168,23 +168,24 @@ pub(crate) async fn read_group(c: &Connection, id: Uuid) -> Result<Group> {
     Ok(group)
 }
 
-// Select the first compatible source for the whole title and record every configured
-// indexer that could not serve it. Client eligibility depends on the title's tags and
-// protocol, never on an individual episode number.
-async fn source(
+// Select every compatible source for the whole title (ordered by priority) and record
+// every configured indexer that could not serve it. Client eligibility depends on the
+// title's tags and protocol, never on an individual episode number.
+async fn sources(
     c: &Connection,
     client: &RefreshClient,
     owner: i64,
     target: &MediaTarget,
     now: i64,
-) -> Result<(rss::RssTarget, Vec<Skipped>)> {
+) -> Result<(Vec<rss::RssTarget>, Vec<Skipped>)> {
     let (media, _, _) = target_parts(target);
-    let sources = list_sources(c, media, MAX_SOURCES + 1).await?;
-    if sources.len() > MAX_SOURCES as usize {
+    let all = list_sources(c, media, MAX_SOURCES + 1).await?;
+    if all.len() > MAX_SOURCES as usize {
         return Err(Error(StatusCode::PAYLOAD_TOO_LARGE, "search_source_limit"));
     }
+    let mut usable = Vec::new();
     let mut skipped = Vec::new();
-    for source in sources {
+    for source in all {
         let indexer = source.indexer_id;
         let skip = |reason: &str| Skipped {
             indexer_id: indexer,
@@ -229,7 +230,7 @@ async fn source(
         {
             Ok(plan) if !plan.is_empty() => {
                 preflight(c, client, source, SearchMode::Automatic).await?;
-                return Ok((source, skipped));
+                usable.push(source);
             }
             Ok(_) => skipped.push(skip("download_client_unavailable")),
             Err(e)
@@ -246,6 +247,9 @@ async fn source(
             }
             Err(e) => return Err(Error(StatusCode::SERVICE_UNAVAILABLE, e.code)),
         }
+    }
+    if !usable.is_empty() {
+        return Ok((usable, skipped));
     }
     // Every configured indexer was refused. A reason that clears on its own makes this an
     // outage to retry; permanent reasons cannot serve this title at all.
@@ -327,7 +331,8 @@ pub(crate) async fn admit_title(
     {
         return Ok(Some(uuid(active.get(0)?)?));
     }
-    let (source, _) = source(c, client, owner, target, timestamp).await?;
+    let (usable, _) = sources(c, client, owner, target, timestamp).await?;
+    let primary = usable[0];
     if command_capacity(c).await? >= MAX_COMMANDS {
         return Err(Error(StatusCode::TOO_MANY_REQUESTS, "command_history_full"));
     }
@@ -339,11 +344,12 @@ pub(crate) async fn admit_title(
         SearchMode::Automatic,
         target,
         &captured,
-        source,
+        primary,
         CommandPriority::Normal,
         timestamp,
     )
     .await?;
+    multi::insert_command_indexers(c, id, &usable).await?;
     Ok(Some(id))
 }
 
@@ -384,8 +390,9 @@ pub(crate) async fn admit(
         return Ok(group);
     }
     let first=c.query("SELECT id FROM episodes WHERE series_id=?1 AND (?2 IS NULL OR season=?2) ORDER BY id LIMIT 1",params![series,season]).await?.next().await?.ok_or(Error(StatusCode::NOT_FOUND,"search_target_not_found"))?.get::<i64>(0)?;
-    let (source, skipped) =
-        source(c, client, series, &MediaTarget::Episode(first), timestamp).await?;
+    let (usable, skipped) =
+        sources(c, client, series, &MediaTarget::Episode(first), timestamp).await?;
+    let primary = usable[0];
     let mut active = std::collections::BTreeSet::new();
     let mut rows=c.query("SELECT requested_episode_id FROM search_commands WHERE media_type='tv' AND status IN ('queued','running','retry_wait') LIMIT ?",[MAX_COMMANDS+1]).await?;
     while let Some(r) = rows.next().await? {
@@ -402,7 +409,7 @@ pub(crate) async fn admit(
             season,
             kind,
         };
-        let ids = crate::wanted::group_targets(c, scope, source.indexer_id, timestamp)
+        let ids = crate::wanted::group_targets(c, scope, primary.indexer_id, timestamp)
             .await?
             .ids;
         if ids.len() > MAX_WANTED_TARGETS {
@@ -441,7 +448,19 @@ pub(crate) async fn admit(
         ));
     }
     let id = Uuid::new_v4();
-    c.execute("INSERT INTO tv_search_groups(id,series_id,season,request_id,indexer_id,indexer_revision,created_at,skipped_json) VALUES(?,?,?,?,?,?,?,?)",params![id.to_string(),series,season,request.map(|v|v.to_string()),source.indexer_id.to_string(),source.indexer_revision,timestamp,serde_json::to_string(&skipped).map_err(|_| bad())?]).await?;
+    c.execute("INSERT INTO tv_search_groups(id,series_id,season,request_id,indexer_id,indexer_revision,created_at,skipped_json) VALUES(?,?,?,?,?,?,?,?)",params![id.to_string(),series,season,request.map(|v|v.to_string()),primary.indexer_id.to_string(),primary.indexer_revision,timestamp,serde_json::to_string(&skipped).map_err(|_| bad())?]).await?;
+    for (position, src) in usable.iter().enumerate() {
+        c.execute(
+            "INSERT INTO tv_search_group_indexers(group_id,position,indexer_id,indexer_revision) VALUES(?,?,?,?)",
+            params![
+                id.to_string(),
+                position as i64,
+                src.indexer_id.to_string(),
+                src.indexer_revision
+            ],
+        )
+        .await?;
+    }
     for (episode, label) in targets {
         let command = Uuid::new_v4();
         let target = MediaTarget::Episode(episode);
@@ -452,11 +471,12 @@ pub(crate) async fn admit(
             SearchMode::Automatic,
             &target,
             &captured,
-            source,
+            primary,
             CommandPriority::Normal,
             timestamp,
         )
         .await?;
+        multi::insert_command_indexers(c, command, &usable).await?;
         c.execute(
             "INSERT INTO wanted_tv_scopes(command_id,series_id,season,kind) VALUES(?,?,?,?)",
             params![command.to_string(), series, season, label],

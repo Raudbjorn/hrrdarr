@@ -2491,12 +2491,15 @@ async fn ciphertext_bytes(db: &Database) -> i64 {
 
 async fn capacity_driver(db: &Arc<Database>, client: providers::RefreshClient) -> commands::Driver {
     let worker = commands::start_driven(db.clone(), client).await.unwrap();
-    // Keep the independent active-command pool free while seeding 1,024 searches.
+    // Keep the independent active-command pool and worker turns free of background
+    // schedules while seeding 1,024 searches and driving grabs step by step.
     db.connect()
         .await
         .unwrap()
         .execute_batch(
             "UPDATE download_refresh_schedules SET next_run_at=unixepoch()+3600;
+         UPDATE backup_settings SET next_backup_at=unixepoch()+86400;
+         UPDATE health_lifecycle SET grace_due_at=unixepoch()+86400,next_scheduled_at=unixepoch()+86400;
          UPDATE health_checks SET due_at=unixepoch()+3600 WHERE due_at IS NOT NULL;",
         )
         .await
@@ -2598,6 +2601,11 @@ async fn seed_search_offers(db: &Database, count: i64, age: i64) {
           WHERE c.requested_movie_id>1;
         UPDATE search_commands SET fetched=1,fetch_complete=1,dispatch_completed_at=created_at WHERE requested_movie_id>1;
         UPDATE search_commands SET status='succeeded',completed_at=created_at WHERE requested_movie_id>1;
+        -- Inserting synthetic movies fires movies_health_added (due_at = unixepoch() + 5).
+        -- Defer those checks before subsequent high-priority drive_search steps run health::sweep,
+        -- otherwise sweep enqueues a normal-priority health_commands row that steals one of
+        -- drive_grab's two worker steps and leaves the grabbed candidate at 'prepared'.
+        UPDATE health_checks SET due_at=unixepoch()+3600 WHERE due_at IS NOT NULL;
     "#)).await.unwrap();
     tx.commit().await.unwrap();
     assert_eq!(
@@ -3274,3 +3282,6 @@ async fn caught_indexer_failure_records_but_refusal_or_cancel_before_completion_
 // Share the owned HTTP peers with the mounted client contract.
 #[path = "../v3_contract/releases.rs"]
 mod v3_releases;
+
+#[path = "search_commands_multi.rs"]
+mod multi_tests;

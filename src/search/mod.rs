@@ -25,7 +25,7 @@ use axum::{
 pub use decision::evaluate;
 pub(crate) use decision::target_ranks;
 pub(crate) use decision::{MovieReleaseFacts, movie_availability_delay, movie_available};
-pub(crate) use decision::{evaluate_with_evidence, evaluate_with_pending};
+pub(crate) use decision::{evaluate_with_evidence, evaluate_with_override, evaluate_with_pending};
 use libsql::Connection;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -45,6 +45,28 @@ pub enum ReleaseTarget {
 pub enum SearchContext {
     Rss,
     UserSearch,
+    #[doc(hidden)]
+    InteractiveOverride(uuid::Uuid),
+}
+/// User-supplied interactive grab match overrides persisted on `rss_candidates.override_json`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
+#[serde(deny_unknown_fields)]
+#[ts(rename = "SearchGrabInput")]
+pub struct InteractiveGrabOverride {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub target: Option<ReleaseTarget>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub quality_id: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub languages: Option<Vec<i32>>,
+}
+impl InteractiveGrabOverride {
+    pub fn is_empty(&self) -> bool {
+        self.target.is_none() && self.quality_id.is_none() && self.languages.is_none()
+    }
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "snake_case")]
@@ -455,12 +477,15 @@ pub(crate) async fn target_request(
 ) -> Result<(IndexerSearch, MediaDomain)> {
     Ok(match target {
         crate::db::MediaTarget::Episode(id) => {
-            let r=c.query("SELECT s.title,s.tvdb_id,e.season,e.number,l.series_type,e.air_date,e.absolute_episode_number,l.use_scene_numbering,s.imdb_id FROM episodes e JOIN series s ON s.id=e.series_id LEFT JOIN library_settings l ON l.series_id=s.id WHERE e.id=?",[*id]).await?.next().await?.ok_or(SearchError("release_target_missing"))?;
+            let r=c.query("SELECT s.title,s.tvdb_id,e.season,e.number,l.series_type,e.air_date,e.absolute_episode_number,l.use_scene_numbering,s.imdb_id,s.id,s.tvmaze_id FROM episodes e JOIN series s ON s.id=e.series_id LEFT JOIN library_settings l ON l.series_id=s.id WHERE e.id=?",[*id]).await?.next().await?.ok_or(SearchError("release_target_missing"))?;
             if r.get::<Option<i64>>(7)? == Some(1) {
                 return Err(SearchError("scene_search_unsupported"));
             }
-            let season = u32::try_from(r.get::<i64>(2)?)
-                .map_err(|_| SearchError("invalid_episode_number"))?;
+            let title: String = r.get(0)?;
+            let season_i64 = r.get::<i64>(2)?;
+            let series_id = r.get::<i64>(9)?;
+            let season =
+                u32::try_from(season_i64).map_err(|_| SearchError("invalid_episode_number"))?;
             let episode = u32::try_from(r.get::<i64>(3)?)
                 .map_err(|_| SearchError("invalid_episode_number"))?;
             let has_standard_pair = season > 0 && episode > 0;
@@ -482,12 +507,22 @@ pub(crate) async fn target_request(
                 },
                 _ => return Err(SearchError("series_type_unconfigured")),
             };
+            let aliases = crate::metadata::scene::series_search_aliases(
+                c,
+                series_id,
+                &title,
+                Some(season_i64),
+                16,
+            )
+            .await?;
             (
                 IndexerSearch::Tv {
-                    title: r.get(0)?,
-                    aliases: vec![],
+                    title,
+                    aliases,
                     tvdb_id: r.get::<Option<i64>>(1)?.and_then(|v| u32::try_from(v).ok()),
-                    tvmaze_id: None,
+                    tvmaze_id: r
+                        .get::<Option<i64>>(10)?
+                        .and_then(|v| u32::try_from(v).ok()),
                     rage_id: None,
                     imdb_id: r.get(8)?,
                     tmdb_id: None,
@@ -524,4 +559,59 @@ pub(crate) async fn target_request(
             )
         }
     })
+}
+
+/// Builds a season-pack indexer query (`TvNumbering::Season`) for standard/anime series
+/// when running `SeasonSearch` or `SeriesSearch`. Returns `None` for daily or scene-numbered series.
+pub(crate) async fn season_target_request(
+    c: &Connection,
+    episode_id: i64,
+    offset: u32,
+    query_index: u32,
+    limit: u32,
+) -> Result<Option<(IndexerSearch, MediaDomain)>> {
+    let r = c
+        .query(
+            "SELECT s.title,s.tvdb_id,e.season,l.series_type,l.use_scene_numbering,s.imdb_id,s.id,s.tvmaze_id
+             FROM episodes e JOIN series s ON s.id=e.series_id
+             LEFT JOIN library_settings l ON l.series_id=s.id WHERE e.id=?",
+            [episode_id],
+        )
+        .await?
+        .next()
+        .await?
+        .ok_or(SearchError("release_target_missing"))?;
+    if r.get::<Option<i64>>(4)? == Some(1) {
+        return Ok(None);
+    }
+    let series_type = r.get::<Option<String>>(3)?;
+    let season_i64 = r.get::<i64>(2)?;
+    let season = u32::try_from(season_i64).map_err(|_| SearchError("invalid_episode_number"))?;
+    if !matches!(series_type.as_deref(), Some("standard" | "anime"))
+        || (series_type.as_deref() == Some("anime") && season == 0)
+    {
+        return Ok(None);
+    }
+    let title: String = r.get(0)?;
+    let series_id = r.get::<i64>(6)?;
+    let aliases =
+        crate::metadata::scene::series_search_aliases(c, series_id, &title, Some(season_i64), 16)
+            .await?;
+    Ok(Some((
+        IndexerSearch::Tv {
+            title,
+            aliases,
+            tvdb_id: r.get::<Option<i64>>(1)?.and_then(|v| u32::try_from(v).ok()),
+            tvmaze_id: r.get::<Option<i64>>(7)?.and_then(|v| u32::try_from(v).ok()),
+            rage_id: None,
+            imdb_id: r.get(5)?,
+            tmdb_id: None,
+            numbering: TvNumbering::Season { season },
+            search_mode: TvSearchMode::Default,
+            offset,
+            query_index,
+            limit,
+        },
+        MediaDomain::Tv,
+    )))
 }
