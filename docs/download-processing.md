@@ -99,6 +99,17 @@ A tracked job that was deleted in the client, or lost with its history, stops ho
 
 This also applies when the import was refused before it started. A job whose import has started keeps its title. SABnzbd reports only its 500 newest history entries for a category, and NZBVortex is asked for its 30 newest finished jobs, so nothing is released while that page is full.
 
+### Downloads that the import refuses
+
+A finished download that cannot be imported stays in the client, and its row in Queue lists the reasons. You can:
+
+- **Retry import** after correcting the cause.
+- **Import anyway** when the profile refuses the file: its quality, language, format score, or that it does not improve on the existing file. The choice is kept for this download and shown on its receipt. The file must still belong to the title, and all file checks apply.
+- **Remove** it, optionally blocking the release or searching for another one, as above.
+- Import the file yourself, with Manual import or a folder scan. When every episode of the download, or its movie, was imported from a file or folder with the name of the download, the next refresh releases it and Queue shows it as imported. A file that you renamed first is not recognised.
+
+The size limits of a profile apply when a release is chosen, not when it is imported, because the announced size often differs from that of the file. Manual import and folder scans don't check them either.
+
 ### From Sonarr and Radarr clients
 
 `DELETE /api/v3/queue/{id}` and `DELETE /api/v3/queue/bulk` do the same for tools such as Decluttarr and Cleanuparr:

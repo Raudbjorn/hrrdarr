@@ -591,8 +591,9 @@ async fn blocked(State(app): State<Application>, path: MatchedPath, query: Filte
 // removed names no title, like one that was not started here.
 const QUEUE_SQL:&str="
  SELECT p.id,p.implementation,p.name,j.value,(SELECT m.id FROM movies m WHERE m.id=r.movie_id),e.series_id,e.episode_id,
-        EXISTS(SELECT 1 FROM download_failures f WHERE f.candidate_id=r.id),
-        s.observed_at,r.title,r.created_at,i.name,d.status,d.error_code,x.season,
+        EXISTS(SELECT 1 FROM download_failures f WHERE f.candidate_id=r.id AND f.imported_operation IS NULL),
+        s.observed_at,r.title,r.created_at,i.name,
+        CASE WHEN EXISTS(SELECT 1 FROM download_failures f WHERE f.candidate_id=r.id AND f.imported_operation IS NOT NULL) THEN 'imported' ELSE d.status END,d.error_code,x.season,
         CASE WHEN s.media_type='tv' THEN x.episode_file_id IS NOT NULL
              ELSE EXISTS(SELECT 1 FROM movie_files m WHERE m.movie_id=r.movie_id) END,r.id
  FROM download_refresh_snapshots s

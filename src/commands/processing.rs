@@ -170,6 +170,11 @@ pub struct ProcessingInput {
     pub provider_revision: i64,
     pub media_type: MediaDomain,
     pub receipt_ids: Vec<Uuid>,
+    /// Import although the profile's quality, size, language, format or upgrade rules refuse the
+    /// file. It stays set for these receipts. Checks of the file and the title still apply.
+    #[serde(default)]
+    #[ts(as = "Option<bool>", optional)]
+    pub import_anyway: bool,
 }
 #[derive(Clone, Copy, Deserialize, Serialize, ts_rs::TS)]
 #[serde(rename_all = "snake_case")]
@@ -212,6 +217,10 @@ pub struct DownloadProcessing {
     pub path_failure_code: Option<String>,
     pub recovery_required: bool,
     pub reasons: Vec<String>,
+    // The user accepted this file against the profile's rules.
+    pub import_anyway: bool,
+    // The file reached the library by hand or by a folder scan, so this import was dropped.
+    pub imported_elsewhere: bool,
     pub created_at: i64,
     pub updated_at: i64,
     // Newest downloaded-folder scan that reserved, settled or continues (explicit successor)
@@ -280,7 +289,7 @@ impl ProcessingStatus {
     }
 }
 const COLUMNS: &str = concat!(
-    "d.candidate_id,r.media_type,r.series_id,r.movie_id,(SELECT json_group_array(episode_id) FROM (SELECT episode_id FROM rss_candidate_episodes WHERE candidate_id=r.id ORDER BY episode_id)),r.client_id,r.tracking_revision,r.observed_hash,d.policy_revision,d.status,d.preflight_attempts,d.total_preflight_attempts,d.next_attempt_at,i.operation_id,j.phase,d.error_code,CASE WHEN typeof(d.reasons_json)='text' AND length(CAST(d.reasons_json AS BLOB))<=8192 THEN CAST(d.reasons_json AS BLOB) ELSE x'00' END,d.created_at,d.updated_at,d.resume_requested,CASE WHEN i.old_file_json IS NOT NULL THEN i.retirement_state ELSE NULL END,CASE WHEN j.path_failure_code IS NULL THEN NULL WHEN typeof(j.path_failure_code)='text' AND length(CAST(j.path_failure_code AS BLOB))<=64 THEN CAST(j.path_failure_code AS BLOB) ELSE x'00' END,j.error_code IS NOT NULL,coalesce((SELECT s.id FROM downloaded_scan_commands s WHERE s.candidate_id=d.candidate_id ORDER BY s.created_at DESC,s.id DESC LIMIT 1),d.scan_command_id),(d.scan_command_id IS NOT NULL OR EXISTS(SELECT 1 FROM downloaded_scan_commands s WHERE s.candidate_id=d.candidate_id AND NOT EXISTS(SELECT 1 FROM rss_candidate_imports ri WHERE ri.candidate_id=s.candidate_id AND ri.operation_id=s.predecessor_operation_id))),(SELECT u.phase FROM upgrade_recycles u WHERE u.operation_id=i.operation_id ORDER BY CASE u.phase WHEN 'retained' THEN 0 WHEN 'complete' THEN 2 ELSE 1 END,u.created_at,u.id LIMIT 1),",
+    "d.candidate_id,r.media_type,r.series_id,r.movie_id,(SELECT json_group_array(episode_id) FROM (SELECT episode_id FROM rss_candidate_episodes WHERE candidate_id=r.id ORDER BY episode_id)),r.client_id,r.tracking_revision,r.observed_hash,d.policy_revision,d.status,d.preflight_attempts,d.total_preflight_attempts,d.next_attempt_at,i.operation_id,j.phase,d.error_code,CASE WHEN typeof(d.reasons_json)='text' AND length(CAST(d.reasons_json AS BLOB))<=8192 THEN CAST(d.reasons_json AS BLOB) ELSE x'00' END,d.created_at,d.updated_at,d.resume_requested,CASE WHEN i.old_file_json IS NOT NULL THEN i.retirement_state ELSE NULL END,CASE WHEN j.path_failure_code IS NULL THEN NULL WHEN typeof(j.path_failure_code)='text' AND length(CAST(j.path_failure_code AS BLOB))<=64 THEN CAST(j.path_failure_code AS BLOB) ELSE x'00' END,j.error_code IS NOT NULL,coalesce((SELECT s.id FROM downloaded_scan_commands s WHERE s.candidate_id=d.candidate_id ORDER BY s.created_at DESC,s.id DESC LIMIT 1),d.scan_command_id),(d.scan_command_id IS NOT NULL OR EXISTS(SELECT 1 FROM downloaded_scan_commands s WHERE s.candidate_id=d.candidate_id AND NOT EXISTS(SELECT 1 FROM rss_candidate_imports ri WHERE ri.candidate_id=s.candidate_id AND ri.operation_id=s.predecessor_operation_id))),(SELECT u.phase FROM upgrade_recycles u WHERE u.operation_id=i.operation_id ORDER BY CASE u.phase WHEN 'retained' THEN 0 WHEN 'complete' THEN 2 ELSE 1 END,u.created_at,u.id LIMIT 1),d.import_anyway,EXISTS(SELECT 1 FROM download_failures f WHERE f.candidate_id=r.id AND f.imported_operation IS NOT NULL),",
     names::target_name_sql!(
         "r.movie_id",
         "IN (SELECT episode_id FROM rss_candidate_episodes WHERE candidate_id=r.id)"
@@ -288,7 +297,7 @@ const COLUMNS: &str = concat!(
     ",(SELECT mode FROM operations WHERE id=i.operation_id)"
 );
 /// The last of `COLUMNS`, after the target name.
-const IMPORT_MODE_COLUMN: i32 = 27;
+const IMPORT_MODE_COLUMN: i32 = 29;
 const FROM: &str = "download_processing d JOIN tracked_downloads r ON r.id=d.candidate_id LEFT JOIN rss_candidate_imports i ON i.candidate_id=r.id LEFT JOIN import_journal j ON j.operation_id=i.operation_id";
 fn positive(value: i64) -> Result<i64> {
     if (1..=MAX_REVISION).contains(&value) {
@@ -337,7 +346,7 @@ fn row(r: libsql::Row) -> Result<DownloadProcessing> {
     Ok(DownloadProcessing {
         receipt_id: Uuid::parse_str(&r.get::<String>(0)?).map_err(|_| bad())?,
         target,
-        target_name: names::target(&r, 26)?,
+        target_name: names::target(&r, 28)?,
         provider_id: Uuid::parse_str(&r.get::<String>(5)?).map_err(|_| bad())?,
         provider_revision: r.get(6)?,
         remote_id: r.get(7)?,
@@ -356,6 +365,8 @@ fn row(r: libsql::Row) -> Result<DownloadProcessing> {
         path_failure_code,
         recovery_required,
         reasons,
+        import_anyway: r.get(26)?,
+        imported_elsewhere: r.get(27)?,
         created_at: r.get(17)?,
         updated_at: r.get(18)?,
         resume_requested: r.get::<i64>(19)? == 1,
@@ -627,7 +638,7 @@ async fn requeue(
     timestamp: i64,
 ) -> Result<()> {
     let reasons = path_reasons(&item.reasons, &[], PathReasonChange::Preserve)?;
-    c.execute("UPDATE download_processing SET status='queued',policy_revision=?,preflight_attempts=0,error_code=NULL,reasons_json=?,next_attempt_at=?,updated_at=? WHERE candidate_id=?",params![policy_revision,encoded_reasons(&reasons)?,timestamp,timestamp,item.receipt_id.to_string()]).await?;
+    c.execute("UPDATE download_processing SET status='queued',policy_revision=?,import_anyway=?,preflight_attempts=0,error_code=NULL,reasons_json=?,next_attempt_at=?,updated_at=? WHERE candidate_id=?",params![policy_revision,i64::from(item.import_anyway),encoded_reasons(&reasons)?,timestamp,timestamp,item.receipt_id.to_string()]).await?;
     changed(c, item, crate::health::PathDiagnosticChange::Progress).await
 }
 /// A saved mapping may be the one these imports were waiting for, so each is checked once more.
@@ -712,12 +723,19 @@ async fn process(
                 let policy = policy(&tx,input.provider_id,input.media_type).await?;
                 if !policy.enabled || policy.provider_revision!=input.provider_revision { return Err(Error(StatusCode::CONFLICT,"processing_disabled")); }
                 let revision = policy.revision.ok_or_else(bad)?;
-                if let Some(item) = existing {
+                if let Some(mut item) = existing {
+                    // The choice is stored when the item is queued again. A waiting item was not
+                    // refused, so there is nothing to accept yet.
+                    if input.import_anyway && !item.import_anyway
+                        && matches!(item.status,ProcessingStatus::Queued|ProcessingStatus::Checking) {
+                        return Err(conflict());
+                    }
+                    item.import_anyway |= input.import_anyway;
                     if matches!(item.status,ProcessingStatus::Blocked|ProcessingStatus::Cancelled) {
                         requeue(&tx,&item,revision,timestamp).await?;
                     }
                 } else {
-                    tx.execute("INSERT INTO download_processing(candidate_id,policy_revision,status,next_attempt_at,created_at,updated_at)VALUES(?,?,'queued',?,?,?)",params![id.to_string(),revision,timestamp,timestamp,timestamp]).await?;
+                    tx.execute("INSERT INTO download_processing(candidate_id,policy_revision,status,next_attempt_at,created_at,updated_at,import_anyway)VALUES(?,?,'queued',?,?,?,?)",params![id.to_string(),revision,timestamp,timestamp,timestamp,i64::from(input.import_anyway)]).await?;
                 }
             }
             rows.push(read(&tx,id).await?);
@@ -831,6 +849,7 @@ pub(super) async fn observe(
     let items = listing.items.as_slice();
     failures::observe(c, scope, revision, items, timestamp).await?;
     client_control::settle_removals(c, scope, revision, listing).await?;
+    failures::release_imported(c, scope, items).await?;
     failures::release_vanished(c, scope, revision, listing, timestamp).await?;
     let has_completions = items.iter().any(|item| item.completed);
     if !has_completions || handoff_only(c, scope.provider_id).await? {
@@ -1035,6 +1054,13 @@ async fn failure_in(
         &reasons,
         match marker {
             Some(code) => PathReasonChange::Failure(code),
+            // The files were read and refused, and no import started. Nothing is unresolved.
+            None if code == "quality_rejected"
+                && current.operation_id.is_none()
+                && current.reasons.first().map(String::as_str) == Some(PATH_MARKER) =>
+            {
+                PathReasonChange::Complete
+            }
             None => PathReasonChange::Preserve,
         },
     )?;
@@ -1436,6 +1462,7 @@ async fn preflight(
     let mut accepted = None;
     let mut vetoes = Vec::new();
     let mut reasons = Vec::new();
+    let mut choice = false;
     for file in &details.files {
         if file.priority == 0 {
             continue;
@@ -1599,6 +1626,16 @@ async fn preflight(
                 media: measured,
             });
         } else {
+            // A file that only the profile refuses can be imported anyway. The reasons for a sample
+            // or an extra next to it would hide that choice, and nobody needs them.
+            let waivable = crate::search::downloaded::refused_by_profile(&result.reasons);
+            if choice && !waivable {
+                continue;
+            }
+            if waivable && !choice {
+                choice = true;
+                reasons.clear();
+            }
             for reason in result.reasons {
                 if !reasons.contains(&reason) {
                     reasons.push(reason);
@@ -2082,6 +2119,7 @@ mod path_diagnostics_tests {
             State(db.clone()),
             Ok(Query(Empty {})),
             Ok(Json(ProcessingInput {
+                import_anyway: false,
                 provider_id: item.provider_id,
                 provider_revision: item.provider_revision,
                 media_type: media(&item.target),
@@ -2473,6 +2511,7 @@ mod path_diagnostics_tests {
             State(db.clone()),
             Ok(Query(Empty {})),
             Ok(Json(ProcessingInput {
+                import_anyway: false,
                 provider_id: linked.provider_id,
                 provider_revision: linked.provider_revision,
                 media_type: MediaDomain::Movies,

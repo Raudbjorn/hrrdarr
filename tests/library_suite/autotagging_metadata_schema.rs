@@ -429,7 +429,8 @@ async fn upgrade_witness(
     // the exact capacity term above, and rebuilds processing / ownership guards.
     // Its dedicated migration tests exercise those changed guards; retain every
     // predecessor processing column definition here rather than dropping its shape.
-    result.push(rows(c, "SELECT * FROM pragma_table_info('download_processing') WHERE name!='scan_command_id' ORDER BY cid").await?);
+    // 0249 appends import_anyway.
+    result.push(rows(c, "SELECT * FROM pragma_table_info('download_processing') WHERE name NOT IN ('scan_command_id','import_anyway') ORDER BY cid").await?);
     // 0236 appends mode_override.
     result.push(rows(c, "SELECT * FROM pragma_table_info('download_processing_policies') WHERE name NOT IN ('enabled_override','mode_override') ORDER BY cid").await?);
     // Compare every predecessor journal column definition exactly despite the additive column.

@@ -1997,6 +1997,8 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
                 ALTER TABLE rescan_commands DROP COLUMN files_unmatched;",
             // naming_defaults only fills in empty settings, which the preceding schema accepts.
             "naming_defaults" => "SELECT 1;",
+            // 0249 owns only these columns.
+            "import_anyway" => "ALTER TABLE download_processing DROP COLUMN import_anyway; ALTER TABLE download_failures DROP COLUMN imported_operation;",
             // 0248 adds a table, a column and a guard, and widens the guard from 0102.
             "vanished_downloads" => {
                 let source = include_str!("../../migrations/0102_download_failures.sql");

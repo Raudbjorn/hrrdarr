@@ -180,10 +180,6 @@ pub(super) async fn before(
     let frozen: crate::media_files::FileRevision =
         serde_json::from_str(&f.revision_json).map_err(|_| Error::internal())?;
     frozen.validate().map_err(|_| Error::internal())?;
-    let candidate = uuid::Uuid::parse_str(&f.candidate_id).map_err(|_| Error::internal())?;
-    let context = crate::commands::search::authority(c, candidate)
-        .await
-        .map_err(|_| Error::conflict("preflight_changed", "Release authority changed"))?;
     let decision = crate::search::downloaded::evaluate_owned(
         c,
         t,
@@ -191,7 +187,7 @@ pub(super) async fn before(
         f.expected_size,
         f.evidence.clone(),
         &frozen,
-        context,
+        &f.candidate_id,
     )
     .await
     .map_err(|_| Error::conflict("preflight_changed", "Import policy evaluation failed"))?;

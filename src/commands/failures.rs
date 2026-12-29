@@ -651,11 +651,84 @@ pub(super) async fn release_vanished(
 
 /// Why a download ends without an import.
 #[derive(Clone, Copy)]
-pub(super) enum GivenUp {
+pub(super) enum GivenUp<'a> {
     /// The user removed or rejected it. The release stays available unless `blocklist` is set.
     Removed { blocklist: bool, search: bool },
     /// The client does not list it any more. Nobody judged the release.
     Vanished,
+    /// Its file reached the library through this other import operation.
+    Imported(&'a str),
+}
+
+/// Whether an imported file came from a download: a folder or the file itself has its name.
+fn from_download(source: &str, names: &[&str]) -> bool {
+    let mut parts = source.split('/').rev();
+    let file = parts.next().unwrap_or("");
+    let stem = file.rsplit_once('.').map_or(file, |(stem, _)| stem);
+    names.iter().any(|name| {
+        !name.is_empty()
+            && (file == *name || stem == *name || source.split('/').any(|part| part == *name))
+    })
+}
+
+/// Release downloads whose files were imported outside their own processing, by hand or by a
+/// folder scan. Each of their episodes must have such an import, newer than the download.
+pub(super) async fn release_imported(
+    c: &Connection,
+    scope: RefreshTarget,
+    items: &[DownloadItem],
+) -> Result<()> {
+    let mut rows = c
+        .query(
+            "SELECT r.id,r.title,r.observed_hash,coalesce(e.episode_id,0),h.source,h.operation_id
+             FROM rss_candidates r LEFT JOIN rss_candidate_episodes e ON e.candidate_id=r.id
+             LEFT JOIN import_history h ON h.imported_at>=datetime(r.created_at,'unixepoch')
+               AND (h.movie_id=r.movie_id OR h.episode_id=e.episode_id OR h.operation_id IN (
+                 SELECT operation_id FROM import_history_episodes WHERE episode_id=e.episode_id))
+               AND NOT EXISTS(SELECT 1 FROM rss_candidate_imports o WHERE o.operation_id=h.operation_id)
+             WHERE r.status='observed' AND r.client_id=? AND r.media_type=?
+               AND NOT EXISTS(SELECT 1 FROM download_failures f WHERE f.candidate_id=r.id)
+               AND NOT EXISTS(SELECT 1 FROM download_processing p WHERE p.candidate_id=r.id AND p.status NOT IN ('blocked','cancelled'))
+               AND NOT EXISTS(SELECT 1 FROM rss_candidate_imports i WHERE i.candidate_id=r.id)
+               AND NOT EXISTS(SELECT 1 FROM downloaded_scan_commands s WHERE s.candidate_id=r.id)
+             ORDER BY r.id",
+            params![scope.provider_id.to_string(), domain(scope.media_type)],
+        )
+        .await?;
+    // Per receipt, each episode with the import that covered it.
+    let mut found =
+        std::collections::BTreeMap::<String, std::collections::BTreeMap<i64, Option<String>>>::new(
+        );
+    while let Some(row) = rows.next().await? {
+        let covered = found
+            .entry(row.get(0)?)
+            .or_default()
+            .entry(row.get(3)?)
+            .or_default();
+        let (Some(source), Some(operation)) =
+            (row.get::<Option<String>>(4)?, row.get::<Option<String>>(5)?)
+        else {
+            continue;
+        };
+        let (title, hash) = (row.get::<String>(1)?, row.get::<Option<String>>(2)?);
+        let job = items
+            .iter()
+            .find(|item| Some(&item.hash) == hash.as_ref())
+            .map_or("", |item| item.name.as_str());
+        if from_download(&source, &[&title, job]) {
+            *covered = Some(operation);
+        }
+    }
+    drop(rows);
+    for (receipt, episodes) in found {
+        let mut operations: Vec<_> = episodes.into_values().collect();
+        if operations.iter().all(Option::is_some)
+            && let Some(Some(operation)) = operations.pop()
+        {
+            give_up(c, &receipt, GivenUp::Imported(&operation)).await?;
+        }
+    }
+    Ok(())
 }
 
 /// Let a removed download that was released without a search have one after all. `give_up` decides
@@ -671,29 +744,36 @@ pub(super) async fn reconsider(c: &Connection, receipt: &str) -> Result<()> {
 }
 
 /// Record a download that will not be imported, and free its target.
-pub(super) async fn give_up(c: &Connection, receipt: &str, reason: GivenUp) -> Result<()> {
+pub(super) async fn give_up(c: &Connection, receipt: &str, reason: GivenUp<'_>) -> Result<()> {
     let (vanished, blocklist, search) = match reason {
         GivenUp::Removed { blocklist, search } => (false, blocklist, search),
         GivenUp::Vanished => (true, false, false),
+        GivenUp::Imported(_) => (false, false, false),
+    };
+    let imported = match reason {
+        GivenUp::Imported(operation) => Some(operation),
+        _ => None,
     };
     let id = Uuid::parse_str(receipt).map_err(|_| bad())?;
     if !processing::abandon(c, id).await? {
         return Ok(());
     }
     c.execute(
-        "INSERT INTO download_failures(candidate_id,failed_at,manual,blocklisted,replacement,allowed_at,vanished)
-         SELECT r.id,?1,1-?4,?2,'disabled',CASE ?2 WHEN 0 THEN ?1 END,?4 FROM rss_candidates r
+        "INSERT INTO download_failures(candidate_id,failed_at,manual,blocklisted,replacement,allowed_at,vanished,imported_operation)
+         SELECT r.id,?1,?5 IS NULL AND ?4=0,?2,'disabled',CASE ?2 WHEN 0 THEN ?1 END,?4,?5 FROM rss_candidates r
          WHERE r.id=?3 AND r.status='observed'
            AND NOT EXISTS(SELECT 1 FROM rss_candidate_imports WHERE candidate_id=r.id)
            AND NOT EXISTS(SELECT 1 FROM downloaded_scan_commands s WHERE s.candidate_id=r.id AND (s.status NOT IN ('succeeded','failed','cancelled')
              OR EXISTS(SELECT 1 FROM downloaded_scan_children k WHERE k.command_id=s.id AND k.operation_id IS NOT NULL)))
          ON CONFLICT(candidate_id) DO UPDATE SET blocklisted=max(blocklisted,excluded.blocklisted),
-           allowed_at=CASE excluded.blocklisted WHEN 1 THEN NULL ELSE allowed_at END",
+           allowed_at=CASE excluded.blocklisted WHEN 1 THEN NULL ELSE allowed_at END
+         WHERE download_failures.imported_operation IS NULL",
         params![
             now()?,
             i64::from(blocklist),
             receipt,
-            i64::from(vanished)
+            i64::from(vanished),
+            imported
         ],
     )
     .await?;
@@ -765,6 +845,8 @@ pub struct DownloadFailure {
     allowed: bool,
     /// The client stopped listing the job. Nothing says that it failed.
     vanished: bool,
+    /// Its file was imported by hand or by a folder scan.
+    imported: bool,
     replacement: String,
     command_id: Option<String>,
 }
@@ -794,14 +876,14 @@ pub(super) async fn list(
         let source="download_failures f JOIN tracked_downloads r ON r.id=f.candidate_id LEFT JOIN rss_candidate_episodes e ON e.candidate_id=r.id LEFT JOIN download_refresh_snapshots s ON s.provider_id=r.client_id AND s.provider_revision=r.tracking_revision AND s.media_type=r.media_type WHERE r.client_id=? AND r.media_type=?";
         let total=tx.query(&format!("SELECT count(*) FROM {source}"),params![id.clone(),m.clone()]).await?.next().await?.ok_or_else(bad)?.get(0)?;
         let name=names::target_name_sql!("r.movie_id","=e.episode_id");
-        let mut rows=tx.query(&format!("SELECT f.candidate_id,f.failed_at,r.movie_id,e.episode_id,r.title,f.blocklisted,f.replacement,f.command_id,f.manual,r.tracking_revision,s.command_id,f.recovery_action,f.recovery_at,f.allowed_at IS NOT NULL,f.vanished,{name} FROM {source} ORDER BY f.failed_at DESC,f.candidate_id LIMIT ? OFFSET ?"),params![id,m,i64::from(LIMIT),i64::from(offset)]).await?;
+        let mut rows=tx.query(&format!("SELECT f.candidate_id,f.failed_at,r.movie_id,e.episode_id,r.title,f.blocklisted,f.replacement,f.command_id,f.manual,r.tracking_revision,s.command_id,f.recovery_action,f.recovery_at,f.allowed_at IS NOT NULL,f.vanished,f.imported_operation IS NOT NULL,{name} FROM {source} ORDER BY f.failed_at DESC,f.candidate_id LIMIT ? OFFSET ?"),params![id,m,i64::from(LIMIT),i64::from(offset)]).await?;
         let mut items=Vec::new();
         while let Some(row)=rows.next().await?{
             let target=match row.get::<Option<i64>>(2)?{
                 Some(id)=>MediaTarget::Movie(id),
                 None=>MediaTarget::Episode(row.get(3)?),
             };
-            items.push(DownloadFailure{receipt_id:row.get(0)?,failed_at:row.get(1)?,target,title:row.get(4)?,blocklisted:row.get(5)?,replacement:row.get(6)?,command_id:row.get(7)?,manual:row.get(8)?,provider_revision:row.get(9)?,snapshot_command_id:row.get(10)?,recovery_action:row.get(11)?,recovery_at:row.get(12)?,allowed:row.get(13)?,vanished:row.get(14)?,target_name:names::target(&row,15)?});
+            items.push(DownloadFailure{receipt_id:row.get(0)?,failed_at:row.get(1)?,target,title:row.get(4)?,blocklisted:row.get(5)?,replacement:row.get(6)?,command_id:row.get(7)?,manual:row.get(8)?,provider_revision:row.get(9)?,snapshot_command_id:row.get(10)?,recovery_action:row.get(11)?,recovery_at:row.get(12)?,allowed:row.get(13)?,vanished:row.get(14)?,imported:row.get(15)?,target_name:names::target(&row,16)?});
         }
         bounded(ApiPage{items,total,offset,limit:LIMIT})
     }.await;

@@ -573,7 +573,11 @@ allowed: boolean,
 /**
  * The client stopped listing the job. Nothing says that it failed.
  */
-vanished: boolean, replacement: string, command_id: string | null, };
+vanished: boolean,
+/**
+ * Its file was imported by hand or by a folder scan.
+ */
+imported: boolean, replacement: string, command_id: string | null, };
 
 export type DownloadFailurePolicy = { provider_revision: number, revision: number | null, blocklist: boolean, retry: boolean, };
 
@@ -593,7 +597,7 @@ message?: string, progress: number, size_bytes: number, remaining_bytes: number 
 
 export type DownloadPage = { domain: MediaDomain, offset: number, limit: number, next_offset: number | null, items: Array<DownloadItem>, };
 
-export type DownloadProcessing = { receipt_id: string, target: ReleaseTarget, target_name: TargetName | null, provider_id: string, provider_revision: number, remote_id: string, policy_revision: number, status: ProcessingStatus, preflight_attempts: number, total_preflight_attempts: number, next_attempt_at: number, operation_id: string | null, import_phase: string | null, import_mode: ProcessingMode | null, resume_requested: boolean, retirement_state: string | null, recycle_state: string | null, recovery_bytes_retained: boolean, error_code: string | null, path_failure_code: string | null, recovery_required: boolean, reasons: Array<string>, created_at: number, updated_at: number, scan_command_id: string | null, scan_reserved: boolean, };
+export type DownloadProcessing = { receipt_id: string, target: ReleaseTarget, target_name: TargetName | null, provider_id: string, provider_revision: number, remote_id: string, policy_revision: number, status: ProcessingStatus, preflight_attempts: number, total_preflight_attempts: number, next_attempt_at: number, operation_id: string | null, import_phase: string | null, import_mode: ProcessingMode | null, resume_requested: boolean, retirement_state: string | null, recycle_state: string | null, recovery_bytes_retained: boolean, error_code: string | null, path_failure_code: string | null, recovery_required: boolean, reasons: Array<string>, import_anyway: boolean, imported_elsewhere: boolean, created_at: number, updated_at: number, scan_command_id: string | null, scan_reserved: boolean, };
 
 export type DownloadQuery = { domain: MediaDomain, offset: number, limit: number, imported: boolean, };
 
@@ -1402,7 +1406,11 @@ export type NativeHistoryEvent = { id: string, event_type: HistoryEventType, tar
 /**
  * Null for a hardlink, whose contents an import does not read.
  */
-sha256: string | null, imported_at: string, };
+sha256: string | null, imported_at: string,
+/**
+ * The user chose to import the file although the profile refused it.
+ */
+import_anyway: boolean, };
 
 export type NativeReceiptEvent = { receipt_id: string, client_id: string, client_revision: number, target: MediaTarget, hash: string, title: string, command_id: string | null, policy_revision: number | null, observed_at: string, failed_at: string | null,
 /**
@@ -1563,7 +1571,12 @@ export type PendingRestore = { source: RestoreSource, backup_id: string | null, 
 
 export type PresetScope = { "media_type": "tv", settings: TvIndexerScope, } | { "media_type": "movies", settings: MovieIndexerScope, };
 
-export type ProcessingInput = { provider_id: string, provider_revision: number, media_type: MediaDomain, receipt_ids: Array<string>, };
+export type ProcessingInput = { provider_id: string, provider_revision: number, media_type: MediaDomain, receipt_ids: Array<string>,
+/**
+ * Import although the profile's quality, size, language, format or upgrade rules refuse the
+ * file. It stays set for these receipts. Checks of the file and the title still apply.
+ */
+import_anyway?: boolean, };
 
 export type ProcessingMode = "copy" | "hardlink" | "move";
 
@@ -1711,7 +1724,11 @@ export type QueueObservation = { can_mark_failed: boolean, failed: boolean,
 /**
  * No replacement was searched for this failed download, and one can be requested.
  */
-can_replace: boolean, association: MediaTarget | null, association_name: TargetName | null, receipt_id: string | null, processing: ProcessingStatus | null, client_actions: Array<ClientControlAction>, last_control: ClientControlResult | null, download: DownloadItem, };
+can_replace: boolean, association: MediaTarget | null, association_name: TargetName | null, receipt_id: string | null, processing: ProcessingStatus | null,
+/**
+ * Why the import is blocked.
+ */
+import_reasons: Array<string>, client_actions: Array<ClientControlAction>, last_control: ClientControlResult | null, download: DownloadItem, };
 
 export type QueueQuery = { provider_id: string, media_type: MediaDomain, q?: string, sort?: QueueSort, descending?: boolean, limit?: number, offset?: number, };
 

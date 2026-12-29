@@ -221,7 +221,7 @@ export function describeEvent(event: NamedHistoryEvent): HistoryEventView {
       eventLabel: 'File imported',
       sourceEventType: null, sourceCodeNote: null, time: event.imported_at, timeLabel: 'Imported',
       facts: [
-        fact('Operation', event.id), fact('Historical file', `${fileDomain} file ${event.file.id}`),
+        fact('Operation', event.id), ...(event.import_anyway ? [fact('Import anyway', 'You imported this file although the profile refused it')] : []), fact('Historical file', `${fileDomain} file ${event.file.id}`),
         fact('Source path (as recorded)', event.source), fact('Destination path (as recorded)', event.destination),
         fact('Size', formatBytes(event.size_bytes)), fact('SHA-256', event.sha256),
       ],
