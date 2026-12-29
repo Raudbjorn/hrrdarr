@@ -34,9 +34,11 @@ pub mod collection_policy_recovery;
 mod convert;
 pub mod custom_formats;
 pub mod draft_conversion;
+mod pool;
 mod remote;
 pub(crate) mod resource_ids;
 pub use convert::{ConversionReport, convert_premerge_pr32, premerge_ledger};
+pub use pool::PooledConnection;
 pub use remote::{RemoteConnector, RemoteStream};
 
 mod migrations;
@@ -235,6 +237,8 @@ impl Drop for ExclusiveFileLock {
 
 pub struct Database {
     engine: StorageEngine,
+    // Declared before the ownership lock, so idle connections close while the file is still owned.
+    pool: std::sync::Arc<pool::Pool>,
     inner: libsql::Database,
     // Advisory ownership lasts for the application lifetime, including backup/migration.
     _owner: Option<ExclusiveFileLock>,
@@ -252,6 +256,9 @@ pub struct Database {
     // Local database file; absent for remote storage.
     path: Option<PathBuf>,
 }
+/// How long opening waits for an owner that is closing. It closes its idle connections, with a
+/// checkpoint, before it releases the file. An owner that stays is refused after this.
+const OWNER_CLOSING: std::time::Duration = std::time::Duration::from_secs(2);
 static NEXT_PERMIT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 fn next_permit_id() -> u64 {
     NEXT_PERMIT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
@@ -276,14 +283,29 @@ impl Database {
                 use std::os::unix::fs::OpenOptionsExt;
                 options.mode(0o600);
             }
-            let file = options.open(lock_path)?;
-            Ok(ExclusiveFileLock::try_acquire(file)
-                .map_err(|e| format!("database already owned or cannot be locked: {e}"))?)
+            let deadline = std::time::Instant::now() + OWNER_CLOSING;
+            loop {
+                // Opened again each time: a restore may have replaced the file.
+                match ExclusiveFileLock::try_acquire(options.open(&lock_path)?) {
+                    Ok(owner) => return Ok(owner),
+                    Err(std::fs::TryLockError::WouldBlock)
+                        if std::time::Instant::now() < deadline =>
+                    {
+                        std::thread::sleep(std::time::Duration::from_millis(10));
+                    }
+                    Err(e) => {
+                        return Err(
+                            format!("database already owned or cannot be locked: {e}").into()
+                        );
+                    }
+                }
+            }
         })
         .await??;
         let inner = libsql::Builder::new_local(&path).build().await?;
         let engine = storage_engine(&inner.connect()?).await?;
         let mut db = Self {
+            pool: Default::default(),
             inner,
             engine,
             _owner: Some(owner),
@@ -296,7 +318,7 @@ impl Database {
             release_operations: std::sync::Arc::new(tokio::sync::Semaphore::new(2)),
             path: Some(path.clone()),
         };
-        let conn = db.connect().await?;
+        let conn = db.open().await?;
         // `migrate` switches the local file to WAL only after accepting its history (issue #75).
         db.backup = migrate(conn, Some(&path)).await?;
         Ok(db)
@@ -319,6 +341,7 @@ impl Database {
             .await?;
         let engine = storage_engine(&inner.connect()?).await?;
         let db = Self {
+            pool: Default::default(),
             inner,
             engine,
             _owner: None,
@@ -331,7 +354,7 @@ impl Database {
             release_operations: std::sync::Arc::new(tokio::sync::Semaphore::new(2)),
             path: None,
         };
-        migrate(db.connect().await?, None).await?;
+        migrate(db.open().await?, None).await?;
         Ok(db)
     }
 
@@ -339,14 +362,30 @@ impl Database {
         &self.engine
     }
 
-    pub async fn connect(&self) -> Result<Connection, libsql::Error> {
-        let conn = self.inner.connect()?;
-        conn.busy_timeout(BUSY_TIMEOUT)?;
-        conn.execute("PRAGMA foreign_keys = ON", ()).await?;
-        if scalar(&conn, "PRAGMA foreign_keys").await? != 1 {
-            return Err(libsql::Error::Misuse(
-                "foreign key enforcement unavailable".into(),
-            ));
+    /// A connection for one operation. It goes back to the idle ones when it is dropped, so keep
+    /// it bound while its rows are read.
+    pub async fn connect(&self) -> Result<PooledConnection, libsql::Error> {
+        if self.path.is_none() {
+            return Ok(PooledConnection::unpooled(self.open().await?));
+        }
+        while let Some(conn) = self.pool.take() {
+            if pool::finished(&conn).await {
+                return Ok(self.pool.lend(configured(conn).await?));
+            }
+        }
+        Ok(self.pool.lend(self.open().await?))
+    }
+
+    /// A new connection that is never pooled, for work that may be interrupted: an interrupt that
+    /// comes late must not hit the next user of a shared connection.
+    pub(crate) async fn open(&self) -> Result<Connection, libsql::Error> {
+        let conn = configured(self.inner.connect()?).await?;
+        if self.path.is_some() {
+            conn.query(
+                &format!("PRAGMA journal_size_limit={MAX_IDLE_LOG_BYTES}"),
+                (),
+            )
+            .await?;
         }
         Ok(conn)
     }
@@ -414,6 +453,21 @@ impl Database {
         self.path.as_deref()
     }
 }
+
+/// Every loan starts from the same settings, whatever the previous user left behind.
+async fn configured(conn: Connection) -> Result<Connection, libsql::Error> {
+    conn.busy_timeout(BUSY_TIMEOUT)?;
+    conn.execute("PRAGMA foreign_keys = ON", ()).await?;
+    if scalar(&conn, "PRAGMA foreign_keys").await? != 1 {
+        return Err(libsql::Error::Misuse(
+            "foreign key enforcement unavailable".into(),
+        ));
+    }
+    Ok(conn)
+}
+
+/// The log lives as long as the process now, so one large import must not leave it large.
+const MAX_IDLE_LOG_BYTES: u32 = 64 * 1024 * 1024;
 
 /// Readers must never hold off a writer's commit. In rollback-journal mode an open read
 /// cursor keeps a SHARED lock, and SQLite's busy handler then sleeps synchronously on the
@@ -1226,6 +1280,22 @@ pub(crate) mod tests {
             let _ = self.0.kill();
             let _ = self.0.wait();
         }
+    }
+
+    #[tokio::test]
+    async fn opening_waits_for_an_owner_that_is_closing() {
+        let directory =
+            std::env::temp_dir().join(format!("hrrdarr-closing-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&directory).unwrap();
+        let path = directory.join("db");
+        let db = Database::open_local(&path).await.unwrap();
+        let closing = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            drop(db);
+        });
+        drop(Database::open_local(&path).await.unwrap());
+        closing.join().unwrap();
+        std::fs::remove_dir_all(directory).unwrap();
     }
 
     #[cfg(unix)]

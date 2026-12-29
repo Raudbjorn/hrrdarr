@@ -797,10 +797,8 @@ async fn preserved_metadata(db: &Database) -> Vec<Vec<Vec<libsql::Value>>> {
 }
 
 async fn lifecycle(db: &Database) -> Vec<Option<String>> {
-    let mut rows = db
-        .connect()
-        .await
-        .unwrap()
+    let c = db.connect().await.unwrap();
+    let mut rows = c
         .query("SELECT status FROM series ORDER BY id", ())
         .await
         .unwrap();
@@ -808,10 +806,7 @@ async fn lifecycle(db: &Database) -> Vec<Option<String>> {
     while let Some(row) = rows.next().await.unwrap() {
         values.push(row.get(0).unwrap());
     }
-    let mut rows = db
-        .connect()
-        .await
-        .unwrap()
+    let mut rows = c
         .query("SELECT status FROM movie_metadata ORDER BY id", ())
         .await
         .unwrap();

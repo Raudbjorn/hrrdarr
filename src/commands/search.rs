@@ -1392,7 +1392,7 @@ async fn detail(
     q: std::result::Result<Query<Empty>, QueryRejection>,
 ) -> Result<Json<SearchCommand>> {
     q.map_err(|_| bad())?;
-    bounded(read(&connection(&s.db).await?, uuid(id)?).await?)
+    bounded(read(&*connection(&s.db).await?, uuid(id)?).await?)
 }
 async fn list(
     State(s): State<Context>,

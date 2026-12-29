@@ -15,7 +15,6 @@ use hrrdarr::{
     metadata::{CreditDetails, CreditImage, CreditKind, MovieDetails},
     v3,
 };
-use libsql::Connection;
 use reqwest::Client;
 use std::{
     collections::HashMap,
@@ -183,7 +182,7 @@ async fn provider(State(f): State<Arc<Fixture>>, uri: Uri, headers: HeaderMap) -
 struct Env {
     root: Sandbox,
     db: Arc<Database>,
-    c: Connection,
+    c: hrrdarr::db::PooledConnection,
     fixture: Arc<Fixture>,
     fixture_port: u16,
     base: String,

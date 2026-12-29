@@ -305,7 +305,7 @@ async fn schema57_actual56_preserves_published_rows_rollback_backup_and_reopen()
     drop(db);
     let reopened = Database::open_local(&path).await?;
     assert!(reopened.migration_backup().is_none());
-    assert_eq!(after, witness(&reopened.connect().await?).await?);
+    assert_eq!(after, witness(&*reopened.connect().await?).await?);
     Ok(())
 }
 

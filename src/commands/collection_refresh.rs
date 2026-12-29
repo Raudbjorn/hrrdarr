@@ -238,7 +238,7 @@ async fn detail(
 ) -> Result<Json<CollectionRefreshCommand>> {
     bounded(
         read(
-            &connection(&db).await?,
+            &*connection(&db).await?,
             Uuid::parse_str(&id).map_err(|_| bad())?,
         )
         .await?,

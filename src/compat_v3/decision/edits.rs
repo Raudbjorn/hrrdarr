@@ -56,7 +56,7 @@ pub(in crate::v3) async fn save_delay(
 ) -> Result<(StatusCode, Json<Value>)> {
     let Json(input) = body.map_err(Failure::json)?;
     let id = path_id(path, input.id)?;
-    let before = delay::catalog(&app.db.connect().await?, app.domain)
+    let before = delay::catalog(&*app.db.connect().await?, app.domain)
         .await
         .map_err(native)?;
     if let Some(id) = id {
@@ -122,7 +122,7 @@ pub(in crate::v3) async fn delete_delay(
     Path(raw): Path<String>,
 ) -> Result<StatusCode> {
     let id = parse_id(&raw)?;
-    let before = delay::catalog(&app.db.connect().await?, app.domain)
+    let before = delay::catalog(&*app.db.connect().await?, app.domain)
         .await
         .map_err(native)?;
     let _ = delay::delete_revision(app.db, app.domain, id.into(), before.revision)
@@ -142,7 +142,7 @@ pub(in crate::v3) async fn reorder(
 ) -> Result {
     let id = i64::from(parse_id(&raw)?);
     let after = query.map_err(Failure::query)?.0.after;
-    let before = delay::catalog(&app.db.connect().await?, app.domain)
+    let before = delay::catalog(&*app.db.connect().await?, app.domain)
         .await
         .map_err(native)?;
     let mut ids = Vec::new();
@@ -267,7 +267,7 @@ pub(in crate::v3) async fn save_release(
     let Json(input) = body.map_err(Failure::json)?;
     let id = path_id(path, input.id)?;
     let value = input.convert(&app).await?;
-    let before = release::catalog(&app.db.connect().await?, app.domain)
+    let before = release::catalog(&*app.db.connect().await?, app.domain)
         .await
         .map_err(native)?;
     if let Some(id) = id {
@@ -315,7 +315,7 @@ pub(in crate::v3) async fn delete_release(
     Path(raw): Path<String>,
 ) -> Result<StatusCode> {
     let id = parse_id(&raw)?;
-    let before = release::catalog(&app.db.connect().await?, app.domain)
+    let before = release::catalog(&*app.db.connect().await?, app.domain)
         .await
         .map_err(native)?;
     let _ = release::save_bounded(
@@ -377,7 +377,7 @@ async fn edit_sizes(
     app: &Application,
     edits: Vec<DefinitionEdit>,
 ) -> Result<Vec<qualities::Definition>> {
-    let current = qualities::fetch(&app.db.connect().await?, app.media(), false)
+    let current = qualities::fetch(&*app.db.connect().await?, app.media(), false)
         .await
         .map_err(native)?;
     let updates = edits

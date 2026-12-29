@@ -233,7 +233,7 @@ async fn setup() -> R<(
     tokio::sync::MutexGuard<'static, ()>,
     Scratch,
     Arc<Database>,
-    Connection,
+    hrrdarr::db::PooledConnection,
     Api,
 )> {
     // The import/file-operation permit is process-wide; tests using the worker must not overlap.
@@ -1689,7 +1689,7 @@ async fn setup_fold() -> R<(
     Scratch,
     Fold,
     Arc<Database>,
-    Connection,
+    hrrdarr::db::PooledConnection,
     Api,
 )> {
     let (lock, s, db, c, api) = setup().await?;

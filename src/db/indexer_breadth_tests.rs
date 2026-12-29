@@ -363,7 +363,7 @@ async fn upgrade_from_the_previous_head_preserves_data_and_applies_the_breadth_s
     assert!(reopened.migration_backup().is_none());
     assert_eq!(
         count(
-            &reopened.connect().await?,
+            &*reopened.connect().await?,
             "SELECT count(*) FROM schema_migrations"
         )
         .await?,

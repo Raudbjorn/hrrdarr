@@ -92,7 +92,7 @@ async fn release_profile_upgrade39_rollback_constraints_and_reopen() -> Result<(
     drop(c);
     drop(db);
     assert_eq!(
-        version(&Database::open_local(&path).await?.connect().await?).await?,
+        version(&*Database::open_local(&path).await?.connect().await?).await?,
         crate::db::latest_schema_version()
     );
     Ok(())

@@ -159,7 +159,7 @@ fn proof(file: &mut File, database: &Path, id: Uuid) -> io::Result<String> {
 /// Database owns its inode for the whole preparation, including publication.
 pub async fn prepare(db: &Database, id: Uuid) -> io::Result<()> {
     let (database, parent, guard) = locked_live(db).await?;
-    let c = db.connect().await.map_err(io::Error::other)?;
+    let c = db.open().await.map_err(io::Error::other)?;
     let interrupt = c.clone();
     let limits = BackupLimits::startup();
     let work = tokio::task::spawn_blocking(move || {

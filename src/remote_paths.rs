@@ -580,7 +580,7 @@ pub fn router(db: Arc<Database>) -> Router {
     }
     router
 }
-async fn connection(db: &Database) -> Result<Connection> {
+async fn connection(db: &Database) -> Result<crate::db::PooledConnection> {
     db.connect()
         .await
         .map_err(|_| Error(StatusCode::INTERNAL_SERVER_ERROR, "mapping_storage_error"))
@@ -627,7 +627,7 @@ async fn detail(
     q: std::result::Result<Query<Empty>, QueryRejection>,
 ) -> Result<Json<Mapping>> {
     q.map_err(|_| bad())?;
-    bounded(read(&connection(&db).await?, media, id(&key)?).await?)
+    bounded(read(&*connection(&db).await?, media, id(&key)?).await?)
 }
 pub(crate) async fn all(db: &Database, media: MediaDomain) -> Result<Vec<Mapping>> {
     let c = connection(db).await?;
@@ -762,8 +762,8 @@ async fn lookup(
     q.map_err(|_| bad())?;
     let (input, _, key) = accept(input.map_err(|_| bad())?.0)?;
     // Translation may select an older parent mapping. A lost save needs the exact row.
-    let saved = connection(&db)
-        .await?
+    let c = connection(&db).await?;
+    let saved = c
         .query(
             "SELECT id,host,remote_path,local_path,revision,remote_kind,remote_key
          FROM remote_path_mappings WHERE media_type=? AND host=? AND remote_key=?
@@ -851,7 +851,7 @@ async fn preview(
     input: std::result::Result<Json<ResolveInput>, JsonRejection>,
 ) -> Result<Json<Resolution>> {
     q.map_err(|_| bad())?;
-    bounded(resolve(&connection(&db).await?, media, input.map_err(|_| bad())?.0).await?)
+    bounded(resolve(&*connection(&db).await?, media, input.map_err(|_| bad())?.0).await?)
 }
 
 #[cfg(test)]

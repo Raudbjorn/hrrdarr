@@ -292,12 +292,12 @@ async fn indexer_policy_upgrade43_rollback_defaults_false_reopen_and_registry() 
     // The normal fresh runner traverses all migrations, not just the predecessor upgrade.
     let fresh = Database::open_local(scratch.0.join("fresh")).await?;
     assert_eq!(
-        version(&fresh.connect().await?).await?,
+        version(&*fresh.connect().await?).await?,
         crate::db::latest_schema_version()
     );
     assert_eq!(
         scalar(
-            &fresh.connect().await?,
+            &*fresh.connect().await?,
             "SELECT count(*) FROM health_checks"
         )
         .await?,

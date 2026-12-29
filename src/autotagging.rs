@@ -970,7 +970,7 @@ async fn list(
     Extension(m): Extension<String>,
 ) -> Result<Json<Vec<Rule>>> {
     Ok(Json(
-        load_rules(&db.connect().await?, domain(&m)?, None).await?,
+        load_rules(&*db.connect().await?, domain(&m)?, None).await?,
     ))
 }
 async fn schema_route(Extension(m): Extension<String>) -> Result<Json<Vec<SchemaEntry>>> {
@@ -982,7 +982,7 @@ async fn read(
     Path(raw): Path<String>,
 ) -> Result<Json<Rule>> {
     let d = domain(&m)?;
-    load_rules(&db.connect().await?, d, Some(rule_id(&raw)?))
+    load_rules(&*db.connect().await?, d, Some(rule_id(&raw)?))
         .await?
         .into_iter()
         .next()

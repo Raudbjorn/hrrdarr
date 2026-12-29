@@ -32,7 +32,7 @@ async fn current(app: &Application, raw: &str) -> Result<native::Mapping> {
     if id <= 0 {
         return Err(invalid());
     }
-    native::read(&app.db.connect().await?, app.domain, id.into())
+    native::read(&*app.db.connect().await?, app.domain, id.into())
         .await
         .map_err(error)
 }

@@ -45,7 +45,7 @@ pub(super) async fn get_policy(
     State(db): State<Arc<Database>>,
     Path((id, m)): Path<(String, String)>,
 ) -> Result<Json<DownloadFailurePolicy>> {
-    bounded(read(&connection(&db).await?, &id, &m).await?)
+    bounded(read(&*connection(&db).await?, &id, &m).await?)
 }
 pub(super) async fn save_policy(
     State(db): State<Arc<Database>>,

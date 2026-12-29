@@ -315,7 +315,7 @@ async fn transmission_upgrade61_preserves_rows_rolls_back_and_enforces_placement
     drop(db);
     let db = Database::open_local(&path).await?;
     assert_eq!(
-        version(&db.connect().await?).await?,
+        version(&*db.connect().await?).await?,
         crate::db::latest_schema_version()
     );
     Ok(())

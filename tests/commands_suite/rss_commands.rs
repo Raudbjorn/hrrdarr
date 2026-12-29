@@ -542,7 +542,7 @@ async fn rss_grabs_both_domains_and_replay_does_not_duplicate_submissions() {
 
 struct CapacityCase {
     driver: commands::Driver,
-    c: libsql::Connection,
+    c: hrrdarr::db::PooledConnection,
     base: String,
     server: Server,
     indexer: Value,

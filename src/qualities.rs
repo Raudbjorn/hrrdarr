@@ -219,14 +219,14 @@ async fn list(
     Extension(media): Extension<String>,
 ) -> Result<Json<Vec<Definition>>> {
     domain(&media)?;
-    Ok(Json(fetch(&db.connect().await?, &media, false).await?))
+    Ok(Json(fetch(&*db.connect().await?, &media, false).await?))
 }
 async fn defaults(
     State(db): State<Arc<Database>>,
     Extension(media): Extension<String>,
 ) -> Result<Json<Vec<Definition>>> {
     domain(&media)?;
-    Ok(Json(fetch(&db.connect().await?, &media, true).await?))
+    Ok(Json(fetch(&*db.connect().await?, &media, true).await?))
 }
 #[derive(Debug, Serialize, ts_rs::TS)]
 #[ts(rename = "QualityDefinitionLimits")]
@@ -252,7 +252,7 @@ async fn detail(
         .parse::<i64>()
         .map_err(|_| invalid("Quality id must be an integer"))?;
     Ok(Json(
-        fetch(&db.connect().await?, &media, false)
+        fetch(&*db.connect().await?, &media, false)
             .await?
             .into_iter()
             .find(|d| d.id == id)

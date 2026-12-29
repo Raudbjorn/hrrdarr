@@ -246,7 +246,7 @@ async fn episode_metadata_backfills_only_exact_old_snapshot_without_overwriting_
     let reopened = Database::open_local(path).await?;
     assert_eq!(
         scalar(
-            &reopened.connect().await?,
+            &*reopened.connect().await?,
             "SELECT tvdb_id FROM episodes WHERE id=20"
         )
         .await,

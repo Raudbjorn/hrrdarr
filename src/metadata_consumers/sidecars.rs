@@ -1324,7 +1324,7 @@ async fn pass(
                 (Target::Prune { folder, keep }, Some(_)) => async {
                     // Saved when the job was planned: the folder may have become another title's or
                     // a root folder since (`write_artwork`), and its records then stay untouched.
-                    if !render::sole_owner(&db.connect().await?, &folder).await? {
+                    if !render::sole_owner(&*db.connect().await?, &folder).await? {
                         return Err(Error(StatusCode::CONFLICT, "metadata_consumer_changed"));
                     }
                     retire_artwork(db, consumer, owner, &folder, (Writers::This, &[]), |name| {
@@ -1459,7 +1459,7 @@ async fn remove_retired(db: &Arc<Database>) -> Result<bool> {
             .unwrap_or_default()
             .to_owned();
         // A folder that cannot be listed fails this path's removal (retried later), not the batch.
-        let removed = match siblings(&db.connect().await?, &permit, &parent).await {
+        let removed = match siblings(&*db.connect().await?, &permit, &parent).await {
             Ok(neighbours) => tokio::task::spawn_blocking(move || {
                 let _permit = held;
                 remove(&target, &owned, &neighbours)
@@ -1578,6 +1578,8 @@ async fn run_due(
             }),
         None => None,
     };
+    // An open row would keep the connection from being used again.
+    drop(row);
     drop(c);
     // Serialized with imports and explicit exports; a busy library defers the job to a later tick.
     let Ok(guard) = import::acquire_resume_guard(db) else {

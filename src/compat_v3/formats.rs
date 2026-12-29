@@ -274,7 +274,7 @@ fn id(raw: &str) -> Result<i64> {
 }
 pub(super) async fn read(State(app): State<Application>, path: Option<Path<String>>) -> Result {
     let selected = path.map(|Path(raw)| id(&raw)).transpose()?;
-    let all = native::catalog(&app.db.connect().await?, app.domain)
+    let all = native::catalog(&*app.db.connect().await?, app.domain)
         .await
         .map_err(Failure::native)?;
     if let Some(id) = selected {

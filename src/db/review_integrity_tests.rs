@@ -143,7 +143,7 @@ async fn review_integrity_upgrade_preserves_rows_rolls_back_and_reopens() -> Res
     let reopened = Database::open_local(&path).await?;
     assert!(reopened.migration_backup().is_none());
     assert_eq!(
-        version(&reopened.connect().await?).await?,
+        version(&*reopened.connect().await?).await?,
         crate::db::latest_schema_version()
     );
     Ok(())

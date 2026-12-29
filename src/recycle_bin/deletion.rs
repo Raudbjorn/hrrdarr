@@ -657,7 +657,7 @@ async fn delete_file(
     if transfer == "copy" {
         journal.phase = "committed".into();
         finish_source(db, guard, &journal).await?;
-        let phase = read_journal(&db.connect().await?, id).await?.phase;
+        let phase = read_journal(&*db.connect().await?, id).await?.phase;
         if phase != "complete" {
             return Err(err(
                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -1245,7 +1245,7 @@ async fn reconcile(
     id: Uuid,
     failure: Option<&str>,
 ) -> Result<()> {
-    let j = read_journal(&db.connect().await?, id).await?;
+    let j = read_journal(&*db.connect().await?, id).await?;
     let interrupted = failure.unwrap_or("interrupted");
     match j.phase.as_str() {
         "committed" => return finish_source(db, guard, &j).await,

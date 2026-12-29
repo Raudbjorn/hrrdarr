@@ -357,7 +357,7 @@ async fn scoped_root_http_observations_and_config_only_deletion() -> Result<(), 
     drop(db);
     let db = Database::open_local(s.0.join("db")).await?;
     assert_eq!(
-        scalar(&db.connect().await?, "SELECT count(*) FROM root_folders").await,
+        scalar(&*db.connect().await?, "SELECT count(*) FROM root_folders").await,
         1
     );
     Ok(())

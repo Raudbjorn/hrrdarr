@@ -640,7 +640,7 @@ async fn inventory<T: Send + 'static>(
 /// Resolves the configured folder and lists it (blocking I/O off the executor).
 async fn folder(db: &Database) -> Result<std::path::PathBuf> {
     let path = db_path(db)?;
-    let stored = read_settings(&db.connect().await?).await?;
+    let stored = read_settings(&*db.connect().await?).await?;
     resolve_folder(&path, stored.folder.as_deref()).map_err(|_| io_error())
 }
 
@@ -841,7 +841,7 @@ async fn cancel(State(state): State<ApiState>) -> Result<StatusCode> {
 
 async fn fetch_settings(State(state): State<ApiState>) -> Result<Json<BackupSettings>> {
     bounded(async {
-        let stored = read_settings(&state.db.connect().await?).await?;
+        let stored = read_settings(&*state.db.connect().await?).await?;
         Ok(Json(settings_view(&state.db, stored)))
     })
     .await

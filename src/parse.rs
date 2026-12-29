@@ -118,7 +118,7 @@ pub struct MovieParseResult {
 /// The titles of one domain by their normalized form. Loading reads the whole bounded title
 /// list, so callers that match several releases load it once.
 pub(crate) struct Titles {
-    conn: Connection,
+    conn: crate::db::PooledConnection,
     series: HashMap<String, Vec<MatchedSeries>>,
     movies: HashMap<String, Vec<MatchedMovie>>,
 }

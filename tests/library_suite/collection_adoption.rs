@@ -277,7 +277,7 @@ async fn transactional_adoption_defaults_intent_and_fenced_refresh()
     let reopened = Database::open_local(scratch.0.join("db")).await?;
     assert_eq!(
         number(
-            &reopened.connect().await?,
+            &*reopened.connect().await?,
             "SELECT local_edit FROM movie_collection_intents WHERE tmdb_id=55"
         )
         .await,

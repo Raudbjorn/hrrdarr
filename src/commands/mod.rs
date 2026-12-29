@@ -433,7 +433,7 @@ async fn read_command(c: &Connection, id: Uuid) -> Result<Command> {
         .ok_or(Error(StatusCode::NOT_FOUND, "command_not_found"))?,
     )
 }
-pub(crate) async fn connection(db: &Database) -> Result<Connection> {
+pub(crate) async fn connection(db: &Database) -> Result<crate::db::PooledConnection> {
     if !db.permits_local_imports() {
         return Err(Error(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -592,7 +592,7 @@ async fn detail(
 ) -> Result<Json<Command>> {
     q.map_err(|_| bad())?;
     let id = Uuid::parse_str(&id).map_err(|_| bad())?;
-    bounded(read_command(&connection(&db).await?, id).await?)
+    bounded(read_command(&*connection(&db).await?, id).await?)
 }
 async fn cancel(
     State(db): State<Arc<Database>>,

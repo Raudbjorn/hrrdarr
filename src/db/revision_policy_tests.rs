@@ -68,7 +68,7 @@ async fn revision_policy_upgrade37_rollback_and_reopen_preserves_facts() -> Resu
     drop(db);
     let reopened = Database::open_local(&path).await?;
     assert_eq!(
-        version(&reopened.connect().await?).await?,
+        version(&*reopened.connect().await?).await?,
         crate::db::latest_schema_version()
     );
     Ok(())

@@ -392,6 +392,24 @@ async fn run() -> Result<(), ProcessFailure> {
             .await
             .map_err(|e| ProcessFailure::at("update_preparation", e))?;
     }
+    // Pooled connections keep the log between operations. A copy of the database file alone must
+    // be complete after a stop.
+    match state.db.connect().await {
+        Ok(c) => {
+            // The first column is 1 when a reader or writer kept the checkpoint from finishing.
+            let folded = async {
+                let mut rows = c.query("PRAGMA wal_checkpoint(TRUNCATE)", ()).await?;
+                let row = rows.next().await?;
+                row.map_or(Ok(0), |row| row.get::<i64>(0))
+            };
+            match folded.await {
+                Ok(0) => {}
+                Ok(_) => eprintln!("event=final_checkpoint_failed error=busy"),
+                Err(e) => eprintln!("event=final_checkpoint_failed error={e}"),
+            }
+        }
+        Err(e) => eprintln!("event=final_checkpoint_failed error={e}"),
+    }
     Ok(())
 }
 

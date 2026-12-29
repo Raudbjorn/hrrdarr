@@ -361,7 +361,7 @@ async fn upgrade_from_67_preserves_populated_rows_children_and_foreign_keys() ->
     }
     // The contract run mutates the data, so it follows the two read-only reopen rounds.
     let db = Database::open_local(&path).await?;
-    assert_feed_contract(&db.connect().await?).await?;
+    assert_feed_contract(&*db.connect().await?).await?;
     Ok(())
 }
 

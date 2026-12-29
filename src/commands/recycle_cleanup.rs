@@ -289,7 +289,7 @@ async fn detail(
     q.map_err(|_| bad())?;
     bounded(
         read(
-            &connection(&db).await?,
+            &*connection(&db).await?,
             Uuid::parse_str(&id).map_err(|_| bad())?,
         )
         .await?,
@@ -404,7 +404,7 @@ async fn settle(
     values: impl libsql::params::IntoParams,
 ) -> Result<()> {
     connection(db).await?.execute(sql, values).await?;
-    if let Some(done) = retained(&connection(db).await?, id).await? {
+    if let Some(done) = retained(&*connection(db).await?, id).await? {
         eprintln!(
             "event=recycle_bin_cleanup_settled command_id={} media_type={} status={} files_removed={} folders_removed={} skipped={} failed={} bounded={}",
             done.id,
@@ -504,7 +504,7 @@ mod tests {
     struct Fixture {
         root: Scratch,
         db: Arc<Database>,
-        c: Connection,
+        c: crate::db::PooledConnection,
     }
     async fn fixture(name: &str) -> Fixture {
         let root = std::env::temp_dir().join(format!("hrrdarr-cleanup-{name}-{}", Uuid::new_v4()));

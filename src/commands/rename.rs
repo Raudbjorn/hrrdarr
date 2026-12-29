@@ -724,7 +724,7 @@ async fn drive(
     guard: &crate::import::DeletionGuard,
     mut j: Journal,
 ) -> Result<bool> {
-    if !current_target(&connection(db).await?, &j).await? {
+    if !current_target(&*connection(db).await?, &j).await? {
         fail_item(db, &j, false, "target_changed").await?;
         return Ok(false);
     }
@@ -874,6 +874,7 @@ impl FollowUp {
             return Ok(false);
         };
         self.after = row.get(0)?;
+        drop(row);
         self.yield_once = true;
         // Re-read under exclusion without taking the file permit for empty polls.
         let Some(row) = c
@@ -893,6 +894,7 @@ impl FollowUp {
         if !bind_root(&c, &mut journal).await? {
             return Ok(false);
         }
+        drop(row);
         drop(c);
         resume(db, &guard, journal).await?;
         Ok(true)
@@ -936,7 +938,7 @@ async fn settle(
     values: impl libsql::params::IntoParams,
 ) -> Result<()> {
     connection(db).await?.execute(sql, values).await?;
-    if let Some(done) = retained(&connection(db).await?, id).await? {
+    if let Some(done) = retained(&*connection(db).await?, id).await? {
         eprintln!(
             "event=rename_settled command_id={} media_type={} status={} renamed={} unchanged={} failed={} bounded={}",
             done.id,

@@ -212,7 +212,11 @@ async fn prototype_upgrade_preserves_data_backups_restore_and_rerun_is_noop() ->
     drop(raw);
     let recovered = Database::open_local(&restored).await?;
     assert_eq!(
-        scalar(&recovered.connect().await?, "SELECT count(*) FROM episodes").await,
+        scalar(
+            &*recovered.connect().await?,
+            "SELECT count(*) FROM episodes"
+        )
+        .await,
         3
     );
     drop(conn);
@@ -221,7 +225,7 @@ async fn prototype_upgrade_preserves_data_backups_restore_and_rerun_is_noop() ->
     assert!(reopened.migration_backup().is_none());
     assert_eq!(
         scalar(
-            &reopened.connect().await?,
+            &*reopened.connect().await?,
             "SELECT count(*) FROM operations WHERE id='kept'"
         )
         .await,
@@ -274,7 +278,7 @@ async fn invalid_legacy_data_fails_atomically_and_can_be_reconciled() -> Result<
         drop(raw);
         let repaired = Database::open_local(files.db()).await?;
         assert_eq!(
-            scalar(&repaired.connect().await?, "SELECT count(*) FROM episodes").await,
+            scalar(&*repaired.connect().await?, "SELECT count(*) FROM episodes").await,
             3
         );
     }
@@ -648,7 +652,7 @@ async fn import_journal_upgrade_rollback_domain_history_and_reopen() -> Result<(
     let db = Database::open_local(files.db()).await?;
     assert!(db.migration_backup().is_none());
     assert_eq!(
-        scalar(&db.connect().await?, "SELECT count(*) FROM import_history").await,
+        scalar(&*db.connect().await?, "SELECT count(*) FROM import_history").await,
         2
     );
     Ok(())
@@ -1969,7 +1973,7 @@ async fn remote_mappings_upgrade_rollback_constraints_and_reopen() -> Result<(),
     assert!(db.migration_backup().is_none());
     assert_eq!(
         scalar(
-            &db.connect().await?,
+            &*db.connect().await?,
             "SELECT count(*) FROM remote_path_mappings"
         )
         .await,
@@ -4892,7 +4896,7 @@ async fn download_client_capacity_triggers_enforce_writes_and_preserve_pre_upgra
     assert!(reopened.migration_backup().is_none());
     assert_eq!(
         scalar(
-            &reopened.connect().await?,
+            &*reopened.connect().await?,
             "SELECT count(*) FROM schema_migrations"
         )
         .await,
@@ -5053,6 +5057,96 @@ async fn rejected_delete_mode_histories_keep_exact_bytes_journal_mode_and_no_bac
     Ok(())
 }
 
+/// Operations reuse open connections. Closing the last one after each would delete the
+/// write-ahead log, and the next one would create it again (#431).
+#[tokio::test]
+async fn operations_keep_the_write_ahead_log_and_connection_settings() -> Result<(), Error> {
+    use std::os::unix::fs::MetadataExt;
+    async fn count(db: &Database, sql: &str) -> Result<i64, Error> {
+        let c = db.connect().await?;
+        Ok(c.query(sql, ()).await?.next().await?.unwrap().get(0)?)
+    }
+    let files = Sandbox::new();
+    let path = files.db();
+    let log = path.with_file_name(format!(
+        "{}-wal",
+        path.file_name().unwrap().to_str().unwrap()
+    ));
+    let db = Database::open_local(&path).await?;
+    db.connect()
+        .await?
+        .execute("INSERT INTO series(title,path) VALUES('One','/one')", ())
+        .await?;
+    let kept = std::fs::metadata(&log)?.ino();
+    for _ in 0..20 {
+        assert_eq!(count(&db, "SELECT count(*) FROM series").await?, 1);
+        assert_eq!(std::fs::metadata(&log)?.ino(), kept);
+    }
+
+    // Whatever one user changes on a connection, the next one starts from the normal settings.
+    let c = db.connect().await?;
+    c.execute("PRAGMA foreign_keys=OFF", ()).await?;
+    drop(c);
+    assert_eq!(count(&db, "PRAGMA foreign_keys").await?, 1);
+
+    // An abandoned transaction never reaches the next user, and does not block writers.
+    let c = db.connect().await?;
+    c.execute("BEGIN IMMEDIATE", ()).await?;
+    c.execute("DELETE FROM series", ()).await?;
+    drop(c);
+    assert_eq!(count(&db, "SELECT count(*) FROM series").await?, 1);
+    db.connect()
+        .await?
+        .execute("UPDATE series SET title='Two'", ())
+        .await?;
+
+    // A row that outlives its loan keeps its old view of the database. The next user must not
+    // share that: it would miss newer changes, and its writes would be refused.
+    let c = db.connect().await?;
+    let row = c
+        .query("SELECT id FROM series UNION ALL SELECT 0", ())
+        .await?
+        .next()
+        .await?
+        .unwrap();
+    let writer = db.connect().await?;
+    drop(c);
+    writer
+        .execute("INSERT INTO series(title,path) VALUES('New','/new')", ())
+        .await?;
+    let next = db.connect().await?;
+    let seen: i64 = next
+        .query("SELECT count(*) FROM series", ())
+        .await?
+        .next()
+        .await?
+        .unwrap()
+        .get(0)?;
+    assert_eq!(seen, 2);
+    next.execute("DELETE FROM series WHERE title='New'", ())
+        .await?;
+    assert!(row.get::<i64>(0)? > 0);
+    drop((next, writer, row));
+
+    // More loans than are kept idle work at the same time.
+    let mut loans = Vec::new();
+    for _ in 0..20 {
+        loans.push(db.connect().await?);
+    }
+    drop(loans);
+    assert_eq!(count(&db, "SELECT count(*) FROM series").await?, 1);
+
+    // A loan that outlives its database is closed, and the log is merged on a clean close.
+    let c = db.connect().await?;
+    drop(db);
+    drop(c);
+    assert!(!log.exists());
+    let db = Database::open_local(&path).await?;
+    let title = "SELECT count(*) FROM series WHERE title='Two'";
+    assert_eq!(count(&db, title).await?, 1);
+    Ok(())
+}
+
 #[tokio::test]
 async fn accepted_fresh_and_delete_mode_upgrade_paths_enable_write_ahead_logging()
 -> Result<(), Error> {
@@ -5084,7 +5178,7 @@ async fn accepted_fresh_and_delete_mode_upgrade_paths_enable_write_ahead_logging
     assert_eq!(journal_mode(&db).await?, "wal");
     assert_eq!(
         scalar(
-            &db.connect().await?,
+            &*db.connect().await?,
             "SELECT count(*) FROM episodes WHERE id IN (11,12,13)"
         )
         .await,

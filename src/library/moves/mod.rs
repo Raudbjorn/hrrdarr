@@ -85,7 +85,7 @@ fn changed() -> Error {
 fn now() -> Result<i64> {
     commands::now().map_err(|_| changed())
 }
-async fn local(db: &Arc<Database>) -> Result<Connection> {
+async fn local(db: &Arc<Database>) -> Result<crate::db::PooledConnection> {
     commands::connection(db).await.map_err(|_| {
         Error(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -602,7 +602,7 @@ async fn detail(
     Path(id): Path<Uuid>,
 ) -> Result<Json<MoveBatch>> {
     no_query(q)?;
-    read(&local(&ctx.db).await?, ctx.domain, id).await
+    read(&*local(&ctx.db).await?, ctx.domain, id).await
 }
 async fn list(State(ctx): State<Context>, q: RawQuery) -> Result<Json<Vec<Uuid>>> {
     no_query(q)?;

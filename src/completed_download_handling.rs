@@ -269,7 +269,7 @@ async fn fetch(
     if !q.is_empty() {
         return Err(bad());
     }
-    Ok(Json(read(&db.connect().await?, m).await?))
+    Ok(Json(read(&*db.connect().await?, m).await?))
 }
 async fn update(
     State(db): State<Arc<Database>>,

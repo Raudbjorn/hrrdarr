@@ -924,7 +924,7 @@ async fn list(
     Query(q): Query<BTreeMap<String, String>>,
 ) -> Result<Json<Catalog>> {
     no_query(&q)?;
-    bounded(async { Ok(Json(catalog(&db.connect().await?, m).await?)) }).await
+    bounded(async { Ok(Json(catalog(&*db.connect().await?, m).await?)) }).await
 }
 async fn schema(
     Extension(m): Extension<MediaDomain>,
@@ -946,7 +946,7 @@ async fn one(
 ) -> Result<Json<Detail>> {
     no_query(&q)?;
     bounded(async {
-        let all = catalog(&db.connect().await?, m).await?;
+        let all = catalog(&*db.connect().await?, m).await?;
         Ok(Json(Detail {
             revision: all.revision,
             profile: all

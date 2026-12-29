@@ -45,7 +45,7 @@ struct Fx {
     _scratch: Scratch,
     path: PathBuf,
     db: Arc<Database>,
-    c: Connection,
+    c: hrrdarr::db::PooledConnection,
 }
 async fn fixture() -> Fx {
     let dir = std::env::temp_dir().join(format!("hrrdarr-housekeeping-{}", Uuid::new_v4()));

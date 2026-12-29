@@ -7,7 +7,7 @@ impl Drop for Scratch {
         }
     }
 }
-async fn fixture_all() -> (Scratch, Database, Connection) {
+async fn fixture_all() -> (Scratch, Database, crate::db::PooledConnection) {
     let path = std::env::temp_dir().join(format!("hrrdarr-health-{}", Uuid::new_v4()));
     std::fs::create_dir(&path).unwrap();
     let db = Database::open_local(path.join("db")).await.unwrap();
@@ -16,7 +16,7 @@ async fn fixture_all() -> (Scratch, Database, Connection) {
 }
 // These existing lifecycle cases deliberately use the original two-check registry.
 // Extension cases below use fixture_all and exercise the actual twenty migration seeds (0051 adds two client backoff checks).
-async fn fixture() -> (Scratch, Database, Connection) {
+async fn fixture() -> (Scratch, Database, crate::db::PooledConnection) {
     let fixture = fixture_all().await;
     fixture
         .2

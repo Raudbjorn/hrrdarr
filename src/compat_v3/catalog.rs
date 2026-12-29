@@ -25,7 +25,7 @@ pub(super) async fn language(State(app): State<Application>, Path(raw): Path<Str
 }
 
 async fn read_tags(app: &Application) -> Result<Vec<crate::tags::Tag>> {
-    crate::tags::catalog(&app.db.connect().await?, app.domain)
+    crate::tags::catalog(&*app.db.connect().await?, app.domain)
         .await
         .map_err(Failure::native)
 }
@@ -51,7 +51,7 @@ pub(super) async fn tag(State(app): State<Application>, Path(raw): Path<String>)
 }
 
 async fn definitions(app: &Application) -> Result<Vec<Definition>> {
-    qualities::fetch(&app.db.connect().await?, app.media(), false)
+    qualities::fetch(&*app.db.connect().await?, app.media(), false)
         .await
         .map_err(Failure::native)
 }

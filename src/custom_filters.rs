@@ -90,7 +90,7 @@ pub(crate) async fn save(
     id: Option<i32>,
     value: Filter,
 ) -> Result<Filter> {
-    save_on(&db.connect().await?, domain, id, value).await
+    save_on(&*db.connect().await?, domain, id, value).await
 }
 pub(crate) async fn save_on(
     c: &libsql::Connection,
@@ -142,7 +142,7 @@ pub(crate) async fn save_on(
     Ok(value)
 }
 pub(crate) async fn remove(db: &Database, domain: MediaDomain, id: i32) -> Result<()> {
-    remove_on(&db.connect().await?, domain, id).await
+    remove_on(&*db.connect().await?, domain, id).await
 }
 pub(crate) async fn remove_on(c: &libsql::Connection, domain: MediaDomain, id: i32) -> Result<()> {
     if c.execute(

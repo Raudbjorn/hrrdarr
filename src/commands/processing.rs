@@ -1848,7 +1848,8 @@ mod path_diagnostics_tests {
             let _ = std::fs::remove_dir_all(&self.0);
         }
     }
-    async fn fixture() -> std::result::Result<(Scratch, Arc<Database>, Connection), crate::db::Error>
+    async fn fixture()
+    -> std::result::Result<(Scratch, Arc<Database>, crate::db::PooledConnection), crate::db::Error>
     {
         let dir = std::env::temp_dir().join(format!("hrrdarr-path-processing-{}", Uuid::new_v4()));
         std::fs::create_dir(&dir)?;

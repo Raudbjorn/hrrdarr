@@ -252,7 +252,7 @@ async fn health_schema41_upgrade_rollback_preserves_rows_and_admission_predicate
     drop(db);
     let db = Database::open_local(&path).await?;
     assert_eq!(
-        version(&db.connect().await?).await?,
+        version(&*db.connect().await?).await?,
         crate::db::latest_schema_version()
     );
     Ok(())

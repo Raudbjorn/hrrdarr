@@ -361,7 +361,7 @@ async fn schema5_file_metadata_activation_is_private_atomic_and_idempotent() -> 
     let reopened = Database::open_local(&path).await?;
     assert_eq!(
         scalar(
-            &reopened.connect().await?,
+            &*reopened.connect().await?,
             "SELECT count(*) FROM file_metadata WHERE release_group IS NULL"
         )
         .await,
@@ -413,7 +413,7 @@ async fn schema5_file_metadata_activation_is_private_atomic_and_idempotent() -> 
             "{field}"
         );
     }
-    assert_eq!(scalar(&fresh.connect().await?,"SELECT count(*) FROM file_metadata WHERE quality_id IS NULL AND languages_json IS NULL AND indexer_flags IS NULL AND release_type IS NULL").await,1);
+    assert_eq!(scalar(&*fresh.connect().await?,"SELECT count(*) FROM file_metadata WHERE quality_id IS NULL AND languages_json IS NULL AND indexer_flags IS NULL AND release_type IS NULL").await,1);
     // Malformed media facts fail without inserting core rows or exposing source values.
     for (index, media_json) in [
         serde_json::json!({"videoBitrate":-1}),
@@ -440,7 +440,7 @@ async fn schema5_file_metadata_activation_is_private_atomic_and_idempotent() -> 
         assert!(!error.to_string().contains("SENTINEL"));
         assert_eq!(
             scalar(
-                &target.connect().await?,
+                &*target.connect().await?,
                 "SELECT count(*) FROM episode_files"
             )
             .await,
@@ -469,7 +469,11 @@ async fn schema5_file_metadata_activation_is_private_atomic_and_idempotent() -> 
                 .is_err()
         );
         assert_eq!(
-            scalar(&target.connect().await?, "SELECT count(*) FROM movie_files").await,
+            scalar(
+                &*target.connect().await?,
+                "SELECT count(*) FROM movie_files"
+            )
+            .await,
             0
         );
     }

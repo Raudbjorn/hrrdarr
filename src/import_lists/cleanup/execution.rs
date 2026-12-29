@@ -62,6 +62,7 @@ pub async fn execute_due(db: &Arc<Database>) -> Result<bool> {
         running: row.get::<String>(7)? == "running",
         changed: row.get(8)?,
     };
+    drop(row);
     drop(c);
     if let Some(reason) = p.changed.as_deref() {
         let result = if p.running { "blocked" } else { "cancelled" };
