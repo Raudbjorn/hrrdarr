@@ -607,7 +607,11 @@ export type DownloadStatus = "queued" | "downloading" | "paused" | "completed" |
 
 export type DownloadedScanChildQuery = { disposition?: ScanDisposition, limit?: number, offset?: number, };
 
-export type DownloadedScanCommand = { id: string, media_type: MediaDomain, path: string, mode: ScanMode, priority: CommandPriority, tracked: ScanTracked | null, tracking: ScanTracking, status: CommandStatus, phase: ScanPhase, outcome: ScanOutcome | null, error_code: string | null, attempts: number, run_generation: number, cancel_requested: boolean, inventory_revision: number, source: ScanSource | null, next_attempt_at: number, created_at: number, started_at: number | null, completed_at: number | null, counts: ScanCounts, receipt_id: string | null, predecessor_operation_id: string | null, coverage: ScanCoverage, cleanup: ScanCleanup, supersedes_command_id: string | null, successor_command_id: string | null, successor_allowed: boolean, };
+export type DownloadedScanCommand = { id: string, media_type: MediaDomain, path: string, mode: ScanMode, priority: CommandPriority, tracked: ScanTracked | null, tracking: ScanTracking, status: CommandStatus, phase: ScanPhase, outcome: ScanOutcome | null, error_code: string | null,
+/**
+ * The download that held a title when `scan_target_held_by_download` ended the scan.
+ */
+held_by: TargetHolder | null, attempts: number, run_generation: number, cancel_requested: boolean, inventory_revision: number, source: ScanSource | null, next_attempt_at: number, created_at: number, started_at: number | null, completed_at: number | null, counts: ScanCounts, receipt_id: string | null, predecessor_operation_id: string | null, coverage: ScanCoverage, cleanup: ScanCleanup, supersedes_command_id: string | null, successor_command_id: string | null, successor_allowed: boolean, };
 
 export type DownloadedScanInput = { id: string, path: string, mode: ScanMode, priority: CommandPriority, tracked?: ScanTracked, supersedes_command_id?: string, };
 
@@ -1159,6 +1163,8 @@ export type LibraryTotalsQuery = { saved_filter?: number, filter_revision?: stri
 export type LibraryUpdate = { id: number, patch: LibraryPatch, expected_season_revision?: string, };
 
 export type LibraryView = { display?: LibraryDisplay, layout: LibraryLayout, limit: number, sort: LibrarySort, descending: boolean, filters: Array<string>, quality_profile_id?: number, root_folder_id?: number, };
+
+export type ListedDownload = { download: DownloadItem, observed_at: number, };
 
 export type LogCatalog = { filename: string, records: number, last_write: number | null, through: number, };
 
@@ -1943,7 +1949,11 @@ export type RssCandidate = { queue_grab_requested: boolean, client_attempts: Arr
 /**
  * The download that still holds the target of a release refused with `target_conflict`.
  */
-held_by: TargetHolder | null, };
+held_by: TargetHolder | null,
+/**
+ * What the client last listed for a submission that waits for the user.
+ */
+listed: ListedDownload | null, };
 
 export type RssCandidateQuery = { media_type?: MediaDomain, command_id?: string, status?: string, limit?: number, offset?: number, };
 

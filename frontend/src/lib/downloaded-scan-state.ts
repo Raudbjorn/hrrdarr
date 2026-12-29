@@ -223,6 +223,7 @@ export function validScanCommand(v: unknown, domain: MediaDomain): v is Download
     && (v.successor_command_id === null || scanUuid(v.successor_command_id))
     && member(v.tracking, TRACKING) && (v.source === null || member(v.source, SOURCES))
     && (v.error_code === null || typeof v.error_code === 'string')
+    && (v.held_by === null || (object(v.held_by) && scanUuid(v.held_by.receipt_id) && typeof v.held_by.title === 'string'))
     && (v.completed_at === null || count(v.completed_at)) && count(v.created_at) && count(v.next_attempt_at)
     && (v.receipt_id === null || scanUuid(v.receipt_id))
     && (v.predecessor_operation_id === null || scanUuid(v.predecessor_operation_id))
@@ -426,6 +427,7 @@ export function describeScan(parent: DownloadedScanCommand): string {
     if (parent.source === 'missing') return 'Finished: the path does not exist. Nothing was imported.';
     return parent.outcome === 'success' ? `Finished: ${tally}.` : `Finished without importing anything (${tally}).`;
   }
+  if (parent.held_by) return `Not started: another download, ${parent.held_by.title}, holds a title in this folder. Settle that download, then scan again.`;
   if (parent.status === 'failed') return `Failed${parent.error_code ? ` (${parent.error_code})` : ''}: ${tally}.`;
   if (parent.status === 'cancelled') return `Cancelled: ${tally}.`;
   if (parent.status === 'retry_wait') return `Waiting to retry${parent.error_code ? ` after ${parent.error_code}` : ''} (attempt ${parent.attempts} of 3).`;

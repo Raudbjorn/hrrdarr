@@ -60,7 +60,7 @@ Receipts that were already `needs_attention/presence_unconfirmed` before migrati
 
 The user settles a `needs_attention` receipt on its page, or with `POST /api/v1/rss/candidates/{id}/resolve` and an `action`:
 
-- `adopt` says that the download in the client is this one. The receipt is looked up again as above, but without the need for a journaled add, and with the current settings of the client. If it is found it becomes `observed`. If not, it needs attention again, with the reason.
+- `adopt` says that the download in the client is this one. The receipt is looked up again as above, but without the need for a journaled add, and with the current settings of the client. If it is found it becomes `observed`. If not, it needs attention again, with the reason. While a receipt waits for this answer, `listed` holds the job from the latest listing of the client, with its name, category and state, if the client listed it under the submitted hash. SABnzbd, NZBGet and other clients that number their own jobs cannot be matched this way, so `listed` stays null for them.
 - `release` cancels the receipt (`released_by_user`), drops its hash claim and frees the title. Nothing changes in the client.
 
 Client/hash ownership and typed target ownership prevent another release from acquiring the same target, even through another client. Owned receipts and hash claims are retained. Completed owned imports release the corresponding target-admission fence through validated import provenance; retained receipts and hash claims remain durable. Uncertainty evidence is not automatically deleted to free capacity.

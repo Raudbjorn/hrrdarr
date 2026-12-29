@@ -173,6 +173,14 @@ pub struct RssCandidate {
     pub error_code: Option<String>,
     /// The download that still holds the target of a release refused with `target_conflict`.
     pub held_by: Option<crate::search::TargetHolder>,
+    /// What the client last listed for a submission that waits for the user.
+    pub listed: Option<ListedDownload>,
+}
+/// The job of a receipt in the latest listing of its client.
+#[derive(Serialize, ts_rs::TS)]
+pub struct ListedDownload {
+    pub download: qbittorrent::DownloadItem,
+    pub observed_at: i64,
 }
 #[derive(Deserialize, ts_rs::TS)]
 #[serde(deny_unknown_fields)]
@@ -894,6 +902,7 @@ async fn candidate(c: &Connection, id: Uuid) -> Result<CandidateWork> {
         updated_at: row.get(14)?,
         error_code: row.get(15)?,
         held_by: None,
+        listed: None,
     };
     let payload = row.get(16)?;
     let identity = row
@@ -919,8 +928,45 @@ async fn candidate(c: &Connection, id: Uuid) -> Result<CandidateWork> {
         identity,
     })
 }
+/// Find a submission in the latest listing of its client. This is only shown, never acted on.
+async fn listed(
+    c: &Connection,
+    source: &RssTarget,
+    identity: &qbittorrent::SubmissionIdentity,
+) -> Result<Option<ListedDownload>> {
+    let Some(client) = source.client_id else {
+        return Ok(None);
+    };
+    let Some(row) = c
+        .query(
+            "SELECT items_json,observed_at FROM download_refresh_snapshots WHERE provider_id=? AND media_type=?",
+            params![client.to_string(), domain(source.media_type)],
+        )
+        .await?
+        .next()
+        .await?
+    else {
+        return Ok(None);
+    };
+    let items: Vec<qbittorrent::DownloadItem> =
+        serde_json::from_str(&row.get::<String>(0)?).map_err(|_| bad())?;
+    let observed_at = row.get(1)?;
+    Ok(items
+        .into_iter()
+        .find(|item| identity.names(&item.hash))
+        .map(|download| ListedDownload {
+            download,
+            observed_at,
+        }))
+}
 pub(super) async fn public_candidate(c: &Connection, id: Uuid) -> Result<RssCandidate> {
-    let mut receipt = candidate(c, id).await?.public;
+    let work = candidate(c, id).await?;
+    let mut receipt = work.public;
+    if receipt.status == "needs_attention"
+        && let Some(identity) = &work.identity
+    {
+        receipt.listed = listed(c, &receipt.source, identity).await?;
+    }
     // Keep diagnostic matches out of dispatch, ownership and retry decisions.
     if receipt.status == "rejected" && receipt.target.is_none() {
         let mut rows = c

@@ -599,14 +599,16 @@ impl OpenFolders {
             Marker::Legacy(_) if pending && !self.paths.pneumatic => return Err(Error::NotFound),
             Marker::Legacy(identity) => identity,
         };
-        if receipt.settings_fingerprint() != self.fingerprint
-            || token(&receipt)? != id
+        // The token covers the provider and the folders as they were at the handoff. The database
+        // knows its downloads by that token, so an edit of the client does not make a receipt
+        // foreign, and a receipt that was made for something else never matches one of them.
+        if token(&receipt)? != id
             || qb::target_domain(receipt.target())? != self.paths.domain
             || hash(
                 &serde_json::to_vec(&(
                     receipt.target(),
                     receipt.payload_sha256(),
-                    &self.fingerprint,
+                    receipt.settings_fingerprint(),
                 ))
                 .map_err(io)?,
             ) != id
@@ -732,8 +734,13 @@ pub(super) async fn reconcile(
     let id = token(identity)?.to_owned();
     let paths = folder(settings, qb::target_domain(identity.target())?)?;
     let expected = serde_json::to_vec(identity).map_err(io)?;
+    let bound = identity.bound_to().map(str::to_owned);
     blocking(move || {
         let dirs = paths.open(provider)?;
+        // Without the user's word, only the folders of the handoff itself confirm it.
+        if bound.is_some_and(|fingerprint| fingerprint != dirs.fingerprint) {
+            return Err(Error::ScopeConflict);
+        }
         let recorded = match dirs.receipt(&id) {
             Err(Error::NotFound) => return Ok(Reconciliation::NotObserved),
             result => result?,
