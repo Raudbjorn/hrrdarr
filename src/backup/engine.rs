@@ -308,6 +308,7 @@ fn manifest(
             "database: library, settings, history, commands and provider/notification/import-list configuration".into(),
             "credentials: AEAD ciphertext only, as stored".into(),
             "identity: the administrator's username and Argon2 password hash, and application key digests".into(),
+            "kept sign-in sessions: digests and times, never the session token; a restore deletes them".into(),
         ],
         excludes: vec![
             "credential key material (supply HRRDARR_PROVIDER_KEY to the restored instance)".into(),
@@ -315,7 +316,7 @@ fn manifest(
             "environment configuration (bind address, allowed hosts, trusted networks)".into(),
             "external service state (download clients, indexers, notification targets)".into(),
             "browser preferences".into(),
-            "sign-in sessions and external sign-in settings (memory and environment only)".into(),
+            "sign-in sessions that end with the browser (memory only) and external sign-in settings (environment only)".into(),
         ],
         secrets: ManifestSecrets {
             encrypted_credentials,

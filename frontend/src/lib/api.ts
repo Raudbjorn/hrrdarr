@@ -102,13 +102,13 @@ export const setupOwner = (input: AuthSetup) => request<AuthStatus>('/api/v1/aut
 export const resetOwner = (input: AuthSetup) => request<AuthStatus>('/api/v1/auth/reset', input, 'POST', true);
 export const signIn = (input: AuthLogin) => request<AuthStatus>('/api/v1/auth/login', input, 'POST', true);
 // Discovery and signing-key retrieval each have a ten-second server timeout.
-export const startOidc = () => request<OidcStart>('/api/v1/auth/oidc', {}, 'POST', true, 25_000);
+export const startOidc = (keep: boolean) => request<OidcStart>('/api/v1/auth/oidc?keep=' + keep, {}, 'POST', true, 25_000);
 export function signInBasic(input: AuthLogin) {
   const bytes = new TextEncoder().encode(input.username + ':' + input.password);
   const authorization = 'Basic ' + btoa(String.fromCharCode(...bytes));
-  return send<AuthStatus>('/api/v1/auth/basic', { method: 'POST', headers: { authorization } }, 'POST', true, REQUEST_TIMEOUT_MS);
+  return send<AuthStatus>('/api/v1/auth/basic?keep=' + (input.keep === true), { method: 'POST', headers: { authorization } }, 'POST', true, REQUEST_TIMEOUT_MS);
 }
-export const signOut = () => request<AuthStatus>('/api/v1/auth/logout', {}, 'POST', true);
+export const signOut = (everywhere = false) => request<AuthStatus>('/api/v1/auth/logout' + (everywhere ? '-everywhere' : ''), {}, 'POST', true);
 
 export const changeAccount = (input: AccountChange) => request<AuthStatus>('/api/v1/auth/account', input, 'POST', true);
 
@@ -164,8 +164,7 @@ async function fetchOnce(path: string, init: RequestInit, timeout: number): Prom
   const session = installedSession;
   // Another tab may have replaced the shared session before its storage event arrives here.
   const csrf = session?.csrf ? (path === '/api/v1/auth/status' ? session.csrf : sharedProof() ?? session.csrf) : null;
-  const publicAuth = path === '/api/v1/auth/status' || path === '/api/v1/auth/login' || path === '/api/v1/auth/setup' ||
-    path === '/api/v1/auth/reset' || path === '/api/v1/auth/basic' || path === '/api/v1/auth/oidc';
+  const publicAuth = ['status', 'login', 'setup', 'reset', 'basic', 'oidc'].includes(path.replace('/api/v1/auth/', '').split('?')[0] ?? '');
   if (session) {
     if (!csrf && !publicAuth) return { ok: false, status: 401, error: 'Sign in to continue.' };
     const headers = new Headers(init.headers);

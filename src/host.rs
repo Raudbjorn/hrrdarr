@@ -176,10 +176,10 @@ impl HostConfig {
         self
     }
 
-    /// Shorten the absolute session lifetime, for tests of expiry.
+    /// Shorten how long a session lasts unused and at most, in seconds, for tests of expiry.
     #[doc(hidden)]
-    pub fn with_session_lifetime(mut self, lifetime: std::time::Duration) -> Self {
-        self.sign_in.session_lifetime = Some(lifetime);
+    pub fn with_session_limits(mut self, idle: i64, max: i64) -> Self {
+        self.sign_in.session_limits = Some((idle, max));
         self
     }
 

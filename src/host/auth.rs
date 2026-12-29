@@ -1,10 +1,11 @@
-//! Installed local administrator. Sessions expire on process restart, including after restore.
+//! Installed local administrator. A session ends on process restart unless it was started with
+//! "keep me signed in". A restore ends every session.
 use super::{EffectiveRequestContext, credentials, host_error};
 use crate::db::{Database, sha256_hex};
 use argon2::{Argon2, PasswordHash, PasswordHasher, PasswordVerifier, password_hash::SaltString};
 use axum::{
     Extension, Json, Router,
-    extract::{DefaultBodyLimit, OriginalUri, Request, State},
+    extract::{DefaultBodyLimit, OriginalUri, Query, Request, State},
     http::{
         HeaderMap, StatusCode,
         header::{AUTHORIZATION, COOKIE, ORIGIN, SET_COOKIE, WWW_AUTHENTICATE},
@@ -35,8 +36,8 @@ mod oidc;
 pub(crate) struct SignIn {
     pub(super) basic: bool,
     oidc: Option<oidc::Config>,
-    /// Absolute session lifetime; `SESSION_LIFETIME` unless a test shortens it.
-    pub(super) session_lifetime: Option<Duration>,
+    /// Idle and maximum session age in seconds, when a test shortens them.
+    pub(super) session_limits: Option<(i64, i64)>,
     /// The URL base the instance is mounted under, empty at the root.
     url_base: String,
 }
@@ -46,7 +47,7 @@ impl std::fmt::Debug for SignIn {
         f.debug_struct("SignIn")
             .field("basic", &self.basic)
             .field("oidc", &self.oidc.is_some())
-            .field("session_lifetime", &self.session_lifetime)
+            .field("session_limits", &self.session_limits)
             .finish()
     }
 }
@@ -75,13 +76,31 @@ impl SignIn {
         Ok(Self {
             basic,
             oidc: oidc::Config::from_env()?,
-            session_lifetime: None,
+            session_limits: None,
             url_base: String::new(),
         })
     }
 }
 
-const SESSION_LIFETIME: Duration = Duration::from_secs(8 * 3600);
+/// How long a session lasts without a request, and at most from sign-in, in seconds.
+#[derive(Clone, Copy)]
+struct Limits {
+    idle: i64,
+    max: i64,
+}
+const HOUR: i64 = 3600;
+const DAY: i64 = 24 * HOUR;
+const SESSION: Limits = Limits {
+    idle: 8 * HOUR,
+    max: 7 * DAY,
+};
+/// With "keep me signed in".
+const KEPT_SESSION: Limits = Limits {
+    idle: 30 * DAY,
+    max: 180 * DAY,
+};
+/// The stored use of a kept session may lag this many seconds behind the real one.
+const SAVE_USE_EVERY: i64 = HOUR;
 const MAX_SESSIONS: usize = 32;
 /// Sign-in attempts (setup, password, Basic, external) each client may start per window.
 const ATTEMPTS_PER_CLIENT: usize = 12;
@@ -153,6 +172,17 @@ pub struct AuthSetup {
 pub struct AuthLogin {
     username: String,
     password: String,
+    /// Stay signed in across restarts and for longer.
+    #[serde(default)]
+    #[ts(as = "Option<bool>", optional)]
+    keep: bool,
+}
+/// The same choice for the sign-in methods without a JSON body.
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Keep {
+    #[serde(default)]
+    keep: bool,
 }
 
 /// The signed-in administrator's new username, new password, or both.
@@ -170,11 +200,32 @@ pub struct AccountChange {
     new_password: Option<String>,
 }
 
+/// Only digests of the token and its proof are kept, in memory as in the database.
 struct Session {
     token: String,
-    csrf: String,
+    proof: String,
     name: String,
-    expires: Instant,
+    kept: bool,
+    created: i64,
+    used: i64,
+    saved: i64,
+}
+/// A sign-in that was accepted.
+struct Grant {
+    name: String,
+    proof: String,
+    keep: bool,
+    external: bool,
+}
+impl Grant {
+    fn local(name: String, keep: bool) -> Self {
+        Self {
+            name,
+            proof: token(),
+            keep,
+            external: false,
+        }
+    }
 }
 struct Service {
     basic: bool,
@@ -184,7 +235,7 @@ struct Service {
     credentials: RwLock<u64>,
     attempts: Mutex<HashMap<IpAddr, VecDeque<Instant>>>,
     hashing: Arc<Semaphore>,
-    session_lifetime: Duration,
+    session_limits: Option<(i64, i64)>,
     cookie: SessionCookie,
 }
 #[derive(Clone)]
@@ -373,7 +424,38 @@ async fn recover_account(
         tx.rollback().await?;
         return Ok(false)
     }
+    tx.execute("DELETE FROM administrator_sessions", ()).await?;
     tx.execute("UPDATE application_credentials SET revision=revision+1,key_digest=NULL WHERE key_digest IS NOT NULL",()).await?;
+    tx.commit().await?;
+    Ok(true)
+}
+
+/// The account and the end of every other kept session commit together.
+async fn replace_account(
+    c: &libsql::Connection,
+    username: Option<&str>,
+    hash: &str,
+    current: &str,
+    session: &str,
+) -> Result<bool, libsql::Error> {
+    let tx = c
+        .transaction_with_behavior(libsql::TransactionBehavior::Immediate)
+        .await?;
+    let changed = tx
+        .execute(
+            "UPDATE administrator SET username=coalesce(?,username),password_hash=? WHERE singleton=1 AND password_hash=?",
+            params![username, hash, current],
+        )
+        .await?;
+    if changed != 1 {
+        tx.rollback().await?;
+        return Ok(false);
+    }
+    tx.execute(
+        "DELETE FROM administrator_sessions WHERE token_digest!=?",
+        [session],
+    )
+    .await?;
     tx.commit().await?;
     Ok(true)
 }
@@ -454,7 +536,7 @@ impl Auth {
         let SignIn {
             basic,
             oidc,
-            session_lifetime,
+            session_limits,
             url_base,
         } = options;
         let c = db.connect().await?;
@@ -477,15 +559,18 @@ impl Auth {
                 }
             }
         }
+        let oidc = oidc.map(oidc::Provider::new);
+        let identity = oidc.as_ref().map(oidc::Provider::identity);
+        let sessions = kept_sessions(&c, identity).await?;
         Ok(Some(Self(Arc::new(Service {
             basic,
-            oidc: oidc.map(oidc::Provider::new),
+            oidc,
             db,
-            sessions: Mutex::default(),
+            sessions: Mutex::new(sessions),
             credentials: RwLock::default(),
             attempts: Mutex::default(),
             hashing: Arc::new(Semaphore::new(MAX_HASHES)),
-            session_lifetime: session_lifetime.unwrap_or(SESSION_LIFETIME),
+            session_limits,
             cookie: SessionCookie::new(&url_base),
         }))))
     }
@@ -499,6 +584,7 @@ impl Auth {
             .route("/api/v1/auth/oidc", post(oidc::start))
             .route("/api/v1/auth/oidc/callback", get(oidc::callback))
             .route("/api/v1/auth/logout", post(logout))
+            .route("/api/v1/auth/logout-everywhere", post(logout_everywhere))
             .route("/api/v1/auth/account", post(change_account))
             .layer(DefaultBodyLimit::max(4096))
             .with_state(self.clone());
@@ -536,69 +622,143 @@ impl Auth {
         self.0.oidc.as_ref().is_some_and(|p| p.accepts(ctx))
     }
 
-    async fn identify(&self, headers: &HeaderMap, logout: bool) -> Option<AuthStatus> {
-        let supplied = unique_cookie(headers, &self.0.cookie.name)?;
-        let mut sessions = self.0.sessions.lock().await;
-        sessions.retain(|s| s.expires > Instant::now());
-        let i = sessions
-            .iter()
-            .position(|s| bool::from(s.token.as_bytes().ct_eq(supplied.as_bytes())))?;
-        let s = &sessions[i];
+    fn limits(&self, kept: bool) -> Limits {
+        match self.0.session_limits {
+            Some((idle, max)) => Limits { idle, max },
+            None if kept => KEPT_SESSION,
+            None => SESSION,
+        }
+    }
+    fn alive(&self, s: &Session, now: i64) -> bool {
+        let Limits { idle, max } = self.limits(s.kept);
+        now - s.used < idle && now - s.created < max
+    }
+
+    /// The session of this request. A request extends it.
+    async fn identify(&self, headers: &HeaderMap) -> Option<AuthStatus> {
+        let supplied = sha256_hex(unique_cookie(headers, &self.0.cookie.name)?.as_bytes());
         // Cookies span ports. Require the browser's separate proof even for status and reads.
         let mut proofs = headers.get_all("x-csrf-token").iter();
-        if !bool::from(proofs.next()?.as_bytes().ct_eq(s.csrf.as_bytes()))
-            || proofs.next().is_some()
-        {
+        let proof = proofs.next()?.to_str().ok()?;
+        if proofs.next().is_some() {
             return None;
         }
-        let result = AuthStatus {
+        let now = unix_now();
+        let mut sessions = self.0.sessions.lock().await;
+        sessions.retain(|s| self.alive(s, now));
+        let s = sessions
+            .iter_mut()
+            .find(|s| bool::from(s.token.as_bytes().ct_eq(supplied.as_bytes())))?;
+        if !bool::from(
+            sha256_hex(proof.as_bytes())
+                .as_bytes()
+                .ct_eq(s.proof.as_bytes()),
+        ) {
+            return None;
+        }
+        s.used = now;
+        let save = s.kept && now - s.saved >= SAVE_USE_EVERY;
+        if save {
+            s.saved = now;
+        }
+        let username = s.name.clone();
+        drop(sessions);
+        // Without this the session only ends earlier after a restart.
+        if save && !self.save_use(&supplied, now).await {
+            eprintln!("event=session_use_not_saved");
+        }
+        Some(AuthStatus {
             basic: self.0.basic,
             oidc: self.0.oidc.is_some(),
             configured: true,
             authenticated: true,
-            username: Some(s.name.clone()),
-            csrf_token: Some(s.csrf.clone()),
-        };
-        if logout {
-            sessions.remove(i);
-        }
-        Some(result)
+            username: Some(username),
+            csrf_token: Some(proof.to_owned()),
+        })
     }
-    async fn issue(&self, name: String, ctx: &EffectiveRequestContext) -> Response {
-        self.issue_with_proof(name, ctx, token()).await
+    async fn save_use(&self, token: &str, now: i64) -> bool {
+        let Ok(c) = self.0.db.connect().await else {
+            return false;
+        };
+        c.execute(
+            "UPDATE administrator_sessions SET used_at=? WHERE token_digest=?",
+            params![now, token],
+        )
+        .await
+        .is_ok()
     }
 
-    async fn issue_with_proof(
+    async fn issue(
         &self,
-        name: String,
+        grant: Grant,
         ctx: &EffectiveRequestContext,
-        proof: String,
-    ) -> Response {
+    ) -> Result<Response, Response> {
+        let secret = token();
+        let now = unix_now();
         let session = Session {
-            token: token(),
-            csrf: proof,
-            name: name.clone(),
-            expires: Instant::now() + self.0.session_lifetime,
+            token: sha256_hex(secret.as_bytes()),
+            proof: sha256_hex(grant.proof.as_bytes()),
+            name: grant.name.clone(),
+            kept: grant.keep,
+            created: now,
+            used: now,
+            saved: now,
         };
-        // The cookie never outlives the session; round down so it expires first.
-        let cookie = self
-            .0
-            .cookie
-            .header(ctx, &session.token, self.0.session_lifetime.as_secs());
+        // The browser forgets the cookie at the maximum age. The server ends an unused session.
+        let max = self.limits(grant.keep).max.unsigned_abs();
+        let cookie = self.0.cookie.header(ctx, &secret, max);
+        let mut sessions = self.0.sessions.lock().await;
+        let mut dropped = Vec::new();
+        while sessions.len() >= MAX_SESSIONS {
+            dropped.extend(sessions.pop_front().filter(|s| s.kept).map(|s| s.token));
+        }
+        if grant.keep || !dropped.is_empty() {
+            let c = self.0.db.connect().await.map_err(|_| unavailable())?;
+            for token in dropped {
+                forget_session(&c, &token).await?;
+            }
+            if grant.keep {
+                let identity = self.0.oidc.as_ref().filter(|_| grant.external);
+                c.execute(
+                    "INSERT INTO administrator_sessions(token_digest,proof_digest,created_at,used_at,external_identity) VALUES(?1,?2,?3,?3,?4)",
+                    params![session.token.clone(), session.proof.clone(), now, identity.map(oidc::Provider::identity)],
+                )
+                .await
+                .map_err(|_| unavailable())?;
+            }
+        }
+        sessions.push_back(session);
         let response = AuthStatus {
             basic: self.0.basic,
             oidc: self.0.oidc.is_some(),
             configured: true,
             authenticated: true,
-            username: Some(name),
-            csrf_token: Some(session.csrf.clone()),
+            username: Some(grant.name),
+            csrf_token: Some(grant.proof),
         };
+        Ok(([(SET_COOKIE, cookie)], Json(response)).into_response())
+    }
+
+    /// End this request's session, or every session. The stored ones go first: one that stayed
+    /// would sign somebody in again after a restart.
+    async fn end(&self, headers: &HeaderMap, everywhere: bool) -> Result<(), Response> {
+        self.identify(headers).await.ok_or_else(denied)?;
+        let supplied = unique_cookie(headers, &self.0.cookie.name).ok_or_else(denied)?;
+        let supplied = sha256_hex(supplied.as_bytes());
         let mut sessions = self.0.sessions.lock().await;
-        while sessions.len() >= MAX_SESSIONS {
-            sessions.pop_front();
+        let ends = |s: &Session| everywhere || s.token == supplied;
+        if everywhere || sessions.iter().any(|s| s.kept && ends(s)) {
+            let c = self.0.db.connect().await.map_err(|_| unavailable())?;
+            if everywhere {
+                c.execute("DELETE FROM administrator_sessions", ())
+                    .await
+                    .map_err(|_| unavailable())?;
+            } else {
+                forget_session(&c, &supplied).await?;
+            }
         }
-        sessions.push_back(session);
-        ([(SET_COOKIE, cookie)], Json(response)).into_response()
+        sessions.retain(|s| !ends(s));
+        Ok(())
     }
     pub(super) fn database(&self) -> &Database {
         &self.0.db
@@ -607,7 +767,7 @@ impl Auth {
     pub(super) async fn key_write(&self, headers: &HeaderMap) -> Result<impl Drop + '_, Response> {
         // Recheck after body extraction and exclude account replacement through the write.
         let guard = self.0.credentials.read().await;
-        self.identify(headers, false).await.ok_or_else(denied)?;
+        self.identify(headers).await.ok_or_else(denied)?;
         Ok(guard)
     }
 
@@ -645,6 +805,57 @@ impl Auth {
             .try_acquire_owned()
             .map_err(|_| limited())
     }
+}
+async fn forget_session(c: &libsql::Connection, token: &str) -> Result<(), Response> {
+    c.execute(
+        "DELETE FROM administrator_sessions WHERE token_digest=?",
+        [token],
+    )
+    .await
+    .map_err(|_| unavailable())?;
+    Ok(())
+}
+fn unix_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
+}
+
+/// The kept sessions that are still valid, oldest first. Those of an external identity that is
+/// no longer configured are ended, because removing it from the environment revokes it.
+async fn kept_sessions(
+    c: &libsql::Connection,
+    identity: Option<String>,
+) -> Result<VecDeque<Session>, libsql::Error> {
+    let now = unix_now();
+    let Limits { idle, max } = KEPT_SESSION;
+    c.execute(
+        "DELETE FROM administrator_sessions WHERE used_at<=?1 OR created_at<=?2 OR (external_identity IS NOT NULL AND external_identity IS NOT ?3)
+         OR NOT EXISTS(SELECT 1 FROM administrator WHERE singleton=1 AND password_hash IS NOT NULL)",
+        params![now - idle, now - max, identity],
+    )
+    .await?;
+    let mut rows = c
+        .query(
+            "SELECT s.token_digest,s.proof_digest,a.username,s.created_at,s.used_at FROM administrator_sessions s JOIN administrator a ON a.singleton=1
+             ORDER BY s.created_at DESC,s.rowid DESC LIMIT ?",
+            [MAX_SESSIONS as i64],
+        )
+        .await?;
+    let mut sessions = VecDeque::new();
+    while let Some(row) = rows.next().await? {
+        let used = row.get(4)?;
+        sessions.push_front(Session {
+            token: row.get(0)?,
+            proof: row.get(1)?,
+            name: row.get(2)?,
+            kept: true,
+            created: row.get(3)?,
+            used,
+            saved: used,
+        });
+    }
+    Ok(sessions)
 }
 /// The effective client, after trusted forwarding. IPv6 clients are grouped by their /64, the
 /// smallest block a single host is usually given.
@@ -820,7 +1031,7 @@ async fn require(
                 );
                 if (backup_write || process_control)
                     && (!request.headers().contains_key(ORIGIN)
-                        || auth.identify(request.headers(), false).await.is_none())
+                        || auth.identify(request.headers()).await.is_none())
                 {
                     return forbidden();
                 }
@@ -832,7 +1043,7 @@ async fn require(
                 if !safe
                     && request.headers().contains_key(ORIGIN)
                     && let Some(reset) = credentials::OperatorKeyReset::for_path(&auth, path)
-                    && auth.identify(request.headers(), false).await.is_some()
+                    && auth.identify(request.headers()).await.is_some()
                 {
                     request.extensions_mut().insert(reset);
                 }
@@ -847,7 +1058,7 @@ async fn require(
     if matches!(path, "/" | "/index.html") || path.starts_with("/assets/") {
         return next.run(request).await;
     }
-    if auth.identify(request.headers(), false).await.is_none() {
+    if auth.identify(request.headers()).await.is_none() {
         return denied();
     }
     if !request.method().is_safe() && !request.headers().contains_key(ORIGIN) {
@@ -864,7 +1075,7 @@ async fn status(
     Extension(proxied): Extension<Forwarded>,
     headers: HeaderMap,
 ) -> Result<Json<AuthStatus>, Response> {
-    if let Some(mut session) = auth.identify(&headers, false).await {
+    if let Some(mut session) = auth.identify(&headers).await {
         session.basic = auth.allows_basic(&ctx, proxied);
         session.oidc = auth.allows_oidc(&ctx);
         return Ok(Json(session));
@@ -984,7 +1195,7 @@ async fn setup(
             eprintln!("event=spent_setup_file_retained");
         }
     }
-    Ok(auth.issue(input.username, &ctx).await)
+    auth.issue(Grant::local(input.username, false), &ctx).await
 }
 #[derive(Clone, Copy)]
 pub(super) struct Forwarded(pub bool);
@@ -995,6 +1206,7 @@ async fn basic(
     State(auth): State<Auth>,
     Extension(ctx): Extension<EffectiveRequestContext>,
     Extension(proxied): Extension<Forwarded>,
+    Query(Keep { keep }): Query<Keep>,
     headers: HeaderMap,
 ) -> Result<Response, Response> {
     if !headers.contains_key(ORIGIN)
@@ -1036,6 +1248,7 @@ async fn basic(
         Json(AuthLogin {
             username: name.into(),
             password: password.into(),
+            keep,
         }),
     )
     .await
@@ -1065,7 +1278,7 @@ async fn login(
     if !valid || name != input.username {
         return Err(denied());
     }
-    Ok(auth.issue(name, &ctx).await)
+    auth.issue(Grant::local(name, input.keep), &ctx).await
 }
 /// How long a change waits for requests that hold the current credentials, such as a restore upload.
 const ACCOUNT_WAIT: Duration = Duration::from_secs(5);
@@ -1083,7 +1296,7 @@ async fn change_account(
     if !headers.contains_key(ORIGIN) || credentials::key_present(&headers) {
         return Err(forbidden());
     }
-    let session = auth.identify(&headers, false).await.ok_or_else(denied)?;
+    let session = auth.identify(&headers).await.ok_or_else(denied)?;
     if input.username.is_none() && input.new_password.is_none() {
         return Err(host_error(
             StatusCode::BAD_REQUEST,
@@ -1140,18 +1353,15 @@ async fn change_account(
             )
         })?;
     // The account may have been reset, or this session ended, while the password was checked.
-    let mut status = auth.identify(&headers, false).await.ok_or_else(denied)?;
+    let mut status = auth.identify(&headers).await.ok_or_else(denied)?;
     let supplied = unique_cookie(&headers, &auth.0.cookie.name).ok_or_else(denied)?;
+    let supplied = sha256_hex(supplied.as_bytes());
     let mut sessions = auth.0.sessions.lock().await;
     // Sign the others out first: a cancelled request must not leave them on a changed password.
     sessions.retain(|s| bool::from(s.token.as_bytes().ct_eq(supplied.as_bytes())));
-    if c.execute(
-        "UPDATE administrator SET username=coalesce(?,username),password_hash=? WHERE singleton=1 AND password_hash=?",
-        params![username.clone(), hash, current],
-    )
-    .await
-    .map_err(|_| unavailable())?
-        != 1
+    if !replace_account(&c, username.as_deref(), &hash, &current, &supplied)
+        .await
+        .map_err(|_| unavailable())?
     {
         return Err(unavailable());
     }
@@ -1172,23 +1382,36 @@ async fn logout(
     Extension(proxied): Extension<Forwarded>,
     Extension(ctx): Extension<EffectiveRequestContext>,
     headers: HeaderMap,
-) -> Response {
+) -> Result<Response, Response> {
+    sign_out(&auth, proxied, &ctx, &headers, false).await
+}
+async fn logout_everywhere(
+    State(auth): State<Auth>,
+    Extension(proxied): Extension<Forwarded>,
+    Extension(ctx): Extension<EffectiveRequestContext>,
+    headers: HeaderMap,
+) -> Result<Response, Response> {
+    sign_out(&auth, proxied, &ctx, &headers, true).await
+}
+async fn sign_out(
+    auth: &Auth,
+    proxied: Forwarded,
+    ctx: &EffectiveRequestContext,
+    headers: &HeaderMap,
+    everywhere: bool,
+) -> Result<Response, Response> {
     if !headers.contains_key(ORIGIN) {
-        return forbidden();
+        return Err(forbidden());
     }
-    if auth.identify(&headers, true).await.is_none() {
-        return denied();
-    }
-    (
-        [(SET_COOKIE, auth.0.cookie.header(&ctx, "", 0))],
-        Json(AuthStatus {
-            basic: auth.allows_basic(&ctx, proxied),
-            oidc: auth.allows_oidc(&ctx),
-            configured: true,
-            authenticated: false,
-            username: None,
-            csrf_token: None,
-        }),
-    )
-        .into_response()
+    auth.end(headers, everywhere).await?;
+    let status = AuthStatus {
+        basic: auth.allows_basic(ctx, proxied),
+        oidc: auth.allows_oidc(ctx),
+        configured: true,
+        authenticated: false,
+        username: None,
+        csrf_token: None,
+    };
+    let cookie = auth.0.cookie.header(ctx, "", 0);
+    Ok(([(SET_COOKIE, cookie)], Json(status)).into_response())
 }

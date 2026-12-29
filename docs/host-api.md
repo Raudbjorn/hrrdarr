@@ -16,7 +16,7 @@ listener can send an allowed Host value.
 HTTP Basic is off by default. Set `HRRDARR_BASIC_LOGIN=true` in the server's
 environment and restart to enable it. Set it to `false` or remove it to disable it.
 On the installed sign-in screen, select **Use HTTP Basic for sign-in** to exchange
-credentials for the usual eight-hour administrator session. Clients can also send
+credentials for the usual administrator session. Clients can also send
 `POST /api/v1/auth/basic` with a matching `Origin` and one HTTP Basic
 `Authorization` header using UTF-8. A username containing a colon requires the form.
 Use direct loopback or a trusted HTTPS proxy. A direct HTTP connection outside
@@ -30,8 +30,23 @@ The identity requirement persists after removing the optional settings.
 
 ### Sessions and sign-in limits
 
-A session lasts eight hours from sign-in, whatever its activity, and ends at logout, on restart,
-or when an administrator reset replaces the account. At most 32 sessions exist; signing in past
+| Session | Ends without requests after | Ends at the latest | On restart |
+| --- | --- | --- | --- |
+| Default | 8 hours | 7 days after sign-in | Ends |
+| **Keep me signed in** | 30 days | 180 days after sign-in | Continues |
+
+Every authenticated request extends a session, including those an open page makes by itself.
+Signing out ends the current session. **Sign out everywhere** under **Settings > General >
+Authentication** (`POST /api/v1/auth/logout-everywhere`) ends all of them. Changing the account ends
+every other session. An administrator reset and a restored backup end all sessions.
+
+*Keep me signed in* is off by default. Password sign-in sends it as `keep` in the JSON body; Basic
+and OpenID Connect take `?keep=true`. For a kept session the database stores digests of the token
+and its proof, never the values. Its last use is stored about once an hour, so after a restart it can end up
+to an hour early. A session from OpenID Connect also ends at a restart after the issuer, client or
+subject is changed or removed.
+
+At most 32 sessions exist; signing in past
 that ends the oldest. The session cookie is `HttpOnly`, `SameSite=Strict`, and `Secure` when the
 effective scheme is HTTPS. At the root it is `hrrdarr_session` with `Path=/`. Under a URL base it
 is limited to that path and named after it, so instances sharing a host never replace each

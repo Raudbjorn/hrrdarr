@@ -291,16 +291,36 @@ struct Session {
 async fn sign_in(server: &Fixture, client: &str, password: &str) -> Result<Session, StatusCode> {
     sign_in_as(server, client, "owner", password).await
 }
+
 async fn sign_in_as(
     server: &Fixture,
     client: &str,
     username: &str,
     password: &str,
 ) -> Result<Session, StatusCode> {
+    sign_in_with(server, client, username, password, false).await
+}
+
+async fn sign_in_for(
+    server: &Fixture,
+    client: &str,
+    password: &str,
+    keep: bool,
+) -> Result<Session, StatusCode> {
+    sign_in_with(server, client, "owner", password, keep).await
+}
+
+async fn sign_in_with(
+    server: &Fixture,
+    client: &str,
+    username: &str,
+    password: &str,
+    keep: bool,
+) -> Result<Session, StatusCode> {
     let response = server
         .post(
             "/api/v1/auth/login",
-            json!({"username":username,"password":password}),
+            json!({"username":username,"password":password,"keep":keep}),
         )
         .header("x-forwarded-for", client)
         .send()
@@ -352,7 +372,7 @@ async fn a_session_ends_when_its_lifetime_does() {
     let (_root, path) = scratch("session-expiry");
     let host = hrrdarr::host::HostConfig::from_values(None, None)
         .unwrap()
-        .with_session_lifetime(std::time::Duration::from_secs(2));
+        .with_session_limits(2, 2);
     let server = Fixture::with_host(&path, host).await;
     server.admin(Some(&path)).await;
     let response = server
@@ -376,6 +396,7 @@ async fn a_session_ends_when_its_lifetime_does() {
             .to_owned(),
     };
     assert_eq!(signed_in(&server, &session).await, StatusCode::OK);
+    // Activity does not carry a session past its maximum age.
     tokio::time::sleep(std::time::Duration::from_millis(2_300)).await;
     assert_eq!(signed_in(&server, &session).await, StatusCode::UNAUTHORIZED);
     let status = value(
@@ -580,4 +601,199 @@ async fn a_signed_in_administrator_changes_the_account() {
         Some(StatusCode::UNAUTHORIZED)
     );
     assert!(sign_in(&server, "192.0.2.53", THIRD).await.is_ok());
+}
+
+/// Requests keep a session alive past its idle limit, until its maximum age (#461).
+#[tokio::test]
+async fn activity_extends_a_session() {
+    let (_root, path) = scratch("session-activity");
+    let host = hrrdarr::host::HostConfig::from_values_with_trusted_networks(
+        None,
+        None,
+        Some("127.0.0.1/32"),
+    )
+    .unwrap()
+    .with_session_limits(3, 60);
+    let server = Fixture::with_host(&path, host).await;
+    server.admin(Some(&path)).await;
+    let used = sign_in(&server, "192.0.2.60", PASSWORD).await.unwrap();
+    let idle = sign_in(&server, "192.0.2.60", PASSWORD).await.unwrap();
+    for _ in 0..5 {
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        assert_eq!(signed_in(&server, &used).await, StatusCode::OK);
+    }
+    assert_eq!(signed_in(&server, &idle).await, StatusCode::UNAUTHORIZED);
+}
+
+/// A kept session survives a restart. Each way of ending sessions ends it for good (#461).
+#[tokio::test]
+async fn kept_sessions_survive_a_restart_until_they_are_ended() {
+    let (_root, path) = scratch("session-kept");
+    let restart = async |server: Fixture| {
+        server.shutdown().await;
+        Fixture::with_host(&path, trusted_loopback()).await
+    };
+    let act = async |server: &Fixture, session: &Session, path: &str, body: serde_json::Value| {
+        let response = server
+            .post(path, body)
+            .header(COOKIE, &session.cookie)
+            .header("x-csrf-token", &session.csrf)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK, "{path}");
+    };
+    let server = Fixture::with_host(&path, trusted_loopback()).await;
+    server.admin(Some(&path)).await;
+    let short = sign_in(&server, "192.0.2.70", PASSWORD).await.unwrap();
+    let mut kept = vec![];
+    for _ in 0..3 {
+        kept.push(
+            sign_in_for(&server, "192.0.2.70", PASSWORD, true)
+                .await
+                .unwrap(),
+        );
+    }
+    // Neither credential is stored.
+    let c = server.db.connect().await.unwrap();
+    let mut rows = c
+        .query(
+            "SELECT token_digest||proof_digest FROM administrator_sessions",
+            (),
+        )
+        .await
+        .unwrap();
+    while let Some(row) = rows.next().await.unwrap() {
+        let stored: String = row.get(0).unwrap();
+        for session in &kept {
+            let (_, token) = session.cookie.split_once('=').unwrap();
+            assert!(!stored.contains(token) && !stored.contains(&session.csrf));
+        }
+    }
+    drop((rows, c));
+
+    let server = restart(server).await;
+    assert_eq!(signed_in(&server, &short).await, StatusCode::UNAUTHORIZED);
+    for session in &kept {
+        assert_eq!(signed_in(&server, session).await, StatusCode::OK);
+    }
+    // The cookie alone still opens nothing.
+    let bare = Session {
+        cookie: kept[0].cookie.clone(),
+        csrf: "0".repeat(64),
+    };
+    assert_eq!(signed_in(&server, &bare).await, StatusCode::UNAUTHORIZED);
+
+    act(&server, &kept[0], "/api/v1/auth/logout", json!({})).await;
+    let server = restart(server).await;
+    assert_eq!(signed_in(&server, &kept[0]).await, StatusCode::UNAUTHORIZED);
+    assert_eq!(signed_in(&server, &kept[1]).await, StatusCode::OK);
+
+    let change = json!({"current_password":PASSWORD,"username":"owner","new_password":"another test password"});
+    act(&server, &kept[1], "/api/v1/auth/account", change).await;
+    let server = restart(server).await;
+    assert_eq!(signed_in(&server, &kept[1]).await, StatusCode::OK);
+    assert_eq!(signed_in(&server, &kept[2]).await, StatusCode::UNAUTHORIZED);
+
+    let elsewhere = sign_in(&server, "192.0.2.71", "another test password")
+        .await
+        .unwrap();
+    act(
+        &server,
+        &elsewhere,
+        "/api/v1/auth/logout-everywhere",
+        json!({}),
+    )
+    .await;
+    let server = restart(server).await;
+    for session in [&kept[1], &elsewhere] {
+        assert_eq!(signed_in(&server, session).await, StatusCode::UNAUTHORIZED);
+    }
+
+    // Too long unused, or too old, or signed in by an external identity that is gone.
+    let mut server = server;
+    for change in [
+        "used_at=used_at-30*86400",
+        "created_at=created_at-180*86400",
+        "external_identity=token_digest",
+    ] {
+        let session = sign_in_for(&server, "192.0.2.72", "another test password", true)
+            .await
+            .unwrap();
+        let c = server.db.connect().await.unwrap();
+        let sql = format!("UPDATE administrator_sessions SET {change}");
+        assert_eq!(c.execute(&sql, ()).await.unwrap(), 1);
+        drop(c);
+        server = restart(server).await;
+        assert_eq!(
+            signed_in(&server, &session).await,
+            StatusCode::UNAUTHORIZED,
+            "{change}"
+        );
+    }
+}
+
+/// A restored backup must not bring back sessions, and neither may a local reset (#461).
+#[tokio::test]
+async fn a_restore_and_a_reset_end_kept_sessions() {
+    let (_root, path) = scratch("session-restore");
+    let server = Fixture::start(&path).await;
+    server.admin(Some(&path)).await;
+    let keep = async |server: &Fixture| {
+        sign_in_for(server, "127.0.0.1", PASSWORD, true)
+            .await
+            .unwrap()
+    };
+    let session = keep(&server).await;
+    let backup = hrrdarr::backup::create_backup(
+        &server.db,
+        hrrdarr::backup::BackupType::Manual,
+        hrrdarr::backup::BackupLimits::command(),
+    )
+    .await
+    .unwrap();
+    let staged = server
+        .post(
+            &format!("/api/v1/system/backups/{}/restore", backup.backup.id),
+            json!({}),
+        )
+        .header(COOKIE, &session.cookie)
+        .header("x-csrf-token", &session.csrf)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(staged.status(), StatusCode::ACCEPTED);
+    server.shutdown().await;
+    assert!(matches!(
+        hrrdarr::backup::apply_pending_restore(&path).await.unwrap(),
+        hrrdarr::backup::RestoreOutcome::Applied { .. }
+    ));
+    let server = Fixture::start(&path).await;
+    assert_eq!(signed_in(&server, &session).await, StatusCode::UNAUTHORIZED);
+
+    let session = keep(&server).await;
+    server.shutdown().await;
+    let issued = std::process::Command::new(env!("CARGO_BIN_EXE_hrrdarr"))
+        .env_clear()
+        .arg("issue-admin-reset")
+        .arg(&path)
+        .output()
+        .unwrap();
+    assert!(issued.status.success());
+    let token = std::fs::read_to_string(path.with_added_extension("reset")).unwrap();
+    let server = Fixture::start(&path).await;
+    assert_eq!(signed_in(&server, &session).await, StatusCode::OK);
+    let reset = server
+        .post(
+            "/api/v1/auth/reset",
+            json!({"setup_token":token.trim(),"username":"owner","password":PASSWORD}),
+        )
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(reset.status(), StatusCode::OK);
+    assert_eq!(signed_in(&server, &session).await, StatusCode::UNAUTHORIZED);
+    server.shutdown().await;
+    let server = Fixture::start(&path).await;
+    assert_eq!(signed_in(&server, &session).await, StatusCode::UNAUTHORIZED);
 }

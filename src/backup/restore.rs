@@ -555,6 +555,26 @@ async fn settle_own_command(
     Ok(changed > 0)
 }
 
+/// Sessions kept in the archive belong to the time it was made, and may have been signed out since.
+async fn end_kept_sessions(path: &Path) -> libsql::Result<bool> {
+    let candidate = libsql::Builder::new_local(path)
+        .flags(libsql::OpenFlags::SQLITE_OPEN_READ_WRITE)
+        .build()
+        .await?;
+    let c = candidate.connect()?;
+    let table = "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='administrator_sessions'";
+    if c.query(table, ()).await?.next().await?.is_none() {
+        return Ok(false);
+    }
+    // Clearing an empty table still rewrites its root page while reporting no changed rows, and
+    // the caller keeps the archive's checksum when nothing changed.
+    let kept = "SELECT 1 FROM administrator_sessions LIMIT 1";
+    if c.query(kept, ()).await?.next().await?.is_none() {
+        return Ok(false);
+    }
+    Ok(c.execute("DELETE FROM administrator_sessions", ()).await? > 0)
+}
+
 /// Validates a candidate fully and publishes it as the pending restore. Live state is unchanged.
 pub(crate) async fn stage(
     db: &Database,
@@ -673,7 +693,10 @@ pub(crate) async fn stage(
                 &settle_manifest,
                 settle_backup.as_ref(),
             ))
-            .map_err(|_| io_failure())?;
+            .map_err(|_| io_failure())?
+            | handle
+                .block_on(end_kept_sessions(&settle))
+                .map_err(|_| io_failure())?;
         if !changed {
             let file = &settle_manifest.files[0];
             return Ok((file.size, file.sha256.clone()));

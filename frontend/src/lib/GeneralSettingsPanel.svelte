@@ -5,7 +5,7 @@
   import {onMount} from 'svelte';
   import {canManageProcess,getHostSettings} from './api';
   import {describeHostResult,type GeneralSettingsState,type HostListView} from './general-settings';
-  const { showKeys = false, account }: { showKeys?: boolean; account?: { username: string; renamed: (username: string) => void } } = $props();
+  const { showKeys = false, account }: { showKeys?: boolean; account?: { username: string; renamed: (username: string) => void; logoutEverywhere: () => void } } = $props();
   let model=$state<GeneralSettingsState|null>(null),loading=$state(false);
   const editable=$derived(model?.kind==='ready' && model.view.supportsPreferences && canManageProcess());
   let alive=true,epoch=0;
@@ -38,7 +38,7 @@
   {:else if model?.kind==='ready'}
     {@const view=model.view}
     <section aria-label="Authentication"><h2>Authentication</h2><p>{view.authentication}</p>
-      {#if account && canManageProcess()}<AccountForm username={account.username} renamed={account.renamed} />{/if}
+      {#if account && canManageProcess()}<AccountForm username={account.username} renamed={account.renamed} logoutEverywhere={account.logoutEverywhere} />{/if}
     </section>
     {#if showKeys && view.supportsKeys}<ApplicationKeys />{/if}
     {#if editable}

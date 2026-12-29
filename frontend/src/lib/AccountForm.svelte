@@ -2,7 +2,7 @@
   import { changeAccount } from './api';
   import { accountChange, accountProblem, accountRefusal } from './account';
 
-  const { username, renamed }: { username: string; renamed: (username: string) => void } = $props();
+  const { username, renamed, logoutEverywhere }: { username: string; renamed: (username: string) => void; logoutEverywhere: () => void } = $props();
   let open = $state(false);
   let name = $state('');
   let current = $state('');
@@ -48,6 +48,7 @@
 <p>Signed in as <strong>{username}</strong>.</p>
 {#if notice}<p role="status">{notice}</p>{/if}
 <button type="button" aria-expanded={open} disabled={busy} onclick={toggle}>{open ? 'Cancel' : 'Change username or password'}</button>
+<button type="button" disabled={busy} onclick={logoutEverywhere}>Sign out everywhere</button>
 {#if open}
   <form onsubmit={submit} aria-label="Change username or password" aria-busy={busy}>
     <label>Username<input required autocomplete="username" autocapitalize="none" spellcheck={false} disabled={busy} bind:value={name} /></label>
