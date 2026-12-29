@@ -335,6 +335,50 @@ impl MixedClient {
     }
 }
 
+/// Remove a title from the library, and keep its files.
+async fn remove_title(app: &MixedClient, path: &str) {
+    let (base, library) = serve(hrrdarr::library::router(app.db.clone())).await;
+    let removed = reqwest::Client::builder()
+        .no_proxy()
+        .build()
+        .unwrap()
+        .delete(format!("{base}{path}"))
+        .header("content-type", "application/json")
+        .body(json!({"delete_files":false}).to_string())
+        .send()
+        .await
+        .unwrap();
+    let code = removed.status().as_u16();
+    assert_eq!(code, 204, "{path}: {}", removed.text().await.unwrap());
+    library.stop().await;
+}
+
+/// #383: a download may finish after its title was removed. It says so, and nothing is imported.
+#[tokio::test]
+async fn a_download_of_a_removed_title_is_blocked_with_that_reason() {
+    let app = mixed_client(false).await;
+    let worker = app.worker().await;
+    let receipts = app.grab_both(&worker).await;
+    remove_title(&app, "/api/v1/tv/series/1").await;
+    remove_title(&app, "/api/v1/movies/1").await;
+    for (i, receipt) in receipts.iter().enumerate() {
+        app.refresh(&worker, i).await;
+        let path = format!("/api/v1/download-processing/{receipt}");
+        for _ in 0..64 {
+            if app.get(&path).await["status"] == "blocked" {
+                break;
+            }
+            worker.step().await.unwrap();
+        }
+        let row = app.get(&path).await;
+        assert_eq!(row["error_code"], "target_changed", "{row}");
+        // The first one is the internal marker of an attempt, which the UI does not show.
+        let reasons = json!(["hc021_unresolved_attempt", "title_removed"]);
+        assert_eq!(row["reasons"], reasons, "{row}");
+        assert!(app.sources[i].join(NAMES[i]).is_file());
+    }
+}
+
 #[tokio::test]
 async fn imported_categories_follow_committed_mixed_receipts_once_across_reopen() {
     let app = mixed_client(true).await;

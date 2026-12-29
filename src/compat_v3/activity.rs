@@ -575,9 +575,10 @@ async fn blocked(State(app): State<Application>, path: MatchedPath, query: Filte
 }
 
 // Resolve only observed, hash-claimed receipts on the same client revision.
-// Keep one row per episode for TV packs and one row per movie for films.
+// Keep one row per episode for TV packs and one row per movie for films. A download whose title was
+// removed names no title, like one that was not started here.
 const QUEUE_SQL:&str="
- SELECT p.id,p.implementation,p.name,j.value,r.movie_id,e.series_id,e.episode_id,
+ SELECT p.id,p.implementation,p.name,j.value,(SELECT m.id FROM movies m WHERE m.id=r.movie_id),e.series_id,e.episode_id,
         EXISTS(SELECT 1 FROM download_failures f WHERE f.candidate_id=r.id),
         s.observed_at,r.title,r.created_at,i.name,d.status,d.error_code,x.season,
         CASE WHEN s.media_type='tv' THEN x.episode_file_id IS NOT NULL
@@ -589,7 +590,7 @@ const QUEUE_SQL:&str="
  LEFT JOIN tracked_downloads r ON r.client_id=s.provider_id AND r.tracking_revision=s.provider_revision
      AND r.media_type=s.media_type AND r.status='observed' AND r.observed_hash=json_extract(j.value,'$.hash')
      AND EXISTS(SELECT 1 FROM rss_hash_claims h WHERE h.candidate_id=r.id AND h.client_id=r.client_id)
- LEFT JOIN rss_candidate_episodes e ON e.candidate_id=r.id
+ LEFT JOIN rss_candidate_episodes e ON e.candidate_id=r.id AND EXISTS(SELECT 1 FROM episodes WHERE id=e.episode_id)
  LEFT JOIN episodes x ON x.id=e.episode_id
  LEFT JOIN providers i ON i.id=r.indexer_id
  LEFT JOIN download_processing d ON d.candidate_id=r.id

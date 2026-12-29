@@ -959,7 +959,8 @@ fn stem_of(relative: &str) -> Option<&str> {
 async fn clear_episode_file(c: &Connection, file_id: i64) -> Result<bool> {
     // A pending/recovered replacement owns this record even when the old path is absent.
     if c.query(
-        "SELECT 1 FROM rss_candidate_imports WHERE old_episode_file_id=? LIMIT 1",
+        "SELECT 1 FROM rss_candidate_imports WHERE old_episode_file_id=?1
+         UNION ALL SELECT 1 FROM scan_import_replacements WHERE old_episode_file_id=?1 LIMIT 1",
         [file_id],
     )
     .await?

@@ -1363,6 +1363,14 @@ async fn arm(db: &Database, opid: &str) -> Result<Record> {
         let tx = c
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .await?;
+        // The checks above ran before the lock. Removing the title counts previews as idle.
+        let own = owned::ownership(&tx, &rec.target).await?;
+        if own.0 != plan.owner_id || own.1 != plan.root {
+            return Err(Error::conflict(
+                "target_changed",
+                "Library path changed since preview",
+            ));
+        }
         if rescan_active(&tx, &rec.target).await? {
             tx.rollback().await?;
             return Err(Error::conflict(

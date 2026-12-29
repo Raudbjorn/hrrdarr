@@ -956,6 +956,35 @@ async fn default_flow(search: bool) {
             .unwrap(),
         2
     );
+    // Every title above has a grab, a receipt and a completed import. Those records used to pin it
+    // to the library forever (#383); they now stay behind and the title goes.
+    phase("remove_used_titles");
+    for title in ["/api/v1/tv/series/1", "/api/v1/movies/1"] {
+        let (code, removed) = request(&base, "DELETE", title, json!({"delete_files":false})).await;
+        assert_eq!(code, 204, "{title}: {removed}");
+        assert_eq!(request(&base, "GET", title, Value::Null).await.0, 404);
+    }
+    let (code, retained) = request(&base, "GET", "/api/v1/history", Value::Null).await;
+    assert_eq!(code, 200, "{retained}");
+    assert_eq!(retained, history);
+    let (code, receipts) = request(&base, "GET", "/api/v1/download-processing", Value::Null).await;
+    assert_eq!(code, 200, "{receipts}");
+    assert_eq!(receipts["total"], 2);
+    for (i, source) in current.iter().enumerate() {
+        assert!(
+            std::path::Path::new(source["path"].as_str().unwrap()).exists(),
+            "kept file {i} must stay on disk"
+        );
+    }
+    assert!(
+        c.query("PRAGMA foreign_key_check", ())
+            .await
+            .unwrap()
+            .next()
+            .await
+            .unwrap()
+            .is_none()
+    );
     phase("final_shutdown");
     tokio::time::timeout(TEARDOWN_BUDGET, async {
         restarted.shutdown().await;

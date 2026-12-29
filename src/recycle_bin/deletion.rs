@@ -326,15 +326,15 @@ async fn scalar(c: &Connection, sql: &str, values: impl libsql::params::IntoPara
         .ok_or_else(internal)?
         .get::<i64>(0)?)
 }
-/// Files claimed by any import or scan journal are retained: their RESTRICT references are the
-/// recovery authority for replacements and cannot be removed by an unrelated deletion.
+/// Files that an unfinished import or scan may still replace. Its journal is the recovery
+/// authority, so an unrelated deletion must not take the file away. A settled one only records it.
 async fn referenced(c: &Connection, t: Tables, file_id: i64) -> Result<bool> {
     let sql = match t.media {
         MediaDomain::Tv => {
-            "SELECT EXISTS(SELECT 1 FROM rss_candidate_imports WHERE old_episode_file_id=?1) OR EXISTS(SELECT 1 FROM scan_import_replacements WHERE old_episode_file_id=?1) OR EXISTS(SELECT 1 FROM downloaded_scan_child_episodes WHERE expected_old_episode_file_id=?1)"
+            "SELECT EXISTS(SELECT 1 FROM rss_candidate_imports r JOIN import_journal j ON j.operation_id=r.operation_id WHERE r.old_episode_file_id=?1 AND j.phase!='complete') OR EXISTS(SELECT 1 FROM scan_import_replacements r JOIN import_journal j ON j.operation_id=r.operation_id WHERE r.old_episode_file_id=?1 AND j.phase!='complete') OR EXISTS(SELECT 1 FROM downloaded_scan_child_episodes m JOIN downloaded_scan_reserved_children r ON r.id=m.child_id WHERE m.expected_old_episode_file_id=?1)"
         }
         MediaDomain::Movies => {
-            "SELECT EXISTS(SELECT 1 FROM rss_candidate_imports WHERE old_movie_file_id=?1) OR EXISTS(SELECT 1 FROM scan_import_replacements WHERE old_movie_file_id=?1) OR EXISTS(SELECT 1 FROM downloaded_scan_children WHERE expected_old_movie_file_id=?1)"
+            "SELECT EXISTS(SELECT 1 FROM rss_candidate_imports r JOIN import_journal j ON j.operation_id=r.operation_id WHERE r.old_movie_file_id=?1 AND j.phase!='complete') OR EXISTS(SELECT 1 FROM scan_import_replacements r JOIN import_journal j ON j.operation_id=r.operation_id WHERE r.old_movie_file_id=?1 AND j.phase!='complete') OR EXISTS(SELECT 1 FROM downloaded_scan_children m JOIN downloaded_scan_reserved_children r ON r.id=m.id WHERE m.expected_old_movie_file_id=?1)"
         }
     };
     Ok(scalar(c, sql, [file_id]).await? == 1)
