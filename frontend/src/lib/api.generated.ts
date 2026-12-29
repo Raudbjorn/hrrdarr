@@ -711,11 +711,9 @@ export type HealthTransitions = { oldest_retained_sequence: number | null, lates
 
 export type HistoricalFile = { media_type: MediaDomain, id: number, };
 
-export type HistoryEvent = { "origin": "native_import" } & NativeHistoryEvent | { "origin": "source_snapshot" } & SourceHistoryEvent | { "origin": "native_deletion" } & NativeDeletionEvent | { "origin": "native_grab" } & NativeReceiptEvent | { "origin": "native_failure" } & NativeReceiptEvent;
-
 export type HistoryEventType = "file_imported";
 
-export type HistoryOrigin = "native_import" | "native_deletion" | "source_snapshot";
+export type HistoryOrigin = "native_import" | "native_deletion" | "native_grab" | "native_failure" | "native_blocked" | "source_snapshot";
 
 export type HistoryQuery = { media_type?: MediaDomain, episode_id?: number, movie_id?: number, series_id?: number, season?: number, from?: string, to?: string, origin?: HistoryOrigin, source_event?: SourceHistoryEventType, quality_id?: number, language_id?: number, oldest_first?: boolean, limit?: number, offset?: number, };
 
@@ -1344,11 +1342,23 @@ export type MultiEpisodeExampleStatus = "rendered" | "preserved" | "needs_policy
 
 export type MultiEpisodeNamingExample = { field: string, contiguous: boolean, episodes: Array<number>, status: MultiEpisodeExampleStatus, filename: string | null, reason: string | null, };
 
+export type NamedHistoryEvent = {
+/**
+ * Null when the target is no longer in the library.
+ */
+target_name: TargetName | null, } & ({ "origin": "native_import" } & NativeHistoryEvent | { "origin": "source_snapshot" } & SourceHistoryEvent | { "origin": "native_deletion" } & NativeDeletionEvent | { "origin": "native_grab" } & NativeReceiptEvent | { "origin": "native_failure" } & NativeReceiptEvent | { "origin": "native_blocked" } & NativeBlockedEvent);
+
 export type NamingErrorDetail = { code: string, message: string, };
 
 export type NamingErrorEnvelope = { error: NamingErrorDetail, };
 
 export type NamingFormatProblem = { field: string, message: string, };
+
+export type NativeBlockedEvent = { blocked_at: string, error_code: string, reasons: Array<string>, receipt_id: string, client_id: string, client_revision: number, target: MediaTarget, hash: string, title: string, command_id: string | null, policy_revision: number | null, observed_at: string, failed_at: string | null,
+/**
+ * Null once the indexer or client has been deleted.
+ */
+indexer: string | null, client: string | null, };
 
 export type NativeDeletionEvent = { id: string, deletion_id: string, event_type: DeletionEventType, reason: DeletionReason, target: MediaTarget, file: HistoricalFile, path: string, recycle_path: string | null, deleted_at: string, };
 
@@ -1358,7 +1368,11 @@ export type NativeHistoryEvent = { id: string, event_type: HistoryEventType, tar
  */
 sha256: string | null, imported_at: string, };
 
-export type NativeReceiptEvent = { receipt_id: string, client_id: string, client_revision: number, target: MediaTarget, hash: string, title: string, command_id: string | null, policy_revision: number | null, observed_at: string, failed_at: string | null, };
+export type NativeReceiptEvent = { receipt_id: string, client_id: string, client_revision: number, target: MediaTarget, hash: string, title: string, command_id: string | null, policy_revision: number | null, observed_at: string, failed_at: string | null,
+/**
+ * Null once the indexer or client has been deleted.
+ */
+indexer: string | null, client: string | null, };
 
 export type Notification = { id: string, name: string, implementation: string, enabled: boolean, revision: number, settings: { [key in string]: NotificationSettingValue },
 /**

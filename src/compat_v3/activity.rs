@@ -483,6 +483,8 @@ async fn events(State(app): State<Application>, path: MatchedPath, query: Filter
                 &e.target,
                 json!({"date":e.observed_at,"eventType":"grabbed","sourceTitle":e.title,"downloadId":e.hash,"data":{}}),
             ),
+            // Never read for V3, which has no event type for it.
+            HistoryEvent::NativeBlocked(_) => continue,
             HistoryEvent::NativeFailure(e) => {
                 let failed = e.failed_at.as_deref().ok_or_else(unavailable)?;
                 let seconds = chrono::DateTime::parse_from_rfc3339(failed)

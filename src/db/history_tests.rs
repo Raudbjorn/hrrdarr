@@ -200,7 +200,7 @@ async fn mixed_history_page_uses_covering_candidate_indices() -> Result<(), Erro
             .query(
                 &format!(
                     "EXPLAIN QUERY PLAN {}",
-                    crate::history::page_sql(predicate, false, None)
+                    crate::history::page_sql(predicate, crate::history::Receipts::None, None)
                 ),
                 params![100, 100, 100, 0],
             )
@@ -243,7 +243,7 @@ async fn receipt_history_page_seeks_claim_ownership_by_candidate() -> Result<(),
         .query(
             &format!(
                 "EXPLAIN QUERY PLAN {}",
-                crate::history::page_sql("", true, None)
+                crate::history::page_sql("", crate::history::Receipts::Settled, None)
             ),
             params![100, 100, 100, 100, 100, 100, 100, 0],
         )

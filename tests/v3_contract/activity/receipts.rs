@@ -52,6 +52,7 @@ async fn failed_history_requires_a_current_owned_receipt() {
     let (base, _server) = serve(
         axum::Router::new()
             .merge(hrrdarr::calendar::router(app.db.clone()))
+            .merge(hrrdarr::history::router(app.db.clone()))
             .nest("/sonarr", v3::router(app.db.clone(), MediaDomain::Tv))
             .nest("/radarr", v3::router(app.db.clone(), MediaDomain::Movies)),
     )
@@ -145,6 +146,29 @@ async fn failed_history_requires_a_current_owned_receipt() {
                 .iter()
                 .any(|e| e["eventType"] == "downloadFailed")
         );
+        // The native feed shows the same receipt, newest first.
+        let native = format!("/api/v1/history?media_type={media}");
+        let (code, v) = request(&base, "GET", &native, Value::Null).await;
+        assert_eq!(code, 200, "{v}");
+        assert_eq!(v["total"], 2, "{v}");
+        for origin in ["native_failure", "native_grab"] {
+            let (_, one) = request(
+                &base,
+                "GET",
+                &format!("{native}&origin={origin}"),
+                Value::Null,
+            )
+            .await;
+            assert_eq!(one["total"], 1, "{one}");
+            assert_eq!(one["items"][0]["origin"], origin);
+            assert_eq!(one["items"][0]["hash"], hash);
+            assert_eq!(one["items"][0]["client"], app.sab["name"]);
+            assert_eq!(one["items"][0]["indexer"], app.indexer["name"]);
+            assert_eq!(
+                one["items"][0]["failed_at"].is_string(),
+                origin == "native_failure"
+            );
+        }
     }
     db.execute(
         "DELETE FROM download_refresh_snapshots WHERE media_type='tv'",
@@ -625,7 +649,7 @@ async fn unfiltered_history_exposes_native_grabs_and_failures() {
         .await;
         assert_eq!(code, 200);
         assert_eq!(foreign["totalRecords"], 0);
-        // The native feed keeps its three-origin contract: receipts are V3-only.
+        // Reasoning: the native feed left grabs and failures out until #330. It now lists both.
         let (code, native) = request(
             &app.base,
             "GET",
@@ -634,7 +658,7 @@ async fn unfiltered_history_exposes_native_grabs_and_failures() {
         )
         .await;
         assert_eq!(code, 200, "{native}");
-        assert_eq!(native["total"], 0);
+        assert_eq!(native["total"], 2);
         // One-based paging walks the merged feed without gaps or repeats.
         let mut paged = Vec::new();
         for page in 1..=2 {

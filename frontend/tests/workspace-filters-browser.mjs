@@ -10,9 +10,11 @@ try {
   page.on('pageerror',error=>errors.push(error.message));
   const id='11111111-1111-4111-8111-111111111111';
   const list=items=>({items,offset:0,total:items.length,limit:50});
-  const history=[1,2].map(n=>({origin:'source_snapshot',id:{application:'sonarr',fingerprint:'f'.repeat(64),source_id:n},
+  const harbor={id:4,media_type:'tv',title:'Harbor',year:2020,statistics:{file_count:0}};
+  const history=Array.from({length:30},(_,i)=>i+1).map(n=>({origin:'source_snapshot',id:{application:'sonarr',fingerprint:'f'.repeat(64),source_id:n},
     event_type:n===1?'file_renamed':'grabbed',source_event_type:n===1?6:1,target:{media_type:'episode',id:n},
-    occurred_at:'2026-01-02T03:04:05Z',source_title:null,download_id:null,quality:{quality_id:n,revision:null},languages:[n]}));
+    occurred_at:'2026-01-02T03:04:05Z',source_title:null,download_id:null,quality:{quality_id:n,revision:null},languages:[n],
+    target_name:n===3?null:{title:'Harbor',year:null,episodes:[{season:1,number:n,title:null}]}}));
   await page.route('**/api/**',route=>{
     const request=route.request();
 
@@ -49,6 +51,12 @@ try {
         (!query.has('source_event')||row.event_type===query.get('source_event')));
       return fulfill(paginate(rows));
     }
+    if(path.endsWith('/quality-definitions'))return fulfill([{id:1,media_type:domain,quality:{id:2,name:'DVD'},title:'DVD',weight:1,group_name:null,min_size:null,max_size:null,preferred_size:null}]);
+    if(path.endsWith('/languages'))return fulfill([{value:1,label:'English'}]);
+    if(path.endsWith('/episodes'))return fulfill(list([{id:9,series_id:4,season:1,number:2,title:'Storm'}]));
+    if(path.endsWith('/tv/series')&&query.has('ids'))return fulfill(list([{id:4,seasons:[{number:1},{number:0}]}]));
+    if(path.endsWith('/tv/series/4'))return fulfill(harbor);
+    if(path.endsWith('/tv/series')&&query.get('q')==='harb')return fulfill(list([harbor]));
     if(path.endsWith('/providers'))return fulfill(list(query.has('enabled_clients')?[{id,name:'Client',revision:1,settings:{tv:{},movies:{}}}]:[]));
     if(path.endsWith('/queue')){
       const media_type=query.get('media_type');
@@ -116,14 +124,14 @@ try {
   await narrow();
 
   await page.goto(origin+'/#/activity/history');
-  await page.getByLabel('Recorded quality contains').fill('ID 2');
+  await page.getByLabel('Recorded quality contains').fill('ID 7');
   assert.equal(await page.getByRole('heading',{name:'History',exact:true}).count(),1);
-  await page.getByText('1 of 2 events on this page match.').waitFor();
+  await page.getByText('1 of 30 events on this page match.').waitFor();
   await page.getByLabel('Recorded languages contain').fill('ID 1');
-  await page.getByText('0 of 2 events on this page match.').waitFor();
+  await page.getByText('0 of 30 events on this page match.').waitFor();
   await button('Clear page filters').click();
   await page.getByRole('combobox',{name:'Event type'}).selectOption({index:1});
-  await page.getByText('1 of 2 events on this page match.').waitFor();
+  await page.getByText('1 of 30 events on this page match.').waitFor();
   await narrow();
 
   await page.goto(origin+'/#/activity/queue');
@@ -151,29 +159,47 @@ try {
   assert.equal(reopened.q,'tv download');
   await narrow();
   await page.goBack();
-  await page.getByText('1 of 2 events on this page match.').waitFor();
+  await page.getByText('1 of 30 events on this page match.').waitFor();
   assert.equal(new URL(page.url()).hash,'#/activity/history');
-  await page.getByLabel('History order').selectOption('oldest');
-  await page.getByLabel('Event origin').selectOption('source_snapshot');
-  await page.getByLabel(/^Limit /).fill('1');
+  await page.getByRole('heading',{name:'File renamed: Harbor · S01E01 (TV)'}).waitFor();
+  const filters=page.getByRole('form',{name:'History filters'});
+  await filters.getByLabel('Library').selectOption('tv');
+  await filters.getByLabel('Event',{exact:true}).selectOption('source_snapshot');
+  await filters.getByLabel('Order',{exact:true}).selectOption('oldest');
+  await filters.getByLabel('Events per page').selectOption('25');
   await page.getByText('Saved History filters',{exact:true}).press('Enter');
   await page.getByLabel('History filter name',{exact:true}).fill('Oldest snapshots');
   await button('Save filters').click();
   await button('Apply filters').click();
-  await page.getByText('Showing 1–1 of 2',{exact:true}).waitFor();
+  await page.getByText('Showing 1–25 of 30',{exact:true}).waitFor();
   await button('Next page').click();
-  await page.getByText('Showing 2–2 of 2',{exact:true}).waitFor();
+  await page.getByText('Showing 26–30 of 30',{exact:true}).waitFor();
   await page.reload();
+  await filters.getByLabel('Library').selectOption('tv');
   await page.getByText('Saved History filters',{exact:true}).press('Enter');
   await button('Apply saved filters').click();
-  await page.getByText('Showing 1–1 of 2',{exact:true}).waitFor();
+  await page.getByText('Showing 1–25 of 30',{exact:true}).waitFor();
   const saved=queries.filter(q=>q.path.endsWith('/history')).at(-1);
   assert.equal(saved.offset,'0');
   assert.equal(saved.oldest_first,'true');
   assert.equal(saved.origin,'source_snapshot');
-  await page.getByLabel('Snapshot quality ID').fill('2');
+  await filters.getByLabel('Recorded quality').selectOption({label:'DVD'});
   await button('Apply filters').click();
   await page.getByText('Showing 1–1 of 1',{exact:true}).waitFor();
+  await button('Reset').click();
+  await page.getByText('Showing 1–30 of 30',{exact:true}).waitFor();
+  await filters.getByLabel('Title').fill('harb');
+  await filters.getByRole('button',{name:'Harbor (2020) · TV'}).click();
+  await filters.getByLabel('Season').selectOption({label:'Season 1'});
+  await filters.getByLabel('Episode').selectOption('9');
+  await filters.getByLabel('From').fill('2026-01-02');
+  await filters.getByLabel('To',{exact:true}).fill('2026-01-02');
+  await button('Apply filters').click();
+  await page.waitForResponse(response=>response.url().includes('episode_id=9'));
+  const picked=queries.filter(q=>q.path.endsWith('/history')).at(-1);
+  assert.equal(picked.series_id,'4');
+  assert.equal(picked.season,'1');
+  assert.equal(Date.parse(picked.to)-Date.parse(picked.from),86400000,'both days are included');
   await narrow();
   await page.setViewportSize({width:1440,height:900});
   await narrow();

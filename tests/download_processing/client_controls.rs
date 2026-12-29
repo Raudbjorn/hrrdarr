@@ -281,7 +281,7 @@ impl MixedClient {
         operations: &[Value; 2],
         actions: [&str; 2],
     ) {
-        let history = self.get("/api/v1/history").await;
+        let history = self.get("/api/v1/history?origin=native_import").await;
         assert_eq!(history["total"], 2);
         let c = self.db.connect().await.unwrap();
         for (i, media) in MEDIA.into_iter().enumerate() {

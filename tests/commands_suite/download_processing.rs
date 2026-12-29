@@ -646,6 +646,30 @@ async fn real_add_rss_owned_completed_downloads_import_both_domains_once() {
         };
         assert_eq!(item["association_name"], name);
         assert_eq!(exhausted["target_name"], name);
+        let url = format!("/api/v1/history?media_type={media}");
+        let (code, history) = request(&base, "GET", &url, Value::Null).await;
+        assert_eq!(code, 200, "{history}");
+        assert_eq!(history["total"], 2, "{history}");
+        for (event, origin) in [(0, "native_blocked"), (1, "native_grab")] {
+            let event = &history["items"][event];
+            assert_eq!(event["origin"], origin, "{history}");
+            assert_eq!(event["receipt_id"], receipts[i]);
+            assert_eq!(event["client"], download["name"]);
+            assert!(event["indexer"].is_string());
+            assert_eq!(event["target_name"], name);
+        }
+        assert_eq!(history["items"][0]["error_code"], "download_unavailable");
+        for (origin, total) in [
+            ("native_blocked", 1),
+            ("native_grab", 1),
+            ("native_failure", 0),
+            ("native_import", 0),
+        ] {
+            let url = format!("/api/v1/history?media_type={media}&origin={origin}");
+            let (_, page) = request(&base, "GET", &url, Value::Null).await;
+            assert_eq!(page["total"], total, "{origin}: {page}");
+            assert_eq!(page["items"].as_array().unwrap().len(), total);
+        }
         let (_, refreshes) = request(&base, "GET", "/api/v1/commands", Value::Null).await;
         assert_eq!(refreshes["items"][0]["provider_name"], download["name"]);
         assert_eq!(exhausted["preflight_attempts"], 3);
@@ -709,7 +733,13 @@ async fn real_add_rss_owned_completed_downloads_import_both_domains_once() {
         assert_eq!(code, 202, "{replay}");
         assert_eq!(replay[0]["operation_id"], operations[i]);
     }
-    let (code, history) = request(&base, "GET", "/api/v1/history", Value::Null).await;
+    let (code, history) = request(
+        &base,
+        "GET",
+        "/api/v1/history?origin=native_import",
+        Value::Null,
+    )
+    .await;
     assert_eq!(code, 200);
     assert_eq!(
         history["total"], 2,
@@ -877,7 +907,13 @@ async fn real_add_rss_owned_completed_downloads_import_both_domains_once() {
         4,
         "restart cannot resubmit an owned release"
     );
-    let (_, history) = request(&base, "GET", "/api/v1/history", Value::Null).await;
+    let (_, history) = request(
+        &base,
+        "GET",
+        "/api/v1/history?origin=native_import",
+        Value::Null,
+    )
+    .await;
     assert_eq!(
         history["total"], 2,
         "failed replacements have no committed history"
@@ -1080,7 +1116,13 @@ async fn real_add_rss_owned_completed_downloads_import_both_domains_once() {
             "completed replacement retains exact original bytes in its owned recovery artifact"
         );
     }
-    let (_, history) = request(&base, "GET", "/api/v1/history", Value::Null).await;
+    let (_, history) = request(
+        &base,
+        "GET",
+        "/api/v1/history?origin=native_import",
+        Value::Null,
+    )
+    .await;
     assert_eq!(history["total"], 4);
     assert_eq!(state.adds.lock().unwrap().len(), 4);
     runtime.shutdown().await;
@@ -1433,7 +1475,13 @@ async fn same_basename_http() {
         let b = std::fs::metadata(&paths[i].1).unwrap();
         assert_eq!((a.dev(), a.ino()) == (b.dev(), b.ino()), i == 1);
     }
-    let (code, v) = request(&base, "GET", "/api/v1/history", Value::Null).await;
+    let (code, v) = request(
+        &base,
+        "GET",
+        "/api/v1/history?origin=native_import",
+        Value::Null,
+    )
+    .await;
     assert_eq!(code, 200);
     assert_eq!(
         v["total"], 4,

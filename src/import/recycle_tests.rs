@@ -320,7 +320,8 @@ async fn recycled_upgrade_both_domains() {
         let page: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         server.abort();
         let _ = server.await;
-        assert_eq!(page["total"], 2, "{page}");
+        // The grab, its import and the retired original.
+        assert_eq!(page["total"], 3, "{page}");
         let event = page["items"]
             .as_array()
             .unwrap()

@@ -210,7 +210,7 @@ pub fn render() -> String {
         crate::blocklist::BlocklistRemoval,
         crate::api::ApiPage<crate::blocklist::BlocklistEntry>,
         crate::history::HistoryQuery,
-        crate::api::ApiPage<crate::history::HistoryEvent>,
+        crate::api::ApiPage<crate::history::NamedHistoryEvent>,
         crate::commands::metadata::MetadataRefreshSchedule,
         crate::commands::scene_refresh::SceneRefreshSchedule,
         crate::commands::scene_refresh::SceneRefreshUpdate,
