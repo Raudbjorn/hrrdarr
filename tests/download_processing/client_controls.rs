@@ -544,7 +544,7 @@ async fn unfinished_torrents_can_be_marked_failed_blocked_and_replaced() {
 }
 
 #[tokio::test]
-async fn removal_requires_fresh_owned_snapshot_and_preserves_library_bytes() {
+async fn removal_requires_an_owned_unused_snapshot_and_preserves_library_bytes() {
     let app = mixed_client(false).await;
     let worker = app.worker().await;
     let receipts = app.grab_both(&worker).await;
@@ -554,7 +554,7 @@ async fn removal_requires_fresh_owned_snapshot_and_preserves_library_bytes() {
     let mut stale = app.queue(0).await;
     let fresh = [app.refresh(&worker, 0).await, app.refresh(&worker, 1).await];
     assert_ne!(stale["command_id"], fresh[0]["command_id"]);
-    app.refuse(&receipts[0], &stale).await;
+    let older = stale.clone();
     app.refuse(&receipts[1], &fresh[0]).await;
     app.refuse(&receipts[0], &fresh[1]).await;
     stale["command_id"] = fresh[1]["command_id"].clone();
@@ -570,7 +570,10 @@ async fn removal_requires_fresh_owned_snapshot_and_preserves_library_bytes() {
         assert_eq!(entry["receipt_id"], receipts[i]);
         let authorized = entry["client_actions"].as_array().unwrap();
         assert!(authorized.iter().any(|v| v == action), "{entry}");
-        let (code, result) = app.control(&receipts[i], &fresh[i], action).await;
+        // A refresh between the listing and the click must not lose the click (#381). The refusal
+        // that stood here before is only right when the job itself changed.
+        let seen = if i == 0 { &older } else { &fresh[i] };
+        let (code, result) = app.control(&receipts[i], seen, action).await;
         assert_eq!(code, 200, "{result}");
         assert_eq!(result, json!({"action":action,"status":"pending"}));
         assert_eq!(app.state.controls.lock().unwrap().len(), i);
@@ -587,6 +590,7 @@ async fn removal_requires_fresh_owned_snapshot_and_preserves_library_bytes() {
         assert_eq!(entry["client_actions"], json!([]));
         // In particular, a consumed keep-files command cannot be upgraded to delete.
         app.refuse(&receipts[i], &fresh[i]).await;
+        app.refuse(&receipts[i], seen).await;
     }
     let app = app.reopen(worker).await;
     let worker = app.worker().await;

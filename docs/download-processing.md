@@ -89,6 +89,8 @@ Removing a job before its import gives up that download:
 - **Search for another release** starts one background search with the same indexer and client. It is skipped when the title is not monitored or not available, or when the indexer changed.
 - History shows it with the failed downloads.
 
+An action works on the newest listing of the client. If a refresh arrives while you confirm, the action still goes out when the job is there and still allows it. Otherwise nothing is sent, and the row says so until you dismiss it.
+
 These effects apply once the client confirms the removal. If its answer is lost, they apply when the next refresh no longer lists the job. The API is `POST /api/v1/queue/{receipt}/control` with `action` and the optional `blocklist` and `search`.
 
 ### Jobs deleted in the client

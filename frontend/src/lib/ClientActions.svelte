@@ -20,13 +20,15 @@
   import { targetLabel } from './target-label';
   import { confirmation } from './confirmation';
 
-  let { snapshot, item, client, disabled, attempt, oncontrol }: {
+  let { snapshot, item, client, disabled, attempt, oncontrol, refused, ondismiss }: {
     snapshot: QueueSnapshot;
     item: QueueObservation;
     client: string;
     disabled: boolean;
     attempt: Result<ClientControlResult> | null | undefined;
     oncontrol: (receipt: string, input: ClientControlInput) => void;
+    refused: string | undefined;
+    ondismiss: () => void;
   } = $props();
 
   const owned = $derived(item.receipt_id && item.download.domain === snapshot.target.media_type &&
@@ -68,10 +70,11 @@
 {:else if attempt === null}
   <span role="status">Sending client request…</span>
 {:else}
-  {#if attempt && !attempt.ok}
-    <span role="alert">{attempt.error}
-      {#if !attempt.status || attempt.status >= 500}The request may have taken effect. Check the client before acting again.{/if}
-    </span>
+  {#if refused}
+    <span role="alert">{refused} <button type="button" onclick={ondismiss}>Dismiss</button></span>
+  {:else if attempt && !attempt.ok && (!attempt.status || attempt.status >= 500)}
+    <!-- The client may have acted. A refusal is shown above until it is dismissed. -->
+    <span role="alert">{attempt.error} The request may have taken effect. Check the client before acting again.</span>
   {/if}
   {#if last}
     <span role={last.status === 'unknown' || last.status === 'rejected' ? 'alert' : 'status'}>

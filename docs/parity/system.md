@@ -376,6 +376,7 @@ This package covers 14 V3 reads per application plus `GET /api` and `GET /ping` 
 - Auto tagging uses the upstream condition names and field shapes in both directions, and has the upstream tag condition ([#418][i418]). [The translation](../../src/compat_v3/auto_tags.rs) sends several native values as an array and native-only conditions under the same naming pattern. A tag that a condition tests cannot be deleted. [Hand-written upstream bodies](../../tests/v3_contract/catalog/preferences.rs) are saved and read in both applications.
 - The [blocklist](../blocklist.md) lists downloads that failed here next to imported records, over the native and V3 APIs, and removing one lets searches take the release again ([#329][i329]). See the [native](../../tests/download_processing/client_controls.rs) and [V3](../../tests/v3_contract/activity/receipts.rs) checks.
 - A download that three client listings in a row leave out, over at least ten minutes, [releases its title](../download-processing.md#jobs-deleted-in-the-client) unless its import has started ([#355][i355]). See the [test](../../tests/download_processing/client_controls.rs) with one mock client.
+- A client action in Activity survives a refresh that arrives while it is being confirmed, and a refusal stays on the row until it is dismissed ([#381][i381]). An action cannot be repeated from an older listing. See the [test](../../tests/download_processing/client_controls.rs).
 [Interactive search](../../src/compat_v3/releases.rs) returns 202 with Retry-After while native searches run. Polling can reuse results for 120 seconds. The key includes target identity, indexer revision, owner tags, release and delay revisions, assigned quality profile, size definitions and custom formats. The limits are 32 target/indexer pairs and 500 results. A grab rechecks policy and uses the stored locator. [Migration 0149](../../migrations/0149_interactive_client.sql) permits choosing a compatible scoped client on the first interactive selection. Replays return the same receipt and current submission status, including uncertain outcomes. [Push](../../src/compat_v3/releases/push.rs) resolves provider IDs or unambiguous names and runs background decisions. [Loopback tests](../../tests/v3_contract/releases.rs) under `cargo test --locked --test commands_suite v3_releases` use independent HTTP clients, native readback, cross-mount denials, conflicting replays, policy changes, expiry and an interrupted submission across database reopen.
 
 Controller differences remain explicit. Listing requires a target and uses polling in place of a synchronous, untargeted RSS read. Push requires one configured category and an explicit movie or episode. The adapter omits private locators and some display fields, refuses policy overrides and adds receipt status to distinguish admission from client observation. External application acceptance remains unverified.
@@ -1133,6 +1134,7 @@ Dependency risk without an upstream fix: the libSQL SQL parser advisory (Dependa
 [i362]: https://github.com/Raudbjorn/hrrdarr/issues/362
 [i363]: https://github.com/Raudbjorn/hrrdarr/issues/363
 [i367]: https://github.com/Raudbjorn/hrrdarr/issues/367
+[i381]: https://github.com/Raudbjorn/hrrdarr/issues/381
 [i386]: https://github.com/Raudbjorn/hrrdarr/issues/386
 [i398]: https://github.com/Raudbjorn/hrrdarr/issues/398
 [i400]: https://github.com/Raudbjorn/hrrdarr/issues/400
@@ -1217,6 +1219,7 @@ Dependency risk without an upstream fix: the libSQL SQL parser advisory (Dependa
 [i362]: https://github.com/Raudbjorn/hrrdarr/issues/362
 [i363]: https://github.com/Raudbjorn/hrrdarr/issues/363
 [i367]: https://github.com/Raudbjorn/hrrdarr/issues/367
+[i381]: https://github.com/Raudbjorn/hrrdarr/issues/381
 [i386]: https://github.com/Raudbjorn/hrrdarr/issues/386
 [i398]: https://github.com/Raudbjorn/hrrdarr/issues/398
 [i400]: https://github.com/Raudbjorn/hrrdarr/issues/400
