@@ -1,13 +1,14 @@
 <script lang="ts">
   import { formatSeconds } from './instant';
-  import { onMount } from 'svelte';
+  import { onMount, untrack } from 'svelte';
   import {clientAttemptLabel,eligibleDownloadClient,indexerScope,isDownloadClient,isIndexer} from './provider-draft';
   import type { ApiPage, Provider, MediaDomain, RssTargetInput, RssCommand, RssCandidate, RssSchedule } from './api.generated';
   import { getProvider, listProviders, listRssCommands, createRssCommand, cancelRssCommand, listRssCandidates, listRssSchedules, saveRssSchedule } from './api';
   import { targetLabel } from './target-label';
   import { releaseReason } from './release-reasons';
-  let {openDelay}:{openDelay:(domain:MediaDomain)=>void}=$props();
-  let domain:MediaDomain=$state('tv'), providers:ApiPage<Provider>|null=$state(null), indexer:Provider|null=$state(null), client:Provider|null=$state(null);
+  let {openDelay,initial='tv'}:{openDelay:(domain:MediaDomain)=>void;initial?:MediaDomain}=$props();
+  // The page starts with the media type of the event that opened it.
+  let domain:MediaDomain=$state(untrack(()=>initial)), providers:ApiPage<Provider>|null=$state(null), indexer:Provider|null=$state(null), client:Provider|null=$state(null);
   let indexerId=$state(''),clientId=$state(''),interval=$state(900),enabled=$state(false),busy=$state(false),loadingProviders=$state(false),ready=$state(false),uncertain=$state(false),error=$state(''),notice=$state('');
   let commands:ApiPage<RssCommand>|null=$state(null),candidates:ApiPage<RssCandidate>|null=$state(null),schedules:RssSchedule[]=$state([]),commandOffset=$state(0),candidateOffset=$state(0);
   let alive=true,version=0,timer:ReturnType<typeof setTimeout>|undefined;

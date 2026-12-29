@@ -29,7 +29,7 @@ try {
       const query=Object.fromEntries(url.searchParams);
       queries.push(query);
       const matches=!query.search||'import list sync failed'.includes(query.search.toLowerCase());
-      const items=empty.has(stream)||!matches?[]:[{id:5,recorded_at:1800000000,scope:'movies',source:'list',level:'error',message:'Import list sync failed'}];
+      const items=empty.has(stream)||!matches?[]:[{id:5,recorded_at:1800000000,scope:'movies',source:'list',level:'error',message:'Import list sync failed',subject:'Weekend films',library_id:null,command_id:'00000000-0000-0000-0000-000000000005',error_code:'provider_unavailable'}];
       return route.fulfill({json:{items,offset:Number(query.offset),limit:50,through:!empty.has(stream)&&!query.search&&!query.level&&!query.scope?5:0,total:items.length?51:0}});
     }
     if(stream==='updates/check')return route.fulfill({json:{
@@ -55,6 +55,9 @@ try {
   await page.goto(origin+'/#/system/events');
   await page.getByText(/Import list sync failed/).click();
   await page.getByText(/Event #5/).waitFor();
+  await page.getByText('Import list sync failed · Weekend films').waitFor();
+  await page.getByText(/Reason: The service could not be reached/).waitFor();
+  await page.getByRole('link',{name:'Open Import lists'}).waitFor();
   await button('Next events').click();
   await button('Previous events').waitFor();
   assert.equal(queries.at(-1).offset,'50');

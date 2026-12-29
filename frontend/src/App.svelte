@@ -85,6 +85,7 @@
   // Panels keep live state across nav switches (hidden, not unmounted), so each mounts lazily on
   // first visit rather than eagerly holding scan permits or polling before the user opens it.
   let visited = $state<Partial<Record<ViewId, boolean>>>({});
+  let rssDomain = $state<MediaDomain>('tv');
   let healthSettingsRequest = $state<{ domain: MediaDomain; nonce: number } | null>(null);
   let healthSettingsNonce = 0;
   let healthNavigation = $state('');
@@ -800,7 +801,7 @@
   {/if}
   {#if view === 'settings-index'}<SettingsIndex />{/if}
   {#if view === 'not-found'}<NotFound path={notFoundPath} />{/if}
-  {#if view === 'rss'}<RssPanel {openDelay} />{/if}
+  {#if view === 'rss'}<RssPanel {openDelay} initial={rssDomain} />{/if}
   {#if view === 'calendar'}<CalendarPanel {colorImpairedDomains} {preferences} onsettings={openDelay} />{/if}
   {#if visited.ui}<div hidden={view!=='ui'}><UiSettingsPanel {initialSettings} onapply={applyPreferences} /></div>{/if}
   {#if view === 'statistics'}<LibraryStatisticsPanel />{/if}
@@ -813,7 +814,7 @@
   {#if visited.activity}<div hidden={view!=='activity'||route.kind==='receipt'}><ActivityPanel request={healthSettingsRequest} onnavigate={(nonce,accepted)=>{if(nonce===healthSettingsRequest?.nonce)healthNavigation=accepted?'':'Requested settings navigation was declined or its readback failed. Return to Health to request it again.';}} active={view==='activity'&&route.kind!=='receipt'} relatedWrite={providerWrite} {providerVersion} onwrite={state=>activityWrite=state}/></div>{/if}
   {#if visited.health}<div hidden={view!=='health'}><HealthPanel active={view==='health'} onsettings={openHealthSettings}/></div>{/if}
   {#if view==='events'||view==='logs'||view==='update-logs'||view==='updates'}
-    {#key view}<SystemDiagnostics {view}/>{/key}
+    {#key view}<SystemDiagnostics {view} onrss={next=>rssDomain=next}/>{/key}
   {/if}
   {#if view==='status'}<SystemStatusPanel/>{/if}
   {#if view==='tasks'}<SystemTasks/>{/if}

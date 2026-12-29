@@ -2499,7 +2499,7 @@ CREATE TABLE system_events (
  visible INTEGER NOT NULL DEFAULT 1 CHECK (visible IN (0,1)),
  logged INTEGER NOT NULL DEFAULT 1 CHECK (logged IN (0,1))
 , list_missing_count INTEGER
-    CHECK(list_missing_count IS NULL OR (source='list' AND state='issue' AND list_missing_count>0)));
+    CHECK(list_missing_count IS NULL OR (source='list' AND state='issue' AND list_missing_count>0)), command_id TEXT CHECK(command_id IS NULL OR length(command_id)=36), subject TEXT CHECK(subject IS NULL OR length(subject) BETWEEN 1 AND 300), library_id INTEGER, error_code TEXT CHECK(error_code IS NULL OR length(error_code) BETWEEN 1 AND 128));
 CREATE TABLE "system_task_passes" (
     id TEXT PRIMARY KEY CHECK(length(id)=36),
     task TEXT NOT NULL CHECK(task IN ('housekeeping','trim-commands','clear-cache','metadata-tv','metadata-movies')
@@ -5887,8 +5887,10 @@ WHEN OLD.status<>NEW.status AND (
    )='failed'
  ))
 ) BEGIN
- INSERT INTO system_events(scope,source,state,level)
- VALUES (NEW.media_type,'download',NEW.status,CASE NEW.status WHEN 'failed' THEN 'error' WHEN 'retry_wait' THEN 'warn' ELSE 'info' END);
+ INSERT INTO system_events(scope,source,state,level,command_id,error_code,library_id,subject)
+ VALUES (NEW.media_type,'download',NEW.status,CASE NEW.status WHEN 'failed' THEN 'error' WHEN 'retry_wait' THEN 'warn' ELSE 'info' END,
+ NEW.id,NEW.error_code,NULL,
+ nullif(substr((SELECT name FROM providers WHERE id=NEW.provider_id),1,300),''));
 END;
 CREATE TRIGGER system_event_health AFTER INSERT ON health_transitions BEGIN
  INSERT INTO system_events(scope,source,state,level)
@@ -5896,23 +5898,35 @@ CREATE TRIGGER system_event_health AFTER INSERT ON health_transitions BEGIN
 END;
 CREATE TRIGGER system_event_list AFTER UPDATE OF status ON import_list_runs
 WHEN OLD.status<>NEW.status AND NEW.status IN ('running','retry_wait','succeeded','failed','cancelled') BEGIN
- INSERT INTO system_events(scope,source,state,level)
- VALUES (NEW.media_type,'list',NEW.status,CASE NEW.status WHEN 'failed' THEN 'error' WHEN 'retry_wait' THEN 'warn' ELSE 'info' END);
+ INSERT INTO system_events(scope,source,state,level,command_id,error_code,library_id,subject)
+ VALUES (NEW.media_type,'list',NEW.status,CASE NEW.status WHEN 'failed' THEN 'error' WHEN 'retry_wait' THEN 'warn' ELSE 'info' END,
+ NEW.id,NEW.error_code,NULL,
+ nullif(substr((SELECT name FROM import_lists WHERE id=NEW.list_id),1,300),''));
 END;
 CREATE TRIGGER system_event_metadata AFTER UPDATE OF status ON metadata_refresh_commands
 WHEN OLD.status<>NEW.status AND NEW.status IN ('running','retry_wait','succeeded','failed','cancelled') BEGIN
- INSERT INTO system_events(scope,source,state,level)
- VALUES (NEW.media_type,'metadata',NEW.status,CASE NEW.status WHEN 'failed' THEN 'error' WHEN 'retry_wait' THEN 'warn' ELSE 'info' END);
+ INSERT INTO system_events(scope,source,state,level,command_id,error_code,library_id,subject)
+ VALUES (NEW.media_type,'metadata',NEW.status,CASE NEW.status WHEN 'failed' THEN 'error' WHEN 'retry_wait' THEN 'warn' ELSE 'info' END,
+ NEW.id,NEW.error_code,coalesce(NEW.movie_id,NEW.series_id),
+ nullif(substr(CASE NEW.media_type
+  WHEN 'movies' THEN (SELECT d.title||coalesce(' ('||d.year||')','') FROM movies m JOIN movie_metadata d ON d.id=m.metadata_id WHERE m.id=NEW.movie_id)
+  ELSE (SELECT title FROM series WHERE id=NEW.series_id) END,1,300),''));
 END;
 CREATE TRIGGER system_event_rss AFTER UPDATE OF status ON rss_commands
 WHEN OLD.status<>NEW.status AND NEW.status IN ('running','retry_wait','succeeded','failed','cancelled') BEGIN
- INSERT INTO system_events(scope,source,state,level)
- VALUES (NEW.media_type,'rss',NEW.status,CASE NEW.status WHEN 'failed' THEN 'error' WHEN 'retry_wait' THEN 'warn' ELSE 'info' END);
+ INSERT INTO system_events(scope,source,state,level,command_id,error_code,library_id,subject)
+ VALUES (NEW.media_type,'rss',NEW.status,CASE NEW.status WHEN 'failed' THEN 'error' WHEN 'retry_wait' THEN 'warn' ELSE 'info' END,
+ NEW.id,NEW.error_code,NULL,
+ nullif(substr((SELECT name FROM providers WHERE id=NEW.indexer_id),1,300),''));
 END;
 CREATE TRIGGER system_event_search AFTER UPDATE OF status ON search_commands
 WHEN OLD.status<>NEW.status AND NEW.status IN ('running','retry_wait','succeeded','failed','cancelled') BEGIN
- INSERT INTO system_events(scope,source,state,level)
- VALUES (NEW.media_type,'search',NEW.status,CASE NEW.status WHEN 'failed' THEN 'error' WHEN 'retry_wait' THEN 'warn' ELSE 'info' END);
+ INSERT INTO system_events(scope,source,state,level,command_id,error_code,library_id,subject)
+ VALUES (NEW.media_type,'search',NEW.status,CASE NEW.status WHEN 'failed' THEN CASE WHEN NEW.error_code='no_eligible_release' THEN 'info' ELSE 'error' END WHEN 'retry_wait' THEN 'warn' ELSE 'info' END,
+ NEW.id,NEW.error_code,coalesce(NEW.requested_movie_id,(SELECT series_id FROM episodes WHERE id=NEW.requested_episode_id)),
+ nullif(substr(CASE NEW.media_type
+  WHEN 'movies' THEN (SELECT d.title||coalesce(' ('||d.year||')','') FROM movies m JOIN movie_metadata d ON d.id=m.metadata_id WHERE m.id=NEW.requested_movie_id)
+  ELSE (SELECT s.title||printf(' S%02dE%02d',e.season,e.number) FROM episodes e JOIN series s ON s.id=e.series_id WHERE e.id=NEW.requested_episode_id) END,1,300),''));
 END;
 CREATE TRIGGER system_events_bound AFTER INSERT ON system_events BEGIN
  DELETE FROM system_events WHERE id<=NEW.id-4096;

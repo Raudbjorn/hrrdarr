@@ -1988,11 +1988,35 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
         let previous_push;
         let previous_transfer;
         let previous_owners;
+        let previous_event_subjects;
         let undo = match name.as_str() {
             "rescan_unmatched_files" => "ALTER TABLE rescan_commands DROP COLUMN unmatched_files;
                 ALTER TABLE rescan_commands DROP COLUMN files_unmatched;",
             // naming_defaults only fills in empty settings, which the preceding schema accepts.
             "naming_defaults" => "SELECT 1;",
+            // 0242 adds four columns and has five event triggers fill them.
+            "event_subjects" => {
+                let restore = |name: &str, source: &str| {
+                    let start = source
+                        .find(&format!("CREATE TRIGGER system_event_{name} "))
+                        .unwrap();
+                    let end = start + source[start..].find("\nEND;").unwrap() + 5;
+                    format!("DROP TRIGGER system_event_{name}; {}", &source[start..end])
+                };
+                let first = include_str!("../../migrations/0128_system_events.sql");
+                let mut undo = ["rss", "search", "metadata", "list"]
+                    .map(|name| restore(name, first))
+                    .join("\n");
+                undo += &restore(
+                    "download",
+                    include_str!("../../migrations/0177_download_refresh_events.sql"),
+                );
+                for column in ["command_id", "subject", "library_id", "error_code"] {
+                    undo += &format!(" ALTER TABLE system_events DROP COLUMN {column};");
+                }
+                previous_event_subjects = undo;
+                &previous_event_subjects
+            }
             // This only narrows two triggers; restore 0102's.
             "failed_downloads_free_targets" => {
                 let source = include_str!("../../migrations/0102_download_failures.sql");

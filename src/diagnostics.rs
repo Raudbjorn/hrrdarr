@@ -106,6 +106,12 @@ pub struct SystemEvent {
     pub(crate) source: String,
     pub(crate) level: String,
     pub(crate) message: String,
+    /// The title, indexer, download client or list that the work was for.
+    pub(crate) subject: Option<String>,
+    /// Series or movie of the subject, by scope.
+    pub(crate) library_id: Option<i64>,
+    pub(crate) command_id: Option<String>,
+    pub(crate) error_code: Option<String>,
 }
 #[derive(Serialize, ts_rs::TS)]
 pub struct EventPage {
@@ -169,6 +175,7 @@ impl Stream {
         }
     }
 }
+const EVENT_COLUMNS: &str = "id,recorded_at,scope,source,state,level,list_missing_count,subject,library_id,command_id,error_code";
 fn event(row: &libsql::Row) -> Result<SystemEvent, Error> {
     let source = row.get::<String>(3)?;
     let label = match source.as_str() {
@@ -200,6 +207,7 @@ fn event(row: &libsql::Row) -> Result<SystemEvent, Error> {
     {
         return Err(unavailable());
     }
+    let error_code = row.get::<Option<String>>(10)?;
     Ok(SystemEvent {
         id: row.get(0)?,
         recorded_at: row.get(1)?,
@@ -210,8 +218,15 @@ fn event(row: &libsql::Row) -> Result<SystemEvent, Error> {
             Some(count) => format!(
                 "Import list sync found {count} library titles absent from all enabled lists"
             ),
+            None if error_code.as_deref() == Some("no_eligible_release") => {
+                format!("{label} found nothing to download")
+            }
             None => format!("{label} {detail}"),
         },
+        subject: row.get(7)?,
+        library_id: row.get(8)?,
+        command_id: row.get(9)?,
+        error_code,
     })
 }
 
@@ -245,7 +260,7 @@ pub(crate) async fn events(
     const FILTER: &str = "visible=1 AND (?1 IS NULL OR scope=?1 OR (?2 AND scope='system')) AND (?3 IS NULL OR level=?3)";
     let search = term.trim().to_ascii_lowercase();
     // Project first so a search never touches provider details, paths, error codes,
-    // or future raw fields. The retention cap bounds the scan, and only a page is kept.
+    // or future raw fields. It does match the subject. The retention cap bounds the scan, and only a page is kept.
     let (fetch, skip, mut total) = if search.is_empty() {
         let count: i64 = tx
             .query(
@@ -278,7 +293,7 @@ pub(crate) async fn events(
     let mut rows = tx
         .query(
             &format!(
-                "SELECT id,recorded_at,scope,source,state,level,list_missing_count
+                "SELECT {EVENT_COLUMNS}
             FROM system_events WHERE {FILTER} ORDER BY {order} LIMIT ?4 OFFSET ?5"
             ),
             params![q.scope, i64::from(include_system), q.level, fetch, skip],
@@ -292,6 +307,10 @@ pub(crate) async fn events(
                 && !projected.level.contains(&search)
                 && !projected.source.contains(&search)
                 && !projected.message.to_ascii_lowercase().contains(&search)
+                && !projected
+                    .subject
+                    .as_ref()
+                    .is_some_and(|subject| subject.to_ascii_lowercase().contains(&search))
             {
                 continue;
             }
@@ -378,8 +397,9 @@ pub(crate) async fn contents(
     let mut text = String::new();
     match stream {
         Stream::Application => {
-            let mut rows=c.query("SELECT id,recorded_at,scope,source,state,level,list_missing_count FROM system_events WHERE logged=1 AND (?1 IS NULL OR scope=?1 OR scope='system') ORDER BY id LIMIT ?2",params![scope.map(str::to_owned),MAX_EVENTS]).await?;
+            let mut rows=c.query(&format!("SELECT {EVENT_COLUMNS} FROM system_events WHERE logged=1 AND (?1 IS NULL OR scope=?1 OR scope='system') ORDER BY id LIMIT ?2"),params![scope.map(str::to_owned),MAX_EVENTS]).await?;
             while let Some(row) = rows.next().await? {
+                // Exports are made for sharing, so they keep no names and no codes.
                 let e = event(&row)?;
                 writeln!(
                     text,

@@ -1970,7 +1970,15 @@ export type SourceHistoryIdentity = { application: SnapshotApplication, fingerpr
 
 export type SystemDisk = { roots: Array<SystemRoot>, free_bytes: number | null, total_bytes: number | null, };
 
-export type SystemEvent = { id: number, recorded_at: number, scope: string, source: string, level: string, message: string, };
+export type SystemEvent = { id: number, recorded_at: number, scope: string, source: string, level: string, message: string,
+/**
+ * The title, indexer, download client or list that the work was for.
+ */
+subject: string | null,
+/**
+ * Series or movie of the subject, by scope.
+ */
+library_id: number | null, command_id: string | null, error_code: string | null, };
 
 export type SystemRoot = { media_type: MediaDomain, id: number, path: string, };
 
