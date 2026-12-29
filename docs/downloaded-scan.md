@@ -120,7 +120,7 @@ transaction as publication (`success` requires an imported child).
 Error codes (`error_code`, static and path-free): `scan_inventory_limit` (entries, depth, bytes or
 encoding), `scan_source_denied`, `scan_source_invalid`, `scan_source_changed` (retry),
 `scan_source_io` (retry), `scan_discovery_timeout` (retry), `scan_storage_error` (retry),
-`scan_target_busy` (retry; another scan reservation, an active rescan or an in-flight transfer owns a selected episode or movie), `scan_target_held_by_download` (another download that is not finished holds a selected episode or movie; settle it in Activity), `scan_successor_receipt_changed` (an explicit successor's tracked identity no longer resolves to its predecessor's receipt), `scan_facts_changed`
+`scan_target_busy` (retry; another scan reservation, an active rescan or an in-flight transfer owns a selected episode or movie), `scan_target_held_by_download` (another download that is not finished holds a selected episode or movie; `held_by` names its receipt; settle it in Activity), `scan_successor_receipt_changed` (an explicit successor's tracked identity no longer resolves to its predecessor's receipt), `scan_facts_changed`
 (retry), `scan_facts_invalid`, `scan_decision_limit`, `scan_identity_unsupported`,
 `scan_history_limit`, `scan_file_limit`, `scan_multiple_owners`, and the tracked codes
 `scan_tracked_provider_unavailable`, `scan_tracked_receipt_domain`,

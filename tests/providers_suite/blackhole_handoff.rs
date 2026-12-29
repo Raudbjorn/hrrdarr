@@ -426,3 +426,110 @@ async fn missing_mount_is_visible_and_queue_removal_never_touches_requests_or_me
     assert_eq!(fs::read(media).unwrap(), b"owned media");
     worker.close().await;
 }
+
+/// #380: after an edit of its folders a client still lists what it was given before, and the user
+/// can say that such a download is theirs.
+#[tokio::test]
+async fn a_download_can_be_adopted_after_the_watch_folder_changed() {
+    let _serial = SERIAL.lock().await;
+    for (torrent, media) in [(true, "tv"), (false, "movies")] {
+        let root = Folders::new();
+        let worker = Worker::open(&root.0).await;
+        let providers = worker.configure(&root.0, torrent).await;
+        let (_, receipt, id) = worker.prepare(&providers, torrent, media).await;
+        let c = worker.db.connect().await.unwrap();
+        c.execute_batch(
+            "CREATE TRIGGER lose_handoff_ack BEFORE UPDATE OF status ON rss_candidates
+             WHEN NEW.status='observed' BEGIN SELECT RAISE(ABORT,'lost acknowledgement'); END;",
+        )
+        .await
+        .unwrap();
+        assert!(worker.driver.step().await.is_err());
+        c.execute("DROP TRIGGER lose_handoff_ack", ())
+            .await
+            .unwrap();
+
+        let provider = format!("providers/{}", providers.0);
+        let mut edit = worker
+            .request(Method::GET, &provider, &Value::Null, 200)
+            .await;
+        let moved = root.0.join("moved");
+        fs::create_dir(&moved).unwrap();
+        fs::set_permissions(&moved, fs::Permissions::from_mode(0o700)).unwrap();
+        edit["settings"]["watch_folder"] = json!(moved);
+        worker
+            .request(
+                Method::PUT,
+                &provider,
+                &json!({
+                    "revision":edit["revision"], "name":edit["name"], "enabled":true,
+                    "priority":edit["priority"], "settings":edit["settings"]
+                }),
+                200,
+            )
+            .await;
+        let candidate = format!("rss/candidates/{receipt}");
+        let settled = async || {
+            tokio::time::timeout(Duration::from_secs(60), async {
+                loop {
+                    worker.driver.step().await.unwrap();
+                    let row = worker
+                        .request(Method::GET, &candidate, &Value::Null, 200)
+                        .await;
+                    if row["status"] == "needs_attention" || row["status"] == "observed" {
+                        return row;
+                    }
+                    tokio::time::sleep(Duration::from_millis(200)).await;
+                }
+            })
+            .await
+            .expect("the lookup did not settle")
+        };
+        // The edit alone proves nothing, so the user is asked.
+        let waiting = settled().await;
+        assert_eq!(waiting["status"], "needs_attention", "{waiting}");
+        // The edit makes the client due for a refresh, which can come before or after the lookup.
+        let waiting = tokio::time::timeout(Duration::from_secs(60), async {
+            loop {
+                let row = settled().await;
+                if !row["listed"].is_null() {
+                    return row;
+                }
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+        })
+        .await
+        .expect("the client was not listed");
+        let listed = &waiting["listed"];
+        assert_eq!(listed["download"]["hash"], id, "{waiting}");
+        assert_eq!(listed["download"]["category"], media);
+        assert_eq!(listed["download"]["status"], "queued");
+        assert!(listed["observed_at"].is_i64());
+
+        // A record that is not the one hrrdarr wrote is refused, also when the user adopts it.
+        let marker = root
+            .0
+            .join("handoff")
+            .join(media)
+            .join(format!(".hrrdarr-{id}.receipt"));
+        let written = fs::read_to_string(&marker).unwrap();
+        let mut forged: Value = serde_json::from_str(&written).unwrap();
+        forged["identity"]["payload_sha256"] = json!("0".repeat(64));
+        fs::write(&marker, forged.to_string()).unwrap();
+        let resolve = format!("{candidate}/resolve");
+        worker.post(&resolve, &json!({"action":"adopt"}), 200).await;
+        let refused = settled().await;
+        assert_eq!(refused["status"], "needs_attention", "{refused}");
+        worker.listing(&providers.0, media, 400).await;
+
+        fs::write(&marker, written).unwrap();
+        worker.post(&resolve, &json!({"action":"adopt"}), 200).await;
+        let adopted = settled().await;
+        assert_eq!(adopted["status"], "observed", "{adopted}");
+        assert_eq!(adopted["listed"], Value::Null, "only shown while it waits");
+        let page = worker.listing(&providers.0, media, 200).await;
+        assert_eq!(page["page"]["items"][0]["hash"], id, "{page}");
+        drop(c);
+        worker.close().await;
+    }
+}

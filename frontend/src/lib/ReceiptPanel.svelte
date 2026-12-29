@@ -6,6 +6,7 @@
   import { formatBytes } from './backup-view';
   import { HISTORY_DEFAULT_LIMIT } from './history-view';
   import { canResumeProcessing, processingDiagnostic } from './pathDiagnostics';
+  import { reason as jobReason, statusLabel } from './download-status';
   import { clientAttemptLabel } from './provider-draft';
   import { describeCoverage, episodeOutcomes, scanFileReason, scanFileState, scanReasonText } from './downloaded-scan-state';
   import { importReasons, refusedByProfile } from './release-reasons';
@@ -193,6 +194,9 @@
     {#each (processing?.reasons ?? []).filter(reason => reason === 'download_without_folder' || reason === 'download_partly_selected') as reason}<p>{scanReasonText(reason)}.</p>{/each}
     {#if receipt.held_by}<p>Another download already covers this target: <a href={receiptHash(receipt.held_by.receipt_id)}>{receipt.held_by.title}</a>. It is released when that download is imported or fails.</p>{/if}
     {#if receipt.status === 'needs_attention'}
+      {#if receipt.listed}{@const { download, observed_at } = receipt.listed}
+        <p>{providerLabel(receipt.client_name, 'client')} listed this download at {date(observed_at)} as <strong>{download.name}</strong>{download.category ? ` in ${download.category}` : ''}: {statusLabel(download)}.{#if jobReason(download)} {jobReason(download)}.{/if}</p>
+      {/if}
       <p>If the client lists it, choose <strong>It is in the client</strong> and it is imported when it is done. Otherwise release the title, so that it can be downloaded again. Releasing does not change anything in the client.</p>
       <div class="actions">
         <button type="button" disabled={retrying || loading} onclick={() => settle('adopt')}>It is in the client</button>

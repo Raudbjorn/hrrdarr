@@ -11,7 +11,7 @@
     resumeFailureMessage, resumeRequest, scanPhaseText, scanReasonText, shouldPoll, successorConfirmation, successorRequest, trackingProviders, validScanChild, validScanCommand, validateScanForm,
   } from './downloaded-scan-state';
   import type { PendingScan } from './downloaded-scan-state';
-  import { scanHash } from './routes';
+  import { receiptHash, scanHash } from './routes';
 
   let { domain, active = true, relatedWrite = 'idle', request = null, onwrite, oncomplete }: {
     domain: MediaDomain; active?: boolean; relatedWrite?: SettingsWriteState;
@@ -443,6 +443,7 @@
         {#if parent.successor_command_id}<dt>Continued by</dt><dd><a href={scanHash(parent.media_type, parent.successor_command_id)}>Open later scan</a></dd>{/if}
         <dt>Source cleanup</dt><dd>{describeCleanup(parent.cleanup)}</dd>
         {#if parent.error_code}<dt>Error</dt><dd><code>{parent.error_code}</code></dd>{/if}
+        {#if parent.held_by}<dt>Held by</dt><dd><a href={receiptHash(parent.held_by.receipt_id)}>{parent.held_by.title}</a></dd>{/if}
         <dt>Attempts</dt><dd>{parent.attempts} of 3</dd>
         <dt>Created</dt><dd>{when(parent.created_at)}</dd>
         {#if parent.completed_at}<dt>Finished</dt><dd>{when(parent.completed_at)}</dd>{/if}

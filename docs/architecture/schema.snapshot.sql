@@ -597,6 +597,10 @@ CREATE TABLE downloaded_scan_coverage (
  CHECK((episode_id IS NULL)!=(movie_id IS NULL)),
  CHECK((credited_operation_id IS NULL)=(credited_file_id IS NULL))
 );
+CREATE TABLE downloaded_scan_holders(
+ command_id TEXT PRIMARY KEY NOT NULL REFERENCES downloaded_scan_commands(id) ON DELETE CASCADE,
+ candidate_id TEXT NOT NULL REFERENCES rss_candidates(id) ON DELETE CASCADE
+);
 CREATE TABLE downloaded_scan_media_observations (
  child_id TEXT NOT NULL PRIMARY KEY REFERENCES downloaded_scan_children(id) ON DELETE RESTRICT,
  command_id TEXT NOT NULL REFERENCES downloaded_scan_commands(id) ON DELETE RESTRICT,
@@ -2771,6 +2775,7 @@ CREATE INDEX downloaded_scan_episode ON downloaded_scan_child_episodes(episode_i
 CREATE UNIQUE INDEX downloaded_scan_expected_episode ON downloaded_scan_coverage(command_id,episode_id) WHERE episode_id IS NOT NULL;
 CREATE UNIQUE INDEX downloaded_scan_expected_movie ON downloaded_scan_coverage(command_id,movie_id) WHERE movie_id IS NOT NULL;
 CREATE INDEX downloaded_scan_history ON downloaded_scan_commands(media_type,created_at,id);
+CREATE INDEX downloaded_scan_holder_receipts ON downloaded_scan_holders(candidate_id);
 CREATE UNIQUE INDEX downloaded_scan_inode ON downloaded_scan_children(command_id,source_dev,source_ino) WHERE selected=1;
 CREATE INDEX downloaded_scan_media_bytes ON downloaded_scan_media_observations(command_id,observation_bytes);
 CREATE INDEX downloaded_scan_old_episode ON downloaded_scan_child_episodes(expected_old_episode_file_id,child_id);

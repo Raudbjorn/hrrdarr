@@ -237,6 +237,8 @@ pub struct DownloadedScanCommand {
     pub phase: ScanPhase,
     pub outcome: Option<ScanOutcome>,
     pub error_code: Option<String>,
+    /// The download that held a title when `scan_target_held_by_download` ended the scan.
+    pub held_by: Option<crate::search::TargetHolder>,
     pub attempts: u8,
     pub run_generation: i64,
     pub cancel_requested: bool,
@@ -812,6 +814,21 @@ async fn render(c: &Connection, p: Parent) -> Result<DownloadedScanCommand> {
             .transpose()
     };
     let receipt_id = uuid(&p.candidate)?;
+    let held_by = match c
+        .query(
+            "SELECT r.id,r.title FROM downloaded_scan_holders h JOIN rss_candidates r ON r.id=h.candidate_id WHERE h.command_id=?",
+            [p.id.hyphenated().to_string()],
+        )
+        .await?
+        .next()
+        .await?
+    {
+        Some(row) => Some(crate::search::TargetHolder {
+            receipt_id: Uuid::parse_str(&row.get::<String>(0)?).map_err(|_| bad())?,
+            title: row.get(1)?,
+        }),
+        None => None,
+    };
     let predecessor_operation_id = uuid(&p.predecessor)?;
     let supersedes_command_id = uuid(&p.supersedes)?;
     let successor_command_id = uuid(&p.successor)?;
@@ -857,6 +874,7 @@ async fn render(c: &Connection, p: Parent) -> Result<DownloadedScanCommand> {
             Some(_) => return Err(bad()),
         },
         error_code: p.error_code,
+        held_by,
         attempts: u8::try_from(p.attempts).map_err(|_| bad())?,
         run_generation: p.run_generation,
         cancel_requested: p.cancel_requested,
@@ -1569,10 +1587,13 @@ pub(super) async fn recover(c: &Connection, timestamp: i64, code: &str) -> Resul
 /// Unpublished parents settle with no credited coverage: a captured receipt is incomplete.
 const UNPUBLISHED_COVERAGE: &str =
     "coverage_state=CASE WHEN candidate_id IS NULL THEN 'untracked' ELSE 'incomplete' END";
+const HELD: &str = "scan_target_held_by_download";
 enum Failure {
     /// Transient before publication; consumes the parent's three-attempt budget.
     Retry(&'static str),
     Fail(&'static str),
+    /// The receipt of another download holds a selected title.
+    Held(Uuid),
     Cancelled,
     /// Another claim superseded this generation; nothing may be written.
     Stale,
@@ -1605,10 +1626,26 @@ impl From<libsql::Error> for Failure {
             Failure::Retry("scan_target_busy")
         } else if message.contains("unrelated receipt owner") {
             // Only the user or the download itself can end this, so waiting a moment is no use.
-            Failure::Fail("scan_target_held_by_download")
+            Failure::Fail(HELD)
         } else {
             Failure::Retry("scan_storage_error")
         }
+    }
+}
+/// Name the receipt that made the guards refuse a selected title. The refusal ended only its own
+/// statement, so the transaction still sees what they saw.
+async fn refused(
+    tx: &Connection,
+    error: libsql::Error,
+    own: Option<Uuid>,
+    target: &ReleaseTarget,
+) -> Failure {
+    match Failure::from(error) {
+        Failure::Fail(HELD) => match crate::search::target_holder(tx, own, target).await {
+            Ok(Some(holder)) => Failure::Held(holder.receipt_id),
+            _ => Failure::Fail(HELD),
+        },
+        other => other,
     }
 }
 impl From<Error> for Failure {
@@ -2485,6 +2522,7 @@ async fn publish_in(
         receipt::capture(tx, claim, r).await?;
     }
     let tracked = discovery.receipt.is_some();
+    let own = discovery.receipt.as_ref().map(|r| r.candidate);
     let mut destinations: HashSet<String> = HashSet::new();
     let mut selected = 0usize;
     let tv = claim.media == MediaDomain::Tv;
@@ -2642,7 +2680,7 @@ async fn publish_in(
             }
             None => (None, None, None, None, None, None),
         };
-        tx.execute(
+        let inserted = tx.execute(
             "INSERT INTO downloaded_scan_children(id,command_id,ordinal,relative_path,source_path,source_identity_json,source_dev,source_ino,decision_json,selected,series_id,movie_id,expected_old_movie_file_id,destination,resolved_mode,quality_id,revision_json,edition,reasons_json,disposition) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             params![
                 child.clone(),
@@ -2667,16 +2705,25 @@ async fn publish_in(
                 disposition
             ],
         )
-        .await?;
+        .await;
+        if let Err(error) = inserted {
+            return Err(match chosen {
+                Some(chosen) => refused(tx, error, own, &chosen.eligible.target).await,
+                None => error.into(),
+            });
+        }
         if let Some(chosen) = chosen {
             selected += 1;
             if let ScanOwner::Tv { series_id } = chosen.eligible.proof.owner {
                 for member in &chosen.eligible.members {
-                    tx.execute(
+                    let inserted = tx.execute(
                         "INSERT INTO downloaded_scan_child_episodes(child_id,command_id,episode_id,series_id,expected_old_episode_file_id) VALUES(?,?,?,?,?)",
                         params![child.clone(), command.clone(), member.episode_id, series_id, member.old_file_id],
                     )
-                    .await?;
+                    .await;
+                    if let Err(error) = inserted {
+                        return Err(refused(tx, error, own, &chosen.eligible.target).await);
+                    }
                 }
             }
         }
@@ -2782,6 +2829,29 @@ async fn settle(db: &Arc<Database>, claim: &ScanClaim, failure: Failure) -> Resu
             )
             .await?;
         }
+        Failure::Held(holder) => {
+            let tx = c
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .await?;
+            let outcome = async {
+                let failed = tx.execute(
+                    &format!("UPDATE downloaded_scan_commands SET status='failed',completed_at=?,error_code=?,{UNPUBLISHED_COVERAGE} {guard}"),
+                    params![timestamp, HELD, key.clone(), claim.run_generation],
+                )
+                .await?;
+                if failed == 1 {
+                    // The receipt can be gone by now. The scan then ends without its name.
+                    tx.execute(
+                        "INSERT INTO downloaded_scan_holders(command_id,candidate_id) SELECT ?,id FROM rss_candidates WHERE id=?",
+                        params![key, holder.to_string()],
+                    )
+                    .await?;
+                }
+                Ok(())
+            }
+            .await;
+            finish(tx, outcome).await?;
+        }
         Failure::Retry(code) | Failure::Fail(code) => {
             c.execute(
                 &format!("UPDATE downloaded_scan_commands SET status='failed',completed_at=?,error_code=?,{UNPUBLISHED_COVERAGE} {guard}"),
@@ -2815,6 +2885,7 @@ pub(super) async fn run(db: &Arc<Database>, claim: ScanClaim) -> Result<()> {
         Err(failure) => {
             let code = match &failure {
                 Failure::Retry(c) | Failure::Fail(c) => c,
+                Failure::Held(_) => HELD,
                 Failure::Cancelled => "cancelled",
                 Failure::Stale => "stale_generation",
                 Failure::Waiting(_) => "waiting_predecessor",

@@ -2668,7 +2668,19 @@ impl SubmissionIdentity {
     }
     /// Whether the client is still set up as it was for the submission, as far as that matters.
     pub(crate) fn fits(&self, current_fingerprint: &str) -> bool {
-        self.adopted || self.settings_fingerprint == current_fingerprint
+        self.bound_to()
+            .is_none_or(|fingerprint| fingerprint == current_fingerprint)
+    }
+    /// The settings that a lookup must still find, unless the user adopted the download.
+    pub(crate) fn bound_to(&self) -> Option<&str> {
+        (!self.adopted).then_some(&self.settings_fingerprint)
+    }
+    /// Whether a job that a client lists under `id` is this one. Clients shorten a v2 hash to 40
+    /// digits. Usenet clients number their own jobs, so theirs never match.
+    pub(crate) fn names(&self, id: &str) -> bool {
+        self.hashes
+            .iter()
+            .any(|hash| hash == id || (id.len() == 40 && hash.len() == 64 && hash.starts_with(id)))
     }
     pub fn target(&self) -> &MediaTarget {
         &self.target
@@ -4193,5 +4205,26 @@ mod tests {
         deep.extend(vec![b'l'; 40]);
         deep.extend(vec![b'e'; 41]);
         assert!(torrent_hashes(&deep).is_err());
+    }
+
+    #[test]
+    fn a_listed_job_is_matched_by_its_full_or_shortened_hash() {
+        let (v1, v2) = (
+            "a".repeat(40),
+            format!("{}{}", "b".repeat(40), "c".repeat(24)),
+        );
+        let mut identity = SubmissionIdentity::tokenized(
+            MediaTarget::Movie(1),
+            v2.clone(),
+            String::new(),
+            String::new(),
+        );
+        identity.hashes.push(v1.clone());
+        for id in [v1.as_str(), &v2, &v2[..40]] {
+            assert!(identity.names(id), "{id}");
+        }
+        for id in ["", "SABnzbd_nzo_1", &v1[..39], &v2[..41], &"c".repeat(40)] {
+            assert!(!identity.names(id), "{id}");
+        }
     }
 }

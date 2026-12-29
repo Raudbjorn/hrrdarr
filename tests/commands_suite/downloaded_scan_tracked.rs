@@ -3107,3 +3107,45 @@ async fn native_usenet_scan_ids_resolve_to_the_client_receipt_identity() {
         assert_eq!(h.call("POST", route, tracked(invalid)).await.0, 400);
     }
 }
+
+/// #380: a scan that is refused for another download says which one, until its receipt is gone.
+#[tokio::test]
+async fn a_scan_refused_for_another_download_names_its_receipt() {
+    let mut h = Harness::new().await;
+    h.library().await;
+    let p = providers(&h).await;
+    h.start_worker().await;
+    // The numeric IDs of the episode and the movie are the same.
+    for (domain, media, title, file, episodes, tag) in [
+        (
+            "tv",
+            "tv",
+            "Harbor.S01E01.720p.HDTV",
+            "Harbor.S01E01.1080p.WEB-DL.flv",
+            &[1][..],
+            'a',
+        ),
+        (
+            "movies",
+            "movies",
+            "Harbor.2020.720p.HDTV",
+            "Harbor.2020.1080p.WEB-DL.flv",
+            &[][..],
+            'b',
+        ),
+    ] {
+        let (holder, _) = receipt(&h, &p, media, title, episodes, tag).await;
+        let source = h.dir(&format!("loose-{media}"));
+        write(&source.join(file), &payload(1));
+        let id = Uuid::new_v4();
+        let (code, admitted) = h.admit(domain, id, &source, "copy").await;
+        assert_eq!(code, 202, "{admitted}");
+        assert_eq!(admitted["held_by"], Value::Null);
+        let done = h.settled(domain, id).await;
+        assert_eq!(done["status"], "failed", "{done}");
+        assert_eq!(done["error_code"], "scan_target_held_by_download", "{done}");
+        assert_eq!(done["attempts"], 1, "waiting cannot help: {done}");
+        assert_eq!(done["held_by"], json!({"receipt_id":holder,"title":title}));
+        assert_eq!(done["counts"]["entries"], 0, "{done}");
+    }
+}

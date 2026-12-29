@@ -16,7 +16,7 @@ const scanCoverage = {state: 'untracked', expected: 0, covered: 0, missing: 0};
 const scanCleanup = {state: 'not_needed', phase: null, reason: null, removed: 0, error_code: null, resume_generation: 0, resume_requested: false, recovery_required: false};
 const parent = (overrides = {}) => ({
   id: id(), media_type: 'tv', path: form.path, mode: 'auto', priority: 'normal', tracked: null, tracking: 'untracked',
-  status: 'queued', phase: 'queued', outcome: null, error_code: null, attempts: 0, run_generation: 0, cancel_requested: false,
+  status: 'queued', phase: 'queued', outcome: null, error_code: null, held_by: null, attempts: 0, run_generation: 0, cancel_requested: false,
   inventory_revision: 0, source: null, next_attempt_at: 1, created_at: 1, started_at: null, completed_at: null, counts: {...counts},
   receipt_id: null, predecessor_operation_id: null, coverage: {...scanCoverage}, cleanup: {...scanCleanup},
   supersedes_command_id: null, successor_command_id: null, successor_allowed: false, ...overrides,
@@ -103,6 +103,7 @@ test('parent validation rejects cross-domain and inconsistent rows', () => {
   assert.equal(validScanCommand(parent({phase: 'settled'}), 'tv'), false);
   assert.equal(validScanCommand(parent({counts: {...counts, imported: -1}}), 'tv'), false);
   assert.equal(validScanCommand(parent({id: 'x'}), 'tv'), false);
+  assert.equal(validScanCommand(parent({held_by: {receipt_id: 'x', title: 'Harbor'}}), 'tv'), false);
   // The panel renders coverage and cleanup; a row without them is not a usable parent.
   assert.equal(validScanCommand(parent({coverage: undefined}), 'tv'), false);
   assert.equal(validScanCommand(parent({coverage: {...scanCoverage, missing: 'two'}}), 'tv'), false);
@@ -156,6 +157,7 @@ test('summaries distinguish success, zero-import, missing path, cancellation and
   assert.match(describeScan(parent({status: 'succeeded', phase: 'settled', outcome: 'unsuccessful', source: 'found'})), /without importing anything/);
   assert.match(describeScan(parent({status: 'succeeded', phase: 'settled', outcome: 'unsuccessful', source: 'missing'})), /does not exist/);
   assert.match(describeScan(parent({status: 'cancelled', phase: 'settled'})), /^Cancelled/);
+  assert.match(describeScan(parent({status: 'failed', phase: 'settled', error_code: 'scan_target_held_by_download', held_by: {receipt_id: id(7), title: 'Harbor.S01.720p'}})), /another download, Harbor\.S01\.720p, holds a title/);
   assert.match(describeScan(parent({status: 'running', phase: 'recovery_required', counts: {...counts, recovery_required: 1}})), /1 file need explicit recovery/);
   assert.match(describeScan(parent({status: 'running', phase: 'importing', cancel_requested: true})), /Stopping after the current file/);
 });

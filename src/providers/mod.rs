@@ -3148,13 +3148,14 @@ fn serves(settings: &ProviderSettings, media: &str) -> Result<bool> {
     Ok(!settings[media].is_null())
 }
 /// A Usenet client numbers its own jobs, so another server can reuse the ID of a tracked one.
-/// Torrents keep their hash everywhere.
+/// Torrents keep their hash everywhere, and a watch folder uses the token of the handoff.
 async fn moved_usenet_client(
     tx: &Connection,
     old: &Provider,
     new: &ProviderSettings,
 ) -> Result<bool> {
     Ok(old.settings.endpoint() != new.endpoint()
+        && !new.is_blackhole()
         && tx
             .query(
                 "SELECT 1 FROM provider_implementations WHERE implementation=? AND kind='download_client' AND protocol='usenet'",
