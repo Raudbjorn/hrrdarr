@@ -807,6 +807,7 @@ pub(super) async fn observe(
     timestamp: i64,
 ) -> Result<()> {
     failures::observe(c, scope, revision, items, timestamp).await?;
+    client_control::settle_removals(c, scope, revision, items).await?;
     let has_completions = items.iter().any(|item| item.completed);
     if !has_completions || handoff_only(c, scope.provider_id).await? {
         return Ok(());

@@ -1996,6 +1996,8 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
                 ALTER TABLE rescan_commands DROP COLUMN files_unmatched;",
             // naming_defaults only fills in empty settings, which the preceding schema accepts.
             "naming_defaults" => "SELECT 1;",
+            // 0247 owns only these columns.
+            "removed_downloads" => "ALTER TABLE client_controls DROP COLUMN blocklist; ALTER TABLE client_controls DROP COLUMN search;",
             // 0246 adds a column and an ownership trigger, widens a guard and relaxes a unique index.
             "failure_exclusions" => {
                 let source = include_str!("../../migrations/0146_unissued_legacy_grab.sql");

@@ -50,6 +50,14 @@ pub struct ClientControlInput {
     pub provider_revision: i64,
     pub command_id: Uuid,
     pub action: ClientControlAction,
+    /// Removing a download that is not imported: keep searches from taking its release again.
+    #[serde(default)]
+    #[ts(as = "Option<bool>", optional)]
+    pub blocklist: bool,
+    /// Removing a download that is not imported: look for another release right away.
+    #[serde(default)]
+    #[ts(as = "Option<bool>", optional)]
+    pub search: bool,
 }
 #[derive(Serialize, ts_rs::TS)]
 #[serde(rename_all = "snake_case")]
@@ -73,6 +81,8 @@ struct Owner {
     implementation: String,
     imported: bool,
     imported_category: Option<String>,
+    /// No import has started, so the receipt can still be given up.
+    unclaimed: bool,
 }
 impl Owner {
     fn media(&self) -> MediaDomain {
@@ -158,23 +168,39 @@ impl Owner {
             }
             return actions;
         }
+        let mut actions = Vec::new();
         if !item.completed && !self.imported && PAUSABLE.contains(&kind) {
             match item.status {
-                DownloadStatus::Paused => return vec![Resume],
+                DownloadStatus::Paused => actions.push(Resume),
                 DownloadStatus::Downloading | DownloadStatus::Queued | DownloadStatus::Stalled => {
-                    return vec![Pause];
+                    actions.push(Pause);
                 }
                 _ => {}
             }
         }
-        vec![]
+        if self.unclaimed {
+            // NZBGet can only drop a queued job together with its files, and these clients
+            // never delete files.
+            if kind != "nzbget" || item.completed {
+                actions.push(RemoveKeep);
+            }
+            let keeps_files = matches!(
+                kind,
+                "aria2" | "downloadstation" | "rtorrent" | "usenetdownloadstation"
+            ) || item.completed && matches!(kind, "nzbget" | "sabnzbd");
+            if !keeps_files {
+                actions.push(RemoveDelete);
+            }
+        }
+        actions
     }
 }
 
 async fn owner(c: &Connection, id: &str) -> Result<Option<Owner>> {
     let Some(row)=c.query("SELECT r.client_id,r.tracking_revision,r.media_type,r.movie_id,
         (SELECT min(episode_id) FROM rss_candidate_episodes WHERE candidate_id=r.id),r.observed_hash,p.implementation,
-        coalesce(d.status='imported',0),coalesce(s.imported_category,o.imported_category)
+        coalesce(d.status='imported',0),coalesce(s.imported_category,o.imported_category),
+        d.candidate_id IS NULL AND NOT EXISTS(SELECT 1 FROM downloaded_scan_commands sc WHERE sc.candidate_id=r.id)
         FROM tracked_downloads r JOIN providers p ON p.id=r.client_id AND p.enabled=1 AND p.revision=r.tracking_revision
         JOIN provider_scopes s ON s.provider_id=r.client_id AND s.media_type=r.media_type
         LEFT JOIN download_scope_options o ON o.provider_id=s.provider_id AND o.media_type=s.media_type
@@ -199,6 +225,7 @@ async fn owner(c: &Connection, id: &str) -> Result<Option<Owner>> {
         implementation: row.get(6)?,
         imported: row.get::<i64>(7)? == 1,
         imported_category: row.get(8)?,
+        unclaimed: row.get(9)?,
     }))
 }
 
@@ -268,12 +295,16 @@ pub(super) async fn request(
         .await?;
     let result=async {
         let o=owner(&tx,&id).await?.ok_or_else(conflict)?;
+        let removal=matches!(input.action,ClientControlAction::RemoveKeep|ClientControlAction::RemoveDelete);
+        if (input.blocklist||input.search)&&!(removal&&o.unclaimed) {
+            return Err(bad());
+        }
         if o.provider!=input.target.provider_id.to_string() || o.revision!=input.provider_revision || o.media()!=input.target.media_type
             || !authorized(&tx,&o,&command,input.action).await?
             || tx.query("SELECT 1 FROM client_controls WHERE candidate_id=? AND (status IN ('pending','running') OR command_id=?)",params![id.clone(),command.clone()]).await?.next().await?.is_some() {
             return Err(conflict());
         }
-        tx.execute("INSERT OR REPLACE INTO client_controls(candidate_id,automatic,command_id,action) VALUES(?,0,?,?)",params![id,command,input.action.name()]).await?;
+        tx.execute("INSERT OR REPLACE INTO client_controls(candidate_id,automatic,command_id,action,blocklist,search) VALUES(?,0,?,?,?,?)",params![id,command,input.action.name(),i64::from(input.blocklist),i64::from(input.search)]).await?;
         Ok(Json(ClientControlResult{action:input.action,status:ClientControlStatus::Pending}))
     }.await;
     finish(tx, result).await
@@ -338,16 +369,82 @@ pub(super) async fn run(db: &Database, client: &RefreshClient, job: Claim) -> Re
     } else {
         "rejected"
     };
-    if connection(db)
-        .await?
-        .execute(
-            "UPDATE client_controls SET status=? WHERE id=? AND status='running'",
-            params![status, job.id],
+    let c = connection(db).await?;
+    let tx = c
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .await?;
+    let result = async {
+        if tx
+            .execute(
+                "UPDATE client_controls SET status=? WHERE id=? AND status='running'",
+                params![status, job.id],
+            )
+            .await?
+            != 1
+        {
+            return Err(conflict());
+        }
+        if status == "confirmed" {
+            given_up(&tx, job.id).await?;
+        }
+        Ok(())
+    }
+    .await;
+    finish(tx, result).await
+}
+
+/// Release the target of a download that was removed before its import. Does nothing for other
+/// actions and for imported downloads.
+async fn given_up(c: &Connection, control: i64) -> Result<()> {
+    let Some(row) = c
+        .query(
+            "SELECT candidate_id,blocklist,search FROM client_controls WHERE id=? AND action IN ('remove_keep','remove_delete')",
+            [control],
         )
         .await?
-        != 1
-    {
-        return Err(conflict());
+        .next()
+        .await?
+    else {
+        return Ok(());
+    };
+    let (receipt, blocklist, search) = (row.get::<String>(0)?, row.get(1)?, row.get(2)?);
+    failures::give_up(c, &receipt, blocklist, search).await
+}
+
+/// A removal without a clear answer took effect when the job is gone from the next full listing.
+pub(super) async fn settle_removals(
+    c: &Connection,
+    scope: RefreshTarget,
+    revision: i64,
+    items: &[DownloadItem],
+) -> Result<()> {
+    let mut rows = c
+        .query(
+            "SELECT k.id,r.observed_hash FROM client_controls k JOIN rss_candidates r ON r.id=k.candidate_id
+             WHERE k.status='unknown' AND k.action IN ('remove_keep','remove_delete')
+             AND r.client_id=? AND r.client_revision=? AND r.media_type=?",
+            params![
+                scope.provider_id.to_string(),
+                revision,
+                domain(scope.media_type)
+            ],
+        )
+        .await?;
+    let mut gone = vec![];
+    while let Some(row) = rows.next().await? {
+        let hash = row.get::<Option<String>>(1)?;
+        if !items.iter().any(|item| Some(&item.hash) == hash.as_ref()) {
+            gone.push(row.get::<i64>(0)?);
+        }
+    }
+    drop(rows);
+    for id in gone {
+        c.execute(
+            "UPDATE client_controls SET status='confirmed' WHERE id=?",
+            [id],
+        )
+        .await?;
+        given_up(c, id).await?;
     }
     Ok(())
 }

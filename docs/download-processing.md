@@ -77,3 +77,16 @@ A failed season pack gets one replacement search for each monitored episode it c
 For a disabled or skipped replacement, open the saved client's failure history. **Search for replacement** requests one background search for a monitored and available target on the original indexer and client. Activity offers the same button on the failed row. The search preserves the failed release exclusion, existing title block, client job and files. It does not change the automatic settings.
 
 `POST /api/v1/queue/recover-failure` accepts an `action` of `retry` or `release` (`release` only records the choice, because a failure already frees the target) and a confirmed `receipt` with the same fields as mark-failed. Use the latest `snapshot_command_id` as `receipt.command_id`. The current observation must still show the terminal client failure or manually rejected completion. A missing or ambiguous job, changed client or policy revision, stale snapshot, unknown release identity or competing claim prevents recovery. The operation and its optional search commit together. Repeat submissions return a conflict. Read the saved action, timestamp and optional command ID in failure history after an uncertain response.
+
+## Removing a download
+
+Activity offers **Remove and keep files** and **Remove and delete files** for a tracked job until its import starts, and again after it is imported or has failed. What is offered depends on the client: Aria2, Download Station and rTorrent never delete files, and NZBGet drops a queued job only together with its files.
+
+Removing a job before its import gives up that download:
+
+- Its episode or movie can be downloaded again. The receipt can no longer be imported.
+- **Block this release** adds it to the [blocklist](blocklist.md). Without it, searches may take the same release again.
+- **Search for another release** starts one background search with the same indexer and client. It is skipped when the title is not monitored or not available, or when the indexer changed.
+- History shows it with the failed downloads.
+
+These effects apply once the client confirms the removal. If its answer is lost, they apply when the next refresh no longer lists the job. The API is `POST /api/v1/queue/{receipt}/control` with `action` and the optional `blocklist` and `search`.

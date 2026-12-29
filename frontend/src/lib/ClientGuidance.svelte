@@ -43,7 +43,7 @@
   {#if labelClient||kind==='qbittorrent'||kind==='transmission'}
     <p>Set an imported {kind==='flood'?'tag':labelClient?'label':'category'} to update the client automatically after a successful import. Leave it blank for no update.</p>
   {/if}
-  <p>Activity shows pause and resume for verified jobs when their state allows it. Removal requires a confirmed import or failure. hrrdarr never deletes downloads automatically.
+  <p>Activity shows pause and resume for verified jobs when their state allows it. A job can be removed before its import starts, and after it is imported or has failed. hrrdarr never deletes downloads automatically.
     {#if kind==='aria2'||kind==='downloadstation'||kind==='rtorrent'}
       Removal keeps the files. Deleting files through this client is unsupported.
     {:else if kind==='nzbget'}
