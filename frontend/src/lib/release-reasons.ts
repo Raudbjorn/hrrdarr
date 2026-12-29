@@ -16,8 +16,40 @@ const reasonText:Record<string,string>={
     release_policy_unconfigured:'No background delay policy was saved for this media type',
     target_conflict:'Another download already covers this target. It is released when that download is imported or fails',
     failed_download_limit:'Too many downloads for this title failed within a day. RSS tries again later; you can still search and grab',
+    not_revision_upgrade:'The existing file is a newer version of the same quality',
+    custom_format_not_upgrade:'The custom format score would not improve',
+    not_custom_format_upgrade:'The custom format score is lower than that of the existing file',
+    filename_target_mismatch:'The file name belongs to a different title or episode',
+    filename_year_mismatch:'The year in the file name does not match',
+    unsupported_file_type:'This file type is not supported',
+    sample_file:'The file is a sample',
+    quality_unknown:'The quality cannot be read from the name',
+    ambiguous_files:'More than one file fits, so none was chosen',
+    path_mapping_missing:'The folder that the client reports cannot be found here',
     download_client_unavailable:'No eligible download client is available',
 };
+
+/** Reasons of a blocked import, without the codes that only say that there is a reason. */
+export function importReasons(codes: readonly string[]): string[] {
+  const told = codes.filter(code => code !== 'quality_rejected' && !code.startsWith('hc021_'));
+  return (told.length ? told : codes).map(releaseReason);
+}
+
+/** What **Import anyway** overrides. Mirrors `Waiver::covers` on the server, which decides. */
+const WAIVABLE: ReadonlySet<string> = new Set([
+  'quality_not_allowed', 'language_not_wanted', 'custom_format_minimum_score', 'quality_profile_unconfigured',
+  'quality_policy_unconfigured', 'existing_quality_unknown', 'cutoff_met', 'not_quality_upgrade',
+  'upgrades_disabled', 'not_revision_upgrade', 'revision_unknown', 'revision_upgrade_disabled',
+  'revision_age_unknown', 'revision_too_old', 'existing_revision_unknown', 'repack_upgrade_disabled',
+  'repack_group_mismatch', 'anime_revision_group_mismatch', 'custom_format_not_upgrade', 'not_custom_format_upgrade',
+  'not_custom_format_upgrade_after_rename', 'custom_format_upgrade_increment', 'size_outside_profile', 'size_or_runtime_unknown',
+]);
+
+/** Whether only the profile, and not the file itself, stands in the way of an import. */
+export function refusedByProfile(codes: readonly string[]): boolean {
+  const told = codes.filter(code => code !== 'quality_rejected' && !code.startsWith('hc021_'));
+  return codes.includes('quality_rejected') && told.length > 0 && told.every(code => WAIVABLE.has(code));
+}
 
 export function releaseReason(code: string): string {
   return Object.hasOwn(reasonText, code) ? reasonText[code] : code.replaceAll('_', ' ');

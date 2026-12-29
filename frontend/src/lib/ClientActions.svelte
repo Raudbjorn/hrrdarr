@@ -39,6 +39,8 @@
   // The previous command's result can remain visible until the worker records this request.
   const last = $derived(attempt?.ok && (actions.length || item.last_control?.action !== attempt.data.action)
     ? attempt.data : item.last_control);
+  // Work or a result that a removal does not end.
+  const kept = $derived(!!item.processing && item.processing !== 'blocked' && item.processing !== 'cancelled');
   const pending = $derived(last?.status === 'pending');
   // Giving up a download that is not imported also decides what happens to its release.
   let removing = $state<ClientControlAction | null>(null), blocklist = $state(false), search = $state(false);
@@ -49,7 +51,7 @@
     const { receipt_id, association, download } = item;
     if (disabled || attempt !== undefined || pending || !owned || !valid || !actions.includes(action)
         || !receipt_id || !association || !command_id) return;
-    if (removes(action) && !item.processing && removing !== action) {
+    if (removes(action) && !kept && removing !== action) {
       removing = action;
       blocklist = search = false;
       return;
@@ -90,7 +92,7 @@
     <small>Refresh downloads before another action.</small>
   {:else if !actions.length}
     {#if item.processing && item.processing !== 'imported'}
-      <small>Removal is unavailable while the import is in progress or blocked.</small>
+      <small>Removal is unavailable while the import is in progress.</small>
     {:else}
       <small>This client has no available actions for the current download state.</small>
     {/if}

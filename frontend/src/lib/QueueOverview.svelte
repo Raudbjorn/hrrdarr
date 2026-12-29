@@ -4,6 +4,7 @@
   import type { Snippet } from 'svelte';
   import PendingReleases from './PendingReleases.svelte';
   import SavedViews from './SavedViews.svelte';
+  import { importReasons, refusedByProfile } from './release-reasons';
   import { reason, statusLabel, transfer } from './download-status';
   import {savedQueueView, type QueueView} from './saved-views';
   import { failurePolicy, markQueueFailed, recoverDownloadFailure, getQueueSnapshot, listQueueClients, processDownloads } from './api';
@@ -71,11 +72,12 @@
       refresh++;
     } finally { marking = false; }
   }
-  async function retryImport(snapshot: QueueSnapshot, item: QueueObservation) {
+  async function retryImport(snapshot: QueueSnapshot, item: QueueObservation, anyway = false) {
     if (marking || !item.receipt_id) return;
+    if (anyway && !window.confirm(`Import ${item.download.name} although the profile refuses it?\n\n${importReasons(item.import_reasons).join('\n')}\n\nIt replaces an existing file, even a better one.`)) return;
     marking = true;
     markNotice = markError = '';
-    const result = await processDownloads({ ...snapshot.target, provider_revision: snapshot.provider_revision, receipt_ids: [item.receipt_id] });
+    const result = await processDownloads({ ...snapshot.target, provider_revision: snapshot.provider_revision, receipt_ids: [item.receipt_id], import_anyway: anyway });
     if (result.ok) markNotice = `Import of ${item.download.name} queued again.`;
     else markError = `Import of ${item.download.name} was not confirmed as queued: ${result.error}`;
     marking = false;
@@ -207,6 +209,10 @@
                   <a href={receiptHash(item.receipt_id)}>{targetLabel(item.association, item.association_name)} · {item.failed ? 'failed' : item.processing ?? 'observed'}</a>
                   {#if item.processing === 'blocked' && !item.failed}
                     <button type="button" disabled={disabled || busy || marking} aria-label={`Retry import of ${item.download.name}`} onclick={() => retryImport(snapshot,item)}>Retry import</button>
+                    {#if refusedByProfile(item.import_reasons)}
+                      <button type="button" disabled={disabled || busy || marking} aria-label={`Import ${item.download.name} anyway`} onclick={() => retryImport(snapshot,item,true)}>Import anyway</button>
+                    {/if}
+                    <ul class="reasons" aria-label={`Why ${item.download.name} is blocked`}>{#each importReasons(item.import_reasons) as text (text)}<li>{text}</li>{/each}</ul>
                   {/if}
                   {#if item.failed}
                     <small>This failed download no longer holds its target. <a href={hashFor('providers')}>Failure settings</a></small>
@@ -248,6 +254,7 @@
   h2{margin:0}.scope{margin:1.25rem 0 .35rem}h3{margin:0;font-size:1rem}small{display:block;color:var(--muted, #485f72);font-weight:400}
   label{min-width:0;max-width:100%}input,select{min-width:0;width:100%}
   table{border-collapse:collapse;width:100%;table-layout:fixed;text-align:left}th,td{padding:.65rem .4rem;border-bottom:1px solid #dce3e9;vertical-align:top}th:first-child{width:30%}th:last-child{width:32%}
+  .reasons{margin:.35rem 0 0;padding-left:1.1rem;font-size:.875rem}
   a{color:var(--link, #194a8e);text-underline-offset:.15em}[role=alert]{color:var(--danger, #86232e)}
   @media(max-width:740px){
     table{font-size:.9rem}

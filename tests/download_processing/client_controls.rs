@@ -111,7 +111,8 @@ impl MixedClient {
         let (base, api) = serve(
             router
                 .merge(commands::router(db.clone()))
-                .merge(hrrdarr::history::router(db.clone())),
+                .merge(hrrdarr::history::router(db.clone()))
+                .merge(hrrdarr::import::router(db.clone())),
         )
         .await;
         Self {
@@ -939,5 +940,165 @@ async fn downloads_that_vanish_from_the_client_release_their_titles() {
             .unwrap();
         let left: i64 = left.next().await.unwrap().unwrap().get(0).unwrap();
         assert_eq!(left, 0);
+    }
+}
+
+impl MixedClient {
+    /// Refuse every file by its format score, and let a finished download run into that.
+    async fn block(&self, worker: &commands::Driver, i: usize, receipt: &str) -> Value {
+        self.db
+            .connect()
+            .await
+            .unwrap()
+            .execute(
+                "UPDATE quality_profile_policies SET min_format_score=5000",
+                (),
+            )
+            .await
+            .unwrap();
+        self.refresh(worker, i).await;
+        let path = format!("/api/v1/download-processing/{receipt}");
+        for _ in 0..32 {
+            worker.step().await.unwrap();
+            let processing = self.get(&path).await;
+            if processing["status"] == "blocked" {
+                assert_eq!(processing["error_code"], "quality_rejected");
+                // The file was read and refused, so nothing about the attempt is unresolved. The fixture
+                // torrent also carries a sample. Its rejection is left out, because it would hide
+                // that the film or episode can be imported anyway.
+                assert_eq!(
+                    processing["reasons"],
+                    json!(["custom_format_minimum_score"])
+                );
+                let snapshot = self.queue(i).await;
+                let row = by_hash(&snapshot, HASHES[i]).clone();
+                assert_eq!(
+                    row["import_reasons"],
+                    json!(["custom_format_minimum_score", "quality_rejected"])
+                );
+                assert_eq!(
+                    row["client_actions"],
+                    json!(["remove_keep", "remove_delete"])
+                );
+                return snapshot;
+            }
+        }
+        panic!("the import was not blocked: {receipt}");
+    }
+}
+
+// A refused import must not be a dead end (#463).
+#[tokio::test]
+async fn blocked_downloads_can_be_imported_anyway_or_by_hand() {
+    let app = mixed_client(false).await;
+    let worker = app.worker().await;
+    let receipts = app.grab_both(&worker).await;
+    let client = app.download["id"].as_str().unwrap().to_owned();
+
+    app.block(&worker, 0, &receipts[0]).await;
+    let input = json!({"provider_id":client,"provider_revision":app.download["revision"],
+        "media_type":"tv","receipt_ids":[receipts[0]],"import_anyway":true});
+    let (code, queued) = request(&app.base, "POST", "/api/v1/download-processing", input).await;
+    assert_eq!(code, 202, "{queued}");
+    assert_eq!(queued[0]["import_anyway"], true);
+    let app = app.reopen(worker).await;
+    let worker = app.worker().await;
+    let path = format!("/api/v1/download-processing/{}", receipts[0]);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    loop {
+        if !worker.step().await.unwrap() {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        let processing = app.get(&path).await;
+        if processing["status"] == "imported" {
+            break;
+        }
+        assert_ne!(processing["status"], "blocked", "{processing}");
+        assert!(tokio::time::Instant::now() < deadline, "{processing}");
+    }
+    assert_bytes(app.roots[0].join(NAMES[0]), 1);
+
+    // The movie is imported by hand instead. The next refresh notices.
+    app.block(&worker, 1, &receipts[1]).await;
+    let destination = app.roots[1].join(NAMES[1]);
+    let (code, operation) = request(
+        &app.base,
+        "POST",
+        "/api/v1/imports",
+        json!({"target":{"media_type":"movie","id":1},"source":app.sources[1].join(NAMES[1]),
+            "destination":destination,"mode":"copy"}),
+    )
+    .await;
+    assert_eq!(code, 202, "{operation}");
+    let id = operation["id"].as_str().unwrap();
+    let (code, started) = request(
+        &app.base,
+        "POST",
+        &format!("/api/v1/imports/{id}/execute"),
+        json!({}),
+    )
+    .await;
+    assert_eq!(code, 200, "{started}");
+    let c = app.db.connect().await.unwrap();
+    let imported = "SELECT count(*) FROM import_history WHERE operation_id=?";
+    for _ in 0..100 {
+        let mut rows = c.query(imported, [id]).await.unwrap();
+        if rows.next().await.unwrap().unwrap().get::<i64>(0).unwrap() == 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let snapshot = app.refresh(&worker, 1).await;
+    let row = by_hash(&snapshot, HASHES[1]);
+    assert_eq!(row["processing"], "imported", "{row}");
+    assert_eq!(row["failed"], false);
+    assert_eq!(row["can_mark_failed"], false);
+    let failures = app
+        .get(&format!(
+            "/api/v1/download-processing/failures/{client}/movies"
+        ))
+        .await;
+    let settled = &failures["items"][0];
+    for (key, value) in [
+        ("imported", json!(true)),
+        ("manual", json!(false)),
+        ("allowed", json!(true)),
+        ("replacement", json!("released")),
+    ] {
+        assert_eq!(settled[key], value, "{settled}");
+    }
+}
+
+#[tokio::test]
+async fn blocked_downloads_can_be_removed_blocked_and_replaced() {
+    let app = mixed_client(false).await;
+    let worker = app.worker().await;
+    let receipts = app.grab_both(&worker).await;
+    let client = app.download["id"].as_str().unwrap();
+    for (i, media) in MEDIA.into_iter().enumerate() {
+        let snapshot = app.block(&worker, i, &receipts[i]).await;
+        let (code, result) = request(
+            &app.base,
+            "POST",
+            &format!("/api/v1/queue/{}/control", receipts[i]),
+            json!({"target":snapshot["target"],"provider_revision":snapshot["provider_revision"],
+                "command_id":snapshot["command_id"],"action":"remove_delete","blocklist":true,"search":true}),
+        )
+        .await;
+        assert_eq!(code, 200, "{result}");
+        settle(&worker).await;
+        let failures = app
+            .get(&format!(
+                "/api/v1/download-processing/failures/{client}/{media}"
+            ))
+            .await;
+        let failure = &failures["items"][0];
+        assert_eq!(failure["receipt_id"], receipts[i], "{failures}");
+        assert_eq!(failure["blocklisted"], true);
+        assert_eq!(failure["replacement"], "admitted", "{failure}");
+        let processing = app
+            .get(&format!("/api/v1/download-processing/{}", receipts[i]))
+            .await;
+        assert_eq!(processing["status"], "cancelled");
     }
 }

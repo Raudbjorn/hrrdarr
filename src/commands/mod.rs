@@ -343,6 +343,8 @@ pub struct QueueObservation {
     pub association_name: Option<names::TargetName>,
     pub receipt_id: Option<Uuid>,
     pub processing: Option<processing::ProcessingStatus>,
+    /// Why the import is blocked.
+    pub import_reasons: Vec<String>,
     pub client_actions: Vec<client_control::ClientControlAction>,
     pub last_control: Option<client_control::ClientControlResult>,
     pub download: crate::providers::qbittorrent::DownloadItem,
@@ -834,6 +836,7 @@ async fn queue(
             association_name: None,
             receipt_id: None,
             processing: None,
+            import_reasons: Vec::new(),
             client_actions: Vec::new(),
             last_control: None,
             download,
@@ -844,7 +847,8 @@ async fn queue(
             let receipt = c
                 .query(
                     concat!("SELECT r.id,r.movie_id,e.episode_id,d.status,
-                     EXISTS(SELECT 1 FROM download_failures WHERE candidate_id=r.id),
+                     (SELECT CASE WHEN f.imported_operation IS NULL THEN 'failed' ELSE 'imported' END FROM download_failures f WHERE f.candidate_id=r.id),
+                     CASE WHEN d.status='blocked' THEN json_insert(d.reasons_json,'$[#]',d.error_code) END,
                      EXISTS(SELECT 1 FROM providers p WHERE p.id=r.client_id AND p.revision=r.tracking_revision AND p.enabled=1 AND p.implementation ", failures::reportable_sql!(), ")
                      AND NOT EXISTS(SELECT 1 FROM downloaded_scan_commands WHERE candidate_id=r.id),
                      EXISTS(SELECT 1 FROM providers p JOIN provider_implementations i ON i.implementation=p.implementation WHERE p.id=r.client_id AND i.protocol='torrent'),
@@ -876,10 +880,11 @@ async fn queue(
                     _ => None,
                 };
                 if item.association.is_some() {
-                    item.association_name = names::target(&row, 7)?;
-                    item.failed = row.get(4)?;
+                    item.association_name = names::target(&row, 8)?;
+                    let settled = row.get::<Option<String>>(4)?;
+                    item.failed = settled.as_deref() == Some("failed");
                     item.can_replace = match &item.association {
-                        Some(target) if command_id.is_some() && row.get::<bool>(8)? => {
+                        Some(target) if command_id.is_some() && row.get::<bool>(9)? => {
                             let receipt: String = row.get(0)?;
                             let client = RefreshTarget {
                                 provider_id: q.provider_id,
@@ -898,19 +903,29 @@ async fn queue(
                         _ => false,
                     };
                     item.can_mark_failed = command_id.is_some()
-                        && !item.failed
-                        && (row.get::<bool>(6)?
+                        && settled.is_none()
+                        && (row.get::<bool>(7)?
                             || item.download.completed
                                 && item.download.status
                                     == crate::providers::qbittorrent::DownloadStatus::Completed)
                         && row.get::<Option<String>>(3)?.is_none()
-                        && row.get::<bool>(5)?;
+                        && row.get::<bool>(6)?;
                     item.receipt_id = Some(row.get::<String>(0)?.parse().map_err(|_| bad())?);
                     item.processing = row
                         .get::<Option<String>>(3)?
                         .as_deref()
                         .map(processing::ProcessingStatus::parse)
                         .transpose()?;
+                    if settled.as_deref() == Some("imported") {
+                        item.processing = Some(processing::ProcessingStatus::Imported);
+                    }
+                    if let Some(raw) = row.get::<Option<String>>(5)? {
+                        let mut reasons: Vec<String> =
+                            serde_json::from_str(&raw).map_err(|_| bad())?;
+                        let mut seen = std::collections::BTreeSet::new();
+                        reasons.retain(|reason| seen.insert(reason.clone()));
+                        item.import_reasons = reasons;
+                    }
                 }
             }
         }

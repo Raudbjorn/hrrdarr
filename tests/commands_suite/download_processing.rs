@@ -437,7 +437,8 @@ async fn mixed_client(imported: bool) -> MixedClient {
         .merge(hrrdarr::remote_paths::router(db.clone()))
         .merge(hrrdarr::naming::router(db.clone()))
         .merge(hrrdarr::blocklist::router(db.clone()))
-        .merge(hrrdarr::history::router(db.clone()));
+        .merge(hrrdarr::history::router(db.clone()))
+        .merge(hrrdarr::import::router(db.clone()));
     let (base, _api) = serve(router).await;
     let c = db.connect().await.unwrap();
     // Profiles are configuration fixtures; all catalog targets, receipts, import journals and history use real producers.
@@ -2144,12 +2145,8 @@ async fn completed_download_waits_for_the_import_policy() {
             assert_eq!(code, 202, "{admitted}");
             let blocked = wait_status(&ctx.base, &path, "blocked").await;
             assert_eq!(blocked["error_code"], "quality_rejected", "{blocked}");
-            // The path marker stays until an import of this download completes.
-            assert_eq!(
-                blocked["reasons"],
-                json!(["hc021_unresolved_attempt", reason]),
-                "{blocked}"
-            );
+            // Reasoning: a refusal no longer keeps the path marker (#463).
+            assert_eq!(blocked["reasons"], json!([reason]), "{blocked}");
             assert_import_count(&c, movie, 0).await;
             set(next.0, next.1, next.2).await;
         }
@@ -3271,14 +3268,11 @@ async fn cross_type_numbering_completed_downloads_preserve_sources_http() {
     // unsupported_download belongs to other admission failures. The fixture also advertises
     // a sample (remote(), above), so preserve its independent rejection in the exact reason list.
     assert_eq!(done["error_code"], "quality_rejected");
-    // 0053 retains Admission evidence first; both ordinary rejection reasons stay exact.
+    // The file was read and refused before an import started, so the admission marker is cleared
+    // (#463); both ordinary rejection reasons stay exact.
     assert_eq!(
         done["reasons"],
-        json!([
-            "hc021_unresolved_attempt",
-            "filename_target_mismatch",
-            "sample_file"
-        ])
+        json!(["filename_target_mismatch", "sample_file"])
     );
     assert!(
         c.query("SELECT episode_file_id FROM episodes WHERE id=1", ())
@@ -3375,14 +3369,11 @@ async fn score_loss_after_rename_preserves_the_linked_file() {
         let path = format!("/api/v1/download-processing/{}", receipt.as_str().unwrap());
         let blocked = wait_status(&ctx.base, &path, "blocked").await;
         assert_eq!(blocked["error_code"], "quality_rejected", "{blocked}");
-        // Preflight keeps the unresolved path marker and reports the separate sample too.
+        // The refusal settles the attempt, so no unresolved marker stays (#463). The sample
+        // in the same torrent is left out: it would hide that the file can be imported anyway.
         assert_eq!(
             blocked["reasons"],
-            json!([
-                "hc021_unresolved_attempt",
-                "not_custom_format_upgrade_after_rename",
-                "sample_file"
-            ]),
+            json!(["not_custom_format_upgrade_after_rename"]),
             "{blocked}"
         );
         assert!(blocked["operation_id"].is_null());
@@ -3633,18 +3624,10 @@ async fn legacy_receipt_requires_observed_revision_http() {
         let route = format!("/api/v1/download-processing/{}", receipt.as_str().unwrap());
         let blocked = wait_status(&ctx.base, &route, "blocked").await;
         assert_eq!(blocked["error_code"], "quality_rejected", "{blocked}");
-        // Processing aggregates every rejected file when none is importable. The
-        // real fixture also advertises a sample, which must retain its independent rejection.
-        // 0053 retains Admission evidence first until completion; quality rejection does not clear it.
-        assert_eq!(
-            blocked["reasons"],
-            json!([
-                "hc021_unresolved_attempt",
-                "revision_unknown",
-                "sample_file"
-            ]),
-            "{blocked}"
-        );
+        // The real fixture also advertises a sample. Its rejection is left out next to a file that
+        // only the profile refuses, because it would hide the choice to import that one anyway.
+        // A quality refusal without an import clears the admission marker (#463).
+        assert_eq!(blocked["reasons"], json!(["revision_unknown"]), "{blocked}");
         assert_eq!(std::fs::read(&original).unwrap(), vec![1u8; 1048576]);
         assert!(
             c.query(

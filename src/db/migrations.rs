@@ -781,4 +781,8 @@ pub(super) const MIGRATIONS: &[(&str, &str)] = &[
         "vanished_downloads",
         include_str!("../../migrations/0248_vanished_downloads.sql"),
     ),
+    (
+        "import_anyway",
+        include_str!("../../migrations/0249_import_anyway.sql"),
+    ),
 ];

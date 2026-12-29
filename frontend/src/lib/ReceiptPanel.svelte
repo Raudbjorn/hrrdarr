@@ -8,6 +8,7 @@
   import { canResumeProcessing, processingDiagnostic } from './pathDiagnostics';
   import { clientAttemptLabel } from './provider-draft';
   import { describeCoverage, episodeOutcomes, scanFileReason, scanFileState, scanReasonText } from './downloaded-scan-state';
+  import { importReasons, refusedByProfile } from './release-reasons';
   import { hashFor, libraryHash, receiptHash, scanHash } from './routes';
   import { providerLabel, targetLabel } from './target-label';
   import { episodeCode } from './wanted-view';
@@ -24,19 +25,20 @@
   let cutShort = $state.raw(new Set<string>());
   let loading = $state(true), error = $state(''), refresh = $state(0);
   let retrying = $state(false), retryError = $state('');
-  const retryable = $derived(processing && !processing.scan_reserved && ['blocked', 'cancelled'].includes(processing.status) ? processing : null);
-  async function retry(row: DownloadProcessing) {
+  const retryable = $derived(processing && !processing.scan_reserved && !processing.imported_elsewhere && ['blocked', 'cancelled'].includes(processing.status) ? processing : null);
+  async function retry(row: DownloadProcessing, anyway = false) {
     if (retrying) return;
+    if (anyway && !window.confirm('Import this download although the profile refuses it? It replaces an existing file, even a better one.')) return;
     retrying = true; retryError = '';
     const result = await processDownloads({ provider_id: row.provider_id, provider_revision: row.provider_revision,
-      media_type: row.target.media_type, receipt_ids: [row.receipt_id] });
+      media_type: row.target.media_type, receipt_ids: [row.receipt_id], import_anyway: anyway });
     retrying = false;
     if (!result.ok) retryError = `The import was not confirmed as queued: ${result.error}`;
     refresh++;
   }
   const target = $derived(receipt?.target);
   const diagnostic = $derived(processing && processingDiagnostic(processing));
-  const reasons = $derived([...new Set([processing?.error_code, receipt?.error_code, ...(processing?.reasons ?? []), ...(receipt?.reasons ?? [])].filter(Boolean))]);
+  const reasons = $derived([...new Set([processing?.error_code, receipt?.error_code, ...(processing?.reasons ?? []), ...(receipt?.reasons ?? [])].filter((reason): reason is string => Boolean(reason)))]);
   const SCAN_FILES = 100, SCAN_PAGES = 20;
   // Every page of a list, up to a limit; `complete` is false when some rows were left out.
   async function allPages<T>(read: (page: { limit: number; offset: number }) => Promise<Result<ApiPage<T>>>) {
@@ -153,7 +155,8 @@
     <h2>{receipt.title || 'Untitled release'}</h2>
     <div role="status">
       {#if processing}
-        {#if canResumeProcessing(processing)}<strong>{processing.error_code === 'import_failed' ? 'Import failed.' : 'Import needs attention.'}</strong> Review the existing operation in Queue before resuming it.
+        {#if processing.imported_elsewhere}<strong>Imported.</strong> Its file reached the library through Manual import or a folder scan.
+        {:else if canResumeProcessing(processing)}<strong>{processing.error_code === 'import_failed' ? 'Import failed.' : 'Import needs attention.'}</strong> Review the existing operation in Queue before resuming it.
         {:else if processing.status === 'blocked' && scan && scan.coverage.covered > 0 && scan.coverage.missing > 0}<strong>Partly imported.</strong> Some episodes are still missing. See the episodes below.
         {:else if processing.status === 'blocked'}<strong>Import blocked.</strong> Correct the reason below, then retry the import.
         {:else if processing.status === 'cancelled'}<strong>Import cancelled.</strong> This did not cancel the download.
@@ -176,7 +179,7 @@
     {#if diagnostic}<p role="alert">{diagnostic}</p>{/if}
     {#if processing?.scan_reserved}<p>A downloaded-folder scan owns this receipt. Continue through the scan, not a new download.</p>{/if}
     {#if reasons.length}
-      <p>Reason: {reasons.join(', ').replaceAll('_', ' ')}</p>
+      <p>Reason: {importReasons(reasons).join('. ')}.</p>
       <details><summary>Diagnostic codes</summary><code>{reasons.join(', ')}</code></details>
     {/if}
     {#if processing?.reasons.includes('original_name_kept_no_format')}<p>Renaming is on, but no format is set, so the file kept its original name. Set one in <a href={hashFor('naming')}>Naming settings</a>, then rename the title’s files.</p>{/if}
@@ -184,7 +187,10 @@
     {#if receipt.held_by}<p>Another download already covers this target: <a href={receiptHash(receipt.held_by.receipt_id)}>{receipt.held_by.title}</a>. It is released when that download is imported or fails.</p>{/if}
     {#if processing?.error_code === 'path_mapping_missing'}<p>The client path needs a mapping. Open <a href={hashFor('providers')}>Remote path mappings in Providers</a>. Saving the mapping retries this import.</p>{/if}
     {#each (processing?.reasons ?? []).filter(reason => reason === 'minimum_free_space' || reason === 'working_folder') as reason}<p>{scanReasonText(reason)}. See Import policy in <a href={hashFor('media-management')}>Media management</a>.</p>{/each}
-    {#if retryable}{@const row = retryable}<button type="button" disabled={retrying || loading} onclick={() => retry(row)}>Retry import</button>{/if}
+    {#if retryable}{@const row = retryable}<button type="button" disabled={retrying || loading} onclick={() => retry(row)}>Retry import</button>
+      {#if refusedByProfile(row.reasons.concat(row.error_code ?? []))}<button type="button" disabled={retrying || loading} onclick={() => retry(row, true)}>Import anyway</button>{/if}
+      <p>To remove or block this download instead, use its row in <a href={hashFor('activity')}>Queue</a>.</p>{/if}
+    {#if processing?.import_anyway}<p>You chose to import this file although the profile refused it.</p>{/if}
     {#if episodes.length}
       <section aria-label="Episodes in this download">
         <h3>Episodes in this download</h3>

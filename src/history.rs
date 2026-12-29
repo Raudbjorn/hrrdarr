@@ -100,6 +100,8 @@ pub struct NativeHistoryEvent {
     /// Null for a hardlink, whose contents an import does not read.
     pub sha256: Option<String>,
     pub imported_at: String,
+    /// The user chose to import the file although the profile refused it.
+    pub import_anyway: bool,
 }
 #[derive(Serialize, ts_rs::TS)]
 #[serde(rename_all = "snake_case")]
@@ -375,6 +377,7 @@ fn native_event(row: libsql::Row) -> Result<NativeHistoryEvent> {
         destination: row.get(7)?,
         size_bytes,
         sha256: Some(row.get::<String>(9)?).filter(|v| v != crate::import::UNREAD_DIGEST),
+        import_anyway: row.get(row.column_count() - 1)?,
         imported_at: timestamp
             .and_utc()
             .to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
@@ -805,7 +808,8 @@ fn ordered_page_sql(
     ) SELECT COALESCE(n.operation_id,d.id,u.id),COALESCE(n.media_type,e.media_type,d.media_type,u.media_type{receipt_media}),COALESCE(n.episode_id,e.episode_id,d.episode_id,u.episode_id{receipt_episode}),COALESCE(n.movie_id,e.movie_id,d.movie_id,u.movie_id{receipt_movie}),
         n.episode_file_id,n.movie_file_id,n.source,n.destination,n.size,n.sha256,s.event_at,s.origin_rank,
         e.application,e.fingerprint,e.source_id,e.event_type,e.source_event_type,e.source_title,e.download_id,e.quality_id,e.quality_revision_json,e.languages_json,
-        COALESCE(d.deletion_id,u.recycle_id),COALESCE(d.file_id,u.file_id),COALESCE(d.path,u.path),COALESCE(d.recycle_path,u.recycle_path){receipt_columns}
+        COALESCE(d.deletion_id,u.recycle_id),COALESCE(d.file_id,u.file_id),COALESCE(d.path,u.path),COALESCE(d.recycle_path,u.recycle_path){receipt_columns},
+        EXISTS(SELECT 1 FROM rss_candidate_imports a JOIN download_processing o ON o.candidate_id=a.candidate_id WHERE a.operation_id=n.operation_id AND o.import_anyway=1)
     FROM selected s
     LEFT JOIN import_history n ON s.origin_rank=0 AND n.operation_id=s.native_id
     LEFT JOIN snapshot_history_events e ON s.origin_rank=1 AND e.application=s.application AND e.fingerprint=s.fingerprint AND e.source_id=s.source_id
@@ -1078,6 +1082,7 @@ mod tests {
                         destination: "\"".repeat(length),
                         size_bytes: 1,
                         sha256: Some("a".repeat(64)),
+                        import_anyway: false,
                         imported_at: "2026-09-25T00:00:00Z".into(),
                     })
                 })

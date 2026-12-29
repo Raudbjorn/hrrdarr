@@ -200,7 +200,8 @@ async fn owner(c: &Connection, id: &str) -> Result<Option<Owner>> {
     let Some(row)=c.query("SELECT r.client_id,r.tracking_revision,r.media_type,r.movie_id,
         (SELECT min(episode_id) FROM rss_candidate_episodes WHERE candidate_id=r.id),r.observed_hash,p.implementation,
         coalesce(d.status='imported',0),coalesce(s.imported_category,o.imported_category),
-        d.candidate_id IS NULL AND NOT EXISTS(SELECT 1 FROM downloaded_scan_commands sc WHERE sc.candidate_id=r.id)
+        (d.candidate_id IS NULL OR (d.status IN ('blocked','cancelled') AND NOT EXISTS(SELECT 1 FROM rss_candidate_imports i WHERE i.candidate_id=r.id)))
+         AND NOT EXISTS(SELECT 1 FROM downloaded_scan_commands sc WHERE sc.candidate_id=r.id)
         FROM tracked_downloads r JOIN providers p ON p.id=r.client_id AND p.enabled=1 AND p.revision=r.tracking_revision
         JOIN provider_scopes s ON s.provider_id=r.client_id AND s.media_type=r.media_type
         LEFT JOIN download_scope_options o ON o.provider_id=s.provider_id AND o.media_type=s.media_type

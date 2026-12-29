@@ -47,6 +47,71 @@ pub(crate) async fn absolute_candidates(
     absolute_hits(c, series_id, false, episode).await
 }
 
+/// Which profile rules an import does not apply. Identity, naming and file checks always apply.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Waiver {
+    #[cfg(test)]
+    None,
+    /// The size limits chose this release. The file's own size differs from the announced one, and
+    /// refusing it after the download helps nobody.
+    Size,
+    /// The user accepted the file as it is.
+    Profile,
+}
+/// Whether only the profile, and not the file itself, stands in the way of an import.
+pub(crate) fn refused_by_profile(reasons: &[String]) -> bool {
+    !reasons.is_empty() && reasons.iter().all(|reason| Waiver::Profile.covers(reason))
+}
+impl Waiver {
+    fn covers(self, reason: &str) -> bool {
+        let size = matches!(reason, "size_outside_profile" | "size_or_runtime_unknown");
+        match self {
+            #[cfg(test)]
+            Self::None => false,
+            Self::Size => size,
+            Self::Profile => {
+                size || matches!(
+                    reason,
+                    "quality_not_allowed"
+                        | "language_not_wanted"
+                        | "custom_format_minimum_score"
+                        | "quality_profile_unconfigured"
+                        | "quality_policy_unconfigured"
+                        | "existing_quality_unknown"
+                        | "cutoff_met"
+                        | "not_quality_upgrade"
+                        | "upgrades_disabled"
+                        | "not_revision_upgrade"
+                        | "revision_unknown"
+                        | "revision_upgrade_disabled"
+                        | "revision_age_unknown"
+                        | "revision_too_old"
+                        | "existing_revision_unknown"
+                        | "repack_upgrade_disabled"
+                        | "repack_group_mismatch"
+                        | "anime_revision_group_mismatch"
+                        | "custom_format_not_upgrade"
+                        | "not_custom_format_upgrade"
+                        | "not_custom_format_upgrade_after_rename"
+                        | "custom_format_upgrade_increment"
+                )
+            }
+        }
+    }
+    async fn of(c: &Connection, candidate: &str) -> super::Result<Self> {
+        let chosen = c
+            .query(
+                "SELECT 1 FROM download_processing WHERE candidate_id=? AND import_anyway=1",
+                [candidate],
+            )
+            .await?
+            .next()
+            .await?
+            .is_some();
+        Ok(if chosen { Self::Profile } else { Self::Size })
+    }
+}
+
 #[cfg(test)]
 pub(crate) async fn evaluate_fresh_release(
     c: &Connection,
@@ -84,6 +149,7 @@ pub(crate) async fn evaluate_with_evidence(
         receipt,
         None,
         super::SearchContext::Rss,
+        Waiver::None,
     )
     .await
 }
@@ -94,10 +160,26 @@ pub(crate) async fn evaluate_owned(
     size: u64,
     receipt: Option<crate::custom_formats::Evidence>,
     frozen: &crate::media_files::FileRevision,
-    context: super::SearchContext,
+    candidate: &str,
 ) -> super::Result<DownloadedDecision> {
-    evaluate_bound(c, target, filename, size, receipt, Some(frozen), context).await
+    let id = uuid::Uuid::parse_str(candidate).map_err(|_| SearchError("release_target_missing"))?;
+    let context = crate::commands::search::authority(c, id)
+        .await
+        .map_err(|_| SearchError("release_authority_changed"))?;
+    let waiver = Waiver::of(c, candidate).await?;
+    evaluate_bound(
+        c,
+        target,
+        filename,
+        size,
+        receipt,
+        Some(frozen),
+        context,
+        waiver,
+    )
+    .await
 }
+#[allow(clippy::too_many_arguments)]
 async fn evaluate_bound(
     c: &Connection,
     target: &MediaTarget,
@@ -106,6 +188,7 @@ async fn evaluate_bound(
     receipt: Option<crate::custom_formats::Evidence>,
     frozen: Option<&crate::media_files::FileRevision>,
     context: super::SearchContext,
+    waiver: Waiver,
 ) -> super::Result<DownloadedDecision> {
     if filename.is_empty() || filename.len() > 4096 || filename.chars().any(char::is_control) {
         return Ok(rejected("invalid_filename"));
@@ -331,7 +414,8 @@ async fn evaluate_bound(
         &mut result,
     )
     .await?;
-    if !matches!(result.disposition, Disposition::Accept) {
+    result.reasons.retain(|reason| !waiver.covers(reason));
+    if !result.reasons.is_empty() {
         return Ok(DownloadedDecision {
             accepted: None,
             reasons: result.reasons,
@@ -1190,7 +1274,8 @@ pub(crate) async fn evaluate_receipt(
     let context = crate::commands::search::authority(c, id)
         .await
         .map_err(|_| SearchError("release_authority_changed"))?;
-    evaluate_bound(c, target, filename, size, evidence, None, context).await
+    let waiver = Waiver::of(c, candidate).await?;
+    evaluate_bound(c, target, filename, size, evidence, None, context, waiver).await
 }
 
 // Explicit downloaded-scan decisions. These values authorize no filesystem effects.
