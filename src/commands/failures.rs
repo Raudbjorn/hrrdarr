@@ -578,6 +578,72 @@ async fn settle(
     Ok(())
 }
 
+/// Downloads that hold a title and whose import has not started. A finished scan that took no file
+/// changes nothing about that.
+macro_rules! waiting_sql {
+    () => {
+        "r.status='observed'
+           AND NOT EXISTS(SELECT 1 FROM download_failures f WHERE f.candidate_id=r.id)
+           AND NOT EXISTS(SELECT 1 FROM download_processing p WHERE p.candidate_id=r.id AND p.status NOT IN ('blocked','cancelled'))
+           AND NOT EXISTS(SELECT 1 FROM rss_candidate_imports i WHERE i.candidate_id=r.id)
+           AND NOT EXISTS(SELECT 1 FROM downloaded_scan_commands s WHERE s.candidate_id=r.id AND (s.status NOT IN ('succeeded','failed','cancelled')
+             OR EXISTS(SELECT 1 FROM downloaded_scan_children k WHERE k.command_id=s.id AND k.operation_id IS NOT NULL)))"
+    };
+}
+
+/// How many downloads an edit or removal of the client affects.
+pub(crate) async fn waiting(c: &Connection, client: &str) -> libsql::Result<i64> {
+    c.query(
+        concat!(
+            "SELECT count(*) FROM rss_candidates r WHERE r.client_id=? AND ",
+            waiting_sql!()
+        ),
+        [client],
+    )
+    .await?
+    .next()
+    .await?
+    .map_or(Ok(0), |row| row.get(0))
+}
+
+/// Release the titles of every waiting download of a client that is removed, or that now points
+/// to another server.
+pub(crate) async fn release_client(
+    c: &Connection,
+    client: &str,
+    media: Option<&str>,
+) -> std::result::Result<(), StatusCode> {
+    let work = async {
+        let mut rows = c
+            .query(
+                // An import that is only queued has not started, and its client is gone.
+                &concat!(
+                    "SELECT r.id FROM rss_candidates r WHERE r.client_id=?1 AND (?2 IS NULL OR r.media_type=?2) AND ",
+                    waiting_sql!()
+                )
+                .replace("('blocked','cancelled')", "('queued','blocked','cancelled')"),
+                params![client, media],
+            )
+            .await?;
+        let mut receipts = vec![];
+        while let Some(row) = rows.next().await? {
+            receipts.push(row.get::<String>(0)?);
+        }
+        drop(rows);
+        for receipt in &receipts {
+            give_up(c, receipt, GivenUp::Vanished).await?;
+        }
+        if !receipts.is_empty() {
+            eprintln!(
+                "{}",
+                serde_json::json!({"level":"INFO","event":"client_downloads_released","provider_id":client,"count":receipts.len()})
+            );
+        }
+        Ok::<_, Error>(())
+    };
+    work.await.map_err(|error| error.0)
+}
+
 /// Listings in a row, and seconds, that a download must be missing before it is given up. A client
 /// that is starting can answer with a part of its jobs.
 const VANISHED_REFRESHES: i64 = 3;
@@ -588,7 +654,6 @@ const VANISHED_SECONDS: i64 = 600;
 pub(super) async fn release_vanished(
     c: &Connection,
     scope: RefreshTarget,
-    revision: i64,
     listing: &crate::providers::Listing,
     timestamp: i64,
 ) -> Result<()> {
@@ -601,7 +666,7 @@ pub(super) async fn release_vanished(
     let client = scope.provider_id.to_string();
     let media = domain(scope.media_type);
     c.execute(
-        "DELETE FROM download_absences WHERE candidate_id IN (SELECT r.id FROM rss_candidates r
+        "DELETE FROM download_absences WHERE candidate_id IN (SELECT r.id FROM tracked_downloads r JOIN providers v ON v.id=r.client_id AND v.revision=r.tracking_revision
          WHERE r.client_id=?1 AND r.media_type=?2 AND r.observed_hash IN (SELECT value FROM json_each(?3)))",
         params![client.clone(), media, listed.clone()],
     )
@@ -610,23 +675,22 @@ pub(super) async fn release_vanished(
         return Ok(());
     }
     c.execute(
-        "INSERT INTO download_absences(candidate_id,missing_since,refreshes)
-         SELECT r.id,?1,1 FROM rss_candidates r
-         WHERE r.status='observed' AND r.client_id=?2 AND r.client_revision=?3 AND r.media_type=?4
-           AND r.observed_hash NOT IN (SELECT value FROM json_each(?5))
-           AND NOT EXISTS(SELECT 1 FROM download_failures f WHERE f.candidate_id=r.id AND f.replacement IN ('pending','admitted','released'))
-           AND NOT EXISTS(SELECT 1 FROM download_processing p WHERE p.candidate_id=r.id AND p.status NOT IN ('blocked','cancelled'))
-           AND NOT EXISTS(SELECT 1 FROM rss_candidate_imports i WHERE i.candidate_id=r.id)
-           AND NOT EXISTS(SELECT 1 FROM downloaded_scan_commands s WHERE s.candidate_id=r.id)
-         ON CONFLICT(candidate_id) DO UPDATE SET refreshes=refreshes+1",
-        params![timestamp, client.clone(), revision, media, listed],
+        concat!(
+            "INSERT INTO download_absences(candidate_id,missing_since,refreshes)
+         SELECT r.id,?1,1 FROM tracked_downloads r JOIN providers v ON v.id=r.client_id
+         WHERE r.client_id=?2 AND r.media_type=?3
+           AND (r.tracking_revision!=v.revision OR r.observed_hash NOT IN (SELECT value FROM json_each(?4))) AND ",
+            waiting_sql!(),
+            " ON CONFLICT(candidate_id) DO UPDATE SET refreshes=refreshes+1"
+        ),
+        params![timestamp, client.clone(), media, listed],
     )
     .await?;
     let mut rows = c
         .query(
             "SELECT a.candidate_id FROM download_absences a JOIN rss_candidates r ON r.id=a.candidate_id
-             WHERE r.client_id=? AND r.client_revision=? AND r.media_type=? AND a.refreshes>=? AND a.missing_since<=?",
-            params![client, revision, media, VANISHED_REFRESHES, timestamp - VANISHED_SECONDS],
+             WHERE r.client_id=? AND r.media_type=? AND a.refreshes>=? AND a.missing_since<=?",
+            params![client, media, VANISHED_REFRESHES, timestamp - VANISHED_SECONDS],
         )
         .await?;
     let mut gone = vec![];
@@ -780,7 +844,7 @@ pub(super) async fn give_up(c: &Connection, receipt: &str, reason: GivenUp<'_>) 
     // An imported download has no failure, and a replacement that was already asked for goes on.
     let Some(row) = c
         .query(
-            "SELECT r.client_id,r.client_revision,r.media_type,r.movie_id,
+            "SELECT r.client_id,coalesce((SELECT revision FROM providers WHERE id=r.client_id),r.client_revision),r.media_type,r.movie_id,
                (SELECT min(episode_id) FROM rss_candidate_episodes WHERE candidate_id=r.id),p.revision
              FROM download_failures f JOIN rss_candidates r ON r.id=f.candidate_id
              LEFT JOIN download_failure_policies p ON p.provider_id=r.client_id AND p.media_type=r.media_type

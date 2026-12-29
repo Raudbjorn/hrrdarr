@@ -944,6 +944,104 @@ async fn downloads_that_vanish_from_the_client_release_their_titles() {
 }
 
 impl MixedClient {
+    /// Save the client with some other fields, and keep using it.
+    async fn edit(&mut self, change: impl Fn(&mut Value)) {
+        let mut input = json!({"name":self.download["name"],"enabled":true,
+            "priority":self.download["priority"],"revision":self.download["revision"],
+            "settings":self.download["settings"]});
+        change(&mut input);
+        let path = format!(
+            "/api/v1/providers/{}",
+            self.download["id"].as_str().unwrap()
+        );
+        let (code, saved) = request(&self.base, "PUT", &path, input).await;
+        assert_eq!(code, 200, "{saved}");
+        self.download = saved;
+    }
+}
+
+#[tokio::test]
+async fn downloads_survive_an_edit_of_their_client_and_end_with_it() {
+    let mut app = mixed_client(false).await;
+    let worker = app.worker().await;
+    let receipts = app.grab_both(&worker).await;
+    app.state.completed.store(0, Ordering::SeqCst);
+    let id = app.download["id"].as_str().unwrap().to_owned();
+    let waiting = format!("/api/v1/providers/{id}/waiting-downloads");
+    assert_eq!(app.get(&waiting).await["count"], 2);
+    app.edit(|input| {
+        input["name"] = json!("Renamed");
+        input["priority"] = json!(7);
+    })
+    .await;
+    for (i, receipt) in receipts.iter().enumerate() {
+        let snapshot = app.refresh(&worker, i).await;
+        let row = by_hash(&snapshot, HASHES[i]);
+        assert_eq!(row["receipt_id"], receipt.as_str(), "{row}");
+        assert_eq!(row["can_mark_failed"], true, "{row}");
+        assert_ne!(row["client_actions"], json!([]), "{row}");
+    }
+
+    // An edit between the end of the download and its import only delays the import.
+    app.state.completed.store(1, Ordering::SeqCst);
+    app.refresh(&worker, 0).await;
+    app.edit(|input| input["priority"] = json!(8)).await;
+    // Only the episode is refreshed below: the movie has to be unfinished when its client goes.
+    app.db
+        .connect()
+        .await
+        .unwrap()
+        .execute(
+            "UPDATE download_refresh_schedules SET next_run_at=unixepoch()+3600",
+            (),
+        )
+        .await
+        .unwrap();
+    app.refresh(&worker, 0).await;
+    let path = format!("/api/v1/download-processing/{}", receipts[0]);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    while app.get(&path).await["status"] != "imported" {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "{}",
+            app.get(&path).await
+        );
+        // A refresh takes up a parked import again. It goes ahead of the import, so let that run.
+        app.refresh(&worker, 0).await;
+        for _ in 0..8 {
+            worker.step().await.unwrap();
+        }
+    }
+    assert_eq!(app.get(&waiting).await["count"], 1);
+
+    // Nothing can finish the movie without its client, so its title is free again.
+    let (code, _) = request(
+        &app.base,
+        "DELETE",
+        &format!(
+            "/api/v1/providers/{id}?revision={}",
+            app.download["revision"]
+        ),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(code, 204);
+    let c = app.db.connect().await.unwrap();
+    let mut rows = c
+        .query(
+            "SELECT candidate_id,replacement,vanished FROM download_failures",
+            (),
+        )
+        .await
+        .unwrap();
+    let row = rows.next().await.unwrap().unwrap();
+    assert_eq!(row.get::<String>(0).unwrap(), receipts[1]);
+    assert_eq!(row.get::<String>(1).unwrap(), "released");
+    assert_eq!(row.get::<i64>(2).unwrap(), 1);
+    assert!(rows.next().await.unwrap().is_none());
+}
+
+impl MixedClient {
     /// Refuse every file by its format score, and let a finished download run into that.
     async fn block(&self, worker: &commands::Driver, i: usize, receipt: &str) -> Value {
         self.db

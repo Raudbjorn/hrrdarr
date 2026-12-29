@@ -140,6 +140,10 @@ pub fn router_with_refresh(
             get(detail).put(update).delete(delete),
         )
         .route("/api/v1/providers/{id}/test", post(test))
+        .route(
+            "/api/v1/providers/{id}/waiting-downloads",
+            get(waiting_downloads),
+        )
         .route("/api/v1/providers/{id}/search", post(search))
         .route("/api/v1/providers/{id}/downloads", post(downloads))
         .route("/api/v1/providers/{id}/files", post(files))
@@ -3061,11 +3065,24 @@ pub(crate) async fn update_with_options(
         &input.config.credentials,
     )?;
     release_profile_references(&tx,&id,Some(&input.config.settings)).await?;
+    let moved = moved_usenet_client(&tx, &old, &input.config.settings).await?;
+    if moved {
+        release_downloads(&tx, &id, None).await?;
+    }
+    // Nothing refreshes a library that the client no longer serves.
+    for media in ["tv", "movies"] {
+        if serves(&old.settings, media)? && !serves(&input.config.settings, media)? {
+            release_downloads(&tx, &id, Some(media)).await?;
+        }
+    }
     let mut changes = HealthConfigurationChanges::default();
     changes.capture(&tx, &id, Some(&old.settings), Some(&input.config.settings)).await?;
     let changed=tx.execute("UPDATE providers SET name=?,enabled=?,priority=?,revision=revision+1,endpoint=?,credentials=? WHERE id=? AND revision=?",params![input.config.name.clone(),i64::from(input.config.enabled),i64::from(input.config.priority),input.config.settings.endpoint(),secret,id.clone(),input.revision]).await?;
     if changed != 1 {
         return Err(conflict());
+    }
+    if moved {
+        tx.execute("INSERT INTO moved_clients(provider_id,revision) SELECT id,revision FROM providers WHERE id=? ON CONFLICT(provider_id) DO UPDATE SET revision=excluded.revision",[id.clone()]).await?;
     }
     write_scopes(&tx, &id, &input.config.settings).await?;
     context.save_mounted(&tx,&id,tags,preferences).await?;
@@ -3099,6 +3116,54 @@ async fn keep_test(tx: &Connection, id: &str, old: &Provider) -> Result<()> {
     };
     tx.execute("INSERT INTO provider_tests(provider_id,config_revision,tested_at,status,error_code) VALUES(?,?,?,?,?) ON CONFLICT(provider_id) DO UPDATE SET config_revision=excluded.config_revision,tested_at=excluded.tested_at,status=excluded.status,error_code=excluded.error_code",params![id,new.revision,test.tested_at,status,test.error_code.clone()]).await?;
     Ok(())
+}
+#[derive(Serialize, ts_rs::TS)]
+pub struct WaitingDownloads {
+    /// Downloads of this client that hold a title and are not being imported yet.
+    count: i64,
+}
+async fn waiting_downloads(
+    State(context): State<Context>,
+    Path(value): Path<String>,
+) -> Result<Json<WaitingDownloads>> {
+    let id = id(value)?;
+    let conn = context.db.connect().await?;
+    read_public(&conn, &id).await?;
+    let count = crate::commands::failures::waiting(&conn, &id).await?;
+    Ok(Json(WaitingDownloads { count }))
+}
+async fn release_downloads(tx: &Connection, id: &str, media: Option<&str>) -> Result<()> {
+    crate::commands::failures::release_client(tx, id, media)
+        .await
+        .map_err(|status| {
+            Error::Plain(
+                status,
+                "downloads_not_released",
+                "The downloads of this client could not be released",
+            )
+        })
+}
+fn serves(settings: &ProviderSettings, media: &str) -> Result<bool> {
+    let settings = serde_json::to_value(settings).map_err(|_| corrupt())?;
+    Ok(!settings[media].is_null())
+}
+/// A Usenet client numbers its own jobs, so another server can reuse the ID of a tracked one.
+/// Torrents keep their hash everywhere.
+async fn moved_usenet_client(
+    tx: &Connection,
+    old: &Provider,
+    new: &ProviderSettings,
+) -> Result<bool> {
+    Ok(old.settings.endpoint() != new.endpoint()
+        && tx
+            .query(
+                "SELECT 1 FROM provider_implementations WHERE implementation=? AND kind='download_client' AND protocol='usenet'",
+                [old.settings.implementation()],
+            )
+            .await?
+            .next()
+            .await?
+            .is_some())
 }
 async fn detail(
     State(context): State<Context>,
@@ -3266,6 +3331,7 @@ async fn delete(
             &Change::Null,
         )?;
         release_profile_references(&tx, &id, None).await?;
+        release_downloads(&tx, &id, None).await?;
         let mut changes = HealthConfigurationChanges::default();
         changes.capture(&tx, &id, Some(&old.settings), None).await?;
         if tx

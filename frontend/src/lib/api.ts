@@ -1,4 +1,5 @@
 import type { ClientControlAction, ClientControlInput, ClientControlResult } from './api.generated';
+import type { WaitingDownloads } from './api.generated';
 import type { ProviderBatchResult, ProviderBulkResult, ProviderBulkUpdate, ProviderFilter, ProviderSelection } from './api.generated';
 import type { TvSearchGroup, TvSearchGroupInput } from './api.generated';
 import { validDisplay } from './display.ts';
@@ -572,6 +573,8 @@ export const resumeDownloadedScanCleanup = (domain: MediaDomain, id: string, inp
 
 const invalidProvider = <T>(): Promise<Result<T>> => Promise.resolve({ok:false,error:'Invalid provider ID or revision.'});
 export const getProvider = (id: string) => validOperation(id) ? request<Provider>(`/api/v1/providers/${id}`, undefined, undefined, true) : invalidProvider<Provider>();
+/** Downloads of a client that still hold an episode or movie. */
+export const waitingDownloads = (id: string) => validOperation(id) ? request<WaitingDownloads>(`/api/v1/providers/${id}/waiting-downloads`, undefined, undefined, true) : invalidProvider<WaitingDownloads>();
 export const createProvider = (input: ProviderInput) => request<Provider>('/api/v1/providers', input, 'POST', true);
 export const updateProvider = (id: string, input: ProviderUpdate) => validOperation(id) && validId(input.revision) ? request<Provider>(`/api/v1/providers/${id}`, input, 'PUT', true) : invalidProvider<Provider>();
 export const deleteProvider = (id: string, revision: number) => validOperation(id) && validId(revision) ? request<void>(`/api/v1/providers/${id}?revision=${revision}`, undefined, 'DELETE', true) : invalidProvider<void>();

@@ -1295,7 +1295,7 @@ async fn target_identity_is_checked_again_after_remote_preparation() {
 }
 
 #[tokio::test]
-async fn late_observation_does_not_inherit_a_bulk_tag_edit() {
+async fn late_observation_is_tracked_after_a_bulk_tag_edit() {
     for tv in [true, false] {
         let scratch = Scratch(
             std::env::temp_dir().join(format!("hrrdarr-late-observation-{}", uuid::Uuid::new_v4())),
@@ -1352,7 +1352,8 @@ async fn late_observation_does_not_inherit_a_bulk_tag_edit() {
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(row.get::<i64>(0).unwrap(), 1);
+        // Reasoning: was 1. An edit of the client no longer ends the tracking of its downloads (#384).
+        assert_eq!(row.get::<i64>(0).unwrap(), 2);
         runtime.shutdown().await;
         server.stop().await;
         remote_server.stop().await;

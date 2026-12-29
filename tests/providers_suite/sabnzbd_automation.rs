@@ -693,3 +693,152 @@ async fn failed_history_replays_once_and_only_authorized_domain_replaces() {
 mod ordering;
 #[path = "../support/worker_interrupt.rs"]
 mod worker_interrupt;
+
+/// Another server can give its own jobs the IDs of earlier ones. Neither an imported nor a waiting
+/// download may then act on them (#384).
+#[tokio::test]
+async fn a_client_that_moves_to_another_server_does_not_own_the_jobs_there() {
+    let app = app("moved").await;
+    let driver = commands::start_driven_with_metadata(
+        app.db.clone(),
+        app.client.clone(),
+        app.metadata.clone(),
+    )
+    .await
+    .unwrap();
+    let steps = async |sql: &str, expected: i64| {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
+        while count(&app.db, sql).await != expected {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "{sql} did not reach {expected}"
+            );
+            driver.step().await.unwrap();
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    let observed = "SELECT count(*) FROM rss_candidates WHERE status='observed'";
+    let imports = "SELECT count(*) FROM import_history";
+    let refresh = async |media: &str, revision: &Value| {
+        let (code, v) = request(
+            &app.base,
+            "POST",
+            "/api/v1/commands",
+            json!({"name":"refresh_downloads","target":{"provider_id":app.sab["id"],"media_type":media},
+                "provider_revision":revision,"priority":"high"}),
+        )
+        .await;
+        assert_eq!(code, 202, "{v}");
+        let done = format!(
+            "SELECT count(*) FROM commands WHERE id='{}' AND status='succeeded'",
+            v["id"].as_str().unwrap()
+        );
+        steps(&done, 1).await;
+        let path = format!(
+            "/api/v1/queue?provider_id={}&media_type={media}",
+            app.sab["id"].as_str().unwrap()
+        );
+        let (code, page) = request(&app.base, "GET", &path, Value::Null).await;
+        assert_eq!(code, 200, "{page}");
+        assert_eq!(page["items"].as_array().unwrap().len(), 1, "{page}");
+        page
+    };
+    let (code, v) = enqueue(&app.base, target(&app.indexer, &app.sab, "tv")).await;
+    assert_eq!(code, 202, "{v}");
+    steps(observed, 1).await;
+    refresh("tv", &app.sab["revision"]).await;
+    steps(imports, 1).await;
+    let (code, v) = enqueue(&app.base, target(&app.indexer, &app.sab, "movies")).await;
+    assert_eq!(code, 202, "{v}");
+    steps(observed, 2).await;
+    assert_eq!(count(&app.db, imports).await, 1);
+
+    // The other server lists the same IDs, names and categories.
+    let (other, _server) = serve(
+        axum::Router::new()
+            .fallback(remote)
+            .with_state(app.state.clone()),
+    )
+    .await;
+    let mut settings = app.sab["settings"].clone();
+    settings["endpoint"] = json!(format!("{other}/sabnzbd"));
+    let id = app.sab["id"].as_str().unwrap().to_owned();
+    let (code, saved) = request(
+        &app.base,
+        "PUT",
+        &format!("/api/v1/providers/{id}"),
+        json!({"revision":app.sab["revision"],"name":app.sab["name"],"enabled":true,"priority":1,
+            "settings":settings,"credentials":{"kind":"api_key","api_key":KEY}}),
+    )
+    .await;
+    assert_eq!(code, 200, "{saved}");
+    let c = app.db.connect().await.unwrap();
+    let mut old = Vec::new();
+    for media in ["tv", "movies"] {
+        let mut rows = c
+            .query("SELECT id FROM rss_candidates WHERE media_type=?", [media])
+            .await
+            .unwrap();
+        let receipt = rows
+            .next()
+            .await
+            .unwrap()
+            .unwrap()
+            .get::<String>(0)
+            .unwrap();
+        drop(rows);
+        let page = refresh(media, &saved["revision"]).await;
+        let item = &page["items"][0];
+        assert_eq!(item["receipt_id"], Value::Null, "{page}");
+        assert_eq!(item["association"], Value::Null, "{page}");
+        assert_eq!(item["client_actions"], json!([]), "{page}");
+        let (code, v) = request(
+            &app.base,
+            "POST",
+            &format!("/api/v1/queue/{receipt}/control"),
+            json!({"target":{"provider_id":id,"media_type":media},
+                "provider_revision":saved["revision"],"command_id":page["command_id"],
+                "action":"remove_keep"}),
+        )
+        .await;
+        assert_eq!(code, 409, "{v}");
+        old.push(receipt);
+    }
+    let released = format!(
+        "SELECT count(*) FROM download_failures WHERE candidate_id='{}' AND replacement='released' AND vanished=1",
+        old[1]
+    );
+    assert_eq!(count(&app.db, &released).await, 1);
+    assert_eq!(count(&app.db, imports).await, 1);
+    assert!(app.state.removals.lock().unwrap().is_empty());
+
+    // A new download may get the ID of the released one, and belongs to its own receipt.
+    app.state.queue.lock().unwrap().clear();
+    app.state.history.lock().unwrap().clear();
+    app.state.next_id.store(1, Ordering::SeqCst);
+    let path = format!("/api/v1/providers/{}", app.indexer["id"].as_str().unwrap());
+    let (code, indexer) = request(
+        &app.base,
+        "PUT",
+        &path,
+        json!({"revision":app.indexer["revision"],"name":"Edited","enabled":true,"priority":1,
+            "settings":app.indexer["settings"]}),
+    )
+    .await;
+    assert_eq!(code, 200, "{indexer}");
+    let (code, v) = enqueue(&app.base, target(&indexer, &saved, "movies")).await;
+    assert_eq!(code, 202, "{v}");
+    steps(observed, 3).await;
+    assert_eq!(
+        count(
+            &app.db,
+            "SELECT count(DISTINCT observed_hash) FROM rss_candidates WHERE media_type='movies'"
+        )
+        .await,
+        1
+    );
+    let page = refresh("movies", &saved["revision"]).await;
+    assert!(page["items"][0]["receipt_id"].is_string(), "{page}");
+    assert_ne!(page["items"][0]["receipt_id"], old[1].as_str(), "{page}");
+    steps(imports, 2).await;
+}

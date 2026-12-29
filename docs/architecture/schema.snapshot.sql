@@ -191,10 +191,6 @@ CREATE TABLE client_controls (
  CHECK((automatic=1 AND command_id IS NULL AND action='mark_imported') OR (automatic=0 AND command_id IS NOT NULL)),
  UNIQUE(candidate_id,automatic)
 );
-CREATE TABLE client_tag_revisions (
- candidate_id TEXT PRIMARY KEY NOT NULL REFERENCES rss_candidates(id) ON DELETE CASCADE,
- revision INTEGER NOT NULL CHECK(revision BETWEEN 2 AND 9007199254740991)
-) STRICT;
 CREATE TABLE collection_movie_refreshes (
  movie_id INTEGER PRIMARY KEY REFERENCES movies(id) ON DELETE CASCADE,
  admitted INTEGER NOT NULL DEFAULT 0 CHECK(admitted IN (0,1))
@@ -1364,6 +1360,11 @@ CREATE TABLE metadata_write_jobs (
  updated_at INTEGER NOT NULL CHECK(typeof(updated_at)='integer' AND updated_at BETWEEN 0 AND 9007199254740991),
  PRIMARY KEY(media_type,owner_id),
  CHECK(state!='failed' OR last_error IS NOT NULL)
+);
+CREATE TABLE moved_clients(
+ provider_id TEXT PRIMARY KEY NOT NULL REFERENCES providers(id) ON DELETE CASCADE,
+ -- The first client revision on the current server.
+ revision INTEGER NOT NULL CHECK(typeof(revision)='integer' AND revision BETWEEN 2 AND 9007199254740991)
 );
 CREATE TABLE movie_alternative_titles (
  metadata_id INTEGER NOT NULL REFERENCES movie_metadata(id) ON DELETE CASCADE,
@@ -5579,7 +5580,8 @@ WHEN NEW.status='prepared' AND EXISTS(SELECT 1 FROM rss_candidates owner WHERE o
 BEGIN SELECT RAISE(ABORT,'movie target already owned'); END;
 CREATE TRIGGER rss_observed_remote_owner BEFORE UPDATE OF observed_hash ON rss_candidates
 WHEN NEW.observed_hash IS NOT NULL AND EXISTS(SELECT 1 FROM rss_candidates r JOIN rss_hash_claims h ON h.candidate_id=r.id AND h.client_id=r.client_id
- WHERE r.client_id=NEW.client_id AND r.observed_hash=NEW.observed_hash AND r.id!=NEW.id)
+ WHERE r.client_id=NEW.client_id AND r.observed_hash=NEW.observed_hash AND r.id!=NEW.id
+  AND NOT EXISTS(SELECT 1 FROM moved_clients m WHERE m.provider_id=r.client_id AND r.client_revision<m.revision))
 BEGIN SELECT RAISE(ABORT,'remote download belongs to another receipt'); END;
 CREATE TRIGGER rss_provider_changed AFTER UPDATE ON providers BEGIN
  UPDATE rss_schedules SET enabled=0,error_code='provider_changed',revision=min(revision+1,9007199254740991) WHERE enabled=1 AND (indexer_id=OLD.id OR client_id=OLD.id);
@@ -6273,6 +6275,7 @@ CREATE VIEW rss_dispatch_slots AS SELECT id FROM rss_candidates
 CREATE VIEW search_offer_slots AS SELECT id,private_payload FROM search_results
  WHERE selected_candidate_id IS NULL AND private_payload IS NOT NULL;
 CREATE VIEW tracked_downloads AS
- SELECT r.*, coalesce((SELECT t.revision FROM client_tag_revisions t WHERE t.candidate_id=r.id),
+ SELECT r.*, coalesce((SELECT p.revision FROM providers p WHERE p.id=r.client_id AND NOT EXISTS(
+                         SELECT 1 FROM moved_clients m WHERE m.provider_id=p.id AND r.client_revision<m.revision)),
                       r.client_revision) AS tracking_revision
  FROM rss_candidates r;

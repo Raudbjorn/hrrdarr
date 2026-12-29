@@ -15,6 +15,23 @@ export function matchesPendingProvider(provider:Provider,pending:PendingProvider
 // The server remains authoritative: a mismatched grab or binding is rejected with protocol_mismatch.
 export type TransferProtocol='torrent'|'usenet';
 const protocols:Record<ProviderImplementation,TransferProtocol>={torrentblackhole:'torrent',usenetblackhole:'usenet',pneumatic:'usenet',torznab:'torrent',torrentrss:'torrent',qbittorrent:'torrent',transmission:'torrent',vuze:'torrent',deluge:'torrent',rtorrent:'torrent',utorrent:'torrent',aria2:'torrent',flood:'torrent',downloadstation:'torrent',rqbit:'torrent',freebox:'torrent',hadouken:'torrent',tribler:'torrent',newznab:'usenet',sabnzbd:'usenet',nzbvortex:'usenet',usenetdownloadstation:'usenet',nzbget:'usenet',fanzub:'usenet',nyaa:'torrent',iptorrents:'torrent',torrentleech:'torrent',broadcasthenet:'torrent',filelist:'torrent',hdbits:'torrent',passthepopcorn:'torrent',torrentpotato:'torrent'};
+/** What to ask before a download client with waiting downloads is saved for another address or category. */
+export function moveWarning(count:number,saved:Provider,next:PendingProvider):string|null {
+  const place=(settings:object,domain:MediaDomain)=>{
+    const scope=(settings as Record<string,unknown>)[domain] as {category?:unknown;label?:unknown;placement?:unknown}|null|undefined;
+    return scope?JSON.stringify(canonical([scope.category,scope.label,scope.placement])):null;
+  };
+  // A folder client finds its downloads in the watch folder.
+  const watched=(settings:object)=>(settings as {watch_folder?:string}).watch_folder;
+  const endpoint=(settings:object)=>(settings as {endpoint?:string}).endpoint;
+  const moved=endpoint(saved.settings)!==endpoint(next.settings);
+  const recategorized=watched(saved.settings)!==watched(next.settings)||(['tv','movies'] as const).some(domain=>place(saved.settings,domain)!==null&&place(saved.settings,domain)!==place(next.settings,domain));
+  if(!count||!moved&&!recategorized)return null;
+  const waiting=count===1?'1 download is waiting in this client.':`${count} downloads are waiting in this client.`;
+  return moved&&protocolOf(saved.settings.implementation)==='usenet'
+    ? `${waiting} hrrdarr stops tracking them when the address changes, and will not import them. Save anyway?`
+    : `${waiting} hrrdarr stops tracking the ones it cannot find with the new address or category, and will not import them. Save anyway?`;
+}
 export const protocolOf=(implementation:ProviderImplementation):TransferProtocol=>protocols[implementation];
 // Clients whose API always signs in; mirrors the server's `requires_credentials`.
 const SIGN_IN:ReadonlySet<ProviderImplementation>=new Set(['deluge','utorrent','downloadstation','usenetdownloadstation','freebox','hadouken','tribler','nzbvortex']);

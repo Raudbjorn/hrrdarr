@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {labelDraft,labelScope,torrentScopeConflict} from '../src/lib/provider-draft.ts';
+import {moveWarning,labelDraft,labelScope,torrentScopeConflict} from '../src/lib/provider-draft.ts';
 import {eligibleInteractiveIndexer,parseParameters,trackerCredentials,trackerDraft,trackerScope,TRACKERS,isTrackerImplementation,clientAttemptLabel,eligibleDownloadClient,indexerOptions,indexerScope,isClientImplementation,isDownloadClient,isIndexer,matchesPendingProvider,mergeProviderPages,normalizeUrlBase,parseTransmissionEndpoint,protocolOf,transmissionEndpoint,transmissionPlacementConflict,transmissionPlacementProblem,transmissionRpcUrl,validTransmissionCategory,validTransmissionDirectory,FEED_INFO,feedScope,scopeSummary,clientBinding,backoffSummary,missingForDownloads,checksReleases} from '../src/lib/provider-draft.ts';
 test('provider selections survive loading another page',()=>{
  const first={id:'indexer',revision:1,name:'Indexer',enabled:true,priority:1,has_credentials:true,settings:{implementation:'torznab',endpoint:'http://x',tv:{enable_automatic_search:true},movies:null}};
@@ -456,4 +456,17 @@ test('release checks count only when their schedule still matches the indexer an
   assert.equal(checksReleases([bound,client],[schedule({client_id:'c',client_revision:1})],'tv'),true);
   assert.match(missingForDownloads([bound,client],'tv'),/chosen for your indexer/);
   assert.equal(missingForDownloads([bound,{...client,id:'other'}],'tv'),null);
+});
+
+test('only a new address or category warns about waiting downloads',()=>{
+  const client=(implementation,endpoint,category,extra={})=>({name:'Client',enabled:true,priority:1,settings:{implementation,endpoint,tv:{category},movies:null},...extra});
+  const saved=client('qbittorrent','http://one','tv');
+  assert.equal(moveWarning(3,saved,client('qbittorrent','http://one','tv',{name:'Renamed',priority:5})),null);
+  assert.equal(moveWarning(3,saved,{...client('qbittorrent','http://one','tv'),settings:{...saved.settings,movies:{category:'movies'}}}),null);
+  assert.equal(moveWarning(0,saved,client('qbittorrent','http://two','tv')),null);
+  assert.match(moveWarning(1,saved,client('qbittorrent','http://two','tv')),/^1 download is waiting.*cannot find/);
+  assert.match(moveWarning(3,saved,client('qbittorrent','http://one','other')),/^3 downloads are waiting/);
+  const placed=category=>({...client('transmission','http://one','tv'),settings:{...client('transmission','http://one','tv').settings,tv:{placement:{kind:'category',category}}}});
+  assert.match(moveWarning(1,placed('tv'),placed('other')),/^1 download is waiting/);
+  assert.match(moveWarning(2,client('sabnzbd','http://one','tv'),client('sabnzbd','http://two','tv')),/when the address changes/);
 });

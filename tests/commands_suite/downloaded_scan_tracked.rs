@@ -573,8 +573,8 @@ async fn calendar_queue_requires_a_current_claim_for_each_visible_pack_or_movie_
     check(&h, "tv", &[]).await;
     check(&h, "movies", &[1]).await;
 
-    // A provider edit clears snapshots. Republish both matching hashes under the new
-    // revision to prove the old receipts cannot authorize either new observation.
+    // A provider edit clears snapshots. Reasoning: the old receipts used to lose their downloads
+    // here. An edit now keeps them (#384), so the same hashes count again under the new revision.
     c.execute(
         "UPDATE providers SET revision=revision+1 WHERE id=?",
         [p.client.as_str()],
@@ -583,8 +583,8 @@ async fn calendar_queue_requires_a_current_claim_for_each_visible_pack_or_movie_
     .unwrap();
     observe(&c, &p.client, "tv", pack, &tv_hash).await;
     observe(&c, &p.client, "movies", film, &movie_hash).await;
-    check(&h, "tv", &[]).await;
-    check(&h, "movies", &[]).await;
+    check(&h, "tv", &[1, 2]).await;
+    check(&h, "movies", &[1]).await;
 }
 
 #[tokio::test]
