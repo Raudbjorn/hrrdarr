@@ -1,5 +1,7 @@
 //! Explicit title removal. Membership and exclusions commit together after journaled file work.
 use super::*;
+use std::{future::Future, time::Duration};
+
 use crate::{
     import_lists::{exclusions, model::ExclusionInput},
     recycle_bin::deletion,
@@ -57,9 +59,9 @@ pub(super) async fn handle(
         return Err(bad("Confirm each selected title once"));
     }
     let d = ctx.domain;
-    let c = ctx.db.connect().await?;
     if let Some(mode) = request.mode {
         // Exercise every membership and exclusion constraint before irreversible file work.
+        let c = ctx.db.connect().await?;
         let tx = c
             .transaction_with_behavior(libsql::TransactionBehavior::Immediate)
             .await?;
@@ -70,30 +72,92 @@ pub(super) async fn handle(
         if files.is_empty() {
             return Err(bad("No files to delete. Choose keep files."));
         }
-        let file_ids = files.iter().map(|f| f.0).collect();
-        let scope = selected.clone();
-        let guard: deletion::Precondition = Box::new(move |c| {
-            Box::pin(async move {
-                let current = owned_files(c, d, &scope)
-                    .await
-                    .map_err(|e| crate::recycle_bin::Error(e.0, e.1, e.2))?;
-                Ok((current != files).then_some("library_files_changed"))
-            })
-        });
-        deletion::delete_files_if(ctx.db.clone(), d, file_ids, mode, Some(guard))
-            .await
-            .map_err(|e| Error(e.0, e.1, e.2))?;
+        let db = ctx.db.clone();
+        owned(async move {
+            delete_owned(&db, d, &selected, files, mode, false).await?;
+            commit(&db, d, &selected, owners, true, exclude).await
+        })
+        .await?;
+    } else {
+        commit(&ctx.db, d, &selected, owners, false, exclude).await?;
     }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Keeps going when the client disconnects: a title whose files are half deleted must not wait
+/// for somebody to notice.
+async fn owned(work: impl Future<Output = Result<()>> + Send + 'static) -> Result<()> {
+    tokio::spawn(work).await.map_err(|_| dependency())?
+}
+
+/// How long a removal waits for another file operation to finish. Confirmed removals only wait once
+/// they have deleted files: before that, the user can simply try again.
+const FILE_PERMIT_WAIT: Duration = Duration::from_secs(30);
+
+/// Deletes the files in batches the deletion service accepts. Each batch first checks that the
+/// titles own exactly the files still left, so nothing imported meanwhile is deleted unseen.
+async fn delete_owned(
+    db: &Arc<Database>,
+    d: Domain,
+    selected: &[i64],
+    files: Vec<OwnedFile>,
+    mode: deletion::Mode,
+    mut started: bool,
+) -> Result<()> {
+    for first in (0..files.len()).step_by(deletion::MAX_DELETE_IDS) {
+        let left = &files[first..];
+        let batch: Vec<_> = left
+            .iter()
+            .take(deletion::MAX_DELETE_IDS)
+            .map(|file| file.0)
+            .collect();
+        let deadline = tokio::time::Instant::now() + FILE_PERMIT_WAIT;
+        loop {
+            let (scope, left) = (selected.to_vec(), left.to_vec());
+            let guard: deletion::Precondition = Box::new(move |c| {
+                Box::pin(async move {
+                    let current = owned_files(c, d, &scope)
+                        .await
+                        .map_err(|e| crate::recycle_bin::Error(e.0, e.1, e.2))?;
+                    Ok((current != left).then_some("library_files_changed"))
+                })
+            });
+            match deletion::delete_files_if(db.clone(), d, batch.clone(), mode, Some(guard)).await {
+                Ok(_) => break,
+                Err(e)
+                    if started
+                        && e.1 == "import_busy"
+                        && tokio::time::Instant::now() < deadline =>
+                {
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+                Err(e) => return Err(Error(e.0, e.1, e.2)),
+            }
+        }
+        started = true;
+    }
+    Ok(())
+}
+
+/// Removes confirmed titles, whose files are already gone when `deleted_files` is set.
+async fn commit(
+    db: &Database,
+    d: Domain,
+    selected: &[i64],
+    mut owners: Vec<RemovalOwner>,
+    deleted_files: bool,
+    exclude: bool,
+) -> Result<()> {
     let mut deleted = Vec::new();
-    let mut remaining = owners;
-    if request.delete_files {
-        for owner in &mut remaining {
+    if deleted_files {
+        for owner in &mut owners {
             if owner.file_count > 0 {
                 deleted.push(owner.id);
                 owner.file_count = 0;
             }
         }
     }
+    let c = db.connect().await?;
     let tx = c
         .transaction_with_behavior(libsql::TransactionBehavior::Immediate)
         .await?;
@@ -113,7 +177,7 @@ pub(super) async fn handle(
             .get::<i64>(0)?,
         )
     };
-    if let Err(e) = confirmed_remove(&tx, d, &selected, &remaining, exclude).await {
+    if let Err(e) = confirmed_remove(&tx, d, selected, &owners, exclude).await {
         tx.rollback().await?;
         return Err(e);
     }
@@ -122,15 +186,100 @@ pub(super) async fn handle(
             WHERE sequence>? AND kind='delete' AND scope=? AND subject_id IN (SELECT value FROM json_each(?))",
             params![after,d.name(),serde_json::to_string(&deleted).map_err(|_|bad("Invalid library selection"))?]).await?;
     }
-    tx.commit().await.map_err(storage)?;
-    Ok(StatusCode::NO_CONTENT)
+    tx.commit().await.map_err(storage)
 }
 
-async fn owned_files(
-    c: &Connection,
+/// The confirmation a client that only names IDs implies: the titles as they are now.
+async fn current_owners(c: &Connection, d: Domain, selected: &[i64]) -> Result<Vec<RemovalOwner>> {
+    let items = fetch(
+        c,
+        d,
+        &format!("r.id IN ({})", placeholders(selected.len())),
+        selected.iter().copied().map(Value::Integer).collect(),
+        "r.id",
+        MAX_IDS as i64,
+        0,
+        false,
+    )
+    .await?;
+    if items.len() != selected.len() {
+        return Err(missing());
+    }
+    Ok(items
+        .into_iter()
+        .map(|item| RemovalOwner {
+            id: item.id,
+            external_id: item.tvdb_id.or(item.tmdb_id),
+            file_count: item.statistics.file_count,
+            path: item.path,
+        })
+        .collect())
+}
+
+/// Removes any number of titles for a client that names only their IDs. Without file deletion
+/// they go together or not at all. With it, every title is checked first and then removed right
+/// after its own files, which go to the recycle bin when one is configured.
+pub(crate) async fn remove_titles(
+    db: &Arc<Database>,
     d: Domain,
-    selected: &[i64],
-) -> Result<Vec<(i64, i64, String)>> {
+    selected: BTreeSet<i64>,
+    delete_files: bool,
+    exclude: bool,
+) -> Result<()> {
+    let selected: Vec<_> = selected.into_iter().collect();
+    if selected.first().is_none_or(|id| *id <= 0) {
+        return Err(bad("Expected distinct positive ids"));
+    }
+    let c = db.connect().await?;
+    let tx = c
+        .transaction_with_behavior(libsql::TransactionBehavior::Immediate)
+        .await?;
+    let checked: Result<()> = async {
+        for group in selected.chunks(MAX_IDS) {
+            if exclude {
+                let owners = current_owners(&tx, d, group).await?;
+                confirmed_remove(&tx, d, group, &owners, true).await?;
+            } else {
+                remove(&tx, d, group).await?;
+            }
+        }
+        Ok(())
+    }
+    .await;
+    if checked.is_ok() && !delete_files {
+        return tx.commit().await.map_err(storage);
+    }
+    tx.rollback().await?;
+    checked?;
+    let bin = crate::recycle_bin::read(&c, d)
+        .await
+        .map_err(|e| Error(e.0, e.1, e.2))?;
+    drop(c);
+    let mode = if bin.path.is_some() {
+        deletion::Mode::Recycle
+    } else {
+        deletion::Mode::Permanent
+    };
+    let db = db.clone();
+    owned(async move {
+        for id in selected {
+            let c = db.connect().await?;
+            let owners = current_owners(&c, d, &[id]).await?;
+            let files = owned_files(&c, d, &[id]).await?;
+            drop(c);
+            // V3 clients do not try again, so an import of another title must not refuse them.
+            delete_owned(&db, d, &[id], files, mode, true).await?;
+            commit(&db, d, &[id], owners, true, exclude).await?;
+        }
+        Ok(())
+    })
+    .await
+}
+
+/// A file's ID, its title's ID and its path.
+type OwnedFile = (i64, i64, String);
+
+async fn owned_files(c: &Connection, d: Domain, selected: &[i64]) -> Result<Vec<OwnedFile>> {
     let table = if d == Domain::Tv {
         "episode_files"
     } else {
@@ -140,19 +289,15 @@ async fn owned_files(
     let mut rows = c
         .query(
             &format!(
-                "SELECT f.id,f.{owner},f.path FROM {table} f WHERE f.{owner} IN ({}) AND {} ORDER BY f.id LIMIT {}",
+                "SELECT f.id,f.{owner},f.path FROM {table} f WHERE f.{owner} IN ({}) AND {} ORDER BY f.id",
                 placeholders(selected.len()),
-                crate::media_files::active_file_sql(d.name()),
-                deletion::MAX_DELETE_IDS + 1
+                crate::media_files::active_file_sql(d.name())
             ),
             libsql::params_from_iter(selected.iter().copied()),
         )
         .await?;
     let mut files = Vec::new();
     while let Some(row) = rows.next().await? {
-        if files.len() == deletion::MAX_DELETE_IDS {
-            return Err(bad("Delete at most 50 files at once"));
-        }
         files.push((row.get(0)?, row.get(1)?, row.get(2)?));
     }
     Ok(files)
@@ -256,11 +401,7 @@ fn storage(error: libsql::Error) -> Error {
     }
 }
 
-pub(crate) async fn remove_memberships(
-    db: &Database,
-    domain: Domain,
-    selected: Vec<i64>,
-) -> Result<()> {
+async fn remove_memberships(db: &Database, domain: Domain, selected: Vec<i64>) -> Result<()> {
     let selected = ids(selected)?;
     let c = db.connect().await?;
     let tx = c

@@ -65,10 +65,10 @@ INSERT INTO holder VALUES(9);
     let tv = format!("{base}/sonarr/api/v3");
     let movie = format!("{base}/radarr/api/v3/movie");
     let native = format!("{base}/api/v1/movies");
+    // A malformed or unknown option is still refused; a missing one means "keep files".
     for path in [
-        "series/7",
-        "series/7?deleteFiles=true",
-        "series/7?deleteFiles=false&addImportListExclusion=true",
+        "series/7?deleteFiles=maybe",
+        "series/7?addImportExclusion=maybe",
     ] {
         assert_eq!(
             client.delete(format!("{tv}/{path}")).send().await?.status(),
@@ -129,7 +129,7 @@ INSERT INTO holder VALUES(9);
     assert_eq!(count(&c, "SELECT count(*) FROM movies").await, 3);
     assert_eq!(
         client
-            .delete(format!("{tv}/series/7?deleteFiles=false"))
+            .delete(format!("{tv}/series/7"))
             .send()
             .await?
             .status(),
@@ -144,7 +144,7 @@ INSERT INTO holder VALUES(9);
     .await?;
     write(
         client.delete(format!("{movie}/editor")),
-        json!({"movieIds":[7],"deleteFiles":false}),
+        json!({"movieIds":[7]}),
         200,
     )
     .await;
@@ -195,6 +195,148 @@ INSERT INTO holder VALUES(9);
             .await?
             .is_none()
     );
+    Ok(())
+}
+
+/// The forms cleanup tools send: files and exclusions together, more files than one deletion batch,
+/// and more titles than the native editor accepts.
+#[tokio::test]
+async fn titles_can_be_removed_with_their_files_and_excluded() -> Result<(), Error> {
+    let root = Sandbox(std::env::temp_dir().join(format!("v3-purge-{}", uuid::Uuid::new_v4())));
+    let (shows, films, bin) = (root.0.join("tv"), root.0.join("films"), root.0.join("bin"));
+    std::fs::create_dir_all(shows.join("Long"))?;
+    std::fs::create_dir_all(films.join("Film"))?;
+    std::fs::create_dir_all(films.join("Busy"))?;
+    std::fs::create_dir(&bin)?;
+    let db = Arc::new(Database::open_local(root.0.join("db")).await?);
+    let c = db.connect().await?;
+    for (media, path) in [("tv", &shows), ("movies", &films)] {
+        c.execute(
+            "INSERT INTO root_folders(media_type,path) VALUES(?,?)",
+            libsql::params![media, path.to_str().unwrap()],
+        )
+        .await?;
+    }
+    c.execute(
+        "UPDATE recycle_bin_settings SET path=?,revision=revision+1 WHERE media_type='tv'",
+        [bin.to_str().unwrap()],
+    )
+    .await?;
+    let (show, film, busy) = (shows.join("Long"), films.join("Film"), films.join("Busy"));
+    c.execute_batch(&format!(
+        "INSERT INTO series(id,tvdb_id,title,path) VALUES(1,71,'Long','{}');
+         INSERT INTO seasons(series_id,number) VALUES(1,1);
+         INSERT INTO movie_metadata(id,tmdb_id,title,year) VALUES(1,81,'Film',2020),(2,82,'Busy',2021);
+         INSERT INTO movies(id,metadata_id,path) VALUES(1,1,'{}'),(2,2,'{}');",
+        show.display(),
+        film.display(),
+        busy.display()
+    ))
+    .await?;
+    let episodes = 120;
+    for n in 1..=episodes {
+        let path = show.join(format!("{n}.mkv"));
+        std::fs::write(&path, format!("episode {n}"))?;
+        c.execute(
+            "INSERT INTO episode_files(id,series_id,path) VALUES(?,1,?)",
+            libsql::params![n, path.to_str().unwrap()],
+        )
+        .await?;
+        c.execute(
+            "INSERT INTO episodes(series_id,season,number,title,episode_file_id) VALUES(1,1,?1,'E',?1)",
+            [n],
+        )
+        .await?;
+    }
+    for (id, folder) in [(1, &film), (2, &busy)] {
+        let path = folder.join("Film.mkv");
+        std::fs::write(&path, "movie")?;
+        c.execute(
+            "INSERT INTO movie_files(id,movie_id,path) VALUES(?1,?1,?2)",
+            libsql::params![id, path.to_str().unwrap()],
+        )
+        .await?;
+    }
+    c.execute("INSERT INTO metadata_refresh_commands(id,name,media_type,movie_id,metadata_id,external_id,next_attempt_at,created_at) VALUES('e1d7e11e-7426-41f4-993d-f9bfb4808968','refresh_movie','movies',2,2,82,1,1)",()).await?;
+    let router = Router::new()
+        .nest("/sonarr", v3::router(db.clone(), MediaDomain::Tv))
+        .nest("/radarr", v3::router(db, MediaDomain::Movies));
+    let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let base = format!("http://{}", socket.local_addr()?);
+    let _server = Listener(tokio::spawn(async move {
+        axum::serve(socket, router).await.unwrap()
+    }));
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(60))
+        .no_proxy()
+        .build()?;
+    let editor = format!("{base}/radarr/api/v3/movie/editor");
+
+    // One title in use stops the request before any file of the others is touched.
+    write(
+        client.delete(&editor),
+        json!({"movieIds":[1,2],"deleteFiles":true,"addImportExclusion":true}),
+        409,
+    )
+    .await;
+    assert!(film.join("Film.mkv").is_file() && busy.join("Film.mkv").is_file());
+    assert_eq!(count(&c, "SELECT count(*) FROM movies").await, 2);
+    assert_eq!(
+        count(&c, "SELECT count(*) FROM import_list_exclusions").await,
+        0
+    );
+
+    // Without a recycle bin the file is deleted, and the title cannot come back from a list.
+    let reply = client
+        .delete(format!(
+            "{base}/radarr/api/v3/movie/1?deleteFiles=true&addImportExclusion=true"
+        ))
+        .send()
+        .await?;
+    assert_eq!(reply.status(), 200, "{}", reply.text().await?);
+    assert!(!film.join("Film.mkv").exists());
+    assert_eq!(count(&c, "SELECT count(*) FROM movies WHERE id=1").await, 0);
+    assert_eq!(
+        count(
+            &c,
+            "SELECT count(*) FROM import_list_exclusions WHERE media_type='movies' AND external_id=81"
+        )
+        .await,
+        1
+    );
+
+    // More files than one deletion batch; every one ends up in the recycle bin. Seerr sends
+    // Radarr's name for the exclusion to Sonarr as well.
+    let reply = client
+        .delete(format!(
+            "{base}/sonarr/api/v3/series/1?deleteFiles=true&addImportExclusion=false"
+        ))
+        .send()
+        .await?;
+    assert_eq!(reply.status(), 200, "{}", reply.text().await?);
+    assert_eq!(count(&c, "SELECT count(*) FROM series").await, 0);
+    for n in 1..=episodes {
+        assert!(!show.join(format!("{n}.mkv")).exists());
+        assert_eq!(
+            std::fs::read_to_string(bin.join(format!("Long/{n}.mkv")))?,
+            format!("episode {n}")
+        );
+    }
+
+    // Large selections go together or not at all.
+    c.execute_batch(
+        "WITH RECURSIVE n(i) AS (SELECT 1000 UNION ALL SELECT i+1 FROM n WHERE i<1599)
+         INSERT INTO movie_metadata(id,tmdb_id,title) SELECT i,i,'M'||i FROM n;
+         INSERT INTO movies(id,metadata_id,path) SELECT id,id,'/films/'||id FROM movie_metadata WHERE id>=1000;",
+    )
+    .await?;
+    let mut ids: Vec<i64> = (1000..1600).collect();
+    ids.push(9999);
+    write(client.delete(&editor), json!({"movieIds":ids}), 404).await;
+    assert_eq!(count(&c, "SELECT count(*) FROM movies").await, 601);
+    ids.pop();
+    write(client.delete(&editor), json!({"movieIds":ids}), 200).await;
+    assert_eq!(count(&c, "SELECT count(*) FROM movies").await, 1);
     Ok(())
 }
 
