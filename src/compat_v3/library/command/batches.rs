@@ -168,24 +168,38 @@ async fn admit(
     let owners = if app.is_tv() { "seriesIds" } else { "movieIds" };
     // Read every field before the transaction, so an unsupported one starts nothing.
     let mut titles = vec![];
-    let mut series = None;
+    let mut selection = crate::wanted::BulkSelection::default();
     let mut files = None;
     let mut path = String::new();
     let mut mode = ScanMode::Auto;
     match action {
         Action::Titles => titles = required_ids(fields, ids)?,
         Action::Wanted(_) => {
-            // Both applications only ever search monitored titles in bulk.
-            if fields.remove("monitored").is_some_and(|flag| flag != true) {
-                return Err(refuse("monitored", "Only monitored titles can be searched"));
+            if let Some(flag) = fields.remove("monitored") {
+                selection.unmonitored = !flag.as_bool().ok_or_else(invalid)?;
             }
             if app.is_tv() {
-                series = fields
+                selection.series = fields
                     .remove("seriesId")
                     .filter(|id| !id.is_null())
                     .map(id_field)
                     .transpose()?;
             }
+            let mut list = |key: &str| {
+                fields
+                    .remove(key)
+                    .filter(|v| !v.is_null())
+                    .map(id_list)
+                    .transpose()
+            };
+            selection.owners = list(owners)?.unwrap_or_default();
+            selection.tags = list(if app.is_tv() {
+                "seriesTags"
+            } else {
+                "movieTags"
+            })?
+            .unwrap_or_default();
+            selection.profiles = list("qualityProfileIds")?.unwrap_or_default();
         }
         Action::Rename => titles = required_ids(fields, owners)?,
         Action::RenameFiles => {
@@ -253,7 +267,7 @@ async fn admit(
         }
         Action::Wanted(kind) => {
             let axum::Extension(client) = client.ok_or_else(unavailable)?;
-            compat::wanted(&tx, &client, app.domain, kind, series).await
+            compat::wanted(&tx, &client, app.domain, kind, selection).await
         }
         Action::Rss => compat::rss(&tx, app.domain).await,
         Action::Downloads => compat::downloads(&tx, app.domain).await,

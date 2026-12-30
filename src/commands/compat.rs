@@ -6,11 +6,10 @@ use crate::{
     diagnostics::releases::Checker,
     import_lists::sync,
     providers::RefreshClient,
-    wanted::{TvScope, WantedKind},
+    wanted::{BulkSelection, WantedKind},
 };
 
-/// Titles one bulk search may start, and pool slots it leaves for other work.
-const MAX_TITLES: usize = 256;
+/// Reserve pool slots for other work even when the entire Wanted page could be admitted.
 const HEADROOM: i64 = MAX_COMMANDS / 4;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -137,30 +136,18 @@ pub(crate) async fn titles(
     Ok(out)
 }
 
-/// Search every monitored title that is missing or below its cutoff, longest unsearched first.
+/// Search matching titles that are missing or below cutoff, longest unsearched first.
 pub(crate) async fn wanted(
     c: &Connection,
     client: &RefreshClient,
     media: MediaDomain,
     kind: WantedKind,
-    series: Option<i64>,
+    selection: BulkSelection,
 ) -> Result<Admission> {
-    let at = now()?;
-    let captured = match series {
-        Some(series_id) => {
-            let scope = TvScope {
-                series_id,
-                season: None,
-                kind,
-            };
-            crate::wanted::group_targets(c, scope, Uuid::nil(), at).await?
-        }
-        None => crate::wanted::monitored_targets(c, media, kind, at).await?,
-    };
+    let captured = crate::wanted::bulk_targets(c, media, kind, now()?, &selection).await?;
     let (ids, held) = (captured.ids, captured.held);
     let total = captured.total.map_or(ids.len(), |n| n as usize);
-    let room = usize::try_from(MAX_COMMANDS - HEADROOM - command_capacity(c).await?).unwrap_or(0);
-    let limit = room.min(MAX_TITLES);
+    let limit = usize::try_from(MAX_COMMANDS - HEADROOM - command_capacity(c).await?).unwrap_or(0);
     let mut skipped = 0;
     let mut out = Admission::default();
     for id in &ids {
@@ -171,8 +158,11 @@ pub(crate) async fn wanted(
         match search::groups::admit_title(c, client, &target(media, *id), false).await {
             Ok(Some(command)) => {
                 out.push(c, before, Family::Search, command).await?;
-                // A title that stops being wanted while it waits is not searched any more.
-                if media == MediaDomain::Tv && out.members.last().is_some_and(|m| m.owned) {
+                // Explicit unmonitored searches use the same override as EpisodeSearch.
+                if media == MediaDomain::Tv
+                    && !selection.unmonitored
+                    && out.members.last().is_some_and(|m| m.owned)
+                {
                     c.execute(
                         "INSERT INTO wanted_tv_scopes(command_id,series_id,season,kind) SELECT ?,series_id,NULL,? FROM episodes WHERE id=?",
                         params![
@@ -198,10 +188,17 @@ pub(crate) async fn wanted(
         }
     }
     let started = out.members.len();
+    let state = if selection.unmonitored {
+        "unmonitored"
+    } else {
+        "monitored"
+    };
     out.message = if total == 0 && held > 0 {
-        Some("Every monitored title that needs a search already has a download".into())
+        Some(format!(
+            "Every {state} title that needs a search already has a download"
+        ))
     } else if total == 0 {
-        Some("No monitored title needs a search".into())
+        Some(format!("No {state} title needs a search"))
     } else if started == 0 && limit == 0 {
         return Err(Error(StatusCode::TOO_MANY_REQUESTS, "command_history_full"));
     } else if started + skipped < total {

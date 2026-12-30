@@ -1152,17 +1152,70 @@ pub(crate) struct Captured {
     pub total: Option<u32>,
 }
 
+#[derive(Default)]
+pub(crate) struct BulkSelection {
+    pub series: Option<i64>,
+    pub owners: Vec<i64>,
+    pub tags: Vec<i64>,
+    pub profiles: Vec<i64>,
+    pub unmonitored: bool,
+}
+
+impl BulkSelection {
+    // Only bounded, parsed integer lists reach SQL. Apply them before counting or paging.
+    fn restrict(&self, media: MediaDomain, sql: &mut String) {
+        use std::fmt::Write;
+        let (owner, tags, foreign) = match media {
+            MediaDomain::Tv => ("s.id", "series_tags", "series_id"),
+            MediaDomain::Movies => ("m.id", "movie_tags", "movie_id"),
+        };
+        if let Some(id) = self.series {
+            write!(sql, " AND s.id={id}").unwrap();
+        }
+        let restrict = |sql: &mut String, column: &str, ids: &[i64]| {
+            if let Some((first, rest)) = ids.split_first() {
+                write!(sql, " AND {column} IN ({first}").unwrap();
+                for id in rest {
+                    write!(sql, ",{id}").unwrap();
+                }
+                sql.push(')');
+            }
+        };
+        restrict(sql, owner, &self.owners);
+        restrict(sql, "l.quality_profile_id", &self.profiles);
+        if !self.tags.is_empty() {
+            write!(
+                sql,
+                " AND EXISTS(SELECT 1 FROM {tags} WHERE {foreign}={owner}"
+            )
+            .unwrap();
+            restrict(sql, "tag_id", &self.tags);
+            sql.push(')');
+        }
+    }
+}
+
 /// Capture the oldest batch and its full filtered count in the same transaction. Held titles are
 /// left out before the batch is cut: they are never searched, so they would stay the oldest and
 /// take the place of titles that can be.
 async fn capture(c: &Connection, filter: Filter, now: i64) -> Result<Captured> {
+    capture_selected(c, filter, now, &BulkSelection::default()).await
+}
+
+async fn capture_selected(
+    c: &Connection,
+    filter: Filter,
+    now: i64,
+    selection: &BulkSelection,
+) -> Result<Captured> {
     let cte = ranks_cte(c, filter.media, filter.kind).await?;
     let from = from(filter.media);
-    let filter_sql = format!(
+    let mut filter_sql = format!(
         "WHERE {} AND {}",
         monitored_sql(&filter),
         membership_sql(&filter, now)
     );
+    selection.restrict(filter.media, &mut filter_sql);
     let count = |rows: usize| u32::try_from(rows).map_err(|_| state_invalid());
     if filter.media == MediaDomain::Movies && filter.availability != WantedAvailability::All {
         let delay = crate::search::movie_availability_delay(c)
@@ -1324,14 +1377,32 @@ pub(crate) async fn group_targets(
         .map_err(|e| commands::Error(e.0, e.1))
 }
 
-/// The monitored titles a bulk search would start next, longest unsearched first. Movies must be
-/// available, as in the reference applications' bulk searches.
-pub(crate) async fn monitored_targets(
+/// Capture at most one native Wanted page. Movies must be available.
+pub(crate) async fn bulk_targets(
     c: &Connection,
     media: MediaDomain,
     kind: WantedKind,
     now: i64,
+    selection: &BulkSelection,
 ) -> std::result::Result<Captured, commands::Error> {
+    if let Some(series_id) = selection.series
+        && !selection.unmonitored
+        && selection.owners.is_empty()
+        && selection.tags.is_empty()
+        && selection.profiles.is_empty()
+    {
+        return group_targets(
+            c,
+            TvScope {
+                series_id,
+                season: None,
+                kind,
+            },
+            Uuid::nil(),
+            now,
+        )
+        .await;
+    }
     let availability = match media {
         MediaDomain::Movies => WantedAvailability::Available,
         MediaDomain::Tv => WantedAvailability::All,
@@ -1339,10 +1410,14 @@ pub(crate) async fn monitored_targets(
     let filter = Filter {
         media,
         kind,
-        monitored: WantedMonitored::Monitored,
+        monitored: if selection.unmonitored {
+            WantedMonitored::Unmonitored
+        } else {
+            WantedMonitored::Monitored
+        },
         availability,
     };
-    capture(c, filter, now)
+    capture_selected(c, filter, now, selection)
         .await
         .map_err(|e| commands::Error(e.0, e.1))
 }
