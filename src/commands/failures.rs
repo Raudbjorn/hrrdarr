@@ -518,6 +518,7 @@ async fn insert_replacement(
         source,
         CommandPriority::Normal,
         timestamp,
+        None,
     )
     .await?;
     Ok(id)

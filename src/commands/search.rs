@@ -33,6 +33,9 @@ pub struct SearchCommandInput {
     pub request_id: Uuid,
     pub mode: SearchMode,
     pub target: MediaTarget,
+    #[serde(default, deserialize_with = "super::present")]
+    #[ts(optional)]
+    pub season: Option<u16>,
     pub indexer_id: Uuid,
     pub indexer_revision: i64,
     #[serde(default, deserialize_with = "super::present")]
@@ -51,6 +54,7 @@ pub struct SearchCommand {
     pub id: Uuid,
     pub mode: SearchMode,
     pub target: MediaTarget,
+    pub season: Option<u16>,
     // The captured identity names a target that has since left the library.
     pub target_name: Option<names::TargetName>,
     pub source: rss::RssTarget,
@@ -135,7 +139,8 @@ pub(crate) struct Context {
 const COLUMNS: &str = concat!(
     "c.id,c.mode,c.media_type,c.requested_episode_id,c.requested_movie_id,c.indexer_id,c.indexer_revision,c.client_id,c.client_revision,c.priority,c.status,c.attempts,c.next_attempt_at,c.created_at,c.started_at,c.completed_at,c.error_code,c.fetched,c.fetch_complete,(SELECT selected_candidate_id FROM search_results WHERE command_id=c.id AND selected_candidate_id IS NOT NULL),(SELECT r.status FROM search_results s JOIN rss_candidates r ON r.id=s.selected_candidate_id WHERE s.command_id=c.id),(SELECT r.error_code FROM search_results s JOIN rss_candidates r ON r.id=s.selected_candidate_id WHERE s.command_id=c.id),(SELECT r.decision_reasons_json FROM search_results s JOIN rss_candidates r ON r.id=s.selected_candidate_id WHERE s.command_id=c.id),c.selection_kind,(SELECT r.client_id FROM search_results s JOIN rss_candidates r ON r.id=s.selected_candidate_id WHERE s.command_id=c.id),coalesce((SELECT json_group_array(json_object('ordinal',a.ordinal,'selection_round',a.selection_round,'client_id',a.client_id,'client_name',(SELECT name FROM providers WHERE id=a.client_id),'client_revision',a.client_revision,'state',a.state,'error_code',a.error_code,'created_at',a.created_at,'updated_at',a.updated_at)) FROM (SELECT a.* FROM rss_client_attempts a JOIN search_results s ON s.selected_candidate_id=a.candidate_id WHERE s.command_id=c.id ORDER BY a.ordinal) a),'[]'),c.dispatch_completed_at,(SELECT name FROM providers WHERE id=c.indexer_id),(SELECT p.name FROM search_results s JOIN rss_candidates r ON r.id=s.selected_candidate_id JOIN providers p ON p.id=r.client_id WHERE s.command_id=c.id),coalesce(",
     names::target_name_sql!("c.requested_movie_id", "=c.requested_episode_id"),
-    ",CASE WHEN json_type(c.captured_target_json,'$.title')='text' THEN json_object('title',json_extract(c.captured_target_json,'$.title'),'year',json_extract(c.captured_target_json,'$.year'),'episodes',CASE c.media_type WHEN 'tv' THEN json_array(json_object('season',json_extract(c.captured_target_json,'$.season'),'number',json_extract(c.captured_target_json,'$.number'),'title',NULL)) ELSE json_array() END) END)"
+    ",CASE WHEN json_type(c.captured_target_json,'$.title')='text' THEN json_object('title',json_extract(c.captured_target_json,'$.title'),'year',json_extract(c.captured_target_json,'$.year'),'episodes',CASE c.media_type WHEN 'tv' THEN json_array(json_object('season',json_extract(c.captured_target_json,'$.season'),'number',json_extract(c.captured_target_json,'$.number'),'title',NULL)) ELSE json_array() END) END)",
+    ",c.interactive_season"
 );
 fn parse_mode(s: &str) -> Result<SearchMode> {
     match s {
@@ -163,6 +168,7 @@ fn command_row(r: libsql::Row) -> Result<SearchCommand> {
             MediaDomain::Movies => MediaTarget::Movie(r.get(4)?),
         },
         target_name: names::target(&r, 29)?,
+        season: r.get::<Option<i64>>(30)?.map(|n| n as u16),
         indexer_name: r.get(27)?,
         selected_client_name: r.get(28)?,
         source: rss::RssTarget {
@@ -658,6 +664,8 @@ struct CreateCommandPayload {
     mode: SearchMode,
     target: MediaTarget,
     #[serde(default, deserialize_with = "super::present")]
+    season: Option<u16>,
+    #[serde(default, deserialize_with = "super::present")]
     indexer_id: Option<Uuid>,
     #[serde(default, deserialize_with = "super::present")]
     indexer_revision: Option<i64>,
@@ -687,6 +695,7 @@ async fn create(
                     request_id: input.request_id,
                     mode: input.mode,
                     target: input.target,
+                    season: input.season,
                     indexer_id,
                     indexer_revision,
                     client_selection: input.client_selection,
@@ -698,7 +707,7 @@ async fn create(
             )
             .await
         }
-        (None, None, explicit_list) => {
+        (None, None, explicit_list) if input.season.is_none() => {
             admit_multi(
                 s,
                 input.request_id,
@@ -780,6 +789,7 @@ async fn admit_multi(
         match read(&tx, request_id).await {
             Ok(existing) => {
                 if existing.mode != mode
+                    || existing.season.is_some()
                     || existing.target != target
                     || existing.source.selection_kind != selection.0
                     || existing.source.client_id != selection.1
@@ -839,7 +849,7 @@ async fn admit_multi(
             return Err(Error(StatusCode::TOO_MANY_REQUESTS, "command_history_full"));
         }
         insert(
-            &tx, request_id, mode, &target, &captured, primary, priority, timestamp,
+            &tx, request_id, mode, &target, &captured, primary, priority, timestamp, None,
         )
         .await?;
         multi::insert_command_indexers(&tx, request_id, &sources).await?;
@@ -876,6 +886,7 @@ pub(crate) async fn admit(
         match read(&tx, input.request_id).await {
             Ok(existing) => {
                 if existing.mode != input.mode
+                    || existing.season != input.season
                     || existing.target != input.target
                     || !same_source(&existing, source)
                     || multi::command_sources(&tx, &existing).await?.len() != 1
@@ -894,6 +905,30 @@ pub(crate) async fn admit(
         preflight(&tx, &s.client, source, input.mode).await?;
         require_tags(&tx, source.indexer_id, &input.target).await?;
         let captured = identity(&tx, &input.target).await?;
+        if let Some(season) = input.season {
+            if input.mode != SearchMode::Interactive || episode.is_none() {
+                return Err(bad());
+            }
+            if tx
+                .query(
+                    "SELECT 1 FROM episodes WHERE id=? AND season=?",
+                    params![id, i64::from(season)],
+                )
+                .await?
+                .next()
+                .await?
+                .is_none()
+            {
+                return Err(Error(StatusCode::CONFLICT, "target_changed"));
+            }
+            if crate::search::season_target_request(&tx, id, 0, 0, 100)
+                .await
+                .map_err(|e| decision_error(e, "invalid_search_target"))?
+                .is_none()
+            {
+                return Err(Error(StatusCode::BAD_REQUEST, "unsupported_season_search"));
+            }
+        }
         // A refresh can land between computing the reuse key and acquiring the writer.
         if expected_identity.is_some_and(|expected| expected != captured) {
             return Err(Error(StatusCode::CONFLICT, "target_changed"));
@@ -911,6 +946,7 @@ pub(crate) async fn admit(
             source,
             input.priority,
             timestamp,
+            input.season,
         )
         .await?;
         bounded(read(&tx, input.request_id).await?)
@@ -955,9 +991,10 @@ pub(super) async fn insert(
     source: rss::RssTarget,
     priority: CommandPriority,
     timestamp: i64,
+    season: Option<u16>,
 ) -> Result<()> {
     let (media, episode, movie) = target_parts(target);
-    c.execute("INSERT INTO search_commands(id,mode,decision_context,media_type,requested_episode_id,requested_movie_id,captured_target_json,indexer_id,indexer_revision,client_id,client_revision,priority,status,attempts,next_attempt_at,created_at,fetched,fetch_complete,selection_kind)VALUES(?,?,'user_search',?,?,?,?,?,?,?,?,?,'queued',0,?,?,0,0,?)",params![id.to_string(),mode.text(),domain(media),episode,movie,captured.to_owned(),source.indexer_id.to_string(),source.indexer_revision,source.client_id.map(|v|v.to_string()),source.client_revision,priority.number(),timestamp,timestamp,source.selection_kind.text()]).await?;
+    c.execute("INSERT INTO search_commands(id,mode,decision_context,media_type,requested_episode_id,requested_movie_id,captured_target_json,indexer_id,indexer_revision,client_id,client_revision,priority,status,attempts,next_attempt_at,created_at,fetched,fetch_complete,selection_kind,interactive_season)VALUES(?,?,'user_search',?,?,?,?,?,?,?,?,?,'queued',0,?,?,0,0,?,?)",params![id.to_string(),mode.text(),domain(media),episode,movie,captured.to_owned(),source.indexer_id.to_string(),source.indexer_revision,source.client_id.map(|v|v.to_string()),source.client_revision,priority.number(),timestamp,timestamp,source.selection_kind.text(),season.map(i64::from)]).await?;
     Ok(())
 }
 
@@ -1134,6 +1171,7 @@ async fn insert_list_search(
             *source,
             CommandPriority::Normal,
             timestamp,
+            None,
         )
         .await?;
         c.execute(
@@ -1602,7 +1640,7 @@ where
             // Bounded above: at most MAX_WANTED_TARGETS (1024) children, so ordinal <= 1023.
             let ordinal = u16::try_from(ordinal).map_err(|_| bad())?;
             let command_id = ordered_child_id(request_id, &digest, media, *id, ordinal);
-            insert(&tx, command_id, mode, &target, &captured, source, priority, timestamp).await?;
+            insert(&tx, command_id, mode, &target, &captured, source, priority, timestamp, None).await?;
             if let Some(scope)=scope{
                 tx.execute("INSERT INTO wanted_tv_scopes(command_id,series_id,season,kind) VALUES(?,?,?,?)",
                     params![command_id.to_string(),scope.series_id,scope.season,match scope.kind{crate::wanted::WantedKind::Missing=>"missing",crate::wanted::WantedKind::Cutoff=>"cutoff"}]).await?;
@@ -1787,6 +1825,7 @@ where
                 sources[0],
                 priority,
                 timestamp,
+                None,
             )
             .await?;
             multi::insert_command_indexers(&tx, command_id, &sources).await?;
@@ -2604,6 +2643,9 @@ async fn fetch_request_pages(
                     .await
                     .map_err(|e| decision_error(e, "invalid_search_target"))?
             else {
+                if command.season.is_some() {
+                    return Err(Error(StatusCode::CONFLICT, "target_changed"));
+                }
                 return Ok(());
             };
             req
@@ -2719,7 +2761,7 @@ async fn fetch(
             client,
             command,
             src,
-            false,
+            command.season.is_some(),
             issued,
             &progress,
             &mut releases,

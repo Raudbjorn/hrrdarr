@@ -186,6 +186,7 @@ async fn admit(c: &Connection, key_available: bool, movie_id: i64) -> Result<Out
                 *source,
                 CommandPriority::Normal,
                 timestamp,
+                None,
             )
             .await?;
             tx.execute(

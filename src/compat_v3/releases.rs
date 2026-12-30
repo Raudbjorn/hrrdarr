@@ -211,6 +211,7 @@ async fn admit(
         request_id: if recent { previous } else { key(epoch)? },
         mode: search::SearchMode::Interactive,
         target,
+        season: None,
         indexer_id: source.id,
         indexer_revision: source.revision,
         client_selection: Some(ClientSelection::Default {}),

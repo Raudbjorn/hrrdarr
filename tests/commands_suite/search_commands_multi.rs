@@ -473,7 +473,7 @@ async fn tv_season_and_series_search_groups_acquire_season_packs_and_honor_cutof
     .await;
     let (base, _api, client) = app(db.clone()).await;
     let _idx_a = add_torznab(&base, "SingleIdx", &format!("{remote_base}/idx-a"), 1).await;
-    let _idx_b = add_torznab(&base, "PackIdx", &format!("{remote_base}/idx-b"), 2).await;
+    let idx_b = add_torznab(&base, "PackIdx", &format!("{remote_base}/idx-b"), 2).await;
     let _qbit = add_qbit(&base, &format!("{remote_base}/qbit")).await;
     let driver = capacity_driver(&db, client).await;
 
@@ -518,6 +518,28 @@ async fn tv_season_and_series_search_groups_acquire_season_packs_and_honor_cutof
             category: 5030,
         },
     ];
+
+    // The provider only returns packs for season queries without an episode parameter.
+    let (code, manual) = request(
+        &base,
+        "POST",
+        "/api/v1/search/commands",
+        json!({
+            "request_id": uuid::Uuid::new_v4(), "mode": "interactive", "season": 1,
+            "target": {"media_type": "episode", "id": 1},
+            "indexer_id": idx_b["id"], "indexer_revision": idx_b["revision"],
+            "client_selection": {"kind": "default"}, "priority": "normal"
+        }),
+    )
+    .await;
+    assert_eq!(code, 202, "{manual}");
+    assert_eq!(manual["season"], 1);
+    step_until_idle(&db, &driver, 4).await;
+    let packs = offers(&base, &manual["id"]).await;
+    assert_eq!(packs.len(), 1, "{packs:?}");
+    assert_eq!(packs[0]["decision"]["disposition"], "accept", "{packs:?}");
+    assert_eq!(packs[0]["decision"]["target"]["episode_ids"], json!([1, 2]));
+    assert!(peer.adds.lock().unwrap().is_empty());
 
     // SeriesSearch covers Season 1 (Ep 1, 2) and Season 2 (Ep 4, 5).
     let (code, group) = request(
