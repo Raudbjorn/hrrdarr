@@ -27,12 +27,15 @@ enum Action {
     Backup,
     Health,
     ReleaseCheck,
+    Housekeeping,
+    ClearBlocklist,
+    Move,
 }
 
 /// Canonical name, label and action of the names this module answers for.
 fn known(app: &Application, name: &str) -> Option<(&'static str, &'static str, Action)> {
     use Action::*;
-    const SHARED: [(&str, &str, Action); 7] = [
+    const SHARED: [(&str, &str, Action); 11] = [
         ("RssSync", "RSS Sync", Rss),
         (
             "RefreshMonitoredDownloads",
@@ -48,8 +51,20 @@ fn known(app: &Application, name: &str) -> Option<(&'static str, &'static str, A
             "Application Update Check",
             ReleaseCheck,
         ),
+        (
+            "ApplicationCheckUpdate",
+            "Application Update Check",
+            ReleaseCheck,
+        ),
+        (
+            "ProcessMonitoredDownloads",
+            "Process Monitored Downloads",
+            Downloads,
+        ),
+        ("Housekeeping", "Housekeeping", Housekeeping),
+        ("ClearBlocklist", "Clear Blocklist", ClearBlocklist),
     ];
-    const TV: [(&str, &str, Action); 5] = [
+    const TV: [(&str, &str, Action); 6] = [
         ("EpisodeSearch", "Episode Search", Titles),
         (
             "MissingEpisodeSearch",
@@ -63,8 +78,9 @@ fn known(app: &Application, name: &str) -> Option<(&'static str, &'static str, A
         ),
         ("RenameSeries", "Rename Series", Rename),
         ("DownloadedEpisodesScan", "Downloaded Episodes Scan", Scan),
+        ("ManualImport", "Manual Import", Scan),
     ];
-    const MOVIES: [(&str, &str, Action); 6] = [
+    const MOVIES: [(&str, &str, Action); 8] = [
         ("MoviesSearch", "Movies Search", Titles),
         (
             "MissingMoviesSearch",
@@ -78,7 +94,9 @@ fn known(app: &Application, name: &str) -> Option<(&'static str, &'static str, A
         ),
         ("RenameMovie", "Rename Movie", Rename),
         ("DownloadedMoviesScan", "Downloaded Movies Scan", Scan),
+        ("ManualImport", "Manual Import", Scan),
         ("RefreshCollections", "Refresh Collections", Collections),
+        ("MoveMovie", "Move Movie", Move),
     ];
     let own: &[(&str, &str, Action)] = if app.is_tv() { &TV } else { &MOVIES };
     SHARED
@@ -167,6 +185,50 @@ async fn admit(
             files = Some(required_ids(fields, "files")?);
         }
         Action::Scan => {
+            if body.get("name").and_then(Value::as_str) == Some("ManualImport")
+                && fields.get("files").and_then(Value::as_array).is_some()
+            {
+                let Value::Array(files) = fields.remove("files").unwrap_or(Value::Null) else {
+                    return Err(invalid());
+                };
+                let copy = matches!(fields.remove("importMode"), Some(Value::String(mode)) if mode.eq_ignore_ascii_case("copy"));
+                fields.remove("folder");
+                fields.remove("path");
+                if !fields.is_empty() {
+                    return Err(Failure::unknown("field", fields.keys()));
+                }
+                let imported = super::super::manual::import_files(app, &files, copy).await?;
+                let c = commands::connection(&app.db).await.map_err(failure)?;
+                let tx = c
+                    .transaction_with_behavior(TransactionBehavior::Immediate)
+                    .await?;
+                let response = save(
+                    &tx,
+                    app,
+                    body,
+                    Admission {
+                        message: Some(format!("Imported {imported} files")),
+                        ..Admission::default()
+                    },
+                )
+                .await?;
+                tx.commit().await?;
+                return Ok(response);
+            }
+            if fields.get("path").is_none() {
+                if let Some(folder) = fields.remove("folder") {
+                    fields.insert("path".into(), folder);
+                } else if let Some(file) = fields
+                    .get("files")
+                    .and_then(Value::as_array)
+                    .and_then(|files| files.first())
+                    .and_then(|file| file.get("path"))
+                    .cloned()
+                {
+                    fields.insert("path".into(), file);
+                }
+                fields.remove("files");
+            }
             path = match fields.remove("path") {
                 Some(Value::String(path)) if !path.is_empty() => path,
                 _ => return Err(refuse("path", "Name the folder or file to import")),
@@ -191,7 +253,66 @@ async fn admit(
         | Action::Lists
         | Action::Backup
         | Action::Health
-        | Action::ReleaseCheck => {}
+        | Action::ReleaseCheck
+        | Action::Housekeeping
+        | Action::ClearBlocklist => {}
+        Action::Move => {
+            let id = id_field(
+                fields
+                    .remove("movieId")
+                    .ok_or_else(|| refuse("movieId", "Name the movie"))?,
+            )?;
+            let destination = match fields
+                .remove("destinationPath")
+                .or_else(|| fields.remove("path"))
+            {
+                Some(Value::String(path)) if !path.is_empty() => path,
+                _ => return Err(refuse("destinationPath", "Name the destination folder")),
+            };
+            fields.remove("sourcePath");
+            fields.remove("destinationRootFolder");
+            let move_files = match fields.remove("moveFiles") {
+                None | Some(Value::Null) | Some(Value::Bool(true)) => true,
+                Some(Value::Bool(false)) => false,
+                _ => return Err(refuse("moveFiles", "Use true or false")),
+            };
+            if !fields.is_empty() {
+                return Err(Failure::unknown("field", fields.keys()));
+            }
+            let (root, name) = destination.rsplit_once('/').ok_or_else(|| {
+                refuse("destinationPath", "Name a folder inside a configured root")
+            })?;
+            // ponytail: the V3 command records the admission, not the worker's
+            // later file transfer. A library-move family can track that phase.
+            crate::library::moves::change_folder(
+                app.db.clone(),
+                app.domain,
+                vec![id],
+                root,
+                Some(name.to_owned()),
+                move_files,
+            )
+            .await
+            .map_err(|error| {
+                Failure::because(error.0, error.1, error.2, Some("destinationPath"))
+            })?;
+            let c = commands::connection(&app.db).await.map_err(failure)?;
+            let tx = c
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .await?;
+            let response = save(
+                &tx,
+                app,
+                body,
+                Admission {
+                    message: Some("Move admitted".into()),
+                    ..Admission::default()
+                },
+            )
+            .await?;
+            tx.commit().await?;
+            return Ok(response);
+        }
     }
     if !fields.is_empty() {
         return Err(Failure::unknown("field", fields.keys()));
@@ -217,10 +338,20 @@ async fn admit(
         Action::Rename | Action::RenameFiles => {
             compat::rename(&tx, app.domain, titles, files).await
         }
-        Action::Scan => compat::scan(&tx, app.domain, path, mode).await,
+        Action::Scan => {
+            let priority = if body.get("name").and_then(Value::as_str) == Some("ManualImport") {
+                crate::commands::CommandPriority::High
+            } else {
+                crate::commands::CommandPriority::Normal
+            };
+            compat::scan(&tx, app.domain, path, mode, priority).await
+        }
         Action::Collections => compat::collections(&tx).await,
         Action::Backup => compat::backup(&tx).await,
         Action::Health => compat::health(&tx).await,
+        Action::Housekeeping => compat::housekeeping(&tx).await,
+        Action::ClearBlocklist => compat::clear_blocklist(&tx, app.domain).await,
+        Action::Move => return Err(unavailable()),
         Action::ReleaseCheck => {
             let axum::Extension(checker) = checker.clone().ok_or_else(unavailable)?;
             compat::release_check(&tx, &checker)
@@ -340,7 +471,7 @@ impl Batch {
             )),
         };
         let mut row = json!({"id":self.id,"name":name,"commandName":label,"body":self.body,
-            "status":state,"result":result,"priority":"normal","queued":timestamp(self.created)?});
+            "status":state,"result":result,"priority":if name=="ManualImport"{"high"}else{"normal"},"queued":timestamp(self.created)?});
         let states = self.members.iter().flatten();
         let started = states.clone().filter_map(|m| m.started_at).min();
         let ended = matches!(
