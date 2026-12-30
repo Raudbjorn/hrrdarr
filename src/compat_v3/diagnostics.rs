@@ -77,20 +77,15 @@ async fn events(
             limit: Some(size),
             ascending: Some(ascending),
         },
-        true,
+        native::EventView::V3,
         key,
     )
     .await
     .map_err(error)?;
     let mut records = Vec::new();
     for e in result.items {
-        let level = match e.level.as_str() {
-            "info" => "Info",
-            "warn" => "Warn",
-            _ => "Error",
-        };
         records.push(
-            json!({"id":wire_id(e.id)?,"time":timestamp(e.recorded_at)?,"level":level,
+            json!({"id":wire_id(e.id)?,"time":timestamp(e.recorded_at)?,"level":e.level,
  "logger":e.source,"message":e.message}),
         );
     }

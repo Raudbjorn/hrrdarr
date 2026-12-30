@@ -28,6 +28,18 @@ async fn scoped_logs_sort_before_pagination_and_keep_stable_ties() -> Result<(),
         assert_eq!(default["sortKey"], "time");
         assert_eq!(default["sortDirection"], "descending");
         assert_eq!(default["records"][0]["time"], "1970-01-01T00:01:30Z");
+        for (level, expected) in [
+            ("info", &["info", "error", "warn"][..]),
+            ("Warn", &["error", "warn"][..]),
+            ("error", &["error"][..]),
+        ] {
+            for (i, severity) in expected.iter().enumerate() {
+                let path = format!("{url}?level={level}&pageSize=1&page={}", i + 1);
+                let data = response(client, &path, 200).await;
+                assert_eq!(data["totalRecords"], expected.len(), "{path}");
+                assert_eq!(data["records"][0]["level"], *severity, "{path}");
+            }
+        }
         for (key, direction, expected) in [
             ("time", "descending", [10, last, first]),
             ("time", "ascending", [first, last, 10]),
@@ -44,7 +56,14 @@ async fn scoped_logs_sort_before_pagination_and_keep_stable_ties() -> Result<(),
                 assert_eq!(data["records"][0]["id"], id, "{path}");
             }
         }
-        for query in ["sortKey=unknown", "sortDirection=sideways", "pageSize=0"] {
+        for query in [
+            "sortKey=unknown",
+            "sortDirection=sideways",
+            "pageSize=0",
+            "level=fatal",
+            "level=debug",
+            "level=trace",
+        ] {
             response(client, &format!("{url}?{query}"), 400).await;
         }
         // The reference ignores parameters it does not declare, and clients depend on that.
