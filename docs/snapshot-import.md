@@ -90,7 +90,9 @@ No source database or media bytes are modified.
 Uploads are limited to 256 MiB, 128 tables, 1,000,000 total rows, 256 columns per table,
 1 MiB per text/blob cell and 512 MiB serialized archive payload. A normal library with
 its full history fits these budgets; the original 32 MiB / 100,000-row bounds rejected
-it. One snapshot import runs at a time per process. A concurrent import is rejected and can be retried.
+it. One snapshot import runs at a time per process. Admission happens before the upload
+body is buffered: a concurrent upload is rejected with HTTP 409 without retaining a full
+snapshot in memory, and can be retried.
 Source parsing runs on a blocking worker. SQLite opens the staged copy read-only,
 with trusted schema disabled. Views, triggers, virtual tables and generated/hidden
 columns are rejected. Ordinary, partial and expression indexes are accepted, but

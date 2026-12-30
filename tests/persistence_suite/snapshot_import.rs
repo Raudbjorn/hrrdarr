@@ -739,6 +739,31 @@ async fn pinned_release_versions_import_with_new_state_reported() -> Result<(), 
     Ok(())
 }
 
+/// #647 review: admission is single-flight and acquirable before a body is buffered;
+/// a held admission makes concurrent imports fail fast and releases on drop.
+#[tokio::test]
+async fn import_admission_is_single_flight_and_releases() -> Result<(), Error> {
+    let _guard = IMPORT_LOCK.lock().await;
+    let files = Sandbox::new();
+    let tv = fixture(&files, "sonarr.db", TV).await;
+    let db = Database::open_local(files.0.join("library.db")).await?;
+    let admission = snapshots::try_admit().expect("first admission");
+    assert!(snapshots::try_admit().is_none());
+    let err = snapshots::import(&db, Application::Sonarr, tv.clone(), true)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        err.0,
+        "another snapshot import is active; retry after it completes"
+    );
+    // The admitted path runs while the guard is held, and releases it on completion.
+    let report =
+        snapshots::import_admitted(&db, Application::Sonarr, tv, true, None, admission).await?;
+    assert!(!report.applied);
+    assert!(snapshots::try_admit().is_some());
+    Ok(())
+}
+
 /// #647: raising the upload budgets must keep the row and cell bounds enforced.
 #[tokio::test]
 async fn raised_upload_budgets_still_bound_oversized_sources() -> Result<(), Error> {
