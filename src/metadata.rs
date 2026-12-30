@@ -196,6 +196,9 @@ pub struct LookupFacts {
 }
 #[derive(Clone, Debug, Serialize, Deserialize, ts_rs::TS)]
 pub struct SeriesDetails {
+    #[serde(skip)]
+    #[ts(skip)]
+    pub actors: Option<Vec<(String, String)>>,
     pub overview: Option<String>,
     pub first_aired: Option<String>,
     pub certification: Option<String>,
@@ -976,6 +979,8 @@ fn validate_results(results: Vec<LookupResult>) -> Result<Vec<LookupResult>> {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Show {
+    #[serde(default, deserialize_with = "lenient")]
+    actors: Option<Vec<SeriesActor>>,
     // Optional display facts must not make an otherwise valid series unsearchable.
     #[serde(default, deserialize_with = "lenient")]
     overview: Option<String>,
@@ -999,6 +1004,12 @@ struct Show {
     // Untyped on purpose: an unexpected artwork shape must never fail the whole document.
     images: Option<serde_json::Value>,
 }
+#[derive(Deserialize)]
+struct SeriesActor {
+    name: String,
+    character: Option<String>,
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Season {
@@ -1186,6 +1197,19 @@ impl Show {
         let first_aired = self.first_aired.clone();
         let overview = self.overview.take();
         let certification = self.content_rating.take();
+        let actors = self
+            .actors
+            .take()
+            .filter(|cast| cast.len() <= 500)
+            .and_then(|cast| {
+                cast.into_iter()
+                    .map(|actor| {
+                        let name = canonical_scalar(Some(actor.name)).ok()??;
+                        let character = canonical_scalar(actor.character).ok()?.unwrap_or_default();
+                        Some((name, character))
+                    })
+                    .collect()
+            });
         let rating = self
             .rating
             .as_ref()
@@ -1195,6 +1219,7 @@ impl Show {
         let tmdb_id = self.tmdb_id.filter(|id| *id > 0);
         let summary = self.summary()?;
         SeriesDetails {
+            actors,
             overview,
             first_aired,
             certification,
@@ -2214,7 +2239,7 @@ mod tests {
                 429 => (StatusCode::TOO_MANY_REQUESTS, [("retry-after", "60")], "PRIVATE_BODY").into_response(),
                 500 => (StatusCode::INTERNAL_SERVER_ERROR, "PRIVATE_BODY").into_response(),
                 1000 => "x".repeat(MAX_SERIES_BYTES + 1).into_response(),
-                _ => Json(json!({"tvdbId": id, "title":"Catalog TV", "firstAired":"2024-02-29","overview":"Story","contentRating":"TV-14","rating":{"value":8.4,"count":12},"tmdbId":41, "seasons":[{"seasonNumber":0}],"episodes":[{"tvdbId":20,"seasonNumber":0,"episodeNumber":1,"title":"Special","airDateUtc":"2024-02-29T21:00:00.123400+01:00"}]})).into_response(),
+                _ => Json(json!({"tvdbId": id, "title":"Catalog TV", "firstAired":"2024-02-29","overview":"Story","contentRating":"TV-14","actors":[{"name":"Alex","character":"Sam"}],"rating":{"value":8.4,"count":12},"tmdbId":41, "seasons":[{"seasonNumber":0}],"episodes":[{"tvdbId":20,"seasonNumber":0,"episodeNumber":1,"title":"Special","airDateUtc":"2024-02-29T21:00:00.123400+01:00"}]})).into_response(),
             }
         }
         let router = Router::new()
@@ -2291,6 +2316,7 @@ mod tests {
         assert_eq!(series.first_aired.as_deref(), Some("2024-02-29"));
         assert_eq!(series.overview.as_deref(), Some("Story"));
         assert_eq!(series.certification.as_deref(), Some("TV-14"));
+        assert_eq!(series.actors, Some(vec![("Alex".into(), "Sam".into())]));
         assert_eq!(series.rating, Some(8.4));
         assert_eq!(series.tmdb_id, Some(41));
         assert_eq!(

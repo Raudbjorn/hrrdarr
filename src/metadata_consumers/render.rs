@@ -45,8 +45,11 @@ pub(super) fn xml(value: &str) -> Result<String> {
 async fn movie(c: &Connection, id: i64) -> Result<(String, String)> {
     let row = c
         .query(
-            "SELECT m.path,d.title,d.year,d.imdb_id,d.runtime,d.status,d.genres_json,d.overview
-        FROM movies m JOIN movie_metadata d ON m.metadata_id=d.id WHERE m.id=?
+            "SELECT m.path,d.title,d.year,d.imdb_id,d.runtime,d.status,d.genres_json,d.overview,
+            (SELECT CAST(json_extract(value,'$.value') AS REAL) FROM json_each(d.ratings_json)
+             WHERE json_extract(value,'$.source')='tmdb'),s.added
+        FROM movies m JOIN movie_metadata d ON m.metadata_id=d.id
+        LEFT JOIN library_settings s ON s.movie_id=m.id WHERE m.id=?
         AND length(CAST(m.path AS BLOB))<=4096 AND length(CAST(d.title AS BLOB))<=4096
         AND length(CAST(coalesce(d.imdb_id,'') AS BLOB))<=128",
             [id],
@@ -60,6 +63,16 @@ async fn movie(c: &Connection, id: i64) -> Result<(String, String)> {
         xml(&row.get::<String>(1)?)?
     );
     out.push_str(&formats::optional("Overview", row.get(7)?)?);
+    if let Some(added) = row.get::<Option<String>>(9)?
+        && let Ok(date) = added.parse::<chrono::DateTime<chrono::Utc>>()
+    {
+        out.push_str(&format!(
+            "  <Added>{}</Added>\n",
+            date.format("%m/%d/%Y %H:%M:%S %p")
+        ));
+    }
+    let rating = row.get::<Option<f64>>(8)?.unwrap_or_default();
+    out.push_str(&format!("  <Rating>{rating}</Rating>\n"));
     if let Some(year) = row.get::<Option<i64>>(2)? {
         out.push_str(&format!("  <ProductionYear>{year}</ProductionYear>\n"));
     }
@@ -96,7 +109,7 @@ async fn movie(c: &Connection, id: i64) -> Result<(String, String)> {
 async fn series(c: &Connection, id: i64, mappings: bool) -> Result<(String, String)> {
     let row = c
         .query(
-            "SELECT path,title,year,tvdb_id FROM series WHERE id=?
+            "SELECT path,title,year,tvdb_id,imdb_id FROM series WHERE id=?
         AND length(CAST(path AS BLOB))<=4096 AND length(CAST(title AS BLOB))<=4096",
             [id],
         )
@@ -111,6 +124,9 @@ async fn series(c: &Connection, id: i64, mappings: bool) -> Result<(String, Stri
     }
     if let Some(tvdb) = row.get::<Option<i64>>(3)? {
         out.push_str(&format!("TvdbId: {tvdb}\n"));
+    }
+    if let Some(imdb) = row.get::<Option<String>>(4)? {
+        out.push_str(&format!("ImdbId: {}\n", text(&imdb)?));
     }
     if mappings {
         let mut rows=c.query("SELECT f.id,CASE WHEN length(CAST(f.path AS BLOB))<=4096 THEN f.path END,e.season,e.number
@@ -127,11 +143,13 @@ async fn series(c: &Connection, id: i64, mappings: bool) -> Result<(String, Stri
             let file: i64 = r.get(0)?;
             let season: i64 = r.get(2)?;
             let episode: i64 = r.get(3)?;
-            if active.is_some_and(|(previous, _)| previous == file) {
-                if active != Some((file, season)) || season == 0 {
-                    return Err(invalid());
+            if let Some((previous, first_season)) = active
+                && previous == file
+            {
+                // One mapping per file, using its first season. Specials name only the first episode.
+                if first_season != 0 {
+                    out.push_str(&format!("-E{episode:02}"));
                 }
-                out.push_str(&format!("-E{episode:02}"));
             } else {
                 if active.is_some() {
                     out.push_str(&format!(": {relative}\n"));

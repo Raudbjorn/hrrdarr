@@ -133,6 +133,52 @@ pub(super) async fn show(c: &Connection, id: i64, options: ConsumerOptions) -> R
     Ok(Document::standalone("tvshow.nfo", (r.get(0)?, out)))
 }
 
+fn episode_cast(consumer: Consumer, actors: Option<String>) -> Result<String> {
+    let (field, separator, limit) = match consumer {
+        WdtvTv => ("actor", " / ", usize::MAX),
+        RoksboxTv => ("actors", " , ", 3),
+        _ => return Ok(String::new()),
+    };
+    let cast: Vec<(String, String)> =
+        serde_json::from_str(actors.as_deref().unwrap_or("[]")).map_err(|_| invalid())?;
+    let mut out = format!("<{field}>");
+    for (index, (name, character)) in cast.into_iter().take(limit).enumerate() {
+        if index != 0 {
+            out.push_str(separator);
+        }
+        out.push_str(&xml(&name)?);
+        out.push_str(" - ");
+        out.push_str(&xml(&character)?);
+    }
+    out.push_str(&format!("</{field}>"));
+    Ok(out)
+}
+
+fn roksbox_rating(value: Option<String>) -> String {
+    value
+        .map(|s| s.to_ascii_uppercase())
+        .filter(|s| {
+            matches!(
+                s.as_str(),
+                "G" | "NC-17"
+                    | "PG"
+                    | "PG-13"
+                    | "R"
+                    | "UR"
+                    | "UNRATED"
+                    | "NR"
+                    | "TV-Y"
+                    | "TV-Y7"
+                    | "TV-Y7-FV"
+                    | "TV-G"
+                    | "TV-PG"
+                    | "TV-14"
+                    | "TV-MA"
+            )
+        })
+        .unwrap_or_else(|| "UNRATED".into())
+}
+
 pub(super) async fn episode(
     c: &Connection,
     consumer: Consumer,
@@ -144,7 +190,7 @@ pub(super) async fn episode(
         return Err(invalid());
     }
     let sql=format!("SELECT s.path,s.title,s.genres_json,f.path,f.id,
-            (SELECT count(*) FROM episodes other WHERE other.episode_file_id=f.id)
+            (SELECT count(*) FROM episodes other WHERE other.episode_file_id=f.id),s.actors_json,s.certification
         FROM series s JOIN episodes e ON e.series_id=s.id JOIN episode_files f ON f.id=e.episode_file_id AND f.series_id=s.id
         WHERE s.id=? AND e.id=? AND length(CAST(f.path AS BLOB))<=4096 AND length(CAST(s.path AS BLOB))<=4096
         AND length(CAST(s.title AS BLOB))<=4096 AND {}",crate::media_files::active_file_sql("tv"));
@@ -176,6 +222,12 @@ pub(super) async fn episode(
         String::new()
     } else {
         genres(file.get(2)?, false)?
+    };
+    let cast = episode_cast(consumer, file.get(6)?)?;
+    let mpaa = if matches!(consumer, RoksboxTv) {
+        roksbox_rating(file.get(7)?)
+    } else {
+        String::new()
     };
     for _ in 0..count {
         let r = rows.next().await?.ok_or_else(invalid)?;
@@ -209,7 +261,7 @@ pub(super) async fn episode(
                 let aired = optional("firstaired", date)?;
                 let overview = optional("overview", summary)?;
                 format!(
-                    "<details><id>{id}</id><title>{series} - {season}x{episode:02} - {title}</title><series_name>{series}</series_name><episode_name>{title}</episode_name><season_number>{season:02}</season_number><episode_number>{episode:02}</episode_number>{aired}{genre}{overview}</details>\n"
+                    "<details><id>{id}</id><title>{series} - {season}x{episode:02} - {title}</title><series_name>{series}</series_name><episode_name>{title}</episode_name><season_number>{season:02}</season_number><episode_number>{episode:02}</episode_number>{aired}{genre}{cast}{overview}</details>\n"
                 )
             }
             RoksboxTv => {
@@ -217,7 +269,7 @@ pub(super) async fn episode(
                 let plot = optional("description", summary)?;
                 let duration = number("length", r.get(6)?);
                 format!(
-                    "<video><title>{series} - {season}x{episode} - {title}</title>{aired}{genre}{plot}{duration}</video>\n"
+                    "<video><title>{series} - {season}x{episode} - {title}</title>{aired}{genre}{cast}<mpaa>{mpaa}</mpaa>{plot}{duration}</video>\n"
                 )
             }
             _ => return Err(invalid()),

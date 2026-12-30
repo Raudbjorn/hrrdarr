@@ -167,6 +167,11 @@ async fn library(f: &Fixture) -> Result<(), Error> {
 async fn approved_exports_are_scoped_parseable_and_preserve_existing_files() -> Result<(), Error> {
     let f = Fixture::new().await?;
     library(&f).await?;
+    f.db.connect().await?.execute_batch(r#"
+        UPDATE series SET imdb_id='tt1234567' WHERE id=7;
+        INSERT INTO library_settings(media_type,movie_id,added) VALUES('movies',7,'2024-02-29T17:08:09Z');
+        UPDATE movie_metadata SET ratings_json='[{"source":"imdb","value":9,"votes":10},{"source":"tmdb","value":7.4,"votes":2}]' WHERE id=9;
+    "#).await?;
     for (domain, consumer, root, relative) in [
         ("tv", "plex", 1, "tv/Show/.plexmatch"),
         ("movies", "mediabrowser", 2, "movies/Film/movie.xml"),
@@ -207,13 +212,15 @@ async fn approved_exports_are_scoped_parseable_and_preserve_existing_files() -> 
         if domain == "tv" {
             assert_eq!(
                 bytes,
-                "Title: Example\nYear: 2024\nTvdbId: 99\nEpisode: S01E01-E02: Season 1/two.mkv\n"
+                "Title: Example\nYear: 2024\nTvdbId: 99\nImdbId: tt1234567\nEpisode: S01E01-E02: Season 1/two.mkv\n"
             );
         } else {
             let xml = roxmltree::Document::parse(&bytes)?;
             assert_eq!(xml.root_element().tag_name().name(), "Movie");
             for (key, value) in [
                 ("LocalTitle", "Film <A> & B"),
+                ("Rating", "7.4"),
+                ("Added", "02/29/2024 17:08:09 PM"),
                 ("Genre", "Arts & Crafts"),
                 ("RunningTime", "88"),
                 ("Overview", "C < D & E"),
@@ -306,11 +313,61 @@ async fn path_substitution_edited_content_and_disabled_policy_invalidate_preview
 }
 
 #[tokio::test]
+async fn plex_maps_shared_specials_and_cross_season_files() -> Result<(), Error> {
+    let f = Fixture::new().await?;
+    library(&f).await?;
+    let c = f.db.connect().await?;
+    c.execute_batch(
+        "INSERT INTO seasons(series_id,number) VALUES(7,0),(7,2);
+         INSERT INTO episodes(series_id,season,number,title,episode_file_id) VALUES(7,2,3,'Three',4);",
+    )
+    .await?;
+    f.call(
+        "PUT",
+        "tv",
+        "/plex",
+        json!({"enabled":true,"episode_mappings":true,"revision":1}),
+        200,
+    )
+    .await;
+    for expected in ["S01E01-E02-E03", "SP04"] {
+        let preview = f
+            .call(
+                "POST",
+                "tv",
+                "/plex/preview",
+                json!({"library_id":7,"root_folder_id":1,"revision":2}),
+                200,
+            )
+            .await;
+        assert_eq!(
+            preview["content"],
+            format!(
+                "Title: Example\nYear: 2024\nTvdbId: 99\nEpisode: {expected}: Season 1/two.mkv\n"
+            )
+        );
+        if expected == "S01E01-E02-E03" {
+            c.execute(
+                "UPDATE episodes SET season=0,number=number+3 WHERE series_id=7",
+                (),
+            )
+            .await?;
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn file_bound_formats_preserve_owner_and_conflicting_xml() -> Result<(), Error> {
     let f = Fixture::new().await?;
     library(&f).await?;
     let c = f.db.connect().await?;
     c.execute("UPDATE series SET overview='A < B & C',first_aired='2024-02-29',network='A & B',certification='TV-PG',rating=8.4,imdb_id='tt1234567',tmdb_id=41 WHERE id=7",()).await?;
+    c.execute(
+        r#"UPDATE series SET actors_json='[["A & B","<Lead>"],["C","Two"],["D","Three"],["E","Four"]]' WHERE id=7"#,
+        (),
+    )
+    .await?;
     let ep = f.dir.join("tv/Show/Season 1/one.mkv");
     let film = f.dir.join("movies/Film/Feature.mkv");
     for path in [&ep, &film] {
@@ -395,6 +452,26 @@ async fn file_bound_formats_preserve_owner_and_conflicting_xml() -> Result<(), E
                     first["content"].as_str().unwrap()
                 );
                 let parsed = roxmltree::Document::parse(&wrapped)?;
+                for fragment in parsed.root_element().children().filter(|n| n.is_element()) {
+                    let field = |name: &str| {
+                        fragment
+                            .children()
+                            .find(|n| n.has_tag_name(name))
+                            .and_then(|n| n.text())
+                    };
+                    if writer == "wdtv" {
+                        assert_eq!(
+                            field("actor"),
+                            Some("A & B - <Lead> / C - Two / D - Three / E - Four")
+                        );
+                    } else if writer == "roksbox" {
+                        assert_eq!(
+                            field("actors"),
+                            Some("A & B - <Lead> , C - Two , D - Three")
+                        );
+                        assert_eq!(field("mpaa"), Some("TV-PG"));
+                    }
+                }
                 let titles: Vec<_> = parsed
                     .root_element()
                     .children()
@@ -413,6 +490,8 @@ async fn file_bound_formats_preserve_owner_and_conflicting_xml() -> Result<(), E
                     "{writer} {titles:?}"
                 );
             }
+            c.execute("UPDATE series SET certification=NULL WHERE id=7", ())
+                .await?;
             c.execute(
                 "UPDATE episodes SET episode_file_id=8,overview='A & B' WHERE id=7",
                 (),
@@ -475,6 +554,9 @@ async fn file_bound_formats_preserve_owner_and_conflicting_xml() -> Result<(), E
             assert_eq!(xml.root_element().tag_name().name(), element);
             if tv {
                 assert!(bytes.contains("A &amp; B"));
+                if key == "roksbox" {
+                    assert!(bytes.contains("<mpaa>UNRATED</mpaa>"));
+                }
             } else {
                 assert!(bytes.contains("Film &lt;A&gt; &amp; B"));
                 let field = |tag: &str| {
