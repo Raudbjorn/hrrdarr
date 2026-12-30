@@ -77,10 +77,11 @@
   let grid = $state<HTMLElement | null>(null);
   let readVersion = 0, alive = true, pageQuery = '';
 
-  const range = $derived(rangeFor(mode, anchor));
   const clock = $derived(scope==='movies' ? movieClock : tvClock);
+  const relative = $derived((scope==='movies' ? movieDisplay : tvDisplay)?.show_relative_dates);
+  const range = $derived(rangeFor(mode, anchor, clock?.firstDay));
   const calendarDay = (at:Date) => clock?.civil(at) ?? localDateOf(at);
-  const label = (date:LocalDate) => clock?.label(date) ?? dateLabel(date);
+  const label = (date:LocalDate) => clock?.label(date, clockMs) ?? dateLabel(date);
   const title = $derived(!clock ? rangeTitle(mode, anchor) : mode==='week' ?
     label(range.first)+' – '+label(weeksOf(range)[0][6]) : clock.month(anchor));
   const unit = $derived(mode === 'week' ? 'week' : 'month');
@@ -182,15 +183,19 @@
     // The roving tabindex needs the focused day inside the rendered range: a day reached by
     // arrowing in another view can sit outside the week or month the new view renders, which
     // would leave the grid without a tabbable day.
-    focusDate = focusInRange(next, anchor, focusDate);
-    if (selectedDate && !inRange(selectedDate, rangeFor(next, anchor))) selectedDate = null;
+    alignFocus();
     void load();
+  }
+  function alignFocus() {
+    focusDate = focusInRange(mode, anchor, focusDate, clock?.firstDay);
+    if (selectedDate && !inRange(selectedDate, range)) selectedDate = null;
   }
   function changeScope(next: CalendarScope) {
     if (next === scope) return;
     const followingToday = anchor === today;
     scope = next; tvError = ''; movieError = ''; searchKey = '';
-    if (followingToday) goToday(); else void load();
+    if (followingToday) goToday();
+    else { alignFocus(); void load(); }
   }
   function setOption(patch: Partial<CalendarOptions>) {
     options = { ...options, ...patch }; void load();
@@ -203,7 +208,7 @@
   }
   function dayKey(event: KeyboardEvent, date: LocalDate) {
     if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); selectDay(date); return; }
-    const next = moveDate(date, event.key);
+    const next = moveDate(date, event.key, clock?.firstDay);
     if (!next) return;
     event.preventDefault();
     focusDate = next;
@@ -333,7 +338,7 @@
     <section class="agenda" aria-label="Agenda" aria-busy={loading}>
       {#each [...groups.entries()] as [date, dayItems] (date)}
         <section aria-labelledby={`agenda-${date}`}>
-          <h3 id={`agenda-${date}`}>{label(date)}{date === today ? ' (today)' : ''}</h3>
+          <h3 id={`agenda-${date}`}>{label(date)}{date === today && !relative ? ' (today)' : ''}</h3>
           <ul aria-label={`Entries for ${label(date)}`}>{#each dayItems as item (item.key)}{@render entry(item, false, true)}{/each}</ul>
         </section>
       {/each}
@@ -342,7 +347,11 @@
     <!-- svelte-ignore a11y_no_noninteractive_tabindex (The scroll region needs keyboard access independently of the grid's day navigation.) -->
     <div class="grid-scroll" role="region" aria-label="Calendar grid" tabindex="0">
       <table role="grid" aria-labelledby="calendar-range" aria-describedby="calendar-keys" aria-busy={loading} bind:this={grid}>
-        <thead><tr>{#each clock?.weekdays ?? WEEKDAYS as name (name)}<th scope="col" abbr={name}>{name.slice(0, 3)}</th>{/each}</tr></thead>
+        <thead><tr>
+          {#each clock?.weekdays ?? WEEKDAYS as name, column (name)}
+            <th scope="col" abbr={name}>{mode === 'week' && clock ? clock.header(weeks[0][column]) : name.slice(0, 3)}</th>
+          {/each}
+        </tr></thead>
         <tbody>
           {#each weeks as week (week[0])}
             <tr>
@@ -350,7 +359,7 @@
                 {@const dayItems = groups.get(date) ?? []}
                 <td role="gridcell" aria-selected={selectedDate === date} class:outside={mode === 'month' && date.slice(0, 7) !== anchor.slice(0, 7)} class:today={date === today}>
                   <button class="day" type="button" data-date={date} tabindex={date === focusDate ? 0 : -1} aria-current={date === today ? 'date' : undefined}
-                    aria-label={`${label(date)}${date === today ? ' (today)' : ''}: ${countLabel(dayItems.length)}`}
+                    aria-label={`${label(date)}${date === today && !relative ? ' (today)' : ''}: ${countLabel(dayItems.length)}`}
                     onclick={() => selectDay(date)} onkeydown={(event) => dayKey(event, date)} onfocus={() => { focusDate = date; }}>{Number(date.slice(8))}{#if dayItems.length}<span class="day-count" aria-hidden="true">{dayItems.length}</span>{/if}</button>
                   {#if dayItems.length}
                     <ul>{#each (mode === 'month' ? dayItems.slice(0, MONTH_CELL_ENTRIES) : dayItems) as item (item.key)}{@render entry(item, mode === 'month')}{/each}</ul>

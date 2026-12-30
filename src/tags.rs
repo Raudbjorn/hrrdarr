@@ -63,6 +63,7 @@ pub struct Detail {
 #[ts(rename = "TagOwners")]
 pub struct Owners {
     pub ids: Vec<i64>,
+    pub names: std::collections::BTreeMap<String, String>,
     pub total: i64,
     pub limit: u16,
     pub offset: u32,
@@ -572,19 +573,58 @@ async fn owners(
         return Err(invalid("Owner page limit must be 1 to 200"));
     }
     let offset = p.offset.unwrap_or(0);
-    let (_, table, key) = names(d);
+    let sql = match d {
+        MediaDomain::Tv => {
+            "SELECT s.id,s.title FROM series_tags t JOIN series s ON s.id=t.series_id
+              WHERE t.tag_id=? ORDER BY t.series_id LIMIT ? OFFSET ?"
+        }
+        MediaDomain::Movies => {
+            "SELECT m.id,md.title FROM movie_tags t JOIN movies m ON m.id=t.movie_id
+              JOIN movie_metadata md ON md.id=m.metadata_id
+              WHERE t.tag_id=? ORDER BY t.movie_id LIMIT ? OFFSET ?"
+        }
+    };
     let mut rows = c
-        .query(
-            &format!("SELECT {key} FROM {table} WHERE tag_id=? ORDER BY {key} LIMIT ? OFFSET ?"),
-            params![t.id, i64::from(limit), i64::from(offset)],
-        )
+        .query(sql, params![t.id, i64::from(limit), i64::from(offset)])
         .await?;
     let mut ids = vec![];
+    let mut names = std::collections::BTreeMap::new();
     while let Some(r) = rows.next().await? {
-        ids.push(r.get(0)?)
+        let id: i64 = r.get(0)?;
+        ids.push(id);
+        names.insert(format!("owner:{id}"), r.get(1)?);
+    }
+    // Resolve only the selected tag, not the entire catalog. IDs overlap across kinds.
+    let mut rows = c
+        .query(
+            "SELECT 'provider:'||p.id,p.name FROM providers p WHERE p.id IN (
+                SELECT provider_id FROM provider_scope_tags WHERE tag_id=?1
+                UNION SELECT provider_id FROM download_client_tags WHERE tag_id=?1)
+              UNION ALL SELECT 'list:'||l.id,l.name FROM import_lists l
+                JOIN import_list_tags t ON t.list_id=l.id WHERE t.tag_id=?1
+              UNION ALL SELECT 'notification:'||n.id,n.name FROM notifications n
+                JOIN notification_tags t ON t.notification_id=n.id WHERE t.tag_id=?1
+              UNION ALL SELECT 'rule:'||r.id,r.name FROM autotagging_rules r WHERE r.id IN (
+                SELECT rule_id FROM autotagging_rule_tags WHERE tag_id=?1
+                UNION SELECT rule_id FROM autotagging_tested_tags WHERE tag_id=?1)
+              UNION ALL SELECT 'collection:'||c.id,c.title FROM movie_collections c
+                JOIN movie_collection_tags t ON t.collection_id=c.id WHERE t.tag_id=?1
+              UNION ALL SELECT 'delay:'||d.id,'at priority '||d.position FROM delay_profiles d
+                JOIN delay_profile_tags t ON t.profile_id=d.id WHERE t.tag_id=?1
+              UNION ALL SELECT 'release:'||r.id,coalesce(nullif(trim(r.name),''),
+                'requiring '||json_extract(r.required_json,'$[0]'),
+                'ignoring '||json_extract(r.ignored_json,'$[0]'),'without terms')
+                FROM release_profiles r JOIN release_profile_tags t ON t.profile_id=r.id
+                WHERE t.tag_id=?1",
+            [t.id],
+        )
+        .await?;
+    while let Some(r) = rows.next().await? {
+        names.insert(r.get(0)?, r.get(1)?);
     }
     Ok(Json(Owners {
         ids,
+        names,
         total,
         limit,
         offset,

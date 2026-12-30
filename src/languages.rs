@@ -80,6 +80,12 @@ const LANGUAGES: &[(&str, Option<i32>, Option<i32>)] = &[
     ("Any", None, Some(-1)),
 ];
 
+pub(crate) fn movie_language_name(id: i64) -> Option<&'static str> {
+    LANGUAGES
+        .iter()
+        .find_map(|(name, _, movie)| (movie.map(i64::from) == Some(id)).then_some(*name))
+}
+
 /// Domain-specific identities for native settings controls.
 pub fn language_choices(media: MediaDomain) -> Vec<(i32, &'static str)> {
     let mut choices: Vec<_> = LANGUAGES

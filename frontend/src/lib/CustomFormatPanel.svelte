@@ -8,6 +8,7 @@
   let formats: CustomFormat[] = $state([]), schema: CustomFormatSchema | null = $state(null);
   let savedRevision=$state("");
   let draft: CustomFormatInput | null = $state(null), selected: number | null = $state(null);
+  let checked = $state<number[]>([]);
   let loading = $state(false), busy = $state(false), uncertain = $state(false), confirming = $state(false);
   let jsonText = $state(''), appliedJson = $state(''), baseline = $state('');
   const dirty = $derived((draft !== null && JSON.stringify(draft) !== baseline) || (jsonText !== '' && jsonText !== appliedJson));
@@ -18,6 +19,7 @@
   const copy = <T,>(value: T): T => JSON.parse(JSON.stringify(value));
   async function load() {
     const version = ++generation, scope = domain;
+    checked = [];
     loading = true; error = ''; schema = null; formats = []; draft = null; selected = null; confirming = false;
     const [rows, contract] = await Promise.all([listCustomFormats(scope), getCustomFormatSchema(scope)]);
     if (!alive || version !== generation || scope !== domain) return false;
@@ -75,6 +77,43 @@
     if (!draft) return;
     baseline = ''; draft = copy(draft); selected = null; confirming = false; notice = 'Format copied. Choose a unique name before saving.';
   }
+  async function manage(action: 'include' | 'exclude' | 'delete') {
+    if (busy || uncertain || !checked.length || dirty) return;
+    const targets = formats.filter(f => checked.includes(f.id));
+    if (action === 'delete' && !window.confirm(`Delete ${targets.length} selected custom formats and their profile scores? This does not delete media.`)) return;
+    busy = true; error = '';
+    let completed = 0;
+    let failure = '';
+    for (const { id, name, specifications, revision, include_when_renaming } of targets) {
+      notice = `Processing custom format ${completed + 1} of ${targets.length}: ${name}`;
+      if (action === 'delete' || include_when_renaming !== (action === 'include')) {
+        const result = action === 'delete'
+          ? await deleteCustomFormat(domain, id)
+          : await updateCustomFormat(domain, id, { name, specifications, revision, include_when_renaming: action === 'include' });
+        if (!alive) return;
+        if (!result.ok) {
+          failure = `Stopped at ${name} after ${completed} of ${targets.length} completed. ${result.error}`;
+          if (result.status === undefined || result.status >= 500) {
+            uncertain = true; error = failure; notice = ''; busy = false;
+            return;
+          }
+          break;
+        }
+      }
+      completed++;
+    }
+    notice = '';
+    const refreshed = await load();
+    if (!alive) return;
+    busy = false;
+    if (failure) error = [failure, error].filter(Boolean).join(' ');
+    else {
+      const count = `${completed} custom format${completed === 1 ? '' : 's'}`;
+      notice = action === 'delete' ? `Deleted ${count}.` : action === 'include'
+        ? `Included ${count} when renaming.` : `Excluded ${count} from renaming.`;
+      if (!refreshed) notice += ' Refresh failed. Reload to continue.';
+    }
+  }
   async function remove() {
     if (selected === null || busy || !confirming || uncertain) return;
     const version = generation;
@@ -101,7 +140,22 @@
   <button disabled={busy} onclick={() => { notice = ''; void load(); }}>Reload custom formats</button>
   {#if loading}<p role="status">Loading custom formats…</p>{:else if schema}
     {#if formats.length === 0}<p>No custom formats in this library.</p>{/if}
-    <ul>{#each formats as format (format.id)}<li><button disabled={busy || uncertain} aria-pressed={selected === format.id} onclick={() => edit(format)}>{format.name}</button><span>{format.specifications.length} {format.specifications.length === 1 ? 'condition' : 'conditions'}</span></li>{/each}</ul>
+    <ul>{#each formats as format (format.id)}
+      <li>
+        <input type="checkbox" aria-label={`Select ${format.name}`} value={format.id} bind:group={checked} disabled={busy || uncertain} />
+        <button disabled={busy || uncertain} aria-pressed={selected === format.id} onclick={() => edit(format)}>{format.name}</button>
+        <span>{format.specifications.length} {format.specifications.length === 1 ? 'condition' : 'conditions'}{format.include_when_renaming ? ' · Included when renaming' : ''}</span>
+      </li>
+    {/each}</ul>
+    {#if checked.length}
+      <fieldset disabled={busy || uncertain || dirty}>
+        <legend>Manage selected formats ({checked.length})</legend>
+        {#if dirty}<p>Save or reload your draft and clear unsaved JSON before managing formats.</p>{/if}
+        <button onclick={() => manage('include')}>Include selected when renaming</button>
+        <button onclick={() => manage('exclude')}>Exclude selected when renaming</button>
+        <button onclick={() => manage('delete')}>Delete selected formats</button>
+      </fieldset>
+    {/if}
     <button disabled={busy || uncertain || formats.length >= schema.max_formats} onclick={() => edit()}>New custom format</button>
     <details><summary>Import or export JSON</summary>
       <label>JSON format<select aria-label="JSON format" bind:value={jsonFormat} disabled={busy || uncertain}><option value="native">Native</option><option value="community">Sonarr / Radarr community</option></select></label>

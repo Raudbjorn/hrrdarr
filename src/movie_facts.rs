@@ -54,6 +54,9 @@ pub struct MovieFacts {
     pub tmdb_id: Option<i64>,
     pub title: String,
     pub original_title: Option<String>,
+    pub original_language: Option<&'static str>,
+    pub collections: Vec<(i64, String)>,
+    pub tags: Vec<String>,
     /// Title in the movie information language, when the provider translated it.
     pub translated_title: Option<String>,
     /// Movie information language used for the title and overview.
@@ -101,7 +104,7 @@ async fn read(
         .map_err(|_| storage())?;
     let row = tx
         .query(
-            "SELECT d.id,d.tmdb_id,d.title,d.original_title,d.overview,d.certification,d.studio,d.genres_json,d.ratings_json,d.translations_json,d.runtime,d.status,d.in_cinemas,d.digital_release,d.physical_release,d.localized_plots_json FROM movies m JOIN movie_metadata d ON d.id=m.metadata_id WHERE m.id=?",
+            "SELECT d.id,d.tmdb_id,d.title,d.original_title,d.overview,d.certification,d.studio,d.genres_json,d.ratings_json,d.translations_json,d.runtime,d.status,d.in_cinemas,d.digital_release,d.physical_release,d.localized_plots_json,d.original_language FROM movies m JOIN movie_metadata d ON d.id=m.metadata_id WHERE m.id=?",
             [id],
         )
         .await?
@@ -129,9 +132,35 @@ async fn read(
             .map_err(|_| storage())?,
         None => None,
     };
+    let metadata_id: i64 = row.get(0)?;
+    let mut collections = Vec::new();
+    let mut members = tx
+        .query(
+            "SELECT c.id,c.title FROM movie_collection_members m JOIN movie_collections c ON c.id=m.collection_id WHERE m.metadata_id=? ORDER BY c.title,c.id",
+            [metadata_id],
+        )
+        .await?;
+    while let Some(member) = members.next().await? {
+        collections.push((member.get(0)?, member.get(1)?));
+    }
+    let mut tags = Vec::new();
+    let mut labels = tx
+        .query(
+            "SELECT t.label FROM movie_tags m JOIN tags t ON t.id=m.tag_id WHERE m.movie_id=? ORDER BY t.label",
+            [id],
+        )
+        .await?;
+    while let Some(label) = labels.next().await? {
+        tags.push(label.get(0)?);
+    }
     let facts = MovieFacts {
         movie_id: id,
-        metadata_id: row.get(0)?,
+        metadata_id,
+        collections,
+        tags,
+        original_language: row
+            .get::<Option<i64>>(16)?
+            .and_then(crate::languages::movie_language_name),
         tmdb_id,
         translated_title: translated_title(&translations, &language, &title),
         title,

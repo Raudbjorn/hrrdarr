@@ -197,6 +197,31 @@ try {
     const saved=(await (await page.request.get(`${origin}/api/v1/${media}/custom-formats`)).json()).find(f=>f.name===`Community ${media}`);
     assert.equal(saved.include_when_renaming,false);assert.equal(saved.media_type,media);assert.notEqual(saved.id,123);assert.equal(JSON.stringify(saved).includes('private'),false);assert.equal(JSON.stringify(saved).includes('trash_'),false);
     assert.equal(saved.specifications[0].condition.pattern,'edited-community');assert.equal(saved.specifications[0].required,true);assert.equal(saved.specifications[0].negate,true);
+    const formats=async()=>await (await page.request.get(`${origin}/api/v1/${media}/custom-formats`)).json();
+    const selectBoth=async()=>{
+      for(const name of [`Community ${media}`,`Preset ${media}`]) await panel.getByLabel(`Select ${name}`,{exact:true}).check();
+    };
+    await selectBoth();
+    await panel.getByRole('button',{name:'Include selected when renaming'}).click();
+    await panel.getByText('Included 2 custom formats when renaming.',{exact:true}).waitFor();
+    const included=await formats();
+    assert.equal(included.find(f=>f.id===saved.id).include_when_renaming,true);
+    assert.deepEqual(included.find(f=>f.id===saved.id).specifications,saved.specifications);
+    assert.equal(included.find(f=>f.name===`Preset ${media}`).include_when_renaming,true);
+    await selectBoth();
+    await panel.getByRole('button',{name:'Exclude selected when renaming'}).click();
+    await panel.getByText('Excluded 2 custom formats from renaming.',{exact:true}).waitFor();
+    const updated=await formats();
+    assert.equal(updated.find(f=>f.id===saved.id).include_when_renaming,false);
+    assert.equal(updated.find(f=>f.name===`Preset ${media}`).include_when_renaming,false);
+    await selectBoth();
+    page.once('dialog',dialog=>dialog.dismiss());
+    await panel.getByRole('button',{name:'Delete selected formats'}).click();
+    assert.deepEqual(await formats(),updated);
+    page.once('dialog',dialog=>dialog.accept());
+    await panel.getByRole('button',{name:'Delete selected formats'}).click();
+    await panel.getByText('Deleted 2 custom formats.',{exact:true}).waitFor();
+    assert.deepEqual(await formats(),updated.filter(f=>f.id!==saved.id && f.name!==`Preset ${media}`));
   }
   assert.deepEqual(errors,[]);
   console.log('PASS custom format browser: both-domain preset create/edit/copy/delete, validation, typed fields, native/community JSON/clone, long labels, failed refresh, persisted isolation, stale response');

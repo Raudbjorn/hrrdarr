@@ -26,6 +26,9 @@ export function validDisplay(d: LibraryDisplay | undefined, domain: MediaDomain)
   if (!d || !['en', 'is'].includes(d.language) || typeof d.locale !== 'string' ||
       !/^[a-z]{2}-[A-Z]{2}$/.test(d.locale) || typeof d.time_zone !== 'string' || d.time_zone.length > 64 ||
       !['short', 'medium', 'long', 'full'].includes(d.date_style) ||
+      (d.first_day_of_week !== undefined && (!Number.isInteger(d.first_day_of_week) || d.first_day_of_week < 0 || d.first_day_of_week > 6)) ||
+      (d.week_column_header !== undefined && !['short', 'long', 'short_date', 'date'].includes(d.week_column_header)) ||
+      (d.show_relative_dates !== undefined && typeof d.show_relative_dates !== 'boolean') ||
       !['locale', 'twelve', 'twenty_four'].includes(d.time_style) || !['light','dark','system'].includes(d.theme) ||
       !Array.isArray(d.columns) || d.columns.length > columnKeys.length ||
       d.columns.some(c => !columnKeys.includes(c)) || new Set(d.columns).size !== d.columns.length ||

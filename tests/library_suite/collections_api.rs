@@ -1855,6 +1855,7 @@ async fn detail_exposes_member_facts_progress_artwork_and_an_exclusion_round_tri
         let mut p = h.peer.lock().unwrap();
         let mut one = film(201, "Arc One", 2001, arc.clone());
         one["originalTitle"] = json!("Arco Uno");
+        one["originalLanguage"] = json!("it");
         one["overview"] = json!("The first arc.");
         one["certifications"] = json!([{"country":"GB","certification":"12A"}]);
         one["movieRatings"] = json!({"tmdb":{"count":10,"value":7.5,"type":"user"}});
@@ -1974,7 +1975,14 @@ async fn detail_exposes_member_facts_progress_artwork_and_an_exclusion_round_tri
     assert_eq!(page["items"][0]["progress"], detail["progress"]);
     assert_eq!(page["items"][0]["movies"], json!([]));
 
-    // Movie detail facts come from the movie refresh, not the collection graph.
+    h.db.connect()
+        .await?
+        .execute_batch(&format!(
+            "INSERT INTO tags(id,media_type,label) VALUES(701,'movies','festival'),(702,'movies','archive');
+             INSERT INTO movie_tags(movie_id,tag_id) VALUES({one},701),({one},702);"
+        ))
+        .await?;
+    // Membership and labels are local; descriptive facts come from the movie refresh.
     let (s, facts) = call_at(
         &h,
         &extra,
@@ -1993,6 +2001,9 @@ async fn detail_exposes_member_facts_progress_artwork_and_an_exclusion_round_tri
         (&json!("Arco Uno"), &json!("Boginn eitt"), &json!("is"))
     );
     assert_eq!(facts["overview"], "The first arc.");
+    assert_eq!(facts["original_language"], "Italian");
+    assert_eq!(facts["collections"], json!([[id, "Arc"]]));
+    assert_eq!(facts["tags"], json!(["archive", "festival"]));
     // The information language overrides navigation without renaming the library movie.
     let mut settings = ui.clone();
     settings["library"]["movies"]["display"]["movie_info_language"] = json!("es");

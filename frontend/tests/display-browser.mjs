@@ -26,11 +26,14 @@ try {
   await tv.getByRole('combobox',{name:'Time style',exact:true}).selectOption('twenty_four');
   await tv.getByRole('combobox',{name:'Date style',exact:true}).selectOption('short');
   for (const column of ['Quality profile','Size','Year']) await tv.getByRole('checkbox',{name:column,exact:true}).uncheck();
+  await tv.getByLabel('First day of week').selectOption('1');
+  await tv.getByLabel('Week column header').selectOption('long');
   await tv.getByLabel('Season premieres only').check();
   await tv.getByLabel('All-day TV feed (UTC)').check();
   await films.getByText('Display and Calendar',{exact:true}).click();
   assert.equal(await tv.getByLabel('Movie information language').count(),0);
   await films.getByLabel('Movie information language').selectOption('es');
+  await films.getByLabel('Show relative dates').check();
   await films.getByRole('combobox',{name:'Locale',exact:true}).selectOption('en-GB');
   await films.getByRole('checkbox',{name:'In cinemas'}).uncheck();
   await films.getByLabel('Include unmonitored').check();
@@ -41,6 +44,7 @@ try {
   assert.deepEqual(saved.library.tv.display.columns,['files','monitoring']);
   assert.equal(saved.library.movies.display.language,'en');
   assert.equal(saved.library.movies.display.movie_info_language,'es');
+  assert.equal(saved.library.movies.display.show_relative_dates,true);
   assert.deepEqual(saved.library.movies.display.release_types,['digital','physical']);
   await page.goto(origin+'/#/calendar');
   await page.reload();
@@ -56,6 +60,9 @@ try {
   await cal.locator('li.entry.tv').filter({hasText:'Calendar pilot'}).getByText('02:30',{exact:true}).waitFor();
   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
   await page.setViewportSize({width:1440,height:900});
+  await cal.getByRole('button',{name:'Week',exact:true}).click();
+  assert.equal(await cal.getByRole('columnheader').first().innerText(),
+    await page.evaluate(()=>new Intl.DateTimeFormat('is-IS',{weekday:'long',timeZone:'UTC'}).format(new Date('2026-01-05'))));
   await cal.getByRole('button',{name:'Month',exact:true}).click();
   // Chromium and Node can have different ICU versions and short-date conventions.
   const dayLabel=await page.evaluate(day=>new Intl.DateTimeFormat('is-IS',

@@ -6,6 +6,7 @@
   import { getProvider, listProviders, listRssCommands, createRssCommand, cancelRssCommand, listRssCandidates, listRssSchedules, saveRssSchedule } from './api';
   import { targetLabel } from './target-label';
   import { releaseReason } from './release-reasons';
+  import { runAllRss } from './rss-all';
   let {openDelay,initial='tv'}:{openDelay:(domain:MediaDomain)=>void;initial?:MediaDomain}=$props();
   // The page starts with the media type of the event that opened it.
   let domain:MediaDomain=$state(untrack(()=>initial)), providers:ApiPage<Provider>|null=$state(null), indexer:Provider|null=$state(null), client:Provider|null=$state(null);
@@ -39,6 +40,17 @@
     busy=false;later();
   }
   function scope(){++version;clearTimeout(timer);busy=false;ready=false;uncertain=false;indexer=null;client=null;indexerId='';clientId='';commands=null;candidates=null;commandOffset=0;candidateOffset=0;error='';notice='';void loadProviders();void read();}
+  async function runAll(){
+    if(busy||loadingProviders||!ready||uncertain)return;
+    busy=true;clearTimeout(timer);error='';notice='';
+    const v=version;
+    const current=()=>alive&&v===version;
+    const result=await runAllRss(domain,listProviders,createRssCommand,current);
+    if(!current())return;
+    error=result.error;uncertain=result.uncertain;commandOffset=0;
+    notice=result.accepted?`RSS requests accepted: ${result.accepted}.`:error?'':'No indexers have RSS enabled for this media type.';
+    busy=false;await read();
+  }
   async function mutate(action:'run'|'schedule'|'cancel',id?:string){
     if(busy||loadingProviders||!ready||uncertain||(!target&&action!=='cancel'))return;
     busy=true;clearTimeout(timer);error='';notice='';
@@ -55,6 +67,8 @@
   <h1>RSS automation</h1><p>RSS can choose a download client for each matching release, or use a client you explicitly select. Titles need a quality profile. Release delays are optional: <a href="#/settings/profiles">Settings → Profiles → Delay profiles</a>.</p>
   <button onclick={()=>openDelay(domain)}>Configure {domain==='tv'?'TV':'movie'} delay profiles</button>
   <label>RSS media<select bind:value={domain} disabled={busy} onchange={scope}><option value="tv">TV</option><option value="movies">Movies</option></select></label>
+  <button disabled={busy||loadingProviders||!ready||uncertain} onclick={runAll}>Run RSS for all enabled indexers</button>
+  <p>Uses each indexer’s default client selection for the selected media type.</p>
   <form onsubmit={e=>{e.preventDefault();void mutate('run');}}>
     <label>RSS indexer<select bind:value={indexerId} disabled={busy||loadingProviders} onchange={chooseIndexer}><option value="">Choose an indexer</option>{#if indexer&&!providers?.items.some(p=>p.id===indexer!.id)}<option value={indexer.id}>{indexer.name}</option>{/if}{#each providers?.items.filter(p=>eligible(p,'indexer'))??[] as p(p.id)}<option value={p.id}>{p.name} · revision {p.revision}</option>{/each}</select></label>
     <label>RSS download client<select bind:value={clientId} disabled={busy||loadingProviders} onchange={()=>client=providers?.items.find(p=>p.id===clientId)??null}><option value="">Default — choose for each matching release</option>{#if clientId&&!client}<option value={clientId}>Unavailable selected client {clientId}</option>{/if}{#if client&&!providers?.items.some(p=>p.id===client!.id&&eligibleDownloadClient(p,domain,indexer))}<option value={client.id}>{client.name}</option>{/if}{#each providers?.items.filter(p=>eligible(p,'client')&&eligibleDownloadClient(p,domain,indexer))??[] as p(p.id)}<option value={p.id}>{p.name} · revision {p.revision}</option>{/each}</select></label>

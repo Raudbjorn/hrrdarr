@@ -247,6 +247,7 @@ pub struct MovieCalendarEntry {
     pub target: MediaTarget,
     pub metadata_id: i64,
     pub title: String,
+    pub overview: Option<String>,
     pub year: Option<i64>,
     pub tmdb_id: Option<i64>,
     pub imdb_id: Option<String>,
@@ -829,7 +830,7 @@ async fn select_movies(
         .map(|kind| {
             let col = kind.column();
             let candidate = floor_unixepoch_sql(&format!("d.{col}"));
-            format!("SELECT m.id,d.id,d.title,d.year,d.tmdb_id,d.imdb_id,m.monitored,d.status,d.studio,d.runtime,f.id,{},d.{col},{candidate}{from} WHERE d.{col} IS NOT NULL AND {} AND {candidate}>=?1 AND {candidate}<?2 AND {filter}", kind.order(), valid_sql(&format!("d.{col}")))
+            format!("SELECT m.id,d.id,d.title,d.year,d.tmdb_id,d.imdb_id,m.monitored,d.status,d.studio,d.runtime,f.id,{},d.{col},{candidate},d.overview{from} WHERE d.{col} IS NOT NULL AND {} AND {candidate}>=?1 AND {candidate}<?2 AND {filter}", kind.order(), valid_sql(&format!("d.{col}")))
         })
         .collect::<Vec<_>>()
         .join(" UNION ALL ");
@@ -869,6 +870,7 @@ async fn select_movies(
             event_id: format!("movie-{id}-{}", kind.key()),
             target: MediaTarget::Movie(id),
             metadata_id: row.get(1)?,
+            overview: row.get(14)?,
             title: row.get(2)?,
             year: row.get(3)?,
             tmdb_id: row.get(4)?,
@@ -1121,7 +1123,7 @@ fn movie_events(items: &[MovieCalendarEntry]) -> Result<Vec<ical::Event>> {
                         .map_err(|_| state_invalid())?,
                 ),
                 summary: format!("{} - {}", entry.title, entry.release_type.label()),
-                description: None,
+                description: entry.overview.clone(),
                 category: entry.studio.clone(),
                 // Unannounced/announced catalog status is not a confirmed release.
                 status: if matches!(entry.status.as_deref(), Some("tba" | "announced")) {
@@ -1428,7 +1430,7 @@ mod tests {
              CREATE TABLE scan_import_replacements(media_type TEXT,old_episode_file_id INTEGER,retirement_state TEXT);
              CREATE TABLE same_path_replacements(operation_id TEXT,state TEXT);
              CREATE TABLE import_journal(operation_id TEXT,phase TEXT);
-             CREATE TABLE movie_metadata(id INTEGER PRIMARY KEY,title TEXT,year INTEGER,tmdb_id INTEGER,imdb_id TEXT,status TEXT,studio TEXT,runtime INTEGER,in_cinemas TEXT,digital_release TEXT,physical_release TEXT);
+             CREATE TABLE movie_metadata(id INTEGER PRIMARY KEY,title TEXT,year INTEGER,tmdb_id INTEGER,imdb_id TEXT,status TEXT,studio TEXT,runtime INTEGER,in_cinemas TEXT,digital_release TEXT,physical_release TEXT,overview TEXT);
              CREATE TABLE movies(id INTEGER PRIMARY KEY,metadata_id INTEGER,monitored INTEGER);
              CREATE TABLE movie_files(id INTEGER PRIMARY KEY,movie_id INTEGER);
              INSERT INTO series VALUES(1,'Series',1,NULL,NULL);
