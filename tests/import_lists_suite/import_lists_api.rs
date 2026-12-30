@@ -2105,17 +2105,19 @@ async fn plex_rss_requires_scoped_guids_and_keeps_private_urls_sealed() {
         let old = h.items(id, "added").await;
         assert_eq!(old.len(), 1);
         for bad in [
-            "<item><title>Beacon</title></item>",
-            "<item><guid>tvdb://0</guid></item>",
-            "<item><guid>tmdb://1234</guid><guid>tmdb://5678</guid></item>",
-            "<item><guid>imdb://not-an-id</guid></item>",
+            format!("<item><category>{cat}</category><title>Beacon</title></item>"),
+            format!("<item><category>{cat}</category><guid>tvdb://0</guid></item>"),
+            format!(
+                "<item><category>{cat}</category><guid>tmdb://1234</guid><guid>tmdb://5678</guid></item>"
+            ),
+            format!("<item><category>{cat}</category><guid>imdb://not-an-id</guid></item>"),
         ] {
             h.feed.set(
                 &path,
                 200,
                 "application/rss+xml",
                 format!(
-                    "<rss><channel><item><category>{cat}</category><guid>{scheme}://1234</guid></item><item><category>{cat}</category>{bad}</item></channel></rss>"
+                    "<rss><channel><item><category>{cat}</category><guid>{scheme}://1234</guid></item>{bad}</channel></rss>"
                 ),
             );
             let failed = h.sync(id).await;
