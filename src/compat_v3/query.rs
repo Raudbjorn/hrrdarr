@@ -123,6 +123,13 @@ pub(super) fn normalize(
     } else {
         MOVIES
     };
+    // A wrong-library release selector must not silently become an unfiltered listing.
+    let release_selectors: &[&str] =
+        if request.uri().path().trim_end_matches('/') == "/api/v3/release" {
+            &["movieId", "episodeId", "seriesId", "seasonNumber"]
+        } else {
+            &[]
+        };
     let mut kept = url::form_urlencoded::Serializer::new(String::new());
     let mut count = 0;
     for (name, value) in url::form_urlencoded::parse(raw.as_bytes()) {
@@ -135,6 +142,7 @@ pub(super) fn normalize(
         let declared = SHARED
             .iter()
             .chain(own)
+            .chain(release_selectors)
             .chain(ADDED)
             .find(|known| known.eq_ignore_ascii_case(&name));
         if let Some(known) = declared.filter(|_| accepted) {

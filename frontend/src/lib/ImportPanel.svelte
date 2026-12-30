@@ -1,5 +1,8 @@
 <script lang="ts">
   import { formatSeconds } from './instant';
+  import ImportFolder from './ImportFolder.svelte';
+  import { getLibrary, type ImportMatch } from './api';
+  import type { FilesystemMediaFile } from './api.generated';
   import { onMount, tick, untrack } from 'svelte';
   import type { Episode, MediaTarget, Operation, Mode, CommandPriority, ManualImportCommand } from './api.generated';
   import {fileMetadataCatalogs, type FileMetadataCatalogs} from './file-metadata-draft';
@@ -110,6 +113,24 @@
     draftTargetHasFile = targetHasFile;
     draftEpisodes = target.media_type === 'episode' && owner?.domain === 'tv' ? episodes.filter(e => e.series_id === owner.id) : [];
     quality=''; languages=[]; extraEpisodeIds=[]; replaceExisting=false; source = ''; destination = ''; mode = 'copy'; keptTarget = '';
+  }
+  async function chooseFile(file: FilesystemMediaFile, match: ImportMatch) {
+    if (busy || (draftDirty && !window.confirm('Replace the current unpreviewed form with this file?'))) return;
+    busy = true;
+    error = notice = '';
+    const library = await getLibrary(match.owner.domain, match.owner.id);
+    if (!mounted) return;
+    busy = false;
+    if (!library.ok) { error = library.error; return; }
+    draftTarget = {...match.target};
+    draftOwner = {...match.owner};
+    draftLabel = match.label;
+    keptTarget = incomingKey;
+    source = file.path;
+    destination = `${library.data.path.replace(/\/$/, '')}/${file.name}`;
+    quality = ''; languages = []; mode = 'copy';
+    await tick();
+    sourceField.focus();
   }
   function discardAndChange() {
     if (busy || !target) return;
@@ -448,6 +469,7 @@
 <section aria-labelledby="import-heading" class="import-panel">
   <h2 id="import-heading">Manual import</h2>
   <p>Preview files for episode or movie targets, then explicitly execute one or queue selected imports. You can associate one file with multiple episodes of the same series, and explicitly confirm replacing an existing file.</p>
+  <ImportFolder disabled={busy} selected={target && owner ? {target, owner, label} : null} choose={chooseFile} />
   <p>{entries.length} / {MANUAL_IMPORT_LIMIT} retained imports. Reviewed rows keep their captured targets when you navigate.</p>
   {#if targetChanged}
     <div class="target-notice" role="status"><p>The selected library target changed. This form still belongs to {draftLabel}.</p><div class="actions"><button bind:this={keepButton} disabled={busy} onclick={()=>{keptTarget=incomingKey;sourceField.focus();}}>Keep current draft</button><button disabled={busy} onclick={discardAndChange}>Discard form and use {label}</button></div></div>

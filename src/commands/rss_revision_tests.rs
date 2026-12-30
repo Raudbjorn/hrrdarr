@@ -115,7 +115,7 @@ async fn settle(
         &mut crate::release_profile_terms::OperationEvidence::default(),
     )
     .await;
-    finish(tx, outcome).await
+    Ok(finish(tx, outcome).await?.map(|(decision, _)| decision))
 }
 async fn bytes(c: &Connection, id: Uuid) -> String {
     c.query("SELECT json_object('status',status,'payload',hex(private_payload),'deadline',not_before,'reasons',decision_reasons_json,'identity',submission_identity_json,'facts',comparison_facts_json) FROM rss_candidates WHERE id=?",[id.to_string()]).await.unwrap().next().await.unwrap().unwrap().get(0).unwrap()
@@ -992,6 +992,7 @@ async fn restriction_cohort_batch_keeps_evidence_and_fresh_writer_retries() {
                 &mut operation
             )
             .await
+            .map(|_| ())
             .unwrap_err()
             .1,
             "release_term_state_changed"
@@ -1038,7 +1039,10 @@ async fn restriction_cohort_batch_keeps_evidence_and_fresh_writer_retries() {
             &mut operation,
         )
         .await;
-        assert_eq!(outcome.unwrap_err().1, "release_term_state_changed");
+        assert_eq!(
+            outcome.map(|_| ()).unwrap_err().1,
+            "release_term_state_changed"
+        );
         tx.rollback().await.unwrap();
         assert_eq!(bytes(&c, young).await, before);
         // Actual outside-writer reevaluation warms the new restriction; current writer

@@ -1993,6 +1993,7 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
         let previous_failed_receipt;
         let previous_client_edits;
         let previous_uncertain;
+        let previous_grabs;
         let previous_event_subjects;
         let previous_readiness;
         let previous_rqbit;
@@ -2074,6 +2075,14 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
                 ALTER TABLE rescan_commands DROP COLUMN files_unmatched;",
             // naming_defaults only fills in empty settings, which the preceding schema accepts.
             "naming_defaults" => "SELECT 1;",
+            "search_movie_grabs" => {
+                let source = include_str!("../../migrations/0261_search_movie_grabs.sql");
+                previous_grabs = source[source.find("DROP TRIGGER").unwrap()..].replace(
+                    "coalesce((SELECT json_extract(g.captured_target_json,'$.movie_id') FROM search_movie_grabs g WHERE g.result_id=o.id),c.requested_movie_id)",
+                    "c.requested_movie_id",
+                ) + "DROP TABLE search_movie_grabs;";
+                previous_grabs.as_str()
+            }
             // season_folder_defaults likewise only fills in empty settings.
             "season_folder_defaults" => "SELECT 1;",
             // 0254 owns only this column.

@@ -829,4 +829,8 @@ pub(super) const MIGRATIONS: &[(&str, &str)] = &[
         "clear_season_folder_default_dirty",
         include_str!("../../migrations/0260_clear_season_folder_default_dirty.sql"),
     ),
+    (
+        "search_movie_grabs",
+        include_str!("../../migrations/0261_search_movie_grabs.sql"),
+    ),
 ];

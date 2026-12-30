@@ -17,7 +17,7 @@ import type { FilesystemContents, FilesystemType, LibraryBulk, LibraryEditor, Li
 import type { WantedKind, WantedPage, TvWantedItem, MovieWantedItem, WantedSearchInput, WantedSearchReceipt } from './api.generated';
 import type { ReleaseProfileTermProblem } from './api.generated';
 import type { Tag, TagDetail, TagOwners, TagAssignment } from './api.generated';
-import type { ManualImportBatchInput, ManualImportCommand, ManualImportReconciliation } from './api.generated';
+import type { ManualImportBatchInput, ManualImportCommand, ManualImportReconciliation, FilesystemMediaFiles, MovieParseResult, TvParseResult } from './api.generated';
 import type { ScanTracked, DownloadedScanInput, DownloadedScanCommand, DownloadedScanQuery, DownloadedScanChildQuery, ScanChild, ScanChildResumeInput, ScanCleanupResumeInput, ScanChildMember, ScanMemberQuery } from './api.generated';
 import type { QualityProfile, QualityProfileInput, QualityDefinition } from './api.generated';
 import type { SearchCommandInput, SearchCommand, SearchResult, MediaTarget, ProcessingPolicy, ProcessingPolicyInput, ProcessingInput, DownloadProcessing, RssTargetInput, RssInput, RssCommand, RssCandidate, RssScheduleInput, RssSchedule, ReleasePolicy, ReleaseSearchInput, ReleaseSearchPage, QualityProfilePage, BlocklistClearCommand, BlocklistClearInput, BlocklistEntry, BlocklistIdentity, BlocklistQuery, BlocklistRemoval, MetadataCommand, MetadataCommandInput, MetadataCommandQuery, MetadataRefreshSchedule, SceneRefreshSchedule, SceneRefreshUpdate, MetadataRefreshTarget, Command, CommandInput, CommandQuery, CommandPriority, RefreshTarget, RefreshSchedule, RefreshScheduleInput, RefreshScheduleDelete, QueueSnapshot, Provider, ProviderInput, ProviderUpdate, ProviderSchema, ProviderKind, ProviderTestResult, ApiPage, MovieCredit, Episode, LibraryItem, LibraryPage, LibraryPatch, LookupResult, ManualImportRequest, MediaDomain, ApiErrorEnvelope, ImportRequest, LegacyEpisode, LegacyError, LegacySeries, Operation, TvNamingConfig, TvNamingUpdate, TvNamingExamples, TvNamingExamplesQuery, MovieNamingConfig, MovieNamingUpdate, MovieNamingExamples, TitleFolder, MovieNamingExamplesQuery, RootFolder, RootUsage, RescanBatch, RescanCommand } from './api.generated';
@@ -464,6 +464,29 @@ const SEASON_EPISODES = 500;
 /** The episodes of one season, up to the API's page limit. */
 export const listSeasonEpisodes = (seriesId: number, season: number) => validId(seriesId) ? request<ApiPage<Episode>>(`/api/v1/episodes?series_id=${seriesId}&season=${season}&limit=${SEASON_EPISODES}`, undefined, undefined, true) : invalid<ApiPage<Episode>>();
 export const monitorEpisode = (id: number, monitored: boolean) => validId(id) ? request<Episode>(`/api/v1/episodes/${id}`, {monitored}, 'PUT', true) : invalid<Episode>();
+export const listImportFolder = (media_type: MediaDomain, path: string) =>
+  request<FilesystemMediaFiles>(`/api/v1/filesystem/media-files?${new URLSearchParams({path, media_type})}`, undefined, undefined, true);
+
+export type ImportMatch = {target: MediaTarget; owner: {domain: MediaDomain; id: number}; label: string};
+export async function matchImportFile(domain: MediaDomain, name: string): Promise<Result<ImportMatch>> {
+  const title = name.replace(/\.[^.]+$/, '');
+  const result = await request<MovieParseResult | TvParseResult>(`/api/v1/${domain}/parse?${new URLSearchParams({title})}`, undefined, undefined, true);
+  if (!result.ok) return result;
+  const data = result.data;
+  if (domain === 'movies' && 'movie' in data && data.movie) {
+    const {id, title, year} = data.movie;
+    return {ok:true, data:{target:{media_type:'movie', id}, owner:{domain,id}, label:year ? `${title} (${year})` : title}};
+  }
+  if (domain === 'tv' && 'series' in data && data.series) {
+    if (data.episodes.length > 1) return {ok:false, error:'Multiple episodes matched. Choose one library target.'};
+    const episode = data.episodes[0];
+    if (episode) return {ok:true, data:{
+      target:{media_type:'episode', id:episode.id}, owner:{domain,id:data.series.id},
+      label:`${data.series.title} S${episode.season}E${episode.number}`
+    }};
+  }
+  return {ok:false, error:'No unambiguous library match.'};
+}
 export type { ExtendedManualImportRequest };
 export const previewManualImport = (body: ExtendedManualImportRequest) => validId(body.target.id) ? request<Operation>('/api/v1/imports', body, 'POST', true) : invalid<Operation>();
 const validOperation = (id: string) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id);
