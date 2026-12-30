@@ -1,5 +1,5 @@
 //! Import self-contained SQLite backup uploads; never open a source path or touch media.
-//! Supported source contracts: Sonarr 233; Radarr 206 (inline metadata), 242 (split).
+//! Supported source contracts: Sonarr 233-241; Radarr 206 (inline metadata), 242-243 (split).
 //! Raw records (including credentials) are retained privately, never activated or returned.
 mod blocklist;
 mod collections;
@@ -24,11 +24,13 @@ use std::{
     sync::atomic::{AtomicBool, Ordering},
 };
 
-pub const MAX_SNAPSHOT_BYTES: usize = 32 * 1024 * 1024;
-const MAX_ROWS: usize = 100_000;
+// A normal library with its full history exceeds the original 32 MiB / 100,000-row bounds;
+// the archive budget scales with the row budget. Cells, tables and columns stay bounded.
+pub const MAX_SNAPSHOT_BYTES: usize = 256 * 1024 * 1024;
+const MAX_ROWS: usize = 1_000_000;
 const MAX_CELL_BYTES: usize = 1024 * 1024;
 const MAX_TABLES: usize = 128;
-const MAX_ARCHIVE_BYTES: usize = 64 * 1024 * 1024;
+const MAX_ARCHIVE_BYTES: usize = 512 * 1024 * 1024;
 // ponytail: one importer per process; per-database permits if concurrent library imports are needed.
 static IMPORT_ACTIVE: AtomicBool = AtomicBool::new(false);
 

@@ -105,9 +105,12 @@ fn series_runtime(row: &Record) -> Result<Field> {
 }
 
 pub(super) fn sonarr(source: &Source) -> Result<Plan> {
-    if source.version != 233 {
+    // Migrations 234-241 add Series.PendingPath, import-list/pending-release/OIDC tables
+    // and a Series index; none changes the columns read here. New columns and tables are
+    // archived and reported unsupported, never applied.
+    if !(233..=241).contains(&source.version) {
         return Err(ImportError(
-            "unsupported Sonarr schema version; supported: 233",
+            "unsupported Sonarr schema version; supported: 233-241",
         ));
     }
     const SERIES: &[&str] = &[
@@ -296,12 +299,14 @@ pub(super) fn sonarr(source: &Source) -> Result<Plan> {
 
 pub(super) fn radarr(source: &Source) -> Result<Plan> {
     // Migration 207 is the source contract boundary, not a guessed same-ID join.
+    // Migration 243 reshapes MovieFiles.MediaInfo JSON (multiple streams); the normalizer
+    // reports what it cannot represent instead of failing the import.
     let modern = match source.version {
-        242 => true,
+        242 | 243 => true,
         206 => false,
         _ => {
             return Err(ImportError(
-                "unsupported Radarr schema version; supported: 206 and 242",
+                "unsupported Radarr schema version; supported: 206, 242 and 243",
             ));
         }
     };

@@ -25,16 +25,21 @@ was created. The operator must supply a consistent export.
 
 ## Supported contracts
 
-- Sonarr schema **233**: `Series`, serialized `Seasons`, `Episodes`, `EpisodeFiles`.
+- Sonarr schemas **233-241**: `Series`, serialized `Seasons`, `Episodes`, `EpisodeFiles`.
+  Migrations 234-241 add `Series.PendingPath`, import-list/pending-release/OIDC tables and
+  a `Series` index; none changes the columns read here. Added columns and tables are
+  archived and reported unsupported, never applied.
 - Radarr schema **206**: inline metadata in `Movies`, plus `MovieFiles`.
-- Radarr schema **242**: `MovieMetadata`, `Movies.MovieMetadataId`, `MovieFiles`.
+- Radarr schemas **242-243**: `MovieMetadata`, `Movies.MovieMetadataId`, `MovieFiles`.
+  Migration 243 reshapes `MovieFiles.MediaInfo` JSON (multiple streams); the media-info
+  normalizer reports what it cannot represent instead of failing the import.
 
 These are exact `VersionInfo` versions, with required columns validated separately.
 Other versions are rejected, even if their fields look similar. The layout boundary
-is Radarr migration 207; the 242 reader follows the explicit metadata foreign key.
-Requirements come from Sonarr `76c684e097f16ac216e6213845e5cac372774995` and Radarr
-`c90668a520664ad0c91812cfee57c41928ad2148`. Tests use independent synthetic fixtures;
-this is not runtime equivalence testing against either application.
+is Radarr migration 207; the split reader follows the explicit metadata foreign key.
+The pinned releases write Sonarr 241 (`5c6c271fdabaf3f6dda17511672f1f2ad7596ec5`) and
+Radarr 243 (`6aaf5d3880c5a8bf090c00e437ac3b313c8f2425`). Tests use independent synthetic
+fixtures; this is not runtime equivalence testing against either application.
 
 Imported active fields are external identity, title/year, library path, monitoring
 (including TV seasons/episodes), file associations/paths, and movie file edition.
@@ -82,9 +87,10 @@ No source database or media bytes are modified.
 
 ## Limits and errors
 
-Uploads are limited to 32 MiB, 128 tables, 100,000 total rows, 256 columns per table,
-1 MiB per text/blob cell and 64 MiB serialized archive payload. One snapshot import
-runs at a time per process. A concurrent import is rejected and can be retried.
+Uploads are limited to 256 MiB, 128 tables, 1,000,000 total rows, 256 columns per table,
+1 MiB per text/blob cell and 512 MiB serialized archive payload. A normal library with
+its full history fits these budgets; the original 32 MiB / 100,000-row bounds rejected
+it. One snapshot import runs at a time per process. A concurrent import is rejected and can be retried.
 Source parsing runs on a blocking worker. SQLite opens the staged copy read-only,
 with trusted schema disabled. Views, triggers, virtual tables and generated/hidden
 columns are rejected. Ordinary, partial and expression indexes are accepted, but
