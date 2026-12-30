@@ -27,12 +27,15 @@ mod library;
 mod mappings;
 mod preferences;
 mod providers;
+mod query;
 mod release_facts;
 mod releases;
+mod spelling;
 mod system;
 mod tag_details;
 mod transport;
 pub(crate) use activity::sentence;
+pub use spelling::any_case;
 pub(crate) use system::{instance_ping, reported_version};
 
 #[derive(Clone)]
@@ -97,32 +100,31 @@ async fn calendar_feed(
 }
 
 // Only handlers validating their own selectors may receive a query string.
-async fn boundary(request: Request, next: Next) -> Response {
-    let path = request.uri().path();
-    if !library::accepts_query(path)
-        && !activity::accepts_query(path)
-        && !calendar_paths(MediaDomain::Tv).contains(&path)
-        && !calendar_paths(MediaDomain::Movies).contains(&path)
-        && !decision::accepts_query(path)
-        && path != "/api/v3/log"
-        && !path.starts_with("/api/v3/log/file/")
-        && path != "/api/v3/importlist/movie"
-        && path != "/api/v3/config/naming/examples"
-        && !matches!(
+fn accepts_query(path: &str) -> bool {
+    library::accepts_query(path)
+        || activity::accepts_query(path)
+        || calendar_paths(MediaDomain::Tv).contains(&path)
+        || calendar_paths(MediaDomain::Movies).contains(&path)
+        || decision::accepts_query(path)
+        || path == "/api/v3/log"
+        || path.starts_with("/api/v3/log/file/")
+        || path == "/api/v3/importlist/movie"
+        || path == "/api/v3/config/naming/examples"
+        || matches!(
             path,
             "/api/v3/importlistexclusion/paged" | "/api/v3/exclusions/paged"
         )
-        && !providers::accepts_query(path)
-        && let Some(query) = request.uri().query().filter(|q| !q.is_empty())
-    {
-        let names = url::form_urlencoded::parse(query.as_bytes())
-            .map(|(name, _)| name.into_owned())
-            .collect::<Vec<_>>();
-        return Failure::unknown("query parameter", names.iter()).into_response();
+        || providers::accepts_query(path)
+}
+async fn boundary(domain: MediaDomain, mut request: Request, next: Next) -> Response {
+    let path = request.uri().path().trim_end_matches('/').to_owned();
+    let path = path.as_str();
+    if let Err(failure) = query::normalize(&mut request, domain, accepts_query(path)) {
+        return failure.into_response();
     }
     // Interactive search waits for the indexers, so it needs longer than a stored read. So does a
     // removal, which can move files to another disk.
-    let limit = if request.uri().path() == "/api/v3/release" {
+    let limit = if path == "/api/v3/release" {
         releases::WAIT + Duration::from_secs(8)
     } else if request.method() == axum::http::Method::DELETE && library::removes_titles(path) {
         library::REMOVAL_WAIT
@@ -303,12 +305,25 @@ pub(crate) fn router_with_inventory(
         );
     }
     for (path, handler) in routes {
-        app = app.route(path, handler);
+        // The reference routes also answer with a trailing slash, which Bazarr always sends.
+        // Keep these real routes: the caller authenticates routes, not a fallback. They are
+        // spellings of a published route, so the route inventory lists only that one.
+        if let Some(cover) = path.strip_prefix("/api/v3/mediacover") {
+            // Published cover links are relative to the application, in this case.
+            app = app
+                .route(&format!("/MediaCover{cover}"), handler.clone())
+                .route(&format!("/api/v3/MediaCover{cover}"), handler.clone());
+        }
+        app = app
+            .route(&format!("{path}/"), handler.clone())
+            .route(path, handler);
     }
     // Restore staging has its own streaming budget and can outlast the
     // ordinary eight-second V3 request timeout. Validate queries separately.
     let mounted = app
-        .layer(middleware::from_fn(boundary))
+        .layer(middleware::from_fn(move |request, next| {
+            boundary(domain, request, next)
+        }))
         .route(ARCHIVE, axum::routing::delete(system::delete_archive))
         .route(RESTORE, post(system::restore_archive))
         .route(

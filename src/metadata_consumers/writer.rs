@@ -33,9 +33,6 @@ fn timeout() -> Error {
 fn pin(path: &str) -> Result<(File, DirIdentity)> {
     let file = import::filesystem_directory(FsPath::new(path)).map_err(|_| conflict())?;
     let identity = DirIdentity::read(&file).map_err(|_| unavailable())?;
-    if identity.generation.is_none() {
-        return Err(unavailable());
-    }
     Ok((file, identity))
 }
 

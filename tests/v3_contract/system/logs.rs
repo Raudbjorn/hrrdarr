@@ -44,14 +44,15 @@ async fn scoped_logs_sort_before_pagination_and_keep_stable_ties() -> Result<(),
                 assert_eq!(data["records"][0]["id"], id, "{path}");
             }
         }
-        for query in [
-            "sortKey=unknown",
-            "sortDirection=sideways",
-            "pageSize=0",
-            "scope=system",
-        ] {
+        for query in ["sortKey=unknown", "sortDirection=sideways", "pageSize=0"] {
             response(client, &format!("{url}?{query}"), 400).await;
         }
+        // The reference ignores parameters it does not declare, and clients depend on that.
+        // It widens nothing: the answer stays within this application.
+        assert_eq!(
+            response(client, &format!("{url}?scope=system"), 200).await,
+            response(client, &url, 200).await
+        );
         for (suffix, name) in [("", "application.txt"), ("/update", "update.txt")] {
             let base = format!("{url}/file{suffix}");
             let list = response(client, &base, 200).await;

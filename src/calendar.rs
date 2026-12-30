@@ -22,7 +22,9 @@ use axum::{
     response::{IntoResponse, Response},
     routing::get,
 };
-use chrono::{DateTime, Datelike, NaiveDate, NaiveDateTime, NaiveTime, SecondsFormat, Utc};
+use chrono::{
+    DateTime, Datelike, NaiveDate, NaiveDateTime, NaiveTime, SecondsFormat, Timelike, Utc,
+};
 use libsql::{Connection, TransactionBehavior};
 use serde::Serialize;
 use std::{
@@ -329,10 +331,15 @@ fn bound(raw: &str) -> Option<Bound> {
             midnight: true,
         });
     }
-    let parsed = DateTime::parse_from_rfc3339(raw).ok()?;
-    if parsed.timestamp_subsec_nanos() != 0 {
-        return None;
-    }
+    // Browser clients send milliseconds, and some leave the zone out, which means UTC upstream.
+    let parsed = DateTime::parse_from_rfc3339(raw)
+        .ok()
+        .or_else(|| {
+            NaiveDateTime::parse_from_str(raw, "%Y-%m-%dT%H:%M:%S%.f")
+                .ok()
+                .map(|local| local.and_utc().fixed_offset())
+        })?
+        .with_nanosecond(0)?;
     let local = parsed.naive_local();
     let instant = parsed.to_utc();
     (year_ok(local.year()) && year_ok(instant.year())).then_some(Bound {
@@ -1225,6 +1232,21 @@ mod tests {
         );
     }
 
+    // Both forms were refused before. Browser clients send milliseconds, and Bazarr and Jellyseerr
+    // leave the zone out, which the reference applications read as UTC.
+    #[test]
+    fn a_bound_may_carry_a_fraction_or_leave_out_its_zone() {
+        let plain = bound("2026-10-01T00:00:00Z").unwrap();
+        for raw in [
+            "2026-10-01T00:00:00.5Z",
+            "2026-10-01T00:00:00",
+            "2026-10-01T00:00:00.123",
+        ] {
+            assert_eq!(bound(raw).unwrap().instant, plain.instant, "{raw}");
+        }
+        assert!(bound("2026-10-01T00:00").is_none());
+    }
+
     #[test]
     fn rejects_malformed_reversed_overlong_and_inapplicable_queries() {
         for (raw, media) in [
@@ -1234,11 +1256,6 @@ mod tests {
             ("start=2026-10-01&end=2026-10-01", MediaDomain::Tv),
             ("start=2026-02-30&end=2026-03-05", MediaDomain::Tv),
             ("start=2026-1-01&end=2026-03-05", MediaDomain::Tv),
-            (
-                "start=2026-10-01T00:00:00.5Z&end=2026-10-05",
-                MediaDomain::Tv,
-            ),
-            ("start=2026-10-01T00:00:00&end=2026-10-05", MediaDomain::Tv),
             // An unencoded '+' decodes to a space and is rejected rather than misread.
             (
                 "start=2026-10-01T00:00:00+02:00&end=2026-10-05",

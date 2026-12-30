@@ -80,11 +80,11 @@ const TITLE_ENDS: &[&str] = &[
 
 fn resolution(word: &str) -> Option<i64> {
     match word {
-        "480p" | "480i" | "540p" => Some(480),
+        "360p" | "480p" | "480i" | "540p" | "640x480" | "848x480" => Some(480),
         "576p" | "576i" => Some(576),
-        "720p" => Some(720),
-        "1080p" | "1080i" => Some(1080),
-        "2160p" => Some(2160),
+        "720p" | "960p" | "1280x720" => Some(720),
+        "1080p" | "1080i" | "1440p" | "1920x1080" | "fhd" | "4kto1080p" => Some(1080),
+        "2160p" | "3840x2160" => Some(2160),
         _ => None,
     }
 }
@@ -194,6 +194,17 @@ pub(super) fn name(
     }) && !encoded
         && !remux
         && (!tv || height.is_none());
+    // `UHD` and `4K HEVC` name the resolution when nothing else does. Next to another height they
+    // describe the disc a release was made from, and `4K` alone is as often a remaster.
+    if height.is_none()
+        && (tail.iter().any(|token| token == "uhd")
+            || tail.windows(2).any(|pair| {
+                let codec = |word: &str| matches!(word, "hevc" | "bd" | "h265" | "h266");
+                (pair[0] == "4k" && codec(&pair[1])) || (codec(&pair[0]) && pair[1] == "4k")
+            }))
+    {
+        height = Some(2160);
+    }
     let sized = |prefix: &str, height: i64| Some(format!("{prefix}-{height}p"));
     let web = |prefix: &str| match height {
         // There is no 576p web quality.
@@ -317,6 +328,11 @@ mod tests {
             ("Remux-1080p", Some("Remux-1080p")),
             ("1080p.x264-GRP", Some("HDTV-1080p")),
             ("x264-GRP", None),
+            ("UHD.BluRay.HEVC-GRP", Some("Bluray-2160p")),
+            ("4K.HEVC.WEB-DL-GRP", Some("WEBDL-2160p")),
+            ("1080p.UHD.BluRay.x265-GRP", Some("Bluray-1080p")),
+            ("4K.Remaster.BluRay-GRP", Some("Bluray-720p")),
+            ("1920x1080.WEB-DL-GRP", Some("WEBDL-1080p")),
         ] {
             assert_eq!(
                 quality(&format!("Harbor.2020.{suffix}"), false).as_deref(),

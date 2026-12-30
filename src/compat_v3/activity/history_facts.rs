@@ -114,7 +114,7 @@ impl Facts {
                     .or_else(|| evidence["title"].as_str())
                     .map_or_else(|| basename(&e.source), Value::from);
                 if facts["hash"].is_string() {
-                    row["downloadId"] = facts["hash"].clone();
+                    row["downloadId"] = json!(facts["hash"].as_str().map(super::download_id));
                 }
                 row["data"]["droppedPath"] = json!(e.source);
                 row["data"]["importedPath"] = json!(e.destination);

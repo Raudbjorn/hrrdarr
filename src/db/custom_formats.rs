@@ -3,7 +3,8 @@ use crate::api::MediaDomain;
 use serde::{Deserialize, Serialize};
 
 pub const SPECIFICATION_VERSION: i32 = 1;
-pub const MAX_SPECIFICATIONS: usize = 64;
+/// Published formats list one condition per release group; the largest have a few hundred.
+pub const MAX_SPECIFICATIONS: usize = 512;
 pub const MAX_SPECIFICATION_BYTES: usize = 65_536;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ts_rs::TS)]
@@ -55,7 +56,7 @@ pub fn decode_specifications(
     let specs: Vec<Specification> =
         serde_json::from_str(json).map_err(|_| "invalid custom format specifications")?;
     if specs.is_empty() || specs.len() > MAX_SPECIFICATIONS {
-        return Err("custom format must contain between 1 and 64 specifications");
+        return Err("custom format must contain between 1 and 512 specifications");
     }
     let movies = matches!(media, MediaDomain::Movies);
     for spec in &specs {

@@ -33,6 +33,42 @@ fn id_agrees(actual: Option<i64>, supplied: Option<u32>) -> bool {
     supplied.is_none_or(|id| actual == Some(i64::from(id)))
 }
 
+/// IDs from here on belong to one tracker and say nothing about the library.
+const TRACKER_CATEGORIES: u32 = 100_000;
+/// Whether the categories of a release allow it in this library. Trackers without separate sections
+/// file every item under both Movies and TV, so the other library's category alone never refuses a
+/// release that also carries one of its own.
+async fn in_library_category(
+    c: &Connection,
+    media: MediaDomain,
+    indexer: uuid::Uuid,
+    categories: &[u32],
+) -> Result<bool> {
+    let (own, library) = match media {
+        MediaDomain::Tv => (5000..6000, "tv"),
+        MediaDomain::Movies => (2000..3000, "movies"),
+    };
+    if categories.iter().any(|id| own.contains(id))
+        || categories.iter().all(|id| *id >= TRACKER_CATEGORIES)
+    {
+        return Ok(true);
+    }
+    // The operator can assign any other category to this library in the indexer settings.
+    let mut rows = c
+        .query(
+            "SELECT j.value FROM provider_scopes s,json_each(s.categories) j WHERE s.provider_id=?1 AND s.media_type=?2
+             UNION SELECT j.value FROM provider_scopes s,json_each(s.anime_categories) j WHERE s.provider_id=?1 AND s.media_type=?2",
+            params![indexer.to_string(), library],
+        )
+        .await?;
+    while let Some(row) = rows.next().await? {
+        if u32::try_from(row.get::<i64>(0)?).is_ok_and(|id| categories.contains(&id)) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// Evaluates current library facts, never supplied numeric targets or client categories alone.
 /// One release with its own evidence. Servers use `evaluate_with_evidence` under a database's
 /// operation permit; matcher CPU admission applies to both.
@@ -74,20 +110,7 @@ pub(crate) async fn evaluate_with_pending(
         Ok(v) => v,
         Err(code) => return Ok(ReleaseDecision::reject(code)),
     };
-    let categories = &release.metadata.categories;
-    if !categories.iter().any(|id| {
-        if tv {
-            (5000..6000).contains(id)
-        } else {
-            (2000..3000).contains(id)
-        }
-    }) || categories.iter().any(|id| {
-        if tv {
-            (2000..3000).contains(id)
-        } else {
-            (5000..6000).contains(id)
-        }
-    }) {
+    if !in_library_category(c, media, indexer, &release.metadata.categories).await? {
         return Ok(ReleaseDecision::reject("wrong_media_category"));
     }
     if !matches!(

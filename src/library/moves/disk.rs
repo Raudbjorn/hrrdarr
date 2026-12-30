@@ -55,11 +55,7 @@ fn heartbeat(end: Instant) -> Result<()> {
 fn id(f: &File) -> Result<Id> {
     let m = f.metadata().map_err(failure)?;
     let generation = if m.is_dir() {
-        Some(
-            crate::rename::DirGeneration::read(f)
-                .map_err(failure)?
-                .ok_or_else(changed)?,
-        )
+        Some(crate::rename::DirGeneration::read(f).map_err(failure)?)
     } else {
         None
     };

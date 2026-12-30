@@ -672,6 +672,44 @@ async fn both_domain_decisions_and_real_search_consumer() {
         .reasons,
         vec!["wrong_media_category"]
     );
+    // Jackett files every Internet Archive item under Movies, TV and the tracker's own ID, and some
+    // trackers use only IDs of their own. The other library's category alone still refuses.
+    // The operator overrides that by assigning the category to this library.
+    let assign =
+        "UPDATE provider_scopes SET categories=?1 WHERE provider_id=?2 AND media_type='movies'";
+    for (assigned, categories, allowed) in [
+        ("[2000]", vec![2000, 112_696, 5000], true),
+        ("[2000]", vec![112_696], true),
+        ("[2000]", vec![], true),
+        ("[2000]", vec![5000], false),
+        ("[2000]", vec![5000, 112_696], false),
+        ("[2000,5000]", vec![5000], true),
+    ] {
+        c.execute(
+            assign,
+            libsql::params![assigned, fixture_indexer_id.to_string()],
+        )
+        .await
+        .unwrap();
+        let mut mixed = release("Harbor.2026.1080p.WEB-DL", false);
+        mixed.metadata.categories = categories.clone();
+        let reasons = search::evaluate(
+            &c,
+            MediaDomain::Movies,
+            fixture_indexer_id,
+            &mixed,
+            SearchContext::UserSearch,
+            now,
+        )
+        .await
+        .unwrap()
+        .reasons;
+        assert_eq!(
+            !reasons.contains(&"wrong_media_category".into()),
+            allowed,
+            "{assigned} {categories:?}: {reasons:?}"
+        );
+    }
     let mut conflicting = release("Harbor.2026.1080p.WEB-DL", false);
     conflicting.facts.identifiers = indexer::ReleaseIdentifiers::Movie {
         tmdb_id: Some(999),

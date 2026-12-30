@@ -969,6 +969,7 @@ async fn custom_format_naming_changes_reject_before_journaling() {
                 &input.source,
                 input.expected_size,
                 &input.candidate_id,
+                true,
             )
             .await
             .unwrap()

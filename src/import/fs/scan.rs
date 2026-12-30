@@ -28,25 +28,51 @@ pub struct DirGeneration {
 }
 
 impl DirGeneration {
-    pub fn read(dir: &File) -> std::io::Result<Option<Self>> {
+    /// Recorded where nothing tells one directory from a later one at its path. Network and older
+    /// filesystems have no birth time. A FUSE pool such as mergerfs keeps one folder on several
+    /// disks, and answers with the birth time of whichever disk it asks, so the time changes when
+    /// the folder appears on another disk. There, device and inode are the whole identity.
+    fn unknown() -> Self {
+        Self {
+            created: SystemTime::UNIX_EPOCH + std::time::Duration::from_nanos(1),
+            inode_version: None,
+        }
+    }
+    pub fn read(dir: &File) -> std::io::Result<Self> {
         Self::from_metadata(dir, &dir.metadata()?)
     }
 
-    fn from_metadata(dir: &File, metadata: &std::fs::Metadata) -> std::io::Result<Option<Self>> {
+    fn from_metadata(dir: &File, metadata: &std::fs::Metadata) -> std::io::Result<Self> {
         if !metadata.is_dir() {
             return Err(std::io::ErrorKind::NotADirectory.into());
         }
+        if on_fuse(dir)? {
+            return Ok(Self::unknown());
+        }
         let created = match metadata.created() {
             Ok(t) if t > SystemTime::UNIX_EPOCH => t,
-            Ok(_) => return Ok(None),
-            Err(e) if e.kind() == std::io::ErrorKind::Unsupported => return Ok(None),
+            Ok(_) => return Ok(Self::unknown()),
+            Err(e) if e.kind() == std::io::ErrorKind::Unsupported => return Ok(Self::unknown()),
             Err(e) => return Err(e),
         };
-        Ok(Some(Self {
+        Ok(Self {
             created,
             inode_version: inode_version(dir)?,
-        }))
+        })
     }
+    /// The generation as evidence. Whatever removes folders requires this, never the unknown one.
+    pub(crate) fn proven(self) -> Option<Self> {
+        (self != Self::unknown()).then_some(self)
+    }
+    /// Whether `recorded` can still be this directory.
+    pub(crate) fn admits(self, recorded: Self) -> bool {
+        self.proven().is_none() || self == recorded
+    }
+}
+fn on_fuse(dir: &File) -> std::io::Result<bool> {
+    const FUSE_SUPER_MAGIC: u32 = 0x6573_5546;
+    // The width of this field differs between platforms; the magic number has 32 bits.
+    Ok(fs::fstatfs(dir)?.f_type as u32 == FUSE_SUPER_MAGIC)
 }
 
 #[cfg(target_os = "linux")]
@@ -94,7 +120,7 @@ impl DirIdentity {
         Ok(Self {
             dev: m.dev(),
             ino: m.ino(),
-            generation: DirGeneration::from_metadata(dir, &m)?,
+            generation: DirGeneration::from_metadata(dir, &m)?.proven(),
         })
     }
 }
@@ -183,6 +209,13 @@ fn within_time(start: Instant) -> Result<()> {
 }
 
 fn observe(parent: &File, name: &str, relative_path: String) -> Result<Entry> {
+    // Refresh what the kernel remembers of a pooled or network file, see `current_metadata`.
+    let _ = fs::statx(
+        parent,
+        name,
+        AtFlags::SYMLINK_NOFOLLOW | AtFlags::STATX_FORCE_SYNC,
+        fs::StatxFlags::BASIC_STATS,
+    );
     let s = fs::statat(parent, name, AtFlags::SYMLINK_NOFOLLOW).map_err(io)?;
     let kind = match FileType::from_raw_mode(s.st_mode) {
         FileType::RegularFile => Kind::File,
@@ -295,7 +328,7 @@ impl Walk {
             let nested = open_directory(fd, name)?;
             let expected = entry.identity.clone();
             check(expected.unchanged(&Identity::read(&nested)?))?;
-            entry.generation = DirGeneration::read(&nested).map_err(io)?;
+            entry.generation = DirGeneration::read(&nested).map_err(io)?.proven();
             self.push(entry)?;
             self.directory(&nested, &relative, depth + 1)?;
             check(expected.unchanged(&observe(fd, name, relative)?.identity))?;
@@ -335,7 +368,7 @@ impl Inventory {
                 Kind::Directory => {
                     let fd = open_directory(&parent, basename)?;
                     check(root.identity.unchanged(&Identity::read(&fd)?))?;
-                    root.generation = DirGeneration::read(&fd).map_err(io)?;
+                    root.generation = DirGeneration::read(&fd).map_err(io)?.proven();
                     walk.directory(&fd, "", 0)?;
                 }
                 _ => return Err(invalid()),
@@ -493,6 +526,25 @@ mod tests {
         fn drop(&mut self) {
             fs::remove_dir_all(&self.0).unwrap();
         }
+    }
+
+    // The unknown generation is journaled like any other, and is never evidence for a removal.
+    #[test]
+    fn a_filesystem_without_directory_evidence_is_known_by_device_and_inode() {
+        let unknown = DirGeneration::unknown();
+        let json = serde_json::to_string(&unknown).unwrap();
+        assert_eq!(
+            serde_json::from_str::<DirGeneration>(&json).unwrap(),
+            unknown
+        );
+        let other = DirGeneration {
+            created: SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(5),
+            inode_version: Some(1),
+        };
+        assert!(unknown.proven().is_none() && other.proven() == Some(other));
+        // A journal written before this rule still names a real generation.
+        assert!(unknown.admits(other) && unknown.admits(unknown) && other.admits(other));
+        assert!(!other.admits(unknown));
     }
 
     #[test]

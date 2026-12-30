@@ -114,9 +114,7 @@ struct Directory {
     generation: DirGeneration,
 }
 fn generation(dir: &File) -> R<DirGeneration> {
-    DirGeneration::read(dir)
-        .map_err(|_| MoveError::Io)?
-        .ok_or(MoveError::Unsafe)
+    DirGeneration::read(dir).map_err(|_| MoveError::Io)
 }
 impl Directory {
     fn read(dir: &File) -> R<Self> {
@@ -500,7 +498,8 @@ impl Opened {
         let content = match kind {
             Kind::Dir => Content::Directory(generation(&file)?),
             Kind::File => {
-                let created = metadata.created().map_err(|_| MoveError::Unsafe)?;
+                // Filesystems without birth times still have the digest and the inode.
+                let created = metadata.created().unwrap_or(SystemTime::UNIX_EPOCH);
                 if let Some(Proof {
                     content:
                         Content::File {

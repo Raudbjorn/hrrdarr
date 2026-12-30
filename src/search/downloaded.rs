@@ -150,6 +150,7 @@ pub(crate) async fn evaluate_with_evidence(
         None,
         super::SearchContext::Rss,
         Waiver::None,
+        false,
     )
     .await
 }
@@ -176,8 +177,44 @@ pub(crate) async fn evaluate_owned(
         Some(frozen),
         context,
         waiver,
+        true,
     )
     .await
+}
+/// Why a file is not the video of its download, judged by its name alone.
+fn video_refusal(basename: &str) -> Option<&'static str> {
+    let Some((stem, extension)) = basename.rsplit_once('.') else {
+        return Some("unsupported_file_type");
+    };
+    if !matches!(
+        extension.to_ascii_lowercase().as_str(),
+        "mkv" | "mp4" | "avi" | "m4v" | "ts" | "m2ts"
+    ) {
+        return Some("unsupported_file_type");
+    }
+    stem.split(|c: char| !c.is_alphanumeric())
+        .any(|v| v.eq_ignore_ascii_case("sample"))
+        .then_some("sample_file")
+}
+/// The file of a single-title download that the grabbed release describes when its own name does
+/// not: the largest video of a movie, or the only video of an episode. With several videos next
+/// to each other, nothing says which one is the episode.
+pub(crate) fn described_by_release<'a>(
+    files: impl Iterator<Item = (usize, &'a str, u64)>,
+    tv: bool,
+) -> Option<usize> {
+    let videos = files
+        .filter(|(_, name, _)| {
+            video_refusal(name.rsplit(['/', '\\']).next().unwrap_or("")).is_none()
+        })
+        .collect::<Vec<_>>();
+    if tv && videos.len() > 1 {
+        return None;
+    }
+    videos
+        .into_iter()
+        .max_by_key(|(_, _, size)| *size)
+        .map(|(index, _, _)| index)
 }
 #[allow(clippy::too_many_arguments)]
 async fn evaluate_bound(
@@ -189,30 +226,36 @@ async fn evaluate_bound(
     frozen: Option<&crate::media_files::FileRevision>,
     context: super::SearchContext,
     waiver: Waiver,
+    described: bool,
 ) -> super::Result<DownloadedDecision> {
     if filename.is_empty() || filename.len() > 4096 || filename.chars().any(char::is_control) {
         return Ok(rejected("invalid_filename"));
     }
     let basename = filename.rsplit(['/', '\\']).next().unwrap_or("");
-    let Some((stem, extension)) = basename.rsplit_once('.') else {
-        return Ok(rejected("unsupported_file_type"));
-    };
-    if !matches!(
-        extension.to_ascii_lowercase().as_str(),
-        "mkv" | "mp4" | "avi" | "m4v" | "ts" | "m2ts"
-    ) {
-        return Ok(rejected("unsupported_file_type"));
+    if let Some(reason) = video_refusal(basename) {
+        return Ok(rejected(reason));
     }
-    if stem
-        .split(|c: char| !c.is_alphanumeric())
-        .any(|v| v.eq_ignore_ascii_case("sample"))
-    {
-        return Ok(rejected("sample_file"));
-    }
+    let stem = basename.rsplit_once('.').map_or(basename, |(stem, _)| stem);
     let tv = matches!(target, MediaTarget::Episode(_));
-    let mut parsed = match parser::parse(stem, tv) {
-        Ok(parsed) => parsed,
-        Err(code) => return Ok(rejected(code)),
+    let release = receipt.as_ref().filter(|_| described).and_then(|receipt| {
+        Some((
+            receipt.title.clone(),
+            parser::parse(&receipt.title, tv).ok()?,
+        ))
+    });
+    // Obfuscated and home-made names say nothing. The grab already tied the release to this title.
+    let title;
+    let (stem, mut parsed) = match (parser::parse(stem, tv), release) {
+        (Ok(mut parsed), Some((_, release))) => {
+            parsed.quality_name = parsed.quality_name.or(release.quality_name);
+            (stem, parsed)
+        }
+        (Ok(parsed), None) => (stem, parsed),
+        (Err(_), Some((name, release))) => {
+            title = name;
+            (title.as_str(), release)
+        }
+        (Err(code), None) => return Ok(rejected(code)),
     };
     let (typed, root, profile, runtime, old_file) = match target {
         MediaTarget::Episode(id) => {
@@ -1289,12 +1332,15 @@ fn merge_receipt(
         evidence.release_group = receipt.release_group;
     }
 }
+/// `described` lets the grabbed release name the file, see [`described_by_release`]. Callers that
+/// repeat a decision pass `true`: the first one already chose the file.
 pub(crate) async fn evaluate_receipt(
     c: &Connection,
     target: &MediaTarget,
     filename: &str,
     size: u64,
     candidate: &str,
+    described: bool,
 ) -> super::Result<DownloadedDecision> {
     let row = c
         .query(
@@ -1314,7 +1360,10 @@ pub(crate) async fn evaluate_receipt(
         .await
         .map_err(|_| SearchError("release_authority_changed"))?;
     let waiver = Waiver::of(c, candidate).await?;
-    evaluate_bound(c, target, filename, size, evidence, None, context, waiver).await
+    evaluate_bound(
+        c, target, filename, size, evidence, None, context, waiver, described,
+    )
+    .await
 }
 
 // Explicit downloaded-scan decisions. These values authorize no filesystem effects.

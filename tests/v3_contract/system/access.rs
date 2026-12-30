@@ -166,7 +166,8 @@ async fn access(tv: bool) -> Result<(), Error> {
     let rendered = response(&client, url.as_str(), 200).await;
     assert_eq!(rendered[example], expected);
     url.query_pairs_mut().append_pair(foreign_query, "invalid");
-    response(&client, url.as_str(), 400).await;
+    // The reference ignores parameters it does not declare, and clients depend on that.
+    assert_eq!(response(&client, url.as_str(), 200).await, rendered);
     // Preview renders a draft only. The stored naming policy stays as it was.
     assert_eq!(response(&client, &route, 200).await, naming);
     connection

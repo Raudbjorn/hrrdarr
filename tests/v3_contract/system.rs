@@ -231,7 +231,11 @@ async fn check(tv: bool) -> Result<(), Error> {
         .await?;
         assert_eq!(response(&client, &alias, 200).await, aliases[0]);
         response(&client, &url("alttitle?movieId=7&movieId=7"), 400).await;
-        response(&client, &url("alttitle?movieId=7&scope=tv"), 400).await;
+        // The reference ignores parameters it does not declare, and clients depend on that.
+        assert_eq!(
+            response(&client, &url("alttitle?movieId=7&scope=tv"), 200).await,
+            response(&client, &url("alttitle?movieId=7"), 200).await
+        );
         // The limit also applies to detail lookup, even when nonmatching titles are skipped.
         conn.execute_batch("WITH RECURSIVE numbers(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM numbers WHERE n<62) INSERT INTO movie_alternative_titles(metadata_id,title) SELECT 81,'Alias '||n FROM numbers;").await?;
         let full = response(&client, &url("alttitle?movieId=7"), 200).await;

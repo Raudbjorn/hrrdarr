@@ -1,6 +1,7 @@
 //! Pinned operation inventories and application-specific HTTP contract tests.
 mod activity;
 mod catalog;
+mod clients;
 mod library;
 mod providers;
 mod system;

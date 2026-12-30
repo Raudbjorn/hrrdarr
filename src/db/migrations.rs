@@ -809,4 +809,8 @@ pub(super) const MIGRATIONS: &[(&str, &str)] = &[
         "v3_blocklist_command",
         include_str!("../../migrations/0255_v3_blocklist_command.sql"),
     ),
+    (
+        "custom_format_conditions",
+        include_str!("../../migrations/0256_custom_format_conditions.sql"),
+    ),
 ];
