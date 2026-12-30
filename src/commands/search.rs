@@ -2078,15 +2078,127 @@ async fn grab(
     q.map_err(|_| bad())?;
     let input = body.map_err(|_| bad())?.0;
     let override_spec = (!input.is_empty()).then_some(input);
-    grab_with_options(s, uuid(id)?, None, override_spec).await
+    grab_with_options(s, uuid(id)?, None, override_spec, false, None).await
+}
+
+#[derive(Serialize, Deserialize)]
+pub(crate) struct MovieMatch {
+    pub movie_id: i64,
+    pub quality_id: i64,
+    pub quality_name: String,
+    pub revision: Option<crate::media_files::FileRevision>,
+    pub languages: Vec<i32>,
+}
+
+fn manual_policy_reason(reason: &str) -> bool {
+    matches!(
+        reason,
+        "release_required_term_missing"
+            | "release_ignored_term"
+            | "quality_not_allowed"
+            | "language_not_wanted"
+            | "custom_format_minimum_score"
+            | "cutoff_met"
+            | "size_outside_profile"
+            | "size_or_runtime_unknown"
+            | "not_enough_seeders"
+            | "required_indexer_flags"
+            | "not_monitored"
+            | "movie_unavailable"
+            | "nuked_release"
+            | "quality_unknown"
+            | "original_language_unknown"
+    )
+}
+
+// Only editorial rejections can be waived. Never waive transport, ownership,
+// blocklist, provider scope, or identity failures on an ordinary manual pick.
+pub(crate) fn manual_movie_allowed(d: &ReleaseDecision, rematch: bool) -> bool {
+    (rematch || d.target.is_some())
+        && d.reasons.iter().all(|reason| match reason.as_str() {
+            "requested_target_mismatch" | "no_library_match" | "ambiguous_library_match" => rematch,
+            "quality_policy_unconfigured"
+            | "quality_profile_unconfigured"
+            | "upgrades_disabled"
+            | "not_quality_upgrade"
+            | "not_revision_upgrade"
+            | "custom_format_not_upgrade"
+            | "custom_format_upgrade_increment"
+            | "revision_unknown"
+            | "revision_upgrade_disabled"
+            | "revision_age_unknown"
+            | "revision_too_old"
+            | "repack_upgrade_disabled"
+            | "repack_group_mismatch" => true,
+            "blocklisted_release" => rematch,
+            other => manual_policy_reason(other),
+        })
+}
+
+pub(super) async fn apply_movie_grab(
+    c: &Connection,
+    result_id: Uuid,
+    release: &indexer::Release,
+    decision: &mut ReleaseDecision,
+) -> Result<Option<MovieMatch>> {
+    let Some(row) = c.query("SELECT g.captured_target_json,g.match_json,o.decision_json,coalesce(src.indexer_id,s.indexer_id) FROM search_movie_grabs g JOIN search_results o ON o.id=g.result_id JOIN search_commands s ON s.id=o.command_id LEFT JOIN search_result_sources src ON src.result_id=o.id WHERE g.result_id=?", [result_id.to_string()]).await?.next().await? else {
+        return Ok(None);
+    };
+    let replacement: Option<MovieMatch> = row
+        .get::<Option<String>>(1)?
+        .map(|s| serde_json::from_str(&s).map_err(|_| bad()))
+        .transpose()?;
+    let listed: ReleaseDecision =
+        serde_json::from_str(&row.get::<String>(2)?).map_err(|_| bad())?;
+    if !manual_movie_allowed(decision, replacement.is_some())
+        || decision.reasons.iter().any(|r| !listed.reasons.contains(r))
+    {
+        if decision.disposition != Disposition::Reject {
+            decision.deny("release_rejected");
+        }
+        return Ok(None);
+    }
+    if let Some(m) = &replacement {
+        if !crate::providers::indexer_matches_owner(c, uuid(row.get(3)?)?, MediaDomain::Movies, m.movie_id).await?
+            || c.query("SELECT 1 FROM movies m JOIN movie_metadata d ON d.id=m.metadata_id WHERE m.id=? AND d.status IS NOT 'deleted'", [m.movie_id]).await?.next().await?.is_none() {
+            decision.deny("target_changed");
+            return Ok(None);
+        }
+        let mut parsed = match decision.parsed.take() {
+            Some(parsed) => parsed,
+            None => {
+                crate::search::parser::parse(release.metadata.title.as_deref().unwrap_or(""), false)
+                    .map_err(|_| rejected(false))?
+            }
+        };
+        decision.quality_id = Some(m.quality_id);
+        parsed.quality_name = Some(m.quality_name.clone());
+        parsed.revision.clone_from(&m.revision);
+        parsed.revision_marker = m.revision.is_some();
+        decision.parsed = Some(parsed);
+        decision.target = Some(crate::search::ReleaseTarget::Movies {
+            movie_id: m.movie_id,
+        });
+    }
+    let target = decision.target.as_ref().ok_or_else(bad)?;
+    if push_identity(c, target).await? != row.get::<String>(0)? {
+        decision.deny("target_changed");
+        return Ok(None);
+    }
+    decision.disposition = Disposition::Accept;
+    decision.reasons.clear();
+    decision.not_before = None;
+    Ok(replacement)
 }
 
 pub(crate) async fn grab_with_client(
     s: Context,
     id: Uuid,
     selection: Option<ClientSelection>,
+    should_override: bool,
+    replacement: Option<MovieMatch>,
 ) -> Result<(StatusCode, Json<rss::RssCandidate>)> {
-    grab_with_options(s, id, selection, None).await
+    grab_with_options(s, id, selection, None, should_override, replacement).await
 }
 
 async fn grab_with_options(
@@ -2094,6 +2206,8 @@ async fn grab_with_options(
     id: Uuid,
     selection: Option<ClientSelection>,
     override_spec: Option<InteractiveGrabOverride>,
+    should_override: bool,
+    replacement: Option<MovieMatch>,
 ) -> Result<(StatusCode, Json<rss::RssCandidate>)> {
     let normalized_override = match &override_spec {
         Some(spec) => multi::canonical_override(spec)?,
@@ -2180,6 +2294,21 @@ async fn grab_with_options(
             }
             .normalize()?;
         }
+        if selection.is_some() && let MediaTarget::Movie(original) = command.target {
+            let requested = replacement.as_ref().map(|m| serde_json::to_string(m).map_err(|_| bad())).transpose()?;
+            if command.selected_candidate_id.is_some() {
+                let prior = tx.query("SELECT match_json FROM search_movie_grabs WHERE result_id=?", [id.to_string()]).await?.next().await?;
+                if prior.map(|r| r.get::<Option<String>>(0)).transpose()?.flatten() != requested {
+                    return Err(conflict());
+                }
+            } else {
+                let captured = match &replacement {
+                    Some(m) if m.movie_id != original => Some(identity(&tx, &MediaTarget::Movie(m.movie_id)).await?),
+                    _ => None,
+                };
+                tx.execute("INSERT INTO search_movie_grabs(result_id,captured_target_json,match_json) SELECT ?,coalesce(?,captured_target_json),? FROM search_commands WHERE id=?", params![id.to_string(), captured, requested, command.id.to_string()]).await?;
+            }
+        }
         let candidate_id = Box::pin(select(
             &tx,
             &s.client,
@@ -2188,6 +2317,7 @@ async fn grab_with_options(
             source,
             id,
             normalized_override.as_ref(),
+            should_override && replacement.is_none(),
             &mut operation,
         ))
         .await?;
@@ -2217,6 +2347,16 @@ fn rejected(only_held: bool) -> Error {
         },
     )
 }
+// A manual choice can waive policy, never identity, protocol or an active claim.
+pub(super) fn overridable(decision: &ReleaseDecision) -> bool {
+    decision.target.is_some()
+        && !decision.reasons.is_empty()
+        && decision
+            .reasons
+            .iter()
+            .all(|reason| reason == "blocklisted_release" || manual_policy_reason(reason))
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn select(
     c: &Connection,
@@ -2226,6 +2366,7 @@ async fn select(
     source: rss::RssTarget,
     id: Uuid,
     override_spec: Option<&(InteractiveGrabOverride, String)>,
+    should_override: bool,
     operation: &mut crate::release_profile_terms::OperationEvidence,
 ) -> Result<Uuid> {
     let row = c
@@ -2306,7 +2447,7 @@ async fn select(
         indexer::decode_private(&bytes).map_err(|_| Error(StatusCode::CONFLICT, "invalid_release"));
     bytes.fill(0);
     let release = release?;
-    let decision = if let Some((spec, _)) = override_spec {
+    let mut decision = if let Some((spec, _)) = override_spec {
         Box::pin(evaluate_with_override_for_source(
             c, command, source, &release, spec, operation,
         ))
@@ -2314,7 +2455,19 @@ async fn select(
     } else {
         Box::pin(evaluate_for_source(c, command, source, &release, operation)).await?
     };
-    if !matches!(decision.disposition, Disposition::Accept)
+    if command.mode == SearchMode::Interactive && matches!(command.target, MediaTarget::Movie(_)) {
+        if apply_movie_grab(c, id, &release, &mut decision)
+            .await?
+            .is_some()
+        {
+            crate::search::deny_held(c, &mut decision)
+                .await
+                .map_err(|e| decision_error(e, "invalid_release"))?;
+        }
+    }
+    let overridden = should_override && overridable(&decision);
+    if !overridden
+        && !matches!(decision.disposition, Disposition::Accept)
         && !(decision.disposition == Disposition::Delay
             && decision_context(c, command.id).await? == SearchContext::Rss)
     {
@@ -2345,8 +2498,13 @@ async fn select(
     let timestamp = now()?;
     expire_payloads(c).await?;
     rss::check_dispatch_capacity(c, sealed.len() as i64 - payload.len() as i64).await?;
+    let reasons = if overridden {
+        serde_json::to_string(&decision.reasons).map_err(|_| bad())?
+    } else {
+        "[]".into()
+    };
     c.execute(
-        "INSERT INTO rss_candidates(id,command_id,search_result_id,media_type,indexer_id,indexer_revision,client_id,client_revision,fingerprint,title,private_payload,series_id,movie_id,status,decision_reasons_json,created_at,updated_at,selection_kind,override_json)VALUES(?,NULL,?,?,?,?,?,?,?,?,?,?,?,'pending','[]',?,?,?,?)",
+        "INSERT INTO rss_candidates(id,command_id,search_result_id,media_type,indexer_id,indexer_revision,client_id,client_revision,fingerprint,title,private_payload,series_id,movie_id,status,decision_reasons_json,created_at,updated_at,selection_kind,override_json)VALUES(?,NULL,?,?,?,?,?,?,?,?,?,?,?,'pending',?,?,?,?,?)",
         params![
             candidate_id.to_string(),
             id.to_string(),
@@ -2360,6 +2518,7 @@ async fn select(
             sealed,
             series,
             movie,
+            reasons,
             timestamp,
             timestamp,
             source.selection_kind.text(),
@@ -2948,6 +3107,7 @@ async fn publish_fetched(
                     src,
                     id,
                     None,
+                    false,
                     &mut operation,
                 ))
                 .await?;

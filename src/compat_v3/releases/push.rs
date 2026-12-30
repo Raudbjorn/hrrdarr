@@ -107,21 +107,25 @@ fn origin(url: &str) -> Option<url::Origin> {
 
 /// The indexer that serves a download address, for pushers with their own indexer names.
 async fn serving(app: &Application, download: &str) -> Result<Option<i32>> {
-    let Some(wanted) = origin(download) else {
+    // Bare magnets have no host. Use a scoped torrent source for category and RSS policy;
+    // HTTP downloads still require an exact configured origin.
+    let wanted = origin(download);
+    if wanted.is_none() && !download.starts_with("magnet:") {
         return Ok(None);
-    };
+    }
     let c = app.db.connect().await?;
     let mut rows = c
         .query(
             "SELECT p.id,p.endpoint FROM providers p JOIN provider_scopes s ON s.provider_id=p.id
              JOIN provider_implementations i ON i.implementation=p.implementation
              WHERE s.media_type=? AND i.kind='indexer' AND p.enabled=1 AND p.endpoint IS NOT NULL
+             AND (?=0 OR i.protocol='torrent')
              ORDER BY p.priority,p.id",
-            [app.media()],
+            params![app.media(), i64::from(wanted.is_none())],
         )
         .await?;
     while let Some(row) = rows.next().await? {
-        if origin(&row.get::<String>(1)?).is_some_and(|own| own == wanted) {
+        if wanted.is_none() || origin(&row.get::<String>(1)?) == wanted {
             let id = Uuid::parse_str(&row.get::<String>(0)?).map_err(|_| unavailable())?;
             let ids = ids::resolve(app, ids::Resource::Provider, &[ids::digest(&id)?]).await?;
             return Ok(ids.first().copied());
@@ -160,11 +164,13 @@ async fn matched(
             (None, ..) => Err("Unable to parse the release title"),
             (_, None, _) => Err("Unknown series"),
             (_, _, []) => Err("Unknown episode"),
-            (_, Some(series), [episode]) => Ok(ReleaseTarget::Tv {
-                series_id: series.id,
-                episode_ids: vec![episode.id],
-            }),
-            _ => Err("Releases with several episodes cannot be pushed yet"),
+            (_, Some(series), episodes) if episodes.len() <= push::MAX_PUSH_EPISODES => {
+                Ok(ReleaseTarget::Tv {
+                    series_id: series.id,
+                    episode_ids: episodes.iter().map(|episode| episode.id).collect(),
+                })
+            }
+            _ => Err("Too many episodes in one push"),
         },
     )
 }

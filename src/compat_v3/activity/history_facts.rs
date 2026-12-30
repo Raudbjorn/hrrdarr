@@ -40,7 +40,7 @@ impl Facts {
                 SELECT page.ordinal,json_object(
                     'series',e.series_id,'profile',l.quality_profile_id,
                     'title',r.title,'hash',r.observed_hash,'indexer',i.name,'client',p.name,'manual',fail.manual,
-                    'quality',coalesce(a.quality_id,f.quality_id,json_extract(s.decision_json,'$.quality_id')),
+                    'quality',coalesce(a.quality_id,f.quality_id,json_extract(g.match_json,'$.quality_id'),json_extract(s.decision_json,'$.quality_id')),
                     'revision',json(coalesce(a.revision_json,f.revision_json,json_extract(r.comparison_facts_json,'$.revision.value'))),
                     'evidence',json(coalesce(f.comparison_facts_json,json_extract(a.provenance_json,'$.comparison_facts'),r.comparison_facts_json)),
                     'score',json_extract(s.decision_json,'$.custom_formats.score'),
@@ -56,6 +56,7 @@ impl Facts {
                 LEFT JOIN downloaded_scan_commands d ON d.id=f.command_id
                 LEFT JOIN rss_candidates r ON r.id=coalesce(page.receipt,a.candidate_id,d.candidate_id) AND r.media_type=?2
                 LEFT JOIN search_results s ON s.id=r.search_result_id
+                LEFT JOIN search_movie_grabs g ON g.result_id=s.id
                 LEFT JOIN providers i ON i.id=r.indexer_id
                 LEFT JOIN providers p ON p.id=r.client_id
                 LEFT JOIN download_failures fail ON fail.candidate_id=r.id",

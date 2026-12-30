@@ -1,6 +1,42 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createManualImportCommands, getManualImportCommand, cancelManualImportCommand, reconcileManualImports } from '../src/lib/api.ts';
+import { listImportFolder, matchImportFile } from '../src/lib/api.ts';
+
+test('folder review preserves server paths and parses only the release stem', async () => {
+  await withFetch(async url => {
+    const {pathname, searchParams} = new URL(url, 'http://localhost');
+    if (pathname === '/api/v1/filesystem/media-files') {
+      assert.equal(searchParams.get('path'), '/ready/A & B');
+      assert.equal(searchParams.get('media_type'), 'tv');
+      return response({path:'/ready/A & B', media_type:'tv', files:[]});
+    }
+    assert.equal(pathname, '/api/v1/tv/parse');
+    assert.equal(searchParams.get('title'), 'A+B.S01E02');
+    return response({series:{id:3,title:'A+B'}, episodes:[{id:7,season:1,number:2}]});
+  }, async () => {
+    assert.ok((await listImportFolder('tv', '/ready/A & B')).ok);
+    const match = await matchImportFile('tv', 'A+B.S01E02.mkv');
+    assert.deepEqual(match.data.target, {media_type:'episode', id:7});
+    assert.deepEqual(match.data.owner, {domain:'tv', id:3});
+  });
+});
+
+test('movie suggestions capture the library movie, not its release year or external ID', async () => {
+  await withFetch(async url => {
+    assert.equal(url, '/api/v1/movies/parse?title=Arrival.2016');
+    return response({movie:{id:13,title:'Arrival',year:2016}});
+  }, async () => {
+    assert.deepEqual(await matchImportFile('movies', 'Arrival.2016.mkv'), {ok:true, data:{
+      target:{media_type:'movie',id:13}, owner:{domain:'movies',id:13}, label:'Arrival (2016)'
+    }});
+  });
+});
+test('multi-episode files never silently select the first episode', async () => {
+  await withFetch(async () => response({series:{id:3,title:'Show'}, episodes:[{id:7},{id:8}]}), async () => {
+    assert.equal((await matchImportFile('tv', 'Show.S01E02E03.mkv')).ok, false);
+  });
+});
 
 const operation = 'a0000000-0000-4000-8000-000000000001';
 const second = 'a0000000-0000-4000-8000-000000000002';

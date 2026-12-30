@@ -21,7 +21,7 @@ use std::time::Duration;
 use uuid::Uuid;
 
 const MAX_PROVIDERS: usize = 256;
-const MAX_COMMANDS: usize = 32;
+const MAX_COMMANDS: usize = commands::MAX_COMMANDS as usize;
 const MAX_RESULTS: usize = 500;
 /// How long one interactive search request waits for its results before answering 202.
 pub(super) const WAIT: Duration = Duration::from_secs(45);
@@ -263,7 +263,7 @@ fn wire(
     let approved = d.disposition == Disposition::Accept;
     let mut row = json!({"guid":offer.id,"indexerId":indexer,"indexer":source.name,"protocol":source.protocol,"title":m.title,
  "publishDate":m.published_at,"size":m.size_bytes,"seeders":m.seeders,"leechers":m.leechers,"approved":approved,
- "downloadAllowed":approved && available,"temporarilyRejected":d.disposition==Disposition::Delay,"rejected":!approved,
+ "downloadAllowed":available && (approved || (!app.is_tv() && search::manual_movie_allowed(&d, false))),"temporarilyRejected":d.disposition==Disposition::Delay,"rejected":!approved,
  "rejections":d.reasons.iter().map(|s|rejection(s)).collect::<Vec<_>>(),"rejectionCodes":d.reasons,
  "customFormatScore":d.custom_formats.as_ref().map_or(0,|s|s.score),
  "quality":{"quality":{"id":d.quality_id,"name":d.parsed.as_ref().and_then(|p|p.quality_name.as_ref())}}});
@@ -354,14 +354,14 @@ fn wire(
     Ok(row)
 }
 
-/// Wait until none of the searches is active, reading only. False when `deadline` comes first.
-async fn finished(
+/// Retry backoff on one source must not hold up completed results from another.
+async fn wait_for_searches(
     app: &Application,
     ids: &[String],
     deadline: tokio::time::Instant,
-) -> Result<bool> {
+) -> Result<()> {
     let sql = format!(
-        "SELECT 1 FROM search_commands WHERE id IN ({}) AND status IN ('queued','running','retry_wait') LIMIT 1",
+        "SELECT 1 FROM search_commands WHERE id IN ({}) AND status IN ('queued','running') LIMIT 1",
         vec!["?"; ids.len()].join(",")
     );
     let c = app.db.connect().await?;
@@ -371,10 +371,57 @@ async fn finished(
             .query(&sql, libsql::params_from_iter(ids.iter().cloned()))
             .await?;
         if rows.next().await?.is_none() {
-            return Ok(true);
+            break;
         }
     }
-    Ok(false)
+    Ok(())
+}
+
+/// Current feed items, not interactive search receipts. Never expose private locators.
+async fn rss(app: &Application) -> Result<Response> {
+    let c = app.db.connect().await?;
+    let mut rows = c.query(
+        "SELECT r.id,r.indexer_id,p.name,i.protocol,r.title,r.status,r.decision_reasons_json,
+                r.series_id,r.movie_id,(SELECT json_group_array(episode_id) FROM rss_candidate_episodes WHERE candidate_id=r.id)
+         FROM rss_candidates r JOIN providers p ON p.id=r.indexer_id
+         JOIN provider_implementations i ON i.implementation=p.implementation
+         WHERE r.media_type=? AND r.search_result_id IS NULL AND r.status!='cancelled'
+           AND (r.status='pending' OR r.created_at>=unixepoch()-86400)
+         ORDER BY r.created_at DESC,r.id LIMIT ?",
+        params![app.media(), MAX_RESULTS as i64],
+    ).await?;
+    let mut offers = Vec::new();
+    let mut keys = Vec::new();
+    while let Some(row) = rows.next().await? {
+        let provider = Uuid::parse_str(&row.get::<String>(1)?).map_err(|_| unavailable())?;
+        keys.push(ids::digest(&provider)?);
+        let rejected = row.get::<String>(5)? == "rejected";
+        let reasons: Vec<String> =
+            serde_json::from_str(&row.get::<String>(6)?).map_err(|_| unavailable())?;
+        let delayed = reasons.iter().any(|r| r == "configured_delay");
+        let mut offer = json!({"guid":row.get::<String>(0)?,"indexer":row.get::<String>(2)?,
+            "protocol":row.get::<String>(3)?,"title":row.get::<String>(4)?,
+            "approved":!rejected && !delayed,"rejected":rejected,"temporarilyRejected":delayed,
+            "downloadAllowed":false,"rejections":reasons.iter().map(|r| rejection(r)).collect::<Vec<_>>(),
+            "rejectionCodes":reasons});
+        if app.is_tv() {
+            offer["seriesId"] = json!(row.get::<Option<i64>>(7)?);
+            offer["episodeIds"] =
+                serde_json::from_str(&row.get::<String>(9)?).map_err(|_| unavailable())?;
+        } else {
+            offer["movieId"] = json!(row.get::<Option<i64>>(8)?);
+        }
+        offers.push(offer);
+    }
+    if !keys.is_empty() {
+        for (offer, id) in offers
+            .iter_mut()
+            .zip(ids::resolve(app, ids::Resource::Provider, &keys).await?)
+        {
+            offer["indexerId"] = json!(id);
+        }
+    }
+    Ok(Json(offers).into_response())
 }
 
 pub(super) async fn list(
@@ -383,7 +430,15 @@ pub(super) async fn list(
     headers: axum::http::HeaderMap,
     query: std::result::Result<Query<Filter>, QueryRejection>,
 ) -> Result<Response> {
-    let targets = targets(&app, query.map_err(Failure::query)?.0).await?;
+    let filter = query.map_err(Failure::query)?.0;
+    if filter.movie_id.is_none()
+        && filter.episode_id.is_none()
+        && filter.series_id.is_none()
+        && filter.season_number.is_none()
+    {
+        return rss(&app).await;
+    }
+    let targets = targets(&app, filter).await?;
     let sources = sources(&app, targets[0]).await?;
     if targets.len() * sources.len() > MAX_COMMANDS {
         return Err(Failure::new(StatusCode::PAYLOAD_TOO_LARGE));
@@ -410,24 +465,29 @@ pub(super) async fn list(
     let slot = (!respond_async).then(|| WAITS.try_acquire().ok()).flatten();
     let mut now;
     let mut commands = vec![];
+    let mut waited = false;
     let pending = loop {
         now = chrono::Utc::now().timestamp();
         commands.clear();
         let mut waiting = vec![];
+        let mut retrying = false;
         for (source, &indexer) in sources.iter().zip(&ids) {
             for &target in &targets {
                 let command = admit(&app, state.clone(), source, target, &policy, now).await?;
                 match command.status {
                     CommandStatus::Succeeded => commands.push((command, source, indexer, target)),
-                    CommandStatus::Failed | CommandStatus::Cancelled => return Err(unavailable()),
+                    CommandStatus::Failed | CommandStatus::Cancelled => continue,
+                    CommandStatus::RetryWait => retrying = true,
                     _ => waiting.push(command.id.to_string()),
                 }
             }
         }
         // Admission takes the write lock, so only its first and last rounds go through it.
-        if waiting.is_empty() || slot.is_none() || !finished(&app, &waiting, deadline).await? {
-            break !waiting.is_empty();
+        if waiting.is_empty() || slot.is_none() || waited {
+            break commands.is_empty() && (retrying || !waiting.is_empty());
         }
+        wait_for_searches(&app, &waiting, deadline).await?;
+        waited = true;
     };
     drop(slot);
     if pending {
@@ -440,7 +500,7 @@ pub(super) async fn list(
     }
     let mut rows = Vec::new();
     let mut bytes = 2;
-    for (command, source, indexer, target) in commands {
+    'results: for (command, source, indexer, target) in commands {
         let listing = Listing {
             now,
             formats: &formats,
@@ -461,12 +521,12 @@ pub(super) async fn list(
             let count = page.items.len();
             for offer in page.items {
                 if rows.len() >= MAX_RESULTS {
-                    return Err(Failure::new(StatusCode::PAYLOAD_TOO_LARGE));
+                    break 'results;
                 }
                 let row = wire(&app, source, indexer, target, offer, &listing)?;
                 bytes += serde_json::to_vec(&row).map_err(|_| unavailable())?.len() + 1;
                 if bytes > 4 * 1024 * 1024 {
-                    return Err(Failure::new(StatusCode::PAYLOAD_TOO_LARGE));
+                    break 'results;
                 }
                 rows.push(row);
             }
@@ -499,51 +559,50 @@ pub(super) async fn grab(
 ) -> Result<(StatusCode, Json<Value>)> {
     catalog::no_parameters(query)?;
     let Json(body) = input.map_err(Failure::json)?;
-    if body.should_override == Some(true)
-        || body.other.keys().any(|name| {
-            !matches!(
-                name.as_str(),
-                "indexer"
-                    | "protocol"
-                    | "title"
-                    | "age"
-                    | "ageHours"
-                    | "ageMinutes"
-                    | "releaseGroup"
-                    | "releaseHash"
-                    | "seriesId"
-                    | "episodeIds"
-                    | "seriesTitle"
-                    | "customFormats"
-                    | "indexerFlags"
-                    | "rejectionCodes"
-                    | "publishDate"
-                    | "size"
-                    | "seeders"
-                    | "leechers"
-                    | "approved"
-                    | "downloadAllowed"
-                    | "temporarilyRejected"
-                    | "rejected"
-                    | "rejections"
-                    | "customFormatScore"
-                    | "quality"
-                    | "languages"
-                    | "episodeRequested"
-                    | "episodeNumbers"
-                    | "seasonNumber"
-                    | "seasonNumbers"
-                    | "fullSeason"
-                    | "releaseType"
-                    | "airDate"
-                    | "isDaily"
-                    | "isAbsoluteNumbering"
-                    | "absoluteEpisodeNumbers"
-                    | "edition"
-                    | "movieRequested"
-            )
-        })
-    {
+    let rematch = !app.is_tv() && body.should_override == Some(true);
+    if body.other.keys().any(|name| {
+        !matches!(
+            name.as_str(),
+            "indexer"
+                | "protocol"
+                | "title"
+                | "age"
+                | "ageHours"
+                | "ageMinutes"
+                | "releaseGroup"
+                | "releaseHash"
+                | "seriesId"
+                | "episodeIds"
+                | "seriesTitle"
+                | "customFormats"
+                | "indexerFlags"
+                | "rejectionCodes"
+                | "publishDate"
+                | "size"
+                | "seeders"
+                | "leechers"
+                | "approved"
+                | "downloadAllowed"
+                | "temporarilyRejected"
+                | "rejected"
+                | "rejections"
+                | "customFormatScore"
+                | "quality"
+                | "languages"
+                | "episodeRequested"
+                | "episodeNumbers"
+                | "seasonNumber"
+                | "seasonNumbers"
+                | "fullSeason"
+                | "releaseType"
+                | "airDate"
+                | "isDaily"
+                | "isAbsoluteNumbering"
+                | "absoluteEpisodeNumbers"
+                | "edition"
+                | "movieRequested"
+        )
+    }) {
         return Err(bad());
     }
     let c = app.db.connect().await?;
@@ -553,7 +612,7 @@ pub(super) async fn grab(
         WHERE r.id=? AND c.media_type=? AND c.mode='interactive' AND c.selection_kind='default'",params![body.guid.to_string(),app.media()]).await?.next().await?.ok_or_else(missing)?;
     let source = Uuid::parse_str(&row.get::<String>(0)?).map_err(|_| unavailable())?;
     if body.episode_id.is_some() && body.episode_id != row.get::<Option<i64>>(1)?
-        || body.movie_id.is_some() && body.movie_id != row.get::<Option<i64>>(2)?
+        || !rematch && body.movie_id.is_some() && body.movie_id != row.get::<Option<i64>>(2)?
     {
         return Err(Failure::conflict(
             "The episode or movie differs from the one this release was searched for",
@@ -578,16 +637,72 @@ pub(super) async fn grab(
         client_selection(&app, body.download_client_id).await?
     };
     drop(row);
-    let (_, Json(mut candidate)) =
-        search::grab_with_client(context(&app, client)?.0, body.guid, Some(selection))
+    let replacement = if rematch {
+        let movie_id = body.movie_id.filter(|id| *id > 0).ok_or_else(bad)?;
+        let quality = body.other.get("quality").ok_or_else(bad)?;
+        let id = quality["quality"]["id"].as_i64().ok_or_else(bad)?;
+        let quality_name = crate::qualities::fetch(&c, app.media(), false)
             .await
-            .map_err(|error| {
-                if error.0 == StatusCode::CONFLICT {
-                    grab_refusal(error.1)
-                } else {
-                    command_error(error)
-                }
-            })?;
+            .map_err(|_| unavailable())?
+            .into_iter()
+            .find(|d| d.quality.id == id)
+            .ok_or_else(bad)?
+            .quality
+            .name;
+        let revision = match quality.get("revision") {
+            None | Some(Value::Null) => None,
+            Some(r) => {
+                let revision = crate::media_files::FileRevision {
+                    version: r["version"].as_i64().ok_or_else(bad)?,
+                    real: r["real"].as_i64().ok_or_else(bad)?,
+                    is_repack: r["isRepack"].as_bool().ok_or_else(bad)?,
+                };
+                revision.validate().map_err(|_| bad())?;
+                Some(revision)
+            }
+        };
+        let choices = crate::languages::language_choices(app.domain);
+        let mut languages = Vec::new();
+        for item in body
+            .other
+            .get("languages")
+            .and_then(Value::as_array)
+            .ok_or_else(bad)?
+        {
+            let id = item["id"]
+                .as_i64()
+                .and_then(|v| i32::try_from(v).ok())
+                .ok_or_else(bad)?;
+            if id <= 0 || !choices.iter().any(|(key, _)| *key == id) || languages.contains(&id) {
+                return Err(bad());
+            }
+            languages.push(id);
+        }
+        Some(search::MovieMatch {
+            movie_id,
+            quality_id: id,
+            quality_name,
+            revision,
+            languages,
+        })
+    } else {
+        None
+    };
+    let (_, Json(mut candidate)) = search::grab_with_client(
+        context(&app, client)?.0,
+        body.guid,
+        Some(selection),
+        body.should_override.unwrap_or(false),
+        replacement,
+    )
+    .await
+    .map_err(|error| {
+        if error.0 == StatusCode::CONFLICT {
+            grab_refusal(error.1)
+        } else {
+            command_error(error)
+        }
+    })?;
     let status = wait_for_grab(&c, &mut candidate).await?;
     // Project only the confirmed native selection. Never reflect forged title,
     // metadata or locator fields from a submitted resource.
@@ -665,7 +780,10 @@ async fn wait_for_grab(
     tokio::time::timeout(WAIT, async {
         loop {
             match candidate.status.as_str() {
-                "observed" => return Ok(StatusCode::OK),
+                "observed" => {
+                    candidate.reasons.clear();
+                    return Ok(StatusCode::OK);
+                }
                 "needs_attention" | "cancelled" => return Err(grab_refusal(&candidate.status)),
                 "rejected" => {
                     return Err(grab_refusal(

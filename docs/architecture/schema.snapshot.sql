@@ -2395,6 +2395,11 @@ CREATE TABLE search_commands (
  CHECK((client_id IS NULL)=(client_revision IS NULL)),
  CHECK((selection_kind='default' AND client_id IS NULL) OR (selection_kind!='default' AND client_id IS NOT NULL))
 );
+CREATE TABLE search_movie_grabs (
+ result_id TEXT PRIMARY KEY NOT NULL REFERENCES search_results(id) ON DELETE CASCADE,
+ captured_target_json TEXT NOT NULL CHECK(json_valid(captured_target_json) AND json_extract(captured_target_json,'$.media_type') IS 'movies'),
+ match_json TEXT CHECK(match_json IS NULL OR (json_valid(match_json) AND json_type(match_json)='object'))
+);
 CREATE TABLE search_release_identities (
  candidate_id TEXT PRIMARY KEY REFERENCES rss_candidates(id) ON DELETE CASCADE,
  digest TEXT NOT NULL CHECK(length(digest)=64 AND digest NOT GLOB '*[^0-9a-f]*')
@@ -5425,7 +5430,7 @@ CREATE TRIGGER rss_candidate_admit BEFORE INSERT ON rss_candidates BEGIN
          WHERE p.id=NEW.client_id AND p.revision=NEW.client_revision AND p.enabled=1
            AND k.kind='download_client' AND i.kind='indexer')))
      AND o.fingerprint=NEW.fingerprint AND o.title=NEW.title
-     AND ((c.media_type='movies' AND (NEW.movie_id=c.requested_movie_id OR (NEW.override_json IS NOT NULL AND c.mode='interactive' AND NEW.movie_id IS NOT NULL)))
+     AND ((c.media_type='movies' AND (NEW.movie_id=coalesce((SELECT json_extract(g.captured_target_json,'$.movie_id') FROM search_movie_grabs g WHERE g.result_id=o.id),c.requested_movie_id) OR (NEW.override_json IS NOT NULL AND c.mode='interactive' AND NEW.movie_id IS NOT NULL)))
        OR (c.media_type='tv' AND (NEW.series_id=json_extract(c.captured_target_json,'$.series_id') OR (NEW.override_json IS NOT NULL AND c.mode='interactive' AND NEW.series_id IS NOT NULL))))
  )) THEN RAISE(ABORT,'candidate requires selectable captured search result') END;
  SELECT CASE WHEN EXISTS(SELECT 1 FROM json_each(NEW.decision_reasons_json) WHERE type!='text' OR length(value)>128 OR value GLOB '*[^a-z0-9_]*') THEN RAISE(ABORT,'invalid decision reason') END;
@@ -5549,7 +5554,7 @@ CREATE TRIGGER rss_candidate_transition BEFORE UPDATE ON rss_candidates BEGIN
  SELECT CASE WHEN NEW.status='prepared' AND NEW.media_type='tv' AND NEW.search_result_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM search_results o JOIN search_commands c ON c.id=o.command_id JOIN rss_candidate_episodes e ON e.candidate_id=NEW.id AND (e.episode_id=c.requested_episode_id OR (NEW.override_json IS NOT NULL AND c.mode='interactive')) WHERE o.id=NEW.search_result_id) THEN RAISE(ABORT,'episode differs from requested search target') END;
  SELECT CASE WHEN NEW.status='prepared' AND NEW.media_type='movies' AND NEW.search_result_id IS NOT NULL AND NOT EXISTS(
      SELECT 1 FROM search_results o JOIN search_commands c ON c.id=o.command_id
-     WHERE o.id=NEW.search_result_id AND c.media_type='movies' AND (c.requested_movie_id=NEW.movie_id OR (NEW.override_json IS NOT NULL AND c.mode='interactive'))
+     WHERE o.id=NEW.search_result_id AND c.media_type='movies' AND (coalesce((SELECT json_extract(g.captured_target_json,'$.movie_id') FROM search_movie_grabs g WHERE g.result_id=o.id),c.requested_movie_id)=NEW.movie_id OR (NEW.override_json IS NOT NULL AND c.mode='interactive'))
  ) THEN RAISE(ABORT,'movie differs from requested search target') END;
  SELECT CASE WHEN NEW.status='prepared' AND (json_extract(NEW.submission_identity_json,'$.version') IS NOT 1 OR json_extract(NEW.submission_identity_json,'$.target.media_type') IS NOT CASE WHEN NEW.media_type='tv' THEN 'episode' ELSE 'movie' END OR (CASE WHEN NEW.media_type='tv' THEN NOT EXISTS(SELECT 1 FROM rss_candidate_episodes e WHERE e.candidate_id=NEW.id AND e.episode_id=json_extract(NEW.submission_identity_json,'$.target.id')) ELSE json_extract(NEW.submission_identity_json,'$.target.id') IS NOT NEW.movie_id END) OR json_type(NEW.submission_identity_json,'$.hashes') IS NOT 'array' OR json_array_length(NEW.submission_identity_json,'$.hashes') NOT BETWEEN 1 AND 2 OR EXISTS(SELECT 1 FROM json_each(NEW.submission_identity_json,'$.hashes') WHERE type!='text' OR length(value) NOT IN (40,64) OR value GLOB '*[^0-9a-f]*') OR (SELECT count(DISTINCT value) FROM json_each(NEW.submission_identity_json,'$.hashes'))!=json_array_length(NEW.submission_identity_json,'$.hashes')) THEN RAISE(ABORT,'invalid submission identity') END;
  SELECT CASE WHEN NEW.status='submitting' AND EXISTS(SELECT 1 FROM json_each(NEW.submission_identity_json,'$.hashes') j WHERE NOT EXISTS(SELECT 1 FROM rss_hash_claims h WHERE h.client_id=NEW.client_id AND h.hash=j.value AND h.candidate_id=NEW.id)) THEN RAISE(ABORT,'dispatch requires complete hash ownership') END;
@@ -6036,6 +6041,13 @@ CREATE TRIGGER search_commands_transition BEFORE UPDATE ON search_commands BEGIN
  SELECT CASE WHEN NEW.attempts != OLD.attempts + CASE WHEN NEW.status='running' AND OLD.status IN ('queued','retry_wait') THEN 1 ELSE 0 END THEN RAISE(ABORT,'invalid command attempt counter') END;
  SELECT CASE WHEN NEW.fetch_complete<OLD.fetch_complete OR (NEW.fetch_complete>OLD.fetch_complete AND NEW.status!='running') THEN RAISE(ABORT,'invalid search fetch checkpoint') END;
 END;
+CREATE TRIGGER search_movie_grab_admit BEFORE INSERT ON search_movie_grabs
+WHEN NOT EXISTS(SELECT 1 FROM search_results o JOIN search_commands c ON c.id=o.command_id
+ WHERE o.id=NEW.result_id AND o.selected_candidate_id IS NULL AND c.mode='interactive' AND c.media_type='movies'
+ AND c.selection_kind='default' AND (NEW.match_json IS NOT NULL OR c.captured_target_json=NEW.captured_target_json))
+BEGIN SELECT RAISE(ABORT,'manual grab requires an interactive movie offer'); END;
+CREATE TRIGGER search_movie_grab_immutable BEFORE UPDATE ON search_movie_grabs
+BEGIN SELECT RAISE(ABORT,'manual grab is immutable'); END;
 CREATE TRIGGER search_result_transfer AFTER INSERT ON rss_candidates WHEN NEW.search_result_id IS NOT NULL BEGIN
  UPDATE search_results SET selected_candidate_id=NEW.id,private_payload=NULL WHERE id=NEW.search_result_id;
 END;

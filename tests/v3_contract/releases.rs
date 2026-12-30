@@ -18,6 +18,56 @@ fn strip_age(mut offers: Vec<Value>) -> Vec<Value> {
 }
 
 #[tokio::test]
+async fn season_admission_and_partial_indexer_results() {
+    let scratch =
+        Scratch(std::env::temp_dir().join(format!("hrrdarr-season-{}", uuid::Uuid::new_v4())));
+    std::fs::create_dir(&scratch.0).unwrap();
+    let db = Arc::new(Database::open_local(scratch.0.join("db")).await.unwrap());
+    seed(&db).await;
+    let (peer, remote_server) = serve(
+        axum::Router::new()
+            .fallback(remote)
+            .with_state(Arc::new(Remote::default())),
+    )
+    .await;
+    let (broken, broken_server) =
+        serve(axum::Router::new().fallback(|| async { StatusCode::BAD_GATEWAY })).await;
+    let (base, server, client) = app(db.clone()).await;
+    let (good, _) = providers(&base, &peer).await;
+    providers(&base, &broken).await;
+    let (wire, wire_server) = mount(db.clone(), client.clone()).await;
+    let runtime = commands::start(db.clone(), client).await.unwrap();
+    let path = "/sonarr/api/v3/release";
+    let offers = listed(&wire, path, "episodeId=1").await;
+    assert!(!offers.is_empty());
+    assert!(offers.iter().all(|offer| offer["indexer"] == good["name"]));
+    runtime.shutdown().await;
+    db.connect()
+        .await
+        .unwrap()
+        .execute_batch(
+            "INSERT INTO seasons(series_id,number) VALUES(1,2);
+         WITH RECURSIVE n(i) AS (VALUES(2) UNION ALL SELECT i+1 FROM n WHERE i<18)
+         INSERT INTO episodes(id,series_id,season,number,title,runtime)
+         SELECT i,1,2,i,'Part',45 FROM n",
+        )
+        .await
+        .unwrap();
+    let (code, body) = request(
+        &wire,
+        "GET",
+        &format!("{path}?seriesId=1&seasonNumber=2"),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(code, 202, "{body}");
+    wire_server.stop().await;
+    server.stop().await;
+    remote_server.stop().await;
+    broken_server.stop().await;
+}
+
+#[tokio::test]
 async fn interactive_offer_and_replay_are_scoped_to_the_requested_library() {
     let scratch =
         Scratch(std::env::temp_dir().join(format!("hrrdarr-wire-search-{}", uuid::Uuid::new_v4())));
@@ -93,6 +143,10 @@ async fn interactive_offer_and_replay_are_scoped_to_the_requested_library() {
         ("radarr", "sonarr", "movieId=1", "episodeId=1", 1),
     ] {
         let path = format!("/{app}/api/v3/release");
+        assert_eq!(
+            request(&wire, "GET", &path, Value::Null).await,
+            (200, json!([]))
+        );
         assert_eq!(
             request(&wire, "GET", &format!("{path}?{bad}"), Value::Null)
                 .await
@@ -517,28 +571,50 @@ async fn pushers_without_ids_are_matched_by_title() {
         let mut again = body.clone();
         again["publishDate"] = json!(at(30));
         assert_eq!(request(&wire, "POST", &path, again).await, (200, first));
-        for (field, value, reason) in [
-            (
-                "title",
-                json!(title.replace("Harbor", "Lagoon")),
-                if tv {
-                    "Unknown series"
-                } else {
-                    "Unknown movie"
-                },
-            ),
-            (
-                "indexer",
-                json!("Elsewhere"),
-                "No indexer with this name or download address is configured",
-            ),
-        ] {
-            let mut other = body.clone();
-            other[field] = value;
-            let (code, row) = request(&wire, "POST", &path, other).await;
+        let mut other = body.clone();
+        other["title"] = json!(title.replace("Harbor", "Lagoon"));
+        let (code, row) = request(&wire, "POST", &path, other).await;
+        assert_eq!(code, 200, "{row}");
+        assert_eq!(row[0]["rejected"], true);
+        assert_eq!(
+            row[0]["rejections"],
+            json!([if tv {
+                "Unknown series"
+            } else {
+                "Unknown movie"
+            }])
+        );
+        let mut external = body.clone();
+        external["indexer"] = json!("Elsewhere");
+        external["magnetUrl"] = json!(format!("magnet:?xt=urn:btih:{}", "a".repeat(40)));
+        let (code, row) = request(&wire, "POST", &path, external).await;
+        assert_eq!(code, 200, "{row}");
+        assert_eq!(row[0]["approved"], true, "{row}");
+        let (code, rss) =
+            request(&wire, "GET", &format!("/{app}/api/v3/release"), Value::Null).await;
+        assert_eq!(code, 200);
+        assert!(
+            rss.as_array()
+                .unwrap()
+                .iter()
+                .any(|item| item["title"] == title)
+        );
+        assert!(!rss.to_string().contains("magnet:"));
+        if tv {
+            c.execute_batch("INSERT INTO episodes(id,series_id,season,number,title,runtime,air_date_utc) VALUES(2,1,1,2,'Next',60,'2020-01-08 00:00:00')").await.unwrap();
+            let mut pack = body.clone();
+            pack["title"] = json!("Harbor.S01E01E02.720p.WEB-DL");
+            pack["magnetUrl"] = json!(format!("magnet:?xt=urn:btih:{}", "b".repeat(40)));
+            let (code, row) = request(&wire, "POST", &path, pack).await;
             assert_eq!(code, 200, "{row}");
-            assert_eq!(row[0]["rejected"], true);
-            assert_eq!(row[0]["rejections"], json!([reason]));
+            assert_eq!(row[0]["approved"], true, "{row}");
+            let (_, rss) = request(&wire, "GET", "/sonarr/api/v3/release", Value::Null).await;
+            assert!(
+                rss.as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|offer| offer["episodeIds"] == json!([1, 2]))
+            );
         }
         let mut foreign = body.clone();
         if !tv {
@@ -624,6 +700,80 @@ async fn listed(wire: &str, path: &str, query: &str) -> Vec<Value> {
 }
 
 #[tokio::test]
+async fn radarr_manual_grab_keeps_the_offer_but_can_replace_its_match() {
+    for rematch in [false, true] {
+        let scratch = Scratch(std::env::temp_dir().join(uuid::Uuid::new_v4().to_string()));
+        std::fs::create_dir(&scratch.0).unwrap();
+        let db = Arc::new(Database::open_local(scratch.0.join("db")).await.unwrap());
+        seed(&db).await;
+        let c = db.connect().await.unwrap();
+        c.execute_batch(
+            "INSERT INTO movie_metadata(id,tmdb_id,title,year) VALUES(88,888,'Other',2025);
+            INSERT INTO movies(id,metadata_id,path) VALUES(88,88,'/movies/other');
+            UPDATE quality_profile_policies SET min_format_score=1 WHERE media_type='movies';",
+        )
+        .await
+        .unwrap();
+        let state = Arc::new(Remote::default());
+        let (peer, _remote) = serve(
+            axum::Router::new()
+                .fallback(remote)
+                .with_state(state.clone()),
+        )
+        .await;
+        let (base, _server, client) = app(db.clone()).await;
+        providers(&base, &peer).await;
+        let (wire, _wire) = mount(db.clone(), client.clone()).await;
+        let runtime = commands::start(db.clone(), client).await.unwrap();
+        let path = "/radarr/api/v3/release";
+        let mut offer = listed(&wire, path, "movieId=1").await.remove(0);
+        assert_eq!(offer["rejected"], true, "{offer}");
+        assert_eq!(offer["downloadAllowed"], true, "{offer}");
+        if rematch {
+            offer["movieId"] = json!(88);
+            assert_eq!(request(&wire, "POST", path, offer.clone()).await.0, 409);
+            offer["shouldOverride"] = json!(true);
+            offer["quality"] = json!({"quality":{"id":-1}});
+            offer["languages"] = json!([{"id":2}]);
+            assert_eq!(request(&wire, "POST", path, offer.clone()).await.0, 400);
+            offer["quality"] =
+                json!({"quality":{"id":7},"revision":{"version":2,"real":1,"isRepack":true}});
+        }
+        let (status, receipt) = request(&wire, "POST", path, offer.clone()).await;
+        assert!(matches!(status, 200 | 202), "{receipt}");
+        assert_eq!(receipt["movieId"], offer["movieId"]);
+        let id = c
+            .query(
+                "SELECT selected_candidate_id FROM search_results WHERE id=?",
+                [offer["guid"].as_str().unwrap()],
+            )
+            .await
+            .unwrap()
+            .next()
+            .await
+            .unwrap()
+            .unwrap()
+            .get::<String>(0)
+            .unwrap();
+        observed(&base, &id).await;
+        let (status, replay) = request(&wire, "POST", path, offer.clone()).await;
+        assert_eq!(status, 200, "{replay}");
+        assert_eq!(replay["receiptId"], receipt["receiptId"]);
+        assert_eq!(replay["submissionStatus"], "observed");
+        if rematch {
+            let row = c.query("SELECT json_extract(comparison_facts_json,'$.resolution'),json_extract(comparison_facts_json,'$.languages'),json_extract(comparison_facts_json,'$.revision.value.version') FROM rss_candidates WHERE movie_id=88", ()).await.unwrap().next().await.unwrap().unwrap();
+            assert_eq!(row.get::<i64>(0).unwrap(), 1080);
+            assert_eq!(row.get::<String>(1).unwrap(), "[2]");
+            assert_eq!(row.get::<i64>(2).unwrap(), 2);
+            offer["movieId"] = json!(1);
+            assert_eq!(request(&wire, "POST", path, offer).await.0, 409);
+        }
+        assert_eq!(state.adds.lock().unwrap().len(), 1);
+        runtime.shutdown().await;
+    }
+}
+
+#[tokio::test]
 async fn rule_edit_changes_only_its_mount_and_lost_grab_survives_reopen() {
     // Exercise each application as the editor and as the independent client.
     for edit_tv in [true, false] {
@@ -702,7 +852,7 @@ async fn rule_edit_changes_only_its_mount_and_lost_grab_survives_reopen() {
         assert_eq!(request(&wire, "POST", own, current[0].clone()).await.0, 409);
         let changed = listed(&wire, own, own_query).await;
         assert_eq!(changed.len(), 2);
-        for row in changed {
+        for row in &changed {
             assert_eq!(row["rejected"], true);
             // Clients display rejections verbatim. Keep machine codes separately.
             assert_eq!(
@@ -791,6 +941,18 @@ async fn rule_edit_changes_only_its_mount_and_lost_grab_survives_reopen() {
             );
         }
         assert_eq!(state.adds.lock().unwrap().len(), 1);
+        let mut rejected = changed[0].clone();
+        if edit_tv {
+            assert_eq!(request(&wire, "POST", own, rejected.clone()).await.0, 409);
+        }
+        rejected["shouldOverride"] = json!(true);
+        let (status, grabbed) = request(&wire, "POST", own, rejected.clone()).await;
+        assert!(matches!(status, 200 | 202), "{grabbed}");
+        let (status, replay) = request(&wire, "POST", own, rejected).await;
+        assert_eq!(status, 200, "{replay}");
+        assert_eq!(replay["receiptId"], grabbed["receiptId"]);
+        assert_eq!(replay["submissionStatus"], "observed");
+        assert_eq!(state.adds.lock().unwrap().len(), 2);
         runtime.shutdown().await;
         wire_server.stop().await;
         server.stop().await;

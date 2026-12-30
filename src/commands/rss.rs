@@ -1148,7 +1148,12 @@ async fn settle_local(
     release: &indexer::Release,
     timestamp: i64,
     operation: &mut crate::release_profile_terms::OperationEvidence,
-) -> Result<Option<crate::search::ReleaseDecision>> {
+) -> Result<
+    Option<(
+        crate::search::ReleaseDecision,
+        Option<super::search::MovieMatch>,
+    )>,
+> {
     if c.is_autocommit() {
         return Err(bad());
     }
@@ -1174,6 +1179,30 @@ async fn settle_local(
     )
     .await?;
     grab::apply(&current.public, &mut decision);
+    let replacement = match current.public.origin {
+        super::search::CandidateOrigin::Search {
+            result_id,
+            mode: super::search::SearchMode::Interactive,
+            ..
+        } if current.public.source.media_type == MediaDomain::Movies => {
+            super::search::apply_movie_grab(c, result_id, release, &mut decision).await?
+        }
+        _ => None,
+    };
+    // Recheck the exact reasons the interactive user waived, including after a restart.
+    if matches!(
+        current.public.origin,
+        super::search::CandidateOrigin::Search {
+            mode: super::search::SearchMode::Interactive,
+            ..
+        }
+    ) && current.public.reasons == decision.reasons
+        && super::search::overridable(&decision)
+    {
+        decision.disposition = Disposition::Accept;
+        decision.reasons.clear();
+        decision.not_before = None;
+    }
     if matches!(decision.disposition, Disposition::Reject) {
         let reasons = decision.reasons;
         c.execute("UPDATE rss_client_attempts SET state='definitely_not_submitted',error_code='target_changed',updated_at=? WHERE candidate_id=? AND state IN ('selected','prepared')",params![timestamp,expected.id.to_string()]).await?;
@@ -1192,7 +1221,7 @@ async fn settle_local(
         }
         return Ok(None);
     }
-    Ok(Some(decision))
+    Ok(Some((decision, replacement)))
 }
 
 fn selected_target(target: &ReleaseTarget) -> Result<crate::db::MediaTarget> {
@@ -1753,7 +1782,8 @@ async fn process_candidate(
         .await?;
     let outcome = async {
         let timestamp = now()?;
-        let Some(decision) = settle_local(&tx, client, &p, &release, timestamp, operation).await?
+        let Some((decision, _)) =
+            settle_local(&tx, client, &p, &release, timestamp, operation).await?
         else {
             return Ok((None, None));
         };
@@ -1935,7 +1965,7 @@ async fn process_candidate(
                 fail_selected(&tx,client,&p,"release_changed",false,false,false,operation).await?;return Ok(false)
             }
         }
-        let Some(latest)=settle_local(&tx,client,&p,&release,timestamp, operation).await? else {return Ok(false)};
+        let Some((latest,replacement))=settle_local(&tx,client,&p,&release,timestamp, operation).await? else {return Ok(false)};
         if p.status=="pending" && matches!(p.origin,super::search::CandidateOrigin::Rss) {
             let items=pending::cohort(&tx,client,&target).await?;
             if pending::best(&tx,&items,timestamp, operation).await?.is_some_and(|winner|winner!=p.id){return Ok(false)}
@@ -1963,7 +1993,7 @@ async fn process_candidate(
             } else {
                 tx.execute("UPDATE rss_client_attempts SET state='prepared',identity_json=?,updated_at=? WHERE candidate_id=? AND ordinal=(SELECT active_attempt FROM rss_candidates WHERE id=?) AND state='selected'",params![identity.clone(),timestamp,p.id.to_string(),p.id.to_string()]).await?;
             }
-            tx.execute("UPDATE rss_candidates SET status='prepared',submission_identity_json=?,not_before=NULL,decision_reasons_json='[]',updated_at=? WHERE id=?",params![identity.clone(),now()?,p.id.to_string()]).await?;
+            tx.execute("UPDATE rss_candidates SET status='prepared',submission_identity_json=?,not_before=NULL,decision_reasons_json=CASE WHEN search_result_id IS NULL THEN '[]' ELSE decision_reasons_json END,updated_at=? WHERE id=?",params![identity.clone(),now()?,p.id.to_string()]).await?;
             return Ok(false)
         }
         if serde_json::to_string(current.identity.as_ref().ok_or_else(bad)?).map_err(|_|bad())?!=identity {
@@ -1976,13 +2006,14 @@ async fn process_candidate(
         for hash in prepared.identity().hashes(){tx.execute("INSERT INTO rss_hash_claims(client_id,hash,candidate_id)VALUES(?,?,?)",params![client_id.to_string(),hash.clone(),p.id.to_string()]).await?;}
         let parsed=latest.parsed.as_ref().ok_or_else(bad)?;
         let mut evidence=crate::custom_formats::release(&release,parsed,matches!(p.source.media_type,MediaDomain::Tv));
+        if let Some(m)=replacement { evidence.languages=Some(m.languages); }
         crate::custom_formats::populate_quality(&tx,&mut evidence,parsed.quality_name.as_deref(),matches!(p.source.media_type,MediaDomain::Tv)).await.map_err(|e|Error(StatusCode::INTERNAL_SERVER_ERROR,e.0))?;
         let evidence=serde_json::to_string(&evidence).map_err(|_|bad())?;
         if evidence.len()>16384{return Err(Error(StatusCode::CONFLICT,"invalid_release"))}
         if !matches!(p.source.selection_kind,SelectionKind::LegacyFixed) {
             tx.execute("UPDATE rss_client_attempts SET state='dispatching',error_code=NULL,updated_at=? WHERE candidate_id=? AND ordinal=(SELECT active_attempt FROM rss_candidates WHERE id=?) AND state='prepared'",params![timestamp,p.id.to_string(),p.id.to_string()]).await?;
         }
-        tx.execute("UPDATE rss_candidates SET status='submitting',private_payload=CASE WHEN selection_kind='legacy_fixed' THEN NULL ELSE private_payload END,comparison_facts_json=?,updated_at=? WHERE id=?",params![evidence,now()?,p.id.to_string()]).await?;Ok(true)
+        tx.execute("UPDATE rss_candidates SET status='submitting',decision_reasons_json='[]',private_payload=CASE WHEN selection_kind='legacy_fixed' THEN NULL ELSE private_payload END,comparison_facts_json=?,updated_at=? WHERE id=?",params![evidence,now()?,p.id.to_string()]).await?;Ok(true)
     }.await;
     if !finish(tx, outcome).await? {
         return Ok(());

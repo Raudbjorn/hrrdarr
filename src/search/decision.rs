@@ -33,6 +33,76 @@ fn id_agrees(actual: Option<i64>, supplied: Option<u32>) -> bool {
     supplied.is_none_or(|id| actual == Some(i64::from(id)))
 }
 
+pub(super) struct TvTitle {
+    exact: String,
+    alternate: Option<String>,
+    year: Option<i64>,
+}
+
+impl TvTitle {
+    pub(super) fn new(title: &str) -> Self {
+        let exact = parser::normalize(title);
+        let mut base = title.trim_end_matches([' ', ')', ']']);
+        let mut year = None;
+        if let Some((name, suffix)) = base.rsplit_once([' ', '(', '['])
+            && suffix.len() == 4
+            && let Ok(value @ 1900..=2099) = suffix.parse::<i64>()
+            && name.chars().any(char::is_alphanumeric)
+        {
+            base = name.trim_end();
+            year = Some(value);
+        }
+        let alternate = if base.contains('&') {
+            Some(parser::normalize(&base.replace('&', "and")))
+        } else {
+            year.map(|_| parser::normalize(base))
+        };
+        Self {
+            exact,
+            alternate,
+            year,
+        }
+    }
+
+    pub(super) fn matches(&self, library: &str, year: Option<i64>) -> bool {
+        let stored = Self::new(library);
+        if self.exact == stored.exact {
+            return true;
+        }
+        let release = self.alternate.as_deref().unwrap_or(&self.exact);
+        let name = stored.alternate.as_deref().unwrap_or(&stored.exact);
+        if release.is_empty() || self.year.is_some() && self.year != stored.year.or(year) {
+            return false;
+        }
+        release == name
+            || library.split_once(' ').is_some_and(|(first, _)| {
+                ["the", "a", "an"].iter().any(|article| {
+                    first.eq_ignore_ascii_case(article)
+                        && name.strip_prefix(article) == Some(release)
+                })
+            })
+    }
+}
+
+#[test]
+fn tv_release_titles_allow_omissions_but_not_conflicting_years() {
+    let matches = |name: &str, library: &str| {
+        let parsed = parser::parse(&format!("{name}.S01E01.1080p.WEB-DL"), true).unwrap();
+        TvTitle::new(&parsed.title).matches(library, Some(2020))
+    };
+    assert!(matches("Law.and.Order", "Law & Order"));
+    assert!(matches("Law.&.Order", "Law and Order"));
+    assert!(matches("Law.Order", "Law & Order"));
+    assert!(matches("River", "The River"));
+    assert!(matches("River", "River (2020)"));
+    assert!(matches("Law.and.Order", "The Law & Order (2020)"));
+    assert!(matches("River.2020", "River"));
+    assert!(!matches("River.2021", "River (2020)"));
+    assert!(!matches("River.2021", "River"));
+    assert!(!matches("Rapist", "Therapist"));
+    assert!(!matches("River", "River City"));
+}
+
 /// IDs from here on belong to one tracker and say nothing about the library.
 const TRACKER_CATEGORIES: u32 = 100_000;
 /// Whether the categories of a release allow it in this library. Trackers without separate sections
@@ -193,7 +263,8 @@ pub(crate) async fn evaluate_with_pending(
             Vec::new()
         };
         let mut scanned = 0;
-        let mut rows=c.query("SELECT s.id,s.title,s.tvdb_id,s.monitored,l.quality_profile_id,l.series_type,l.use_scene_numbering,s.original_language,s.tmdb_id FROM series s LEFT JOIN library_settings l ON l.series_id=s.id WHERE (?1 IS NULL OR s.imdb_id=?1) ORDER BY s.id LIMIT 10001",[imdb_id.as_deref()]).await?;
+        let release_title = tvdb_id.is_none().then(|| TvTitle::new(&parsed.title));
+        let mut rows=c.query("SELECT s.id,s.title,s.tvdb_id,s.monitored,l.quality_profile_id,l.series_type,l.use_scene_numbering,s.original_language,s.tmdb_id,s.year FROM series s LEFT JOIN library_settings l ON l.series_id=s.id WHERE (?1 IS NULL OR s.imdb_id=?1) ORDER BY s.id LIMIT 10001",[imdb_id.as_deref()]).await?;
         while let Some(r) = rows.next().await? {
             scanned += 1;
             if scanned > 10000 {
@@ -203,19 +274,17 @@ pub(crate) async fn evaluate_with_pending(
             // TVDB is the primary identity; extra TVmaze/TVRage/TMDB ids on the item never
             // block it. Without a TVDB id, a stored TMDB id matches on its own, and the
             // title (or a TV scene alias) remains a matching path, as in the reference.
-            if tvdb_id.is_some() {
-                if !id_agrees(r.get(2)?, *tvdb_id) {
-                    continue;
-                }
-            } else {
+            if let Some(title) = &release_title {
                 let series_tmdb: Option<i64> = r.get(8)?;
                 let tmdb_agrees = tmdb_id.is_some_and(|tmdb| series_tmdb == Some(i64::from(tmdb)));
                 if !tmdb_agrees
-                    && parser::normalize(&r.get::<String>(1)?) != parser::normalize(&parsed.title)
+                    && !title.matches(&r.get::<String>(1)?, r.get(9)?)
                     && !alias_series_ids.contains(&id)
                 {
                     continue;
                 }
+            } else if !id_agrees(r.get(2)?, *tvdb_id) {
+                continue;
             }
             let scene = r.get::<Option<i64>>(6)? == Some(1);
             let Some(series_type) = r.get::<Option<String>>(5)? else {
