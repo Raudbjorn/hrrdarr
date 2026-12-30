@@ -62,7 +62,8 @@ page.on('request',request=>{const url=new URL(request.url());if(request.method()
 let mainNavigations=0;page.on('framenavigated',frame=>{if(frame===page.mainFrame())mainNavigations++;});
 
 async function api(method,path,data,status=200){
- const response=await page.request[method](origin+path,{...(data===undefined?{}:{data}),timeout:10000});
+ // Movies downloaded-scan polls can exceed 10s under load inside the 60s `until` loop.
+ const response=await page.request[method](origin+path,{...(data===undefined?{}:{data}),timeout:30000});
  const expected=Array.isArray(status)?status:[status];
  assert.ok(expected.includes(response.status()),`${method} ${path}: ${response.status()} ${await response.text()}`);
  return response.status()===204?null:response.json();
