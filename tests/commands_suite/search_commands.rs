@@ -529,8 +529,16 @@ async fn scene_numbered_episode_searches_with_scene_coordinates() {
                 if q.get("t").is_some_and(|v| v == "caps") {
                     return r#"<caps><limits max="100" default="100"/><searching><search available="yes" supportedParams="q"/><tv-search available="yes" supportedParams="q,tvdbid,season,ep"/><movie-search available="yes" supportedParams="q,tmdbid"/></searching><categories><category id="5000"><subcat id="5030"/></category><category id="2000"><subcat id="2030"/></category></categories></caps>"#.into_response();
                 }
-                hits.lock().unwrap().push((uri.path().to_string(), q));
-                r#"<rss xmlns:torznab="http://torznab.com/schemas/2015/feed"><channel><item><title>Harbor.S02E03.1080p.WEB-DL</title><guid>scene-release</guid><pubDate>Mon, 01 Jan 2024 12:00:00 +0000</pubDate><link>magnet:?xt=urn:btih:cccccccccccccccccccccccccccccccccccccccc</link><torznab:attr name="category" value="5030"/><torznab:attr name="size" value="1073741824"/></item></channel></rss>"#.into_response()
+                hits.lock().unwrap().push((uri.path().to_string(), q.clone()));
+                // The peer answers with the coordinates it was asked for.
+                let title = if q.get("season").is_some_and(|s| s == "1")
+                    && q.get("ep").is_some_and(|e| e == "1")
+                {
+                    "Harbor.S01E01.1080p.WEB-DL"
+                } else {
+                    "Harbor.S02E03.1080p.WEB-DL"
+                };
+                format!(r#"<rss xmlns:torznab="http://torznab.com/schemas/2015/feed"><channel><item><title>{title}</title><guid>scene-release</guid><pubDate>Mon, 01 Jan 2024 12:00:00 +0000</pubDate><link>magnet:?xt=urn:btih:cccccccccccccccccccccccccccccccccccccccc</link><torznab:attr name="category" value="5030"/><torznab:attr name="size" value="1073741824"/></item></channel></rss>"#).into_response()
             }
         },
     )))
@@ -588,6 +596,11 @@ async fn scene_numbered_episode_searches_with_scene_coordinates() {
             "{queries:?}"
         );
     }
+    // The ordinary-numbered answer is accepted too: matching honors the same fallback.
+    let rows = offers(&base, &id).await;
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0]["decision"]["disposition"], "accept", "{rows:?}");
+    assert_eq!(rows[0]["decision"]["target"]["episode_ids"], json!([1]));
     // Anime searches with the scene absolute number.
     seen.lock().unwrap().clear();
     db.connect()

@@ -178,15 +178,18 @@ pub(crate) async fn evaluate_with_pending(
                 if scanned_episodes > 10000 {
                     return Err(SearchError("episode_match_limit"));
                 }
-                let season = if scene {
-                    e.get::<Option<i64>>(8)?
+                let (season, number) = if scene {
+                    let scene_season = e.get::<Option<i64>>(8)?;
+                    let scene_number = e.get::<Option<i64>>(9)?;
+                    // An episode without any scene mapping keeps its ordinary numbers,
+                    // mirroring the search fallback; a known mapping is never overridden.
+                    if scene_season.is_none() && scene_number.is_none() {
+                        (Some(e.get(1)?), Some(e.get(2)?))
+                    } else {
+                        (scene_season, scene_number)
+                    }
                 } else {
-                    Some(e.get(1)?)
-                };
-                let number = if scene {
-                    e.get::<Option<i64>>(9)?
-                } else {
-                    Some(e.get(2)?)
+                    (Some(e.get(1)?), Some(e.get(2)?))
                 };
                 let matches = match parsed.numbering.as_ref().unwrap() {
                     parser::Numbering::Episodes {
