@@ -613,7 +613,7 @@ async fn membership_page(
         }
         drop(rows);
         let selected = select("f.movie_id", ids);
-        for f in file_records(tx, app, selected, false).await? {
+        for f in file_records(tx, app, selected, true).await? {
             movies.insert(f["movieId"].as_i64().ok_or_else(unavailable)?, f);
         }
     }
@@ -811,7 +811,7 @@ async fn episode_records(
                 .collect::<BTreeSet<_>>();
             if !ids.is_empty() {
                 for f in
-                    file_records(&tx, app, select("f.id", ids.into_iter().collect()), false).await?
+                    file_records(&tx, app, select("f.id", ids.into_iter().collect()), true).await?
                 {
                     by_id.insert(f["id"].as_i64().ok_or_else(unavailable)?, f);
                 }
@@ -1017,6 +1017,9 @@ async fn custom_format_facts(
     let formats = crate::custom_formats::catalog(tx, app.domain)
         .await
         .map_err(|_| unavailable())?;
+    if formats.is_empty() {
+        return Ok(out);
+    }
     let mut owners: BTreeMap<i64, (Option<i64>, Option<i64>)> = BTreeMap::new();
     for record in records {
         let (owner, sql) = match record {
@@ -1108,7 +1111,18 @@ fn file_output(
         row["sceneName"] = json!(f.scene_name);
         row["indexerFlags"] = json!(f.indexer_flags.unwrap_or(0));
         row["mediaInfo"] = match &f.media_info {
-            Some(info) => camel_case(serde_json::to_value(info).map_err(|_| unavailable())?),
+            Some(info) => {
+                let mut media = camel_case(serde_json::to_value(info).map_err(|_| unavailable())?);
+                // Imported probes may have a stream format but no formatted codec label.
+                for (codec, format) in
+                    [("videoCodec", "videoFormat"), ("audioCodec", "audioFormat")]
+                {
+                    if media[codec].is_null() {
+                        media[codec] = media[format].clone();
+                    }
+                }
+                media
+            }
             None => Value::Null,
         };
         let (formats, score) = facts.get(&f.id).cloned().unwrap_or_default();

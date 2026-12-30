@@ -73,6 +73,16 @@ async fn check(tv: bool) -> Result<(), Error> {
     conn.execute_batch("UPDATE library_settings SET series_type='standard',season_folder=0 WHERE media_type='tv';
         UPDATE naming_settings SET rename_enabled=1,standard_episode_format='{Series Title} - S{season:00}E{episode:00}',series_folder_format='{Series Title}',multi_episode_style=4,revision=revision+1 WHERE domain='tv';
         UPDATE naming_settings SET rename_enabled=1,standard_movie_format='{Movie Title} ({Release Year})',movie_folder_format='{Movie Title} ({Release Year})',revision=revision+1 WHERE domain='movies';").await?;
+    conn.execute_batch(
+        r#"UPDATE file_metadata SET original_release_title='Example.REPACK',indexer_flags=4,
+            media_info_json='{"video_format":"HEVC","audio_format":"AAC"}',
+            release_type=CASE WHEN media_type='tv' THEN 2 END;
+        INSERT INTO custom_formats(id,media_type,name,include_when_renaming,specification_version,specifications_json)
+          SELECT id,media_type,'Repack',0,1,'[{"name":"Repack","required":false,"negate":false,"condition":{"kind":"release_title","pattern":"REPACK"}}]'
+          FROM quality_profiles WHERE id IN (31,32);
+        INSERT INTO quality_profile_format_scores VALUES(31,31,'tv',75),(32,32,'movies',90);"#,
+    )
+    .await?;
     let router = Router::new()
         .nest("/sonarr", v3::router(db.clone(), MediaDomain::Tv))
         .nest("/radarr", v3::router(db.clone(), MediaDomain::Movies));
@@ -287,6 +297,20 @@ async fn check(tv: bool) -> Result<(), Error> {
     }
     let file = response(&client, &url(&format!("{files}/3")), 200).await;
     assert_eq!(file[owner], 7);
+    assert_eq!(file["sceneName"], "Example.REPACK");
+    assert_eq!(file["mediaInfo"]["videoCodec"], "HEVC");
+    assert_eq!(file["mediaInfo"]["audioCodec"], "AAC");
+    assert_eq!(file["indexerFlags"], 4);
+    if tv {
+        assert_eq!(file["releaseType"], 2);
+    } else {
+        assert!(file.get("releaseType").is_none());
+    }
+    assert_eq!(
+        file["customFormats"],
+        json!([{"id":profile,"name":"Repack"}])
+    );
+    assert_eq!(file["customFormatScore"], if tv { 75 } else { 90 });
     assert_eq!(file["quality"]["quality"]["id"], 2);
     assert_eq!(
         file["languages"][0]["name"],
