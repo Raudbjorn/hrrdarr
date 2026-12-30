@@ -1,6 +1,6 @@
 //! Read-only movie credits. Rows are keyed to catalog metadata and written only by the metadata
 //! refresh/add transaction; there is no TV counterpart, so a TV id can never select a credit.
-//! Images are remote provider references; local cover mapping is intentionally absent.
+//! Image sources are remote provider references; headshots also have a local artwork route.
 use crate::{
     api::{ApiErrorEnvelope, ApiPage},
     db::Database,
@@ -138,6 +138,16 @@ async fn list(
     if limit == 0 || limit > MAX_LIMIT {
         return Err(bad("Limit must be 1 to 500"));
     }
+    page(db, q, limit, offset, usize::MAX).await
+}
+
+async fn page(
+    db: Arc<Database>,
+    q: CreditQuery,
+    limit: u16,
+    offset: u32,
+    mut budget: usize,
+) -> Result<Json<ApiPage<Credit>>> {
     if q.movie_id.is_some() && q.metadata_id.is_some() {
         return Err(bad("Choose at most one of movie_id and metadata_id"));
     }
@@ -194,7 +204,16 @@ async fn list(
             .await?;
         let mut items = Vec::new();
         while let Some(row) = rows.next().await? {
-            items.push(decode(&row)?);
+            let credit = decode(&row)?;
+            let bytes = credit.person_name.len() + credit.credit_tmdb_id.len()
+                + credit.department.as_ref().map_or(0, String::len)
+                + credit.job.as_ref().map_or(0, String::len)
+                + credit.character.as_ref().map_or(0, String::len)
+                + credit.images.iter().map(|image| image.cover_type.len() + image.url.len()).sum::<usize>();
+            budget = budget.checked_sub(bytes).ok_or(Error(
+                StatusCode::PAYLOAD_TOO_LARGE, "credits_too_large", "Credit list exceeds the response budget",
+            ))?;
+            items.push(credit);
         }
         Ok(Json(ApiPage {
             items,
@@ -235,6 +254,8 @@ pub(crate) async fn read_for_client(
     id: Option<i64>,
     movie_id: Option<i64>,
     metadata_id: Option<i64>,
+    limit: u16,
+    budget: usize,
 ) -> std::result::Result<Vec<Credit>, axum::response::Response> {
     if let Some(id) = id {
         return detail(State(db), Ok(Path(id)))
@@ -242,14 +263,17 @@ pub(crate) async fn read_for_client(
             .map(|Json(item)| vec![item])
             .map_err(axum::response::IntoResponse::into_response);
     }
-    let Json(page) = list(
-        State(db),
-        Ok(Query(CreditQuery {
+    let Json(page) = page(
+        db,
+        CreditQuery {
             movie_id,
             metadata_id,
-            limit: Some(MAX_LIMIT),
+            limit: None,
             offset: None,
-        })),
+        },
+        limit,
+        0,
+        budget,
     )
     .await
     .map_err(axum::response::IntoResponse::into_response)?;

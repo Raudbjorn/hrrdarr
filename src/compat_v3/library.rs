@@ -1758,7 +1758,7 @@ struct PassEntry {
     seasons: Option<Vec<PassSeason>>,
 }
 #[derive(serde::Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 struct PassSeason {
     season_number: i32,
     monitored: bool,
@@ -1766,7 +1766,7 @@ struct PassSeason {
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct PassOptions {
-    monitor: String,
+    monitor: Option<String>,
     #[serde(default)]
     ignore_episodes_with_files: bool,
     #[serde(default)]
@@ -1802,12 +1802,13 @@ async fn season_pass(
     use native::EpisodeMonitor as Mode;
     let preset = match pass.monitoring_options {
         None => None,
-        Some(options) => {
-            if options.ignore_episodes_with_files || options.ignore_episodes_without_files {
-                return Err(invalid());
-            }
-            episode_preset(&options.monitor)?
-        }
+        Some(options) => match options.monitor.as_deref() {
+            None | Some("unknown") => Some(Mode::Legacy {
+                with_files: !options.ignore_episodes_with_files,
+                without_files: !options.ignore_episodes_without_files,
+            }),
+            Some(name) => episode_preset(name)?,
+        },
     };
     let mut edits = Vec::new();
     for entry in pass.series {

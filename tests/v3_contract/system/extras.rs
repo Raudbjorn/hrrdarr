@@ -83,7 +83,28 @@ async fn movie_companions_are_read_only_and_scoped_to_the_movie_mount() -> Resul
         assert!((1..=i64::from(i32::MAX)).contains(&id) && ids.insert(id));
     }
     assert_eq!(client.delete(&endpoint).send().await?.status(), 405);
-    std::fs::write(folder.join("film.avi"), b"ambiguous")?;
-    response(&client, &endpoint, 409).await;
+    conn.execute("INSERT INTO metadata_files(path,media_type,implementation,owner_id,sha256,written_at) VALUES(?,'movies','kodi',999,lower(hex(zeroblob(32))),1)", [folder.join("movie.nfo").to_str().unwrap()]).await?;
+    std::fs::create_dir(folder.join("Subs"))?;
+    std::fs::write(folder.join("Subs/film.fr.srt"), b"fixture")?;
+    std::fs::write(folder.join("poster.jpg"), b"fixture")?;
+    let found = response(&client, &endpoint, 200).await;
+    for path in ["movie.nfo", "poster.jpg", "Subs/film.fr.srt"] {
+        assert!(
+            found
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|row| row["relativePath"] == path)
+        );
+    }
+    std::fs::remove_file(folder.join("film.mkv"))?;
+    let offline = response(&client, &endpoint, 200).await;
+    assert!(
+        offline
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["relativePath"] == "movie.nfo")
+    );
     Ok(())
 }

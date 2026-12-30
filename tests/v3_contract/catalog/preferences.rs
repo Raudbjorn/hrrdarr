@@ -55,7 +55,7 @@ pub(super) async fn tagging(
     write(client.put(&one), duplicate, 400).await;
     assert_eq!(response(client, &one, 200).await, saved);
     saved["name"] = json!("Changed");
-    let changed = write(client.put(&one), saved, if tv { 202 } else { 200 }).await;
+    let changed = write(client.put(&one), saved, 202).await;
     assert_eq!(changed["name"], "Changed");
     assert_eq!(response(client, &one, 200).await, changed);
     assert_eq!(client.delete(&one).send().await?.status(), 200);

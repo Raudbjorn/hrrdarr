@@ -110,6 +110,10 @@ async fn check(tv: bool) -> Result<(), Error> {
     assert_eq!(status["appName"], if tv { "Sonarr" } else { "Radarr" });
     assert_eq!(status["urlBase"], format!("/{name}"));
     assert_eq!(status["databaseType"], "sqLite");
+    for key in ["osVersion", "runtimeVersion", "branch", "mode", "buildTime"] {
+        assert!(status[key].is_string(), "{key}");
+    }
+    assert!(status["isDocker"].is_boolean());
     assert!(status["migrationVersion"].as_i64().unwrap() > 0);
     assert_eq!(status.get("sqliteVersion").is_some(), tv);
     assert!(status.get("apiKey").is_none() && status.get("appData").is_none());
@@ -161,18 +165,21 @@ async fn check(tv: bool) -> Result<(), Error> {
         })
         .collect::<std::collections::BTreeSet<_>>();
     let mut expected = super::manifest_operations(if tv { "TV" } else { "Movie" });
-    // Request managers edit titles by the ID in the body (#400). Upstream routes that form
-    // through an optional path ID, which its OpenAPI document only lists with the ID.
-    expected.insert(format!(
-        "PUT /api/v3/{}",
-        if tv { "series" } else { "movie" }
-    ));
+    // OpenAPI lists only the detail form of optional-ID updates.
+    let collections: Vec<_> = expected
+        .iter()
+        .filter(|op| op.starts_with("PUT "))
+        .filter_map(|op| op.strip_suffix("/{id}"))
+        .filter(|path| expected.contains(&path.replacen("PUT ", "GET ", 1)))
+        .map(str::to_owned)
+        .collect();
+    expected.extend(collections);
     let difference: Vec<_> = reported.symmetric_difference(&expected).collect();
     assert!(
         difference.is_empty(),
         "route drift for {name} {difference:?}"
     );
-    filters(&client, &api, &other_api, tv).await?;
+    filters(&client, &api, &other_api).await?;
     assert!(!routes.contains(if tv { "/radarr/" } else { "/sonarr/" }));
     assert_eq!(
         response(&client, &format!("{api}/system/routes/duplicate"), 200).await,
@@ -222,7 +229,14 @@ async fn check(tv: bool) -> Result<(), Error> {
             response(&client, &url("alttitle?movieMetadataId=82"), 200).await[0]["title"],
             "Catalog Alias"
         );
-        response(&client, &url("alttitle?movieId=7&movieMetadataId=82"), 400).await;
+        let all = response(&client, &url("alttitle"), 200).await;
+        assert_eq!(all.as_array().unwrap().len(), 2);
+        assert_eq!(all[0], aliases[0]);
+        assert!(all[0]["sourceType"].is_string());
+        assert_eq!(
+            response(&client, &url("alttitle?movieId=7&movieMetadataId=82"), 200).await[0],
+            all[1]
+        );
         // Refresh replaces rows. A retired ID must never resolve to a different title.
         conn.execute_batch("DELETE FROM movie_alternative_titles WHERE metadata_id=81; INSERT INTO movie_alternative_titles(metadata_id,title) VALUES(81,'New Film');").await?;
         response(&client, &alias, 404).await;
@@ -378,12 +392,7 @@ async fn check(tv: bool) -> Result<(), Error> {
     Ok(())
 }
 
-async fn filters(
-    client: &reqwest::Client,
-    api: &str,
-    foreign: &str,
-    tv: bool,
-) -> Result<(), Error> {
+async fn filters(client: &reqwest::Client, api: &str, foreign: &str) -> Result<(), Error> {
     let collection = format!("{api}/customfilter");
     let other = format!("{foreign}/customfilter");
     let input = json!({"type":"history","label":"Recent","filters":[{"key":"eventType","type":"equal","value":[2,3]},{"key":"other","value":{"nested":true}}]});
@@ -407,7 +416,11 @@ async fn filters(
     write(client.put(&one), mismatch, 400).await;
     assert_eq!(response(client, &one, 200).await, saved);
     saved["label"] = json!("Updated");
-    let changed = write(client.put(&one), saved, if tv { 202 } else { 200 }).await;
+    let changed = write(client.put(&one), saved, 202).await;
+    assert_eq!(
+        write(client.put(&collection), changed.clone(), 202).await,
+        changed
+    );
     assert_eq!(changed["label"], "Updated");
     assert_eq!(response(client, &one, 200).await, changed);
     assert_eq!(client.delete(&one).send().await?.status(), 200);

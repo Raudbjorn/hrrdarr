@@ -212,7 +212,7 @@ async function check(origin, operation, application) {
         timeout: 10000, maxRedirects: 0,
       });
       assert.equal(reply.status(), 200);
-      assert.equal(await reply.json(), true);
+      assert.deepEqual(await reply.json(), restarting ? { restarting: true } : { shuttingDown: true });
       await page.close();
       return;
     }

@@ -294,6 +294,22 @@ async fn check(tv: bool) -> Result<(), Error> {
         );
     } else {
         response(&client, &url("rename?seriesId=7"), 400).await;
+        conn.execute_batch(
+            "INSERT INTO movies(id,metadata_id,path) VALUES(88,82,'/films/Second');
+            INSERT INTO movie_files(id,movie_id,path) VALUES(89,88,'/films/Second/second.mkv');",
+        )
+        .await?;
+        let plans = response(&client, &url("rename?movieId=7&movieId=88"), 200).await;
+        assert_eq!(plans.as_array().unwrap().len(), 2);
+        assert!(
+            plans
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|row| row["movieFileId"] == 89)
+        );
+        conn.execute_batch("DELETE FROM movie_files WHERE id=89; DELETE FROM movies WHERE id=88;")
+            .await?;
     }
     let file = response(&client, &url(&format!("{files}/3")), 200).await;
     assert_eq!(file[owner], 7);
@@ -395,7 +411,10 @@ async fn check(tv: bool) -> Result<(), Error> {
             response(&client, &url("alttitle?movieMetadataId=82"), 200).await[0]["title"],
             "Catalog Alias"
         );
-        response(&client, &url("alttitle?movieId=7&movieMetadataId=82"), 400).await;
+        assert_eq!(
+            response(&client, &url("alttitle?movieId=7&movieMetadataId=82"), 200).await[0]["title"],
+            "Catalog Alias"
+        );
         // Refresh replaces rows. A retired ID must never resolve to a different title.
         conn.execute_batch("DELETE FROM movie_alternative_titles WHERE metadata_id=81; INSERT INTO movie_alternative_titles(metadata_id,title) VALUES(81,'New Film');").await?;
         response(&client, &alias, 404).await;
@@ -578,6 +597,21 @@ async fn check(tv: bool) -> Result<(), Error> {
     assert_eq!(response(&client, &detail, 200).await["monitored"], true);
     if tv {
         let pass = url("seasonpass");
+        write(client.post(&pass), json!({"series":[{"id":7,"seasons":[{"seasonNumber":1,"monitored":true,"statistics":{}}]}],"monitoringOptions":{"ignoreEpisodesWithFiles":true}}), 202).await;
+        assert_eq!(
+            response(&client, &url("episode/8"), 200).await["monitored"],
+            false
+        );
+        write(
+            client.post(&pass),
+            json!({"series":[{"id":7}],"monitoringOptions":{}}),
+            202,
+        )
+        .await;
+        assert_eq!(
+            response(&client, &url("episode/8"), 200).await["monitored"],
+            true
+        );
         // A missing second series must roll back the first series and its episodes.
         write(
             client.post(&pass),

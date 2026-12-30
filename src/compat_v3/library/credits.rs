@@ -20,15 +20,26 @@ pub(super) async fn read(
         (None, None)
     };
     query.finish()?;
-    let credits = crate::credits::read_for_client(app.db, id.map(i64::from), movie, metadata)
-        .await
-        .map_err(Failure::native)?;
+    let base = app.db.url_base.get().cloned().unwrap_or_default();
+    let credits = crate::credits::read_for_client(
+        app.db,
+        id.map(i64::from),
+        movie.filter(|_| metadata.is_none()),
+        metadata,
+        MAX_ITEMS as u16,
+        MAX_BYTES,
+    )
+    .await
+    .map_err(Failure::native)?;
     let mut out = Output::default();
     for credit in credits {
         let images = credit
             .images
             .into_iter()
-            .map(|image| json!({"coverType":image.cover_type,"remoteUrl":image.url}))
+            .map(|image| {
+                let url = credit.headshot.as_ref().map(|path| format!("{base}{path}"));
+                json!({"coverType":image.cover_type,"remoteUrl":image.url,"url":url})
+            })
             .collect::<Vec<_>>();
         out.push(json!({
             "id":wire_id(credit.id)?,"movieMetadataId":wire_id(credit.metadata_id)?,
