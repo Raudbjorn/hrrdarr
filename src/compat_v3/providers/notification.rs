@@ -49,17 +49,34 @@ pub(super) fn draft(
     }
     let mut settings = old.map(|n| n.settings.clone()).unwrap_or_default();
     let mut secrets = BTreeMap::new();
+    let mut submitted = std::collections::BTreeSet::new();
     for f in input.fields {
+        let name = match (schema.implementation, f.name.as_str()) {
+            ("discord" | "slack", "webHookUrl") => "webhookUrl",
+            ("discord", "avatar") => "avatarUrl",
+            (_, name) => name,
+        };
         let field = schema
             .fields
             .iter()
-            .find(|e| camel(e.name) == f.name)
+            .find(|e| camel(e.name) == name)
             .ok_or_else(invalid)?;
+        if !submitted.insert(field.name) {
+            return Err(invalid());
+        }
+        if f.value.is_null() && notification_control(schema.implementation, field.name).is_some() {
+            continue;
+        }
         if field.secret {
             secrets.insert(field.name.to_owned(), secret(f.value)?);
             continue;
         }
         let value = match field.name {
+            "to" | "cc" | "bcc" if schema.implementation == "email" && f.value.is_array() => {
+                let addresses: Vec<String> =
+                    serde_json::from_value(f.value).map_err(Failure::value)?;
+                SettingValue::Text(addresses.join(", "))
+            }
             "method" if schema.implementation == "webhook" => SettingValue::Text(
                 match f.value.as_i64() {
                     Some(1) => "POST",

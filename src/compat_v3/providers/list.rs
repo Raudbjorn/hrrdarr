@@ -156,7 +156,12 @@ pub(super) async fn draft(
         if definition.secret {
             if matches!(
                 schema.implementation,
-                "plex_rss" | "couchpotato" | "tmdb_tv_account" | "tmdb_movie_user"
+                "plex_rss"
+                    | "couchpotato"
+                    | "tmdb_tv_account"
+                    | "tmdb_movie_user"
+                    | "sonarr"
+                    | "radarr"
             ) && field.value.is_null()
                 && old.is_some()
             {
@@ -173,7 +178,10 @@ pub(super) async fn draft(
             continue;
         }
         let v: Setting = serde_json::from_value(field.value).map_err(Failure::value)?;
-        if old.is_some() && settings.get(definition.name) != Some(&v) {
+        if old.is_some()
+            && definition.name != "sync_season_monitoring"
+            && settings.get(definition.name) != Some(&v)
+        {
             return Err(Failure::conflict(
                 "This setting is tied to the stored credentials and cannot be changed here; edit the list in hrrdarr",
             ));
