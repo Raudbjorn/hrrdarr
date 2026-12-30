@@ -264,8 +264,7 @@ async fn trakt_recommended_periods_and_box_office_use_their_endpoints_in_both_do
 async fn trakt_chart_and_tv_user_list_filters_become_trakt_query_parameters() {
     let h = Harness::new().await;
     // Movies: all four filters, genres and certifications sent lowercase; the second page keeps them.
-    let query =
-        "years=2015-2020&ratings=70-100&genres=action%2Cscience-fiction&certifications=pg-13%2Cr";
+    let query = "years=2015-2020&ratings=70-100&genres=action%2Cscience-fiction&certifications=pg-13%2Cr&languages=en%2Cfr&countries=us";
     let first = format!("/movies/popular?page=1&limit=100&{query}");
     let second = format!("/movies/popular?page=2&limit=100&{query}");
     h.feed
@@ -278,14 +277,15 @@ async fn trakt_chart_and_tv_user_list_filters_become_trakt_query_parameters() {
         &h,
         "movies",
         json!({"limit": 200, "years": "2015-2020", "rating": "70-100",
-            "genres": "Action,science-fiction", "certifications": "PG-13,r"}),
+            "genres": "Action,science-fiction", "certifications": "PG-13,r",
+            "additional_parameters": "languages=en,fr&countries=us"}),
     );
     h.feed.clear();
     assert_eq!(count_of(&h, &filtered).await, 120);
     assert_eq!(targets(&h), [first, second]);
 
     // TV charts take years, rating and genres.
-    let route = "/shows/trending?page=1&limit=100&years=2010&genres=drama";
+    let route = "/shows/trending?page=1&limit=100&years=2010&genres=drama&networks=BBC+One";
     h.feed
         .json(route, json!([{"watchers": 3, "show": trakt_show(1)}]));
     h.feed.clear();
@@ -295,7 +295,7 @@ async fn trakt_chart_and_tv_user_list_filters_become_trakt_query_parameters() {
             &trakt(
                 &h,
                 "tv",
-                json!({"list_type": "trending", "years": "2010", "genres": "drama"})
+                json!({"list_type": "trending", "years": "2010", "genres": "drama", "additional_parameters": "networks=BBC One"})
             )
         )
         .await,
@@ -326,7 +326,7 @@ async fn trakt_chart_and_tv_user_list_filters_become_trakt_query_parameters() {
     for (settings, route) in [
         (
             json!({"list_type": "user_list", "username": "jane", "list_slug": "picks", "years": "2001-2003"}),
-            "/users/jane/lists/picks/items/shows?page=1&limit=100&years=2001-2003",
+            "/users/jane/lists/picks/items/show,season,episode?page=1&limit=100&years=2001-2003",
         ),
         (
             json!({"list_type": "user_watchlist", "username": "jane", "rating": "50-100"}),
@@ -391,8 +391,28 @@ async fn trakt_option_combinations_and_filter_formats_are_validated_on_save() {
         ),
         (
             "tv",
-            json!({"list_type": "smart_list", "smart_list_id": "x", "genres": "drama"}),
+            json!({"list_type": "smart_list", "smart_list_id": "x", "years": "2020"}),
             "Years, rating and genres apply",
+        ),
+        (
+            "tv",
+            json!({"additional_parameters":"page=2"}),
+            "Additional",
+        ),
+        (
+            "tv",
+            json!({"additional_parameters":"access_token=secret"}),
+            "Additional",
+        ),
+        (
+            "tv",
+            json!({"additional_parameters":"languages=en&languages=de"}),
+            "Additional",
+        ),
+        (
+            "tv",
+            json!({"additional_parameters":"countries=us#fragment"}),
+            "Additional",
         ),
         ("tv", json!({"years": "2020-2015"}), "Years must be"),
         ("tv", json!({"years": "20"}), "Years must be"),
@@ -606,15 +626,25 @@ async fn trakt_user_watched_collection_and_sorted_watchlists_in_both_domains() {
         .await,
         1
     );
-    // Missing usernames never reach the wire.
-    h.feed.clear();
-    for list_type in ["user_watched", "user_collection"] {
-        assert_eq!(
-            error_of(&h, &trakt(&h, "movies", json!({"list_type": list_type}))).await,
-            "invalid_settings"
-        );
+    for (media, kind, key) in [("tv", "shows", "show"), ("movies", "movies", "movie")] {
+        for route in ["watched", "collection", "watchlist"] {
+            h.feed.clear();
+            let target = format!("/users/me/{route}/{kind}?page=1&limit=100");
+            let item = if media == "tv" {
+                trakt_show(1)
+            } else {
+                trakt_movie(1)
+            };
+            h.feed.json(&target, json!([{(key): item}]));
+            let draft = trakt(&h, media, json!({"list_type": format!("user_{route}")}));
+            assert_eq!(count_of(&h, &draft).await, 1);
+            assert_eq!(targets(&h), [target]);
+            assert_eq!(
+                h.feed.requests()[0].header("authorization"),
+                Some(format!("Bearer {TRAKT_TOKEN}").as_str())
+            );
+        }
     }
-    assert!(h.feed.requests().is_empty());
 }
 
 #[tokio::test]
@@ -703,6 +733,31 @@ async fn trakt_tv_watched_progress_counts_regular_season_episodes_against_aired_
 }
 
 #[tokio::test]
+async fn trakt_named_lists_page_past_distinct_episodes_of_one_show() {
+    let h = Harness::new().await;
+    let draft = trakt(
+        &h,
+        "tv",
+        json!({"list_type":"user_list","list_slug":"picks","limit":2}),
+    );
+    let path = "/users/me/lists/picks/items/show,season,episode";
+    let episode =
+        |id| json!({"type":"episode","show":trakt_show(1),"episode":{"ids":{"trakt":id}}});
+    for page in 1..=2 {
+        h.feed.json(
+            &format!("{path}?page={page}&limit=2"),
+            json!([episode(page * 2), episode(page * 2 + 1)]),
+        );
+    }
+    let last = format!("{path}?page=3&limit=2");
+    h.feed
+        .json(&last, json!([{"type":"season","show":trakt_show(2)}]));
+    assert_eq!(count_of(&h, &draft).await, 2);
+    h.feed.json(&last, json!([episode(4), episode(5)]));
+    assert_eq!(error_of(&h, &draft).await, "invalid_response");
+}
+
+#[tokio::test]
 async fn trakt_full_pages_that_repeat_seen_titles_fail_instead_of_inflating_or_truncating() {
     let h = Harness::new().await;
     let page = Value::Array((1..=100).map(trakt_show).collect());
@@ -710,7 +765,7 @@ async fn trakt_full_pages_that_repeat_seen_titles_fail_instead_of_inflating_or_t
         (json!({"limit": 300}), "/shows/popular"),
         (
             json!({"list_type": "user_list", "username": "jane", "list_slug": "big", "limit": 300}),
-            "/users/jane/lists/big/items/shows",
+            "/users/jane/lists/big/items/show,season,episode",
         ),
         (
             json!({"list_type": "user_watched", "username": "jane", "limit": 300}),
@@ -796,12 +851,13 @@ async fn a_named_tv_list_keeps_its_slug_years_and_identity_checks_after_a_token_
     for i in 1..=2 {
         h.meta.show(1000 + i, &format!("Show {i}"), Some(2000 + i));
     }
-    let route =
-        "/users/Jane%20Doe/lists/my%20list%2Bx/items/shows?page=1&limit=100&years=2001-2002";
+    let route = "/users/Jane%20Doe/lists/my%20list%2Bx/items/show,season,episode?page=1&limit=100&years=2001-2002";
     h.feed.json(
         route,
-        json!([{"type": "show", "show": trakt_show(1)}, {"type": "movie", "movie": trakt_movie(3)},
-               {"type": "show", "show": trakt_show(2)}, {"type": "episode", "episode": {"season": 1}}]),
+        json!([{"type": "season", "show": trakt_show(1), "season": {"ids": trakt_ids(7)}},
+               {"type": "movie", "movie": trakt_movie(3)},
+               {"type": "episode", "show": trakt_show(2), "episode": {"ids": trakt_ids(8)}},
+               {"type": "show", "show": trakt_show(1)}, {"type": "episode", "episode": {"season": 1}}]),
     );
     let mut input = h.input(
         "Named",
