@@ -1,5 +1,5 @@
-//! Folder preview and path-only reprocessing. These do not create native
-//! journal entries or authorize transfers. A preview ID never selects a file.
+//! Folder preview and selected-file import. A preview reprocesses paths and does
+//! not transfer them. `import_files` copies or moves files the client already matched.
 use super::*;
 use crate::filesystem as fs;
 use std::path::Path;
@@ -92,6 +92,103 @@ pub(super) async fn reprocess(
         }
     }
     preview(&app, folders, false, Some(requested), corrections).await
+}
+
+/// Copy or move files the client already matched. A folder scan remains the path with no target.
+pub(super) async fn import_files(app: &Application, files: &[Value], copy: bool) -> Result<usize> {
+    if files.is_empty() {
+        return Err(invalid());
+    }
+    let c = app.db.connect().await.map_err(|_| unavailable())?;
+    let mode = if copy {
+        crate::import::Mode::Copy
+    } else {
+        crate::import::Mode::Move
+    };
+    for file in files {
+        let source = file
+            .get("path")
+            .and_then(Value::as_str)
+            .ok_or_else(invalid)?
+            .to_owned();
+        let target = if app.is_tv() {
+            let id = file
+                .get("episodeIds")
+                .and_then(Value::as_array)
+                .and_then(|ids| ids.first())
+                .and_then(Value::as_i64)
+                .or_else(|| file.pointer("/episodes/0/id").and_then(Value::as_i64))
+                .ok_or_else(|| refuse_target("episodeIds"))?;
+            crate::db::MediaTarget::Episode(id)
+        } else {
+            let id = file
+                .get("movieId")
+                .and_then(Value::as_i64)
+                .or_else(|| file.pointer("/movie/id").and_then(Value::as_i64))
+                .ok_or_else(|| refuse_target("movieId"))?;
+            crate::db::MediaTarget::Movie(id)
+        };
+        let folder: String = match &target {
+            crate::db::MediaTarget::Episode(id) => c
+                .query(
+                    "SELECT s.path FROM episodes e JOIN series s ON s.id=e.series_id WHERE e.id=?",
+                    [*id],
+                )
+                .await
+                .map_err(|_| unavailable())?
+                .next()
+                .await
+                .map_err(|_| unavailable())?
+                .ok_or_else(missing)?
+                .get(0)
+                .map_err(|_| unavailable())?,
+            crate::db::MediaTarget::Movie(id) => c
+                .query("SELECT path FROM movies WHERE id=?", [*id])
+                .await
+                .map_err(|_| unavailable())?
+                .next()
+                .await
+                .map_err(|_| unavailable())?
+                .ok_or_else(missing)?
+                .get(0)
+                .map_err(|_| unavailable())?,
+        };
+        let name = Path::new(&source)
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or_else(invalid)?;
+        let destination = Path::new(&folder)
+            .join(name)
+            .to_str()
+            .ok_or_else(invalid)?
+            .to_owned();
+        let operation = crate::import::preview(
+            app.db.clone(),
+            crate::import::ImportInput::Typed(crate::import::ManualImportRequest {
+                quality_id: file.pointer("/quality/id").and_then(Value::as_i64),
+                languages: None,
+                target,
+                source,
+                mode,
+                destination,
+            }),
+        )
+        .await
+        .map_err(Failure::native)?;
+        crate::import::execute(app.db.clone(), &operation.id.to_string())
+            .await
+            .map_err(Failure::native)?;
+    }
+    Ok(files.len())
+}
+
+fn refuse_target(property: &str) -> Failure {
+    Failure::because(
+        StatusCode::BAD_REQUEST,
+        "invalid_field",
+        "Name the episode or movie this file belongs to",
+        Some(property),
+    )
 }
 
 fn too_many() -> Failure {

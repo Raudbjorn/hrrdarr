@@ -185,6 +185,36 @@ async fn admit(
             files = Some(required_ids(fields, "files")?);
         }
         Action::Scan => {
+            if body.get("name").and_then(Value::as_str) == Some("ManualImport")
+                && fields.get("files").and_then(Value::as_array).is_some()
+            {
+                let Value::Array(files) = fields.remove("files").unwrap_or(Value::Null) else {
+                    return Err(invalid());
+                };
+                let copy = matches!(fields.remove("importMode"), Some(Value::String(mode)) if mode.eq_ignore_ascii_case("copy"));
+                fields.remove("folder");
+                fields.remove("path");
+                if !fields.is_empty() {
+                    return Err(Failure::unknown("field", fields.keys()));
+                }
+                let imported = super::super::manual::import_files(app, &files, copy).await?;
+                let c = commands::connection(&app.db).await.map_err(failure)?;
+                let tx = c
+                    .transaction_with_behavior(TransactionBehavior::Immediate)
+                    .await?;
+                let response = save(
+                    &tx,
+                    app,
+                    body,
+                    Admission {
+                        message: Some(format!("Imported {imported} files")),
+                        ..Admission::default()
+                    },
+                )
+                .await?;
+                tx.commit().await?;
+                return Ok(response);
+            }
             if fields.get("path").is_none() {
                 if let Some(folder) = fields.remove("folder") {
                     fields.insert("path".into(), folder);

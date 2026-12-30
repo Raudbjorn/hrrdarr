@@ -13,6 +13,7 @@ async fn manual_preview_reprocesses_only_the_selected_paths_without_transferring
     INSERT INTO movie_metadata(id,tmdb_id,title,year) VALUES(7,101,'Harbor',1982),(8,102,'Harbor',2011);
     INSERT INTO movies(id,metadata_id,path) VALUES(1,7,'/movies/Harbor'),(2,8,'/movies/Harbor2');
     ").await?;
+    let movies_db = db.clone();
     let router = Router::new()
         .nest("/sonarr", v3::router(db.clone(), MediaDomain::Tv))
         .nest("/radarr", v3::router(db, MediaDomain::Movies));
@@ -140,6 +141,28 @@ async fn manual_preview_reprocesses_only_the_selected_paths_without_transferring
     assert!(started.get("stateChangeTime").is_some());
     write(http.post(&command), json!({"name":"RescanSeries"}), 400).await;
     let movie_command = command.replace("sonarr", "radarr");
+    let library = dir.0.join("library");
+    std::fs::create_dir(&library)?;
+    let library = library.to_str().unwrap().to_owned();
+    movies_db
+        .connect()
+        .await?
+        .execute("UPDATE movies SET path=? WHERE id=1", [library.as_str()])
+        .await?;
+    let source = dir.0.join("incoming.mkv");
+    std::fs::write(&source, b"selected-import")?;
+    let imported = write(
+        http.post(&movie_command),
+        json!({"name":"ManualImport","importMode":"copy","files":[{"path":source,"movieId":1}]}),
+        201,
+    )
+    .await;
+    assert_eq!(imported["message"], "Imported 1 files");
+    assert_eq!(
+        std::fs::read(std::path::Path::new(&library).join("incoming.mkv"))?,
+        b"selected-import"
+    );
+    assert_eq!(std::fs::read(&source)?, b"selected-import");
     write(
         http.post(&movie_command),
         json!({"name":"RescanMovie","sendUpdatesToClient":true}),
