@@ -1,7 +1,7 @@
 //! AniList (TV only): a user's anime lists through the public GraphQL endpoint.
 //!
 //! `POST https://graphql.anilist.co` with a `MediaListCollection(userName, type: ANIME, ...)` query;
-//! no authentication (public profiles only). `status` selects one list status, `all`, or `multiple`
+//! optional bearer authentication for private lists. `status` selects `all`, one status or `multiple`
 //! (every `import_*` status ticked, sent as `status_in`). Entries are additionally filtered by the
 //! show's airing status (`airing_*`): as in the reference, only ticked statuses are imported, so an
 //! entry without an airing status is skipped. Lists saved before the airing filters existed carry
@@ -51,7 +51,7 @@ pub fn implementation() -> Implementation {
     Implementation {
         name: "anilist",
         label: "AniList",
-        description: "An AniList user's anime lists filtered by list and airing status, read without authentication. AniList ids are not mapped to TVDB ids, so items are resolved by exact title; ambiguous titles stay unresolved.",
+        description: "An AniList user's anime lists filtered by list and airing status. AniList ids are not mapped to TVDB ids, so items are resolved by exact title; ambiguous titles stay unresolved.",
         domains: &[MediaDomain::Tv],
         default_interval_minutes: 720,
         min_interval_minutes: 720,
@@ -65,10 +65,18 @@ fn fields() -> Vec<Field> {
             "username",
             "Username",
             FieldKind::Text,
-            "The AniList user name (the profile must be public).",
+            "The AniList user name.",
         )
         .required()
         .max_length(64),
+        field(
+            "access_token",
+            "Access token",
+            FieldKind::Text,
+            "For private lists, paste this user's AniList OAuth access token without the Bearer prefix. Leave blank for public lists.",
+        )
+        .max_length(8192)
+        .secret(),
         field(
             "status",
             "Status",
@@ -329,7 +337,9 @@ pub async fn fetch(transport: &Transport, list: &ListRuntime) -> Fetched {
         return Err(FetchError::InvalidSettings);
     }
     let body = request_body(username, statuses.as_deref());
-    let document = post_json(transport, ORIGIN.to_owned(), &[], body).await?;
+    let bearer = list.secret("access_token").map(|t| format!("Bearer {t}"));
+    let auth = bearer.as_deref().map(|value| ("authorization", value));
+    let document = post_json(transport, ORIGIN.to_owned(), auth.as_slice(), body).await?;
     finish(
         list.media,
         parse(&document, statuses.as_deref(), airing.as_ref())?,

@@ -146,12 +146,12 @@ fn cases(h: &Harness) -> Vec<Case> {
             imp: "anilist",
             media: "tv",
             settings: json!({"username": "alice"}),
-            secrets: json!({}),
+            secrets: json!({"access_token": "SECRET-anilist-access"}),
             route: "/".into(),
             // An airing status is required since #121 (entries without one are skipped).
             ok_body: json!({"data":{"MediaListCollection":{"lists":[{"entries":[{"media":{"title":{"romaji":"X","english":null},"status":"FINISHED"}}]}]}}}),
-            headers: vec![],
-            secret_values: vec![],
+            headers: vec![("authorization", "Bearer SECRET-anilist-access")],
+            secret_values: vec!["SECRET-anilist-access"],
         },
         Case {
             imp: "simkl",
@@ -267,7 +267,12 @@ async fn schema_declares_domains_secrets_defaults_and_intervals() {
     }
     // Changed with the account grants (#121): a Plex token and a Simkl access token are
     // alternatives to signing in, which needs a saved list first, so they are secret but optional.
-    for (imp, name) in [("plex", "token"), ("simkl", "access_token")] {
+    // AniList also allows token-free access to public profiles.
+    for (imp, name) in [
+        ("plex", "token"),
+        ("simkl", "access_token"),
+        ("anilist", "access_token"),
+    ] {
         let f = field(get(imp), name);
         assert_eq!(
             (f["secret"].clone(), f["required"].clone()),
@@ -275,14 +280,6 @@ async fn schema_declares_domains_secrets_defaults_and_intervals() {
             "{imp}.{name}"
         );
     }
-    assert!(
-        get("anilist")["fields"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|f| f["secret"] == false),
-        "anilist has no secret"
-    );
     assert_eq!(field(get("mal"), "status")["default"], "watching");
     assert_eq!(
         field(get("mal"), "status")["options"],
