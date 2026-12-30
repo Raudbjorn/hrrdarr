@@ -278,6 +278,9 @@ impl Output {
         if let Some(map) = v.as_object_mut() {
             map.retain(|_, value| !value.is_null());
         }
+        self.push_prepared(v, max_items)
+    }
+    fn push_prepared(&mut self, v: Value, max_items: usize) -> Result<()> {
         self.bytes += serde_json::to_vec(&v).map_err(|_| unavailable())?.len() + 1;
         if self.bytes + 2 > MAX_BYTES || self.items.len() >= max_items {
             return Err(too_large());
@@ -733,11 +736,15 @@ pub(super) async fn episode(
 ) -> Result {
     let id = detail(path)?;
     let mut q = Selectors::new(raw)?;
-    let mut includes = episodes::Includes::default();
+    let mut includes = episodes::Includes {
+        include_series: q.boolean("includeSeries")? || id.is_some(),
+        ..Default::default()
+    };
     let (filter, values) = if let Some(id) = id {
+        includes.include_images = true;
+        includes.include_episode_file = true;
         select("e.id", vec![id.into()])
     } else {
-        includes.include_series = q.boolean("includeSeries")?;
         includes.include_images = q.boolean("includeImages")?;
         includes.include_episode_file = q.boolean("includeEpisodeFile")?;
         if let Some(series) = q.single("seriesId")? {
@@ -766,9 +773,12 @@ pub(super) async fn episode(
 async fn episode_records(
     app: &Application,
     (filter, values): (String, Vec<Sql>),
-    includes: episodes::Includes,
+    mut includes: episodes::Includes,
     id: Option<i32>,
 ) -> Result {
+    // Use the full V3 resources instead of fetching the smaller native projections too.
+    let include_series = std::mem::take(&mut includes.include_series);
+    let include_file = std::mem::take(&mut includes.include_episode_file);
     let c = app.db.connect().await?;
     let tx = c.transaction().await?;
     let mut output = Output::default();
@@ -794,7 +804,7 @@ async fn episode_records(
         };
         let count = episodes.len();
         let mut by_id = BTreeMap::new();
-        if includes.include_episode_file {
+        if include_file {
             let ids = episodes
                 .iter()
                 .filter_map(|e| e.episode_file_id)
@@ -807,7 +817,36 @@ async fn episode_records(
                 }
             }
         }
-        episode_output(episodes, by_id, &mut output)?;
+        let mut series = BTreeMap::new();
+        if include_series && !episodes.is_empty() {
+            let ids = episodes
+                .iter()
+                .map(|e| e.series_id)
+                .collect::<BTreeSet<_>>();
+            let filter = select("r.id", ids.into_iter().collect());
+            let mut parents = Output::default();
+            let mut parent_pages = Pages::new();
+            while membership_page(
+                &tx,
+                app,
+                &filter,
+                MembershipOptions::default(),
+                &mut parent_pages,
+                &mut parents,
+            )
+            .await?
+            {}
+            for parent in parents.items {
+                series.insert(parent["id"].as_i64().ok_or_else(unavailable)?, parent);
+            }
+        }
+        episode_output(
+            episodes,
+            by_id,
+            include_series.then_some(series),
+            id.is_some(),
+            &mut output,
+        )?;
         if !pages.advance(count) {
             break;
         }
@@ -818,6 +857,8 @@ async fn episode_records(
 fn episode_output(
     episodes: Vec<episodes::Episode>,
     by_id: BTreeMap<i64, Value>,
+    series: Option<BTreeMap<i64, Value>>,
+    detail: bool,
     output: &mut Output,
 ) -> Result<()> {
     for e in episodes {
@@ -829,10 +870,20 @@ fn episode_output(
             "runtime":e.runtime,"finaleType":e.finale_type,"overview":e.overview,"absoluteEpisodeNumber":e.absolute_episode_number,
             "sceneAbsoluteEpisodeNumber":e.scene_absolute_episode_number,"sceneEpisodeNumber":e.scene_episode_number,
             "sceneSeasonNumber":e.scene_season_number,"unverifiedSceneNumbering":e.unverified_scene_numbering,"images":e.images});
-        if let Some(series) = e.series {
-            row["series"] = json!({"id":series_id,"title":series.title,"path":series.path,"monitored":series.monitored,"tvdbId":series.tvdb_id.map(wire_id).transpose()?,"year":series.year});
+        if let Some(parents) = &series {
+            row["series"] = parents.get(&e.series_id).ok_or_else(unavailable)?.clone();
         }
-        output.push(row)?;
+        if detail {
+            if row["images"].is_null() {
+                row["images"] = json!([]);
+            }
+            row.as_object_mut()
+                .ok_or_else(unavailable)?
+                .retain(|key, value| key == "episodeFile" || !value.is_null());
+            output.push_prepared(row, MAX_ITEMS)?;
+        } else {
+            output.push(row)?;
+        }
     }
     Ok(())
 }
@@ -1797,7 +1848,7 @@ async fn monitor(
         .await
         .map_err(Failure::native)?;
     let mut output = Output::default();
-    episode_output(rows, BTreeMap::new(), &mut output)?;
+    episode_output(rows, BTreeMap::new(), None, false, &mut output)?;
     output.finish(id)
 }
 
