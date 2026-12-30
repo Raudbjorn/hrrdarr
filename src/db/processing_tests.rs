@@ -324,7 +324,9 @@ async fn processing_schema25_upgrade_rollback_retirement_and_retry_fences() -> R
     );
     c.execute("UPDATE download_processing SET status='importing',error_code='interrupted' WHERE candidate_id=?",[tv.clone()]).await?;
     for (domain, id, op) in [("tv", &tv, &tvop), ("movies", &movie, &movieop)] {
+        c.execute("INSERT INTO download_refresh_schedules(provider_id,media_type,provider_revision,enabled,interval_seconds,next_run_at,intent,requested_enabled) VALUES(?,?,2,1,60,unixepoch()+60,'explicit',1) ON CONFLICT(provider_id,media_type) DO UPDATE SET enabled=1,provider_revision=2,next_run_at=unixepoch()+60", params![client.clone(),domain]).await?;
         let tx = c.transaction().await?;
+        let before = scalar(&tx, "SELECT unixepoch()").await?;
         if domain == "tv" {
             tx.execute_batch("INSERT INTO episode_files(id,series_id,path) VALUES(2,1,'/tv/new.mkv');UPDATE episodes SET episode_file_id=2 WHERE id=1;").await?;
         } else {
@@ -341,6 +343,14 @@ async fn processing_schema25_upgrade_rollback_retirement_and_retry_fences() -> R
         )
         .await?;
         tx.commit().await?;
+        let due = scalar(
+            &c,
+            &format!(
+                "SELECT next_run_at FROM download_refresh_schedules WHERE media_type='{domain}'"
+            ),
+        )
+        .await?;
+        assert!((before + 5..=scalar(&c, "SELECT unixepoch()").await? + 5).contains(&due));
         assert!(
             c.execute(
                 "UPDATE import_journal SET phase='complete' WHERE operation_id=?",

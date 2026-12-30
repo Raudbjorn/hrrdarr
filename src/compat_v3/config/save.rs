@@ -448,11 +448,15 @@ async fn apply(c: &Connection, app: &Application, section: Section, v: &mut Fiel
                 .as_i64()
                 .filter(|n| (0..=1440).contains(n))
                 .ok_or_else(invalid)?;
-            // Clients send back every value they read. Only a new one is a choice.
-            if super::rss_minutes(c, app).await? == Some(minutes) {
+            let seconds = if minutes == 0 {
+                0
+            } else {
+                (minutes * 60).max(i64::from(crate::commands::rss::MIN_INTERVAL_SECONDS))
+            };
+            // Compare the effective cadence so repeated short intervals are idempotent.
+            if super::rss_minutes(c, app).await? == Some(seconds / 60) {
                 return Ok(());
             }
-            let seconds = minutes * 60;
             let t = crate::commands::now().map_err(|_| unavailable())?;
             let changed=c.execute("UPDATE rss_schedules SET enabled=CASE WHEN ?1=0 THEN 0 ELSE enabled END,error_code=CASE WHEN ?1=0 AND error_code='provider_changed' THEN NULL ELSE error_code END,interval_seconds=CASE WHEN ?1=0 THEN interval_seconds ELSE ?1 END,next_run_at=CASE WHEN ?1=0 OR interval_seconds=?1 THEN next_run_at ELSE ?2+?1 END,revision=revision+1 WHERE media_type=?3 AND (enabled=1 OR error_code='provider_changed')",params![seconds,t,app.media()]).await?;
             if changed == 0 && minutes > 0 {

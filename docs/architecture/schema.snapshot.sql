@@ -5186,6 +5186,19 @@ BEGIN
         AND revision=(SELECT revision FROM schedule_bindings WHERE kind='recycle' AND command_id=NEW.id);
     DELETE FROM schedule_bindings WHERE kind='recycle' AND command_id=NEW.id;
 END;
+CREATE TRIGGER refresh_after_grab AFTER UPDATE OF status ON rss_candidates
+WHEN NEW.status='observed' AND OLD.status IS NOT 'observed'
+BEGIN
+    UPDATE download_refresh_schedules SET next_run_at=unixepoch()+5
+    WHERE provider_id=NEW.client_id AND media_type=NEW.media_type
+      AND enabled=1 AND next_run_at>unixepoch()+5;
+END;
+CREATE TRIGGER refresh_after_import AFTER INSERT ON import_history
+BEGIN
+    UPDATE download_refresh_schedules SET next_run_at=unixepoch()+5
+    WHERE media_type=CASE NEW.media_type WHEN 'episode' THEN 'tv' ELSE 'movies' END
+      AND enabled=1 AND next_run_at>unixepoch()+5;
+END;
 CREATE TRIGGER refresh_provider_changed AFTER UPDATE ON providers
 BEGIN
  DELETE FROM download_refresh_snapshots WHERE provider_id=OLD.id;

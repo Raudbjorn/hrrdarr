@@ -2392,10 +2392,11 @@ async fn save_schedule(
     input: std::result::Result<Json<RssScheduleInput>, JsonRejection>,
 ) -> Result<Json<RssSchedule>> {
     q.map_err(|_| bad())?;
-    let input = input.map_err(|_| bad())?.0;
+    let mut input = input.map_err(|_| bad())?.0;
     if !(60..=86400).contains(&input.interval_seconds) {
         return Err(bad());
     }
+    input.interval_seconds = input.interval_seconds.max(MIN_INTERVAL_SECONDS);
     let t = input.target.normalize()?;
     let c = connection(&db).await?;
     let tx = c
@@ -2458,8 +2459,15 @@ async fn delete_schedule(
     .await;
     finish(tx, outcome).await
 }
+pub(crate) const MIN_INTERVAL_SECONDS: u32 = 10 * 60;
+
 /// How often a feed is read when nobody chose an interval.
-pub(crate) const DEFAULT_INTERVAL_SECONDS: i64 = 15 * 60;
+pub(crate) fn default_interval_seconds(media: MediaDomain) -> i64 {
+    match media {
+        MediaDomain::Tv => 15 * 60,
+        MediaDomain::Movies => 30 * 60,
+    }
+}
 /// Turning RSS on for an indexer is enough to have its feed read. Every such indexer gets a
 /// schedule once a client can take its releases, and a schedule that an edit switched off
 /// continues under the new revision. A paused schedule stays paused.
@@ -2508,9 +2516,6 @@ async fn renew_schedules(c: &Connection, timestamp: i64) -> Result<()> {
         )
         .await?;
     while let Some(row) = rows.next().await? {
-        let interval = row
-            .get::<Option<i64>>(3)?
-            .unwrap_or(DEFAULT_INTERVAL_SECONDS);
         let target = RssTarget {
             media_type: if row.get::<String>(2)? == "tv" {
                 MediaDomain::Tv
@@ -2523,6 +2528,9 @@ async fn renew_schedules(c: &Connection, timestamp: i64) -> Result<()> {
             client_revision: None,
             selection_kind: SelectionKind::Default,
         };
+        let interval = row
+            .get::<Option<i64>>(3)?
+            .unwrap_or_else(|| default_interval_seconds(target.media_type));
         missing.push((target, interval));
     }
     drop(rows);
@@ -2530,7 +2538,7 @@ async fn renew_schedules(c: &Connection, timestamp: i64) -> Result<()> {
         if !valid_target(c, target, IndexerOperation::Rss).await? {
             continue;
         }
-        c.execute("INSERT INTO rss_schedules(id,media_type,indexer_id,indexer_revision,interval_seconds,enabled,next_run_at,created_at,selection_kind) VALUES(?1,?2,?3,?4,?5,?7,?6+?5,?6,'default')",params![Uuid::new_v4().to_string(),domain(target.media_type),target.indexer_id.to_string(),target.indexer_revision,if interval==0{DEFAULT_INTERVAL_SECONDS}else{interval},timestamp,i64::from(interval>0)]).await?;
+        c.execute("INSERT INTO rss_schedules(id,media_type,indexer_id,indexer_revision,interval_seconds,enabled,next_run_at,created_at,selection_kind) VALUES(?1,?2,?3,?4,?5,?7,?6+?5,?6,'default')",params![Uuid::new_v4().to_string(),domain(target.media_type),target.indexer_id.to_string(),target.indexer_revision,if interval==0{default_interval_seconds(target.media_type)}else{interval},timestamp,i64::from(interval>0)]).await?;
         schedule_changed(c, target.media_type).await?;
     }
     Ok(())

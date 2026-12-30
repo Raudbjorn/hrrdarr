@@ -116,7 +116,7 @@ async fn access(tv: bool) -> Result<(), Error> {
                 assert_eq!(item["downloadPropersAndRepacks"], "preferAndUpgrade");
             }
             // Nothing is scheduled yet, and RSS is not turned off: this is what the first indexer gets.
-            "indexer" => assert_eq!(item["rssSyncInterval"], 15),
+            "indexer" => assert_eq!(item["rssSyncInterval"], if tv { 15 } else { 30 }),
             "importlist" => assert_eq!(item["listSyncLevel"], "disabled"),
             "ui" => assert_eq!(item["uiLanguage"], 1),
             "host" => {
@@ -410,13 +410,13 @@ async fn rss_schedules(
     let c = db.connect().await?;
     let indexer = uuid::Uuid::new_v4().to_string();
     c.execute("INSERT INTO providers(id,implementation,name,enabled,priority,revision,settings_version,endpoint) VALUES(?,'torznab','Indexer',1,1,1,1,'http://127.0.0.1:1/')",[indexer.clone()]).await?;
-    for (domain, seconds) in [("tv", 300_i64), ("movies", 600_i64)] {
+    for (domain, seconds) in [("tv", 720_i64), ("movies", 600_i64)] {
         c.execute("INSERT INTO provider_scopes(provider_id,implementation,media_type,categories,anime_categories,anime_standard_format_search,remove_year) VALUES(?,'torznab',?,'[5000]','[]',?,?)",libsql::params![indexer.clone(),domain,(domain=="tv").then_some(0),(domain=="movies").then_some(0)]).await?;
         c.execute("INSERT INTO rss_schedules(id,media_type,indexer_id,indexer_revision,client_id,client_revision,interval_seconds,enabled,next_run_at,created_at) SELECT ?,media_type,?,1,provider_id,1,?,1,100,100 FROM download_refresh_schedules WHERE media_type=?",libsql::params![uuid::Uuid::new_v4().to_string(),indexer.clone(),seconds,domain]).await?;
     }
     for (base, minutes) in [
-        (api, if tv { 5 } else { 10 }),
-        (peer, if tv { 10 } else { 5 }),
+        (api, if tv { 12 } else { 10 }),
+        (peer, if tv { 10 } else { 12 }),
     ] {
         assert_eq!(
             response(client, &format!("{base}/config/indexer/1"), 200).await["rssSyncInterval"],
@@ -452,7 +452,7 @@ async fn rss_schedules(
     for (key, value) in filter.as_object().unwrap() {
         assert_eq!(&saved[key], value);
     }
-    assert_eq!(saved["rssSyncInterval"], if tv { 5 } else { 10 });
+    assert_eq!(saved["rssSyncInterval"], if tv { 12 } else { 10 });
     assert_eq!(response(client, &other, 200).await["retention"], 0);
     let invalid = client
         .put(&url)
@@ -498,7 +498,7 @@ async fn rss_schedules(
     let c = db.connect().await?;
     c.execute("UPDATE rss_schedules SET enabled=0,error_code='provider_changed' WHERE media_type=? AND enabled=1",[media]).await?;
     let read = response(client, &url, 200).await;
-    assert_eq!(read["rssSyncInterval"], if tv { 5 } else { 10 });
+    assert_eq!(read["rssSyncInterval"], if tv { 12 } else { 10 });
     let reply = client
         .put(&url)
         .header("content-type", "application/json")
@@ -519,7 +519,7 @@ async fn rss_schedules(
         .unwrap()
         .get(0)?;
     assert_eq!(chosen, 0);
-    for (minutes, status, expected) in [(15, 200, 15), (0, 200, 0), (15, 409, 0)] {
+    for (minutes, status, expected) in [(15, 200, 15), (9, 200, 10), (0, 200, 0), (15, 409, 0)] {
         if minutes == 0 {
             // An edit of the indexer switched its schedule off. The worker would renew it, although
             // the user turns RSS sync off now.
@@ -538,7 +538,7 @@ async fn rss_schedules(
         );
         assert_eq!(
             response(client, &other, 200).await["rssSyncInterval"],
-            if tv { 10 } else { 5 }
+            if tv { 10 } else { 12 }
         );
     }
     let c = db.connect().await?;
@@ -717,9 +717,9 @@ async fn settings_writes(
     // Without a schedule, saving what was read is no choice, and a new interval has nothing to change.
     let url = format!("{api}/config/indexer/1");
     let read = response(client, &url, 200).await;
-    assert_eq!(read["rssSyncInterval"], 15);
+    assert_eq!(read["rssSyncInterval"], if tv { 15 } else { 30 });
     put(client, &url, read.clone(), 200).await;
-    put(client, &url, json!({"rssSyncInterval":30}), 409).await;
+    put(client, &url, json!({"rssSyncInterval":45}), 409).await;
     assert_eq!(response(client, &url, 200).await, read);
     // A bare client router has no operator confirmation for the shared schedule.
     let host = format!("{api}/config/host/1");
