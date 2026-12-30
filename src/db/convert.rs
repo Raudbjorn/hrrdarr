@@ -360,8 +360,14 @@ async fn plan(conn: &Connection, lineage: SourceLineage) -> Result<Vec<String>, 
             "notification_deliveries" => &["outage_revision"],
             // 0132 requires explicit consent to bypass a pending delay.
             // 0252 adopts a download its client never confirmed only when asked.
+            // 0264 leaves the size of older releases unknown.
             // 0258 stores interactive grab overrides only for newly grabbed interactive candidates.
-            "rss_candidates" => &["adopt_requested", "override_json", "queue_grab_requested"],
+            "rss_candidates" => &[
+                "adopt_requested",
+                "override_json",
+                "queue_grab_requested",
+                "size_bytes",
+            ],
             // 0249 records only consent given after it.
             "download_processing" => &["import_anyway"],
             // 0263 records the season only for interactive season searches started after it.

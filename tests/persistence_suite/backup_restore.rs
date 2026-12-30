@@ -3056,6 +3056,7 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
                 );
                 &previous_ownership
             }
+            "queue_choices" => "DROP TABLE queue_choices;",
             "interactive_season" => {
                 "ALTER TABLE search_commands DROP COLUMN interactive_season;"
             }
