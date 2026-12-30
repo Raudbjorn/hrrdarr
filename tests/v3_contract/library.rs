@@ -118,17 +118,37 @@ async fn check(tv: bool) -> Result<(), Error> {
         let roots = url("rootfolder");
         let declaration = json!({"path":root});
         write(client.post(&roots), json!({"path":"relative"}), 400).await;
+        for body in [
+            json!({"path":root,"qualityProfileId":31}),
+            json!({"path":root,"accessible":true}),
+            json!({"path":root,"id":7}),
+        ] {
+            write(client.post(&roots), body, 400).await;
+        }
         let created = write(client.post(&roots), declaration.clone(), 201).await;
         assert_eq!(created["path"], declaration["path"]);
         assert_eq!(created["accessible"], true);
+        let broken = sandbox.0.join("broken");
+        std::fs::create_dir(&broken)?;
+        let second = write(client.post(&roots), json!({"path":broken}), 201).await;
+        use std::os::unix::ffi::OsStrExt;
+        let invalid = std::ffi::OsStr::from_bytes(b"\xff");
+        std::fs::create_dir(broken.join(invalid))?;
+        let detail = format!("{roots}/{}", second["id"]);
+        let failed = response(&client, &detail, 200).await;
+        assert_eq!(failed["accessible"], false);
+        assert_eq!(failed["path"], second["path"]);
+        assert!(failed["freeSpace"].is_null() && failed["unmappedFolders"].is_null());
         let roots_before = response(&client, &roots, 200).await;
         assert!(
             roots_before
                 .as_array()
                 .unwrap()
                 .iter()
-                .any(|entry| entry["id"] == created["id"])
+                .any(|entry| entry["id"] == created["id"] && entry["accessible"] == true)
         );
+        assert!(roots_before.as_array().unwrap().contains(&failed));
+        assert_eq!(client.delete(&detail).send().await?.status(), 200);
         response(&client, &format!("{roots}?media_type=tv"), 400).await;
         let movie_marker = root.join("film.mk3d");
         std::fs::write(&movie_marker, b"movie fixture")?;

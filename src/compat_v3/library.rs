@@ -1228,8 +1228,14 @@ pub(super) async fn create_root(
     if fields.remove("id").is_some_and(|id| id != 0) {
         return Err(invalid());
     }
-    let input = serde_json::from_value::<crate::root_folders::RootInput>(Value::Object(fields))
-        .map_err(|_| invalid())?;
+    let path = fields.remove("path");
+    if !fields.is_empty() {
+        return Err(unsupported(&fields));
+    }
+    let Some(Value::String(path)) = path else {
+        return Err(invalid().on("Path"));
+    };
+    let input = crate::root_folders::RootInput { path };
     let root = crate::root_folders::add_for_client(&app.db, app.domain, input)
         .await
         .map_err(|error| Failure::native(error).on("Path"))?;

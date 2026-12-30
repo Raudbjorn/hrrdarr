@@ -380,40 +380,41 @@ async fn observe(
     mapped: HashSet<String>,
     probe: bool,
 ) -> Result<Vec<RootFolder>> {
-    let Ok(permit) = OBSERVERS.try_acquire() else {
-        for root in &mut roots {
-            root.uncertain(RootObservationStatus::Busy)
+    // Keep completed scans even if another filesystem blocks past the shared deadline.
+    let deadline = Instant::now() + BUDGET;
+    let mapped = Arc::new(mapped);
+    let mut jobs = tokio::task::JoinSet::new();
+    let mut next = 0;
+    loop {
+        while next < roots.len() && Instant::now() < deadline {
+            let Ok(permit) = OBSERVERS.try_acquire() else {
+                break;
+            };
+            let index = next;
+            next += 1;
+            let mut root = roots[index].clone();
+            roots[index].observation = RootObservationStatus::Timeout;
+            let mapped = mapped.clone();
+            jobs.spawn_blocking(move || {
+                let _permit = permit;
+                let result = observe_one(&mut root, &mapped, deadline, probe);
+                (index, root, result)
+            });
         }
-        return Ok(roots);
-    };
-    let fallback = roots.clone();
-    let job = tokio::task::spawn_blocking(move || {
-        let _permit = permit;
-        let deadline = Instant::now() + BUDGET;
-        for root in &mut roots {
-            if let Err(error) = observe_one(root, &mapped, deadline, probe) {
-                if probe {
-                    return Err(error);
-                }
-                root.uncertain(RootObservationStatus::Inaccessible);
+        let Ok(Some(job)) = tokio::time::timeout_at(deadline.into(), jobs.join_next()).await else {
+            break;
+        };
+        let (index, mut root, result) =
+            job.map_err(|_| Error(StatusCode::INTERNAL_SERVER_ERROR, "root_worker_failed"))?;
+        if let Err(error) = result {
+            if probe {
+                return Err(error);
             }
+            root.uncertain(RootObservationStatus::Inaccessible);
         }
-        Ok(roots)
-    });
-    match tokio::time::timeout(BUDGET, job).await {
-        Ok(Ok(result)) => result,
-        Ok(Err(_)) => Err(Error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "root_worker_failed",
-        )),
-        Err(_) => Ok(fallback
-            .into_iter()
-            .map(|mut r| {
-                r.uncertain(RootObservationStatus::Timeout);
-                r
-            })
-            .collect()),
+        roots[index] = root;
     }
+    Ok(roots)
 }
 async fn list(
     State(db): State<Arc<Database>>,
