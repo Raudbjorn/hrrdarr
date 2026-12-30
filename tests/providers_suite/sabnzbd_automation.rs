@@ -323,6 +323,15 @@ async fn stored_cross_protocol_binding_is_rejected_at_dispatch_without_submissio
 
 #[tokio::test]
 async fn manual_failure_requires_current_confirmed_owned_completion() {
+    manual_failure(false).await;
+}
+
+#[tokio::test]
+async fn history_failure_blocklists_and_searches_only_on_request() {
+    manual_failure(true).await;
+}
+
+async fn manual_failure(from_history: bool) {
     let app = app("manual-failed").await;
     let client = app.sab["id"].as_str().unwrap();
     for media in ["tv", "movies"] {
@@ -395,6 +404,24 @@ async fn manual_failure_requires_current_confirmed_owned_completion() {
             let (code, v) = request(&app.base, "POST", route, stale).await;
             assert_eq!(code, expected, "{key}: {v}");
         }
+        if from_history {
+            let history = format!("/api/v1/history?origin=native_grab&media_type={media}");
+            let (code, page) = request(&app.base, "GET", &history, Value::Null).await;
+            assert_eq!(code, 200, "{page}");
+            let grab = &page["items"][0];
+            assert_eq!(grab["can_mark_failed"], true, "{page}");
+            let body = json!({"receipt_id":grab["receipt_id"],"media_type":media,"target":grab["target"],
+                "provider_id":grab["client_id"],"provider_revision":grab["client_revision"],
+                "policy_revision":grab["policy_revision"],"command_id":grab["command_id"],
+                "confirm":true,"history_search":media=="tv"});
+            let (code, id) = request(&app.base, "POST", route, body.clone()).await;
+            assert_eq!(code, 200, "{id}");
+            assert_eq!(id, item["receipt_id"]);
+            assert_eq!(request(&app.base, "POST", route, body).await.0, 409);
+            let (_, page) = request(&app.base, "GET", &history, Value::Null).await;
+            assert_eq!(page["items"][0]["can_mark_failed"], false);
+            continue;
+        }
         let (code, id) = request(&app.base, "POST", route, input.clone()).await;
         assert_eq!(code, 200, "{id}");
         assert_eq!(id, item["receipt_id"]);
@@ -428,6 +455,26 @@ async fn manual_failure_requires_current_confirmed_owned_completion() {
         }
         let (_, page) = request(&app.base, "GET", &path, Value::Null).await;
         assert_eq!(page["items"][0]["can_replace"], true, "{page}");
+    }
+    if from_history {
+        assert_eq!(
+            count(
+                &app.db,
+                "SELECT count(*) FROM download_failures WHERE blocklisted=1 AND manual=1"
+            )
+            .await,
+            2
+        );
+        assert_eq!(count(&app.db, "SELECT count(*) FROM download_failures WHERE replacement='admitted' AND command_id IS NOT NULL").await, 1);
+        assert_eq!(
+            count(
+                &app.db,
+                "SELECT count(*) FROM download_failures WHERE replacement='disabled'"
+            )
+            .await,
+            1
+        );
+        return;
     }
     assert_eq!(
         count(

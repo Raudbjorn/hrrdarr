@@ -1,6 +1,6 @@
-# History panel (read-only)
+# History panel
 
-The History tab in the workspace nav lists `GET /api/v1/history` ([contract](history.md)) for both domains. It has no mutating actions.
+The History tab in the workspace nav lists `GET /api/v1/history` ([contract](history.md)) for both domains. For a tracked grab, choose **Mark as failed** or **Mark as failed and search again**. Confirming blocklists the release and prevents import of the whole download, including any other episodes in the pack. The client job and files stay in place. The server rechecks the latest client observation and policy before saving. If it cannot start a requested search, neither change is saved; choose **Mark as failed** to proceed without searching. Backup events are read-only.
 
 - **Events.** Grabs, failed downloads, blocked imports, imports and deletions that hrrdarr recorded, and the events from imported Sonarr and Radarr backups. Grabs, failures and blocked imports show the release, the indexer, the client and the reason in words. Backup events show the original numeric type (code 6 is annotated as rename for TV and deletion for movies), and `not recorded` for missing facts.
 - **Targets.** Every event names its title and episode. A target that is no longer in the library shows its type and ID.
@@ -8,4 +8,4 @@ The History tab in the workspace nav lists `GET /api/v1/history` ([contract](his
 - **Errors.** The envelope code is shown with a Retry button for `invalid_history_query` (400, change filters), `history_response_limit` (413, narrow), `history_timeout` (503) and 500. Responses that do not match the contract are rejected rather than shown.
 - **Caveats displayed in the UI.** An import's time does not show that cleanup finished; a blocked import is listed only while it is blocked; paths do not assert a file exists now; offset pages are not a frozen snapshot; series/season filters use current numbering. Offsets beyond 10000 are unreachable and the UI says so.
 
-The page filters below the form narrow only the current page. The mocked browser journey in `frontend/tests/workspace-filters-browser.mjs` covers the controls. V3 wire compatibility, custom-format columns, marking failures from History and live updates remain open. Logic tests are in `frontend/tests/history-view.test.mjs`.
+The page filters below the form narrow only the current page. The mocked browser journey in `frontend/tests/workspace-filters-browser.mjs` covers the controls. V3 wire compatibility, custom-format columns and live updates remain open. Logic tests are in `frontend/tests/history-view.test.mjs`.

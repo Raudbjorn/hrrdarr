@@ -1238,7 +1238,7 @@ export type MappingRevision = { revision: number, };
 
 export type MappingUpdate = { revision: number, host: string, remote_path: string, local_path: string, };
 
-export type MarkFailedInput = { receipt_id: string, provider_id: string, provider_revision: number, media_type: MediaDomain, target: MediaTarget, command_id: string, policy_revision: number | null, confirm: boolean, };
+export type MarkFailedInput = { receipt_id: string, provider_id: string, provider_revision: number, media_type: MediaDomain, target: MediaTarget, command_id: string, policy_revision: number | null, confirm: boolean, history_search?: boolean, };
 
 export type MatchedCustomFormat = { id: number, name: string, score: number, };
 
@@ -1428,7 +1428,7 @@ export type NamingErrorEnvelope = { error: NamingErrorDetail, };
 
 export type NamingFormatProblem = { field: string, message: string, };
 
-export type NativeBlockedEvent = { blocked_at: string, error_code: string, reasons: Array<string>, receipt_id: string, client_id: string, client_revision: number, target: MediaTarget, hash: string, title: string, command_id: string | null, policy_revision: number | null, observed_at: string, failed_at: string | null,
+export type NativeBlockedEvent = { blocked_at: string, error_code: string, reasons: Array<string>, receipt_id: string, client_id: string, client_revision: number, target: MediaTarget, hash: string, title: string, command_id: string | null, policy_revision: number | null, observed_at: string, failed_at: string | null, can_mark_failed: boolean,
 /**
  * The client stopped listing the job. Nothing says that it failed.
  */
@@ -1454,7 +1454,7 @@ sha256: string | null, imported_at: string,
  */
 import_anyway: boolean, };
 
-export type NativeReceiptEvent = { receipt_id: string, client_id: string, client_revision: number, target: MediaTarget, hash: string, title: string, command_id: string | null, policy_revision: number | null, observed_at: string, failed_at: string | null,
+export type NativeReceiptEvent = { receipt_id: string, client_id: string, client_revision: number, target: MediaTarget, hash: string, title: string, command_id: string | null, policy_revision: number | null, observed_at: string, failed_at: string | null, can_mark_failed: boolean,
 /**
  * The client stopped listing the job. Nothing says that it failed.
  */

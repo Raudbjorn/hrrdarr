@@ -141,6 +141,9 @@ pub struct MarkFailedInput {
     #[serde(deserialize_with = "required_nullable")]
     pub(crate) policy_revision: Option<i64>,
     pub(crate) confirm: bool,
+    // History explicitly blocklists and lets the user choose a search. Queue and V3 use policy.
+    #[ts(optional)]
+    pub(crate) history_search: Option<bool>,
 }
 
 async fn verified_observation(
@@ -220,6 +223,16 @@ pub(crate) async fn mark_observed_failed(
         };
         if record(&tx, scope, input.provider_revision, &hash, now()?, true).await? != 1 {
             return Err(conflict());
+        }
+        if let Some(search) = input.history_search {
+            tx.execute(
+                "UPDATE download_failures SET blocklisted=1,replacement='disabled' WHERE candidate_id=?",
+                [input.receipt_id.to_string()],
+            )
+            .await?;
+            if search {
+                settle(&tx, &input, FailureRecoveryAction::Retry).await?;
+            }
         }
         Ok(input.receipt_id)
     }
@@ -946,6 +959,7 @@ pub(super) async fn give_up(c: &Connection, receipt: &str, reason: GivenUp<'_>) 
         command_id: Uuid::nil(),
         policy_revision: row.get(5)?,
         confirm: true,
+        history_search: None,
     };
     if search {
         match settle(c, &input, FailureRecoveryAction::Retry).await {

@@ -62,6 +62,7 @@ fn receipt(row: libsql::Row, app: &Application) -> Result<Receipt> {
         command_id,
         policy_revision,
         confirm: true,
+        history_search: None,
     });
     Ok(Receipt { key, input })
 }

@@ -27,6 +27,8 @@ try {
       return {items:items.slice(offset,offset+limit),offset,total:items.length,limit};
     };
     const fulfill=json=>route.fulfill({json});
+    if(path.includes('/failure-policies/'))return fulfill({provider_id:id,media_type:'tv',provider_revision:2,revision:null,blocklist:false,retry:false});
+    if(path.endsWith('/queue/mark-failed'))return fulfill(id);
     if(path.endsWith('/tags'))return fulfill([{id:1,media_type:domain,label:domain+' favorite'}]);
     if(path.endsWith('/calendar'))return fulfill({...list(domain==='movies'?[{
       event_id:'premiere',target:{media_type:'movie',id:1},title:'Winter Moon',date:new Date().toISOString().slice(0,10),
@@ -46,6 +48,11 @@ try {
       return fulfill({...paginate(rows),kind:path.split('/').pop(),media_type:domain,monitored,sort,direction,diagnostics:{}});
     }
     if(path.endsWith('/history')){
+      if(query.get('origin')==='native_grab')return fulfill(paginate([{
+        origin:'native_grab',receipt_id:id,client_id:id,client_revision:2,command_id:id,policy_revision:null,
+        can_mark_failed:!writes.length,target:{media_type:'episode',id:9},target_name:null,
+        hash:'hash',title:'Harbor.S01E02',observed_at:'2026-01-02T03:04:05Z',client:'Client',indexer:'Indexer'
+      }]));
       const rows=history.filter(row=>
         (!query.has('quality_id')||row.quality.quality_id===Number(query.get('quality_id'))) &&
         (!query.has('source_event')||row.event_type===query.get('source_event')));
@@ -164,7 +171,8 @@ try {
   await page.getByRole('heading',{name:'File renamed: Harbor · S01E01 (TV)'}).waitFor();
   const filters=page.getByRole('form',{name:'History filters'});
   await filters.getByLabel('Library').selectOption('tv');
-  await filters.getByRole('combobox',{name:'Event',exact:true}).selectOption('source_snapshot');
+  const eventFilter=filters.getByRole('combobox',{name:'Event',exact:true});
+  await eventFilter.selectOption('source_snapshot');
   await filters.getByRole('combobox',{name:'Order',exact:true}).selectOption('oldest');
   await filters.getByLabel('Events per page').selectOption('25');
   await page.getByText('Saved History filters',{exact:true}).press('Enter');
@@ -192,10 +200,12 @@ try {
   await filters.getByRole('button',{name:'Harbor (2020) · TV'}).click();
   await filters.getByLabel('Season').selectOption({label:'Season 1'});
   await filters.getByLabel('Episode').selectOption('9');
-  await filters.getByRole('textbox',{name:'From',exact:true}).fill('2026-01-02');
-  await filters.getByRole('textbox',{name:'To',exact:true}).fill('2026-01-02');
-  await button('Apply filters').click();
-  await page.waitForResponse(response=>response.url().includes('episode_id=9'));
+  await filters.getByLabel('From',{exact:true}).fill('2026-01-02');
+  await filters.getByLabel('To',{exact:true}).fill('2026-01-02');
+  await Promise.all([
+    page.waitForResponse(response=>response.url().includes('episode_id=9')),
+    button('Apply filters').click()
+  ]);
   const picked=queries.filter(q=>q.path.endsWith('/history')).at(-1);
   assert.equal(picked.series_id,'4');
   assert.equal(picked.season,'1');
@@ -203,6 +213,19 @@ try {
   await narrow();
   await page.setViewportSize({width:1440,height:900});
   await narrow();
+  assert.equal(await button('Mark as failed').count(),0);
+  await eventFilter.selectOption('native_grab');
+  await button('Apply filters').click();
+  await button('Mark as failed').press('Enter');
+  await page.getByRole('alertdialog').getByRole('button',{name:'Cancel'}).click();
   assert.deepEqual(writes,[]);
+  await button('Mark as failed').press('Enter');
+  await button('Mark as failed and search again').press('Enter');
+  await page.getByText('Marked "Harbor.S01E02" as failed. Release blocklisted. Replacement search requested. Client job and files remain in place.',{exact:true}).waitFor();
+  await button('Mark as failed').waitFor({state:'detached'});
+  assert.deepEqual(writes,[{method:'POST',path:'/api/v1/queue/mark-failed',body:{
+    receipt_id:id,provider_id:id,provider_revision:2,command_id:id,policy_revision:null,media_type:'tv',
+    target:{media_type:'episode',id:9},confirm:true,history_search:true
+  }}]);
   assert.deepEqual(errors,[]);
 } finally {await browser.close();}
