@@ -156,7 +156,11 @@ async fn remote(
         let (suffix, flags) = if s.mode.load(Ordering::SeqCst) == 13 {
             (
                 ".REPACK-FAKE",
-                r#"<torznab:attr name="downloadvolumefactor" value="0"/>"#,
+                if better {
+                    r#"<torznab:attr name="downloadvolumefactor" value="0"/><comments>https://tracker.example/details/2?apikey=PRIVATE_RSS_KEY</comments>"#
+                } else {
+                    r#"<torznab:attr name="downloadvolumefactor" value="0"/><comments>https://tracker.example/details/1#comments</comments>"#
+                },
             )
         } else {
             ("", "")

@@ -275,6 +275,28 @@ async fn interactive_offer_and_replay_are_scoped_to_the_requested_library() {
             assert_eq!(chosen["seriesTitle"], "Harbor");
         } else {
             assert!(chosen.get("seriesId").is_none());
+            assert_eq!(chosen["movieTitles"], json!(["Harbor"]));
+            assert_eq!(chosen["tmdbId"], 201);
+            assert_eq!(chosen["imdbId"], 0);
+            assert_eq!(chosen["infoHash"], hash(false, false));
+            assert_eq!(chosen["quality"]["quality"]["resolution"], 720);
+            assert!(chosen["quality"]["quality"]["source"].is_string());
+            assert_eq!(chosen["qualityWeight"].as_i64().unwrap() % 100, 2);
+            for (index, row) in offers.iter().enumerate() {
+                assert_eq!(row["releaseWeight"], index);
+                assert!(row.get("history").unwrap().is_null());
+                if row["guid"] == chosen["guid"] {
+                    assert_eq!(row["infoUrl"], "https://tracker.example/details/1");
+                    assert_eq!(
+                        row["commentUrl"],
+                        "https://tracker.example/details/1#comments"
+                    );
+                } else {
+                    assert!(row.get("infoUrl").unwrap().is_null());
+                    assert!(row.get("commentUrl").unwrap().is_null());
+                    assert!(!row.to_string().contains("PRIVATE_RSS_KEY"));
+                }
+            }
         }
         assert!(chosen.get("downloadUrl").is_none() && !chosen.to_string().contains("magnet:"));
         assert_eq!(
@@ -361,6 +383,17 @@ async fn interactive_offer_and_replay_are_scoped_to_the_requested_library() {
         assert_eq!(code, 200);
         assert_eq!(confirmed["receiptId"], first.1["receiptId"]);
         assert_eq!(confirmed["submissionStatus"], "observed");
+        if app == "radarr" {
+            let after = listed(&wire, &path, query).await;
+            let grabbed = after.iter().find(|r| r["guid"] == chosen["guid"]).unwrap();
+            assert!(
+                grabbed["history"]["grabbed"]
+                    .as_str()
+                    .unwrap()
+                    .ends_with('Z')
+            );
+            assert!(grabbed["history"]["failed"].is_null());
+        }
         assert_eq!(state.adds.lock().unwrap().len(), before + 1);
     }
     assert_eq!(
@@ -658,6 +691,19 @@ async fn pushers_without_ids_are_matched_by_title() {
                 .any(|item| item["title"] == title)
         );
         assert!(!rss.to_string().contains("magnet:"));
+        if !tv {
+            let offer = rss
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|r| r["infoHash"] == hash(false, false))
+                .unwrap();
+            assert_eq!(offer["movieTitles"], json!(["Harbor"]));
+            assert_eq!(offer["tmdbId"], 201);
+            assert_eq!(offer["quality"]["quality"]["resolution"], 720);
+            assert_eq!(offer["movieRequested"], false);
+            assert_eq!(offer["downloadAllowed"], false);
+        }
         if tv {
             c.execute_batch("INSERT INTO episodes(id,series_id,season,number,title,runtime,air_date_utc) VALUES(2,1,1,2,'Next',60,'2020-01-08 00:00:00')").await.unwrap();
             let mut pack = body.clone();
