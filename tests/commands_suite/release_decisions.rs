@@ -1303,6 +1303,76 @@ async fn tv_extra_identity_ids_never_block_tvdb_and_tmdb_falls_back() {
     assert_eq!(decision.reasons, ["no_library_match"]);
 }
 
+/// #646 review: a unique scene match wins over an unmapped episode's ordinary collision;
+/// the ordinary fallback only applies when nothing matches by scene.
+#[tokio::test]
+async fn scene_match_takes_precedence_over_unmapped_ordinary_collision() {
+    let _serial = TERM_ADMISSION.lock().await;
+    let path = std::env::temp_dir().join(format!("hrrdarr-scene-pre-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir(&path).unwrap();
+    let _scratch = Scratch(path.clone());
+    let db = Database::open_local(path.join("test.db")).await.unwrap();
+    let c = db.connect().await.unwrap();
+    let fixture_indexer_id = fixture_indexer(&c).await;
+    c.execute_batch(
+        "INSERT INTO quality_profiles VALUES(1,'tv','HD');\
+         INSERT INTO quality_profile_items(profile_id,media_type,quality_id,position,allowed)VALUES(1,'tv',3,0,1);\
+         INSERT INTO quality_profile_policies(profile_id,media_type,upgrade_allowed,cutoff_quality_id,min_format_score,cutoff_format_score,min_upgrade_format_score,language_id)VALUES(1,'tv',1,3,0,0,1,NULL);\
+         INSERT INTO release_delay_policies VALUES('tv',0,0,0);\
+         INSERT INTO series(id,tvdb_id,title,path)VALUES(1,101,'Harbor','/synthetic/tv-pre');\
+         INSERT INTO seasons(series_id,number)VALUES(1,1),(1,2),(1,3);\
+         INSERT INTO library_settings(media_type,series_id,quality_profile_id,series_type,use_scene_numbering)VALUES('tv',1,1,'standard',1);\
+         INSERT INTO episodes(id,series_id,season,number,title,runtime,scene_season_number,scene_episode_number)VALUES(1,1,1,1,'Pilot',45,2,1);\
+         INSERT INTO episodes(id,series_id,season,number,title,runtime)VALUES(2,1,2,1,'Collision',45),(3,1,3,1,'Unmapped',45);\
+         UPDATE episodes SET air_date_utc='2026-09-23 12:00:00';",
+    )
+    .await
+    .unwrap();
+    let now = 1790253000;
+    // Episode 1 is scene 2x01; unmapped episode 2 is ordinary 2x01. The scene match wins.
+    let item = release("Harbor.S02E01.1080p.WEB-DL", true);
+    let decision = search::evaluate(
+        &c,
+        MediaDomain::Tv,
+        fixture_indexer_id,
+        &item,
+        SearchContext::UserSearch,
+        now,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        decision.target,
+        Some(ReleaseTarget::Tv {
+            series_id: 1,
+            episode_ids: vec![1]
+        }),
+        "{:?}",
+        decision.reasons
+    );
+    // Without any scene match the unmapped episode's ordinary numbers still admit it.
+    let item = release("Harbor.S03E01.1080p.WEB-DL", true);
+    let decision = search::evaluate(
+        &c,
+        MediaDomain::Tv,
+        fixture_indexer_id,
+        &item,
+        SearchContext::UserSearch,
+        now,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        decision.target,
+        Some(ReleaseTarget::Tv {
+            series_id: 1,
+            episode_ids: vec![3]
+        }),
+        "{:?}",
+        decision.reasons
+    );
+}
+
 #[tokio::test]
 async fn cross_type_numbering_resolves_identity_before_policy_facts() {
     let _serial = TERM_ADMISSION.lock().await;

@@ -162,65 +162,90 @@ pub(crate) async fn evaluate_with_pending(
             if resolved.as_ref().is_some_and(|ids| ids.len() != 1) {
                 continue;
             }
-            let mut eps=c.query("SELECT e.id,e.season,e.number,e.absolute_episode_number,e.air_date,e.monitored,e.runtime,e.episode_file_id,e.scene_season_number,e.scene_episode_number,e.scene_absolute_episode_number,e.air_date_utc,e.unverified_scene_numbering FROM episodes e WHERE e.series_id=? ORDER BY e.id LIMIT 10001",[id]).await?;
             let mut ids = Vec::new();
             let mut matched_numbers = std::collections::BTreeSet::new();
             let mut air_dates = Vec::new();
             let mut files = Vec::new();
             let mut runtime = Some(0i64);
-            let mut monitored = r.get::<i64>(3)? == 1;
-            let mut scanned_episodes = 0;
+            let series_monitored = r.get::<i64>(3)? == 1;
+            let mut monitored = series_monitored;
             let mut unverified = false;
             let mut incomplete_scene = false;
-            while let Some(e) = eps.next().await? {
-                let episode_id = e.get::<i64>(0)?;
-                scanned_episodes += 1;
-                if scanned_episodes > 10000 {
-                    return Err(SearchError("episode_match_limit"));
+            let mut matched_via_scene = scene;
+            // Scene coordinates are authoritative. Only when nothing matches by scene does
+            // an unmapped episode fall back to its ordinary numbers, as in the reference;
+            // an ordinary collision must never invalidate a unique scene match.
+            let fallback = scene && resolved.is_none();
+            for pass in 0..(if fallback { 2 } else { 1 }) {
+                let pass_scene = scene && pass == 0;
+                if pass == 1 {
+                    ids.clear();
+                    matched_numbers.clear();
+                    air_dates.clear();
+                    files.clear();
+                    runtime = Some(0);
+                    monitored = series_monitored;
+                    unverified = false;
+                    incomplete_scene = false;
                 }
-                let season = if scene {
-                    e.get::<Option<i64>>(8)?
-                } else {
-                    Some(e.get(1)?)
-                };
-                let number = if scene {
-                    e.get::<Option<i64>>(9)?
-                } else {
-                    Some(e.get(2)?)
-                };
-                let matches = match parsed.numbering.as_ref().unwrap() {
-                    parser::Numbering::Episodes {
-                        season: s,
-                        episodes,
-                    } => season == Some(*s) && number.is_some_and(|n| episodes.contains(&n)),
-                    parser::Numbering::Season { season: s } => season == Some(*s),
-                    parser::Numbering::Daily { .. } | parser::Numbering::Absolute { .. } => {
-                        resolved
-                            .as_ref()
-                            .is_some_and(|ids| ids.contains(&episode_id))
+                let mut eps=c.query("SELECT e.id,e.season,e.number,e.absolute_episode_number,e.air_date,e.monitored,e.runtime,e.episode_file_id,e.scene_season_number,e.scene_episode_number,e.scene_absolute_episode_number,e.air_date_utc,e.unverified_scene_numbering FROM episodes e WHERE e.series_id=? ORDER BY e.id LIMIT 10001",[id]).await?;
+                let mut scanned_episodes = 0;
+                while let Some(e) = eps.next().await? {
+                    let episode_id = e.get::<i64>(0)?;
+                    scanned_episodes += 1;
+                    if scanned_episodes > 10000 {
+                        return Err(SearchError("episode_match_limit"));
                     }
-                };
-                if matches {
-                    if scene && resolved.is_none() {
-                        unverified |= e.get::<Option<i64>>(12)? == Some(1);
-                        // A scene season alone cannot establish episode membership.
-                        incomplete_scene |= number.is_none();
+                    let (season, number) = if pass_scene {
+                        (e.get::<Option<i64>>(8)?, e.get::<Option<i64>>(9)?)
+                    } else {
+                        // The fallback pass admits only episodes without any scene mapping.
+                        if scene
+                            && (e.get::<Option<i64>>(8)?.is_some()
+                                || e.get::<Option<i64>>(9)?.is_some())
+                        {
+                            continue;
+                        }
+                        (Some(e.get(1)?), Some(e.get(2)?))
+                    };
+                    let matches = match parsed.numbering.as_ref().unwrap() {
+                        parser::Numbering::Episodes {
+                            season: s,
+                            episodes,
+                        } => season == Some(*s) && number.is_some_and(|n| episodes.contains(&n)),
+                        parser::Numbering::Season { season: s } => season == Some(*s),
+                        parser::Numbering::Daily { .. } | parser::Numbering::Absolute { .. } => {
+                            resolved
+                                .as_ref()
+                                .is_some_and(|ids| ids.contains(&episode_id))
+                        }
+                    };
+                    if matches {
+                        if pass_scene && resolved.is_none() {
+                            unverified |= e.get::<Option<i64>>(12)? == Some(1);
+                            // A scene season alone cannot establish episode membership.
+                            incomplete_scene |= number.is_none();
+                        }
+                        ids.push(e.get(0)?);
+                        if let Some(n) = number {
+                            matched_numbers.insert(n);
+                        }
+                        air_dates.push(
+                            e.get::<Option<String>>(11)?
+                                .as_deref()
+                                .and_then(super::restrictions::stored_instant),
+                        );
+                        files.push(e.get(7)?);
+                        // Season settings seed new episodes. An individual choice can override them.
+                        monitored &= e.get::<i64>(5)? == 1;
+                        runtime = runtime
+                            .zip(e.get::<Option<i64>>(6)?)
+                            .and_then(|(a, b)| a.checked_add(b));
                     }
-                    ids.push(e.get(0)?);
-                    if let Some(n) = number {
-                        matched_numbers.insert(n);
-                    }
-                    air_dates.push(
-                        e.get::<Option<String>>(11)?
-                            .as_deref()
-                            .and_then(super::restrictions::stored_instant),
-                    );
-                    files.push(e.get(7)?);
-                    // Season settings seed new episodes. An individual choice can override them.
-                    monitored &= e.get::<i64>(5)? == 1;
-                    runtime = runtime
-                        .zip(e.get::<Option<i64>>(6)?)
-                        .and_then(|(a, b)| a.checked_add(b));
+                }
+                if !ids.is_empty() {
+                    matched_via_scene = pass_scene;
+                    break;
                 }
             }
             if ids.len() > 10000 {
@@ -229,7 +254,7 @@ pub(crate) async fn evaluate_with_pending(
             let complete = match parsed.numbering.as_ref().unwrap() {
                 parser::Numbering::Episodes { episodes, .. } => {
                     // Check uniqueness before trust, just like a single-file receipt.
-                    if scene
+                    if matched_via_scene
                         && matched_numbers.len() == episodes.len()
                         && ids.len() > episodes.len()
                     {
@@ -243,7 +268,7 @@ pub(crate) async fn evaluate_with_pending(
                     ids.len() == 1
                 }
                 parser::Numbering::Season { .. } => {
-                    if scene && !incomplete_scene && matched_numbers.len() < ids.len() {
+                    if matched_via_scene && !incomplete_scene && matched_numbers.len() < ids.len() {
                         scene_refusal.get_or_insert("ambiguous_scene_number");
                         continue;
                     }
