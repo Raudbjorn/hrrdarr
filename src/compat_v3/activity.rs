@@ -929,7 +929,7 @@ const QUEUE_SQL:&str="
  LEFT JOIN download_processing d ON d.candidate_id=r.id
  WHERE s.media_type=? AND NOT EXISTS(SELECT 1 FROM queue_choices q WHERE q.provider_id=p.id
      AND q.media_type=s.media_type AND q.revision=p.revision AND q.hash=json_extract(j.value,'$.hash')
-     AND q.candidate_id IS r.id AND q.status='confirmed' AND q.action IN ('ignore','mark_imported')) LIMIT 1001";
+     AND q.candidate_id IS r.id AND q.status='confirmed' AND q.action IN ('ignore','mark_imported')) LIMIT ?2";
 /// Upstream `TrackedDownloadState` for one client item and its import progress.
 /// An import that stopped with an error keeps its `importing` status until someone resumes it.
 fn tracked_state(
@@ -1094,14 +1094,20 @@ async fn queue(State(app): State<Application>, path: MatchedPath, query: Filters
                 .as_deref()
                 .is_none_or(|v| v.split(',').any(|s| s == status))
     };
-    let mut rows = tx.query(QUEUE_SQL, [app.media()]).await?;
+    use crate::providers::{MAX_REFRESH_BYTES, MAX_REFRESH_ITEMS};
+    let mut rows = tx
+        .query(
+            QUEUE_SQL,
+            libsql::params![app.media(), (MAX_REFRESH_ITEMS + 1) as i64],
+        )
+        .await?;
     let mut counts = Counts::default();
     let mut items = Vec::new();
     let mut bytes = 0;
     while let Some(row) = rows.next().await? {
         let raw: String = row.get(3)?;
         bytes += raw.len();
-        if counts.known + counts.unknown >= 1000 || bytes > 4 * 1024 * 1024 {
+        if counts.known + counts.unknown >= MAX_REFRESH_ITEMS || bytes > MAX_REFRESH_BYTES {
             return Err(Failure::new(StatusCode::PAYLOAD_TOO_LARGE));
         }
         let item: DownloadItem = serde_json::from_str(&raw).map_err(|_| unavailable())?;
@@ -1207,7 +1213,7 @@ async fn queue(State(app): State<Application>, path: MatchedPath, query: Filters
     }
     drop(rows);
     for pending in pending::load(&tx, &app, None).await? {
-        if counts.known + counts.unknown >= 1000 {
+        if counts.known + counts.unknown >= MAX_REFRESH_ITEMS {
             return Err(Failure::new(StatusCode::PAYLOAD_TOO_LARGE));
         }
         counts.observe(true, pending.status);
@@ -1267,6 +1273,9 @@ async fn queue(State(app): State<Application>, path: MatchedPath, query: Filters
         (if page.asc { cmp } else { cmp.reverse() }).then_with(|| a.cmp(b))
     });
     let total = items.len();
+    if details && total > 1000 {
+        return Err(Failure::new(StatusCode::PAYLOAD_TOO_LARGE));
+    }
     let mut selected = items
         .into_iter()
         .skip(page.offset as usize)

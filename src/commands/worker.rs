@@ -671,7 +671,7 @@ async fn publish(
             Ok(listing)=>{
                 let items=&listing.items;
                 let json=serde_json::to_string(items).map_err(|_|bad())?;
-                if json.len()>MAX_BYTES||items.len()>1000||!snapshot_capacity(&tx,command.target).await?{
+                if json.len()>MAX_REFRESH_BYTES||items.len()>MAX_REFRESH_ITEMS||!snapshot_capacity(&tx,command.target).await?{
                     fail(&tx,&command,timestamp,RefreshError{code:"refresh_limit",retryable:false,retry_after_seconds:None,client_failure:false,definitely_not_submitted:false,client_retry_kind:crate::providers::ClientRetryKind::Other,client_retry_eligible:false}).await?;
                 }else{
                     tx.execute("UPDATE commands SET status='succeeded',completed_at=?,items_observed=? WHERE id=?",params![timestamp,items.len() as i64,command.id.to_string()]).await?;

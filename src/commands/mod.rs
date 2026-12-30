@@ -2,6 +2,7 @@
 use crate::{
     api::{ApiErrorEnvelope, ApiPage, MediaDomain},
     db::Database,
+    providers::{MAX_REFRESH_BYTES, MAX_REFRESH_ITEMS},
 };
 use axum::{
     Json, Router,
@@ -770,7 +771,7 @@ async fn queue(
 ) -> Result<Json<QueueSnapshot>> {
     let q = q.map_err(|_| bad())?.0;
     if !(1..=100).contains(&q.limit)
-        || q.offset > 1000
+        || q.offset > MAX_REFRESH_ITEMS as u32
         || (q.descending.is_some() && q.sort.is_none())
         || q.q.as_ref().is_some_and(|s| {
             s.trim().is_empty() || s.chars().count() > 120 || s.chars().any(char::is_control)
@@ -783,7 +784,7 @@ async fn queue(
         FROM download_refresh_snapshots s LEFT JOIN queue_refresh_failures f USING(provider_id,media_type)
         WHERE s.provider_id=? AND s.media_type=?",params![q.provider_id.to_string(),domain(q.media_type)]).await?.next().await?.ok_or(Error(StatusCode::NOT_FOUND,"queue_snapshot_unavailable"))?;
     let bytes = row.get::<String>(3)?;
-    if bytes.len() > MAX_BYTES {
+    if bytes.len() > MAX_REFRESH_BYTES {
         return Err(Error(
             StatusCode::PAYLOAD_TOO_LARGE,
             "command_response_limit",
@@ -792,7 +793,7 @@ async fn queue(
     let mut downloads: Vec<crate::providers::qbittorrent::DownloadItem> =
         serde_json::from_str(&bytes)
             .map_err(|_| Error(StatusCode::INTERNAL_SERVER_ERROR, "command_storage_error"))?;
-    if downloads.len() > 1000 {
+    if downloads.len() > MAX_REFRESH_ITEMS {
         return Err(Error(
             StatusCode::PAYLOAD_TOO_LARGE,
             "command_response_limit",

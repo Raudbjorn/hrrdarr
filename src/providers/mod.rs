@@ -1776,6 +1776,10 @@ impl RefreshClient {
             .map_err(|_| RefreshError::new("refresh_timeout", true))?
     }
 }
+// Match the durable command count and snapshot constraints in migration 0269.
+pub(crate) const MAX_REFRESH_ITEMS: usize = 10_000;
+pub(crate) const MAX_REFRESH_BYTES: usize = 8 * 1024 * 1024;
+
 /// The jobs of one client that belong to a media type.
 pub struct Listing {
     pub items: Vec<qbittorrent::DownloadItem>,

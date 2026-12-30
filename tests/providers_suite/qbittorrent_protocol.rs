@@ -4115,8 +4115,10 @@ async fn refresh_pages_share_auth_redaction_and_enforce_complete_bounds() {
             (500, false, false),
             (1000, false, false),
             (1001, false, false),
+            (10_000, false, false),
+            (10_001, false, false),
             (501, true, false),
-            (1000, false, true),
+            (8000, false, true),
         ] {
             let state = Arc::new(Mutex::new(Pages {
                 count,
@@ -4139,7 +4141,7 @@ async fn refresh_pages_share_auth_redaction_and_enforce_complete_bounds() {
             .await;
             if duplicate {
                 assert!(matches!(result, Err(QbitError::InvalidResponse)));
-            } else if count > 1000 || large {
+            } else if count > 10_000 || large {
                 assert!(matches!(
                     result,
                     Err(QbitError::Http(HttpError::ResponseTooLarge))
@@ -4156,16 +4158,7 @@ async fn refresh_pages_share_auth_redaction_and_enforce_complete_bounds() {
                 assert!(!encoded.contains("private-password"));
                 let s = state.lock().unwrap();
                 assert_eq!(s.logins, if count >= 500 { 2 } else { 1 });
-                assert_eq!(
-                    s.offsets,
-                    if count == 1000 {
-                        vec![0, 500, 1000]
-                    } else if count == 500 {
-                        vec![0, 500]
-                    } else {
-                        vec![0]
-                    }
-                );
+                assert_eq!(s.offsets, (0..=count).step_by(500).collect::<Vec<_>>());
             }
             task.abort();
             let _ = task.await;

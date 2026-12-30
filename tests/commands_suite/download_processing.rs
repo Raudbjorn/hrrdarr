@@ -246,6 +246,16 @@ async fn remote(
         return status.into_response();
     }
     if uri.path().ends_with("torrents/info") {
+        // Leave the owned completion on the fourth page, after unrelated active jobs.
+        if s.mode.load(Ordering::SeqCst) == 11 && q.contains_key("offset") {
+            let offset = q["offset"].parse::<usize>().unwrap();
+            if offset < 1500 {
+                let rows: Vec<_> = (offset..offset + 500)
+                    .map(|i| item(&format!("{i:040x}"), &q["category"]))
+                    .collect();
+                return axum::Json(rows).into_response();
+            }
+        }
         let items = s
             .items
             .lock()
@@ -714,11 +724,12 @@ async fn real_add_rss_owned_completed_downloads_import_both_domains_once() {
         assert_eq!(exhausted["error_code"], "download_unavailable");
         // Equal numeric library IDs must not join a download to the other domain's receipt.
         let url = format!(
-            "/api/v1/queue?provider_id={}&media_type={media}",
+            "/api/v1/queue?provider_id={}&media_type={media}&offset=1500",
             download["id"].as_str().unwrap()
         );
         let (code, queue) = request(&base, "GET", &url, Value::Null).await;
         assert_eq!(code, 200, "{queue}");
+        assert_eq!(queue["total"], 1501);
         let item = queue["items"]
             .as_array()
             .unwrap()
