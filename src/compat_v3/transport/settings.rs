@@ -209,7 +209,8 @@ async fn project(
         ));
     }
     let credentials = credentials::read(&mut fields, key, app.is_tv(), has_credentials)?;
-    connection::apply(&mut settings, kind, key, &mut fields)?;
+    let inherits_secret = has_credentials && matches!(credentials, crate::library::Change::Missing);
+    connection::apply(&mut settings, kind, key, &mut fields, inherits_secret)?;
     let scope = &mut settings[app.media()];
     let enabled = if kind == Kind::Indexer {
         if body.enable.is_some() {

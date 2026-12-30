@@ -6,6 +6,7 @@ pub(super) fn apply(
     kind: Kind,
     key: &str,
     fields: &mut BTreeMap<String, Value>,
+    inherits_secret: bool,
 ) -> Result<()> {
     if matches!(key, "torrentblackhole" | "usenetblackhole" | "pneumatic") {
         for (wire, name) in [
@@ -123,7 +124,12 @@ pub(super) fn apply(
                 }
                 path
             }
-            None if previous.is_some() => "",
+            // Site-only indexer forms omit their fixed API suffix on reads.
+            None if previous.is_some()
+                && (!base.is_empty() || matches!(key, "newznab" | "torznab")) =>
+            {
+                ""
+            }
             None if matches!(key, "newznab" | "torznab") && !base.is_empty() => "",
             None => providers::default_path(key),
         };
@@ -163,54 +169,41 @@ pub(super) fn apply(
                 } else {
                     format!("/{path}")
                 };
-                if previous.as_ref().is_some_and(|old| {
-                    old.path().trim_end_matches('/') != path.trim_end_matches('/')
-                }) {
-                    return Err(Failure::conflict(
-                        "The stored URL path cannot be changed here; edit the client in hrrdarr",
-                    ));
-                }
                 client_path = Some(path);
-            } else {
-                client_path = Some(default.to_owned());
             }
         }
-        if key == "freebox" {
-            client_path = Some("/api/v1".to_owned());
-            if let Some(path) = fields.remove("apiUrl").filter(|v| !v.is_null()) {
-                let path = path
-                    .as_str()
-                    .filter(|p| providers::freebox_version(p))
-                    .ok_or_else(invalid)?;
-                if previous.as_ref().is_some_and(|old| {
-                    old.path().trim_end_matches('/') != path.trim_end_matches('/')
-                }) {
-                    return Err(Failure::conflict(
-                        "The stored URL path cannot be changed here; edit the client in hrrdarr",
-                    ));
-                }
-                client_path = Some(path.trim_end_matches('/').to_owned());
-            }
+        if key == "freebox"
+            && let Some(path) = fields.remove("apiUrl").filter(|v| !v.is_null())
+        {
+            let path = path
+                .as_str()
+                .filter(|p| providers::freebox_version(p))
+                .ok_or_else(invalid)?;
+            client_path = Some(path.trim_end_matches('/').to_owned());
         }
         let host = fields.remove("host");
         let port = fields.remove("port");
         let ssl = fields.remove("useSsl");
-        if host.is_none() && port.is_none() && ssl.is_none() && previous.is_some() {
-            return Ok(());
+        let old = previous.as_ref();
+        let host = match &host {
+            Some(value) => value.as_str(),
+            None => old.and_then(url::Url::host_str),
         }
-        let host = host.as_ref().and_then(Value::as_str).ok_or_else(invalid)?;
-        let port = port
-            .as_ref()
-            .and_then(|value| value.as_u64().or_else(|| value.as_str()?.parse().ok()))
-            .and_then(|v| u16::try_from(v).ok())
-            .filter(|v| *v > 0)
-            .ok_or_else(invalid)?;
+        .ok_or_else(invalid)?;
+        let port = match port {
+            Some(value) => value
+                .as_u64()
+                .or_else(|| value.as_str()?.parse().ok())
+                .and_then(|v| u16::try_from(v).ok()),
+            None => old.and_then(url::Url::port_or_known_default),
+        }
+        .filter(|v| *v > 0)
+        .ok_or_else(invalid)?;
         let secure = match ssl {
             Some(v) => v.as_bool().ok_or_else(invalid)?,
-            None if key == "nzbvortex" => {
-                previous.as_ref().is_none_or(|url| url.scheme() == "https")
-            }
-            None => key == "freebox",
+            None => old.map_or(matches!(key, "freebox" | "nzbvortex"), |url| {
+                url.scheme() == "https"
+            }),
         };
         let mut url = url::Url::parse(if secure {
             "https://localhost"
@@ -229,21 +222,28 @@ pub(super) fn apply(
             return Err(invalid());
         }
         url.set_port(Some(port)).map_err(|_| invalid())?;
-        if previous.is_none()
-            && let Some(path) = client_path
-        {
-            url.set_path(&path);
+        // A private proxy path omitted from the form belongs only to its original origin.
+        if let Some(path) = client_path.as_deref() {
+            url.set_path(path);
+        } else if old.is_some_and(|old| old.origin() == url.origin()) {
+            return Ok(());
+        } else if key == "freebox" {
+            url.set_path("/api/v1");
+        } else if let Some((_, default)) = providers::client_path(key) {
+            url.set_path(default);
         }
         url
     };
     if let Some(old) = previous {
-        if url != old && url.as_str() != format!("{}/", old.origin().ascii_serialization()) {
+        if url.as_str().trim_end_matches('/') == old.as_str().trim_end_matches('/') {
+            return Ok(());
+        }
+        if inherits_secret {
             return Err(Failure::conflict(
-                "The stored address cannot be changed here; edit the client in hrrdarr",
+                "Supply new credentials when changing the provider address",
             ));
         }
-    } else {
-        settings["endpoint"] = json!(url.as_str().trim_end_matches('/'));
     }
+    settings["endpoint"] = json!(url.as_str().trim_end_matches('/'));
     Ok(())
 }
