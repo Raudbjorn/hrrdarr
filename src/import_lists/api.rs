@@ -42,6 +42,7 @@ pub fn router(engine: Arc<Engine>) -> Router {
         )
         .route("/api/v1/importlist", get(list).post(create))
         .route("/api/v1/importlist/tmdb/request", post(tmdb_request))
+        .route("/api/v1/importlist/tmdb/lists", post(tmdb_lists))
         .route("/api/v1/importlist/tmdb/complete", post(tmdb_complete))
         .route(
             "/api/v1/importlist/authorization/complete",
@@ -110,6 +111,39 @@ struct TmdbComplete {
     request_token: String,
     draft: ImportListInput,
 }
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TmdbLists {
+    account_id: String,
+    access_token: String,
+}
+
+async fn tmdb_lists(
+    State(e): S,
+    input: std::result::Result<Json<TmdbLists>, JsonRejection>,
+) -> Result<impl axum::response::IntoResponse> {
+    use super::providers::{FetchError, tmdb_scoped::account_lists};
+    let input = body(input)?;
+    let lists = tokio::time::timeout(
+        catalog::FETCH_DEADLINE,
+        account_lists(&e.transport, &input.account_id, &input.access_token),
+    )
+    .await
+    .unwrap_or(Err(FetchError::Timeout))
+    .map_err(|err| match err {
+        FetchError::InvalidSettings => ApiError::invalid("Use a TMDb account ID and user token"),
+        _ => ApiError::new(
+            StatusCode::BAD_GATEWAY,
+            "tmdb_lists_failed",
+            format!("Could not load TMDb lists ({})", err.code()),
+        ),
+    })?;
+    Ok((
+        [(axum::http::header::CACHE_CONTROL, "no-store")],
+        Json(lists),
+    ))
+}
+
 fn tmdb_error(err: super::providers::FetchError) -> ApiError {
     ApiError::new(
         StatusCode::BAD_GATEWAY,

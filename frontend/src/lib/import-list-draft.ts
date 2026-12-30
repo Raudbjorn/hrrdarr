@@ -70,7 +70,8 @@ const MOVIE_ONLY_OPTIONS: Readonly<Record<string, readonly string[]>> = {
 };
 
 export const targetIdLabel = (draft: ImportListDraft, name: string) =>
-  draft.implementation === 'tmdb' && name === 'target_id' ? `TMDb ${draft.settings.list_type} ID` : null;
+  draft.implementation === 'tmdb' && name === 'target_id' &&
+  !(draft.settings.list_type === 'company' && draft.settings.with_companies) ? `TMDb ${draft.settings.list_type} ID` : null;
 
 /** The options of a select the server accepts for this domain. One whose service closed shows only while it is chosen. */
 export const fieldOptions = (impl: ImportListImplementation, field: ImportListImplementation['fields'][number], media: MediaDomain, chosen?: unknown): string[] =>
@@ -107,6 +108,7 @@ export function fieldApplies(impl: ImportListImplementation, settings: Readonly<
     case 'tmdb': {
       const chart = TMDB_CHARTS.includes(mode('list_type'));
       if (name === 'target_id') return !chart;
+      if (name === 'with_companies' || name === 'without_companies') return chart || mode('list_type') === 'company';
       return chart || !['vote_average_min', 'vote_count_min', 'certification', 'with_genres', 'without_genres', 'original_language'].includes(name);
     }
     case 'anilist': return !name.startsWith('import_') || mode('status') === 'multiple';
