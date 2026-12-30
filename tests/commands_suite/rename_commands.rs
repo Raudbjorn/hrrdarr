@@ -3187,14 +3187,8 @@ async fn v3_folder_changes_repoint_or_journal_in_both_domains() -> R {
         );
         let bulk = json!({(key):[1],"rootFolderPath":old,"moveFiles":false});
         let mut too_many = bulk.clone();
-        too_many[key] = json!((1..=21).collect::<Vec<_>>());
-        let error = api.ok("PUT", &editor, Some(too_many), 400).await;
-        assert!(
-            error[0]["errorMessage"]
-                .as_str()
-                .unwrap()
-                .contains("twenty")
-        );
+        too_many[key] = json!((1..=201).collect::<Vec<_>>());
+        api.ok("PUT", &editor, Some(too_many), 400).await;
         api.ok(
             "PUT",
             &editor,
@@ -3249,6 +3243,33 @@ async fn v3_folder_changes_repoint_or_journal_in_both_domains() -> R {
             .get::<i64>(0)?,
             2
         );
+
+        // Exercise the full receipt beyond the former 21-row SQL sentinel.
+        let ids = (2..=23).collect::<Vec<i64>>();
+        for &id in &ids {
+            let title = format!("Title {id}");
+            let source = format!("{old}/{title}");
+            s.write(&format!("{media}/old/{title}/media.mkv"));
+            if media == "tv" {
+                seed_series(&c, id, &title, &source, None).await;
+            } else {
+                seed_movie(&c, id, &title, &source, None).await;
+            }
+        }
+        let input = json!({(key):ids,"rootFolderPath":new,"moveFiles":true});
+        api.ok("PUT", &editor, Some(input), 202).await;
+        let moves = format!("/api/v1/{media}/library-moves");
+        let batches = api.ok("GET", &moves, None, 200).await;
+        let path = format!("{moves}/{}", batches[0].as_str().unwrap());
+        let receipt = api.ok("GET", &path, None, 200).await;
+        let items = receipt["items"].as_array().unwrap();
+        assert_eq!(items.len(), ids.len());
+        for (item, id) in items.iter().zip(ids) {
+            assert_eq!(item["owner_id"], id);
+            assert_eq!(item["destination"], format!("{new}/Title {id}"));
+            assert_eq!(item["phase"], "queued");
+        }
+        api.ok("POST", &format!("{path}/cancel"), None, 200).await;
     }
     Ok(())
 }
