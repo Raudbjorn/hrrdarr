@@ -259,7 +259,7 @@ search_request: CollectionSearchRequest | null, state: CollectionMemberState, ha
  */
 original_title: string | null,
 /**
- * Title in the movies interface language, when the graph translated it.
+ * Title in the movie information language, when the graph translated it.
  */
 translated_title: string | null, overview: string | null,
 /**
@@ -1146,7 +1146,7 @@ export type LibraryColumn = "year" | "profile" | "size" | "files" | "monitoring"
 
 export type LibraryCreate = { title?: string | null, year?: number | null, tvdb_id?: number | null, tmdb_id?: number | null, imdb_id?: string | null, metadata_id?: number | null, path: string, settings?: LibraryPatch, };
 
-export type LibraryDisplay = { language: InterfaceLanguage, locale: string, time_zone: string, date_style: DateStyle, time_style: TimeStyle, theme: Theme, columns: Array<LibraryColumn>, unmonitored: boolean, specials?: boolean, premieres_only?: boolean, all_day?: boolean, release_types?: Array<MovieReleaseType>, };
+export type LibraryDisplay = { language: InterfaceLanguage, movie_info_language?: string, locale: string, time_zone: string, date_style: DateStyle, time_style: TimeStyle, theme: Theme, columns: Array<LibraryColumn>, unmonitored: boolean, specials?: boolean, premieres_only?: boolean, all_day?: boolean, release_types?: Array<MovieReleaseType>, };
 
 export type LibraryEditor = { ids: Array<number>, patch: LibraryPatch, };
 
@@ -1156,7 +1156,7 @@ export type LibraryFilterDelete = { revision: string, };
 
 export type LibraryFilterInput = { label: string, view?: string, revision: string | null, conditions: Array<LibraryFilterCondition>, };
 
-export type LibraryItem = { collection_metadata_pending?: boolean, series_facts?: SeriesFacts, runtime: number | null, tag_ids: Array<number>, id: number, media_type: MediaDomain, metadata_id: number | null, title: string, year: number | null, tvdb_id: number | null, tmdb_id: number | null, tvmaze_id?: number, imdb_id: string | null, path: string, poster: string | null, monitored: boolean, settings: LibrarySettings, statistics: LibraryStatistics, seasons?: Array<LibrarySeason>, season_revision?: string, is_available: boolean | null, };
+export type LibraryItem = { collection_metadata_pending?: boolean, series_facts?: SeriesFacts, runtime: number | null, tag_ids: Array<number>, id: number, media_type: MediaDomain, metadata_id: number | null, title: string, translated_title?: string, year: number | null, tvdb_id: number | null, tmdb_id: number | null, tvmaze_id?: number, imdb_id: string | null, path: string, poster: string | null, monitored: boolean, settings: LibrarySettings, statistics: LibraryStatistics, seasons?: Array<LibrarySeason>, season_revision?: string, is_available: boolean | null, };
 
 export type LibraryLayout = "table" | "posters";
 
@@ -1294,7 +1294,7 @@ export type MovieCalendarEntry = { event_id: string, target: MediaTarget, metada
 
 export type MovieCollection = { id: number, tmdb_id: number | null, title: string,
 /**
- * Collection title in the movies interface language, when the latest graph translated it.
+ * Collection title in the movie information language, when the latest graph translated it.
  */
 translated_title: string | null, overview: string | null, monitored: boolean, settings_revision: number | null, search_on_add: boolean, quality_profile_id: number | null, root_folder_id: number | null, root_folder_path: string | null, minimum_availability: string | null, tag_ids: Array<number>, last_info_sync: string | null, graph_complete: boolean, refresh_failed: boolean, movie_count: number, library_movie_count: number, missing_movie_count: number,
 /**
@@ -1338,11 +1338,11 @@ description: MovieDescription, recommendations: Array<number> | null, };
 
 export type MovieFacts = { movie_id: number, metadata_id: number, tmdb_id: number | null, title: string, original_title: string | null,
 /**
- * Title in the movies interface language, when the provider translated it.
+ * Title in the movie information language, when the provider translated it.
  */
 translated_title: string | null,
 /**
- * Interface language used for `translated_title`.
+ * Movie information language used for the title and overview.
  */
 language: string, overview: string | null,
 /**

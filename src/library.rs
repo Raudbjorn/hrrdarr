@@ -2,7 +2,7 @@
 pub(crate) mod covers;
 pub mod discovery;
 mod display;
-pub(crate) use display::ui_language;
+pub(crate) use display::{movie_info_language, ui_language};
 mod filters;
 pub use filters::{LibraryFilterDelete, LibraryFilterInput, LibrarySavedFilter};
 mod folder;
@@ -419,6 +419,9 @@ pub struct LibraryItem {
     pub media_type: Domain,
     pub metadata_id: Option<i64>,
     pub title: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub translated_title: Option<String>,
     pub year: Option<i64>,
     pub tvdb_id: Option<i64>,
     pub tmdb_id: Option<i64>,
@@ -1397,7 +1400,7 @@ pub(crate) async fn fetch(
     let runtime = if d == Domain::Tv {
         "r.runtime,NULL,r.tvmaze_id"
     } else {
-        "m.runtime,EXISTS(SELECT 1 FROM collection_movie_refreshes f WHERE f.movie_id=r.id),NULL"
+        "m.runtime,EXISTS(SELECT 1 FROM collection_movie_refreshes f WHERE f.movie_id=r.id),NULL,m.translations_json"
     };
     let sql = format!(
         "SELECT {core},s.quality_profile_id,p.name,s.series_type,s.season_folder,s.use_scene_numbering,s.monitor_new_items,s.minimum_availability,s.added,{runtime} FROM {} r {} LEFT JOIN library_settings s ON s.{}=r.id AND s.media_type='{}' LEFT JOIN quality_profiles p ON p.id=s.quality_profile_id AND p.media_type=s.media_type WHERE {filter} ORDER BY {order} LIMIT ? OFFSET ?",
@@ -1412,6 +1415,11 @@ pub(crate) async fn fetch(
     );
     values.push(Value::Integer(limit));
     values.push(Value::Integer(offset));
+    let language = if d == Domain::Movies {
+        Some(movie_info_language(c).await?)
+    } else {
+        None
+    };
     let mut rows = c.query(&sql, values).await?;
     let mut items = vec![];
     let mut bytes = 1024;
@@ -1423,6 +1431,16 @@ pub(crate) async fn fetch(
         let poster = (r.get::<i64>(8)? != 0)
             .then(|| crate::collections::artwork_path(kind, artwork_id, "poster"))
             .flatten();
+        let title: String = r.get(2)?;
+        let translated_title = if let Some(code) = &language {
+            r.get::<Option<String>>(21)?
+                .and_then(|json| crate::metadata::description::parse_translations(&json))
+                .and_then(|titles| {
+                    crate::metadata::description::translated_title(&titles, code, &title)
+                })
+        } else {
+            None
+        };
         let item = LibraryItem {
             collection_metadata_pending: (r.get::<Option<i64>>(19)? == Some(1)).then_some(true),
             series_facts: None,
@@ -1433,7 +1451,8 @@ pub(crate) async fn fetch(
             id: r.get(0)?,
             media_type: d,
             metadata_id: r.get(1)?,
-            title: r.get(2)?,
+            title,
+            translated_title,
             year: r.get(3)?,
             tvdb_id: r.get(4)?,
             tmdb_id: r.get(5)?,

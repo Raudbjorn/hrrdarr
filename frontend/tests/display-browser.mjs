@@ -29,6 +29,8 @@ try {
   await tv.getByLabel('Season premieres only').check();
   await tv.getByLabel('All-day TV feed (UTC)').check();
   await films.getByText('Display and Calendar',{exact:true}).click();
+  assert.equal(await tv.getByLabel('Movie information language').count(),0);
+  await films.getByLabel('Movie information language').selectOption('es');
   await films.getByRole('combobox',{name:'Locale',exact:true}).selectOption('en-GB');
   await films.getByRole('checkbox',{name:'In cinemas'}).uncheck();
   await films.getByLabel('Include unmonitored').check();
@@ -38,6 +40,7 @@ try {
   const saved=await (await page.request.get(origin+'/api/v1/config/ui')).json();
   assert.deepEqual(saved.library.tv.display.columns,['files','monitoring']);
   assert.equal(saved.library.movies.display.language,'en');
+  assert.equal(saved.library.movies.display.movie_info_language,'es');
   assert.deepEqual(saved.library.movies.display.release_types,['digital','physical']);
   await page.goto(origin+'/#/calendar');
   await page.reload();

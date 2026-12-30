@@ -1858,7 +1858,10 @@ async fn detail_exposes_member_facts_progress_artwork_and_an_exclusion_round_tri
         one["overview"] = json!("The first arc.");
         one["certifications"] = json!([{"country":"GB","certification":"12A"}]);
         one["movieRatings"] = json!({"tmdb":{"count":10,"value":7.5,"type":"user"}});
-        one["translations"] = json!([{"title":"Boginn eitt","language":"is"}]);
+        one["translations"] = json!([
+            {"title":"Boginn eitt","language":"is"},
+            {"title":"Arco uno","language":"es","overview":"El primer arco."}
+        ]);
         p["movie"]["201"] = one;
         p["movie"]["202"] = film(202, "Arc Two", 2003, arc.clone());
         p["collection"]["950"] = arc_graph("First", 10);
@@ -1990,6 +1993,30 @@ async fn detail_exposes_member_facts_progress_artwork_and_an_exclusion_round_tri
         (&json!("Arco Uno"), &json!("Boginn eitt"), &json!("is"))
     );
     assert_eq!(facts["overview"], "The first arc.");
+    // The information language overrides navigation without renaming the library movie.
+    let mut settings = ui.clone();
+    settings["library"]["movies"]["display"]["movie_info_language"] = json!("es");
+    let (status, saved) = h.call("PUT", "/api/v1/config/ui", Some(settings)).await;
+    assert_eq!(status, 200, "{saved}");
+    let (_, localized) = call_at(
+        &h,
+        &extra,
+        "GET",
+        &format!("/api/v1/movies/{one}/facts"),
+        None,
+    )
+    .await;
+    assert_eq!(localized["translated_title"], "Arco uno");
+    assert_eq!(localized["overview"], "El primer arco.");
+    let (_, item) = h.call("GET", &format!("/api/v1/movies/{one}"), None).await;
+    assert_eq!(item["title"], "Arc One");
+    assert_eq!(item["translated_title"], "Arco uno");
+    let mut restore = saved;
+    restore["library"]["movies"]["display"] = ui["library"]["movies"]["display"].clone();
+    assert_eq!(
+        h.call("PUT", "/api/v1/config/ui", Some(restore)).await.0,
+        200
+    );
     assert_eq!(facts["certification"], "12A");
     assert_eq!(
         facts["ratings"],

@@ -132,7 +132,7 @@ pub(super) fn ratings(
     )
 }
 
-fn language(value: &str) -> Option<String> {
+pub(crate) fn language(value: &str) -> Option<String> {
     let lower = value.trim().to_ascii_lowercase();
     let (code, region) = match lower.split_once('-') {
         Some((code, region)) => (code, Some(region)),
@@ -262,6 +262,16 @@ impl MovieDescription {
 fn primary(language: &str) -> &str {
     language.split_once('-').map_or(language, |(code, _)| code)
 }
+pub(crate) fn translated_plot(json: &str, language: &str) -> serde_json::Result<Option<String>> {
+    let mut plots: BTreeMap<String, String> = serde_json::from_str(json)?;
+    Ok(plots.remove(language).or_else(|| {
+        plots
+            .into_iter()
+            .find(|(code, _)| primary(code) == primary(language))
+            .map(|(_, plot)| plot)
+    }))
+}
+
 /// The proxy qualifies languages with a region (`ar-SA`, `pt-BR`). An exact match wins, then the
 /// first translation (sorted by language) with the same primary subtag; `None` when there is no
 /// translation or it equals `title`, so callers fall back to the title.

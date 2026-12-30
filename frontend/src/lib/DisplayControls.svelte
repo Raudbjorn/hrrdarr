@@ -21,6 +21,17 @@
         <option value="en">English</option><option value="is" lang="is">Íslenska</option>
       </select>
     </label>
+    {#if domain === 'movies'}
+      <label>Movie information language
+        <select value={display.movie_info_language ?? ''} onchange={e=>update({movie_info_language:e.currentTarget.value || undefined})}>
+          <option value="">Use navigation language</option>
+          {#each new Set([...locales.map(locale=>locale.slice(0,2)), ...(display.movie_info_language ? [display.movie_info_language] : [])]) as code}
+            <option value={code}>{labels.of(code)}</option>
+          {/each}
+        </select>
+        <small>Titles and overviews use the default metadata when a translation is unavailable.</small>
+      </label>
+    {/if}
     <label>Locale
       <select value={display.locale} onchange={e=>update({locale:e.currentTarget.value})}>
         {#each new Set([...locales,display.locale]) as locale}

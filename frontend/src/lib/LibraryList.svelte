@@ -221,10 +221,10 @@
       </div>
     {/if}
     {#snippet checkbox(item:LibraryItem)}
-      <input type="checkbox" disabled={locked||(!checked.includes(item.id)&&ids.length>=editorLimit)} value={item.id} checked={checked.includes(item.id)} onchange={()=>toggle(item)} aria-label={`Select ${item.title}`} />
+      <input type="checkbox" disabled={locked||(!checked.includes(item.id)&&ids.length>=editorLimit)} value={item.id} checked={checked.includes(item.id)} onchange={()=>toggle(item)} aria-label={`Select ${item.translated_title ?? item.title}`} />
     {/snippet}
     {#snippet title(item:LibraryItem)}
-      <span class="name" id={`title-${domain}-${item.id}`}>{item.title}{#if columns.includes('year')}<small>{item.year??'Year unknown'}</small>{/if}</span>
+      <span class="name" id={`title-${domain}-${item.id}`}>{item.translated_title ?? item.title}{#if columns.includes('year')}<small>{item.year??'Year unknown'}</small>{/if}</span>
     {/snippet}
     {#snippet details(item:LibraryItem)}
       <span class="metadata">
@@ -259,7 +259,7 @@
             {@render checkbox(item)}
             <a class="item" href={libraryHash(domain,item.id)} aria-current={selected===item.id?'true':undefined}>
               <span aria-hidden="true" class="cover">
-                {item.title.slice(0,2).toUpperCase()}
+                {(item.translated_title ?? item.title).slice(0,2).toUpperCase()}
                 {#if item.poster?.startsWith('/api/v1/')}
                   {#key item.poster}<img use:poster={item.poster} loading="lazy" alt="" onerror={event=>event.currentTarget.setAttribute('hidden','')} />{/key}
                 {/if}
