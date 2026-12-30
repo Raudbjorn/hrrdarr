@@ -1149,17 +1149,16 @@ async fn a_refresh_that_never_left_keeps_the_stored_token() {
 #[tokio::test]
 async fn tv_and_movie_private_lists_resume_with_their_own_refreshed_tokens() {
     let (h, trakt, _) = setup().await;
-    let tv = h
-        .create(private(&h, "Shows", "tv", json!({"client_id": CLIENT_ID})))
-        .await;
-    let movies = h
-        .create(private(
-            &h,
-            "Films",
-            "movies",
-            json!({"client_id": CLIENT_ID}),
-        ))
-        .await;
+    let own = |name, media| {
+        let mut draft = private(&h, name, media, json!({"client_id": CLIENT_ID}));
+        draft["settings"]
+            .as_object_mut()
+            .unwrap()
+            .remove("username");
+        draft
+    };
+    let tv = h.create(own("Shows", "tv")).await;
+    let movies = h.create(own("Films", "movies")).await;
     connect(&h, &trakt, &tv).await;
     connect(&h, &trakt, &movies).await;
     // The scheduler may pick up the other never-synced list in the same drain, so the library is

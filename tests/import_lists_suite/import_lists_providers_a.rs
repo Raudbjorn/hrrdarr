@@ -1447,7 +1447,8 @@ async fn trakt_smart_slug_minimum_limit_and_repeated_page_are_checked() {
     let mut draft = trakt_list(
         &h,
         "tv",
-        json!({"list_type":"smart_list","smart_list_id":"weekly-3","limit":101}),
+        json!({"list_type":"smart_list","smart_list_id":"weekly-3","limit":101,
+            "rating":"70-100","genres":"Drama","additional_parameters":"networks=HBO"}),
     );
     draft["secrets"]["access_token"] = json!(TRAKT_TOKEN);
     for slug in ["", "../escape", "SMART", "with space", "example/a"] {
@@ -1463,8 +1464,8 @@ async fn trakt_smart_slug_minimum_limit_and_repeated_page_are_checked() {
             .map(|id| json!({"type":"show","show":trakt_show(id)}))
             .collect(),
     );
-    let first = "/smart-lists/weekly-3/items/shows?page=1&limit=100";
-    let next = "/smart-lists/weekly-3/items/shows?page=2&limit=100";
+    let first = "/smart-lists/weekly-3/items/shows?page=1&limit=100&ratings=70-100&genres=drama&networks=HBO";
+    let next = "/smart-lists/weekly-3/items/shows?page=2&limit=100&ratings=70-100&genres=drama&networks=HBO";
     h.feed.json(first, page.clone());
     h.feed.json(next, page);
     assert_eq!(error_of(&h, &draft).await, "invalid_response");

@@ -11,12 +11,13 @@
 //! (TV optionally narrowed by watch progress) or collection, a named user list and a Smart List.
 //! Chart lists take the years, rating, genres and (movies) certification filters as Trakt query
 //! parameters; TV watchlists, watched history and named lists take years, rating and genres (Trakt
-//! ignores them on collections, so those refuse them). [`validate`] rejects every other
+//! ignores them on collections, so those refuse them). TV Smart Lists take rating and genres.
+//! [`validate`] rejects every other
 //! combination when the list is saved, and the fetch re-checks it.
 //!
 //! Identity: shows carry the TVDB id, movies the TMDb id, and both always carry the IMDb id. Pages
 //! are requested with `page`/`limit`; fetching stops at `limit` items or at the first short page, a
-//! full page that repeats only already-seen titles fails with `invalid_response` (a service that
+//! full page that repeats only already-seen entries fails with `invalid_response` (a service that
 //! ignores paging must not be read as a longer list), and a list needing more than
 //! [`MAX_REQUESTS`] requests fails with `resource_limit`. Every Trakt list polls at most every 12 h.
 use super::*;
@@ -129,14 +130,14 @@ fn fields() -> Vec<Field> {
             "rating",
             "Rating",
             FieldKind::Text,
-            "Trakt rating range from 0 to 100, for example 70-100. Chart lists, and TV watchlists, watched history and named lists.",
+            "Trakt rating range from 0 to 100, for example 70-100. Chart lists and TV watchlists, watched history, named and Smart Lists.",
         )
         .max_length(7),
         field(
             "genres",
             "Genres",
             FieldKind::Text,
-            "Comma-separated Trakt genre slugs, for example action,science-fiction. Chart lists, and TV watchlists, watched history and named lists.",
+            "Comma-separated Trakt genre slugs, for example action,science-fiction. Chart lists and TV watchlists, watched history, named and Smart Lists.",
         )
         .max_length(FILTER_MAX_BYTES),
         field(
@@ -147,10 +148,17 @@ fn fields() -> Vec<Field> {
         )
         .max_length(64),
         field(
+            "additional_parameters",
+            "Additional parameters",
+            FieldKind::Text,
+            "Extra Trakt filters, e.g. networks=HBO&languages=en,fr&countries=us. Enter plain values, not credentials or options already provided above.",
+        )
+        .max_length(FILTER_MAX_BYTES),
+        field(
             "username",
             "Username",
             FieldKind::Text,
-            "Trakt user slug; required for user_watchlist and user_list.",
+            "Trakt user slug. Leave blank to use the connected account or static token owner.",
         )
         .max_length(NAME_MAX_BYTES as u32),
         field(
@@ -265,6 +273,42 @@ fn valid_certifications(value: &str) -> bool {
     })
 }
 
+/// Plain filter pairs only. Pagination, built-in filters and credentials have dedicated fields.
+fn valid_parameters(value: &str) -> bool {
+    let mut seen = BTreeSet::new();
+    value.len() <= FILTER_MAX_BYTES as usize
+        && value.split('&').all(|pair| {
+            let Some((key, value)) = pair.split_once('=') else {
+                return false;
+            };
+            !key.is_empty()
+                && key
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+                && !matches!(
+                    key,
+                    "page"
+                        | "limit"
+                        | "extended"
+                        | "years"
+                        | "ratings"
+                        | "rating"
+                        | "genres"
+                        | "certifications"
+                        | "authorization"
+                        | "client_id"
+                        | "password"
+                )
+                && !key
+                    .split('_')
+                    .any(|part| matches!(part, "key" | "token" | "secret"))
+                && seen.insert(key)
+                && !value.trim().is_empty()
+                && !value.contains(['#', '?', '%', '='])
+                && !value.chars().any(char::is_control)
+        })
+}
+
 /// Settings combinations the stored option values cannot express on their own. Run when a list is
 /// saved and again before every fetch.
 pub fn validate(
@@ -301,9 +345,15 @@ pub fn validate(
         .iter()
         .any(|key| text(settings, key).is_some());
     let chart = CHARTS.contains(&list_type);
-    if filtered && !(chart || (tv && FILTERED_USER_LISTS.contains(&list_type))) {
+    let smart_filters = tv && list_type == "smart_list" && text(settings, "years").is_none();
+    if filtered && !(chart || (tv && FILTERED_USER_LISTS.contains(&list_type)) || smart_filters) {
         return Err(
             "Years, rating and genres apply to chart lists and to TV watchlists, watched history and named lists; Trakt ignores them on collections",
+        );
+    }
+    if text(settings, "additional_parameters").is_some_and(|v| !valid_parameters(v)) {
+        return Err(
+            "Additional parameters must be distinct extra filters such as languages=en&countries=us",
         );
     }
     if text(settings, "certifications").is_some() && !(chart && !tv) {
@@ -325,6 +375,13 @@ pub fn validate(
 }
 
 fn endpoint(list: &ListRuntime, list_type: &str, kind: &str) -> Result<String, FetchError> {
+    let user = || {
+        if list.text("username").is_none() && list.secret("access_token").is_some() {
+            Ok("me".to_owned())
+        } else {
+            name_of(list, "username")
+        }
+    };
     match list_type {
         "popular" | "trending" | "anticipated" | "boxoffice" => Ok(format!("/{kind}/{list_type}")),
         "watched" | "recommended" => Ok(match list.text("period") {
@@ -341,25 +398,23 @@ fn endpoint(list: &ListRuntime, list_type: &str, kind: &str) -> Result<String, F
             ))
         }
         "user_watchlist" => Ok(match list.text("watchlist_sort") {
-            Some(sort) => format!(
-                "/users/{}/watchlist/{kind}/{sort}",
-                name_of(list, "username")?
-            ),
-            None => format!("/users/{}/watchlist/{kind}", name_of(list, "username")?),
+            Some(sort) => format!("/users/{}/watchlist/{kind}/{sort}", user()?),
+            None => format!("/users/{}/watchlist/{kind}", user()?),
         }),
-        "user_watched" => Ok(format!(
-            "/users/{}/watched/{kind}",
-            name_of(list, "username")?
-        )),
-        "user_collection" => Ok(format!(
-            "/users/{}/collection/{kind}",
-            name_of(list, "username")?
-        )),
-        "user_list" => Ok(format!(
-            "/users/{}/lists/{}/items/{kind}",
-            name_of(list, "username")?,
-            name_of(list, "list_slug")?
-        )),
+        "user_watched" => Ok(format!("/users/{}/watched/{kind}", user()?)),
+        "user_collection" => Ok(format!("/users/{}/collection/{kind}", user()?)),
+        "user_list" => {
+            let types = if list.media == MediaDomain::Tv {
+                "show,season,episode"
+            } else {
+                kind
+            };
+            Ok(format!(
+                "/users/{}/lists/{}/items/{types}",
+                user()?,
+                name_of(list, "list_slug")?
+            ))
+        }
         _ => Err(FetchError::InvalidSettings),
     }
 }
@@ -383,6 +438,11 @@ fn filter_query(list: &ListRuntime, progress: Progress) -> String {
     }
     if progress != Progress::All {
         query.push_str("&extended=progress");
+    }
+    if let Some(extra) = list.text("additional_parameters") {
+        for (key, value) in extra.split('&').filter_map(|pair| pair.split_once('=')) {
+            query.push_str(&format!("&{key}={}", encode(value)));
+        }
     }
     query
 }
@@ -447,7 +507,7 @@ fn keeps(
 /// whether it passes the watched-progress filter.
 fn parse_entry(
     media: MediaDomain,
-    bare: bool,
+    list_type: &str,
     progress: Progress,
     entry: &Value,
 ) -> Result<Option<(ListItem, bool)>, FetchError> {
@@ -456,12 +516,15 @@ fn parse_entry(
         MediaDomain::Tv => ("show", true),
         MediaDomain::Movies => ("movie", false),
     };
-    let node = if bare {
+    let node = if list_type == "popular" {
         object
     } else {
         match object.get("type") {
             None | Some(Value::Null) => {}
             Some(Value::String(t)) if t == singular => {}
+            Some(Value::String(t))
+                if tv && list_type == "user_list" && matches!(t.as_str(), "season" | "episode") => {
+            }
             Some(Value::String(_)) => return Ok(None),
             Some(_) => return Err(FetchError::InvalidResponse),
         }
@@ -491,14 +554,14 @@ fn parse_entry(
 /// entries of the requested kind, each with whether it passes the watched-progress filter.
 pub fn parse_page(
     media: MediaDomain,
-    bare: bool,
+    list_type: &str,
     progress: Progress,
     document: &Value,
 ) -> Result<(usize, Vec<(ListItem, bool)>), FetchError> {
     let array = document.as_array().ok_or(FetchError::InvalidResponse)?;
     let mut entries = Vec::new();
     for entry in array {
-        entries.extend(parse_entry(media, bare, progress, entry)?);
+        entries.extend(parse_entry(media, list_type, progress, entry)?);
     }
     Ok((array.len(), entries))
 }
@@ -517,7 +580,6 @@ pub async fn fetch(transport: &Transport, list: &ListRuntime) -> Fetched {
         MediaDomain::Movies => "movies",
     };
     let path = endpoint(list, list_type, kind)?;
-    let bare = list_type == "popular";
     let progress = Progress::of(list);
     let filters = filter_query(list, progress);
     let bearer = list.secret("access_token").map(|t| format!("Bearer {t}"));
@@ -531,10 +593,11 @@ pub async fn fetch(transport: &Transport, list: &ListRuntime) -> Fetched {
     let page_size = limit.min(PAGE_SIZE_MAX);
     let mut items: Vec<ListItem> = Vec::new();
     let mut seen = BTreeSet::new();
+    let mut seen_children = BTreeSet::new();
     for page in 1..=MAX_REQUESTS {
         let url = format!("{ORIGIN}{path}?page={page}&limit={page_size}{filters}");
         let document = get_json(transport, url, &headers).await?;
-        let (raw, entries) = parse_page(list.media, bare, progress, &document)?;
+        let (raw, entries) = parse_page(list.media, list_type, progress, &document)?;
         let of_kind = entries.len();
         let mut fresh = 0;
         for (item, kept) in entries {
@@ -542,6 +605,21 @@ pub async fn fetch(transport: &Transport, list: &ListRuntime) -> Fetched {
                 fresh += 1;
                 if kept {
                     items.push(item);
+                }
+            }
+        }
+        // Different seasons or episodes can fill a whole page without adding a new parent.
+        if list_type == "user_list" && list.media == MediaDomain::Tv && raw >= page_size {
+            for entry in document.as_array().ok_or(FetchError::InvalidResponse)? {
+                let child = match entry["type"].as_str() {
+                    Some("season") => "season",
+                    Some("episode") => "episode",
+                    _ => continue,
+                };
+                if let Some(id) = entry[child]["ids"]["trakt"].as_u64()
+                    && seen_children.insert((child, id))
+                {
+                    fresh += 1;
                 }
             }
         }
