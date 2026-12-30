@@ -272,18 +272,25 @@ async fn raising_the_condition_limit_keeps_formats_scores_and_retired_ids() -> R
     let files =
         Sandbox(std::env::temp_dir().join(format!("hrrdarr-formats-{}", uuid::Uuid::new_v4())));
     std::fs::create_dir(&files.0)?;
-    let raw = libsql::Builder::new_local(files.0.join("db"))
-        .build()
-        .await?;
+    let path = files.0.join("db");
+    let raw = libsql::Builder::new_local(&path).build().await?;
     let c = raw.connect()?;
-    c.execute("PRAGMA foreign_keys=ON", ()).await?;
+    // The migration runner suspends foreign keys while it rebuilds tables.
+    c.execute("PRAGMA foreign_keys=OFF", ()).await?;
+    c.execute(HISTORY_SQL, ()).await?;
     let last = MIGRATIONS
         .iter()
         .position(|(name, _)| *name == "custom_format_conditions")
         .unwrap();
-    for (_, sql) in MIGRATIONS.iter().take(last) {
+    for (i, (name, sql)) in MIGRATIONS.iter().take(last).enumerate() {
         c.execute_batch(sql).await?;
+        c.execute(
+            "INSERT INTO schema_migrations(version,name,checksum,sql) VALUES(?,?,?,?)",
+            params![i as i64 + 1, *name, checksum(sql), *sql],
+        )
+        .await?;
     }
+    c.execute("PRAGMA foreign_keys=ON", ()).await?;
     let specs = |count: usize| {
         let one = json!({"name":"Group","required":false,"negate":false,"condition":{"kind":"release_group","pattern":"GROUP"}});
         serde_json::to_string(&vec![one; count]).unwrap()
@@ -307,9 +314,7 @@ async fn raising_the_condition_limit_keeps_formats_scores_and_retired_ids() -> R
             .await
             .is_err()
     );
-    let tx = c.transaction().await?;
-    tx.execute_batch(MIGRATIONS[last].1).await?;
-    tx.commit().await?;
+    migrate(raw.connect()?, Some(&path)).await?;
     c.execute(insert, params![8, "LQ", specs(101)]).await?;
     let kept = "SELECT count(*) FROM custom_formats f JOIN quality_profile_format_scores s ON s.format_id=f.id
         WHERE f.id=7 AND f.name='Kept' AND f.include_when_renaming=1 AND s.profile_id=901 AND s.score=-10000";

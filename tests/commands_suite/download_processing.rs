@@ -1992,13 +1992,8 @@ async fn completed_download_takes_its_identity_and_quality_from_the_grabbed_rele
         let done = wait_status(&ctx.base, &path, "imported").await;
         assert_eq!(done["import_phase"], "complete", "{stem}: {done}");
         assert_import_count(&c, movie, 1).await;
-        let table = if movie {
-            "movie_files"
-        } else {
-            "episode_files"
-        };
         let row = c
-            .query(&format!("SELECT quality_id FROM {table}"), ())
+            .query("SELECT quality_id FROM file_metadata", ())
             .await
             .unwrap()
             .next()

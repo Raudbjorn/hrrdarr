@@ -67,7 +67,7 @@ try {
       return fulfill({...paginate(rows),
         observed_at:1,provider_revision:1,target:{provider_id:id,media_type}});
     }
-    if(path.endsWith('/tv/series'))return fulfill(list([]));
+    if(path.endsWith('/tv/series')||path.endsWith('/movies')&&query.has('q'))return fulfill(list([]));
     return route.fulfill({status:404,json:{}});
   });
   const narrow=async()=>assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),page.url());
@@ -192,8 +192,8 @@ try {
   await filters.getByRole('button',{name:'Harbor (2020) · TV'}).click();
   await filters.getByLabel('Season').selectOption({label:'Season 1'});
   await filters.getByLabel('Episode').selectOption('9');
-  await filters.getByLabel('From').fill('2026-01-02');
-  await filters.getByLabel('To',{exact:true}).fill('2026-01-02');
+  await filters.getByRole('textbox',{name:'From',exact:true}).fill('2026-01-02');
+  await filters.getByRole('textbox',{name:'To',exact:true}).fill('2026-01-02');
   await button('Apply filters').click();
   await page.waitForResponse(response=>response.url().includes('episode_id=9'));
   const picked=queries.filter(q=>q.path.endsWith('/history')).at(-1);

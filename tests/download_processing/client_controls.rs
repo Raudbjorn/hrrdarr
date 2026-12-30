@@ -756,6 +756,8 @@ async fn v3_clients_remove_block_and_replace_tracked_downloads() {
         assert_eq!(code, 200, "{queue}");
         let id = |hash: &str| {
             let rows = queue.as_array().unwrap();
+            // V3 publishes torrent hashes in upper case, as the pinned contract does.
+            let hash = hash.to_ascii_uppercase();
             rows.iter().find(|r| r["downloadId"] == hash).unwrap()["id"].clone()
         };
         let (own, unrelated) = (id(HASHES[i]), id(UNRELATED[i]));

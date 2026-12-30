@@ -81,8 +81,6 @@ async fn check_feed(tv: bool) -> Result<(), Error> {
     );
     let url = format!("{base}{path}");
     for bad in [
-        wrong,
-        "domain=movies",
         "pastDays=366",
         "pastDays=-1",
         "pastDays=200&futureDays=166",
@@ -95,6 +93,18 @@ async fn check_feed(tv: bool) -> Result<(), Error> {
             client.get(format!("{url}?{bad}")).send().await?.status(),
             400,
             "{bad}"
+        );
+    }
+    // The reference ignores parameters it does not declare, and clients depend on that.
+    for ignored in [wrong, "domain=movies"] {
+        assert_eq!(
+            client
+                .get(format!("{url}?{ignored}"))
+                .send()
+                .await?
+                .status(),
+            200,
+            "{ignored}"
         );
     }
     let read = async |query: &str| -> String {

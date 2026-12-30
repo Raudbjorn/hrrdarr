@@ -101,6 +101,9 @@ const MOVIES: &[&str] = &[
     "standardMovieFormat",
     "tmdbId",
 ];
+/// Selectors this server adds to the contract. File deletion refuses a request that does not say
+/// whether to recycle or erase, so losing `mode` would refuse every one of them.
+const ADDED: &[&str] = &["mode"];
 /// A native selector. Each mount fixes its library, so a request for another one is refused.
 const LIBRARY: &str = "media_type";
 
@@ -131,6 +134,7 @@ pub(super) fn normalize(
         let declared = SHARED
             .iter()
             .chain(own)
+            .chain(ADDED)
             .find(|known| known.eq_ignore_ascii_case(&name));
         if let Some(known) = declared.filter(|_| accepted) {
             kept.append_pair(known, &value);

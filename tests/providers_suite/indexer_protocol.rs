@@ -261,7 +261,6 @@ fn xml_namespaces_metadata_paging_and_invalid_inputs() {
         assert!(!public.contains("opaque-private"));
         for invalid in [
             body.replace("offset=\"50\"", "offset=\"0\""),
-            body.replace("value=\"2040\"", "value=\"-1\""),
             body.replace(
                 "https://indexer.invalid/get?apikey=PRIVATE",
                 "file:///etc/passwd",
@@ -270,6 +269,11 @@ fn xml_namespaces_metadata_paging_and_invalid_inputs() {
             assert!(indexer::parse_page(&invalid, 50, 1, torrent, MediaDomain::Movies).is_err());
         }
     }
+    // An ID nobody can select costs the release that category, not its place in the feed.
+    let body = feed("http://torznab.com/schemas/2015/feed", 50, 100)
+        .replace("value=\"2040\"", "value=\"-1\"");
+    let page = indexer::parse_page(&body, 50, 1, true, MediaDomain::Movies).unwrap();
+    assert_eq!(page.items[0].metadata.categories, vec![2000]);
     for xml in [
         "<html>login</html>",
         "<!DOCTYPE caps [<!ENTITY x SYSTEM 'file:///etc/passwd'>]><caps>&x;</caps>",

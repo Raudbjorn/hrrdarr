@@ -114,7 +114,11 @@ async fn scoped_catalog_lookup() -> Result<(), Error> {
     response(&client, &format!("{tv}/lookup?term=tmdb:101"), 400).await;
     response(&client, &format!("{movies}/lookup?term=tvdb:101"), 400).await;
     response(&client, &format!("{movies}/lookup?term=a&term=b"), 400).await;
-    response(&client, &format!("{tv}/lookup?term=x&origin=other"), 400).await;
+    // The reference ignores parameters it does not declare, and clients depend on that.
+    assert_eq!(
+        response(&client, &format!("{tv}/lookup?term=x&origin=other"), 200).await,
+        response(&client, &format!("{tv}/lookup?term=x"), 200).await
+    );
     assert_eq!(response(&client, &tv, 200).await, json!([]));
     assert_eq!(response(&client, &movies, 200).await, json!([]));
     db.connect().await?.execute_batch("
