@@ -139,8 +139,6 @@ async fn scoped_catalog_lookup() -> Result<(), Error> {
     // No unvalidated declaration may leak through on provider failure or an unsupported effect.
     for (field, value, status) in [
         ("tvdbId", json!(102), 502),
-        ("imdbId", json!("tt7654321"), 409),
-        ("title", json!("Other"), 409),
         // This router has nothing to search with, so the title must not be added either (#335).
         ("addOptions", json!({"searchForMissingEpisodes":true}), 503),
         ("addOptions", json!({"monitor":"sometimes"}), 400),
@@ -150,13 +148,18 @@ async fn scoped_catalog_lookup() -> Result<(), Error> {
         bad[field] = value;
         write(client.post(&tv), bad, status).await;
     }
-    let mut bad_movie = movie.clone();
-    bad_movie["year"] = json!(1990);
-    write(client.post(&movies), bad_movie, 409).await;
     assert_eq!(response(&client, &tv, 200).await, json!([]));
     assert_eq!(response(&client, &movies, 200).await, json!([]));
-    let added = write(client.post(&tv), series.clone(), 201).await;
+    // Only the ID selects a title. Jellyseerr sends the TMDB name, "The Office" for the catalog's
+    // "The Office (US)". The catalog's own facts are saved, as in the reference applications.
+    let mut renamed = series.clone();
+    renamed["title"] = json!("Other");
+    renamed["year"] = json!(1990);
+    renamed["imdbId"] = json!("tt7654321");
+    let added = write(client.post(&tv), renamed, 201).await;
     assert_eq!(added["tvdbId"], 101);
+    assert_eq!(added["title"], "Signal");
+    assert_eq!(added["imdbId"], "tt1234567");
     let episodes = response(
         &client,
         &format!("{host}/sonarr/api/v3/episode?seriesId={}", added["id"]),
@@ -174,9 +177,11 @@ async fn scoped_catalog_lookup() -> Result<(), Error> {
     );
     // Provider detail is authoritative even if the client supplies only the external ID.
     movie.as_object_mut().unwrap().remove("title");
+    movie["year"] = json!(1990);
     let added = write(client.post(&movies), movie.clone(), 201).await;
     assert_eq!(added["tmdbId"], 101);
     assert_eq!(added["title"], "Beacon");
+    assert_eq!(added["year"], 2021);
     assert_eq!(added["imdbId"], "tt7654321");
     let duplicate = write(client.post(&movies), movie, 400).await;
     assert_eq!(duplicate[0]["propertyName"], "tmdbId");

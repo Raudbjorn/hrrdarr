@@ -102,8 +102,9 @@ const MOVIES: &[&str] = &[
     "tmdbId",
 ];
 /// Selectors this server adds to the contract. File deletion refuses a request that does not say
-/// whether to recycle or erase, so losing `mode` would refuse every one of them.
-const ADDED: &[&str] = &["mode"];
+/// whether to recycle or erase, so losing `mode` would refuse every one of them. The published
+/// download links of log files carry `download`.
+const ADDED: &[&str] = &["download", "mode"];
 /// A native selector. Each mount fixes its library, so a request for another one is refused.
 const LIBRARY: &str = "media_type";
 

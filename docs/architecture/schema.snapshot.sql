@@ -276,13 +276,13 @@ CREATE TABLE custom_filters (
     criteria TEXT NOT NULL CHECK (length(CAST(criteria AS BLOB)) <= 16384 AND json_valid(criteria) AND json_type(criteria) = 'array' AND json_array_length(criteria) BETWEEN 1 AND 64),
     UNIQUE (media_type, view_type, label)
 );
-CREATE TABLE custom_formats (
+CREATE TABLE "custom_formats" (
  id INTEGER PRIMARY KEY,
  media_type TEXT NOT NULL CHECK(media_type IN ('tv','movies')),
  name TEXT NOT NULL CHECK(typeof(name)='text' AND length(trim(name)) BETWEEN 1 AND 100 AND instr(name,char(0))=0),
  include_when_renaming INTEGER NOT NULL CHECK(typeof(include_when_renaming)='integer' AND include_when_renaming IN (0,1)),
  specification_version INTEGER NOT NULL DEFAULT 1 CHECK(specification_version=1),
- specifications_json TEXT NOT NULL CHECK(typeof(specifications_json)='text' AND length(CAST(specifications_json AS BLOB))<=65536 AND json_valid(specifications_json) AND json_type(specifications_json)='array' AND json_array_length(specifications_json) BETWEEN 1 AND 64),
+ specifications_json TEXT NOT NULL CHECK(typeof(specifications_json)='text' AND length(CAST(specifications_json AS BLOB))<=65536 AND json_valid(specifications_json) AND json_type(specifications_json)='array' AND json_array_length(specifications_json) BETWEEN 1 AND 512),
  UNIQUE(id,media_type),
  UNIQUE(media_type,name)
 );

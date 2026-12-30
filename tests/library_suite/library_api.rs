@@ -1168,7 +1168,6 @@ async fn movie_discovery_scopes_snapshots_and_commits_only_current_batches() -> 
     );
     for query in [
         "includePopular=yes",
-        "unknown=x",
         "includeTrending=false&includeTrending=false",
     ] {
         assert_eq!(
@@ -1176,6 +1175,13 @@ async fn movie_discovery_scopes_snapshots_and_commits_only_current_batches() -> 
             400
         );
     }
+    // The reference ignores parameters it does not declare and matches declared ones in any case.
+    assert_eq!(
+        request(addr, "GET", &format!("{wire}?unknown=x"), "")
+            .await
+            .1,
+        items
+    );
     for query in ["limit=0", "limit=101", "sort=unknown", "domain=tv"] {
         assert_eq!(
             request(addr, "GET", &format!("{feed}?{query}"), "").await.0,

@@ -1204,9 +1204,6 @@ async fn add(
     };
     let item = if let Some(axum::Extension(client)) = client {
         let selection = native::CatalogSelection {
-            title: request.title,
-            year: request.year,
-            imdb_id: request.imdb_id,
             max_id: i64::from(i32::MAX),
             under_root,
             collection: options.collection,

@@ -2936,6 +2936,26 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
                 "DROP TRIGGER import_quarantine_generation;
                  DROP TRIGGER scan_cleanup_generations;"
             }
+            "custom_format_conditions" => {
+                // 0255 rebuilds both tables of 0034 and the trigger of 0152 with a higher limit.
+                let tables = include_str!("../../migrations/0034_custom_formats.sql");
+                let start = tables.find("CREATE TABLE custom_formats (").unwrap();
+                let end = tables.find("-- Positive thresholds").unwrap();
+                let triggers = include_str!("../../migrations/0152_retired_resource_ids.sql");
+                let from = triggers
+                    .find("CREATE TRIGGER retire_custom_formats_id ")
+                    .unwrap();
+                let to = from + triggers[from..].find("\nEND;").unwrap() + "\nEND;".len();
+                previous_ownership = format!(
+                    "DROP TABLE quality_profile_format_scores;
+                     DROP TABLE custom_formats;
+                     {}
+                     {}",
+                    &tables[start..end],
+                    &triggers[from..to]
+                );
+                &previous_ownership
+            }
             other => panic!(
                 "latest migration {other:?} has no undo SQL in this fixture; add the statements \
                  that remove the objects it creates"

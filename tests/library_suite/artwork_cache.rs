@@ -585,7 +585,7 @@ async fn local_title_artwork_is_preferred_and_v3_falls_back_to_the_cache() -> Te
             .await,
         404
     );
-    // Pinned clients append `lastWrite` or `h`; one of them is accepted and ignored, nothing else.
+    // Pinned clients append `lastWrite` or `h`; one of them is accepted and ignored.
     env.image(
         "/radarr/api/v3/mediacover/3/poster.jpg?h=0123456789abcdef0123",
         &gif(6),
@@ -609,8 +609,6 @@ async fn local_title_artwork_is_preferred_and_v3_falls_back_to_the_cache() -> Te
         "h=0123456789ABCDEF0123",
         "h=0123456789abcdef012g",
         "h=0123456789abcdef0123&h=0123456789abcdef0123",
-        "H=0123456789abcdef0123",
-        "LastWrite=1",
     ] {
         assert_eq!(
             env.status(&format!("/radarr/api/v3/mediacover/3/poster.jpg?{query}"))
@@ -619,10 +617,17 @@ async fn local_title_artwork_is_preferred_and_v3_falls_back_to_the_cache() -> Te
             "{query}"
         );
     }
-    // Other V3 routes keep rejecting it.
+    // The reference ignores parameters it does not declare and matches declared ones in any case.
+    for query in ["H=0123456789abcdef0123", "LastWrite=1"] {
+        env.image(
+            &format!("/radarr/api/v3/mediacover/3/poster.jpg?{query}"),
+            &gif(6),
+        )
+        .await;
+    }
     assert_eq!(
         env.status("/radarr/api/v3/system/status?lastWrite=1").await,
-        400
+        200
     );
     assert_eq!(env.fixture.hits(POSTER_PATH), 1);
 
