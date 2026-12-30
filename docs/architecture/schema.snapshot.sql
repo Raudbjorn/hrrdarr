@@ -1895,6 +1895,17 @@ CREATE TABLE queue_refresh_failures (
  PRIMARY KEY(provider_id,media_type),
  FOREIGN KEY(provider_id,media_type) REFERENCES download_refresh_snapshots(provider_id,media_type) ON DELETE CASCADE
 ) STRICT;
+CREATE TABLE queue_removals (
+ id INTEGER PRIMARY KEY,
+ provider_id TEXT NOT NULL REFERENCES providers(id) ON DELETE CASCADE,
+ media_type TEXT NOT NULL CHECK(media_type IN ('tv','movies')),
+ revision INTEGER NOT NULL,
+ hash TEXT NOT NULL,
+ command_id TEXT NOT NULL,
+ action TEXT NOT NULL CHECK(action IN ('remove_keep','remove_delete')),
+ status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','running','confirmed','unknown','rejected')),
+ UNIQUE(provider_id,media_type,hash)
+) STRICT;
 CREATE TABLE recycle_bin_cleanup_commands (
  id TEXT PRIMARY KEY NOT NULL CHECK(typeof(id)='text' AND length(id)=36 AND substr(id,9,1)='-' AND substr(id,14,1)='-' AND substr(id,19,1)='-' AND substr(id,24,1)='-' AND length(replace(id,'-',''))=32 AND replace(id,'-','') NOT GLOB '*[^0-9a-f]*'),
  name TEXT NOT NULL CHECK(name='clean_up_recycle_bin'),
@@ -2384,7 +2395,9 @@ CREATE TABLE search_commands (
  error_code TEXT CHECK(error_code IS NULL OR error_code IN ('interrupted','storage_error','provider_changed','provider_unavailable','refresh_timeout','refresh_limit','refresh_failed','key_unavailable','invalid_release','candidate_limit','hash_conflict','submission_unknown','not_observed','unsupported_target','target_conflict','target_changed','preexisting_download','presence_unconfirmed','command_history_full','command_conflict','search_limit','no_eligible_release','result_expired','invalid_search_target')),
  fetched INTEGER NOT NULL DEFAULT 0 CHECK(typeof(fetched)='integer' AND fetched BETWEEN 0 AND 1000),
  fetch_complete INTEGER NOT NULL DEFAULT 0 CHECK(typeof(fetch_complete)='integer' AND fetch_complete IN (0,1)),
- selection_kind TEXT NOT NULL DEFAULT 'legacy_fixed' CHECK(selection_kind IN ('legacy_fixed','default','explicit')), dispatch_completed_at INTEGER CHECK(dispatch_completed_at IS NULL OR (typeof(dispatch_completed_at)='integer' AND dispatch_completed_at BETWEEN 0 AND 9007199254740991)),
+ selection_kind TEXT NOT NULL DEFAULT 'legacy_fixed' CHECK(selection_kind IN ('legacy_fixed','default','explicit')), dispatch_completed_at INTEGER CHECK(dispatch_completed_at IS NULL OR (typeof(dispatch_completed_at)='integer' AND dispatch_completed_at BETWEEN 0 AND 9007199254740991)), interactive_season INTEGER
+    CHECK (interactive_season IS NULL OR
+        (mode = 'interactive' AND media_type = 'tv' AND interactive_season BETWEEN 0 AND 65535)),
  CHECK((status IN ('queued','running','retry_wait') AND completed_at IS NULL) OR (status IN ('succeeded','failed','cancelled') AND completed_at IS NOT NULL)),
  CHECK(status!='queued' OR (attempts=0 AND started_at IS NULL)),
  CHECK(status NOT IN ('running','succeeded','retry_wait') OR (attempts>0 AND started_at IS NOT NULL)),
@@ -3608,14 +3621,17 @@ CREATE TRIGGER failed_receipt_no_resume BEFORE UPDATE OF status ON download_proc
 WHEN NEW.status!='cancelled' AND EXISTS(SELECT 1 FROM download_failures WHERE candidate_id=NEW.candidate_id)
 BEGIN SELECT RAISE(ABORT,'failed receipt cannot import'); END;
 CREATE TRIGGER failed_receipt_only BEFORE INSERT ON download_failures
-WHEN NOT EXISTS (SELECT 1 FROM rss_candidates r WHERE r.id=NEW.candidate_id AND r.status='observed'
+WHEN NOT EXISTS (SELECT 1 FROM rss_candidates r WHERE r.id=NEW.candidate_id AND (r.status='observed' OR
+   (r.status='cancelled' AND r.attempts=0 AND r.search_result_id IS NULL AND NEW.manual=1
+    AND NEW.blocklisted=1 AND NEW.replacement='disabled' AND NEW.policy_revision IS NULL
+    AND NOT EXISTS (SELECT 1 FROM rss_client_attempts a WHERE a.candidate_id=r.id)))
  AND NOT EXISTS (SELECT 1 FROM download_processing p WHERE p.candidate_id=r.id AND p.status!='cancelled' AND NOT (p.status='blocked' AND p.scan_command_id IS NOT NULL))
  AND NOT EXISTS (SELECT 1 FROM rss_candidate_imports i WHERE i.candidate_id=r.id)
  -- A scan counts while it runs or while an import that it started has not finished.
  AND NOT EXISTS (SELECT 1 FROM downloaded_scan_commands s WHERE s.candidate_id=r.id AND (s.status NOT IN ('succeeded','failed','cancelled')
   OR EXISTS (SELECT 1 FROM downloaded_scan_children k JOIN import_journal j ON j.operation_id=k.operation_id
    WHERE k.command_id=s.id AND j.phase NOT IN ('preview','complete')))))
-BEGIN SELECT RAISE(ABORT,'failure requires unprocessed observed receipt'); END;
+BEGIN SELECT RAISE(ABORT,'failure requires unprocessed receipt'); END;
 CREATE TRIGGER failure_search_recorded AFTER UPDATE OF command_id ON download_failures
 WHEN NEW.command_id IS NOT NULL
 BEGIN INSERT OR IGNORE INTO download_failure_searches(command_id,candidate_id) VALUES(NEW.command_id,NEW.candidate_id); END;
@@ -5023,6 +5039,11 @@ CREATE TRIGGER queue_refresh_recovered AFTER UPDATE OF observed_at ON download_r
 BEGIN
  DELETE FROM queue_refresh_failures WHERE provider_id=NEW.provider_id AND media_type=NEW.media_type;
 END;
+CREATE TRIGGER queue_removals_expire AFTER UPDATE OF command_id ON download_refresh_snapshots
+BEGIN
+ DELETE FROM queue_removals WHERE provider_id=NEW.provider_id AND media_type=NEW.media_type
+   AND status NOT IN ('pending','running') AND command_id IS NOT NEW.command_id;
+END;
 CREATE TRIGGER recycle_bin_cleanup_admit BEFORE INSERT ON recycle_bin_cleanup_commands
 BEGIN
  SELECT CASE WHEN (SELECT count(*) FROM commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM metadata_refresh_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM blocklist_clear_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM rss_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM search_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM manual_import_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM quality_reset_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM rescan_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM health_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM downloaded_scan_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM recycle_bin_cleanup_commands WHERE status IN ('queued','running','retry_wait'))+(SELECT count(*) FROM rename_commands WHERE status IN ('queued','running','retry_wait'))>=1024 THEN RAISE(ABORT,'command capacity reached') END;
@@ -5160,6 +5181,11 @@ CREATE TRIGGER release_push_retained BEFORE DELETE ON release_push_receipts
 WHEN EXISTS(SELECT 1 FROM rss_candidates WHERE id=OLD.candidate_id)
 BEGIN
     SELECT RAISE(ABORT,'release push must retain its candidate identity');
+END;
+CREATE TRIGGER released_delay_cleanup BEFORE DELETE ON rss_candidates
+WHEN OLD.status='cancelled'
+BEGIN
+ DELETE FROM download_failures WHERE candidate_id=OLD.id AND allowed_at IS NOT NULL;
 END;
 CREATE TRIGGER remote_mapping_revision BEFORE UPDATE ON remote_path_mappings
 WHEN NEW.id IS NOT OLD.id OR NEW.media_type IS NOT OLD.media_type OR NEW.revision IS NOT OLD.revision+1
