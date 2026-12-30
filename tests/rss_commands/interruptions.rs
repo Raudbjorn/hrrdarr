@@ -17,7 +17,10 @@ impl Remote {
     }
 }
 
-#[tokio::test]
+// Reasoning: `tokio::join!` runs TV and Movie branches concurrently, and local libSQL migrations
+// execute synchronously; a 2-thread runtime prevents one branch's `Database::open_local` from
+// starving the other branch's loopback `axum::serve` HTTP handler under parallel suite load.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn killed_worker_owns_preparation_and_reconciles_both_sides_of_add() {
     for (point, foreign) in [
         (Stop::AfterAdd, false),

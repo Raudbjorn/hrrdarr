@@ -123,17 +123,20 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(set(rows["scn.008"].values()), {"missing"})
 
     def test_collects_failed_ignored_and_omitted_operations(self) -> None:
+        # Reasoning: 226/228 OpenAPI manifest routes plus intentional id-less PUT /api/v3/series
+        # and PUT /api/v3/movie from b97348aa (#400); /ping is public (200) per 7afc9695 while
+        # /api stays scoped to the application's own API key (401).
         clients = [
             {
                 "application": "Sonarr",
-                "mounted": 226,
+                "mounted": 227,
                 "missing": [],
                 "feed": 200,
                 "siblingFeed": 401,
             },
             {
                 "application": "Radarr",
-                "mounted": 228,
+                "mounted": 229,
                 "missing": [],
                 "feed": 200,
                 "siblingFeed": 401,
@@ -146,12 +149,15 @@ class ReportTests(unittest.TestCase):
                 bindings=[f"GET /api/v3/test/{n}" for n in range(client["mounted"])],
                 siblingDenied=client["mounted"],
                 base=["api", "ping"],
-                siblingBase=[401, 401],
+                siblingBase=[401, 200],
             )
         self.assertTrue(runner.complete_inventory(clients))
         clients[0]["siblingBase"][0] = 200
         self.assertFalse(runner.complete_inventory(clients))
         clients[0]["siblingBase"][0] = 401
+        clients[0]["siblingBase"][1] = 401
+        self.assertFalse(runner.complete_inventory(clients))
+        clients[0]["siblingBase"][1] = 200
         clients[1]["siblingDenied"] -= 1
         self.assertFalse(runner.complete_inventory(clients))
         clients[1]["siblingDenied"] += 1
@@ -165,7 +171,7 @@ class ReportTests(unittest.TestCase):
         del clients[0]["siblingFeed"]
         self.assertFalse(runner.complete_inventory(clients))
         clients[0]["siblingFeed"] = 401
-        clients[0]["mounted"] = 225
+        clients[0]["mounted"] = 226
         clients[0]["missing"] = ["GET /api/v3/series"]
         with tempfile.TemporaryDirectory() as directory:
             log = Path(directory) / "run.log"

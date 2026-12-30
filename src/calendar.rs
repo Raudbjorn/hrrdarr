@@ -1399,11 +1399,13 @@ mod tests {
             .await
             .unwrap();
         let c = db.connect().unwrap();
+        // Reasoning: active_file_sql("tv") filters out private replacement recovery paths via
+        // f.path, so the synthetic :memory: episode_files table must include the path column.
         c.execute_batch(
             "CREATE TABLE series(id INTEGER PRIMARY KEY,title TEXT,monitored INTEGER,network TEXT,runtime INTEGER);
              CREATE TABLE seasons(series_id INTEGER,number INTEGER,monitored INTEGER);
              CREATE TABLE library_settings(media_type TEXT,series_id INTEGER,series_type TEXT);
-             CREATE TABLE episode_files(id INTEGER PRIMARY KEY,series_id INTEGER);
+             CREATE TABLE episode_files(id INTEGER PRIMARY KEY,series_id INTEGER,path TEXT NOT NULL DEFAULT '');
              CREATE TABLE episodes(id INTEGER PRIMARY KEY,series_id INTEGER,season INTEGER,number INTEGER,title TEXT,monitored INTEGER,air_date TEXT,air_date_utc TEXT,runtime INTEGER,episode_file_id INTEGER,overview TEXT,finale_type TEXT,absolute_episode_number INTEGER);
              CREATE TABLE rss_candidate_imports(old_episode_file_id INTEGER,operation_id TEXT,retirement_state TEXT);
              CREATE TABLE scan_import_replacements(media_type TEXT,old_episode_file_id INTEGER,retirement_state TEXT);

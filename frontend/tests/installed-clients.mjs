@@ -5,8 +5,8 @@ import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
 const applications = [
-  { name: 'Sonarr', domain: 'TV', operations: 226, paths: 155 },
-  { name: 'Radarr', domain: 'Movie', operations: 228, paths: 156 },
+  { name: 'Sonarr', domain: 'TV', operations: 226, paths: 155, compatExtras: ['PUT /api/v3/series'] },
+  { name: 'Radarr', domain: 'Movie', operations: 228, paths: 156, compatExtras: ['PUT /api/v3/movie'] },
 ];
 
 function unique(set, operation) {
@@ -28,6 +28,15 @@ export function manifest(ledger, app) {
   }
   assert.equal(expected.size, app.operations);
   assert.equal(new Set([...expected].map((entry) => entry.split(' ')[1])).size, app.paths);
+  return expected;
+}
+
+// Reasoning: commit b97348aa (#400) intentionally added id-less PUT /api/v3/series and
+// PUT /api/v3/movie (matching tests/v3_contract/system.rs) for request managers that pass
+// the resource id in the body; upstream OpenAPI documents only list the /{id} form.
+export function expectedOperations(ledger, app) {
+  const expected = manifest(ledger, app);
+  for (const extra of app.compatExtras ?? []) unique(expected, extra);
   return expected;
 }
 
@@ -75,7 +84,7 @@ export async function checkInstalledRoutes(origin, keys, inspect, step, page) {
     const own = client(origin, keys.get(app.name), inspect);
     const other = client(origin, keys.get(app.name === 'Sonarr' ? 'Radarr' : 'Sonarr'), inspect);
     step('check ' + app.name + ' installed route inventory');
-    const expected = manifest(ledger, app);
+    const expected = expectedOperations(ledger, app);
     const graph = await own(prefix + '/api/v3/system/routes');
     assert.equal(graph.status, 200);
     const advertised = routeGraph(graph.text, prefix);
@@ -84,7 +93,9 @@ export async function checkInstalledRoutes(origin, keys, inspect, step, page) {
     assert.deepEqual(await get(own, prefix + '/ping'), { status: 'OK' });
     const siblingBase = [];
     for (const path of ['/api', '/ping']) siblingBase.push((await other(prefix + path)).status);
-    assert.deepEqual(siblingBase, [401, 401]);
+    // Reasoning: commit 7afc9695 intentionally made /sonarr/ping and /radarr/ping public
+    // for keyless health checks, while /api remains scoped to the application's own key.
+    assert.deepEqual(siblingBase, [401, 200]);
     assert.ok(advertised.delete('GET /api'));
     assert.ok(advertised.delete('GET /ping'));
     const feed = '/feed/v3/calendar/' + app.name + '.ics';
@@ -192,7 +203,9 @@ export async function checkInstalledFiles(origin, keys, inspect, item, imported)
   const matches = (await get(scoped, lookup)).filter((row) => row[id] === item.show[id]);
   assert.equal(matches.length, 1);
   assert.equal(matches[0].title, item.show.title);
-  assert.equal(matches[0].id, 0);
+  // Reasoning: commit b97348aa (#400) merges existing library items into V3 lookup results
+  // so request managers receive the real library id (item.id) instead of 0.
+  assert.equal(matches[0].id, item.id);
   const path = '/api/v1/' + item.category + '/files?' + (tv ? 'series_id=' : 'movie_ids=') + item.id;
   const page = await get(native, path);
   const files = await get(scoped, prefix + (tv ? 'episodefile?' : 'moviefile?') + owner + '=' + item.id);

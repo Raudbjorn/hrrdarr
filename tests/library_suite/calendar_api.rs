@@ -924,7 +924,9 @@ impl Process {
         Self { child, output }
     }
     async fn ready(&mut self) -> String {
-        let deadline = Instant::now() + Duration::from_secs(30);
+        // Reasoning: full parallel `cargo test` runs can contend on disk fsyncs while the child
+        // opens a fresh DB through all 208 migrations; 90s remains a hang guard without flaking.
+        let deadline = Instant::now() + Duration::from_secs(90);
         loop {
             assert!(self.child.try_wait().unwrap().is_none(), "process exited");
             let text = std::fs::read_to_string(&self.output).unwrap_or_default();

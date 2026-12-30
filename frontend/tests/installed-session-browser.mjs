@@ -187,11 +187,13 @@ async function check(origin, operation, application) {
   } else {
     assert.equal(await basic.count(), 0);
   }
+  // Reasoning: commit d122d54e (#461) added `?keep=<bool>` to POST /api/v1/auth/basic so basic
+  // sign-in carries the "Keep me signed in" choice (unchecked -> keep=false).
   const [login] = await Promise.all([
-    page.waitForResponse(origin + (operation === 'restart' ? '/api/v1/auth/basic' : '/api/v1/auth/login')),
+    page.waitForResponse(origin + (operation === 'restart' ? '/api/v1/auth/basic?keep=false' : '/api/v1/auth/login')),
     button('Sign in').click(),
   ]);
-  const csrf = (await login.json()).csrf_token;
+  let csrf = (await login.json()).csrf_token;
   await button('Sign out').waitFor();
   if (operation === 'supervised-restart' || operation === 'supervised-shutdown') {
     const restarting = operation === 'supervised-restart';
@@ -239,7 +241,15 @@ async function check(origin, operation, application) {
     await page.getByRole('alert').filter({ hasText: 'Your session ended in another tab.' }).waitFor();
     await field('Username').fill('owner');
     await field('Password').fill(password);
-    await button('Sign in').click();
+    // Reasoning: f4627512 (#364) signs out in the second tab and signs back in, revoking the
+    // initial session proof; capture the new session's csrf_token for checkInstalledBackups.
+    const previousCsrf = csrf;
+    const [relogin] = await Promise.all([
+      page.waitForResponse(origin + '/api/v1/auth/login'),
+      button('Sign in').click(),
+    ]);
+    csrf = (await relogin.json()).csrf_token;
+    assert.ok(csrf && csrf !== previousCsrf);
     await inSecond('Sign out').waitFor();
     await button('Sign out').waitFor();
     await second.close();
@@ -371,7 +381,9 @@ async function check(origin, operation, application) {
   if (firstRun) {
     phase = 'export both signed-in calendars without sharing a subscription URL';
     await page.goto(origin + '/#/calendar');
-    await page.getByText(/Live subscriptions are unavailable/).waitFor();
+    // Reasoning: commit db272acb (#521) replaced the "Live subscriptions are unavailable" copy
+    // with opt-in application-key subscriptions; no webcal: link is exposed until a key is entered.
+    await page.getByText(/subscribe with an application key instead\./).waitFor();
     assert.equal(await page.locator('a[href^="webcal:"]').count(), 0);
     for (const domain of ['TV', 'Movies']) {
       const [calendar] = await Promise.all([

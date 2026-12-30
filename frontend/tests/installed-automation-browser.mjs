@@ -593,9 +593,12 @@ async function readback(item) {
   step('confirm the exact ' + item.category + ' destination through History');
   await receipt.getByRole('link', { name: 'View History' }).click();
   await page.reload();
+  // Reasoning: commit a3333e67 (#330) changed native_import originLabel from "Native import"
+  // to "Recorded by hrrdarr" while keeping eventLabel "File imported".
   await page.getByRole('list', { name: 'History events' })
     .getByRole('listitem')
-    .filter({ hasText: 'Native import' })
+    .filter({ hasText: 'File imported' })
+    .filter({ hasText: 'Recorded by hrrdarr' })
     .getByText(join(item.destination, item.name), { exact: true })
     .waitFor();
   await page.goBack();

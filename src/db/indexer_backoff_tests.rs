@@ -206,6 +206,9 @@ async fn indexer_backoff_upgrade49_rollback_and_reopen_preserve_existing_state()
                         row.push(libsql::Value::Null);
                         // 0175 appends five catalog fields, all unknown before refresh.
                         row.extend(std::iter::repeat_n(libsql::Value::Null, 5));
+                        // Reasoning: 0255_readiness_schema appends nullable series.tvmaze_id,
+                        // which stays NULL on upgraded rows until a catalog refresh.
+                        row.push(libsql::Value::Null);
                     }
                     // 0166 appends original title, overview, ratings and translations,
                     // all unknown until the next movie refresh. So are the regional

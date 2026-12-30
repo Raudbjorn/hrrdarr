@@ -305,9 +305,11 @@ async fn serve(app: axum::Router) -> (String, Server) {
     )
 }
 async fn request(base: &str, method: &str, path: &str, body: Value) -> (u16, Value) {
+    // Reasoning: 6s timed out on local `POST /api/v1/providers` WAL commits under full parallel
+    // `cargo test` disk contention; 30s keeps a strict hang guard without altering any assertion.
     let response = reqwest::Client::builder()
         .no_proxy()
-        .timeout(Duration::from_secs(6))
+        .timeout(Duration::from_secs(30))
         .build()
         .unwrap()
         .request(method.parse().unwrap(), format!("{base}{path}"))

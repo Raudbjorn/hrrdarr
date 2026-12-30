@@ -242,16 +242,20 @@ def observations(path: Path) -> dict:
 
 
 def complete_inventory(rows: list[dict]) -> bool:
+    # Reasoning: mounted counts cover the 226 Sonarr / 228 Radarr OpenAPI manifest routes
+    # plus the intentional id-less PUT /api/v3/series and PUT /api/v3/movie compatibility
+    # endpoints added in b97348aa (#400); /ping is intentionally public per 7afc9695 while
+    # /api stays scoped to each application's own API key (siblingBase == [401, 200]).
     return (
         len(rows) == 2
         and {row["application"]: row["mounted"] for row in rows}
-        == {"Sonarr": 226, "Radarr": 228}
+        == {"Sonarr": 227, "Radarr": 229}
         and all(
             not row["missing"]
             and len(set(row.get("bindings", []))) == row["mounted"]
             and row.get("siblingDenied") == row["mounted"]
             and row.get("base") == ["api", "ping"]
-            and row.get("siblingBase") == [401, 401]
+            and row.get("siblingBase") == [401, 200]
             and row["feed"] == 200
             and row.get("siblingFeed") == 401
             for row in rows

@@ -107,7 +107,12 @@ fn read_file(folder: &str, filename: &str, mime: &str) -> Result<Vec<u8>> {
     Ok(content)
 }
 
-fn encode_resized(bytes: Vec<u8>, target_height: u32, mime: &'static str) -> Result<Vec<u8>> {
+enum Resized {
+    Unchanged(Vec<u8>),
+    Encoded(Vec<u8>),
+}
+
+fn encode_resized(bytes: Vec<u8>, target_height: u32, mime: &'static str) -> Result<Resized> {
     let format = match mime {
         "image/png" => image::ImageFormat::Png,
         "image/jpeg" => image::ImageFormat::Jpeg,
@@ -117,7 +122,6 @@ fn encode_resized(bytes: Vec<u8>, target_height: u32, mime: &'static str) -> Res
     let mut reader = image::ImageReader::new(std::io::Cursor::new(&bytes))
         .with_guessed_format()
         .map_err(|_| unavailable())?;
-    let source_format = reader.format();
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(MAX_DECODE_DIMENSION);
     limits.max_image_height = Some(MAX_DECODE_DIMENSION);
@@ -125,17 +129,9 @@ fn encode_resized(bytes: Vec<u8>, target_height: u32, mime: &'static str) -> Res
     reader.limits(limits);
     let decoded = reader.decode().map_err(|_| unavailable())?;
     if decoded.height() <= target_height {
-        if source_format == Some(format) {
-            return Ok(bytes);
-        }
-        let img = if format == image::ImageFormat::Jpeg {
-            image::DynamicImage::ImageRgb8(decoded.to_rgb8())
-        } else {
-            decoded
-        };
-        let mut out = std::io::Cursor::new(Vec::new());
-        img.write_to(&mut out, format).map_err(|_| unavailable())?;
-        return Ok(out.into_inner());
+        // Never upscale or lossily transcode artwork that already fits within the requested height;
+        // preserve original bytes, media type, and ETag consistently with unsized cover requests.
+        return Ok(Resized::Unchanged(bytes));
     }
     // Sonarr/Radarr MediaCoverResizer targets the requested height while preserving aspect ratio.
     let resized = decoded.resize(
@@ -150,10 +146,10 @@ fn encode_resized(bytes: Vec<u8>, target_height: u32, mime: &'static str) -> Res
     };
     let mut out = std::io::Cursor::new(Vec::new());
     img.write_to(&mut out, format).map_err(|_| unavailable())?;
-    Ok(out.into_inner())
+    Ok(Resized::Encoded(out.into_inner()))
 }
 
-async fn resize_bytes(bytes: Vec<u8>, target_height: u32, mime: &'static str) -> Result<Vec<u8>> {
+async fn resize_bytes(bytes: Vec<u8>, target_height: u32, mime: &'static str) -> Result<Resized> {
     let permit = tokio::time::timeout(BUDGET, RESIZERS.acquire())
         .await
         .map_err(|_| unavailable())?
@@ -233,19 +229,28 @@ async fn remote(
     let Some(height) = target_height else {
         return Ok(image.respond(headers));
     };
-    let resized = resize_bytes(image.bytes, height, mime).await?;
-    let origin = match image.origin {
-        crate::artwork::Origin::Local => crate::artwork::Origin::Local,
-        crate::artwork::Origin::Remote { .. } => crate::artwork::Origin::Remote {
-            sha256: crate::db::sha256_hex(&resized),
-        },
-    };
-    Ok(crate::artwork::Image {
-        mime,
-        bytes: resized,
-        origin,
+    match resize_bytes(image.bytes, height, mime).await? {
+        Resized::Unchanged(bytes) => Ok(crate::artwork::Image {
+            mime: image.mime,
+            bytes,
+            origin: image.origin,
+        }
+        .respond(headers)),
+        Resized::Encoded(resized) => {
+            let origin = match image.origin {
+                crate::artwork::Origin::Local => crate::artwork::Origin::Local,
+                crate::artwork::Origin::Remote { .. } => crate::artwork::Origin::Remote {
+                    sha256: crate::db::sha256_hex(&resized),
+                },
+            };
+            Ok(crate::artwork::Image {
+                mime,
+                bytes: resized,
+                origin,
+            }
+            .respond(headers))
+        }
     }
-    .respond(headers))
 }
 
 async fn local(
@@ -283,7 +288,9 @@ async fn local(
         .map_err(|_| unavailable())?
         .map_err(|_| unavailable())??;
     let bytes = match target_height {
-        Some(height) => resize_bytes(bytes, height, mime).await?,
+        Some(height) => match resize_bytes(bytes, height, mime).await? {
+            Resized::Unchanged(bytes) | Resized::Encoded(bytes) => bytes,
+        },
         None => bytes,
     };
     Ok((

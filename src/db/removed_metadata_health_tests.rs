@@ -467,8 +467,10 @@ async fn removed_health_real45_upgrade_backup_late_failure_reopen() -> Result<()
         }
     }
     // 0175 appends five unknown series catalog fields without changing predecessor values.
+    // Reasoning: 0255_readiness_schema also appends nullable series.tvmaze_id (unknown until refresh).
     for row in &mut upgraded[0] {
         row.extend(std::iter::repeat_n(Value::Null, 5));
+        row.push(Value::Null);
     }
     // 0166 appends movie original title, overview, ratings and translations,
     // all unknown until the next movie refresh. So are the regional certifications and localized
