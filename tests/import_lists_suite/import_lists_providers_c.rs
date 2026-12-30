@@ -1064,8 +1064,9 @@ async fn a_named_movie_list_keeps_its_slug_and_identity_checks_after_a_token_ref
 async fn tmdb_chart_filters_read_discover_with_sorting_and_release_windows() {
     let h = Harness::new().await;
     let filters = json!({"vote_average_min": "6.5", "vote_count_min": 100, "certification": "PG-13",
-        "with_genres": "28,12", "without_genres": "27|53", "original_language": "en"});
-    let query = "vote_average.gte=6.5&vote_count.gte=100&certification_country=US&certification=PG-13&with_genres=28%2C12&without_genres=27%7C53&with_original_language=en&";
+        "with_genres": "28,12", "without_genres": "27|53", "original_language": "en",
+        "with_companies":"1|2","without_companies":"3,4"});
+    let query = "vote_average.gte=6.5&vote_count.gte=100&certification_country=US&certification=PG-13&with_genres=28%2C12&without_genres=27%7C53&with_companies=1%7C2&without_companies=3%2C4&with_original_language=en&";
     let today = Utc::now().date_naive();
     let window = Months::new(3);
     for (list_type, prefix, sort) in [
@@ -1169,6 +1170,8 @@ async fn tmdb_filters_are_validated_and_only_apply_to_chart_lists() {
         (json!({"without_genres": "28,12|3"}), "Genre IDs"),
         (json!({"without_genres": "28&page=9"}), "Genre IDs"),
         (json!({"with_genres": "028"}), "Genre IDs"),
+        (json!({"with_companies": "1,2|3"}), "Company IDs"),
+        (json!({"without_companies": "1&page=2"}), "Company IDs"),
         (json!({"original_language": "EN"}), "Original language"),
         (json!({"original_language": "e1"}), "Original language"),
     ] {

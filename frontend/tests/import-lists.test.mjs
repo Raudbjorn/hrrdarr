@@ -379,7 +379,7 @@ const traktList=provider('trakt',['tv','movies'],[
   ...texts('years','rating','genres','certifications','username','list_slug','smart_list_id'),field({name:'limit',label:'limit',kind:'number',default:100})]);
 const tmdbList=provider('tmdb',['movies'],[
   select('list_type',['popular','top_rated','upcoming','now_playing','list','person','company','keyword'],'popular'),field({name:'target_id',label:'target_id',kind:'number'}),
-  ...texts('vote_average_min'),field({name:'vote_count_min',label:'vote_count_min',kind:'number'}),select('certification',['G','PG']),...texts('with_genres','without_genres','original_language')]);
+  ...texts('vote_average_min'),field({name:'vote_count_min',label:'vote_count_min',kind:'number'}),select('certification',['G','PG']),...texts('with_genres','without_genres','with_companies','without_companies','original_language')]);
 const anilistList=provider('anilist',['tv'],[select('status',['all','current','multiple'],'current'),...['import_current','import_completed','airing_finished'].map(name=>field({name,label:name,kind:'boolean',default:true}))]);
 const shown=(impl,media,settings)=>impl.fields.map(f=>f.name).filter(name=>fieldApplies(impl,settings,media,name));
 
@@ -423,6 +423,7 @@ test('values of fields that no longer apply stay in the draft but are not submit
   assert.deepEqual(settings(rssList,'movies',{preset:'imdb_list',url:'not a url',imdb_id:'ls1'}),{preset:'imdb_list',imdb_id:'ls1'},'a hidden invalid value cannot block saving');
   assert.deepEqual(settings(traktList,'movies',{list_type:'user_list',username:'u',list_slug:'s',certifications:'pg',years:'2020',period:'weekly'}),{list_type:'user_list',username:'u',list_slug:'s',limit:100});
   assert.deepEqual(settings(tmdbList,'movies',{list_type:'person',target_id:5,vote_count_min:3,certification:'PG'}),{list_type:'person',target_id:5});
+  assert.deepEqual(settings(tmdbList,'movies',{list_type:'company',with_companies:'1|2',without_companies:'3',vote_count_min:3}),{list_type:'company',with_companies:'1|2',without_companies:'3'});
   assert.deepEqual(settings(anilistList,'tv',{import_current:false}),{status:'current',airing_finished:true});
 });
 
@@ -441,7 +442,7 @@ test('closed presets and movie-only list types are not offered',()=>{
 });
 
 test('TMDb approval uses POST bodies and keeps credentials out of API URLs',async()=>{
-  const {startTmdbGrant,createTmdbList}=await import('../src/lib/api.ts');
+  const {startTmdbGrant,createTmdbList,loadTmdbLists}=await import('../src/lib/api.ts');
   const draft={name:'TV',implementation:'tmdb_tv_account',settings:{account_list_type:0}};
   const calls=[];
   await withFetch(async(url,init)=>{
@@ -451,10 +452,12 @@ test('TMDb approval uses POST bodies and keeps credentials out of API URLs',asyn
     const request=await startTmdbGrant('read');
     assert.equal(request.data,'approval');
     assert.equal((await createTmdbList('read',request.data,draft)).data.id,ID);
+    await loadTmdbLists('user','token');
   });
   assert.deepEqual(calls,[
     ['/api/v1/importlist/tmdb/request','POST',{app_token:'read'}],
     ['/api/v1/importlist/tmdb/complete','POST',{app_token:'read',request_token:'approval',draft}],
+    ['/api/v1/importlist/tmdb/lists','POST',{account_id:'user',access_token:'token'}],
   ]);
 });
 

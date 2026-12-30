@@ -168,6 +168,76 @@ fn valid_account(id: &str) -> bool {
             .bytes()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
 }
+
+#[derive(serde::Serialize)]
+pub(crate) struct AccountList {
+    id: i64,
+    name: String,
+    item_count: u64,
+}
+
+pub(crate) async fn account_lists(
+    transport: &Transport,
+    account: &str,
+    access: &str,
+) -> Result<Vec<AccountList>, FetchError> {
+    if !valid_account(account) || token(Some(access)).is_err() {
+        return Err(FetchError::InvalidSettings);
+    }
+    let bearer = format!("Bearer {access}");
+    let mut choices = Vec::new();
+    let mut seen = BTreeSet::new();
+    let mut announced = None;
+    for page in 1..=MAX_PAGES {
+        let doc = get_json(
+            transport,
+            format!("{ORIGIN}/4/account/{account}/lists?page={page}"),
+            &[("authorization", bearer.as_str())],
+        )
+        .await?;
+        let total = doc["total_pages"]
+            .as_u64()
+            .ok_or(FetchError::InvalidResponse)?;
+        let rows = doc["results"]
+            .as_array()
+            .ok_or(FetchError::InvalidResponse)?;
+        if total > MAX_PAGES as u64 || choices.len() + rows.len() > LIMIT_MAX as usize {
+            return Err(FetchError::ResourceLimit);
+        }
+        if doc["page"].as_u64() != Some(page as u64)
+            || announced.replace(total).is_some_and(|old| old != total)
+            || (rows.is_empty() && (total > 1 || page > 1))
+            || (total == 0 && !rows.is_empty())
+        {
+            return Err(FetchError::InvalidResponse);
+        }
+        for row in rows {
+            let id = identity(row)?;
+            let name = row["name"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && s.len() <= 1024)
+                .ok_or(FetchError::InvalidResponse)?;
+            let item_count = row["item_count"]
+                .as_u64()
+                .filter(|&n| n <= MAX_SAFE as u64)
+                .ok_or(FetchError::InvalidResponse)?;
+            if !seen.insert(id) {
+                return Err(FetchError::InvalidResponse);
+            }
+            choices.push(AccountList {
+                id,
+                name: name.to_owned(),
+                item_count,
+            });
+        }
+        if page as u64 >= total {
+            return Ok(choices);
+        }
+    }
+    Err(FetchError::ResourceLimit)
+}
+
 fn account_url(list: &ListRuntime) -> Result<String, FetchError> {
     let account = list.need_text("account_id")?;
     let tv = list.media == MediaDomain::Tv;
@@ -204,7 +274,7 @@ fn list_fields() -> Vec<Field> {
             "account_list_id",
             "List ID from account",
             FieldKind::Number,
-            "Enter the selected list ID, not a user ID.",
+            "Load your account lists with a TMDb v4 account ID and user access token.",
         )
         .range(1, MAX_SAFE),
     ])
@@ -247,7 +317,7 @@ fn discover_fields() -> Vec<Field> {
             name,
             label,
             FieldKind::Text,
-            "Comma-separated TMDb IDs. Matches any ID in this field.",
+            "Use commas to match all IDs or pipes (|) to match any. Up to 50 distinct TMDb IDs.",
         ));
     }
     common(fields)
@@ -307,9 +377,10 @@ pub fn validate(name: &str, settings: &BTreeMap<String, SettingValue>) -> Result
 }
 fn filter_ids(text: &str) -> Result<String, &'static str> {
     let mut ids = BTreeSet::new();
-    for id in text.split(',').map(str::trim) {
+    let separator = if text.contains('|') { "|" } else { "," };
+    for id in text.split(separator).map(str::trim) {
         if !id.bytes().all(|b| b.is_ascii_digit()) {
-            return Err("Use comma-separated positive TMDb IDs");
+            return Err("Separate positive TMDb IDs with commas or pipes, not both");
         }
         let n = id
             .parse::<i64>()
@@ -324,7 +395,7 @@ fn filter_ids(text: &str) -> Result<String, &'static str> {
         .into_iter()
         .map(|n| n.to_string())
         .collect::<Vec<_>>()
-        .join("|"))
+        .join(separator))
 }
 fn discover(list: &ListRuntime, today: NaiveDate) -> Result<String, FetchError> {
     let mut query = url::form_urlencoded::Serializer::new(String::new());

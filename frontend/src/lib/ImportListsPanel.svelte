@@ -1,5 +1,5 @@
 <script lang="ts">
-  import {startTmdbGrant,createTmdbList,appAddress} from './api';
+  import {startTmdbGrant,createTmdbList,loadTmdbLists,type TmdbListChoice,appAddress} from './api';
   import {onMount} from 'svelte';
   import ListCleanup from './ListCleanup.svelte';
   import ImportListsBulk from './ImportListsBulk.svelte';
@@ -176,7 +176,19 @@
   const canGrant=$derived(!editing && (impl?.implementation==='tmdb_tv_account'||impl?.implementation==='tmdb_movie_user'));
   const grantMode=$derived(canGrant && useGrant);
   const grantField=(name:string)=>name==='account_id'||name==='access_token';
-  function resetGrant(){tmdbApp='';tmdbRequest='';useGrant=false;}
+  let tmdbAccount=$state(''),tmdbChoices=$state.raw<TmdbListChoice[]|null>(null);
+  function resetGrant(){tmdbApp='';tmdbRequest='';useGrant=false;tmdbAccount='';tmdbChoices=null;}
+  async function loadAccountLists(){
+    const access=draft?.secrets.access_token?.trim();
+    if(writeLocked||draftBlocked||!tmdbAccount.trim()||!access)return;
+    testing=true;error='';tmdbChoices=null;
+    const result=await loadTmdbLists(tmdbAccount.trim(),access);
+    if(!alive)return;
+    testing=false;
+    if(!result.ok){error=result.error;return;}
+    if(!Array.isArray(result.data)){error='Invalid TMDb list response.';return;}
+    tmdbChoices=result.data;
+  }
   async function startGrant(){
     if(writeLocked||draftBlocked||!grantMode||!tmdbApp)return;
     testing=true;error='';tmdbRequest='';
@@ -730,7 +742,7 @@
         {#each impl.fields.filter(f=>!grantMode||!grantField(f.name)).filter(f=>fieldApplies(impl!,draft!.settings,draft!.media,f.name)) as f (f.name)}
           {#if f.secret}
             <label>{f.label}{f.required?' *':''}
-              <input type="password" autocomplete="new-password" placeholder={editing?.secrets_configured.includes(f.name)?'Configured (leave blank to keep)':''} bind:value={draft.secrets[f.name]}/>
+              <input type="password" autocomplete="new-password" placeholder={editing?.secrets_configured.includes(f.name)?'Configured (leave blank to keep)':''} bind:value={draft.secrets[f.name]} oninput={()=>tmdbChoices=null}/>
             </label>
             {#if editing?.secrets_configured.includes(f.name)&&!f.required}<label class="inline"><input type="checkbox" checked={draft.cleared.includes(f.name)} onchange={()=>draft!.cleared=draft!.cleared.includes(f.name)?draft!.cleared.filter(c=>c!==f.name):[...draft!.cleared,f.name]}/> Clear {f.label}</label>{/if}
           {:else if f.kind==='boolean'}
@@ -743,6 +755,28 @@
                 const minimum=minimumInterval(impl,draft.settings,draft.media);
                 if(Number(draft.intervalMinutes)<minimum)draft.intervalMinutes=minimum;
               }}>{#if draft.settings[f.name]===undefined||!f.required}<option value="" disabled={f.required}>{f.required?'Choose…':'Not set'}</option>{/if}{#each fieldOptions(impl,f,draft.media,draft.settings[f.name]) as o (o)}<option value={o}>{f.option_labels?.[o]??o}</option>{/each}</select></label>
+          {:else if impl.implementation==='tmdb_tv_list'&&f.name==='account_list_id'}
+            <label>TMDb v4 account ID
+              <input autocomplete="off" maxlength="128" bind:value={tmdbAccount} oninput={()=>tmdbChoices=null}/>
+            </label>
+            <button type="button" disabled={draftBlocked||!tmdbAccount.trim()||!draft.secrets.access_token?.trim()} onclick={loadAccountLists}>Load account lists</button>
+            {#if tmdbChoices?.length===0}<p role="status">No lists found for this account.</p>{/if}
+            <label>Account list
+              <select value={String(draft.settings.account_list_id??'')} onchange={e=>{
+                if(!draft)return;
+                const value=e.currentTarget.value;
+                if(!value)delete draft.settings.account_list_id;
+                else {draft.settings.account_list_id=Number(value);delete draft.settings.list_id;}
+              }}>
+                <option value="">Use manual list ID</option>
+                {#if draft.settings.account_list_id&&!tmdbChoices?.some(c=>c.id===draft?.settings.account_list_id)}
+                  <option value={String(draft.settings.account_list_id)}>List #{draft.settings.account_list_id}</option>
+                {/if}
+                {#each tmdbChoices??[] as choice (choice.id)}
+                  <option value={String(choice.id)}>{choice.name} ({choice.item_count}) · #{choice.id}</option>
+                {/each}
+              </select>
+            </label>
           {:else if f.kind==='number'}
             {@const target=targetIdLabel(draft,f.name)}
             <label>{target??f.label}{f.required||target?' *':''}<input type="number" min={f.min??undefined} max={f.max??undefined} step="1" bind:value={draft.settings[f.name]}/></label>

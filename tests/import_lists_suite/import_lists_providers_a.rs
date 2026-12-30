@@ -1248,6 +1248,9 @@ async fn tmdb_scoped_contract_rejects_ambiguous_sources_and_unbounded_filters() 
             json!({"air_date_min_days":2,"air_date_max_days":1}),
         ),
         ("tmdb_tv_discover", json!({"with_networks":"7,7"})),
+        ("tmdb_tv_discover", json!({"with_networks":"7|7"})),
+        ("tmdb_tv_discover", json!({"with_companies":"1,2|3"})),
+        ("tmdb_tv_discover", json!({"with_keywords":"1||2"})),
         ("tmdb_tv_discover", json!({"with_genres":"1&query=extra"})),
         ("tmdb_tv_discover", json!({"vote_average_min":"NaN"})),
         (
@@ -1371,14 +1374,15 @@ async fn tmdb_tv_discover_filters_airing_window_genres_votes_and_networks() {
         &h,
         "tmdb_tv_discover",
         json!({"air_date_min_days":-1,"air_date_max_days":1,
-        "include_null_first_air_dates":true,"with_genres":"18, 16","with_networks":"213","original_language":"is",
+        "include_null_first_air_dates":true,"with_genres":"18, 16","with_networks":"213|220","original_language":"is",
+        "with_keywords":"4,5","with_companies":"6|7",
         "vote_average_min":"7.5","vote_count_min":25,"sort_by":"vote_count.desc"}),
     );
     let today = chrono::Utc::now().date_naive();
     let from = today.pred_opt().unwrap();
     let to = today.succ_opt().unwrap();
     let route = format!(
-        "/3/discover/tv?include_null_first_air_dates=true&sort_by=vote_count.desc&air_date.gte={from}&air_date.lte={to}&with_original_language=is&vote_average.gte=7.5&vote_count.gte=25&with_genres=16%7C18&with_networks=213&page=1"
+        "/3/discover/tv?include_null_first_air_dates=true&sort_by=vote_count.desc&air_date.gte={from}&air_date.lte={to}&with_original_language=is&vote_average.gte=7.5&vote_count.gte=25&with_genres=16%2C18&with_networks=213%7C220&with_keywords=4%2C5&with_companies=6%7C7&page=1"
     );
     h.feed.json(
         &route,
@@ -1636,6 +1640,46 @@ async fn tmdb_account_lists_scope_enums_sorting_and_pagination_by_domain() {
             .all(|r| r.header("authorization") == Some(auth.as_str()))
     );
 }
+#[tokio::test]
+async fn tmdb_account_choices_are_bounded_and_return_only_list_metadata() {
+    let h = Harness::new().await;
+    let path = "/api/v1/importlist/tmdb/lists";
+    let mut input = json!({"account_id":"../other","access_token":TMDB_TOKEN});
+    assert_eq!(h.call("POST", path, input.clone()).await.0, 400);
+    assert!(h.feed.requests().is_empty());
+    input["account_id"] = json!("user-1");
+    for page in 1..=2 {
+        h.feed.json(
+            &format!("/4/account/user-1/lists?page={page}"),
+            json!({"page":page,"total_pages":2,"total_results":2,"results":[
+                {"id":page,"name":"Series","item_count":page,"description":TMDB_TOKEN}
+            ]}),
+        );
+    }
+    let (status, choices) = h.call("POST", path, input.clone()).await;
+    assert_eq!(status, 200);
+    assert_eq!(
+        choices,
+        json!([
+            {"id":1,"name":"Series","item_count":1},
+            {"id":2,"name":"Series","item_count":2}
+        ])
+    );
+    let auth = format!("Bearer {TMDB_TOKEN}");
+    assert!(
+        h.feed
+            .requests()
+            .iter()
+            .all(|r| r.header("authorization") == Some(auth.as_str()))
+    );
+    h.feed.json(
+        "/4/account/user-1/lists?page=1",
+        json!({"page":1,"total_pages":51,"results":[]}),
+    );
+    assert_eq!(h.call("POST", path, input).await.0, 502);
+    assert_eq!(h.feed.requests().len(), 3);
+}
+
 #[tokio::test]
 async fn tmdb_approval_creates_list_with_encrypted_user_token_only() {
     let h = Harness::new().await;
