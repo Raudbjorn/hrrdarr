@@ -129,7 +129,7 @@ impl From<TransmissionError> for TransmissionTestFailure {
 /// Retains the release payload in memory only; its identity is the journal-safe part.
 pub struct PreparedTorrent {
     identity: SubmissionIdentity,
-    source: AddSource,
+    pub(super) source: AddSource,
     recent: bool,
     options: QbitOptions,
 }

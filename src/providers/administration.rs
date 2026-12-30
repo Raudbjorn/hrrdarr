@@ -263,6 +263,10 @@ fn preset_scope(media: MediaDomain, finder: bool) -> PresetScope {
     match media {
         MediaDomain::Tv => PresetScope::Tv {
             settings: TvIndexerScope {
+                multi_languages: vec![],
+                fail_downloads: vec![],
+                reject_blocklisted_hashes: false,
+                reject_blocked_extensions: false,
                 enable_rss: true,
                 enable_automatic_search: true,
                 enable_interactive_search: true,
@@ -279,6 +283,9 @@ fn preset_scope(media: MediaDomain, finder: bool) -> PresetScope {
         },
         MediaDomain::Movies => PresetScope::Movies {
             settings: MovieIndexerScope {
+                multi_languages: vec![],
+                fail_downloads: vec![],
+                reject_blocklisted_hashes: false,
                 enable_rss: true,
                 enable_automatic_search: true,
                 enable_interactive_search: true,
@@ -522,6 +529,10 @@ pub(crate) async fn schema(
             priority: 1,
             defaults: ProviderDefaults::Indexer {
                 tv: TvIndexerScope {
+                    multi_languages: vec![],
+                    fail_downloads: vec![],
+                    reject_blocklisted_hashes: false,
+                    reject_blocked_extensions: false,
                     enable_rss: true,
                     enable_automatic_search: true,
                     enable_interactive_search: true,
@@ -532,6 +543,9 @@ pub(crate) async fn schema(
                     minimum_seeders: None,
                 },
                 movies: MovieIndexerScope {
+                    multi_languages: vec![],
+                    fail_downloads: vec![],
+                    reject_blocklisted_hashes: false,
                     enable_rss: true,
                     enable_automatic_search: true,
                     enable_interactive_search: true,

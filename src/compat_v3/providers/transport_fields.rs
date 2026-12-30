@@ -486,6 +486,12 @@ fn indexer_choices(tv: bool, key: &str, field: &str) -> &'static [(i32, &'static
             (0, "Use the indexer's seed limits"),
             (1, "Use the season pack seed limits"),
         ],
+        (_, "failDownloads") if tv => &[
+            (0, "Executables"),
+            (1, "Potentially Dangerous"),
+            (2, "User Defined Extensions"),
+        ],
+        (_, "failDownloads") => &[(0, "Executables"), (1, "Potentially Dangerous")],
         (_, "requiredFlags") => crate::v3::decision::flag_names(false),
         ("filelist", _) if tv => &[
             (24, "Anime"),
@@ -689,8 +695,18 @@ fn indexer_fields(
         );
     }
     if znab {
-        // Languages of releases that only say "multi" are not configurable yet.
-        fields.push("multiLanguages", "Multi Languages", "select", &json!([]));
+        fields.push(
+            "multiLanguages",
+            "Multi Languages",
+            "select",
+            list("multi_languages"),
+        );
+        fields.push(
+            "failDownloads",
+            "Fail Downloads",
+            "select",
+            list("fail_downloads"),
+        );
     }
     if !tv && znab {
         fields.push(
@@ -731,7 +747,24 @@ fn indexer_fields(
             ] {
                 fields.push(name, label, "number", &Value::Null);
             }
-        } else {
+        }
+        if key == "torznab" {
+            fields.push(
+                "rejectBlocklistedTorrentHashesWhileGrabbing",
+                "Reject Blocklisted Torrent Hashes While Grabbing",
+                "checkbox",
+                &json!(scope["reject_blocklisted_hashes"] == true),
+            );
+            if tv {
+                fields.push(
+                    "rejectTorrentFilesWithBlockedExtensionsWhileGrabbing",
+                    "Reject Torrent Files With Blocked Extensions While Grabbing",
+                    "checkbox",
+                    &json!(scope["reject_blocked_extensions"] == true),
+                );
+            }
+        }
+        if !tv {
             fields.push(
                 "requiredFlags",
                 "Required Flags",
@@ -748,6 +781,9 @@ fn indexer_fields(
                 "broadcasthenet" | "filelist" | "hdbits" | "passthepopcorn" | "torrentpotato"
             ),
             "apiPath" | "additionalParameters" => true,
+            "multiLanguages" | "failDownloads" | "rejectBlocklistedTorrentHashesWhileGrabbing" => {
+                !tv
+            }
             "minimumSeeders" | "codecs" | "mediums" | "removeYear" | "requiredFlags" => !tv,
             _ => false,
         };
@@ -761,6 +797,20 @@ fn indexer_fields(
         if field["type"] == "select" {
             if znab && matches!(name, "categories" | "animeCategories") {
                 field["selectOptionsProviderAction"] = json!("newznabCategories");
+            } else if name == "multiLanguages" {
+                use crate::api::MediaDomain;
+                let media = if tv {
+                    MediaDomain::Tv
+                } else {
+                    MediaDomain::Movies
+                };
+                field["selectOptions"] = Value::Array(
+                    crate::languages::language_choices(media)
+                        .into_iter()
+                        .filter(|(id, _)| *id > 0)
+                        .map(|(id, label)| json!({"value":id,"name":label,"order":id}))
+                        .collect(),
+                );
             } else {
                 field["selectOptions"] = Value::Array(indexer_choices(tv, key, name)
                     .iter()

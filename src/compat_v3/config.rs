@@ -409,7 +409,7 @@ async fn settings(
                 Mode::DoNotUpgrade => "doNotUpgrade",
                 Mode::DoNotPrefer => "doNotPrefer",
             };
-            json!({"id":1,"downloadPropersAndRepacks":proper,"recycleBin":recycle.path,
+            let mut item = json!({"id":1,"downloadPropersAndRepacks":proper,"recycleBin":recycle.path,
                 "recycleBinCleanupDays":recycle.cleanup_days,"skipFreeSpaceCheckWhenImporting":policy.skip_free_space_check_when_importing,
                 "copyUsingHardlinks":policy.use_hardlinks,
                 "importExtraFiles":policy.import_extra_files,"extraFileExtensions":policy.extra_file_extensions,
@@ -417,7 +417,17 @@ async fn settings(
                 "setPermissionsLinux":set_permissions_linux,
                 "chmodFolder":chmod_folder,
                 "chownGroup":chown_group,
-                "fileDate":file_date_to_wire(app.is_tv(), &file_date)})
+                "fileDate":file_date_to_wire(app.is_tv(), &file_date)});
+            if app.is_tv() {
+                let row = tx
+                    .query("SELECT extensions FROM tv_rejected_extensions", ())
+                    .await?
+                    .next()
+                    .await?
+                    .ok_or_else(unavailable)?;
+                item["userRejectedExtensions"] = json!(row.get::<String>(0)?);
+            }
+            item
         }
         Section::Indexers => {
             let opts = crate::providers::indexer_options::read(&tx, app.domain)

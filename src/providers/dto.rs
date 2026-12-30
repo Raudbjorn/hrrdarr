@@ -6,7 +6,7 @@ use super::{
     Credentials, MAX_MINIMUM_SEEDERS, ProviderSettings, Result, TorrentPlacement,
     TorrentQueuePriority, TrackerKind, UsenetPriority, bad, blackhole, freebox, indexer,
     indexer_options, label_client, nzbget, nzbvortex, qbittorrent, rqbit, sabnzbd, transmission,
-    valid_remote_directory, valid_torrent_category, valid_torrent_label,
+    valid_remote_directory, valid_selection, valid_torrent_category, valid_torrent_label,
 };
 use crate::api::{Change, MediaDomain, change};
 use serde::{Deserialize, Serialize};
@@ -34,6 +34,18 @@ impl ProviderSettings {
             Self::Torznab { tv, movies, .. } | Self::Newznab { tv, movies, .. } => {
                 let torrent = matches!(self, Self::Torznab { .. });
                 let bad_minimum = |n: u32| !torrent || n > MAX_MINIMUM_SEEDERS;
+                if tv.as_ref().is_some_and(|s| {
+                    !valid_selection(&s.multi_languages, true, true)
+                        || !valid_selection(&s.fail_downloads, true, false)
+                        || (!torrent
+                            && (s.reject_blocklisted_hashes || s.reject_blocked_extensions))
+                }) || movies.as_ref().is_some_and(|s| {
+                    !valid_selection(&s.multi_languages, false, true)
+                        || !valid_selection(&s.fail_downloads, false, false)
+                        || (!torrent && s.reject_blocklisted_hashes)
+                }) {
+                    return Err(bad());
+                }
                 if tv
                     .as_ref()
                     .and_then(|s| s.minimum_seeders)

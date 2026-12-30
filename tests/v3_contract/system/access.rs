@@ -580,6 +580,17 @@ async fn settings_writes(
         assert_eq!(response(client, &url, 200).await, expected);
         put(client, &url, json!({"id":2,"apiKey":"hidden"}), 400).await;
     }
+    let media = format!("{api}/config/mediamanagement/1");
+    let extensions = json!({"userRejectedExtensions":"iso,foo"});
+    if tv {
+        put(client, &media, extensions, 200).await;
+        assert_eq!(
+            response(client, &media, 200).await["userRejectedExtensions"],
+            "iso,foo"
+        );
+    } else {
+        put(client, &media, extensions, 400).await;
+    }
     let ui = format!("{api}/config/ui/1");
     assert_eq!(
         put(client, &ui, json!({"enableColorImpairedMode":true}), 200).await["enableColorImpairedMode"],

@@ -460,6 +460,10 @@ fn indexer(
         used.extend(["animeCategories", "animeStandardFormatSearch"]);
         (
             Some(TvIndexerScope {
+                multi_languages: vec![],
+                fail_downloads: vec![],
+                reject_blocklisted_hashes: false,
+                reject_blocked_extensions: false,
                 download_client_id: None,
                 enable_rss,
                 enable_automatic_search,
@@ -476,6 +480,9 @@ fn indexer(
         (
             None,
             Some(MovieIndexerScope {
+                multi_languages: vec![],
+                fail_downloads: vec![],
+                reject_blocklisted_hashes: false,
                 download_client_id: None,
                 enable_rss,
                 enable_automatic_search,
