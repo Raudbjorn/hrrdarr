@@ -313,6 +313,7 @@ fn empty_formats() -> Value {
 
 struct Series {
     id: i64,
+    series_type: String,
     title: String,
     year: Option<i64>,
     tvdb_id: Option<i64>,
@@ -378,36 +379,48 @@ async fn snapshot_tags(
 async fn series(c: &Connection, id: i64, snapshot: &Value) -> Result<Series, BuildError> {
     let mut rows = c
         .query(
-            "SELECT title,year,tvdb_id,path,genres_json,original_language,imdb_id,tmdb_id,original_country FROM series WHERE id=?",
+            "SELECT title,year,tvdb_id,path,genres_json,original_language,imdb_id,tmdb_id,original_country,(SELECT series_type FROM library_settings WHERE series_id=series.id) FROM series WHERE id=?",
             [id],
         )
         .await?;
-    let (title, year, tvdb_id, path, genres, original_language, imdb_id, tmdb_id, original_country) =
-        if let Some(r) = rows.next().await? {
-            (
-                r.get(0)?,
-                r.get(1)?,
-                r.get(2)?,
-                r.get(3)?,
-                string_list(r.get(4)?),
-                r.get(5)?,
-                r.get(6)?,
-                r.get(7)?,
-                r.get(8)?,
-            )
-        } else {
-            (
-                s(snapshot, "title").unwrap_or_else(|| "Unknown series".into()),
-                i(snapshot, "year"),
-                i(snapshot, "tvdb_id"),
-                s(snapshot, "path").unwrap_or_default(),
-                Vec::new(),
-                None,
-                None,
-                None,
-                None,
-            )
-        };
+    let (
+        title,
+        year,
+        tvdb_id,
+        path,
+        genres,
+        original_language,
+        imdb_id,
+        tmdb_id,
+        original_country,
+        series_type,
+    ) = if let Some(r) = rows.next().await? {
+        (
+            r.get(0)?,
+            r.get(1)?,
+            r.get(2)?,
+            r.get(3)?,
+            string_list(r.get(4)?),
+            r.get(5)?,
+            r.get(6)?,
+            r.get(7)?,
+            r.get(8)?,
+            r.get::<Option<String>>(9)?.unwrap_or_default(),
+        )
+    } else {
+        (
+            s(snapshot, "title").unwrap_or_else(|| "Unknown series".into()),
+            i(snapshot, "year"),
+            i(snapshot, "tvdb_id"),
+            s(snapshot, "path").unwrap_or_default(),
+            Vec::new(),
+            None,
+            None,
+            None,
+            None,
+            String::new(),
+        )
+    };
     let mut tags = Vec::new();
     let mut rows = c
         .query(
@@ -421,6 +434,7 @@ async fn series(c: &Connection, id: i64, snapshot: &Value) -> Result<Series, Bui
     Ok(Series {
         id,
         title,
+        series_type,
         year,
         tvdb_id,
         path,
@@ -445,6 +459,7 @@ async fn deleted_series(
     Ok(Series {
         id,
         title: s(snapshot, "title").unwrap_or_else(|| "Unknown series".into()),
+        series_type: String::new(),
         year: i(snapshot, "year"),
         tvdb_id: i(snapshot, "tvdb_id"),
         path: s(snapshot, "path").unwrap_or_default(),
@@ -664,11 +679,63 @@ fn episodes_json(list: &[Episode]) -> Value {
             .collect(),
     )
 }
-fn episode_label(list: &[Episode]) -> String {
-    list.iter()
-        .map(|e| format!("{}x{:02} - {}", e.season, e.number, e.title))
-        .collect::<Vec<_>>()
-        .join(", ")
+fn episode_label(title: &str, list: &[Value], series_type: &str) -> String {
+    use std::fmt::Write;
+    let Some(first) = list.first() else {
+        return title.to_owned();
+    };
+    let mut text = format!("{title} - ");
+    if series_type == "daily"
+        && let Some(date) = first["airDate"].as_str().filter(|s| !s.is_empty())
+    {
+        text.push_str(date);
+    } else {
+        let mut season = None;
+        for episode in list {
+            let next = episode["seasonNumber"].as_i64();
+            if season != next {
+                if season.is_some() {
+                    text.push_str(", ");
+                }
+                write!(text, "{}", episode["seasonNumber"]).unwrap();
+                season = next;
+            }
+            write!(
+                text,
+                "x{:02}",
+                episode["episodeNumber"].as_i64().unwrap_or_default()
+            )
+            .unwrap();
+        }
+    }
+    for (index, episode) in list.iter().enumerate() {
+        text.push_str(if index == 0 { " - " } else { " + " });
+        text.push_str(episode["title"].as_str().unwrap_or_default());
+    }
+    text
+}
+
+fn append_quality(text: &mut String, quality: Option<&str>, version: i64, anime: bool) {
+    if let Some(name) = quality.filter(|s| !s.is_empty()) {
+        text.push_str(" [");
+        text.push_str(name);
+        if version > 1 {
+            if anime {
+                text.push_str(&format!(" v{version}"));
+            } else {
+                text.push_str(" Proper");
+            }
+        }
+        text.push(']');
+    }
+}
+
+fn removal_text(title: &str, kind: &str, deleted: bool) -> String {
+    if deleted {
+        format!("{title} - {kind} removed and all files were deleted")
+    } else {
+        format!("{title} - {kind} removed, files were not deleted")
+    }
 }
 fn base_env(domain: MediaDomain, event_type: &str) -> Vec<(String, String)> {
     let p = prefix(domain);
@@ -855,6 +922,7 @@ pub async fn build(
     let p = prefix(domain);
     let mut env;
     let (title, mut text, mut json, paths, severity);
+    let mut anime = false;
     match (event.kind, domain) {
         (EventKind::Grab | EventKind::ManualInteraction, _) => {
             let manual = event.kind == EventKind::ManualInteraction;
@@ -949,11 +1017,16 @@ pub async fn build(
                     "Episode Grabbed"
                 }
                 .to_owned();
-                text = format!("{} - {}\n{}", v.title, episode_label(&eps), release);
                 json = json!({"eventType":event_type,"instanceName":INSTANCE_NAME,"applicationUrl":"","mediaType":"tv",
                     "series":series_json(&v,false),"episodes":episodes_json(&eps),"release":release_json,
                     "downloadClient":client,"downloadClientType":grabbed.client_type,"downloadId":hash,
                     "customFormatInfo":empty_formats()});
+                text = episode_label(
+                    &v.title,
+                    json["episodes"].as_array().unwrap(),
+                    &v.series_type,
+                );
+                anime = v.series_type == "anime";
             } else if let (MediaDomain::Movies, Some(id)) = (domain, event.subject_id) {
                 let v = movie(c, id, payload).await?;
                 movie_env(&mut env, &v, false);
@@ -976,7 +1049,7 @@ pub async fn build(
                     "Movie Grabbed"
                 }
                 .to_owned();
-                text = format!("{}\n{}", movie_label(&v), release);
+                text = movie_label(&v);
                 json = json!({"eventType":event_type,"instanceName":INSTANCE_NAME,"applicationUrl":"","mediaType":"movies",
                     "movie":movie_json(&v,false),"remoteMovie":remote_movie(&v),"release":release_json,
                     "downloadClient":client,"downloadClientType":grabbed.client_type,"downloadId":hash,
@@ -986,6 +1059,10 @@ pub async fn build(
             }
             if manual {
                 json["downloadInfo"] = grabbed.download_info;
+            }
+            if manual && !release.is_empty() {
+                text.push('\n');
+                text.push_str(&release);
             }
             if !reasons.is_empty() {
                 let messages = reasons.join("; ");
@@ -1062,10 +1139,12 @@ pub async fn build(
                 env.push(("sonarr_episodefile_sourcepath".into(), source.clone()));
                 env.push(("sonarr_episodefile_sourcefolder".into(), folder(&source)));
                 title = format!("Episode {verb}");
-                text = format!("{} - {}", v.title, episode_label(&eps));
                 json = json!({"eventType":"Download","instanceName":INSTANCE_NAME,"applicationUrl":"","mediaType":"tv",
                     "isUpgrade":is_upgrade,"series":series_json(&v,true),"episodes":episodes_json(&eps),
                     "episodeFile":{"id":i(payload,"episode_file_id"),"path":path,"relativePath":relative(&path,&v.path),"sourcePath":source,"size":i(payload,"size")}});
+                let series_type = payload["facts"]["type"].as_str().unwrap_or(&v.series_type);
+                text = episode_label(&v.title, json["episodes"].as_array().unwrap(), series_type);
+                anime = series_type == "anime";
             } else if let (MediaDomain::Movies, Some(id)) = (domain, event.subject_id) {
                 let v = movie(c, id, payload).await?;
                 movie_env(&mut env, &v, true);
@@ -1141,7 +1220,11 @@ pub async fn build(
                     "Series Deleted"
                 }
                 .into();
-                text = v.title.clone();
+                text = if add {
+                    v.title.clone()
+                } else {
+                    removal_text(&v.title, "Series", deleted_files)
+                };
                 let mut body = json!({"eventType":tv_type,"instanceName":INSTANCE_NAME,"applicationUrl":"","mediaType":"tv","series":series_json(&v,!add)});
                 if !add {
                     body["deletedFiles"] = json!(deleted_files);
@@ -1163,7 +1246,11 @@ pub async fn build(
                 env = base_env(domain, movie_type);
                 movie_env(&mut env, &v, true);
                 title = if add { "Movie Added" } else { "Movie Deleted" }.into();
-                text = movie_label(&v);
+                text = if add {
+                    movie_label(&v)
+                } else {
+                    removal_text(&v.title, "Movie", deleted_files)
+                };
                 let mut body = json!({"eventType":movie_type,"instanceName":INSTANCE_NAME,"applicationUrl":"","mediaType":"movies","movie":movie_json(&v,true)});
                 if add {
                     // ponytail: add origin is not stored; the key is present so clients do not drop the event.
@@ -1249,7 +1336,12 @@ pub async fn build(
                     ));
                 }
                 title = "Episode File Deleted".into();
-                text = format!("{}\n{}", v.title, path);
+                text = episode_label(
+                    &v.title,
+                    episodes.as_deref().unwrap_or_default(),
+                    &v.series_type,
+                );
+                anime = v.series_type == "anime";
                 let mut body = json!({"eventType":"EpisodeFileDelete","instanceName":INSTANCE_NAME,"applicationUrl":"","mediaType":"tv",
                     "deleteReason":camel(&reason),"series":series_json(&v,true),
                     "episodeFile":{"id":i(payload,"episode_file_id"),"path":&path,"relativePath":relative(&path,&v.path),"quality":quality_from_path(&path,true)}});
@@ -1274,7 +1366,7 @@ pub async fn build(
                 ));
                 env.push(("radarr_moviefile_path".into(), path.clone()));
                 title = "Movie File Deleted".into();
-                text = format!("{}\n{}", movie_label(&v), path);
+                text = movie_label(&v);
                 json = json!({"eventType":"MovieFileDelete","instanceName":INSTANCE_NAME,"applicationUrl":"","mediaType":"movies",
                     "deleteReason":camel(&reason),"movie":movie_json(&v,true),
                     "movieFile":{"id":i(payload,"movie_file_id"),"path":&path,"relativePath":relative(&path,&v.path),"quality":quality_from_path(&path,false)}});
@@ -1386,6 +1478,38 @@ pub async fn build(
     }
     let url = application_url(c).await;
     stamp_url(&mut json, &mut env, &url);
+    if matches!(
+        event.kind,
+        EventKind::Grab | EventKind::Import | EventKind::FileDelete
+    ) {
+        if event.kind == EventKind::Grab {
+            let release = payload["release_title"].as_str().unwrap_or_default();
+            if let Ok(parsed) = crate::search::parser::parse(release, domain == MediaDomain::Tv)
+                && parsed.quality_name.is_some()
+            {
+                append_quality(
+                    &mut text,
+                    parsed.quality_name.as_deref(),
+                    parsed.revision.map_or(1, |r| r.version),
+                    anime,
+                );
+            } else if !release.is_empty() {
+                text.push('\n');
+                text.push_str(release);
+            }
+        } else {
+            let facts = &payload["facts"];
+            append_quality(
+                &mut text,
+                facts["quality"].as_str(),
+                i(facts, "qualityVersion").unwrap_or(1),
+                anime,
+            );
+        }
+        if let Some(id) = json["movie"]["imdbId"].as_str().filter(|id| !id.is_empty()) {
+            text.push_str(&format!(" https://www.imdb.com/title/{id}/"));
+        }
+    }
     Ok(Message {
         kind: event.kind,
         domain,

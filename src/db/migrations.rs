@@ -865,4 +865,8 @@ pub(super) const MIGRATIONS: &[(&str, &str)] = &[
         "large_download_refresh",
         include_str!("../../migrations/0269_large_download_refresh.sql"),
     ),
+    (
+        "notification_file_quality",
+        include_str!("../../migrations/0270_notification_file_quality.sql"),
+    ),
 ];

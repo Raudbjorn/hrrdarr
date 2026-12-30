@@ -198,7 +198,7 @@ update, M manual intervention.
 | kodi | GDCRAFXHBUM | GDRFXHBUM |
 | media_browser (Emby/Jellyfin) | GDCRAFXHBU | GDRFXHBU |
 | plex | DCRAFX | DRFX |
-| synology_indexer | DCRAF | DRFX |
+| synology_indexer | DCRAFX | DRFX |
 | trakt | DCAFX | DFX |
 
 Rename on push and mail services and movie added on Slack go beyond the parity matrix. They are
@@ -209,9 +209,12 @@ row omits and requires zero requests, so the table never refuses an event a hand
 The schema (`GET /api/v1/notifications/schema`) serves the same table as `tv_events` and
 `movie_events`. The settings UI offers only those triggers, saving any other trigger is refused,
 and `supportsOn*` in the v3 projection comes from the table. A trigger stored before the table
-existed reads back as off, is never delivered and is cleared by the next save. Synology series
-removal is not delivered, so the table omits it rather than accepting a trigger that does nothing:
-no series removal deletes its files today, so it would have no folder to remove.
+existed reads back as off, is never delivered and is cleared by the next save.
+
+Message destinations show known quality and revision on grabs, imports and file deletions,
+use air dates for daily episodes, and include an IMDb link for movies with an IMDb ID.
+Removing a series or movie reports whether the files were deleted. Pushbullet's optional
+Sender ID identifies the source device, independently of device and channel targets.
 
 `tests/system_suite/notifications_api.rs::every_destination_delivers_exactly_its_events_in_each_domain`
 sends each listed event in each domain to every HTTP destination one at a time, requires at least
@@ -270,11 +273,9 @@ title directory. The script timeout, concurrency limit, output cap and
 allowlist hold apply. A command failure or unexpected update output is
 reported without the command output. Interrupted delivery can repeat a command.
 
-TV scan completion rescans the series folder. A movie removal that deleted
-its files (`deletedFiles`, see below) removes the movie folder from the index
-(`-D`), as Sonarr's and Radarr's indexer does; a removal that kept the media,
-or an event recorded before migration 0169, sends nothing. Today the only such
-removal is list cleanup's `remove_delete_files`.
+TV scan completion rescans the series folder. Removing a series or movie with
+its files (`deletedFiles`, see below) removes its folder from the index (`-D`).
+A removal that kept the media, or an event recorded before migration 0169, sends nothing.
 
 Index updates do not commute: a folder removal retried after a later re-index of that folder
 would undo it. So, as for Trakt, one notification's Synology deliveries in a domain go out in event

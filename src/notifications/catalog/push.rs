@@ -195,8 +195,17 @@ fn pushbullet(c: &Config, m: &Message) -> Result<Vec<Outgoing>, &'static str> {
     let auth = basic_auth(c.text("api_key"), "");
     let note = |extra: Option<(&str, String)>| {
         let mut body = json!({"type":"note","title":clip(&m.title,250),"body":clip(&m.text,3500)});
+        if let Some(sender) = c.opt("sender_id") {
+            body["source_device_iden"] = json!(sender);
+        }
         if let Some((key, value)) = extra {
-            body[key] = json!(value);
+            if key == "device_iden"
+                && let Ok(id) = value.parse::<i32>()
+            {
+                body["device_id"] = json!(id);
+            } else {
+                body[key] = json!(value);
+            }
         }
         Outgoing::post_json("https://api.pushbullet.com/v2/pushes", body)
             .header("Authorization", auth.clone())
@@ -477,6 +486,8 @@ pub fn implementations() -> Vec<Implementation> {
             fields: || {
                 vec![
                     Field::secret("api_key", "Access token").required(),
+                    Field::text("sender_id", "Sender ID")
+                        .help("Device the push appears to come from."),
                     Field::text("device_ids", "Device IDs")
                         .help("Comma separated; empty with no channels means all."),
                     Field::text("channel_tags", "Channel tags").help("Comma separated."),
@@ -567,6 +578,33 @@ mod tests {
     use super::*;
     use crate::notifications::{events::test_message, model::SettingValue};
     use std::collections::BTreeMap;
+
+    #[test]
+    fn pushbullet_distinguishes_legacy_ids_devices_and_channels() {
+        let settings = BTreeMap::from([
+            ("sender_id".into(), SettingValue::Text("desk".into())),
+            ("device_ids".into(), SettingValue::Text("42, phone".into())),
+            ("channel_tags".into(), SettingValue::Text("news".into())),
+        ]);
+        let config = Config {
+            settings: &settings,
+            secrets: &BTreeMap::new(),
+        };
+        let requests = pushbullet(&config, &test_message(MediaDomain::Tv)).unwrap();
+        assert_eq!(requests.len(), 3);
+        for (request, (key, value)) in requests.iter().zip([
+            ("device_id", json!(42)),
+            ("device_iden", json!("phone")),
+            ("channel_tag", json!("news")),
+        ]) {
+            let crate::notifications::transport::Body::Json(body) = &request.body else {
+                panic!()
+            };
+            assert_eq!(body["source_device_iden"], "desk");
+            assert_eq!(body[key], value);
+            assert_eq!(body.get("device_iden").is_some(), key == "device_iden");
+        }
+    }
 
     #[test]
     fn join_truncates_non_ascii_message_to_fit_transport_url_limit() {

@@ -260,9 +260,7 @@ const EVENTS: &[(&str, &str, &str)] = &[
     ("signal", FULL_TV, FULL_MOVIES),
     ("simplepush", FULL_TV, FULL_MOVIES),
     ("slack", FULL_TV, FULL_MOVIES),
-    // A movie removal that deleted its files removes the folder from the index. No series
-    // removal deletes files, so a series deletion has nothing to send.
-    ("synology_indexer", "DCRAF", "DRFX"),
+    ("synology_indexer", "DCRAFX", "DRFX"),
     ("telegram", FULL_TV, FULL_MOVIES),
     // Radarr has no movie-add handler; a series add collects the whole show. A TV file deletion
     // removes the episodes it left without a file, from the event's snapshot (0171).
@@ -443,10 +441,6 @@ mod tests {
         ("twitter", "GDCAFXHBUM", "GDAFXHBUM"),
         ("webhook", "GDCRAFXHBUM", "GDRAFXHBUM"),
     ];
-    /// Required events whose handlers do not exist yet. Each removal from this list must come
-    /// with the handler and a delivery test.
-    /// Synology TV X: no series removal deletes files, so there is no folder to remove.
-    const PENDING: &[(&str, &str, &str)] = &[("synology_indexer", "X", "")];
     /// Delivered events beyond the matrix, kept because handlers already sent them before the
     /// table existed: rename on push and mail services, movie added on Slack.
     const EXTRA: &[(&str, &str, &str)] = &[
@@ -493,17 +487,11 @@ mod tests {
     }
 
     #[test]
-    fn the_event_table_is_the_required_matrix_less_pending_plus_kept_extras() {
+    fn the_event_table_is_the_required_matrix_plus_kept_extras() {
         let lookup = |list: &[(&str, &'static str, &'static str)], name: &str| {
             list.iter()
                 .find(|(n, _, _)| *n == name)
                 .map_or(("", ""), |(_, t, m)| (*t, *m))
-        };
-        let expect = |required: &str, pending: &str, extra: &str| -> String {
-            "GDCRAFXHBUM"
-                .chars()
-                .filter(|c| (required.contains(*c) && !pending.contains(*c)) || extra.contains(*c))
-                .collect()
         };
         let ordered = |letters: &str| -> String {
             "GDCRAFXHBUM"
@@ -512,16 +500,15 @@ mod tests {
                 .collect()
         };
         for (name, tv, movies) in REQUIRED {
-            let (pending_tv, pending_movies) = lookup(PENDING, name);
             let (extra_tv, extra_movies) = lookup(EXTRA, name);
             assert_eq!(
                 ordered(codes(name, MediaDomain::Tv)),
-                expect(tv, pending_tv, extra_tv),
+                ordered(&format!("{tv}{extra_tv}")),
                 "{name} tv"
             );
             assert_eq!(
                 ordered(codes(name, MediaDomain::Movies)),
-                expect(movies, pending_movies, extra_movies),
+                ordered(&format!("{movies}{extra_movies}")),
                 "{name} movies"
             );
         }
