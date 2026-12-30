@@ -2162,7 +2162,7 @@ async fn naming_settings_upgrade_rollback_domain_checks_and_reopen() -> Result<(
         1
     );
     assert_eq!(
-        scalar(&c,"SELECT count(*) FROM naming_settings WHERE rename_enabled=0 AND replace_illegal_characters=1 AND colon_replacement='smart' AND custom_colon_replacement IS NULL AND revision=CASE domain WHEN 'tv' THEN 2 ELSE 1 END AND (standard_episode_format IS NULL)=(domain='movies') AND (daily_episode_format IS NULL)=(domain='movies') AND (anime_episode_format IS NULL)=(domain='movies') AND series_folder_format IS NULL AND season_folder_format IS NULL AND specials_folder_format IS NULL AND (multi_episode_style IS NULL)=(domain='movies') AND standard_movie_format IS NULL AND movie_folder_format IS NULL").await,
+        scalar(&c,"SELECT count(*) FROM naming_settings WHERE rename_enabled=0 AND replace_illegal_characters=1 AND colon_replacement='smart' AND custom_colon_replacement IS NULL AND revision=CASE domain WHEN 'tv' THEN 3 ELSE 1 END AND (standard_episode_format IS NULL)=(domain='movies') AND (daily_episode_format IS NULL)=(domain='movies') AND (anime_episode_format IS NULL)=(domain='movies') AND series_folder_format IS NULL AND (season_folder_format IS NULL)=(domain='movies') AND (specials_folder_format IS NULL)=(domain='movies') AND (domain='movies' OR (season_folder_format='Season {season}' AND specials_folder_format='Specials')) AND (multi_episode_style IS NULL)=(domain='movies') AND standard_movie_format IS NULL AND movie_folder_format IS NULL").await,
         2
     );
     for sql in [
@@ -2183,9 +2183,9 @@ async fn naming_settings_upgrade_rollback_domain_checks_and_reopen() -> Result<(
     }
     assert_eq!(
         scalar(&c, "SELECT revision FROM naming_settings WHERE domain='tv'").await,
-        2
+        3
     );
-    c.execute("UPDATE naming_settings SET revision=3,colon_replacement='custom',custom_colon_replacement=':' WHERE domain='tv'",()).await?;
+    c.execute("UPDATE naming_settings SET revision=4,colon_replacement='custom',custom_colon_replacement=':' WHERE domain='tv'",()).await?;
     c.execute(
         "UPDATE naming_settings SET revision=2 WHERE domain='movies'",
         (),
@@ -2193,7 +2193,7 @@ async fn naming_settings_upgrade_rollback_domain_checks_and_reopen() -> Result<(
     .await?;
     assert_eq!(
         scalar(&c, "SELECT revision FROM naming_settings WHERE domain='tv'").await,
-        3
+        4
     );
     assert_eq!(
         scalar(&c,"SELECT count(*) FROM naming_settings WHERE domain='tv' AND colon_replacement='custom' AND custom_colon_replacement=':'").await,
