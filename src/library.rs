@@ -2931,9 +2931,13 @@ async fn add_inner(
     if selection.as_ref().is_some_and(|s| s.under_root) {
         let name = crate::naming::plan::TitleFolders::read(&c, domain)
             .await
-            .and_then(|folders| {
-                folders.name(req.title.as_deref().unwrap_or_default(), item_facts.clone())
-            })
+            .map_err(|e| Error(e.0, e.1, e.2).into_response())?
+            .name(
+                &c,
+                req.title.as_deref().unwrap_or_default(),
+                item_facts.clone(),
+            )
+            .await
             .map_err(|e| Error(e.0, e.1, e.2).into_response())?;
         req.path = format!("{}/{name}", path.trim_end_matches('/'));
     }

@@ -237,7 +237,7 @@ async fn matching_names(
     template: &str,
     evidence: &crate::custom_formats::Evidence,
     remembered: &mut Option<crate::custom_formats::PinnedScore>,
-) -> Result<Vec<String>, DestinationError> {
+) -> Result<(render::Template, Vec<String>), DestinationError> {
     let fail = |code: &'static str| {
         transient(code).map_or(
             DestinationError::Render(RenderFailure {
@@ -255,7 +255,7 @@ async fn matching_names(
     })?;
     if !parsed.uses_custom_formats() {
         *remembered = None;
-        return Ok(Vec::new());
+        return Ok((parsed, Vec::new()));
     }
     let media = match target {
         MediaTarget::Episode(_) => crate::api::MediaDomain::Tv,
@@ -269,7 +269,7 @@ async fn matching_names(
         .map_err(|e| fail(e.0))?;
     if formats.is_empty() {
         *remembered = None;
-        return Ok(Vec::new());
+        return Ok((parsed, Vec::new()));
     }
     let (score, pin) = crate::custom_formats::score_with_pin(
         &formats,
@@ -289,7 +289,7 @@ async fn matching_names(
         .map(|f| f.definition.name)
         .collect::<Vec<_>>();
     names.sort();
-    Ok(names)
+    Ok((parsed, names))
 }
 
 /// `rename_enabled=0`, or a `NULL` format for the target's domain/series-type, both fall
@@ -409,7 +409,7 @@ pub(crate) async fn resolve_owned_destination_pin(
                 *remembered = None;
                 return preserved(root, basename);
             };
-            let custom_formats =
+            let (parsed, custom_formats) =
                 matching_names(c, target, field, &template, evidence, remembered).await?;
             let facts = EpisodeNamingFacts {
                 custom_formats,
@@ -429,8 +429,6 @@ pub(crate) async fn resolve_owned_destination_pin(
                 },
                 release: released(evidence, media).with_tvmaze_id(row.get(11)?),
             };
-            let parsed = render::parse(field, &template)
-                .map_err(|_| scan_failure(field, "invalid_template"))?;
             if parsed.uses_absolute() {
                 validated_basename(root, basename)?;
                 let set = render::EpisodeSetNamingFacts::from_single(&facts, row.get(6)?);
@@ -459,14 +457,14 @@ pub(crate) async fn resolve_owned_destination_pin(
             };
             let row = c
                 .query(
-                    "SELECT d.title,d.year,d.tmdb_id,d.imdb_id,d.certification,(SELECT c.title FROM movie_collection_members cm JOIN movie_collections c ON c.id=cm.collection_id WHERE cm.metadata_id=d.id ORDER BY c.id LIMIT 1) FROM movies m JOIN movie_metadata d ON d.id=m.metadata_id WHERE m.id=?",
+                    "SELECT d.title,d.year,d.tmdb_id,d.imdb_id FROM movies m JOIN movie_metadata d ON d.id=m.metadata_id WHERE m.id=?",
                     [*id],
                 )
                 .await?
                 .next()
                 .await?
                 .ok_or_else(|| internal("target_missing"))?;
-            let custom_formats = matching_names(
+            let (parsed, custom_formats) = matching_names(
                 c,
                 target,
                 TemplateField::StandardMovie,
@@ -476,12 +474,15 @@ pub(crate) async fn resolve_owned_destination_pin(
             )
             .await?;
             let facts = MovieNamingFacts {
+                catalog: if parsed.uses_movie_catalog() {
+                    super::movie_catalog(c, Some(*id), None).await?
+                } else {
+                    Default::default()
+                },
                 custom_formats,
                 movie_title: row.get(0)?,
                 release_year: row.get(1)?,
                 edition: edition.map(str::to_owned),
-                certification: row.get(4)?,
-                collection: row.get(5)?,
                 quality_title: quality_title(c, "movies", quality_id).await?,
                 revision: Some(revision.clone()),
                 item: ItemNamingFacts {
@@ -829,7 +830,7 @@ pub(crate) async fn preview_episode_set_destination_pin(
         .map_err(|_| internal("invalid_stored_naming_style"))?;
     // Original-language/custom-format facts are series-scoped; only after proving
     // the common owner may an ID be used for that lookup. It never selects naming membership.
-    let custom_formats = matching_names(
+    let (parsed, custom_formats) = matching_names(
         c,
         &MediaTarget::Episode(members[0].episode_id),
         field,
@@ -848,8 +849,6 @@ pub(crate) async fn preview_episode_set_destination_pin(
         item,
         release: released(evidence, media).with_tvmaze_id(tvmaze_id),
     };
-    let parsed =
-        render::parse(field, &template).map_err(|_| scan_failure(field, "invalid_template"))?;
     let stem = render::render_episode_set(&parsed, &facts, style, &config)
         .map_err(|e| set_render_failure(field, e))?;
     let filename = match basename.rsplit_once('.') {

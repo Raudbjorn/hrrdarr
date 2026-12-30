@@ -166,7 +166,7 @@ unknown; only settings that were never saved get a default. See multi-episode pr
 A saved format must tell apart what it names, or the write fails with `400
 naming_format_not_identifying`: the standard format needs `{season:…}` and `{episode:…}`; the daily
 format those two or `{Air-Date}`; the anime format those two or `{absolute:…}`; the series folder
-`{Series Title}`; the season folder `{season:…}`; both movie formats `{Movie Title}`. The specials
+`{Series Title}`; the season folder `{season:…}`; both movie formats `{Movie Title}` (including translated variants) or `{Movie OriginalTitle}`. The specials
 folder may be fixed text. Older versions accepted more. Such stored formats stay in effect
 unchanged, and `GET` lists them in `format_problems` (`field`, `message`), which is absent when
 there is nothing to report. The next `PUT` has to correct them. Previews still render any draft.
@@ -218,6 +218,10 @@ the other domain is a distinct, separately coded error
 | Token | Value |
 | --- | --- |
 | `{Series Title}`, `{Movie Title}` | The title. Variants combine: `CleanTitle` drops punctuation, `TitleThe` writes `Title, The`, and `TitleYear`/`TitleWithoutYear` add or drop the year, as in `{Movie CleanTitleTheYear}`. A year the title already carries is not repeated |
+| `{Movie Title:DE}`, `{Movie CleanTitle:FR}` | Stored translation for one ISO language code (case insensitive), otherwise the library title. A numeric suffix still shortens the title |
+| `{Movie OriginalTitle}`, `{Movie CleanOriginalTitle}` | Original catalog title, optionally without punctuation. Unlike `{Original Title}`, this is not the release name |
+| `{Movie Collection}`, `{Movie CleanCollection}`, `{Movie CollectionThe}`, `{Movie CleanCollectionThe}` | Collection title, optionally with the article last and punctuation removed |
+| `{Movie Certification}` | Stored regional certification, such as `PG` |
 | `{Series TitleFirstCharacter}`, `{Movie TitleFirstCharacter}` | The character the title is sorted under, ignoring a leading article |
 | `{Series Year}`, `{Release Year}` | The first year of a series; the year of a movie |
 | `{TvdbId}` (TV), `{TmdbId}` (movies), `{ImdbId}` | Catalog IDs |
@@ -233,8 +237,9 @@ the other domain is a distinct, separately coded error
 | `{MediaInfo 3D}` (movies) | `3D` when the release name says so |
 | `{Custom Formats}`, `{Custom Format:A}` | See below |
 
-These upstream tokens are not supported: `{TmdbId}` and `{TvMazeId}` for series, and
-`{Movie OriginalTitle}`, `{Movie Certification}` and `{Movie Collection}` with their variants.
+Missing original titles, collections and certifications contribute no text. For a new folder,
+only catalog facts already stored for the TMDB ID are available. The settings example includes
+a German translation. Series do not support `{TmdbId}` or `{TvMazeId}`.
 
 `MediaInfo` tokens describe the file itself. An import measures the file with `ffprobe` before it is
 named, and stores the result, so a later rename gives the same name. Without a measurement the
@@ -274,7 +279,7 @@ for `unknown_naming_token` lists what the field accepts.
 | `series_folder_format` | Series title, year and ID tokens |
 | `season_folder_format`, `specials_folder_format` | The same, and `{season:00}` |
 | `standard_movie_format` | Movie, edition, quality, release, `MediaInfo` and custom-format tokens |
-| `movie_folder_format` | Movie title, year, ID and edition tokens |
+| `movie_folder_format` | Movie title, collection, certification, year, ID and edition tokens |
 
 Rationale: a series/season folder is not per-episode, so episode/quality
 tokens don't belong there; a movie folder is not per-file, so quality doesn't
@@ -475,7 +480,7 @@ Movie detail offers an explicit **Preview filenames** control, then reload and c
 
 ### Remaining naming parity
 
-This preview does not claim the full upstream grammar. The unsupported tokens are listed under [Token vocabulary](#token-vocabulary). Original and translated titles, certification and collection tokens need catalog facts that are not stored yet. The preview never invents missing facts, and it reports a stored template that it cannot parse. Every token the settings accept is rendered by the same code here and at import.
+The preview uses the stored movie catalog details described under [Token vocabulary](#token-vocabulary). It reports a stored template that it cannot parse. Every token the settings accept is rendered by the same code here and at import.
 
 No V3 wire compatibility, full source naming equivalence, movie-folder moves, rename execution or filesystem safety is claimed. Parent verification evidence, not this documentation, establishes observed coverage; this feature adds no persistent state or dependency.
 
