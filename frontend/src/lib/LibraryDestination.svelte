@@ -6,13 +6,57 @@
   import {chooseProfile, folderName} from './setup-draft';
   import {chooseRoot, lastRoot, rootContaining} from './library-root';
   import type {MediaDomain,RootFolder,ApiPage,QualityProfilePage} from './api.generated';
+  import type {Provider,TvMetadataLanguage} from './api.generated';
+  import type {AddOptions} from './add-options';
+  import {listProviders,tvMetadataSource} from './api';
+  import {indexerScope,isIndexer} from './provider-draft';
+  import {SERIES_TYPES} from './import-list-draft';
 
-  let {domain, collectionRoot, memberAdd=false, disabled, title, year=null, externalId, preferredRoot, preferredProfile, path=$bindable(), rootId=$bindable(), profileId=$bindable(), monitored=$bindable(), createFolder=$bindable(), openSearch=$bindable(), rootLocked=$bindable()}:{
+  let {domain, options=$bindable(), collectionRoot, memberAdd=false, disabled, title, year=null, externalId, preferredRoot, preferredProfile, path=$bindable(), rootId=$bindable(), profileId=$bindable(), monitored=$bindable(), createFolder=$bindable(), openSearch=$bindable(), rootLocked=$bindable()}:{
+    options:AddOptions;
     domain:MediaDomain; collectionRoot?:number|null; memberAdd?:boolean; disabled:boolean; title:string; year?:number|null; externalId?:number; preferredRoot?:number; preferredProfile?:number; path:string; rootId:number|null; profileId:number|null;
     monitored:boolean; createFolder:boolean; openSearch:boolean; rootLocked:boolean;
   }=$props();
   let roots=$state<ApiPage<RootFolder>|null>(null), chosen=$state<RootFolder|null>(null);
   let profiles=$state<QualityProfilePage|null>(null), newRoot=$state('');
+  let languages=$state<TvMetadataLanguage[]>([]), languageError=$state('');
+  let indexers=$state<Provider[]>([]), indexerStatus=$state('');
+  async function loadLanguages(){
+    const result=await tvMetadataSource(null);
+    if(result.ok)languages=result.data.languages??[];
+    else languageError=result.error;
+  }
+  onMount(()=>{if(domain==='tv')void loadLanguages();});
+  const searching=$derived(monitored && (options.missing || options.cutoff));
+  $effect(()=>{
+    if(!searching)return;
+    let active=true;
+    async function readIndexers(){
+      if(typeof globalThis.crypto?.randomUUID!=='function'){
+        indexerStatus='Automatic search requires HTTPS or localhost. Clear the search options to add without searching.';
+        return;
+      }
+      indexerStatus='Reading indexers…';
+      for(let offset=0;active;){
+        const result=await listProviders(offset);
+        if(!active)return;
+        if(!result.ok){indexerStatus=result.error;return;}
+        const {items,total}=result.data;
+        indexers.push(...items.filter(p=>{
+          if(!p.enabled || !isIndexer(p))return false;
+          const scope=indexerScope(p,domain);
+          return scope && scope.enable_automatic_search!==false;
+        }));
+        offset+=items.length;
+        if(!items.length || offset>=total)break;
+      }
+      indexerStatus=indexers.length?'':'Enable automatic search on an indexer first.';
+    }
+    indexers=[];
+    options.indexer=null;
+    void readIndexers();
+    return ()=>{active=false;};
+  });
   let rootError=$state(''), profileError=$state(''), check=$state(''), reading=$state(false), checking=$state(false);
   let saving=$state(false), uncertain=$state(false);
   // The parent remounts this form for every title, so the first value is the only one.
@@ -220,7 +264,32 @@
   {#if monitored && catalogOnly}<p role="note">Automatic searches can download this title, but nothing can be imported until its folder exists.</p>{/if}
   <label><input type="checkbox" bind:checked={monitored} onchange={()=>monitorTouched=true} />Monitor new title</label>
   <label><input type="checkbox" bind:checked={openSearch} />Open release search after adding{domain==='tv'?' for the first missing episode':''}</label>
-  {#if !memberAdd}<p class="muted">Adding never submits a download. Choose how to search and grab after reviewing the title.</p>{/if}
+  {#if domain==='tv'}
+    <label>Series type<select aria-label="Series type" bind:value={options.seriesType}>
+      {#each SERIES_TYPES as type}<option value={type.value}>{type.label}</option>{/each}
+    </select></label>
+    <label><input type="checkbox" bind:checked={options.seasonFolder}/>Use season folders</label>
+    <p class="muted">Automatic imports and Rename use season folders only when a season folder format is set.</p>
+    <label>Metadata language<select aria-label="Metadata language" bind:value={options.language}>
+      <option value="">Use server default</option>
+      {#each languages as language}<option value={language.code}>{language.name}</option>{/each}
+    </select></label>
+    {#if languageError}<p role="alert">{languageError}</p>{/if}
+  {/if}
+  {#if !memberAdd}
+    <label><input type="checkbox" disabled={!monitored} checked={monitored && options.missing} onchange={e=>options.missing=e.currentTarget.checked}/>Start search for missing {domain==='tv'?'episodes':'movie'}</label>
+    {#if domain==='tv'}
+      <label><input type="checkbox" disabled={!monitored} checked={monitored && options.cutoff} onchange={e=>options.cutoff=e.currentTarget.checked}/>Search for cutoff unmet episodes</label>
+    {/if}
+    {#if searching}
+      <label>Automatic search indexer<select aria-label="Automatic search indexer" required bind:value={options.indexer}>
+        <option value={null} disabled>Choose an indexer</option>
+        {#each indexers as indexer (indexer.id)}<option value={indexer}>{indexer.name}</option>{/each}
+      </select></label>
+      <p role="status">{indexerStatus}</p>
+      <p>Automatic searches may download releases immediately, before any existing files are scanned. They bypass availability and delay rules.</p>
+    {/if}
+  {/if}
 </fieldset>
 <style>
   fieldset{min-width:0;display:grid;gap:.75rem;padding:1rem;border:1px solid #cbd5de;margin:0}
