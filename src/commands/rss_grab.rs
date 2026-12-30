@@ -15,9 +15,45 @@ pub(super) fn routes() -> Router<Arc<Database>> {
         let base = format!("/api/v1/{}/queue/grab", domain(media));
         routes = routes
             .route(&format!("{base}/{{id}}"), post(one).layer(Extension(media)))
-            .route(&format!("{base}/bulk"), post(bulk).layer(Extension(media)));
+            .route(&format!("{base}/bulk"), post(bulk).layer(Extension(media)))
+            .route(
+                &format!("/api/v1/{}/queue/remove-pending", domain(media)),
+                post(remove).layer(Extension(media)),
+            );
     }
     routes
+}
+
+#[derive(Deserialize, ts_rs::TS)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct PendingRemoval {
+    ids: Vec<Uuid>,
+    blocklist: bool,
+}
+
+async fn remove(
+    State(db): State<Arc<Database>>,
+    Extension(media): Extension<MediaDomain>,
+    Json(input): Json<PendingRemoval>,
+) -> Result<Json<usize>> {
+    let ids = input.ids;
+    if ids.is_empty() || ids.len() > 100 || ids.iter().collect::<BTreeSet<_>>().len() != ids.len() {
+        return Err(bad());
+    }
+    let c = connection(&db).await?;
+    let tx = c
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .await?;
+    let result = async {
+        for &id in &ids {
+            cancel_pending_in_transaction(&tx, id, media).await?;
+            if input.blocklist {
+                tx.execute("INSERT INTO download_failures(candidate_id,failed_at,manual,blocklisted,replacement) VALUES(?,?,1,1,'disabled')",params![id.to_string(),now()?]).await?;
+            }
+        }
+        Ok(Json(ids.len()))
+    }.await;
+    finish(tx, result).await
 }
 
 async fn one(

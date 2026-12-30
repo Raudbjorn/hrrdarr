@@ -1,10 +1,11 @@
-//! Queue actions are authorized by a durable receipt and a specific refresh, never a supplied hash.
+//! Queue actions require a matching client listing. Receipt actions also require ownership.
 use super::{failures::GivenUp, *};
-use crate::db::MediaTarget;
+pub(crate) mod external;
 use crate::providers::{
     RefreshClient,
     qbittorrent::{Control, DownloadDiagnostic, DownloadItem, DownloadStatus, QbitError},
 };
+pub(super) use external::{project_external, remove_external};
 
 #[derive(Clone, Copy, PartialEq, Eq, Deserialize, Serialize, ts_rs::TS)]
 #[serde(rename_all = "snake_case")]
@@ -76,7 +77,7 @@ pub struct ClientControlResult {
 struct Owner {
     provider: String,
     revision: i64,
-    target: MediaTarget,
+    media: MediaDomain,
     hash: String,
     implementation: String,
     imported: bool,
@@ -85,12 +86,6 @@ struct Owner {
     unclaimed: bool,
 }
 impl Owner {
-    fn media(&self) -> MediaDomain {
-        match self.target {
-            MediaTarget::Episode(_) => MediaDomain::Tv,
-            MediaTarget::Movie(_) => MediaDomain::Movies,
-        }
-    }
     fn actions(&self, item: &DownloadItem) -> Vec<ClientControlAction> {
         use ClientControlAction::*;
         let kind = self.implementation.as_str();
@@ -131,7 +126,7 @@ impl Owner {
             "freebox",
             "hadouken",
         ];
-        if item.domain != self.media() || item.hash != self.hash || !REMOVABLE.contains(&kind) {
+        if item.domain != self.media || item.hash != self.hash || !REMOVABLE.contains(&kind) {
             return vec![];
         }
         let failed = item.status == DownloadStatus::Failed;
@@ -210,19 +205,19 @@ async fn owner(c: &Connection, id: &str) -> Result<Option<Owner>> {
         WHERE r.id=? AND r.status='observed' AND r.observed_hash IS NOT NULL
         AND EXISTS(SELECT 1 FROM rss_hash_claims h WHERE h.candidate_id=r.id AND h.client_id=r.client_id)
         AND NOT EXISTS(SELECT 1 FROM downloaded_scan_commands sc WHERE sc.candidate_id=r.id AND sc.status IN ('queued','running','retry_wait'))"),[id]).await?.next().await? else {return Ok(None)};
-    let target = match (
+    let media = match (
         row.get::<String>(2)?.as_str(),
         row.get::<Option<i64>>(3)?,
         row.get::<Option<i64>>(4)?,
     ) {
-        ("tv", None, Some(id)) => MediaTarget::Episode(id),
-        ("movies", Some(id), None) => MediaTarget::Movie(id),
+        ("tv", None, Some(id)) if id > 0 => MediaDomain::Tv,
+        ("movies", Some(id), None) if id > 0 => MediaDomain::Movies,
         _ => return Err(bad()),
     };
     Ok(Some(Owner {
         provider: row.get(0)?,
         revision: row.get(1)?,
-        target,
+        media,
         hash: row.get(5)?,
         implementation: row.get(6)?,
         imported: row.get::<i64>(7)? == 1,
@@ -288,7 +283,7 @@ async fn unused(c: &Connection, o: &Owner, id: &str, seen: &str, current: &str) 
          AND s.status='succeeded' AND NOT EXISTS(SELECT 1 FROM client_controls k LEFT JOIN commands u ON u.id=k.command_id
           WHERE k.candidate_id=?5 AND (k.status IN ('pending','running') OR k.automatic=0 AND (k.command_id=?1
            OR k.command_id=?6 OR (?1!=?6 AND (u.created_at IS NULL OR u.created_at>=s.created_at)))))",
-        params![seen, o.provider.clone(), domain(o.media()), o.revision, id, current],
+        params![seen, o.provider.clone(), domain(o.media), o.revision, id, current],
     )
     .await?
     .next()
@@ -314,7 +309,7 @@ pub(super) async fn request(
         if (input.blocklist||input.search)&&!(removal&&o.unclaimed) {
             return Err(bad());
         }
-        if o.provider!=input.target.provider_id.to_string() || o.revision!=input.provider_revision || o.media()!=input.target.media_type {
+        if o.provider!=input.target.provider_id.to_string() || o.revision!=input.provider_revision || o.media!=input.target.media_type {
             return Err(conflict());
         }
         let current=authorized(&tx,&o,input.action).await?.ok_or_else(conflict)?;
@@ -421,7 +416,7 @@ async fn tracked(
 ) -> Result<(Owner, String, DownloadItem)> {
     let o = owner(c, receipt)
         .await?
-        .filter(|o| o.media() == media)
+        .filter(|o| o.media == media)
         .ok_or(Error(StatusCode::CONFLICT, "download_not_tracked"))?;
     let (command, item) = listed(c, &o).await?.ok_or_else(conflict)?;
     Ok((o, command, item))
@@ -433,7 +428,7 @@ async fn listed(c: &Connection, o: &Owner) -> Result<Option<(String, DownloadIte
         .query(
             "SELECT command_id,items_json FROM download_refresh_snapshots WHERE provider_id=? AND media_type=? AND provider_revision=?
              AND command_id IS NOT NULL AND length(CAST(items_json AS BLOB))<=?",
-            params![o.provider.clone(), domain(o.media()), o.revision, MAX_BYTES as i64],
+            params![o.provider.clone(), domain(o.media), o.revision, MAX_BYTES as i64],
         )
         .await?
         .next()
@@ -451,13 +446,14 @@ async fn listed(c: &Connection, o: &Owner) -> Result<Option<(String, DownloadIte
 }
 
 pub(super) struct Claim {
+    external: bool,
     id: i64,
     owner: Option<Owner>,
     action: ClientControlAction,
 }
 
 pub(super) async fn claim(c: &Connection) -> Result<Option<Claim>> {
-    let Some(row)=c.query("SELECT id,candidate_id,action,command_id FROM client_controls WHERE status='pending' ORDER BY id LIMIT 1",()).await?.next().await? else {return Ok(None)};
+    let Some(row)=c.query("SELECT id,candidate_id,action,command_id FROM client_controls WHERE status='pending' ORDER BY id LIMIT 1",()).await?.next().await? else {return external::claim(c).await};
     let id = row.get::<i64>(0)?;
     let action = ClientControlAction::parse(&row.get::<String>(2)?)?;
     let mut current = owner(c, &row.get::<String>(1)?).await?;
@@ -490,6 +486,7 @@ pub(super) async fn claim(c: &Connection) -> Result<Option<Claim>> {
         return Err(conflict());
     }
     Ok(Some(Claim {
+        external: false,
         id,
         owner: current,
         action,
@@ -502,7 +499,7 @@ pub(super) async fn run(db: &Database, client: &RefreshClient, job: Claim) -> Re
             .control_download(
                 &o.provider,
                 o.revision,
-                &o.target,
+                o.media,
                 &o.hash,
                 job.action.control(),
             )
@@ -522,7 +519,11 @@ pub(super) async fn run(db: &Database, client: &RefreshClient, job: Claim) -> Re
     let result = async {
         if tx
             .execute(
-                "UPDATE client_controls SET status=? WHERE id=? AND status='running'",
+                if job.external {
+                    "UPDATE queue_removals SET status=? WHERE id=? AND status='running'"
+                } else {
+                    "UPDATE client_controls SET status=? WHERE id=? AND status='running'"
+                },
                 params![status, job.id],
             )
             .await?
@@ -530,7 +531,7 @@ pub(super) async fn run(db: &Database, client: &RefreshClient, job: Claim) -> Re
         {
             return Err(conflict());
         }
-        if status == "confirmed" {
+        if !job.external && status == "confirmed" {
             given_up(&tx, job.id).await?;
         }
         Ok(())
@@ -604,6 +605,11 @@ pub(super) async fn settle_removals(
 }
 
 pub(super) async fn recover(c: &Connection) -> Result<()> {
+    c.execute(
+        "UPDATE queue_removals SET status='unknown' WHERE status='running'",
+        (),
+    )
+    .await?;
     // Never replay an issued mutation on restart. A fresh observation is required.
     c.execute(
         "UPDATE client_controls SET status='unknown' WHERE status='running'",

@@ -68,6 +68,7 @@ try {
     if(pathname==='/api/v1/rss/candidates'){
       return route.fulfill({json:{items:[],total:0,limit:25,offset}});
     }
+    if(pathname.endsWith('/parse')) return route.fulfill({json:{parsed:{quality_name:'HDTV',languages:['English']},custom_formats:[{name:'Surround'}],custom_format_score:12}});
     if(pathname.endsWith('/queue')){
       const n=queueOffsets.push(offset);
       if(n===3) await queueGate;
@@ -99,6 +100,10 @@ try {
   // The warning belongs to the dated client scope even when command history is filtered.
   const warning=page.getByRole('alert').filter({hasText:'Fixture client · TV · Refresh failed'});
   await warning.waitFor();
+  for(const [name,value] of [['Quality','HDTV'],['Languages','English'],['Custom formats','Surround (12)']]){
+    await page.getByRole('columnheader',{name,exact:true}).first().waitFor();
+    await page.getByRole('cell',{name:value,exact:true}).waitFor();
+  }
   // Align with formatSeconds(...) in frontend/src/lib/instant.ts (medium date & time style).
   const times=await page.evaluate(()=>[3601,1].map(n=>new Intl.DateTimeFormat(undefined,{dateStyle:'medium',timeStyle:'medium'}).format(new Date(n*1000))));
   for(const text of [...times,'authentication and protocol settings','earlier observation']) assert.ok((await warning.innerText()).includes(text));

@@ -506,7 +506,7 @@ struct CapturedRelease {
 // Match migration 0052's expression index through the fingerprint. Default
 // selection keeps its identity even after dispatch resolved a particular client.
 const CANDIDATE_IDENTITY: &str = "SELECT id,status,
-        search_result_id IS NOT NULL OR EXISTS (
+        search_result_id IS NOT NULL OR EXISTS (SELECT 1 FROM download_failures WHERE candidate_id=rss_candidates.id AND allowed_at IS NULL) OR EXISTS (
             SELECT 1 FROM release_push_receipts WHERE candidate_id=rss_candidates.id
         ) OR (status='cancelled' AND json_extract(decision_reasons_json,'$[0]') IS 'released_by_user') AS retained
     FROM rss_candidates
@@ -1028,6 +1028,7 @@ pub(crate) async fn cancel_pending_in_transaction(
     }
     let candidate = public_candidate(c, id).await?;
     if candidate.status != "pending"
+        || candidate.queue_grab_requested
         || candidate.source.media_type != media
         || !matches!(candidate.origin, super::search::CandidateOrigin::Rss)
         || !dispatchable(&candidate.target)
@@ -2285,6 +2286,9 @@ async fn delete_candidate(
             super::search::CandidateOrigin::Rss
         ) {
             return Err(conflict());
+        }
+        if tx.query("SELECT 1 FROM download_failures WHERE candidate_id=? AND allowed_at IS NULL",[id.to_string()]).await?.next().await?.is_some() {
+            return Err(Error(StatusCode::CONFLICT, "release_blocklisted"));
         }
         // A running command may not have counted this candidate yet.
         tx.execute(

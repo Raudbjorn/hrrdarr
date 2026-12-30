@@ -2,6 +2,9 @@
   import { staleWarning } from './queue-refresh';
   import { formatSeconds } from './instant';
   import type { Snippet } from 'svelte';
+  import QueueFacts from './QueueFacts.svelte';
+  import { importExternal } from './queue-import';
+  import { controlDownload, removeExternal } from './api';
   import PendingReleases from './PendingReleases.svelte';
   import SavedViews from './SavedViews.svelte';
   import { importReasons, refusedByProfile } from './release-reasons';
@@ -9,7 +12,7 @@
   import {savedQueueView, type QueueView} from './saved-views';
   import { failurePolicy, markQueueFailed, recoverDownloadFailure, getQueueSnapshot, listQueueClients, processDownloads } from './api';
   import type { MediaDomain, QueueObservation, QueueSnapshot, RefreshSchedule } from './api.generated';
-  import { hashFor, receiptHash } from './routes';
+  import { hashFor, receiptHash, scanHash } from './routes';
   import { targetLabel } from './target-label';
 
   type RefreshScope = Pick<QueueSnapshot, 'target' | 'provider_revision'>;
@@ -24,6 +27,57 @@
   let scopes = $state<Scope[]>([]), error = $state(''), busy = $state(false);
   let offset = $state(0), total = $state(0), limit = $state(0), refresh = $state(0);
   let marking = $state(false), markError = $state(''), markNotice = $state('');
+  let selected = $state<string[]>([]), paths = $state<Record<string,string>>({});
+  let scans = $state<{name:string; href:string}[]>([]);
+  const keyFor = (snapshot:QueueSnapshot, row:QueueObservation) => snapshot.command_id + ':' + row.download.hash;
+  type Action = 'remove_delete' | 'remove_keep' | 'import';
+  function allowed(snapshot:QueueSnapshot, row:QueueObservation, action:Action) {
+    if (!snapshot.command_id || snapshot.target.media_type !== row.download.domain || row.last_control?.status === 'pending') return false;
+    if (action !== 'import') return row.client_actions.includes(action);
+    return row.download.completed && !row.failed && (!row.processing || row.processing === 'cancelled' ||
+      (row.processing === 'blocked' && !row.import_reasons.includes('downloaded_scan_incomplete')));
+  }
+  async function batch(snapshot:QueueSnapshot, rows:QueueObservation[], action:Action, blocklist = false) {
+    const {target, provider_revision, command_id} = snapshot;
+    if (marking || disabled || busy || !command_id || !rows.length || !rows.every(row => allowed(snapshot,row,action))) return;
+    const sources = rows.map(row => action === 'import' && !row.receipt_id ? paths[keyFor(snapshot,row)] : null);
+    const names = rows.map((row,i) => row.download.name + (sources[i] ? ' — ' + sources[i] : '')).join('\n');
+    const effect = action === 'import' ? 'Import with the configured policy for tracked jobs and copy matching files from the specified paths for untracked jobs?'
+      : action === 'remove_delete' ? 'Remove these jobs and permanently delete their files? This cannot be undone.'
+      : 'Remove these jobs and keep their files?';
+    if (!window.confirm(effect + (blocklist ? ' Block these releases from future searches.' : '') + '\n\n' + names)) return;
+    marking = true;
+    markError = markNotice = '';
+    scans = [];
+    let accepted = 0;
+    const errors:string[] = [];
+    try {
+      const ids = rows.flatMap(row => row.receipt_id ? [row.receipt_id] : []);
+      if (action === 'import' && ids.length) {
+        const result = await processDownloads({...target, provider_revision, receipt_ids:ids});
+        if (result.ok) accepted += ids.length;
+        else errors.push('Tracked imports: ' + result.error);
+      }
+      for (const [i,row] of rows.entries()) {
+        const {name,hash} = row.download;
+        if (action === 'import') {
+          if (row.receipt_id) continue;
+          const result = await importExternal(target.media_type, sources[i]!);
+          if (!result.ok) { errors.push(name + ': ' + result.error); continue; }
+          scans.push({name,href:scanHash(target.media_type,result.data)});
+        } else {
+          const input = {target,provider_revision,command_id,action};
+          const result = row.receipt_id ? await controlDownload(row.receipt_id,{...input,blocklist}) : await removeExternal({...input,hash});
+          if (!result.ok) { errors.push(name + ': ' + result.error); continue; }
+        }
+        accepted++;
+      }
+      markNotice = `${accepted} of ${rows.length} requests accepted. Refresh downloads to check the results.`;
+      if (errors.length) markError = errors.join(' · ') + ' Check these jobs before trying again.';
+      selected = selected.filter(id => !rows.some(row => keyFor(snapshot,row) === id));
+      refresh++;
+    } finally { marking = false; }
+  }
   async function mark(snapshot: QueueSnapshot, item: QueueObservation) {
     if (marking || !item.can_mark_failed || !item.receipt_id || !item.association || !snapshot.command_id) return;
     marking = true;
@@ -100,7 +154,7 @@
   });
   const positions = new Map<string, number>();
   const domains: MediaDomain[] = ['tv', 'movies'];
-  function page(next: number) { positions.clear(); scopes = []; offset = next; }
+  function page(next: number) { selected = []; paths = {}; positions.clear(); scopes = []; offset = next; }
   function move(key: string, next: number) { positions.set(key, next); refresh++; }
 
   $effect(() => {
@@ -143,6 +197,9 @@
         for (const { key, snapshot } of observations) {
           if (snapshot?.offset && !snapshot.items.length) positions.delete(key);
         }
+        const visible = new Set(observations.flatMap(({snapshot}) => snapshot?.items.map(row => keyFor(snapshot,row)) ?? []));
+        selected = selected.filter(id => visible.has(id));
+        for (const id of Object.keys(paths)) if (!visible.has(id)) delete paths[id];
         scopes = observations;
       }
       reading = busy = false;
@@ -160,6 +217,7 @@
   {#if marking}<p role="status">Sending the request…</p>{/if}
   {#if markError}<p role="alert">{markError}</p>{/if}
   {#if markNotice}<p role="status">{markNotice}</p>{/if}
+  {#each scans as scan (scan.href)}<a href={scan.href}>Review scan for {scan.name}</a>{/each}
   <div role="search" aria-label="Queue filters">
     <label>Queue media<select value={media} onchange={event=>applyView({...view,media:event.currentTarget.value as QueueView['media'],search:search.trim()})}>
       <option value="">TV and movies</option><option value="tv">TV</option><option value="movies">Movies</option>
@@ -200,10 +258,28 @@
         {#if warning}<p role="alert">{label} · {warning}</p>{/if}
         {#if snapshot.items.length}
           <p role="status">Showing {snapshot.offset+1}–{snapshot.offset+snapshot.items.length} of {snapshot.total} {term?'matching ':''}downloads.</p>
+          {@const chosen = snapshot.items.filter(row => selected.includes(keyFor(snapshot,row)))}
+          {#if chosen.length}
+            <div role="group" aria-label={`Selected downloads for ${label}`}>
+              <strong>{chosen.length} selected</strong>
+              <button disabled={disabled || busy || marking || !chosen.every(row => allowed(snapshot,row,'import') && (row.receipt_id || paths[keyFor(snapshot,row)]?.trim()))} onclick={() => batch(snapshot,chosen,'import')}>Import selected</button>
+              <button disabled={disabled || busy || marking || !chosen.every(row => allowed(snapshot,row,'remove_keep'))} onclick={() => batch(snapshot,chosen,'remove_keep')}>Remove selected and keep files</button>
+              <button class="destructive" disabled={disabled || busy || marking || !chosen.every(row => allowed(snapshot,row,'remove_delete'))} onclick={() => batch(snapshot,chosen,'remove_delete')}>Remove selected and delete files</button>
+              {#if chosen.every(row => row.receipt_id && !row.failed && (!row.processing || row.processing === 'blocked' || row.processing === 'cancelled'))}
+                <button disabled={disabled || busy || marking || !chosen.every(row => allowed(snapshot,row,'remove_keep'))} onclick={() => batch(snapshot,chosen,'remove_keep',true)}>Remove and blocklist selected (keep files)</button>
+                <button class="destructive" disabled={disabled || busy || marking || !chosen.every(row => allowed(snapshot,row,'remove_delete'))} onclick={() => batch(snapshot,chosen,'remove_delete',true)}>Remove and blocklist selected (delete files)</button>
+              {/if}
+            </div>
+          {/if}
           <table aria-label={label}>
-            <thead><tr><th>Download</th><th>Client status</th><th>Library</th><th>Client actions</th></tr></thead>
+            <thead><tr><th>Download</th><th>Client status</th><th>Library</th><th>Quality</th><th>Languages</th><th>Custom formats</th><th>Client actions</th></tr></thead>
             <tbody>{#each snapshot.items as item (item.download.hash)}
-              <tr><th scope="row">{item.download.name}<small>{scope.media} · {item.download.category}</small></th>
+              {@const id = keyFor(snapshot,item)}
+              <tr><th scope="row">
+                <label><input type="checkbox" disabled={disabled || busy || marking || !(allowed(snapshot,item,'import') || allowed(snapshot,item,'remove_keep') || allowed(snapshot,item,'remove_delete'))}
+                  value={id} checked={selected.includes(id)} onchange={event => selected = event.currentTarget.checked ? [...selected,id] : selected.filter(key => key !== id)} />{item.download.name}</label>
+                <small>{scope.media} · {item.download.category}</small>
+              </th>
                 <td>{statusLabel(item.download)}{#if reason(item.download)}<small>{reason(item.download)}</small>{/if}<small>{transfer(item.download)}</small></td>
                 <td>{#if item.receipt_id && item.association && item.download.domain === snapshot.target.media_type}
                   <a href={receiptHash(item.receipt_id)}>{targetLabel(item.association, item.association_name)} · {item.failed ? 'failed' : item.processing ?? 'observed'}</a>
@@ -228,7 +304,16 @@
                     <button type="button" disabled={disabled || busy || marking} onclick={() => mark(snapshot,item)}>Mark failed</button>
                   {/if}
                 {:else}Unassociated{/if}</td>
-                <td>{@render clientControls(snapshot, item, scope.name, busy || marking)}</td>
+                <QueueFacts domain={scope.domain} title={item.download.name} columns />
+                <td>
+                  {#if allowed(snapshot,item,'import') && item.processing !== 'blocked'}
+                    {#if !item.receipt_id}
+                      <label>Local file or folder for {item.download.name}<input disabled={marking} bind:value={paths[id]} placeholder="/downloads/…" /></label>
+                    {/if}
+                    <button disabled={disabled || busy || marking || (!item.receipt_id && !paths[id]?.trim())} onclick={() => batch(snapshot,[item],'import')}>Import</button>
+                  {/if}
+                  {@render clientControls(snapshot, item, scope.name, busy || marking)}
+                </td>
               </tr>
             {/each}</tbody>
           </table>
@@ -257,16 +342,17 @@
   header,footer,div{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:.6rem}footer,div{margin-top:1rem}
   h2{margin:0}.scope{margin:1.25rem 0 .35rem}h3{margin:0;font-size:1rem}small{display:block;color:var(--muted, #485f72);font-weight:400}
   label{min-width:0;max-width:100%}input,select{min-width:0;width:100%}
-  table{border-collapse:collapse;width:100%;table-layout:fixed;text-align:left}th,td{padding:.65rem .4rem;border-bottom:1px solid #dce3e9;vertical-align:top}th:first-child{width:30%}th:last-child{width:32%}
+  table{border-collapse:collapse;width:100%;table-layout:fixed;text-align:left}th,td{padding:.65rem .4rem;border-bottom:1px solid #dce3e9;vertical-align:top}th:first-child{width:20%}th:last-child{width:23%}
+  input[type=checkbox]{width:auto;margin-right:.45rem}
   .reasons{margin:.35rem 0 0;padding-left:1.1rem;font-size:.875rem}
   a{color:var(--link, #194a8e);text-underline-offset:.15em}[role=alert]{color:var(--danger, #86232e)}
-  @media(max-width:740px){
+  @media(max-width:960px){
     table{font-size:.9rem}
     tr{display:grid;grid-template-columns:36% 32% 32%}
     th:first-child,th:last-child{width:auto}
     th,td{padding:.55rem .2rem}
     tbody th,td:not(:last-child){border:0}
     td:last-child{grid-column:1/-1;padding-top:0}
-    thead th:last-child{position:absolute;clip-path:inset(50%);width:1px;height:1px;padding:0}
+    thead th:nth-child(n+4){position:absolute;clip-path:inset(50%);width:1px;height:1px;padding:0}
   }
 </style>

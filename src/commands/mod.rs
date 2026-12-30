@@ -522,6 +522,10 @@ pub fn router(db: Arc<Database>) -> Router {
             get(schedules).put(schedule).delete(delete_schedule),
         )
         .route("/api/v1/queue", get(queue))
+        .route(
+            "/api/v1/queue/remove",
+            post(client_control::remove_external),
+        )
         .route("/api/v1/queue/{id}/control", post(client_control::request))
         .layer(DefaultBodyLimit::max(8192))
         .with_state(db)
@@ -934,6 +938,17 @@ async fn queue(
         }
         if let Some(id) = item.receipt_id {
             client_control::project(&c, id, command_id, &mut item).await?;
+        } else if let Some(command) = command_id
+            && item.download.domain == q.media_type
+        {
+            client_control::project_external(
+                &c,
+                q.provider_id,
+                provider_revision,
+                command,
+                &mut item,
+            )
+            .await?;
         }
         items.push(item);
     }

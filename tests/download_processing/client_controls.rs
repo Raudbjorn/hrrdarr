@@ -184,7 +184,6 @@ impl MixedClient {
         let other = by_hash(&snapshot, UNRELATED[i]);
         assert!(other["receipt_id"].is_null());
         assert!(other["association"].is_null());
-        assert_eq!(other["client_actions"], json!([]));
         snapshot
     }
 
@@ -659,6 +658,30 @@ async fn lost_removal_acknowledgement_reopens_unknown_without_repeating_the_effe
 }
 
 #[tokio::test]
+async fn external_removal_requires_exact_listing_and_never_touches_owned_jobs() {
+    let app = mixed_client(false).await;
+    let worker = app.worker().await;
+    app.grab_both(&worker).await;
+    for (i, hash) in UNRELATED.into_iter().enumerate() {
+        let snapshot = app.refresh(&worker, i).await;
+        let route = "/api/v1/queue/remove";
+        let mut body = json!({"target":snapshot["target"],"provider_revision":snapshot["provider_revision"],"command_id":snapshot["command_id"],"action":"remove_keep","hash":HASHES[i]});
+        assert_eq!(request(&app.base, "POST", route, body.clone()).await.0, 409);
+        body["hash"] = json!(hash);
+        let next = app.refresh(&worker, i).await;
+        assert_eq!(request(&app.base, "POST", route, body.clone()).await.0, 409);
+        body["command_id"] = next["command_id"].clone();
+        assert_eq!(request(&app.base, "POST", route, body.clone()).await.0, 200);
+        assert_eq!(request(&app.base, "POST", route, body).await.0, 409);
+        settle(&worker).await;
+        let jobs = app.state.items.lock().unwrap();
+        assert!(!jobs.iter().any(|job| job["hash"] == hash));
+        assert!(jobs.iter().any(|job| job["hash"] == HASHES[i]));
+    }
+    assert_eq!(app.state.controls.lock().unwrap().len(), 2);
+}
+
+#[tokio::test]
 async fn unfinished_downloads_can_be_removed_with_or_without_a_block() {
     let app = mixed_client(false).await;
     let worker = app.worker().await;
@@ -671,10 +694,9 @@ async fn unfinished_downloads_can_be_removed_with_or_without_a_block() {
             row["client_actions"],
             json!(["pause", "remove_keep", "remove_delete"])
         );
-        // A download that hrrdarr did not start stays out of reach.
         assert_eq!(
             by_hash(&snapshot, UNRELATED[i])["client_actions"],
-            json!([])
+            json!(["remove_keep", "remove_delete"])
         );
         let route = format!("/api/v1/queue/{}/control", receipts[i]);
         // The TV release is blocked and replaced; the movie is only cancelled.
