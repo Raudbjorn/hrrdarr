@@ -1,4 +1,4 @@
-//! Terminal SABnzbd and NZBGet history is authoritative only for an observed, unprocessed receipt.
+//! Terminal SABnzbd, NZBGet and NZBVortex failures require an observed, unprocessed receipt.
 //! Torrent clients have no such history: an error there can still recover, so only the user can
 //! declare a torrent failed.
 use super::*;
@@ -24,7 +24,7 @@ pub struct DownloadFailurePolicy {
 macro_rules! reportable_sql {
     () => {
         "IN (SELECT implementation FROM provider_implementations WHERE kind='download_client'
-             AND (protocol='torrent' OR implementation IN ('sabnzbd','nzbget')))"
+             AND (protocol='torrent' OR implementation IN ('sabnzbd','nzbget','nzbvortex')))"
     };
 }
 pub(super) use reportable_sql;
@@ -120,7 +120,7 @@ async fn record(
     Ok(c.execute(concat!("INSERT INTO download_failures(candidate_id,failed_at,manual,policy_revision,blocklisted,replacement)
             SELECT r.id,?1,?2,p.revision,coalesce(p.blocklist,1),CASE WHEN coalesce(p.retry,1)=1 THEN 'pending' ELSE 'disabled' END
             FROM tracked_downloads r JOIN providers v ON v.id=r.client_id AND v.revision=r.tracking_revision AND v.enabled=1 AND v.implementation ",reportable_sql!(),"
-              AND (?2=1 OR v.implementation IN ('sabnzbd','nzbget'))
+              AND (?2=1 OR v.implementation IN ('sabnzbd','nzbget','nzbvortex'))
             LEFT JOIN download_failure_policies p ON p.provider_id=r.client_id AND p.media_type=r.media_type
             WHERE r.status='observed' AND r.client_id=?3 AND r.tracking_revision=?4 AND r.media_type=?5 AND r.observed_hash=?6
               AND NOT EXISTS(SELECT 1 FROM download_failures WHERE candidate_id=r.id)

@@ -8,7 +8,7 @@ use hrrdarr::{
         Credentials, ProviderSettings,
         http::{HttpClient, HttpError},
         nzbvortex as vortex,
-        qbittorrent::{Control, DownloadStatus, QbitError},
+        qbittorrent::{Control, DownloadDiagnostic, DownloadStatus, QbitError},
         sabnzbd,
     },
 };
@@ -127,6 +127,23 @@ async fn version_group_and_remote_ownership_are_checked_before_removal() {
         .unwrap();
         let token = &prepared.identity().hashes()[0];
         let task = json!({"id":id,"addUUID":format!("mock-{id}"),"state":22,"uiTitle":"Release","nzbFilename":format!("Release.hrrdarr-{token}.nzb"),"groupName":group,"totalDownloadSize":42,"downloadedSize":21});
+        for (state, status, message) in [
+            (5, DownloadStatus::Failed, Some("Encrypted download: password required")),
+            (23, DownloadStatus::Warning, None),
+        ] {
+            let mut row = task.clone();
+            row["state"] = json!(state);
+            row["isPaused"] = json!(true);
+            row["statusText"] = json!("PRIVATE_PASSWORD");
+            data.lock().unwrap()["nzbs"] = json!([row]);
+            let jobs = vortex::refresh_pages(&op, &cfg, creds, domain)
+                .await
+                .unwrap();
+            assert_eq!(jobs[0].status, status);
+            assert_eq!(jobs[0].diagnostic, Some(DownloadDiagnostic::Error));
+            assert_eq!(jobs[0].message.as_deref(), message);
+            assert!(!jobs[0].completed);
+        }
         data.lock().unwrap()["nzbs"] = json!([task]);
         let jobs = vortex::refresh_pages(&op, &cfg, creds, domain)
             .await
