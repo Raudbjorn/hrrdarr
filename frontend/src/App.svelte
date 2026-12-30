@@ -322,6 +322,7 @@
     notice = `Removed ${count} ${count===1?'title':'titles'} from the library.`;
   }
   let moveWriting = $state(false);
+  let selectionFileWriting = $state(false);
   function moveSelection(ids:number[], owners:LibraryItem[]=page?.items ?? []){
     const items=owners.filter(item=>item.media_type===domain && ids.includes(item.id));
     if(items.length===ids.length)moveEditor?.choose(items);
@@ -370,7 +371,7 @@
   let movieFileVersion = $state({id:0,version:0});
   const fileRelatedWrite=$derived<SettingsWriteState>(manualWrite!=='idle'?manualWrite:scanWrite!=='idle'?scanWrite:saving?'busy':creationUncertain?'uncertain':assignmentWrites[domain]);
   const manualRelatedWrite=$derived<SettingsWriteState>(fileWrite!=='idle'?fileWrite:scanWrite!=='idle'?scanWrite:saving?'busy':creationUncertain?'uncertain':assignmentWrites.tv!=='idle'?assignmentWrites.tv:assignmentWrites.movies);
-  const libraryLocked=$derived(removing || moveWriting || rootLocked || saving || creationUncertain || assignmentWrites[domain]!=='idle' || fileWrite!=='idle' || manualWrite!=='idle' || scanWrite!=='idle');
+  const libraryLocked=$derived(removing || moveWriting || selectionFileWriting || rootLocked || saving || creationUncertain || assignmentWrites[domain]!=='idle' || fileWrite!=='idle' || manualWrite!=='idle' || scanWrite!=='idle');
   // Scan admission/control waits for other library writes; background scan effects rely on backend guards.
   const scanRelatedWrite=$derived<SettingsWriteState>(manualWrite!=='idle'?manualWrite:fileWrite!=='idle'?fileWrite:saving?'busy':creationUncertain?'uncertain':assignmentWrites[domain]);
   function admitFileOwner(scope:MediaDomain,id:number|null):boolean {
@@ -751,7 +752,7 @@
       fileRefresh={domain:scope,id:fileTarget.id,version:fileRefresh.version+1};
   }
   // Same owner-scoped invalidation as manual import completion; null owners refresh conservatively.
-  function refreshAfterScan(event:{domain:MediaDomain;commandId:string;owners:number[]|null}) {
+  function refreshAfterScan(event:{domain:MediaDomain;owners:number[]|null}) {
     const scope=event.domain, owns=(id:number)=>event.owners===null || event.owners.includes(id);
     importVersions={...importVersions,[scope]:importVersions[scope]+1};
     if(selectionOwner?.domain===scope && owns(selectionOwner.id)) {
@@ -949,7 +950,7 @@
     <article aria-label="Library detail" hidden={!selectionOwner}>
       {#if detailLoading}<p role="status">Loading details…</p>{/if}
         {#if view === 'library' && fileTarget && fileTarget.domain === selectionOwner?.domain && fileTarget.id === selectionOwner.id}{#key `${fileTarget.domain}:${fileTarget.id}`}<FolderScan domain={fileTarget.domain} id={fileTarget.id} consumeStart={consumeAddedScan}
-          disabled={!selected || detailLoading || libraryLocked || fileDirty} oncomplete={command=>{refreshAfterScan({domain:command.media_type,commandId:command.id,owners:[(command.series_id??command.movie_id)!]});}} />{/key}
+          disabled={!selected || detailLoading || libraryLocked || fileDirty} oncomplete={command=>{refreshAfterScan({domain:command.media_type,owners:[(command.series_id??command.movie_id)!]});}} />{/key}
       {/if}
       {#if selected && !detailLoading}
         <h2>{selected.translated_title ?? selected.title}</h2>
@@ -1101,7 +1102,8 @@
       {/if}
     </article>
     {#key domain}
-      <LibraryList {domain} columns={display?.columns} {page} {loading} locked={libraryLocked} ontags={editSelectionTags} onmove={moveSelection} onremove={items=>removal?.choose(items)} presetLocked={settingsDirty||seasonDirty||detailLoading||profileWrites[domain]!=='idle'} selected={selected?.id}
+      <LibraryList {domain} columns={display?.columns} {page} {loading} locked={libraryLocked} ontags={editSelectionTags} onmove={moveSelection} onremove={items=>removal?.choose(items)} presetLocked={fileDirty||settingsDirty||seasonDirty||detailLoading||profileWrites[domain]!=='idle'} selected={selected?.id}
+        onfilewrite={busy=>{selectionFileWriting=busy;if(busy)++importReadEpoch;}} onfileschanged={refreshAfterScan}
         {savedFilter} onfilter={applySavedFilter} bind:query={filter} bind:sort bind:descending bind:layout filters={preferences?.[domain].filters ?? []} onload={load} onmonitor={monitorTitles} onrefresh={refreshTitles} {refreshingTitles} />
     {/key}
   </div>

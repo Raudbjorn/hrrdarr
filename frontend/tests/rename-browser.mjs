@@ -122,6 +122,37 @@ try{
  // Narrow layout.
  await page.setViewportSize({width:390,height:844});assert.equal(await moviePanel.evaluate(n=>n.scrollWidth<=n.clientWidth+1),true,'rename panel fits narrow screens');
  assert.ok(writes.filter(w=>w==='POST /api/v1/rename/commands').length===5,`five explicit command submissions, saw ${JSON.stringify(writes)}`);
+ // Selection commands must act on both checked titles, never the movie above or the TV files.
+ const selected=[];
+ for (const tmdb_id of [822,823]) {
+   const title=`Batch ${tmdb_id}`, path=`${scratch}/${title}`;
+   await mkdir(path);
+   const owner=await request('POST','/api/v1/movies',{title,tmdb_id,path},201);
+   await importFile({media_type:'movie',id:owner.id},`${scratch}/incoming/movie.mkv`,`${path}/raw.mkv`);
+   selected.push({id:owner.id,title,path});
+ }
+ await page.getByRole('link',{name:'Back to movies list'}).click();
+ await page.reload();
+ for (const {title} of selected) await collection.getByRole('checkbox',{name:`Select ${title}`,exact:true}).check();
+ const actions=collection.getByRole('group',{name:'Selected titles'});
+ const dialog=page.getByRole('dialog');
+ await actions.getByRole('button',{name:'Rename files',exact:true}).click();
+ await dialog.getByRole('button',{name:'Confirm rename'}).click();
+ await actions.getByText(/Rename finished\. 2 renamed/).waitFor();
+ await actions.getByRole('button',{name:'Delete files',exact:true}).click();
+ await dialog.getByRole('button',{name:'Permanently delete 2 files'}).waitFor();
+ await dialog.getByRole('button',{name:'Cancel'}).click();
+ for (const {title,path} of selected) assert.ok(await exists(`${path}/${title}.mkv`));
+ assert.ok(!writes.includes('DELETE /api/v1/movies/files/bulk'));
+ await actions.getByRole('button',{name:'Delete files',exact:true}).click();
+ await dialog.getByRole('button',{name:'Permanently delete 2 files'}).click();
+ await actions.getByText('Permanently deleted 2 files.').waitFor();
+ for (const {id,title,path} of selected) {
+   assert.equal(await exists(`${path}/${title}.mkv`),false);
+   assert.equal((await request('GET',`/api/v1/movies/${id}`)).statistics.file_count,0);
+ }
+ assert.ok(await exists(`${scratch}/Rename Film Folder/Rename Film.mkv`));
+ assert.ok(await exists(`${scratch}/Fixture series Renamed/Season 01/Fixture series - S01E01 - Pilot.mkv`));
  assert.deepEqual(errors,[]);
  console.log('PASS rename: TV preview/select/blocked/all/folder, movie all/folder, sidecars, events, narrow layout');
 }finally{await browser.close();}

@@ -5,12 +5,15 @@
   import {columnKeys} from './display';
   import {formatBytes} from './backup-view';
   import LibraryBulkEditor from './LibraryBulkEditor.svelte';
+  import LibraryFileActions from './LibraryFileActions.svelte';
   import SelectedSeasons from './SelectedSeasons.svelte';
   import LibraryFilters from '../features/library/LibraryFilters.svelte';
   import EpisodePreset from './EpisodePreset.svelte';
   import {hashFor,libraryHash} from './routes';
 
-  let {domain,columns=columnKeys,page,savedFilter,onfilter,loading,locked:parentLocked,presetLocked,ontags,onmove,onremove,selected,onload,onmonitor,onrefresh,refreshingTitles,query=$bindable(),sort=$bindable(),descending=$bindable(),layout=$bindable(),filters}:{
+  let {domain,columns=columnKeys,page,savedFilter,onfilter,loading,locked:parentLocked,presetLocked,ontags,onmove,onremove,onfilewrite,onfileschanged,selected,onload,onmonitor,onrefresh,refreshingTitles,query=$bindable(),sort=$bindable(),descending=$bindable(),layout=$bindable(),filters}:{
+    onfilewrite:(busy:boolean)=>void;
+    onfileschanged:(event:{domain:MediaDomain;owners:number[]})=>void;
     columns?:typeof columnKeys;domain:MediaDomain;page:LibraryPage|null;loading:boolean;locked:boolean;presetLocked:boolean;selected:number|undefined;
     onremove:(items:LibraryItem[])=>void;
     onmove:(ids:number[],owners:LibraryItem[])=>void;
@@ -195,10 +198,15 @@
       {#if selectionError}<p role="alert">{selectionError}</p>{/if}
     {/if}
     {#if ids.length}
+      {@const selectedItems = owners.filter(item=>ids.includes(item.id))}
       <div class="actions" role="group" aria-label="Selected titles">
         <strong>{ids.length} selected{captured?' across all pages':otherPageCount?` (${otherPageCount} on other pages)`:''}</strong>
         <button disabled={locked||loading||ids.length>20} onclick={()=>onmove(ids,owners)}>Move selected folders</button>
-        <button disabled={locked||loading||presetLocked||refreshingTitles} onclick={()=>onremove(owners.filter(item=>ids.includes(item.id)))}>Remove selected from library</button>
+        {#key `${domain}:${ids.join(',')}`}
+          <LibraryFileActions {domain} items={selectedItems} disabled={locked||loading||presetLocked||refreshingTitles}
+            onwrite={onfilewrite} onchanged={onfileschanged}/>
+        {/key}
+        <button disabled={locked||loading||presetLocked||refreshingTitles} onclick={()=>onremove(selectedItems)}>Remove selected from library</button>
         {#if ids.length>20}<span>Select at most 20 titles for a folder move.</span>{/if}
         <button disabled={locked||loading||refreshingTitles} onclick={()=>{void onrefresh(ids,owners);clearSelection();}}>Refresh selected metadata</button>
         <button disabled={locked} onclick={()=>monitor({monitored:true})}>Monitor selected</button>
