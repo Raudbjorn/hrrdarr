@@ -285,7 +285,7 @@ Use `/api/v1/tv/library-moves` or `/api/v1/movies/library-moves`. IDs refer to s
 | POST | `/{id}/cancel` | No body. Cancel all still-queued owners in this batch. |
 | POST | `/{id}/retry` | No body. Resume owners needing attention after inspection. |
 
-Preview accepts 1 to 20 distinct IDs under a configured source root. Choose an existing root in the same domain. With `apply_naming` disabled the destination keeps the current folder name. Enabling it applies configured folder naming and permits a same-root rename when the rendered name changes. A preview contains source and destination paths, optional recovery path, file count, bytes, phase and error code for each owner. Any blocked item prevents admission of the entire batch. A valid preview expires after 15 minutes. Re-preview after changes or conflicts.
+Preview accepts 1 to 200 distinct IDs under a configured source root. Choose an existing root in the same domain. With `apply_naming` disabled the destination keeps the current folder name. Enabling it applies configured folder naming and permits a same-root rename when the rendered name changes. A preview contains source and destination paths, optional recovery path, file count, bytes, phase and error code for each owner. Any blocked item prevents admission of the entire batch. A valid preview expires after 15 minutes. Re-preview after changes or conflicts.
 
 Admission is transactional. Filesystem work proceeds separately per owner. A queued item can become cancelled or moving. A moving item can reach complete or require attention. The worker commits the new library path, file path updates and a folder event together. On a cross-device move it stages a copy and retains the original at the receipt's recovery path. The destination needs enough free space and support for anonymous temporary files (`O_TMPFILE`), with `/proc/self/fd` available. Before publication the worker records and rechecks each staged entry, file contents, owner, group, mode and POSIX access and default ACLs. A partial stage without recorded entry identities, a replacement or permissions that cannot be reproduced require attention. Preserve staging and recovery files when investigating interruptions. A receipt does not authorize deletion of any remaining copy.
 
@@ -293,7 +293,7 @@ The native workflow is separate from the [rename commands](rename.md). See [libr
 
 ### V3 folder edits
 
-On the Sonarr and Radarr mounts, PUT a new absolute `path` to `series/{id}` or `movie/{id}` with the `moveFiles` query flag. For `series/editor` or `movie/editor`, send `seriesIds` or `movieIds`, `rootFolderPath` and a boolean `moveFiles` in the body. The editor preserves each folder name. Use one to twenty distinct IDs, configured roots in the same domain and unused destinations. Settings in the same request are saved together with the path change or move admission. File transfers run later.
+On the Sonarr and Radarr mounts, PUT a new absolute `path` to `series/{id}` or `movie/{id}` with the `moveFiles` query flag. For `series/editor` or `movie/editor`, send `seriesIds` or `movieIds`, `rootFolderPath` and a boolean `moveFiles` in the body. The editor preserves each folder name. Use 1 to 200 distinct IDs, configured roots in the same domain and unused destinations. Settings in the same request are saved together with the path change or move admission. File transfers run later.
 
 Settings-only V3 editor requests accept up to 2,000 distinct IDs. Supplying `tags` without `applyTags` adds to the existing tags. Use `applyTags: "replace"` to replace them.
 

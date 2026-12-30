@@ -36,7 +36,7 @@
   });
 
   export async function choose(items:LibraryItem[]){
-    if(busy || !items.length || items.length>20 || items.some(item=>item.media_type!==domain))return;
+    if(busy || !items.length || items.length>200 || items.some(item=>item.media_type!==domain))return;
     owners=items.slice();
     root=null;
     naming=false;
@@ -96,7 +96,7 @@
   }
   function matches(data:MoveBatch,id?:string){
     return data.media_type===domain && validUuid(data.id) && (!id||data.id===id) &&
-      data.items.length>0 && data.items.length<=20 && new Set(data.items.map(i=>i.owner_id)).size===data.items.length;
+      data.items.length>0 && data.items.length<=200 && new Set(data.items.map(i=>i.owner_id)).size===data.items.length;
   }
   async function plan(){
     if(locked||busy||root===null||!owners.length)return;
@@ -153,7 +153,7 @@
   <section aria-label="Library folder moves" aria-busy={busy}>
     <h2 tabindex="-1" bind:this={heading}>Move {label}</h2>
     {#if !owners.length}
-      <p>Choose Move folder on a title, or select up to 20 titles on a library page and choose Move selected folders.</p>
+      <p>Choose Move folder on a title, or select up to 200 titles across library pages and choose Move selected folders.</p>
     {:else}
       <p>Selected {label}: {owners.map(item=>item.title).join(', ')}</p>
       <fieldset disabled={busy||locked||loadingRoots}>

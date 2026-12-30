@@ -14,7 +14,8 @@ try {
     const tv=domain==='tv',collection=tv?'tv/series':'movies',base='/api/v1/'+domain+'/library-moves';
     const key='742bfdeb-9080-4584-8f19-7758246b877a';
     const roots=['/current','/new'].map((path,i)=>({id:i+1,path,media_type:domain,accessible:true,writable:true}));
-    const titles=[1,2].map(id=>({id,title:'Title '+id,path:'/current/Title '+id,media_type:domain,
+    const ids=Array.from({length:tv&&!detailMove?25:2},(_,i)=>i+1);
+    const titles=ids.map(id=>({id,title:'Title '+id,path:'/current/Title '+id,media_type:domain,
       monitored:true,statistics:{size_on_disk:100,file_count:1},settings:{profile_name:null,quality_profile_id:null},tag_ids:[],seasons:[]}));
     let blocked=true,phase='preview',readCount=0,accepted=false,plans=[];
     const receipt=()=>({id:key,media_type:domain,items:plans.map((owner_id,index)=>({
@@ -76,7 +77,7 @@ try {
     await panel.getByText(tv?'The series is already in this folder.':'The movie is already in this folder.').waitFor();
     // Only single-owner previews can override the suggested folder.
     assert.deepEqual(writes[0],tv&&!detailMove
-      ? {owner_ids:[1,2],destination_root_id:2,apply_naming:true}
+      ? {owner_ids:ids,destination_root_id:2,apply_naming:true}
       : {owner_ids:[1],destination_root_id:2,apply_naming:false,folder_name:'Custom name'});
     blocked=false;
     await button('Preview move').click();

@@ -201,13 +201,12 @@
       {@const selectedItems = owners.filter(item=>ids.includes(item.id))}
       <div class="actions" role="group" aria-label="Selected titles">
         <strong>{ids.length} selected{captured?' across all pages':otherPageCount?` (${otherPageCount} on other pages)`:''}</strong>
-        <button disabled={locked||loading||ids.length>20} onclick={()=>onmove(ids,owners)}>Move selected folders</button>
+        <button disabled={locked||loading||ids.length>editorLimit} onclick={()=>onmove(ids,owners)}>Move selected folders</button>
         {#key `${domain}:${ids.join(',')}`}
           <LibraryFileActions {domain} items={selectedItems} disabled={locked||loading||presetLocked||refreshingTitles}
             onwrite={onfilewrite} onchanged={onfileschanged}/>
         {/key}
         <button disabled={locked||loading||presetLocked||refreshingTitles} onclick={()=>onremove(selectedItems)}>Remove selected from library</button>
-        {#if ids.length>20}<span>Select at most 20 titles for a folder move.</span>{/if}
         <button disabled={locked||loading||refreshingTitles} onclick={()=>{void onrefresh(ids,owners);clearSelection();}}>Refresh selected metadata</button>
         <button disabled={locked} onclick={()=>monitor({monitored:true})}>Monitor selected</button>
         <button disabled={locked} onclick={()=>monitor({monitored:false})}>Unmonitor selected</button>

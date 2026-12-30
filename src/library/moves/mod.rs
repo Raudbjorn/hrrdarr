@@ -9,7 +9,8 @@ mod disk;
 mod worker;
 pub(crate) use worker::step;
 
-const MAX_OWNERS: usize = 20;
+// Reserve room for two full editor previews, but only one full active queue.
+const MAX_PREVIEW_ROWS: usize = 2 * MAX_IDS;
 const PREVIEW_TTL: i64 = 900;
 
 #[derive(Deserialize, ts_rs::TS)]
@@ -309,13 +310,13 @@ async fn prepare(
 }
 fn validate(req: &MovePreview) -> Result<()> {
     if req.owner_ids.is_empty()
-        || req.owner_ids.len() > MAX_OWNERS
+        || req.owner_ids.len() > MAX_IDS
         || req.owner_ids.iter().any(|v| *v <= 0)
         || req.owner_ids.iter().collect::<BTreeSet<_>>().len() != req.owner_ids.len()
         || req.destination_root_id <= 0
     {
         return Err(bad(
-            "Choose one to twenty distinct owners and a destination root",
+            "Choose 1 to 200 distinct owners and a destination root",
         ));
     }
     if let Some(name) = &req.folder_name
@@ -503,7 +504,11 @@ async fn prepare_batch(
         {
             Ok(p) if paths.insert(p.destination.to_lowercase()) => {
                 batch.items.push(p.item("preview".into(), None)?);
-                plans.push(p);
+                let data = serde_json::to_string(&p).map_err(|_| changed())?;
+                if data.len() > 262144 {
+                    return Err(changed());
+                }
+                plans.push(data);
             }
             Err(e) if e.0.is_server_error() => return Err(e),
             _ => {
@@ -564,16 +569,13 @@ async fn prepare_batch(
         .await?
         .ok_or_else(changed)?
         .get::<i64>(0)?
-        >= 128
+        + plans.len() as i64
+        > MAX_PREVIEW_ROWS as i64
     {
         return Err(changed());
     }
-    for p in plans {
-        let data = serde_json::to_string(&p).map_err(|_| changed())?;
-        if data.len() > 262144 {
-            return Err(changed());
-        }
-        tx.execute("INSERT INTO library_moves(batch_id,media_type,owner_id,root_id,old_path,new_path,plan_json,created_at,phase) VALUES(?,?,?,?,?,?,?,?,'preview')",params![batch.id.to_string(),ctx.domain.name(),p.owner,p.root,p.source,p.destination,data,timestamp]).await?;
+    for (item, data) in batch.items.iter().zip(plans) {
+        tx.execute("INSERT INTO library_moves(batch_id,media_type,owner_id,root_id,old_path,new_path,plan_json,created_at,phase) VALUES(?,?,?,?,?,?,?,?,'preview')",params![batch.id.to_string(),ctx.domain.name(),item.owner_id,req.destination_root_id,item.source.as_str(),item.destination.as_str(),data,timestamp]).await?;
     }
     if let Some((_, settings)) = immediate {
         if let Some(settings) = settings {
@@ -591,7 +593,7 @@ fn decode(data: String) -> Result<Plan> {
     serde_json::from_str(&data).map_err(|_| changed())
 }
 async fn read(c: &Connection, media: Domain, id: Uuid) -> Result<Json<MoveBatch>> {
-    let mut rows=c.query("SELECT plan_json,phase,error_code FROM library_moves WHERE batch_id=? AND media_type=? ORDER BY owner_id LIMIT 21",params![id.to_string(),media.name()]).await?;
+    let mut rows=c.query("SELECT plan_json,phase,error_code FROM library_moves WHERE batch_id=? AND media_type=? ORDER BY owner_id LIMIT ?",params![id.to_string(),media.name(),(MAX_IDS + 1) as i64]).await?;
     let mut items = Vec::new();
     while let Some(row) = rows.next().await? {
         items.push(decode(row.get(0)?)?.item(row.get(1)?, row.get(2)?)?);
@@ -599,7 +601,7 @@ async fn read(c: &Connection, media: Domain, id: Uuid) -> Result<Json<MoveBatch>
     if items.is_empty() {
         return Err(missing());
     }
-    if items.len() > MAX_OWNERS {
+    if items.len() > MAX_IDS {
         return Err(changed());
     }
     Ok(Json(MoveBatch {
@@ -659,10 +661,10 @@ async fn admit(
 }
 
 async fn queue(tx: &Connection, domain: Domain, id: Uuid) -> Result<()> {
-    let mut rows=tx.query("SELECT plan_json,created_at FROM library_moves WHERE batch_id=? AND media_type=? AND phase='preview' ORDER BY owner_id LIMIT 21",params![id.to_string(),domain.name()]).await?;
+    let mut rows=tx.query("SELECT plan_json,created_at FROM library_moves WHERE batch_id=? AND media_type=? AND phase='preview' ORDER BY owner_id LIMIT ?",params![id.to_string(),domain.name(),(MAX_IDS + 1) as i64]).await?;
     let mut plans = vec![];
     while let Some(r) = rows.next().await? {
-        if r.get::<i64>(1)? < now()? - PREVIEW_TTL || plans.len() >= MAX_OWNERS {
+        if r.get::<i64>(1)? < now()? - PREVIEW_TTL || plans.len() >= MAX_IDS {
             return Err(changed());
         }
         plans.push(decode(r.get(0)?)?);
@@ -676,7 +678,7 @@ async fn queue(tx: &Connection, domain: Domain, id: Uuid) -> Result<()> {
             .await?
             .ok_or_else(changed)?
             .get::<i64>(0)?;
-        if count + plans.len() as i64 > 100 {
+        if count + plans.len() as i64 > MAX_IDS as i64 {
             return Err(changed());
         }
     }
