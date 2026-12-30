@@ -503,15 +503,19 @@ async fn newznab_to_nzbget_grab_refresh_and_import_for_both_domains() {
     assert_eq!(by_cat("tv")["priority"], "-50");
     assert_eq!(by_cat("movies")["priority"], "0");
     assert!(adds.iter().all(|add| add["upload"] == "true"));
-    for (i, name) in [
-        "Harbor.S01E01.1080p.WEB-DL.mkv",
-        "Harbor.2020.1080p.WEB-DL.mkv",
+    // Reasoning: 0257 seeds TV season_folder_format='Season {season}' (#648), so default TV
+    // imports land under Season 1 while movies stay directly under the movie root.
+    for (i, path) in [
+        app.roots[0]
+            .join("Season 1")
+            .join("Harbor.S01E01.1080p.WEB-DL.mkv"),
+        app.roots[1].join("Harbor.2020.1080p.WEB-DL.mkv"),
     ]
     .iter()
     .enumerate()
     {
         assert_eq!(
-            std::fs::read(app.roots[i].join(name)).unwrap(),
+            std::fs::read(path).unwrap(),
             vec![if i == 0 { 1 } else { 2 }; FILE_BYTES],
             "each domain imports only its own job"
         );
@@ -519,9 +523,11 @@ async fn newznab_to_nzbget_grab_refresh_and_import_for_both_domains() {
     let (code, episode) = request(base, "GET", "/api/v1/episodes/1", Value::Null).await;
     assert_eq!(code, 200, "{episode}");
     assert_eq!(episode["has_file"], true);
+    // Reasoning: 0257 seeds TV season_folder_format='Season {season}' (#648).
     assert_eq!(
         episode["file_path"],
         app.roots[0]
+            .join("Season 1")
             .join("Harbor.S01E01.1080p.WEB-DL.mkv")
             .to_str()
             .unwrap()
@@ -869,7 +875,13 @@ async fn nzbget_failed_par_replays_once_and_imports_distinct_alternates() {
         assert_eq!(v["total"], 1);
         assert_eq!(v["items"][0]["manual"], false);
         assert_eq!(v["items"][0]["blocklisted"], index == 0);
-        let file = app.roots[index].join(format!("{}.ALT.mkv", title(index == 0)));
+        // Reasoning: 0257 seeds TV season_folder_format='Season {season}' (#648).
+        let name = format!("{}.ALT.mkv", title(index == 0));
+        let file = if index == 0 {
+            app.roots[index].join("Season 1").join(name)
+        } else {
+            app.roots[index].join(name)
+        };
         assert_eq!(
             std::fs::read(&file).unwrap_or_else(|e| panic!("{}: {e}", file.display())),
             vec![if index == 0 { 1 } else { 2 }; FILE_BYTES]

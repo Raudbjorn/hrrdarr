@@ -825,4 +825,8 @@ pub(super) const MIGRATIONS: &[(&str, &str)] = &[
         "rqbit_scope_options",
         include_str!("../../migrations/0259_rqbit_scope_options.sql"),
     ),
+    (
+        "clear_season_folder_default_dirty",
+        include_str!("../../migrations/0260_clear_season_folder_default_dirty.sql"),
+    ),
 ];

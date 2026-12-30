@@ -80,7 +80,13 @@ async fn cleanup_after_import(app: &App) {
         assert_eq!(app.state.history.lock().unwrap().len(), 1 - index);
         let expected = vec![index as u8 + 1; FILE_BYTES];
         assert_eq!(std::fs::read(kept).unwrap(), b"kept", "keep preserves the original");
-        assert_eq!(std::fs::read(app.roots[index].join(file)).unwrap(), expected);
+        // Reasoning: 0257 seeds TV season_folder_format='Season {season}' (#648).
+        let imported = if index == 0 {
+            app.roots[index].join("Season 1").join(&file)
+        } else {
+            app.roots[index].join(&file)
+        };
+        assert_eq!(std::fs::read(imported).unwrap(), expected);
     }
     drop(driver);
     let restarted = commands::start_driven_with_metadata(
@@ -211,11 +217,18 @@ async fn restart_before_reconciliation(app: &App) {
     tokio::time::sleep(Duration::from_millis(1500)).await;
     runtime.shutdown().await;
     assert_eq!(app.state.adds.lock().unwrap().len(), 2);
-    for (root, byte, name) in [
-        (0, 1, "Harbor.S01E01.1080p.WEB-DL.mkv"),
-        (1, 2, "Harbor.2020.1080p.WEB-DL.mkv"),
+    // Reasoning: 0257 seeds TV season_folder_format='Season {season}' (#648), so default TV
+    // imports land under Season 1 while movies stay directly under the movie root.
+    for (byte, path) in [
+        (
+            1,
+            app.roots[0]
+                .join("Season 1")
+                .join("Harbor.S01E01.1080p.WEB-DL.mkv"),
+        ),
+        (2, app.roots[1].join("Harbor.2020.1080p.WEB-DL.mkv")),
     ] {
-        assert_eq!(std::fs::read(app.roots[root].join(name)).unwrap(), vec![byte; FILE_BYTES]);
+        assert_eq!(std::fs::read(path).unwrap(), vec![byte; FILE_BYTES]);
     }
     for media in ["episode", "movie"] {
         assert_eq!(

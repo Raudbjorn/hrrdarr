@@ -144,7 +144,14 @@ impl App {
             if i == 0 {
                 source.push(name);
             }
-            for path in [source.join(&file), self.roots[i].join(&file)] {
+            // Reasoning: 0257 seeds TV season_folder_format='Season {season}' (#648), so default
+            // TV imports land under Season 1 while movies stay directly under the movie root.
+            let imported = if i == 0 {
+                self.roots[i].join("Season 1").join(&file)
+            } else {
+                self.roots[i].join(&file)
+            };
+            for path in [source.join(&file), imported] {
                 let bytes = std::fs::read(&path).unwrap();
                 assert_eq!(bytes.len(), FILE_BYTES, "{path:?}");
                 assert!(bytes.iter().all(|b| *b == i as u8 + 1), "{path:?}");

@@ -3879,6 +3879,16 @@ async fn season_folder_warning_follows_series_and_naming_settings() {
     )
     .await
     .unwrap();
+    // Reasoning: 0257 seeds TV season_folder_format='Season {season}' on fresh DBs (#648),
+    // so enabling season_folder with the shipped defaults produces no warning until the format
+    // is explicitly cleared.
+    assert!(check().await.unwrap().is_none());
+    c.execute(
+        "UPDATE naming_settings SET season_folder_format=NULL, revision=revision+1 WHERE domain='tv'",
+        (),
+    )
+    .await
+    .unwrap();
     let issue = check().await.unwrap().unwrap();
     assert_eq!(issue.severity, HealthSeverity::Warning);
     assert!(issue.message.contains("Automatic imports"));
@@ -3904,5 +3914,7 @@ async fn season_folder_warning_follows_series_and_naming_settings() {
         c.execute(sql, ()).await.unwrap();
         assert_eq!(check().await.unwrap().is_some(), warns);
     }
-    assert_eq!(count(&c,"SELECT generation FROM health_checks WHERE check_key='season_folder_naming' AND pending_reasons=8").await,6);
+    // Reasoning: was 6 before 0257; clearing the seeded default season_folder_format adds one
+    // extra health_season_folder_format trigger increment (1 insert + 1 initial clear + 5 loop steps).
+    assert_eq!(count(&c,"SELECT generation FROM health_checks WHERE check_key='season_folder_naming' AND pending_reasons=8").await,7);
 }

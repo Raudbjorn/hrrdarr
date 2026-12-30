@@ -778,9 +778,17 @@ async fn remove_imported(app: &App) {
         std::fs::read(source_file(&app.state, false)).unwrap(),
         vec![2; FILE_BYTES]
     );
+    // Reasoning: 0257 seeds TV season_folder_format='Season {season}' (#648), so default TV
+    // imports land under Season 1 while movies stay directly under the movie root.
     for (index, tv) in [true, false].into_iter().enumerate() {
+        let name = format!("{}.mkv", title(tv));
+        let imported = if tv {
+            app.roots[index].join("Season 1").join(&name)
+        } else {
+            app.roots[index].join(&name)
+        };
         assert_eq!(
-            std::fs::read(app.roots[index].join(format!("{}.mkv", title(tv)))).unwrap(),
+            std::fs::read(imported).unwrap(),
             vec![if tv { 1 } else { 2 }; FILE_BYTES]
         );
     }
@@ -893,15 +901,19 @@ pub async fn mixed_import(client_kind: Client) {
 
     let adds = app.state.adds.lock().unwrap().clone();
     assert_eq!(adds.len(), 2, "one torrent-add per domain");
-    for (i, name) in [
-        "Harbor.S01E01.1080p.WEB-DL.mkv",
-        "Harbor.2020.1080p.WEB-DL.mkv",
+    // Reasoning: 0257 seeds TV season_folder_format='Season {season}' (#648), so default TV
+    // imports land under Season 1 while movies stay directly under the movie root.
+    for (i, path) in [
+        app.roots[0]
+            .join("Season 1")
+            .join("Harbor.S01E01.1080p.WEB-DL.mkv"),
+        app.roots[1].join("Harbor.2020.1080p.WEB-DL.mkv"),
     ]
     .iter()
     .enumerate()
     {
         assert_eq!(
-            std::fs::read(app.roots[i].join(name)).unwrap(),
+            std::fs::read(path).unwrap(),
             vec![if i == 0 { 1 } else { 2 }; FILE_BYTES],
             "each domain imports only its own torrent"
         );

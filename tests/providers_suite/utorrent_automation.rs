@@ -645,15 +645,19 @@ async fn torznab_to_utorrent_grab_refresh_and_import_for_both_domains() {
         vec!["add-file", "add-url"],
         "the TV torrent is uploaded, the movie is a magnet"
     );
-    for (i, name) in [
-        "Harbor.S01E01.1080p.WEB-DL.mkv",
-        "Harbor.2020.1080p.WEB-DL.mkv",
+    // Reasoning: 0257 seeds TV season_folder_format='Season {season}' (#648), so default TV
+    // imports land under Season 1 while movies stay directly under the movie root.
+    for (i, path) in [
+        app.roots[0]
+            .join("Season 1")
+            .join("Harbor.S01E01.1080p.WEB-DL.mkv"),
+        app.roots[1].join("Harbor.2020.1080p.WEB-DL.mkv"),
     ]
     .iter()
     .enumerate()
     {
         assert_eq!(
-            std::fs::read(app.roots[i].join(name)).unwrap(),
+            std::fs::read(path).unwrap(),
             vec![if i == 0 { 1 } else { 2 }; FILE_BYTES],
             "each domain imports only its own torrent"
         );

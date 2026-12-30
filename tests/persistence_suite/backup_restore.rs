@@ -1997,6 +1997,8 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
         let previous_readiness;
         let previous_rqbit;
         let undo = match name.as_str() {
+            // 0260 only resets the untouched season_folder_naming health row; no schema objects change.
+            "clear_season_folder_default_dirty" => "SELECT 1;",
             // 0259 relaxes rqbit_scope_insert/update; restore 0107's trigger definitions verbatim.
             "rqbit_scope_options" => {
                 let rqbit_src = include_str!("../../migrations/0107_rqbit.sql");

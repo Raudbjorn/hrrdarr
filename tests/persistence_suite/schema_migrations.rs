@@ -2288,6 +2288,54 @@ async fn season_folder_defaults_skip_saved_naming_settings() -> Result<(), Error
     Ok(())
 }
 
+/// 0260 resets the season_folder_naming health check dirtied by 0257 on fresh databases,
+/// while preserving health state on populated or already-evaluated databases.
+#[tokio::test]
+async fn clear_season_folder_default_dirty_resets_only_untouched_fresh_state() -> Result<(), Error>
+{
+    let files = Sandbox::new();
+    let db = Database::open_local(files.0.join("db")).await?;
+    let c = db.connect().await?;
+    let clear = include_str!("../../migrations/0260_clear_season_folder_default_dirty.sql");
+    // Fresh DB starts clean after 0260 despite 0257 updating naming_settings.season_folder_format.
+    assert_eq!(
+        scalar(
+            &c,
+            "SELECT count(*) FROM health_checks WHERE scope='tv' AND check_key='season_folder_naming' AND generation=0 AND pending_reasons=0 AND due_at IS NULL AND checked_at IS NULL"
+        )
+        .await,
+        1
+    );
+    assert_eq!(
+        scalar(&c, "SELECT sum(generation) FROM health_checks").await,
+        0
+    );
+    // On a populated DB (a series exists), re-running 0260 must NOT reset dirty health state.
+    c.execute_batch(
+        "INSERT INTO series(id,title,path) VALUES(1,'Pilot','/tv/Pilot');
+         INSERT INTO library_settings(media_type,series_id,season_folder) VALUES('tv',1,1);",
+    )
+    .await?;
+    assert_eq!(
+        scalar(
+            &c,
+            "SELECT generation FROM health_checks WHERE scope='tv' AND check_key='season_folder_naming' AND pending_reasons=8 AND due_at=0"
+        )
+        .await,
+        1
+    );
+    c.execute_batch(clear).await?;
+    assert_eq!(
+        scalar(
+            &c,
+            "SELECT generation FROM health_checks WHERE scope='tv' AND check_key='season_folder_naming' AND pending_reasons=8 AND due_at=0"
+        )
+        .await,
+        1
+    );
+    Ok(())
+}
+
 async fn schema_fingerprint(conn: &Connection) -> String {
     conn.query(
         "SELECT group_concat(type || ':' || name || ':' || coalesce(sql,''), char(10)) FROM (SELECT type,name,sql FROM sqlite_schema ORDER BY type,name)",

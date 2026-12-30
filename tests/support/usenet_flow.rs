@@ -554,15 +554,19 @@ async fn usenet_flow(client: UsenetFixture) {
         assert_eq!(by_cat("tv")["priority"], "-1");
         assert_eq!(by_cat("movies")["priority"], "0");
     }
-    for (i, name) in [
-        "Harbor.S01E01.1080p.WEB-DL.mkv",
-        "Harbor.2020.1080p.WEB-DL.mkv",
+    // Reasoning: 0257 seeds TV season_folder_format='Season {season}' (#648), so default TV
+    // imports land under Season 1 while movies stay directly under the movie root.
+    for (i, path) in [
+        app.roots[0]
+            .join("Season 1")
+            .join("Harbor.S01E01.1080p.WEB-DL.mkv"),
+        app.roots[1].join("Harbor.2020.1080p.WEB-DL.mkv"),
     ]
     .iter()
     .enumerate()
     {
         assert_eq!(
-            std::fs::read(app.roots[i].join(name)).unwrap(),
+            std::fs::read(path).unwrap(),
             vec![if i == 0 { 1 } else { 2 }; FILE_BYTES],
             "each domain imports only its own job"
         );
@@ -570,9 +574,11 @@ async fn usenet_flow(client: UsenetFixture) {
     let (code, episode) = request(base, "GET", "/api/v1/episodes/1", Value::Null).await;
     assert_eq!(code, 200, "{episode}");
     assert_eq!(episode["has_file"], true);
+    // Reasoning: 0257 seeds TV season_folder_format='Season {season}' (#648).
     assert_eq!(
         episode["file_path"],
         app.roots[0]
+            .join("Season 1")
             .join("Harbor.S01E01.1080p.WEB-DL.mkv")
             .to_str()
             .unwrap()

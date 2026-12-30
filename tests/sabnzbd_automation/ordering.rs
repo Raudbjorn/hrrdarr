@@ -218,10 +218,18 @@ async fn published_imports_survive_process_death_and_a_later_failed_snapshot() {
     })
     .await
     .unwrap();
+    // Reasoning: 0257 seeds TV season_folder_format='Season {season}' (#648), so default TV
+    // imports land under Season 1 while movies stay directly under the movie root.
     let verify_bytes = || {
         for (i, root) in roots.iter().enumerate() {
             let name = title(i == 0);
-            let bytes = std::fs::read(root.join(format!("{name}.mkv"))).unwrap();
+            let file = format!("{name}.mkv");
+            let path = if i == 0 {
+                root.join("Season 1").join(&file)
+            } else {
+                root.join(&file)
+            };
+            let bytes = std::fs::read(path).unwrap();
             assert_eq!(bytes.len(), FILE_BYTES, "{name}");
             assert!(bytes.iter().all(|b| *b == i as u8 + 1), "{name}");
         }
@@ -405,10 +413,21 @@ async fn one_refresh_records_failures_before_admitting_completions_in_both_domai
         2
     );
     assert_eq!(app.state.adds.lock().unwrap().len(), 4);
+    // Reasoning: 0257 seeds TV season_folder_format='Season {season}' (#648), so default TV
+    // imports land under Season 1 while movies stay directly under the movie root.
     for (i, root) in app.roots.iter().enumerate() {
         let name = title(i == 0);
-        assert!(!root.join(format!("{name}.mkv")).exists());
-        let ready = [&tv, &movie][i].join(format!("{}.ALT.mkv", name.replace("Harbor", "Beacon")));
+        let original = format!("{name}.mkv");
+        assert!(!root.join(&original).exists());
+        if i == 0 {
+            assert!(!root.join("Season 1").join(&original).exists());
+        }
+        let alt = format!("{}.ALT.mkv", name.replace("Harbor", "Beacon"));
+        let ready = if i == 0 {
+            tv.join("Season 1").join(alt)
+        } else {
+            movie.join(alt)
+        };
         let bytes = std::fs::read(ready).unwrap();
         assert_eq!(bytes.len(), FILE_BYTES);
         assert!(bytes.iter().all(|b| *b == i as u8 + 1));
@@ -464,9 +483,10 @@ async fn a_usenet_pack_imports_every_episode_and_leaves_the_same_numbered_movie_
         "SELECT count(*) FROM download_processing WHERE status='imported'",
     )
     .await;
+    // Reasoning: 0257 seeds TV season_folder_format='Season {season}' (#648).
     for number in [1u8, 2] {
         let name = format!("Harbor.S01E0{number}.1080p.WEB-DL.flv");
-        let bytes = std::fs::read(app.roots[0].join(name)).unwrap();
+        let bytes = std::fs::read(app.roots[0].join("Season 1").join(name)).unwrap();
         assert!(bytes.iter().all(|b| *b == number + 10));
     }
     let movie = std::fs::read(app.roots[1].join(format!("{}.mkv", title(false)))).unwrap();
