@@ -560,6 +560,10 @@ async fn insert_captured(
         decision.disposition = Disposition::Reject;
         decision.reasons.push("unsupported_target".into());
     }
+    let size = release
+        .metadata
+        .size_bytes
+        .and_then(|n| i64::try_from(n).ok());
     let payload = if matches!(decision.disposition, Disposition::Reject) {
         None
     } else {
@@ -627,7 +631,7 @@ async fn insert_captured(
         (series, movie)
     };
     let reasons = serde_json::to_string(&decision.reasons).map_err(|_| bad())?;
-    c.execute("INSERT INTO rss_candidates(id,command_id,indexer_id,indexer_revision,client_id,client_revision,media_type,fingerprint,title,private_payload,series_id,movie_id,status,decision_reasons_json,not_before,attempts,created_at,updated_at,selection_kind)VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,?,?,?)",params![id.to_string(),command_id,t.indexer_id.to_string(),t.indexer_revision,t.client_id.map(|v|v.to_string()),t.client_revision,domain(t.media_type),fingerprint,title,payload,owned_series,owned_movie,status,reasons,decision.not_before,timestamp,timestamp,t.selection_kind.text()]).await?;
+    c.execute("INSERT INTO rss_candidates(id,command_id,indexer_id,indexer_revision,client_id,client_revision,media_type,fingerprint,title,private_payload,series_id,movie_id,status,decision_reasons_json,not_before,attempts,created_at,updated_at,selection_kind,size_bytes)VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,?,?,?,?)",params![id.to_string(),command_id,t.indexer_id.to_string(),t.indexer_revision,t.client_id.map(|v|v.to_string()),t.client_revision,domain(t.media_type),fingerprint,title,payload,owned_series,owned_movie,status,reasons,decision.not_before,timestamp,timestamp,t.selection_kind.text(),size]).await?;
     if diagnostic {
         c.execute(
             "INSERT INTO rss_rejected_matches(candidate_id,episode_id,movie_id) VALUES(?,?,?)",

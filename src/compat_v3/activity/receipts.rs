@@ -71,11 +71,11 @@ pub(super) async fn fail(
     State(app): State<Application>,
     Path(raw): Path<String>,
     query: Filters,
-    body: axum::body::Bytes,
+    _body: axum::body::Bytes,
 ) -> Result<StatusCode> {
     Args::new(query)?.finish()?;
     let id = parse_id(&raw)?;
-    if id <= 0 || !body.is_empty() {
+    if id <= 0 {
         return Err(bad());
     }
     let c = app.db.connect().await?;

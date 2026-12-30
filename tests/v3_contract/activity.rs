@@ -204,6 +204,31 @@ async fn check(tv: bool) -> Result<(), Error> {
     // eventType selects snapshot events by their domain-specific source integer
     // (Sonarr episodeFileRenamed=6, Radarr movieFileRenamed=8); other types empty.
     let renamed = if tv { 6 } else { 8 };
+    let (owners, sort) = if tv {
+        ("seriesIds=9&seriesIds=2", "series.sortTitle")
+    } else {
+        ("movieIds=9&movieIds=1", "movieMetadata.sortTitle")
+    };
+    let filtered = read(&format!(
+        "history?{owners}&languages=2&languages=1&quality=7,3&sortKey={sort}"
+    ))
+    .await;
+    assert_eq!(filtered["sortKey"], sort);
+    assert_eq!(filtered["records"][0], *item);
+    assert_eq!(read("history?quality=7").await["totalRecords"], 0);
+    assert_eq!(read("history?languages=2").await["totalRecords"], 0);
+    assert_eq!(
+        read(&format!(
+            "history/since?date=2026-10-10T10:00:00&eventType={}",
+            item["eventType"].as_str().unwrap()
+        ))
+        .await[0],
+        *item
+    );
+    assert_eq!(
+        read(&format!("{history}&eventType=grabbed")).await,
+        json!([])
+    );
     assert_eq!(
         read(&format!("history?eventType={renamed}")).await["records"][0],
         *item
@@ -374,6 +399,16 @@ async fn check(tv: bool) -> Result<(), Error> {
     assert_eq!(job["title"], media);
     assert_eq!(job["timeleft"], "00:00:03");
     assert_eq!(job["sizeleft"], 15);
+    let filtered = read(&format!(
+        "queue?{unknown}=true&status=queued&status=downloading&quality=0&sortKey=quality"
+    ))
+    .await;
+    assert_eq!(filtered["sortKey"], "quality");
+    assert_eq!(filtered["records"][0], *job);
+    assert_eq!(
+        read(&format!("queue?{unknown}=true&languages=1")).await["totalRecords"],
+        0
+    );
     assert_eq!(read("queue/details").await[0], *job);
     // A parent filter must not attribute the unknown item to the coincident
     // episode/movie ID. The matching protocol and status still select it.
@@ -424,6 +459,10 @@ async fn check(tv: bool) -> Result<(), Error> {
     for path in [
         "history?page=1&page=2",
         "history/since?date=invalid",
+        "history?quality=1,",
+        "history?languages=-1",
+        "queue?status=queued&status=bogus",
+        "queue?quality=1&quality=bad",
         "queue?page=0",
         "queue?pageSize=0",
     ] {
@@ -491,6 +530,22 @@ async fn check(tv: bool) -> Result<(), Error> {
         dates(&oldest),
         dates(&newest).into_iter().rev().collect::<Vec<_>>()
     );
+    // The newest event sorts second by title; page one must not be sorted in isolation.
+    c.execute_batch("INSERT INTO series(id,title,path) VALUES(3,'A Zebra','/zebra');
+        INSERT INTO seasons VALUES(3,1,1);
+        INSERT INTO episodes(id,series_id,season,number,title) VALUES(3,3,1,1,'Zebra');
+        INSERT INTO snapshot_history_events(application,fingerprint,source_id,media_type,episode_id,movie_id,occurred_at,event_type,source_event_type,source_title,quality_id,quality_revision_json,languages_json)
+        SELECT application,fingerprint,2,media_type,CASE WHEN episode_id IS NOT NULL THEN 3 END,
+        CASE WHEN movie_id IS NOT NULL THEN 2 END,'2026-10-11 10:00:00',event_type,source_event_type,'newer',7,quality_revision_json,'[2]' FROM snapshot_history_events;").await?;
+    let first = read(&format!(
+        "history?sortKey={sort}&sortDirection=ascending&pageSize=1"
+    ))
+    .await;
+    assert_eq!(first["totalRecords"], 2);
+    assert_eq!(first["records"][0], *item);
+    let only = read("history?quality=3&languages=1&pageSize=1").await;
+    assert_eq!(only["totalRecords"], 1);
+    assert_eq!(only["records"][0], *item);
     // The public integer identifies both the domain and the resource kind.
     // A mixed request cannot remove the valid subset.
     let other = api.replace(prefix, if tv { "radarr" } else { "sonarr" });
@@ -521,7 +576,7 @@ async fn check(tv: bool) -> Result<(), Error> {
         get(&client, format!("{other}/blocklist"), 200).await,
         foreign_block
     );
-    assert_eq!(read("history").await["totalRecords"], 1);
+    assert_eq!(read("history").await["totalRecords"], 2);
     if !tv {
         c.execute_batch(
             "WITH RECURSIVE ids(n) AS (VALUES(2) UNION ALL SELECT n+1 FROM ids WHERE n<102)

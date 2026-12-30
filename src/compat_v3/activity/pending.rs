@@ -16,6 +16,7 @@ pub(super) struct Pending {
     pub season: Option<i64>,
     pub indexer: Option<String>,
     pub created: i64,
+    pub size: Option<i64>,
     pub status: &'static str,
     pub protocol: &'static str,
     cancelled: bool,
@@ -43,7 +44,7 @@ pub(super) async fn load(
         None => ("r.status='pending'", String::new()),
     };
     let sql = format!("SELECT r.id,r.title,r.series_id,e.episode_id,r.movie_id,p.implementation,
-      EXISTS(SELECT 1 FROM json_each(r.decision_reasons_json) WHERE value='configured_delay'),r.status,x.season,p.name,r.created_at
+      EXISTS(SELECT 1 FROM json_each(r.decision_reasons_json) WHERE value='configured_delay'),r.status,x.season,p.name,r.created_at,r.size_bytes
       FROM rss_candidates r
       LEFT JOIN rss_candidate_episodes e ON e.candidate_id=r.id
       LEFT JOIN episodes x ON x.id=e.episode_id
@@ -92,6 +93,7 @@ pub(super) async fn load(
             season: row.get(8)?,
             indexer: row.get(9)?,
             created: row.get(10)?,
+            size: row.get(11)?,
             protocol,
             status: if row.get::<bool>(6)? {
                 "delay"
