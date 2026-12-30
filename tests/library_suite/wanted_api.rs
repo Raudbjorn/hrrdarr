@@ -2261,6 +2261,122 @@ async fn v3_additions_queue_the_requested_search() {
     }
 }
 
+#[tokio::test]
+async fn v3_wanted_filters_before_admitting_more_than_256_titles() {
+    use hrrdarr::{api::MediaDomain, v3};
+    let app = app().await;
+    seed(&app).await;
+    providers(&app).await;
+    let (wire, _server) = serve(
+        axum::Router::new()
+            .nest("/sonarr", v3::router(app.db.clone(), MediaDomain::Tv))
+            .nest("/radarr", v3::router(app.db.clone(), MediaDomain::Movies))
+            .layer(axum::Extension(app.client.clone())),
+    )
+    .await;
+    let c = app.db.connect().await.unwrap();
+    c.execute_batch(
+        "INSERT INTO tags(id,media_type,label) VALUES(900,'tv','filter'),(901,'movies','filter');
+         INSERT INTO series_tags(series_id,tag_id) VALUES(2,900);
+         INSERT INTO movie_tags(movie_id,tag_id) VALUES(4,901);
+         UPDATE movie_metadata SET digital_release='2018-06-01 00:00:00' WHERE id=5;",
+    )
+    .await
+    .unwrap();
+    let profile = async |owner: &str| -> i64 {
+        c.query(
+            &format!("SELECT quality_profile_id FROM library_settings WHERE {owner}=1"),
+            (),
+        )
+        .await
+        .unwrap()
+        .next()
+        .await
+        .unwrap()
+        .unwrap()
+        .get(0)
+        .unwrap()
+    };
+    let tv = profile("series_id").await;
+    let movies = profile("movie_id").await;
+    let send = async |mount: &str, body: Value| {
+        request(
+            &wire,
+            "POST",
+            &format!("/{mount}/api/v3/command"),
+            Some(body),
+        )
+        .await
+    };
+    for (mount, body) in [
+        (
+            "sonarr",
+            json!({"name":"MissingEpisodeSearch","movieIds":[1]}),
+        ),
+        (
+            "radarr",
+            json!({"name":"MissingMoviesSearch","seriesTags":[900]}),
+        ),
+        (
+            "sonarr",
+            json!({"name":"MissingEpisodeSearch","seriesIds":[0]}),
+        ),
+        (
+            "radarr",
+            json!({"name":"MissingMoviesSearch","monitored":"false"}),
+        ),
+    ] {
+        assert_eq!(send(mount, body).await.0, 400);
+    }
+    for (mount, body) in [
+        (
+            "sonarr",
+            json!({"name":"MissingEpisodeSearch","monitored":false,"seriesIds":[1,2],"seriesTags":[900],"qualityProfileIds":[tv]}),
+        ),
+        (
+            "radarr",
+            json!({"name":"MissingMoviesSearch","monitored":false,"movieIds":[4],"movieTags":[901],"qualityProfileIds":[movies]}),
+        ),
+        (
+            "sonarr",
+            json!({"name":"CutoffUnmetEpisodeSearch","seriesIds":[4],"qualityProfileIds":[tv]}),
+        ),
+        (
+            "radarr",
+            json!({"name":"CutoffUnmetMoviesSearch","movieIds":[5],"qualityProfileIds":[tv]}),
+        ),
+    ] {
+        let (status, row) = send(mount, body.clone()).await;
+        assert_eq!(status, 201, "{row}");
+        assert_eq!(row["body"], body);
+    }
+    assert_eq!(search_rows(&c).await, 2);
+    let mut rows = c.query("SELECT requested_episode_id,requested_movie_id FROM search_commands ORDER BY requested_episode_id", ()).await.unwrap();
+    assert_eq!(
+        rows.next().await.unwrap().unwrap().get::<i64>(1).unwrap(),
+        4
+    );
+    assert_eq!(
+        rows.next().await.unwrap().unwrap().get::<i64>(0).unwrap(),
+        8
+    );
+    drop(rows);
+    c.execute_batch(
+        "WITH RECURSIVE n(i) AS (VALUES(100) UNION ALL SELECT i+1 FROM n WHERE i<356)
+         INSERT INTO episodes(id,series_id,season,number,title,monitored,air_date_utc)
+         SELECT i,2,1,i,'Another episode',0,'2020-01-01T00:00:00Z' FROM n;",
+    )
+    .await
+    .unwrap();
+    let (status, row) = send(
+        "sonarr",
+        json!({"name":"MissingEpisodeSearch","monitored":false,"seriesIds":[2]}),
+    )
+    .await;
+    assert_eq!(status, 201, "{row}");
+    assert_eq!(search_rows(&c).await, 259);
+}
+
 /// Every command name the pinned clients send reaches its native operation, in its own domain.
 #[tokio::test]
 async fn v3_commands_start_the_native_operation_they_name() {
