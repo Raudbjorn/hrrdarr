@@ -315,7 +315,23 @@ async fn probe_transports(client: &reqwest::Client, base: &str, api: &str, tv: b
         } else {
             duplicate["enable"] = json!(false);
         }
-        let saved = write(client.post(format!("{url}?forceSave=true")), draft, 201).await;
+        let mut initial = duplicate.clone();
+        initial["name"] = draft["name"].clone();
+        if route == "indexer" {
+            initial["fields"][0]["value"] = json!("http://localhost:1/old");
+            initial["fields"][2]["value"] = json!("old-key");
+        } else {
+            initial["fields"][0]["value"] = json!("localhost");
+            initial["fields"][1]["value"] = json!(1);
+            initial["fields"][5]["value"] = json!("old-password");
+        }
+        let initial = write(client.post(&url), initial, 201).await;
+        let detail = format!("{url}/{}", initial["id"]);
+        let mut moved = draft;
+        moved["id"] = initial["id"].clone();
+        let saved = write(client.put(&detail), moved, 202).await;
+        assert_eq!(saved["id"], initial["id"]);
+        assert_eq!(response(client, &detail, 200).await, saved);
         // The mounted form needs the field as well as a rejected status.
         let refused = write(client.post(&url), duplicate.clone(), 400).await;
         assert_eq!(refused[0]["propertyName"], "Name");
@@ -558,6 +574,26 @@ async fn check(tv: bool) -> Result<(), Error> {
             assert!(!saved.to_string().contains("custom-sentinel"));
             let detail = format!("{clients_url}/{}", saved["id"]);
             assert_eq!(write(client.put(&detail), saved.clone(), 202).await, saved);
+            let endpoint = async || -> Result<String, Error> {
+                Ok(conn
+                    .query(
+                        "SELECT endpoint FROM providers WHERE name='Path fixture'",
+                        (),
+                    )
+                    .await?
+                    .next()
+                    .await?
+                    .unwrap()
+                    .get::<String>(0)?)
+            };
+            let suffix = if implementation == "UTorrent" {
+                "/gui"
+            } else {
+                ""
+            };
+            let expected =
+                path.map_or_else(|| default.to_owned(), |path| format!("{path}{suffix}"));
+            assert_eq!(endpoint().await?, format!("{base}{expected}"));
             let mut redirected = saved;
             redirected["fields"]
                 .as_array_mut()
@@ -565,26 +601,8 @@ async fn check(tv: bool) -> Result<(), Error> {
                 .iter_mut()
                 .find(|f| f["name"] == field_name)
                 .unwrap()["value"] = json!("/other");
-            write(client.put(&detail), redirected, 409).await;
-            let endpoint = conn
-                .query(
-                    "SELECT endpoint FROM providers WHERE name='Path fixture'",
-                    (),
-                )
-                .await?
-                .next()
-                .await?
-                .unwrap()
-                .get::<String>(0)?;
-            let suffix = if implementation == "UTorrent" && path.is_some() {
-                "/gui"
-            } else {
-                ""
-            };
-            assert_eq!(
-                endpoint,
-                format!("{base}{}{suffix}", path.unwrap_or(default))
-            );
+            write(client.put(&detail), redirected, 202).await;
+            assert_eq!(endpoint().await?, format!("{base}/other{suffix}"));
             assert_eq!(client.delete(&detail).send().await?.status(), 200);
         }
     }
