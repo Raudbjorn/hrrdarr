@@ -561,7 +561,7 @@ async fn tv_season_and_series_search_groups_acquire_season_packs_and_honor_cutof
     assert_eq!(settled_group["status"], "succeeded", "{settled_group}");
     assert_eq!(settled_group["completed"], 4, "{settled_group}");
 
-    // Season 1 acquired its season pack (equal quality outranks single episode), and sibling Ep 2
+    // Season 1 acquired its season pack (equal quality outranks single episode), and its sibling
     // skipped redundant fetches. Season 2 rejected its pack (`cutoff_met` on Ep 3) and grabbed Ep 4 & 5.
     let adds = peer.adds.lock().unwrap().clone();
     assert!(adds.contains(&s1_pack), "S01 pack grabbed: {adds:?}");
@@ -587,14 +587,19 @@ async fn tv_season_and_series_search_groups_acquire_season_packs_and_honor_cutof
         2,
         "S01 pack candidate links both Season 1 episodes"
     );
-    assert_eq!(
-        capacity_value(
-            &db,
-            &format!("SELECT fetched FROM search_commands WHERE requested_episode_id=2 AND id IN (SELECT command_id FROM tv_search_members WHERE group_id='{group_id}')")
-        )
-        .await,
-        0,
-        "sibling episode covered by season pack settles without re-fetching"
+    // Group members get random `Uuid::new_v4()` IDs in the same second and claim by
+    // `(priority, next_attempt_at, created_at, id)`, so either S01 sibling may fetch
+    // the pack (`fetched == 3`) while the other settles without re-fetching (`fetched == 0`).
+    let conn = db.connect().await.unwrap();
+    let sql = "SELECT requested_episode_id, fetched FROM search_commands WHERE requested_episode_id IN (1, 2) AND id IN (SELECT command_id FROM tv_search_members WHERE group_id=?1) ORDER BY requested_episode_id";
+    let mut rows = conn.query(sql, [group_id]).await.unwrap();
+    let mut s1 = Vec::new();
+    while let Some(r) = rows.next().await.unwrap() {
+        s1.push((r.get::<i64>(0).unwrap(), r.get::<i64>(1).unwrap()));
+    }
+    assert!(
+        matches!(s1.as_slice(), [(1, 3), (2, 0)] | [(1, 0), (2, 3)]),
+        "one S01 sibling fetches the pack (3) and the other settles without re-fetching (0): {s1:?}"
     );
 }
 
