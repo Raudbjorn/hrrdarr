@@ -1834,14 +1834,67 @@ async fn editor(
 pub(crate) async fn edit_memberships(
     db: Arc<Database>,
     domain: Domain,
-    ids: Vec<i64>,
-    patch: Patch,
-) -> Result<Vec<LibraryItem>> {
-    let updates = ids
-        .into_iter()
-        .map(|id| Update::plain(id, patch.clone()))
-        .collect();
-    persist(&Context { db, domain }, updates).await
+    ids: &[i64],
+    settings: &Patch,
+) -> Result<()> {
+    let c = db.connect().await?;
+    let tx = db.begin_write(&c).await?;
+    // V3 returns its own paged view. Keep one write transaction even across native batches.
+    let outcome = async {
+        for batch in ids.chunks(MAX_IDS) {
+            let count = tx
+                .query(
+                    &format!(
+                        "SELECT count(*) FROM {} WHERE id IN ({})",
+                        domain.table(),
+                        placeholders(batch.len())
+                    ),
+                    libsql::params_from_iter(batch.iter().copied()),
+                )
+                .await?
+                .next()
+                .await?
+                .ok_or_else(missing)?
+                .get::<i64>(0)?;
+            if count != batch.len() as i64 {
+                return Err(missing());
+            }
+            for &id in batch {
+                apply_update(&tx, domain, id, settings, None).await?;
+            }
+        }
+        Ok(())
+    }
+    .await;
+    match outcome {
+        Ok(()) => tx.commit().await?,
+        Err(e) => {
+            tx.rollback().await?;
+            return Err(e);
+        }
+    }
+    Ok(())
+}
+
+async fn apply_update(
+    c: &Connection,
+    domain: Domain,
+    id: i64,
+    settings: &Patch,
+    preset: Option<EpisodeMonitor>,
+) -> Result<()> {
+    patch(c, domain, id, settings, false).await?;
+    // V3 season passes validate and apply explicit seasons before the episode preset.
+    if let Some(mode) = preset.filter(|_| settings.seasons.is_some()) {
+        apply_episode_monitor(c, id, mode).await?;
+    }
+    // An explicit tag assignment in the same request is the user's decision for that request.
+    if !changed(&settings.tags) {
+        crate::autotagging::apply_item(c, domain, id)
+            .await
+            .map_err(tag_error)?;
+    }
+    Ok(())
 }
 pub(crate) async fn edit_tv_monitoring(
     db: Arc<Database>,
@@ -1897,17 +1950,7 @@ async fn persist_with_season_pass(
                 return Err(missing());
             }
             drop(rows);
-            patch(&tx, ctx.domain, item.id, &item.patch, false).await?;
-            // V3 season passes validate and apply explicit seasons before the episode preset.
-            if let Some(mode) = preset.filter(|_| item.patch.seasons.is_some()) {
-                apply_episode_monitor(&tx, item.id, mode).await?;
-            }
-            // An explicit tag assignment in the same request is the user's decision for that request.
-            if !changed(&item.patch.tags) {
-                crate::autotagging::apply_item(&tx, ctx.domain, item.id)
-                    .await
-                    .map_err(tag_error)?;
-            }
+            apply_update(&tx, ctx.domain, item.id, &item.patch, preset).await?;
         }
         let include = selected.len() == 1;
         fetch(

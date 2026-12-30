@@ -362,6 +362,7 @@ pub(crate) async fn change_folder(
     root: &str,
     folder_name: Option<String>,
     move_files: bool,
+    settings: Option<Patch>,
 ) -> Result<()> {
     let c = local(&db).await?;
     let root_id = c
@@ -382,22 +383,7 @@ pub(crate) async fn change_folder(
     };
     if move_files {
         let ctx = Context { db, domain };
-        let Json(batch) = preview(State(ctx.clone()), RawQuery(None), Ok(Json(req))).await?;
-        // A root can be replaced between resolving the V3 path and preview.
-        if batch.items.iter().any(|item| {
-            item.phase != "preview" || item.destination.rsplit_once('/').map(|v| v.0) != Some(root)
-        }) {
-            return Err(changed());
-        }
-        let _ = admit(
-            State(ctx),
-            RawQuery(None),
-            Ok(Json(MoveConfirmation {
-                preview_id: batch.id,
-                confirm: true,
-            })),
-        )
-        .await?;
+        let _ = prepare_batch(ctx, req, Some((root, settings.as_ref()))).await?;
         return Ok(());
     }
     validate(&req)?;
@@ -446,6 +432,9 @@ pub(crate) async fn change_folder(
             {
                 return Err(changed());
             }
+            if let Some(settings) = &settings {
+                apply_update(&tx, domain, owner, settings, None).await?;
+            }
             if f.source == f.destination {
                 continue;
             }
@@ -482,7 +471,15 @@ async fn preview(
     input: std::result::Result<Json<MovePreview>, JsonRejection>,
 ) -> Result<Json<MoveBatch>> {
     no_query(q)?;
-    let req = body(input)?;
+    prepare_batch(ctx, body(input)?, None).await
+}
+
+// V3 confirms immediately. Never publish a separately confirmable preview if settings fail.
+async fn prepare_batch(
+    ctx: Context,
+    req: MovePreview,
+    immediate: Option<(&str, Option<&Patch>)>,
+) -> Result<Json<MoveBatch>> {
     validate(&req)?;
     let c = local(&ctx.db).await?;
     let guard = import::acquire_deletion_guard(&ctx.db, "move-preview").map_err(|_| changed())?;
@@ -538,6 +535,13 @@ async fn preview(
             }
         }
     }
+    if let Some((root, _)) = immediate
+        && batch.items.iter().any(|item| {
+            item.phase != "preview" || item.destination.rsplit_once('/').map(|v| v.0) != Some(root)
+        })
+    {
+        return Err(changed());
+    }
     if plans.len() != batch.items.len() {
         return Ok(Json(batch));
     }
@@ -570,6 +574,14 @@ async fn preview(
             return Err(changed());
         }
         tx.execute("INSERT INTO library_moves(batch_id,media_type,owner_id,root_id,old_path,new_path,plan_json,created_at,phase) VALUES(?,?,?,?,?,?,?,?,'preview')",params![batch.id.to_string(),ctx.domain.name(),p.owner,p.root,p.source,p.destination,data,timestamp]).await?;
+    }
+    if let Some((_, settings)) = immediate {
+        if let Some(settings) = settings {
+            for &owner in &req.owner_ids {
+                apply_update(&tx, ctx.domain, owner, settings, None).await?;
+            }
+        }
+        queue(&tx, ctx.domain, batch.id).await?;
     }
     tx.commit().await?;
     Ok(Json(batch))
@@ -629,25 +641,11 @@ async fn admit(
     let tx = c
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .await?;
-    let result=async{
-        let mut rows=tx.query("SELECT plan_json,created_at FROM library_moves WHERE batch_id=? AND media_type=? AND phase='preview' ORDER BY owner_id LIMIT 21",params![id.to_string(),ctx.domain.name()]).await?;
-        let mut plans=vec![];
-        while let Some(r)=rows.next().await?{
-            if r.get::<i64>(1)? < now()?-PREVIEW_TTL || plans.len()>=MAX_OWNERS{return Err(changed());}
-            plans.push(decode(r.get(0)?)?);
-        }
-        drop(rows);
-        if !plans.is_empty() {
-            let count=tx.query("SELECT count(*) FROM moving_owners",()).await?.next().await?.ok_or_else(changed)?.get::<i64>(0)?;
-            if count+plans.len() as i64>100{return Err(changed());}
-        }
-        for p in &plans {
-            recheck(&tx,p).await?;
-            if tx.query("SELECT 1 FROM moving_paths WHERE substr(path||'/',1,length(?1)+1)=?1||'/' OR substr(?1||'/',1,length(path)+1)=path||'/' OR substr(path||'/',1,length(?2)+1)=?2||'/' OR substr(?2||'/',1,length(path)+1)=path||'/' LIMIT 1",params![p.source.as_str(),p.destination.as_str()]).await?.next().await?.is_some(){return Err(changed());}
-            tx.execute("UPDATE library_moves SET phase='queued' WHERE batch_id=? AND owner_id=? AND phase='preview'",params![id.to_string(),p.owner]).await?;
-        }
-        read(&tx,ctx.domain,id).await
-    }.await;
+    let result = async {
+        queue(&tx, ctx.domain, id).await?;
+        read(&tx, ctx.domain, id).await
+    }
+    .await;
     match result {
         Ok(batch) => {
             tx.commit().await?;
@@ -658,6 +656,36 @@ async fn admit(
             Err(e)
         }
     }
+}
+
+async fn queue(tx: &Connection, domain: Domain, id: Uuid) -> Result<()> {
+    let mut rows=tx.query("SELECT plan_json,created_at FROM library_moves WHERE batch_id=? AND media_type=? AND phase='preview' ORDER BY owner_id LIMIT 21",params![id.to_string(),domain.name()]).await?;
+    let mut plans = vec![];
+    while let Some(r) = rows.next().await? {
+        if r.get::<i64>(1)? < now()? - PREVIEW_TTL || plans.len() >= MAX_OWNERS {
+            return Err(changed());
+        }
+        plans.push(decode(r.get(0)?)?);
+    }
+    drop(rows);
+    if !plans.is_empty() {
+        let count = tx
+            .query("SELECT count(*) FROM moving_owners", ())
+            .await?
+            .next()
+            .await?
+            .ok_or_else(changed)?
+            .get::<i64>(0)?;
+        if count + plans.len() as i64 > 100 {
+            return Err(changed());
+        }
+    }
+    for p in &plans {
+        recheck(tx, p).await?;
+        if tx.query("SELECT 1 FROM moving_paths WHERE substr(path||'/',1,length(?1)+1)=?1||'/' OR substr(?1||'/',1,length(path)+1)=path||'/' OR substr(path||'/',1,length(?2)+1)=?2||'/' OR substr(?2||'/',1,length(path)+1)=path||'/' LIMIT 1",params![p.source.as_str(),p.destination.as_str()]).await?.next().await?.is_some(){return Err(changed());}
+        tx.execute("UPDATE library_moves SET phase='queued' WHERE batch_id=? AND owner_id=? AND phase='preview'",params![id.to_string(),p.owner]).await?;
+    }
+    Ok(())
 }
 async fn cancel(
     State(ctx): State<Context>,

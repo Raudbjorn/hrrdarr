@@ -63,6 +63,41 @@ async fn unpaged_lists_return_every_match_in_large_libraries() -> Result<(), Err
         assert_eq!(movie["movieFile"]["movieId"], movie["id"]);
     }
 
+    c.execute_batch(
+        "INSERT INTO tags VALUES(1,'tv','a'),(2,'tv','b'),(3,'movies','c'),(4,'movies','d');
+         INSERT INTO series_tags(series_id,tag_id) VALUES(1,1);
+         INSERT INTO movie_tags(movie_id,tag_id) VALUES(1,3);",
+    )
+    .await?;
+    for (route, key, tag, status) in [
+        ("sonarr/api/v3/series", "seriesIds", 2, 202),
+        ("radarr/api/v3/movie", "movieIds", 4, 200),
+    ] {
+        let url = format!("{base}/{route}");
+        let editor = format!("{url}/editor");
+        let mut selection = titles[..201].to_vec();
+        selection[200] = 9999;
+        write(
+            client.put(&editor),
+            json!({(key):selection,"tags":[tag]}),
+            404,
+        )
+        .await;
+        assert_eq!(
+            response(&client, &format!("{url}/1"), 200).await["tags"],
+            json!([tag - 1])
+        );
+        let edited = write(
+            client.put(&editor),
+            json!({(key):&titles[..201],"tags":[tag]}),
+            status,
+        )
+        .await;
+        assert_eq!(ids(&edited), &titles[..201]);
+        assert_eq!(edited[0]["tags"], json!([tag - 1, tag]));
+        assert_eq!(edited[200]["tags"], json!([tag]));
+    }
+
     let route = format!("{base}/sonarr/api/v3/episode?seriesId=1&includeEpisodeFile=true");
     let list = response(&client, &route, 200).await;
     assert_eq!(ids(&list), episodes);

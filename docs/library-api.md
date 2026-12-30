@@ -293,7 +293,9 @@ The native workflow is separate from the [rename commands](rename.md). See [libr
 
 ### V3 folder edits
 
-On the Sonarr and Radarr mounts, PUT a new absolute `path` to `series/{id}` or `movie/{id}` with the `moveFiles` query flag. For `series/editor` or `movie/editor`, send `seriesIds` or `movieIds`, `rootFolderPath` and a boolean `moveFiles` in the body. The editor preserves each folder name. Use one to twenty distinct IDs, configured roots in the same domain and unused destinations. Submit unrelated changes separately. Mixed edits return 422.
+On the Sonarr and Radarr mounts, PUT a new absolute `path` to `series/{id}` or `movie/{id}` with the `moveFiles` query flag. For `series/editor` or `movie/editor`, send `seriesIds` or `movieIds`, `rootFolderPath` and a boolean `moveFiles` in the body. The editor preserves each folder name. Use one to twenty distinct IDs, configured roots in the same domain and unused destinations. Settings in the same request are saved together with the path change or move admission. File transfers run later.
+
+Settings-only V3 editor requests accept up to 2,000 distinct IDs. Supplying `tags` without `applyTags` adds to the existing tags. Use `applyTags: "replace"` to replace them.
 
 With `moveFiles=true`, the request authorizes the native preview and admission. HTTP 202 returns the library resource or list. Its path can still be the original until the worker commits. Check the native receipts before retrying. With false or an omitted flag, the title and tracked file paths change together in the database. The operator must arrange the corresponding disk change. No directory is created or moved and existing destination folders are rejected. The loopback test `v3_folder_changes_repoint_or_journal_in_both_domains` exercises both mounts with a real worker.
 

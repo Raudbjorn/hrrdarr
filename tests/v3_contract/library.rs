@@ -559,7 +559,7 @@ async fn check(tv: bool) -> Result<(), Error> {
     .await;
     write(
         client.put(&detail),
-        // Mixed edits are explicitly unsupported so neither half can commit alone.
+        // An unknown root must not commit the monitoring change.
         json!({"path":"/unrequested","monitored":true}),
         // The pinned clients read validation failures from a 400 array, never from a 422 (#398).
         400,
