@@ -23,10 +23,10 @@ async fn exclusions_are_typed_atomic_and_replayable() -> Result<(), Error> {
         .build()?;
     let series = json!({"tvdbId":777,"title":"Series"});
     let movie = json!({"tmdbId":777,"movieTitle":"Film","movieYear":2000});
-    let show = write(http.post(&tv), series.clone(), 200).await;
-    let film = write(http.post(&films), movie.clone(), 200).await;
+    let show = write(http.post(&tv), series.clone(), 201).await;
+    let film = write(http.post(&films), movie.clone(), 201).await;
     assert_ne!(show["id"], film["id"]);
-    assert_eq!(write(http.post(&tv), series.clone(), 200).await, show);
+    assert_eq!(write(http.post(&tv), series.clone(), 201).await, show);
     write(http.post(&tv), movie.clone(), 400).await;
     write(http.post(&films), series, 400).await;
     let send = |request: reqwest::RequestBuilder, payload: Value| {
@@ -46,6 +46,8 @@ async fn exclusions_are_typed_atomic_and_replayable() -> Result<(), Error> {
         assert_eq!(http.delete(&foreign).send().await?.status(), 404);
         response(&http, &format!("{base}?media_type=tv"), 400).await;
         response(&http, &format!("{base}/paged?pageSize=0"), 400).await;
+        response(&http, &format!("{base}/paged?pageSize=501"), 400).await;
+        response(&http, &format!("{base}/paged?sortDirection=default"), 400).await;
         // Sorting accepts only this domain's keys and the two directions; a
         // sibling key or an unknown direction is rejected before any read.
         response(&http, &format!("{base}/paged?sortDirection=sideways"), 400).await;
@@ -75,7 +77,7 @@ async fn exclusions_are_typed_atomic_and_replayable() -> Result<(), Error> {
         assert_eq!(response(&http, &detail, 200).await, *own);
         let mut update = own.clone();
         update[key] = json!("Edited");
-        assert_eq!(write(http.put(&detail), update.clone(), 200).await, update);
+        assert_eq!(write(http.put(&detail), update.clone(), 202).await, update);
         let batch = format!("{base}/bulk");
         let mixed = json!({"ids":[own["id"],other["id"]]});
         assert_eq!(send(http.delete(batch), mixed).await?.status(), 404);
@@ -97,7 +99,7 @@ async fn exclusions_are_typed_atomic_and_replayable() -> Result<(), Error> {
         response(&http, &films, 200).await.as_array().unwrap().len(),
         1
     );
-    assert_eq!(send(http.post(&bulk), json!([extra])).await?.status(), 200);
+    let saved = write(http.post(&bulk), json!([extra]), 200).await;
     let page = response(
         &http,
         &format!("{films}/paged?pageSize=1&sortKey=movieTitle&sortDirection=ascending"),
@@ -106,6 +108,7 @@ async fn exclusions_are_typed_atomic_and_replayable() -> Result<(), Error> {
     .await;
     assert_eq!(page["totalRecords"], 2);
     assert_eq!(page["records"][0]["tmdbId"], 778);
+    assert_eq!(saved, page["records"]);
     assert_eq!(
         send(
             http.delete(&bulk),
@@ -119,7 +122,7 @@ async fn exclusions_are_typed_atomic_and_replayable() -> Result<(), Error> {
     let spare = write(
         http.post(&tv),
         json!({"tvdbId":778,"title":"Another series"}),
-        200,
+        201,
     )
     .await;
     assert_eq!(
@@ -135,7 +138,7 @@ async fn exclusions_are_typed_atomic_and_replayable() -> Result<(), Error> {
     let film = write(
         http.post(&films),
         json!({"tmdbId":779,"movieTitle":"Last","movieYear":2010}),
-        200,
+        201,
     )
     .await;
     let path = format!("{films}/{}", film["id"]);
@@ -149,5 +152,24 @@ async fn exclusions_are_typed_atomic_and_replayable() -> Result<(), Error> {
         200
     );
     assert_eq!(response(&http, &tv, 200).await, json!([]));
+
+    // The array has no page limit. Increasing titles distinguish newest ID from title order.
+    let conn = db.connect().await?;
+    for (base, domain, external) in [(&tv, "tv", "tvdbId"), (&films, "movies", "tmdbId")] {
+        conn.execute(
+            "WITH RECURSIVE ids(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM ids WHERE n<501)
+             INSERT INTO import_list_exclusions(media_type,external_id,title,created_at)
+             SELECT ?,n,printf('Item %03d',n),1 FROM ids",
+            [domain],
+        )
+        .await?;
+        let all = response(&http, base, 200).await;
+        assert_eq!(all.as_array().unwrap().len(), 501);
+        let page = response(&http, &format!("{base}/paged"), 200).await;
+        assert_eq!(page["sortKey"], "id");
+        assert_eq!(page["sortDirection"], "descending");
+        assert_eq!(page["totalRecords"], 501);
+        assert_eq!(page["records"][0][external], 501);
+    }
     Ok(())
 }

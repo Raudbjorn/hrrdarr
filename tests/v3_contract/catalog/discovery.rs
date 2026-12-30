@@ -229,7 +229,7 @@ async fn discovery_ids_and_cleanup_consent_survive_reopening_both_mounts() -> Re
                 } else {
                     json!({"tmdbId":98,"movieTitle":"Film","movieYear":2022})
                 };
-                write(http.post(format!("{api}/{exclusion}")), block, 200).await;
+                write(http.post(format!("{api}/{exclusion}")), block, 201).await;
                 let metadata = format!("{api}/metadata");
                 let mut slot = response(http, &metadata, 200).await[0].clone();
                 slot["enable"] = json!(true);
