@@ -35,6 +35,15 @@ impl std::fmt::Debug for Settings {
     }
 }
 
+fn build_timestamp(runtime: Option<&str>) -> Result<i64, &'static str> {
+    runtime
+        .unwrap_or(env!("HRRDARR_BUILD_EPOCH"))
+        .parse::<i64>()
+        .ok()
+        .filter(|v| *v >= 0)
+        .ok_or(INVALID)
+}
+
 fn endpoint(value: &str) -> Result<Url, &'static str> {
     let url = Url::parse(value).map_err(|_| INVALID)?;
     if value.len() > 2048
@@ -104,17 +113,13 @@ impl Settings {
             Some("true") => true,
             _ => return Err(INVALID),
         };
-        let built_at = environment_value("HRRDARR_BUILD_TIMESTAMP")?
-            .as_deref()
-            .or(option_env!("SOURCE_DATE_EPOCH"))
-            .map(|v| v.parse::<i64>().ok().filter(|v| *v >= 0).ok_or(INVALID))
-            .transpose()?;
+        let built_at = build_timestamp(environment_value("HRRDARR_BUILD_TIMESTAMP")?.as_deref())?;
         Ok(Self {
             sign_in,
             package,
             branch,
             automatic,
-            built_at,
+            built_at: Some(built_at),
             ping,
             proxy,
         })
@@ -499,6 +504,28 @@ mod tests {
         ] {
             assert!(endpoint(unsafe_url).is_err());
         }
+    }
+
+    #[test]
+    fn embedded_build_age_drives_update_warning() {
+        let built = build_timestamp(None).unwrap();
+        assert_eq!(built, env!("HRRDARR_BUILD_EPOCH").parse::<i64>().unwrap());
+        if let Some(epoch) = option_env!("SOURCE_DATE_EPOCH") {
+            assert_eq!(built, epoch.parse::<i64>().unwrap());
+        }
+        // Simulate an ordinary build even if a packager chose a far-future epoch.
+        let built = built.min(i64::MAX - 14 * DAY - 1);
+        let threshold = built + 14 * DAY;
+        assert!(update_available(Some(built), threshold, true).is_none());
+        assert!(update_available(Some(built), threshold + 1, false).is_none());
+        assert_eq!(
+            update_available(Some(built), threshold + 1, true)
+                .unwrap()
+                .0,
+            Warning
+        );
+        assert_eq!(build_timestamp(Some("123")), Ok(123));
+        assert_eq!(build_timestamp(Some("-1")), Err(INVALID));
     }
 
     #[test]
