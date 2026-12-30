@@ -402,7 +402,7 @@ async fn setup() -> (Harness, Fake) {
     let h = Harness::with_origins(
         [
             "https://plex.tv",
-            "https://metadata.provider.plex.tv",
+            "https://discover.provider.plex.tv",
             "https://api.simkl.com",
             "https://myanimelist.net",
             "https://api.myanimelist.net",

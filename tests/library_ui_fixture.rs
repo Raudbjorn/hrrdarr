@@ -1807,7 +1807,7 @@ async fn library_ui_fixture() {
                     ("https://auth.trakt.tv".into(), trakt_origin.clone()),
                     ("https://plex.tv".into(), plex_origin.clone()),
                     (
-                        "https://metadata.provider.plex.tv".into(),
+                        "https://discover.provider.plex.tv".into(),
                         plex_origin.clone(),
                     ),
                 ]),
