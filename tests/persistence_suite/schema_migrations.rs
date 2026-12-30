@@ -2162,7 +2162,7 @@ async fn naming_settings_upgrade_rollback_domain_checks_and_reopen() -> Result<(
         1
     );
     assert_eq!(
-        scalar(&c,"SELECT count(*) FROM naming_settings WHERE rename_enabled=0 AND replace_illegal_characters=1 AND colon_replacement='smart' AND custom_colon_replacement IS NULL AND revision=CASE domain WHEN 'tv' THEN 2 ELSE 1 END AND (standard_episode_format IS NULL)=(domain='movies') AND (daily_episode_format IS NULL)=(domain='movies') AND (anime_episode_format IS NULL)=(domain='movies') AND series_folder_format IS NULL AND season_folder_format IS NULL AND specials_folder_format IS NULL AND (multi_episode_style IS NULL)=(domain='movies') AND standard_movie_format IS NULL AND movie_folder_format IS NULL").await,
+        scalar(&c,"SELECT count(*) FROM naming_settings WHERE rename_enabled=0 AND replace_illegal_characters=1 AND colon_replacement='smart' AND custom_colon_replacement IS NULL AND revision=CASE domain WHEN 'tv' THEN 3 ELSE 1 END AND (standard_episode_format IS NULL)=(domain='movies') AND (daily_episode_format IS NULL)=(domain='movies') AND (anime_episode_format IS NULL)=(domain='movies') AND series_folder_format IS NULL AND (season_folder_format IS NULL)=(domain='movies') AND (specials_folder_format IS NULL)=(domain='movies') AND (domain='movies' OR (season_folder_format='Season {season}' AND specials_folder_format='Specials')) AND (multi_episode_style IS NULL)=(domain='movies') AND standard_movie_format IS NULL AND movie_folder_format IS NULL").await,
         2
     );
     for sql in [
@@ -2183,9 +2183,9 @@ async fn naming_settings_upgrade_rollback_domain_checks_and_reopen() -> Result<(
     }
     assert_eq!(
         scalar(&c, "SELECT revision FROM naming_settings WHERE domain='tv'").await,
-        2
+        3
     );
-    c.execute("UPDATE naming_settings SET revision=3,colon_replacement='custom',custom_colon_replacement=':' WHERE domain='tv'",()).await?;
+    c.execute("UPDATE naming_settings SET revision=4,colon_replacement='custom',custom_colon_replacement=':' WHERE domain='tv'",()).await?;
     c.execute(
         "UPDATE naming_settings SET revision=2 WHERE domain='movies'",
         (),
@@ -2193,7 +2193,7 @@ async fn naming_settings_upgrade_rollback_domain_checks_and_reopen() -> Result<(
     .await?;
     assert_eq!(
         scalar(&c, "SELECT revision FROM naming_settings WHERE domain='tv'").await,
-        3
+        4
     );
     assert_eq!(
         scalar(&c,"SELECT count(*) FROM naming_settings WHERE domain='tv' AND colon_replacement='custom' AND custom_colon_replacement=':'").await,
@@ -2217,6 +2217,74 @@ async fn naming_settings_upgrade_rollback_domain_checks_and_reopen() -> Result<(
         1
     );
     assert_eq!(scalar(&c, "SELECT count(*) FROM naming_settings").await, 2);
+    Ok(())
+}
+
+/// #648 review: season_folder_defaults fills only rows naming_defaults left untouched.
+/// A user who saved renaming-disabled settings with a null season format keeps that choice.
+#[tokio::test]
+async fn season_folder_defaults_skip_saved_naming_settings() -> Result<(), Error> {
+    let files = Sandbox::new();
+    let db = Database::open_local(files.0.join("db")).await?;
+    let c = db.connect().await?;
+    let reset = "DELETE FROM naming_settings;
+        INSERT INTO naming_settings(domain,rename_enabled,replace_illegal_characters,colon_replacement,revision) VALUES('tv',0,1,'smart',1),('movies',0,1,'smart',1);";
+    let defaults = include_str!("../../migrations/0238_naming_defaults.sql");
+    let season = include_str!("../../migrations/0257_season_folder_defaults.sql");
+    let text = |sql: &'static str| {
+        let c = &c;
+        async move {
+            c.query(sql, ())
+                .await
+                .unwrap()
+                .next()
+                .await
+                .unwrap()
+                .unwrap()
+                .get::<Option<String>>(0)
+                .unwrap()
+        }
+    };
+    // An untouched row gets both defaults.
+    c.execute_batch(reset).await?;
+    c.execute_batch(defaults).await?;
+    c.execute_batch(season).await?;
+    assert_eq!(
+        text("SELECT season_folder_format FROM naming_settings WHERE domain='tv'").await,
+        Some("Season {season}".to_owned())
+    );
+    assert_eq!(
+        text("SELECT specials_folder_format FROM naming_settings WHERE domain='tv'").await,
+        Some("Specials".to_owned())
+    );
+    assert_eq!(
+        scalar(&c, "SELECT revision FROM naming_settings WHERE domain='tv'").await,
+        3
+    );
+    // A saved row (renaming disabled, custom format, null season format) is preserved.
+    c.execute_batch(reset).await?;
+    c.execute_batch(defaults).await?;
+    c.execute_batch(
+        "UPDATE naming_settings SET standard_episode_format='Custom {Series Title}',revision=revision+1 WHERE domain='tv';",
+    )
+    .await?;
+    c.execute_batch(season).await?;
+    assert_eq!(
+        text("SELECT season_folder_format FROM naming_settings WHERE domain='tv'").await,
+        None
+    );
+    assert_eq!(
+        text("SELECT specials_folder_format FROM naming_settings WHERE domain='tv'").await,
+        None
+    );
+    assert_eq!(
+        text("SELECT standard_episode_format FROM naming_settings WHERE domain='tv'").await,
+        Some("Custom {Series Title}".to_owned())
+    );
+    assert_eq!(
+        scalar(&c, "SELECT revision FROM naming_settings WHERE domain='tv'").await,
+        3
+    );
     Ok(())
 }
 

@@ -168,7 +168,9 @@ No list provider has been validated against a live service.
 [i645]: https://github.com/Raudbjorn/hrrdarr/issues/645
 [i646]: https://github.com/Raudbjorn/hrrdarr/issues/646
 [i647]: https://github.com/Raudbjorn/hrrdarr/issues/647
+[i648]: https://github.com/Raudbjorn/hrrdarr/issues/648
 [i653]: https://github.com/Raudbjorn/hrrdarr/issues/653
+[i654]: https://github.com/Raudbjorn/hrrdarr/issues/654
 [i101]: https://github.com/Raudbjorn/hrrdarr/issues/101
 [i102]: https://github.com/Raudbjorn/hrrdarr/issues/102
 [i103]: https://github.com/Raudbjorn/hrrdarr/issues/103

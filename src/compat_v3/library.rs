@@ -610,7 +610,7 @@ async fn membership_page(
         }
         drop(rows);
         let selected = select("f.movie_id", ids);
-        for f in file_records(tx, app, selected).await? {
+        for f in file_records(tx, app, selected, false).await? {
             movies.insert(f["movieId"].as_i64().ok_or_else(unavailable)?, f);
         }
     }
@@ -800,7 +800,9 @@ async fn episode_records(
                 .filter_map(|e| e.episode_file_id)
                 .collect::<BTreeSet<_>>();
             if !ids.is_empty() {
-                for f in file_records(&tx, app, select("f.id", ids.into_iter().collect())).await? {
+                for f in
+                    file_records(&tx, app, select("f.id", ids.into_iter().collect()), false).await?
+                {
                     by_id.insert(f["id"].as_i64().ok_or_else(unavailable)?, f);
                 }
             }
@@ -854,7 +856,7 @@ async fn file(State(app): State<Application>, path: Option<Path<String>>, raw: R
     q.finish()?;
     let c = app.db.connect().await?;
     let tx = c.transaction().await?;
-    let items = file_records(&tx, &app, selected).await?;
+    let items = file_records(&tx, &app, selected, true).await?;
     tx.commit().await?;
     Output { items, bytes: 0 }.finish(id)
 }
@@ -873,39 +875,22 @@ fn quality(catalog: &[qualities::Definition], id: i64) -> Result<&qualities::Qua
         .map(|d| &d.quality)
         .ok_or_else(unavailable)
 }
-async fn file_scene_names(
-    tx: &Connection,
-    app: &Application,
-    ids: &[i64],
-) -> Result<BTreeMap<i64, String>> {
-    let mut out = BTreeMap::new();
+/// The files a bulk edit changed, in the same shape as the file resource.
+pub(super) async fn file_rows(app: &Application, ids: Vec<i64>) -> Result {
     if ids.is_empty() {
-        return Ok(out);
+        return Ok(Json(Value::Array(Vec::new())));
     }
-    let col = if app.is_tv() {
-        "episode_file_id"
-    } else {
-        "movie_file_id"
-    };
-    let (filter, mut values) = select(col, ids.to_vec());
-    values.insert(0, Sql::Text(app.media().into()));
-    let mut rows = tx
-        .query(
-            &format!(
-                "SELECT {col},scene_name FROM file_metadata WHERE media_type=? AND scene_name IS NOT NULL AND {filter}"
-            ),
-            values,
-        )
-        .await?;
-    while let Some(row) = rows.next().await? {
-        out.insert(row.get::<i64>(0)?, row.get::<String>(1)?);
-    }
-    Ok(out)
+    let c = app.db.connect().await?;
+    let tx = c.transaction().await?;
+    let items = file_records(&tx, app, select("f.id", ids), true).await?;
+    tx.commit().await?;
+    Ok(Json(Value::Array(items)))
 }
 async fn file_records(
     tx: &Connection,
     app: &Application,
     (filter, values): (String, Vec<Sql>),
+    scored: bool,
 ) -> Result<Vec<Value>> {
     let domain = files::domain(app.media()).map_err(|_| unavailable())?;
     let catalog = qualities::fetch(tx, app.media(), false)
@@ -923,33 +908,139 @@ async fn file_records(
             }
         };
         let count = records.len();
-        let file_ids: Vec<i64> = records
-            .iter()
-            .map(|r| match r {
-                files::FileResource::Tv(tv) => tv.core.id,
-                files::FileResource::Movies(movie) => movie.core.id,
-            })
-            .collect();
-        let scenes = file_scene_names(tx, app, &file_ids).await?;
-        file_output(app.domain, &catalog, records, &scenes, &mut out)?;
+        // Regex matching never runs inside a writer transaction.
+        let facts = if scored {
+            custom_format_facts(tx, app, &records).await?
+        } else {
+            BTreeMap::new()
+        };
+        file_output(app.domain, &catalog, records, &facts, &mut out)?;
         if !pages.advance(count) {
             break;
         }
     }
     Ok(out.items)
 }
+/// The V3 media info uses the reference's camelCase names.
+fn camel_case(value: Value) -> Value {
+    match value {
+        Value::Object(map) => Value::Object(
+            map.into_iter()
+                .map(|(key, value)| (camel_key(&key), camel_case(value)))
+                .collect(),
+        ),
+        Value::Array(items) => Value::Array(items.into_iter().map(camel_case).collect()),
+        other => other,
+    }
+}
+
+fn camel_key(key: &str) -> String {
+    let mut out = String::with_capacity(key.len());
+    let mut upper = false;
+    for ch in key.chars() {
+        if ch == '_' {
+            upper = true;
+            continue;
+        }
+        if upper {
+            out.extend(ch.to_uppercase());
+            upper = false;
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+/// Custom format facts for the files a client reads. The native detail
+/// endpoint scores one file at a time; the same evidence decides a list.
+async fn custom_format_facts(
+    tx: &Connection,
+    app: &Application,
+    records: &[files::FileResource],
+) -> Result<BTreeMap<i64, (Vec<Value>, i64)>> {
+    let mut out = BTreeMap::new();
+    if records.is_empty() {
+        return Ok(out);
+    }
+    let formats = crate::custom_formats::catalog(tx, app.domain)
+        .await
+        .map_err(|_| unavailable())?;
+    let mut owners: BTreeMap<i64, (Option<i64>, Option<i64>)> = BTreeMap::new();
+    for record in records {
+        let (owner, sql) = match record {
+            files::FileResource::Tv(tv) => (
+                tv.series_id,
+                "SELECT l.quality_profile_id,s.original_language FROM library_settings l JOIN series s ON s.id=l.series_id WHERE l.media_type='tv' AND s.id=?",
+            ),
+            files::FileResource::Movies(movie) => (
+                movie.movie_id,
+                "SELECT l.quality_profile_id,d.original_language FROM library_settings l JOIN movies m ON m.id=l.movie_id JOIN movie_metadata d ON d.id=m.metadata_id WHERE l.media_type='movies' AND m.id=?",
+            ),
+        };
+        if owners.contains_key(&owner) {
+            continue;
+        }
+        let row = tx
+            .query(sql, [owner])
+            .await
+            .map_err(|_| unavailable())?
+            .next()
+            .await
+            .map_err(|_| unavailable())?;
+        let (profile, language) = match row {
+            Some(row) => (
+                row.get::<Option<i64>>(0).map_err(|_| unavailable())?,
+                row.get::<Option<i64>>(1).map_err(|_| unavailable())?,
+            ),
+            None => (None, None),
+        };
+        owners.insert(owner, (profile, language));
+    }
+    for record in records {
+        let (file_id, owner) = match record {
+            files::FileResource::Tv(tv) => (tv.core.id, tv.series_id),
+            files::FileResource::Movies(movie) => (movie.core.id, movie.movie_id),
+        };
+        let (profile, language) = owners.get(&owner).copied().unwrap_or((None, None));
+        let items = match profile {
+            Some(id) => crate::quality_profiles::fetch_policy(tx, app.media(), id)
+                .await
+                .map_err(|_| unavailable())?
+                .map(|policy| policy.format_items)
+                .unwrap_or_default(),
+            None => Vec::new(),
+        };
+        let evidence = crate::custom_formats::existing(tx, app.domain, file_id)
+            .await
+            .map_err(|_| unavailable())?;
+        let score =
+            crate::custom_formats::score(&formats, app.domain, evidence, language, items, false)
+                .await
+                .map_err(|_| unavailable())?;
+        let matched = score
+            .format_ids
+            .iter()
+            .filter_map(|id| formats.iter().find(|format| format.id == *id))
+            .map(|format| json!({"id":format.id,"name":format.definition.name}))
+            .collect::<Vec<_>>();
+        out.insert(file_id, (matched, score.score));
+    }
+    Ok(out)
+}
+
 fn file_output(
     domain: MediaDomain,
     catalog: &[qualities::Definition],
     records: Vec<files::FileResource>,
-    scenes: &BTreeMap<i64, String>,
+    facts: &BTreeMap<i64, (Vec<Value>, i64)>,
     out: &mut Output,
 ) -> Result<()> {
     for record in records {
         let (f, mut row) = match record {
             files::FileResource::Tv(tv) => (
                 tv.core,
-                json!({"seriesId":wire_id(tv.series_id)?,"seasonNumber":tv.season_number}),
+                json!({"seriesId":wire_id(tv.series_id)?,"seasonNumber":tv.season_number,"releaseType":tv.release_type}),
             ),
             files::FileResource::Movies(movie) => (
                 movie.core,
@@ -963,9 +1054,15 @@ fn file_output(
         row["dateAdded"] = json!(instant(f.date_added));
         row["releaseGroup"] = json!(f.release_group);
         row["qualityCutoffNotMet"] = json!(f.quality_cutoff_not_met);
-        if let Some(scene) = scenes.get(&f.id) {
-            row["sceneName"] = json!(scene);
-        }
+        row["sceneName"] = json!(f.scene_name);
+        row["indexerFlags"] = json!(f.indexer_flags.unwrap_or(0));
+        row["mediaInfo"] = match &f.media_info {
+            Some(info) => camel_case(serde_json::to_value(info).map_err(|_| unavailable())?),
+            None => Value::Null,
+        };
+        let (formats, score) = facts.get(&f.id).cloned().unwrap_or_default();
+        row["customFormats"] = Value::Array(formats);
+        row["customFormatScore"] = json!(score);
         if let Some(languages) = f.languages {
             row["languages"] = Value::Array(
                 languages

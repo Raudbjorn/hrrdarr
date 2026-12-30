@@ -335,9 +335,15 @@ async fn mediamanagement_permissions_file_date_and_file_scene_name_contracts() -
         assert!(before.get("sceneName").is_none());
 
         // Single-file sceneName-only edit.
+        // Reasoning: upstream 6d353084 aligns moviefile PUT with Radarr's 202 Accepted status.
         let mut edit = before.clone();
         edit["sceneName"] = json!("Show.S01E01.1080p.WEB-DL-GROUP");
-        let updated = write(client.put(&f10), edit, 200).await;
+        let updated = write(
+            client.put(&f10),
+            edit,
+            if app == "sonarr" { 200 } else { 202 },
+        )
+        .await;
         assert_eq!(updated["sceneName"], "Show.S01E01.1080p.WEB-DL-GROUP");
 
         // Embedded file projections carry sceneName too.
@@ -411,8 +417,24 @@ async fn mediamanagement_permissions_file_date_and_file_scene_name_contracts() -
         )
         .await;
 
-        // Explicit delete intent remains enforced (400 without deleteFiles=true&mode=...).
-        assert_eq!(client.delete(&f10).send().await?.status(), 400);
+        // Reasoning: upstream 6d353084 accepts parameterless V3 file DELETE matching Sonarr/Radarr,
+        // while still refusing deleteFiles=false or invalid mode parameters with 400.
+        assert_eq!(
+            client
+                .delete(format!("{f10}?deleteFiles=false"))
+                .send()
+                .await?
+                .status(),
+            400
+        );
+        assert_eq!(
+            client
+                .delete(format!("{f10}?mode=sideways"))
+                .send()
+                .await?
+                .status(),
+            400
+        );
     }
     Ok(())
 }

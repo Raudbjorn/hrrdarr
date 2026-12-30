@@ -481,7 +481,7 @@ async fn mixed_client(imported: bool) -> MixedClient {
     let (code, tv_defaults) = request(&base, "GET", "/api/v1/tv/config/naming", Value::Null).await;
     assert_eq!(code, 200, "{tv_defaults}");
     assert_eq!(tv_defaults["rename_enabled"], false);
-    assert_eq!(tv_defaults["revision"], 2);
+    assert_eq!(tv_defaults["revision"], 3);
     assert!(tv_defaults["standard_episode_format"].is_string());
     let (code, movie_defaults) =
         request(&base, "GET", "/api/v1/movies/config/naming", Value::Null).await;
@@ -489,7 +489,7 @@ async fn mixed_client(imported: bool) -> MixedClient {
     assert_eq!(movie_defaults["rename_enabled"], false);
     assert_eq!(movie_defaults["revision"], 1);
     assert!(movie_defaults["standard_movie_format"].is_null());
-    let(code,v)=request(&base,"PUT","/api/v1/tv/config/naming",json!({"revision":2,"rename_enabled":false,"replace_illegal_characters":true,"colon_replacement":"smart","custom_colon_replacement":null,"standard_episode_format":"DISABLED-{Series Title} S{season:00}E{episode:00}","daily_episode_format":null,"anime_episode_format":null,"series_folder_format":null,"season_folder_format":null,"specials_folder_format":null,"multi_episode_style":null})).await;
+    let(code,v)=request(&base,"PUT","/api/v1/tv/config/naming",json!({"revision":3,"rename_enabled":false,"replace_illegal_characters":true,"colon_replacement":"smart","custom_colon_replacement":null,"standard_episode_format":"DISABLED-{Series Title} S{season:00}E{episode:00}","daily_episode_format":null,"anime_episode_format":null,"series_folder_format":null,"season_folder_format":null,"specials_folder_format":null,"multi_episode_style":null})).await;
     assert_eq!(code, 200, "{v}");
     let(code,v)=request(&base,"PUT","/api/v1/movies/config/naming",json!({"revision":1,"rename_enabled":false,"replace_illegal_characters":true,"colon_replacement":"smart","custom_colon_replacement":null,"standard_movie_format":"DISABLED-{Movie Title}","movie_folder_format":null})).await;
     assert_eq!(code, 200, "{v}");
@@ -524,7 +524,7 @@ async fn mixed_client(imported: bool) -> MixedClient {
             "/api/v1/movies/lookup"
         };
         let input = if media == "tv" {
-            json!({"tvdb_id":101,"path":root,"settings":{"quality_profile_id":profile,"series_type":"standard","use_scene_numbering":false,"monitored":true}})
+            json!({"tvdb_id":101,"path":root,"settings":{"quality_profile_id":profile,"series_type":"standard","use_scene_numbering":false,"season_folder":false,"monitored":true}})
         } else {
             json!({"tmdb_id":201,"path":root,"settings":{"quality_profile_id":profile,"minimum_availability":"released","monitored":true}})
         };
@@ -574,10 +574,80 @@ async fn mixed_client(imported: bool) -> MixedClient {
     }
 }
 
+/// #648: with the shipped defaults a real Add→RSS→grab→import creates the season folder
+/// and places the episode inside it, without a separate rename.
+async fn default_import_places_episodes_in_the_season_folder_http() {
+    let MixedClient {
+        scratch: _scratch,
+        db,
+        state,
+        _upstream,
+        metadata,
+        client,
+        base,
+        _api,
+        indexer,
+        download,
+        roots,
+        sources,
+    } = mixed_client(false).await;
+    let c = db.connect().await.unwrap();
+    // The mechanism fixtures disable season folders and null the format; this scenario
+    // restores the shipped defaults.
+    c.execute_batch(
+        "UPDATE library_settings SET season_folder=1 WHERE series_id=1;\
+         UPDATE naming_settings SET season_folder_format='Season {season}',specials_folder_format='Specials',revision=revision+1 WHERE domain='tv';",
+    )
+    .await
+    .unwrap();
+    let runtime = commands::start_with_metadata(db.clone(), client, metadata)
+        .await
+        .unwrap();
+    let command = enqueue(&base, target(&indexer, &download, "tv")).await;
+    wait_status(
+        &base,
+        &format!("/api/v1/rss/commands/{}", command["id"].as_str().unwrap()),
+        "succeeded",
+    )
+    .await;
+    let (_, v) = request(
+        &base,
+        "GET",
+        &format!(
+            "/api/v1/rss/candidates?command_id={}",
+            command["id"].as_str().unwrap()
+        ),
+        Value::Null,
+    )
+    .await;
+    let receipt = v["items"][0]["id"].clone();
+    state.completed.store(1, Ordering::SeqCst);
+    let (code, v) = request(
+        &base,
+        "POST",
+        "/api/v1/download-processing",
+        json!({"provider_id":download["id"],"provider_revision":download["revision"],"media_type":"tv","receipt_ids":[receipt]}),
+    )
+    .await;
+    assert_eq!(code, 202, "{v}");
+    let path = format!("/api/v1/download-processing/{}", receipt.as_str().unwrap());
+    let row = wait_status(&base, &path, "imported").await;
+    assert_eq!(row["import_phase"], "complete", "{row}");
+    let name = "Harbor.S01E01.1080p.WEB-DL.mkv";
+    assert!(roots[0].join("Season 1").is_dir());
+    assert_eq!(
+        std::fs::read(roots[0].join("Season 1").join(name)).unwrap(),
+        std::fs::read(sources[0].join(name)).unwrap(),
+    );
+    assert!(!roots[0].join(name).exists());
+    runtime.shutdown().await;
+}
+
 #[tokio::test]
 async fn real_add_rss_owned_completed_downloads_import_both_domains_once() {
     // Keep the new end-to-end scenarios in this same serial lease owner, first so
     // fixture failures are reported before the longer established recovery matrix.
+    default_import_places_episodes_in_the_season_folder_http().await;
     fallback_import_uses_winning_client_http().await;
     cdh_master_and_receipt_revision_http().await;
     search_revision_import_preserves_durable_origin_http().await;
@@ -1323,7 +1393,7 @@ async fn same_basename_http() {
             "/api/v1/movies/lookup"
         };
         let add = if i == 0 {
-            json!({"tvdb_id":101,"path":root,"settings":{"quality_profile_id":1,"series_type":"standard","use_scene_numbering":false,"monitored":true}})
+            json!({"tvdb_id":101,"path":root,"settings":{"quality_profile_id":1,"series_type":"standard","use_scene_numbering":false,"season_folder":false,"monitored":true}})
         } else {
             json!({"tmdb_id":201,"path":root,"settings":{"quality_profile_id":2,"minimum_availability":"released","monitored":true}})
         };
@@ -1628,7 +1698,7 @@ async fn naming_ctx(movie: bool, tv_series_type: &str, tv_release_stem: Option<&
     let input = if movie {
         json!({"tmdb_id":201,"path":root,"settings":{"quality_profile_id":1,"minimum_availability":"released","monitored":true}})
     } else {
-        json!({"tvdb_id":101,"path":root,"settings":{"quality_profile_id":1,"series_type":tv_series_type,"use_scene_numbering":false,"monitored":true}})
+        json!({"tvdb_id":101,"path":root,"settings":{"quality_profile_id":1,"series_type":tv_series_type,"use_scene_numbering":false,"season_folder":false,"monitored":true}})
     };
     let (code, v) = request(&base, "POST", route, input).await;
     assert_eq!(code, 201, "{v}");
@@ -2501,7 +2571,7 @@ async fn naming_renders_tv_destination_http() {
     install_naming_formats(&ctx).await;
     put_tv_naming(
         &ctx.base,
-        2,
+        3,
         true,
         Some("{Series Title} - S{season:00}E{episode:00} - {Episode Title} [{Quality Title}] {[Custom Formats]}"),
         Some("DAILY-{Series Title}-S{season:00}E{episode:00}"),
@@ -2592,7 +2662,7 @@ async fn client_imports_name_what_the_file_contains() {
             )
             .await;
         } else {
-            put_tv_naming(&ctx.base, 2, true, Some(format), None, None).await;
+            put_tv_naming(&ctx.base, 3, true, Some(format), None, None).await;
         }
         let receipt = naming_grab_and_complete(&ctx).await;
         let (code, v) = naming_process(&ctx, &receipt).await;
@@ -2741,7 +2811,7 @@ async fn naming_null_format_falls_back_to_basename_not_another_column_http() {
     let ctx = naming_ctx(false, "standard", None).await;
     put_tv_naming(
         &ctx.base,
-        2,
+        3,
         true,
         None,
         Some("DAILY-{Series Title}-S{season:00}E{episode:00}"),
@@ -2806,7 +2876,7 @@ async fn naming_rendered_collision_uses_same_path_replacement_http() {
     assert_eq!(code, 200, "{v}");
     put_tv_naming(
         &ctx.base,
-        2,
+        3,
         true,
         Some("Collide S{season:00}E{episode:00}"),
         None,
@@ -2942,7 +3012,7 @@ async fn naming_resume_uses_captured_destination_not_reconfigured_one_http() {
     install_naming_formats(&ctx).await;
     put_tv_naming(
         &ctx.base,
-        2,
+        3,
         true,
         Some("CONFIG-A-{Series Title}-S{season:00}E{episode:00}-{Custom Formats}"),
         None,
@@ -3003,7 +3073,7 @@ async fn naming_resume_uses_captured_destination_not_reconfigured_one_http() {
     );
     put_tv_naming(
         &ctx.base,
-        3,
+        4,
         true,
         Some("CONFIG-B-{Series Title}-S{season:00}E{episode:00}"),
         None,
@@ -3060,7 +3130,7 @@ async fn naming_hostile_episode_title_renders_safely_http() {
     let ctx = naming_ctx(false, "standard", None).await;
     put_tv_naming(
         &ctx.base,
-        2,
+        3,
         true,
         Some("{Episode Title} S{season:00}E{episode:00}"),
         None,
@@ -3121,7 +3191,7 @@ async fn daily_series_completed_download_imports_and_renders_http() {
     let ctx = naming_ctx(false, "daily", Some("Harbor.2020.01.01.1080p.WEB-DL")).await;
     put_tv_naming(
         &ctx.base,
-        2,
+        3,
         true,
         None,
         Some("{Series Title} - {Air-Date} [{Quality Title}]"),
@@ -3188,7 +3258,7 @@ async fn anime_series_completed_download_imports_and_renders_http() {
     let ctx = naming_ctx(false, "anime", Some("Harbor - 001 1080p WEB-DL")).await;
     put_tv_naming(
         &ctx.base,
-        2,
+        3,
         true,
         None,
         None,
@@ -3295,7 +3365,7 @@ async fn cross_type_numbering_completed_downloads_preserve_sources_http() {
         ("daily", "Harbor - 001 1080p WEB-DL"),
     ] {
         let ctx = naming_ctx(false, kind, Some(stem)).await;
-        put_tv_naming(&ctx.base, 2, false, None, None, None).await;
+        put_tv_naming(&ctx.base, 3, false, None, None, None).await;
         if kind == "anime" {
             let c = ctx.db.connect().await.unwrap();
             // The same-date special is deliberately unmonitored and lacks runtime/date-UTC;
@@ -3449,7 +3519,7 @@ async fn score_loss_after_rename_preserves_the_linked_file() {
         } else {
             put_tv_naming(
                 &ctx.base,
-                2,
+                3,
                 true,
                 Some("S{season:00}E{episode:00} renamed"),
                 None,
@@ -3513,7 +3583,7 @@ async fn search_revision_import_preserves_durable_origin_http() {
         } else {
             put_tv_naming(
                 &ctx.base,
-                2,
+                3,
                 true,
                 Some("{Series Title} S{season:00}E{episode:00} [{Quality Full}]"),
                 None,

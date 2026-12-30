@@ -252,6 +252,28 @@ pub(super) fn directory(path: &Path) -> Result<File> {
 }
 /// Create a title's missing folder below its configured root folder. The root itself is never
 /// created: an absent root, or an empty one whose library has files, is probably unmounted.
+/// The reference creates the season folder during import. Only a single season component
+/// directly below the series root is created here; deeper destinations keep the existing
+/// missing-destination refusal instead of inventing a directory tree. The series root
+/// itself must already exist (ownership verified it); an existing entry of another kind
+/// fails the later destination-parent verification.
+pub(super) fn create_season_folder(root: &str, destination: &str) -> Result<()> {
+    let parent = parts(destination)?.0;
+    if parent == Path::new(root) {
+        return Ok(());
+    }
+    let below = parent.strip_prefix(root).map_err(|_| invalid())?;
+    let mut components = below.components();
+    let (Some(Component::Normal(name)), None) = (components.next(), components.next()) else {
+        return Ok(());
+    };
+    let dir = directory(Path::new(root)).map_err(|e| e.at(PathRole::Root))?;
+    match fs::mkdirat(&dir, name, Permissions::from_bits_truncate(0o777)) {
+        Ok(()) => sync(&dir).map_err(|e| e.at(PathRole::Root)),
+        Err(rustix::io::Errno::EXIST) => Ok(()),
+        Err(e) => Err(io(e).at(PathRole::Root)),
+    }
+}
 pub(super) fn create_title_folder(library: &LibraryRoot, title: &str) -> Result<()> {
     match directory(Path::new(title)) {
         Err(e) if matches!(e.path_kind, Some(PathKind::Missing)) => {}

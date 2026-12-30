@@ -275,6 +275,7 @@ pub(crate) async fn prepare_owned(db: Arc<Database>, input: OwnedImport) -> Resu
         if let Some(library) = &library {
             fs::create_title_folder(library, &root)?;
         }
+        fs::create_season_folder(&root, &destination)?;
         let mode = fs::usable_mode(mode, &source, &destination, &op);
         let plan = Plan::preview_replacement(
             own.0,

@@ -1270,11 +1270,12 @@ mod tests {
     #[tokio::test]
     async fn tv_put_round_trips_bumps_revision_and_rejects_stale_revision() {
         let (_sandbox, ctx) = open().await;
-        let updated = put_tv(State(ctx.clone()), Ok(Json(tv_update(2))))
+        // Reasoning: 0257_season_folder_defaults advances initial TV naming revision from 2 to 3.
+        let updated = put_tv(State(ctx.clone()), Ok(Json(tv_update(3))))
             .await
             .unwrap()
             .0;
-        assert_eq!(updated.revision, 3);
+        assert_eq!(updated.revision, 4);
         assert!(updated.rename_enabled);
         assert_eq!(
             updated.standard_episode_format.as_deref(),
@@ -1282,8 +1283,8 @@ mod tests {
             Some("{Series Title} S{season:00}E{episode:00}")
         );
         let fetched = get_tv(State(ctx.clone())).await.unwrap().0;
-        assert_eq!(fetched.revision, 3);
-        let stale = put_tv(State(ctx), Ok(Json(tv_update(2))))
+        assert_eq!(fetched.revision, 4);
+        let stale = put_tv(State(ctx), Ok(Json(tv_update(3))))
             .await
             .unwrap_err();
         assert_eq!(stale.status, StatusCode::CONFLICT);
@@ -1308,7 +1309,7 @@ mod tests {
     #[tokio::test]
     async fn examples_can_preview_a_different_colon_mode_than_the_stored_custom_one() {
         let (_sandbox, ctx) = open().await;
-        let mut custom = tv_update(2);
+        let mut custom = tv_update(3);
         custom.colon_replacement = ColonReplacement::Custom;
         custom.custom_colon_replacement = Some("~".into());
         let _ = put_tv(State(ctx.clone()), Ok(Json(custom))).await.unwrap();
@@ -1335,7 +1336,7 @@ mod tests {
     #[tokio::test]
     async fn multi_examples_distinguish_saved_policy_from_cleared_draft_without_writes() {
         let (_sandbox, ctx) = open().await;
-        let mut settings = tv_update(2);
+        let mut settings = tv_update(3);
         settings.rename_enabled = true;
         settings.multi_episode_style = Some(5);
         settings.standard_episode_format = Some("S{season:00}E{episode:00}".into());
@@ -1409,7 +1410,7 @@ mod tests {
             );
         }
         let after = get_tv(State(ctx)).await.unwrap().0;
-        assert_eq!(after.revision, 3);
+        assert_eq!(after.revision, 4);
         assert_eq!(after.multi_episode_style, Some(5));
     }
     #[test]
@@ -1457,7 +1458,8 @@ mod tests {
         assert!(!tv.rename_enabled);
         assert!(tv.replace_illegal_characters);
         assert_eq!(tv.colon_replacement, ColonReplacement::Smart);
-        assert_eq!(tv.revision, 2);
+        // Reasoning: 0257_season_folder_defaults advances initial TV naming revision from 2 to 3.
+        assert_eq!(tv.revision, 3);
         assert!(tv.standard_episode_format.is_some());
         assert_eq!(tv.multi_episode_style, Some(5));
         let movies = to_movie_resource(fetch(&conn, "movies").await.unwrap()).unwrap();

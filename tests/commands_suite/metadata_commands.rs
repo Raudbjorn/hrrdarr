@@ -1376,7 +1376,7 @@ async fn tv_language_folder_preview_uses_draft_title_and_rejects_stale_results()
     assert_eq!(status, 200);
     assert_eq!(
         preview,
-        json!({"series_id":1,"revision":1,"naming_revision":3,
+        json!({"series_id":1,"revision":1,"naming_revision":4,
         "language":"fr","title":"Été:0/Nord?","folder":"TV - Été+0-Nord"})
     );
     let (_, saved) = request(&base, "GET", &series, Value::Null).await;

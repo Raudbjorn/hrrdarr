@@ -1997,7 +1997,7 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
         let previous_readiness;
         let previous_rqbit;
         let undo = match name.as_str() {
-            // 0258 relaxes rqbit_scope_insert/update; restore 0107's trigger definitions verbatim.
+            // 0259 relaxes rqbit_scope_insert/update; restore 0107's trigger definitions verbatim.
             "rqbit_scope_options" => {
                 let rqbit_src = include_str!("../../migrations/0107_rqbit.sql");
                 let start = rqbit_src
@@ -2009,7 +2009,7 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
                 );
                 previous_rqbit.as_str()
             }
-            // 0257 adds new tables, columns, widens four triggers and expands v3 batch families
+            // 0258 adds new tables, columns, widens four triggers and expands v3 batch families
             // beyond 0255's blocklist family.
             "readiness_schema" => {
                 let scan_src = include_str!("../../migrations/0054_downloaded_scan.sql");
@@ -2072,6 +2072,8 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
                 ALTER TABLE rescan_commands DROP COLUMN files_unmatched;",
             // naming_defaults only fills in empty settings, which the preceding schema accepts.
             "naming_defaults" => "SELECT 1;",
+            // season_folder_defaults likewise only fills in empty settings.
+            "season_folder_defaults" => "SELECT 1;",
             // 0254 owns only this column.
             "wanted_held" => "ALTER TABLE wanted_search_receipts DROP COLUMN skipped_held;",
             // 0255 replaces the member table to widen its family check.

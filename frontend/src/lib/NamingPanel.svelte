@@ -154,7 +154,7 @@
 
 <section aria-labelledby="naming-heading" class="naming-panel">
   <div class="heading">
-    <div><h1 id="naming-heading">Naming</h1><p>Configure destination filename and folder templates for TV and movies. Filename formats are used by the automated import path when renaming is enabled; season and specials folders apply to Rename. Automatic imports place episodes directly in the series folder.</p></div>
+    <div><h1 id="naming-heading">Naming</h1><p>Configure destination filename and folder templates for TV and movies. Filename formats are used by the automated import path when renaming is enabled. Automatic imports place episodes in the season or specials folder when the series uses season folders and a folder format is set, and Rename applies the same folders; otherwise episodes stay in the series folder.</p></div>
     <nav aria-label="Naming domain"><button aria-pressed={domain === 'tv'} disabled={busy || loading} onclick={() => changeDomain('tv')}>TV</button><button aria-pressed={domain === 'movies'} disabled={busy || loading} onclick={() => changeDomain('movies')}>Movies</button></nav>
   </div>
   {#if error}<p class="error" role="alert">{error}</p>{/if}

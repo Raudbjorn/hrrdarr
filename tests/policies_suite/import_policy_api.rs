@@ -390,7 +390,7 @@ fn per_006_no_sql_like_queries_against_json_columns_in_production_src() {
     let mut json_cols = BTreeSet::new();
     for schema_rel in [
         "docs/architecture/schema.snapshot.sql",
-        "migrations/0257_readiness_schema.sql",
+        "migrations/0258_readiness_schema.sql",
     ] {
         let sql = std::fs::read_to_string(manifest.join(schema_rel)).unwrap();
         // Extract every `*_json` identifier and every column validated by `json_valid(<col>)`.

@@ -966,6 +966,7 @@ pub(crate) async fn prepare_scan(
         if let Some(library) = &library {
             super::fs::create_title_folder(library, &root)?;
         }
+        super::fs::create_season_folder(&root, &destination)?;
         // A move that someone asked for stays a move. What the scan chose itself can become a copy.
         let mode = if adaptable {
             super::fs::usable_mode(mode, &source, &destination, &op)

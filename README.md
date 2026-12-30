@@ -19,7 +19,7 @@ verification evidence and boundaries.
 - Separate TV (series, season, episode, episode file) and movie (movie, metadata,
   movie file, collection, credits) schemas with typed media targets, so a movie and an
   episode with the same numeric ID never collide. Ordered, checksummed migrations
-  (210 SQL files under `migrations/`) are registered in `MIGRATIONS` in
+  (211 SQL files under `migrations/`) are registered in `MIGRATIONS` in
   [src/db/migrations.rs](src/db/migrations.rs).
 - Sonarr and Radarr snapshot importers (separate readers, namespaced source IDs,
   dry-run reconciliation, idempotent replay, including provider configs, movie credits

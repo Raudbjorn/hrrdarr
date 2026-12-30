@@ -814,11 +814,15 @@ pub(super) const MIGRATIONS: &[(&str, &str)] = &[
         include_str!("../../migrations/0256_custom_format_conditions.sql"),
     ),
     (
+        "season_folder_defaults",
+        include_str!("../../migrations/0257_season_folder_defaults.sql"),
+    ),
+    (
         "readiness_schema",
-        include_str!("../../migrations/0257_readiness_schema.sql"),
+        include_str!("../../migrations/0258_readiness_schema.sql"),
     ),
     (
         "rqbit_scope_options",
-        include_str!("../../migrations/0258_rqbit_scope_options.sql"),
+        include_str!("../../migrations/0259_rqbit_scope_options.sql"),
     ),
 ];

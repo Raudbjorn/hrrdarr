@@ -1,29 +1,23 @@
-//! Only metadata goes to the native transactional writer (plus `scene_name` in the same
-//! transaction). File selection always uses the application domain and never a client-supplied path.
+//! Only metadata goes to the native transactional writer. File selection always uses the
+//! application domain and never a client-supplied path.
 use super::*;
 
-struct ParsedPatch {
-    native: Value,
-    scene_name: Option<Option<String>>,
-}
-
-fn parse_scene_name(value: Value) -> Result<Option<String>> {
+fn parse_scene_name(value: Value) -> Result<Value> {
     match value {
-        Value::Null => Ok(None),
-        Value::String(s) if s.is_empty() => Ok(None),
+        Value::Null => Ok(Value::Null),
+        Value::String(s) if s.is_empty() => Ok(Value::Null),
         Value::String(s) if s.len() <= 4096 && !s.contains('\0') && !s.trim().is_empty() => {
-            Ok(Some(s))
+            Ok(Value::String(s))
         }
         _ => Err(invalid()),
     }
 }
 
-fn patch(app: &Application, mut fields: Fields, current: Option<&Value>) -> Result<ParsedPatch> {
+fn patch(app: &Application, mut fields: Fields, current: Option<&Value>) -> Result<Value> {
     let mut update = json!({});
-    let scene_name = match fields.remove("sceneName") {
-        None => None,
-        Some(raw) => Some(parse_scene_name(raw)?),
-    };
+    if let Some(raw) = fields.remove("sceneName") {
+        update["scene_name"] = parse_scene_name(raw)?;
+    }
     if let Some(group) = fields.remove("releaseGroup") {
         update["release_group"] = group;
     }
@@ -58,6 +52,17 @@ fn patch(app: &Application, mut fields: Fields, current: Option<&Value>) -> Resu
             json!({"quality_id":id,"revision":revision})
         };
     }
+    if let Some(flags) = fields.remove("indexerFlags") {
+        update["indexer_flags"] = flags;
+    }
+    if app.is_tv()
+        && let Some(release) = fields.remove("releaseType")
+    {
+        update["release_type"] = release;
+    }
+    // Derived facts are recomputed on every read. They are not editable and not stored.
+    fields.remove("customFormats");
+    fields.remove("customFormatScore");
     // Permit the exact immutable projection from GET, refuse changed or
     // unknown fields instead of acknowledging an unsupported rename.
     if fields
@@ -66,74 +71,10 @@ fn patch(app: &Application, mut fields: Fields, current: Option<&Value>) -> Resu
     {
         return Err(invalid());
     }
-    Ok(ParsedPatch {
-        native: update,
-        scene_name,
-    })
+    Ok(update)
 }
 
-async fn write_scene_names(
-    tx: &Connection,
-    app: &Application,
-    updates: &[(i64, Option<String>)],
-) -> Result<()> {
-    if updates.is_empty() {
-        return Ok(());
-    }
-    let target = if app.is_tv() {
-        "episode_file_id"
-    } else {
-        "movie_file_id"
-    };
-    for (id, scene) in updates {
-        tx.execute(
-            &format!(
-                "INSERT INTO file_metadata(media_type,{target}) VALUES(?,?) ON CONFLICT({target}) DO NOTHING"
-            ),
-            libsql::params![app.media(), *id],
-        )
-        .await?;
-        tx.execute(
-            &format!("UPDATE file_metadata SET scene_name=? WHERE {target}=? AND media_type=?"),
-            libsql::params![scene.as_deref(), *id, app.media()],
-        )
-        .await?;
-    }
-    Ok(())
-}
-
-async fn apply_batch(
-    tx: libsql::Transaction,
-    app: &Application,
-    changes: Vec<(i64, ParsedPatch)>,
-) -> Result<()> {
-    let mut native_changes = Vec::new();
-    let mut scene_changes = Vec::new();
-    for (id, item) in changes {
-        let has_native = item.native.as_object().is_some_and(|o| !o.is_empty());
-        if let Some(scene) = item.scene_name {
-            scene_changes.push((id, scene));
-        }
-        if has_native {
-            native_changes.push((id, item.native));
-        } else if scene_changes.last().map(|(s_id, _)| *s_id) != Some(id) {
-            // Preserve native empty-patch rejection when a row supplies neither native nor sceneName edits.
-            native_changes.push((id, item.native));
-        }
-    }
-    write_scene_names(&tx, app, &scene_changes).await?;
-    if native_changes.is_empty() {
-        tx.commit().await?;
-        return Ok(());
-    }
-    let domain = files::domain(app.media()).map_err(|_| unavailable())?;
-    files::persist_in(tx, domain, native_changes)
-        .await
-        .map_err(Failure::native)?;
-    Ok(())
-}
-
-async fn resources(app: &Application, rows: Vec<Fields>) -> Result<()> {
+async fn resources(app: &Application, rows: Vec<Fields>) -> Result<Vec<i64>> {
     if rows.is_empty() || rows.len() > MAX_SELECTORS {
         return Err(invalid());
     }
@@ -150,13 +91,17 @@ async fn resources(app: &Application, rows: Vec<Fields>) -> Result<()> {
     let tx = c
         .transaction_with_behavior(libsql::TransactionBehavior::Immediate)
         .await?;
-    let records = file_records(&tx, app, select("f.id", ids.clone())).await?;
+    let records = file_records(&tx, app, select("f.id", ids.clone()), false).await?;
     let mut changes = Vec::with_capacity(rows.len());
-    for (id, row) in ids.into_iter().zip(rows) {
+    for (id, row) in ids.clone().into_iter().zip(rows) {
         let current = records.iter().find(|f| f["id"] == id).ok_or_else(missing)?;
         changes.push((id, patch(app, row, Some(current))?));
     }
-    apply_batch(tx, app, changes).await
+    let domain = files::domain(app.media()).map_err(|_| unavailable())?;
+    files::persist_in(tx, domain, changes)
+        .await
+        .map_err(Failure::native)?;
+    Ok(ids)
 }
 
 pub(super) async fn one(
@@ -164,7 +109,7 @@ pub(super) async fn one(
     Path(raw): Path<String>,
     query: RawQuery,
     input: Body,
-) -> Result {
+) -> Result<axum::response::Response> {
     Selectors::new(query)?.finish()?;
     let id = positive(&raw)?;
     let mut row = body(input)?;
@@ -175,7 +120,19 @@ pub(super) async fn one(
         return Err(invalid());
     }
     resources(&app, vec![row]).await?;
-    file(State(app), Some(Path(raw)), RawQuery(None)).await
+    let tv = app.is_tv();
+    let Json(body) = file(State(app), Some(Path(raw)), RawQuery(None)).await?;
+    if tv {
+        return Ok(axum::response::IntoResponse::into_response(Json(body)));
+    }
+    // The movie reference answers an accepted update with 202.
+    Ok(axum::response::Response::builder()
+        .status(StatusCode::ACCEPTED)
+        .header(axum::http::header::CONTENT_TYPE, "application/json")
+        .body(axum::body::Body::from(
+            serde_json::to_vec(&body).map_err(|_| unavailable())?,
+        ))
+        .map_err(|_| unavailable())?)
 }
 
 pub(super) async fn bulk(
@@ -185,8 +142,9 @@ pub(super) async fn bulk(
 ) -> Result {
     Selectors::new(query)?.finish()?;
     let Json(rows) = input.map_err(Failure::json)?;
-    resources(&app, rows).await?;
-    Ok(Json(Value::Null))
+    let ids = resources(&app, rows).await?;
+    // The reference answers a bulk edit with the files it changed.
+    super::file_rows(&app, ids).await
 }
 
 pub(super) async fn editor(State(app): State<Application>, query: RawQuery, input: Body) -> Result {
@@ -201,30 +159,14 @@ pub(super) async fn editor(State(app): State<Application>, query: RawQuery, inpu
     if ids.is_empty() || ids.iter().collect::<BTreeSet<_>>().len() != ids.len() {
         return Err(invalid());
     }
-    let parsed = patch(&app, fields, None)?;
-    if parsed.native.as_object().is_none_or(|o| o.is_empty()) && parsed.scene_name.is_none() {
+    let update = patch(&app, fields, None)?;
+    if update.as_object().is_none_or(|o| o.is_empty()) {
         return Err(invalid());
     }
-    let c = app.db.connect().await?;
-    let tx = c
-        .transaction_with_behavior(libsql::TransactionBehavior::Immediate)
-        .await?;
-    let records = file_records(&tx, &app, select("f.id", ids.clone())).await?;
-    if records.len() != ids.len() {
-        return Err(missing());
-    }
-    let changes = ids
-        .into_iter()
-        .map(|id| {
-            (
-                id,
-                ParsedPatch {
-                    native: parsed.native.clone(),
-                    scene_name: parsed.scene_name.clone(),
-                },
-            )
-        })
-        .collect();
-    apply_batch(tx, &app, changes).await?;
+    let domain = files::domain(app.media()).map_err(|_| unavailable())?;
+    let changes = ids.into_iter().map(|id| (id, update.clone())).collect();
+    files::persist(&app.db, domain, changes)
+        .await
+        .map_err(Failure::native)?;
     Ok(Json(Value::Null))
 }
