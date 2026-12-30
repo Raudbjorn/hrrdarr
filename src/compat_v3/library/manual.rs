@@ -12,9 +12,9 @@ pub(super) async fn list(State(app): State<Application>, raw: RawQuery) -> Resul
     let mut q = Selectors::new(raw)?;
     let folder = q.single("folder")?;
     let download = q.single("downloadId")?;
-    q.single("seriesId")?;
-    q.single("seasonNumber")?;
-    q.single("movieId")?;
+    let series_id = one_id(q.single("seriesId")?)?;
+    let season = one_id(q.single("seasonNumber")?)?;
+    let movie_id = one_id(q.single("movieId")?)?;
     let filter = match q.single("filterExistingFiles")?.as_deref() {
         None => true,
         Some(value) if value.eq_ignore_ascii_case("true") => true,
@@ -24,7 +24,15 @@ pub(super) async fn list(State(app): State<Application>, raw: RawQuery) -> Resul
     q.finish()?;
     let Some(folder) = folder else {
         if download.is_some() {
-            return preview(&app, BTreeSet::new(), filter, None, BTreeMap::new()).await;
+            return preview(
+                &app,
+                BTreeSet::new(),
+                filter,
+                None,
+                BTreeMap::new(),
+                Narrow::default(),
+            )
+            .await;
         }
         return Err(invalid());
     };
@@ -34,6 +42,11 @@ pub(super) async fn list(State(app): State<Application>, raw: RawQuery) -> Resul
         filter,
         None,
         BTreeMap::new(),
+        Narrow {
+            series_id,
+            season,
+            movie_id,
+        },
     )
     .await
 }
@@ -91,7 +104,15 @@ pub(super) async fn reprocess(
             return Err(invalid());
         }
     }
-    preview(&app, folders, false, Some(requested), corrections).await
+    preview(
+        &app,
+        folders,
+        false,
+        Some(requested),
+        corrections,
+        Narrow::default(),
+    )
+    .await
 }
 
 /// Copy or move files the client already matched. A folder scan remains the path with no target.
@@ -182,6 +203,20 @@ pub(super) async fn import_files(app: &Application, files: &[Value], copy: bool)
     Ok(files.len())
 }
 
+#[derive(Default)]
+struct Narrow {
+    series_id: Option<i64>,
+    season: Option<i64>,
+    movie_id: Option<i64>,
+}
+
+fn one_id(value: Option<String>) -> Result<Option<i64>> {
+    Ok(match value {
+        None => None,
+        Some(raw) => Some(i64::from(positive(&raw)?)),
+    })
+}
+
 fn refuse_target(property: &str) -> Failure {
     Failure::because(
         StatusCode::BAD_REQUEST,
@@ -206,6 +241,7 @@ async fn preview(
     filter: bool,
     requested: Option<BTreeMap<String, Option<i64>>>,
     corrections: BTreeMap<String, Fields>,
+    narrow: Narrow,
 ) -> Result {
     if !app.db.permits_local_imports() {
         return Err(unavailable());
@@ -328,6 +364,29 @@ async fn preview(
                 for (key, value) in fix {
                     row[key] = value.clone();
                 }
+                let supplied = if app.is_tv() {
+                    row["episodes"]
+                        .as_array()
+                        .is_some_and(|episodes| !episodes.is_empty())
+                        || row.get("seriesId").is_some()
+                } else {
+                    !row["movie"].is_null() || row.get("movieId").is_some()
+                };
+                if supplied && linked.is_empty() {
+                    row["rejections"] = json!([]);
+                }
+            }
+            if narrow
+                .series_id
+                .is_some_and(|id| row["series"]["id"].as_i64() != Some(id))
+                || narrow
+                    .season
+                    .is_some_and(|season| row["seasonNumber"].as_i64() != Some(season))
+                || narrow
+                    .movie_id
+                    .is_some_and(|id| row["movie"]["id"].as_i64() != Some(id))
+            {
+                continue;
             }
             out.push_bounded(row, MAX_CANDIDATES)?;
         }

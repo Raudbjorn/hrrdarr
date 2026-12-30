@@ -46,6 +46,30 @@ async fn manual_preview_reprocesses_only_the_selected_paths_without_transferring
         assert_eq!(candidates[0][kind]["id"], 1);
         assert_eq!(candidates[0]["size"], 9);
         assert_eq!(candidates[1]["rejections"][0]["type"], "permanent");
+        let mut missed = listing.clone();
+        missed.query_pairs_mut().append_pair(
+            if kind == "movie" {
+                "movieId"
+            } else {
+                "seriesId"
+            },
+            "99",
+        );
+        assert_eq!(
+            response(&http, missed.as_str(), 200)
+                .await
+                .as_array()
+                .unwrap()
+                .len(),
+            0
+        );
+        let chosen = if kind == "movie" {
+            json!([{"path":candidates[1]["path"],"movie":{"id":1}}])
+        } else {
+            json!([{"path":candidates[1]["path"],"episodes":[{"id":2}]}])
+        };
+        let accepted = write(http.post(endpoint), chosen, 200).await;
+        assert_eq!(accepted[0]["rejections"], json!([]));
         // A snapshot ID cannot silently select a second file, and a preview
         // cannot be promoted into an import by adding an execution option.
         write(
