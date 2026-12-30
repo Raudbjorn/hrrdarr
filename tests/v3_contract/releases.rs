@@ -18,6 +18,64 @@ fn strip_age(mut offers: Vec<Value>) -> Vec<Value> {
 }
 
 #[tokio::test]
+async fn release_profile_indexers_and_defaults() {
+    let scratch =
+        Scratch(std::env::temp_dir().join(format!("hrrdarr-profiles-{}", uuid::Uuid::new_v4())));
+    std::fs::create_dir(&scratch.0).unwrap();
+    let db = Arc::new(Database::open_local(scratch.0.join("db")).await.unwrap());
+    let (base, server, client) = app(db.clone()).await;
+    let (first, _) = providers(&base, "http://127.0.0.1:10001").await;
+    let (second, _) = providers(&base, "http://127.0.0.1:10002").await;
+    let (wire, wire_server) = mount(db, client).await;
+    for mount in ["sonarr", "radarr"] {
+        let api = format!("/{mount}/api/v3");
+        let (_, rows) = request(&wire, "GET", &format!("{api}/indexer"), Value::Null).await;
+        let a = rows[0]["id"].as_i64().unwrap();
+        let b = rows[1]["id"].as_i64().unwrap();
+        let path = format!("{api}/releaseprofile");
+        let draft = json!({"required":["WEB"],"indexerId":a});
+        let (code, profile) = request(&wire, "POST", &path, draft).await;
+        assert_eq!(code, 201, "{profile}");
+        assert_eq!(profile["enabled"], false);
+        assert_eq!(profile["tags"], json!([]));
+        assert_eq!(profile["ignored"], json!([]));
+        let detail = format!("{path}/{}", profile["id"]);
+        let draft = json!({"id":profile["id"],"ignored":["CAM"],"indexerId":b});
+        let (code, saved) = request(&wire, "PUT", &detail, draft).await;
+        assert_eq!(code, 202, "{saved}");
+        assert_eq!(saved["required"], json!([]));
+        assert_eq!(saved["indexerId"], b);
+        assert_eq!(request(&wire, "GET", &detail, Value::Null).await.1, saved);
+        if mount == "sonarr" {
+            let native = "/api/v1/tv/release-profiles";
+            let (_, catalog) = request(&base, "GET", native, Value::Null).await;
+            let mut rule = catalog["profiles"][0].clone();
+            let bound = rule["indexers"][0]["id"].clone();
+            rule.as_object_mut().unwrap().remove("id");
+            rule.as_object_mut().unwrap().remove("media_type");
+            rule["indexers"] = json!([
+                {"kind":"provider","id":first["id"]},
+                {"kind":"provider","id":second["id"]}
+            ]);
+            let update = json!({"revision":catalog["revision"],"profile":rule});
+            let (code, updated) =
+                request(&base, "PUT", &format!("{native}/{}", profile["id"]), update).await;
+            assert_eq!(code, 200, "{updated}");
+            let expected = if updated["profiles"][0]["indexers"][0]["id"] == bound {
+                b
+            } else {
+                a
+            };
+            let (code, list) = request(&wire, "GET", &path, Value::Null).await;
+            assert_eq!(code, 200, "{list}");
+            assert_eq!(list[0]["indexerId"], expected);
+        }
+    }
+    wire_server.stop().await;
+    server.stop().await;
+}
+
+#[tokio::test]
 async fn season_admission_and_partial_indexer_results() {
     let scratch =
         Scratch(std::env::temp_dir().join(format!("hrrdarr-season-{}", uuid::Uuid::new_v4())));
@@ -837,11 +895,14 @@ async fn rule_edit_changes_only_its_mount_and_lost_grab_survives_reopen() {
                 .all(|o| o["downloadAllowed"] == true)
         );
         let detail = format!("{profiles}/{}", profile["id"]);
-        // A partial or stale edit must not broaden an indexer-specific restriction.
         let mut unbound = profile.clone();
         unbound["indexerId"] = json!(0);
-        assert_eq!(request(&wire, "PUT", &detail, unbound).await.0, 409);
-        assert_eq!(request(&base, "GET", &native, Value::Null).await.1, catalog);
+        assert_eq!(
+            request(&wire, "PUT", &detail, unbound.clone()).await,
+            (202, unbound)
+        );
+        let (_, cleared) = request(&base, "GET", &native, Value::Null).await;
+        assert_eq!(cleared["profiles"][0]["indexers"], json!([]));
         profile["required"] = json!(["NEVER_MATCH_THIS_TITLE"]);
         assert_eq!(
             request(&wire, "PUT", &detail, profile.clone()).await,

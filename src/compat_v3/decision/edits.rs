@@ -188,6 +188,11 @@ enum Terms {
     List(Vec<String>),
     Joined(String),
 }
+impl Default for Terms {
+    fn default() -> Self {
+        Self::List(Vec::new())
+    }
+}
 impl From<Terms> for Vec<String> {
     fn from(terms: Terms) -> Self {
         match terms {
@@ -206,9 +211,13 @@ impl From<Terms> for Vec<String> {
 pub(in crate::v3) struct Release {
     id: Option<i32>,
     name: Option<String>,
+    #[serde(default)]
     enabled: bool,
+    #[serde(default)]
     required: Terms,
+    #[serde(default)]
     ignored: Terms,
+    #[serde(default)]
     tags: Vec<i32>,
     indexer_id: Option<i32>,
     excluded_tags: Option<Vec<i32>>,
@@ -276,11 +285,14 @@ pub(in crate::v3) async fn save_release(
             .iter()
             .find(|p| p.id() == id)
             .ok_or_else(missing)?;
-        // Never turn a restricted or unresolved source profile into an unrestricted rule.
-        let bound = current.definition().indexers;
-        if !bound.is_empty() && bound != value.indexers {
+        if current
+            .definition()
+            .indexers
+            .iter()
+            .any(|r| matches!(r, release::IndexerReference::UnresolvedSource { .. }))
+        {
             return Err(Failure::conflict(
-                "This release profile is limited to other indexers; change its indexers in hrrdarr",
+                "This release profile refers to an unresolved indexer; edit it in hrrdarr",
             ));
         }
     }

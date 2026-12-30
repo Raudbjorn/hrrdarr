@@ -117,15 +117,15 @@ async fn release_output(app: &Application, catalog: release::Catalog, key: Optio
         if key.is_some_and(|target| id != i64::from(target)) {
             continue;
         }
-        match def.indexers.as_slice() {
-            [] => {}
-            [release::IndexerReference::Provider { id }] => {
+        match def.indexers.first() {
+            None => {}
+            Some(release::IndexerReference::Provider { id }) => {
                 positions.push(result.len());
                 references.push(ids::digest(id)?);
             }
             _ => {
                 return Err(Failure::conflict(
-                    "A release profile is limited to several indexers, which V3 cannot show; edit it in hrrdarr",
+                    "A release profile refers to an unresolved indexer; edit it in hrrdarr",
                 ));
             }
         }
