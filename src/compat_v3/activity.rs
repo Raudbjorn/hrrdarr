@@ -6,6 +6,8 @@ mod pending;
 mod receipts;
 mod removals;
 mod schedule;
+mod selection;
+use selection::{Selection, Titles};
 
 pub(super) const WRITES: [(&str, &str); 7] = [
     ("DELETE", "/api/v3/blocklist/{id}"),
@@ -443,7 +445,7 @@ fn finalize_int_list(mut values: Vec<i64>) -> Option<Vec<i64>> {
 // Sonarr/Radarr bind `eventType`, `languages` and `quality` as int arrays (repeated query keys
 // or comma-separated lists); scalar since/series/movie endpoints accept only a single `eventType`.
 // Extract them before Args collapses duplicate keys.
-fn take_history_arrays(query: Filters) -> Result<(Filters, HistoryArrays)> {
+fn take_history_arrays(query: Filters, tv: bool, scalar: bool) -> Result<(Filters, HistoryArrays)> {
     let pairs = query.map_err(Failure::query)?.0;
     let mut rest = Vec::new();
     let mut types: Vec<i64> = Vec::new();
@@ -452,6 +454,29 @@ fn take_history_arrays(query: Filters) -> Result<(Filters, HistoryArrays)> {
     let mut raw_event_type_count = 0;
     for (k, v) in pairs {
         match k.as_str() {
+            "eventType" if scalar => {
+                raw_event_type_count += 1;
+                let t = match v.trim().to_ascii_lowercase().as_str() {
+                    name if name.parse::<i32>().is_ok() => {
+                        parse_int_list(name, &mut types)?;
+                        continue;
+                    }
+                    name => match (tv, name) {
+                        (_, "unknown") => 0,
+                        (_, "grabbed") => 1,
+                        (true, "seriesfolderimported") => 2,
+                        (_, "downloadfolderimported") => 3,
+                        (_, "downloadfailed") => 4,
+                        (true, "episodefiledeleted") => 5,
+                        (true, "episodefilerenamed") | (false, "moviefiledeleted") => 6,
+                        (true, "downloadignored") | (false, "moviefolderimported") => 7,
+                        (false, "moviefilerenamed") => 8,
+                        (false, "downloadignored") => 9,
+                        _ => return Err(bad()),
+                    },
+                };
+                types.push(t);
+            }
             "eventType" => raw_event_type_count += parse_int_list(&v, &mut types)?,
             "languages" => {
                 parse_int_list(&v, &mut languages)?;
@@ -611,10 +636,11 @@ fn history_timestamp(record: &Value) -> Option<i64> {
 }
 
 async fn events(State(app): State<Application>, path: MatchedPath, query: Filters) -> Result {
-    let (query, arrays) = take_history_arrays(query)?;
-    let mut args = Args::new(query)?;
-    let embeds = args.embeds(&app)?;
     let action = route(&path).rsplit('/').next().ok_or_else(bad)?;
+    let (query, arrays) = take_history_arrays(query, app.is_tv(), action != "history")?;
+    let owners = if app.is_tv() { "seriesIds" } else { "movieIds" };
+    let mut args = Args::with_lists(query, &[owners])?;
+    let embeds = args.embeds(&app)?;
     if action != "history"
         && (arrays.raw_event_type_count > 1
             || arrays.languages.is_some()
@@ -623,11 +649,13 @@ async fn events(State(app): State<Application>, path: MatchedPath, query: Filter
         return Err(bad());
     }
     let mut page = Page::new(&mut args, action != "history", "date")?;
-    if app.is_tv() {
-        page.sort_or(&["date", "series.sortTitle"], "date");
+    let title = if app.is_tv() {
+        "series.sortTitle"
     } else {
-        page.sort_or(&["date"], "date");
-    }
+        "movieMetadata.sortTitle"
+    };
+    page.sort_or(&["date", title, "title", "quality", "languages"], "date");
+    let mut parents = vec![];
     let download = args.take("downloadId");
     if let Some(id) = &download
         && (action != "history"
@@ -645,7 +673,15 @@ async fn events(State(app): State<Application>, path: MatchedPath, query: Filter
         ..HistoryQuery::default()
     };
     match action {
-        "since" => q.from = Some(args.take("date").ok_or_else(bad)?),
+        "since" => {
+            let mut date = args.take("date").ok_or_else(bad)?;
+            if chrono::NaiveDate::parse_from_str(&date, "%Y-%m-%d").is_ok() {
+                date.push_str("T00:00:00Z");
+            } else if chrono::NaiveDateTime::parse_from_str(&date, "%Y-%m-%dT%H:%M:%S%.f").is_ok() {
+                date.push('Z');
+            }
+            q.from = Some(date);
+        }
         "series" => {
             q.series_id = Some(args.required_id("seriesId")?);
             q.season = args
@@ -654,22 +690,27 @@ async fn events(State(app): State<Application>, path: MatchedPath, query: Filter
                 .transpose()?;
         }
         "movie" => q.movie_id = Some(args.required_id("movieId")?),
-        "history" if download.is_some() => {}
-        "history" if app.is_tv() => {
-            q.episode_id = args.id("episodeId")?;
-            q.series_id = args.id("seriesIds")?;
+        "history" => {
+            if app.is_tv() {
+                q.episode_id = args.id("episodeId")?;
+            }
+            parents = args.numbers(owners, 1)?;
         }
-        "history" => q.movie_id = args.id("movieIds")?,
         _ => return Err(bad()),
     }
     args.finish()?;
     if arrays.languages.is_none() && arrays.qualities.is_none() && page.sort == "date" {
         q.limit = page.wanted() as u16;
         q.offset = page.offset;
-        let data =
-            history::read_page_with_receipts(app.db.clone(), q, arrays.event_types, download)
-                .await
-                .map_err(Failure::native)?;
+        let data = history::read_page_with_receipts(
+            app.db.clone(),
+            q,
+            arrays.event_types,
+            download,
+            parents,
+        )
+        .await
+        .map_err(Failure::native)?;
         let items = render_history_chunk(&app, data.items).await?;
         return page
             .render(&app, Resource::History, data.total, items, embeds)
@@ -678,7 +719,7 @@ async fn events(State(app): State<Application>, path: MatchedPath, query: Filter
 
     // Filtered or series-title-sorted reads evaluate enriched native + snapshot records across
     // bounded pages so language/quality filters and sort order cover every history origin.
-    if page.sort == "series.sortTitle" {
+    if page.sort != "date" {
         q.oldest_first = Some(false);
     }
     const SCAN_CHUNK: u16 = 100;
@@ -693,6 +734,7 @@ async fn events(State(app): State<Application>, path: MatchedPath, query: Filter
             chunk_q,
             arrays.event_types.clone(),
             download.clone(),
+            parents.clone(),
         )
         .await
         .map_err(Failure::native)?;
@@ -718,7 +760,7 @@ async fn events(State(app): State<Application>, path: MatchedPath, query: Filter
             break;
         }
     }
-    if page.sort == "series.sortTitle" {
+    if page.sort == "series.sortTitle" || (app.is_tv() && page.sort == "title") {
         let titles = series_sort_titles(&app, &matched).await?;
         let asc = page.asc;
         matched.sort_by(|(ka, ra), (kb, rb)| {
@@ -745,6 +787,18 @@ async fn events(State(app): State<Application>, path: MatchedPath, query: Filter
                     }
                 })
                 .then_with(|| ka.cmp(kb))
+        });
+    } else if page.sort != "date" {
+        let sort = if page.sort == "title" {
+            title
+        } else {
+            &page.sort
+        };
+        let c = app.db.connect().await?;
+        let titles = Titles::load(&c, sort, matched.iter().map(|(_, r)| r)).await?;
+        matched.sort_by(|(_, a), (_, b)| {
+            let cmp = titles.compare(sort, a, b);
+            if page.asc { cmp } else { cmp.reverse() }
         });
     }
     let total = matched.len() as i64;
@@ -934,39 +988,67 @@ async fn queue(State(app): State<Application>, path: MatchedPath, query: Filters
     use crate::providers::qbittorrent::{DownloadItem, DownloadStatus as Status};
     let status_only = route(&path).ends_with("/status");
     let details = route(&path).ends_with("/details");
-    let mut args = Args::new(query)?;
+    let owners = if app.is_tv() { "seriesIds" } else { "movieIds" };
+    let mut args = Args::with_lists(
+        query,
+        &[owners, "episodeIds", "status", "languages", "quality"],
+    )?;
     let mut page = Page::new(&mut args, details || status_only, "timeleft")?;
-    page.sort_or(
-        &[
+    let tv_keys = [
+        "episode",
+        "episodes.title",
+        "episode.airDateUtc",
+        "episodes.airDateUtc",
+        "language",
+    ];
+    if let Some(key) = tv_keys
+        .iter()
+        .find(|k| app.is_tv() && k.eq_ignore_ascii_case(&page.sort))
+    {
+        page.sort = (*key).into();
+    } else {
+        page.sort_or(
+            &[
+                "timeleft",
+                "title",
+                "size",
+                "sizeleft",
+                "downloadClient",
+                "protocol",
+                "status",
+                "progress",
+                "added",
+                "indexer",
+                "estimatedCompletionTime",
+                "quality",
+                "languages",
+                if app.is_tv() {
+                    "series.sortTitle"
+                } else {
+                    "movies.sortTitle"
+                },
+                if app.is_tv() { "episode.title" } else { "year" },
+            ],
             "timeleft",
-            "title",
-            "size",
-            "sizeleft",
-            "downloadClient",
-            "protocol",
-            "status",
-            "progress",
-            "added",
-            "indexer",
-            "estimatedCompletionTime",
-        ],
-        "timeleft",
-    );
+        );
+    }
     let mut embeds = Embeds::default();
     let mut include_unknown = details;
-    let mut parent_id = None;
-    let mut episode_id = None;
+    let mut parents = vec![];
+    let mut episodes = vec![];
+    let mut selection = Selection::default();
     let mut status_filter = None;
     let mut protocol_filter = None;
     if !status_only {
         embeds = args.embeds(&app)?;
         if details {
-            parent_id = args.id(if app.is_tv() { "seriesId" } else { "movieId" })?;
+            parents.extend(args.id(if app.is_tv() { "seriesId" } else { "movieId" })?);
             if app.is_tv() {
-                episode_id = args.id("episodeIds")?;
+                episodes = args.numbers("episodeIds", 1)?;
             }
         } else {
-            parent_id = args.id(if app.is_tv() { "seriesIds" } else { "movieIds" })?;
+            parents = args.numbers(owners, 1)?;
+            selection = Selection::take(&mut args)?;
             if let Some(raw) = args.take(if app.is_tv() {
                 "includeUnknownSeriesItems"
             } else {
@@ -976,18 +1058,20 @@ async fn queue(State(app): State<Application>, path: MatchedPath, query: Filters
             }
             status_filter = args.take("status");
             protocol_filter = args.take("protocol");
-            if status_filter.as_deref().is_some_and(|v| {
-                !matches!(
-                    v,
-                    "queued"
-                        | "delay"
-                        | "downloading"
-                        | "completed"
-                        | "paused"
-                        | "failed"
-                        | "warning"
-                        | "unknown"
-                )
+            if status_filter.as_deref().is_some_and(|values| {
+                values.split(',').any(|v| {
+                    !matches!(
+                        v,
+                        "queued"
+                            | "delay"
+                            | "downloading"
+                            | "completed"
+                            | "paused"
+                            | "failed"
+                            | "warning"
+                            | "unknown"
+                    )
+                })
             }) || protocol_filter
                 .as_deref()
                 .is_some_and(|v| !matches!(v, "torrent" | "usenet" | "unknown"))
@@ -999,6 +1083,13 @@ async fn queue(State(app): State<Application>, path: MatchedPath, query: Filters
     args.finish()?;
     let c = app.db.connect().await?;
     let tx = c.transaction().await?;
+    let matches = |parent: Option<i64>, episode: Option<i64>, status: &str| {
+        (parents.is_empty() || parent.is_some_and(|id| parents.contains(&id)))
+            && (episodes.is_empty() || episode.is_some_and(|id| episodes.contains(&id)))
+            && status_filter
+                .as_deref()
+                .is_none_or(|v| v.split(',').any(|s| s == status))
+    };
     let mut rows = tx.query(QUEUE_SQL, [app.media()]).await?;
     let mut counts = Counts::default();
     let mut items = Vec::new();
@@ -1037,11 +1128,7 @@ async fn queue(State(app): State<Application>, path: MatchedPath, query: Filters
             }
         };
         counts.observe(parent.is_some(), status);
-        if status_only
-            || !include_unknown && parent.is_none()
-            || parent_id.is_some() && parent_id != parent
-            || episode_id.is_some() && episode_id != episode
-            || status_filter.as_deref().is_some_and(|v| v != status)
+        if status_only || !include_unknown && parent.is_none() || !matches(parent, episode, status)
         {
             continue;
         }
@@ -1121,11 +1208,7 @@ async fn queue(State(app): State<Application>, path: MatchedPath, query: Filters
         }
         counts.observe(true, pending.status);
         if status_only
-            || parent_id.is_some_and(|id| id != pending.owner)
-            || episode_id.is_some_and(|id| Some(id) != pending.episode)
-            || status_filter
-                .as_deref()
-                .is_some_and(|s| s != pending.status)
+            || !matches(Some(pending.owner), pending.episode, pending.status)
             || protocol_filter
                 .as_deref()
                 .is_some_and(|p| p != pending.protocol)
@@ -1133,7 +1216,7 @@ async fn queue(State(app): State<Application>, path: MatchedPath, query: Filters
             continue;
         }
         let mut record = json!({"title":pending.title,"protocol":pending.protocol,"status":pending.status,"statusMessages":[],"trackedDownloadStatus":"ok",
-            "indexer":pending.indexer,"added":time(pending.created)});
+            "indexer":pending.indexer,"added":time(pending.created),"size":pending.size,"sizeleft":pending.size});
         if let Some(id) = pending.episode {
             record["episodeId"] = json!(wire_id(id)?);
             record["seasonNumber"] = json!(pending.season);
@@ -1147,6 +1230,23 @@ async fn queue(State(app): State<Application>, path: MatchedPath, query: Filters
         tx.commit().await?;
         return Ok(counts.status());
     }
+    let titles = Titles::load(&tx, &page.sort, items.iter().map(|(_, r, _, _)| r)).await?;
+    let owner = |record: &Value| record[if app.is_tv() { "seriesId" } else { "movieId" }].as_i64();
+    let project =
+        selection.active() || matches!(page.sort.as_str(), "quality" | "languages" | "language");
+    let facts = if project {
+        let owners = items.iter().filter_map(|(_, r, _, _)| owner(r)).collect();
+        Some(ReleaseFacts::load(&tx, &app, owners).await?)
+    } else {
+        None
+    };
+    if let Some(facts) = facts {
+        for (_, record, _, release) in &mut items {
+            let (size, owner) = (record["size"].as_u64(), owner(record));
+            facts.describe(record, release, size, owner).await;
+        }
+        items.retain(|(_, r, _, _)| selection.matches(r));
+    }
     let done = |item: &Value| match (item["size"].as_f64(), item["sizeleft"].as_f64()) {
         (Some(size), Some(left)) if size > 0.0 => 1.0 - left / size,
         _ => 0.0,
@@ -1154,10 +1254,11 @@ async fn queue(State(app): State<Application>, path: MatchedPath, query: Filters
     items.sort_by(|(a, x, t, _), (b, y, u, _)| {
         let k = page.sort.as_str();
         let cmp = match k {
+            "timeleft" if t.is_none() != u.is_none() => return t.is_none().cmp(&u.is_none()),
             "timeleft" => t.cmp(u),
             "size" | "sizeleft" => x[k].as_u64().cmp(&y[k].as_u64()),
             "progress" => done(x).total_cmp(&done(y)),
-            _ => x[k].as_str().cmp(&y[k].as_str()),
+            _ => titles.compare(k, x, y),
         };
         (if page.asc { cmp } else { cmp.reverse() }).then_with(|| a.cmp(b))
     });
@@ -1172,13 +1273,18 @@ async fn queue(State(app): State<Application>, path: MatchedPath, query: Filters
         })
         .map(|(key, record, _, release)| (key, record, release))
         .collect::<Vec<_>>();
-    let owner = |record: &Value| record[if app.is_tv() { "seriesId" } else { "movieId" }].as_i64();
-    let owners = selected.iter().filter_map(|(_, r, _)| owner(r)).collect();
-    let facts = ReleaseFacts::load(&tx, &app, owners).await?;
+    let facts = if project {
+        None
+    } else {
+        let owners = selected.iter().filter_map(|(_, r, _)| owner(r)).collect();
+        Some(ReleaseFacts::load(&tx, &app, owners).await?)
+    };
     tx.commit().await?;
     for (_, record, release) in &mut selected {
-        let (size, owner) = (record["size"].as_u64(), owner(record));
-        facts.describe(record, release, size, owner).await;
+        if let Some(facts) = &facts {
+            let (size, owner) = (record["size"].as_u64(), owner(record));
+            facts.describe(record, release, size, owner).await;
+        }
         // Upstream has no release group on queue records.
         record.as_object_mut().map(|r| r.remove("releaseGroup"));
         record

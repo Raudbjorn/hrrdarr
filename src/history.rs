@@ -864,6 +864,7 @@ pub(crate) async fn read_page_with_receipts(
     query: HistoryQuery,
     event_types: Option<Vec<i64>>,
     download: Option<String>,
+    parents: Vec<i64>,
 ) -> std::result::Result<ApiPage<HistoryEvent>, axum::response::Response> {
     read(
         db,
@@ -871,6 +872,7 @@ pub(crate) async fn read_page_with_receipts(
         Receipts::Settled,
         event_types.as_deref(),
         download,
+        &parents,
     )
     .await
     .map(|(page, _)| page)
@@ -893,7 +895,7 @@ async fn list(
     } else {
         Receipts::All
     };
-    let (page, names) = read(db, q, receipts, None, None).await?;
+    let (page, names) = read(db, q, receipts, None, None, &[]).await?;
     bounded(
         ApiPage {
             items: page
@@ -942,11 +944,12 @@ async fn read(
     receipts: Receipts,
     event_types: Option<&[i64]>,
     download: Option<String>,
+    parents: &[i64],
 ) -> Result<(ApiPage<HistoryEvent>, Vec<Option<TargetName>>)> {
     // Only V3 asks for settled receipts; its callers set their own page size and need no names.
     let v3 = receipts == Receipts::Settled;
     let (predicate, values) = if v3 {
-        let (mut predicate, values) = filter(
+        let (mut predicate, mut values) = filter(
             &HistoryQuery {
                 limit: q.limit.min(100),
                 ..q.clone()
@@ -963,6 +966,14 @@ async fn read(
             "(h.movie_id IS NULL OR EXISTS(SELECT 1 FROM movies WHERE id=h.movie_id))
              AND (h.episode_id IS NULL OR EXISTS(SELECT 1 FROM episodes WHERE id=h.episode_id))",
         );
+        if !parents.is_empty() {
+            predicate.push_str(if q.media_type == Some(MediaDomain::Tv) {
+                " AND h.episode_id IN (SELECT id FROM episodes WHERE series_id IN (SELECT value FROM json_each(?)))"
+            } else {
+                " AND h.movie_id IN (SELECT value FROM json_each(?))"
+            });
+            values.push(Value::Text(serde_json::json!(parents).to_string()));
+        }
         (predicate, values)
     } else {
         filter(&q, download)?

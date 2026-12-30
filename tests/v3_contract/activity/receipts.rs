@@ -125,6 +125,23 @@ async fn failed_history_requires_a_current_owned_receipt() {
         } else {
             assert_eq!(job["movieHasFile"], false);
         }
+        let (owners, sort) = if media == "tv" {
+            ("seriesIds=99&seriesIds=1", "episode.title")
+        } else {
+            ("movieIds=99&movieIds=1", "year")
+        };
+        let (_, filtered) = request(
+            &base,
+            "GET",
+            &format!(
+                "{queue}?{owners}&sortKey={sort}&quality={}",
+                job["quality"]["quality"]["id"]
+            ),
+            Value::Null,
+        )
+        .await;
+        assert_eq!(filtered["sortKey"], sort);
+        assert_eq!(filtered["records"][0], *job);
         let history = format!("/{mount}/api/v3/history?downloadId={hash}");
         let (code, v) = request(&base, "GET", &history, Value::Null).await;
         assert_eq!(code, 200, "{v}");
@@ -132,8 +149,7 @@ async fn failed_history_requires_a_current_owned_receipt() {
         let id = v["records"][0]["id"].as_i64().unwrap();
         let fail = |prefix: &str| http.post(format!("{base}/{prefix}/api/v3/history/failed/{id}"));
         assert_eq!(fail(other).send().await.unwrap().status(), 404);
-        assert_eq!(fail(mount).body("{}").send().await.unwrap().status(), 400);
-        assert_eq!(fail(mount).send().await.unwrap().status(), 200);
+        assert_eq!(fail(mount).body("{}").send().await.unwrap().status(), 200);
         assert_eq!(fail(mount).send().await.unwrap().status(), 409);
         let (_, failed) = request(&base, "GET", &queue, Value::Null).await;
         assert_eq!(failed["records"][0]["trackedDownloadState"], "failed");
@@ -299,6 +315,18 @@ async fn pending_queue_cancellation_never_submits_or_removes_client_data() {
         assert_eq!(code, 200, "{queue}");
         let row = &queue["records"][0];
         assert_eq!(row["status"], "queued", "{queue}");
+        assert_eq!(row["size"], 1_073_741_824, "{queue}");
+        assert_eq!(row["sizeleft"], row["size"]);
+        if media == "tv" {
+            let (_, details) = request(
+                &base,
+                "GET",
+                &format!("{path}/details?episodeIds=99&episodeIds=1"),
+                Value::Null,
+            )
+            .await;
+            assert_eq!(details[0], *row);
+        }
         assert_eq!(queue["totalRecords"], 1, "{queue}");
         if media == "tv" {
             assert_eq!(row["episodeId"], 1, "{queue}");

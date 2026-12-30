@@ -841,4 +841,8 @@ pub(super) const MIGRATIONS: &[(&str, &str)] = &[
         "interactive_season",
         include_str!("../../migrations/0263_interactive_season.sql"),
     ),
+    (
+        "pending_size",
+        include_str!("../../migrations/0264_pending_size.sql"),
+    ),
 ];
