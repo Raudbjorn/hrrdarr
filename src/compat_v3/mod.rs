@@ -153,6 +153,31 @@ pub fn router(db: Arc<Database>, domain: MediaDomain) -> Router {
 
 pub(crate) type RoutePaths = Arc<Vec<(&'static str, &'static str)>>;
 
+// RestPutById accepts an omitted path segment. Re-route the original bytes so
+// detail-specific validation, body limits and domain extensions still apply.
+async fn body_update(mut detail: Router, collection: &'static str, request: Request) -> Response {
+    use tower_service::Service;
+    #[derive(serde::Deserialize)]
+    struct Identity {
+        id: i32,
+    }
+    let (mut parts, body) = request.into_parts();
+    let Ok(bytes) = axum::body::to_bytes(body, 2 * 1024 * 1024).await else {
+        return Failure::new(StatusCode::PAYLOAD_TOO_LARGE).into_response();
+    };
+    let Ok(Identity { id }) = serde_json::from_slice(&bytes) else {
+        return Failure::new(StatusCode::BAD_REQUEST).into_response();
+    };
+    let query = parts.uri.query().map_or(String::new(), |q| format!("?{q}"));
+    parts.uri = format!("{collection}/{id}{query}")
+        .parse()
+        .expect("valid request URI");
+    detail
+        .call(Request::from_parts(parts, axum::body::Body::from(bytes)))
+        .await
+        .unwrap()
+}
+
 pub(crate) fn router_with_inventory(
     db: Arc<Database>,
     domain: MediaDomain,
@@ -247,56 +272,90 @@ pub(crate) fn router_with_inventory(
     const UPLOAD: &str = "/api/v3/system/backup/restore/upload";
     const RESTART: &str = "/api/v3/system/restart";
     const SHUTDOWN: &str = "/api/v3/system/shutdown";
-    let paths: RoutePaths = Arc::new(
-        routes
-            .iter()
-            .filter(|(path, _)| {
-                !activity::write_only(path)
-                    && !library::write_only(path)
-                    && !decision::write_only(path)
-                    && !transport::write_only(path)
-                    && !providers::write_only(path)
-                    && !exclusions::write_only(path)
-            })
-            .map(|(path, _)| ("GET", *path))
-            .chain(
-                matches!(domain, MediaDomain::Movies)
-                    .then_some(("POST", "/api/v3/importlist/movie")),
-            )
-            .chain(activity::WRITES)
-            .chain(library::writes(domain))
-            .chain(decision::WRITES)
-            .chain(transport::WRITES)
-            .chain(providers::WRITES)
-            .chain(exclusions::writes(domain))
-            .chain([
-                ("POST", "/api/v3/autotagging"),
-                ("PUT", "/api/v3/autotagging/{id}"),
-                ("DELETE", "/api/v3/autotagging/{id}"),
-                ("POST", "/api/v3/tag"),
-                ("PUT", "/api/v3/tag/{id}"),
-                ("DELETE", "/api/v3/tag/{id}"),
-                ("DELETE", ARCHIVE),
-                ("POST", RESTORE),
-                ("POST", UPLOAD),
-                ("POST", RESTART),
-                ("POST", SHUTDOWN),
-                ("POST", "/api/v3/remotepathmapping"),
-                ("PUT", "/api/v3/remotepathmapping/{id}"),
-                ("DELETE", "/api/v3/remotepathmapping/{id}"),
-                ("POST", "/api/v3/command"),
-                ("DELETE", "/api/v3/command/{id}"),
-                ("POST", "/api/v3/customfilter"),
-                ("PUT", "/api/v3/customfilter/{id}"),
-                ("DELETE", "/api/v3/customfilter/{id}"),
-            ])
-            .chain(config::writes(domain))
-            .collect(),
-    );
+    let mut inventory: Vec<_> = routes
+        .iter()
+        .filter(|(path, _)| {
+            !activity::write_only(path)
+                && !library::write_only(path)
+                && !decision::write_only(path)
+                && !transport::write_only(path)
+                && !providers::write_only(path)
+                && !exclusions::write_only(path)
+        })
+        .map(|(path, _)| ("GET", *path))
+        .chain(
+            matches!(domain, MediaDomain::Movies).then_some(("POST", "/api/v3/importlist/movie")),
+        )
+        .chain(activity::WRITES)
+        .chain(library::writes(domain))
+        .chain(decision::WRITES)
+        .chain(transport::WRITES)
+        .chain(providers::WRITES)
+        .chain(exclusions::writes(domain))
+        .chain([
+            ("POST", "/api/v3/autotagging"),
+            ("PUT", "/api/v3/autotagging/{id}"),
+            ("DELETE", "/api/v3/autotagging/{id}"),
+            ("POST", "/api/v3/tag"),
+            ("PUT", "/api/v3/tag/{id}"),
+            ("DELETE", "/api/v3/tag/{id}"),
+            ("DELETE", ARCHIVE),
+            ("POST", RESTORE),
+            ("POST", UPLOAD),
+            ("POST", RESTART),
+            ("POST", SHUTDOWN),
+            ("POST", "/api/v3/remotepathmapping"),
+            ("PUT", "/api/v3/remotepathmapping/{id}"),
+            ("DELETE", "/api/v3/remotepathmapping/{id}"),
+            ("POST", "/api/v3/command"),
+            ("DELETE", "/api/v3/command/{id}"),
+            ("POST", "/api/v3/customfilter"),
+            ("PUT", "/api/v3/customfilter/{id}"),
+            ("DELETE", "/api/v3/customfilter/{id}"),
+        ])
+        .chain(config::writes(domain))
+        .collect();
+    let mut aliases = Vec::new();
+    for &(method, path) in &inventory {
+        if method != "PUT" {
+            continue;
+        }
+        if let Some(collection) = path.strip_suffix("/{id}")
+            && inventory.contains(&("GET", collection))
+            && !inventory.contains(&("PUT", collection))
+        {
+            let (_, handler) = routes.iter().find(|(p, _)| *p == path).unwrap();
+            let detail = Router::new().route(path, handler.clone());
+            aliases.push((collection, detail));
+        }
+    }
+    inventory.extend(aliases.iter().map(|(path, _)| ("PUT", *path)));
+    let paths = Arc::new(inventory);
     let mut app = Router::new()
         .route(alias, get(calendar_feed))
-        .route(RESTART, post(crate::lifecycle::restart))
-        .route(SHUTDOWN, post(crate::lifecycle::shutdown));
+        .route(
+            RESTART,
+            post(|control, query| async move {
+                let (status, Json(restarting)) = crate::lifecycle::restart(control, query).await;
+                (status, Json(json!({"restarting": restarting})))
+            }),
+        )
+        .route(
+            SHUTDOWN,
+            post(|control, query| async move {
+                let (status, Json(shutting_down)) =
+                    crate::lifecycle::shutdown(control, query).await;
+                (status, Json(json!({"shuttingDown": shutting_down})))
+            }),
+        );
+    for (collection, detail) in aliases {
+        app = app.route(
+            collection,
+            axum::routing::put(move |axum::extract::State(state), request: Request| {
+                body_update(detail.with_state(state), collection, request)
+            }),
+        );
+    }
     // The literal movie endpoint must never bind to Sonarr's importlist/{id}.
     if domain == MediaDomain::Tv {
         app = app.route(

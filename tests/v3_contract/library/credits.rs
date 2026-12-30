@@ -5,7 +5,8 @@ async fn credit_selectors_distinguish_library_and_catalog() -> Result<(), Error>
     let dir = Sandbox(std::env::temp_dir().join(format!("v3-credits-{}", uuid::Uuid::new_v4())));
     std::fs::create_dir(&dir.0)?;
     let db = Arc::new(Database::open_local(dir.0.join("db")).await?);
-    db.connect().await?.execute_batch(r#"
+    let c = db.connect().await?;
+    c.execute_batch(r#"
     INSERT INTO movie_metadata(id,tmdb_id,title) VALUES(3,777,'Catalog'),(4,778,'Library');
     INSERT INTO movies(id,metadata_id,path) VALUES(3,4,'/movies/Library');
     INSERT INTO movie_credits(id,metadata_id,credit_tmdb_id,person_tmdb_id,person_name,credit_order,credit_type,images_json)
@@ -35,8 +36,22 @@ async fn credit_selectors_distinguish_library_and_catalog() -> Result<(), Error>
     let cast = response(&http, &format!("{url}?movieMetadataId=3"), 200).await;
     assert_eq!(cast[0]["type"], "cast");
     assert_eq!(cast[0]["personTmdbId"], 123);
-    response(&http, &format!("{url}?movieId=3&movieMetadataId=3"), 400).await;
-    response(&http, &format!("{url}/99"), 404).await;
+    assert_eq!(
+        crew[0]["images"][0]["url"],
+        "/api/v1/artwork/person/456/headshot"
+    );
+    assert_eq!(
+        response(&http, &format!("{url}?movieId=3&movieMetadataId=3"), 200).await,
+        cast
+    );
+    c.execute_batch("WITH RECURSIVE n(i) AS (VALUES(3) UNION ALL SELECT i+1 FROM n WHERE i<501)
+        INSERT INTO movie_credits(id,metadata_id,credit_tmdb_id,person_tmdb_id,person_name,credit_order,credit_type,images_json)
+        SELECT i,3,'cast'||i,i,'Actor',i,'cast','[]' FROM n;").await?;
+    assert_eq!(
+        response(&http, &url, 200).await.as_array().unwrap().len(),
+        501
+    );
+    response(&http, &format!("{url}/999"), 404).await;
     assert_eq!(
         http.get(url.replace("radarr", "sonarr"))
             .send()

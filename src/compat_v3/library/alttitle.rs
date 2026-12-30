@@ -20,10 +20,10 @@ pub(in crate::v3) async fn read(
     q.finish()?;
     let c = app.db.connect().await?;
     let tx = c.transaction().await?;
-    let (metadata, expected): (i32, Option<String>) = match (id, movie, metadata) {
+    let (metadata, expected): (Option<i32>, Option<String>) = match (id, movie, metadata) {
         (Some(id), None, None) => {
             let row = tx.query("SELECT metadata_id,identity_hash FROM v3_wire_ids WHERE id=? AND resource='alttitle' AND media_type='movies'",[id]).await?.next().await?.ok_or_else(missing)?;
-            (wire_id(row.get(0)?)?, Some(row.get(1)?))
+            (Some(wire_id(row.get(0)?)?), Some(row.get(1)?))
         }
         (None, Some(movie), None) => {
             let row = tx
@@ -32,43 +32,58 @@ pub(in crate::v3) async fn read(
                 .next()
                 .await?
                 .ok_or_else(missing)?;
-            (wire_id(row.get(0)?)?, None)
+            (Some(wire_id(row.get(0)?)?), None)
         }
-        (None, None, Some(metadata)) => (metadata, None),
+        (None, _, metadata) => (metadata, None),
         _ => return Err(invalid()),
     };
     let mut rows = tx
         .query(
-            "SELECT title FROM movie_alternative_titles WHERE metadata_id=? ORDER BY title LIMIT ?",
-            libsql::params![metadata, MAX_ALIASES + 1],
+            "SELECT metadata_id,title FROM movie_alternative_titles WHERE ?1 IS NULL OR metadata_id=?1 ORDER BY metadata_id,title LIMIT ?2",
+            libsql::params![metadata, MAX_ITEMS as i64 + 1],
         )
         .await?;
-    let mut titles = vec![];
-    let mut hashes = vec![];
+    let mut groups = BTreeMap::new();
     let mut scanned = 0;
+    let mut previous = None;
+    let mut total = 0;
     while let Some(row) = rows.next().await? {
+        let metadata = wire_id(row.get(0)?)?;
+        if previous != Some(metadata) {
+            scanned = 0;
+            previous = Some(metadata);
+        }
         scanned += 1;
+        total += 1;
+        if total > MAX_ITEMS {
+            return Err(too_large());
+        }
         if scanned > MAX_ALIASES {
             return Err(unavailable());
         }
-        let title: String = row.get(0)?;
+        let title: String = row.get(1)?;
         let hash = ids::digest(&(metadata, &title))?;
         if expected.as_ref().is_some_and(|wanted| wanted != &hash) {
             continue;
         }
+        let (titles, hashes) = groups.entry(metadata).or_insert_with(|| (vec![], vec![]));
         titles.push(title);
         hashes.push(hash);
     }
     drop(rows);
     tx.commit().await?;
-    let assigned = match id {
-        Some(id) => vec![id],
-        None => ids::resolve(&app, ids::Resource::AltTitle(metadata.into()), &hashes).await?,
-    };
     let mut out = Output::default();
-    for (title, key) in titles.into_iter().zip(assigned) {
-        out.push(json!({"id":key, "movieMetadataId":metadata,"title":title,
-          "cleanTitle":crate::search::parser::normalize(&title)}))?;
+    for (metadata, (titles, hashes)) in groups {
+        let assigned = match id {
+            Some(id) => vec![id],
+            None => ids::resolve(&app, ids::Resource::AltTitle(metadata.into()), &hashes).await?,
+        };
+        for (title, key) in titles.into_iter().zip(assigned) {
+            out.push(
+                json!({"id":key, "movieMetadataId":metadata,"title":title,"sourceType":"tmdb",
+              "cleanTitle":crate::search::parser::normalize(&title)}),
+            )?;
+        }
     }
     out.finish(id)
 }

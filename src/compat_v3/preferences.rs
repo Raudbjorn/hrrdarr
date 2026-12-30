@@ -29,13 +29,11 @@ fn checked_id(path: Option<Path<String>>, body: Option<i32>) -> Result<Option<i3
     }
     Ok(id)
 }
-fn saved_status(app: &Application, created: bool) -> StatusCode {
+fn saved_status(created: bool) -> StatusCode {
     if created {
         StatusCode::CREATED
-    } else if app.is_tv() {
-        StatusCode::ACCEPTED
     } else {
-        StatusCode::OK
+        StatusCode::ACCEPTED
     }
 }
 #[derive(Deserialize)]
@@ -170,7 +168,7 @@ pub(super) async fn save_tags(
             .collect::<Result<Vec<_>>>()?,
     };
     let domain = Extension(app.media().to_owned());
-    let status = saved_status(&app, id.is_none());
+    let status = saved_status(id.is_none());
     let Json(saved) = if let Some(id) = id {
         native::replace_rule(&app.db, app.domain, i64::from(id), input, None)
             .await
@@ -215,7 +213,7 @@ pub(super) async fn save_filter(
     let saved = custom_filters::save(&app.db, app.domain, id, filter)
         .await
         .map_err(error)?;
-    Ok((saved_status(&app, id.is_none()), Json(saved)))
+    Ok((saved_status(id.is_none()), Json(saved)))
 }
 pub(super) async fn delete_filter(
     State(app): State<Application>,

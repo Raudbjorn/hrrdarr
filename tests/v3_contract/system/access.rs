@@ -189,6 +189,22 @@ async fn access(tv: bool) -> Result<(), Error> {
         connection.execute("INSERT INTO provider_scopes(provider_id,implementation,media_type,category,recent_priority,older_priority,initial_state,content_layout,sequential_order,first_last_first,add_tags)VALUES(?,'qbittorrent',?,?,0,0,'started','default',0,0,0)",libsql::params![provider.clone(),media,media]).await?;
         connection.execute("INSERT INTO download_refresh_schedules(provider_id,media_type,provider_revision,enabled,interval_seconds,next_run_at,intent,requested_enabled)VALUES(?,?,1,1,?,100,'explicit',1)",libsql::params![provider,media,seconds]).await?;
     }
+    let command = uuid::Uuid::new_v4().to_string();
+    connection.execute("INSERT INTO commands(id,provider_id,media_type,provider_revision,next_attempt_at,created_at,origin)
+        SELECT ?,provider_id,media_type,provider_revision,10,10,'automatic' FROM download_refresh_schedules WHERE media_type=?",
+        libsql::params![command.as_str(),domain]).await?;
+    connection
+        .execute(
+            "UPDATE commands SET status='running',attempts=1,started_at=20 WHERE id=?",
+            [command.as_str()],
+        )
+        .await?;
+    connection
+        .execute(
+            "UPDATE commands SET status='succeeded',completed_at=25 WHERE id=?",
+            [command.as_str()],
+        )
+        .await?;
     let tasks = response(&client, &format!("{api}/system/task"), 200).await;
     // Each mount exposes exactly its own automatic library pass alongside the configured tasks.
     assert_eq!(tasks.as_array().unwrap().len(), 3);
@@ -242,6 +258,7 @@ async fn access(tv: bool) -> Result<(), Error> {
     connection.execute("UPDATE library_refresh_schedules SET run_id=NULL,upper_id=NULL,completed_at=240,last_result='succeeded',next_run_at=240+interval_seconds WHERE media_type=?",[domain]).await?;
     let completed = response(&client, &format!("{api}/system/task/{refresh_id}"), 200).await;
     assert_eq!(completed["lastExecution"], "1970-01-01T00:04:00Z");
+    assert_eq!(completed["lastDuration"], "00:02:20");
     assert_eq!(
         completed["nextExecution"],
         if tv {
@@ -262,6 +279,8 @@ async fn access(tv: bool) -> Result<(), Error> {
         .find(|t| t["taskName"] == "RefreshMonitoredDownloads")
         .unwrap();
     assert_eq!(poll["interval"], if tv { 3 } else { 10 });
+    assert_eq!(poll["lastDuration"], "00:00:05");
+    assert_eq!(poll["lastExecution"], "1970-01-01T00:00:25Z");
     let task_id = poll["id"].as_i64().unwrap();
     assert_eq!(
         response(&client, &format!("{api}/system/task/{task_id}"), 200).await,

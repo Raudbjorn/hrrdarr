@@ -108,7 +108,8 @@ async fn check(tv: bool) -> Result<(), Error> {
     write(client.put(&wrong), json!({"id":id,"label":"other"}), 404).await;
     assert_eq!(client.delete(&wrong).send().await?.status(), 404);
     write(client.put(&one), json!({"id":id+1,"label":"other"}), 400).await;
-    let renamed = write(client.put(&one), json!({"id":id,"label":"New"}), 202).await;
+    write(client.put(&tags), json!({"label":"New"}), 400).await;
+    let renamed = write(client.put(&tags), json!({"id":id,"label":"New"}), 202).await;
     assert_eq!(renamed["label"], "new");
     assert_eq!(response(&client, &one, 200).await, renamed);
     let duplicate = write(client.post(&tags), json!({"label":"dupe"}), 201).await;

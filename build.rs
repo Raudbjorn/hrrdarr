@@ -19,4 +19,14 @@ fn main() {
     }
     .expect("SOURCE_DATE_EPOCH must be non-negative Unix seconds");
     println!("cargo::rustc-env=HRRDARR_BUILD_EPOCH={epoch}");
+    let compiler = std::process::Command::new(env::var_os("RUSTC").unwrap())
+        .arg("--version")
+        .output()
+        .unwrap();
+    let version = std::str::from_utf8(&compiler.stdout)
+        .unwrap()
+        .split_whitespace()
+        .nth(1)
+        .unwrap();
+    println!("cargo::rustc-env=HRRDARR_RUST_VERSION={version}");
 }

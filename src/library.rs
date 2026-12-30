@@ -146,6 +146,12 @@ pub enum EpisodeMonitor {
     LastSeason,
     MonitorSpecials,
     UnmonitorSpecials,
+    #[serde(skip)]
+    #[ts(skip)]
+    Legacy {
+        with_files: bool,
+        without_files: bool,
+    },
 }
 
 async fn apply_episode_monitor(c: &Connection, id: i64, mode: EpisodeMonitor) -> Result<()> {
@@ -162,6 +168,26 @@ async fn apply_episode_monitor(c: &Connection, id: i64, mode: EpisodeMonitor) ->
         }
         FirstSeason => "season=(SELECT min(number) FROM seasons WHERE series_id=?1 AND number>0)",
         LastSeason => "season=(SELECT max(number) FROM seasons WHERE series_id=?1)",
+        Legacy {
+            with_files,
+            without_files,
+        } => {
+            c.execute(
+                "UPDATE episodes SET monitored=CASE
+                    WHEN season IN (SELECT number FROM seasons WHERE series_id=?1 AND monitored=0) THEN 0
+                    WHEN episode_file_id IS NOT NULL THEN ?2
+                    WHEN julianday(air_date_utc)<julianday('now') THEN ?3
+                    ELSE monitored END WHERE series_id=?1",
+                params![id, i64::from(with_files), i64::from(without_files)],
+            ).await?;
+            c.execute(
+                "UPDATE seasons SET monitored=0 WHERE series_id=?1
+                 AND number<(SELECT max(number) FROM seasons WHERE series_id=?1)
+                 AND number NOT IN (SELECT season FROM episodes WHERE series_id=?1 AND monitored=1)",
+                [id],
+            ).await?;
+            return Ok(());
+        }
         MonitorSpecials | UnmonitorSpecials => {
             let enabled = i64::from(matches!(mode, MonitorSpecials));
             c.execute(

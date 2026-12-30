@@ -21,6 +21,9 @@ pub(in crate::v3) fn applies(path: &str) -> bool {
         path,
         "/api/v3/series"
             | "/api/v3/movie"
+            | "/api/v3/credit"
+            | "/api/v3/alttitle"
+            | "/api/v3/extrafile"
             | "/api/v3/episode"
             | "/api/v3/episodefile"
             | "/api/v3/moviefile"

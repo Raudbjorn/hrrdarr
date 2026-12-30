@@ -39,9 +39,8 @@ pub(super) async fn bulk(State(app): State<Application>, query: RawQuery) -> Res
 
 pub(super) async fn one(State(app): State<Application>, query: RawQuery) -> Result {
     let mut q = Selectors::new(query)?;
-    let key = if app.is_tv() { "seriesId" } else { "movieId" };
-    let id = i64::from(positive(&q.single(key)?.ok_or_else(invalid)?)?);
     if app.is_tv() {
+        let id = i64::from(positive(&q.single("seriesId")?.ok_or_else(invalid)?)?);
         let season = q
             .single("seasonNumber")?
             .map(|v| parse_id(&v))
@@ -52,8 +51,9 @@ pub(super) async fn one(State(app): State<Application>, query: RawQuery) -> Resu
         q.finish()?;
         return tv(&app, vec![id], season.map(i64::from)).await;
     }
+    let ids = q.ids("movieId")?.ok_or_else(invalid)?;
     q.finish()?;
-    let plan = movie_preview::compute(&app.db, vec![id])
+    let plan = movie_preview::compute(&app.db, ids)
         .await
         .map_err(Failure::native)?;
     let mut output = Output::default();

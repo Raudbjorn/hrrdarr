@@ -49,6 +49,14 @@ pub(crate) async fn instance_ping(State(db): State<Arc<Database>>) -> (StatusCod
 }
 pub(super) async fn status(State(app): State<Application>) -> Result {
     let (sqlite, version) = database_status(&app.db).await?;
+    let built = std::env::var("HRRDARR_BUILD_TIMESTAMP")
+        .unwrap_or_else(|_| env!("HRRDARR_BUILD_EPOCH").to_owned());
+    let branch = std::env::var("HRRDARR_RELEASE_BRANCH")
+        .ok()
+        .filter(|s| !s.is_empty() && s.len() <= 128 && !s.chars().any(char::is_control))
+        .unwrap_or_else(|| "local".to_owned());
+    let os = std::fs::read_to_string("/proc/sys/kernel/osrelease")
+        .unwrap_or_else(|_| std::env::consts::OS.to_owned());
     let mut response = json!({
         "appName":if app.is_tv(){"Sonarr"}else{"Radarr"},
         "instanceName":"hrrdarr",
@@ -58,6 +66,12 @@ pub(super) async fn status(State(app): State<Application>) -> Result {
         "isProduction":!cfg!(debug_assertions),
         "isAdmin":rustix::process::geteuid().as_raw()==0,
         "osName":std::env::consts::OS,
+        "osVersion":os.trim(),
+        "runtimeVersion":env!("HRRDARR_RUST_VERSION"),
+        "isDocker":std::path::Path::new("/.dockerenv").exists(),
+        "mode":"console",
+        "branch":branch,
+        "buildTime":instant(built.parse().map_err(|_| unavailable())?)?,
         "isNetCore":false,
         "isLinux":cfg!(target_os="linux"),
         "isOsx":cfg!(target_os="macos"),
@@ -401,8 +415,14 @@ pub(super) async fn tasks(
             FROM library_refresh_schedules WHERE media_type=?1 AND ?2
         UNION ALL SELECT 'UpdateSceneMapping','tv',?6,min(CASE WHEN running=0 THEN next_run_at END),
             max(started_at),max(completed_at) FROM scene_refresh_schedules WHERE ?1='tv' AND ?2 AND next_run_at IS NOT NULL HAVING count(*)>0
-        UNION ALL SELECT 'RssSync',id,interval_seconds,next_run_at,NULL,NULL FROM rss_schedules WHERE media_type=?1 AND enabled=1
-        UNION ALL SELECT 'RefreshMonitoredDownloads',provider_id,interval_seconds,next_run_at,NULL,NULL FROM download_refresh_schedules WHERE media_type=?1 AND enabled=1
+    UNION ALL SELECT 'RssSync',media_type,min(interval_seconds),min(next_run_at),
+      (SELECT started_at FROM rss_commands WHERE media_type=?1 AND completed_at IS NOT NULL AND started_at IS NOT NULL AND priority=0 ORDER BY completed_at DESC,id DESC LIMIT 1),
+      (SELECT max(completed_at) FROM rss_commands WHERE media_type=?1 AND started_at IS NOT NULL AND priority=0)
+      FROM rss_schedules WHERE media_type=?1 AND enabled=1 GROUP BY media_type
+    UNION ALL SELECT 'RefreshMonitoredDownloads',media_type,min(interval_seconds),min(next_run_at),
+      (SELECT started_at FROM commands WHERE media_type=?1 AND completed_at IS NOT NULL AND started_at IS NOT NULL AND origin='automatic' ORDER BY completed_at DESC,id DESC LIMIT 1),
+      (SELECT max(completed_at) FROM commands WHERE media_type=?1 AND started_at IS NOT NULL AND origin='automatic')
+      FROM download_refresh_schedules WHERE media_type=?1 AND enabled=1 GROUP BY media_type
         UNION ALL SELECT 'CleanUpRecycleBin',media_type,?4,next_cleanup_at,NULL,NULL
             FROM recycle_bin_settings WHERE media_type=?1 AND path IS NOT NULL AND cleanup_days>0 AND ?2
         UNION ALL SELECT 'ImportListSync',l.id,l.interval_minutes*60,
@@ -458,6 +478,21 @@ pub(super) async fn tasks(
                 item[field] = json!(instant(at)?);
             }
         }
+        let elapsed = match (r.get::<Option<i64>>(4)?, r.get::<Option<i64>>(5)?) {
+            (Some(start), Some(end)) if end >= start => end - start,
+            _ => 0,
+        };
+        let clock = format!(
+            "{:02}:{:02}:{:02}",
+            elapsed / 3600 % 24,
+            elapsed / 60 % 60,
+            elapsed % 60
+        );
+        item["lastDuration"] = json!(if elapsed >= 86400 {
+            format!("{}.{clock}", elapsed / 86400)
+        } else {
+            clock
+        });
         items.push(item);
     }
     drop(rows);

@@ -153,8 +153,18 @@ fn check_library_routes(graph: &str, app: &str) {
             for method in ["GET", "POST", "PUT", "DELETE"] {
                 let declared = methods.split(',').any(|expected| expected == method);
                 let operation = format!("\"{method} /{app}/api/v3/{path}\"");
-                // Editing by the ID in the body (#400) is absent from the pinned OpenAPI sets.
-                if method == "PUT" && matches!(path, "series" | "movie") {
+                // Optional body IDs are absent from the pinned OpenAPI sets.
+                if method == "PUT"
+                    && matches!(
+                        path,
+                        "series"
+                            | "movie"
+                            | "episode"
+                            | "episodefile"
+                            | "moviefile"
+                            | "remotepathmapping"
+                    )
+                {
                     assert!(!declared && graph.contains(&operation), "{operation}");
                     continue;
                 }

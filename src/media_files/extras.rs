@@ -72,7 +72,7 @@ pub(super) async fn list(
     drop(row);
     drop(c);
     let media_type = MediaDomain::parse(d.name).map_err(|_| unavailable())?;
-    let items = scan(&db, media_type, &root, &path).await?;
+    let items = scan(&db, media_type, &root, &path, false).await?;
     Ok(Json(ExtraFileList {
         media_type,
         owner_id,
@@ -145,6 +145,7 @@ pub(crate) async fn scan(
     domain: MediaDomain,
     root: &str,
     media: &str,
+    movie_inventory: bool,
 ) -> Result<Vec<ExtraFile>> {
     let conn = db.connect().await?;
     let policy = crate::import_policy::read(&conn, domain)
@@ -198,7 +199,7 @@ pub(crate) async fn scan(
             "Could not list this media directory",
         )
     })?;
-    if !tree.files.iter().any(|f| f.path == media) {
+    if !movie_inventory && !tree.files.iter().any(|f| f.path == media) {
         return Err(missing());
     }
     // A longer sibling media stem owns its own companions, e.g. Film.Part2.en.srt.
@@ -210,7 +211,7 @@ pub(crate) async fn scan(
         })
         .filter_map(|f| f.name.rsplit_once('.').map(|(stem, _)| stem))
         .collect();
-    if stems.contains(&prefix[..prefix.len() - 1]) {
+    if !movie_inventory && stems.contains(&prefix[..prefix.len() - 1]) {
         return Err(Error(
             StatusCode::CONFLICT,
             "extras_ambiguous",
@@ -259,24 +260,14 @@ pub(crate) async fn scan(
         if !seen_rel.insert(relative_path.clone()) {
             continue;
         }
-        let mut language_tags = Vec::new();
-        if kind == ExtraFileKind::Subtitle {
-            for part in suffix.split('.') {
-                if crate::languages::iso_language_id(domain, part).is_some() {
-                    let tag = part.to_ascii_lowercase();
-                    if !language_tags.contains(&tag) {
-                        language_tags.push(tag);
-                    }
-                }
-            }
-        }
-        items.push(ExtraFile {
-            kind,
+        items.push(describe(
+            domain,
             relative_path,
-            extension: format!(".{extension}"),
-            language_tags,
-            size: entry.size,
-        });
+            kind,
+            suffix,
+            extension,
+            entry.size,
+        ));
     }
     // For movies, include unassociated subtitle subdirectories (e.g. Subs/, Subtitles/)
     // and durable unretired metadata_files records beneath the movie's root folder.
@@ -392,4 +383,53 @@ pub(crate) async fn scan(
         }
     }
     Ok(items)
+}
+
+pub(crate) fn recorded_movie_file(root: &str, path: &str) -> Option<ExtraFile> {
+    let relative = DiskPath::new(path).strip_prefix(root).ok()?;
+    if !DiskPath::new(root).is_absolute()
+        || relative
+            .components()
+            .any(|c| !matches!(c, std::path::Component::Normal(_)))
+    {
+        return None;
+    }
+    let (stem, extension) = relative.file_name()?.to_str()?.rsplit_once('.')?;
+    let kind = kind(&extension.to_ascii_lowercase()).unwrap_or(ExtraFileKind::Other);
+    Some(describe(
+        MediaDomain::Movies,
+        relative.to_str()?.to_owned(),
+        kind,
+        stem,
+        extension,
+        None,
+    ))
+}
+
+fn describe(
+    domain: MediaDomain,
+    relative_path: String,
+    kind: ExtraFileKind,
+    suffix: &str,
+    extension: &str,
+    size: Option<u64>,
+) -> ExtraFile {
+    let mut language_tags = Vec::new();
+    if kind == ExtraFileKind::Subtitle {
+        for part in suffix.split('.') {
+            if crate::languages::iso_language_id(domain, part).is_some() {
+                let tag = part.to_ascii_lowercase();
+                if !language_tags.contains(&tag) {
+                    language_tags.push(tag);
+                }
+            }
+        }
+    }
+    ExtraFile {
+        kind,
+        relative_path,
+        extension: format!(".{extension}"),
+        language_tags,
+        size,
+    }
 }
