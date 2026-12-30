@@ -2330,6 +2330,94 @@ async fn completed_download_waits_for_the_import_policy() {
     }
 }
 
+#[tokio::test]
+async fn changed_source_before_staging_can_be_rechecked_or_abandoned() {
+    for movie in [false, true] {
+        for abandon in [false, true] {
+            let ctx = naming_ctx(movie, "standard", None).await;
+            let c = ctx.db.connect().await.unwrap();
+            c.execute_batch("CREATE TRIGGER pause_import AFTER INSERT ON rss_candidate_imports BEGIN UPDATE import_policies SET minimum_free_space_mib=2147483647,revision=revision+1; END;").await.unwrap();
+            let receipt = naming_grab_and_complete(&ctx).await;
+            let path = format!("/api/v1/download-processing/{}", receipt.as_str().unwrap());
+            assert_eq!(naming_process(&ctx, &receipt).await.0, 202);
+            let prepared = wait_status(&ctx.base, &path, "importing").await;
+            assert_eq!(prepared["import_phase"], "preview");
+            let source = std::fs::read_dir(&ctx.source)
+                .unwrap()
+                .next()
+                .unwrap()
+                .unwrap()
+                .path();
+            let replacement = ctx.source.join("replacement");
+            let bytes = vec![2u8; 1048576];
+            std::fs::write(&replacement, &bytes).unwrap();
+            std::fs::rename(replacement, &source).unwrap();
+            c.execute_batch("DROP TRIGGER pause_import; UPDATE import_policies SET minimum_free_space_mib=100,revision=revision+1; UPDATE download_processing SET next_attempt_at=0;").await.unwrap();
+            let stopped = tokio::time::timeout(Duration::from_secs(20), async {
+                loop {
+                    let (_, row) = request(&ctx.base, "GET", &path, Value::Null).await;
+                    if row["error_code"] == "import_failed" {
+                        break row;
+                    }
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+            })
+            .await
+            .unwrap();
+            assert_eq!(
+                stopped["path_failure_code"], "source_changed_precommit",
+                "{stopped}"
+            );
+            assert_eq!(std::fs::read_dir(&ctx.root).unwrap().count(), 0);
+            if abandon {
+                // mkdir can succeed before the journal receives its first checkpoint.
+                let stage = ctx.root.join(format!(
+                    ".hrrdarr-import-{}",
+                    prepared["operation_id"].as_str().unwrap()
+                ));
+                std::fs::create_dir(&stage).unwrap();
+                let partial = stage.join("media");
+                std::fs::write(&partial, b"partial").unwrap();
+                let cancel = format!("{path}/cancel");
+                assert_eq!(request(&ctx.base, "POST", &cancel, Value::Null).await.0, 409);
+                assert_eq!(std::fs::read(&partial).unwrap(), b"partial");
+                std::fs::remove_dir_all(stage).unwrap();
+                let (code, cancelled) = request(&ctx.base, "POST", &cancel, Value::Null).await;
+                assert_eq!(code, 200, "{cancelled}");
+                assert_eq!(cancelled["status"], "cancelled");
+                assert_import_count(&c, movie, 0).await;
+                let title = if movie {
+                    "/api/v1/movies/1"
+                } else {
+                    "/api/v1/tv/series/1"
+                };
+                let (code, removed) =
+                    request(&ctx.base, "DELETE", title, json!({"delete_files":false})).await;
+                assert_eq!(code, 204, "{removed}");
+            } else {
+                assert_eq!(naming_process(&ctx, &receipt).await.0, 202);
+                let done = wait_status(&ctx.base, &path, "imported").await;
+                assert_ne!(done["operation_id"], prepared["operation_id"]);
+                assert_eq!(done["total_preflight_attempts"], 2);
+                assert_import_count(&c, movie, 1).await;
+                let destination: String = c
+                    .query("SELECT destination FROM operations", ())
+                    .await
+                    .unwrap()
+                    .next()
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .get(0)
+                    .unwrap();
+                assert_eq!(std::fs::read(destination).unwrap(), bytes);
+            }
+            assert_eq!(std::fs::read(source).unwrap(), bytes);
+            ctx.shutdown().await;
+        }
+    }
+}
+
 // #412: the space can go between the preview and the start, while another import holds the permit.
 #[tokio::test]
 async fn prepared_download_waits_when_the_import_policy_no_longer_allows_it() {

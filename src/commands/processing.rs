@@ -1,4 +1,4 @@
-//! Completed owned downloads use one immutable import operation per submission receipt.
+//! A completed download owns its immutable operation until completion or proven pre-stage cancellation.
 use super::*;
 use crate::{import_policy::TRANSFER_MODE, search::ReleaseTarget};
 const PATH_MARKER: &str = "hc021_unresolved_attempt";
@@ -695,11 +695,25 @@ async fn process(
             if !valid { return Err(Error(StatusCode::CONFLICT,"invalid_processing_receipt")); }
             // A scan-reserved receipt is retried only through coverage-aware scan authority.
             if scan_reserved(&tx,id).await? || tx.query("SELECT 1 FROM downloaded_scan_commands WHERE candidate_id=? AND NOT EXISTS(SELECT 1 FROM download_processing d WHERE d.candidate_id=downloaded_scan_commands.candidate_id)",[id.to_string()]).await?.next().await?.is_some() { return Err(reserved_by_scan()); }
-            let existing = match read(&tx,id).await {
+            let mut existing = match read(&tx,id).await {
                 Ok(row) => Some(row),
                 Err(Error(StatusCode::NOT_FOUND,"processing_not_found")) => None,
                 Err(e) => return Err(e),
             };
+            // A failed stage creation has no transferable plan if the source changed.
+            // Cancel and re-admit in one transaction, including current policy checks.
+            if let Some(item) = existing.as_ref()
+                && item.import_phase.as_deref() == Some("staging")
+                && item.recovery_required && !item.resume_requested
+            {
+                if resume_guard.is_none() {
+                    resume_guard = Some(crate::import::acquire_resume_guard(&db).map_err(|e| Error(StatusCode::CONFLICT,e.code()))?);
+                }
+                if release_unstaged(&tx,item).await? {
+                    cancel_unlinked(&tx,item).await?;
+                    existing = Some(read(&tx,id).await?);
+                }
+            }
             if let Some(item) = existing.as_ref().filter(|r| r.operation_id.is_some()) {
                 if item.import_phase.as_deref() != Some("complete") {
                     if !matches!(item.status,ProcessingStatus::Importing) || !item.recovery_required { return Err(conflict()); }
@@ -808,22 +822,55 @@ async fn cancel(
     .await;
     finish(tx, outcome).await
 }
+async fn release_unstaged(c: &Connection, item: &DownloadProcessing) -> Result<bool> {
+    let operation = item.operation_id.ok_or_else(bad)?.to_string();
+    if !item.recovery_required || item.resume_requested || c.is_autocommit()
+        || c.query("SELECT 1 FROM downloaded_scan_commands WHERE candidate_id=? UNION ALL SELECT 1 FROM manual_import_commands WHERE operation_id=?", params![item.receipt_id.to_string(),operation.clone()]).await?.next().await?.is_some()
+        || !crate::import::stopped_before_stage(c, operation.clone()).await
+            .map_err(|e| Error(StatusCode::CONFLICT, e.code()))?
+    {
+        return Ok(false);
+    }
+    if c.execute(
+        "DELETE FROM rss_candidate_imports WHERE candidate_id=? AND operation_id=?",
+        params![item.receipt_id.to_string(), operation.clone()],
+    )
+    .await?
+        != 1
+    {
+        return Err(conflict());
+    }
+    c.execute(
+        "DELETE FROM import_journal WHERE operation_id=?",
+        [operation.as_str()],
+    )
+    .await?;
+    c.execute("DELETE FROM operations WHERE id=?", [operation.as_str()])
+        .await?;
+    Ok(true)
+}
+
 /// Cancel import work that has not started a transfer.
 async fn stop(c: &Connection, id: Uuid) -> Result<()> {
     let item = read(c, id).await?;
-    if item.operation_id.is_some() {
-        return Err(conflict());
-    }
     if scan_reserved(c, id).await? {
         return Err(reserved_by_scan());
     }
+    if item.operation_id.is_some() && !release_unstaged(c, &item).await? {
+        return Err(conflict());
+    }
+    cancel_unlinked(c, &item).await
+}
+
+async fn cancel_unlinked(c: &Connection, item: &DownloadProcessing) -> Result<()> {
+    let id = item.receipt_id;
     let reasons = path_reasons(&item.reasons, &[], PathReasonChange::Preserve)?;
     c.execute(
         "UPDATE download_processing SET status='cancelled',error_code=NULL,reasons_json=?,updated_at=? WHERE candidate_id=?",
         params![encoded_reasons(&reasons)?, now()?, id.to_string()],
     )
     .await?;
-    changed(c, &item, crate::health::PathDiagnosticChange::Progress).await
+    changed(c, item, crate::health::PathDiagnosticChange::Progress).await
 }
 /// Continue imports that were parked because their import policy was off, or changed under them.
 /// Every edit of the client does that for a moment.

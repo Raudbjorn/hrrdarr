@@ -877,4 +877,8 @@ pub(super) const MIGRATIONS: &[(&str, &str)] = &[
         "queue_and_rss_cadence",
         include_str!("../../migrations/0272_queue_and_rss_cadence.sql"),
     ),
+    (
+        "unstaged_imports",
+        include_str!("../../migrations/0273_unstaged_imports.sql"),
+    ),
 ];
