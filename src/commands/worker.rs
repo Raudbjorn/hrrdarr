@@ -101,9 +101,14 @@ pub async fn start_with_metadata(
             }
             if let Ok(timestamp) = now() {
                 let result = if recover_maintenance {
-                    housekeeping::startup(&db, timestamp).await
+                    Box::pin(housekeeping::startup(&db, timestamp)).await
                 } else {
-                    housekeeping::worker_tick(&db, &housekeeping_policy, timestamp).await
+                    Box::pin(housekeeping::worker_tick(
+                        &db,
+                        &housekeeping_policy,
+                        timestamp,
+                    ))
+                    .await
                 };
                 recover_maintenance = result.is_err();
                 if let Err(e) = result {
@@ -111,7 +116,14 @@ pub async fn start_with_metadata(
                 }
             }
             // Failures are logged and recovered inside; the next tick retries.
-            let _ = iteration(&db, &client, &metadata, artwork.as_deref(), &mut renames).await;
+            let _ = Box::pin(iteration(
+                &db,
+                &client,
+                &metadata,
+                artwork.as_deref(),
+                &mut renames,
+            ))
+            .await;
         }
     });
     Ok(Runtime {
@@ -230,7 +242,7 @@ async fn iteration(
     artwork: Option<&crate::artwork::Service>,
     renames: &mut rename::FollowUp,
 ) -> std::result::Result<bool, IterationFailed> {
-    if let Ok(claimed) = step(db, client, metadata, artwork, renames).await {
+    if let Ok(claimed) = Box::pin(step(db, client, metadata, artwork, renames)).await {
         return Ok(claimed);
     }
     eprintln!("event=command_worker_error code=storage_error");
@@ -422,21 +434,21 @@ async fn step(
     let (progress, rx) = tokio::sync::watch::channel(());
     with_hash_progress(rx, Duration::from_secs(45), async {
         // A prior local storage failure can leave an interrupted claim. There is no other worker.
-        recover(db, "storage_error").await?;
+        Box::pin(recover(db, "storage_error")).await?;
         // Durable collection search-on-add intents become queued search commands before the claim.
         // Each intent records its own deferral; a storage failure here must not stall other work.
-        if let Err(error) = collection_search::admit_due(db, client).await {
+        if let Err(error) = Box::pin(collection_search::admit_due(db, client)).await {
             eprintln!("event=collection_search_admission_error code={}", error.1);
         }
         // Unlike startup, a healthy large verification renews this turn's idle deadline.
         if crate::import::WORKER_HASH
-            .scope(progress.clone(), renames.step(db))
+            .scope(progress.clone(), Box::pin(renames.step(db)))
             .await?
         {
             return Ok(true);
         }
         // A journal whose recovery backoff expired gets its follow-up pass as a step of its own.
-        match crate::recycle_bin::deletion::recover_due(db).await {
+        match Box::pin(crate::recycle_bin::deletion::recover_due(db)).await {
             Ok(true) => return Ok(true),
             Ok(false) => {}
             Err(error) => eprintln!(
@@ -446,18 +458,20 @@ async fn step(
         }
         // A list-cleanup removal admitted by a sync, or interrupted by a restart, runs here,
         // after file-deletion recovery and before new commands.
-        match crate::import_lists::cleanup::execute_due(db).await {
+        match Box::pin(crate::import_lists::cleanup::execute_due(db)).await {
             Ok(true) => return Ok(true),
             Ok(false) => {}
             Err(error) => eprintln!("event=list_cleanup_removal_failed code={}", error.code),
         }
-        let Some(command) = claim(db).await? else {
+        let Some(command) = Box::pin(claim(db)).await? else {
             // Metadata sidecars are written only when no command waits, so they never delay one.
             // Each target the pass handles renews this step's idle deadline.
             return match crate::import::WORKER_HASH
                 .scope(
                     progress.clone(),
-                    crate::metadata_consumers::sidecars::execute_due(db, artwork),
+                    Box::pin(crate::metadata_consumers::sidecars::execute_due(
+                        db, artwork,
+                    )),
                 )
                 .await
             {
@@ -469,7 +483,10 @@ async fn step(
             };
         };
         crate::import::WORKER_HASH
-            .scope(progress, run_claimed(db, client, metadata_client, command))
+            .scope(
+                progress,
+                Box::pin(run_claimed(db, client, metadata_client, command)),
+            )
             .await
             .map(|()| true)
     })
@@ -554,34 +571,40 @@ async fn run_claimed(
     let command = match command {
         Claimed::Diagnostic => return Ok(()),
         Claimed::Downloads(command) => command,
-        Claimed::Metadata(command) => return metadata::run(db, metadata_client, command).await,
-        Claimed::Scene(job) => return scene_refresh::run(db, metadata_client, job).await,
-        Claimed::Blocklist(command) => return blocklist::run(db, command).await,
-        Claimed::Rss(command) => return rss::run(db, client, command).await,
-        Claimed::RssCandidate(id) => return rss::run_due(db, client, id).await,
-        Claimed::Processing(item) => return processing::run(db, client, item).await,
-        Claimed::Control(control) => return client_control::run(db, client, control).await,
-        Claimed::Search(item) => return search::run(db, client, item).await,
-        Claimed::ManualImport(command) => return manual_import::run(db, command).await,
-        Claimed::QualityReset(command) => return quality_reset::run(db, command).await,
-        Claimed::Rescan(command) => return rescan::run(db, command).await,
-        Claimed::DownloadedScan(claim) => return downloaded_scan::run(db, claim).await,
+        Claimed::Metadata(command) => {
+            return Box::pin(metadata::run(db, metadata_client, command)).await;
+        }
+        Claimed::Scene(job) => {
+            return Box::pin(scene_refresh::run(db, metadata_client, job)).await;
+        }
+        Claimed::Blocklist(command) => return Box::pin(blocklist::run(db, command)).await,
+        Claimed::Rss(command) => return Box::pin(rss::run(db, client, command)).await,
+        Claimed::RssCandidate(id) => return Box::pin(rss::run_due(db, client, id)).await,
+        Claimed::Processing(item) => return Box::pin(processing::run(db, client, item)).await,
+        Claimed::Control(control) => {
+            return Box::pin(client_control::run(db, client, control)).await;
+        }
+        Claimed::Search(item) => return Box::pin(search::run(db, client, item)).await,
+        Claimed::ManualImport(command) => return Box::pin(manual_import::run(db, command)).await,
+        Claimed::QualityReset(command) => return Box::pin(quality_reset::run(db, command)).await,
+        Claimed::Rescan(command) => return Box::pin(rescan::run(db, command)).await,
+        Claimed::DownloadedScan(claim) => return Box::pin(downloaded_scan::run(db, claim)).await,
         Claimed::RecycleCleanup(command, guard) => {
-            return recycle_cleanup::run(db, command, guard).await;
+            return Box::pin(recycle_cleanup::run(db, command, guard)).await;
         }
         Claimed::CollectionRefresh(command) => {
-            return collection_refresh::run(db, metadata_client, command).await;
+            return Box::pin(collection_refresh::run(db, metadata_client, command)).await;
         }
         Claimed::DiscoveryRefresh(command) => {
-            return discovery_refresh::run(db, metadata_client, command).await;
+            return Box::pin(discovery_refresh::run(db, metadata_client, command)).await;
         }
-        Claimed::Rename(command) => return rename::run(db, command).await,
-        Claimed::Backup(command) => return backup::run(db, command).await,
+        Claimed::Rename(command) => return Box::pin(rename::run(db, command)).await,
+        Claimed::Backup(command) => return Box::pin(backup::run(db, command)).await,
         Claimed::SeriesFileDelete(command) => {
-            return series_file_delete::run_one(db, command).await;
+            return Box::pin(series_file_delete::run_one(db, command)).await;
         }
         Claimed::Health(command) => {
-            return crate::health::run(db, client, command)
+            return Box::pin(crate::health::run(db, client, command))
                 .await
                 .map_err(Into::into);
         }
@@ -598,12 +621,11 @@ async fn run_claimed(
             client_retry_eligible: false,
         })
     } else {
-        let probe = client.refresh(
+        let mut probe = Box::pin(client.refresh(
             command.target.provider_id,
             command.provider_revision,
             command.target.media_type,
-        );
-        tokio::pin!(probe);
+        ));
         let mut cancellation = tokio::time::interval(Duration::from_millis(250));
         cancellation.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
@@ -616,7 +638,7 @@ async fn run_claimed(
             }
         }
     };
-    publish(db, command, result, client.backoff_grace_elapsed()).await
+    Box::pin(publish(db, command, result, client.backoff_grace_elapsed())).await
 }
 // Active rows cannot be deleted through the API. A missing claimed row therefore
 // means its terminal history was explicitly removed after cancellation.
@@ -2402,6 +2424,70 @@ mod tests {
                     assert!(!file.try_exists().unwrap());
                 }
             }
+        }
+    }
+
+    #[test]
+    fn worker_futures_stay_well_under_default_thread_stack() {
+        fn future_size<Fut: Future>(_: impl FnOnce() -> Fut) -> usize {
+            std::mem::size_of::<Fut>()
+        }
+        fn placeholder<T>() -> T {
+            unreachable!()
+        }
+        // Keep unoptimized debug frames of the worker dispatch stack small enough to run
+        // safely on Tokio/libtest's default 2 MiB worker thread stacks.
+        const MAX_FUTURE_BYTES: usize = 16 * 1024;
+        let sizes = [
+            (
+                "run_claimed",
+                future_size(|| {
+                    run_claimed(placeholder(), placeholder(), placeholder(), placeholder())
+                }),
+            ),
+            (
+                "step",
+                future_size(|| {
+                    step(
+                        placeholder(),
+                        placeholder(),
+                        placeholder(),
+                        placeholder(),
+                        placeholder(),
+                    )
+                }),
+            ),
+            (
+                "iteration",
+                future_size(|| {
+                    iteration(
+                        placeholder(),
+                        placeholder(),
+                        placeholder(),
+                        placeholder(),
+                        placeholder(),
+                    )
+                }),
+            ),
+            ("claim", future_size(|| claim(placeholder()))),
+            (
+                "recover",
+                future_size(|| recover(placeholder(), placeholder())),
+            ),
+            (
+                "acquire",
+                future_size(|| acquire(placeholder(), placeholder())),
+            ),
+            (
+                "start_with_metadata",
+                future_size(|| start_with_metadata(placeholder(), placeholder(), placeholder())),
+            ),
+        ];
+        for (name, bytes) in sizes {
+            assert!(
+                bytes <= MAX_FUTURE_BYTES,
+                "{name} future is {bytes} bytes (limit {MAX_FUTURE_BYTES} bytes)"
+            );
         }
     }
 }
