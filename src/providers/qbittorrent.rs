@@ -2597,11 +2597,15 @@ pub(crate) fn torrent_content_name(bytes: &[u8]) -> Option<String> {
                 pos: start,
                 nodes: 0,
             };
-            let text = std::str::from_utf8(value.string()?).ok()?.to_owned();
-            if key == b"name.utf-8" {
-                utf8 = Some(text);
-            } else {
-                name = Some(text);
+            // A legacy name in another encoding must not hide the UTF-8 variant.
+            if let Some(raw) = value.string()
+                && let Ok(text) = std::str::from_utf8(raw)
+            {
+                if key == b"name.utf-8" {
+                    utf8 = Some(text.to_owned());
+                } else {
+                    name = Some(text.to_owned());
+                }
             }
         }
     }
@@ -4321,6 +4325,28 @@ mod tests {
         deep.extend(vec![b'l'; 40]);
         deep.extend(vec![b'e'; 41]);
         assert!(torrent_hashes(&deep).is_err());
+    }
+
+    #[test]
+    fn content_name_prefers_utf8_and_skips_an_undecodable_legacy_name() {
+        // A non-UTF-8 legacy name must not hide the UTF-8 variant; the metainfo itself
+        // stays valid for hashing, so such a torrent is grabbable and needs its name.
+        let mut torrent = b"d4:infod4:name2:".to_vec();
+        torrent.extend([0xff, 0xfe]);
+        torrent.extend(
+            b"10:name.utf-813:Harbor.S01E0112:piece lengthi16384e6:pieces20:01234567890123456789ee",
+        );
+        assert!(torrent_hashes(&torrent).is_ok());
+        assert_eq!(
+            torrent_content_name(&torrent).as_deref(),
+            Some("Harbor.S01E01")
+        );
+        let mut legacy = b"d4:infod4:name2:".to_vec();
+        legacy.extend([0xff, 0xfe]);
+        legacy.extend(b"12:piece lengthi16384e6:pieces20:01234567890123456789ee");
+        assert_eq!(torrent_content_name(&legacy), None);
+        let plain = b"d4:infod6:lengthi1e4:name5:x.mkv12:piece lengthi16384e6:pieces20:01234567890123456789ee";
+        assert_eq!(torrent_content_name(plain).as_deref(), Some("x.mkv"));
     }
 
     #[test]
