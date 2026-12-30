@@ -29,6 +29,7 @@ enum Action {
     ReleaseCheck,
     Housekeeping,
     ClearBlocklist,
+    Move,
 }
 
 /// Canonical name, label and action of the names this module answers for.
@@ -79,7 +80,7 @@ fn known(app: &Application, name: &str) -> Option<(&'static str, &'static str, A
         ("DownloadedEpisodesScan", "Downloaded Episodes Scan", Scan),
         ("ManualImport", "Manual Import", Scan),
     ];
-    const MOVIES: [(&str, &str, Action); 7] = [
+    const MOVIES: [(&str, &str, Action); 8] = [
         ("MoviesSearch", "Movies Search", Titles),
         (
             "MissingMoviesSearch",
@@ -95,6 +96,7 @@ fn known(app: &Application, name: &str) -> Option<(&'static str, &'static str, A
         ("DownloadedMoviesScan", "Downloaded Movies Scan", Scan),
         ("ManualImport", "Manual Import", Scan),
         ("RefreshCollections", "Refresh Collections", Collections),
+        ("MoveMovie", "Move Movie", Move),
     ];
     let own: &[(&str, &str, Action)] = if app.is_tv() { &TV } else { &MOVIES };
     SHARED
@@ -224,6 +226,63 @@ async fn admit(
         | Action::ReleaseCheck
         | Action::Housekeeping
         | Action::ClearBlocklist => {}
+        Action::Move => {
+            let id = id_field(
+                fields
+                    .remove("movieId")
+                    .ok_or_else(|| refuse("movieId", "Name the movie"))?,
+            )?;
+            let destination = match fields
+                .remove("destinationPath")
+                .or_else(|| fields.remove("path"))
+            {
+                Some(Value::String(path)) if !path.is_empty() => path,
+                _ => return Err(refuse("destinationPath", "Name the destination folder")),
+            };
+            fields.remove("sourcePath");
+            fields.remove("destinationRootFolder");
+            let move_files = match fields.remove("moveFiles") {
+                None | Some(Value::Null) | Some(Value::Bool(true)) => true,
+                Some(Value::Bool(false)) => false,
+                _ => return Err(refuse("moveFiles", "Use true or false")),
+            };
+            if !fields.is_empty() {
+                return Err(Failure::unknown("field", fields.keys()));
+            }
+            let (root, name) = destination.rsplit_once('/').ok_or_else(|| {
+                refuse("destinationPath", "Name a folder inside a configured root")
+            })?;
+            // ponytail: the V3 command records the admission, not the worker's
+            // later file transfer. A library-move family can track that phase.
+            crate::library::moves::change_folder(
+                app.db.clone(),
+                app.domain,
+                vec![id],
+                root,
+                Some(name.to_owned()),
+                move_files,
+            )
+            .await
+            .map_err(|error| {
+                Failure::because(error.0, error.1, error.2, Some("destinationPath"))
+            })?;
+            let c = commands::connection(&app.db).await.map_err(failure)?;
+            let tx = c
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .await?;
+            let response = save(
+                &tx,
+                app,
+                body,
+                Admission {
+                    message: Some("Move admitted".into()),
+                    ..Admission::default()
+                },
+            )
+            .await?;
+            tx.commit().await?;
+            return Ok(response);
+        }
     }
     if !fields.is_empty() {
         return Err(Failure::unknown("field", fields.keys()));
@@ -262,6 +321,7 @@ async fn admit(
         Action::Health => compat::health(&tx).await,
         Action::Housekeeping => compat::housekeeping(&tx).await,
         Action::ClearBlocklist => compat::clear_blocklist(&tx, app.domain).await,
+        Action::Move => return Err(unavailable()),
         Action::ReleaseCheck => {
             let axum::Extension(checker) = checker.clone().ok_or_else(unavailable)?;
             compat::release_check(&tx, &checker)

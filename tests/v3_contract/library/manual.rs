@@ -163,5 +163,14 @@ async fn manual_preview_reprocesses_only_the_selected_paths_without_transferring
         let text = reply.text().await.unwrap();
         assert_eq!(status, code, "{name}: {text}");
     }
+    let moved = http
+        .post(&movie_command)
+        .header("content-type", "application/json")
+        .body(r#"{"name":"MoveMovie","movieId":1,"destinationPath":"/movies/Other/Harbor","sendUpdatesToClient":true}"#)
+        .send()
+        .await
+        .unwrap();
+    let moved_text = moved.text().await.unwrap();
+    assert!(!moved_text.contains("Unsupported command"), "{moved_text}");
     Ok(())
 }
