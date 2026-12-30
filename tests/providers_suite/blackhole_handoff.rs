@@ -223,7 +223,12 @@ async fn preexisting_request_or_media_is_a_conflict_not_an_add() {
     for media in ["tv", "movies"] {
         let (push, receipt, id) = worker.prepare(&providers, true, media).await;
         let dir = root.0.join("handoff").join(media);
-        let request = dir.join(format!("{id}.magnet"));
+        let title = if media == "tv" {
+            "Harbor.S01E01.1080p.WEB-DL"
+        } else {
+            "Harbor.2020.1080p.WEB-DL"
+        };
+        let request = dir.join(format!("{title}.magnet"));
         let foreign = if media == "tv" {
             request.clone()
         } else {
@@ -267,7 +272,7 @@ async fn interrupted_receipt_reconciles_only_the_published_inode_and_bytes_after
         } else {
             ("nzb", NZB)
         };
-        let payload = dir.join(format!("{id}.{ext}"));
+        let payload = dir.join(format!("Harbor.S01E01.1080p.WEB-DL.{ext}"));
         let marker = dir.join(format!(".hrrdarr-{id}.receipt"));
         let claim = dir.join(format!(".hrrdarr-{id}.claim"));
         // Lose the acknowledgement in the worker after the real filesystem add.
@@ -360,7 +365,7 @@ async fn missing_mount_is_visible_and_queue_removal_never_touches_requests_or_me
     );
     let handoff = root.0.join("handoff/movies");
     let watch = root.0.join("watch/movies");
-    let payload = handoff.join(format!("{id}.magnet"));
+    let payload = handoff.join("Harbor.2020.1080p.WEB-DL.magnet");
     // Existing installations have finalized, private identity-only receipts.
     // Reload one from the original journal; an upgrade must not orphan it.
     let marker = handoff.join(format!(".hrrdarr-{id}.receipt"));
