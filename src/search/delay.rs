@@ -150,6 +150,7 @@ mod tests {
                 format_ids: vec![],
             }),
             held_by: None,
+            upgrades: Vec::new(),
         }
     }
     #[test]

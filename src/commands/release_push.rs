@@ -284,9 +284,6 @@ pub(crate) async fn submit(
         }
         let identity = super::super::search::push_identity(&tx, &target).await?;
         let id = Uuid::new_v4();
-        if target_owned(&tx, id, &target).await? {
-            return Err(Error(StatusCode::CONFLICT, "target_conflict"));
-        }
         super::super::search::expire_payloads(&tx).await?;
         let source_json = serde_json::to_string(&source).map_err(|_| bad())?;
         // Rejections have no payload or dispatch slot but still retain their replay identity.

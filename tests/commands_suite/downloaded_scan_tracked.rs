@@ -1174,6 +1174,33 @@ async fn scene_season_folders_preserve_receipt_and_shared_file_membership_after_
 }
 
 #[tokio::test]
+async fn better_release_can_pass_an_active_download_but_not_an_equal_one() {
+    let f = Upgrade::new().await;
+    for (domain, stem, original, upgrade, equal) in [
+        ("tv", "Harbor.S01E01.1080p", "1", "3", "5"),
+        ("movies", "Harbor.2020.1080p", "2", "4", "6"),
+    ] {
+        f.offer(
+            domain,
+            &format!("{stem}.WEB-DL"),
+            &original.repeat(40),
+            None,
+        )
+        .await;
+        let better = format!("{stem}.Bluray");
+        let upgrade = upgrade.repeat(40);
+        let receipt = f.offer(domain, &better, &upgrade, None).await;
+        f.offer(domain, &better, &equal.repeat(40), Some("target_conflict"))
+            .await;
+        let folder = f.h.dir(domain).join(&better);
+        write(&folder.join(format!("{better}.flv")), &payload(1));
+        let scan = f.scan(domain, &folder, &upgrade, false).await;
+        assert_eq!(scan["receipt_id"], receipt, "{scan}");
+        assert_eq!(scan["coverage"]["state"], "complete", "{scan}");
+    }
+}
+
+#[tokio::test]
 async fn complete_tracked_scans_allow_one_rss_upgrade_per_domain_but_keep_hash_claims() {
     let f = Upgrade::new().await;
     for (domain, stem, original, upgrade) in [

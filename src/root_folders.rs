@@ -859,6 +859,19 @@ mod tests {
     }
 }
 
+pub(crate) async fn insufficient_space(path: String, size: u64, reserve: u64) -> bool {
+    observe_path(move || {
+        let path = FsPath::new(&path);
+        // A new title may not have a directory yet. Unknown capacity is not
+        // evidence of a shortage; import checks again before writing.
+        crate::import::root_directory(path)
+            .or_else(|| path.parent().and_then(crate::import::root_directory))
+            .and_then(|fd| space(&fd).0)
+            .is_some_and(|free| free <= size || free - size < reserve)
+    })
+    .await
+}
+
 /// Existence-only check shares the bounded worker pool; no write probe or enumeration.
 pub(crate) async fn existing_directory(path: String) -> bool {
     observe_path(move || crate::import::root_directory(FsPath::new(&path)).is_some()).await
