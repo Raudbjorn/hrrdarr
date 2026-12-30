@@ -114,6 +114,18 @@ async fn shared(kind: &str) {
     .await;
     let indexer=post(&base,"/api/v1/providers",provider(json!({"implementation":if torrent{"torznab"}else{"newznab"},"endpoint":base,"tv":{"categories":[5030],"anime_categories":[]},"movies":{"categories":[2030]}})),201).await;
     let c = db.connect().await.unwrap();
+    if pneumatic {
+        for (table, media) in [("series", "tv"), ("movies", "movies")] {
+            let library = root.0.join("library").join(media);
+            fs::create_dir_all(&library).unwrap();
+            c.execute(
+                &format!("UPDATE {table} SET path=? WHERE id=1"),
+                [library.to_str().unwrap()],
+            )
+            .await
+            .unwrap();
+        }
+    }
     c.execute(
         "UPDATE download_refresh_schedules SET next_run_at=unixepoch()+3600",
         (),
@@ -210,7 +222,7 @@ async fn shared(kind: &str) {
         );
         if pneumatic {
             // The Kodi pointer must survive replay and reference this exact NZB.
-            let path = root.0.join("out").join(media).join(format!("{id}.strm"));
+            let path = root.0.join("out").join(media).join(format!("{title}.strm"));
             let pointer = url::Url::parse(&fs::read_to_string(path).unwrap()).unwrap();
             assert_eq!(pointer.scheme(), "plugin");
             assert_eq!(pointer.host_str(), Some("plugin.program.pneumatic"));
@@ -233,11 +245,11 @@ async fn shared(kind: &str) {
             // Only the fixture consumer removes its own handoff to simulate pickup.
             fs::remove_file(&paths[0]).unwrap();
         }
-        submitted.push((media, body, id));
+        submitted.push((media, body, id, title));
     }
     drop(driver);
     let restart = commands::start_driven(db.clone(), client).await.unwrap();
-    for (media, body, id) in submitted {
+    for (media, body, id, title) in submitted {
         let replay = post(&base, "/api/v1/release-push", body, 200).await;
         assert_eq!(replay["status"], "observed");
         assert_eq!(
@@ -265,7 +277,22 @@ async fn shared(kind: &str) {
                     .join(format!(".hrrdarr-{id}.claim"))
                     .exists()
             );
-            output.set_extension("strm");
+            output.set_file_name(format!("{title}.strm"));
+            let table = if media == "tv" {
+                "episode_files"
+            } else {
+                "movie_files"
+            };
+            let mut files = c
+                .query(&format!("SELECT path FROM {table}"), ())
+                .await
+                .unwrap();
+            let imported: String = files.next().await.unwrap().unwrap().get(0).unwrap();
+            assert!(files.next().await.unwrap().is_none());
+            let imported = std::path::Path::new(&imported);
+            assert!(imported.starts_with(root.0.join("library").join(media)));
+            assert_eq!(imported.extension().unwrap(), "strm");
+            assert_eq!(fs::read(imported).unwrap(), fs::read(&output).unwrap());
             fs::remove_file(&output).unwrap();
         }
         symlink(root.0.join("in"), &output).unwrap();
@@ -273,8 +300,7 @@ async fn shared(kind: &str) {
     }
 }
 
-// A completed STRM means the handoff succeeded. Neither repeated refreshes
-// nor explicit processing of the same observed receipt may queue an import.
+// A completed pointer should import exactly once across repeated refreshes.
 async fn verify_handoff(
     base: &str,
     driver: &commands::Driver,
@@ -320,16 +346,20 @@ async fn verify_handoff(
         assert_eq!(item["download"]["hash"], hash);
         assert_eq!(item["download"]["completed"], true);
         assert_eq!(item["failed"], false);
-        assert_eq!(
-            item["processing"],
-            Value::Null,
-            "{media} handoff entered processing"
-        );
-        let input = json!({"provider_id":id,"provider_revision":provider["revision"],"media_type":media,"receipt_ids":[receipt_id]});
-        let rejected = post(base, "/api/v1/download-processing", input, 409).await;
-        assert_eq!(rejected["error"]["code"], "invalid_processing_receipt");
-        let rows = get(&format!("download-processing?receipt_id={receipt_id}")).await;
-        assert_eq!(rows["total"], 0);
+        // Publication runs asynchronously; an idle driver can still have an import in flight.
+        let path = format!("download-processing?receipt_id={receipt_id}");
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+        loop {
+            let rows = get(&path).await;
+            assert_eq!(rows["total"], 1, "{rows}");
+            if rows["items"][0]["status"] == "imported" {
+                break;
+            }
+            assert!(tokio::time::Instant::now() < deadline, "{rows}");
+            if !driver.step().await.unwrap() {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        }
     }
 }
 

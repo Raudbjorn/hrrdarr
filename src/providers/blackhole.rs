@@ -519,6 +519,7 @@ pub(super) async fn prepare_source(
         }
         (ProviderSettings::Pneumatic { .. }, ReleaseSource::Usenet { url, title: name }) => {
             pneumatic::validate_title(&name, paths.domain)?;
+            output_names.push(handoff_stem(&name));
             title = Some(name);
             (fetch_nzb(operation, &url).await?, "nzb")
         }
@@ -628,7 +629,9 @@ fn read_private(dir: &File, name: &str, max: u64, expected: Option<(u64, u64)>) 
     .into();
     let stat = file.metadata().map_err(io)?;
     if !stat.is_file()
-        || stat.nlink() != 1
+        // Imported pointers may be hardlinked into the library. Their entire
+        // contents are authenticated against the receipt and NZB below.
+        || (stat.nlink() != 1 && !name.ends_with(".strm"))
         || stat.len() > max
         || stat.mode() & 0o077 != 0
         || stat.uid() != rustix::process::geteuid().as_raw()
@@ -790,7 +793,7 @@ impl OpenFolders {
         if exists(dir, &receipt)? {
             let prior = self.receipt(id)?;
             if self.paths.pneumatic {
-                self.verify_pair(id, &prior.identity)?;
+                self.verify_pair(id, &prior.identity, &prior.output_names)?;
             }
             return Ok(AddOutcome::AlreadyPresent {
                 hash: id.to_owned(),
@@ -823,8 +826,12 @@ impl OpenFolders {
         }
         // Output already on disk under an authorized name belongs to an earlier handoff.
         // Publishing would adopt it as this submission's completed data, so ask the user.
-        let output_present = if self.paths.pneumatic {
-            exists(&self.watch, &format!("{id}.strm"))?
+        let pointer_name = prepared
+            .title
+            .as_ref()
+            .map(|_| pneumatic::filename(id, &prepared.output_names));
+        let output_present = if let Some(name) = &pointer_name {
+            exists(&self.watch, name)?
         } else {
             let mut watch_budget = MAX_ENTRIES;
             let watch = watch_listing(&self.watch, &mut watch_budget)?;
@@ -867,8 +874,8 @@ impl OpenFolders {
             .map(|title| self.stage_pointer(id, title))
             .transpose()?;
         self.check_locations()?;
-        let output_present = if self.paths.pneumatic {
-            exists(&self.watch, &format!("{id}.strm"))?
+        let output_present = if let Some(name) = &pointer_name {
+            exists(&self.watch, name)?
         } else {
             let mut watch_budget = MAX_ENTRIES;
             let watch = watch_listing(&self.watch, &mut watch_budget)?;
@@ -894,9 +901,9 @@ impl OpenFolders {
             }
             result => result?,
         }
-        if let Some(file) = pointer {
-            install(&self.watch, &format!("{id}.strm"), file)?;
-            self.verify_pair(id, &record.identity)?;
+        if let Some((file, name)) = pointer.zip(pointer_name) {
+            install(&self.watch, &name, file)?;
+            self.verify_pair(id, &record.identity, &record.output_names)?;
         }
         fs::renameat_with(
             dir,
@@ -950,7 +957,7 @@ pub(super) async fn reconcile(
             result => result?,
         };
         if dirs.paths.pneumatic {
-            dirs.verify_pair(&id, &recorded.identity)?;
+            dirs.verify_pair(&id, &recorded.identity, &recorded.output_names)?;
         }
         if serde_json::to_vec(&recorded.identity).map_err(io)? != expected {
             return Err(Error::ScopeConflict);
@@ -1195,9 +1202,7 @@ impl OpenFolders {
             let id = if let Some(id) = stem.strip_suffix(".receipt") {
                 id
             } else if let Some(id) = stem.strip_suffix(".claim") {
-                if (self.paths.pneumatic && !exists(&self.watch, &format!("{id}.strm"))?)
-                    || exists(&self.handoff, &format!(".hrrdarr-{id}.receipt"))?
-                {
+                if exists(&self.handoff, &format!(".hrrdarr-{id}.receipt"))? {
                     continue;
                 }
                 id
@@ -1209,6 +1214,16 @@ impl OpenFolders {
             }
             match self.receipt(id) {
                 Err(Error::NotFound) if name.ends_with(".claim") => continue,
+                Ok(receipt)
+                    if self.paths.pneumatic
+                        && name.ends_with(".claim")
+                        && !exists(
+                            &self.watch,
+                            &pneumatic::filename(id, &receipt.output_names),
+                        )? =>
+                {
+                    continue;
+                }
                 result => receipts.push(result?),
             }
         }
@@ -1229,7 +1244,7 @@ impl OpenFolders {
     ) -> Result<DownloadDetails> {
         let id = token(&receipt.identity)?;
         if self.paths.pneumatic {
-            return self.pneumatic_details(id);
+            return self.pneumatic_details(id, receipt);
         }
         let cutoff = now - i64::from(GRACE_SECONDS);
         let chosen = authorized_output(

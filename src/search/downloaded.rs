@@ -188,7 +188,7 @@ fn video_refusal(basename: &str) -> Option<&'static str> {
     };
     if !matches!(
         extension.to_ascii_lowercase().as_str(),
-        "mkv" | "mp4" | "avi" | "m4v" | "ts" | "m2ts"
+        "mkv" | "mp4" | "avi" | "m4v" | "ts" | "m2ts" | "strm"
     ) {
         return Some("unsupported_file_type");
     }

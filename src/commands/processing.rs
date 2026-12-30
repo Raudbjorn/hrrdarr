@@ -616,21 +616,6 @@ async fn write_policy(
     finish(tx, outcome).await
 }
 
-// A completed Pneumatic item confirms publication of an NZB and a Kodi
-// pointer. It has no local media. Keep its refresh snapshot and receipt, but
-// exclude it at both admission points before creating or retrying import work.
-// Provider implementation is immutable, so one indexed lookup covers the batch.
-async fn handoff_only(c: &Connection, provider_id: Uuid) -> Result<bool> {
-    Ok(c.query(
-        "SELECT 1 FROM providers WHERE id=? AND implementation='pneumatic'",
-        [provider_id.to_string()],
-    )
-    .await?
-    .next()
-    .await?
-    .is_some())
-}
-
 async fn requeue(
     c: &Connection,
     item: &DownloadProcessing,
@@ -704,9 +689,6 @@ async fn process(
         .await?;
     let outcome = async {
         let timestamp = now()?;
-        if handoff_only(&tx, input.provider_id).await? {
-            return Err(Error(StatusCode::CONFLICT, "invalid_processing_receipt"));
-        }
         let mut rows = Vec::new();
         for id in input.receipt_ids {
             let valid=tx.query("SELECT 1 FROM tracked_downloads WHERE id=? AND status='observed' AND client_id=? AND tracking_revision=? AND media_type=? AND NOT EXISTS(SELECT 1 FROM download_failures WHERE candidate_id=tracked_downloads.id)",params![id.to_string(),input.provider_id.to_string(),input.provider_revision,domain(input.media_type)]).await?.next().await?.is_some();
@@ -913,10 +895,6 @@ pub(super) async fn observe(
     failures::release_imported(c, scope, items).await?;
     failures::release_vanished(c, scope, listing, timestamp).await?;
     resume_parked(c, scope, timestamp).await?;
-    let has_completions = items.iter().any(|item| item.completed);
-    if !has_completions || handoff_only(c, scope.provider_id).await? {
-        return Ok(());
-    }
     for item in items.iter().filter(|item| item.completed) {
         c.execute("INSERT INTO download_processing(candidate_id,policy_revision,status,next_attempt_at,created_at,updated_at) SELECT r.id,p.revision,'queued',?,?,? FROM tracked_downloads r JOIN download_processing_policies p ON p.provider_id=r.client_id AND p.media_type=r.media_type WHERE r.status='observed' AND r.client_id=? AND r.tracking_revision=? AND r.media_type=? AND r.observed_hash=? AND p.enabled=1 AND p.provider_revision=r.tracking_revision AND NOT EXISTS(SELECT 1 FROM download_failures WHERE candidate_id=r.id) AND NOT EXISTS(SELECT 1 FROM download_processing d WHERE d.candidate_id=r.id) AND NOT EXISTS(SELECT 1 FROM downloaded_scan_commands s WHERE s.candidate_id=r.id)",params![timestamp,timestamp,timestamp,scope.provider_id.to_string(),revision,domain(scope.media_type),item.hash.clone()]).await?;
     }

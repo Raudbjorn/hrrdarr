@@ -3,16 +3,10 @@
 use super::*;
 use crate::search::parser::{self, Numbering};
 
-const MAX_TITLE_BYTES: usize = 512;
 const MAX_POINTER_BYTES: u64 = 16384;
 
 pub(super) fn validate_title(title: &str, domain: MediaDomain) -> Result<()> {
-    if title.trim().is_empty()
-        || title.len() > MAX_TITLE_BYTES
-        || title.chars().any(char::is_control)
-    {
-        return Err(Error::InvalidRequest);
-    }
+    naming_title(title)?;
     if domain == MediaDomain::Tv {
         let release = parser::parse(title, true).map_err(|_| Error::UnsupportedFeature)?;
         if matches!(release.numbering, None | Some(Numbering::Season { .. })) {
@@ -27,6 +21,11 @@ pub(super) fn digest(payload: &[u8], title: Option<&str>) -> String {
         None => raw,
         Some(name) => hash(format!("pneumatic:{raw}:{name}").as_bytes()),
     }
+}
+
+pub(super) fn filename(id: &str, names: &[String]) -> String {
+    // Older receipts published the pointer under the token.
+    format!("{}.strm", names.first().map_or(id, String::as_str))
 }
 
 impl OpenFolders {
@@ -47,8 +46,9 @@ impl OpenFolders {
         &self,
         id: &str,
         identity: &SubmissionIdentity,
+        names: &[String],
     ) -> Result<(String, u64)> {
-        let bytes = read_private(&self.watch, &format!("{id}.strm"), MAX_POINTER_BYTES, None)?;
+        let bytes = read_private(&self.watch, &filename(id, names), MAX_POINTER_BYTES, None)?;
         let link = std::str::from_utf8(&bytes).map_err(|_| Error::InvalidResponse)?;
         let parsed = url::Url::parse(link).map_err(|_| Error::InvalidResponse)?;
         let title = parsed
@@ -57,7 +57,9 @@ impl OpenFolders {
             .map(|(_, v)| v.into_owned())
             .ok_or(Error::InvalidResponse)?;
         validate_title(&title, self.paths.domain)?;
-        if self.pointer(id, &title) != link {
+        if self.pointer(id, &title) != link
+            || (!names.is_empty() && names != [handoff_stem(&title)])
+        {
             return Err(Error::ScopeConflict);
         }
         let payload = read_private(
@@ -71,11 +73,8 @@ impl OpenFolders {
         }
         Ok((title, bytes.len() as u64))
     }
-    pub(super) fn pneumatic_details(&self, id: &str) -> Result<DownloadDetails> {
-        let receipt = self.receipt(id)?;
-        let (name, size_bytes) = self.verify_pair(id, &receipt.identity)?;
-        // A playable Kodi pointer is not a completed media payload. Keep it out
-        // of the media scanner and leave both artifacts under user ownership.
+    pub(super) fn pneumatic_details(&self, id: &str, receipt: &Receipt) -> Result<DownloadDetails> {
+        let (name, size_bytes) = self.verify_pair(id, &receipt.identity, &receipt.output_names)?;
         Ok(DownloadDetails {
             item: DownloadItem {
                 hash: id.to_owned(),
@@ -95,8 +94,14 @@ impl OpenFolders {
                 seeding_seconds: None,
                 completed: true,
             },
-            save_path: format!("{}/{id}.strm", self.paths.watch),
-            files: Vec::new(),
+            save_path: self.paths.watch.clone(),
+            files: vec![TorrentFile {
+                index: 0,
+                name: filename(id, &receipt.output_names),
+                size_bytes,
+                progress: 1.0,
+                priority: 1,
+            }],
             own_folder: false,
         })
     }
@@ -107,6 +112,11 @@ mod tests {
     use super::*;
     #[test]
     fn pneumatic_rejects_seasons_before_requesting_the_nzb() {
+        assert!(validate_title("...", MediaDomain::Movies).is_err());
+        assert_eq!(
+            filename("token", &[handoff_stem("../Harbor: Film")]),
+            "+Harbor - Film.strm"
+        );
         assert!(validate_title("Harbor.S01.1080p.WEB-DL", MediaDomain::Tv).is_err());
         assert!(validate_title("Harbor.S01E01.1080p.WEB-DL", MediaDomain::Tv).is_ok());
         assert!(validate_title("Harbor.2020.1080p.WEB-DL", MediaDomain::Movies).is_ok());
