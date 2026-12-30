@@ -2,12 +2,8 @@
 # The commands mirror README.md "Verify". Recommended required checks are listed in README.md
 # "Continuous integration"; configuring branch protection is a separate administration step.
 #
-# Not run here, by design (and reported in each job summary where applicable):
-# - #[ignore]d Rust tests: two real case-insensitive filesystem rename tests need a casefold tmpfs
-#   in an unprivileged user namespace (tests/support/with-casefold-dir.sh: Linux >= 6.13), and the
-#   library UI fixture is a manual browser fixture. `cargo test` excludes them by default.
-# - frontend/tests/*-browser.mjs Playwright scripts: opt-in, need an owned fixture server and a
-#   browser; dependency installs set PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 so no browser is fetched.
+# Rust shards exclude ignored tests, including casefold tests requiring a special tmpfs.
+# The browser job starts the ignored library UI fixture explicitly.
 # Known failing or timing-sensitive tests are not hidden: no continue-on-error, no skip lists.
 name: CI
 
@@ -206,7 +202,7 @@ jobs:
         if: always()
         run: |
           {
-            echo "### Not run in CI (${{ matrix.suite }})"
+            echo "### Not run in this Rust group (${{ matrix.suite }})"
             echo "#[ignore]d Rust tests (opt-in; see the workflow header for why):"
             echo '```'
             if [[ -f "$RUNNER_TEMP/tests.log" ]]; then
@@ -215,7 +211,6 @@ jobs:
               echo "No test output available"
             fi
             echo '```'
-            echo "Playwright browser scripts (opt-in): $(find frontend/tests -maxdepth 1 -name '*-browser.mjs' | wc -l) files under frontend/tests/."
           } >> "$GITHUB_STEP_SUMMARY"
 
   rust-tests:
@@ -233,7 +228,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
-      - name: Check out
+      - &checkout
+        name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -241,7 +237,8 @@ jobs:
         run: |
           echo "Tested commit: $(git rev-parse HEAD) (event ${GITHUB_EVENT_NAME}, ref ${GITHUB_REF})" | tee -a "$GITHUB_STEP_SUMMARY"
       # `npm run check` regenerates the TypeScript API contract with the Rust generate-api binary.
-      - name: Install pinned Rust toolchain (rust-toolchain.toml)
+      - &setup-rust
+        name: Install pinned Rust toolchain (rust-toolchain.toml)
         run: |
           channel=$(sed -n 's/^channel *= *"\(.*\)"/\1/p' rust-toolchain.toml)
           test -n "$channel"
@@ -263,3 +260,44 @@ jobs:
         run: |
           git diff --check
           test -z "$(git status --porcelain)" || { git status --porcelain; exit 1; }
+
+  browser:
+    name: Release browser journeys
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - *checkout
+      - *setup-rust
+      - *setup-node
+      - *npm-ci
+      - name: Install managed Chromium and ffprobe
+        run: |
+          npm --prefix frontend run browser:install -- --with-deps
+          sudo apt-get install -y --no-install-recommends ffmpeg
+      - name: Build production UI and debug server
+        run: |
+          npm --prefix frontend run build
+          cargo build --locked --bin hrrdarr
+      - name: Installed session and automation in both domains
+        env:
+          HRRDARR_TEST_BINARY: ${{ github.workspace }}/target/debug/hrrdarr
+        run: |
+          npm --prefix frontend run browser:installed
+          node frontend/tests/installed-automation-browser.mjs
+          node frontend/tests/installed-automation-browser.mjs --manual-tv
+      - name: Browser smoke
+        run: npm --prefix frontend run browser:smoke
+      - name: Connected UI journeys
+        env:
+          UI_SCREENSHOT_DIR: ${{ runner.temp }}/calendar-activity
+        run: |
+          for journey in scn007 library-editor library-filters workspace-filters; do
+            echo "Running $journey"
+            node frontend/tests/run-ui-fixture.mjs "$journey"
+          done
+      - name: Installed release session
+        env:
+          HRRDARR_TEST_BINARY: ${{ github.workspace }}/target/release/hrrdarr
+        run: |
+          cargo build --locked --release --bin hrrdarr
+          npm --prefix frontend run browser:installed

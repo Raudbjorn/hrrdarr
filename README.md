@@ -292,6 +292,7 @@ ignored research files.
 | Rust format, locked build and whitespace | `cargo fmt --check`, `tools/check_migrations.py`, `tools/agent-specs/sync.py --check`, `dump-schema` snapshot check, `tools/check_file_sizes.py`, `cargo check --locked --all-targets`, `cargo clippy --locked --all-targets -- -D clippy::correctness`, single `rustls`/`rustls-webpki` lockfile check, `git diff --check` | 30 min |
 | Rust tests | Four parallel groups with `npm ci` and `ffprobe`: `cargo test --locked` for library, binaries and doctests on one runner, integration targets on three others | 120 min per group, 5 min for the final check |
 | Frontend check, test and build | `npm ci`, `npm run check` (generated API contract drift and `svelte-check`), `npm test`, `npm run build` | 30 min |
+| Release browser journeys | [Installed sessions, automation, smoke and four UI fixtures](docs/release-verification.md#browser-checks-in-ci) with locked Playwright and managed Chromium | 90 min |
 
 CI sorts the integration test names from `cargo metadata` and assigns every third target to
 each integration runner. The groups run independently so one failure does not cancel the
@@ -301,19 +302,16 @@ CI checks whitespace against the PR merge's first parent, the previous `main` ti
 or the last commit's parent on manual dispatch. If a push's previous tip is unavailable
 (for example, after a force push) or a manual run has no parent, CI checks the entire tree.
 
-All three should be required before merge. Configuring branch protection is a separate
+All four should be required before merge. Configuring branch protection is a separate
 repository-administration step; GitHub Actions is enabled on `Raudbjorn/hrrdarr` and runs
 [`.github/workflows/ci.yml`](.github/workflows/ci.yml) on pushes to `main` and pull requests
 (e.g., [run 52706046701](https://github.com/Raudbjorn/hrrdarr/actions/runs/52706046701) at
 `adce3e20`, 7/7 jobs green; local verification runs the full clean-archive suite via
 [tests/verify_release.py](tests/verify_release.py)).
 
-Not run in CI: the `#[ignore]`d Rust tests (two real case-insensitive filesystem rename tests
-need `tests/support/with-casefold-dir.sh`, which requires tmpfs casefold on Linux 6.13 or later
-in an unprivileged user namespace; opt-in `ffprobe` / live-peer tests; and the manual browser
-fixture) and the opt-in Playwright scripts `frontend/tests/*-browser.mjs`. Each Rust group
-reports ignored tests from its test output. Failures are never hidden (`no continue-on-error`,
-no skip lists).
+Each Rust group reports its ignored tests. The browser job starts the ignored library UI
+fixture separately. Other ignored tests (including casefold and live-peer checks) and
+browser journeys outside the listed set remain opt-in.
 
 ## Repository layout
 

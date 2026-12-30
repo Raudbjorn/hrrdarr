@@ -2,6 +2,18 @@
 
 [Issue #139](https://github.com/Raudbjorn/hrrdarr/issues/139) covers eight scenarios with separate evidence for TV, movies, the native application and both V3 clients. The [parity ledger](parity-ledger.md#december-native-checks) records the current assessment of each requirement.
 
+## Browser checks in CI
+
+[Release browser journeys](../.github/workflows/ci.yml) runs on pull requests, pushes to
+`main` and manual dispatch. It builds the production UI and installs Chromium through
+the Playwright CLI locked by `npm ci`. It runs `session` on the debug server, `manual-movie`
+and `manual-tv`, `browser:smoke`, then `run-ui-fixture.mjs` for `scn007`, `library-editor`,
+`library-filters` and `workspace-filters`. It rebuilds the server in release mode for
+`release-session`. A nonzero exit fails the job. Screenshots stay on the runner.
+
+This subset does not replace `full` or produce release evidence. Use the commands below
+to run the complete checks against a clean revision.
+
 ## Run the checks
 
 Use the [project toolchains](../README.md#verify), Python 3.11 or later, Git, tar, ffprobe and a [Playwright browser](library-ui.md#browser-toolchain). Choose a private evidence location outside the checkout with room for a complete Cargo build. Each invocation creates a new directory. Run from the root of the intended checkout.
