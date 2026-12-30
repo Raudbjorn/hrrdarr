@@ -73,7 +73,7 @@ const takeFault = (key) => sticky.get(key) ?? queued.get(key)?.shift();
 const writeCount = (prefix) => writes.filter((w) => w.startsWith(prefix)).length;
 
 const urlField = { name: 'url', label: 'URL', kind: 'url', required: true, secret: false, help: '', default: null, options: [], option_labels: {}, discontinued_options: [], min: null, max: null, max_length: 2048 };
-const presetField = { name: 'preset', label: 'Source', kind: 'select', required: false, secret: false, help: '', default: 'custom', options: ['custom'], option_labels: { custom: 'Custom RSS URL' }, discontinued_options: [], min: null, max: null, max_length: null };
+const presetField = { name: 'preset', label: 'Source', kind: 'select', required: false, secret: false, help: '', default: 'custom', options: ['custom', 'imdb_list', 'imdb_watchlist'], option_labels: { custom: 'Custom RSS URL' }, discontinued_options: ['imdb_list', 'imdb_watchlist'], min: null, max: null, max_length: null };
 const secretField = (name, label) => ({ name, label, kind: 'text', required: false, secret: true, help: '', default: null, options: [], option_labels: {}, discontinued_options: [], min: null, max: null, max_length: 1024 });
 const NOTIF_SCHEMA = { items: [{ implementation: 'webhook', label: 'Webhook', description: 'HTTP webhook', kind: 'structured', domains: ['tv', 'movies'], tv_events: ['grab', 'import'], movie_events: ['grab', 'import'],
   fields: [urlField, secretField('password', 'Password')] }] };

@@ -331,7 +331,7 @@ async fn plan(conn: &Connection, lineage: SourceLineage) -> Result<Vec<String>, 
                 "set_permissions_linux",
                 "use_hardlinks",
             ],
-            // 0255 adds editable scene_name; historical files leave it unknown.
+            // 0257 adds editable scene_name; historical files leave it unknown.
             "file_metadata" => &["scene_name"],
             // Early PR #32 databases have the older markers. Imports before 0236 and 0237 did not
             // read these settings.
@@ -360,7 +360,7 @@ async fn plan(conn: &Connection, lineage: SourceLineage) -> Result<Vec<String>, 
             "notification_deliveries" => &["outage_revision"],
             // 0132 requires explicit consent to bypass a pending delay.
             // 0252 adopts a download its client never confirmed only when asked.
-            // 0255 stores interactive grab overrides only for newly grabbed interactive candidates.
+            // 0257 stores interactive grab overrides only for newly grabbed interactive candidates.
             "rss_candidates" => &["adopt_requested", "override_json", "queue_grab_requested"],
             // 0249 records only consent given after it.
             "download_processing" => &["import_anyway"],

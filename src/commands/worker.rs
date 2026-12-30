@@ -242,6 +242,8 @@ async fn iteration(
     artwork: Option<&crate::artwork::Service>,
     renames: &mut rename::FollowUp,
 ) -> std::result::Result<bool, IterationFailed> {
+    // The futures of one turn are large. Unboxed, a debug build comes within a few KiB of the
+    // stack limit of a 2 MiB thread, so the turn and the longest commands live on the heap.
     if let Ok(claimed) = Box::pin(step(db, client, metadata, artwork, renames)).await {
         return Ok(claimed);
     }

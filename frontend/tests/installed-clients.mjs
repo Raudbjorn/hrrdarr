@@ -91,10 +91,9 @@ export async function checkInstalledRoutes(origin, keys, inspect, step, page) {
     assert.deepEqual(await get(own, prefix + '/api/v3/system/routes/duplicate'), {});
     assert.deepEqual(await get(own, prefix + '/api'), { current: 'v3', deprecated: [] });
     assert.deepEqual(await get(own, prefix + '/ping'), { status: 'OK' });
+    // Ping is anonymous liveness, as in both references (#304), so a sibling key does not matter there.
     const siblingBase = [];
     for (const path of ['/api', '/ping']) siblingBase.push((await other(prefix + path)).status);
-    // Reasoning: commit 7afc9695 intentionally made /sonarr/ping and /radarr/ping public
-    // for keyless health checks, while /api remains scoped to the application's own key.
     assert.deepEqual(siblingBase, [401, 200]);
     assert.ok(advertised.delete('GET /api'));
     assert.ok(advertised.delete('GET /ping'));
@@ -203,8 +202,7 @@ export async function checkInstalledFiles(origin, keys, inspect, item, imported)
   const matches = (await get(scoped, lookup)).filter((row) => row[id] === item.show[id]);
   assert.equal(matches.length, 1);
   assert.equal(matches[0].title, item.show.title);
-  // Reasoning: commit b97348aa (#400) merges existing library items into V3 lookup results
-  // so request managers receive the real library id (item.id) instead of 0.
+  // The title is already in the library, and lookups say so by its ID (#400).
   assert.equal(matches[0].id, item.id);
   const path = '/api/v1/' + item.category + '/files?' + (tv ? 'series_id=' : 'movie_ids=') + item.id;
   const page = await get(native, path);

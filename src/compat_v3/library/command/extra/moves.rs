@@ -44,7 +44,10 @@ pub(super) async fn start_move_one(
         Some(Value::String(s)) if !s.is_empty() => Some(s),
         _ => return Err(refuse("sourcePath", "sourcePath must be a path")),
     };
-    let destination_path = match fields.remove("destinationPath") {
+    let destination_path = match fields
+        .remove("destinationPath")
+        .or_else(|| fields.remove("path"))
+    {
         None | Some(Value::Null) => None,
         Some(Value::String(s)) if !s.is_empty() => Some(s),
         _ => return Err(refuse("destinationPath", "destinationPath must be a path")),
@@ -59,11 +62,16 @@ pub(super) async fn start_move_one(
             ));
         }
     };
+    let move_files = match fields.remove("moveFiles") {
+        None | Some(Value::Null) | Some(Value::Bool(true)) => true,
+        Some(Value::Bool(false)) => false,
+        _ => return Err(refuse("moveFiles", "Use true or false")),
+    };
     if !fields.is_empty() {
         return Err(Failure::unknown("field", fields.keys()));
     }
     let (root, folder_name) = match (destination_path, destination_root) {
-        (Some(dest), None) => {
+        (Some(dest), _) => {
             let trimmed = dest.trim_end_matches('/');
             let (root, name) = trimmed
                 .rsplit_once('/')
@@ -72,7 +80,7 @@ pub(super) async fn start_move_one(
             (root.to_owned(), Some(name.to_owned()))
         }
         (None, Some(root)) => (root.trim_end_matches('/').to_owned(), None),
-        _ => {
+        (None, None) => {
             return Err(refuse(
                 "destinationPath",
                 "Provide either destinationPath or destinationRootFolder",
@@ -88,10 +96,28 @@ pub(super) async fn start_move_one(
         vec![owner_id],
         &root,
         folder_name,
-        true,
+        move_files,
     )
     .await
     .map_err(|e| Failure::because(e.0, e.1, e.2, None))?;
+    if !move_files {
+        let c = commands::connection(&app.db).await.map_err(failure)?;
+        let tx = c
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .await?;
+        let response = batches::save_extra(
+            &tx,
+            app,
+            body,
+            ExtraAdmission {
+                members: vec![],
+                message: Some("Move admitted".into()),
+            },
+        )
+        .await?;
+        tx.commit().await?;
+        return Ok(response);
+    }
     record_move_batch(app, body, owner_id).await
 }
 
@@ -212,6 +238,7 @@ fn parse_quality_id(value: Value) -> Result<Option<i64>> {
             let id = map
                 .get("quality")
                 .and_then(|q| q.get("id"))
+                .or_else(|| map.get("id"))
                 .and_then(Value::as_i64)
                 .filter(|id| *id >= 0)
                 .ok_or_else(|| refuse("quality", "Invalid quality selection"))?;
@@ -277,6 +304,8 @@ pub(super) async fn start_manual_import(
         }
         _ => return Err(refuse("importMode", "Use auto, move or copy")),
     };
+    fields.remove("folder");
+    fields.remove("path");
     if !fields.is_empty() {
         return Err(Failure::unknown("field", fields.keys()));
     }
@@ -342,17 +371,41 @@ pub(super) async fn start_manual_import(
             .transpose()?
             .flatten();
         let (target, owner_folder, episode_ids) = if app.is_tv() {
-            let series_id = id_field(
-                obj.remove("seriesId")
-                    .ok_or_else(|| refuse("seriesId", "Name the series for this file"))?,
-            )?;
-            let ep_ids = id_list(
-                obj.remove("episodeIds")
-                    .ok_or_else(|| refuse("episodeIds", "Name at least one episode"))?,
-            )?;
+            let ep_ids = if let Some(raw) = obj.remove("episodeIds") {
+                id_list(raw)?
+            } else if let Some(Value::Array(items)) = obj.remove("episodes") {
+                let mut ids = Vec::with_capacity(items.len());
+                for item in items {
+                    let id = item
+                        .get("id")
+                        .cloned()
+                        .ok_or_else(|| refuse("episodeIds", "Name at least one episode"))?;
+                    ids.push(id_field(id)?);
+                }
+                ids
+            } else {
+                return Err(refuse("episodeIds", "Name at least one episode"));
+            };
             if ep_ids.is_empty() || ep_ids.iter().collect::<BTreeSet<_>>().len() != ep_ids.len() {
                 return Err(refuse("episodeIds", "Name distinct episodes"));
             }
+            let explicit_series = match obj.remove("seriesId") {
+                Some(raw) if !raw.is_null() => Some(id_field(raw)?),
+                _ => obj
+                    .get("series")
+                    .and_then(|s| s.get("id"))
+                    .cloned()
+                    .map(id_field)
+                    .transpose()?,
+            };
+            let first_owner: i64 = c
+                .query("SELECT series_id FROM episodes WHERE id=?", [ep_ids[0]])
+                .await?
+                .next()
+                .await?
+                .ok_or_else(missing)?
+                .get(0)?;
+            let series_id = explicit_series.unwrap_or(first_owner);
             let folder: String = c
                 .query("SELECT path FROM series WHERE id=?", [series_id])
                 .await?
@@ -377,10 +430,15 @@ pub(super) async fn start_manual_import(
             }
             (crate::db::MediaTarget::Episode(ep_ids[0]), folder, ep_ids)
         } else {
-            let movie_id = id_field(
-                obj.remove("movieId")
-                    .ok_or_else(|| refuse("movieId", "Name the movie for this file"))?,
-            )?;
+            let movie_id = match obj.remove("movieId") {
+                Some(raw) if !raw.is_null() => id_field(raw)?,
+                _ => id_field(
+                    obj.get("movie")
+                        .and_then(|m| m.get("id"))
+                        .cloned()
+                        .ok_or_else(|| refuse("movieId", "Name the movie for this file"))?,
+                )?,
+            };
             let folder: String = c
                 .query("SELECT path FROM movies WHERE id=?", [movie_id])
                 .await?
@@ -459,7 +517,7 @@ pub(super) async fn start_manual_import(
             let cmd_id = Uuid::new_v4();
             tx.execute(
                 "INSERT INTO manual_import_commands(id,batch_id,operation_id,priority,status,attempts,next_attempt_at,created_at)
-                 VALUES(?,?,?,0,'queued',0,?,?)",
+                 VALUES(?,?,?,1,'queued',0,?,?)",
                 params![
                     cmd_id.to_string(),
                     batch_id.to_string(),

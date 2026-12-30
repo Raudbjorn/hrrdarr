@@ -756,6 +756,8 @@ async fn v3_clients_remove_block_and_replace_tracked_downloads() {
         assert_eq!(code, 200, "{queue}");
         let id = |hash: &str| {
             let rows = queue.as_array().unwrap();
+            // V3 publishes torrent hashes in upper case, as the pinned contract does.
+            let hash = hash.to_ascii_uppercase();
             rows.iter().find(|r| r["downloadId"] == hash).unwrap()["id"].clone()
         };
         let (own, unrelated) = (id(HASHES[i]), id(UNRELATED[i]));
@@ -1280,8 +1282,9 @@ async fn blocked_imports_send_one_manual_interaction_event() {
     for (i, media) in MEDIA.into_iter().enumerate() {
         let event = first.iter().find(|e| e["mediaType"] == media).unwrap();
         assert_eq!(event["eventType"], "ManualInteractionRequired");
-        assert_eq!(event["release"]["downloadId"], HASHES[i]);
-        assert!(event["release"]["downloadClient"].is_string(), "{event}");
+        assert_eq!(event["downloadId"], HASHES[i]);
+        assert!(event["downloadClient"].is_string(), "{event}");
+        assert!(event["release"].get("downloadId").is_none(), "{event}");
         assert_eq!(event["downloadStatus"], "Warning");
         assert_eq!(
             event["downloadStatusMessages"][0]["messages"],

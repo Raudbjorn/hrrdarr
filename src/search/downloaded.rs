@@ -150,6 +150,7 @@ pub(crate) async fn evaluate_with_evidence(
         None,
         super::SearchContext::Rss,
         Waiver::None,
+        false,
     )
     .await
 }
@@ -176,8 +177,44 @@ pub(crate) async fn evaluate_owned(
         Some(frozen),
         context,
         waiver,
+        true,
     )
     .await
+}
+/// Why a file is not the video of its download, judged by its name alone.
+fn video_refusal(basename: &str) -> Option<&'static str> {
+    let Some((stem, extension)) = basename.rsplit_once('.') else {
+        return Some("unsupported_file_type");
+    };
+    if !matches!(
+        extension.to_ascii_lowercase().as_str(),
+        "mkv" | "mp4" | "avi" | "m4v" | "ts" | "m2ts"
+    ) {
+        return Some("unsupported_file_type");
+    }
+    stem.split(|c: char| !c.is_alphanumeric())
+        .any(|v| v.eq_ignore_ascii_case("sample"))
+        .then_some("sample_file")
+}
+/// The file of a single-title download that the grabbed release describes when its own name does
+/// not: the largest video of a movie, or the only video of an episode. With several videos next
+/// to each other, nothing says which one is the episode.
+pub(crate) fn described_by_release<'a>(
+    files: impl Iterator<Item = (usize, &'a str, u64)>,
+    tv: bool,
+) -> Option<usize> {
+    let videos = files
+        .filter(|(_, name, _)| {
+            video_refusal(name.rsplit(['/', '\\']).next().unwrap_or("")).is_none()
+        })
+        .collect::<Vec<_>>();
+    if tv && videos.len() > 1 {
+        return None;
+    }
+    videos
+        .into_iter()
+        .max_by_key(|(_, _, size)| *size)
+        .map(|(index, _, _)| index)
 }
 #[allow(clippy::too_many_arguments)]
 async fn evaluate_bound(
@@ -189,34 +226,40 @@ async fn evaluate_bound(
     frozen: Option<&crate::media_files::FileRevision>,
     context: super::SearchContext,
     waiver: Waiver,
+    described: bool,
 ) -> super::Result<DownloadedDecision> {
     if filename.is_empty() || filename.len() > 4096 || filename.chars().any(char::is_control) {
         return Ok(rejected("invalid_filename"));
     }
     let basename = filename.rsplit(['/', '\\']).next().unwrap_or("");
-    let Some((stem, extension)) = basename.rsplit_once('.') else {
-        return Ok(rejected("unsupported_file_type"));
-    };
-    if !matches!(
-        extension.to_ascii_lowercase().as_str(),
-        "mkv" | "mp4" | "avi" | "m4v" | "ts" | "m2ts"
-    ) {
-        return Ok(rejected("unsupported_file_type"));
+    if let Some(reason) = video_refusal(basename) {
+        return Ok(rejected(reason));
     }
-    if stem
-        .split(|c: char| !c.is_alphanumeric())
-        .any(|v| v.eq_ignore_ascii_case("sample"))
-    {
-        return Ok(rejected("sample_file"));
-    }
+    let stem = basename.rsplit_once('.').map_or(basename, |(stem, _)| stem);
     let tv = matches!(target, MediaTarget::Episode(_));
-    let mut parsed = match parser::parse(stem, tv) {
-        Ok(parsed) => parsed,
-        Err(code) => return Ok(rejected(code)),
+    let release = receipt.as_ref().filter(|_| described).and_then(|receipt| {
+        Some((
+            receipt.title.clone(),
+            parser::parse(&receipt.title, tv).ok()?,
+        ))
+    });
+    // Obfuscated and home-made names say nothing. The grab already tied the release to this title.
+    let title;
+    let (stem, mut parsed) = match (parser::parse(stem, tv), release) {
+        (Ok(mut parsed), Some((_, release))) => {
+            parsed.quality_name = parsed.quality_name.or(release.quality_name);
+            (stem, parsed)
+        }
+        (Ok(parsed), None) => (stem, parsed),
+        (Err(_), Some((name, release))) => {
+            title = name;
+            (title.as_str(), release)
+        }
+        (Err(code), None) => return Ok(rejected(code)),
     };
     let (typed, root, profile, runtime, old_file) = match target {
         MediaTarget::Episode(id) => {
-            let Some(r)=c.query("SELECT s.id,s.title,s.path,l.quality_profile_id,l.series_type,l.use_scene_numbering,e.season,e.number,e.runtime,e.episode_file_id,e.air_date,e.absolute_episode_number,e.scene_absolute_episode_number FROM episodes e JOIN series s ON s.id=e.series_id LEFT JOIN library_settings l ON l.series_id=s.id WHERE e.id=?",[*id]).await?.next().await? else{return Ok(rejected("target_changed"))};
+            let Some(r)=c.query("SELECT s.id,s.title,s.path,l.quality_profile_id,l.series_type,l.use_scene_numbering,e.season,e.number,e.runtime,e.episode_file_id,e.air_date,e.absolute_episode_number,e.scene_absolute_episode_number,e.scene_season_number,e.scene_episode_number FROM episodes e JOIN series s ON s.id=e.series_id LEFT JOIN library_settings l ON l.series_id=s.id WHERE e.id=?",[*id]).await?.next().await? else{return Ok(rejected("target_changed"))};
             let series_id = r.get::<i64>(0)?;
             let title = r.get::<String>(1)?;
             if parser::normalize(&parsed.title) != parser::normalize(&title) {
@@ -235,19 +278,35 @@ async fn evaluate_bound(
                         if let [number] = episodes.as_slice() {
                             let mut hits = c.query("SELECT id,unverified_scene_numbering FROM episodes WHERE series_id=? AND scene_season_number=? AND scene_episode_number=? LIMIT 2",params![series_id,*season,*number]).await?;
                             // libSQL row values are valid only until the next step.
-                            let Some(row) = hits.next().await? else {
-                                return Ok(rejected("numbering_unsupported"));
-                            };
-                            let matched_id = row.get::<i64>(0)?;
-                            let unverified = row.get::<Option<i64>>(1)?;
-                            if hits.next().await?.is_some() {
-                                Some("ambiguous_scene_number")
-                            } else if matched_id != *id {
-                                Some("filename_target_mismatch")
-                            } else if unverified == Some(1) {
-                                Some("scene_mapping_unverified")
-                            } else {
-                                None
+                            let row = hits.next().await?;
+                            match row {
+                                None => {
+                                    // An episode without any scene mapping imports by its ordinary
+                                    // numbers, the same fallback search and decision use; a known
+                                    // mapping is never overridden.
+                                    if r.get::<Option<i64>>(13)?.is_none()
+                                        && r.get::<Option<i64>>(14)?.is_none()
+                                    {
+                                        (*season != target_season
+                                            || episodes.as_slice() != [target_number])
+                                        .then_some("filename_target_mismatch")
+                                    } else {
+                                        Some("numbering_unsupported")
+                                    }
+                                }
+                                Some(row) => {
+                                    let matched_id = row.get::<i64>(0)?;
+                                    let unverified = row.get::<Option<i64>>(1)?;
+                                    if hits.next().await?.is_some() {
+                                        Some("ambiguous_scene_number")
+                                    } else if matched_id != *id {
+                                        Some("filename_target_mismatch")
+                                    } else if unverified == Some(1) {
+                                        Some("scene_mapping_unverified")
+                                    } else {
+                                        None
+                                    }
+                                }
                             }
                         } else {
                             Some("filename_target_mismatch")
@@ -1109,26 +1168,49 @@ mod tests {
         )
         .await
         .unwrap();
+        c.execute_batch("INSERT INTO quality_profiles VALUES(1,'tv','HD');
+            INSERT INTO quality_profile_items(profile_id,media_type,quality_id,position,allowed) VALUES(1,'tv',3,0,1);
+            INSERT INTO quality_profile_policies(profile_id,media_type,upgrade_allowed,cutoff_quality_id,min_format_score,cutoff_format_score,min_upgrade_format_score,language_id) VALUES(1,'tv',1,3,0,0,1,NULL);
+            UPDATE library_settings SET quality_profile_id=1;").await.unwrap();
+        // Changed for #646: an episode without any scene mapping imports by its ordinary
+        // numbers. Search, decision and the multi-file scan already honor this fallback;
+        // the singleton resolver must agree, or an accepted release downloads into a block.
         for (target, name) in [
             (MediaTarget::Episode(1), "Harbor.S01E01.1080p.WEB-DL.mkv"),
-            // An absent mapping must not fall through to the ordinary coordinate.
             (MediaTarget::Episode(2), "Comet.S01E01.1080p.WEB-DL.mkv"),
         ] {
             let result = evaluate_fresh_release(&c, &target, name, 1073741824)
                 .await
                 .unwrap();
-            assert!(result.accepted.is_none(), "{name}");
-            assert!(
-                result.reasons.iter().any(|r| r == "numbering_unsupported"),
-                "{name}: {:?}",
-                result.reasons
-            );
+            assert!(result.accepted.is_some(), "{name}: {:?}", result.reasons);
         }
-        c.execute_batch("INSERT INTO quality_profiles VALUES(1,'tv','HD');
-            INSERT INTO quality_profile_items(profile_id,media_type,quality_id,position,allowed) VALUES(1,'tv',3,0,1);
-            INSERT INTO quality_profile_policies(profile_id,media_type,upgrade_allowed,cutoff_quality_id,min_format_score,cutoff_format_score,min_upgrade_format_score,language_id) VALUES(1,'tv',1,3,0,0,1,NULL);
-            UPDATE library_settings SET quality_profile_id=1;
-            UPDATE episodes SET scene_season_number=3,scene_episode_number=8,unverified_scene_numbering=0 WHERE id=1;").await.unwrap();
+        // A wrong ordinary coordinate still fails the unmapped fallback.
+        assert_eq!(
+            evaluate_fresh_release(
+                &c,
+                &MediaTarget::Episode(1),
+                "Harbor.S01E02.1080p.WEB-DL.mkv",
+                1073741824
+            )
+            .await
+            .unwrap()
+            .reasons,
+            ["filename_target_mismatch"]
+        );
+        c.execute_batch("UPDATE episodes SET scene_season_number=3,scene_episode_number=8,unverified_scene_numbering=0 WHERE id=1;").await.unwrap();
+        // A known mapping is never overridden: the ordinary coordinate no longer imports.
+        assert_eq!(
+            evaluate_fresh_release(
+                &c,
+                &MediaTarget::Episode(1),
+                "Harbor.S01E01.1080p.WEB-DL.mkv",
+                1073741824
+            )
+            .await
+            .unwrap()
+            .reasons,
+            ["numbering_unsupported"]
+        );
         let anime = MediaTarget::Episode(2);
         let absolute = "Comet - 042 1080p WEB-DL.mkv";
         c.execute_batch("UPDATE episodes SET scene_absolute_episode_number=42,unverified_scene_numbering=1 WHERE id=2;").await.unwrap();
@@ -1250,12 +1332,15 @@ fn merge_receipt(
         evidence.release_group = receipt.release_group;
     }
 }
+/// `described` lets the grabbed release name the file, see [`described_by_release`]. Callers that
+/// repeat a decision pass `true`: the first one already chose the file.
 pub(crate) async fn evaluate_receipt(
     c: &Connection,
     target: &MediaTarget,
     filename: &str,
     size: u64,
     candidate: &str,
+    described: bool,
 ) -> super::Result<DownloadedDecision> {
     let row = c
         .query(
@@ -1275,7 +1360,10 @@ pub(crate) async fn evaluate_receipt(
         .await
         .map_err(|_| SearchError("release_authority_changed"))?;
     let waiver = Waiver::of(c, candidate).await?;
-    evaluate_bound(c, target, filename, size, evidence, None, context, waiver).await
+    evaluate_bound(
+        c, target, filename, size, evidence, None, context, waiver, described,
+    )
+    .await
 }
 
 // Explicit downloaded-scan decisions. These values authorize no filesystem effects.
@@ -1989,10 +2077,18 @@ fn scan_members(
             }
         }
         N::Season { season } if folder => {
+            // Without a scene mapping for the folder's season, an unmapped pack selects
+            // only unmapped episodes by ordinary season, the same fallback search uses.
+            let scene_season_exists = catalog.iter().any(|m| m.scene_season == Some(*season));
             let hits: Vec<_> = catalog
                 .iter()
                 .enumerate()
-                .filter(|(_, m)| m.season == *season)
+                .filter(|(_, m)| {
+                    m.season == *season
+                        && (!scene
+                            || scene_season_exists
+                            || (m.scene_season.is_none() && m.scene_episode.is_none()))
+                })
                 .map(|(i, _)| i)
                 .collect();
             add(&hits, false, true)?;
@@ -2026,6 +2122,25 @@ fn scene_season_allows(
         unverified |= m.unverified_scene;
     }
     if numbers.is_empty() {
+        // No scene mapping for this season: an unmapped pack imports by ordinary season,
+        // the same fallback search and decision use. Every member must be unmapped and
+        // sit in the folder's ordinary season; a known mapping is never overridden.
+        if members
+            .iter()
+            .all(|m| m.scene_season.is_none() && m.scene_episode.is_none() && m.season == season)
+        {
+            if let parser::DownloadedNumbering::Episodes {
+                season: s,
+                episodes,
+            } = numbering
+            {
+                let ordinary: BTreeSet<_> = members.iter().map(|m| m.number).collect();
+                if *s != season || episodes.iter().any(|n| !ordinary.contains(n)) {
+                    return Ok(false);
+                }
+            }
+            return Ok(true);
+        }
         return Err(SearchError("episode_match_missing"));
     }
     if duplicate {
@@ -3515,6 +3630,46 @@ mod scan_tests {
             .await,
         );
     }
+    /// #646 review: an unmapped scene-enabled series imports an ordinary season pack;
+    /// a known mapping is never claimed by the ordinary fallback.
+    #[tokio::test]
+    async fn unmapped_scene_series_imports_ordinary_season_pack() {
+        let (_s, _db, c) = fixture().await;
+        let tv = ScanAuthority::Local {
+            owner: ScanOwner::Tv { series_id: 1 },
+        };
+        c.execute_batch("UPDATE library_settings SET use_scene_numbering=1 WHERE series_id=1;")
+            .await
+            .unwrap();
+        fn pack(name: &str) -> ScanFileInput<'_> {
+            ScanFileInput {
+                folder_name: Some("Harbor.S01.1080p.WEB-DL"),
+                ..input(name)
+            }
+        }
+        // No scene mappings: the ordinary pack selects all three episodes.
+        let p = eligible(assess(&c, &tv, pack("Harbor.S01E01E02E03.1080p.WEB-DL.mkv")).await);
+        assert_eq!(p.members.len(), 3);
+        // A mapped episode keeps its scene identity; the unmapped rest still import.
+        c.execute_batch(
+            "UPDATE episodes SET scene_season_number=3,scene_episode_number=7 WHERE id=1;",
+        )
+        .await
+        .unwrap();
+        let p = eligible(assess(&c, &tv, pack("Harbor.S01E02.1080p.WEB-DL.mkv")).await);
+        assert_eq!(p.members.len(), 1);
+        assert_eq!(p.members[0].episode_id, 2);
+        // The mapped episode's ordinary coordinate is not claimed by the fallback.
+        assert_eq!(
+            warm_scan_file(&c, &tv, pack("Harbor.S01E01.1080p.WEB-DL.mkv"))
+                .await
+                .err()
+                .unwrap()
+                .0,
+            "episode_match_missing"
+        );
+    }
+
     #[tokio::test]
     async fn scan_proof_rejects_changed_identity_membership_and_policy() {
         let (_s, _db, c) = fixture().await;

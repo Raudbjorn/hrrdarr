@@ -386,7 +386,16 @@ async fn check(tv: bool) -> Result<(), Error> {
             "history/movie"
         },
     ] {
-        get(&client, format!("{api}/{path}?{foreign}=1"), 400).await;
+        // The reference ignores parameters it does not declare, and clients depend on that.
+        let answer = async |url: String| {
+            let reply = client.get(url).send().await.unwrap();
+            (reply.status(), reply.text().await.unwrap())
+        };
+        assert_eq!(
+            answer(format!("{api}/{path}?{foreign}=1")).await,
+            answer(format!("{api}/{path}")).await,
+            "{path}"
+        );
     }
     for path in [
         "history?page=1&page=2",

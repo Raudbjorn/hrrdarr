@@ -26,9 +26,10 @@ pub(crate) enum Family {
     Health,
     Pass,
     Release,
+    Blocklist,
 }
 impl Family {
-    const ALL: [Self; 11] = [
+    const ALL: [Self; 12] = [
         Self::Search,
         Self::Rss,
         Self::Downloads,
@@ -40,6 +41,7 @@ impl Family {
         Self::Health,
         Self::Pass,
         Self::Release,
+        Self::Blocklist,
     ];
     /// Stored name and native table.
     fn names(self) -> (&'static str, &'static str) {
@@ -55,6 +57,7 @@ impl Family {
             Self::Health => ("health", "health_commands"),
             Self::Pass => ("pass", "system_task_passes"),
             Self::Release => ("release", "release_check_runs"),
+            Self::Blocklist => ("blocklist", "blocklist_clear_commands"),
         }
     }
     pub(crate) fn text(self) -> &'static str {
@@ -374,12 +377,13 @@ pub(crate) async fn scan(
     media: MediaDomain,
     path: String,
     mode: downloaded_scan::ScanMode,
+    priority: CommandPriority,
 ) -> Result<Admission> {
     let input = downloaded_scan::DownloadedScanInput {
         id: Uuid::new_v4(),
         path,
         mode,
-        priority: CommandPriority::Normal,
+        priority,
         tracked: None,
         supersedes_command_id: None,
     };
@@ -445,6 +449,46 @@ pub(crate) async fn refresh_all(c: &Connection, media: MediaDomain) -> Result<Ad
     };
     Ok(followed(Family::Pass, id))
 }
+/// Queue a whole-library blocklist clear, or follow the one already running.
+pub(crate) async fn clear_blocklist(c: &Connection, media: MediaDomain) -> Result<Admission> {
+    let media = domain(media);
+    let active = c
+        .query(
+            "SELECT id FROM blocklist_clear_commands WHERE media_type=? AND status IN ('queued','running','retry_wait')",
+            [media],
+        )
+        .await?
+        .next()
+        .await?;
+    let (id, owned) = match active {
+        Some(row) => (
+            Uuid::parse_str(&row.get::<String>(0)?).map_err(|_| bad())?,
+            false,
+        ),
+        None => {
+            if super::command_capacity(c).await? >= super::MAX_COMMANDS {
+                return Err(Error(StatusCode::TOO_MANY_REQUESTS, "command_history_full"));
+            }
+            let id = Uuid::new_v4();
+            let at = now()?;
+            c.execute(
+                "INSERT INTO blocklist_clear_commands(id,name,media_type,priority,next_attempt_at,created_at) VALUES(?,'clear_blocklist',?,1,?,?)",
+                params![id.to_string(), media, at, at],
+            )
+            .await?;
+            (id, true)
+        }
+    };
+    Ok(Admission {
+        members: vec![Member {
+            family: Family::Blocklist,
+            id,
+            owned,
+        }],
+        message: None,
+    })
+}
+
 /// The caller launches the returned run after its transaction commits.
 pub(crate) async fn release_check(
     c: &Connection,
@@ -542,6 +586,14 @@ pub(crate) async fn cancel(c: &Connection, wire: i64) -> Result<()> {
                 continue;
             }
             "downloads" => "commands",
+            "blocklist" => {
+                c.execute(
+                    "UPDATE blocklist_clear_commands SET status='cancelled',completed_at=?,error_code=NULL WHERE id=? AND status IN ('queued','retry_wait')",
+                    params![at, id],
+                )
+                .await?;
+                continue;
+            }
             "rename" => {
                 c.execute(
                     "UPDATE rename_commands SET cancel_requested=1 WHERE id=? AND status='running'",

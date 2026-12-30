@@ -1997,7 +1997,7 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
         let previous_readiness;
         let previous_rqbit;
         let undo = match name.as_str() {
-            // 0256 relaxes rqbit_scope_insert/update; restore 0107's trigger definitions verbatim.
+            // 0258 relaxes rqbit_scope_insert/update; restore 0107's trigger definitions verbatim.
             "rqbit_scope_options" => {
                 let rqbit_src = include_str!("../../migrations/0107_rqbit.sql");
                 let start = rqbit_src
@@ -2009,7 +2009,8 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
                 );
                 previous_rqbit.as_str()
             }
-            // 0255 adds new tables, columns, widens four triggers and expands v3 batch families.
+            // 0257 adds new tables, columns, widens four triggers and expands v3 batch families
+            // beyond 0255's blocklist family.
             "readiness_schema" => {
                 let scan_src = include_str!("../../migrations/0054_downloaded_scan.sql");
                 let scan_start = scan_src
@@ -2028,9 +2029,12 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
                     .find("DROP TRIGGER rss_candidate_transition;")
                     .unwrap();
                 let trans_end = trans_start + trans_src[trans_start..].find("\nEND;").unwrap() + 5;
-                let batch_src = include_str!("../../migrations/0207_v3_command_batches.sql");
-                let batch_start = batch_src
-                    .find("CREATE TABLE v3_command_batch_members ")
+                let batch_0255 = include_str!("../../migrations/0255_v3_blocklist_command.sql");
+                let batch_start = batch_0255
+                    .find("CREATE TABLE v3_command_batch_members_new ")
+                    .unwrap();
+                let batch_end = batch_0255
+                    .find("INSERT INTO v3_command_batch_members_new ")
                     .unwrap();
                 previous_readiness = format!(
                     "DROP TRIGGER scan_history_member_admit; {scan_trigger}
@@ -2050,17 +2054,17 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
                      ALTER TABLE import_policies DROP COLUMN chown_group;
                      ALTER TABLE import_policies DROP COLUMN file_date;
                      ALTER TABLE series DROP COLUMN tvmaze_id;
-                     ALTER TABLE v3_command_batch_members RENAME TO v3_command_batch_members_expanded;
                      {batch_table}
-                     INSERT INTO v3_command_batch_members(wire_id,position,family,command_id,owned)
-                      SELECT wire_id,position,family,command_id,owned FROM v3_command_batch_members_expanded
-                      WHERE family IN ('search','rss','downloads','rename','scan','list','backup','collections','health','pass','release');
-                     DROP TABLE v3_command_batch_members_expanded;",
+                     INSERT INTO v3_command_batch_members_new(wire_id,position,family,command_id,owned)
+                      SELECT wire_id,position,family,command_id,owned FROM v3_command_batch_members
+                      WHERE family IN ('search','rss','downloads','rename','scan','list','backup','collections','health','pass','release','blocklist');
+                     DROP TABLE v3_command_batch_members;
+                     ALTER TABLE v3_command_batch_members_new RENAME TO v3_command_batch_members;",
                     scan_trigger = &scan_src[scan_start..scan_end],
                     tv_trigger = &tv_src[tv_start..tv_end],
                     admit_trigger = &admit_src[admit_start..],
                     trans_trigger = &trans_src[trans_start..trans_end],
-                    batch_table = &batch_src[batch_start..],
+                    batch_table = &batch_0255[batch_start..batch_end],
                 );
                 previous_readiness.as_str()
             }
@@ -2070,6 +2074,18 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
             "naming_defaults" => "SELECT 1;",
             // 0254 owns only this column.
             "wanted_held" => "ALTER TABLE wanted_search_receipts DROP COLUMN skipped_held;",
+            // 0255 replaces the member table to widen its family check.
+            "v3_blocklist_command" => "CREATE TABLE v3_command_batch_members_previous (
+                    wire_id INTEGER NOT NULL REFERENCES v3_command_batches(wire_id) ON DELETE CASCADE,
+                    position INTEGER NOT NULL CHECK(position BETWEEN 0 AND 1023),
+                    family TEXT NOT NULL CHECK(family IN ('search','rss','downloads','rename','scan','list','backup','collections','health','pass','release')),
+                    command_id TEXT NOT NULL CHECK(length(command_id)=36),
+                    owned INTEGER NOT NULL CHECK(owned IN (0,1)),
+                    PRIMARY KEY(wire_id,position)
+                ) STRICT, WITHOUT ROWID;
+                INSERT INTO v3_command_batch_members_previous SELECT * FROM v3_command_batch_members;
+                DROP TABLE v3_command_batch_members;
+                ALTER TABLE v3_command_batch_members_previous RENAME TO v3_command_batch_members;",
             // 0253 adds one table.
             "scan_holders" => "DROP TABLE downloaded_scan_holders;",
             // 0252 adds a column and widens four guards: put them back.
@@ -3004,6 +3020,26 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
             "cleanup_generations" => {
                 "DROP TRIGGER import_quarantine_generation;
                  DROP TRIGGER scan_cleanup_generations;"
+            }
+            "custom_format_conditions" => {
+                // 0256 rebuilds both tables of 0034 and the trigger of 0152 with a higher limit.
+                let tables = include_str!("../../migrations/0034_custom_formats.sql");
+                let start = tables.find("CREATE TABLE custom_formats (").unwrap();
+                let end = tables.find("-- Positive thresholds").unwrap();
+                let triggers = include_str!("../../migrations/0152_retired_resource_ids.sql");
+                let from = triggers
+                    .find("CREATE TRIGGER retire_custom_formats_id ")
+                    .unwrap();
+                let to = from + triggers[from..].find("\nEND;").unwrap() + "\nEND;".len();
+                previous_ownership = format!(
+                    "DROP TABLE quality_profile_format_scores;
+                     DROP TABLE custom_formats;
+                     {}
+                     {}",
+                    &tables[start..end],
+                    &triggers[from..to]
+                );
+                &previous_ownership
             }
             other => panic!(
                 "latest migration {other:?} has no undo SQL in this fixture; add the statements \

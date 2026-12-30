@@ -15,6 +15,10 @@ use std::{
     time::Duration,
 };
 
+// Native disk, mapping and root probes share two non-waiting permits (`root_folders::OBSERVERS`).
+// Serialize remote-path-mapping fixture creation across parallel tests in this suite.
+static MAPPING_FIXTURE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 #[path = "../download_processing/client_controls.rs"]
 mod client_controls;
 
@@ -138,6 +142,15 @@ async fn remote(
             duplicate["index"] = json!(1);
             duplicate["name"] = json!(format!("duplicate/{name}"));
             files.push(duplicate);
+        }
+        if s.mode.load(Ordering::SeqCst) == 14 {
+            for (index, extension, size) in [(3, "mp4", 1048575), (4, "avi", 1024)] {
+                let mut container = files[0].clone();
+                container["index"] = json!(index);
+                container["name"] = json!(name.replace(".mkv", &format!(".{extension}")));
+                container["size"] = json!(size);
+                files.insert(0, container);
+            }
         }
         files.push(json!({"index":2,"name":if tv{"Harbor.S01E01.sample.1080p.WEB-DL.mkv"}else{"Harbor.2020.sample.1080p.WEB-DL.mkv"},"size":1,"progress":1.0,"priority":1}));
         return axum::Json(json!(files)).into_response();
@@ -518,13 +531,16 @@ async fn mixed_client(imported: bool) -> MixedClient {
         let (code, v) = request(&base, "POST", route, input).await;
         assert_eq!(code, 201, "{v}");
         assert_eq!(v["id"], 1, "colliding native IDs must retain typed targets");
-        let (code, v) = request(
-            &base,
-            "POST",
-            &format!("/api/v1/{media}/remote-path-mappings"),
-            json!({"host":"127.0.0.1","remote_path":"/remote","local_path":source}),
-        )
-        .await;
+        let (code, v) = {
+            let _guard = MAPPING_FIXTURE.lock().await;
+            request(
+                &base,
+                "POST",
+                &format!("/api/v1/{media}/remote-path-mappings"),
+                json!({"host":"127.0.0.1","remote_path":"/remote","local_path":source}),
+            )
+            .await
+        };
         assert_eq!(code, 201, "{v}");
         // CDH now provisions authority at provider creation; preserve strict CAS for this explicit mode override.
         let (_, current_policy) = request(
@@ -1333,13 +1349,16 @@ async fn same_basename_http() {
         )
         .await;
         assert_eq!(code, 200, "{v}");
-        let (code, v) = request(
-            &base,
-            "POST",
-            &format!("/api/v1/{media}/remote-path-mappings"),
-            json!({"host":"127.0.0.1","remote_path":"/remote","local_path":source}),
-        )
-        .await;
+        let (code, v) = {
+            let _guard = MAPPING_FIXTURE.lock().await;
+            request(
+                &base,
+                "POST",
+                &format!("/api/v1/{media}/remote-path-mappings"),
+                json!({"host":"127.0.0.1","remote_path":"/remote","local_path":source}),
+            )
+            .await
+        };
         assert_eq!(code, 201, "{v}");
         // CDH now provisions authority at provider creation; preserve strict CAS for this explicit mode override.
         let (_, current_policy) = request(
@@ -1613,13 +1632,16 @@ async fn naming_ctx(movie: bool, tv_series_type: &str, tv_release_stem: Option<&
     };
     let (code, v) = request(&base, "POST", route, input).await;
     assert_eq!(code, 201, "{v}");
-    let (code, v) = request(
-        &base,
-        "POST",
-        &format!("/api/v1/{media}/remote-path-mappings"),
-        json!({"host":"127.0.0.1","remote_path":"/remote","local_path":source_top}),
-    )
-    .await;
+    let (code, v) = {
+        let _guard = MAPPING_FIXTURE.lock().await;
+        request(
+            &base,
+            "POST",
+            &format!("/api/v1/{media}/remote-path-mappings"),
+            json!({"host":"127.0.0.1","remote_path":"/remote","local_path":source_top}),
+        )
+        .await
+    };
     assert_eq!(code, 201, "{v}");
     // CDH now provisions authority at provider creation; preserve strict CAS for this explicit mode override.
     let (_, current_policy) = request(
@@ -1927,6 +1949,73 @@ async fn completed_download_creates_the_missing_title_folder_below_its_root_fold
         assert_eq!(done["import_phase"], "complete", "{done}");
         assert_import_count(&c, movie, 1).await;
         assert!(ctx.root.is_dir());
+        ctx.shutdown().await;
+    }
+}
+
+// One title in several containers of the same quality imports its largest file, once.
+#[tokio::test]
+async fn completed_download_imports_the_largest_of_several_containers() {
+    for movie in [false, true] {
+        let ctx = naming_ctx(movie, "standard", None).await;
+        let c = ctx.db.connect().await.unwrap();
+        ctx.state.mode.store(14, Ordering::SeqCst);
+        let receipt = naming_grab_and_complete(&ctx).await;
+        let (code, admitted) = naming_process(&ctx, &receipt).await;
+        assert_eq!(code, 202, "{admitted}");
+        let path = format!("/api/v1/download-processing/{}", receipt.as_str().unwrap());
+        let done = wait_status(&ctx.base, &path, "imported").await;
+        assert_eq!(done["import_phase"], "complete", "{done}");
+        assert_import_count(&c, movie, 1).await;
+        let names = std::fs::read_dir(&ctx.root)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .filter(|name| !name.starts_with('.'))
+            .collect::<Vec<_>>();
+        assert!(names.len() == 1 && names[0].ends_with(".mkv"), "{names:?}");
+        ctx.shutdown().await;
+    }
+}
+
+// Usenet posts are often obfuscated, and home-made torrents name their files freely. The release that
+// was grabbed says what the file is. Two such episodes in one download stay undecided.
+#[tokio::test]
+async fn completed_download_takes_its_identity_and_quality_from_the_grabbed_release() {
+    for (movie, stem) in [
+        (false, "a8f3c1d0e7"),
+        (true, "bbb_sunflower_normal"),
+        (false, "Harbor.S01E01"),
+        (true, "Harbor.2020"),
+    ] {
+        let ctx = naming_ctx(movie, "standard", None).await;
+        let c = ctx.db.connect().await.unwrap();
+        let receipt = naming_grab_and_complete(&ctx).await;
+        *ctx.state.release_override.lock().unwrap() = Some(stem.into());
+        std::fs::write(ctx.source.join(format!("{stem}.mkv")), vec![1u8; 1048576]).unwrap();
+        let path = format!("/api/v1/download-processing/{}", receipt.as_str().unwrap());
+        if stem == "a8f3c1d0e7" {
+            ctx.state.mode.store(10, Ordering::SeqCst);
+            let (code, admitted) = naming_process(&ctx, &receipt).await;
+            assert_eq!(code, 202, "{admitted}");
+            let blocked = wait_status(&ctx.base, &path, "blocked").await;
+            assert_eq!(blocked["error_code"], "quality_rejected", "{blocked}");
+            assert_import_count(&c, movie, 0).await;
+            ctx.state.mode.store(0, Ordering::SeqCst);
+        }
+        let (code, admitted) = naming_process(&ctx, &receipt).await;
+        assert_eq!(code, 202, "{admitted}");
+        let done = wait_status(&ctx.base, &path, "imported").await;
+        assert_eq!(done["import_phase"], "complete", "{stem}: {done}");
+        assert_import_count(&c, movie, 1).await;
+        let row = c
+            .query("SELECT quality_id FROM file_metadata", ())
+            .await
+            .unwrap()
+            .next()
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(row.get::<i64>(0).unwrap(), 3, "{stem} keeps WEBDL-1080p");
         ctx.shutdown().await;
     }
 }
@@ -2244,13 +2333,16 @@ async fn saving_a_mapping_retries_the_imports_that_were_blocked_without_it() {
     assert_eq!(stopped["error_code"], "path_mapping_missing", "{stopped}");
     assert_eq!(stopped["reasons"][0], "hc021_mapping_missing", "{stopped}");
     assert_import_count(&c, false, 0).await;
-    let (code, mapping) = request(
-        &ctx.base,
-        "POST",
-        "/api/v1/tv/remote-path-mappings",
-        json!({"host":"127.0.0.1","remote_path":absent,"local_path":ctx.scratch.0.join("source-tv")}),
-    )
-    .await;
+    let (code, mapping) = {
+        let _guard = MAPPING_FIXTURE.lock().await;
+        request(
+            &ctx.base,
+            "POST",
+            "/api/v1/tv/remote-path-mappings",
+            json!({"host":"127.0.0.1","remote_path":absent,"local_path":ctx.scratch.0.join("source-tv")}),
+        )
+        .await
+    };
     assert_eq!(code, 201, "{mapping}");
     let done = wait_status(&ctx.base, &path, "imported").await;
     assert_eq!(done["import_phase"], "complete", "{done}");

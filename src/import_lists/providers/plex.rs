@@ -1,6 +1,6 @@
 //! Plex watchlist (Sonarr/Radarr "Plex Watchlist"): the account's cloud watchlist.
 //!
-//! `GET https://metadata.provider.plex.tv/library/sections/watchlist/all` with the account token in
+//! `GET https://discover.provider.plex.tv/library/sections/watchlist/all` with the account token in
 //! the `X-Plex-Token` header (never in the URL), paged by `X-Plex-Container-Start`. A TV list keeps
 //! `show` rows (TVDB id, IMDb id), a movie list keeps `movie` rows (TMDb id, IMDb id); rows of other
 //! types are skipped. GUID schemes other than imdb/tmdb/tvdb are ignored, but a recognised GUID with
@@ -11,7 +11,7 @@
 use super::*;
 use crate::import_lists::model::ListItem;
 
-const ORIGIN: &str = "https://metadata.provider.plex.tv";
+const ORIGIN: &str = "https://discover.provider.plex.tv";
 const PATH: &str = "/library/sections/watchlist/all";
 const PAGE_SIZE: usize = 100;
 const CLIENT_ID: &str = "hrrdarr";

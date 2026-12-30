@@ -145,20 +145,18 @@ async fn series_and_movie_images_array_and_resized_local_and_remote_covers() -> 
         .no_proxy()
         .build()?;
 
-    // 1. V3 series resource populates `images` array and honors `includeSeasonImages`.
+    // 1. V3 series resource populates `images` array (poster first, fanart second for Bazarr
+    // compatibility per #762, using `/{prefix}/MediaCover/{id}/{cover}.{ext}`) and honors
+    // `includeSeasonImages`.
     let series_no_season = response(&client, &format!("{host}/sonarr/api/v3/series/7"), 200).await;
     let images = series_no_season["images"].as_array().unwrap();
     assert_eq!(images.len(), 2);
-    assert_eq!(images[0]["coverType"], "fanart");
-    assert_eq!(images[0]["remoteUrl"], tv_fanart_remote);
-    assert!(
-        images[0]["url"]
-            .as_str()
-            .unwrap()
-            .starts_with("/sonarr/api/v3/mediacover/7/fanart.jpg?h=")
-    );
-    assert_eq!(images[1]["coverType"], "poster");
-    assert_eq!(images[1]["remoteUrl"], tv_poster_remote);
+    assert_eq!(images[0]["coverType"], "poster");
+    assert_eq!(images[0]["remoteUrl"], tv_poster_remote);
+    assert_eq!(images[0]["url"], "/sonarr/MediaCover/7/poster.jpg");
+    assert_eq!(images[1]["coverType"], "fanart");
+    assert_eq!(images[1]["remoteUrl"], tv_fanart_remote);
+    assert_eq!(images[1]["url"], "/sonarr/MediaCover/7/fanart.jpg");
     assert!(series_no_season["seasons"][0].get("images").is_none());
 
     let series_with_season = response(
@@ -218,12 +216,10 @@ async fn series_and_movie_images_array_and_resized_local_and_remote_covers() -> 
         .find(|m| m["id"] == 8)
         .unwrap();
     assert_eq!(m7["images"].as_array().unwrap().len(), 2);
-    assert!(
-        m7["images"][0]["url"]
-            .as_str()
-            .unwrap()
-            .starts_with("/radarr/api/v3/mediacover/7/banner.png?h=")
-    );
+    assert_eq!(m7["images"][0]["coverType"], "poster");
+    assert_eq!(m7["images"][0]["url"], "/radarr/MediaCover/7/poster.jpg");
+    assert_eq!(m7["images"][1]["coverType"], "banner");
+    assert_eq!(m7["images"][1]["url"], "/radarr/MediaCover/7/banner.png");
     assert_eq!(m8["images"], json!([]));
 
     let movies_remote = response(
@@ -238,8 +234,8 @@ async fn series_and_movie_images_array_and_resized_local_and_remote_covers() -> 
         .iter()
         .find(|m| m["id"] == 7)
         .unwrap();
-    assert_eq!(m7_remote["images"][0]["url"], mv_banner_remote);
-    assert_eq!(m7_remote["images"][1]["url"], mv_poster_remote);
+    assert_eq!(m7_remote["images"][0]["url"], mv_poster_remote);
+    assert_eq!(m7_remote["images"][1]["url"], mv_banner_remote);
 
     // 3. Resized local cover variants produce real downscaled JPEG dimensions while original stays untouched.
     let orig_reply = client

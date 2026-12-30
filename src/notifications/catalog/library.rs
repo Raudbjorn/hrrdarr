@@ -218,7 +218,14 @@ fn media_browser(c: &Config, m: &Message) -> Result<Vec<Outgoing>, &'static str>
         return Ok(vec![]);
     }
     let token = c.text("api_key").to_owned();
-    let authed = |request: Outgoing| request.header("X-Emby-Token", token.clone());
+    // Emby reads its own header. Jellyfin 12 removed that one and accepts only this Authorization
+    // form, which earlier Jellyfin releases also understand.
+    let authorization = format!("MediaBrowser Token=\"{token}\"");
+    let authed = |request: Outgoing| {
+        request
+            .header("X-Emby-Token", token.clone())
+            .header("Authorization", authorization.clone())
+    };
     let mut out = Vec::new();
     if c.bool("notify") && m.kind != EventKind::Rename {
         out.push(authed(Outgoing::post_json(

@@ -72,8 +72,8 @@ impl OpenFolders {
         Ok((title, bytes.len() as u64))
     }
     pub(super) fn pneumatic_details(&self, id: &str) -> Result<DownloadDetails> {
-        let identity = self.receipt(id)?;
-        let (name, size_bytes) = self.verify_pair(id, &identity)?;
+        let receipt = self.receipt(id)?;
+        let (name, size_bytes) = self.verify_pair(id, &receipt.identity)?;
         // A playable Kodi pointer is not a completed media payload. Keep it out
         // of the media scanner and leave both artifacts under user ownership.
         Ok(DownloadDetails {

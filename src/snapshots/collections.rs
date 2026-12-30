@@ -36,7 +36,7 @@ pub(super) async fn preflight(c: &Connection, table: &str, bytes: &mut usize) ->
         .ok_or(INVALID)?
         .get(0)?;
     if (version == 206 && matches!(table, "Collections" | "MovieMetadata"))
-        || (version == 242 && table == "Movies")
+        || (matches!(version, 242 | 243) && table == "Movies")
     {
         return Ok(());
     }
@@ -248,7 +248,7 @@ pub(super) fn read(
     if !matches!(app, Application::Radarr) {
         return Ok(plan);
     }
-    if source.version == 242 {
+    if matches!(source.version, 242 | 243) {
         if let Some(table) = source.tables.get("Collections") {
             if table.rows.len() > 1024 {
                 return Err(INVALID);

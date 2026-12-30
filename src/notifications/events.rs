@@ -153,6 +153,164 @@ fn pascal_bool(value: bool) -> &'static str {
     if value { "True" } else { "False" }
 }
 
+/// Reference webhook enums are camelCase (`warning`, `manual`, `missingFromDisk`).
+fn camel(value: &str) -> String {
+    let mut chars = value.chars();
+    match chars.next() {
+        None => String::new(),
+        Some(first) => first.to_lowercase().chain(chars).collect(),
+    }
+}
+
+fn title_slug(title: &str) -> String {
+    let mut slug = String::new();
+    let mut dash = false;
+    for ch in title.chars() {
+        if ch.is_ascii_alphanumeric() {
+            slug.push(ch.to_ascii_lowercase());
+            dash = false;
+        } else if !dash && !slug.is_empty() {
+            slug.push('-');
+            dash = true;
+        }
+    }
+    slug.trim_end_matches('-').to_owned()
+}
+
+fn language_name(domain: MediaDomain, id: i64) -> Option<&'static str> {
+    crate::languages::language_choices(domain)
+        .into_iter()
+        .find(|(n, _)| i64::from(*n) == id)
+        .map(|(_, name)| name)
+}
+
+fn language_json(domain: MediaDomain, id: Option<i64>) -> Value {
+    id.and_then(|id| language_name(domain, id).map(|name| json!({"id": id, "name": name})))
+        .unwrap_or(Value::Null)
+}
+
+fn string_list(raw: Option<String>) -> Vec<String> {
+    raw.and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or_default()
+}
+
+fn flag_names(domain: MediaDomain, bits: i64) -> Vec<&'static str> {
+    // Same public flag bits as the V3 indexer-flag resource. Zero is not a flag.
+    const TV: &[(i64, &str)] = &[
+        (1, "Freeleech"),
+        (2, "Halfleech"),
+        (4, "DoubleUpload"),
+        (8, "Internal"),
+        (16, "Scene"),
+        (32, "Freeleech75"),
+        (64, "Freeleech25"),
+        (128, "Nuked"),
+        (256, "Subtitles"),
+    ];
+    const MOVIE: &[(i64, &str)] = &[
+        (1, "G_Freeleech"),
+        (2, "G_Halfleech"),
+        (4, "G_DoubleUpload"),
+        (8, "PTP_Golden"),
+        (16, "PTP_Approved"),
+        (32, "G_Internal"),
+        (128, "G_Scene"),
+        (256, "G_Freeleech75"),
+        (512, "G_Freeleech25"),
+        (2048, "Nuked"),
+    ];
+    let table = if domain == MediaDomain::Tv { TV } else { MOVIE };
+    table
+        .iter()
+        .filter(|(bit, _)| bits & bit == *bit)
+        .map(|(_, name)| *name)
+        .collect()
+}
+
+fn quality_from_path(path: &str, tv: bool) -> Option<String> {
+    let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
+    crate::search::parser::parse(name, tv)
+        .ok()
+        .and_then(|parsed| parsed.quality_name)
+}
+
+/// Listen address from stored host preferences, when it is a concrete host.
+/// `0.0.0.0` and an empty bind are not a URL a consumer can open.
+async fn application_url(c: &Connection) -> String {
+    let Ok(mut rows) = c
+        .query(
+            "SELECT json_extract(settings,'$.bind'), json_extract(settings,'$.url_base') FROM host_preferences WHERE id=1",
+            (),
+        )
+        .await
+    else {
+        return String::new();
+    };
+    let Ok(Some(row)) = rows.next().await else {
+        return String::new();
+    };
+    let bind = row
+        .get::<Option<String>>(0)
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    let base = row
+        .get::<Option<String>>(1)
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    let Some((host, port)) = bind.rsplit_once(':') else {
+        return String::new();
+    };
+    if host.is_empty()
+        || host == "0.0.0.0"
+        || host == "::"
+        || host == "[::]"
+        || !port.bytes().all(|b| b.is_ascii_digit())
+    {
+        return String::new();
+    }
+    format!("http://{bind}{base}")
+}
+
+fn stamp_url(json: &mut Value, env: &mut [(String, String)], url: &str) {
+    json["applicationUrl"] = json!(url);
+    if let Some((_, slot)) = env
+        .iter_mut()
+        .find(|(key, _)| key.ends_with("_applicationurl"))
+    {
+        *slot = url.to_owned();
+    }
+}
+
+async fn cover_images(
+    c: &Connection,
+    domain: &str,
+    owner: Option<i64>,
+) -> Result<Vec<Value>, BuildError> {
+    let Some(owner) = owner else {
+        return Ok(Vec::new());
+    };
+    let mut rows = c
+        .query(
+            "SELECT cover_type, remote_url FROM artwork_sources WHERE domain=? AND owner_id=? ORDER BY cover_type",
+            params![domain, owner],
+        )
+        .await?;
+    let mut images = Vec::new();
+    while let Some(row) = rows.next().await? {
+        let cover: String = row.get(0)?;
+        let url: String = row.get(1)?;
+        // ponytail: no local cover proxy; url and remoteUrl are the stored remote URL.
+        images.push(json!({"coverType": cover, "url": url, "remoteUrl": url}));
+    }
+    Ok(images)
+}
+
+fn empty_formats() -> Value {
+    json!({"customFormats": [], "customFormatScore": 0})
+}
+
 struct Series {
     id: i64,
     title: String,
@@ -160,6 +318,12 @@ struct Series {
     tvdb_id: Option<i64>,
     path: String,
     tags: Vec<String>,
+    genres: Vec<String>,
+    original_language: Option<i64>,
+    imdb_id: Option<String>,
+    tmdb_id: Option<i64>,
+    original_country: Option<String>,
+    images: Vec<Value>,
 }
 struct Movie {
     id: i64,
@@ -169,6 +333,11 @@ struct Movie {
     imdb_id: Option<String>,
     path: String,
     tags: Vec<String>,
+    overview: Option<String>,
+    genres: Vec<String>,
+    original_language: Option<i64>,
+    release_date: Option<String>,
+    images: Vec<Value>,
 }
 struct Episode {
     id: i64,
@@ -209,20 +378,36 @@ async fn snapshot_tags(
 async fn series(c: &Connection, id: i64, snapshot: &Value) -> Result<Series, BuildError> {
     let mut rows = c
         .query(
-            "SELECT title,year,tvdb_id,path FROM series WHERE id=?",
+            "SELECT title,year,tvdb_id,path,genres_json,original_language,imdb_id,tmdb_id,original_country FROM series WHERE id=?",
             [id],
         )
         .await?;
-    let (title, year, tvdb_id, path) = if let Some(r) = rows.next().await? {
-        (r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)
-    } else {
-        (
-            s(snapshot, "title").unwrap_or_else(|| "Unknown series".into()),
-            i(snapshot, "year"),
-            i(snapshot, "tvdb_id"),
-            s(snapshot, "path").unwrap_or_default(),
-        )
-    };
+    let (title, year, tvdb_id, path, genres, original_language, imdb_id, tmdb_id, original_country) =
+        if let Some(r) = rows.next().await? {
+            (
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                string_list(r.get(4)?),
+                r.get(5)?,
+                r.get(6)?,
+                r.get(7)?,
+                r.get(8)?,
+            )
+        } else {
+            (
+                s(snapshot, "title").unwrap_or_else(|| "Unknown series".into()),
+                i(snapshot, "year"),
+                i(snapshot, "tvdb_id"),
+                s(snapshot, "path").unwrap_or_default(),
+                Vec::new(),
+                None,
+                None,
+                None,
+                None,
+            )
+        };
     let mut tags = Vec::new();
     let mut rows = c
         .query(
@@ -240,6 +425,12 @@ async fn series(c: &Connection, id: i64, snapshot: &Value) -> Result<Series, Bui
         tvdb_id,
         path,
         tags,
+        genres,
+        original_language,
+        imdb_id,
+        tmdb_id,
+        original_country,
+        images: cover_images(c, "series", tvdb_id).await?,
     })
 }
 /// A removed owner, from the trigger's snapshot only: its row is gone, and its id may already
@@ -261,6 +452,12 @@ async fn deleted_series(
             Some(ids) => snapshot_tags(c, MediaDomain::Tv, ids).await?,
             None => Vec::new(),
         },
+        genres: Vec::new(),
+        original_language: None,
+        imdb_id: None,
+        tmdb_id: None,
+        original_country: None,
+        images: cover_images(c, "series", i(snapshot, "tvdb_id")).await?,
     })
 }
 /// See [`deleted_series`].
@@ -281,26 +478,46 @@ async fn deleted_movie(
             Some(ids) => snapshot_tags(c, MediaDomain::Movies, ids).await?,
             None => Vec::new(),
         },
+        overview: None,
+        genres: Vec::new(),
+        original_language: None,
+        release_date: None,
+        images: cover_images(c, "movie", i(snapshot, "tmdb_id")).await?,
     })
 }
 async fn movie(c: &Connection, id: i64, snapshot: &Value) -> Result<Movie, BuildError> {
     let mut rows = c
         .query(
-            "SELECT d.title,d.year,d.tmdb_id,d.imdb_id,m.path FROM movies m JOIN movie_metadata d ON d.id=m.metadata_id WHERE m.id=?",
+            "SELECT d.title,d.year,d.tmdb_id,d.imdb_id,m.path,d.overview,d.genres_json,d.original_language,substr(coalesce(d.physical_release,d.digital_release,d.in_cinemas),1,10) FROM movies m JOIN movie_metadata d ON d.id=m.metadata_id WHERE m.id=?",
             [id],
         )
         .await?;
-    let (title, year, tmdb_id, imdb_id, path) = if let Some(r) = rows.next().await? {
-        (r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)
-    } else {
-        (
-            s(snapshot, "title").unwrap_or_else(|| "Unknown movie".into()),
-            i(snapshot, "year"),
-            i(snapshot, "tmdb_id"),
-            s(snapshot, "imdb_id"),
-            s(snapshot, "path").unwrap_or_default(),
-        )
-    };
+    let (title, year, tmdb_id, imdb_id, path, overview, genres, original_language, release_date) =
+        if let Some(r) = rows.next().await? {
+            (
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+                r.get(5)?,
+                string_list(r.get(6)?),
+                r.get(7)?,
+                r.get(8)?,
+            )
+        } else {
+            (
+                s(snapshot, "title").unwrap_or_else(|| "Unknown movie".into()),
+                i(snapshot, "year"),
+                i(snapshot, "tmdb_id"),
+                s(snapshot, "imdb_id"),
+                s(snapshot, "path").unwrap_or_default(),
+                None,
+                Vec::new(),
+                None,
+                None,
+            )
+        };
     let mut tags = Vec::new();
     let mut rows = c
         .query(
@@ -319,6 +536,11 @@ async fn movie(c: &Connection, id: i64, snapshot: &Value) -> Result<Movie, Build
         imdb_id,
         path,
         tags,
+        overview,
+        genres,
+        original_language,
+        release_date,
+        images: cover_images(c, "movie", tmdb_id).await?,
     })
 }
 async fn episodes(
@@ -387,19 +609,48 @@ async fn file_episodes(c: &Connection, payload: &Value) -> Result<Option<Vec<Val
     Ok(Some(out))
 }
 fn series_json(v: &Series, with_path: bool) -> Value {
-    let mut value =
-        json!({"id":v.id,"title":v.title,"year":v.year,"tvdbId":v.tvdb_id,"tags":v.tags});
+    let mut value = json!({
+        "id": v.id,
+        "title": v.title,
+        "titleSlug": title_slug(&v.title),
+        "year": v.year,
+        "tvdbId": v.tvdb_id,
+        "tvMazeId": Value::Null,
+        "tmdbId": v.tmdb_id,
+        "imdbId": v.imdb_id,
+        "genres": v.genres,
+        "images": v.images,
+        "tags": v.tags,
+        "originalLanguage": language_json(MediaDomain::Tv, v.original_language),
+        "originalCountry": v.original_country
+    });
     if with_path {
         value["path"] = json!(v.path);
     }
     value
 }
 fn movie_json(v: &Movie, with_path: bool) -> Value {
-    let mut value = json!({"id":v.id,"title":v.title,"year":v.year,"tmdbId":v.tmdb_id,"imdbId":v.imdb_id,"tags":v.tags});
+    let mut value = json!({
+        "id": v.id,
+        "title": v.title,
+        "year": v.year,
+        "releaseDate": v.release_date,
+        "tmdbId": v.tmdb_id,
+        "imdbId": v.imdb_id,
+        "overview": v.overview,
+        "genres": v.genres,
+        "images": v.images,
+        "tags": v.tags,
+        "originalLanguage": language_json(MediaDomain::Movies, v.original_language)
+    });
     if with_path {
         value["folderPath"] = json!(v.path);
+        value["filePath"] = Value::Null;
     }
     value
+}
+fn remote_movie(v: &Movie) -> Value {
+    json!({"tmdbId": v.tmdb_id, "imdbId": v.imdb_id, "title": v.title, "year": v.year})
 }
 fn episodes_json(list: &[Episode]) -> Value {
     Value::Array(
@@ -502,6 +753,97 @@ fn block_reasons(payload: &Value) -> Vec<String> {
     found
 }
 
+struct GrabRelease {
+    release: Value,
+    client_type: Option<String>,
+    download_info: Value,
+}
+
+async fn grab_release(
+    c: &Connection,
+    domain: MediaDomain,
+    candidate: &str,
+    title: &str,
+    indexer: Option<&str>,
+    hash: Option<&str>,
+    client_id: Option<String>,
+) -> Result<GrabRelease, BuildError> {
+    let client_type = match &client_id {
+        Some(id) => {
+            let mut rows = c
+                .query(
+                    "SELECT implementation FROM providers WHERE id=?",
+                    [id.clone()],
+                )
+                .await?;
+            match rows.next().await? {
+                Some(row) => row.get(0)?,
+                None => None,
+            }
+        }
+        None => None,
+    };
+    let mut rows = c
+        .query(
+            "SELECT comparison_facts_json FROM rss_candidates WHERE id=?",
+            [candidate],
+        )
+        .await?;
+    let facts: Value = match rows.next().await? {
+        Some(row) => row
+            .get::<Option<String>>(0)?
+            .and_then(|raw| serde_json::from_str(&raw).ok())
+            .unwrap_or(Value::Null),
+        None => Value::Null,
+    };
+    let quality = quality_from_path(title, domain == MediaDomain::Tv);
+    let size = facts.get("size").and_then(Value::as_u64).unwrap_or(0);
+    let flags = facts
+        .get("indexer_flags")
+        .and_then(Value::as_i64)
+        .map(|bits| flag_names(domain, bits))
+        .unwrap_or_default();
+    let languages: Vec<Value> = facts
+        .get("languages")
+        .and_then(Value::as_array)
+        .map(|ids| {
+            ids.iter()
+                .filter_map(Value::as_i64)
+                .filter_map(|id| {
+                    language_name(domain, id).map(|name| json!({"id": id, "name": name}))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let group = facts.get("release_group").and_then(Value::as_str);
+    // ponytail: candidate rows do not store the quality revision; 1 is the reference default.
+    let release = json!({
+        "quality": quality,
+        "qualityVersion": 1,
+        "releaseGroup": group,
+        "releaseTitle": title,
+        "indexer": indexer,
+        "size": size,
+        "customFormatScore": 0,
+        "customFormats": [],
+        "languages": languages,
+        "indexerFlags": flags
+    });
+    let download_info = json!({
+        "quality": quality,
+        "qualityVersion": 1,
+        "title": title,
+        "indexer": indexer,
+        "size": size
+    });
+    let _ = hash;
+    Ok(GrabRelease {
+        release,
+        client_type,
+        download_info,
+    })
+}
+
 /// Builds the message for one delivery. `domain` is the notification scope the delivery matched;
 /// system-wide events (health, updates) are rendered for that scope's application contract.
 pub async fn build(
@@ -538,7 +880,17 @@ pub async fn build(
                 "Grab"
             };
             env = base_env(domain, event_type);
-            let release_json = json!({"title":release,"indexer":indexer,"downloadClient":client,"downloadId":hash});
+            let grabbed = grab_release(
+                c,
+                domain,
+                &candidate,
+                &release,
+                indexer.as_deref(),
+                hash.as_deref(),
+                s(payload, "client_id"),
+            )
+            .await?;
+            let release_json = grabbed.release;
             // Only a blocked import has these. A grab with an unknown outcome has no reason.
             let reasons = block_reasons(payload);
             if let (MediaDomain::Tv, Some(id)) = (domain, event.subject_id) {
@@ -599,7 +951,9 @@ pub async fn build(
                 .to_owned();
                 text = format!("{} - {}\n{}", v.title, episode_label(&eps), release);
                 json = json!({"eventType":event_type,"instanceName":INSTANCE_NAME,"applicationUrl":"","mediaType":"tv",
-                    "series":series_json(&v,false),"episodes":episodes_json(&eps),"release":release_json});
+                    "series":series_json(&v,false),"episodes":episodes_json(&eps),"release":release_json,
+                    "downloadClient":client,"downloadClientType":grabbed.client_type,"downloadId":hash,
+                    "customFormatInfo":empty_formats()});
             } else if let (MediaDomain::Movies, Some(id)) = (domain, event.subject_id) {
                 let v = movie(c, id, payload).await?;
                 movie_env(&mut env, &v, false);
@@ -624,9 +978,14 @@ pub async fn build(
                 .to_owned();
                 text = format!("{}\n{}", movie_label(&v), release);
                 json = json!({"eventType":event_type,"instanceName":INSTANCE_NAME,"applicationUrl":"","mediaType":"movies",
-                    "movie":movie_json(&v,false),"release":release_json});
+                    "movie":movie_json(&v,false),"remoteMovie":remote_movie(&v),"release":release_json,
+                    "downloadClient":client,"downloadClientType":grabbed.client_type,"downloadId":hash,
+                    "customFormatInfo":empty_formats()});
             } else {
                 return Err(BuildError::Storage);
+            }
+            if manual {
+                json["downloadInfo"] = grabbed.download_info;
             }
             if !reasons.is_empty() {
                 let messages = reasons.join("; ");
@@ -732,6 +1091,29 @@ pub async fn build(
                 return Err(BuildError::Storage);
             }
             import::enrich(&mut json, &mut env, domain, payload);
+            let facts = &payload["facts"];
+            json["release"] = json!({
+                "releaseTitle": facts.get("sceneName").and_then(Value::as_str).unwrap_or(&source),
+                "indexer": Value::Null,
+                "size": i(payload, "size").unwrap_or(0),
+                "indexerFlags": match facts.get("indexerFlags") {
+                    Some(Value::Number(n)) => json!(flag_names(domain, n.as_i64().unwrap_or(0))),
+                    Some(Value::Array(items)) => json!(items),
+                    _ => json!([]),
+                },
+                "releaseType": Value::Null
+            });
+            json["customFormatInfo"] = empty_formats();
+            if domain == MediaDomain::Movies {
+                if let Some(movie) = json.get("movie").cloned() {
+                    json["remoteMovie"] = json!({
+                        "tmdbId": movie.get("tmdbId").cloned().unwrap_or(Value::Null),
+                        "imdbId": movie.get("imdbId").cloned().unwrap_or(Value::Null),
+                        "title": movie.get("title").cloned().unwrap_or(Value::Null),
+                        "year": movie.get("year").cloned().unwrap_or(Value::Null)
+                    });
+                }
+            }
             paths = vec![path];
             severity = None;
         }
@@ -783,8 +1165,14 @@ pub async fn build(
                 title = if add { "Movie Added" } else { "Movie Deleted" }.into();
                 text = movie_label(&v);
                 let mut body = json!({"eventType":movie_type,"instanceName":INSTANCE_NAME,"applicationUrl":"","mediaType":"movies","movie":movie_json(&v,true)});
-                if !add {
+                if add {
+                    // ponytail: add origin is not stored; the key is present so clients do not drop the event.
+                    body["addMethod"] = Value::Null;
+                } else {
                     body["deletedFiles"] = json!(deleted_files);
+                    if let Some(size) = i(payload, "movie_folder_size") {
+                        body["movieFolderSize"] = json!(size);
+                    }
                     env.push((
                         "radarr_movie_deletedfiles".into(),
                         pascal_bool(deleted_files).into(),
@@ -863,8 +1251,8 @@ pub async fn build(
                 title = "Episode File Deleted".into();
                 text = format!("{}\n{}", v.title, path);
                 let mut body = json!({"eventType":"EpisodeFileDelete","instanceName":INSTANCE_NAME,"applicationUrl":"","mediaType":"tv",
-                    "deleteReason":reason,"series":series_json(&v,true),
-                    "episodeFile":{"id":i(payload,"episode_file_id"),"path":path,"relativePath":relative(&path,&v.path)}});
+                    "deleteReason":camel(&reason),"series":series_json(&v,true),
+                    "episodeFile":{"id":i(payload,"episode_file_id"),"path":&path,"relativePath":relative(&path,&v.path),"quality":quality_from_path(&path,true)}});
                 if let Some(list) = episodes {
                     body["episodes"] = Value::Array(list);
                 }
@@ -888,8 +1276,8 @@ pub async fn build(
                 title = "Movie File Deleted".into();
                 text = format!("{}\n{}", movie_label(&v), path);
                 json = json!({"eventType":"MovieFileDelete","instanceName":INSTANCE_NAME,"applicationUrl":"","mediaType":"movies",
-                    "deleteReason":reason,"movie":movie_json(&v,true),
-                    "movieFile":{"id":i(payload,"movie_file_id"),"path":path,"relativePath":relative(&path,&v.path)}});
+                    "deleteReason":camel(&reason),"movie":movie_json(&v,true),
+                    "movieFile":{"id":i(payload,"movie_file_id"),"path":&path,"relativePath":relative(&path,&v.path),"quality":quality_from_path(&path,false)}});
             } else {
                 return Err(BuildError::Storage);
             }
@@ -929,7 +1317,7 @@ pub async fn build(
                 title = "Series Renamed".into();
                 text = v.title.clone();
                 json = json!({"eventType":"Rename","instanceName":INSTANCE_NAME,"applicationUrl":"","mediaType":"tv",
-                    "series":series_json(&v,true),"renamedEpisodeFiles":paths_now.iter().zip(previous.iter()).map(|(n,p)|json!({"path":n,"previousPath":p})).collect::<Vec<_>>()});
+                    "series":series_json(&v,true),"renamedEpisodeFiles":paths_now.iter().zip(previous.iter()).map(|(n,p)|json!({"path":n,"relativePath":relative(n,&v.path),"previousPath":p,"previousRelativePath":relative(p,&v.path),"quality":quality_from_path(n,true)})).collect::<Vec<_>>()});
             } else if let (MediaDomain::Movies, Some(id)) = (domain, event.subject_id) {
                 let v = movie(c, id, payload).await?;
                 movie_env(&mut env, &v, true);
@@ -938,7 +1326,7 @@ pub async fn build(
                 title = "Movie Renamed".into();
                 text = movie_label(&v);
                 json = json!({"eventType":"Rename","instanceName":INSTANCE_NAME,"applicationUrl":"","mediaType":"movies",
-                    "movie":movie_json(&v,true),"renamedMovieFiles":paths_now.iter().zip(previous.iter()).map(|(n,p)|json!({"path":n,"previousPath":p})).collect::<Vec<_>>()});
+                    "movie":movie_json(&v,true),"renamedMovieFiles":paths_now.iter().zip(previous.iter()).map(|(n,p)|json!({"path":n,"relativePath":relative(n,&v.path),"previousPath":p,"previousRelativePath":relative(p,&v.path),"quality":quality_from_path(n,false)})).collect::<Vec<_>>()});
             } else {
                 return Err(BuildError::Storage);
             }
@@ -948,20 +1336,21 @@ pub async fn build(
         (EventKind::HealthIssue | EventKind::HealthRestored, _) => {
             let restored = event.kind == EventKind::HealthRestored;
             let level = match i(payload, "severity") {
-                Some(3) => "Error",
-                Some(2) => "Warning",
-                Some(1) => "Notice",
-                _ => "Ok",
+                Some(3) => "error",
+                Some(2) => "warning",
+                Some(1) => "notice",
+                _ => "ok",
             };
             let message = s(payload, "message").unwrap_or_default();
             let kind_type = s(payload, "type").unwrap_or_default();
             let wiki = s(payload, "wiki_url").unwrap_or_default();
-            let (event_type, key) = if restored {
-                ("HealthRestored", "restored")
+            let (event_type, script_type, key) = if restored {
+                ("HealthRestored", "HealthRestored", "restored")
             } else {
-                ("HealthIssue", "issue")
+                // JSON uses the reference name. Scripts keep the documented HealthIssue token.
+                ("Health", "HealthIssue", "issue")
             };
-            env = base_env(domain, event_type);
+            env = base_env(domain, script_type);
             env.push((format!("{p}_health_{key}_level"), level.into()));
             env.push((format!("{p}_health_{key}_message"), message.clone()));
             env.push((format!("{p}_health_{key}_type"), kind_type.clone()));
@@ -995,6 +1384,8 @@ pub async fn build(
         }
         (EventKind::Test, _) => return Ok(test_message(domain)),
     }
+    let url = application_url(c).await;
+    stamp_url(&mut json, &mut env, &url);
     Ok(Message {
         kind: event.kind,
         domain,
@@ -1092,4 +1483,95 @@ pub async fn emit_application_update(
         }),
     )
     .await
+}
+
+#[cfg(test)]
+mod webhook_contract {
+    use super::*;
+    use crate::db::Database;
+
+    #[tokio::test]
+    async fn grab_health_and_delete_use_the_reference_webhook_fields() {
+        let dir = std::env::temp_dir().join(format!("hrrdarr-webhook-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        let db = Database::open_local(dir.join("db")).await.unwrap();
+        let c = db.connect().await.unwrap();
+        c.execute_batch(
+            "INSERT INTO series(id,tvdb_id,title,path,genres_json,original_language) VALUES(1,101,'The Show','/tv','[\"Drama\"]',1);\
+             INSERT INTO providers(id,implementation,name,enabled,priority,revision,settings_version,endpoint) VALUES('11111111-1111-4111-8111-111111111111','torznab','Indexer',1,1,1,1,'http://127.0.0.1:1/');\
+             INSERT INTO providers(id,implementation,name,enabled,priority,revision,settings_version,endpoint) VALUES('22222222-2222-4222-8222-222222222222','qbittorrent','Client',1,1,1,1,'http://127.0.0.1:9');\
+             INSERT INTO artwork_sources(domain,owner_id,cover_type,remote_url,observed_at) VALUES('series',101,'poster','https://img.example/p.jpg',1);\
+             UPDATE host_preferences SET settings='{\"bind\":\"127.0.0.1:8787\",\"url_base\":\"/hrr\"}' WHERE id=1;",
+        )
+        .await
+        .unwrap();
+        let grab = EventRow {
+            sequence: 1,
+            kind: EventKind::Grab,
+            scope: Scope::Domain(MediaDomain::Tv),
+            subject_id: Some(1),
+            payload: json!({
+                "candidate_id": "33333333-3333-4333-8333-333333333333",
+                "release_title": "Show.S01E01.1080p.WEB-DL-GROUP",
+                "indexer_id": "11111111-1111-4111-8111-111111111111",
+                "client_id": "22222222-2222-4222-8222-222222222222"
+            }),
+            tag_ids: None,
+        };
+        let body = build(&c, &grab, MediaDomain::Tv).await.unwrap().json;
+        assert_eq!(body["applicationUrl"], "http://127.0.0.1:8787/hrr");
+        assert_eq!(
+            body["release"]["releaseTitle"],
+            "Show.S01E01.1080p.WEB-DL-GROUP"
+        );
+        assert!(body["release"].get("title").is_none(), "{body}");
+        assert!(body["release"].get("downloadClient").is_none());
+        assert_eq!(body["downloadClient"], "Client");
+        assert_eq!(body["downloadClientType"], "qbittorrent");
+        assert!(body.get("downloadId").is_some());
+        assert!(body["release"].get("downloadId").is_none());
+        assert_eq!(body["release"]["quality"], "WEBDL-1080p");
+        assert_eq!(body["release"]["size"], 0);
+        assert_eq!(
+            body["release"]["indexerFlags"].as_array().map(Vec::len),
+            Some(0)
+        );
+        assert_eq!(body["customFormatInfo"]["customFormatScore"], 0);
+        assert_eq!(body["series"]["titleSlug"], "the-show");
+        assert!(body["series"]["tvMazeId"].is_null());
+        assert_eq!(body["series"]["genres"][0], "Drama");
+        assert_eq!(body["series"]["originalLanguage"]["name"], "English");
+        assert_eq!(body["series"]["images"][0]["coverType"], "poster");
+
+        let health = EventRow {
+            sequence: 2,
+            kind: EventKind::HealthIssue,
+            scope: Scope::System,
+            subject_id: None,
+            payload: json!({"severity": 2, "message": "Indexers unavailable", "type": "IndexerStatusCheck"}),
+            tag_ids: None,
+        };
+        let health = build(&c, &health, MediaDomain::Tv).await.unwrap().json;
+        assert_eq!(health["eventType"], "Health");
+        assert_eq!(health["level"], "warning");
+
+        let deleted = EventRow {
+            sequence: 3,
+            kind: EventKind::FileDelete,
+            scope: Scope::Domain(MediaDomain::Tv),
+            subject_id: Some(1),
+            payload: json!({
+                "episode_file_id": 9,
+                "path": "/tv/Show.S01E01.1080p.WEB-DL-GROUP.mkv",
+                "reason": "Manual"
+            }),
+            tag_ids: None,
+        };
+        let deleted = build(&c, &deleted, MediaDomain::Tv).await.unwrap().json;
+        assert_eq!(deleted["deleteReason"], "manual");
+        assert_eq!(deleted["episodeFile"]["quality"], "WEBDL-1080p");
+        drop(c);
+        drop(db);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

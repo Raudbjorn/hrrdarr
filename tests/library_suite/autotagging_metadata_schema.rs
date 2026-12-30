@@ -349,6 +349,19 @@ async fn upgrade_witness(
             "language_id BETWEEN -2 AND 57",
         );
     }
+    // 0256 raises only the condition limit of a custom format. Its rename quotes the table name.
+    for object in result
+        .iter_mut()
+        .flatten()
+        .filter(|s| s.contains("CREATE TABLE") && s.contains("specifications_json"))
+    {
+        *object = object
+            .replace(
+                r#"CREATE TABLE \"custom_formats\" ("#,
+                "CREATE TABLE custom_formats (",
+            )
+            .replace("BETWEEN 1 AND 512)", "BETWEEN 1 AND 64)");
+    }
     // 0099 changes only the offer slot and byte accounting in search_results_admit.
     // Keep the remaining trigger text in the predecessor comparison.
     for object in result
@@ -383,13 +396,13 @@ async fn upgrade_witness(
             }
         }
     }
-    // 0255 appends nullable scene_name to file_metadata. Strip exactly its definition.
+    // 0257 appends nullable scene_name to file_metadata. Strip exactly its definition.
     for object in result
         .iter_mut()
         .flatten()
         .filter(|s| s.contains("CREATE TABLE file_metadata"))
     {
-        for line in include_str!("../../migrations/0255_readiness_schema.sql").lines() {
+        for line in include_str!("../../migrations/0257_readiness_schema.sql").lines() {
             if let Some((_, column)) = line.split_once("ALTER TABLE file_metadata ADD COLUMN ") {
                 *object = object.replace(&format!(", {}", column.trim_end_matches(';')), "");
             }

@@ -1803,6 +1803,12 @@ async fn process_candidate(
                     None => qbittorrent::AddSource::Url(release.download_url.clone()),
                 },
                 options,
+                title: release
+                    .metadata
+                    .title
+                    .clone()
+                    .filter(|v| !v.is_empty())
+                    .unwrap_or_else(|| p.title.clone()),
             }
         }
         None => crate::providers::download::ReleaseSource::Usenet {
@@ -2505,7 +2511,7 @@ pub(super) async fn run(db: &Database, client: &RefreshClient, command: RssComma
         // A cohort winner may belong to another RSS command. Ownership/error reads
         // use the selected candidate; this command retries the attempted cohort work.
         let id = work.public.id;
-        if let Err(error) = process_candidate(db, client, work, &mut operation).await {
+        if let Err(error) = Box::pin(process_candidate(db, client, work, &mut operation)).await {
             let status: String = c
                 .query(
                     "SELECT status FROM rss_candidates WHERE id=?",
@@ -2600,7 +2606,7 @@ pub(super) async fn run_due(db: &Database, client: &RefreshClient, id: Uuid) -> 
             Err(error) => return settle_due_error(&c, id, error).await,
         };
     let id = work.public.id;
-    if let Err(error) = process_candidate(db, client, work, &mut operation).await {
+    if let Err(error) = Box::pin(process_candidate(db, client, work, &mut operation)).await {
         settle_due_error(&c, id, error).await?;
     }
     Ok(())

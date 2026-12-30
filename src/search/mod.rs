@@ -477,17 +477,26 @@ pub(crate) async fn target_request(
 ) -> Result<(IndexerSearch, MediaDomain)> {
     Ok(match target {
         crate::db::MediaTarget::Episode(id) => {
-            let r=c.query("SELECT s.title,s.tvdb_id,e.season,e.number,l.series_type,e.air_date,e.absolute_episode_number,l.use_scene_numbering,s.imdb_id,s.id,s.tvmaze_id FROM episodes e JOIN series s ON s.id=e.series_id LEFT JOIN library_settings l ON l.series_id=s.id WHERE e.id=?",[*id]).await?.next().await?.ok_or(SearchError("release_target_missing"))?;
-            if r.get::<Option<i64>>(7)? == Some(1) {
-                return Err(SearchError("scene_search_unsupported"));
-            }
+            let r=c.query("SELECT s.title,s.tvdb_id,e.season,e.number,l.series_type,e.air_date,e.absolute_episode_number,l.use_scene_numbering,s.imdb_id,e.scene_season_number,e.scene_episode_number,e.scene_absolute_episode_number,s.id,s.tvmaze_id FROM episodes e JOIN series s ON s.id=e.series_id LEFT JOIN library_settings l ON l.series_id=s.id WHERE e.id=?",[*id]).await?.next().await?.ok_or(SearchError("release_target_missing"))?;
             let title: String = r.get(0)?;
-            let season_i64 = r.get::<i64>(2)?;
-            let series_id = r.get::<i64>(9)?;
-            let season =
-                u32::try_from(season_i64).map_err(|_| SearchError("invalid_episode_number"))?;
-            let episode = u32::try_from(r.get::<i64>(3)?)
+            let series_id = r.get::<i64>(12)?;
+            let mut season = u32::try_from(r.get::<i64>(2)?)
                 .map_err(|_| SearchError("invalid_episode_number"))?;
+            let mut episode = u32::try_from(r.get::<i64>(3)?)
+                .map_err(|_| SearchError("invalid_episode_number"))?;
+            let mut absolute = r.get::<Option<i64>>(6)?;
+            // Scene numbering searches the numbers scene releases carry. Without a known
+            // mapping the episode's own numbers remain the target, as in the reference.
+            if r.get::<Option<i64>>(7)? == Some(1) {
+                if let (Some(s), Some(e)) = (r.get::<Option<i64>>(9)?, r.get::<Option<i64>>(10)?) {
+                    season = u32::try_from(s).map_err(|_| SearchError("invalid_episode_number"))?;
+                    episode =
+                        u32::try_from(e).map_err(|_| SearchError("invalid_episode_number"))?;
+                }
+                if let Some(a) = r.get::<Option<i64>>(11)? {
+                    absolute = Some(a);
+                }
+            }
             let has_standard_pair = season > 0 && episode > 0;
             let numbering = match r.get::<Option<String>>(4)?.as_deref() {
                 Some("standard") => TvNumbering::Episode { season, episode },
@@ -498,8 +507,7 @@ pub(crate) async fn target_request(
                 },
                 Some("anime") => TvNumbering::Anime {
                     absolute_episode: u32::try_from(
-                        r.get::<Option<i64>>(6)?
-                            .ok_or(SearchError("absolute_number_unknown"))?,
+                        absolute.ok_or(SearchError("absolute_number_unknown"))?,
                     )
                     .map_err(|_| SearchError("invalid_episode_number"))?,
                     season: has_standard_pair.then_some(season),
@@ -511,7 +519,7 @@ pub(crate) async fn target_request(
                 c,
                 series_id,
                 &title,
-                Some(season_i64),
+                Some(i64::from(season)),
                 16,
             )
             .await?;
@@ -521,7 +529,7 @@ pub(crate) async fn target_request(
                     aliases,
                     tvdb_id: r.get::<Option<i64>>(1)?.and_then(|v| u32::try_from(v).ok()),
                     tvmaze_id: r
-                        .get::<Option<i64>>(10)?
+                        .get::<Option<i64>>(13)?
                         .and_then(|v| u32::try_from(v).ok()),
                     rage_id: None,
                     imdb_id: r.get(8)?,

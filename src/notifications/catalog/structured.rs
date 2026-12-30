@@ -20,6 +20,22 @@ fn webhook(c: &Config, m: &Message) -> Result<Vec<Outgoing>, &'static str> {
         headers: Vec::new(),
         body: Body::Json(m.json.clone()),
     };
+    let basic_auth_set = c.opt("username").is_some();
+    for line in c.text("headers").lines() {
+        let Some((name, value)) = line.split_once(':') else {
+            continue;
+        };
+        let name = name.trim();
+        let value = value.trim();
+        if name.is_empty()
+            || value.is_empty()
+            || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            || (basic_auth_set && name.eq_ignore_ascii_case("authorization"))
+        {
+            continue;
+        }
+        request = request.header(name, value);
+    }
     if let Some(user) = c.opt("username") {
         request = request.header("Authorization", basic_auth(user, c.text("password")));
     }
@@ -161,6 +177,9 @@ pub fn implementations() -> Vec<Implementation> {
                     Field::select("method", "Method", "POST", &["POST", "PUT"]),
                     Field::text("username", "Username"),
                     Field::secret("password", "Password"),
+                    Field::secret("headers", "Custom headers").help(
+                        "One Name: value per line. Stored encrypted. A configured username replaces a custom Authorization header.",
+                    ),
                 ]
             },
             build: Build::Http(webhook),
@@ -269,4 +288,58 @@ pub fn implementations() -> Vec<Implementation> {
             build: Build::Script,
         },
     ]
+}
+
+#[cfg(test)]
+mod header_tests {
+    use super::{Config, webhook};
+    use crate::api::MediaDomain;
+    use crate::notifications::events::{EventKind, Message};
+    use crate::notifications::model::SettingValue;
+    use serde_json::json;
+    use std::collections::BTreeMap;
+
+    #[test]
+    fn custom_headers_are_sent_and_basic_auth_still_wins() {
+        let mut settings = BTreeMap::new();
+        settings.insert(
+            "url".into(),
+            SettingValue::Text("http://127.0.0.1/hook".into()),
+        );
+        settings.insert("username".into(), SettingValue::Text("user".into()));
+        let mut secrets = BTreeMap::new();
+        secrets.insert("password".into(), "secret".into());
+        secrets.insert(
+            "headers".into(),
+            "X-Trace: abc\nAuthorization: Bearer no\n".into(),
+        );
+        let config = Config {
+            settings: &settings,
+            secrets: &secrets,
+        };
+        let message = Message {
+            kind: EventKind::Test,
+            domain: MediaDomain::Tv,
+            title: "t".into(),
+            text: "t".into(),
+            json: json!({"eventType":"Test"}),
+            env: Vec::new(),
+            paths: Vec::new(),
+            severity: None,
+        };
+        let sent = webhook(&config, &message).unwrap();
+        assert!(
+            sent[0]
+                .headers
+                .iter()
+                .any(|(name, value)| name == "X-Trace" && value == "abc")
+        );
+        assert!(
+            sent[0]
+                .headers
+                .iter()
+                .any(|(name, _)| name == "Authorization")
+        );
+        assert!(!sent[0].headers.iter().any(|(name, _)| name.contains(' ')));
+    }
 }

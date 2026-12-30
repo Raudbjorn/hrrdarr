@@ -201,8 +201,13 @@ pub fn validate(input: &NotificationInput, stored_secrets: &BTreeSet<String>) ->
         match by_name.get(key.as_str()) {
             Some(f) if f.secret => {
                 if let Some(value) = value {
-                    if value.len() > f.max_length.unwrap_or(1024) as usize
-                        || !no_control(value)
+                    let headers = key == "headers";
+                    let control = value
+                        .chars()
+                        .any(|c| c.is_control() && !(headers && c == '\n'));
+                    if value.len()
+                        > f.max_length.unwrap_or(if headers { 4096 } else { 1024 }) as usize
+                        || control
                         || value != value.trim()
                     {
                         return Err(ApiError::invalid(format!(

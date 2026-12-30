@@ -672,6 +672,44 @@ async fn both_domain_decisions_and_real_search_consumer() {
         .reasons,
         vec!["wrong_media_category"]
     );
+    // Jackett files every Internet Archive item under Movies, TV and the tracker's own ID, and some
+    // trackers use only IDs of their own. The other library's category alone still refuses.
+    // The operator overrides that by assigning the category to this library.
+    let assign =
+        "UPDATE provider_scopes SET categories=?1 WHERE provider_id=?2 AND media_type='movies'";
+    for (assigned, categories, allowed) in [
+        ("[2000]", vec![2000, 112_696, 5000], true),
+        ("[2000]", vec![112_696], true),
+        ("[2000]", vec![], true),
+        ("[2000]", vec![5000], false),
+        ("[2000]", vec![5000, 112_696], false),
+        ("[2000,5000]", vec![5000], true),
+    ] {
+        c.execute(
+            assign,
+            libsql::params![assigned, fixture_indexer_id.to_string()],
+        )
+        .await
+        .unwrap();
+        let mut mixed = release("Harbor.2026.1080p.WEB-DL", false);
+        mixed.metadata.categories = categories.clone();
+        let reasons = search::evaluate(
+            &c,
+            MediaDomain::Movies,
+            fixture_indexer_id,
+            &mixed,
+            SearchContext::UserSearch,
+            now,
+        )
+        .await
+        .unwrap()
+        .reasons;
+        assert_eq!(
+            !reasons.contains(&"wrong_media_category".into()),
+            allowed,
+            "{assigned} {categories:?}: {reasons:?}"
+        );
+    }
     let mut conflicting = release("Harbor.2026.1080p.WEB-DL", false);
     conflicting.facts.identifiers = indexer::ReleaseIdentifiers::Movie {
         tmdb_id: Some(999),
@@ -1167,6 +1205,210 @@ async fn anime_scene_absolute_falls_back_to_plain_column_at_decision_time() {
     .await
     .unwrap();
     assert_eq!(result.reasons, vec!["no_library_match"]);
+}
+
+/// #645: Newznab items often carry tvmazeid, rageid or tmdbid next to the TVDB id. Those
+/// extra ids must not block a TVDB match; without a TVDB id a stored TMDB id matches, and
+/// TVmaze/TVRage-only items keep the title path.
+#[tokio::test]
+async fn tv_extra_identity_ids_never_block_tvdb_and_tmdb_falls_back() {
+    let _serial = TERM_ADMISSION.lock().await;
+    let path = std::env::temp_dir().join(format!("hrrdarr-release-ids-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir(&path).unwrap();
+    let _scratch = Scratch(path.clone());
+    let db = Database::open_local(path.join("test.db")).await.unwrap();
+    let c = db.connect().await.unwrap();
+    let fixture_indexer_id = fixture_indexer(&c).await;
+    c.execute_batch(
+        "INSERT INTO quality_profiles VALUES(1,'tv','HD');\
+         INSERT INTO quality_profile_items(profile_id,media_type,quality_id,position,allowed)VALUES(1,'tv',3,0,1);\
+         INSERT INTO quality_profile_policies(profile_id,media_type,upgrade_allowed,cutoff_quality_id,min_format_score,cutoff_format_score,min_upgrade_format_score,language_id)VALUES(1,'tv',1,3,0,0,1,NULL);\
+         INSERT INTO release_delay_policies VALUES('tv',0,0,0);\
+         INSERT INTO series(id,tvdb_id,title,path,tmdb_id)VALUES(1,101,'Harbor','/synthetic/tv-ids',301);\
+         INSERT INTO seasons(series_id,number)VALUES(1,1);\
+         INSERT INTO library_settings(media_type,series_id,quality_profile_id,series_type,use_scene_numbering)VALUES('tv',1,1,'standard',0);\
+         INSERT INTO episodes(id,series_id,season,number,title,runtime)VALUES(1,1,1,1,'Pilot',45);\
+         UPDATE episodes SET air_date_utc='2026-09-23 12:00:00';",
+    )
+    .await
+    .unwrap();
+    let now = 1790253000;
+    fn ids(
+        item: &mut indexer::Release,
+        tvdb: Option<u32>,
+        maze: Option<u32>,
+        rage: Option<u32>,
+        tmdb: Option<u32>,
+    ) {
+        let indexer::ReleaseIdentifiers::Tv {
+            tvdb_id,
+            tvmaze_id,
+            tvrage_id,
+            tmdb_id,
+            ..
+        } = &mut item.facts.identifiers
+        else {
+            unreachable!()
+        };
+        *tvdb_id = tvdb;
+        *tvmaze_id = maze;
+        *tvrage_id = rage;
+        *tmdb_id = tmdb;
+    }
+    let target = Some(ReleaseTarget::Tv {
+        series_id: 1,
+        episode_ids: vec![1],
+    });
+    let mut item = release("Harbor.S01E01.1080p.WEB-DL", true);
+    let mut alias = release("Safe.Harbor.S01E01.1080p.WEB-DL", true);
+    // The TVDB id stays authoritative even when the other ids disagree with it.
+    ids(&mut item, Some(101), Some(9), Some(8), Some(7));
+    for context in [SearchContext::Rss, SearchContext::UserSearch] {
+        let decision =
+            search::evaluate(&c, MediaDomain::Tv, fixture_indexer_id, &item, context, now)
+                .await
+                .unwrap();
+        assert_eq!(
+            decision.target, target,
+            "{context:?} {:?}",
+            decision.reasons
+        );
+    }
+    // Without a TVDB id, the stored TMDB id matches even when the title does not.
+    ids(&mut alias, None, Some(9), Some(8), Some(301));
+    let decision = search::evaluate(
+        &c,
+        MediaDomain::Tv,
+        fixture_indexer_id,
+        &alias,
+        SearchContext::UserSearch,
+        now,
+    )
+    .await
+    .unwrap();
+    assert_eq!(decision.target, target, "{:?}", decision.reasons);
+    // TVmaze and TVRage ids are not stored; the title path still admits the release.
+    ids(&mut item, None, Some(9), Some(8), None);
+    let decision = search::evaluate(
+        &c,
+        MediaDomain::Tv,
+        fixture_indexer_id,
+        &item,
+        SearchContext::UserSearch,
+        now,
+    )
+    .await
+    .unwrap();
+    assert_eq!(decision.target, target, "{:?}", decision.reasons);
+    // An unknown TMDB id does not remove the title path either.
+    ids(&mut item, None, Some(9), Some(8), Some(999));
+    let decision = search::evaluate(
+        &c,
+        MediaDomain::Tv,
+        fixture_indexer_id,
+        &item,
+        SearchContext::UserSearch,
+        now,
+    )
+    .await
+    .unwrap();
+    assert_eq!(decision.target, target, "{:?}", decision.reasons);
+    // A wrong TVDB id is still refused; the fallback ids only apply without one.
+    ids(&mut item, Some(999), Some(9), Some(8), Some(301));
+    let decision = search::evaluate(
+        &c,
+        MediaDomain::Tv,
+        fixture_indexer_id,
+        &item,
+        SearchContext::UserSearch,
+        now,
+    )
+    .await
+    .unwrap();
+    assert_eq!(decision.reasons, ["no_library_match"]);
+    // Without any stored id or a matching title there is no match.
+    ids(&mut alias, None, Some(9), Some(8), None);
+    let decision = search::evaluate(
+        &c,
+        MediaDomain::Tv,
+        fixture_indexer_id,
+        &alias,
+        SearchContext::UserSearch,
+        now,
+    )
+    .await
+    .unwrap();
+    assert_eq!(decision.reasons, ["no_library_match"]);
+}
+
+/// #646 review: a unique scene match wins over an unmapped episode's ordinary collision;
+/// the ordinary fallback only applies when nothing matches by scene.
+#[tokio::test]
+async fn scene_match_takes_precedence_over_unmapped_ordinary_collision() {
+    let _serial = TERM_ADMISSION.lock().await;
+    let path = std::env::temp_dir().join(format!("hrrdarr-scene-pre-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir(&path).unwrap();
+    let _scratch = Scratch(path.clone());
+    let db = Database::open_local(path.join("test.db")).await.unwrap();
+    let c = db.connect().await.unwrap();
+    let fixture_indexer_id = fixture_indexer(&c).await;
+    c.execute_batch(
+        "INSERT INTO quality_profiles VALUES(1,'tv','HD');\
+         INSERT INTO quality_profile_items(profile_id,media_type,quality_id,position,allowed)VALUES(1,'tv',3,0,1);\
+         INSERT INTO quality_profile_policies(profile_id,media_type,upgrade_allowed,cutoff_quality_id,min_format_score,cutoff_format_score,min_upgrade_format_score,language_id)VALUES(1,'tv',1,3,0,0,1,NULL);\
+         INSERT INTO release_delay_policies VALUES('tv',0,0,0);\
+         INSERT INTO series(id,tvdb_id,title,path)VALUES(1,101,'Harbor','/synthetic/tv-pre');\
+         INSERT INTO seasons(series_id,number)VALUES(1,1),(1,2),(1,3);\
+         INSERT INTO library_settings(media_type,series_id,quality_profile_id,series_type,use_scene_numbering)VALUES('tv',1,1,'standard',1);\
+         INSERT INTO episodes(id,series_id,season,number,title,runtime,scene_season_number,scene_episode_number)VALUES(1,1,1,1,'Pilot',45,2,1);\
+         INSERT INTO episodes(id,series_id,season,number,title,runtime)VALUES(2,1,2,1,'Collision',45),(3,1,3,1,'Unmapped',45);\
+         UPDATE episodes SET air_date_utc='2026-09-23 12:00:00';",
+    )
+    .await
+    .unwrap();
+    let now = 1790253000;
+    // Episode 1 is scene 2x01; unmapped episode 2 is ordinary 2x01. The scene match wins.
+    let item = release("Harbor.S02E01.1080p.WEB-DL", true);
+    let decision = search::evaluate(
+        &c,
+        MediaDomain::Tv,
+        fixture_indexer_id,
+        &item,
+        SearchContext::UserSearch,
+        now,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        decision.target,
+        Some(ReleaseTarget::Tv {
+            series_id: 1,
+            episode_ids: vec![1]
+        }),
+        "{:?}",
+        decision.reasons
+    );
+    // Without any scene match the unmapped episode's ordinary numbers still admit it.
+    let item = release("Harbor.S03E01.1080p.WEB-DL", true);
+    let decision = search::evaluate(
+        &c,
+        MediaDomain::Tv,
+        fixture_indexer_id,
+        &item,
+        SearchContext::UserSearch,
+        now,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        decision.target,
+        Some(ReleaseTarget::Tv {
+            series_id: 1,
+            episode_ids: vec![3]
+        }),
+        "{:?}",
+        decision.reasons
+    );
 }
 
 #[tokio::test]

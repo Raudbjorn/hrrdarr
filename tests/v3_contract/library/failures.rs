@@ -37,8 +37,8 @@ async fn refusals_carry_the_reason_and_the_field() -> Result<(), Error> {
         assert_eq!(absent[0]["errorCode"], "root_unavailable_or_not_writable");
         assert_eq!(absent[0]["severity"], "error");
 
-        let query = response(&client, &format!("{api}/{list}?unexpected=1"), 400).await;
-        assert_eq!(query[0]["propertyName"], "unexpected");
+        let query = response(&client, &format!("{api}/{list}?media_type=tv"), 400).await;
+        assert_eq!(query[0]["propertyName"], "media_type");
         let body = json!({"label":"kept","unexpected":true});
         let body = write(client.post(format!("{api}/tag")), body, 400).await;
         assert_eq!(body[0]["propertyName"], "unexpected");

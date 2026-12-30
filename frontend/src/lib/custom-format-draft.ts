@@ -11,7 +11,7 @@ export function parseCustomFormatDraft(text: string, schema: CustomFormatSchema)
   if (new TextEncoder().encode(text).length > MAX_JSON_BYTES) return invalid('JSON exceeds 72 KiB.');
   let value: unknown;
   try { value = JSON.parse(text); } catch { return invalid('Invalid JSON.'); }
-  if (!object(value) || !keys(value,['name','include_when_renaming','specifications']) || !name(value.name) || typeof value.include_when_renaming !== 'boolean' || !Array.isArray(value.specifications) || value.specifications.length < 1 || value.specifications.length > schema.max_specifications) return invalid('Expected a native format name, renaming flag and 1–64 conditions.');
+  if (!object(value) || !keys(value,['name','include_when_renaming','specifications']) || !name(value.name) || typeof value.include_when_renaming !== 'boolean' || !Array.isArray(value.specifications) || value.specifications.length < 1 || value.specifications.length > schema.max_specifications) return invalid(`Expected a native format name, renaming flag and 1–${schema.max_specifications} conditions.`);
   for (const specification of value.specifications) {
     if (!object(specification) || !keys(specification,['name','negate','required','condition']) || !name(specification.name, true) || typeof specification.negate !== 'boolean' || typeof specification.required !== 'boolean' || !object(specification.condition)) return invalid('Invalid condition name, flags or fields.');
     const condition=specification.condition;

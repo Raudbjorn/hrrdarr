@@ -418,11 +418,13 @@ async fn load_artwork_sources(
     };
     let (filter, mut values) = select("owner_id", distinct);
     values.insert(0, Sql::Text(artwork_domain.into()));
+    // Clients that take covers by position expect the poster first and the backdrop second.
     let mut rows = tx
         .query(
             &format!(
                 "SELECT owner_id,cover_type,remote_url FROM artwork_sources
-                 WHERE domain=? AND {filter} ORDER BY owner_id,cover_type"
+                 WHERE domain=? AND {filter} ORDER BY owner_id,
+                   CASE cover_type WHEN 'poster' THEN 0 WHEN 'fanart' THEN 1 ELSE 2 END,cover_type"
             ),
             values,
         )
@@ -477,12 +479,8 @@ fn build_images(
             let url = if !app.is_tv() && exclude_local_covers {
                 remote_url.clone()
             } else {
-                let hash = crate::db::sha256_hex(remote_url.as_bytes());
                 let ext = cover_extension(remote_url);
-                format!(
-                    "{prefix}/api/v3/mediacover/{wire}/{cover_type}.{ext}?h={}",
-                    &hash[..20]
-                )
+                format!("{prefix}/MediaCover/{wire}/{cover_type}.{ext}")
             };
             json!({"coverType": cover_type, "url": url, "remoteUrl": remote_url})
         })
@@ -588,6 +586,8 @@ async fn membership_page(
     } else {
         BTreeMap::new()
     };
+    let mut described =
+        titles::described(tx, app, items.iter().map(|item| item.id).collect()).await?;
     let mut movies = BTreeMap::new();
     let mut dates = BTreeMap::new();
     if !app.is_tv() && !items.is_empty() {
@@ -685,6 +685,10 @@ async fn membership_page(
         titles::merge(&mut row, fields)?;
         let known = facts.remove(&item.id).ok_or_else(unavailable)?;
         titles::merge(&mut row, titles::facts(app.domain, &known)?)?;
+        titles::merge(
+            &mut row,
+            described.remove(&item.id).ok_or_else(unavailable)?,
+        )?;
         titles::merge(&mut row, titles::forms(app.domain, &item.title, external))?;
         if app.is_tv() {
             row["imdbId"] = json!(known.imdb_id);
@@ -1408,9 +1412,6 @@ async fn add(
     };
     let item = if let Some(axum::Extension(client)) = client {
         let selection = native::CatalogSelection {
-            title: request.title,
-            year: request.year,
-            imdb_id: request.imdb_id,
             max_id: i64::from(i32::MAX),
             under_root,
             collection: options.collection,

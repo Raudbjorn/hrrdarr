@@ -488,24 +488,27 @@ fn child<'a, 'i>(node: Node<'a, 'i>, name: &str) -> Result<Option<Node<'a, 'i>>>
     }
     Ok(first)
 }
-// Validate all advertised IDs, including filtered roots, before projecting selectable options.
+// Skip entries that cannot be selected instead of refusing the indexer: Prowlarr advertises an
+// "Other" root with ID 0, and Jackett repeats a tracker category that maps to several standard ones.
 fn category_nodes<'a, 'i>(root: Node<'a, 'i>) -> Result<Vec<(u32, Option<u32>, Node<'a, 'i>)>> {
     let mut result = Vec::new();
     let mut seen = BTreeSet::new();
     if let Some(container) = child(root, "categories")? {
         for parent in container.children().filter(|n| n.has_tag_name("category")) {
-            let id = category_id(parent.attribute("id"))?;
+            let root_id = category_id(parent.attribute("id")).ok();
             for (node, parent_id) in std::iter::once((parent, None)).chain(
                 parent
                     .children()
                     .filter(|n| n.has_tag_name("subcat"))
-                    .map(|n| (n, Some(id))),
+                    .map(|n| (n, root_id)),
             ) {
-                if result.len() == 4096 {
-                    return Err(IndexerError::InvalidResponse);
-                }
-                let id = category_id(node.attribute("id"))?;
+                let Ok(id) = category_id(node.attribute("id")) else {
+                    continue;
+                };
                 if !seen.insert(id) {
+                    continue;
+                }
+                if result.len() == 4096 {
                     return Err(IndexerError::InvalidResponse);
                 }
                 result.push((id, parent_id, node));
@@ -1713,8 +1716,9 @@ fn parse_item(
         .get("category")
         .into_iter()
         .flatten()
-        .map(|s| category_id(Some(s)))
-        .collect::<Result<Vec<_>>>()?;
+        // An ID that cannot be selected says nothing about the release, so it is no reason to lose it.
+        .filter_map(|s| category_id(Some(s)).ok())
+        .collect::<Vec<_>>();
     let magnet = scalar(&attributes, "magneturl")?
         .map(|s| locator(s, true))
         .transpose()?;

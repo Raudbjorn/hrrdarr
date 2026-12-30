@@ -185,16 +185,16 @@ async fn check(tv: bool) -> Result<(), Error> {
                 .status(),
             404
         );
+        assert_eq!(response(&client, &detail, 200).await["id"], id);
+        // This route has no parameters, so none of them can reach the files below the root.
         assert_eq!(
             client
                 .delete(format!("{detail}?deleteFiles=true"))
                 .send()
                 .await?
                 .status(),
-            400
+            200
         );
-        assert_eq!(response(&client, &detail, 200).await["id"], id);
-        assert_eq!(client.delete(&detail).send().await?.status(), 200);
         response(&client, &detail, 404).await;
         assert_eq!(std::fs::read(&marker)?, b"preserve");
     }
@@ -420,11 +420,12 @@ async fn check(tv: bool) -> Result<(), Error> {
         .await;
         assert_eq!(response(&client, &one, 200).await["edition"], "Special");
     }
-    for route in [
-        files,
-        &format!("{resource}?mediaType=movies"),
-        &format!("{resource}/2147483648"),
-    ] {
+    // The reference ignores parameters it does not declare, and clients depend on that.
+    assert_eq!(
+        response(&client, &url(&format!("{resource}?mediaType=movies")), 200).await,
+        response(&client, &url(resource), 200).await
+    );
+    for route in [files, &format!("{resource}/2147483648")] {
         response(&client, &url(route), 400).await;
     }
     for route in [resource, files] {

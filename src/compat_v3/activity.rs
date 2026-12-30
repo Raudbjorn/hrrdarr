@@ -177,6 +177,19 @@ impl Args {
         }
     }
 }
+/// The matched route without the trailing slash some clients send.
+fn route(path: &MatchedPath) -> &str {
+    path.as_str().trim_end_matches('/')
+}
+/// Torrent hashes are upper case in the pinned contract, and clients compare them as text with
+/// their own upper-case copy. Usenet job identifiers are case-sensitive and stay as they are.
+fn download_id(id: &str) -> String {
+    if id.len() == 40 && id.bytes().all(|b| b.is_ascii_hexdigit()) {
+        id.to_ascii_uppercase()
+    } else {
+        id.to_owned()
+    }
+}
 fn weight(value: &Value) -> Result<usize> {
     Ok(serde_json::to_vec(value).map_err(|_| unavailable())?.len())
 }
@@ -442,7 +455,6 @@ fn take_history_arrays(query: Filters) -> Result<(Filters, HistoryArrays)> {
         },
     ))
 }
-
 async fn render_history_chunk(
     app: &Application,
     found: Vec<HistoryEvent>,
@@ -464,12 +476,12 @@ async fn render_history_chunk(
             HistoryEvent::SourceSnapshot(e) => (
                 ids::digest(&("snapshot", &e.id))?,
                 &e.target,
-                json!({"date":e.occurred_at,"eventType":label(&e.event_type,app.is_tv()),"sourceTitle":e.source_title,"downloadId":e.download_id,"data":{}}),
+                json!({"date":e.occurred_at,"eventType":label(&e.event_type,app.is_tv()),"sourceTitle":e.source_title,"downloadId":e.download_id.as_deref().map(download_id),"data":{}}),
             ),
             HistoryEvent::NativeGrab(e) => (
                 receipt_key(e)?,
                 &e.target,
-                json!({"date":e.observed_at,"eventType":"grabbed","sourceTitle":e.title,"downloadId":e.hash,"data":{}}),
+                json!({"date":e.observed_at,"eventType":"grabbed","sourceTitle":e.title,"downloadId":download_id(&e.hash),"data":{}}),
             ),
             // Never read for V3, which has no event type for it.
             HistoryEvent::NativeBlocked(_) => continue,
@@ -481,7 +493,7 @@ async fn render_history_chunk(
                 (
                     ids::digest(&("failure", &receipt_key(e)?, seconds))?,
                     &e.target,
-                    json!({"date":failed,"eventType":"downloadFailed","sourceTitle":e.title,"downloadId":e.hash,"data":{}}),
+                    json!({"date":failed,"eventType":"downloadFailed","sourceTitle":e.title,"downloadId":download_id(&e.hash),"data":{}}),
                 )
             }
         };
@@ -585,7 +597,7 @@ async fn events(State(app): State<Application>, path: MatchedPath, query: Filter
     let (query, arrays) = take_history_arrays(query)?;
     let mut args = Args::new(query)?;
     let embeds = args.embeds(&app)?;
-    let action = path.as_str().rsplit('/').next().ok_or_else(bad)?;
+    let action = route(&path).rsplit('/').next().ok_or_else(bad)?;
     if action != "history"
         && (arrays.raw_event_type_count > 1
             || arrays.languages.is_some()
@@ -727,7 +739,7 @@ async fn events(State(app): State<Application>, path: MatchedPath, query: Filter
 }
 async fn blocked(State(app): State<Application>, path: MatchedPath, query: Filters) -> Result {
     let mut args = Args::new(query)?;
-    let mut page = Page::new(&mut args, path.as_str().ends_with("/movie"), "date")?;
+    let mut page = Page::new(&mut args, route(&path).ends_with("/movie"), "date")?;
     page.sort_or(&["date", "sourceTitle"], "date");
     let mut q = BlocklistQuery {
         media_type: Some(app.domain),
@@ -882,8 +894,8 @@ impl Counts {
 }
 async fn queue(State(app): State<Application>, path: MatchedPath, query: Filters) -> Result {
     use crate::providers::qbittorrent::{DownloadItem, DownloadStatus as Status};
-    let status_only = path.as_str().ends_with("/status");
-    let details = path.as_str().ends_with("/details");
+    let status_only = route(&path).ends_with("/status");
+    let details = route(&path).ends_with("/details");
     let mut args = Args::new(query)?;
     let mut page = Page::new(&mut args, details || status_only, "timeleft")?;
     page.sort_or(
@@ -922,7 +934,7 @@ async fn queue(State(app): State<Application>, path: MatchedPath, query: Filters
             } else {
                 "includeUnknownMovieItems"
             }) {
-                include_unknown = raw.parse().map_err(|_| bad())?;
+                include_unknown = raw.to_ascii_lowercase().parse().map_err(|_| bad())?;
             }
             status_filter = args.take("status");
             protocol_filter = args.take("protocol");
@@ -1002,7 +1014,7 @@ async fn queue(State(app): State<Application>, path: MatchedPath, query: Filters
         }
         let key = ids::digest(&(row.get::<String>(0)?, &item.hash, episode))?;
         let mut record = json!({"title":item.name,"size":item.size_bytes,"sizeleft":item.remaining_bytes,"downloadClient":row.get::<String>(2)?,
-            "status":status,"protocol":protocol,"downloadId":item.hash,"statusMessages":[],
+            "status":status,"protocol":protocol,"downloadId":download_id(&item.hash),"statusMessages":[],
             "trackedDownloadStatus":match status{"warning"=>"warning","failed"=>"error",_=>"ok"},
             "downloadClientHasPostImportCategory":false});
         let processing: Option<String> = row.get(12)?;

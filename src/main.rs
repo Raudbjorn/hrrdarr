@@ -1,6 +1,6 @@
 use axum::{
     Json, Router,
-    extract::{DefaultBodyLimit, Query, State},
+    extract::{DefaultBodyLimit, FromRequest, Query, State},
     http::StatusCode,
     response::IntoResponse,
     routing::post,
@@ -318,6 +318,7 @@ async fn run() -> Result<(), ProcessFailure> {
         .ready(&state.db, &app, bound, &trial_host)
         .await
         .map_err(|e| ProcessFailure::at("trial_readiness", e))?;
+    let app = hrrdarr::v3::any_case(app, trial_host.url_base());
     println!("hrrdarr listening on http://{bound}");
     if state.db.permits_local_imports() {
         hrrdarr::import::log_probe_capability().await;
@@ -507,7 +508,7 @@ fn router_parts(
 async fn migrate(
     State(state): State<Arc<AppState>>,
     Query(options): Query<SnapshotOptions>,
-    bytes: axum::body::Bytes,
+    request: axum::extract::Request,
 ) -> Result<Json<snapshots::Report>, ApiError> {
     if options.allow_unmapped_providers && !options.import_providers {
         return Err(ApiError {
@@ -515,27 +516,36 @@ async fn migrate(
             message: "allow_unmapped_providers requires import_providers".into(),
         });
     }
-    let result = if options.import_providers {
-        snapshots::import_with_provider_options(
-            &state.db,
-            options.application,
-            bytes.to_vec(),
-            options.dry_run,
-            snapshots::ProviderOptions {
-                key: state.provider_key.as_deref(),
-                allow_unmapped: options.allow_unmapped_providers,
-            },
-        )
-        .await
-    } else {
-        snapshots::import(
-            &state.db,
-            options.application,
-            bytes.to_vec(),
-            options.dry_run,
-        )
-        .await
+    // Admit before buffering the body: while an import runs, concurrent uploads are
+    // rejected without each retaining a full snapshot in memory. The body limit layer
+    // still bounds extraction (413 on oversize); the guard releases if extraction fails.
+    let Some(admission) = snapshots::try_admit() else {
+        return Err(ApiError {
+            status: StatusCode::CONFLICT,
+            message: "another snapshot import is active; retry after it completes".into(),
+        });
     };
+    let bytes = axum::body::Bytes::from_request(request, &())
+        .await
+        .map_err(|rejection| ApiError {
+            status: rejection.into_response().status(),
+            message: "invalid snapshot upload body".into(),
+        })?;
+    let provider_options = options
+        .import_providers
+        .then(|| snapshots::ProviderOptions {
+            key: state.provider_key.as_deref(),
+            allow_unmapped: options.allow_unmapped_providers,
+        });
+    let result = snapshots::import_admitted(
+        &state.db,
+        options.application,
+        Vec::from(bytes),
+        options.dry_run,
+        provider_options,
+        admission,
+    )
+    .await;
     result.map(Json).map_err(ApiError::from)
 }
 
@@ -640,6 +650,30 @@ mod tests {
             provider_key: None,
             script_allowlist: Vec::new(),
         });
+        // While an import holds admission, a concurrent upload is refused before its body
+        // is buffered, and the slot releases afterwards.
+        let held = snapshots::try_admit().expect("admission");
+        assert_eq!(
+            migrate(
+                State(state.clone()),
+                Query(SnapshotOptions {
+                    application: snapshots::Application::Sonarr,
+                    dry_run: true,
+                    import_providers: false,
+                    allow_unmapped_providers: false,
+                }),
+                axum::extract::Request::builder()
+                    .body(axum::body::Body::from(axum::body::Bytes::from_static(
+                        b"not a database",
+                    )))
+                    .unwrap()
+            )
+            .await
+            .unwrap_err()
+            .status,
+            StatusCode::CONFLICT
+        );
+        drop(held);
         // Retain malformed snapshot rejection independently of the replaced import503 check.
         assert_eq!(
             migrate(
@@ -650,7 +684,11 @@ mod tests {
                     import_providers: false,
                     allow_unmapped_providers: false,
                 }),
-                axum::body::Bytes::from_static(b"not a database")
+                axum::extract::Request::builder()
+                    .body(axum::body::Body::from(axum::body::Bytes::from_static(
+                        b"not a database",
+                    )))
+                    .unwrap()
             )
             .await
             .unwrap_err()
@@ -667,7 +705,9 @@ mod tests {
                     import_providers: false,
                     allow_unmapped_providers: true,
                 }),
-                bytes.clone().into(),
+                axum::extract::Request::builder()
+                    .body(axum::body::Body::from(bytes.clone()))
+                    .unwrap(),
             )
             .await
             .unwrap_err()
@@ -683,7 +723,9 @@ mod tests {
                     import_providers: false,
                     allow_unmapped_providers: false,
                 }),
-                bytes.clone().into(),
+                axum::extract::Request::builder()
+                    .body(axum::body::Body::from(bytes.clone()))
+                    .unwrap(),
             )
             .await
             .unwrap()
@@ -715,7 +757,9 @@ mod tests {
                 import_providers: true,
                 allow_unmapped_providers: false,
             }),
-            bytes.clone().into(),
+            axum::extract::Request::builder()
+                .body(axum::body::Body::from(bytes.clone()))
+                .unwrap(),
         )
         .await
         .unwrap_err();

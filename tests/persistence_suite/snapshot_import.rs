@@ -43,7 +43,7 @@ async fn fixture(files: &Sandbox, name: &str, sql: &str) -> Vec<u8> {
     drop(db);
     std::fs::read(p).unwrap()
 }
-// Contract fields from pinned Sonarr233 models and Radarr206/207/242 schema boundary.
+// Contract fields from pinned Sonarr233-241 models and Radarr206/207/242-243 schema boundary.
 // Synthetic fixtures deliberately use colliding IDs and a different MovieMetadataId.
 const TV: &str = r#"
 CREATE TABLE VersionInfo (Version INTEGER); INSERT INTO VersionInfo VALUES(233);
@@ -265,7 +265,7 @@ async fn both_snapshot_adapters_reconcile_without_data_loss_or_secret_disclosure
         ),
         (
             1,
-            TV.replace("VALUES(233)", "VALUES(234)"),
+            TV.replace("VALUES(233)", "VALUES(242)"),
             Application::Sonarr,
         ),
         (
@@ -661,5 +661,141 @@ async fn slice0_fresh_isolated_and_combined_imports_follow_actual_prototype_upgr
             assert_eq!(&std::fs::read(files.0.join(filename))?, bytes);
         }
     }
+    Ok(())
+}
+
+/// #647: the pinned releases write Sonarr 241 and Radarr 243. Both must import; state
+/// added after the previously supported versions is archived and reported, not applied.
+#[tokio::test]
+async fn pinned_release_versions_import_with_new_state_reported() -> Result<(), Error> {
+    let _guard = IMPORT_LOCK.lock().await;
+    let files = Sandbox::new();
+    // Sonarr 234 added Series.PendingPath; 241 added an OIDC logouts table.
+    let tv241 = fixture(
+        &files,
+        "sonarr241.db",
+        &(TV.replace("VALUES(233)", "VALUES(241)")
+            .replace("Tags TEXT)", "Tags TEXT,PendingPath TEXT)")
+            .replace("9,'[4]')", "9,'[4]',NULL)")
+            + "CREATE TABLE OidcLogouts (Id INTEGER,Logout TEXT); INSERT INTO OidcLogouts VALUES(1,'private');"),
+    )
+    .await;
+    // Radarr 243 reshapes MediaInfo JSON; the split-metadata contract is unchanged.
+    let movies243 = fixture(
+        &files,
+        "radarr243.db",
+        &MOVIES.replace("VALUES(242)", "VALUES(243)"),
+    )
+    .await;
+    let db = Database::open_local(files.0.join("library.db")).await?;
+    let c = db.connect().await?;
+    let tv_report = snapshots::import(&db, Application::Sonarr, tv241.clone(), false).await?;
+    assert!(
+        tv_report.applied && tv_report.conflicts == 0,
+        "{tv_report:?}"
+    );
+    assert_eq!(tv_report.schema_version, 241);
+    assert!(
+        tv_report
+            .unsupported
+            .iter()
+            .any(|u| u.table == "Series" && u.columns.contains(&"PendingPath".to_string())),
+        "{:?}",
+        tv_report.unsupported
+    );
+    assert!(
+        tv_report
+            .unsupported
+            .iter()
+            .any(|u| u.table == "OidcLogouts"),
+        "{:?}",
+        tv_report.unsupported
+    );
+    assert_eq!(
+        count(&c, "SELECT count(*) FROM series WHERE tvdb_id=777").await,
+        1
+    );
+    let movie_report =
+        snapshots::import(&db, Application::Radarr, movies243.clone(), false).await?;
+    assert!(
+        movie_report.applied && movie_report.conflicts == 0,
+        "{movie_report:?}"
+    );
+    assert_eq!(movie_report.schema_version, 243);
+    assert_eq!(
+        count(
+            &c,
+            "SELECT count(*) FROM movie_files WHERE path='/movies/Film/Film.mkv'"
+        )
+        .await,
+        1
+    );
+    // Exact replays reconcile without creating anything new.
+    for (app, bytes) in [
+        (Application::Sonarr, tv241),
+        (Application::Radarr, movies243),
+    ] {
+        let replay = snapshots::import(&db, app, bytes, false).await?;
+        assert!(replay.applied && replay.mapped == 0 && replay.conflicts == 0);
+    }
+    Ok(())
+}
+
+/// #647 review: admission is single-flight and acquirable before a body is buffered;
+/// a held admission makes concurrent imports fail fast and releases on drop.
+#[tokio::test]
+async fn import_admission_is_single_flight_and_releases() -> Result<(), Error> {
+    let _guard = IMPORT_LOCK.lock().await;
+    let files = Sandbox::new();
+    let tv = fixture(&files, "sonarr.db", TV).await;
+    let db = Database::open_local(files.0.join("library.db")).await?;
+    let admission = snapshots::try_admit().expect("first admission");
+    assert!(snapshots::try_admit().is_none());
+    let err = snapshots::import(&db, Application::Sonarr, tv.clone(), true)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        err.0,
+        "another snapshot import is active; retry after it completes"
+    );
+    // The admitted path runs while the guard is held, and releases it on completion.
+    let report =
+        snapshots::import_admitted(&db, Application::Sonarr, tv, true, None, admission).await?;
+    assert!(!report.applied);
+    assert!(snapshots::try_admit().is_some());
+    Ok(())
+}
+
+/// #647: raising the upload budgets must keep the row and cell bounds enforced.
+#[tokio::test]
+async fn raised_upload_budgets_still_bound_oversized_sources() -> Result<(), Error> {
+    let _guard = IMPORT_LOCK.lock().await;
+    let files = Sandbox::new();
+    let many = fixture(
+        &files,
+        "many.db",
+        "CREATE TABLE VersionInfo(Version INTEGER); INSERT INTO VersionInfo VALUES(233);\
+         CREATE TABLE Big(x INTEGER);\
+         INSERT INTO Big WITH RECURSIVE c(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM c WHERE n<1000001) SELECT n FROM c;",
+    )
+    .await;
+    let cell = fixture(
+        &files,
+        "cell.db",
+        &(TV.to_string()
+            + "CREATE TABLE Huge(b BLOB); INSERT INTO Huge VALUES(zeroblob(2097152));"),
+    )
+    .await;
+    let db = Database::open_local(files.0.join("library.db")).await?;
+    let err = snapshots::import(&db, Application::Sonarr, many, true)
+        .await
+        .unwrap_err();
+    assert_eq!(err.0, "snapshot exceeds row limit");
+    let err = snapshots::import(&db, Application::Sonarr, cell, true)
+        .await
+        .unwrap_err();
+    assert_eq!(err.0, "snapshot exceeds cell limit");
+    let c = db.connect().await?;
+    assert_eq!(count(&c, "SELECT count(*) FROM snapshot_imports").await, 0);
     Ok(())
 }

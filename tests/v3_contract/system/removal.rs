@@ -65,10 +65,11 @@ INSERT INTO holder VALUES(9);
     let tv = format!("{base}/sonarr/api/v3");
     let movie = format!("{base}/radarr/api/v3/movie");
     let native = format!("{base}/api/v1/movies");
-    // A malformed or unknown option is still refused; a missing one means "keep files".
+    // A malformed option is refused; a missing one means "keep files". Radarr's name for the
+    // exclusion is ignored here, as the reference does, so only the TV spelling is checked.
     for path in [
         "series/7?deleteFiles=maybe",
-        "series/7?addImportExclusion=maybe",
+        "series/7?addImportListExclusion=maybe",
     ] {
         assert_eq!(
             client.delete(format!("{tv}/{path}")).send().await?.status(),

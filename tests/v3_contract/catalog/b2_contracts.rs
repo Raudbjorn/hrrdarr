@@ -32,9 +32,23 @@ async fn localization_serves_english_and_icelandic_and_scopes_detail_route() -> 
         assert_eq!(strings["strings"]["Series"], "Series");
         assert_eq!(strings["strings"]["Movies"], "Movies");
         assert_eq!(strings["strings"]["DownloadClients"], "Download clients");
-        // Query parameters are rejected.
-        response(&client, &format!("{api}/localization?lang=is"), 400).await;
-        response(&client, &format!("{api}/localization/language?x=1"), 400).await;
+        // Reasoning: #762 aligns V3 query handling with Sonarr/Radarr by ignoring undeclared
+        // parameters (`?lang=is`, `?x=1`) while still rejecting cross-library `media_type`.
+        assert_eq!(
+            response(&client, &format!("{api}/localization?lang=is"), 200).await,
+            strings
+        );
+        assert_eq!(
+            response(&client, &format!("{api}/localization/language?x=1"), 200).await,
+            lang
+        );
+        response(&client, &format!("{api}/localization?media_type=tv"), 400).await;
+        response(
+            &client,
+            &format!("{api}/localization/language?media_type=tv"),
+            400,
+        )
+        .await;
         // TV exposes /localization/{id}; Radarr does not (404).
         if tv {
             assert_eq!(

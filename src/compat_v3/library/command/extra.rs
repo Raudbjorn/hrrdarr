@@ -21,7 +21,6 @@ pub(super) struct ExtraAdmission {
 
 #[derive(Clone, Copy)]
 pub(super) enum ExtraAction {
-    ClearBlocklist,
     DeleteLogFiles,
     DeleteUpdateLogFiles,
     CleanUpRecycleBin,
@@ -41,8 +40,7 @@ pub(super) fn known(
     name: &str,
 ) -> Option<(&'static str, &'static str, ExtraAction)> {
     use ExtraAction::*;
-    const SHARED: [(&str, &str, ExtraAction); 9] = [
-        ("ClearBlocklist", "Clear Blocklist", ClearBlocklist),
+    const SHARED: [(&str, &str, ExtraAction); 8] = [
         ("DeleteLogFiles", "Delete Log Files", DeleteLogFiles),
         (
             "DeleteUpdateLogFiles",
@@ -201,8 +199,7 @@ async fn dispatch(
                 requested_version = Some(v.to_owned());
             }
         }
-        ExtraAction::ClearBlocklist
-        | ExtraAction::DeleteLogFiles
+        ExtraAction::DeleteLogFiles
         | ExtraAction::DeleteUpdateLogFiles
         | ExtraAction::CleanUpRecycleBin
         | ExtraAction::Housekeeping
@@ -234,7 +231,6 @@ async fn dispatch(
         .await?;
     let now = commands::now().map_err(failure)?;
     let admission = match action {
-        ExtraAction::ClearBlocklist => admit_blocklist(&tx, app.media(), now).await?,
         ExtraAction::CleanUpRecycleBin => admit_recycle(&tx, app.media(), now).await?,
         ExtraAction::Housekeeping => admit_housekeeping(&tx, "housekeeping", now).await?,
         ExtraAction::MessagingCleanup => admit_housekeeping(&tx, "trim-commands", now).await?,
@@ -312,44 +308,6 @@ pub(super) async fn check_capacity(tx: &Connection, needed: i64) -> Result<()> {
         ));
     }
     Ok(())
-}
-
-async fn admit_blocklist(tx: &Connection, media: &str, now: i64) -> Result<ExtraAdmission> {
-    if let Some(row) = tx
-        .query(
-            "SELECT id FROM blocklist_clear_commands WHERE media_type=? AND status IN ('queued','running','retry_wait') LIMIT 1",
-            [media],
-        )
-        .await?
-        .next()
-        .await?
-    {
-        let id = Uuid::parse_str(&row.get::<String>(0)?).map_err(|_| unavailable())?;
-        return Ok(ExtraAdmission {
-            members: vec![ExtraMember {
-                family: "blocklist",
-                id,
-                owned: false,
-            }],
-            message: None,
-        });
-    }
-    check_capacity(tx, 1).await?;
-    let id = Uuid::new_v4();
-    tx.execute(
-        "INSERT INTO blocklist_clear_commands(id,name,media_type,priority,status,attempts,next_attempt_at,created_at,records_removed)
-         VALUES(?,'clear_blocklist',?,0,'queued',0,?,?,0)",
-        params![id.to_string(), media, now, now],
-    )
-    .await?;
-    Ok(ExtraAdmission {
-        members: vec![ExtraMember {
-            family: "blocklist",
-            id,
-            owned: true,
-        }],
-        message: None,
-    })
 }
 
 async fn admit_recycle(tx: &Connection, media: &str, now: i64) -> Result<ExtraAdmission> {

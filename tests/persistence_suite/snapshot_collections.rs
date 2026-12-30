@@ -771,3 +771,63 @@ async fn api_policy_edit_is_sticky_against_a_newer_backup() {
             .any(|m| m.contains("native collection intent retained"))
     }));
 }
+
+/// #647 review: Radarr 243 reconstructs collections exactly like 242. A fresh 243 import
+/// activates memberships and policy; a 242-to-243 upgrade reconciles without clearing them.
+#[tokio::test]
+async fn radarr_243_collections_match_242_and_reconcile_across_versions() {
+    let _guard = IMPORT_LOCK.lock().await;
+    let s = Scratch::new();
+    let v242 = source(&s, MODERN, "", None).await;
+    let v243 = source(&s, &MODERN.replace("VALUES(242)", "VALUES(243)"), "", None).await;
+    // Fresh 243 import activates the collection like 242.
+    let fresh = Database::open_local(s.0.join("fresh.db")).await.unwrap();
+    let c = fresh.connect().await.unwrap();
+    let applied = snapshots::import(&fresh, Application::Radarr, v243.clone(), false)
+        .await
+        .unwrap();
+    assert!(applied.applied && applied.conflicts == 0, "{applied:?}");
+    assert_eq!(
+        scalar(&c, "SELECT count(*) FROM movie_collection_members").await,
+        2
+    );
+    assert_eq!(
+        scalar(
+            &c,
+            "SELECT count(*) FROM movie_collection_settings WHERE monitored=1"
+        )
+        .await,
+        1
+    );
+    // A 242 backup followed by the same content as 243 keeps the memberships.
+    let db = Database::open_local(s.0.join("native.db")).await.unwrap();
+    let c = db.connect().await.unwrap();
+    let first = snapshots::import(&db, Application::Radarr, v242, false)
+        .await
+        .unwrap();
+    assert!(first.applied && first.conflicts == 0, "{first:?}");
+    assert_eq!(
+        scalar(&c, "SELECT count(*) FROM movie_collection_members").await,
+        2
+    );
+    let upgraded = snapshots::import(&db, Application::Radarr, v243.clone(), false)
+        .await
+        .unwrap();
+    assert!(upgraded.applied && upgraded.conflicts == 0, "{upgraded:?}");
+    assert_eq!(
+        scalar(&c, "SELECT count(*) FROM movie_collection_members").await,
+        2
+    );
+    assert_eq!(
+        scalar(
+            &c,
+            "SELECT count(*) FROM movie_collection_settings WHERE monitored=1"
+        )
+        .await,
+        1
+    );
+    let replay = snapshots::import(&db, Application::Radarr, v243, false)
+        .await
+        .unwrap();
+    assert!(replay.applied && replay.mapped == 0 && replay.conflicts == 0);
+}

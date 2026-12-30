@@ -33,6 +33,42 @@ fn id_agrees(actual: Option<i64>, supplied: Option<u32>) -> bool {
     supplied.is_none_or(|id| actual == Some(i64::from(id)))
 }
 
+/// IDs from here on belong to one tracker and say nothing about the library.
+const TRACKER_CATEGORIES: u32 = 100_000;
+/// Whether the categories of a release allow it in this library. Trackers without separate sections
+/// file every item under both Movies and TV, so the other library's category alone never refuses a
+/// release that also carries one of its own.
+async fn in_library_category(
+    c: &Connection,
+    media: MediaDomain,
+    indexer: uuid::Uuid,
+    categories: &[u32],
+) -> Result<bool> {
+    let (own, library) = match media {
+        MediaDomain::Tv => (5000..6000, "tv"),
+        MediaDomain::Movies => (2000..3000, "movies"),
+    };
+    if categories.iter().any(|id| own.contains(id))
+        || categories.iter().all(|id| *id >= TRACKER_CATEGORIES)
+    {
+        return Ok(true);
+    }
+    // The operator can assign any other category to this library in the indexer settings.
+    let mut rows = c
+        .query(
+            "SELECT j.value FROM provider_scopes s,json_each(s.categories) j WHERE s.provider_id=?1 AND s.media_type=?2
+             UNION SELECT j.value FROM provider_scopes s,json_each(s.anime_categories) j WHERE s.provider_id=?1 AND s.media_type=?2",
+            params![indexer.to_string(), library],
+        )
+        .await?;
+    while let Some(row) = rows.next().await? {
+        if u32::try_from(row.get::<i64>(0)?).is_ok_and(|id| categories.contains(&id)) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// Evaluates current library facts, never supplied numeric targets or client categories alone.
 /// One release with its own evidence. Servers use `evaluate_with_evidence` under a database's
 /// operation permit; matcher CPU admission applies to both.
@@ -119,20 +155,7 @@ pub(crate) async fn evaluate_with_pending(
         Ok(v) => v,
         Err(code) => return Ok(ReleaseDecision::reject(code)),
     };
-    let categories = &release.metadata.categories;
-    if !categories.iter().any(|id| {
-        if tv {
-            (5000..6000).contains(id)
-        } else {
-            (2000..3000).contains(id)
-        }
-    }) || categories.iter().any(|id| {
-        if tv {
-            (2000..3000).contains(id)
-        } else {
-            (5000..6000).contains(id)
-        }
-    }) {
+    if !in_library_category(c, media, indexer, &release.metadata.categories).await? {
         return Ok(ReleaseDecision::reject("wrong_media_category"));
     }
     if !matches!(
@@ -149,17 +172,14 @@ pub(crate) async fn evaluate_with_pending(
     if tv {
         let ReleaseIdentifiers::Tv {
             tvdb_id,
-            tvmaze_id,
-            tvrage_id,
+            tvmaze_id: _,
+            tvrage_id: _,
             tmdb_id,
             imdb_id,
         } = &release.facts.identifiers
         else {
             unreachable!()
         };
-        if tvmaze_id.is_some() || tvrage_id.is_some() || tmdb_id.is_some() {
-            return Ok(ReleaseDecision::reject("tv_identity_unsupported"));
-        }
         let release_season = match parsed.numbering.as_ref() {
             Some(
                 parser::Numbering::Episodes { season, .. } | parser::Numbering::Season { season },
@@ -173,21 +193,29 @@ pub(crate) async fn evaluate_with_pending(
             Vec::new()
         };
         let mut scanned = 0;
-        let mut rows=c.query("SELECT s.id,s.title,s.tvdb_id,s.monitored,l.quality_profile_id,l.series_type,l.use_scene_numbering,s.original_language FROM series s LEFT JOIN library_settings l ON l.series_id=s.id WHERE (?1 IS NULL OR s.imdb_id=?1) ORDER BY s.id LIMIT 10001",[imdb_id.as_deref()]).await?;
+        let mut rows=c.query("SELECT s.id,s.title,s.tvdb_id,s.monitored,l.quality_profile_id,l.series_type,l.use_scene_numbering,s.original_language,s.tmdb_id FROM series s LEFT JOIN library_settings l ON l.series_id=s.id WHERE (?1 IS NULL OR s.imdb_id=?1) ORDER BY s.id LIMIT 10001",[imdb_id.as_deref()]).await?;
         while let Some(r) = rows.next().await? {
             scanned += 1;
             if scanned > 10000 {
                 return Err(SearchError("library_match_limit"));
             }
             let id = r.get::<i64>(0)?;
-            if !id_agrees(r.get(2)?, *tvdb_id) {
-                continue;
-            }
-            if tvdb_id.is_none()
-                && parser::normalize(&r.get::<String>(1)?) != parser::normalize(&parsed.title)
-                && !alias_series_ids.contains(&id)
-            {
-                continue;
+            // TVDB is the primary identity; extra TVmaze/TVRage/TMDB ids on the item never
+            // block it. Without a TVDB id, a stored TMDB id matches on its own, and the
+            // title (or a TV scene alias) remains a matching path, as in the reference.
+            if tvdb_id.is_some() {
+                if !id_agrees(r.get(2)?, *tvdb_id) {
+                    continue;
+                }
+            } else {
+                let series_tmdb: Option<i64> = r.get(8)?;
+                let tmdb_agrees = tmdb_id.is_some_and(|tmdb| series_tmdb == Some(i64::from(tmdb)));
+                if !tmdb_agrees
+                    && parser::normalize(&r.get::<String>(1)?) != parser::normalize(&parsed.title)
+                    && !alias_series_ids.contains(&id)
+                {
+                    continue;
+                }
             }
             let scene = r.get::<Option<i64>>(6)? == Some(1);
             let Some(series_type) = r.get::<Option<String>>(5)? else {
@@ -214,65 +242,90 @@ pub(crate) async fn evaluate_with_pending(
             if resolved.as_ref().is_some_and(|ids| ids.len() != 1) {
                 continue;
             }
-            let mut eps=c.query("SELECT e.id,e.season,e.number,e.absolute_episode_number,e.air_date,e.monitored,e.runtime,e.episode_file_id,e.scene_season_number,e.scene_episode_number,e.scene_absolute_episode_number,e.air_date_utc,e.unverified_scene_numbering FROM episodes e WHERE e.series_id=? ORDER BY e.id LIMIT 10001",[id]).await?;
             let mut ids = Vec::new();
             let mut matched_numbers = std::collections::BTreeSet::new();
             let mut air_dates = Vec::new();
             let mut files = Vec::new();
             let mut runtime = Some(0i64);
-            let mut monitored = r.get::<i64>(3)? == 1;
-            let mut scanned_episodes = 0;
+            let series_monitored = r.get::<i64>(3)? == 1;
+            let mut monitored = series_monitored;
             let mut unverified = false;
             let mut incomplete_scene = false;
-            while let Some(e) = eps.next().await? {
-                let episode_id = e.get::<i64>(0)?;
-                scanned_episodes += 1;
-                if scanned_episodes > 10000 {
-                    return Err(SearchError("episode_match_limit"));
+            let mut matched_via_scene = scene;
+            // Scene coordinates are authoritative. Only when nothing matches by scene does
+            // an unmapped episode fall back to its ordinary numbers, as in the reference;
+            // an ordinary collision must never invalidate a unique scene match.
+            let fallback = scene && resolved.is_none();
+            for pass in 0..(if fallback { 2 } else { 1 }) {
+                let pass_scene = scene && pass == 0;
+                if pass == 1 {
+                    ids.clear();
+                    matched_numbers.clear();
+                    air_dates.clear();
+                    files.clear();
+                    runtime = Some(0);
+                    monitored = series_monitored;
+                    unverified = false;
+                    incomplete_scene = false;
                 }
-                let season = if scene {
-                    e.get::<Option<i64>>(8)?
-                } else {
-                    Some(e.get(1)?)
-                };
-                let number = if scene {
-                    e.get::<Option<i64>>(9)?
-                } else {
-                    Some(e.get(2)?)
-                };
-                let matches = match parsed.numbering.as_ref().unwrap() {
-                    parser::Numbering::Episodes {
-                        season: s,
-                        episodes,
-                    } => season == Some(*s) && number.is_some_and(|n| episodes.contains(&n)),
-                    parser::Numbering::Season { season: s } => season == Some(*s),
-                    parser::Numbering::Daily { .. } | parser::Numbering::Absolute { .. } => {
-                        resolved
-                            .as_ref()
-                            .is_some_and(|ids| ids.contains(&episode_id))
+                let mut eps=c.query("SELECT e.id,e.season,e.number,e.absolute_episode_number,e.air_date,e.monitored,e.runtime,e.episode_file_id,e.scene_season_number,e.scene_episode_number,e.scene_absolute_episode_number,e.air_date_utc,e.unverified_scene_numbering FROM episodes e WHERE e.series_id=? ORDER BY e.id LIMIT 10001",[id]).await?;
+                let mut scanned_episodes = 0;
+                while let Some(e) = eps.next().await? {
+                    let episode_id = e.get::<i64>(0)?;
+                    scanned_episodes += 1;
+                    if scanned_episodes > 10000 {
+                        return Err(SearchError("episode_match_limit"));
                     }
-                };
-                if matches {
-                    if scene && resolved.is_none() {
-                        unverified |= e.get::<Option<i64>>(12)? == Some(1);
-                        // A scene season alone cannot establish episode membership.
-                        incomplete_scene |= number.is_none();
+                    let (season, number) = if pass_scene {
+                        (e.get::<Option<i64>>(8)?, e.get::<Option<i64>>(9)?)
+                    } else {
+                        // The fallback pass admits only episodes without any scene mapping.
+                        if scene
+                            && (e.get::<Option<i64>>(8)?.is_some()
+                                || e.get::<Option<i64>>(9)?.is_some())
+                        {
+                            continue;
+                        }
+                        (Some(e.get(1)?), Some(e.get(2)?))
+                    };
+                    let matches = match parsed.numbering.as_ref().unwrap() {
+                        parser::Numbering::Episodes {
+                            season: s,
+                            episodes,
+                        } => season == Some(*s) && number.is_some_and(|n| episodes.contains(&n)),
+                        parser::Numbering::Season { season: s } => season == Some(*s),
+                        parser::Numbering::Daily { .. } | parser::Numbering::Absolute { .. } => {
+                            resolved
+                                .as_ref()
+                                .is_some_and(|ids| ids.contains(&episode_id))
+                        }
+                    };
+                    if matches {
+                        if pass_scene && resolved.is_none() {
+                            unverified |= e.get::<Option<i64>>(12)? == Some(1);
+                            // A scene season alone cannot establish episode membership.
+                            incomplete_scene |= number.is_none();
+                        }
+                        ids.push(e.get(0)?);
+                        if let Some(n) = number {
+                            matched_numbers.insert(n);
+                        }
+                        air_dates.push(
+                            e.get::<Option<String>>(11)?
+                                .as_deref()
+                                .and_then(super::restrictions::stored_instant),
+                        );
+                        files.push(e.get(7)?);
+                        // Season settings seed new episodes. An individual choice can override them.
+                        monitored &= e.get::<i64>(5)? == 1;
+                        runtime = runtime
+                            .zip(e.get::<Option<i64>>(6)?)
+                            .and_then(|(a, b)| a.checked_add(b));
                     }
-                    ids.push(e.get(0)?);
-                    if let Some(n) = number {
-                        matched_numbers.insert(n);
-                    }
-                    air_dates.push(
-                        e.get::<Option<String>>(11)?
-                            .as_deref()
-                            .and_then(super::restrictions::stored_instant),
-                    );
-                    files.push(e.get(7)?);
-                    // Season settings seed new episodes. An individual choice can override them.
-                    monitored &= e.get::<i64>(5)? == 1;
-                    runtime = runtime
-                        .zip(e.get::<Option<i64>>(6)?)
-                        .and_then(|(a, b)| a.checked_add(b));
+                }
+                if !ids.is_empty() {
+                    matched_via_scene = pass_scene;
+                    break;
                 }
             }
             if ids.len() > 10000 {
@@ -281,7 +334,7 @@ pub(crate) async fn evaluate_with_pending(
             let complete = match parsed.numbering.as_ref().unwrap() {
                 parser::Numbering::Episodes { episodes, .. } => {
                     // Check uniqueness before trust, just like a single-file receipt.
-                    if scene
+                    if matched_via_scene
                         && matched_numbers.len() == episodes.len()
                         && ids.len() > episodes.len()
                     {
@@ -295,7 +348,7 @@ pub(crate) async fn evaluate_with_pending(
                     ids.len() == 1
                 }
                 parser::Numbering::Season { .. } => {
-                    if scene && !incomplete_scene && matched_numbers.len() < ids.len() {
+                    if matched_via_scene && !incomplete_scene && matched_numbers.len() < ids.len() {
                         scene_refusal.get_or_insert("ambiguous_scene_number");
                         continue;
                     }

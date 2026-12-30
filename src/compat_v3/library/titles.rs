@@ -168,6 +168,56 @@ pub(super) async fn stored(
     Ok(out)
 }
 
+/// Alternate names and, for series, the descriptive facts of each title. Clients index
+/// `alternateTitles` without checking for it, so it is always present. (`images` is built by
+/// `library::build_images` so `excludeLocalCovers` and cover extensions stay authoritative.)
+pub(super) async fn described(
+    tx: &Connection,
+    app: &Application,
+    ids: Vec<i64>,
+) -> Result<BTreeMap<i64, Value>> {
+    let mut out = ids
+        .iter()
+        .map(|id| (*id, json!({"alternateTitles":[]})))
+        .collect::<BTreeMap<_, _>>();
+    if ids.is_empty() {
+        return Ok(out);
+    }
+    let column = if app.is_tv() { "r.id" } else { "m.id" };
+    let (filter, values) = select(column, ids);
+    if app.is_tv() {
+        let mut rows = tx
+            .query(
+                &format!("SELECT r.id,r.overview,r.certification,r.rating,r.tmdb_id FROM series r WHERE {filter}"),
+                values,
+            )
+            .await?;
+        while let Some(row) = rows.next().await? {
+            let tmdb = row.get::<Option<i64>>(4)?.map(wire_id).transpose()?;
+            let facts = json!({"overview":row.get::<Option<String>>(1)?,"certification":row.get::<Option<String>>(2)?,"ratings":{"votes":0,"value":row.get::<Option<f64>>(3)?.unwrap_or(0.0)},"tmdbId":tmdb.unwrap_or(0)});
+            if let Some(known) = out.get_mut(&row.get(0)?) {
+                merge(known, facts)?;
+            }
+        }
+    } else {
+        let mut rows = tx
+            .query(
+                &format!("SELECT m.id,t.title FROM movies m JOIN movie_alternative_titles t ON t.metadata_id=m.metadata_id WHERE {filter} ORDER BY m.id,t.title"),
+                values,
+            )
+            .await?;
+        while let Some(row) = rows.next().await? {
+            if let Some(names) = out
+                .get_mut(&row.get(0)?)
+                .and_then(|v| v["alternateTitles"].as_array_mut())
+            {
+                names.push(json!({"title":row.get::<String>(1)?,"sourceType":"tmdb"}));
+            }
+        }
+    }
+    Ok(out)
+}
+
 /// First and last aired instants of the numbered seasons, and the monitored episodes around now.
 pub(super) async fn airings(tx: &Connection, ids: Vec<i64>) -> Result<BTreeMap<i64, Value>> {
     let (filter, values) = select("series_id", ids);

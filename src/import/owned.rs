@@ -304,6 +304,7 @@ pub(crate) async fn prepare_owned(db: Arc<Database>, input: OwnedImport) -> Resu
         &input.source,
         input.expected_size,
         &input.candidate_id,
+        true,
     )
     .await
     .map_err(|_| {
@@ -386,6 +387,7 @@ pub(crate) async fn prepare_owned(db: Arc<Database>, input: OwnedImport) -> Resu
         &input.source,
         input.expected_size,
         &input.candidate_id,
+        true,
     )
     .await
     .map_err(|_| {

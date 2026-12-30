@@ -1,5 +1,5 @@
 //! Import self-contained SQLite backup uploads; never open a source path or touch media.
-//! Supported source contracts: Sonarr 233; Radarr 206 (inline metadata), 242 (split).
+//! Supported source contracts: Sonarr 233-241; Radarr 206 (inline metadata), 242-243 (split).
 //! Raw records (including credentials) are retained privately, never activated or returned.
 mod autotagging;
 mod blocklist;
@@ -26,11 +26,13 @@ use std::{
     sync::atomic::{AtomicBool, Ordering},
 };
 
-pub const MAX_SNAPSHOT_BYTES: usize = 32 * 1024 * 1024;
-const MAX_ROWS: usize = 100_000;
+// A normal library with its full history exceeds the original 32 MiB / 100,000-row bounds;
+// the archive budget scales with the row budget. Cells, tables and columns stay bounded.
+pub const MAX_SNAPSHOT_BYTES: usize = 256 * 1024 * 1024;
+const MAX_ROWS: usize = 1_000_000;
 const MAX_CELL_BYTES: usize = 1024 * 1024;
 const MAX_TABLES: usize = 128;
-const MAX_ARCHIVE_BYTES: usize = 64 * 1024 * 1024;
+const MAX_ARCHIVE_BYTES: usize = 512 * 1024 * 1024;
 // ponytail: one importer per process; per-database permits if concurrent library imports are needed.
 static IMPORT_ACTIVE: AtomicBool = AtomicBool::new(false);
 
@@ -175,13 +177,39 @@ impl Drop for Active {
     }
 }
 
+/// Single-flight admission, acquirable before an HTTP body is buffered so concurrent
+/// uploads cannot each retain a full snapshot while an import is running.
+pub struct Admission(Active);
+pub fn try_admit() -> Option<Admission> {
+    if IMPORT_ACTIVE
+        .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
+        .is_ok()
+    {
+        Some(Admission(Active))
+    } else {
+        None
+    }
+}
+
 pub async fn import(
     db: &Database,
     app: Application,
     bytes: Vec<u8>,
     dry_run: bool,
 ) -> Result<Report> {
-    import_inner(db, app, bytes, dry_run, None).await
+    import_inner(db, app, bytes, dry_run, None, None).await
+}
+
+/// Import with admission already acquired (see [`try_admit`]); the guard releases on drop.
+pub async fn import_admitted(
+    db: &Database,
+    app: Application,
+    bytes: Vec<u8>,
+    dry_run: bool,
+    options: Option<ProviderOptions<'_>>,
+    admission: Admission,
+) -> Result<Report> {
+    import_inner(db, app, bytes, dry_run, options, Some(admission)).await
 }
 
 /// Explicitly reconstruct supported provider configuration, disabled and untested.
@@ -218,7 +246,7 @@ pub async fn import_with_provider_options(
     dry_run: bool,
     options: ProviderOptions<'_>,
 ) -> Result<Report> {
-    import_inner(db, app, bytes, dry_run, Some(options)).await
+    import_inner(db, app, bytes, dry_run, Some(options), None).await
 }
 async fn import_inner(
     db: &Database,
@@ -226,25 +254,31 @@ async fn import_inner(
     bytes: Vec<u8>,
     dry_run: bool,
     provider_options: Option<ProviderOptions<'_>>,
+    admission: Option<Admission>,
 ) -> Result<Report> {
     if !db.permits_private_snapshots() {
         return Err(ImportError(
             "snapshot retention requires a private local database (owner-only permissions)",
         ));
     }
-    if IMPORT_ACTIVE
-        .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
-        .is_err()
-    {
-        return Err(ImportError(
-            "another snapshot import is active; retry after it completes",
-        ));
-    }
-    let _active = Active;
+    let _active = match admission {
+        Some(Admission(active)) => active,
+        None => {
+            if IMPORT_ACTIVE
+                .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
+                .is_err()
+            {
+                return Err(ImportError(
+                    "another snapshot import is active; retry after it completes",
+                ));
+            }
+            Active
+        }
+    };
     if bytes.len() < 100 || bytes.len() > MAX_SNAPSHOT_BYTES || &bytes[..16] != b"SQLite format 3\0"
     {
         return Err(ImportError(
-            "upload must be a self-contained SQLite backup of at most 32 MiB",
+            "upload must be a self-contained SQLite backup of at most 256 MiB",
         ));
     }
     // WAL headers cannot establish completeness without their WAL. Require a backup

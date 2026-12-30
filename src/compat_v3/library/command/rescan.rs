@@ -104,6 +104,15 @@ pub(super) async fn start(
     )
     .await
     .map_err(failure)?;
+    if batch.commands.is_empty() && !batch.busy_target_ids.is_empty() {
+        tx.rollback().await?;
+        return Err(Failure::because(
+            StatusCode::CONFLICT,
+            "rescan_target_busy",
+            "Every title is already being rescanned",
+            None,
+        ));
+    }
     let mut member_rows = Vec::with_capacity(batch.commands.len());
     for cmd in &batch.commands {
         let rowid: i64 = tx
@@ -123,13 +132,8 @@ pub(super) async fn start(
     if !member_rows.is_empty() {
         body.insert(BATCH_MEMBERS_KEY.into(), Value::Array(member_rows));
     }
-    let message = if batch.commands.is_empty() && batch.busy_target_ids.is_empty() {
+    let message = if batch.commands.is_empty() {
         Some("No titles in the library to rescan".into())
-    } else if batch.commands.is_empty() {
-        Some(format!(
-            "All {} titles are busy and could not be rescanned",
-            batch.busy_target_ids.len()
-        ))
     } else if !batch.busy_target_ids.is_empty() {
         Some(format!(
             "Rescanning {} titles; skipped {} busy titles",

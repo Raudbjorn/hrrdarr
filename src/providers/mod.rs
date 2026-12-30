@@ -1265,25 +1265,24 @@ impl RefreshClient {
                 )
                 .await
                 .map(download::PreparedSubmission::Blackhole),
-                download::ReleaseSource::Torrent { source, options }
-                    if provider.settings.is_label_torrent() =>
-                {
-                    label_client::prepare(
-                        &operation,
-                        &provider.settings,
-                        target,
-                        source,
-                        recent,
-                        options,
-                    )
-                    .await
-                    .map(download::PreparedSubmission::Label)
-                }
-                download::ReleaseSource::Torrent { source, options }
-                    if matches!(
-                        provider.settings,
-                        ProviderSettings::Transmission { .. } | ProviderSettings::Vuze { .. }
-                    ) =>
+                download::ReleaseSource::Torrent {
+                    source, options, ..
+                } if provider.settings.is_label_torrent() => label_client::prepare(
+                    &operation,
+                    &provider.settings,
+                    target,
+                    source,
+                    recent,
+                    options,
+                )
+                .await
+                .map(download::PreparedSubmission::Label),
+                download::ReleaseSource::Torrent {
+                    source, options, ..
+                } if matches!(
+                    provider.settings,
+                    ProviderSettings::Transmission { .. } | ProviderSettings::Vuze { .. }
+                ) =>
                 {
                     transmission::prepare(
                         &operation,
@@ -1296,7 +1295,9 @@ impl RefreshClient {
                     .await
                     .map(download::PreparedSubmission::Transmission)
                 }
-                download::ReleaseSource::Torrent { source, options } => qbittorrent::prepare(
+                download::ReleaseSource::Torrent {
+                    source, options, ..
+                } => qbittorrent::prepare(
                     &operation,
                     &provider.settings,
                     target,

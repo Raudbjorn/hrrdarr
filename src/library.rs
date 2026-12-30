@@ -2750,12 +2750,10 @@ impl From<Response> for AddFailure {
         }
     }
 }
-/// Facts supplied by a catalog client are assertions, never authority for the
-/// fetched record. Keep both provider and generated IDs representable by the client.
+/// Only the external ID selects a title. Clients know it from other catalogs under another name or
+/// year, so what they send besides the ID is not compared, as in the reference applications.
+/// Keep both provider and generated IDs representable by the client.
 pub(crate) struct CatalogSelection {
-    pub title: Option<String>,
-    pub year: Option<i64>,
-    pub imdb_id: Option<String>,
     pub max_id: i64,
     /// The submitted path is a root folder; the saved format names the title folder under it.
     pub under_root: bool,
@@ -2890,17 +2888,7 @@ async fn add_inner(
         }
     }
     if let Some(expected) = &selection {
-        let imdb = tv_facts
-            .as_ref()
-            .and_then(|series| series.imdb_id.as_ref())
-            .or(req.imdb_id.as_ref());
         if external_id > expected.max_id
-            || expected
-                .title
-                .as_ref()
-                .is_some_and(|title| Some(title) != req.title.as_ref())
-            || expected.year.is_some_and(|year| Some(year) != req.year)
-            || expected.imdb_id.as_ref().is_some_and(|id| Some(id) != imdb)
             || episodes
                 .iter()
                 .any(|episode| episode.tvdb_id > expected.max_id)

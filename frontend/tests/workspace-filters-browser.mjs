@@ -164,8 +164,8 @@ try {
   await page.getByRole('heading',{name:'File renamed: Harbor · S01E01 (TV)'}).waitFor();
   const filters=page.getByRole('form',{name:'History filters'});
   await filters.getByLabel('Library').selectOption('tv');
-  await filters.getByLabel('Event',{exact:true}).selectOption('source_snapshot');
-  await filters.getByLabel('Order',{exact:true}).selectOption('oldest');
+  await filters.getByRole('combobox',{name:'Event',exact:true}).selectOption('source_snapshot');
+  await filters.getByRole('combobox',{name:'Order',exact:true}).selectOption('oldest');
   await filters.getByLabel('Events per page').selectOption('25');
   await page.getByText('Saved History filters',{exact:true}).press('Enter');
   await page.getByLabel('History filter name',{exact:true}).fill('Oldest snapshots');
@@ -192,8 +192,8 @@ try {
   await filters.getByRole('button',{name:'Harbor (2020) · TV'}).click();
   await filters.getByLabel('Season').selectOption({label:'Season 1'});
   await filters.getByLabel('Episode').selectOption('9');
-  await filters.getByLabel('From').fill('2026-01-02');
-  await filters.getByLabel('To',{exact:true}).fill('2026-01-02');
+  await filters.getByRole('textbox',{name:'From',exact:true}).fill('2026-01-02');
+  await filters.getByRole('textbox',{name:'To',exact:true}).fill('2026-01-02');
   await button('Apply filters').click();
   await page.waitForResponse(response=>response.url().includes('episode_id=9'));
   const picked=queries.filter(q=>q.path.endsWith('/history')).at(-1);

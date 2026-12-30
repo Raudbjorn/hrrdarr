@@ -80,11 +80,11 @@ const TITLE_ENDS: &[&str] = &[
 
 fn resolution(word: &str) -> Option<i64> {
     match word {
-        "480p" | "480i" | "540p" => Some(480),
+        "360p" | "480p" | "480i" | "540p" | "640x480" | "848x480" => Some(480),
         "576p" | "576i" => Some(576),
-        "720p" => Some(720),
-        "1080p" | "1080i" => Some(1080),
-        "2160p" | "4k" => Some(2160),
+        "720p" | "960p" | "1280x720" => Some(720),
+        "1080p" | "1080i" | "1440p" | "1920x1080" | "fhd" | "4kto1080p" => Some(1080),
+        "2160p" | "3840x2160" => Some(2160),
         _ => None,
     }
 }
@@ -244,14 +244,8 @@ pub(super) fn name(
     tv: bool,
 ) -> Result<Option<String>, &'static str> {
     let mut height = None;
-    for (index, token) in tokens.iter().enumerate() {
-        // Only treat `4k` as resolution in the technical tail, never inside a title.
-        let found = if token == "4k" && index < technical {
-            None
-        } else {
-            token_resolution(token)
-        };
-        if let Some(found) = found {
+    for token in tokens {
+        if let Some(found) = token_resolution(token) {
             if height.is_some_and(|known| known != found) {
                 return Err("ambiguous_quality");
             }
@@ -317,8 +311,17 @@ pub(super) fn name(
     }) && !encoded
         && !remux
         && (!tv || height.is_none());
-    // `UHD` implies 2160p for encoded/remux/web releases, but leaves `COMPLETE.UHD.BLURAY` as BR-DISK.
-    if height.is_none() && !complete && has("uhd") && (source.is_some() || encoded || remux) {
+    // `UHD` and `4K HEVC` name the resolution when nothing else does (leaving `COMPLETE.UHD.BLURAY`
+    // as BR-DISK). Next to another height they describe the disc a release was made from, and `4K`
+    // alone is as often a remaster.
+    if height.is_none()
+        && !complete
+        && (has("uhd")
+            || tail.windows(2).any(|pair| {
+                let codec = |word: &str| matches!(word, "hevc" | "bd" | "h265" | "h266");
+                (pair[0] == "4k" && codec(&pair[1])) || (codec(&pair[0]) && pair[1] == "4k")
+            }))
+    {
         height = Some(2160);
     }
     let sized = |prefix: &str, height: i64| Some(format!("{prefix}-{height}p"));
@@ -452,6 +455,11 @@ mod tests {
             ("Remux-1080p", Some("Remux-1080p")),
             ("1080p.x264-GRP", Some("HDTV-1080p")),
             ("x264-GRP", None),
+            ("UHD.BluRay.HEVC-GRP", Some("Bluray-2160p")),
+            ("4K.HEVC.WEB-DL-GRP", Some("WEBDL-2160p")),
+            ("1080p.UHD.BluRay.x265-GRP", Some("Bluray-1080p")),
+            ("4K.Remaster.BluRay-GRP", Some("Bluray-720p")),
+            ("1920x1080.WEB-DL-GRP", Some("WEBDL-1080p")),
         ] {
             assert_eq!(
                 quality(&format!("Harbor.2020.{suffix}"), false).as_deref(),

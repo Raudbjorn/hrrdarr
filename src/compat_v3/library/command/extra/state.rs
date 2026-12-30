@@ -3,15 +3,14 @@ use super::*;
 use crate::{commands::compat::State, import};
 use uuid::Uuid;
 
-/// Append states for the 10 expanded command families onto `out`.
+/// Append states for the expanded command families not owned by `commands::compat` onto `out`.
 pub(in crate::v3::library::command) async fn append_states(
     c: &Connection,
     media: &str,
     wire: Option<i64>,
     out: &mut BTreeMap<i64, Vec<Option<State>>>,
 ) -> Result<()> {
-    const SIMPLE: [(&str, &str); 7] = [
-        ("blocklist", "blocklist_clear_commands"),
+    const SIMPLE: [(&str, &str); 6] = [
         ("recycle", "recycle_bin_cleanup_commands"),
         ("housekeeping", "system_task_passes"),
         ("scene", "system_task_passes"),
@@ -144,14 +143,6 @@ pub(in crate::v3::library::command) async fn cancel(
     let at = commands::now().map_err(failure)?;
     for (family, id) in members {
         match family.as_str() {
-            "blocklist" => {
-                tx.execute(
-                    "UPDATE blocklist_clear_commands SET status='cancelled',completed_at=?,error_code=NULL
-                     WHERE id=? AND status IN ('queued','retry_wait')",
-                    params![at, id],
-                )
-                .await?;
-            }
             "recycle" => {
                 tx.execute(
                     "UPDATE recycle_bin_cleanup_commands SET status='cancelled',completed_at=?,error_code=NULL

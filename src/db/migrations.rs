@@ -806,11 +806,19 @@ pub(super) const MIGRATIONS: &[(&str, &str)] = &[
         include_str!("../../migrations/0254_wanted_held.sql"),
     ),
     (
+        "v3_blocklist_command",
+        include_str!("../../migrations/0255_v3_blocklist_command.sql"),
+    ),
+    (
+        "custom_format_conditions",
+        include_str!("../../migrations/0256_custom_format_conditions.sql"),
+    ),
+    (
         "readiness_schema",
-        include_str!("../../migrations/0255_readiness_schema.sql"),
+        include_str!("../../migrations/0257_readiness_schema.sql"),
     ),
     (
         "rqbit_scope_options",
-        include_str!("../../migrations/0256_rqbit_scope_options.sql"),
+        include_str!("../../migrations/0258_rqbit_scope_options.sql"),
     ),
 ];
