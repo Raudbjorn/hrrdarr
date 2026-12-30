@@ -505,7 +505,7 @@ async fn multi_client_queue_controls_and_broader_provider_write_contracts() -> R
                 "UsenetBlackhole" => {
                     set_field(fields, "nzbFolder", json!(dl_in));
                     set_field(fields, "watchFolder", json!(dl_watch));
-                    fields.push(json!({"name":"category","value":domain}));
+                    set_field(fields, "category", json!(domain));
                 }
                 _ => {
                     set_field(fields, "host", json!("127.0.0.1"));
@@ -516,10 +516,10 @@ async fn multi_client_queue_controls_and_broader_provider_write_contracts() -> R
                     set_field(fields, cat_key, json!(domain));
                     set_field(fields, "tvCategory", json!(domain));
                     if matches!(impl_name, "Aria2" | "RQBit") {
-                        fields.push(json!({"name":"category","value":domain}));
+                        set_field(fields, "category", json!(domain));
                     }
                     if impl_name == "RQBit" {
-                        fields.push(json!({"name":"downloadRoot","value":"/downloads"}));
+                        set_field(fields, "downloadRoot", json!("/downloads"));
                     }
                 }
             }

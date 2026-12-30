@@ -110,11 +110,11 @@ fn check_schema(row: &Value, tv: bool) {
         }
         "TorrentFreeboxDownload" => "host port useSsl apiUrl appId appToken destinationDirectory category recentPriority olderPriority addPaused".to_owned(),
         "TriblerDownloadClient" if tv => format!("{basic} apiKey tvCategory tvDirectory anonymityLevel safeSeeding"),
-        "Aria2" => "host port rpcPath useSsl secretToken directory".to_owned(),
-        "RQBit" => basic.to_owned(),
-        "Pneumatic" => "nzbFolder strmFolder".to_owned(),
-        "UsenetBlackhole" => "nzbFolder watchFolder".to_owned(),
-        "TorrentBlackhole" => "torrentFolder watchFolder saveMagnetFiles magnetFileExtension readOnly".to_owned(),
+        "Aria2" => "host port rpcPath useSsl secretToken directory category".to_owned(),
+        "RQBit" => format!("{basic} downloadRoot category"),
+        "Pneumatic" => "nzbFolder strmFolder category".to_owned(),
+        "UsenetBlackhole" => "nzbFolder watchFolder category".to_owned(),
+        "TorrentBlackhole" => "torrentFolder watchFolder saveMagnetFiles magnetFileExtension readOnly category".to_owned(),
         _ => panic!("Unexpected download client {key}"),
     };
     assert_eq!(names, expected, "{key}");
@@ -189,11 +189,18 @@ pub(super) async fn check(client: &reqwest::Client, base: &str, api: &str, tv: b
             key,
             "UsenetBlackhole" | "TorrentBlackhole" | "Pneumatic" | "RQBit" | "Aria2"
         ) {
-            // The native client requires a distinct domain folder even for single-scope records.
-            let fields = draft["fields"].as_array_mut().unwrap();
-            fields.push(json!({"name":"category","value":domain}));
+            assert_eq!(field(&draft, "category"), domain);
             if key == "RQBit" {
-                fields.push(json!({"name":"downloadRoot","value":"/downloads"}));
+                write(client.post(&url), draft.clone(), 400).await;
+                set(&mut draft, "downloadRoot", json!("/downloads"));
+            }
+            if tv {
+                draft["fields"]
+                    .as_array_mut()
+                    .unwrap()
+                    .retain(|f| f["name"] != "category");
+            } else {
+                set(&mut draft, "category", json!("custom"));
             }
         }
         match key {
@@ -265,6 +272,8 @@ pub(super) async fn check(client: &reqwest::Client, base: &str, api: &str, tv: b
             "NzbVortex" => Some((older, json!(2))),
             "Flood" => Some(("tags", json!(["one", "two"]))),
             "TorrentBlackhole" => Some(("magnetFileExtension", json!(".exe"))),
+            "RQBit" => Some(("downloadRoot", json!("/downloads/../other"))),
+            "Aria2" | "Pneumatic" | "UsenetBlackhole" => Some(("category", json!("../other"))),
             _ => None,
         };
         if let Some((name, value)) = invalid {
@@ -292,6 +301,14 @@ pub(super) async fn check(client: &reqwest::Client, base: &str, api: &str, tv: b
         let scope = &settings[domain];
         assert!(settings[sibling].is_null() && scope.is_object());
         match key {
+            "UsenetBlackhole" | "TorrentBlackhole" | "Pneumatic" | "RQBit" | "Aria2" => {
+                let category = if tv { domain } else { "custom" };
+                assert_eq!(scope["category"], category);
+                assert_eq!(field(&saved, "category"), category);
+                if key == "RQBit" {
+                    assert_eq!(field(&saved, "downloadRoot"), "/downloads");
+                }
+            }
             "QBittorrent" => {
                 assert_eq!(scope["initial_state"], "forced");
                 assert_eq!(scope["content_layout"], "subfolder");

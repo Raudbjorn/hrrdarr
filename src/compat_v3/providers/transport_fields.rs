@@ -169,7 +169,15 @@ fn client_fields(
             f.push("directory", "Directory", "textbox", &Value::Null);
             return Ok(());
         }
-        "rqbit" => return Ok(()),
+        "rqbit" => {
+            f.push(
+                "downloadRoot",
+                "Download root",
+                "path",
+                &settings["download_root"],
+            );
+            return Ok(());
+        }
         "freebox" => {
             let version = location.map(url::Url::path).filter(|p| freebox_version(p));
             f.push("apiUrl", "API URL", "textbox", &json!(version));
@@ -881,6 +889,12 @@ pub(in crate::v3) fn fields(
         }
     } else {
         client_fields(&mut f, tv, key, location.as_ref(), settings, scope)?;
+    }
+    if needs_domain_category(key) {
+        let category = scope["category"]
+            .as_str()
+            .unwrap_or(if tv { "tv" } else { "movies" });
+        f.push("category", "Category", "textbox", &json!(category));
     }
     for field in &mut f.0 {
         let name = field["name"].as_str().ok_or_else(unavailable)?;

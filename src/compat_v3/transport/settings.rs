@@ -131,6 +131,8 @@ async fn project(
         let mut scope = defaults[app.media()].clone();
         providers::indexer_defaults(app.is_tv(), key, &mut scope);
         scope
+    } else if providers::needs_domain_category(key) {
+        json!({"category":app.media()})
     } else if key == "qbittorrent" {
         json!({"imported_category":null,"recent_priority":defaults["recent_priority"],"older_priority":defaults["older_priority"]})
     } else {
@@ -182,17 +184,7 @@ async fn project(
     }
     for name in fields.keys() {
         if !allowed.iter().any(|f| f["name"] == name.as_str())
-            && !(name == "category"
-                && matches!(
-                    key,
-                    "aria2"
-                        | "rqbit"
-                        | "flood"
-                        | "torrentblackhole"
-                        | "usenetblackhole"
-                        | "pneumatic"
-                ))
-            && !(key == "rqbit" && name == "downloadRoot")
+            && !(name == "category" && key == "flood")
         {
             return Err(invalid());
         }
