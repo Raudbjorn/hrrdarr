@@ -16,6 +16,7 @@
   import { hashFor, receiptHash } from './routes';
   import { isActiveSearch as active } from './search-activity';
   import { providerLabel } from './target-label';
+  import { eventReason } from './release-reasons';
   let { target, season, releaseSummary }: {target:MediaTarget;season?:number;releaseSummary:Snippet<[EvaluatedRelease,string]>} = $props();
   const key=$derived(`${target.media_type}:${target.id}:${season??''}`);
   const domain=$derived(target.media_type==='episode'?'tv':'movies');
@@ -237,7 +238,14 @@
   {#if selected}
     <p>Selected search from {when(selected.created_at)}: {selected.status}. Attempts {selected.attempts}; {selected.fetched} releases fetched.<small>{selected.id}</small></p>
     {#if selected.error_code}<p role="alert">{selected.error_code}</p>{/if}
-    {#if selected.selected_candidate_error_code||selected.selected_candidate_reasons.length}<p role="alert">{selected.selected_candidate_error_code??''} {selected.selected_candidate_reasons.join(', ')}</p>{/if}
+    {#if selected.selected_candidate_error_code||selected.selected_candidate_reasons.length}
+      <p role="alert">
+        {#if selected.selected_candidate_status==='rejected'}Download rejected.{/if}
+        {selected.selected_candidate_error_code ? eventReason(selected.selected_candidate_error_code) : ''}
+        {selected.selected_candidate_reasons.map(eventReason).join('. ')}
+        {#if selected.selected_candidate_error_code==='preexisting_download'}Open the receipt to adopt it.{/if}
+      </p>
+    {/if}
     {#if selected.selected_candidate_id}
       <p role="status">Download: {selected.selected_candidate_status??'Awaiting status'}. <a href={receiptHash(selected.selected_candidate_id)}>View receipt</a></p>
     {/if}
