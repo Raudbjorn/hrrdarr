@@ -21,6 +21,10 @@ async fn external(
 ) -> Result<Option<Owner>> {
     let Some(row) = c.query("SELECT p.implementation FROM providers p JOIN provider_scopes s ON s.provider_id=p.id
         WHERE p.enabled=1 AND p.id=?1 AND p.revision=?2 AND s.media_type=?3
+        AND NOT EXISTS (SELECT 1 FROM queue_choices q JOIN download_refresh_snapshots d
+            ON d.provider_id=q.provider_id AND d.media_type=q.media_type
+            WHERE q.provider_id=?1 AND q.media_type=?3 AND q.hash=?4
+            AND (q.status IN ('pending','running') OR q.command_id=d.command_id))
         AND NOT EXISTS (SELECT 1 FROM rss_hash_claims h JOIN rss_candidates r ON r.id=h.candidate_id
             WHERE h.client_id=p.id AND (h.hash=?4 OR r.observed_hash=?4))
         AND NOT EXISTS (SELECT 1 FROM downloaded_scan_commands WHERE requested_provider_id=p.id AND requested_remote_id=?4
@@ -141,7 +145,7 @@ pub(super) async fn claim(c: &Connection) -> Result<Option<Claim>> {
     .await?;
     Ok(Some(Claim {
         id,
-        external: true,
+        source: Source::External,
         owner,
         action: input.action,
     }))

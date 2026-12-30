@@ -889,10 +889,11 @@ pub(crate) async fn control_with<W: Wire>(
             | Control::Remove { .. }
             | Control::Priority { .. }
             | Control::MarkImported
+            | Control::ChangeCategory
     ) {
         return Err(QbitError::UnsupportedFeature);
     }
-    let mark = matches!(action, Control::MarkImported);
+    let mark = matches!(action, Control::MarkImported | Control::ChangeCategory);
     if mark && configured.imported_category.is_none() {
         return Err(QbitError::UnsupportedFeature);
     }
@@ -908,7 +909,7 @@ pub(crate) async fn control_with<W: Wire>(
     }
     if mark {
         let label = imported.ok_or(QbitError::UnsupportedFeature)?;
-        if !item(wire, &before, domain)?.completed {
+        if !item(wire, &before, domain)?.completed && matches!(action, Control::MarkImported) {
             return Err(QbitError::ScopeConflict);
         }
         if already_imported {
@@ -1200,8 +1201,9 @@ pub async fn control(
     expected: &str,
     action: Control,
 ) -> Result<()> {
+    let domain = target.control_domain()?;
     with_wire!(operation, settings, credentials, |wire| {
-        control_with(&mut wire, settings, target, expected, action).await
+        control_with(&mut wire, settings, domain, expected, action).await
     })
 }
 

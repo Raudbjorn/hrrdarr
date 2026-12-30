@@ -288,7 +288,7 @@ async fn pending_queue_cancellation_never_submits_or_removes_client_data() {
         if media == "movies" {
             // Two waves fit the live queue cap while leaving 1,024 unrelated cancellations.
             let c = app.db.connect().await.unwrap();
-            for _ in 0..2 {
+            for wave in 0..2 {
                 c.execute("WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<512)
                    INSERT INTO rss_candidates(id,command_id,media_type,indexer_id,indexer_revision,
                      client_id,client_revision,selection_kind,fingerprint,title,private_payload,movie_id,
@@ -297,7 +297,29 @@ async fn pending_queue_cancellation_never_submits_or_removes_client_data() {
                      command_id,media_type,indexer_id,indexer_revision,client_id,client_revision,selection_kind,
                      lower(hex(randomblob(32))),'Older',private_payload,movie_id,'pending','[]',created_at,updated_at
                    FROM rss_candidates CROSS JOIN seq WHERE status='pending' AND title!='Older'", ()).await.unwrap();
-                assert_eq!(c.execute("UPDATE rss_candidates SET status='cancelled',private_payload=NULL WHERE title='Older' AND status='pending'", ()).await.unwrap(), 512);
+                if wave == 0 {
+                    let queue = format!("/{mount}/api/v3/queue");
+                    let (_, details) =
+                        request(&base, "GET", &format!("{queue}/details"), Value::Null).await;
+                    let ids: Vec<_> = details
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .filter(|r| r["title"] == "Older")
+                        .take(101)
+                        .map(|r| &r["id"])
+                        .collect();
+                    assert_eq!(ids.len(), 101);
+                    let response = http
+                        .delete(format!("{base}{queue}/bulk"))
+                        .header("content-type", "application/json")
+                        .body(json!({"ids":ids}).to_string())
+                        .send()
+                        .await
+                        .unwrap();
+                    assert_eq!(response.status(), 200);
+                }
+                assert_eq!(c.execute("UPDATE rss_candidates SET status='cancelled',private_payload=NULL WHERE title='Older' AND status='pending'", ()).await.unwrap(), if wave == 0 {411} else {512});
             }
             // Retained cancellations outlive their commands and do not count against this feed.
             assert_eq!(
@@ -335,21 +357,9 @@ async fn pending_queue_cancellation_never_submits_or_removes_client_data() {
         let one = format!("{base}{path}/{id}");
         let url = format!("{one}?removeFromClient=false");
         let send = |url: &str| http.delete(url).send();
-        // The category belongs to a job in a client, and only a downloaded release can fail.
-        for (query, status) in [
-            ("changeCategory=true", 400),
-            ("skipRedownload=maybe", 400),
-            ("blocklist=true", 409),
-        ] {
-            let response = send(&format!("{url}&{query}")).await.unwrap();
-            assert_eq!(response.status(), status, "{query}");
-            let flag = query.split('=').next().unwrap();
-            let body = response.text().await.unwrap();
-            assert!(
-                body.contains("cannot be blocked") || body.contains(flag),
-                "{query}: {body}"
-            );
-        }
+        let invalid = send(&format!("{url}&skipRedownload=maybe")).await.unwrap();
+        assert_eq!(invalid.status(), 400);
+        assert!(invalid.text().await.unwrap().contains("skipRedownload"));
         assert_eq!(
             send(&url.replace(mount, other)).await.unwrap().status(),
             404
@@ -361,6 +371,7 @@ async fn pending_queue_cancellation_never_submits_or_removes_client_data() {
                 .send()
         };
         assert_eq!(bulk(vec![id, 2147483647]).await.unwrap().status(), 404);
+        assert_eq!(bulk((1..=101).collect()).await.unwrap().status(), 404);
         assert_eq!(
             count(
                 &app.db,
@@ -370,7 +381,16 @@ async fn pending_queue_cancellation_never_submits_or_removes_client_data() {
             1
         );
         if media == "tv" {
-            assert_eq!(send(&url).await.unwrap().status(), 200);
+            let block = format!("{url}&blocklist=true&changeCategory=true");
+            assert_eq!(send(&block).await.unwrap().status(), 200);
+            let (_, list) = request(
+                &base,
+                "GET",
+                &format!("/{mount}/api/v3/blocklist"),
+                Value::Null,
+            )
+            .await;
+            assert_eq!(list["totalRecords"], 1, "{list}");
             assert_eq!(bulk(vec![id]).await.unwrap().status(), 200);
         } else {
             assert_eq!(bulk(vec![id]).await.unwrap().status(), 200);

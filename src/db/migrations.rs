@@ -845,4 +845,8 @@ pub(super) const MIGRATIONS: &[(&str, &str)] = &[
         "pending_size",
         include_str!("../../migrations/0264_pending_size.sql"),
     ),
+    (
+        "queue_choices",
+        include_str!("../../migrations/0265_queue_choices.sql"),
+    ),
 ];

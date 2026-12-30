@@ -913,10 +913,12 @@ const QUEUE_SQL:&str="
         s.observed_at,r.title,r.created_at,i.name,
         CASE WHEN EXISTS(SELECT 1 FROM download_failures f WHERE f.candidate_id=r.id AND f.imported_operation IS NOT NULL) THEN 'imported' ELSE d.status END,d.error_code,x.season,
         CASE WHEN s.media_type='tv' THEN x.episode_file_id IS NOT NULL
-             ELSE EXISTS(SELECT 1 FROM movie_files m WHERE m.movie_id=r.movie_id) END,r.id
+             ELSE EXISTS(SELECT 1 FROM movie_files m WHERE m.movie_id=r.movie_id) END,r.id,
+        coalesce(sc.imported_category,opts.imported_category) IS NOT NULL
  FROM download_refresh_snapshots s
  JOIN providers p ON p.id=s.provider_id AND p.enabled=1 AND p.revision=s.provider_revision
  JOIN provider_scopes sc ON sc.provider_id=p.id AND sc.media_type=s.media_type
+ LEFT JOIN download_scope_options opts ON opts.provider_id=p.id AND opts.media_type=s.media_type
  CROSS JOIN json_each(s.items_json) j
  LEFT JOIN tracked_downloads r ON r.client_id=s.provider_id AND r.tracking_revision=s.provider_revision
      AND r.media_type=s.media_type AND r.status='observed' AND r.observed_hash=json_extract(j.value,'$.hash')
@@ -925,7 +927,9 @@ const QUEUE_SQL:&str="
  LEFT JOIN episodes x ON x.id=e.episode_id
  LEFT JOIN providers i ON i.id=r.indexer_id
  LEFT JOIN download_processing d ON d.candidate_id=r.id
- WHERE s.media_type=? LIMIT 1001";
+ WHERE s.media_type=? AND NOT EXISTS(SELECT 1 FROM queue_choices q WHERE q.provider_id=p.id
+     AND q.media_type=s.media_type AND q.revision=p.revision AND q.hash=json_extract(j.value,'$.hash')
+     AND q.candidate_id IS r.id AND q.status='confirmed' AND q.action IN ('ignore','mark_imported')) LIMIT 1001";
 /// Upstream `TrackedDownloadState` for one client item and its import progress.
 /// An import that stopped with an error keeps its `importing` status until someone resumes it.
 fn tracked_state(
@@ -1141,7 +1145,7 @@ async fn queue(State(app): State<Application>, path: MatchedPath, query: Filters
         let mut record = json!({"title":item.name,"size":item.size_bytes,"sizeleft":item.remaining_bytes,"downloadClient":row.get::<String>(2)?,
             "status":status,"protocol":protocol,"downloadId":download_id(&item.hash),"statusMessages":[],
             "trackedDownloadStatus":match status{"warning"=>"warning","failed"=>"error",_=>"ok"},
-            "downloadClientHasPostImportCategory":false});
+            "downloadClientHasPostImportCategory":row.get::<bool>(17)?});
         let processing: Option<String> = row.get(12)?;
         let error: Option<String> = row.get(13)?;
         let state = tracked_state(
