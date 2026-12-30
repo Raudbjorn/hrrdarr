@@ -861,4 +861,8 @@ pub(super) const MIGRATIONS: &[(&str, &str)] = &[
         "episode_order",
         include_str!("../../migrations/0268_episode_order.sql"),
     ),
+    (
+        "large_download_refresh",
+        include_str!("../../migrations/0269_large_download_refresh.sql"),
+    ),
 ];

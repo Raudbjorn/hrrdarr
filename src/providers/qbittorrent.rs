@@ -150,7 +150,7 @@ pub struct DownloadItem {
     pub seeding_seconds: Option<u64>,
     pub completed: bool,
 }
-/// A listing holds up to 1,000 jobs in 1 MiB, so one reason may take only this much of it.
+/// Bound each client's failure text independently of the listing budget.
 const MESSAGE_BYTES: usize = 200;
 /// A client's failure text on one line, without addresses, because those can carry keys.
 pub(crate) fn client_message(raw: &str) -> Option<String> {
@@ -1439,8 +1439,7 @@ pub async fn refresh_pages(
     credentials: Option<&Credentials>,
     domain: MediaDomain,
 ) -> Result<Vec<DownloadItem>> {
-    const MAX_ITEMS: usize = 1000;
-    const MAX_BYTES: usize = 1024 * 1024;
+    use super::{MAX_REFRESH_BYTES, MAX_REFRESH_ITEMS};
     const PAGE_ITEMS: u32 = 500;
     let configured = scope(settings, domain)?;
     let mut session = Session::connect(operation, settings, credentials).await?;
@@ -1464,7 +1463,7 @@ pub async fn refresh_pages(
             )
             .await?;
             for item in page.items {
-                if items.len() == MAX_ITEMS {
+                if items.len() == MAX_REFRESH_ITEMS {
                     return Err(HttpError::ResponseTooLarge.into());
                 }
                 if !hashes.insert(item.hash.clone()) {
@@ -1474,7 +1473,7 @@ pub async fn refresh_pages(
             }
             match page.next_offset {
                 None => break,
-                Some(next) if next > offset && next <= MAX_ITEMS as u32 => offset = next,
+                Some(next) if next > offset && next <= MAX_REFRESH_ITEMS as u32 => offset = next,
                 _ => return Err(HttpError::ResponseTooLarge.into()),
             }
         }
@@ -1486,7 +1485,7 @@ pub async fn refresh_pages(
     if serde_json::to_vec(&items)
         .map_err(|_| QbitError::InvalidResponse)?
         .len()
-        > MAX_BYTES
+        > MAX_REFRESH_BYTES
     {
         return Err(HttpError::ResponseTooLarge.into());
     }

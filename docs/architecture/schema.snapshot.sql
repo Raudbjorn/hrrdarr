@@ -252,7 +252,7 @@ CREATE TABLE commands (
  started_at INTEGER CHECK(started_at IS NULL OR (typeof(started_at)='integer' AND started_at BETWEEN 0 AND 9007199254740991)),
  completed_at INTEGER CHECK(completed_at IS NULL OR (typeof(completed_at)='integer' AND completed_at BETWEEN 0 AND 9007199254740991)),
  error_code TEXT CHECK(error_code IS NULL OR error_code IN ('interrupted','provider_changed','provider_unavailable','refresh_timeout','refresh_failed','refresh_limit','storage_error')),
- items_observed INTEGER NOT NULL DEFAULT 0 CHECK(typeof(items_observed)='integer' AND items_observed BETWEEN 0 AND 1000), origin TEXT NOT NULL DEFAULT 'legacy_unknown' CHECK(origin IN ('legacy_unknown','automatic','manual')), manual_bypass INTEGER NOT NULL DEFAULT 0 CHECK(typeof(manual_bypass)='integer' AND manual_bypass IN (0,1)),
+ items_observed INTEGER NOT NULL DEFAULT 0 CHECK(typeof(items_observed)='integer' AND items_observed BETWEEN 0 AND 10000), origin TEXT NOT NULL DEFAULT 'legacy_unknown' CHECK(origin IN ('legacy_unknown','automatic','manual')), manual_bypass INTEGER NOT NULL DEFAULT 0 CHECK(typeof(manual_bypass)='integer' AND manual_bypass IN (0,1)),
  CHECK((status IN ('queued','running','retry_wait') AND completed_at IS NULL) OR (status IN ('succeeded','failed','cancelled') AND completed_at IS NOT NULL)),
  CHECK(status!='queued' OR (attempts=0 AND started_at IS NULL)),
  CHECK(status NOT IN ('running','succeeded','retry_wait') OR (attempts>0 AND started_at IS NOT NULL)),
@@ -463,7 +463,7 @@ CREATE TABLE download_refresh_snapshots (
  provider_revision INTEGER NOT NULL CHECK(typeof(provider_revision)='integer' AND provider_revision BETWEEN 1 AND 9007199254740991),
  observed_at INTEGER NOT NULL CHECK(typeof(observed_at)='integer' AND observed_at BETWEEN 0 AND 9007199254740991),
  command_id TEXT REFERENCES commands(id) ON DELETE SET NULL,
- items_json TEXT NOT NULL CHECK(typeof(items_json)='text' AND length(CAST(items_json AS BLOB))<=1048576 AND json_valid(items_json) AND json_type(items_json)='array' AND json_array_length(items_json)<=1000),
+ items_json TEXT NOT NULL CHECK(typeof(items_json)='text' AND length(CAST(items_json AS BLOB))<=8388608 AND json_valid(items_json) AND json_type(items_json)='array' AND json_array_length(items_json)<=10000),
  PRIMARY KEY(provider_id,media_type),
  FOREIGN KEY(provider_id,media_type) REFERENCES provider_scopes(provider_id,media_type) ON DELETE CASCADE
 );
