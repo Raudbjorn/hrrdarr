@@ -179,7 +179,7 @@ async fn remote(
         "/movie/201" => axum::Json(json!({"tmdbId":201,"title":"Harbor","year":2020,"runtime":100,"digitalRelease":"2020-01-01T00:00:00Z"})).into_response(),
         "/shows/en/102" => axum::Json(json!({"tvdbId":102,"title":"Beacon","seasons":[{"seasonNumber":1}],"episodes":[{"tvdbId":502,"seasonNumber":1,"episodeNumber":1,"title":"Pilot","runtime":45,"airDate":"2020-01-01","airDateUtc":"2020-01-01T00:00:00Z","absoluteEpisodeNumber":1}]})).into_response(),
         "/movie/202" => axum::Json(json!({"tmdbId":202,"title":"Beacon","year":2020,"runtime":100,"digitalRelease":"2020-01-01T00:00:00Z"})).into_response(),
-        "/getnzb/1.nzb"|"/getnzb/2.nzb"=>{
+        "/getnzb/1.nzb"|"/getnzb/2.nzb"|"/getnzb/1-alt.nzb"|"/getnzb/2-alt.nzb"=>{
             // Both domains must retain the indexer locator on fetch. The multipart
             // assertion below independently guards against forwarding it to DSM.
             assert_eq!(q.get("apikey").map(String::as_str),Some("PRIVATE_RSS_LOCATOR"));
@@ -893,7 +893,12 @@ fn vortex_request(s: &Remote, path: &str, q: &HashMap<String, String>, body: &[u
                 ("cat".into(), media.into()),
                 ("priority".into(), q["priority"].clone()),
             ]));
-            s.history.lock().unwrap().push(json!({"id":id,"addUUID":uuid,"state":20,"groupName":media,"uiTitle":job,"nzbFilename":filename,"destinationPath":format!("/remote/{job}"),"totalDownloadSize":FILE_BYTES,"downloadedSize":FILE_BYTES}));
+            let state = if s.fail_original.load(Ordering::SeqCst) && !job.contains(".ALT") {
+                5
+            } else {
+                20
+            };
+            s.history.lock().unwrap().push(json!({"id":id,"addUUID":uuid,"state":state,"groupName":media,"uiTitle":job,"nzbFilename":filename,"destinationPath":format!("/remote/{job}"),"totalDownloadSize":FILE_BYTES,"downloadedSize":FILE_BYTES}));
             if s.lose_add_response.load(Ordering::SeqCst) {
                 return StatusCode::BAD_GATEWAY.into_response();
             }
