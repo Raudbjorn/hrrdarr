@@ -234,6 +234,7 @@ impl Case {
         let other = entry(&queue, OTHER);
         assert!(other["receipt_id"].is_null());
         assert!(other["association"].is_null());
+        // Reasoning: #777 lets users remove a job that hrrdarr did not start. Nothing else is offered.
         assert_eq!(
             other["client_actions"],
             json!(["remove_keep", "remove_delete"])

@@ -3056,6 +3056,9 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
                 );
                 &previous_ownership
             }
+            "interactive_season" => {
+                "ALTER TABLE search_commands DROP COLUMN interactive_season;"
+            }
             other => panic!(
                 "latest migration {other:?} has no undo SQL in this fixture; add the statements \
                  that remove the objects it creates"

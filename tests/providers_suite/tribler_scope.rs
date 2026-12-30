@@ -418,7 +418,11 @@ async fn lost_push_ack_reopens_imports_once_and_removes_only_the_owned_hash() {
             .find(|r| r["download"]["hash"] == OTHER)
             .unwrap();
         assert!(other["receipt_id"].is_null() && other["association"].is_null());
-        assert_eq!(other["client_actions"], json!([]));
+        // Reasoning: #777 lets users remove a job that hrrdarr did not start. Nothing else is offered.
+        assert_eq!(
+            other["client_actions"],
+            json!(["remove_keep", "remove_delete"])
+        );
         let path = format!("/api/v1/download-processing/{receipt}");
         tokio::time::timeout(Duration::from_secs(15), async {
             loop {
