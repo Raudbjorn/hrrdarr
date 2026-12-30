@@ -230,7 +230,9 @@ async fn iteration(
     artwork: Option<&crate::artwork::Service>,
     renames: &mut rename::FollowUp,
 ) -> std::result::Result<bool, IterationFailed> {
-    if let Ok(claimed) = step(db, client, metadata, artwork, renames).await {
+    // The futures of one turn are large. Unboxed, a debug build comes within a few KiB of the
+    // stack limit of a 2 MiB thread, so the turn and the longest commands live on the heap.
+    if let Ok(claimed) = Box::pin(step(db, client, metadata, artwork, renames)).await {
         return Ok(claimed);
     }
     eprintln!("event=command_worker_error code=storage_error");
@@ -465,7 +467,10 @@ async fn step(
             };
         };
         crate::import::WORKER_HASH
-            .scope(progress, run_claimed(db, client, metadata_client, command))
+            .scope(
+                progress,
+                Box::pin(run_claimed(db, client, metadata_client, command)),
+            )
             .await
             .map(|()| true)
     })
@@ -553,15 +558,15 @@ async fn run_claimed(
         Claimed::Metadata(command) => return metadata::run(db, metadata_client, command).await,
         Claimed::Scene(job) => return scene_refresh::run(db, metadata_client, job).await,
         Claimed::Blocklist(command) => return blocklist::run(db, command).await,
-        Claimed::Rss(command) => return rss::run(db, client, command).await,
-        Claimed::RssCandidate(id) => return rss::run_due(db, client, id).await,
-        Claimed::Processing(item) => return processing::run(db, client, item).await,
+        Claimed::Rss(command) => return Box::pin(rss::run(db, client, command)).await,
+        Claimed::RssCandidate(id) => return Box::pin(rss::run_due(db, client, id)).await,
+        Claimed::Processing(item) => return Box::pin(processing::run(db, client, item)).await,
         Claimed::Control(control) => return client_control::run(db, client, control).await,
-        Claimed::Search(item) => return search::run(db, client, item).await,
+        Claimed::Search(item) => return Box::pin(search::run(db, client, item)).await,
         Claimed::ManualImport(command) => return manual_import::run(db, command).await,
         Claimed::QualityReset(command) => return quality_reset::run(db, command).await,
         Claimed::Rescan(command) => return rescan::run(db, command).await,
-        Claimed::DownloadedScan(claim) => return downloaded_scan::run(db, claim).await,
+        Claimed::DownloadedScan(claim) => return Box::pin(downloaded_scan::run(db, claim)).await,
         Claimed::RecycleCleanup(command, guard) => {
             return recycle_cleanup::run(db, command, guard).await;
         }
