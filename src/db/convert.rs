@@ -364,7 +364,8 @@ async fn plan(conn: &Connection, lineage: SourceLineage) -> Result<Vec<String>, 
             "rss_candidates" => &["adopt_requested", "override_json", "queue_grab_requested"],
             // 0249 records only consent given after it.
             "download_processing" => &["import_anyway"],
-            "search_commands" => &["dispatch_completed_at"],
+            // 0263 records the season only for interactive season searches started after it.
+            "search_commands" => &["dispatch_completed_at", "interactive_season"],
             "file_deletions" | "upgrade_recycles" => &["recovery_attempts", "recovery_next_at"],
             "recycle_bin_cleanup_commands" => &["busy_deferrals", "waiting_since"],
             // No historical evidence distinguishes outages from missing collections.
