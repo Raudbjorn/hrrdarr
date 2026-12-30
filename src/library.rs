@@ -5,6 +5,7 @@ mod display;
 pub(crate) use display::{movie_info_language, ui_language};
 mod filters;
 pub use filters::{LibraryFilterDelete, LibraryFilterInput, LibrarySavedFilter};
+mod episode_order;
 mod folder;
 pub mod moves;
 pub mod refresh;
@@ -210,6 +211,13 @@ async fn apply_episode_monitor(c: &Connection, id: i64, mode: EpisodeMonitor) ->
 #[serde(deny_unknown_fields)]
 #[ts(rename = "LibraryPatch")]
 pub struct Patch {
+    #[serde(
+        default,
+        deserialize_with = "change",
+        skip_serializing_if = "Change::is_missing"
+    )]
+    #[ts(as = "Option<String>", optional)]
+    pub episode_order: Change<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional=nullable)]
     pub episode_monitor: Option<EpisodeMonitor>,
@@ -354,6 +362,8 @@ pub struct Page {
 #[derive(Debug, Serialize, ts_rs::TS)]
 #[ts(rename = "LibrarySettings")]
 pub struct Settings {
+    pub episode_order: Option<String>,
+    pub dvd_available: bool,
     pub quality_profile_id: Option<i64>,
     pub profile_name: Option<String>,
     pub series_type: Option<String>,
@@ -1398,7 +1408,7 @@ pub(crate) async fn fetch(
         "r.id,r.metadata_id,m.title,m.year,NULL,m.tmdb_id,m.imdb_id,r.path,EXISTS(SELECT 1 FROM artwork_sources a WHERE a.domain='movie' AND a.owner_id=m.tmdb_id AND a.cover_type='poster'),r.monitored"
     };
     let runtime = if d == Domain::Tv {
-        "r.runtime,NULL,r.tvmaze_id"
+        "r.runtime,NULL,r.tvmaze_id,r.episode_order,r.dvd_mapping IS NOT NULL"
     } else {
         "m.runtime,EXISTS(SELECT 1 FROM collection_movie_refreshes f WHERE f.movie_id=r.id),NULL,m.translations_json"
     };
@@ -1462,6 +1472,8 @@ pub(crate) async fn fetch(
             poster,
             monitored: r.get::<i64>(9)? != 0,
             settings: Settings {
+                episode_order: if d == Domain::Tv { r.get(21)? } else { None },
+                dvd_available: d == Domain::Tv && r.get::<i64>(22)? != 0,
                 quality_profile_id: r.get(10)?,
                 profile_name: r.get(11)?,
                 series_type: r.get(12)?,
@@ -1619,6 +1631,11 @@ fn tag_error(e: crate::qualities::Error) -> Error {
     Error(e.0, e.1, e.2)
 }
 fn patch_fields(d: Domain, p: &Patch) -> Result<Vec<(&'static str, Value)>> {
+    match &p.episode_order {
+        Change::Missing => {}
+        Change::Value(order) if d == Domain::Tv && matches!(order.as_str(), "aired" | "dvd") => {}
+        _ => return Err(bad("Episode order must be aired or dvd for a TV series")),
+    }
     if p.episode_monitor.is_some() && (d != Domain::Tv || p.seasons.is_some()) {
         return Err(bad(
             "An episode preset requires TV and cannot override explicit seasons",
@@ -1674,6 +1691,9 @@ fn patch_fields(d: Domain, p: &Patch) -> Result<Vec<(&'static str, Value)>> {
 }
 async fn patch(c: &Connection, d: Domain, id: i64, p: &Patch, creating: bool) -> Result<()> {
     let fields = patch_fields(d, p)?;
+    if let Change::Value(order) = &p.episode_order {
+        episode_order::select(c, id, order).await?;
+    }
     if let Change::Value(a) = &p.tags {
         crate::tags::assign(c, d, id, a, true)
             .await
@@ -1706,6 +1726,7 @@ async fn patch(c: &Connection, d: Domain, id: i64, p: &Patch, creating: bool) ->
     }
     if !creating
         && fields.is_empty()
+        && !changed(&p.episode_order)
         && !changed(&p.monitored)
         && p.episode_monitor.is_none()
         && !changed(&p.tags)
@@ -2847,12 +2868,19 @@ async fn add_inner(
     let mut movie_facts = None;
     let mut collection = crate::metadata::CollectionAssociation::Absent;
     let mut tv_facts = None;
+    let dvd = matches!(&req.settings.episode_order, Change::Value(order) if order == "dvd");
+    req.settings.episode_order = Change::Missing;
     match domain {
         Domain::Tv => {
             let mut detail = client
                 .series_configured(db, external_id)
                 .await
                 .map_err(IntoResponse::into_response)?;
+            if dvd {
+                detail
+                    .use_dvd()
+                    .map_err(|_| bad(episode_order::UNAVAILABLE).into_response())?;
+            }
             req.title = Some(detail.title.clone());
             req.year = detail.year;
             req.tvdb_id = Some(detail.tvdb_id);
@@ -3007,6 +3035,7 @@ async fn add_inner(
             crate::import_lists::record_addition(&tx, domain, item.id, external_id, list).await?;
         }
         if let Some(detail) = &tv_facts {
+            episode_order::record(tx, item.id, detail, dvd).await?;
             refresh::series_facts(tx, item.id, detail, false)
                 .await
                 .map_err(|error| match error {

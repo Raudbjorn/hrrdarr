@@ -631,16 +631,20 @@ fn episode_facts(episode: &EpisodeDetails) -> Vec<Value> {
     ]
 }
 async fn series(c: &Connection, id: i64, detail: SeriesDetails) -> Result<u16> {
-    let detail = detail.validated().map_err(|_| Error::Conflict)?;
+    let mut detail = detail.validated().map_err(|_| Error::Conflict)?;
+    let row=c.query("SELECT l.monitor_new_items,s.episode_order FROM series s LEFT JOIN library_settings l ON l.series_id=s.id AND l.media_type='tv' WHERE s.id=?",[id]).await?.next().await?.ok_or(Error::TargetChanged)?;
+    let new_policy = row.get::<Option<String>>(0)?;
+    let dvd = row.get::<String>(1)? == "dvd";
+    drop(row);
+    if dvd {
+        detail.use_dvd().map_err(|_| Error::Conflict)?;
+    }
     let incoming_seasons = detail.seasons.iter().copied().collect::<BTreeSet<_>>();
     let incoming_ids = detail
         .episodes
         .iter()
         .map(|episode| episode.tvdb_id)
         .collect::<BTreeSet<_>>();
-    let row=c.query("SELECT l.monitor_new_items FROM series s LEFT JOIN library_settings l ON l.series_id=s.id AND l.media_type='tv' WHERE s.id=?",[id]).await?.next().await?.ok_or(Error::TargetChanged)?;
-    let new_policy = row.get::<Option<String>>(0)?;
-    drop(row);
     let mut seasons = BTreeMap::new();
     let mut rows = c
         .query(
@@ -719,6 +723,7 @@ async fn series(c: &Connection, id: i64, detail: SeriesDetails) -> Result<u16> {
         }
     }
     // All ambiguous identities and monitoring policy are checked before modifying any row.
+    super::episode_order::record(c, id, &detail, dvd).await?;
     let facts_changed = series_facts(c, id, &detail, true).await?;
     let title_changed=c.execute("UPDATE series SET title=?1,year=COALESCE(?2,year) WHERE id=?3 AND (title IS NOT ?1 OR year IS NOT COALESCE(?2,year))",params![detail.title,detail.year,id]).await?;
     let mut changed = u16::from(facts_changed || title_changed > 0);

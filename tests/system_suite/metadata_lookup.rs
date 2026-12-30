@@ -1329,6 +1329,116 @@ async fn tv_original_language_survives_lookup_add_refresh_failure_and_reopen() {
 }
 
 #[tokio::test]
+async fn dvd_order_add_refresh_and_edit_preserve_episode_identity() {
+    let scratch = Scratch::new();
+    let upstream = Router::new().route(
+        "/shows/en/101",
+        get(|| async {
+            let mut body = show();
+            for (index, episode) in body["episodes"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .enumerate()
+            {
+                episode["dvdSeason"] = json!(1 - index);
+                episode["dvdEpisodeNumber"] = json!(1);
+            }
+            Json(body)
+        }),
+    );
+    let (origin, upstream_task) = serve(upstream).await;
+    let origin = format!("{origin}/");
+    let metadata =
+        Arc::new(hrrdarr::metadata::MetadataClient::with_origins(&origin, &origin).unwrap());
+    let db = Arc::new(
+        Database::open_local(&scratch.0.join("library.db"))
+            .await
+            .unwrap(),
+    );
+    let (base, api_task) = serve(
+        library::router(db.clone()).merge(library::metadata_router(db.clone(), metadata.clone())),
+    )
+    .await;
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let body =
+        json!({"tvdb_id":101,"path":scratch.0.join("tv"),"settings":{"episode_order":"dvd"}});
+    let (status, added) = request(
+        &client,
+        &base,
+        "POST",
+        "/api/v1/tv/series/lookup",
+        Some(body),
+    )
+    .await;
+    assert_eq!(status, 201, "{added}");
+    assert_eq!(added["settings"]["episode_order"], "dvd");
+    let id = added["id"].as_i64().unwrap();
+    let c = db.connect().await.unwrap();
+    let sql = "SELECT id,season,monitored FROM episodes WHERE tvdb_id=501";
+    let row = c
+        .query(sql, ())
+        .await
+        .unwrap()
+        .next()
+        .await
+        .unwrap()
+        .unwrap();
+    let episode = row.get::<i64>(0).unwrap();
+    assert_eq!(row.get::<i64>(1).unwrap(), 1);
+    drop(row);
+    let target = library::refresh::capture(&c, library::refresh::Target::Tv { series_id: id })
+        .await
+        .unwrap();
+    let detail = metadata.series(101).await.unwrap();
+    let tx = c.transaction().await.unwrap();
+    library::refresh::apply(&tx, &target, library::refresh::Details::Series(detail))
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    drop(c);
+    let path = format!("/api/v1/tv/series/{id}");
+    for (order, season) in [("aired", 0), ("dvd", 1)] {
+        let (status, saved) = request(
+            &client,
+            &base,
+            "PUT",
+            &path,
+            Some(json!({"episode_order":order})),
+        )
+        .await;
+        assert_eq!(status, 200, "{saved}");
+        assert_eq!(saved["settings"]["episode_order"], order);
+        let c = db.connect().await.unwrap();
+        let row = c
+            .query(sql, ())
+            .await
+            .unwrap()
+            .next()
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(row.get::<i64>(0).unwrap(), episode);
+        assert_eq!(row.get::<i64>(1).unwrap(), season);
+        assert_eq!(row.get::<i64>(2).unwrap(), 1);
+    }
+    assert_eq!(
+        request(
+            &client,
+            &base,
+            "PUT",
+            &path,
+            Some(json!({"episode_order":"unknown"}))
+        )
+        .await
+        .0,
+        400
+    );
+    api_task.abort();
+    upstream_task.abort();
+}
+
+#[tokio::test]
 async fn a_default_add_leaves_specials_off_until_they_are_chosen() {
     for (settings, specials) in [
         (json!({}), false),

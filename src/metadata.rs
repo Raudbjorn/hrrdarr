@@ -213,6 +213,9 @@ pub struct SeriesDetails {
     pub imdb_id: Option<String>,
     pub seasons: Vec<i64>,
     pub episodes: Vec<EpisodeDetails>,
+    #[serde(skip)]
+    #[ts(skip)]
+    pub dvd_mapping: Option<DvdMapping>,
     /// Keyed by season number and provider episode ID. Missing keys preserve sparse facts.
     #[serde(skip)]
     #[ts(skip)]
@@ -226,6 +229,13 @@ pub struct SeriesDetails {
     #[ts(skip)]
     pub images: Option<Vec<(crate::artwork::CoverType, String)>>,
 }
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct DvdMapping {
+    /// TVDB episode ID -> [aired season, aired number, DVD season, DVD number].
+    pub(crate) coordinates: BTreeMap<i64, [i64; 4]>,
+    pub(crate) extra_seasons: BTreeSet<i64>,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, ts_rs::TS)]
 pub struct EpisodeDetails {
     pub tvdb_id: i64,
@@ -998,6 +1008,10 @@ struct Season {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Episode {
+    #[serde(default, alias = "dvdSeasonNumber", deserialize_with = "lenient")]
+    dvd_season: Option<i64>,
+    #[serde(default, alias = "dvdEpisode", deserialize_with = "lenient")]
+    dvd_episode_number: Option<i64>,
     #[serde(default, deserialize_with = "lenient")]
     image: Option<String>,
     tvdb_id: i64,
@@ -1112,10 +1126,39 @@ impl Show {
             })
             .collect();
         // Wire timestamps normalize once; the complete DTO validator owns graph bounds.
-        let season_ids = seasons
+        let season_ids: Vec<_> = seasons
             .into_iter()
             .map(|season| season.season_number)
             .collect();
+        let mut dvd_slots = BTreeSet::new();
+        let dvd_mapping = episodes
+            .iter()
+            .map(|e| {
+                let season = e.dvd_season?;
+                let number = e.dvd_episode_number?;
+                ((0..=i32::MAX as i64).contains(&season)
+                    && (0..=i32::MAX as i64).contains(&number)
+                    && dvd_slots.insert((season, number)))
+                .then_some((
+                    e.tvdb_id,
+                    [e.season_number, e.episode_number, season, number],
+                ))
+            })
+            .collect::<Option<BTreeMap<_, _>>>()
+            .filter(|map| !map.is_empty())
+            .and_then(|coordinates| {
+                let mut extra_seasons = dvd_slots
+                    .into_iter()
+                    .map(|(s, _)| s)
+                    .collect::<BTreeSet<_>>();
+                for season in &season_ids {
+                    extra_seasons.remove(season);
+                }
+                (season_ids.len() + extra_seasons.len() <= 1000).then_some(DvdMapping {
+                    coordinates,
+                    extra_seasons,
+                })
+            });
         let details = episodes
             .into_iter()
             .map(|episode| {
@@ -1171,6 +1214,7 @@ impl Show {
             season_posters,
             episode_stills,
             episodes: details,
+            dvd_mapping,
             images,
         }
         .validated()
@@ -1509,6 +1553,23 @@ fn validate_year(value: Option<i64>) -> Result<()> {
     Ok(())
 }
 impl SeriesDetails {
+    pub(crate) fn use_dvd(&mut self) -> Result<()> {
+        let map = self
+            .dvd_mapping
+            .as_ref()
+            .ok_or(MetadataError::InvalidInput)?;
+        for episode in &mut self.episodes {
+            let &[_, _, season, number] = map
+                .coordinates
+                .get(&episode.tvdb_id)
+                .ok_or(MetadataError::InvalidResponse)?;
+            episode.season = season;
+            episode.number = number;
+        }
+        self.seasons.extend(&map.extra_seasons);
+        Ok(())
+    }
+
     pub(crate) fn validated(mut self) -> Result<Self> {
         if self
             .runtime
@@ -1756,6 +1817,43 @@ impl MovieDetails {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn dvd_order_requires_complete_unambiguous_provider_numbers() {
+        let mut wire = serde_json::json!({
+            "tvdbId": 7, "title": "Series", "seasons": [{"seasonNumber":1}],
+            "episodes": [
+                {"tvdbId":11,"seasonNumber":1,"episodeNumber":1,"title":"First","dvdSeason":1,"dvdEpisodeNumber":2},
+                {"tvdbId":12,"seasonNumber":1,"episodeNumber":2,"title":"Second","dvdSeason":1,"dvdEpisodeNumber":1}
+            ]
+        });
+        let parse = |v| {
+            serde_json::from_value::<Show>(v)
+                .unwrap()
+                .details()
+                .unwrap()
+        };
+        let mut series = parse(wire.clone());
+        assert_eq!(series.episodes[0].number, 1);
+        series.use_dvd().unwrap();
+        assert_eq!(
+            series
+                .episodes
+                .iter()
+                .find(|e| e.tvdb_id == 11)
+                .unwrap()
+                .number,
+            2
+        );
+        for invalid in [
+            serde_json::json!(2),
+            serde_json::json!(1.5),
+            serde_json::Value::Null,
+        ] {
+            wire["episodes"][1]["dvdEpisodeNumber"] = invalid;
+            assert!(parse(wire.clone()).use_dvd().is_err());
+        }
+    }
+
     fn found(title: &str, year: i64) -> LookupResult {
         LookupResult::new(
             crate::api::MediaDomain::Movies,
