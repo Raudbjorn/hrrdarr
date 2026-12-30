@@ -33,7 +33,7 @@ pub mod trakt_auth;
 
 /// Largest list document accepted from a remote service.
 pub const MAX_BODY_BYTES: usize = 4 * 1024 * 1024;
-/// Most requests one fetch may issue (paginated sources stop here and fail with `resource_limit`).
+/// Default request budget per fetch. TMDb uses its own fixed 20-title page budget.
 pub const MAX_REQUESTS: usize = 25;
 const MAX_SAFE: i64 = 9_007_199_254_740_991;
 

@@ -2,9 +2,9 @@
 //!
 //! Authentication is a TMDb v4 "API Read Access Token" sent as `Authorization: Bearer` (never in the
 //! URL). Pages are requested with `page`; fetching stops at `limit` items, at `total_pages`, or on an
-//! empty page. A list needing more than [`MAX_REQUESTS`] requests before reaching the limit fails with
-//! `resource_limit`. Items carry the TMDb id, title and the year of `release_date` (absent or empty
-//! dates give no year). TMDb lists poll at most every 12 hours.
+//! empty page. A list needing more than [`MAX_PAGES`] requests before reaching the limit fails with
+//! `resource_limit`. Custom lists and person, company and keyword sources skip undated movies;
+//! charts keep them without a year. TMDb lists poll at most every 12 hours.
 //!
 //! The chart lists (popular, top rated, now playing, upcoming) read TMDb's dedicated endpoints. With
 //! any filter set (minimum rating or votes, a US certification, included or excluded genres, an
@@ -22,9 +22,9 @@ use crate::import_lists::model::{ListItem, SettingValue};
 use chrono::{Months, NaiveDate, Utc};
 
 pub(super) const ORIGIN: &str = "https://api.themoviedb.org";
-const LIMIT_DEFAULT: i64 = 200;
-/// 25 requests of 20 results: a larger limit could never be satisfied within the request budget.
-const LIMIT_MAX: i64 = 500;
+pub(super) const LIMIT_MAX: i64 = 1000;
+/// TMDb returns 20 titles per page. Bound requests even for mixed or sparse lists.
+pub(super) const MAX_PAGES: usize = LIMIT_MAX as usize / 20;
 const MAX_SAFE: i64 = 9_007_199_254_740_991;
 /// Radarr's TMDb lists refresh at most every 12 hours.
 const MIN_INTERVAL_MINUTES: i64 = 12 * 60;
@@ -96,10 +96,10 @@ fn fields() -> Vec<Field> {
             "limit",
             "Item limit",
             FieldKind::Number,
-            "Total movies to import (20 per page).",
+            "Maximum movies to import. Custom, person, company and keyword lists skip movies without a release date.",
         )
         .range(1, LIMIT_MAX)
-        .with_default(SettingValue::Int(LIMIT_DEFAULT)),
+        .with_default(SettingValue::Int(LIMIT_MAX)),
         field(
             "vote_average_min",
             "Minimum rating",
@@ -512,33 +512,35 @@ impl DiscoverPages {
 pub async fn fetch(transport: &Transport, list: &ListRuntime) -> Fetched {
     validate(&list.settings).map_err(|_| FetchError::InvalidSettings)?;
     let token = list.need_secret("access_token")?;
-    let limit = list.int("limit").unwrap_or(LIMIT_DEFAULT);
+    let limit = list.int("limit").unwrap_or(LIMIT_MAX);
     if !(1..=LIMIT_MAX).contains(&limit) {
         return Err(FetchError::InvalidSettings);
     }
     let limit = limit as usize;
+    let list_type = list.text("list_type").unwrap_or("popular");
+    let require_date = !CHARTS.contains(&list_type);
     let Endpoint {
         path,
         fixed,
         sort,
         discover,
-    } = endpoint(
-        list,
-        list.text("list_type").unwrap_or("popular"),
-        Utc::now().date_naive(),
-    )?;
+    } = endpoint(list, list_type, Utc::now().date_naive())?;
     let bearer = format!("Bearer {token}");
     let sort = sort.map_or(String::new(), |s| format!("&sort_by={s}"));
     let mut pages = DiscoverPages::default();
     let mut items: Vec<ListItem> = Vec::new();
-    for page in 1..=MAX_REQUESTS {
+    for page in 1..=MAX_PAGES {
         let url = format!("{ORIGIN}{path}?{fixed}page={page}{sort}");
         let document = get_json(transport, url, &[("authorization", &bearer)]).await?;
         let (parsed, total_pages, raw) = parse_page(&document)?;
         if discover {
             pages.check(page, &document, &parsed, raw)?;
         }
-        items.extend(parsed);
+        items.extend(
+            parsed
+                .into_iter()
+                .filter(|item| !require_date || item.year.is_some()),
+        );
         let last = total_pages.is_some_and(|total| page as i64 >= total);
         if items.len() >= limit || raw == 0 || last {
             items.truncate(limit);
