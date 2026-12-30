@@ -200,9 +200,11 @@ test('x redirect answers are relayed once to the notifications and never mistake
 
   assert.equal(notificationGrantLabel('twitter'),'X');
   assert.equal(notificationGrantLabel('trakt'),'Trakt');
+  assert.equal(notificationGrantLabel('plex'),'Plex.tv');
   const status={notification_id:id,method:'redirect',state:'none',reason:null,connected_at:null,refreshed_at:null,expires_at:null,refresh_after:null,session:null,server_time:100};
   const session={status:'pending',user_code:'browser',verification_url:'https://x.com/i/oauth2/authorize?state=s',interval_seconds:2,expires_at:700,next_poll_at:102,error_code:null,created_at:100};
   assert.equal(describeNotificationSession({...status,session},'X'),'Approve access on X; it then sends you back here to complete the authorization.');
+  assert.equal(describeNotificationSession({...status,method:'device',session},'Plex.tv'),'Waiting for approval on Plex.tv.');
   assert.match(describeNotificationSession({...status,session:{...session,status:'failed',error_code:'code_rejected'}},'X'),/X refused the authorization code.*30 seconds/);
   assert.match(describeNotificationSession({...status,session:{...session,status:'expired'}},'X'),/authorization expired/);
   // A failed exchange ends the session: no check follows, so the user is told to start again.

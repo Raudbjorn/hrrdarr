@@ -445,6 +445,15 @@
                     </form>
                     <p id={`auth-expiry-${n.id}`}>This authorization can be completed for <span class="countdown">{formatCountdown(authRemaining)}</span>, once. X accepts its code for 30 seconds after approval.</p>
                   </div>
+                {:else if auth.session&&sessionActive(auth)&&n.implementation==='plex'}
+                  {#if auth.session.verification_url.startsWith('https://app.plex.tv/auth#?')}
+                    <div class="device">
+                      <p><a href={auth.session.verification_url} target="_blank" rel="noopener noreferrer">Sign in on Plex.tv (opens a new tab)</a>, then return here. Only approve if you trust the server at {n.settings.url}.</p>
+                      <p>The link expires in <span class="countdown">{formatCountdown(authRemaining)}</span>. Approval is checked every {auth.session.interval_seconds} s.</p>
+                    </div>
+                  {:else}
+                    <p role="alert">Invalid Plex.tv sign-in link. Cancel and reconnect.</p>
+                  {/if}
                 {:else if auth.session&&sessionActive(auth)}
                   <div class="device">
                     <p>Open {#if linkable(auth.session.verification_url)}<a href={auth.session.verification_url} target="_blank" rel="noopener noreferrer">{auth.session.verification_url}</a>{:else}{auth.session.verification_url}{/if} on any device, sign in to Trakt and enter this code:</p>

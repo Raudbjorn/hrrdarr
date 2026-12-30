@@ -125,6 +125,7 @@ pub(crate) const APP_SECRETS: [&str; 2] = ["client_id", "client_secret"];
 pub(crate) fn grant_settings(implementation: &str) -> &'static [&'static str] {
     match Provider::of(implementation) {
         Some(Provider::X) => &["delivery"],
+        Some(Provider::Plex) => &["url"],
         _ => &[],
     }
 }

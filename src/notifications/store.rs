@@ -441,11 +441,17 @@ impl Store {
             .into_iter()
             .collect();
         let v = validate(input, &stored)?;
-        if implementation == "email" {
-            let previous = serde_json::from_str(&old_settings)
-                .map_err(|_| ApiError::invalid("Invalid stored SMTP settings"))?;
-            check_destination(&v, &previous)?;
-        }
+        let previous: BTreeMap<String, SettingValue> = serde_json::from_str(&old_settings)
+            .map_err(|_| ApiError::invalid("Invalid stored notification settings"))?;
+        check_destination(&v, &previous)?;
+        // Plex keeps its PIN session and account token alongside the manual server token.
+        // None of them may follow an edit to a different server.
+        let (stored, blob) =
+            if implementation == "plex" && previous.get("url") != v.settings.get("url") {
+                (BTreeSet::new(), None)
+            } else {
+                (stored, blob)
+            };
         let existing = match (&blob, v.secret_changes.is_empty()) {
             (_, true) => None,
             (Some(blob), false) => Some(self.open(&id, &implementation, blob)?),
@@ -495,8 +501,6 @@ impl Store {
         // grant is neither reported as connected nor refreshed (and spent) under another app.
         // An X grant is approved for the scopes of one delivery mode, so a new mode ends it too;
         // a new callback URL ends only a pending authorization (its code is bound to the old one).
-        let previous: BTreeMap<String, SettingValue> =
-            serde_json::from_str(&old_settings).unwrap_or_default();
         let changed = |names: &[&str]| {
             names
                 .iter()

@@ -196,7 +196,8 @@ export const supportedTriggers = (defs: readonly TriggerDef<Record<string, boole
 export const triggersOn = (triggers: Record<string, boolean>): number => Object.values(triggers).filter(Boolean).length;
 
 /** The service a notification's account connection is with. */
-export const notificationGrantLabel = (implementation: string): string => implementation === 'twitter' ? 'X' : 'Trakt';
+export const notificationGrantLabel = (implementation: string): string =>
+  implementation === 'plex' ? 'Plex.tv' : implementation === 'twitter' ? 'X' : 'Trakt';
 
 /** Why a notification's account connection needs the user again. `{label}` names the service. */
 const NOTIFICATION_RECONNECT_REASONS: Readonly<Record<string, string>> = {
@@ -252,6 +253,7 @@ export function describeNotificationSession(a: NotificationAuthorization, label 
       if (a.server_time >= s.expires_at) return a.method === 'redirect' ? 'The authorization expired before it was completed. Start again.' : 'The code expired before it was approved. Start again.';
       if (a.method === 'redirect') return `Approve access on ${label}; it then sends you back here to complete the authorization.`;
       const extra = s.error_code ? ` ${named(NOTIFICATION_SESSION_ERRORS[s.error_code] ?? '', label)}` : '';
+      if (label === 'Plex.tv') return `Waiting for approval on Plex.tv.${extra}`;
       return `Enter code ${s.user_code} at ${s.verification_url}. Waiting for approval.${extra}`.trim();
     }
     case 'approved': return a.state === 'connected' || a.state === 'refreshing' ? 'Authorization approved. The notification is connected.' : '';

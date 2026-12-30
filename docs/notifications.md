@@ -17,8 +17,8 @@ All routes are under `/api/v1/notifications` (generated types: `Notification*` i
 | `POST /{id}/test` | Test one saved notification |
 | `POST /testall` | Test every **enabled** saved notification (disabled ones are skipped and not listed in the result) |
 | `GET /deliveries?limit=` | Recent delivery journal (class codes only) |
-| `GET /{id}/authorization`, `POST /{id}/authorization`, `DELETE /{id}/authorization` | Trakt or X account connection: status, start a device authorization (Trakt) or an authorization address (X) (`201`), disconnect |
-| `POST /{id}/authorization/poll`, `DELETE /{id}/authorization/session` | Check a pending authorization (Trakt is polled, paced by the server; X only reports), cancel it |
+| `GET /{id}/authorization`, `POST /{id}/authorization`, `DELETE /{id}/authorization` | Account connection: status, start a Plex.tv sign-in, Trakt device code or X redirect (`201`), disconnect |
+| `POST /{id}/authorization/poll`, `DELETE /{id}/authorization/session` | Check a pending authorization (server-paced polls for Plex.tv and Trakt; X only reports), cancel it |
 | `POST /authorization/complete` | Complete an X authorization with the redirect's `{state, code}`, relayed by the settings UI; single use |
 
 A notification has an `implementation`, non-secret `settings`, write-only `secrets`, and up to two
@@ -175,9 +175,13 @@ prowl, join, pushcut, sendgrid, mailgun, notifiarr, apprise, signal (signal-cli-
 media_browser (Emby/Jellyfin), plex, custom_script. Request shape, auth header, and body fields are
 asserted per provider.
 
-Not implemented:
-
-* **Plex.tv sign-in**: Plex takes a server token, not a plex.tv login.
+**Plex.tv sign-in:** Save the Plex notification with a trusted server URL, then choose
+**Authorization → Connect with Plex.tv**. Open the sign-in link, approve access and return
+to settings. hrrdarr checks approval until the link expires. The account token is stored
+encrypted and sent to that server for tests and library updates. Changing the server URL
+ends the authorization and clears the previous server’s manual token. Disconnect
+without changing the URL to switch back to a manually entered token, if saved.
+To revoke access at Plex, remove the device from your Plex account.
 
 ### Event support
 
