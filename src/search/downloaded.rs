@@ -2026,10 +2026,18 @@ fn scan_members(
             }
         }
         N::Season { season } if folder => {
+            // Without a scene mapping for the folder's season, an unmapped pack selects
+            // only unmapped episodes by ordinary season, the same fallback search uses.
+            let scene_season_exists = catalog.iter().any(|m| m.scene_season == Some(*season));
             let hits: Vec<_> = catalog
                 .iter()
                 .enumerate()
-                .filter(|(_, m)| m.season == *season)
+                .filter(|(_, m)| {
+                    m.season == *season
+                        && (!scene
+                            || scene_season_exists
+                            || (m.scene_season.is_none() && m.scene_episode.is_none()))
+                })
                 .map(|(i, _)| i)
                 .collect();
             add(&hits, false, true)?;
@@ -2063,6 +2071,25 @@ fn scene_season_allows(
         unverified |= m.unverified_scene;
     }
     if numbers.is_empty() {
+        // No scene mapping for this season: an unmapped pack imports by ordinary season,
+        // the same fallback search and decision use. Every member must be unmapped and
+        // sit in the folder's ordinary season; a known mapping is never overridden.
+        if members
+            .iter()
+            .all(|m| m.scene_season.is_none() && m.scene_episode.is_none() && m.season == season)
+        {
+            if let parser::DownloadedNumbering::Episodes {
+                season: s,
+                episodes,
+            } = numbering
+            {
+                let ordinary: BTreeSet<_> = members.iter().map(|m| m.number).collect();
+                if *s != season || episodes.iter().any(|n| !ordinary.contains(n)) {
+                    return Ok(false);
+                }
+            }
+            return Ok(true);
+        }
         return Err(SearchError("episode_match_missing"));
     }
     if duplicate {
@@ -3552,6 +3579,46 @@ mod scan_tests {
             .await,
         );
     }
+    /// #646 review: an unmapped scene-enabled series imports an ordinary season pack;
+    /// a known mapping is never claimed by the ordinary fallback.
+    #[tokio::test]
+    async fn unmapped_scene_series_imports_ordinary_season_pack() {
+        let (_s, _db, c) = fixture().await;
+        let tv = ScanAuthority::Local {
+            owner: ScanOwner::Tv { series_id: 1 },
+        };
+        c.execute_batch("UPDATE library_settings SET use_scene_numbering=1 WHERE series_id=1;")
+            .await
+            .unwrap();
+        fn pack(name: &str) -> ScanFileInput<'_> {
+            ScanFileInput {
+                folder_name: Some("Harbor.S01.1080p.WEB-DL"),
+                ..input(name)
+            }
+        }
+        // No scene mappings: the ordinary pack selects all three episodes.
+        let p = eligible(assess(&c, &tv, pack("Harbor.S01E01E02E03.1080p.WEB-DL.mkv")).await);
+        assert_eq!(p.members.len(), 3);
+        // A mapped episode keeps its scene identity; the unmapped rest still import.
+        c.execute_batch(
+            "UPDATE episodes SET scene_season_number=3,scene_episode_number=7 WHERE id=1;",
+        )
+        .await
+        .unwrap();
+        let p = eligible(assess(&c, &tv, pack("Harbor.S01E02.1080p.WEB-DL.mkv")).await);
+        assert_eq!(p.members.len(), 1);
+        assert_eq!(p.members[0].episode_id, 2);
+        // The mapped episode's ordinary coordinate is not claimed by the fallback.
+        assert_eq!(
+            warm_scan_file(&c, &tv, pack("Harbor.S01E01.1080p.WEB-DL.mkv"))
+                .await
+                .err()
+                .unwrap()
+                .0,
+            "episode_match_missing"
+        );
+    }
+
     #[tokio::test]
     async fn scan_proof_rejects_changed_identity_membership_and_policy() {
         let (_s, _db, c) = fixture().await;
