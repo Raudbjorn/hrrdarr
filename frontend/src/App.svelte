@@ -398,6 +398,7 @@
   const tagRelatedWithProviders=$derived<Record<MediaDomain,SettingsWriteState>>({tv:providerWrite!=='idle'?providerWrite:tagRelatedWithProfiles.tv,movies:providerWrite!=='idle'?providerWrite:tagRelatedWithProfiles.movies});
   const providerRelatedWrite=$derived(activityWrite!=='idle'?activityWrite:tagWrites.tv!=='idle'?tagWrites.tv:tagWrites.movies);
   let adding = $state(false), term = $state(''), results: LookupResult[] = $state([]), choice: LookupResult | null = $state(null), path = $state(''), searching = $state(false), searched = $state(false);
+  let episodeOrder = $state('aired'), newEpisodeOrder = $state('aired');
   let seriesType = $state(''), seasonFolder = $state(''), sceneNumbering = $state(''), newItems = $state(''), availability = $state('');
   let profiles: QualityProfilePage | null = $state(null), profileId: number | null = $state(null), profilesLoading = $state(false), profilesError = $state('');
   let profileVersion = 0;
@@ -424,7 +425,7 @@
     importEditor?.focusTarget();
   }
   let loadedSettings: TitleSettings = {};
-  function fields(item: LibraryItem) { profileId = item.settings.quality_profile_id; seriesType = item.settings.series_type ?? ''; seasonFolder = item.settings.season_folder === null ? '' : String(item.settings.season_folder); sceneNumbering = item.settings.use_scene_numbering === null ? '' : String(item.settings.use_scene_numbering); newItems = item.settings.monitor_new_items ?? ''; availability = item.settings.minimum_availability ?? ''; loadedSettings = titleSettings(); }
+  function fields(item: LibraryItem) { episodeOrder = item.settings.episode_order ?? 'aired'; profileId = item.settings.quality_profile_id; seriesType = item.settings.series_type ?? ''; seasonFolder = item.settings.season_folder === null ? '' : String(item.settings.season_folder); sceneNumbering = item.settings.use_scene_numbering === null ? '' : String(item.settings.use_scene_numbering); newItems = item.settings.monitor_new_items ?? ''; availability = item.settings.minimum_availability ?? ''; loadedSettings = titleSettings(); }
   // Track only writes that land during the current reads. A fresh read starts
   // with no overrides, so later changes from other clients remain observable.
   const pendingListEdits = new Map<number, {monitored:boolean; settings?:LibraryItem['settings']}>();
@@ -630,7 +631,7 @@
   let choiceHeading = $state<HTMLHeadingElement>();
   // The form replaces the result list, so it opens where the user is looking, and focus announces it.
   async function choose(result: LookupResult) {
-    resetDestination(); choice = result;
+    resetDestination(); newEpisodeOrder = 'aired'; choice = result;
     await tick();
     choiceHeading?.focus({preventScroll: true});
     choiceHeading?.scrollIntoView({block: 'start', behavior: 'instant'});
@@ -654,6 +655,7 @@
     if(newProfileId!==null)settings.quality_profile_id=newProfileId;
     if(scope==='movies')settings.minimum_availability=newAvailability;
     if(scope==='tv'){
+      if(newEpisodeOrder==='dvd')settings.episode_order='dvd';
       settings.series_type=options.seriesType;
       settings.season_folder=options.seasonFolder;
       if(newSeasons)settings.seasons=newSeasons;
@@ -731,7 +733,7 @@
     else error = result.error;
   }
   const titleSettings = (): TitleSettings => domain === 'tv'
-    ? {quality_profile_id: profileId, series_type: (seriesType || null) as SeriesType | null, season_folder: seasonFolder === '' ? null : seasonFolder === 'true', use_scene_numbering: sceneNumbering === '' ? null : sceneNumbering === 'true', monitor_new_items: (newItems || null) as 'all' | 'none' | null}
+    ? {quality_profile_id: profileId, episode_order: episodeOrder, series_type: (seriesType || null) as SeriesType | null, season_folder: seasonFolder === '' ? null : seasonFolder === 'true', use_scene_numbering: sceneNumbering === '' ? null : sceneNumbering === 'true', monitor_new_items: (newItems || null) as 'all' | 'none' | null}
     : {quality_profile_id: profileId, minimum_availability: (availability || null) as MinimumAvailability | null};
   function saveSettings() {
     const change = changedSettings(loadedSettings, titleSettings());
@@ -909,6 +911,8 @@
               bind:path bind:rootId bind:profileId={newProfileId} bind:monitored={newMonitored}
               bind:createFolder bind:openSearch bind:rootLocked bind:options />
             {#if domain==='tv'}
+              <label>Episode order<select bind:value={newEpisodeOrder} disabled={libraryLocked}><option value="aired">Aired</option><option value="dvd">DVD</option></select></label>
+              <p>DVD order requires complete DVD numbering from the metadata source.</p>
               <EpisodePreset bind:value={newPreset} adding disabled={libraryLocked} />
               <AddSeasonPicker tvdbId={choice.external_id} disabled={libraryLocked} presetActive={newPreset !== ''} bind:seasons={newSeasons} oncustomize={()=>{newPreset='';}} />
             {:else}
@@ -1000,6 +1004,8 @@
         <details><summary>Library settings</summary><form onchange={()=>settingsDirty=true} onsubmit={(event) => {event.preventDefault(); saveSettings();}}>
           <fieldset disabled={saving||seasonDirty}>
           {#if domain === 'tv'}<label>Series type<select aria-label="Series type" bind:value={seriesType}><option value="">Unknown</option><option value="standard">Standard</option><option value="daily">Daily</option><option value="anime">Anime</option></select></label><label>Season folders<select aria-label="Season folders" aria-describedby="series-season-help" bind:value={seasonFolder}><option value="">Unknown</option><option value="true">Enabled</option><option value="false">Disabled</option></select></label>
+            <label>Episode order<select bind:value={episodeOrder}><option value="aired">Aired</option><option value="dvd" disabled={!selected.settings.dvd_available}>DVD</option></select></label>
+            {#if !selected.settings.dvd_available}<p>Refresh metadata to check for DVD numbering.</p>{/if}
             <small id="series-season-help">Season folders apply to Rename when a <a href="#/settings/naming">folder format</a> is set. Automatic imports use the series folder.</small>
             <label>Scene numbering<select aria-label="Scene numbering" bind:value={sceneNumbering}><option value="">Unknown</option><option value="true">Enabled</option><option value="false">Disabled</option></select></label><label>Monitor new seasons<select aria-label="Monitor new seasons" bind:value={newItems}><option value="">Unknown</option><option value="all">All</option><option value="none">None</option></select></label>
           {:else}<label>Minimum availability<select aria-label="Minimum availability" bind:value={availability}><option value="">Unknown</option>{#each AVAILABILITIES as option}<option value={option.value}>{option.label}</option>{/each}</select></label><p>Background release decisions use this policy and the known release dates.</p>{/if}
