@@ -5781,6 +5781,7 @@ WHEN NOT EXISTS(SELECT 1 FROM rss_candidates c JOIN rss_client_attempts a ON a.c
    AND f.allowed_at IS NOT NULL)
  -- So does one whose title was removed: a title that is added again is a new one.
  AND NOT EXISTS(SELECT 1 FROM rss_candidates r WHERE r.id=OLD.candidate_id AND r.status='observed' AND NOT EXISTS(SELECT 1 FROM movies m WHERE m.id=r.movie_id) AND NOT EXISTS(SELECT 1 FROM series s WHERE s.id=r.series_id))
+ AND NOT EXISTS(SELECT 1 FROM rss_imports_without_files i WHERE i.id=OLD.candidate_id)
 BEGIN SELECT RAISE(ABORT,'uncertain or observed hash ownership must be retained'); END;
 CREATE TRIGGER rss_identity_closed BEFORE UPDATE OF status,submission_identity_json ON rss_candidates
 WHEN NEW.status='prepared' AND (
@@ -6530,6 +6531,23 @@ CREATE VIEW release_payload_usage AS SELECT
  + (SELECT coalesce(sum(length(private_payload)),0) FROM search_offer_slots) AS bytes;
 CREATE VIEW rss_dispatch_slots AS SELECT id FROM rss_candidates
  WHERE status IN ('pending','prepared','submitting','reconciling');
+CREATE VIEW rss_imports_without_files AS
+SELECT r.id FROM rss_candidates r
+WHERE r.status='observed'
+ AND NOT EXISTS(SELECT 1 FROM download_failures f WHERE f.candidate_id=r.id)
+ AND (EXISTS(SELECT 1 FROM rss_candidate_imports i JOIN import_journal j ON j.operation_id=i.operation_id
+              JOIN import_history h ON h.operation_id=i.operation_id WHERE i.candidate_id=r.id AND j.phase='complete')
+   OR EXISTS(SELECT 1 FROM downloaded_scan_complete_coverage p WHERE p.candidate_id=r.id))
+ AND NOT EXISTS(
+   SELECT 1 FROM import_history h WHERE h.operation_id IN (
+     SELECT i.operation_id FROM rss_candidate_imports i WHERE i.candidate_id=r.id
+     UNION ALL
+     SELECT v.credited_operation_id FROM downloaded_scan_commands p JOIN downloaded_scan_coverage v ON v.command_id=p.id WHERE p.candidate_id=r.id
+     UNION ALL
+     SELECT c.operation_id FROM downloaded_scan_commands p JOIN downloaded_scan_children c ON c.command_id=p.id WHERE p.candidate_id=r.id
+   ) AND (EXISTS(SELECT 1 FROM episode_files e WHERE e.id=h.episode_file_id)
+       OR EXISTS(SELECT 1 FROM movie_files m WHERE m.id=h.movie_file_id))
+ );
 CREATE VIEW search_offer_slots AS SELECT id,private_payload FROM search_results
  WHERE selected_candidate_id IS NULL AND private_payload IS NOT NULL;
 CREATE VIEW tracked_downloads AS

@@ -881,4 +881,8 @@ pub(super) const MIGRATIONS: &[(&str, &str)] = &[
         "unstaged_imports",
         include_str!("../../migrations/0273_unstaged_imports.sql"),
     ),
+    (
+        "imported_hash_handover",
+        include_str!("../../migrations/0274_imported_hash_handover.sql"),
+    ),
 ];

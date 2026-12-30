@@ -1998,6 +1998,9 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
         let previous_readiness;
         let previous_rqbit;
         let undo = match name.as_str() {
+            "imported_hash_handover" => {
+                "DROP TRIGGER rss_hash_retained; DROP VIEW rss_imports_without_files;"
+            }
              "unstaged_imports" => {
                  "DROP TRIGGER candidate_import_retained;
                   DROP TRIGGER processing_transition;"
@@ -3067,6 +3070,11 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
         };
         assert_eq!(version as usize, hrrdarr::db::latest_schema_version());
         c.execute_batch(undo).await?;
+        if name == "imported_hash_handover" {
+            let source = include_str!("../../migrations/0252_uncertain_receipts.sql");
+            let start = source.find("CREATE TRIGGER rss_hash_retained ").unwrap();
+            c.execute_batch(&source[start..]).await?;
+        }
         if name == "unstaged_imports" {
             // Restore both pre-0273 guards, not just the trigger names needed by DROP.
             let retained = include_str!("../../migrations/0026_download_processing.sql")

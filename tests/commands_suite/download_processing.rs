@@ -401,6 +401,7 @@ async fn wait_status(base: &str, path: &str, status: &str) -> Value {
             }
             if v["status"] == "blocked"
                 || v["status"] == "failed"
+                || v["status"] == "rejected"
                 || (v["status"] == "importing"
                     && !v["error_code"].is_null()
                     && v["resume_requested"] != true)
@@ -1812,6 +1813,70 @@ async fn assert_import_count(c: &libsql::Connection, movie: bool, expected: i64)
             .unwrap()
             .unwrap();
         assert_eq!(row.get::<i64>(0).unwrap(), expected, "{table}");
+    }
+}
+
+#[tokio::test]
+async fn deleted_import_can_be_grabbed_again_or_adopted() {
+    for movie in [false, true] {
+        for listed in [false, true] {
+            let ctx = naming_ctx(movie, "standard", None).await;
+            let c = ctx.db.connect().await.unwrap();
+            let receipt = naming_grab_and_complete(&ctx).await;
+            let path = format!("/api/v1/download-processing/{}", receipt.as_str().unwrap());
+            assert_eq!(naming_process(&ctx, &receipt).await.0, 202);
+            wait_status(&ctx.base, &path, "imported").await;
+            assert!(
+                c.execute("DELETE FROM rss_hash_claims", ()).await.is_err(),
+                "the imported file still exists"
+            );
+
+            let media = if movie { "movies" } else { "tv" };
+            let (code, deleted) = request(
+                &ctx.base,
+                "DELETE",
+                &format!("/api/v1/{media}/files/1"),
+                json!({"mode":"permanent"}),
+            )
+            .await;
+            assert_eq!(code, 200, "{deleted}");
+            if !listed {
+                ctx.state.items.lock().unwrap().clear();
+            }
+
+            let intent = json!({"request_id":uuid::Uuid::new_v4(),"mode":"automatic","target":{"media_type":if movie {"movie"} else {"episode"},"id":1},"indexer_id":ctx.indexer["id"],"indexer_revision":ctx.indexer["revision"],"client_id":ctx.download["id"],"client_revision":ctx.download["revision"],"priority":"normal"});
+            let (code, search) =
+                request(&ctx.base, "POST", "/api/v1/search/commands", intent).await;
+            assert_eq!(code, 202, "{search}");
+            let command = format!("/api/v1/search/commands/{}", search["id"].as_str().unwrap());
+            let done = wait_status(&ctx.base, &command, "succeeded").await;
+            let id = done["selected_candidate_id"].as_str().expect("selected");
+            assert_ne!(receipt, id);
+            let path = format!("/api/v1/rss/candidates/{id}");
+            if listed {
+                let held = wait_status(&ctx.base, &path, "needs_attention").await;
+                assert_eq!(held["error_code"], "preexisting_download", "{held}");
+                let (_, detail) = request(&ctx.base, "GET", &command, Value::Null).await;
+                assert_eq!(
+                    detail["selected_candidate_error_code"],
+                    "preexisting_download"
+                );
+                let (code, adopted) = request(
+                    &ctx.base,
+                    "POST",
+                    &format!("{path}/resolve"),
+                    json!({"action":"adopt"}),
+                )
+                .await;
+                assert_eq!(code, 200, "{adopted}");
+            }
+            wait_status(&ctx.base, &path, "observed").await;
+            assert_eq!(
+                ctx.state.adds.lock().unwrap().len(),
+                if listed { 1 } else { 2 }
+            );
+            ctx.shutdown().await;
+        }
     }
 }
 

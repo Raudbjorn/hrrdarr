@@ -78,6 +78,10 @@ For a disabled or skipped replacement, open the saved client's failure history. 
 
 `POST /api/v1/queue/recover-failure` accepts an `action` of `retry` or `release` (`release` only records the choice, because a failure already frees the target) and a confirmed `receipt` with the same fields as mark-failed. Use the latest `snapshot_command_id` as `receipt.command_id`. The current observation must still show the terminal client failure or manually rejected completion. A missing or ambiguous job, changed client or policy revision, stale snapshot, unknown release identity or competing claim prevents recovery. The operation and its optional search commit together. Repeat submissions return a conflict. Read the saved action, timestamp and optional command ID in failure history after an uncertain response.
 
+## Getting the same release again
+
+After a TV or movie import finishes, deleting all its library files lets you grab the same release again. For a season pack, deleting just one of several files does not release the download. If qBittorrent still lists the torrent, hrrdarr does not add a duplicate. Open the new receipt and choose to adopt the existing download if it is yours.
+
 ## Removing a download
 
 Activity offers **Remove and keep files** and **Remove and delete files** for a tracked job until its import starts, and again after it is imported or has failed. What is offered depends on the client: Aria2, Download Station and rTorrent never delete files, and NZBGet drops a queued job only together with its files.

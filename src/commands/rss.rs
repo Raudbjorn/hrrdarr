@@ -1310,18 +1310,19 @@ fn automatic_selection(p: &RssCandidate) -> bool {
                 }
         )
 }
-/// Take the job of an earlier receipt that was given up and whose release is allowed again, or whose
-/// title left the library. It stays with that receipt while the client still lists it, unless the
-/// client confirmed its removal after that listing.
+/// A completed import with no files can transfer its claim even with a stale listing:
+/// submission checks the client live and offers adoption instead of adding an existing job.
+/// Failed or removed titles still require removal or absence from the last listing.
 async fn hand_over(c: &Connection, receipt: &str) -> Result<bool> {
     Ok(c.execute(
         "DELETE FROM rss_hash_claims WHERE candidate_id=?1
-         AND (EXISTS(SELECT 1 FROM download_failures f WHERE f.candidate_id=?1 AND f.allowed_at IS NOT NULL)
+         AND (EXISTS(SELECT 1 FROM rss_imports_without_files WHERE id=?1)
+          OR ((EXISTS(SELECT 1 FROM download_failures f WHERE f.candidate_id=?1 AND f.allowed_at IS NOT NULL)
            OR EXISTS(SELECT 1 FROM rss_candidates r WHERE r.id=?1 AND r.status='observed' AND NOT EXISTS(SELECT 1 FROM movies m WHERE m.id=r.movie_id) AND NOT EXISTS(SELECT 1 FROM series s WHERE s.id=r.series_id)))
          AND (EXISTS(SELECT 1 FROM client_controls k WHERE k.candidate_id=?1 AND k.status='confirmed'
              AND k.action IN ('remove_keep','remove_delete'))
            OR NOT EXISTS(SELECT 1 FROM rss_candidates r JOIN download_refresh_snapshots s ON s.provider_id=r.client_id AND s.media_type=r.media_type
-             JOIN json_each(s.items_json) j ON json_extract(j.value,'$.hash')=r.observed_hash WHERE r.id=?1))",
+             JOIN json_each(s.items_json) j ON json_extract(j.value,'$.hash')=r.observed_hash WHERE r.id=?1))))",
         [receipt],
     )
     .await?
