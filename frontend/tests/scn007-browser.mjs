@@ -341,7 +341,9 @@ try{
  await searches.getByText('4 search commands: 4 failed.',{exact:true}).waitFor();
  await until(async()=>(await refreshRow(refresh.id).count())?refreshRow(refresh.id).innerText():'',t=>/\bsucceeded\b/.test(t),'Refresh row succeeded via polling',30000,200);
  assert.equal(mainNavigations,navigationsBefore,'No page reload or navigation while observing transitions');
- assert.ok(searchListReads.length-readsBefore>=3,`Activity polled the search list (${searchListReads.length-readsBefore} reads)`);
+ // One read showed the running search and another the settled ones. How many more fit in between
+ // depends only on how fast the searches finish.
+ assert.ok(searchListReads.length-readsBefore>=2,`Activity polled the search list (${searchListReads.length-readsBefore} reads)`);
  for(const id of commandIds){
   const c=await api('get',`/api/v1/search/commands/${id}`);
   assert.deepEqual([c.status,c.error_code,c.attempts,c.fetched,c.fetch_complete,c.selected_candidate_id],['failed','no_eligible_release',1,0,true,null],id);
