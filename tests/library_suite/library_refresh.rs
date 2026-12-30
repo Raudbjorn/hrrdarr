@@ -49,6 +49,7 @@ fn episode(id: i64, season: i64, number: i64, title: &str) -> EpisodeDetails {
 }
 fn series() -> SeriesDetails {
     SeriesDetails {
+        actors: Some(vec![("Alex".into(), "Sam".into())]),
         overview: Some("A story".into()),
         first_aired: Some("2020-03-04".into()),
         certification: Some("TV-PG".into()),
@@ -150,12 +151,21 @@ async fn metadata_reconciliation_preserves_local_identity_policy_and_files() -> 
     assert_eq!(apply(&c, &tv, Details::Series(series())).await?, 0);
     // A sparse follow-up must preserve the facts used by tvshow.nfo.
     let mut sparse = series();
+    sparse.actors = None;
     sparse.overview = None;
     sparse.first_aired = None;
     sparse.certification = None;
     sparse.rating = None;
     sparse.tmdb_id = None;
     assert_eq!(apply(&c, &tv, Details::Series(sparse)).await?, 0);
+    assert_eq!(
+        scalar(
+            &c,
+            r#"SELECT count(*) FROM series WHERE id=1 AND actors_json='[["Alex","Sam"]]'"#
+        )
+        .await,
+        1
+    );
     assert_eq!(scalar(&c, "SELECT count(*) FROM series WHERE id=1 AND overview='A story' AND first_aired='2020-03-04' AND certification='TV-PG' AND rating=7.5 AND tmdb_id=415").await,1);
     assert_eq!(
         scalar(

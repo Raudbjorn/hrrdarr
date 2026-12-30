@@ -869,4 +869,8 @@ pub(super) const MIGRATIONS: &[(&str, &str)] = &[
         "notification_file_quality",
         include_str!("../../migrations/0270_notification_file_quality.sql"),
     ),
+    (
+        "series_actors",
+        include_str!("../../migrations/0271_series_actors.sql"),
+    ),
 ];

@@ -30,15 +30,17 @@ The following fields describe the native writers. Optional values depend on cata
 
 | Writer | Document | Fields |
 | --- | --- | --- |
-| Plex | Series | Title, year, TVDB ID and optional episode mappings |
+| Plex | Series | Title, year, TVDB and IMDb IDs and optional episode mappings |
 | Kodi | Series | Title, TVDB ID, TVDB/IMDb/TMDb unique IDs, genres, status, year, plot, premiere date, network as studio, certification as mpaa, TVDB rating out of ten, optional episode guide and TVDB URL |
 | Kodi | Episode | Title, season, episode, air date, plot and TVDB unique ID |
-| WDTV | Episode | ID, title, series and episode names, season and episode numbers, first air date, genre and overview |
-| Roksbox | Episode | Series and episode title with numbering, air date in year, genre, description and length |
-| Media Browser | Movie | Local title, overview, production year, IMDb identifiers, running time, status, genres and lock flag |
+| WDTV | Episode | ID, title, series and episode names, season and episode numbers, first air date, genre, series cast with character names and overview |
+| Roksbox | Episode | Series and episode title with numbering, air date in year, genre, first three series actors with character names, certification (UNRATED if missing or unsupported), description and length |
+| Media Browser | Movie | Local title, overview, production year, IMDb identifiers, TMDb rating (zero if absent), library added date when available, running time, status, genres and lock flag |
 | Kodi | Movie | Title, genres, TMDb ID, TMDb/IMDb unique IDs, year, runtime, plot, studio, certification, optional collection and URLs |
 | WDTV | Movie | ID, title, genre and overview |
 | Roksbox | Movie | Title, year, genre, certification, description and length |
+
+Plex writes one mapping per file. A file spanning seasons uses the first season in episode order. A shared specials file uses only the first special. Series cast comes from TV adds and refreshes starting with migration 0271. Refresh older series to populate it.
 
 The Kodi series document omits actors and vote counts. Episode documents omit stream details. Player compatibility remains unverified.
 
