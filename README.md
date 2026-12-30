@@ -19,7 +19,7 @@ verification evidence and boundaries.
 - Separate TV (series, season, episode, episode file) and movie (movie, metadata,
   movie file, collection, credits) schemas with typed media targets, so a movie and an
   episode with the same numeric ID never collide. Ordered, checksummed migrations
-  (212 SQL files under `migrations/`) are registered in `MIGRATIONS` in
+  (213 SQL files under `migrations/`) are registered in `MIGRATIONS` in
   [src/db/migrations.rs](src/db/migrations.rs).
 - Sonarr and Radarr snapshot importers (separate readers, namespaced source IDs,
   dry-run reconciliation, idempotent replay, including provider configs, movie credits
@@ -304,7 +304,8 @@ or the last commit's parent on manual dispatch. If a push's previous tip is unav
 All three should be required before merge. Configuring branch protection is a separate
 repository-administration step; GitHub Actions is enabled on `Raudbjorn/hrrdarr` and runs
 [`.github/workflows/ci.yml`](.github/workflows/ci.yml) on pushes to `main` and pull requests
-(local verification runs the full clean-archive suite via
+(e.g., [run 52706046701](https://github.com/Raudbjorn/hrrdarr/actions/runs/52706046701) at
+`adce3e20`, 7/7 jobs green; local verification runs the full clean-archive suite via
 [tests/verify_release.py](tests/verify_release.py)).
 
 Not run in CI: the `#[ignore]`d Rust tests (two real case-insensitive filesystem rename tests
