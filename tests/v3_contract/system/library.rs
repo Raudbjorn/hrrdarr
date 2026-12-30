@@ -73,7 +73,13 @@ async fn typed_file_edits_and_shared_episode_links_survive_reopen() -> Result<()
         )
         .await;
         assert_eq!(response(&http[i], &detail, 200).await, before);
-        let changed = write(http[i].put(&detail), json!({"releaseGroup":group}), 200).await;
+        // The movie reference answers an accepted file update with 202.
+        let changed = write(
+            http[i].put(&detail),
+            json!({"releaseGroup":group}),
+            if i == 1 { 202 } else { 200 },
+        )
+        .await;
         assert_eq!(changed["releaseGroup"], *group);
         // The second target is missing. The first must retain its saved metadata.
         write(

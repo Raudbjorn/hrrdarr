@@ -38,6 +38,20 @@ fn patch(app: &Application, mut fields: Fields, current: Option<&Value>) -> Resu
             json!({"quality_id":id,"revision":revision})
         };
     }
+    if let Some(scene) = fields.remove("sceneName") {
+        update["original_release_title"] = scene;
+    }
+    if let Some(flags) = fields.remove("indexerFlags") {
+        update["indexer_flags"] = flags;
+    }
+    if app.is_tv()
+        && let Some(release) = fields.remove("releaseType")
+    {
+        update["release_type"] = release;
+    }
+    // Derived facts are recomputed on every read. They are not editable and not stored.
+    fields.remove("customFormats");
+    fields.remove("customFormatScore");
     // Permit the exact immutable projection from GET, refuse changed or
     // unknown fields instead of acknowledging an unsupported rename.
     if fields
@@ -57,7 +71,7 @@ async fn save(app: &Application, changes: Vec<(i64, Value)>) -> Result<()> {
     Ok(())
 }
 
-async fn resources(app: &Application, rows: Vec<Fields>) -> Result<()> {
+async fn resources(app: &Application, rows: Vec<Fields>) -> Result<Vec<i64>> {
     if rows.is_empty() || rows.len() > MAX_SELECTORS {
         return Err(invalid());
     }
@@ -71,9 +85,9 @@ async fn resources(app: &Application, rows: Vec<Fields>) -> Result<()> {
     let tx = c
         .transaction_with_behavior(libsql::TransactionBehavior::Immediate)
         .await?;
-    let records = file_records(&tx, app, select("f.id", ids.clone())).await?;
+    let records = file_records(&tx, app, select("f.id", ids.clone()), false).await?;
     let mut changes = Vec::with_capacity(rows.len());
-    for (id, row) in ids.into_iter().zip(rows) {
+    for (id, row) in ids.clone().into_iter().zip(rows) {
         let current = records.iter().find(|f| f["id"] == id).ok_or_else(missing)?;
         changes.push((id, patch(app, row, Some(current))?));
     }
@@ -81,7 +95,7 @@ async fn resources(app: &Application, rows: Vec<Fields>) -> Result<()> {
     files::persist_in(tx, domain, changes)
         .await
         .map_err(Failure::native)?;
-    Ok(())
+    Ok(ids)
 }
 
 pub(super) async fn one(
@@ -89,7 +103,7 @@ pub(super) async fn one(
     Path(raw): Path<String>,
     query: RawQuery,
     input: Body,
-) -> Result {
+) -> Result<axum::response::Response> {
     Selectors::new(query)?.finish()?;
     let id = positive(&raw)?;
     let mut row = body(input)?;
@@ -100,7 +114,19 @@ pub(super) async fn one(
         return Err(invalid());
     }
     resources(&app, vec![row]).await?;
-    file(State(app), Some(Path(raw)), RawQuery(None)).await
+    let tv = app.is_tv();
+    let Json(body) = file(State(app), Some(Path(raw)), RawQuery(None)).await?;
+    if tv {
+        return Ok(axum::response::IntoResponse::into_response(Json(body)));
+    }
+    // The movie reference answers an accepted update with 202.
+    Ok(axum::response::Response::builder()
+        .status(StatusCode::ACCEPTED)
+        .header(axum::http::header::CONTENT_TYPE, "application/json")
+        .body(axum::body::Body::from(
+            serde_json::to_vec(&body).map_err(|_| unavailable())?,
+        ))
+        .map_err(|_| unavailable())?)
 }
 
 pub(super) async fn bulk(
@@ -110,8 +136,9 @@ pub(super) async fn bulk(
 ) -> Result {
     Selectors::new(query)?.finish()?;
     let Json(rows) = input.map_err(Failure::json)?;
-    resources(&app, rows).await?;
-    Ok(Json(Value::Null))
+    let ids = resources(&app, rows).await?;
+    // The reference answers a bulk edit with the files it changed.
+    super::file_rows(&app, ids).await
 }
 
 pub(super) async fn editor(State(app): State<Application>, query: RawQuery, input: Body) -> Result {

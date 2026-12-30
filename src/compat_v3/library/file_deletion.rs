@@ -3,18 +3,34 @@
 use super::*;
 use crate::recycle_bin::deletion::{self, Mode};
 
-fn confirmed(raw: RawQuery) -> Result<Mode> {
+/// The reference deletes without parameters. A configured recycle bin decides
+/// the mode; an explicit mode still has to agree with that configuration.
+async fn confirmed(app: &Application, raw: RawQuery) -> Result<Mode> {
     let mut query = Selectors::new(raw)?;
-    if !query.boolean("deleteFiles")? {
-        return Err(invalid());
+    match query.single("deleteFiles")?.as_deref() {
+        None => {}
+        Some(value) if value.eq_ignore_ascii_case("true") => {}
+        _ => return Err(invalid()),
     }
     let mode = match query.single("mode")?.as_deref() {
-        Some("recycle") => Mode::Recycle,
-        Some("permanent") => Mode::Permanent,
+        None => None,
+        Some("recycle") => Some(Mode::Recycle),
+        Some("permanent") => Some(Mode::Permanent),
         _ => return Err(invalid()),
     };
     query.finish()?;
-    Ok(mode)
+    if let Some(mode) = mode {
+        return Ok(mode);
+    }
+    let c = app.db.connect().await.map_err(|_| unavailable())?;
+    let settings = crate::recycle_bin::read(&c, app.domain)
+        .await
+        .map_err(|_| unavailable())?;
+    Ok(if settings.path.is_some() {
+        Mode::Recycle
+    } else {
+        Mode::Permanent
+    })
 }
 
 pub(super) async fn one(
@@ -26,7 +42,8 @@ pub(super) async fn one(
     if !bytes.is_empty() {
         return Err(invalid());
     }
-    submit(app, vec![positive(&raw)?.into()], confirmed(query)?).await
+    let mode = confirmed(&app, query).await?;
+    submit(app, vec![positive(&raw)?.into()], mode).await
 }
 
 // A typed resource also rejects duplicate properties. A map could overwrite an ID list.
@@ -47,7 +64,7 @@ pub(super) async fn bulk(
     query: RawQuery,
     input: std::result::Result<Json<Selection>, axum::extract::rejection::JsonRejection>,
 ) -> Result {
-    let mode = confirmed(query)?;
+    let mode = confirmed(&app, query).await?;
     let Json(selection) = input.map_err(Failure::json)?;
     let ids = match (app.domain, selection) {
         (MediaDomain::Tv, Selection::Tv { ids })

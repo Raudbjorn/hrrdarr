@@ -346,7 +346,11 @@ async fn check(tv: bool) -> Result<(), Error> {
     let one = url(&format!("{files}/3"));
     let mut edited = file.clone();
     edited["releaseGroup"] = json!("Revised");
-    assert_eq!(write(client.put(&one), edited.clone(), 200).await, edited);
+    // The movie reference answers an accepted file update with 202.
+    assert_eq!(
+        write(client.put(&one), edited.clone(), if tv { 200 } else { 202 }).await,
+        edited
+    );
     write(
         client.put(&one),
         json!({"path":"/other","releaseGroup":"no"}),
