@@ -2844,8 +2844,7 @@ async fn fetch(
     Err(last_error.unwrap_or(Error(StatusCode::BAD_GATEWAY, "provider_unavailable")))
 }
 
-#[cfg(test)]
-fn envelope(id: Uuid, command: &SearchCommand) -> String {
+pub(crate) fn envelope(id: Uuid, command: &SearchCommand) -> String {
     envelope_for_source(id, command, command.source)
 }
 

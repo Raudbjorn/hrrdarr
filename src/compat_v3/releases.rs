@@ -1,6 +1,7 @@
 //! The interactive command owns the private locator and the selection receipt.
 //! The wire GUID identifies only a stored offer. It is never a download URL.
 use super::*;
+mod movies;
 pub(super) mod push;
 use crate::{
     commands::{self, CommandPriority, CommandStatus, search},
@@ -134,7 +135,11 @@ fn request_id(key: &impl serde::Serialize) -> Result<Uuid> {
 async fn policy_key(
     app: &Application,
     target: i64,
-) -> Result<(String, Vec<crate::custom_formats::Format>)> {
+) -> Result<(
+    String,
+    Vec<crate::custom_formats::Format>,
+    Vec<crate::qualities::Definition>,
+)> {
     let c = app.db.connect().await?;
     let tx = c.transaction().await?;
     let row = tx
@@ -172,8 +177,9 @@ async fn policy_key(
         .map_err(|_| unavailable())?;
     tx.commit().await?;
     Ok((
-        ids::digest(&(revisions, tags, profile, qualities, &formats))?,
+        ids::digest(&(revisions, tags, profile, &qualities, &formats))?,
         formats,
+        qualities,
     ))
 }
 
@@ -379,7 +385,7 @@ async fn wait_for_searches(
 }
 
 /// Current feed items, not interactive search receipts. Never expose private locators.
-async fn rss(app: &Application) -> Result<Response> {
+async fn rss(app: &Application, client: Option<Extension<RefreshClient>>) -> Result<Response> {
     let c = app.db.connect().await?;
     let mut rows = c.query(
         "SELECT r.id,r.indexer_id,p.name,i.protocol,r.title,r.status,r.decision_reasons_json,
@@ -415,6 +421,16 @@ async fn rss(app: &Application) -> Result<Response> {
         offers.push(offer);
     }
     if !keys.is_empty() {
+        if !app.is_tv() {
+            let qualities = crate::qualities::fetch(&c, app.media(), false)
+                .await
+                .map_err(|_| unavailable())?;
+            let client = client
+                .as_ref()
+                .filter(|v| v.matches_database(&app.db))
+                .map(|v| &v.0);
+            movies::describe(&c, client, None, &qualities, &mut offers, 0).await?;
+        }
         for (offer, id) in offers
             .iter_mut()
             .zip(ids::resolve(app, ids::Resource::Provider, &keys).await?)
@@ -437,7 +453,7 @@ pub(super) async fn list(
         && filter.series_id.is_none()
         && filter.season_number.is_none()
     {
-        return rss(&app).await;
+        return rss(&app, client).await;
     }
     let targets = targets(&app, filter).await?;
     let sources = sources(&app, targets[0]).await?;
@@ -448,7 +464,7 @@ pub(super) async fn list(
         return Ok(Json(json!([])).into_response());
     }
     let state = context(&app, client)?;
-    let (policy, formats) = policy_key(&app, targets[0]).await?;
+    let (policy, formats, qualities) = policy_key(&app, targets[0]).await?;
     let keys = sources
         .iter()
         .map(|s| ids::digest(&s.id))
@@ -501,6 +517,11 @@ pub(super) async fn list(
     }
     let mut rows = Vec::new();
     let mut bytes = 2;
+    let movies = if app.is_tv() {
+        None
+    } else {
+        Some(app.db.connect().await?)
+    };
     'results: for (command, source, indexer, target) in commands {
         let listing = Listing {
             now,
@@ -520,16 +541,33 @@ pub(super) async fn list(
                     .await
                     .map_err(command_error)?;
             let count = page.items.len();
-            for offer in page.items {
-                if rows.len() >= MAX_RESULTS {
-                    break 'results;
-                }
-                let row = wire(&app, source, indexer, target, offer, &listing)?;
-                bytes += serde_json::to_vec(&row).map_err(|_| unavailable())?.len() + 1;
+            let start = rows.len();
+            for offer in page.items.into_iter().take(MAX_RESULTS - start) {
+                rows.push(wire(&app, source, indexer, target, offer, &listing)?);
+            }
+            if let Some(c) = &movies {
+                movies::describe(
+                    c,
+                    Some(&state.client),
+                    Some(&command),
+                    &qualities,
+                    &mut rows[start..],
+                    start,
+                )
+                .await?;
+            }
+            for index in start..rows.len() {
+                bytes += serde_json::to_vec(&rows[index])
+                    .map_err(|_| unavailable())?
+                    .len()
+                    + 1;
                 if bytes > 4 * 1024 * 1024 {
+                    rows.truncate(index);
                     break 'results;
                 }
-                rows.push(row);
+            }
+            if rows.len() == MAX_RESULTS {
+                break 'results;
             }
             if count < 50 {
                 break;
@@ -602,6 +640,15 @@ pub(super) async fn grab(
                 | "absoluteEpisodeNumbers"
                 | "edition"
                 | "movieRequested"
+                | "infoUrl"
+                | "commentUrl"
+                | "infoHash"
+                | "tmdbId"
+                | "imdbId"
+                | "movieTitles"
+                | "qualityWeight"
+                | "releaseWeight"
+                | "history"
         )
     }) {
         return Err(bad());
