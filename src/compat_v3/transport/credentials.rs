@@ -59,7 +59,10 @@ pub(super) fn read(
         secrets.insert("additionalParameters", query.into());
         *url = json!(base);
     }
-    if masked && (!saved || !secrets.is_empty()) {
+    // Existing providers may return several masked fields alongside one new
+    // secret. Keep the masks as the stored credentials and persist only the
+    // new secret; a mask-only edit remains a no-op.
+    if masked && !saved {
         return Err(invalid());
     }
     if secrets.is_empty() {
