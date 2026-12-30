@@ -271,7 +271,12 @@ async fn run() -> Result<(), ProcessFailure> {
     // One artwork service for native and V3 routes, so they share single-flight downloads.
     let artwork = hrrdarr::artwork::Service::new(state.db.clone())
         .map_err(|e| ProcessFailure::at("artwork_transport", e))?;
-    let (app, refresh) = router_parts(state.clone(), dispatcher.clone(), artwork.clone());
+    let (app, refresh) = router_parts(
+        state.clone(),
+        dispatcher.clone(),
+        artwork.clone(),
+        host.certificate_validation(),
+    );
     let listener = tokio::net::TcpListener::bind(host.bind_address())
         .await
         .map_err(|e| ProcessFailure::at("listener_bind", e))?;
@@ -419,7 +424,7 @@ fn router(state: Arc<AppState>) -> Router {
     let dispatcher = notification_dispatcher(&state).unwrap_or_else(|_| panic!("test transport"));
     let artwork = hrrdarr::artwork::Service::new(state.db.clone())
         .unwrap_or_else(|_| panic!("test artwork transport"));
-    router_parts(state, dispatcher, artwork).0
+    router_parts(state, dispatcher, artwork, Default::default()).0
 }
 
 fn notification_dispatcher(
@@ -445,9 +450,13 @@ fn router_parts(
     state: Arc<AppState>,
     dispatcher: Arc<hrrdarr::notifications::dispatcher::Dispatcher>,
     artwork: Arc<hrrdarr::artwork::Service>,
+    policy: hrrdarr::providers::http::CertificateValidation,
 ) -> (Router, hrrdarr::providers::RefreshClient) {
-    let (providers, refresh) =
-        hrrdarr::providers::router_with_refresh(state.db.clone(), state.provider_key.clone());
+    let (providers, refresh) = hrrdarr::providers::router_with_validation(
+        state.db.clone(),
+        state.provider_key.clone(),
+        policy,
+    );
     let app = Router::new()
         .route(
             "/api/v1/migrations",

@@ -779,9 +779,9 @@ export type HostSettingSource = "default" | "environment" | "stored";
 
 export type HostSettings = { authentication: HostAuthentication, configured_bind: string, bound_address: string, bind_source: HostSettingSource, allowed_hosts: Array<string>, allowed_hosts_source: HostSettingSource, filtering_enabled: boolean, trusted_networks: Array<string>, trusted_networks_source: HostSettingSource, forwarding_enabled: boolean, mutability: HostMutability, apply_mode: HostApplyMode, capabilities: HostCapabilities, };
 
-export type HostSources = { bind: HostSettingSource, allowed_hosts: HostSettingSource, trusted_networks: HostSettingSource, url_base: HostSettingSource, proxy: HostSettingSource, tls: HostSettingSource, log_level: HostSettingSource, update_channel: HostSettingSource, };
+export type HostSources = { bind: HostSettingSource, allowed_hosts: HostSettingSource, trusted_networks: HostSettingSource, url_base: HostSettingSource, proxy: HostSettingSource, tls: HostSettingSource, certificate_validation: HostSettingSource, log_level: HostSettingSource, update_channel: HostSettingSource, };
 
-export type HostValues = { bind: string, allowed_hosts: string, trusted_networks: string, url_base: string, proxy: string, tls: string, log_level: string, update_channel: string, };
+export type HostValues = { bind: string, allowed_hosts: string, trusted_networks: string, url_base: string, proxy: string, tls: string, certificate_validation: string, log_level: string, update_channel: string, };
 
 export type HostWrite = { revision: number, stored: HostValues, };
 
