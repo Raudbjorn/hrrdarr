@@ -124,9 +124,9 @@ The size limits of a profile apply when a release is chosen, not when it is impo
 
 | Parameter | Effect |
 | --- | --- |
-| `removeFromClient` | On unless it is `false`. Removes the job and its files, or only the job when the client cannot delete files. `false` needs `blocklist=true` and leaves the job in the client. |
+| `removeFromClient` | On unless it is `false`. Removes the job and its files, or only the job when the client cannot delete files. `false` leaves it in the client and, without another action, ignores it in the queue. |
 | `blocklist=true` | Blocks the release and searches for another one. |
 | `skipRedownload=true` | Blocks the release without that search. |
-| `changeCategory=true` | Refused with `removeFromClient=false`; ignored otherwise. |
+| `changeCategory=true` | With `removeFromClient=false`, moves the job to the configured post-import category. Returns 400 if none is configured. Otherwise removal takes priority. |
 
-The request succeeds once the removal is saved. The job stays in the queue until the client confirms it and the next refresh lists what is left. Downloads that were not started here are refused with a 409, and a refused download leaves the whole bulk request undone. A release whose import has started cannot be blocked.
+The request succeeds once the action is saved. Removed jobs disappear on refresh. You can remove an unrelated job from a client listing, but cannot block it without a matching release. A release whose import has started cannot be blocked. A refused download leaves the whole bulk request undone. Blocking a pending release cancels it before submission without starting another search.

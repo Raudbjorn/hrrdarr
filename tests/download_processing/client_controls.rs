@@ -746,7 +746,7 @@ async fn unfinished_downloads_can_be_removed_with_or_without_a_block() {
 #[tokio::test]
 async fn v3_clients_remove_block_and_replace_tracked_downloads() {
     use hrrdarr::{api::MediaDomain, v3};
-    let app = mixed_client(false).await;
+    let app = v3_client(false).await;
     let worker = app.worker().await;
     let receipts = app.grab_both(&worker).await;
     app.state.completed.store(0, Ordering::SeqCst);
@@ -784,6 +784,13 @@ async fn v3_clients_remove_block_and_replace_tracked_downloads() {
         };
         let (own, unrelated) = (id(HASHES[i]), id(UNRELATED[i]));
         let remove = "removeFromClient=true&blocklist=true";
+        let (code, body) = delete(
+            format!("{path}/{own}?removeFromClient=false&changeCategory=true"),
+            Value::Null,
+        )
+        .await;
+        assert_eq!(code, 400, "{body}");
+        assert!(body.contains("changeCategory"), "{body}");
         assert_eq!(
             delete(format!("/{other}/api/v3/queue/{own}?{remove}"), Value::Null)
                 .await
@@ -797,10 +804,7 @@ async fn v3_clients_remove_block_and_replace_tracked_downloads() {
         )
         .await;
         assert_eq!(code, 409, "{body}");
-        assert!(body.contains("was not started here"), "{body}");
-        let (code, body) =
-            delete(format!("{path}/{own}?removeFromClient=false"), Value::Null).await;
-        assert_eq!(code, 409, "{body}");
+        assert!(body.contains("cannot be blocked"), "{body}");
         settle(&worker).await;
         let held = |hash: &str| {
             let items = app.state.items.lock().unwrap();
@@ -822,6 +826,18 @@ async fn v3_clients_remove_block_and_replace_tracked_downloads() {
             settle(&worker).await;
         }
         assert!(!held(HASHES[i]) && held(UNRELATED[i]));
+        let other_file = app.sources[i].join("unrelated.mkv");
+        std::fs::write(&other_file, b"unrelated").unwrap();
+        app.state
+            .client_files
+            .lock()
+            .unwrap()
+            .insert(UNRELATED[i].to_owned(), other_file.clone());
+        let (code, body) = delete(format!("{path}/{unrelated}"), Value::Null).await;
+        assert_eq!(code, 200, "{body}");
+        settle(&worker).await;
+        assert!(!held(UNRELATED[i]));
+        assert!(!other_file.exists());
         let media = MEDIA[i];
         let failures = app
             .get(&format!(
@@ -861,9 +877,95 @@ async fn v3_clients_remove_block_and_replace_tracked_downloads() {
 }
 
 #[tokio::test]
+async fn v3_clients_change_category_before_completion_and_block() {
+    use hrrdarr::{api::MediaDomain, v3};
+    let app = v3_client(true).await;
+    let worker = app.worker().await;
+    app.grab_both(&worker).await;
+    app.state.completed.store(0, Ordering::SeqCst);
+    app.refresh(&worker, 0).await;
+    let (base, _server) = serve(v3::router(app.db.clone(), MediaDomain::Tv)).await;
+    let (_, queue) = request(&base, "GET", "/api/v3/queue/details", Value::Null).await;
+    let row = queue
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["downloadId"] == TV)
+        .unwrap();
+    assert_eq!(row["downloadClientHasPostImportCategory"], true);
+    let response = reqwest::Client::builder().no_proxy().build().unwrap()
+        .delete(format!("{base}/api/v3/queue/bulk?removeFromClient=false&changeCategory=true&blocklist=true&skipRedownload=true"))
+        .header("content-type", "application/json")
+        .body(json!({"ids":[row["id"]]}).to_string())
+        .send().await.unwrap();
+    assert_eq!(response.status(), 200);
+    settle(&worker).await;
+    assert!(
+        app.state
+            .items
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|i| i["hash"] == TV && i["category"] == "tv-done")
+    );
+    assert_eq!(app.get("/api/v1/blocklist?media_type=tv").await["total"], 1);
+}
+
+#[tokio::test]
+async fn v3_clients_ignore_without_removing_or_blocking() {
+    use hrrdarr::{api::MediaDomain, v3};
+    let app = v3_client(false).await;
+    let worker = app.worker().await;
+    app.grab_both(&worker).await;
+    app.state.completed.store(0, Ordering::SeqCst);
+    app.refresh(&worker, 1).await;
+    let (base, _server) = serve(v3::router(app.db.clone(), MediaDomain::Movies)).await;
+    let path = "/api/v3/queue/details";
+    let (_, queue) = request(&base, "GET", path, Value::Null).await;
+    let row = queue
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["downloadId"] == MOVIE)
+        .unwrap();
+    let response = reqwest::Client::builder()
+        .no_proxy()
+        .build()
+        .unwrap()
+        .delete(format!(
+            "{base}/api/v3/queue/{}?removeFromClient=false",
+            row["id"]
+        ))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    settle(&worker).await;
+    assert!(app.state.controls.lock().unwrap().is_empty());
+    let (_, queue) = request(&base, "GET", path, Value::Null).await;
+    assert!(
+        !queue
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["downloadId"] == MOVIE)
+    );
+    assert_eq!(
+        app.get("/api/v1/blocklist?media_type=movies").await["total"],
+        0
+    );
+}
+
+// The filesystem observer has two permits and refuses excess concurrent mappings.
+async fn v3_client(imported: bool) -> MixedClient {
+    let _guard = crate::IMPORT_LOCK.lock().await;
+    mixed_client(imported).await
+}
+
+#[tokio::test]
 async fn v3_clients_block_a_download_and_leave_it_in_the_client() {
     use hrrdarr::{api::MediaDomain, v3};
-    let app = mixed_client(false).await;
+    let app = v3_client(false).await;
     let worker = app.worker().await;
     app.grab_both(&worker).await;
     app.state.completed.store(0, Ordering::SeqCst);

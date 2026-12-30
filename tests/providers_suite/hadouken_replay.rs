@@ -234,7 +234,10 @@ impl Case {
         let other = entry(&queue, OTHER);
         assert!(other["receipt_id"].is_null());
         assert!(other["association"].is_null());
-        assert_eq!(other["client_actions"], json!([]));
+        assert_eq!(
+            other["client_actions"],
+            json!(["remove_keep", "remove_delete"])
+        );
         queue
     }
 

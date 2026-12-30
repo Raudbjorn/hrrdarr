@@ -1156,9 +1156,15 @@ impl<'a, 'b> Session<'a, 'b> {
         }
         Ok(row)
     }
-    fn imported(&self, row: &Value, domain: MediaDomain, category: &str) -> Result<bool> {
+    fn imported(
+        &self,
+        row: &Value,
+        domain: MediaDomain,
+        category: &str,
+        require_complete: bool,
+    ) -> Result<bool> {
         let item = self.item(row, domain)?;
-        if !item.completed {
+        if require_complete && !item.completed {
             return Err(QbitError::Rejected);
         }
         Ok(item.category == category)
@@ -1928,6 +1934,7 @@ pub enum Control {
         first: bool,
     },
     MarkImported,
+    ChangeCategory,
     ShareLimits {
         ratio: f64,
         seeding_minutes: i64,
@@ -2033,12 +2040,17 @@ pub async fn control(
                 ("api/v2/torrents/bottomPrio", "command/bottomPrio")
             }
         }
-        Control::MarkImported => {
+        Control::MarkImported | Control::ChangeCategory => {
             let category = configured
                 .imported_category
                 .as_ref()
                 .ok_or(QbitError::UnsupportedFeature)?;
-            if session.imported(&item, domain, category)? {
+            if session.imported(
+                &item,
+                domain,
+                category,
+                matches!(action, Control::MarkImported),
+            )? {
                 return Ok(());
             }
             // Category changes can move files under automatic torrent management; caller intent is explicit.
@@ -2128,8 +2140,13 @@ pub async fn control(
         .find(domain, &expected)
         .await?
         .ok_or(QbitError::NotFound)?;
-    if matches!(action, Control::MarkImported) {
-        if session.imported(&current, domain, destination)? {
+    if matches!(action, Control::MarkImported | Control::ChangeCategory) {
+        if session.imported(
+            &current,
+            domain,
+            destination,
+            matches!(action, Control::MarkImported),
+        )? {
             return Ok(());
         }
     } else if session.category(&current)? != original_category {
@@ -2222,6 +2239,7 @@ impl Session<'_, '_> {
                 observed_running(&state) || settling(&state)
             }
             Control::MarkImported => self.item(after, domain)?.completed,
+            Control::ChangeCategory => true, // find_in_category verified the destination.
             Control::ForceStart { enabled } => {
                 after.get("force_start").and_then(Value::as_bool) == Some(*enabled)
             }

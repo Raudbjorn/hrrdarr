@@ -1406,7 +1406,9 @@ pub async fn control(
         ),
         Control::Priority { first: true } => ("queue-move-top", json!({})),
         Control::Priority { first: false } => ("queue-move-bottom", json!({})),
-        Control::MarkImported if configured.imported_category.is_some() => {
+        Control::MarkImported | Control::ChangeCategory
+            if configured.imported_category.is_some() =>
+        {
             ("torrent-set", json!({}))
         }
         _ => return Err(QbitError::UnsupportedFeature),
@@ -1418,7 +1420,8 @@ pub async fn control(
     if matches!(action, Control::Priority { .. }) && session.queue == Some(false) {
         return Err(QbitError::UnsupportedFeature);
     }
-    let fields: &[_] = if matches!(action, Control::MarkImported) {
+    let change_category = matches!(action, Control::MarkImported | Control::ChangeCategory);
+    let fields: &[_] = if change_category {
         &ITEM_FIELDS
     } else {
         &LIST_FIELDS
@@ -1427,12 +1430,14 @@ pub async fn control(
         .await?
         .ok_or(QbitError::NotFound)?;
     let mut requested_labels = Vec::new();
-    if matches!(action, Control::MarkImported) {
+    if change_category {
         let imported = configured
             .imported_category
             .as_deref()
             .ok_or(QbitError::UnsupportedFeature)?;
-        if !item(&rpc, &before, domain, category)?.completed {
+        if !item(&rpc, &before, domain, category)?.completed
+            && matches!(action, Control::MarkImported)
+        {
             return Err(QbitError::Rejected);
         }
         if category == imported {
@@ -1490,7 +1495,7 @@ pub async fn control(
                     })
             })
         }
-        Control::MarkImported => {
+        Control::MarkImported | Control::ChangeCategory => {
             let (row, category) = after.as_ref().ok_or(QbitError::MutationUnknown)?;
             let mut observed = labels(row).map_err(|_| QbitError::MutationUnknown)?;
             observed.sort_unstable();

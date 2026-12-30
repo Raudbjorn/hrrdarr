@@ -1,10 +1,12 @@
 //! Queue actions require a matching client listing. Receipt actions also require ownership.
 use super::{failures::GivenUp, *};
+mod choices;
 pub(crate) mod external;
 use crate::providers::{
     RefreshClient,
     qbittorrent::{Control, DownloadDiagnostic, DownloadItem, DownloadStatus, QbitError},
 };
+pub(crate) use choices::{QueueChoice, queue_choice};
 pub(super) use external::{project_external, remove_external};
 
 #[derive(Clone, Copy, PartialEq, Eq, Deserialize, Serialize, ts_rs::TS)]
@@ -280,7 +282,8 @@ async fn authorized(
 async fn unused(c: &Connection, o: &Owner, id: &str, seen: &str, current: &str) -> Result<bool> {
     Ok(c.query(
         "SELECT 1 FROM commands s WHERE s.id=?1 AND s.provider_id=?2 AND s.media_type=?3 AND s.provider_revision=?4
-         AND s.status='succeeded' AND NOT EXISTS(SELECT 1 FROM client_controls k LEFT JOIN commands u ON u.id=k.command_id
+         AND s.status='succeeded' AND NOT EXISTS(SELECT 1 FROM queue_choices WHERE candidate_id=?5 AND status IN ('pending','running'))
+         AND NOT EXISTS(SELECT 1 FROM client_controls k LEFT JOIN commands u ON u.id=k.command_id
           WHERE k.candidate_id=?5 AND (k.status IN ('pending','running') OR k.automatic=0 AND (k.command_id=?1
            OR k.command_id=?6 OR (?1!=?6 AND (u.created_at IS NULL OR u.created_at>=s.created_at)))))",
         params![seen, o.provider.clone(), domain(o.media), o.revision, id, current],
@@ -418,6 +421,17 @@ async fn tracked(
         .await?
         .filter(|o| o.media == media)
         .ok_or(Error(StatusCode::CONFLICT, "download_not_tracked"))?;
+    if c.query(
+        "SELECT 1 FROM queue_choices WHERE candidate_id=? AND status IN ('pending','running')",
+        [receipt],
+    )
+    .await?
+    .next()
+    .await?
+    .is_some()
+    {
+        return Err(conflict());
+    }
     let (command, item) = listed(c, &o).await?.ok_or_else(conflict)?;
     Ok((o, command, item))
 }
@@ -445,15 +459,21 @@ async fn listed(c: &Connection, o: &Owner) -> Result<Option<(String, DownloadIte
     })
 }
 
+enum Source {
+    Receipt,
+    External,
+    Choice,
+}
+
 pub(super) struct Claim {
-    external: bool,
+    source: Source,
     id: i64,
     owner: Option<Owner>,
     action: ClientControlAction,
 }
 
 pub(super) async fn claim(c: &Connection) -> Result<Option<Claim>> {
-    let Some(row)=c.query("SELECT id,candidate_id,action,command_id FROM client_controls WHERE status='pending' ORDER BY id LIMIT 1",()).await?.next().await? else {return external::claim(c).await};
+    let Some(row)=c.query("SELECT id,candidate_id,action,command_id FROM client_controls WHERE status='pending' ORDER BY id LIMIT 1",()).await?.next().await? else {if let Some(job) = external::claim(c).await? { return Ok(Some(job)); } return choices::claim(c).await};
     let id = row.get::<i64>(0)?;
     let action = ClientControlAction::parse(&row.get::<String>(2)?)?;
     let mut current = owner(c, &row.get::<String>(1)?).await?;
@@ -486,7 +506,7 @@ pub(super) async fn claim(c: &Connection) -> Result<Option<Claim>> {
         return Err(conflict());
     }
     Ok(Some(Claim {
-        external: false,
+        source: Source::Receipt,
         id,
         owner: current,
         action,
@@ -501,7 +521,13 @@ pub(super) async fn run(db: &Database, client: &RefreshClient, job: Claim) -> Re
                 o.revision,
                 o.media,
                 &o.hash,
-                job.action.control(),
+                if matches!(job.source, Source::Choice)
+                    && job.action == ClientControlAction::MarkImported
+                {
+                    Control::ChangeCategory
+                } else {
+                    job.action.control()
+                },
             )
             .await
         {
@@ -517,9 +543,12 @@ pub(super) async fn run(db: &Database, client: &RefreshClient, job: Claim) -> Re
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .await?;
     let result = async {
+        if matches!(job.source, Source::Choice) {
+            return choices::complete(&tx, job.id, status).await;
+        }
         if tx
             .execute(
-                if job.external {
+                if matches!(job.source, Source::External) {
                     "UPDATE queue_removals SET status=? WHERE id=? AND status='running'"
                 } else {
                     "UPDATE client_controls SET status=? WHERE id=? AND status='running'"
@@ -531,7 +560,7 @@ pub(super) async fn run(db: &Database, client: &RefreshClient, job: Claim) -> Re
         {
             return Err(conflict());
         }
-        if !job.external && status == "confirmed" {
+        if !matches!(job.source, Source::External) && status == "confirmed" {
             given_up(&tx, job.id).await?;
         }
         Ok(())
@@ -568,6 +597,23 @@ pub(super) async fn settle_removals(
 ) -> Result<()> {
     if !listing.complete {
         return Ok(());
+    }
+    // A new job with the same hash after an absence is not the job we ignored.
+    let mut choices = c.query(
+        "SELECT id,hash FROM queue_choices WHERE provider_id=? AND media_type=? AND status NOT IN ('pending','running')",
+        params![scope.provider_id.to_string(),domain(scope.media_type)],
+    ).await?;
+    let mut expired = Vec::new();
+    while let Some(row) = choices.next().await? {
+        let hash: String = row.get(1)?;
+        if !listing.items.iter().any(|item| item.hash == hash) {
+            expired.push(row.get::<i64>(0)?);
+        }
+    }
+    drop(choices);
+    for id in expired {
+        c.execute("DELETE FROM queue_choices WHERE id=?", [id])
+            .await?;
     }
     let mut rows = c
         .query(
@@ -607,6 +653,11 @@ pub(super) async fn settle_removals(
 pub(super) async fn recover(c: &Connection) -> Result<()> {
     c.execute(
         "UPDATE queue_removals SET status='unknown' WHERE status='running'",
+        (),
+    )
+    .await?;
+    c.execute(
+        "UPDATE queue_choices SET status='unknown' WHERE status='running'",
         (),
     )
     .await?;
