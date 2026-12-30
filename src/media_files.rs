@@ -321,7 +321,7 @@ pub(crate) async fn fetch(
         "NULL"
     };
     let sql = format!(
-        "SELECT f.id,f.{owner},f.path,p.path,{edition},m.quality_id,m.revision_json,m.languages_json,m.size,m.date_added,m.season_number,m.original_file_path,m.release_group,m.indexer_flags,m.release_type,m.media_info_json,s.quality_profile_id FROM {table} f JOIN {root} p ON p.id=f.{owner} LEFT JOIN library_settings s ON s.{owner}=f.{owner} LEFT JOIN file_metadata m ON m.{target}=f.id AND m.media_type=? WHERE {filter} AND {active} ORDER BY f.id LIMIT ? OFFSET ?",
+        "SELECT f.id,f.{owner},f.path,p.path,{edition},m.quality_id,m.revision_json,m.languages_json,m.size,m.date_added,m.season_number,m.original_file_path,m.release_group,m.indexer_flags,m.release_type,m.media_info_json,m.original_release_title,s.quality_profile_id FROM {table} f JOIN {root} p ON p.id=f.{owner} LEFT JOIN library_settings s ON s.{owner}=f.{owner} LEFT JOIN file_metadata m ON m.{target}=f.id AND m.media_type=? WHERE {filter} AND {active} ORDER BY f.id LIMIT ? OFFSET ?",
         owner = d.owner,
         table = d.table,
         root = d.root,
@@ -346,7 +346,7 @@ pub(crate) async fn fetch(
         let revision = parse_stored(row.get::<Option<String>>(6)?)?;
         let languages = parse_stored(row.get::<Option<String>>(7)?)?;
         // A shared file has one owner profile. Use the same grouped ranks as Wanted.
-        let quality_cutoff_not_met = match (row.get::<Option<i64>>(16)?, quality) {
+        let quality_cutoff_not_met = match (row.get::<Option<i64>>(17)?, quality) {
             (Some(profile_id), Some(id)) => {
                 if let std::collections::btree_map::Entry::Vacant(entry) =
                     thresholds.entry(profile_id)
@@ -378,7 +378,7 @@ pub(crate) async fn fetch(
             date_added: row.get(9)?,
             release_group: row.get(12)?,
             indexer_flags: row.get(13)?,
-            scene_name: (),
+            scene_name: row.get(16)?,
             media_info: media_info::public(row.get::<Option<String>>(15)?).map_err(|_| {
                 Error(
                     StatusCode::INTERNAL_SERVER_ERROR,
@@ -637,6 +637,9 @@ fn validate_patch(d: Domain, patch: &JsonValue) -> Result<Vec<(&'static str, Val
             "release_type" if d.name == "tv" => {
                 out.push(("release_type", number(value, 3).map_err(bad)?))
             }
+            "original_release_title" => {
+                out.push(("original_release_title", string(value, 4096).map_err(bad)?))
+            }
             "scene_name" => {
                 return Err(Error(
                     StatusCode::BAD_REQUEST,
@@ -759,7 +762,7 @@ pub struct FileCore {
     pub date_added: Option<String>,
     pub release_group: Option<String>,
     pub indexer_flags: Option<i64>,
-    pub scene_name: (),
+    pub scene_name: Option<String>,
     pub media_info: Option<media_info::MediaInfo>,
     pub custom_formats: Option<Vec<i64>>,
     pub custom_format_score: Option<i64>,
