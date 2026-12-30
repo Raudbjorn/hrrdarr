@@ -63,10 +63,11 @@ verification evidence and boundaries.
   logs, signed local update checks and rollback, backup/restore, movie discovery,
   collections and credits, library statistics, and the full Svelte 5 UI
   ([docs/frontend-routes.md](docs/frontend-routes.md)).
-- Mounted Sonarr V3 (`/sonarr/api/v3`, 226 operations) and Radarr V3 (`/radarr/api/v3`,
-  228 operations) compatibility adapters (`src/compat_v3/`) with separate per-application
-  API keys, discovery, ping and calendar feeds, contract-tested against both pinned
-  OpenAPI inventories.
+- Mounted Sonarr V3 (`/sonarr/api/v3`, 226 pinned OpenAPI operations plus id-less
+  `PUT /api/v3/series` = 227 mounted) and Radarr V3 (`/radarr/api/v3`, 228 pinned OpenAPI
+  operations plus id-less `PUT /api/v3/movie` = 229 mounted) compatibility adapters
+  (`src/compat_v3/`) with separate per-application API keys, discovery, ping and calendar
+  feeds, contract-tested against both pinned OpenAPI inventories.
 
 ## Install
 
@@ -300,9 +301,10 @@ CI checks whitespace against the PR merge's first parent, the previous `main` ti
 or the last commit's parent on manual dispatch. If a push's previous tip is unavailable
 (for example, after a force push) or a manual run has no parent, CI checks the entire tree.
 
-All three should be required before merge. Configuring branch protection and enabling
-GitHub Actions are separate repository-administration steps (GitHub Actions is currently
-disabled in repository settings; local verification runs the identical commands via
+All three should be required before merge. Configuring branch protection is a separate
+repository-administration step; GitHub Actions is enabled on `Raudbjorn/hrrdarr` and runs
+[`.github/workflows/ci.yml`](.github/workflows/ci.yml) on pushes to `main` and pull requests
+(local verification runs the full clean-archive suite via
 [tests/verify_release.py](tests/verify_release.py)).
 
 Not run in CI: the `#[ignore]`d Rust tests (two real case-insensitive filesystem rename tests
@@ -333,8 +335,10 @@ pull requests; do not assume any of them is mergeable.
 Verified in automated suites against synthetic fixtures, loopback/mock HTTP servers,
 temporary libSQL databases and local Chromium browser journeys: native TV and movie
 workflows, all concrete indexers/download clients/import lists/notifications/metadata
-consumers, and the mounted `/sonarr/api/v3` (226 operations) and `/radarr/api/v3` (228
-operations) compatibility adapters against the pinned December OpenAPI inventories.
+consumers, and the mounted `/sonarr/api/v3` (226 pinned OpenAPI operations + id-less
+`PUT /api/v3/series` = 227 mounted) and `/radarr/api/v3` (228 pinned OpenAPI operations +
+id-less `PUT /api/v3/movie` = 229 mounted) compatibility adapters against the pinned
+December OpenAPI inventories.
 
 Not claimed / known scope boundaries:
 
@@ -347,8 +351,8 @@ Not claimed / known scope boundaries:
   only (no macOS runtime test); optional case-insensitive rename tests require Linux 6.13+
   casefold tmpfs.
 - **Operations & durability:** no power-loss filesystem durability guarantee and no
-  multi-node / HA concurrent-writer support; GitHub Actions is currently disabled in
-  repository settings (see [Continuous integration](#continuous-integration)).
+  multi-node / HA concurrent-writer support (see
+  [Continuous integration](#continuous-integration) for CI coverage).
 - **Clean-room provenance:** upstream projects are requirements references only; no
   upstream code, assets or schema documents are copied or translated.
 
