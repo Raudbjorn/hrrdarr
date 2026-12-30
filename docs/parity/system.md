@@ -316,6 +316,8 @@ The [client fixture](../../frontend/tests/installed-clients.mjs) checks the adve
 
 ## December client contract crosswalk
 
+Import exclusions (api.094 and api.097) return complete lists and page newest IDs first. POST returns 201, PUT returns 202, and movie bulk POST returns the saved movies (#725, `exclusions_are_typed_atomic_and_replayable`).
+
 Each entry is an independent wire obligation. The native ID links to the functional work above; native evidence alone cannot verify these routes. Operation keys below are relative to `/sonarr/api/v3/` (TV) or `/radarr/api/v3/` (Movie). Controller paths are relative to S `src/Sonarr.Api.V3/` or R `src/Radarr.Api.V3/`. Reference: the pinned `openapi.json` in each directory, HTTP method keys only. Controllers include shared bases and calendar feed handlers; neither creates an extra V3 method by declaration alone. Calendar feeds, base API and ping are additional contracts outside those counts.
 
 The table below doubles as the offline method/path manifest for [the inventory test](../../tests/v3_contract/main.rs). Set `SONARR_V3_OPENAPI` and `RADARR_V3_OPENAPI` to the pinned OpenAPI files to check exact set equality. The [route tests](../../tests/v3_contract/system.rs) compare both advertised V3 method and path sets to that same manifest. A matching inventory does not verify HTTP behavior. Router owner: [src/compat_v3](../../src/compat_v3/mod.rs); both domain suites must pass `cargo test --locked --test v3_contract` with their own keys and positive and negative cases. No native UI owner for these client endpoints. Source controls: S 66 controller files, 155 paths, 226 methods; R 68 files, 156 paths, 228 methods.

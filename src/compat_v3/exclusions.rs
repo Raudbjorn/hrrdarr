@@ -94,7 +94,7 @@ async fn one(State(app): State<Application>, Path(id): Path<String>, raw: RawQue
     }
     Ok(Json(resource(row)?))
 }
-#[derive(Default, serde::Deserialize)]
+#[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Page {
     page: Option<u32>,
@@ -104,28 +104,34 @@ struct Page {
 }
 async fn list(State(app): State<Application>, raw: RawQuery) -> Result {
     reject(raw)?;
-    read(app, None).await
+    let c = app.db.connect().await?;
+    let rows = c
+        .query(
+            "SELECT id,media_type,external_id,title,year,created_at FROM import_list_exclusions
+             WHERE media_type=? ORDER BY lower(title),id",
+            [app.media()],
+        )
+        .await?;
+    Ok(Json(records(rows).await?))
+}
+async fn records(mut rows: libsql::Rows) -> Result<Value> {
+    let mut items = Vec::new();
+    while let Some(row) = rows.next().await? {
+        items.push(resource(native::from_row(&row).map_err(Failure::native)?)?);
+    }
+    Ok(Value::Array(items))
 }
 async fn paged(
     State(app): State<Application>,
     q: std::result::Result<axum::extract::Query<Page>, axum::extract::rejection::QueryRejection>,
 ) -> Result {
-    read(app, Some(q.map_err(Failure::query)?.0)).await
-}
-async fn read(app: Application, q: Option<Page>) -> Result {
-    let array = q.is_none();
-    let q = q.unwrap_or_default();
+    let q = q.map_err(Failure::query)?.0;
     let page = q.page.unwrap_or(1);
-    let limit = q
-        .page_size
-        .unwrap_or(if array { native::MAX_PAGE } else { 10 });
+    let limit = q.page_size.unwrap_or(10);
     if page == 0 || !(1..=native::MAX_PAGE).contains(&limit) {
         return Err(bad());
     }
-    let key = q
-        .sort_key
-        .as_deref()
-        .unwrap_or(if app.is_tv() { "title" } else { "movieTitle" });
+    let key = q.sort_key.as_deref().unwrap_or("id");
     let column = match (app.is_tv(), key) {
         (_, "id") => "id",
         (true, "title") | (false, "movieTitle") => "lower(title)",
@@ -133,7 +139,7 @@ async fn read(app: Application, q: Option<Page>) -> Result {
         (false, "movieYear") => "year",
         _ => return Err(bad()),
     };
-    let direction = q.sort_direction.as_deref().unwrap_or("ascending");
+    let direction = q.sort_direction.as_deref().unwrap_or("descending");
     let order = match direction {
         "ascending" => "ASC",
         "descending" => "DESC",
@@ -151,21 +157,25 @@ async fn read(app: Application, q: Option<Page>) -> Result {
         .await?
         .ok_or_else(bad)?
         .get(0)?;
-    if array && total > i64::from(limit) {
-        return Err(Failure::new(StatusCode::PAYLOAD_TOO_LARGE));
-    }
-    let mut rows=tx.query(&format!("SELECT id,media_type,external_id,title,year,created_at FROM import_list_exclusions WHERE media_type=? ORDER BY {column} {order},id LIMIT ? OFFSET ?"),libsql::params![app.media(),i64::from(limit),i64::from(page-1)*i64::from(limit)]).await?;
-    let mut items = vec![];
-    while let Some(row) = rows.next().await? {
-        items.push(resource(native::from_row(&row).map_err(Failure::native)?)?);
-    }
-    drop(rows);
+    let rows = tx
+        .query(
+            &format!(
+                "SELECT id,media_type,external_id,title,year,created_at FROM import_list_exclusions
+                 WHERE media_type=? ORDER BY {column} {order},id LIMIT ? OFFSET ?"
+            ),
+            libsql::params![
+                app.media(),
+                i64::from(limit),
+                i64::from(page - 1) * i64::from(limit)
+            ],
+        )
+        .await?;
+    let items = records(rows).await?;
     tx.commit().await?;
-    Ok(Json(if array {
-        Value::Array(items)
-    } else {
-        json!({"page":page,"pageSize":limit,"sortKey":key,"sortDirection":direction,"totalRecords":total,"records":items})
-    }))
+    Ok(Json(json!({
+        "page":page,"pageSize":limit,"sortKey":key,"sortDirection":direction,
+        "totalRecords":total,"records":items
+    })))
 }
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -213,7 +223,7 @@ async fn save(
     path: Option<Path<String>>,
     raw: RawQuery,
     input: Body<Input>,
-) -> Result {
+) -> Result<(StatusCode, Json<Value>)> {
     reject(raw)?;
     let id = path.map(|Path(s)| positive(&s)).transpose()?;
     let input = body(input)?.native(&app, id)?;
@@ -222,22 +232,29 @@ async fn save(
         .map_err(Failure::native)?
         .pop()
         .ok_or_else(missing)?;
-    Ok(Json(resource(row)?))
+    let status = if id.is_some() {
+        StatusCode::ACCEPTED
+    } else {
+        StatusCode::CREATED
+    };
+    Ok((status, Json(resource(row)?)))
 }
 async fn add_many(
     State(app): State<Application>,
     raw: RawQuery,
     input: Body<Vec<Input>>,
-) -> Result<StatusCode> {
+) -> Result {
     reject(raw)?;
     let inputs = body(input)?
         .into_iter()
         .map(|v| v.native(&app, None))
         .collect::<Result<Vec<_>>>()?;
-    native::save_scoped(&app.db, app.domain, None, inputs, i32::MAX.into())
+    let saved = native::save_scoped(&app.db, app.domain, None, inputs, i32::MAX.into())
         .await
         .map_err(Failure::native)?;
-    Ok(StatusCode::OK)
+    Ok(Json(Value::Array(
+        saved.into_iter().map(resource).collect::<Result<_>>()?,
+    )))
 }
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
