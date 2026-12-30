@@ -49,7 +49,7 @@ These optional process settings are read once. They never grant installation aut
 | Input | Behavior |
 | --- | --- |
 | `HRRDARR_PACKAGE_MESSAGE` | Public maintainer text of up to 2,048 bytes. Blank clears the message. Exact leading `Warn:` and `Error:` set the severity and are stripped. Other text gives a notice. Never place secrets here. |
-| `HRRDARR_BUILD_TIMESTAMP` | UTC Unix seconds for the installed build, with compile-time `SOURCE_DATE_EPOCH` as fallback. Warn only when a verified newer local release exists and the build is strictly older than 14 days. Unknown age cannot establish this warning. |
+| `HRRDARR_BUILD_TIMESTAMP` | Optional runtime override in non-negative UTC Unix seconds. Cargo embeds the build time by default, including builds via `install.py` and CI. For reproducible builds, set `SOURCE_DATE_EPOCH` to non-negative Unix seconds before building; invalid values fail the build. Restarting the service does not reset the age. Warn only when a verified newer local release exists and the build is strictly older than 14 days. |
 | `HRRDARR_UPDATE_AUTOMATIC` | `true` enables readiness probes outside Docker. Check macOS App Translocation first on macOS, then the executable directory and its `web` child by creating and removing a private probe. Default `false`. |
 | `HRRDARR_RELEASE_BRANCH` | Optional movie packaging branch. Values outside master, develop and nightly warn, ignoring case. Independent of the native stable or preview release channel. |
 | `HRRDARR_HEALTH_URL` | Operator-controlled HTTP(S) ping endpoint with a trusted HTTP Date header. An absolute offset of at least 24 hours errors. An unreadable reference is unevaluated. No endpoint means no network request. |
