@@ -104,32 +104,38 @@ pub(crate) async fn evaluate_with_pending(
     if tv {
         let ReleaseIdentifiers::Tv {
             tvdb_id,
-            tvmaze_id,
-            tvrage_id,
+            tvmaze_id: _,
+            tvrage_id: _,
             tmdb_id,
             imdb_id,
         } = &release.facts.identifiers
         else {
             unreachable!()
         };
-        if tvmaze_id.is_some() || tvrage_id.is_some() || tmdb_id.is_some() {
-            return Ok(ReleaseDecision::reject("tv_identity_unsupported"));
-        }
         let mut scanned = 0;
-        let mut rows=c.query("SELECT s.id,s.title,s.tvdb_id,s.monitored,l.quality_profile_id,l.series_type,l.use_scene_numbering,s.original_language FROM series s LEFT JOIN library_settings l ON l.series_id=s.id WHERE (?1 IS NULL OR s.imdb_id=?1) ORDER BY s.id LIMIT 10001",[imdb_id.as_deref()]).await?;
+        let mut rows=c.query("SELECT s.id,s.title,s.tvdb_id,s.monitored,l.quality_profile_id,l.series_type,l.use_scene_numbering,s.original_language,s.tmdb_id FROM series s LEFT JOIN library_settings l ON l.series_id=s.id WHERE (?1 IS NULL OR s.imdb_id=?1) ORDER BY s.id LIMIT 10001",[imdb_id.as_deref()]).await?;
         while let Some(r) = rows.next().await? {
             scanned += 1;
             if scanned > 10000 {
                 return Err(SearchError("library_match_limit"));
             }
             let id = r.get::<i64>(0)?;
-            if !id_agrees(r.get(2)?, *tvdb_id) {
-                continue;
-            }
-            if tvdb_id.is_none()
-                && parser::normalize(&r.get::<String>(1)?) != parser::normalize(&parsed.title)
-            {
-                continue;
+            // TVDB is the primary identity; extra TVmaze/TVRage/TMDB ids on the item never
+            // block it. Without a TVDB id, a stored TMDB id matches on its own, and the
+            // title remains a matching path, as in the reference. TVmaze and TVRage ids are
+            // not stored, so those items match by title.
+            if tvdb_id.is_some() {
+                if !id_agrees(r.get(2)?, *tvdb_id) {
+                    continue;
+                }
+            } else {
+                let series_tmdb: Option<i64> = r.get(8)?;
+                let tmdb_agrees = tmdb_id.is_some_and(|tmdb| series_tmdb == Some(i64::from(tmdb)));
+                if !tmdb_agrees
+                    && parser::normalize(&r.get::<String>(1)?) != parser::normalize(&parsed.title)
+                {
+                    continue;
+                }
             }
             let scene = r.get::<Option<i64>>(6)? == Some(1);
             let Some(series_type) = r.get::<Option<String>>(5)? else {
