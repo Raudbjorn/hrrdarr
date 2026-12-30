@@ -20,6 +20,15 @@ enum DateStyle {
 
 #[derive(Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "snake_case")]
+enum WeekColumnHeader {
+    Short,
+    Long,
+    ShortDate,
+    Date,
+}
+
+#[derive(Serialize, Deserialize, ts_rs::TS)]
+#[serde(rename_all = "snake_case")]
 enum TimeStyle {
     Locale,
     Twelve,
@@ -54,6 +63,15 @@ pub(super) struct LibraryDisplay {
     locale: String,
     time_zone: String,
     date_style: DateStyle,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    first_day_of_week: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    week_column_header: Option<WeekColumnHeader>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    show_relative_dates: Option<bool>,
     time_style: TimeStyle,
     theme: Theme,
     columns: Vec<LibraryColumn>,
@@ -105,7 +123,8 @@ impl LibraryDisplay {
         {
             return Err(bad("Invalid movie information language"));
         }
-        if (domain == Domain::Tv && self.release_types.is_some())
+        if self.first_day_of_week.is_some_and(|day| day > 6)
+            || (domain == Domain::Tv && self.release_types.is_some())
             || (domain == Domain::Movies
                 && (self.specials.is_some()
                     || self.premieres_only.is_some()

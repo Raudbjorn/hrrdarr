@@ -426,6 +426,23 @@ test("episode numbering markers, explicit finales and library destinations stay 
   assert.deepEqual([tv.libraryId,tv.targetId,film.libraryId],[42,7,7]);
 });
 
+test('Monday weeks align date columns, queries and keyboard focus across a year', () => {
+  const sunday = '2027-01-03';
+  assert.deepEqual(rangeFor('week', sunday, 1), {first:'2026-12-28', end:'2027-01-04'});
+  assert.deepEqual(rangeFor('month', sunday, 1), {first:'2026-12-28', end:'2027-02-01'});
+  assert.equal(moveDate(sunday, 'Home', 1), '2026-12-28');
+  assert.equal(moveDate(sunday, 'End', 1), sunday);
+  assert.equal(focusInRange('week', sunday, '2027-01-04', 1), sunday);
+  const clock = calendarClock({locale:'en-US', time_zone:'America/New_York', date_style:'short',
+    time_style:'twelve', first_day_of_week:1, week_column_header:'short_date', show_relative_dates:true});
+  assert.equal(clock.weekdays[0], 'Monday');
+  assert.equal(clock.header('2026-12-28'), 'Mon, Dec 28');
+  const now = Date.parse('2027-01-04T02:00:00Z');
+  assert.equal(episodeAirDate(null, sunday, clock, now).label, 'today');
+  assert.equal(episodeAirDate(null, '2027-01-04', clock, now).label, 'tomorrow');
+  assert.equal(episodeAirDate(null, '2027-01-01', clock, now).label, '1/1/27');
+});
+
 test('a selected zone uses both DST offsets while movie dates stay literal', () => {
   const clock=calendarClock({locale:'en-US',time_zone:'America/New_York',date_style:'short',time_style:'twelve'});
   assert.equal(clock.midnight('2026-11-01'),'2026-11-01T00:00:00-04:00');

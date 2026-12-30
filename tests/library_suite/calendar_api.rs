@@ -681,8 +681,8 @@ async fn ical_feeds_are_valid_stable_and_fail_closed() {
               (2,1,1,2,'Second','{tomorrow} 02:00:00',NULL,1),
               (3,2,2026,1,'Monday','{tomorrow}T03:00:00Z',NULL,NULL),
               (4,1,1,4,'Far future','{} 01:00:00',NULL,NULL);
-             INSERT INTO movie_metadata(id,title,year,in_cinemas,digital_release,physical_release,status,studio) VALUES
-              (1,'Harbor',2026,'{tomorrow} 00:00:00','{tomorrow} 00:00:00','{} 00:00:00','announced','Studio; One');
+             INSERT INTO movie_metadata(id,title,year,in_cinemas,digital_release,physical_release,status,studio,overview) VALUES
+              (1,'Harbor',2026,'{tomorrow} 00:00:00','{tomorrow} 00:00:00','{} 00:00:00','announced','Studio; One','At sea, again; home.');
              INSERT INTO movies(id,metadata_id,path) VALUES (1,1,'/owned/m/1');",
             overview.replace('\'', "''"),
             ymd(400),
@@ -782,6 +782,12 @@ async fn ical_feeds_are_valid_stable_and_fail_closed() {
             "movie-1-physical@hrrdarr"
         ]
     );
+    for event in &movie_events {
+        assert_eq!(
+            property(event, "DESCRIPTION"),
+            Some("At sea\\, again\\; home.")
+        );
+    }
     let next_day = ymd(2).replace('-', "");
     for event in &movie_events[..2] {
         assert!(event.contains(&format!("DTSTART;VALUE=DATE:{compact}")));

@@ -633,6 +633,12 @@ async fn provider_scope_tags_are_in_use_until_unassigned_in_both_domains() {
         let (status, error) = request(&base, "DELETE", &tag_path, Value::Null).await;
         assert_eq!(status, 409, "{error}");
         assert_eq!(error["error"]["code"], "tag_in_use");
+        let owners_path = format!("{tag_path}/owners");
+        let (_, owners) = request(&base, "GET", &owners_path, Value::Null).await;
+        assert_eq!(
+            owners["names"][format!("provider:{provider}")],
+            "Scoped indexer"
+        );
         c.execute("DELETE FROM provider_scope_tags WHERE tag_id=?", [id])
             .await
             .unwrap();
@@ -656,7 +662,7 @@ async fn provider_scope_tags_are_in_use_until_unassigned_in_both_domains() {
             request(&base, "DELETE", &tag_path, Value::Null).await.0,
             409
         );
-        c.execute("INSERT INTO notifications(id,name,implementation,enabled,settings_json,created_at,updated_at) VALUES(?1,?1,'webhook',0,'{}',1,1)",[notification.as_str()]).await.unwrap();
+        c.execute("INSERT INTO notifications(id,name,implementation,enabled,settings_json,created_at,updated_at) VALUES(?1,?2,'webhook',0,'{}',1,1)",libsql::params![notification.as_str(),format!("Alerts {media}")]).await.unwrap();
         c.execute(
             "INSERT INTO notification_scopes(notification_id,media_type) VALUES(?,?)",
             libsql::params![notification.as_str(), media],
@@ -672,6 +678,17 @@ async fn provider_scope_tags_are_in_use_until_unassigned_in_both_domains() {
         let (_, linked) = request(&base, "GET", &detail_path, Value::Null).await;
         assert_eq!(linked["notification_ids"], json!([notification]));
         assert_eq!(linked["import_list_ids"], json!([list]));
+        let (_, owners) = request(&base, "GET", &owners_path, Value::Null).await;
+        assert_eq!(owners["names"][format!("list:{list}")], "List");
+        assert_eq!(
+            owners["names"][format!("notification:{notification}")],
+            format!("Alerts {media}")
+        );
+        assert!(
+            owners["names"]
+                .get(format!("provider:{provider}"))
+                .is_none()
+        );
         c.execute("DELETE FROM import_list_tags WHERE tag_id=?", [id])
             .await
             .unwrap();
@@ -747,6 +764,16 @@ async fn download_client_tag_details_stay_readable_at_127_and_128_and_recover_fr
         let (status, d127) = request(&base, "GET", &detail_path, Value::Null).await;
         assert_eq!(status, 200, "{media}: {d127}");
         assert_eq!(d127["download_client_ids"].as_array().unwrap().len(), 127);
+        let owners_path = format!("{path}/{tag_id}/owners");
+        let (_, owners) = request(&base, "GET", &owners_path, Value::Null).await;
+        let disabled = format!("{media}-1");
+        assert!(
+            owners["names"]
+                .as_object()
+                .unwrap()
+                .values()
+                .any(|name| name == disabled.as_str())
+        );
 
         let scope = json!({"category": "cat", "recent_priority": "normal", "older_priority": "normal", "tags": [tag_id]});
         let create_128 = json!({

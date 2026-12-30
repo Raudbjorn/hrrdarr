@@ -2,7 +2,7 @@
 // normalization, status labels and keyboard movement. No DOM or network access; callers render
 // every string as text. Local dates are `YYYY-MM-DD` strings computed with UTC arithmetic so
 // DST transitions never skip or repeat a day; only TV instants are converted to local time.
-import { formatInstant } from './instant.ts';
+import { formatInstant, relativeDays } from './instant.ts';
 import type {
 	LibraryDisplay,
 	MediaDomain,
@@ -197,14 +197,15 @@ function nextMonth(first: LocalDate): LocalDate {
 export function weekday(date: LocalDate): number {
 	return new Date(utcMs(date)).getUTCDay();
 }
-export function startOfWeek(date: LocalDate): LocalDate {
-	return addDays(date, -((weekday(date) - WEEK_START + 7) % 7));
+export function startOfWeek(date: LocalDate, firstDay = WEEK_START): LocalDate {
+	return addDays(date, -((weekday(date) - firstDay + 7) % 7));
 }
 export function startOfMonth(date: LocalDate): LocalDate {
 	return `${date.slice(0, 8)}01`;
 }
 /** Reuse one set of formatters across all entries on the page. */
-export function calendarClock(display: Pick<LibraryDisplay, 'locale' | 'time_zone' | 'date_style' | 'time_style'>) {
+export function calendarClock(display: Pick<LibraryDisplay, 'locale' | 'time_zone' | 'date_style' | 'time_style'
+	| 'first_day_of_week' | 'week_column_header' | 'show_relative_dates'>) {
 	const requested = display.time_zone === "local" ? undefined : display.time_zone;
 	let timeZone = requested;
 	// A newer editor may have a newer time-zone database. Keep the original setting editable.
@@ -225,6 +226,14 @@ export function calendarClock(display: Pick<LibraryDisplay, 'locale' | 'time_zon
 	});
 	const month = new Intl.DateTimeFormat(display.locale, {timeZone:"UTC", month:"long", year:"numeric"});
 	const weekday = new Intl.DateTimeFormat(display.locale, {timeZone:"UTC", weekday:"long"});
+	const relative = display.show_relative_dates ? relativeDays(display.locale, timeZone) : undefined;
+	const firstDay = display.first_day_of_week ?? WEEK_START;
+	const style = display.week_column_header;
+	const header = new Intl.DateTimeFormat(display.locale, {
+		timeZone: "UTC", calendar: "gregory",
+		weekday: style === "date" ? undefined : style === "long" ? "long" : "short",
+		...(style === "date" || style === "short_date" ? { month: "short", day: "numeric" } : {}),
+	});
 	const civil = (at: Date) => {
 		const parts = Object.fromEntries(day.formatToParts(at).map(p => [p.type, p.value]));
 		return parts.year.padStart(4, "0") + "-" + parts.month + "-" + parts.day;
@@ -233,9 +242,11 @@ export function calendarClock(display: Pick<LibraryDisplay, 'locale' | 'time_zon
 		civil,
 		fallback: timeZone !== requested,
 		time: (at: Date) => time.format(at),
-		label: (d: LocalDate) => date.format(utcMs(d)),
+		label: (d: LocalDate, now?: number) => relative?.(d, now) ?? date.format(utcMs(d)),
+		firstDay,
+		header: (d: LocalDate) => header.format(utcMs(d)),
 		month: (d: LocalDate) => month.format(utcMs(d)),
-		weekdays: WEEKDAYS.map((_, i) => weekday.format(Date.UTC(2023, 0, 1 + i))),
+		weekdays: WEEKDAYS.map((_, i) => weekday.format(Date.UTC(2023, 0, 1 + firstDay + i))),
 		midnight(d: LocalDate) {
 			if (!timeZone) return localMidnight(d);
 			// Find the first instant on the requested civil day, including midnight gaps.
@@ -261,13 +272,13 @@ export function episodeAirDate(utc: string | null, date: string | null, clock?: 
 		? new Date(utc.replace(" ", "T") + (/(Z|[+-]\d{2}:?\d{2})$/i.test(utc) ? "" : "Z"))
 		: null;
 	if (instant && Number.isFinite(instant.getTime())) {
-		const label = clock ? clock.label(clock.civil(instant)) + " " + clock.time(instant) : formatInstant(instant);
+		const label = clock ? clock.label(clock.civil(instant), now) + " " + clock.time(instant) : formatInstant(instant);
 		return { label, future: instant.getTime() > now };
 	}
 	const day = date || utc;
 	if (!day || !parseLocalDate(day)) return null;
 	const today = new Date(now);
-	return { label: clock?.label(day) ?? day, future: day > (clock?.civil(today) ?? localDateOf(today)) };
+	return { label: clock?.label(day, now) ?? day, future: day > (clock?.civil(today) ?? localDateOf(today)) };
 }
 
 /** The viewer's local civil date for an instant. */
@@ -276,16 +287,16 @@ export function localDateOf(instant: Date): LocalDate {
 }
 
 /** Visible dates `[first, end)`: month grids include adjacent days to complete their weeks. */
-export function rangeFor(view: CalendarView, anchor: LocalDate): DateRange {
+export function rangeFor(view: CalendarView, anchor: LocalDate, firstDay = WEEK_START): DateRange {
 	if (view === "week") {
-		const first = startOfWeek(anchor);
+		const first = startOfWeek(anchor, firstDay);
 		return { first, end: addDays(first, 7) };
 	}
 	const monthStart = startOfMonth(anchor),
 		next = nextMonth(monthStart);
 	if (view === "agenda") return { first: monthStart, end: next };
-	const first = startOfWeek(monthStart),
-		lastWeek = startOfWeek(addDays(next, -1));
+	const first = startOfWeek(monthStart, firstDay),
+		lastWeek = startOfWeek(addDays(next, -1), firstDay);
 	return { first, end: addDays(lastWeek, 7) };
 }
 export function weeksOf(range: DateRange): LocalDate[][] {
@@ -537,7 +548,7 @@ export function groupByDate(
 	return out;
 }
 /** Grid keyboard movement (APG date-grid pattern); `null` for keys the grid does not own. */
-export function moveDate(date: LocalDate, key: string): LocalDate | null {
+export function moveDate(date: LocalDate, key: string, firstDay = WEEK_START): LocalDate | null {
 	switch (key) {
 		case "ArrowLeft":
 			return addDays(date, -1);
@@ -548,9 +559,9 @@ export function moveDate(date: LocalDate, key: string): LocalDate | null {
 		case "ArrowDown":
 			return addDays(date, 7);
 		case "Home":
-			return startOfWeek(date);
+			return startOfWeek(date, firstDay);
 		case "End":
-			return addDays(startOfWeek(date), 6);
+			return addDays(startOfWeek(date, firstDay), 6);
 		case "PageUp":
 			return addMonths(date, -1);
 		case "PageDown":
@@ -568,8 +579,9 @@ export function focusInRange(
 	view: CalendarView,
 	anchor: LocalDate,
 	focus: LocalDate,
+	firstDay = WEEK_START,
 ): LocalDate {
-	return inRange(focus, rangeFor(view, anchor)) ? focus : anchor;
+	return inRange(focus, rangeFor(view, anchor, firstDay)) ? focus : anchor;
 }
 export function countLabel(count: number): string {
 	return count === 0

@@ -34,6 +34,7 @@ async fn check_feed(tv: bool) -> Result<(), Error> {
          (8,'Unmonitored',date('now')||'T00:00:00Z',NULL,NULL),
          (9,'Remote',date('now','+90 days')||'T00:00:00Z',NULL,NULL);
         INSERT INTO movies(id,metadata_id,path,monitored) VALUES(1,7,'/film',1),(2,8,'/other',0),(3,9,'/remote',1);
+        UPDATE movie_metadata SET overview='Wind, waves' WHERE id=7;
         INSERT INTO movie_tags(movie_id,tag_id) VALUES(1,2),(1,6);
     "#).await?;
     let router = Router::new()
@@ -174,6 +175,7 @@ async fn check_feed(tv: bool) -> Result<(), Error> {
         assert_eq!(releases.matches("BEGIN:VEVENT").count(), 2);
         assert!(releases.contains("UID:Radarr_movie_7_digital\r\n"));
         assert!(releases.contains("UID:Radarr_movie_7_physical\r\n"));
+        assert_eq!(releases.matches("DESCRIPTION:Wind\\, waves\r\n").count(), 2);
         assert_eq!(releases.matches("DTSTART;VALUE=DATE:").count(), 2);
         assert!(!releases.contains("Theatrical"));
         assert_eq!(

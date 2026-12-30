@@ -27,6 +27,17 @@ test('the browser zone is used without a label unless another one is chosen', ()
   assert.equal(formatInstant(instant), '23 Dec 2026, 23:18:25 UTC');
 });
 
+test('relative dates follow civil days across DST and can be switched off', t => {
+  t.mock.timers.enable({apis:['Date'], now:Date.parse('2026-03-08T05:30:00Z')});
+  const settings = {...display, locale:'en-GB', time_zone:'America/New_York'};
+  showTimesIn({...settings, show_relative_dates:true});
+  assert.equal(formatDay('2026-03-07'), 'yesterday');
+  assert.equal(formatDay('2026-03-09'), 'tomorrow');
+  assert.equal(formatInstant('2026-03-09T03:45:00Z'), 'today 23:45:00');
+  showTimesIn(settings);
+  assert.equal(formatDay('2026-03-09'), '9 Mar 2026');
+});
+
 test('stored text without a zone is UTC, and a date alone never moves', () => {
   showTimesIn({ ...display, locale: 'en-GB', time_zone: 'local' });
   assert.equal(formatInstant('2026-12-23T23:18:25'), formatInstant(instant));

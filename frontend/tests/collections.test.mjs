@@ -2,7 +2,13 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {policyComplete,draftOf,policyPatch,draftDirty,monitorPatch,libraryMonitorPatch,toggleId,listQuery,pageCount,countsLabel,lastSyncLabel,policySummary,isActive,isTerminal,statusText,refreshSummary,searchRequestText,pendingSearchesLabel,searchesOutstanding,visibleSelection,nextSearchPollDelay,SEARCH_POLL_MIN_MS,SEARCH_POLL_MAX_MS,PAGE_SIZE} from '../src/lib/collections-view.ts';
 import { showTimesIn } from '../src/lib/instant.ts';
-import { bulkPolicyPatch } from '../src/lib/collections-view.ts';
+import { bulkPolicyPatch, movieTrailers } from '../src/lib/collections-view.ts';
+
+test('movie trailer links only use positive numeric TMDB identities on the fixed host',()=>{
+  assert.equal(movieTrailers(201),'https://www.themoviedb.org/movie/201/videos');
+  for(const id of [null,0,-1,1.5,Number.MAX_SAFE_INTEGER+1,'//other.test','201?redirect=evil'])
+    assert.equal(movieTrailers(id),null);
+});
 
 test('bulk policy preserves untouched fields and separates movie and collection monitoring',()=>{
   assert.deepEqual(bulkPolicyPatch({}),{});

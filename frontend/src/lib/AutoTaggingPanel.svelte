@@ -159,12 +159,17 @@
     draft = emptyRule(); draft.specs.push(newSpec(schema[0]));
     baseline = JSON.stringify(draft);
   }
-  function startEdit(rule: AutoTag) {
+  function startEdit(rule: AutoTag, clone = false) {
     if (blocked || !loaded) return;
-    notice = ''; error = ''; deleting = null; editingId = rule.id; savedRevision=rule.revision; draft = draftFromRule(rule, schema);
-    baseline = JSON.stringify(draft);
+    error = ''; deleting = null;
+    editingId = clone ? null : rule.id;
+    savedRevision = clone ? '' : rule.revision;
+    draft = draftFromRule(rule, schema);
+    baseline = clone ? '' : JSON.stringify(draft);
+    notice = clone ? `Copied ${rule.name}. Choose a unique rule name before creating it.` : '';
+    if (clone) draft.name = '';
   }
-  function cancel() { if (busy) return; draft = null; editingId = null; error = ''; }
+  function cancel() { if (busy) return; draft = null; editingId = null; error = ''; notice = ''; }
   function addSpec() { if (draft && draft.specs.length < MAX_SPECIFICATIONS) draft.specs.push(newSpec(schema[0])); }
   function removeSpec(key: number) { if (draft) draft.specs = draft.specs.filter(s => s.key !== key); }
   function changeImplementation(spec: SpecDraft, impl: string) {
@@ -332,6 +337,7 @@
           {#if rule.remove_tags_automatically}· removes tags automatically{/if}
           <ul>{#each rule.specifications as spec (spec.id)}<li>{summarizeSpecification(spec, choicesFor(spec.condition.implementation))}</li>{/each}</ul>
           <button disabled={blocked || !!draft} onclick={() => startEdit(rule)}>Edit {rule.name}</button>
+          <button disabled={blocked || !!draft} onclick={() => startEdit(rule, true)}>Clone {rule.name}</button>
           <button disabled={blocked} onclick={() => { deleting = rule; }}>Delete {rule.name}</button>
         </li>
       {:else}

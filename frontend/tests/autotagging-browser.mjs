@@ -147,6 +147,17 @@ try{
   {implementation:'collection',values:[7000]},{implementation:'root_folder',path:'/owned-collections/movies'},{implementation:'status',values:['in_cinemas']}]);
  const pickedRow=panel.getByRole('list',{name:'Auto tagging rules'}).getByRole('listitem').filter({hasText:'Picked'}).first();
  await pickedRow.getByText('collection is Fixture Saga').waitFor();await pickedRow.getByText('status is In cinemas').waitFor();
+ await panel.getByRole('button',{name:'Clone Picked',exact:true}).click();
+ const cloneForm=panel.getByRole('form',{name:'Create rule'});
+ await cloneForm.getByLabel('Rule name',{exact:true}).fill('Picked copy');
+ await cloneForm.getByRole('button',{name:'Create rule',exact:true}).click();
+ await panel.getByText('Rule created.',{exact:true}).waitFor();
+ const original=await picked(), cloned=(await json('get','/api/v1/movies/autotagging')).find(r=>r.name==='Picked copy');
+ assert.notEqual(cloned.id,original.id);
+ assert.deepEqual(cloned.tag_ids,original.tag_ids);
+ assert.equal(cloned.remove_tags_automatically,original.remove_tags_automatically);
+ assert.deepEqual(cloned.specifications.map(s=>s.condition),original.specifications.map(s=>s.condition));
+ await api('delete',`/api/v1/movies/autotagging/${cloned.id}`,undefined,[200,204]);
  await api('delete',`/api/v1/movies/quality-profiles/${doomed.id}?revision=${doomed.revision}`,undefined,[200,204]);
  await panel.getByRole('button',{name:'Reload rules',exact:true}).click();await ready();
  await pickedRow.getByText(`Unavailable: ID ${doomed.id}`).waitFor();

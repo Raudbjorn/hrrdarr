@@ -2,6 +2,10 @@
 import { formatInstant } from './instant.ts';
 import type { CollectionMemberState, CollectionMovie, CollectionPatch, CollectionProgress, CollectionRefreshCommand, CollectionSearchRequest, CommandStatus, ImportListExclusionInput, MinimumAvailability, MovieCollection, MovieRating } from './api.generated';
 
+// The catalog stores TMDB identities, not provider-supplied playback URLs.
+export const movieTrailers = (id: number | null): string | null =>
+  id !== null && Number.isSafeInteger(id) && id > 0 ? `https://www.themoviedb.org/movie/${id}/videos` : null;
+
 export const PAGE_SIZE = 25;
 export const POLL_INTERVAL_MS = 1_000;
 export const POLL_MAX_MS = 5 * 60_000;

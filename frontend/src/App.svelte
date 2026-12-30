@@ -979,7 +979,7 @@
           <button class="primary" onclick={() => searchTarget = {media_type:'movie',id:selected!.id}}>Search movie releases</button>
           {#if selected.statistics.file_count === 0}<button disabled={manualWrite!=='idle'} onclick={()=>openImport(null)}>Import movie</button>{:else}<button disabled={manualWrite!=='idle'} onclick={()=>openImport(null)}>Replace movie file</button>{/if}
           {@render releaseSearch()}
-          {#if view === 'library'}{#key `movies:${selected.id}`}<MovieFactsPanel movieId={selected.id} {clock} />{/key}{/if}
+          {#if view === 'library'}{#key `movies:${selected.id}:${selected.tag_ids.join(',')}:${tagVersions.movies}`}<MovieFactsPanel movieId={selected.id} {clock} oncollection={openCollection} />{/key}{/if}
         {:else}
           {#if selected.series_facts}
             {@const facts = selected.series_facts}

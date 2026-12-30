@@ -131,7 +131,7 @@ async fn movies(
         ));
     }
     let sql = format!(
-        "SELECT d.id,d.title,d.status,d.studio,d.in_cinemas,d.digital_release,d.physical_release
+        "SELECT d.id,d.title,d.status,d.studio,d.in_cinemas,d.digital_release,d.physical_release,d.overview
          FROM movies m JOIN movie_metadata d ON d.id=m.metadata_id
          WHERE {} AND ({}) ORDER BY d.id LIMIT ?3",
         filter_sql(&options.selection),
@@ -187,7 +187,7 @@ async fn movies(
                 uid: format!("Radarr_movie_{metadata_id}_{suffix}"),
                 when: ical::When::AllDay(date.date_naive()),
                 summary: format!("{title} ({label})"),
-                description: None,
+                description: row.get(7)?,
                 category: row.get(3)?,
                 status,
             });

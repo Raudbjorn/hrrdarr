@@ -24,7 +24,8 @@ async fn display_choices_follow_the_domain_and_survive_old_editors_and_reopen() 
     let mut settings = request(addr, "GET", endpoint, "").await.1;
     let tv = json!({"language":"is","locale":"is-IS","time_zone":"Atlantic/Reykjavik","date_style":"short",
         "time_style":"twenty_four","theme":"dark","columns":["profile","size"],"unmonitored":true,
-        "specials":false,"premieres_only":true,"all_day":true});
+         "first_day_of_week":1,"week_column_header":"short_date","show_relative_dates":true,
+         "specials":false,"premieres_only":true,"all_day":true});
     let movies = json!({"language":"en","movie_info_language":"es","locale":"en-GB","time_zone":"America/New_York","date_style":"full",
         "time_style":"twelve","theme":"system","columns":[],"unmonitored":false,"release_types":["digital"]});
     settings["library"]["tv"]["display"] = tv.clone();
@@ -37,6 +38,9 @@ async fn display_choices_follow_the_domain_and_survive_old_editors_and_reopen() 
         ("tv", "time_zone", json!("../../etc/passwd")),
         ("movies", "time_zone", json!("unknown")),
         ("tv", "theme", json!("invalid")),
+        ("movies", "first_day_of_week", json!(7)),
+        ("tv", "week_column_header", json!("invalid")),
+        ("movies", "show_relative_dates", json!("true")),
         ("tv", "columns", json!(["size", "size"])),
         ("tv", "columns", json!(["private"])),
         ("movies", "release_types", json!(["digital", "digital"])),

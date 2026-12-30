@@ -1,7 +1,7 @@
 <script lang="ts">
   import type { LibraryDisplay, MediaDomain } from './api.generated';
   import { columns, columnKeys, defaultDisplay, locales, zones } from './display';
-  import { RELEASE_LABELS, RELEASE_TYPES } from './calendar-view';
+  import { RELEASE_LABELS, RELEASE_TYPES, WEEKDAYS } from './calendar-view';
 
   const { domain, value, onchange }: {
     domain: MediaDomain;
@@ -52,6 +52,18 @@
         <option value="long">Long</option><option value="full">Full</option>
       </select>
     </label>
+    <label>First day of week
+      <select value={display.first_day_of_week ?? 0} onchange={e=>update({first_day_of_week:Number(e.currentTarget.value)})}>
+        {#each WEEKDAYS as name, day}<option value={day}>{name}</option>{/each}
+      </select>
+    </label>
+    <label>Week column header
+      <select value={display.week_column_header ?? 'short'} onchange={e=>update({week_column_header:e.currentTarget.value as LibraryDisplay['week_column_header']})}>
+        <option value="short">Short weekday</option><option value="long">Full weekday</option>
+        <option value="short_date">Weekday and date</option><option value="date">Date only</option>
+      </select>
+    </label>
+    <label><input type="checkbox" checked={display.show_relative_dates ?? false} onchange={e=>update({show_relative_dates:e.currentTarget.checked})}/>Show relative dates (yesterday, today, tomorrow)</label>
     <label>Time style
       <select value={display.time_style} onchange={e=>update({time_style:e.currentTarget.value as LibraryDisplay['time_style']})}>
         <option value="locale">Locale default</option><option value="twelve">12-hour</option><option value="twenty_four">24-hour</option>

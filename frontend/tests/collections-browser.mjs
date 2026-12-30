@@ -259,10 +259,23 @@ try{
  // The fixture serves collection summaries but no individual detail for this member.
  const member=movies.find(m=>m.tmdb_id===7002);
  assert.equal((await api('get',`/api/v1/movies/${member.id}`)).collection_metadata_pending,true);
+ const historyResponse=page.waitForResponse(response=>{
+   const url=new URL(response.url());
+   return url.pathname.endsWith('/api/v1/history') && url.searchParams.get('media_type')==='movies'
+     && url.searchParams.get('movie_id')===String(member.id);
+ });
  await page.goto(`${origin}/#/movies/${member.id}`);
  const metadata=page.getByRole('region',{name:'Metadata refresh',exact:true});
  await metadata.getByText('Full movie details have not loaded yet.',{exact:false}).waitFor();
  await metadata.getByRole('button',{name:'Refresh metadata',exact:true}).click({trial:true});
+ assert.equal((await historyResponse).status(),200);
+ await page.getByRole('region',{name:'Movie history'}).getByText('No history recorded for this movie.').waitFor();
+ const facts=page.getByRole('region',{name:'Movie details',exact:true});
+ const trailers=facts.getByRole('link',{name:'View trailers on TMDB'});
+ await trailers.waitFor();
+ assert.equal(await trailers.getAttribute('href'),'https://www.themoviedb.org/movie/7002/videos');
+ await facts.getByRole('button',{name:'Fixture Saga',exact:true}).click();
+ await detail.waitFor();
  assert.deepEqual(errors,[]);
  console.log(JSON.stringify({collections_browser:'passed',collection:CID,library_movies:(await inCollection()).map(m=>m.id)}));
 }finally{await browser.close();}

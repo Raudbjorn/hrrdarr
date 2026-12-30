@@ -1657,6 +1657,11 @@ CREATE TABLE notification_tags (
  FOREIGN KEY(notification_id,media_type) REFERENCES notification_scopes(notification_id,media_type) ON DELETE CASCADE,
  FOREIGN KEY(tag_id,media_type) REFERENCES tags(id,media_type)
 );
+CREATE TABLE notification_unlinked_quality (
+ episode_file_id INTEGER UNIQUE REFERENCES episode_files(id) ON DELETE CASCADE,
+ movie_file_id INTEGER UNIQUE REFERENCES movie_files(id) ON DELETE CASCADE,
+ facts TEXT NOT NULL
+);
 CREATE TABLE notifications (
  id TEXT PRIMARY KEY NOT NULL CHECK(length(id)=36 AND substr(id,9,1)='-' AND substr(id,14,1)='-' AND substr(id,19,1)='-' AND substr(id,24,1)='-' AND length(replace(id,'-',''))=32 AND replace(id,'-','') NOT GLOB '*[^0-9a-f]*'),
  name TEXT NOT NULL CHECK(typeof(name)='text' AND length(CAST(name AS BLOB)) BETWEEN 1 AND 128 AND name=trim(name)),
@@ -2224,7 +2229,8 @@ CREATE TABLE rss_candidates (
  payload_expires_at INTEGER CHECK(payload_expires_at IS NULL OR (typeof(payload_expires_at)='integer' AND payload_expires_at BETWEEN 1800 AND 9007199254740991)), queue_grab_requested INTEGER NOT NULL DEFAULT 0
     CHECK(queue_grab_requested IN (0,1)), adopt_requested INTEGER NOT NULL DEFAULT 0 CHECK(adopt_requested IN (0,1)), override_json TEXT
  CHECK(override_json IS NULL OR (length(CAST(override_json AS BLOB))<=16384 AND json_valid(override_json) AND json_type(override_json)='object')), size_bytes INTEGER
- CHECK(size_bytes IS NULL OR (typeof(size_bytes)='integer' AND size_bytes>=0)),
+ CHECK(size_bytes IS NULL OR (typeof(size_bytes)='integer' AND size_bytes>=0)), queue_upgrades_json TEXT NOT NULL DEFAULT '[]'
+ CHECK(json_valid(queue_upgrades_json) AND json_type(queue_upgrades_json)='array'),
  UNIQUE(id,series_id),
  CHECK((media_type='tv' AND movie_id IS NULL) OR (media_type='movies' AND series_id IS NULL)),
  CHECK(status NOT IN ('pending','prepared') OR private_payload IS NOT NULL),
@@ -2489,7 +2495,9 @@ CREATE TABLE series (
     (typeof(overview)='text' AND length(CAST(overview AS BLOB)) BETWEEN 1 AND 65536 AND instr(overview,char(0))=0)), first_aired TEXT CHECK(first_aired IS NULL OR
     (length(first_aired)=10 AND date(first_aired,'+0 days') IS first_aired AND substr(first_aired,1,4)<>'0000')), certification TEXT CHECK(certification IS NULL OR
     (typeof(certification)='text' AND length(CAST(certification AS BLOB)) BETWEEN 1 AND 1024 AND instr(certification,char(0))=0)), rating REAL CHECK(rating IS NULL OR (typeof(rating)='real' AND rating BETWEEN 0 AND 10)), tmdb_id INTEGER CHECK(tmdb_id IS NULL OR (typeof(tmdb_id)='integer' AND tmdb_id BETWEEN 1 AND 9007199254740991)), tvmaze_id INTEGER
- CHECK(tvmaze_id IS NULL OR (typeof(tvmaze_id)='integer' AND tvmaze_id BETWEEN 1 AND 9007199254740991)));
+ CHECK(tvmaze_id IS NULL OR (typeof(tvmaze_id)='integer' AND tvmaze_id BETWEEN 1 AND 9007199254740991)), episode_order TEXT NOT NULL DEFAULT 'aired' CHECK (episode_order IN ('aired','dvd')), dvd_mapping TEXT CHECK (dvd_mapping IS NULL OR json_valid(dvd_mapping)), actors_json TEXT CHECK(actors_json IS NULL OR
+ (typeof(actors_json)='text' AND length(CAST(actors_json AS BLOB))<=2097152
+ AND json_valid(actors_json) AND json_type(actors_json)='array' AND json_array_length(actors_json)<=500)));
 CREATE TABLE series_file_delete_commands (
  id TEXT PRIMARY KEY CHECK(length(id)=36 AND substr(id,9,1)='-' AND substr(id,14,1)='-' AND substr(id,19,1)='-' AND substr(id,24,1)='-' AND length(replace(id,'-',''))=32 AND replace(id,'-','') NOT GLOB '*[^0-9a-f]*'),
  series_id INTEGER NOT NULL CHECK(series_id BETWEEN 1 AND 9007199254740991),
@@ -3542,7 +3550,10 @@ CREATE TRIGGER downloaded_scan_child_admit BEFORE INSERT ON downloaded_scan_chil
  SELECT CASE WHEN EXISTS(SELECT 1 FROM json_each(NEW.reasons_json) WHERE type!='text' OR length(value)>128 OR value GLOB '*[^a-z0-9_]*') OR (SELECT count(*) FROM json_each(NEW.reasons_json))!=(SELECT count(DISTINCT value) FROM json_each(NEW.reasons_json)) THEN RAISE(ABORT,'invalid scan reason') END;
  SELECT CASE WHEN NEW.selected=1 AND EXISTS(SELECT 1 FROM downloaded_scan_reserved_children c WHERE c.command_id!=NEW.command_id AND (c.destination=NEW.destination OR c.source_path=NEW.source_path OR (c.source_dev=NEW.source_dev AND c.source_ino=NEW.source_ino) OR (NEW.movie_id IS NOT NULL AND c.movie_id=NEW.movie_id))) THEN RAISE(ABORT,'scan path or movie already reserved') END;
  SELECT CASE WHEN NEW.selected=1 AND EXISTS(SELECT 1 FROM rescan_commands r WHERE r.status IN ('queued','running','retry_wait') AND ((NEW.series_id IS NOT NULL AND r.series_id=NEW.series_id) OR (NEW.movie_id IS NOT NULL AND r.movie_id=NEW.movie_id))) THEN RAISE(ABORT,'scan owner has active rescan') END;
- SELECT CASE WHEN NEW.selected=1 AND NEW.movie_id IS NOT NULL AND EXISTS(SELECT 1 FROM rss_candidates r JOIN downloaded_scan_commands p ON p.id=NEW.command_id WHERE r.movie_id=NEW.movie_id AND r.status IN ('prepared','submitting','reconciling','observed','needs_attention') AND r.id IS NOT p.candidate_id AND NOT EXISTS(SELECT 1 FROM download_failures f WHERE f.candidate_id=r.id) AND NOT EXISTS(SELECT 1 FROM rss_candidate_imports i JOIN import_journal j ON j.operation_id=i.operation_id WHERE i.candidate_id=r.id AND j.phase='complete') AND NOT EXISTS(SELECT 1 FROM downloaded_scan_complete_coverage v WHERE v.candidate_id=r.id)) THEN RAISE(ABORT,'scan movie has unrelated receipt owner') END;
+ SELECT CASE WHEN NEW.selected=1 AND NEW.movie_id IS NOT NULL AND EXISTS(SELECT 1 FROM rss_candidates r JOIN downloaded_scan_commands p ON p.id=NEW.command_id WHERE r.movie_id=NEW.movie_id AND r.status IN ('prepared','submitting','reconciling','observed','needs_attention') AND r.id IS NOT p.candidate_id
+ AND NOT EXISTS(SELECT 1 FROM rss_candidates upgrade JOIN json_each(upgrade.queue_upgrades_json) prior
+     WHERE upgrade.id=p.candidate_id AND upgrade.status='observed' AND r.status='observed' AND prior.value=r.id)
+ AND NOT EXISTS(SELECT 1 FROM download_failures f WHERE f.candidate_id=r.id) AND NOT EXISTS(SELECT 1 FROM rss_candidate_imports i JOIN import_journal j ON j.operation_id=i.operation_id WHERE i.candidate_id=r.id AND j.phase='complete') AND NOT EXISTS(SELECT 1 FROM downloaded_scan_complete_coverage v WHERE v.candidate_id=r.id)) THEN RAISE(ABORT,'scan movie has unrelated receipt owner') END;
 END;
 CREATE TRIGGER downloaded_scan_child_episodes_live_target BEFORE INSERT ON downloaded_scan_child_episodes
  WHEN (NEW.series_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM series t WHERE t.id=NEW.series_id))
@@ -3591,7 +3602,10 @@ CREATE TRIGGER downloaded_scan_member_admit BEFORE INSERT ON downloaded_scan_chi
  SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM downloaded_scan_children c JOIN downloaded_scan_commands p ON p.id=c.command_id JOIN episodes e ON e.id=NEW.episode_id WHERE c.id=NEW.child_id AND c.command_id=NEW.command_id AND c.selected=1 AND c.series_id=NEW.series_id AND e.series_id=NEW.series_id AND e.episode_file_id IS NEW.expected_old_episode_file_id AND p.status='running' AND p.inventory_revision=0 AND p.cancel_requested=0) THEN RAISE(ABORT,'invalid scan episode membership') END;
  SELECT CASE WHEN (SELECT count(*) FROM downloaded_scan_child_episodes WHERE command_id=NEW.command_id)>=20000 THEN RAISE(ABORT,'scan membership capacity reached') END;
  SELECT CASE WHEN EXISTS(SELECT 1 FROM downloaded_scan_child_episodes m JOIN downloaded_scan_reserved_children c ON c.id=m.child_id WHERE m.episode_id=NEW.episode_id AND m.command_id!=NEW.command_id) THEN RAISE(ABORT,'scan episode already reserved') END;
- SELECT CASE WHEN EXISTS(SELECT 1 FROM rss_candidate_episodes e JOIN rss_candidates r ON r.id=e.candidate_id JOIN downloaded_scan_commands p ON p.id=NEW.command_id WHERE e.episode_id=NEW.episode_id AND r.status IN ('prepared','submitting','reconciling','observed','needs_attention') AND r.id IS NOT p.candidate_id AND NOT EXISTS(SELECT 1 FROM download_failures f WHERE f.candidate_id=r.id) AND NOT EXISTS(SELECT 1 FROM rss_candidate_imports i JOIN import_journal j ON j.operation_id=i.operation_id WHERE i.candidate_id=r.id AND j.phase='complete') AND NOT EXISTS(SELECT 1 FROM downloaded_scan_complete_coverage v WHERE v.candidate_id=r.id)) THEN RAISE(ABORT,'scan episode has unrelated receipt owner') END;
+ SELECT CASE WHEN EXISTS(SELECT 1 FROM rss_candidate_episodes e JOIN rss_candidates r ON r.id=e.candidate_id JOIN downloaded_scan_commands p ON p.id=NEW.command_id WHERE e.episode_id=NEW.episode_id AND r.status IN ('prepared','submitting','reconciling','observed','needs_attention') AND r.id IS NOT p.candidate_id
+ AND NOT EXISTS(SELECT 1 FROM rss_candidates upgrade JOIN json_each(upgrade.queue_upgrades_json) prior
+     WHERE upgrade.id=p.candidate_id AND upgrade.status='observed' AND r.status='observed' AND prior.value=r.id)
+ AND NOT EXISTS(SELECT 1 FROM download_failures f WHERE f.candidate_id=r.id) AND NOT EXISTS(SELECT 1 FROM rss_candidate_imports i JOIN import_journal j ON j.operation_id=i.operation_id WHERE i.candidate_id=r.id AND j.phase='complete') AND NOT EXISTS(SELECT 1 FROM downloaded_scan_complete_coverage v WHERE v.candidate_id=r.id)) THEN RAISE(ABORT,'scan episode has unrelated receipt owner') END;
 END;
 CREATE TRIGGER downloaded_scan_member_immutable BEFORE UPDATE ON downloaded_scan_child_episodes
 WHEN 1
@@ -4641,14 +4655,20 @@ WHEN NEW.retirement_state='quarantined'
 BEGIN
  INSERT INTO notification_events(kind,scope,subject_id,payload_json,tag_ids_json,created_at)
  SELECT 'file_delete','tv',f.series_id,
-  json_object('episode_file_id',NEW.old_episode_file_id,'path',json_extract(NEW.old_file_json,'$.path'),'reason','Upgrade'),
+  json_object('episode_file_id',NEW.old_episode_file_id,'path',json_extract(NEW.old_file_json,'$.path'),'reason','Upgrade',
+   'facts',json_object('quality',(SELECT name FROM quality_definitions WHERE media_type=CASE WHEN NEW.old_episode_file_id IS NOT NULL THEN 'tv' ELSE 'movies' END
+      AND quality_id=json_extract(NEW.old_file_json,'$.metadata.quality_id')),
+      'qualityVersion',json_extract(json_extract(NEW.old_file_json,'$.metadata.revision_json'),'$.version'))),
   (SELECT json_group_array(tag_id) FROM series_tags WHERE series_id=f.series_id),
   CAST(strftime('%s','now') AS INTEGER)
  FROM episode_files f
  WHERE NEW.old_episode_file_id IS NOT NULL AND f.id=NEW.old_episode_file_id;
  INSERT INTO notification_events(kind,scope,subject_id,payload_json,tag_ids_json,created_at)
  SELECT 'file_delete','movies',f.movie_id,
-  json_object('movie_file_id',NEW.old_movie_file_id,'path',json_extract(NEW.old_file_json,'$.path'),'reason','Upgrade'),
+  json_object('movie_file_id',NEW.old_movie_file_id,'path',json_extract(NEW.old_file_json,'$.path'),'reason','Upgrade',
+   'facts',json_object('quality',(SELECT name FROM quality_definitions WHERE media_type=CASE WHEN NEW.old_episode_file_id IS NOT NULL THEN 'tv' ELSE 'movies' END
+      AND quality_id=json_extract(NEW.old_file_json,'$.metadata.quality_id')),
+      'qualityVersion',json_extract(json_extract(NEW.old_file_json,'$.metadata.revision_json'),'$.version'))),
   (SELECT json_group_array(tag_id) FROM movie_tags WHERE movie_id=f.movie_id),
   CAST(strftime('%s','now') AS INTEGER)
  FROM movie_files f
@@ -4666,14 +4686,20 @@ WHEN NEW.retirement_state='quarantined'
 BEGIN
  INSERT INTO notification_events(kind,scope,subject_id,payload_json,tag_ids_json,created_at)
  SELECT 'file_delete','tv',f.series_id,
-  json_object('episode_file_id',NEW.old_episode_file_id,'path',json_extract(NEW.old_file_json,'$.path'),'reason','Upgrade'),
+  json_object('episode_file_id',NEW.old_episode_file_id,'path',json_extract(NEW.old_file_json,'$.path'),'reason','Upgrade',
+   'facts',json_object('quality',(SELECT name FROM quality_definitions WHERE media_type=CASE WHEN NEW.old_episode_file_id IS NOT NULL THEN 'tv' ELSE 'movies' END
+      AND quality_id=json_extract(NEW.old_file_json,'$.metadata.quality_id')),
+      'qualityVersion',json_extract(json_extract(NEW.old_file_json,'$.metadata.revision_json'),'$.version'))),
   (SELECT json_group_array(tag_id) FROM series_tags WHERE series_id=f.series_id),
   CAST(strftime('%s','now') AS INTEGER)
  FROM episode_files f
  WHERE NEW.media_type='tv' AND NEW.old_episode_file_id IS NOT NULL AND f.id=NEW.old_episode_file_id;
  INSERT INTO notification_events(kind,scope,subject_id,payload_json,tag_ids_json,created_at)
  SELECT 'file_delete','movies',f.movie_id,
-  json_object('movie_file_id',NEW.old_movie_file_id,'path',json_extract(NEW.old_file_json,'$.path'),'reason','Upgrade'),
+  json_object('movie_file_id',NEW.old_movie_file_id,'path',json_extract(NEW.old_file_json,'$.path'),'reason','Upgrade',
+   'facts',json_object('quality',(SELECT name FROM quality_definitions WHERE media_type=CASE WHEN NEW.old_episode_file_id IS NOT NULL THEN 'tv' ELSE 'movies' END
+      AND quality_id=json_extract(NEW.old_file_json,'$.metadata.quality_id')),
+      'qualityVersion',json_extract(json_extract(NEW.old_file_json,'$.metadata.revision_json'),'$.version'))),
   (SELECT json_group_array(tag_id) FROM movie_tags WHERE movie_id=f.movie_id),
   CAST(strftime('%s','now') AS INTEGER)
  FROM movie_files f
@@ -4681,6 +4707,15 @@ BEGIN
 END;
 CREATE TRIGGER notification_events_retention AFTER INSERT ON notification_events
 BEGIN DELETE FROM notification_events WHERE sequence IN (SELECT sequence FROM notification_events ORDER BY sequence DESC LIMIT -1 OFFSET 2048); END;
+CREATE TRIGGER notification_file_delete_quality AFTER INSERT ON notification_events
+WHEN NEW.kind='file_delete' AND json_type(NEW.payload_json,'$.facts') IS NULL
+BEGIN
+ UPDATE notification_events SET payload_json=json_set(NEW.payload_json,'$.facts',json(q.facts))
+ FROM notification_unlinked_quality q
+ WHERE sequence=NEW.sequence AND (q.episode_file_id=json_extract(NEW.payload_json,'$.episode_file_id')
+     OR q.movie_file_id=json_extract(NEW.payload_json,'$.movie_file_id'))
+ AND length(CAST(NEW.payload_json AS BLOB))+length(CAST(q.facts AS BLOB))<=16374;
+END;
 CREATE TRIGGER notification_oauth_connections_identity BEFORE UPDATE ON notification_oauth_connections
 WHEN NEW.notification_id IS NOT OLD.notification_id
 BEGIN SELECT RAISE(ABORT,'notification connection identity is immutable'); END;
@@ -4714,6 +4749,35 @@ CREATE TRIGGER notification_outage_insert AFTER INSERT ON notification_outages B
   SELECT 1 FROM health_checks WHERE scope=NEW.media_type AND check_key='notification_status' AND generation=9007199254740991);
  UPDATE health_checks SET generation=generation+1, pending_reasons=pending_reasons|8, due_at=0
  WHERE scope=NEW.media_type AND check_key='notification_status' AND generation<9007199254740991;
+END;
+CREATE TRIGGER notification_quality_replaced AFTER INSERT ON file_metadata
+BEGIN
+ DELETE FROM notification_unlinked_quality
+ WHERE episode_file_id=NEW.episode_file_id OR movie_file_id=NEW.movie_file_id;
+END;
+CREATE TRIGGER notification_quality_unlink AFTER DELETE ON file_metadata
+WHEN OLD.quality_id IS NOT NULL
+BEGIN
+ INSERT OR REPLACE INTO notification_unlinked_quality(episode_file_id,movie_file_id,facts)
+ SELECT OLD.episode_file_id,OLD.movie_file_id,
+        json_object('quality',name,'qualityVersion',json_extract(OLD.revision_json,'$.version'))
+ FROM quality_definitions WHERE media_type=OLD.media_type AND quality_id=OLD.quality_id;
+END;
+CREATE TRIGGER notification_retired_episodes AFTER INSERT ON notification_events
+WHEN NEW.kind='file_delete' AND NEW.scope='tv'
+ AND json_extract(NEW.payload_json,'$.reason')='Upgrade'
+ AND json_type(NEW.payload_json,'$.facts')='object'
+ AND json_type(NEW.payload_json,'$.episodes') IS NULL
+BEGIN
+ UPDATE notification_events SET payload_json=json_set(NEW.payload_json,'$.episodes',json(x.items))
+ FROM (SELECT json_group_array(json(item)) items,count(*) n FROM (
+   SELECT json_array(e.id,e.season,e.number) item
+   FROM notification_episode_unlinks u JOIN episodes e ON e.id=u.episode_id
+   WHERE u.episode_file_id=json_extract(NEW.payload_json,'$.episode_file_id')
+   ORDER BY e.season,e.number,e.id LIMIT 401
+ )) x
+ WHERE sequence=NEW.sequence AND x.n BETWEEN 1 AND 400
+ AND length(CAST(NEW.payload_json AS BLOB))+length(x.items)<=16370;
 END;
 CREATE TRIGGER notification_tag_capacity BEFORE INSERT ON notification_tags
 WHEN (SELECT count(*) FROM notification_tags WHERE notification_id=NEW.notification_id AND media_type=NEW.media_type)>=200
@@ -5673,7 +5737,9 @@ CREATE TRIGGER rss_episode_insert BEFORE INSERT ON rss_candidate_episodes BEGIN
  SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM rss_candidates WHERE id=NEW.candidate_id AND status='pending' AND media_type='tv') OR (SELECT count(*) FROM rss_candidate_episodes WHERE candidate_id=NEW.candidate_id)>=10000 THEN RAISE(ABORT,'invalid candidate episode membership') END;
 END;
 CREATE TRIGGER rss_episode_target_owned BEFORE UPDATE OF status ON rss_candidates
-WHEN NEW.status='prepared' AND EXISTS(SELECT 1 FROM rss_candidate_episodes incoming JOIN rss_candidate_episodes existing ON existing.episode_id=incoming.episode_id JOIN rss_candidates owner ON owner.id=existing.candidate_id WHERE incoming.candidate_id=NEW.id AND owner.id!=NEW.id AND owner.status IN ('prepared','submitting','reconciling','observed','needs_attention') AND NOT EXISTS(SELECT 1 FROM download_failures f WHERE f.candidate_id=owner.id) AND NOT EXISTS(SELECT 1 FROM rss_candidate_imports i JOIN import_journal j ON j.operation_id=i.operation_id JOIN import_history h ON h.operation_id=j.operation_id WHERE i.candidate_id=owner.id AND j.phase='complete') AND NOT EXISTS(SELECT 1 FROM downloaded_scan_complete_coverage v WHERE v.candidate_id=owner.id))
+WHEN NEW.status='prepared' AND EXISTS(SELECT 1 FROM rss_candidate_episodes incoming JOIN rss_candidate_episodes existing ON existing.episode_id=incoming.episode_id JOIN rss_candidates owner ON owner.id=existing.candidate_id WHERE incoming.candidate_id=NEW.id AND owner.id!=NEW.id AND owner.status IN ('prepared','submitting','reconciling','observed','needs_attention')
+ AND NOT (owner.status='observed' AND owner.comparison_facts_json IS NOT NULL AND owner.id IN (SELECT value FROM json_each(NEW.queue_upgrades_json)))
+ AND NOT EXISTS(SELECT 1 FROM download_failures f WHERE f.candidate_id=owner.id) AND NOT EXISTS(SELECT 1 FROM rss_candidate_imports i JOIN import_journal j ON j.operation_id=i.operation_id JOIN import_history h ON h.operation_id=j.operation_id WHERE i.candidate_id=owner.id AND j.phase='complete') AND NOT EXISTS(SELECT 1 FROM downloaded_scan_complete_coverage v WHERE v.candidate_id=owner.id))
 BEGIN SELECT RAISE(ABORT,'episode target already owned'); END;
 CREATE TRIGGER rss_episode_update BEFORE UPDATE ON rss_candidate_episodes BEGIN SELECT RAISE(ABORT,'replace pending membership explicitly'); END;
 CREATE TRIGGER rss_hash_admit BEFORE INSERT ON rss_hash_claims
@@ -5720,7 +5786,9 @@ BEGIN
  DELETE FROM rss_hash_claims WHERE candidate_id=NEW.id AND client_id=NEW.client_id;
 END;
 CREATE TRIGGER rss_movie_target_owned BEFORE UPDATE OF status ON rss_candidates
-WHEN NEW.status='prepared' AND EXISTS(SELECT 1 FROM rss_candidates owner WHERE owner.id!=NEW.id AND owner.movie_id=NEW.movie_id AND owner.status IN ('prepared','submitting','reconciling','observed','needs_attention') AND NOT EXISTS(SELECT 1 FROM download_failures f WHERE f.candidate_id=owner.id) AND NOT EXISTS(SELECT 1 FROM rss_candidate_imports i JOIN import_journal j ON j.operation_id=i.operation_id JOIN import_history h ON h.operation_id=j.operation_id WHERE i.candidate_id=owner.id AND j.phase='complete') AND NOT EXISTS(SELECT 1 FROM downloaded_scan_complete_coverage v WHERE v.candidate_id=owner.id))
+WHEN NEW.status='prepared' AND EXISTS(SELECT 1 FROM rss_candidates owner WHERE owner.id!=NEW.id AND owner.movie_id=NEW.movie_id AND owner.status IN ('prepared','submitting','reconciling','observed','needs_attention')
+ AND NOT (owner.status='observed' AND owner.comparison_facts_json IS NOT NULL AND owner.id IN (SELECT value FROM json_each(NEW.queue_upgrades_json)))
+ AND NOT EXISTS(SELECT 1 FROM download_failures f WHERE f.candidate_id=owner.id) AND NOT EXISTS(SELECT 1 FROM rss_candidate_imports i JOIN import_journal j ON j.operation_id=i.operation_id JOIN import_history h ON h.operation_id=j.operation_id WHERE i.candidate_id=owner.id AND j.phase='complete') AND NOT EXISTS(SELECT 1 FROM downloaded_scan_complete_coverage v WHERE v.candidate_id=owner.id))
 BEGIN SELECT RAISE(ABORT,'movie target already owned'); END;
 CREATE TRIGGER rss_observed_remote_owner BEFORE UPDATE OF observed_hash ON rss_candidates
 WHEN NEW.observed_hash IS NOT NULL AND EXISTS(SELECT 1 FROM rss_candidates r JOIN rss_hash_claims h ON h.candidate_id=r.id AND h.client_id=r.client_id

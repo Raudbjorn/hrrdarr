@@ -1148,7 +1148,7 @@ export type LibraryColumn = "year" | "profile" | "size" | "files" | "monitoring"
 
 export type LibraryCreate = { title?: string | null, year?: number | null, tvdb_id?: number | null, tmdb_id?: number | null, imdb_id?: string | null, metadata_id?: number | null, path: string, settings?: LibraryPatch, };
 
-export type LibraryDisplay = { language: InterfaceLanguage, movie_info_language?: string, locale: string, time_zone: string, date_style: DateStyle, time_style: TimeStyle, theme: Theme, columns: Array<LibraryColumn>, unmonitored: boolean, specials?: boolean, premieres_only?: boolean, all_day?: boolean, release_types?: Array<MovieReleaseType>, };
+export type LibraryDisplay = { language: InterfaceLanguage, movie_info_language?: string, locale: string, time_zone: string, date_style: DateStyle, first_day_of_week?: number, week_column_header?: WeekColumnHeader, show_relative_dates?: boolean, time_style: TimeStyle, theme: Theme, columns: Array<LibraryColumn>, unmonitored: boolean, specials?: boolean, premieres_only?: boolean, all_day?: boolean, release_types?: Array<MovieReleaseType>, };
 
 export type LibraryEditor = { ids: Array<number>, patch: LibraryPatch, };
 
@@ -1292,7 +1292,7 @@ export type MoveItem = { owner_id: number, source: string, destination: string, 
 
 export type MovePreview = { owner_ids: Array<number>, destination_root_id: number, apply_naming: boolean, folder_name?: string, };
 
-export type MovieCalendarEntry = { event_id: string, target: MediaTarget, metadata_id: number, title: string, year: number | null, tmdb_id: number | null, imdb_id: string | null, release_type: MovieReleaseType, date: string, released_at: string, monitored: boolean, has_file: boolean, status: string | null, studio: string | null, runtime_minutes: number | null, };
+export type MovieCalendarEntry = { event_id: string, target: MediaTarget, metadata_id: number, title: string, overview: string | null, year: number | null, tmdb_id: number | null, imdb_id: string | null, release_type: MovieReleaseType, date: string, released_at: string, monitored: boolean, has_file: boolean, status: string | null, studio: string | null, runtime_minutes: number | null, };
 
 export type MovieCollection = { id: number, tmdb_id: number | null, title: string,
 /**
@@ -1338,7 +1338,7 @@ export type MovieDetails = { certification: string | null, studio: string | null
  */
 description: MovieDescription, recommendations: Array<number> | null, };
 
-export type MovieFacts = { movie_id: number, metadata_id: number, tmdb_id: number | null, title: string, original_title: string | null,
+export type MovieFacts = { movie_id: number, metadata_id: number, tmdb_id: number | null, title: string, original_title: string | null, original_language: string | null, collections: Array<[number, string]>, tags: Array<string>,
 /**
  * Title in the movie information language, when the provider translated it.
  */
@@ -2143,7 +2143,7 @@ export type TagDetail = { tag: Tag, in_use: boolean, owner_count: number, delay_
 
 export type TagInput = { label: string, };
 
-export type TagOwners = { ids: Array<number>, total: number, limit: number, offset: number, };
+export type TagOwners = { ids: Array<number>, names: { [key in string]: string }, total: number, limit: number, offset: number, };
 
 export type TagOwnersQuery = { limit?: number, offset?: number, };
 
@@ -2316,3 +2316,5 @@ skipped_held: number | null, deferred: number, admitted: number, commands: Array
 export type WantedSelection = { "kind": "ids", ids: Array<number>, } | { "kind": "series", series_id: number, } | { "kind": "season", series_id: number, season: number, } | { "kind": "all", monitored: WantedMonitored, availability?: WantedAvailability, };
 
 export type WantedSort = "air_date" | "series_title" | "title" | "year" | "in_cinemas" | "digital_release" | "physical_release" | "quality" | "last_search";
+
+export type WeekColumnHeader = "short" | "long" | "short_date" | "date";
