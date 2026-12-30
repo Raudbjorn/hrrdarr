@@ -739,7 +739,7 @@
             {:else}
               <label>Movie categories<input bind:value={movieCategories} required placeholder="2000" /></label>
               <label class="check"><input type="checkbox" bind:checked={movieOptions.enable_rss} />Movie RSS</label>
-              {#if movieOptions.enable_rss}<p>hrrdarr reads the feed once a download client can take its releases, every 15 minutes unless you change that under <a href={hashFor('rss')}>System → RSS</a>.</p>{/if}
+              {#if movieOptions.enable_rss}<p>hrrdarr reads the feed once a download client can take its releases, every 30 minutes unless you change that under <a href={hashFor('rss')}>System → RSS</a>.</p>{/if}
               <label class="check"><input type="checkbox" bind:checked={movieOptions.enable_automatic_search} />Movie automatic search</label>
               <label class="check"><input type="checkbox" bind:checked={movieOptions.enable_interactive_search} />Movie interactive search</label>
               <label class="check"><input type="checkbox" bind:checked={removeYear} />Remove the year from movie title searches</label>

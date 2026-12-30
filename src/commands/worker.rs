@@ -1875,6 +1875,7 @@ mod tests {
             };
             c.execute("INSERT INTO provider_scopes(provider_id,implementation,media_type,category,recent_priority,older_priority,initial_state,content_layout,sequential_order,first_last_first,add_tags) VALUES(?,'qbittorrent',?,?,0,1,'started','default',0,0,0)",params![source.client_id.unwrap().to_string(),domain(other),domain(other)]).await.unwrap();
             blocked_client(&c, source.client_id.unwrap(), other, now().unwrap()).await;
+            c.execute("INSERT INTO download_refresh_schedules(provider_id,media_type,provider_revision,enabled,interval_seconds,next_run_at,intent,requested_enabled) SELECT provider_id,media_type,1,1,60,unixepoch()+60,'explicit',1 FROM provider_scopes WHERE provider_id=?", [source.client_id.unwrap().to_string()]).await.unwrap();
             c.execute("CREATE TRIGGER reject_backoff BEFORE UPDATE ON download_client_status BEGIN SELECT RAISE(ABORT,'fixture'); END",()).await.unwrap();
             assert!(
                 rss::accept_observed(&c, id, source, "b".repeat(40), true)
@@ -1901,9 +1902,20 @@ mod tests {
                 3
             );
             c.execute("DROP TRIGGER reject_backoff", ()).await.unwrap();
+            let before = now().unwrap();
             rss::accept_observed(&c, id, source, "b".repeat(40), true)
                 .await
                 .unwrap();
+            let due = scalar(
+                &c,
+                &format!(
+                    "SELECT next_run_at FROM download_refresh_schedules WHERE media_type='{}'",
+                    domain(media)
+                ),
+            )
+            .await;
+            assert!((before + 5..=now().unwrap() + 5).contains(&due));
+            assert_eq!(scalar(&c, "SELECT count(*) FROM download_refresh_schedules WHERE next_run_at<=unixepoch()+5").await, 1);
             assert_eq!(
                 scalar(
                     &c,

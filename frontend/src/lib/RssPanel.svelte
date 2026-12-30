@@ -10,7 +10,7 @@
   let {openDelay,initial='tv'}:{openDelay:(domain:MediaDomain)=>void;initial?:MediaDomain}=$props();
   // The page starts with the media type of the event that opened it.
   let domain:MediaDomain=$state(untrack(()=>initial)), providers:ApiPage<Provider>|null=$state(null), indexer:Provider|null=$state(null), client:Provider|null=$state(null);
-  let indexerId=$state(''),clientId=$state(''),interval=$state(900),enabled=$state(false),busy=$state(false),loadingProviders=$state(false),ready=$state(false),uncertain=$state(false),error=$state(''),notice=$state('');
+  let indexerId=$state(''),clientId=$state(''),interval=$derived(domain==='tv'?900:1800),enabled=$state(false),busy=$state(false),loadingProviders=$state(false),ready=$state(false),uncertain=$state(false),error=$state(''),notice=$state('');
   let commands:ApiPage<RssCommand>|null=$state(null),candidates:ApiPage<RssCandidate>|null=$state(null),schedules:RssSchedule[]=$state([]),commandOffset=$state(0),candidateOffset=$state(0);
   let alive=true,version=0,timer:ReturnType<typeof setTimeout>|undefined;
   const boundClientId=$derived(indexerScope(indexer,domain)?.download_client_id);
@@ -78,7 +78,7 @@
     {#if indexerScope(indexer,domain)?.enable_rss===false}<p role="alert">RSS is disabled for this indexer’s {domain} scope.</p>{/if}
     <button disabled={busy||loadingProviders||!ready||uncertain||!target}>Run RSS now</button>
   </form>
-  <form onsubmit={e=>{e.preventDefault();void mutate('schedule');}}><label>RSS interval (seconds)<input type="number" min="60" max="86400" step="1" required bind:value={interval}/></label><label>RSS scheduling<select bind:value={enabled}><option value={false}>Disabled</option><option value={true}>Enabled</option></select></label><button disabled={busy||loadingProviders||!ready||uncertain||!target}>Save RSS schedule</button></form>
+  <form onsubmit={e=>{e.preventDefault();void mutate('schedule');}}><label>RSS interval (seconds)<input type="number" min="600" max="86400" step="1" required bind:value={interval}/></label><label>RSS scheduling<select bind:value={enabled}><option value={false}>Disabled</option><option value={true}>Enabled</option></select></label><button disabled={busy||loadingProviders||!ready||uncertain||!target}>Save RSS schedule</button></form>
   <button disabled={busy} onclick={()=>read(true)}>Check RSS status</button>
   {#if busy}<p role="status">Checking RSS…</p>{/if}{#if error}<p role="alert" class="error">{error}</p>{/if}{#if notice}<p role="status">{notice}</p>{/if}
   <h2>Schedules</h2><ul>{#each schedules.filter(s=>s.target.media_type===domain) as s(s.id)}<li>{s.enabled?'Enabled':'Disabled'} · every {s.interval_seconds}s · indexer {s.target.indexer_id} → {s.target.selection_kind==='default'?'Default client selection':`Client ${s.target.client_id} (${s.target.selection_kind==='legacy_fixed'?'saved fixed selection':'explicit choice'})`} · {s.error_code??'No recorded error'}</li>{:else}<li>No schedules for this media type.</li>{/each}</ul>

@@ -478,7 +478,7 @@ async fn rss_minutes(c: &libsql::Connection, app: &Application) -> Result<Option
         (None, None) => {
             let next = row
                 .get::<Option<i64>>(5)?
-                .unwrap_or(crate::commands::rss::DEFAULT_INTERVAL_SECONDS);
+                .unwrap_or_else(|| crate::commands::rss::default_interval_seconds(app.domain));
             (next, next)
         }
     };

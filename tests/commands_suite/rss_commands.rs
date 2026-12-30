@@ -2596,7 +2596,10 @@ async fn rss_indexers_are_scheduled_and_survive_edits() {
     for (row, media) in rows.iter().zip(["movies", "tv"]) {
         assert_eq!(row["target"]["media_type"], media);
         assert_eq!(row["target"]["selection_kind"], "default");
-        assert_eq!(row["interval_seconds"], 900);
+        assert_eq!(
+            row["interval_seconds"],
+            if media == "tv" { 900 } else { 1800 }
+        );
     }
     let edit = async |provider: &Value, name: &str| {
         let path = format!("/api/v1/providers/{}", provider["id"].as_str().unwrap());
@@ -2689,6 +2692,7 @@ async fn indexer_policy_rss_schedule_and_queued_revision_send_no_http() {
         )
         .await;
         assert_eq!(code, 200, "{schedule}");
+        assert_eq!(schedule["interval_seconds"], 600);
         let mut settings = indexer["settings"].clone();
         // Each media type of an indexer has a schedule of its own since #332. The other one would
         // read the feed here, so it is off for the whole test.
