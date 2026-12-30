@@ -23,13 +23,20 @@ async fn password_request_blocklists_the_original_and_searches_once() {
     .unwrap();
     for _ in 0..40 {
         driver.step().await.unwrap();
-        if count(&app.db, "SELECT count(*) FROM rss_candidates WHERE status='observed'").await == 1 {
+        if count(
+            &app.db,
+            "SELECT count(*) FROM rss_candidates WHERE status='observed'",
+        )
+        .await
+            == 1
+        {
             break;
         }
     }
     let refresh = json!({"name":"refresh_downloads","target":{"provider_id":app.sab["id"],"media_type":"tv"},"provider_revision":app.sab["revision"],"priority":"high"});
     for _ in 0..2 {
-        let (status, result) = request(&app.base, "POST", "/api/v1/commands", refresh.clone()).await;
+        let (status, result) =
+            request(&app.base, "POST", "/api/v1/commands", refresh.clone()).await;
         assert_eq!(status, 202, "{result}");
         for _ in 0..40 {
             if !driver.step().await.unwrap() && app.state.adds.lock().unwrap().len() == 2 {
@@ -41,7 +48,10 @@ async fn password_request_blocklists_the_original_and_searches_once() {
         count(&app.db, "SELECT count(*) FROM download_failures WHERE manual=0 AND blocklisted=1 AND replacement='admitted'").await,
         1
     );
-    assert_eq!(count(&app.db, "SELECT count(*) FROM search_commands").await, 1);
+    assert_eq!(
+        count(&app.db, "SELECT count(*) FROM search_commands").await,
+        1
+    );
     let jobs = app.state.history.lock().unwrap();
     assert_eq!(jobs.len(), 2);
     assert!(jobs[1]["uiTitle"].as_str().unwrap().contains(".ALT"));

@@ -128,7 +128,11 @@ async fn version_group_and_remote_ownership_are_checked_before_removal() {
         let token = &prepared.identity().hashes()[0];
         let task = json!({"id":id,"addUUID":format!("mock-{id}"),"state":22,"uiTitle":"Release","nzbFilename":format!("Release.hrrdarr-{token}.nzb"),"groupName":group,"totalDownloadSize":42,"downloadedSize":21});
         for (state, status, message) in [
-            (5, DownloadStatus::Failed, Some("Encrypted download: password required")),
+            (
+                5,
+                DownloadStatus::Failed,
+                Some("Encrypted download: password required"),
+            ),
             (23, DownloadStatus::Warning, None),
         ] {
             let mut row = task.clone();
