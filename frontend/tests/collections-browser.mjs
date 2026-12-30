@@ -211,8 +211,29 @@ try{
  await detail.getByRole('button',{name:'Unmonitor library movies',exact:true}).click();
  await until(async()=>(await inCollection()).every(m=>!m.monitored),ok=>ok,'library movies unmonitored (final)');
 
- // Bulk unmonitor of the collection.
+ // A bulk edit updates the open editor without replacing unrelated tags or collection monitoring.
  await region.getByRole('checkbox',{name:'Select Fixture Saga',exact:true}).check();
+ const bulk=region.getByRole('group',{name:'Edit selected collections'});
+ await bulk.getByLabel('Monitor library movies').selectOption({label:'Yes'});
+ await bulk.getByLabel('Quality profile').selectOption({label:'Collection profile'});
+ await bulk.getByLabel('Root folder').selectOption({label:seed.movie_root});
+ await bulk.getByLabel('Minimum availability').selectOption('announced');
+ await bulk.getByLabel('Search on add').selectOption({label:'No'});
+ await bulk.getByRole('button',{name:'Review changes'}).click();
+ await page.keyboard.press('Escape');
+ assert.equal((await collection()).minimum_availability,'released');
+ await bulk.getByRole('button',{name:'Review changes'}).click();
+ await bulk.getByRole('button',{name:'Confirm changes'}).click();
+ await region.getByRole('status').filter({hasText:'Saved settings for 1 selected collection.'}).waitFor();
+ const edited=await collection();
+ assert.equal(edited.monitored,true);
+ assert.equal(edited.search_on_add,false);
+ assert.equal(edited.minimum_availability,'announced');
+ assert.deepEqual(edited.tag_ids,configured.tag_ids);
+ assert.equal(await form.getByLabel('Minimum availability').inputValue(),'announced');
+ assert.ok((await inCollection()).every(m=>m.monitored));
+
+ // Bulk unmonitor of the collection.
  await region.getByRole('button',{name:'Unmonitor selected',exact:true}).click();
  await until(async()=>(await collection()).monitored,m=>m===false,'bulk unmonitor');
 
@@ -229,8 +250,9 @@ try{
  await row2.waitFor();
  assert.match(await row2.innerText(),/1 of 3 in library|3 of 3 in library/);
  await until(()=>row2.innerText(),t=>/Collection profile/.test(t),'profile name resolved after lookups load');
- assert.match(await row2.innerText(),/Released/);
- assert.match(await row2.innerText(),/search on add/);
+ // Reload must show the bulk policy, not the earlier single-collection draft.
+ assert.match(await row2.innerText(),/Announced/);
+ assert.doesNotMatch(await row2.innerText(),/search on add/);
  assert.equal(await row2.getByRole('checkbox',{name:'Monitor Fixture Saga',exact:true}).isChecked(),false);
  await page.screenshot({path:join(artifacts,'collections-reloaded.png'),fullPage:true});
 

@@ -2,6 +2,15 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {policyComplete,draftOf,policyPatch,draftDirty,monitorPatch,libraryMonitorPatch,toggleId,listQuery,pageCount,countsLabel,lastSyncLabel,policySummary,isActive,isTerminal,statusText,refreshSummary,searchRequestText,pendingSearchesLabel,searchesOutstanding,visibleSelection,nextSearchPollDelay,SEARCH_POLL_MIN_MS,SEARCH_POLL_MAX_MS,PAGE_SIZE} from '../src/lib/collections-view.ts';
 import { showTimesIn } from '../src/lib/instant.ts';
+import { bulkPolicyPatch } from '../src/lib/collections-view.ts';
+
+test('bulk policy preserves untouched fields and separates movie and collection monitoring',()=>{
+  assert.deepEqual(bulkPolicyPatch({}),{});
+  assert.deepEqual(bulkPolicyPatch({monitor_movies:false,search_on_add:false}),{monitor_movies:false,search_on_add:false});
+  const changes={monitored:false,monitor_movies:true,quality_profile_id:4,root_folder_id:2,minimum_availability:'released',search_on_add:true};
+  assert.deepEqual(bulkPolicyPatch(changes),changes);
+  assert.deepEqual(bulkPolicyPatch({monitored:undefined,quality_profile_id:undefined,root_folder_id:2}),{root_folder_id:2});
+});
 // Fixed zone and preferences: these labels follow the saved display settings now.
 process.env.TZ = 'UTC';
 showTimesIn({locale:'en-GB',time_zone:'UTC',date_style:'medium',time_style:'twenty_four'});

@@ -54,6 +54,11 @@ const idOrNull = (text: string): number | null => {
   return Number.isSafeInteger(n) && n > 0 ? n : null;
 };
 
+/** “No change” omits a field; false still explicitly disables monitoring or search. */
+export function bulkPolicyPatch(draft: CollectionPatch): CollectionPatch {
+  return Object.fromEntries(Object.entries(draft).filter(([, value]) => value !== undefined));
+}
+
 /** Complete policy patch (all five fields) built from the draft. */
 export function policyPatch(draft: PolicyDraft): CollectionPatch {
   return {
