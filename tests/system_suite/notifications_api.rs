@@ -1222,7 +1222,7 @@ async fn outbox_delivers_domain_events_with_tag_scope_and_idle_install_records_n
         .iter()
         .find(|c| c.json()["eventType"] == "EpisodeFileDelete")
         .expect("file delete");
-    assert_eq!(file_delete.json()["deleteReason"], "NoLinkedEpisodes");
+    assert_eq!(file_delete.json()["deleteReason"], "noLinkedEpisodes");
     assert_eq!(file_delete.target, "/all");
     // The episodes the file served, recorded when they were unlinked (0171).
     assert_eq!(
@@ -1369,7 +1369,7 @@ async fn health_import_and_manual_events_flow_end_to_end() {
     assert!(
         health_events
             .iter()
-            .any(|j| j["eventType"] == "HealthIssue" && j["level"] == "Warning")
+            .any(|j| j["eventType"] == "Health" && j["level"] == "warning")
     );
     assert!(
         health_events
@@ -1381,7 +1381,7 @@ async fn health_import_and_manual_events_flow_end_to_end() {
         1,
         "warnings are excluded unless include_health_warnings"
     );
-    assert_eq!(hooks("errors")[0]["level"], "Error");
+    assert_eq!(hooks("errors")[0]["level"], "error");
     assert_eq!(hooks("errors")[0]["message"], "Indexers unavailable");
 
     // A system health event matches only the movie scope of this notification. Delivery must
@@ -1759,7 +1759,7 @@ async fn health_restored_respects_include_health_warnings() {
         .collect();
     assert_eq!(
         kinds,
-        ["HealthIssue", "HealthRestored"],
+        ["Health", "HealthRestored"],
         "only the error and its recovery"
     );
 }
@@ -1899,7 +1899,7 @@ async fn file_delete_reason_ignores_aborted_deletion_journals() {
         .filter(|c| c.target == "/deletes")
         .map(|c| c.json()["deleteReason"].as_str().unwrap_or("").to_owned())
         .collect();
-    assert_eq!(reasons, ["MissingFromDisk", "Manual"]);
+    assert_eq!(reasons, ["missingFromDisk", "manual"]);
 }
 
 /// A rename commits to its own outbox; settling the command bridges it into the notification
@@ -1963,8 +1963,8 @@ async fn settled_renames_notify_once_per_owner_with_bounded_paths() {
     assert_eq!(
         show["renamedEpisodeFiles"],
         json!([
-            {"path":"/tv/show/A.mkv","previousPath":"/tv/show/a.mkv"},
-            {"path":"/tv/show/B.mkv","previousPath":"/tv/show/b.mkv"}
+            {"path":"/tv/show/A.mkv","relativePath":"A.mkv","previousPath":"/tv/show/a.mkv","previousRelativePath":"a.mkv","quality":null},
+            {"path":"/tv/show/B.mkv","relativePath":"B.mkv","previousPath":"/tv/show/b.mkv","previousRelativePath":"b.mkv","quality":null}
         ])
     );
 
