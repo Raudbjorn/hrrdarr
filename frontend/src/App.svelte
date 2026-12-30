@@ -1024,7 +1024,7 @@
           <SeasonEditor bind:choices={seasonChoices} seasons={selected.seasons??[]} disabled={libraryLocked||settingsDirty} save={seasons=>patch({seasons})}/>
           {#if view === 'library'}
             {#key selected.id}
-              <TvSearchGroups seriesId={selected.id} monitored={selected.monitored} seasons={selected.seasons??[]} disabled={libraryLocked||settingsDirty||fileDirty||seasonDirty}/>
+              <TvSearchGroups seriesId={selected.id} monitored={selected.monitored} seasons={selected.seasons??[]} disabled={libraryLocked||settingsDirty||fileDirty||seasonDirty} onsettings={openDelay}/>
             {/key}
           {/if}
           <h2>Episodes</h2>

@@ -347,6 +347,7 @@ pub(crate) async fn admit_title(
         primary,
         CommandPriority::Normal,
         timestamp,
+        None,
     )
     .await?;
     multi::insert_command_indexers(c, id, &usable).await?;
@@ -474,6 +475,7 @@ pub(crate) async fn admit(
             primary,
             CommandPriority::Normal,
             timestamp,
+            None,
         )
         .await?;
         multi::insert_command_indexers(c, command, &usable).await?;

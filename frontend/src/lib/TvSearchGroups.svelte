@@ -1,16 +1,20 @@
 <script lang="ts">
   import { formatSeconds } from './instant';
   import { onMount } from 'svelte';
-  import type { LibrarySeason, TvSearchGroup } from './api.generated';
-  import { cancelTvSearchGroup, listTvSearchGroups, startTvSearchGroup } from './api';
+  import type { LibrarySeason, MediaDomain, TvSearchGroup } from './api.generated';
+  import { cancelTvSearchGroup, listSeasonEpisodes, listTvSearchGroups, startTvSearchGroup } from './api';
+  import ReleaseSearchPanel from './ReleaseSearchPanel.svelte';
   import {
     activeGroup, canRetry, pendingSearch, resolved, searchError, searchScope, validGroups,
     visibleGroups, type PendingSearch
   } from './tv-search-groups';
 
-  let { seriesId, monitored, seasons, disabled }: {
+  let { seriesId, monitored, seasons, disabled, onsettings }: {
     seriesId: number; monitored: boolean; seasons: LibrarySeason[]; disabled: boolean;
+    onsettings: (domain:MediaDomain)=>void;
   } = $props();
+
+  let interactive = $state<ReturnType<typeof listSeasonEpisodes> | null>(null);
 
   let groups = $state<TvSearchGroup[]>([]);
   let pending = $state<PendingSearch | null>(null);
@@ -126,18 +130,38 @@
   {/if}
   <div class="actions">
     <label>Search scope
-      <select bind:value={selected} disabled={busy || !!pending || disabled}>
+      <select bind:value={selected} onchange={() => interactive=null} disabled={busy || !!pending || disabled}>
         <option value={null}>Whole series</option>
         {#each seasons as season (season.number)}
-          <option value={season.number} disabled={!season.monitored}>{searchScope(season.number)}{season.monitored ? '' : ' (unmonitored)'}</option>
+          <option value={season.number}>{searchScope(season.number)}{season.monitored ? '' : ' (unmonitored)'}</option>
         {/each}
       </select>
     </label>
     <button disabled={!ready || busy || !!pending || !monitored || !eligible || overlap || disabled} onclick={start}>
       {selected === null ? 'Search series' : 'Search season'}
     </button>
+    {#if selected !== null}
+      <button {disabled} aria-expanded={!!interactive}
+        onclick={() => interactive=interactive ? null : listSeasonEpisodes(seriesId,selected!)}>
+        {interactive ? 'Close interactive season search' : 'Interactive season search'}
+      </button>
+    {/if}
     <button disabled={busy} onclick={() => void read()}>Check search progress</button>
   </div>
+  {#if interactive && selected !== null}
+    {#await interactive}
+      <p role="status">Loading season episodes…</p>
+    {:then page}
+      {#if !page.ok}
+        <p role="alert">{page.error}</p>
+      {:else if !page.data.items.length}
+        <p role="status">No episodes in this season.</p>
+      {:else}
+        <ReleaseSearchPanel target={{media_type:'episode',id:page.data.items[0].id}}
+          season={selected} label={searchScope(selected)} {onsettings}/>
+      {/if}
+    {/await}
+  {/if}
   {#if error}<p class="error" role="alert">{error}</p>{/if}
   {#if storageWarning}<p role="alert">This tab cannot save pending searches. Check progress after leaving the page.</p>{/if}
   {#if busy && !ready}<p role="status">Checking searches…</p>

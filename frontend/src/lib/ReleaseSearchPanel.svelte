@@ -10,7 +10,7 @@
   import { eligibleInteractiveIndexer, isIndexer } from './provider-draft';
   import { releaseReason } from './release-reasons';
   import { hashFor, receiptHash } from './routes';
-  let {target,label,onsettings}: {target:MediaTarget;label:string;onsettings:(domain:MediaDomain)=>void} = $props();
+  let {target,label,onsettings,season}: {target:MediaTarget;label:string;onsettings:(domain:MediaDomain)=>void;season?:number} = $props();
   const domain = $derived(target.media_type === 'episode' ? 'tv' : 'movies');
   let providers: ApiPage<Provider> | null = $state(null), chosen: Provider | null = $state(null);
   let result = $state<(EvaluatedRelease & {indexer:string})[]|null>(null);
@@ -82,7 +82,8 @@
     next=remaining;result=items;busy=false;
   }
   onMount(()=>{
-    alive=true;void loadProviders();
+    alive=true;
+    if(season===undefined)void loadProviders();
     void listCustomFormats(domain).then(response=>{
       if(!alive)return;
       if(response.ok)formats=new Map(response.data.map(f=>[f.id,f.name]));
@@ -114,6 +115,7 @@
   <h2>Release search</h2>
   <p>Direct searches for {label} bypass background availability and delay rules.</p>
   {#if formatError}<p role="alert">Format names unavailable. {formatError}</p>{/if}
+  {#if season===undefined}
   <h3>Review only</h3>
   <p>Use Find releases to review matches without sending anything to a download client. To choose a download, use Search and download below.</p>
   <label>Search indexer<select value={all?'all':chosen?.id??''} disabled={busy||loading} onchange={(event)=>choose(event.currentTarget.value)}>
@@ -143,7 +145,8 @@
     {#if next.length}<button disabled={busy||loading} onclick={()=>search(true)}>Next release results</button>{/if}
   {/if}
   <button onclick={()=>onsettings(domain)}>Open background delay settings</button>
-  <SearchGrabPanel {target} {releaseSummary}/>
+  {/if}
+  <SearchGrabPanel {target} {season} {releaseSummary}/>
 </section>
 <style>
   .format{display:inline-block;margin-left:.4em;padding:0 .35em;border:1px solid currentColor;border-radius:.3em}

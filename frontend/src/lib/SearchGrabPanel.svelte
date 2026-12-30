@@ -16,8 +16,8 @@
   import { hashFor, receiptHash } from './routes';
   import { isActiveSearch as active } from './search-activity';
   import { providerLabel } from './target-label';
-  let { target, releaseSummary }: {target:MediaTarget;releaseSummary:Snippet<[EvaluatedRelease,string]>} = $props();
-  const key=$derived(`${target.media_type}:${target.id}`);
+  let { target, season, releaseSummary }: {target:MediaTarget;season?:number;releaseSummary:Snippet<[EvaluatedRelease,string]>} = $props();
+  const key=$derived(`${target.media_type}:${target.id}:${season??''}`);
   const domain=$derived(target.media_type==='episode'?'tv':'movies');
   let providers:ApiPage<Provider>|null=$state(null), indexer:Provider|null=$state(null), client:Provider|null=$state(null);
   let indexerId=$state(''), clientId=$state(''), providerBusy=$state(false), providerError=$state('');
@@ -47,7 +47,7 @@
       if(!alive)return false;
       if(!detail.ok){status.push(detail.error);continue;}
       const command=detail.data;
-      if(command.id!==id||command.target.media_type!==target.media_type||command.target.id!==target.id){
+      if(command.id!==id||command.target.media_type!==target.media_type||command.target.id!==target.id||(command.season??undefined)!==season){
         error='Search target changed.';return false;
       }
       const indexer=providerLabel(command.indexer_name,'indexer');
@@ -110,7 +110,7 @@
       const detail=await getSearchCommand(id);if(!alive)return;
       if(detail.ok){
         const command=detail.data;
-        if(command.id!==id || command.target.media_type!==target.media_type || command.target.id!==target.id){
+        if(command.id!==id || command.target.media_type!==target.media_type || command.target.id!==target.id || (command.season??undefined)!==season){
           reading=false;error='The returned search does not match this target. Check search status again.';return;
         }
         if(selected?.id!==id){results=null;}
@@ -143,7 +143,7 @@
     }
     if(!retry){batch=[];batchStatus=[];results=null;selected=null;}
     for(const source of sources.items){
-      if(source)pending={request_id:crypto.randomUUID(),mode,target,indexer_id:source.id,indexer_revision:source.revision,client_selection:clientId?{kind:'explicit',provider_id:client!.id,provider_revision:client!.revision}:{kind:'default'},priority:'normal'};
+      if(source)pending={request_id:crypto.randomUUID(),mode,target,...(season===undefined?{}:{season}),indexer_id:source.id,indexer_revision:source.revision,client_selection:clientId?{kind:'explicit',provider_id:client!.id,provider_revision:client!.revision}:{kind:'default'},priority:'normal'};
       if(!pending)break;
       const write={id:pending.request_id,input:pending,writing:true};
       unresolved.set(key,write);
@@ -153,7 +153,9 @@
         selected=response.data;batch.push(response.data.id);
         notice='Search accepted. This is not a download confirmation.';
       }else{
-        error+=(source?.name??'Search')+' — '+response.error+' '+(response.code??'')+' ';
+        error+=(source?.name??'Search')+' — '+(response.code==='unsupported_season_search'
+          ? 'Season packs are unavailable for this numbering. Search by episode instead.'
+          : response.error+' '+(response.code??''))+' ';
         uncertain=!response.status||response.status>=500||response.code==='command_conflict';
         if(uncertain)break;
       }
@@ -194,7 +196,11 @@
 </script>
 <section aria-label="Search and download" class="grab-search">
   <h3>Search and download</h3>
-  <p><strong>Manual selection:</strong> search first, then choose a release to send to the client. <strong>Automatic:</strong> send the best eligible match using this title’s quality profile.</p>
+  {#if season!==undefined}
+    <p>Search for season packs, then choose a release to send to your download client. No download starts until you choose one.</p>
+  {:else}
+    <p><strong>Manual selection:</strong> search first, then choose a release to send to the client. <strong>Automatic:</strong> send the best eligible match using this title’s quality profile.</p>
+  {/if}
   {#if providerError}<p role="alert">{providerError}</p>{/if}
   {#if error}<p role="alert">{error}</p>{/if}
   {#if uncertain}<p role="alert">The request may have committed. Check search status before another action.</p>{/if}
@@ -219,11 +225,13 @@
     {#if indexerScope(indexer,domain)?.enable_interactive_search===false}<p>Interactive search is disabled for this indexer’s {domain} scope.</p>{/if}
     {#if indexerScope(indexer,domain)?.enable_automatic_search===false}<p>Automatic search is disabled for this indexer’s {domain} scope.</p>{/if}
     <button disabled={!all&&(!selectionReady||indexerScope(indexer,domain)?.enable_interactive_search===false)} onclick={()=>start('interactive')}>Search to choose a download</button>
-    <button disabled={!selectionReady||indexerScope(indexer,domain)?.enable_automatic_search===false} onclick={()=>start('automatic')}>Search and download best match</button>
+    {#if season===undefined}
+      <button disabled={!selectionReady||indexerScope(indexer,domain)?.enable_automatic_search===false} onclick={()=>start('automatic')}>Search and download best match</button>
+    {/if}
   </fieldset>
   {#if pending}<p>Request {pending.request_id}</p>{#if retryMissing}<button disabled={reading||saving||uncertain} onclick={()=>start(pending!.mode,true)}>Retry same search request</button>{/if}{/if}
   <h4>Search history</h4>
-  {#if commands}<ul>{#each commands.items as command (command.id)}<li><button disabled={reading||saving||uncertain||pending!==null} onclick={()=>selectCommand(command)}>{command.mode} search · {command.status} · {when(command.created_at)}</button><small>{command.id}</small></li>{:else}<li>No saved searches for this target.</li>{/each}</ul>
+  {#if commands}<ul>{#each commands.items.filter(c=>(c.season??undefined)===season) as command (command.id)}<li><button disabled={reading||saving||uncertain||pending!==null} onclick={()=>selectCommand(command)}>{command.mode} search · {command.status} · {when(command.created_at)}</button><small>{command.id}</small></li>{:else}<li>No saved searches for this target on this page.</li>{/each}</ul>
     {#if commands.total>commands.limit||commandOffset>0}<div class="actions"><button disabled={reading||saving||uncertain||pending!==null||commandOffset===0} onclick={()=>{commandOffset=Math.max(0,commandOffset-25);void read();}}>Previous searches</button><button disabled={reading||saving||uncertain||pending!==null||commandOffset+commands.limit>=commands.total} onclick={()=>{commandOffset+=25;void read();}}>Next searches</button></div>{/if}
   {/if}
   {#if selected}
