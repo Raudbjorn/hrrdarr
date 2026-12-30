@@ -290,7 +290,8 @@ async fn witness_with_schema(c: &Connection, schema: &str) -> Result<Vec<Vec<Str
         // one CREATE TABLE text. Its predecessor columns are still compared exactly via the table_info row below;
         // every other provider_scopes object (indexes/triggers) stays in the exact sqlite_schema comparison.
         // Reasoning: migration 0049 likewise appends the nullable download_client_id column, so it joins the exclusion list.
-        "SELECT * FROM pragma_table_info('provider_scopes') WHERE name NOT IN ('enable_rss','enable_automatic_search','enable_interactive_search','download_client_id','minimum_seeders') ORDER BY cid",
+        // 0266 appends the two selections and two rejection flags.
+        "SELECT * FROM pragma_table_info('provider_scopes') WHERE name NOT IN ('enable_rss','enable_automatic_search','enable_interactive_search','download_client_id','minimum_seeders','multi_languages','fail_downloads','reject_blocklisted_hashes','reject_blocked_extensions') ORDER BY cid",
         // Reasoning: 0051 appends command origin/bypass and replaces its transition trigger; preserve predecessor columns exactly.
         "SELECT * FROM pragma_table_info('commands') WHERE name NOT IN ('origin','manual_bypass') ORDER BY cid",
         // Reasoning: 0050 adds only indexer_status objects and its provider reset trigger; its dedicated migration tests cover them.

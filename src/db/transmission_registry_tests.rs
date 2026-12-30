@@ -131,6 +131,7 @@ async fn transmission_upgrade61_preserves_rows_rolls_back_and_enforces_placement
             for row in &mut expected {
                 row.push(libsql::Value::Null);
             }
+            crate::db::upgrade_defaults::provider_scopes(&mut expected);
         }
         assert_eq!(rows(&c, sql).await?, expected, "{sql}");
     }

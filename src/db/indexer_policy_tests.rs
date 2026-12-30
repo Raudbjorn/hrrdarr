@@ -147,6 +147,9 @@ async fn indexer_policy_upgrade43_rollback_defaults_false_reopen_and_registry() 
                     }
                 }
             }
+            if *table == "series" {
+                crate::db::upgrade_defaults::series(&mut expected);
+            }
             assert_eq!(
                 rows(&c, &format!("SELECT * FROM {table} ORDER BY rowid")).await?,
                 expected
@@ -165,13 +168,17 @@ async fn indexer_policy_upgrade43_rollback_defaults_false_reopen_and_registry() 
         assert_eq!(
             &actual[expected.len()..],
             // Reasoning: 0048 appends three enabled flags; 0049 then appends the NULL download_client_id column;
-            // 0050 appends the NULL feed-only minimum_seeders column.
+            // 0050 appends the NULL feed-only minimum_seeders column. 0266 appends two empty lists and two disabled flags.
             &[
                 libsql::Value::Integer(1),
                 libsql::Value::Integer(1),
                 libsql::Value::Integer(1),
                 libsql::Value::Null,
-                libsql::Value::Null
+                libsql::Value::Null,
+                libsql::Value::Text("[]".into()),
+                libsql::Value::Text("[]".into()),
+                libsql::Value::Integer(0),
+                libsql::Value::Integer(0)
             ]
         );
     }

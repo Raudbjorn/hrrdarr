@@ -119,6 +119,7 @@ async fn indexer_client_upgrade48_rollback_defaults_and_reopen_preserve_history(
             row.push(libsql::Value::Null);
             row.push(libsql::Value::Null);
         }
+        crate::db::upgrade_defaults::provider_scopes(&mut expected);
         assert_eq!(rows(&c, "provider_scopes").await?, expected);
         let registry = rows(&c, "health_checks").await?;
         assert_eq!(&registry[..12], before[2].as_slice());
