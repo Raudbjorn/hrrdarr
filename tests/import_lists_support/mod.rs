@@ -30,7 +30,7 @@ pub const KEY_HEX: &str = "000102030405060708090a0b0c0d0e0f101112131415161718191
 pub const FIXED_ORIGINS: &[&str] = &[
     "https://api.trakt.tv",
     "https://api.themoviedb.org",
-    "https://metadata.provider.plex.tv",
+    "https://discover.provider.plex.tv",
     "https://api.myanimelist.net",
     "https://graphql.anilist.co",
     "https://api.simkl.com",
