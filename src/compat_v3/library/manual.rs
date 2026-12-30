@@ -10,10 +10,32 @@ const PREVIEW_BUDGET: Duration = Duration::from_secs(7);
 
 pub(super) async fn list(State(app): State<Application>, raw: RawQuery) -> Result {
     let mut q = Selectors::new(raw)?;
-    let folder = q.single("folder")?.ok_or_else(invalid)?;
-    let filter = q.boolean("filterExistingFiles")?;
+    let folder = q.single("folder")?;
+    let download = q.single("downloadId")?;
+    q.single("seriesId")?;
+    q.single("seasonNumber")?;
+    q.single("movieId")?;
+    let filter = match q.single("filterExistingFiles")?.as_deref() {
+        None => true,
+        Some(value) if value.eq_ignore_ascii_case("true") => true,
+        Some(value) if value.eq_ignore_ascii_case("false") => false,
+        _ => return Err(invalid()),
+    };
     q.finish()?;
-    preview(&app, BTreeSet::from([folder]), filter, None).await
+    let Some(folder) = folder else {
+        if download.is_some() {
+            return preview(&app, BTreeSet::new(), filter, None, BTreeMap::new()).await;
+        }
+        return Err(invalid());
+    };
+    preview(
+        &app,
+        BTreeSet::from([folder]),
+        filter,
+        None,
+        BTreeMap::new(),
+    )
+    .await
 }
 
 pub(super) async fn reprocess(
@@ -30,6 +52,7 @@ pub(super) async fn reprocess(
         return Err(too_many());
     }
     let mut requested = BTreeMap::new();
+    let mut corrections = BTreeMap::new();
     let mut folders = BTreeSet::new();
     for mut row in rows {
         let id = row.remove("id").map(id_field).transpose()?;
@@ -37,6 +60,28 @@ pub(super) async fn reprocess(
             .remove("path")
             .and_then(|v| v.as_str().map(str::to_owned))
             .ok_or_else(invalid)?;
+        for key in [
+            "quality",
+            "languages",
+            "releaseGroup",
+            "indexerFlags",
+            "downloadId",
+            "seriesId",
+            "seasonNumber",
+            "movieId",
+            "episodes",
+            "series",
+            "movie",
+            "customFormats",
+            "qualityWeight",
+        ] {
+            if let Some(value) = row.remove(key) {
+                corrections
+                    .entry(path.clone())
+                    .or_insert_with(Fields::new)
+                    .insert(key.to_owned(), value);
+            }
+        }
         let parent = Path::new(&path)
             .parent()
             .and_then(|p| p.to_str())
@@ -46,7 +91,7 @@ pub(super) async fn reprocess(
             return Err(invalid());
         }
     }
-    preview(&app, folders, false, Some(requested)).await
+    preview(&app, folders, false, Some(requested), corrections).await
 }
 
 fn too_many() -> Failure {
@@ -63,6 +108,7 @@ async fn preview(
     folders: BTreeSet<String>,
     filter: bool,
     requested: Option<BTreeMap<String, Option<i64>>>,
+    corrections: BTreeMap<String, Fields>,
 ) -> Result {
     if !app.db.permits_local_imports() {
         return Err(unavailable());
@@ -129,7 +175,23 @@ async fn preview(
                 .and_then(|p| p.file_name())
                 .and_then(|s| s.to_str());
             let parsed = diagnostics.title(app, title.to_owned()).await?;
-            let mut row = json!({"id":id,"path":f.path,"relativePath":f.relative_path,"name":f.name,"size":f.size_bytes,"folderName":parent,"rejections":[]});
+            let info = if app.is_tv() {
+                "parsedEpisodeInfo"
+            } else {
+                "parsedMovieInfo"
+            };
+            let mut row = json!({"id":id,"path":f.path,"relativePath":f.relative_path,"name":f.name,"size":f.size_bytes,"folderName":parent,"rejections":[],"customFormats":[],"indexerFlags":0,"downloadId":null});
+            row["languages"] = parsed[info]["languages"].clone();
+            if row["languages"].is_null() {
+                row["languages"] = json!([]);
+            }
+            row["releaseGroup"] = parsed[info]["releaseGroup"].clone();
+            if !app.is_tv() {
+                row["qualityWeight"] = parsed[info]["quality"]["weight"].clone();
+                if row["qualityWeight"].is_null() {
+                    row["qualityWeight"] = json!(0);
+                }
+            }
             let matched = if app.is_tv() {
                 row["series"] = parsed["series"].clone();
                 row["episodes"] = parsed["episodes"].clone();
@@ -150,6 +212,11 @@ async fn preview(
             } else if !matched {
                 row["rejections"] =
                     json!([{"reason":"No unambiguous library match","type":"permanent"}]);
+            }
+            if let Some(fix) = corrections.get(&f.path) {
+                for (key, value) in fix {
+                    row[key] = value.clone();
+                }
             }
             out.push_bounded(row, MAX_CANDIDATES)?;
         }

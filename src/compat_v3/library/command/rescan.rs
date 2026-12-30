@@ -45,7 +45,11 @@ pub(super) async fn start(
     mut fields: Fields,
 ) -> Result<(StatusCode, [(HeaderName, String); 1], Json<Value>)> {
     let field = if app.is_tv() { "seriesId" } else { "movieId" };
-    let target = id_field(fields.remove(field).ok_or_else(invalid)?)?;
+    let target = match fields.remove(field) {
+        Some(value) if !value.is_null() => Some(id_field(value)?),
+        _ if app.is_tv() => return Err(invalid()),
+        _ => None,
+    };
     if !fields.is_empty() {
         return Err(Failure::unknown("field", fields.keys()));
     }
@@ -57,14 +61,27 @@ pub(super) async fn start(
         &tx,
         app.domain,
         RescanInput {
-            target_id: Some(target),
+            target_id: target,
             priority: CommandPriority::Normal,
         },
     )
     .await
     .map_err(failure)?;
-    let [cmd] = batch.commands.as_slice() else {
-        return Err(unavailable());
+    // ponytail: one V3 id tracks the first owner. The rest are queued in this
+    // transaction and show up on GET; a batch resource can replace this if a
+    // client must poll one id for the whole library.
+    let Some(cmd) = batch.commands.first() else {
+        tx.commit().await?;
+        let name = if app.is_tv() {
+            "RescanSeries"
+        } else {
+            "RescanMovie"
+        };
+        let row = json!({"name":name,"commandName":name,"status":"completed","result":"successful",
+            "priority":"normal","trigger":"manual","duration":null,"stateChangeTime":null,
+            "message":"Nothing in the library to rescan"});
+        let location = format!("{}/api/v3/command", app.prefix());
+        return Ok((StatusCode::CREATED, [(LOCATION, location)], Json(row)));
     };
     let assigned = ids::resolve_in(&tx, app, Resource::Command, &[key(cmd)?]).await?;
     let id = *assigned.first().ok_or_else(unavailable)?;

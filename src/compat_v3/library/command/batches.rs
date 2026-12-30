@@ -27,12 +27,14 @@ enum Action {
     Backup,
     Health,
     ReleaseCheck,
+    Housekeeping,
+    ClearBlocklist,
 }
 
 /// Canonical name, label and action of the names this module answers for.
 fn known(app: &Application, name: &str) -> Option<(&'static str, &'static str, Action)> {
     use Action::*;
-    const SHARED: [(&str, &str, Action); 7] = [
+    const SHARED: [(&str, &str, Action); 11] = [
         ("RssSync", "RSS Sync", Rss),
         (
             "RefreshMonitoredDownloads",
@@ -48,8 +50,20 @@ fn known(app: &Application, name: &str) -> Option<(&'static str, &'static str, A
             "Application Update Check",
             ReleaseCheck,
         ),
+        (
+            "ApplicationCheckUpdate",
+            "Application Update Check",
+            ReleaseCheck,
+        ),
+        (
+            "ProcessMonitoredDownloads",
+            "Process Monitored Downloads",
+            Downloads,
+        ),
+        ("Housekeeping", "Housekeeping", Housekeeping),
+        ("ClearBlocklist", "Clear Blocklist", ClearBlocklist),
     ];
-    const TV: [(&str, &str, Action); 5] = [
+    const TV: [(&str, &str, Action); 6] = [
         ("EpisodeSearch", "Episode Search", Titles),
         (
             "MissingEpisodeSearch",
@@ -63,8 +77,9 @@ fn known(app: &Application, name: &str) -> Option<(&'static str, &'static str, A
         ),
         ("RenameSeries", "Rename Series", Rename),
         ("DownloadedEpisodesScan", "Downloaded Episodes Scan", Scan),
+        ("ManualImport", "Manual Import", Scan),
     ];
-    const MOVIES: [(&str, &str, Action); 6] = [
+    const MOVIES: [(&str, &str, Action); 7] = [
         ("MoviesSearch", "Movies Search", Titles),
         (
             "MissingMoviesSearch",
@@ -78,6 +93,7 @@ fn known(app: &Application, name: &str) -> Option<(&'static str, &'static str, A
         ),
         ("RenameMovie", "Rename Movie", Rename),
         ("DownloadedMoviesScan", "Downloaded Movies Scan", Scan),
+        ("ManualImport", "Manual Import", Scan),
         ("RefreshCollections", "Refresh Collections", Collections),
     ];
     let own: &[(&str, &str, Action)] = if app.is_tv() { &TV } else { &MOVIES };
@@ -167,6 +183,20 @@ async fn admit(
             files = Some(required_ids(fields, "files")?);
         }
         Action::Scan => {
+            if fields.get("path").is_none() {
+                if let Some(folder) = fields.remove("folder") {
+                    fields.insert("path".into(), folder);
+                } else if let Some(file) = fields
+                    .get("files")
+                    .and_then(Value::as_array)
+                    .and_then(|files| files.first())
+                    .and_then(|file| file.get("path"))
+                    .cloned()
+                {
+                    fields.insert("path".into(), file);
+                }
+                fields.remove("files");
+            }
             path = match fields.remove("path") {
                 Some(Value::String(path)) if !path.is_empty() => path,
                 _ => return Err(refuse("path", "Name the folder or file to import")),
@@ -191,7 +221,9 @@ async fn admit(
         | Action::Lists
         | Action::Backup
         | Action::Health
-        | Action::ReleaseCheck => {}
+        | Action::ReleaseCheck
+        | Action::Housekeeping
+        | Action::ClearBlocklist => {}
     }
     if !fields.is_empty() {
         return Err(Failure::unknown("field", fields.keys()));
@@ -217,10 +249,19 @@ async fn admit(
         Action::Rename | Action::RenameFiles => {
             compat::rename(&tx, app.domain, titles, files).await
         }
-        Action::Scan => compat::scan(&tx, app.domain, path, mode).await,
+        Action::Scan => {
+            let priority = if body.get("name").and_then(Value::as_str) == Some("ManualImport") {
+                crate::commands::CommandPriority::High
+            } else {
+                crate::commands::CommandPriority::Normal
+            };
+            compat::scan(&tx, app.domain, path, mode, priority).await
+        }
         Action::Collections => compat::collections(&tx).await,
         Action::Backup => compat::backup(&tx).await,
         Action::Health => compat::health(&tx).await,
+        Action::Housekeeping => compat::housekeeping(&tx).await,
+        Action::ClearBlocklist => compat::clear_blocklist(&tx, app.domain).await,
         Action::ReleaseCheck => {
             let axum::Extension(checker) = checker.clone().ok_or_else(unavailable)?;
             compat::release_check(&tx, &checker)
@@ -340,7 +381,7 @@ impl Batch {
             )),
         };
         let mut row = json!({"id":self.id,"name":name,"commandName":label,"body":self.body,
-            "status":state,"result":result,"priority":"normal","queued":timestamp(self.created)?});
+            "status":state,"result":result,"priority":if name=="ManualImport"{"high"}else{"normal"},"queued":timestamp(self.created)?});
         let states = self.members.iter().flatten();
         let started = states.clone().filter_map(|m| m.started_at).min();
         let ended = matches!(

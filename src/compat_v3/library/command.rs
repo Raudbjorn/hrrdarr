@@ -59,6 +59,24 @@ fn progress(
     if let Some(error) = error {
         row["message"] = json!(error);
     }
+    row["trigger"] = json!("manual");
+    row["stateChangeTime"] = ended
+        .or(started)
+        .and_then(|t| timestamp(t).ok())
+        .map(Value::String)
+        .unwrap_or(Value::Null);
+    row["duration"] = match (started, ended) {
+        (Some(start), Some(end)) if end >= start => {
+            let secs = end - start;
+            json!(format!(
+                "{:02}:{:02}:{:02}",
+                secs / 3600,
+                (secs % 3600) / 60,
+                secs % 60
+            ))
+        }
+        _ => Value::Null,
+    };
     Ok(())
 }
 
@@ -119,6 +137,7 @@ pub(in crate::v3) async fn start(
 ) -> Result<axum::response::Response> {
     Selectors::new(raw)?.finish()?;
     let mut fields = body(input)?;
+    fields.remove("sendUpdatesToClient");
     // Both pinned controllers choose priority by command type. A client
     // cannot promote a refresh by replaying another resource's priority.
     if let Some(value) = fields.remove("priority")
