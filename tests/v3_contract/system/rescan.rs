@@ -27,8 +27,10 @@ async fn targeted_rescans_keep_typed_history_and_cancel_only_between_attempts() 
         let client = &http[index];
         let endpoint = format!("{origin}/{app}/api/v3/command");
         let (_, other_name, other_field, _) = apps[1 - index];
+        if app == "sonarr" {
+            write(client.post(&endpoint), json!({"name":name}), 400).await;
+        }
         for invalid in [
-            json!({"name":name}),
             json!({"name":name,field:0}),
             json!({"name":name,field:[7]}),
             json!({"name":name,other_field:7}),
@@ -39,6 +41,9 @@ async fn targeted_rescans_keep_typed_history_and_cancel_only_between_attempts() 
         }
         write(client.post(&endpoint), json!({"name":name,field:8}), 404).await;
         assert_eq!(response(client, &endpoint, 200).await, json!([]));
+        if app == "radarr" {
+            write(client.post(&endpoint), json!({"name":name}), 201).await;
+        }
         let body = json!({"name":name,field:7});
         let reply = client
             .post(&endpoint)

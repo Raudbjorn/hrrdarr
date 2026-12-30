@@ -2001,6 +2001,18 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
             "naming_defaults" => "SELECT 1;",
             // 0254 owns only this column.
             "wanted_held" => "ALTER TABLE wanted_search_receipts DROP COLUMN skipped_held;",
+            // 0255 replaces the member table to widen its family check.
+            "v3_blocklist_command" => "CREATE TABLE v3_command_batch_members_previous (
+                    wire_id INTEGER NOT NULL REFERENCES v3_command_batches(wire_id) ON DELETE CASCADE,
+                    position INTEGER NOT NULL CHECK(position BETWEEN 0 AND 1023),
+                    family TEXT NOT NULL CHECK(family IN ('search','rss','downloads','rename','scan','list','backup','collections','health','pass','release')),
+                    command_id TEXT NOT NULL CHECK(length(command_id)=36),
+                    owned INTEGER NOT NULL CHECK(owned IN (0,1)),
+                    PRIMARY KEY(wire_id,position)
+                ) STRICT, WITHOUT ROWID;
+                INSERT INTO v3_command_batch_members_previous SELECT * FROM v3_command_batch_members;
+                DROP TABLE v3_command_batch_members;
+                ALTER TABLE v3_command_batch_members_previous RENAME TO v3_command_batch_members;",
             // 0253 adds one table.
             "scan_holders" => "DROP TABLE downloaded_scan_holders;",
             // 0252 adds a column and widens four guards: put them back.
