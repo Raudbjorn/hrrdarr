@@ -222,9 +222,16 @@ async fn schema53_fresh_actual52_upgrade_backup_and_reopen_preserve_existing_sta
     let old = predecessor(&c, &path).await?;
     let before = old.connect()?;
     seed(&before).await?;
-    // Saved naming settings are kept; naming_defaults fills in only an unsaved TV row.
+    // Saved naming settings are kept; naming_defaults and season_folder_defaults fill in
+    // only an unsaved TV row.
     before
         .execute("UPDATE naming_settings SET revision=revision+1", ())
+        .await?;
+    before
+        .execute(
+            "UPDATE naming_settings SET season_folder_format='Season {season}',specials_folder_format='Specials',revision=revision+1 WHERE domain='tv'",
+            (),
+        )
         .await?;
     let queries = data_queries(&before).await?;
     let rows = data_with(&before, &queries).await?;

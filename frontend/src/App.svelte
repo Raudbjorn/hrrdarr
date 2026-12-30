@@ -861,7 +861,7 @@
               bind:path bind:rootId bind:profileId={newProfileId} bind:monitored={newMonitored}
               bind:createFolder bind:openSearch bind:rootLocked />
             {#if domain==='tv'}
-              <p>Season folders are enabled by default for Rename. Automatic imports put episodes directly in the series folder.</p>
+              <p>Season folders are enabled by default. Automatic imports and Rename put episodes in the season folder when a folder format is set; otherwise episodes stay in the series folder.</p>
               <EpisodePreset bind:value={newPreset} adding disabled={libraryLocked} />
             {:else}
               <label>Minimum availability<select bind:value={newAvailability} disabled={libraryLocked}>

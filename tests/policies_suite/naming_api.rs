@@ -104,8 +104,8 @@ fn fresh_tv_body(revision: i64) -> Value {
         "daily_episode_format": null,
         "anime_episode_format": null,
         "series_folder_format": null,
-        "season_folder_format": null,
-        "specials_folder_format": null,
+        "season_folder_format": "Season {season}",
+        "specials_folder_format": "Specials",
         "multi_episode_style": null
     })
 }
@@ -128,7 +128,7 @@ async fn fresh_install_returns_seeded_defaults_for_both_domains() {
     let (status, tv) = request(address, "GET", TV_ROUTE, "").await;
     assert_eq!(status, 200, "{tv}");
     // Naming works as soon as it is turned on, for every series type (#447).
-    let mut expected = fresh_tv_body(2);
+    let mut expected = fresh_tv_body(3);
     for (field, format) in [
         (
             "standard_episode_format",
@@ -158,12 +158,12 @@ async fn fresh_install_returns_seeded_defaults_for_both_domains() {
 async fn tv_put_round_trip_updates_and_bumps_revision() {
     let (_scratch, db) = open_db().await;
     let (address, server) = serve(db).await;
-    let mut body = fresh_tv_body(2);
+    let mut body = fresh_tv_body(3);
     body["rename_enabled"] = json!(true);
     body["standard_episode_format"] = json!("{Series Title} - S{season:00}E{episode:00}");
     let (status, updated) = request(address, "PUT", TV_ROUTE, &body.to_string()).await;
     assert_eq!(status, 200, "{updated}");
-    assert_eq!(updated["revision"], 3);
+    assert_eq!(updated["revision"], 4);
     assert_eq!(updated["rename_enabled"], true);
     assert_eq!(
         updated["standard_episode_format"],
@@ -180,18 +180,18 @@ async fn tv_put_round_trip_updates_and_bumps_revision() {
 async fn tv_put_stale_revision_conflicts_and_leaves_state_unchanged() {
     let (_scratch, db) = open_db().await;
     let (address, server) = serve(db).await;
-    let mut first = fresh_tv_body(2);
+    let mut first = fresh_tv_body(3);
     first["rename_enabled"] = json!(true);
     let (status, _) = request(address, "PUT", TV_ROUTE, &first.to_string()).await;
     assert_eq!(status, 200);
-    let mut stale = fresh_tv_body(2);
+    let mut stale = fresh_tv_body(3);
     // Keep the stale request valid so it reaches revision validation.
     stale["standard_episode_format"] = json!("S{season:00}E{episode:00}");
     let (status, error) = request(address, "PUT", TV_ROUTE, &stale.to_string()).await;
     assert_eq!(status, 409, "{error}");
     assert_eq!(error["error"]["code"], "naming_revision_conflict");
     let (_, fetched) = request(address, "GET", TV_ROUTE, "").await;
-    assert_eq!(fetched["revision"], 3);
+    assert_eq!(fetched["revision"], 4);
     assert_eq!(fetched["rename_enabled"], true);
     assert_eq!(fetched["standard_episode_format"], Value::Null);
     server.abort();
@@ -202,7 +202,7 @@ async fn tv_put_stale_revision_conflicts_and_leaves_state_unchanged() {
 async fn tv_put_omitting_nullable_field_is_rejected() {
     let (_scratch, db) = open_db().await;
     let (address, server) = serve(db).await;
-    let base = fresh_tv_body(2);
+    let base = fresh_tv_body(3);
     for key in [
         "standard_episode_format",
         "daily_episode_format",
@@ -221,7 +221,7 @@ async fn tv_put_omitting_nullable_field_is_rejected() {
     }
     let (_, fetched) = request(address, "GET", TV_ROUTE, "").await;
     assert_eq!(
-        fetched["revision"], 2,
+        fetched["revision"], 3,
         "no rejected attempt may have written"
     );
     server.abort();
@@ -232,7 +232,7 @@ async fn tv_put_omitting_nullable_field_is_rejected() {
 async fn tv_put_rejects_unknown_token_naming_it() {
     let (_scratch, db) = open_db().await;
     let (address, server) = serve(db).await;
-    let mut body = fresh_tv_body(2);
+    let mut body = fresh_tv_body(3);
     body["standard_episode_format"] = json!("{Not A Real Token}");
     let (status, error) = request(address, "PUT", TV_ROUTE, &body.to_string()).await;
     assert_eq!(status, 400, "{error}");
@@ -251,7 +251,7 @@ async fn tv_put_rejects_unknown_token_naming_it() {
 async fn tv_put_rejects_movie_token_as_cross_domain() {
     let (_scratch, db) = open_db().await;
     let (address, server) = serve(db).await;
-    let mut body = fresh_tv_body(2);
+    let mut body = fresh_tv_body(3);
     body["standard_episode_format"] = json!("{Movie Title}");
     let (status, error) = request(address, "PUT", TV_ROUTE, &body.to_string()).await;
     assert_eq!(status, 400, "{error}");
@@ -270,7 +270,7 @@ async fn tv_put_rejects_movie_token_as_cross_domain() {
 async fn tv_put_rejects_token_not_allowed_in_field() {
     let (_scratch, db) = open_db().await;
     let (address, server) = serve(db).await;
-    let mut body = fresh_tv_body(2);
+    let mut body = fresh_tv_body(3);
     body["series_folder_format"] = json!("{Series Title} [{Quality Title}]");
     let (status, error) = request(address, "PUT", TV_ROUTE, &body.to_string()).await;
     assert_eq!(status, 400, "{error}");
@@ -289,7 +289,7 @@ async fn tv_put_rejects_token_not_allowed_in_field() {
 async fn put_rejects_inconsistent_colon_replacement_and_custom_text() {
     let (_scratch, db) = open_db().await;
     let (address, server) = serve(db).await;
-    let mut text_without_custom_mode = fresh_tv_body(2);
+    let mut text_without_custom_mode = fresh_tv_body(3);
     text_without_custom_mode["colon_replacement"] = json!("dash");
     text_without_custom_mode["custom_colon_replacement"] = json!("~");
     let (status, error) = request(
@@ -302,7 +302,7 @@ async fn put_rejects_inconsistent_colon_replacement_and_custom_text() {
     assert_eq!(status, 400, "{error}");
     assert_eq!(error["error"]["code"], "invalid_naming_config");
 
-    let mut custom_mode_without_text = fresh_tv_body(2);
+    let mut custom_mode_without_text = fresh_tv_body(3);
     custom_mode_without_text["colon_replacement"] = json!("custom");
     let (status, error) = request(
         address,
@@ -316,7 +316,7 @@ async fn put_rejects_inconsistent_colon_replacement_and_custom_text() {
 
     let (_, fetched) = request(address, "GET", TV_ROUTE, "").await;
     assert_eq!(
-        fetched["revision"], 2,
+        fetched["revision"], 3,
         "no rejected attempt may have written"
     );
     server.abort();
@@ -328,7 +328,7 @@ async fn examples_render_configured_formats_against_fixed_facts() {
     let (_scratch, db) = open_db().await;
     let (address, server) = serve(db).await;
 
-    let mut tv_body = fresh_tv_body(2);
+    let mut tv_body = fresh_tv_body(3);
     tv_body["colon_replacement"] = json!("dash");
     tv_body["standard_episode_format"] =
         json!("{Series Title} - S{season:00}E{episode:00} - {Episode Title} [{Quality Title}]");
@@ -362,7 +362,7 @@ async fn examples_render_configured_formats_against_fixed_facts() {
 async fn examples_query_override_previews_without_persisting() {
     let (_scratch, db) = open_db().await;
     let (address, server) = serve(db).await;
-    let mut body = fresh_tv_body(2);
+    let mut body = fresh_tv_body(3);
     body["colon_replacement"] = json!("dash");
     body["standard_episode_format"] = json!("{Series Title} {season:0}x{episode:0}");
     let (status, _) = request(address, "PUT", TV_ROUTE, &body.to_string()).await;
@@ -389,7 +389,7 @@ async fn examples_query_override_previews_without_persisting() {
 async fn examples_override_away_from_custom_colon_does_not_require_stored_custom_text() {
     let (_scratch, db) = open_db().await;
     let (address, server) = serve(db).await;
-    let mut body = fresh_tv_body(2);
+    let mut body = fresh_tv_body(3);
     body["colon_replacement"] = json!("custom");
     body["custom_colon_replacement"] = json!("~");
     body["standard_episode_format"] = json!("S{season:00}E{episode:00} {Episode Title}");
@@ -437,7 +437,7 @@ async fn put_tv_config_does_not_affect_movie_config_and_vice_versa() {
     let (_scratch, db) = open_db().await;
     let (address, server) = serve(db).await;
 
-    let mut tv_body = fresh_tv_body(2);
+    let mut tv_body = fresh_tv_body(3);
     tv_body["rename_enabled"] = json!(true);
     tv_body["standard_episode_format"] = json!("{Series Title} {season:0}x{episode:0}");
     let (status, _) = request(address, "PUT", TV_ROUTE, &tv_body.to_string()).await;
@@ -455,7 +455,7 @@ async fn put_tv_config_does_not_affect_movie_config_and_vice_versa() {
     let (status, _) = request(address, "PUT", MOVIES_ROUTE, &movie_body.to_string()).await;
     assert_eq!(status, 200);
     let (_, tv_after_movie_put) = request(address, "GET", TV_ROUTE, "").await;
-    assert_eq!(tv_after_movie_put["revision"], 3);
+    assert_eq!(tv_after_movie_put["revision"], 4);
     assert_eq!(tv_after_movie_put["rename_enabled"], true);
     assert_eq!(
         tv_after_movie_put["standard_episode_format"], "{Series Title} {season:0}x{episode:0}",
@@ -491,7 +491,7 @@ async fn custom_format_examples_are_available_in_both_domains() {
         (
             TV_ROUTE,
             "standard_episode_format",
-            fresh_tv_body(2),
+            fresh_tv_body(3),
             "{season:0}x{episode:0}",
             "3x7",
         ),
@@ -657,7 +657,7 @@ async fn title_folder_applies_the_saved_folder_format() {
             );
         }
     }
-    let mut body = fresh_tv_body(2);
+    let mut body = fresh_tv_body(3);
     body["series_folder_format"] = json!("{Series Title} [tv]");
     let (status, saved) = request(address, "PUT", TV_ROUTE, &body.to_string()).await;
     assert_eq!(status, 200, "{saved}");

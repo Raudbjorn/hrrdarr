@@ -114,7 +114,7 @@ preservation under a name the operator did not ask for. Once a
 again, so a mid-flight settings change cannot alter a destination already
 committed to disk.
 
-**Folder placement.** Add forms can suggest series and movie folder names. Rename applies configured season and specials folder formats to series with season folders enabled. Health warns when an enabled series lacks a season format. Automatic episode imports still use the series folder and movie imports use the movie folder. Multi-episode rendering and its read-only
+**Folder placement.** Add forms can suggest series and movie folder names. Rename applies configured season and specials folder formats to series with season folders enabled. Health warns when an enabled series lacks a season format. Automatic episode imports and downloaded-scan imports place files in the rendered season folder when the series uses season folders and a season/specials format is stored — including when episode renaming is off, and for multi-episode packs; specials use the specials format. Without a stored format the series folder is kept, never invented. The import executor creates the season folder directly under the series root when it is missing (deeper destinations keep the missing-destination refusal). Fresh installs seed the reference defaults `Season {season}` and `Specials` for settings nobody has saved. Movie imports use the movie folder. Multi-episode rendering and its read-only
 destination resolver are described below; scan execution has separate acceptance
 requirements. Manual import
 (`src/import/mod.rs`'s `preview`/`ManualImportRequest`, the

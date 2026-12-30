@@ -813,4 +813,8 @@ pub(super) const MIGRATIONS: &[(&str, &str)] = &[
         "custom_format_conditions",
         include_str!("../../migrations/0256_custom_format_conditions.sql"),
     ),
+    (
+        "season_folder_defaults",
+        include_str!("../../migrations/0257_season_folder_defaults.sql"),
+    ),
 ];

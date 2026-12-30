@@ -1,8 +1,9 @@
 //! Resolves the automated owned-import destination: the naming-template render when a
 //! format is configured and enabled for the target's domain/series-type, otherwise today's
-//! byte-identical basename preservation. Renders the filename component only; the parent
-//! directory stays `root` unchanged (no folder-format rendering, no directory creation --
-//! see docs/naming-api.md).
+//! byte-identical basename preservation. TV episodes additionally land in the rendered
+//! season folder when the series uses season folders and a season/specials format is
+//! stored, as in the reference; the filename component and the season component are
+//! rendered separately, and no directory is created here (see docs/naming-api.md).
 use super::media::MediaNamingFacts;
 use super::render::{
     self, EpisodeNamingFacts, ItemNamingFacts, MovieNamingFacts, ReleaseNamingFacts, RenderConfig,
@@ -79,6 +80,63 @@ fn preserved(root: &str, basename: &str) -> Result<String, DestinationError> {
         .to_str()
         .map(str::to_owned)
         .ok_or_else(|| internal("non_utf8_destination"))
+}
+fn join_season(root: &str, dir: Option<String>) -> String {
+    match dir {
+        Some(dir) => format!("{}/{}", root.trim_end_matches('/'), dir),
+        None => root.to_owned(),
+    }
+}
+/// The reference's `BuildSeasonPath`: with season folders on, render the season (or
+/// specials) folder format; without a stored format the flat layout is kept, never invented.
+fn season_directory(
+    season_folder: Option<i64>,
+    season: i64,
+    season_format: Option<&str>,
+    specials_format: Option<&str>,
+    series_title: &str,
+    item: &ItemNamingFacts,
+    config: &RenderConfig<'_>,
+) -> Result<Option<String>, DestinationError> {
+    if season_folder != Some(1) {
+        return Ok(None);
+    }
+    let Some(template) = (if season == 0 {
+        specials_format
+    } else {
+        season_format
+    }) else {
+        return Ok(None);
+    };
+    let fail = |class| scan_failure(TemplateField::SeasonFolder, class);
+    let parsed = render::parse(TemplateField::SeasonFolder, template)
+        .map_err(|_| fail("invalid_template"))?;
+    let facts = EpisodeNamingFacts {
+        series_title: series_title.to_owned(),
+        anime: false,
+        season,
+        episode: 0,
+        episode_title: None,
+        quality_title: String::new(),
+        revision: None,
+        custom_formats: vec![],
+        air_date: None,
+        item: item.clone(),
+        release: Default::default(),
+    };
+    let name = render::render(&parsed, RenderFacts::Episode(&facts), config)
+        .map_err(|_| fail("render_failed"))?;
+    if name.is_empty()
+        || name.len() > render::MAX_COMPONENT_BYTES
+        || matches!(name.as_str(), "." | "..")
+        || name
+            .chars()
+            .any(|c| c.is_control() || matches!(c, '/' | '\\'))
+        || crate::text::has_direction_controls(&name)
+    {
+        return Err(fail("render_failed"));
+    }
+    Ok(Some(name))
 }
 /// Renders one filename-format template and joins it with the downloaded file's own
 /// extension, re-capping the rendered stem so `stem.ext` never exceeds 255 bytes (NAME_MAX)
@@ -280,14 +338,15 @@ pub(crate) async fn resolve_owned_destination_pin(
     };
     let settings = c
         .query(
-            "SELECT rename_enabled,replace_illegal_characters,colon_replacement,custom_colon_replacement,standard_episode_format,daily_episode_format,anime_episode_format,standard_movie_format FROM naming_settings WHERE domain=?",
+            "SELECT rename_enabled,replace_illegal_characters,colon_replacement,custom_colon_replacement,standard_episode_format,daily_episode_format,anime_episode_format,standard_movie_format,season_folder_format,specials_folder_format FROM naming_settings WHERE domain=?",
             [domain],
         )
         .await?
         .next()
         .await?
         .ok_or_else(|| internal("naming_settings_missing"))?;
-    if settings.get::<i64>(0)? == 0 {
+    let rename_enabled = settings.get::<i64>(0)? == 1;
+    if !rename_enabled && matches!(target, MediaTarget::Movie(_)) {
         *remembered = None;
         return preserved(root, basename);
     }
@@ -304,13 +363,34 @@ pub(crate) async fn resolve_owned_destination_pin(
         MediaTarget::Episode(id) => {
             let row = c
                 .query(
-                    "SELECT s.title,e.season,e.number,e.title,e.air_date,l.series_type,e.absolute_episode_number,s.year,s.tvdb_id,s.imdb_id FROM episodes e JOIN series s ON s.id=e.series_id LEFT JOIN library_settings l ON l.series_id=s.id WHERE e.id=?",
+                    "SELECT s.title,e.season,e.number,e.title,e.air_date,l.series_type,e.absolute_episode_number,s.year,s.tvdb_id,s.imdb_id,l.season_folder FROM episodes e JOIN series s ON s.id=e.series_id LEFT JOIN library_settings l ON l.series_id=s.id WHERE e.id=?",
                     [*id],
                 )
                 .await?
                 .next()
                 .await?
                 .ok_or_else(|| internal("target_missing"))?;
+            // The reference builds the season path for every import, independent of
+            // episode renaming; a series without season folders keeps the flat layout.
+            let season_dir = season_directory(
+                row.get(10)?,
+                row.get(1)?,
+                settings.get::<Option<String>>(8)?.as_deref(),
+                settings.get::<Option<String>>(9)?.as_deref(),
+                &row.get::<String>(0)?,
+                &ItemNamingFacts {
+                    year: row.get(7)?,
+                    tvdb_id: row.get(8)?,
+                    tmdb_id: None,
+                    imdb_id: row.get(9)?,
+                },
+                &config,
+            )?;
+            let root = &join_season(root, season_dir);
+            if !rename_enabled {
+                *remembered = None;
+                return preserved(root, basename);
+            }
             let series_type: Option<String> = row.get(5)?;
             let field = super::episode_field(
                 series_type.as_deref(),
@@ -638,13 +718,14 @@ pub(crate) async fn preview_episode_set_destination_pin(
         .copied()
         .collect::<std::collections::BTreeSet<_>>();
     let encoded = serde_json::to_string(&ids).map_err(|_| internal("episode_ids_encoding"))?;
-    let mut rows=c.query("SELECT e.id,e.series_id,e.season,e.number,substr(e.title,1,4097),substr(e.air_date,1,33),e.absolute_episode_number,substr(s.title,1,4097),l.series_type,s.year,s.tvdb_id,s.imdb_id FROM episodes e JOIN series s ON s.id=e.series_id LEFT JOIN library_settings l ON l.series_id=s.id WHERE e.id IN (SELECT value FROM json_each(?)) ORDER BY e.season,e.number,e.id LIMIT 20001",[encoded]).await?;
+    let mut rows=c.query("SELECT e.id,e.series_id,e.season,e.number,substr(e.title,1,4097),substr(e.air_date,1,33),e.absolute_episode_number,substr(s.title,1,4097),l.series_type,s.year,s.tvdb_id,s.imdb_id,l.season_folder FROM episodes e JOIN series s ON s.id=e.series_id LEFT JOIN library_settings l ON l.series_id=s.id WHERE e.id IN (SELECT value FROM json_each(?)) ORDER BY e.season,e.number,e.id LIMIT 20001",[encoded]).await?;
     const MAX_SET_FACT_BYTES: usize = 64 * 1024 * 1024;
     let mut fact_bytes = 0usize;
     let mut members = Vec::with_capacity(ids.len());
     let mut owner = None;
     let mut series_title = None;
     let mut series_type = None;
+    let mut season_folder = None;
     let mut item = ItemNamingFacts::default();
     while let Some(row) = rows.next().await? {
         let current: i64 = row.get(1)?;
@@ -654,6 +735,7 @@ pub(crate) async fn preview_episode_set_destination_pin(
         owner = Some(current);
         series_title = Some(row.get::<String>(7)?);
         series_type = row.get::<Option<String>>(8)?;
+        season_folder = row.get(12)?;
         item = ItemNamingFacts {
             year: row.get(9)?,
             tvdb_id: row.get(10)?,
@@ -690,7 +772,7 @@ pub(crate) async fn preview_episode_set_destination_pin(
     {
         return Err(fail("invalid_episode_set"));
     }
-    let settings=c.query("SELECT revision,rename_enabled,replace_illegal_characters,colon_replacement,custom_colon_replacement,standard_episode_format,daily_episode_format,anime_episode_format,multi_episode_style FROM naming_settings WHERE domain='tv'",()).await?.next().await?.ok_or_else(||internal("naming_settings_missing"))?;
+    let settings=c.query("SELECT revision,rename_enabled,replace_illegal_characters,colon_replacement,custom_colon_replacement,standard_episode_format,daily_episode_format,anime_episode_format,multi_episode_style,season_folder_format,specials_folder_format FROM naming_settings WHERE domain='tv'",()).await?.next().await?.ok_or_else(||internal("naming_settings_missing"))?;
     let naming_revision = settings.get(0)?;
     let field = super::episode_field(
         series_type.as_deref(),
@@ -705,6 +787,28 @@ pub(crate) async fn preview_episode_set_destination_pin(
         TemplateField::AnimeEpisode => 7,
         _ => 5,
     })?;
+    let colon: String = settings.get(3)?;
+    let custom: Option<String> = settings.get(4)?;
+    let config = RenderConfig {
+        replace_illegal_characters: settings.get::<i64>(2)? == 1,
+        colon: super::colon_policy(
+            super::colon_from_db(&colon).map_err(|_| internal("invalid_stored_naming_settings"))?,
+            custom.as_deref(),
+        ),
+    };
+    // Packs land in the same season folder the reference builds for every import.
+    let season_dir = season_directory(
+        season_folder,
+        members[0].season,
+        settings.get::<Option<String>>(9)?.as_deref(),
+        settings.get::<Option<String>>(10)?.as_deref(),
+        series_title
+            .as_deref()
+            .ok_or_else(|| fail("target_missing"))?,
+        &item,
+        &config,
+    )?;
+    let root = &join_season(root, season_dir);
     if settings.get::<i64>(1)? == 0 || template.is_none() {
         *remembered = None;
         return Ok(EpisodeSetDestination {
@@ -719,15 +823,6 @@ pub(crate) async fn preview_episode_set_destination_pin(
         .map(MultiEpisodeStyle::try_from)
         .transpose()
         .map_err(|_| internal("invalid_stored_naming_style"))?;
-    let colon: String = settings.get(3)?;
-    let custom: Option<String> = settings.get(4)?;
-    let config = RenderConfig {
-        replace_illegal_characters: settings.get::<i64>(2)? == 1,
-        colon: super::colon_policy(
-            super::colon_from_db(&colon).map_err(|_| internal("invalid_stored_naming_settings"))?,
-            custom.as_deref(),
-        ),
-    };
     // Original-language/custom-format facts are series-scoped; only after proving
     // the common owner may an ID be used for that lookup. It never selects naming membership.
     let custom_formats = matching_names(
@@ -1118,5 +1213,154 @@ mod tests {
             ),
             "{err:?}"
         );
+    }
+
+    /// #648: imports place episodes in the rendered season folder, like the reference —
+    /// including when episode renaming is off, and for specials and multi-episode packs.
+    #[tokio::test]
+    async fn imports_place_episodes_in_the_season_folder() {
+        let folder =
+            std::env::temp_dir().join(format!("hrrdarr-season-import-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&folder).unwrap();
+        let db = crate::db::Database::open_local(folder.join("db"))
+            .await
+            .unwrap();
+        let c = db.connect().await.unwrap();
+        c.execute_batch(
+            "INSERT INTO series(id,title,path,year,tvdb_id) VALUES(1,'Show','/library/Show',2020,101);\
+             INSERT INTO seasons(series_id,number) VALUES(1,0),(1,1);\
+             INSERT INTO episodes(id,series_id,season,number,title) VALUES(1,1,1,1,'One'),(2,1,0,1,'Special'),(3,1,1,2,'Two');\
+             INSERT INTO library_settings(media_type,series_id,series_type,use_scene_numbering,season_folder) VALUES('tv',1,'standard',0,1);\
+             UPDATE naming_settings SET rename_enabled=1,standard_episode_format='{Series Title} - S{season:00}E{episode:00}',season_folder_format='Season {season}',specials_folder_format='Specials',revision=revision+1 WHERE domain='tv';",
+        )
+        .await
+        .unwrap();
+        let revision = crate::media_files::FileRevision {
+            version: 1,
+            real: 0,
+            is_repack: false,
+        };
+        let evidence = |stem: &str| {
+            let parsed = crate::search::parser::parse(stem, true).unwrap();
+            crate::custom_formats::parsed(stem, &parsed, true, Some(1073741824))
+        };
+        let single = evidence("Show.S01E01.1080p.WEB-DL");
+        let dest = resolve_owned_destination(
+            &c,
+            &MediaTarget::Episode(1),
+            "/library/Show",
+            "Show.S01E01.1080p.WEB-DL.mkv",
+            7,
+            &revision,
+            None,
+            &single,
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(dest, "/library/Show/Season 1/Show - S01E01.mkv");
+        let special = evidence("Show.S00E01.1080p.WEB-DL");
+        let dest = resolve_owned_destination(
+            &c,
+            &MediaTarget::Episode(2),
+            "/library/Show",
+            "Show.S00E01.1080p.WEB-DL.mkv",
+            7,
+            &revision,
+            None,
+            &special,
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(dest, "/library/Show/Specials/Show - S00E01.mkv");
+        // Renaming off keeps the original basename but still uses the season folder.
+        c.execute(
+            "UPDATE naming_settings SET rename_enabled=0,revision=revision+1 WHERE domain='tv'",
+            (),
+        )
+        .await
+        .unwrap();
+        let dest = resolve_owned_destination(
+            &c,
+            &MediaTarget::Episode(1),
+            "/library/Show",
+            "release.mkv",
+            7,
+            &revision,
+            None,
+            &single,
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(dest, "/library/Show/Season 1/release.mkv");
+        // Season folders off: flat.
+        c.execute_batch(
+            "UPDATE naming_settings SET rename_enabled=1,revision=revision+1 WHERE domain='tv';\
+             UPDATE library_settings SET season_folder=0;",
+        )
+        .await
+        .unwrap();
+        let dest = resolve_owned_destination(
+            &c,
+            &MediaTarget::Episode(1),
+            "/library/Show",
+            "release.mkv",
+            7,
+            &revision,
+            None,
+            &single,
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(dest, "/library/Show/Show - S01E01.mkv");
+        // No stored season format: flat, never invented at import time.
+        c.execute_batch(
+            "UPDATE library_settings SET season_folder=1;\
+             UPDATE naming_settings SET season_folder_format=NULL,revision=revision+1 WHERE domain='tv';",
+        )
+        .await
+        .unwrap();
+        let dest = resolve_owned_destination(
+            &c,
+            &MediaTarget::Episode(1),
+            "/library/Show",
+            "release.mkv",
+            7,
+            &revision,
+            None,
+            &single,
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(dest, "/library/Show/Show - S01E01.mkv");
+        // A multi-episode pack lands in the same season folder.
+        c.execute_batch(
+            "UPDATE naming_settings SET season_folder_format='Season {season}',revision=revision+1 WHERE domain='tv';",
+        )
+        .await
+        .unwrap();
+        let pack = evidence("Show.S01E01E02.1080p.WEB-DL");
+        let dest = preview_episode_set_destination(
+            &c,
+            &[1, 3],
+            "/library/Show",
+            "Show.S01E01E02.1080p.WEB-DL.mkv",
+            7,
+            &revision,
+            &pack,
+        )
+        .await
+        .unwrap();
+        assert!(
+            dest.destination.starts_with("/library/Show/Season 1/")
+                && dest.destination.ends_with(".mkv"),
+            "{}",
+            dest.destination
+        );
+        std::fs::remove_dir_all(&folder).unwrap();
     }
 }
