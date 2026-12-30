@@ -132,6 +132,18 @@ async fn version_group_and_remote_ownership_are_checked_before_removal() {
             .await
             .unwrap();
         assert_eq!(jobs[0].status, DownloadStatus::Failed);
+        // #749: a job waiting for a password is encrypted and fails, as in the reference,
+        // so failed-download handling can blocklist it and search again.
+        data.lock().unwrap()["nzbs"][0]["state"] = json!(5);
+        let jobs = vortex::refresh_pages(&op, &cfg, creds, domain)
+            .await
+            .unwrap();
+        assert_eq!(jobs[0].status, DownloadStatus::Failed);
+        assert_eq!(
+            jobs[0].message.as_deref(),
+            Some("Encrypted download detected")
+        );
+        data.lock().unwrap()["nzbs"][0]["state"] = json!(22);
         let hash = &jobs[0].hash;
         assert_eq!(
             vortex::remove(&op, &cfg, creds, &other, hash, true).await,

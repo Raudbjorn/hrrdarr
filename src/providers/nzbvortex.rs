@@ -282,10 +282,14 @@ impl<'o, 'a> Api<'o, 'a> {
         };
         let size = number(row, "totalDownloadSize")?;
         let done = number(row, "downloadedSize")?.min(size);
-        let status = match number(row, "state")? {
+        let state = number(row, "state")?;
+        let status = match state {
             20 => DownloadStatus::Completed,
             21 | 22 | 24 => DownloadStatus::Failed,
-            5 | 23 => DownloadStatus::Warning,
+            // PasswordRequest: the reference marks the job encrypted and fails it so
+            // failed-download handling can blocklist and search again.
+            5 => DownloadStatus::Failed,
+            23 => DownloadStatus::Warning,
             _ if field(row, "isPaused")?.as_bool() == Some(true) => DownloadStatus::Paused,
             0 => DownloadStatus::Queued,
             1..=19 => DownloadStatus::Downloading,
@@ -299,7 +303,7 @@ impl<'o, 'a> Api<'o, 'a> {
             category: group.to_owned(),
             diagnostic: matches!(status, DownloadStatus::Failed | DownloadStatus::Warning)
                 .then_some(DownloadDiagnostic::Error),
-            message: None,
+            message: (state == 5).then(|| "Encrypted download detected".to_owned()),
             status,
             completed,
             size_bytes: size,
