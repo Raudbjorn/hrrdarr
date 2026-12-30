@@ -230,10 +230,15 @@ fn event(row: &libsql::Row) -> Result<SystemEvent, Error> {
     })
 }
 
+pub(crate) enum EventView {
+    Native,
+    V3,
+}
+
 pub(crate) async fn events(
     db: &Database,
     q: EventQuery,
-    include_system: bool,
+    view: EventView,
     sort_key: &str,
 ) -> Result<EventPage, Error> {
     let limit = q.limit.unwrap_or(50);
@@ -257,15 +262,21 @@ pub(crate) async fn events(
     };
     let c = db.connect().await?;
     let tx = c.transaction().await?;
-    const FILTER: &str = "visible=1 AND (?1 IS NULL OR scope=?1 OR (?2 AND scope='system')) AND (?3 IS NULL OR level=?3)";
+    let filter = match view {
+        EventView::Native => "visible=1 AND (?1 IS NULL OR scope=?1) AND (?2 IS NULL OR level=?2)",
+        EventView::V3 => {
+            "visible=1 AND (scope=?1 OR scope='system')
+             AND (?2 IS NULL OR ?2='info' OR level=?2 OR (?2='warn' AND level='error'))"
+        }
+    };
     let search = term.trim().to_ascii_lowercase();
     // Project first so a search never touches provider details, paths, error codes,
     // or future raw fields. It does match the subject. The retention cap bounds the scan, and only a page is kept.
     let (fetch, skip, mut total) = if search.is_empty() {
         let count: i64 = tx
             .query(
-                &format!("SELECT count(*) FROM system_events WHERE {FILTER}"),
-                params![q.scope.clone(), i64::from(include_system), q.level.clone()],
+                &format!("SELECT count(*) FROM system_events WHERE {filter}"),
+                params![q.scope.clone(), q.level.clone()],
             )
             .await?
             .next()
@@ -294,9 +305,9 @@ pub(crate) async fn events(
         .query(
             &format!(
                 "SELECT {EVENT_COLUMNS}
-            FROM system_events WHERE {FILTER} ORDER BY {order} LIMIT ?4 OFFSET ?5"
+            FROM system_events WHERE {filter} ORDER BY {order} LIMIT ?3 OFFSET ?4"
             ),
-            params![q.scope, i64::from(include_system), q.level, fetch, skip],
+            params![q.scope, q.level, fetch, skip],
         )
         .await?;
     let mut items = Vec::new();
@@ -484,7 +495,7 @@ async fn event_page(
     q: Result<Query<EventQuery>, QueryRejection>,
 ) -> Result<Json<EventPage>, Error> {
     Ok(Json(
-        events(&db, q.map_err(|_| invalid())?.0, false, "id").await?,
+        events(&db, q.map_err(|_| invalid())?.0, EventView::Native, "id").await?,
     ))
 }
 type ClearBody = Result<Json<LogClear>, JsonRejection>;
