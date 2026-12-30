@@ -68,7 +68,7 @@ test('forms authentication is reflected in host settings without contradictory d
 
 const defaults = {
   bind:'127.0.0.1:0', allowed_hosts:'', trusted_networks:'', proxy:'', url_base:'',
-  tls:'off', log_level:'off', update_channel:'stable',
+  tls:'off', certificate_validation:'enabled', log_level:'off', update_channel:'stable',
 };
 const blank = Object.fromEntries(Object.keys(defaults).map(key => [key, '']));
 const current = {
@@ -93,9 +93,12 @@ test('installed host capabilities and stored source do not inherit deployment-on
   assert.ok(v.unavailable.includes('Built-in TLS termination'));
 });
 
-test('validate all eight values including stored choices shadowed by environment overrides', () => {
+test('validate all values including stored choices shadowed by environment overrides', () => {
   const check = (fields, model=current) => hostWriteError({revision:1,stored:{...blank,...fields}},model);
   assert.equal(check({}), '');
+  assert.equal(check({certificate_validation:'disabled-local'}), '');
+  assert.equal(check({certificate_validation:'disabled-everywhere'}), '');
+  assert.ok(check({certificate_validation:'disabled'}));
   assert.equal(check({allowed_hosts:'   ', trusted_networks:' ', log_level:'warn'}), '');
   assert.match(check({tls:'proxy',allowed_hosts:'  ',trusted_networks:'::1'}),/allowed hosts/);
   assert.match(check({tls:'proxy',allowed_hosts:'host.test',trusted_networks:'  '}),/trusted networks/);

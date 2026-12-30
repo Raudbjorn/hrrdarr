@@ -91,9 +91,45 @@ struct LaneState {
     used: Instant,
     cooldown: Option<Instant>,
 }
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub enum CertificateValidation {
+    #[default]
+    Enabled,
+    DisabledLocal,
+    DisabledEverywhere,
+}
+
+impl std::str::FromStr for CertificateValidation {
+    type Err = &'static str;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value {
+            "" | "enabled" => Ok(Self::Enabled),
+            "disabled-local" => Ok(Self::DisabledLocal),
+            "disabled-everywhere" => Ok(Self::DisabledEverywhere),
+            _ => Err("invalid_certificate_validation"),
+        }
+    }
+}
+
+// Never infer locality from a DNS suffix or a separate, rebindable lookup.
+// The exception client pins localhost to loopback.
+fn local_destination(url: &url::Url) -> bool {
+    match url.host() {
+        Some(url::Host::Domain("localhost")) => true,
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback() || ip.is_private() || ip.is_link_local(),
+        Some(url::Host::Ipv6(ip)) => match ip.to_ipv4_mapped() {
+            Some(ip) => ip.is_loopback() || ip.is_private() || ip.is_link_local(),
+            None => ip.is_loopback() || ip.is_unique_local() || ip.is_unicast_link_local(),
+        },
+        _ => false,
+    }
+}
+
 pub struct HttpClient {
     client: reqwest::Client,
     public_dns: reqwest::Client,
+    exception: Option<(CertificateValidation, reqwest::Client)>,
     gate: Arc<Semaphore>,
     lanes: Mutex<HashMap<Uuid, Arc<Lane>>>,
 }
@@ -150,6 +186,10 @@ fn non_public(ip: std::net::IpAddr) -> bool {
 
 impl HttpClient {
     pub fn new() -> Result<Self, HttpError> {
+        Self::with_validation(CertificateValidation::Enabled)
+    }
+
+    pub(super) fn with_validation(policy: CertificateValidation) -> Result<Self, HttpError> {
         let builder = || {
             reqwest::Client::builder()
                 .no_proxy()
@@ -165,7 +205,24 @@ impl HttpClient {
                 .user_agent("hrrdarr/0.1")
         };
         let client = builder().build().map_err(|_| HttpError::Transport)?;
+        let exception = if policy == CertificateValidation::Enabled {
+            None
+        } else {
+            let client = builder()
+                .resolve_to_addrs(
+                    "localhost",
+                    &[
+                        (std::net::Ipv4Addr::LOCALHOST, 0).into(),
+                        (std::net::Ipv6Addr::LOCALHOST, 0).into(),
+                    ],
+                )
+                .tls_danger_accept_invalid_certs(true)
+                .build()
+                .map_err(|_| HttpError::Transport)?;
+            Some((policy, client))
+        };
         let public_dns = builder()
+            .tls_danger_accept_invalid_certs(policy == CertificateValidation::DisabledEverywhere)
             .dns_resolver(Arc::new(crate::notifications::transport::PolicyResolver(
                 non_public,
             )))
@@ -174,6 +231,7 @@ impl HttpClient {
         Ok(Self {
             client,
             public_dns,
+            exception,
             gate: Arc::new(Semaphore::new(MAX_OPERATIONS)),
             lanes: Mutex::new(HashMap::new()),
         })
@@ -468,9 +526,15 @@ impl<'a> HttpOperation<'a> {
         {
             return Err(HttpError::InvalidRequest);
         }
-        // Only get_locator passes None. Keep client API calls on their configured transport.
+        // Signed indexer downloads need the same TLS policy, but DNS names must
+        // still pass the locator resolver even when validation is disabled.
         let sender = if query.is_none() && url.domain().is_some() {
             &self.client.public_dns
+        } else if url.scheme() == "https"
+            && let Some((policy, client)) = &self.client.exception
+            && (*policy == CertificateValidation::DisabledEverywhere || local_destination(&url))
+        {
+            client
         } else {
             &self.client.client
         };
@@ -884,6 +948,103 @@ mod tests {
     use super::*;
     use axum::{Router, response::IntoResponse, routing::get};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[test]
+    fn local_certificate_exceptions_require_local_destinations() {
+        for host in [
+            "localhost",
+            "127.0.0.1",
+            "10.0.0.1",
+            "172.16.0.1",
+            "192.168.1.1",
+            "[::1]",
+            "[fd00::1]",
+            "[::ffff:10.0.0.2]",
+            "[fe80::1]",
+            "169.254.1.2",
+        ] {
+            assert!(local_destination(
+                &url::Url::parse(&format!("https://{host}")).unwrap()
+            ));
+        }
+        for host in [
+            "localhost.example",
+            "example.local",
+            "127.0.0.1.example",
+            "8.8.8.8",
+            "172.32.0.1",
+            "0.0.0.0",
+            "[::]",
+            "[::ffff:8.8.8.8]",
+            "[2001:db8::1]",
+        ] {
+            assert!(!local_destination(
+                &url::Url::parse(&format!("https://{host}")).unwrap()
+            ));
+        }
+    }
+
+    #[tokio::test]
+    async fn provider_certificate_policy_covers_api_and_signed_downloads() {
+        use rustls::pki_types::{CertificateDer, PrivatePkcs8KeyDer};
+        let config = rustls::ServerConfig::builder_with_provider(Arc::new(
+            rustls::crypto::aws_lc_rs::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(
+            vec![CertificateDer::from(
+                include_bytes!("../../tests/fixtures/remote-tls/leaf.cert.der").to_vec(),
+            )],
+            PrivatePkcs8KeyDer::from(
+                include_bytes!("../../tests/fixtures/remote-tls/leaf.key.der").to_vec(),
+            )
+            .into(),
+        )
+        .unwrap();
+        let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("https://{}/", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            loop {
+                let (socket, _) = listener.accept().await.unwrap();
+                if let Ok(mut stream) = acceptor.accept(socket).await {
+                    let mut buf = [0; 1024];
+                    stream.read_exact(&mut buf[..3]).await.unwrap();
+                    stream
+                        .write_all(
+                            b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
+                        )
+                        .await
+                        .unwrap();
+                    stream.shutdown().await.unwrap();
+                }
+            }
+        });
+        for policy in [
+            CertificateValidation::Enabled,
+            CertificateValidation::DisabledLocal,
+            CertificateValidation::DisabledEverywhere,
+        ] {
+            let client = HttpClient::with_validation(policy).unwrap();
+            let op = client.operation(Uuid::new_v4()).unwrap();
+            let result = op.request(&url, &[], &[], HttpRequestBody::Empty).await;
+            if policy == CertificateValidation::Enabled {
+                assert!(matches!(result, Err(HttpError::Transport)));
+            } else {
+                assert_eq!(result.unwrap().body, b"ok");
+            }
+            let download = op.get_locator(&url.parse().unwrap(), &[]).await;
+            if policy == CertificateValidation::Enabled {
+                assert_eq!(download, Err(HttpError::Transport));
+            } else {
+                assert_eq!(download.unwrap(), b"ok");
+            }
+        }
+        server.abort();
+    }
+
     #[tokio::test]
     async fn private_post_payloads_status_and_cookie_bounds() {
         use axum::{

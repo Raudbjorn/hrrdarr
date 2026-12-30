@@ -17,6 +17,8 @@ pub struct HostValues {
     pub(super) url_base: String,
     proxy: String,
     pub(super) tls: String,
+    #[serde(default)]
+    certificate_validation: String,
     pub(super) log_level: String,
     pub(super) update_channel: String,
 }
@@ -29,6 +31,7 @@ struct HostSources {
     url_base: HostSettingSource,
     proxy: HostSettingSource,
     tls: HostSettingSource,
+    certificate_validation: HostSettingSource,
     log_level: HostSettingSource,
     update_channel: HostSettingSource,
 }
@@ -74,6 +77,9 @@ fn validate(values: &HostValues, stored: bool, probe: bool) -> Valid<HostConfig>
     if stored && (!parsed.bind.ip().is_loopback() || parsed.bind.port() == 0) {
         return Err("invalid_stored_bind");
     }
+    values
+        .certificate_validation
+        .parse::<crate::providers::http::CertificateValidation>()?;
     let base = &values.url_base;
     if !base.is_empty()
         && (base.len() > 128
@@ -130,12 +136,18 @@ impl Choices {
             ("url_base", "HRRDARR_URL_BASE"),
             ("proxy", "HRRDARR_PROXY"),
             ("tls", "HRRDARR_TLS"),
+            ("certificate_validation", "HRRDARR_CERTIFICATE_VALIDATION"),
             ("log_level", "HRRDARR_LOG_LEVEL"),
             ("update_channel", "HRRDARR_UPDATE_CHANNEL"),
         ] {
             if let Some(value) = environment_value(key)? {
                 // Only stored enum choices use an empty string to request the default.
-                if value.is_empty() && matches!(field, "tls" | "log_level" | "update_channel") {
+                if value.is_empty()
+                    && matches!(
+                        field,
+                        "tls" | "certificate_validation" | "log_level" | "update_channel"
+                    )
+                {
                     return Err("invalid_environment_value");
                 }
                 self.env.insert(field, value);
@@ -165,6 +177,11 @@ impl Choices {
         let (url_base, u) = pick("url_base", &stored.url_base, "");
         let (proxy, p) = pick("proxy", &stored.proxy, "");
         let (tls, t) = pick("tls", &stored.tls, "off");
+        let (certificate_validation, validation_source) = pick(
+            "certificate_validation",
+            &stored.certificate_validation,
+            "enabled",
+        );
         let (log_level, l) = pick("log_level", &stored.log_level, "off");
         let (update_channel, c) = pick("update_channel", &stored.update_channel, "stable");
         (
@@ -175,6 +192,7 @@ impl Choices {
                 url_base,
                 proxy,
                 tls,
+                certificate_validation,
                 log_level,
                 update_channel,
             },
@@ -185,6 +203,7 @@ impl Choices {
                 url_base: u,
                 proxy: p,
                 tls: t,
+                certificate_validation: validation_source,
                 log_level: l,
                 update_channel: c,
             },
@@ -239,6 +258,14 @@ impl HostConfig {
             Arc::make_mut(settings).set_proxy(&self.choices.active.proxy)?;
         }
         Ok(())
+    }
+
+    pub fn certificate_validation(&self) -> crate::providers::http::CertificateValidation {
+        self.choices
+            .active
+            .certificate_validation
+            .parse()
+            .unwrap_or_default()
     }
 
     pub fn url_base(&self) -> &str {

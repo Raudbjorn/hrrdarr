@@ -126,11 +126,19 @@ pub fn router_with_refresh(
     db: Arc<Database>,
     key: Option<Arc<CredentialKey>>,
 ) -> (Router, RefreshClient) {
+    router_with_validation(db, key, http::CertificateValidation::Enabled)
+}
+
+pub fn router_with_validation(
+    db: Arc<Database>,
+    key: Option<Arc<CredentialKey>>,
+    policy: http::CertificateValidation,
+) -> (Router, RefreshClient) {
     let context = Context {
         mounted_domain: None,
         db,
         key,
-        transport: Arc::new(http::HttpClient::new()),
+        transport: Arc::new(http::HttpClient::with_validation(policy)),
         backoff_started: std::time::Instant::now(),
         selection_cursor: Arc::new(std::sync::Mutex::new([None, None])),
     };

@@ -69,6 +69,7 @@ async fn complete_host_writes_require_an_operator_and_compare_the_whole_revision
     let url = format!("{base}{PREFERENCES}");
     let initial = json_reply(op.get(&url), 200).await?;
     assert_eq!(initial["revision"], 1);
+    assert_eq!(initial["active"]["certificate_validation"], "enabled");
     assert_eq!(initial["restart_required"], false);
     assert_eq!(initial["sources"]["trusted_networks"], "environment");
     let mut write = json!({"revision": 1, "stored": initial["stored"]});
@@ -112,6 +113,7 @@ async fn complete_host_writes_require_an_operator_and_compare_the_whole_revision
         ("url_base", "/app/"),
         ("proxy", "http://127.0.0.1:8000"),
         ("tls", "direct"),
+        ("certificate_validation", "disabled"),
         ("log_level", "trace"),
         ("update_channel", "nightly"),
         ("unknown", "not a setting"),
@@ -189,8 +191,14 @@ async fn restarting_applies_the_saved_prefix_without_merging_application_key_sco
     assert_eq!(shadowed["sources"]["allowed_hosts"], "environment");
     write["revision"] = shadowed["revision"].clone();
     write["stored"]["url_base"] = json!(PREFIX);
+    write["stored"]["certificate_validation"] = json!("disabled-local");
     let pending = json_reply(put(&op, &url, &write), 200).await?;
     assert_eq!(pending["active"]["url_base"], "");
+    assert_eq!(pending["active"]["certificate_validation"], "enabled");
+    assert_eq!(
+        pending["effective"]["certificate_validation"],
+        "disabled-local"
+    );
     assert_eq!(pending["effective"]["url_base"], PREFIX);
     assert_eq!(pending["sources"]["url_base"], "stored");
     assert_eq!(pending["restart_required"], true);
