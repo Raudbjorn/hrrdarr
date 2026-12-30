@@ -113,7 +113,7 @@ pub(super) fn instant(value: &str) -> Option<chrono::DateTime<chrono::Utc>> {
 // Stored episode air instants: native add/refresh writes the offset-less
 // `history::canonical_timestamp` form, which is UTC by contract; snapshot rows
 // keep their source offset. Date-only values stay unknown.
-pub(super) fn stored_instant(value: &str) -> Option<chrono::DateTime<chrono::Utc>> {
+pub(crate) fn stored_instant(value: &str) -> Option<chrono::DateTime<chrono::Utc>> {
     instant(value).or_else(|| {
         chrono::NaiveDateTime::parse_from_str(value, "%Y-%m-%d %H:%M:%S%.f")
             .ok()

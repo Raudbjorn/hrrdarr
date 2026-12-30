@@ -508,6 +508,55 @@ fn decision_error(error: crate::search::SearchError, invalid: &'static str) -> E
         Error(StatusCode::CONFLICT, invalid)
     }
 }
+// The provider's age limit is scoped to a multi-episode search, not RSS or
+// an explicit single-episode request. Use the latest requested air date in
+// the matched season, not the publication date of the offered release.
+pub(super) async fn season_pack_rule(
+    c: &Connection,
+    command: Uuid,
+    indexer: Uuid,
+    timestamp: i64,
+    decision: &mut ReleaseDecision,
+) -> Result<()> {
+    let Some(crate::search::ReleaseTarget::Tv { .. }) = &decision.target else {
+        return Ok(());
+    };
+    if matches!(
+        decision.parsed.as_ref().and_then(|p| p.numbering.as_ref()),
+        Some(crate::search::parser::Numbering::Season { .. })
+    ) {
+        return Ok(());
+    }
+    let mut rows = c.query(
+        "SELECT p.season_search_age,e.air_date_utc FROM tv_search_members m
+         JOIN episodes requested ON requested.id=m.episode_id
+         JOIN library_settings l ON l.series_id=requested.series_id AND l.series_type='standard'
+         JOIN transport_preferences p ON p.provider_id=?2 AND p.media_type='tv' AND p.season_search_age>0
+         JOIN tv_search_members sibling ON sibling.group_id=m.group_id
+         JOIN episodes e ON e.id=sibling.episode_id AND e.season=requested.season
+         WHERE m.command_id=?1 AND EXISTS (SELECT 1 FROM tv_search_members other
+             WHERE other.group_id=m.group_id AND other.episode_id!=m.episode_id)",
+        params![command.to_string(), indexer.to_string()],
+    ).await?;
+    let mut old = false;
+    while let Some(row) = rows.next().await? {
+        if let Some(date) = row
+            .get::<Option<String>>(1)?
+            .as_deref()
+            .and_then(crate::search::stored_instant)
+        {
+            if date.timestamp() >= timestamp.saturating_sub(row.get::<i64>(0)? * 86400) {
+                return Ok(());
+            }
+            old = true;
+        }
+    }
+    if old {
+        decision.deny("season_pack_required");
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 async fn evaluate(
     c: &Connection,
@@ -551,6 +600,14 @@ async fn evaluate_for_source(
     {
         decision.deny("unsupported_protocol")
     }
+    season_pack_rule(
+        c,
+        command.id,
+        command.source.indexer_id,
+        now()?,
+        &mut decision,
+    )
+    .await?;
     crate::search::deny_held(c, &mut decision)
         .await
         .map_err(|e| decision_error(e, "invalid_release"))?;
@@ -2139,7 +2196,6 @@ fn manual_policy_reason(reason: &str) -> bool {
             | "custom_format_minimum_score"
             | "cutoff_met"
             | "size_outside_profile"
-            | "size_or_runtime_unknown"
             | "not_enough_seeders"
             | "required_indexer_flags"
             | "not_monitored"
@@ -2210,6 +2266,7 @@ pub(super) async fn apply_movie_grab(
                     .map_err(|_| rejected(false))?
             }
         };
+        decision.upgrades.clear();
         decision.quality_id = Some(m.quality_id);
         parsed.quality_name = Some(m.quality_name.clone());
         parsed.revision.clone_from(&m.revision);
@@ -2227,6 +2284,11 @@ pub(super) async fn apply_movie_grab(
     decision.disposition = Disposition::Accept;
     decision.reasons.clear();
     decision.not_before = None;
+    if replacement.is_some() {
+        crate::search::check_space(c, release.metadata.size_bytes, decision)
+            .await
+            .map_err(|e| decision_error(e, "invalid_release"))?;
+    }
     Ok(replacement)
 }
 

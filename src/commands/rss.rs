@@ -556,6 +556,9 @@ async fn insert_captured(
     if expected.is_some() && decision.target.as_ref() != expected {
         return Err(Error(StatusCode::CONFLICT, "target_changed"));
     }
+    if expected.is_some() && target_owned(c, id, &decision).await? {
+        return Err(Error(StatusCode::CONFLICT, "target_conflict"));
+    }
     if !dispatchable(&decision.target) && !matches!(decision.disposition, Disposition::Reject) {
         decision.disposition = Disposition::Reject;
         decision.reasons.push("unsupported_target".into());
@@ -1183,6 +1186,16 @@ async fn settle_local(
         operation,
     )
     .await?;
+    if let super::search::CandidateOrigin::Search { command_id, .. } = current.public.origin {
+        super::search::season_pack_rule(
+            c,
+            command_id,
+            current.public.source.indexer_id,
+            timestamp,
+            &mut decision,
+        )
+        .await?;
+    }
     grab::apply(&current.public, &mut decision);
     let replacement = match current.public.origin {
         super::search::CandidateOrigin::Search {
@@ -1314,13 +1327,20 @@ async fn hand_over(c: &Connection, receipt: &str) -> Result<bool> {
     .await?
         > 0)
 }
-// Match both target-ownership triggers in 0054. Coverage must belong to this exact
+// Match both target-ownership triggers. Coverage must belong to this exact
 // prior receipt. Neither a terminal scan status nor a matching path releases a target.
-async fn target_owned(c: &Connection, id: Uuid, target: &ReleaseTarget) -> Result<bool> {
-    Ok(crate::search::target_holder(c, Some(id), target)
-        .await
-        .map_err(|error| Error(StatusCode::INTERNAL_SERVER_ERROR, error.0))?
-        .is_some())
+async fn target_owned(
+    c: &Connection,
+    id: Uuid,
+    decision: &crate::search::ReleaseDecision,
+) -> Result<bool> {
+    let target = decision.target.as_ref().ok_or_else(bad)?;
+    Ok(
+        crate::search::blocking_holder(c, Some(id), target, &decision.upgrades)
+            .await
+            .map_err(|error| Error(StatusCode::INTERNAL_SERVER_ERROR, error.0))?
+            .is_some(),
+    )
 }
 
 // A protocol failure belongs to this RSS decision batch. Preserve delayed or
@@ -1381,7 +1401,7 @@ async fn park_batch(
         {
             continue;
         }
-        if target_owned(c, id, decision.target.as_ref().ok_or_else(bad)?).await? {
+        if target_owned(c, id, &decision).await? {
             continue;
         }
         c.execute("UPDATE rss_candidates SET selection_strict=1,error_code='download_client_unavailable',decision_reasons_json='[\"download_client_unavailable\"]',not_before=max(coalesce(not_before,0),?),updated_at=? WHERE id=?",params![timestamp+60,timestamp,id.to_string()]).await?;
@@ -1531,6 +1551,7 @@ async fn retain_prepared_identity(
     client: &RefreshClient,
     p: &RssCandidate,
     identity: &qbittorrent::SubmissionIdentity,
+    upgrades: &[String],
     operation: &mut crate::release_profile_terms::OperationEvidence,
 ) -> Result<bool> {
     let tx = c
@@ -1543,7 +1564,7 @@ async fn retain_prepared_identity(
             if current.identity.as_ref().is_some_and(|prior|prior.payload_sha256()!=identity.payload_sha256()) {
                 candidate_state(&tx,p.id,"rejected",Some("release_changed"),None).await?;return Ok(false)
             }
-            tx.execute("UPDATE rss_candidates SET status='prepared',submission_identity_json=?,not_before=NULL,updated_at=? WHERE id=?",params![serde_json::to_string(identity).map_err(|_|bad())?,now()?,p.id.to_string()]).await?;
+            tx.execute("UPDATE rss_candidates SET status='prepared',submission_identity_json=?,queue_upgrades_json=?,not_before=NULL,updated_at=? WHERE id=?",params![serde_json::to_string(identity).map_err(|_|bad())?,serde_json::to_string(upgrades).map_err(|_|bad())?,now()?,p.id.to_string()]).await?;
         } else {
             if tx.query("SELECT 1 FROM rss_client_attempts WHERE candidate_id=? AND identity_json IS NOT NULL AND json_extract(identity_json,'$.payload_sha256')!=?",params![p.id.to_string(),identity.payload_sha256()]).await?.next().await?.is_some() {
                 fail_selected(&tx,client,p,"release_changed",false,false,false,operation).await?;return Ok(false)
@@ -1917,7 +1938,15 @@ async fn process_candidate(
         Err(error) => {
             if error.local_storage_failure {
                 if let Some(identity) = error.identity.as_ref()
-                    && !retain_prepared_identity(&c, client, &p, identity, operation).await?
+                    && !retain_prepared_identity(
+                        &c,
+                        client,
+                        &p,
+                        identity,
+                        &decision.upgrades,
+                        operation,
+                    )
+                    .await?
                 {
                     return Ok(());
                 }
@@ -1946,7 +1975,15 @@ async fn process_candidate(
         }
     };
     if !matches!(p.source.selection_kind, SelectionKind::LegacyFixed)
-        && !retain_prepared_identity(&c, client, &p, prepared.identity(), operation).await?
+        && !retain_prepared_identity(
+            &c,
+            client,
+            &p,
+            prepared.identity(),
+            &decision.upgrades,
+            operation,
+        )
+        .await?
     {
         return Ok(());
     }
@@ -1978,8 +2015,8 @@ async fn process_candidate(
         if !matches!(latest.disposition,Disposition::Accept) || latest.target.as_ref()!=Some(&target) {
             candidate_state(&tx,p.id,"rejected",Some("target_changed"),None).await?;return Ok(false)
         }
+        if target_owned(&tx,p.id,&latest).await?{candidate_state(&tx,p.id,"rejected",Some("target_conflict"),None).await?;return Ok(false)}
         if p.status=="pending" {
-            if target_owned(&tx,p.id,&target).await?{candidate_state(&tx,p.id,"rejected",Some("target_conflict"),None).await?;return Ok(false)}
             // A delayed replacement was offered before the failures that came since.
             let exhausted=match &p.origin {
                 // Someone who asked for this release decides about the failures before it.
@@ -1998,7 +2035,7 @@ async fn process_candidate(
             } else {
                 tx.execute("UPDATE rss_client_attempts SET state='prepared',identity_json=?,updated_at=? WHERE candidate_id=? AND ordinal=(SELECT active_attempt FROM rss_candidates WHERE id=?) AND state='selected'",params![identity.clone(),timestamp,p.id.to_string(),p.id.to_string()]).await?;
             }
-            tx.execute("UPDATE rss_candidates SET status='prepared',submission_identity_json=?,not_before=NULL,decision_reasons_json=CASE WHEN search_result_id IS NULL THEN '[]' ELSE decision_reasons_json END,updated_at=? WHERE id=?",params![identity.clone(),now()?,p.id.to_string()]).await?;
+            tx.execute("UPDATE rss_candidates SET status='prepared',submission_identity_json=?,queue_upgrades_json=?,not_before=NULL,decision_reasons_json=CASE WHEN search_result_id IS NULL THEN '[]' ELSE decision_reasons_json END,updated_at=? WHERE id=?",params![identity.clone(),serde_json::to_string(&latest.upgrades).map_err(|_|bad())?,now()?,p.id.to_string()]).await?;
             return Ok(false)
         }
         if serde_json::to_string(current.identity.as_ref().ok_or_else(bad)?).map_err(|_|bad())?!=identity {

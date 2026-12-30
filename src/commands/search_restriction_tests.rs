@@ -207,6 +207,59 @@ async fn batch_evidence_survives_cache_eviction_and_transients_preserve_search_r
 }
 
 #[tokio::test]
+async fn old_season_requires_pack_only_for_grouped_standard_searches() {
+    let scratch = Scratch(std::env::temp_dir().join(format!("season-age-{}", Uuid::new_v4())));
+    std::fs::create_dir(&scratch.0).unwrap();
+    let db = Database::open_local(scratch.0.join("db")).await.unwrap();
+    let c = db.connect().await.unwrap();
+    c.execute_batch("INSERT INTO series(id,title,path) VALUES(1,'Harbor','/series');
+        INSERT INTO library_settings(media_type,series_id,series_type,use_scene_numbering) VALUES('tv',1,'standard',0);
+        INSERT INTO seasons(series_id,number) VALUES(1,1);
+        INSERT INTO episodes(id,series_id,season,number,title,air_date_utc) VALUES
+        (1,1,1,1,'Pilot','2020-01-01T00:00:00Z'),(2,1,1,2,'Last','2020-01-02T00:00:00Z');").await.unwrap();
+    let (indexer, client) = providers(&c, true, "http://127.0.0.1:9").await;
+    let group = Uuid::new_v4();
+    c.execute("INSERT INTO transport_preferences(provider_id,media_type,season_search_age) VALUES(?,'tv',1)", [indexer.to_string()]).await.unwrap();
+    c.execute("INSERT INTO tv_search_groups(id,series_id,season,indexer_id,indexer_revision,created_at) VALUES(?,1,1,?,1,0)", params![group.to_string(),indexer.to_string()]).await.unwrap();
+    let first = Uuid::new_v4();
+    for (episode, command) in [(1, first), (2, Uuid::new_v4())] {
+        let captured = identity(&c, &MediaTarget::Episode(episode)).await.unwrap();
+        c.execute("INSERT INTO search_commands(id,mode,media_type,requested_episode_id,captured_target_json,indexer_id,indexer_revision,client_id,client_revision,next_attempt_at,created_at)
+            VALUES(?,'automatic','tv',?,?,?,1,?,1,0,0)",params![command.to_string(),episode,captured,indexer.to_string(),client.to_string()]).await.unwrap();
+        c.execute("INSERT INTO wanted_tv_scopes(command_id,series_id,season,kind) VALUES(?,1,1,'missing')", [command.to_string()]).await.unwrap();
+        c.execute("INSERT INTO tv_search_members(group_id,episode_id,command_id,status) VALUES(?,?,?,'queued')", params![group.to_string(),episode,command.to_string()]).await.unwrap();
+    }
+    let boundary = 1578009600; // 2020-01-03 UTC
+    for (id, pack, at, required) in [
+        (first, false, boundary, false),
+        (first, false, boundary + 1, true),
+        (first, true, boundary + 1, false),
+        (Uuid::new_v4(), false, boundary + 1, false),
+    ] {
+        let mut item = release(true, 1);
+        if pack {
+            item.metadata.title = Some("Harbor.S01.1080p.WEB-DL".into());
+        }
+        let mut d = crate::search::evaluate(
+            &c,
+            MediaDomain::Tv,
+            indexer,
+            &item,
+            SearchContext::UserSearch,
+            at,
+        )
+        .await
+        .unwrap();
+        season_pack_rule(&c, id, indexer, at, &mut d).await.unwrap();
+        assert_eq!(
+            d.reasons.iter().any(|r| r == "season_pack_required"),
+            required,
+            "{d:?}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn wanted_scope_stops_pending_dispatch_but_preserves_observed_identity() {
     let scratch =
         Scratch(std::env::temp_dir().join(format!("wanted-authority-{}", Uuid::new_v4())));

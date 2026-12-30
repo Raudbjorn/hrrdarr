@@ -352,6 +352,48 @@ async fn both_domain_decisions_and_real_search_consumer() {
     )
     .await
     .unwrap();
+    // Unknown size/runtime cannot establish a per-minute violation. Disk capacity
+    // still applies independently when the indexer knows the byte count.
+    c.execute(
+        "UPDATE movies SET path=? WHERE id=1",
+        [path.to_str().unwrap()],
+    )
+    .await
+    .unwrap();
+    c.execute_batch(
+        "UPDATE quality_definitions SET min_size=1 WHERE media_type='movies' AND quality_id=3",
+    )
+    .await
+    .unwrap();
+    for (runtime, size, expected) in [
+        (Some(100), None, None),
+        (Some(100), Some(0), None),
+        (Some(100), Some(1), Some("size_outside_profile")),
+        (None, Some(1), None),
+        (None, Some(i64::MAX as u64), Some("minimum_free_space")),
+    ] {
+        c.execute("UPDATE movie_metadata SET runtime=? WHERE id=1", [runtime])
+            .await
+            .unwrap();
+        let mut item = release("Harbor.2026.1080p.WEB-DL", false);
+        item.metadata.size_bytes = size;
+        let d = search::evaluate(
+            &c,
+            MediaDomain::Movies,
+            fixture_indexer_id,
+            &item,
+            SearchContext::UserSearch,
+            1790253000,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            d.reasons,
+            expected.into_iter().collect::<Vec<_>>(),
+            "{runtime:?} {size:?}"
+        );
+    }
+    c.execute_batch("UPDATE movies SET path='/synthetic/movie'; UPDATE movie_metadata SET runtime=100; UPDATE quality_definitions SET min_size=NULL WHERE media_type='movies' AND quality_id=3").await.unwrap();
     // The global size ceiling applies to both protocols. Age and retention
     // constrain Usenet only and use minutes and completed days, respectively.
     c.execute_batch("UPDATE indexer_options SET maximum_size_mib=1024, minimum_age_minutes=10, retention_days=3 WHERE media_type='movies'").await.unwrap();

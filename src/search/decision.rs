@@ -388,7 +388,7 @@ pub(crate) async fn evaluate_with_pending(
                         // Season settings seed new episodes. An individual choice can override them.
                         monitored &= e.get::<i64>(5)? == 1;
                         runtime = runtime
-                            .zip(e.get::<Option<i64>>(6)?)
+                            .zip(e.get::<Option<i64>>(6)?.filter(|v| *v > 0))
                             .and_then(|(a, b)| a.checked_add(b));
                     }
                 }
@@ -562,6 +562,7 @@ pub(crate) async fn evaluate_with_pending(
         preference: None,
         custom_formats: None,
         held_by: None,
+        upgrades: Vec::new(),
     };
     if candidate.status.as_deref() == Some("deleted") {
         result.deny("movie_deleted")
@@ -686,6 +687,7 @@ pub(crate) async fn evaluate_with_pending(
     {
         result.deny("blocklisted_release")
     }
+    check_space(c, release.metadata.size_bytes, &mut result).await?;
     Ok(result)
 }
 
@@ -741,7 +743,7 @@ async fn load_override_candidate(
                 ids.push(e.get::<i64>(0)?);
                 monitored &= e.get::<i64>(1)? == 1;
                 runtime = runtime
-                    .zip(e.get::<Option<i64>>(2)?)
+                    .zip(e.get::<Option<i64>>(2)?.filter(|v| *v > 0))
                     .and_then(|(a, b)| a.checked_add(b));
                 files.push(e.get::<Option<i64>>(3)?);
                 air_dates.push(
@@ -919,6 +921,7 @@ pub(crate) async fn evaluate_with_override(
         preference: None,
         custom_formats: None,
         held_by: None,
+        upgrades: Vec::new(),
     };
     if candidate.status.as_deref() == Some("deleted") {
         result.deny("movie_deleted")
@@ -1039,7 +1042,43 @@ pub(crate) async fn evaluate_with_override(
     {
         result.deny("blocklisted_release")
     }
+    check_space(c, release.metadata.size_bytes, &mut result).await?;
     Ok(result)
+}
+
+pub(crate) async fn check_space(
+    c: &Connection,
+    size: Option<u64>,
+    decision: &mut ReleaseDecision,
+) -> Result<()> {
+    let Some(size) = size.filter(|v| *v > 0) else {
+        return Ok(());
+    };
+    let (media, sql, id) = match &decision.target {
+        Some(ReleaseTarget::Movies { movie_id }) => (
+            MediaDomain::Movies,
+            "SELECT path FROM movies WHERE id=?",
+            movie_id,
+        ),
+        Some(ReleaseTarget::Tv { series_id, .. }) => (
+            MediaDomain::Tv,
+            "SELECT path FROM series WHERE id=?",
+            series_id,
+        ),
+        None => return Ok(()),
+    };
+    let Some(row) = c.query(sql, [*id]).await?.next().await? else {
+        return Ok(());
+    };
+    let path = row.get::<String>(0)?;
+    let reserve = crate::import_policy::read(c, media)
+        .await
+        .and_then(|p| p.minimum_bytes())
+        .map_err(|_| SearchError("release_storage_error"))? as u64;
+    if crate::root_folders::insufficient_space(path, size, reserve).await {
+        decision.deny("minimum_free_space");
+    }
+    Ok(())
 }
 fn available(c: &Candidate, now: i64, delay_days: i64) -> bool {
     movie_available(
@@ -1217,14 +1256,17 @@ pub(super) async fn apply_quality(
                 let minimum = min.or(q.get::<Option<f64>>(1)?);
                 let maximum = max.or(q.get::<Option<f64>>(2)?);
                 if minimum.is_some() || maximum.is_some() {
-                    if let Some((size, runtime)) = size_bytes.zip(runtime.filter(|v| *v > 0)) {
+                    if let Some((size, runtime)) = size_bytes
+                        .filter(|v| *v > 0)
+                        .zip(runtime.filter(|v| *v > 0))
+                    {
                         let per_minute = size as f64 / (1024.0 * 1024.0 * runtime as f64);
                         if minimum.is_some_and(|v| per_minute < v)
                             || maximum.is_some_and(|v| per_minute > v)
                         {
                             result.deny("size_outside_profile")
                         }
-                    } else {
+                    } else if import.is_some() {
                         result.deny("size_or_runtime_unknown")
                     }
                 }
@@ -1326,6 +1368,75 @@ pub(super) async fn apply_quality(
                         cutoff_score: i64::from(policy.cutoff_format_score),
                         minimum_increment: i64::from(policy.min_upgrade_format_score),
                     };
+                    let incoming = revision::Facts {
+                        quality_id: Some(quality_id),
+                        rank: Some(*rank),
+                        revision: parsed.revision.as_ref(),
+                        score: score.score,
+                        group: evidence.release_group.as_deref(),
+                        date_added: None,
+                    };
+                    // Only confirmed downloads have durable comparison evidence. Never
+                    // displace an uncertain submission or grant an exception for a pack
+                    // based on just one of its overlapping receipts.
+                    if import.is_none()
+                        && let Some(target) = &result.target
+                    {
+                        let mut rows = super::holders(c, None, target).await?;
+                        while let Some(row) = rows.next().await? {
+                            if row.get::<String>(2)? != "observed" {
+                                continue;
+                            }
+                            let Some(raw) = row.get::<Option<String>>(3)? else {
+                                break;
+                            };
+                            let old: crate::custom_formats::Evidence =
+                                serde_json::from_str(&raw)
+                                    .map_err(|_| SearchError("invalid_comparison_facts"))?;
+                            let Some(name) = parser::parse(&old.title, tv)
+                                .ok()
+                                .and_then(|p| p.quality_name)
+                            else {
+                                break;
+                            };
+                            let Some(q) = c.query("SELECT quality_id FROM quality_definitions WHERE media_type=? AND name=?", params![domain(media),name]).await?.next().await? else { break };
+                            let (old_id, old_rank) = known_rank(&ranked, Some(q.get(0)?));
+                            if old_rank.is_none() {
+                                break;
+                            }
+                            let old_score = crate::custom_formats::score(
+                                &formats,
+                                media,
+                                old.clone(),
+                                original_language,
+                                policy.format_items.clone(),
+                                !c.is_autocommit(),
+                            )
+                            .await?;
+                            let current = revision::Facts {
+                                quality_id: old_id,
+                                rank: old_rank,
+                                revision: old.revision.as_ref().map(|r| &r.value),
+                                score: old_score.score,
+                                group: old.release_group.as_deref(),
+                                date_added: Some(row.get(4)?),
+                            };
+                            if !revision::compare(
+                                &incoming,
+                                &current,
+                                &comparison_policy,
+                                &revision::Context {
+                                    queued: true,
+                                    ..context
+                                },
+                            )
+                            .allowed()
+                            {
+                                break;
+                            }
+                            result.upgrades.push(row.get(0)?);
+                        }
+                    }
                     let unique_files: std::collections::BTreeSet<_> =
                         files.iter().flatten().copied().collect();
                     for file in unique_files {
@@ -1367,14 +1478,6 @@ pub(super) async fn apply_quality(
                         )
                         .await?
                         .score;
-                        let incoming = revision::Facts {
-                            quality_id: Some(quality_id),
-                            rank: Some(*rank),
-                            revision: parsed.revision.as_ref(),
-                            score: score.score,
-                            group: evidence.release_group.as_deref(),
-                            date_added: None,
-                        };
                         let current = revision::Facts {
                             quality_id: old_id,
                             rank: old_rank,

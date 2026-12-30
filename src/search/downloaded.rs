@@ -430,6 +430,7 @@ async fn evaluate_bound(
         preference: None,
         custom_formats: None,
         held_by: None,
+        upgrades: Vec::new(),
     };
 
     let mut evidence = crate::custom_formats::parsed(stem, &parsed, tv, Some(size));

@@ -5,7 +5,8 @@ pub(crate) mod downloaded;
 pub mod parser;
 mod quality;
 mod restrictions;
-pub(crate) use restrictions::operation as operation_evidence;
+pub(crate) use decision::check_space;
+pub(crate) use restrictions::{operation as operation_evidence, stored_instant};
 pub(crate) mod revision;
 use crate::api::MediaDomain;
 use crate::{
@@ -94,6 +95,10 @@ pub struct ReleaseDecision {
     /// The download that already covers the target, when that is a reason for the rejection.
     #[serde(default)]
     pub held_by: Option<TargetHolder>,
+    // Recomputed under the writer; never trust a prior offer to waive a claim.
+    #[serde(skip)]
+    #[ts(skip)]
+    pub(crate) upgrades: Vec<String>,
 }
 /// A download that holds an episode or movie until it is imported or fails.
 #[derive(Debug, Clone, Serialize, Deserialize, ts_rs::TS)]
@@ -113,6 +118,14 @@ pub(crate) async fn target_holder(
     except: Option<uuid::Uuid>,
     target: &ReleaseTarget,
 ) -> Result<Option<TargetHolder>> {
+    blocking_holder(c, except, target, &[]).await
+}
+
+async fn holders(
+    c: &Connection,
+    except: Option<uuid::Uuid>,
+    target: &ReleaseTarget,
+) -> Result<libsql::Rows> {
     let (source, key): (&str, libsql::Value) = match target {
         ReleaseTarget::Movies { movie_id } => {
             ("rss_candidates c WHERE c.movie_id=?1", (*movie_id).into())
@@ -125,23 +138,36 @@ pub(crate) async fn target_holder(
         ),
     };
     let sql = format!(
-        "SELECT c.id,c.title FROM {source} AND c.id IS NOT ?2 AND {HOLDS_TARGET_SQL} LIMIT 1"
+        "SELECT DISTINCT c.id,c.title,c.status,
+            CASE WHEN c.status='observed' AND NOT EXISTS(SELECT 1 FROM download_processing p WHERE p.candidate_id=c.id)
+                 THEN c.comparison_facts_json END,c.created_at FROM {source}
+         AND c.id IS NOT ?2 AND {HOLDS_TARGET_SQL}"
     );
-    let row = c
-        .query(&sql, libsql::params![key, except.map(|id| id.to_string())])
-        .await?
-        .next()
-        .await?;
-    row.map(|row| {
-        Ok(TargetHolder {
-            receipt_id: row
-                .get::<String>(0)?
-                .parse()
-                .map_err(|_| SearchError("invalid_stored_target"))?,
-            title: row.get(1)?,
-        })
-    })
-    .transpose()
+    Ok(
+        c.query(&sql, libsql::params![key, except.map(|id| id.to_string())])
+            .await?,
+    )
+}
+
+pub(crate) async fn blocking_holder(
+    c: &Connection,
+    except: Option<uuid::Uuid>,
+    target: &ReleaseTarget,
+    upgrades: &[String],
+) -> Result<Option<TargetHolder>> {
+    let mut rows = holders(c, except, target).await?;
+    while let Some(row) = rows.next().await? {
+        let id = row.get::<String>(0)?;
+        if !upgrades.contains(&id) {
+            return Ok(Some(TargetHolder {
+                receipt_id: id
+                    .parse()
+                    .map_err(|_| SearchError("invalid_stored_target"))?,
+                title: row.get(1)?,
+            }));
+        }
+    }
+    Ok(None)
 }
 /// An offer for a target that another download holds would be refused, so say so up front.
 pub(crate) async fn deny_held(
@@ -151,7 +177,7 @@ pub(crate) async fn deny_held(
     let Some(target) = &decision.target else {
         return Ok(());
     };
-    if let Some(holder) = target_holder(c, None, target).await? {
+    if let Some(holder) = blocking_holder(c, None, target, &decision.upgrades).await? {
         decision.deny("target_conflict");
         decision.held_by = Some(holder);
     }
@@ -170,6 +196,7 @@ impl ReleaseDecision {
             preference: None,
             custom_formats: None,
             held_by: None,
+            upgrades: Vec::new(),
         }
     }
     pub(crate) fn deny(&mut self, code: &str) {
