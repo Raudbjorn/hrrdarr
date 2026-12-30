@@ -247,7 +247,7 @@ export function describeEvent(event: NamedHistoryEvent): HistoryEventView {
     facts: [...extra, ...describeReceipt(event as NativeReceiptEvent)], warnings: [],
   });
   if (event.origin === 'native_grab') {
-    const canFail: HistoryMarkFailed | null = !event.failed_at && !event.vanished && !event.released
+    const canFail: HistoryMarkFailed | null = event.can_mark_failed && event.command_id
       ? {
           receipt_id: event.receipt_id,
           provider_id: event.client_id,
@@ -379,5 +379,5 @@ export const HISTORY_NOTES = [
   'Paths describe what was committed at the time. They do not assert that a file currently exists at that location.',
   'Offset pages are not a frozen snapshot: new events arriving between requests can shift items across pages.',
   'Series and season filters use each episode\'s current relationship and numbering, not what it was at event time.',
-  'This view is read-only and is not V3 wire-compatible; it is not full History parity.',
+  'Only grabs tracked by hrrdarr can be marked as failed. Events from backups cannot change a live download.',
 ] as const;

@@ -148,6 +148,7 @@ pub struct NativeReceiptEvent {
     pub policy_revision: Option<i64>,
     pub observed_at: String,
     pub failed_at: Option<String>,
+    pub can_mark_failed: bool,
     /// The client stopped listing the job. Nothing says that it failed.
     pub vanished: bool,
     /// The client never confirmed the grab, and the user released the title.
@@ -515,6 +516,7 @@ fn receipt_event(row: libsql::Row, failed: bool) -> Result<NativeReceiptEvent> {
         failed_at,
         vanished: failed && row.get(40)?,
         released: failed && row.get(41)?,
+        can_mark_failed: !failed && command_id.is_some() && row.get(42)?,
         indexer: row.get(35)?,
         client: row.get(36)?,
     })
@@ -772,7 +774,10 @@ fn ordered_page_sql(
             ",CASE WHEN r.id IS NOT NULL THEN CASE r.media_type WHEN 'tv' THEN 'episode' ELSE 'movie' END END".to_string(),
             ",s.extra_id".to_string(),
             ",r.movie_id".to_string(),
-            ",r.id,r.client_id,r.tracking_revision,coalesce(r.observed_hash,json_extract(r.submission_identity_json,'$.hashes[0]')),r.title,r.updated_at,rs.command_id,rp.revision,coalesce(rf.failed_at,r.updated_at),(SELECT name FROM providers WHERE id=r.indexer_id),(SELECT name FROM providers WHERE id=r.client_id),pb.updated_at,pb.error_code,pb.reasons_json,coalesce(rf.vanished,0),r.status='cancelled'".to_string(),
+            ",r.id,r.client_id,r.tracking_revision,coalesce(r.observed_hash,json_extract(r.submission_identity_json,'$.hashes[0]')),r.title,r.updated_at,rs.command_id,rp.revision,coalesce(rf.failed_at,r.updated_at),(SELECT name FROM providers WHERE id=r.indexer_id),(SELECT name FROM providers WHERE id=r.client_id),pb.updated_at,pb.error_code,pb.reasons_json,coalesce(rf.vanished,0),r.status='cancelled',
+             r.status='observed' AND rf.candidate_id IS NULL
+             AND NOT EXISTS(SELECT 1 FROM downloaded_scan_commands WHERE candidate_id=r.id)
+             AND NOT EXISTS(SELECT 1 FROM download_processing WHERE candidate_id=r.id)".to_string(),
             " LEFT JOIN tracked_downloads r ON s.origin_rank IN (4,5,6) AND r.id=s.native_id LEFT JOIN download_refresh_snapshots rs ON rs.provider_id=r.client_id AND rs.media_type=r.media_type AND rs.provider_revision=r.tracking_revision LEFT JOIN download_failure_policies rp ON rp.provider_id=r.client_id AND rp.media_type=r.media_type LEFT JOIN download_failures rf ON rf.candidate_id=r.id LEFT JOIN download_processing pb ON s.origin_rank=6 AND pb.candidate_id=r.id".to_string(),
         )
     } else {

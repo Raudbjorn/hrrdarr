@@ -101,6 +101,17 @@ test('source code 6 is a rename for TV and a deletion for movies; semantic type 
 const receipt=over=>({origin:'native_grab',receipt_id:'r1',client_id:'c1',client_revision:1,target:{media_type:'episode',id:5},hash:'h1',title:'Harbor.S01E05',
   command_id:null,policy_revision:null,observed_at:'2026-01-02T03:04:05Z',failed_at:null,indexer:'Indexer',client:null,
   target_name:{title:'Harbor',year:null,episodes:[{season:1,number:5,title:null}]},...over});
+test('only eligible native grabs carry the exact failure receipt for their domain',()=>{
+  const grab=receipt({command_id:'refresh',policy_revision:3,can_mark_failed:true});
+  for(const [media_type,target] of [['tv',grab.target],['movies',{media_type:'movie',id:5}]]){
+    assert.deepEqual(describeEvent({...grab,target}).markFailed,{
+      receipt_id:'r1',provider_id:'c1',provider_revision:1,media_type,target,command_id:'refresh',policy_revision:3,title:grab.title
+    });
+  }
+  for(const event of [source({event_type:'grabbed'}),{...grab,origin:'native_failure'},{...grab,command_id:null},{...grab,can_mark_failed:false}]){
+    assert.equal(describeEvent(event).markFailed,null);
+  }
+});
 test('grabs, failures and blocked imports name the release, its source and the reason',()=>{
   const facts=v=>Object.fromEntries(v.facts.map(x=>[x.label,x.value]));
   const grab=describeEvent(receipt());
@@ -160,7 +171,7 @@ test('history view extracts custom format scores and native_grab mark-failed con
   assert.equal(formatCustomFormatScore(0),'0');
   assert.equal(formatCustomFormatScore(45),'+45');
   assert.equal(formatCustomFormatScore(-10),'-10');
-  const grab=describeEvent(receipt({command_id:'cmd-1',policy_revision:3,custom_format_score:45,custom_formats:['WEB-DL',{id:2,name:'x265'}]}));
+  const grab=describeEvent(receipt({command_id:'cmd-1',policy_revision:3,can_mark_failed:true,custom_format_score:45,custom_formats:['WEB-DL',{id:2,name:'x265'}]}));
   assert.equal(grab.customFormatScore,45);
   assert.deepEqual(grab.customFormats,['WEB-DL','x265']);
   assert.deepEqual(grab.markFailed,{receipt_id:'r1',provider_id:'c1',provider_revision:1,media_type:'tv',target:{media_type:'episode',id:5},command_id:'cmd-1',policy_revision:3,title:'Harbor.S01E05'});

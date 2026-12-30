@@ -13,7 +13,7 @@
   let applied=$state<HistoryQuery|null>(null),page=$state<HistoryPageView|null>(null),failure=$state<HistoryErrorView|null>(null),loading=$state(false);
   let alive=true,epoch=0,attempted:HistoryQuery={limit:HISTORY_DEFAULT_LIMIT,offset:0};
   let eventType=$state(''), quality=$state(''), languages=$state('');
-  let markCandidate=$state<{event:HistoryEventView;ctx:HistoryMarkFailed;policyRevision:number|null;summary:string;opener:HTMLButtonElement}|null>(null);
+  let markCandidate=$state<{ctx:HistoryMarkFailed;policyRevision:number|null;opener:HTMLButtonElement}|null>(null);
   let marking=$state(false), markNotice=$state(''), markError=$state('');
   const events=$derived(page?.events ?? []);
   const types=$derived([...new Set(events.map(event=>event.eventLabel))].sort());
@@ -100,13 +100,9 @@
       markError='The download client settings changed since this grab. Refresh Queue or History before marking failed.';
       return;
     }
-    const actions=[
-      policy.data.blocklist?'Block this title.':'Block only this release from its indexer.',
-      policy.data.retry?'Request an automatic replacement search.':'Do not search automatically.',
-    ];
-    markCandidate={event,ctx,policyRevision:policy.data.revision,summary:actions.join(' '),opener};
+    markCandidate={ctx,policyRevision:policy.data.revision,opener};
   }
-  async function confirmMarkFailed(){
+  async function confirmMarkFailed(search:boolean){
     const pending=markCandidate;
     const commandId=pending?.ctx.command_id;
     if(!pending||!commandId||marking)return;
@@ -120,15 +116,16 @@
       target:ctx.target,
       command_id:commandId,
       policy_revision:policyRevision,
+      history_search:search,
       confirm:true,
     });
     if(!alive)return;
     marking=false;markCandidate=null;
-    if(!result.ok){markError=`Could not mark "${ctx.title}" as failed: ${result.error}`;return;}
-    markNotice=`Marked "${ctx.title}" as failed. Client job and files remain in place.`;
-    void run(applied??attempted);
+    if(!result.ok){markError=`Could not mark "${ctx.title}" as failed: ${result.error} Check History before retrying.`;}
+    else markNotice=`Marked "${ctx.title}" as failed. Release blocklisted.${search?' Replacement search requested.':''} Client job and files remain in place.`;
+    void run(applied??attempted,true);
   }
-  async function run(query:HistoryQuery){
+  async function run(query:HistoryQuery,keepFilters=false){
     const version=++epoch;
     attempted=query;
     loading=true;failure=null;
@@ -138,7 +135,7 @@
     if(!result.ok){failure=describeHistoryFailure(result);return;}
     const described=describeHistoryPage(result.data);
     if(described.kind==='error'){page=null;failure={code:'invalid_response',status:null,title:'Unrecognised response',advice:'The response did not match the history contract and was not displayed.',retryable:true,message:described.message};return;}
-    applied=query;page=described.view;clearPageFilters();
+    applied=query;page=described.view;if(!keepFilters)clearPageFilters();
   }
   function apply(event?:SubmitEvent){
     event?.preventDefault();
@@ -227,9 +224,10 @@
         <div class="confirm" role="alertdialog" aria-labelledby="history-mark-failed-title" aria-describedby="history-mark-failed-detail" tabindex="-1"
           {@attach confirmation(()=>{if(!marking)markCandidate=null;},markCandidate.opener)}>
           <h3 id="history-mark-failed-title">Mark {markCandidate.ctx.title} as failed?</h3>
-          <p id="history-mark-failed-detail">This prevents import from this receipt and cannot be undone. {markCandidate.summary} Client job and files remain in place.</p>
+          <p id="history-mark-failed-detail">This blocklists the release and prevents import of the whole download, including other episodes in the pack. This cannot be undone. Client job and files remain in place.</p>
           <div class="actions">
-            <button type="button" class="danger" disabled={marking} onclick={confirmMarkFailed}>Confirm mark as failed</button>
+            <button type="button" class="danger" disabled={marking} onclick={()=>confirmMarkFailed(false)}>Confirm mark as failed</button>
+            <button type="button" class="danger" disabled={marking} onclick={()=>confirmMarkFailed(true)}>Mark as failed and search again</button>
             <button type="button" disabled={marking} onclick={()=>{markCandidate=null;}}>Cancel</button>
           </div>
         </div>

@@ -48,6 +48,7 @@ const state = {
   history: [
     {
       origin: 'native_grab',
+      can_mark_failed: true,
       receipt_id: tvReceiptId,
       client_id: clientId,
       client_revision: 1,
@@ -68,6 +69,7 @@ const state = {
     },
     {
       origin: 'native_grab',
+      can_mark_failed: true,
       receipt_id: mvReceiptId,
       client_id: clientId,
       client_revision: 1,
@@ -299,7 +301,7 @@ await withMockApp('activity-backup', () => launchChromium(), ({ route, req, url,
   await mvRow.getByRole('button', { name: 'Mark as failed', exact: true }).click();
   await page.getByRole('alertdialog').getByRole('button', { name: 'Confirm mark as failed', exact: true }).click();
   await page.getByText('Marked "Arrival.2016.1080p.BluRay-GRP" as failed.').waitFor();
-  assert.equal(state.markedFailed.length, 2);
+  assert.deepEqual(state.markedFailed.map(m => m.history_search), [false, false]);
   assert.deepEqual(state.markedFailed.map(m => m.media_type), ['tv', 'movies']);
   if (process.env.CAPTURE_ACTIVITY_SHOT) {
     await page.screenshot({ path: process.env.CAPTURE_ACTIVITY_SHOT, fullPage: true });
