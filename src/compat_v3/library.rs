@@ -826,7 +826,16 @@ async fn episode_records(
             let filter = select("r.id", ids.into_iter().collect());
             let mut parents = Output::default();
             let mut parent_pages = Pages::new();
-            while membership_page(&tx, app, &filter, &mut parent_pages, &mut parents).await? {}
+            while membership_page(
+                &tx,
+                app,
+                &filter,
+                MembershipOptions::default(),
+                &mut parent_pages,
+                &mut parents,
+            )
+            .await?
+            {}
             for parent in parents.items {
                 series.insert(parent["id"].as_i64().ok_or_else(unavailable)?, parent);
             }
