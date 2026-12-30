@@ -17,6 +17,7 @@
     type MonitorFilter, type PolicyDraft,
   } from './collections-view';
   import ArtworkImage from './ArtworkImage.svelte';
+  import CollectionBulkSettings from './CollectionBulkSettings.svelte';
   import { thumbnailPath } from './artwork';
   import type { CollectionMovie } from './api.generated';
 
@@ -143,6 +144,12 @@
     return doWrite(() => bulkUpdateCollections(ids, patch), `${ids.length} collection${ids.length === 1 ? '' : 's'} ${on ? 'monitored' : 'unmonitored'}.`);
   };
 
+  function saveBulkSettings(patch: CollectionPatch) {
+    const ids = [...selected];
+    const refreshDraft = detailId !== null && ids.includes(detailId);
+    return doWrite(() => bulkUpdateCollections(ids, patch), `Saved settings for ${ids.length} selected collection${ids.length === 1 ? '' : 's'}.`, refreshDraft);
+  }
+
   function applyFilter(event?: Event) {
     event?.preventDefault();
     appliedText = queryText; page = 0; selected = [];
@@ -260,6 +267,12 @@
     <button disabled={!idle || selected.length === 0} onclick={() => bulk(true)}>Monitor selected</button>
     <button disabled={!idle || selected.length === 0} onclick={() => bulk(false)}>Unmonitor selected</button>
     <span>{selected.length} selected</span>
+    {#if selected.length > 0}
+      {#key selected.join(',')}
+        <CollectionBulkSettings {profiles} {roots} count={selected.length} disabled={!idle || loading || !!listError || detailLoading}
+          conflict={dirty && detailId !== null && selected.includes(detailId)} onsave={saveBulkSettings} />
+      {/key}
+    {/if}
   </div>
 
   {#if loading && !loadedOnce}<p role="status">Loading collections…</p>{/if}
