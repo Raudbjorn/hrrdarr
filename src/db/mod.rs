@@ -1377,6 +1377,8 @@ mod cdh_tests;
 mod health_tests;
 #[cfg(test)]
 mod release_profile_tests;
+#[cfg(test)]
+mod upgrade_defaults;
 
 #[cfg(test)]
 mod download_root_health_tests;

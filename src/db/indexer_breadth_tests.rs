@@ -299,6 +299,10 @@ async fn upgrade_from_the_previous_head_preserves_data_and_applies_the_breadth_s
                 row.extend([libsql::Value::Null, libsql::Value::Integer(0)]);
             }
             assert_eq!(&actual, &expected, "changed main authority in {table}");
+        } else if *table == "provider_scopes" {
+            let mut expected = expected.clone();
+            crate::db::upgrade_defaults::provider_scopes(&mut expected);
+            assert_eq!(&actual, &expected, "changed main authority in {table}");
         } else {
             assert_eq!(&actual, expected, "changed main authority in {table}");
         }
@@ -431,7 +435,8 @@ async fn published_pr32_histories_upgrade_preserving_trackers_receipts_and_repla
         }
         let before = rows(&c, "schema_migrations").await?;
         let providers_before = rows(&c, "providers").await?;
-        let scopes_before = rows(&c, "provider_scopes").await?;
+        let mut scopes_before = rows(&c, "provider_scopes").await?;
+        crate::db::upgrade_defaults::provider_scopes(&mut scopes_before);
         drop(c);
         drop(raw);
         for reopen in 0..2 {

@@ -187,6 +187,12 @@ async fn upgrade77_preserves_test_evidence_domains_and_reopens() -> Result<(), E
     // 0175 appends five series facts and 0255 appends tvmaze_id; all stay unknown until refresh.
     for row in &mut before[3] {
         row.push_str(&"|Null".repeat(6));
+        // 0268 keeps aired order with no DVD mapping; 0271 leaves cast unknown.
+        row.push_str("|Text(\"aired\")|Null|Null");
+    }
+    // 0266 adds indexer policies that stay off.
+    for row in &mut before[1] {
+        row.push_str("|Text(\"[]\")|Text(\"[]\")|Integer(0)|Integer(0)");
     }
     drop(c);
     drop(raw);

@@ -78,7 +78,8 @@ async fn published_torrent_rss_history_upgrades_without_losing_populated_data() 
     integrity(&c).await?;
     let history_before = rows(&c, "schema_migrations").await?;
     let providers_before = rows(&c, "providers").await?;
-    let scopes_before = rows(&c, "provider_scopes").await?;
+    let mut scopes_before = rows(&c, "provider_scopes").await?;
+    crate::db::upgrade_defaults::provider_scopes(&mut scopes_before);
     assert_eq!(
         published, LEGACY_MIGRATIONS[49],
         "exact 6298f0e SQL identity"
@@ -194,6 +195,7 @@ async fn indexer_backoff_upgrade49_rollback_and_reopen_preserve_existing_state()
                 for row in &mut expected {
                     row.push(libsql::Value::Null);
                 }
+                crate::db::upgrade_defaults::provider_scopes(&mut expected);
                 assert_eq!(actual, expected);
             } else if matches!(*table, "series" | "episodes" | "movies" | "movie_metadata") {
                 // 0055 adds series runtime, 0079 appends last-search times and
@@ -218,6 +220,9 @@ async fn indexer_backoff_upgrade49_rollback_and_reopen_preserve_existing_state()
                             row.push(libsql::Value::Null);
                         }
                     }
+                }
+                if *table == "series" {
+                    crate::db::upgrade_defaults::series(&mut expected);
                 }
                 assert_eq!(actual, expected);
             } else {

@@ -305,9 +305,20 @@ async fn plan(conn: &Connection, lineage: SourceLineage) -> Result<Vec<String>, 
         // backoff, no wait) are exactly the state of a row the source never retried or deferred.
         let appended: &[&str] = match table.as_str() {
             "episodes" | "movies" => &["native_last_search_at"],
+            // 0266 adds indexer policies that are off until someone sets them.
+            "provider_scopes" => &[
+                "fail_downloads",
+                "multi_languages",
+                "reject_blocked_extensions",
+                "reject_blocklisted_hashes",
+            ],
             // 0144 TV IMDb identities and 0175 catalog facts arrive only with a validated refresh.
+            // 0268 keeps the aired episode order, without a DVD mapping.
             "series" => &[
+                "actors_json",
                 "certification",
+                "dvd_mapping",
+                "episode_order",
                 "first_aired",
                 "imdb_id",
                 "overview",
@@ -360,11 +371,20 @@ async fn plan(conn: &Connection, lineage: SourceLineage) -> Result<Vec<String>, 
             "notification_deliveries" => &["outage_revision"],
             // 0132 requires explicit consent to bypass a pending delay.
             // 0252 adopts a download its client never confirmed only when asked.
+            // 0264 leaves the size of older releases unknown. 0267 lists the queued downloads that a
+            // newer grab replaced; none before it.
             // 0258 stores interactive grab overrides only for newly grabbed interactive candidates.
-            "rss_candidates" => &["adopt_requested", "override_json", "queue_grab_requested"],
+            "rss_candidates" => &[
+                "adopt_requested",
+                "override_json",
+                "queue_grab_requested",
+                "queue_upgrades_json",
+                "size_bytes",
+            ],
             // 0249 records only consent given after it.
             "download_processing" => &["import_anyway"],
-            "search_commands" => &["dispatch_completed_at"],
+            // 0263 records the season only for interactive season searches started after it.
+            "search_commands" => &["dispatch_completed_at", "interactive_season"],
             "file_deletions" | "upgrade_recycles" => &["recovery_attempts", "recovery_next_at"],
             "recycle_bin_cleanup_commands" => &["busy_deferrals", "waiting_since"],
             // No historical evidence distinguishes outages from missing collections.
