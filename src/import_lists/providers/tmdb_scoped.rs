@@ -1,7 +1,7 @@
 //! Domain-specific TMDb lists. A TV TMDb ID is a stable source identity,
 //! never the TVDB ID used to add a series. Resolve the latter per pending
 //! item, so one unavailable mapping cannot discard the complete snapshot.
-use super::tmdb::ORIGIN;
+use super::tmdb::{LIMIT_MAX, MAX_PAGES, ORIGIN};
 use super::*;
 use chrono::{Days, NaiveDate, Utc};
 
@@ -11,7 +11,6 @@ pub const TV_LIST: &str = "tmdb_tv_list";
 pub const TV_DISCOVER: &str = "tmdb_tv_discover";
 pub const TV_PERSON: &str = "tmdb_tv_person";
 pub const MOVIE_PERSON: &str = "tmdb_movie_person";
-const LIMIT: i64 = 500;
 const MAX_FILTER_IDS: usize = 50;
 const MAX_DAYS: i64 = 36525;
 const TV_MINUTES: i64 = 360;
@@ -96,7 +95,7 @@ pub fn implementations() -> [Implementation; 6] {
         Implementation {
             name: MOVIE_PERSON,
             label: "TMDb movie credits",
-            description: "Movies featuring a person in the cast or selected crew departments.",
+            description: "Movies with a release date featuring a person in the cast or selected crew departments.",
             domains: &[MediaDomain::Movies],
             default_interval_minutes: MOVIE_MINUTES,
             min_interval_minutes: MOVIE_MINUTES,
@@ -113,8 +112,8 @@ fn common(mut fields: Vec<Field>) -> Vec<Field> {
             FieldKind::Number,
             "Maximum distinct matching titles to keep.",
         )
-        .range(1, LIMIT)
-        .with_default(SettingValue::Int(200)),
+        .range(1, LIMIT_MAX)
+        .with_default(SettingValue::Int(LIMIT_MAX)),
     );
     fields.push(
         field(
@@ -440,6 +439,9 @@ fn credits(list: &ListRuntime, doc: &Value, id: i64, limit: usize) -> Fetched {
                 continue;
             }
             let parsed = item(entry, list.media == MediaDomain::Tv)?;
+            if list.media == MediaDomain::Movies && parsed.year.is_none() {
+                continue;
+            }
             if seen.insert(parsed.tmdb_id) {
                 out.push(parsed);
             }
@@ -456,7 +458,7 @@ pub async fn fetch(transport: &Transport, list: &ListRuntime) -> Fetched {
     let headers = [("authorization", bearer.as_str())];
     let limit = list
         .int("limit")
-        .filter(|n| (1..=LIMIT).contains(n))
+        .filter(|n| (1..=LIMIT_MAX).contains(n))
         .ok_or(FetchError::InvalidSettings)? as usize;
     let list_id = list.int("list_id").or_else(|| list.int("account_list_id"));
     let base = match list.implementation.as_str() {
@@ -490,7 +492,7 @@ pub async fn fetch(transport: &Transport, list: &ListRuntime) -> Fetched {
     let mut previous_pages = BTreeSet::new();
     let mut expected_rows = None;
     let mut retrieved = 0_u64;
-    for page in 1..=MAX_REQUESTS {
+    for page in 1..=MAX_PAGES {
         let doc = get_json(transport, format!("{base}page={page}"), &headers).await?;
         if doc["page"].as_u64() != Some(page as u64) {
             return Err(FetchError::InvalidResponse);

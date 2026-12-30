@@ -745,7 +745,9 @@ async fn tmdb_list_types_use_their_endpoints_and_require_a_target_when_needed() 
         ("keyword", "with_keywords=77"),
     ] {
         let route = format!("/3/discover/movie?{query}&page=1&sort_by=popularity.desc");
-        h.feed.json(&route, tmdb_page(1, 1, tmdb_results(1..=4)));
+        let mut movies = tmdb_results(1..=4);
+        movies.push(json!({"id":5,"title":"Announced","release_date":null}));
+        h.feed.json(&route, tmdb_page(1, 1, movies));
         h.feed.clear();
         assert_eq!(
             count_of(
@@ -764,6 +766,7 @@ async fn tmdb_list_types_use_their_endpoints_and_require_a_target_when_needed() 
         json!({"id": 1, "name": "A Show", "media_type": "tv", "first_air_date": "2020-01-01"}),
     );
     items[0]["media_type"] = json!("movie");
+    items.push(json!({"id":4,"title":"Announced","release_date":""}));
     h.feed.json(
         "/3/list/12345?page=1",
         json!({"id": "12345", "page": 1, "total_pages": 1, "items": items}),
@@ -788,6 +791,35 @@ async fn tmdb_list_types_use_their_endpoints_and_require_a_target_when_needed() 
         );
     }
     assert!(h.feed.requests().is_empty());
+}
+
+#[tokio::test]
+async fn tmdb_long_lists_page_past_500_and_stop_at_1000() {
+    let h = Harness::new().await;
+    let movies = tmdb_list(&h, json!({"list_type":"list","target_id":77}));
+    let account = scoped_tmdb(&h, "tmdb_tv_account", json!({"account_id":"alice"}));
+    for page in 1..=50 {
+        let ids = (page - 1) * 20 + 1..=page * 20;
+        let shows: Vec<_> = ids
+            .clone()
+            .map(|id| json!({"id":id,"name":"Show"}))
+            .collect();
+        h.feed.json(
+            &format!("/4/account/alice/tv/watchlist?sort_by=created_at.desc&page={page}"),
+            tmdb_page(page, 51, shows),
+        );
+        let items = if page < 25 {
+            vec![json!({"id":page,"media_type":"tv","name":"Skip"})]
+        } else {
+            tmdb_results(ids)
+        };
+        h.feed.json(
+            &format!("/3/list/77?page={page}"),
+            json!({"page":page,"total_pages":50,"items":items}),
+        );
+    }
+    assert_eq!(count_of(&h, &movies).await, 520);
+    assert_eq!(count_of(&h, &account).await, 1000);
 }
 
 #[tokio::test]
@@ -866,8 +898,8 @@ async fn tmdb_failure_classes_malformed_documents_and_request_budget() {
     )
     .await;
 
-    // 25 one-movie pages of a 100-page result never reach the limit: fail, do not truncate.
-    for page in 1..=MAX_REQUESTS + 1 {
+    // Sparse pages exhaust TMDb's request budget: fail, do not truncate.
+    for page in 1..=50 {
         h.feed.json(
             &format!("/3/movie/popular?page={page}"),
             tmdb_page(page as i64, 100, tmdb_results(1..=1)),
@@ -878,7 +910,7 @@ async fn tmdb_failure_classes_malformed_documents_and_request_budget() {
         error_of(&h, &tmdb_list(&h, json!({"limit": 500}))).await,
         "resource_limit"
     );
-    assert_eq!(h.feed.requests().len(), MAX_REQUESTS);
+    assert_eq!(h.feed.requests().len(), 50);
     // The same source with a limit it can meet succeeds.
     assert_eq!(count_of(&h, &tmdb_list(&h, json!({"limit": 1}))).await, 1);
 }
@@ -914,7 +946,7 @@ async fn tmdb_schema_domain_and_validation() {
         .1;
     assert_eq!(
         created["settings"],
-        json!({"list_type": "popular", "limit": 200})
+        json!({"list_type": "popular", "limit": 1000})
     );
     for (label, body) in [
         (
@@ -935,7 +967,7 @@ async fn tmdb_schema_domain_and_validation() {
             tmdb_list(&h, json!({"list_type": "list", "target_id": 0})),
         ),
         ("limit 0", tmdb_list(&h, json!({"limit": 0}))),
-        ("limit over budget", tmdb_list(&h, json!({"limit": 501}))),
+        ("limit over budget", tmdb_list(&h, json!({"limit": 1001}))),
     ] {
         let mut body = body;
         body["name"] = json!(label);
@@ -1362,9 +1394,15 @@ async fn tmdb_credits_use_selected_roles_and_isolate_equal_tv_movie_ids() {
     h.feed.json("/3/person/8/tv_credits",json!({"id":8,"cast":[{"id":2,"name":"Skip"}],"crew":[
         {"id":9,"name":"Series","department":"Writing"},{"id":9,"name":"Series","department":"Production"},{"id":3,"name":"Other","department":"Art"}
     ]}));
-    h.feed.json("/3/person/8/movie_credits",json!({"id":8,"cast":[{"id":9,"title":"Movie"}],"crew":[
-        {"id":10,"title":"Second film","department":"Sound"},{"id":11,"title":"Final film","department":"Directing"}
-    ]}));
+    h.feed.json(
+        "/3/person/8/movie_credits",
+        json!({"id":8,"cast":[
+            {"id":9,"title":"Movie","release_date":"2020-01-01"},{"id":12,"title":"Undated"}
+        ],"crew":[
+            {"id":10,"title":"Second film","department":"Sound","release_date":"2020-01-01"},
+            {"id":11,"title":"Final film","department":"Directing","release_date":"2020-01-01"}
+        ]}),
+    );
     h.feed
         .json("/3/tv/9/external_ids", json!({"id":9,"tvdb_id":99}));
     h.meta.show(99, "Series", Some(2019));
@@ -1388,7 +1426,9 @@ async fn tmdb_credits_use_selected_roles_and_isolate_equal_tv_movie_ids() {
             json!({"person_id":8,"directing":true,"sound":true}),
         ))
         .await;
-    assert_eq!(h.sync(&movies).await["added"], 3);
+    let result = h.sync(&movies).await;
+    assert_eq!(result["added"], 3);
+    assert_eq!(all_items(&h, &movies).await.len(), 3);
     assert_eq!(
         h.count("SELECT count(*) FROM series WHERE tvdb_id=99")
             .await,

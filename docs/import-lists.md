@@ -259,7 +259,7 @@ Every provider uses `notifications::transport::Transport`: http(s) only, no redi
 is the class `redirect`; credentials are never forwarded), no ambient proxy, 10 s request / 3 s
 connect / 5 s read timeouts, responses capped at 4 MiB (`resource_limit`), link-local, metadata and
 multicast address ranges refused at validation and again for every resolved address (DNS
-rebinding), at most 8 concurrent requests, 25 requests per fetch and a 90 s deadline for a whole
+rebinding), at most 8 concurrent requests, 25 requests per fetch (50 for TMDb) and a 90 s deadline for a whole
 fetch. Failure classes: `invalid_settings`, `authentication`, `rate_limited`, `timeout`,
 `transport`, `server_error`, `rejected`, `redirect`, `host_denied`, `discontinued`, `invalid_response`,
 `resource_limit`, `unsupported`.
@@ -275,7 +275,7 @@ fetch. Failure classes: `invalid_settings`, `authentication`, `rate_limited`, `t
 | `tmdb_tv_person`, `tmdb_movie_person` | TV or movies | Select cast or crew departments for a given person. Six-hour TV minimum and twelve-hour movie minimum. |
 | `tmdb_tv_account` | TV | TMDb v4 account favorites (0), rated (1), recommendations (2), watchlist (3). Six-hour minimum. |
 | `tmdb_movie_user` | movies | TMDb v4 user watchlist (1), recommendations (2), rated (3), favorites (4). Twelve-hour minimum. |
-| `tmdb` | movies | `popular`, `top_rated`, `upcoming`, `now_playing`, a TMDb list, and discover by person, company or keyword. Charts take minimum rating and votes, a US certification, genre include/exclude and original language; any filter switches to `/3/discover/movie` with rating or popularity sorting and three-month release windows for now playing and upcoming. Discover pages must echo their page number with stable totals; empty or repeated pages fail. v4 read token as bearer; at most 500 items (20 per page, 25 requests). Twelve-hour minimum. |
+| `tmdb` | movies | `popular`, `top_rated`, `upcoming`, `now_playing`, a TMDb list, and discover by person, company or keyword. Charts take minimum rating and votes, a US certification, genre include/exclude and original language; any filter switches to `/3/discover/movie` with rating or popularity sorting and three-month release windows for now playing and upcoming. Discover pages must echo their page number with stable totals; empty or repeated pages fail. v4 read token as bearer; up to 1,000 items (20 per page, 50 requests). Custom, company, keyword and person lists skip movies without a release date. Twelve-hour minimum. |
 | `imdb` | movies | Discontinued: IMDb closed its list export to other programs. |
 | `couchpotato` | movies | Peer origin, port, optional URL base and encrypted API key. Only active by default. Done and seeding releases are excluded. 30 minute minimum. |
 | `imdb_hosted` | movies | Radarr metadata charts (popular, top250) or public user watchlist (ur ID), 12 hour minimum. |
@@ -298,7 +298,7 @@ Radarr's metadata service instead.
 TV lists from TMDb keep the source TMDb ID and look up the TVDB ID for each title.
 A missing TVDB match leaves the title unresolved. If separate shows have the same
 folder name, the second folder includes its TVDB ID. These sources return
-up to 500 distinct matching titles. A malformed or repeated page fails the fetch.
+up to 1,000 distinct matching titles. Existing TMDb lists retain their saved limits; raise the item limit to import more titles. A malformed or repeated page fails the fetch.
 
 For either TMDb account list, supply your existing user token and account ID or select
 **Authorize a new TMDb account** when adding a list. Enter your application's
