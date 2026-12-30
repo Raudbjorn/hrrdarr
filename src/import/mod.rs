@@ -1050,6 +1050,23 @@ async fn load(c: &Connection, opid: &str) -> Result<Record> {
         path_failure: checked_path_failure(&row, 7)?,
     })
 }
+/// Called under the receipt's immediate transaction. A launch must consume its
+/// linked start in a write transaction before it can touch the filesystem.
+pub(crate) async fn stopped_before_stage(c: &Connection, operation: String) -> Result<bool> {
+    if operation_active(&operation)? {
+        return Ok(false);
+    }
+    let record = load(c, &operation).await?;
+    if record.error.is_none()
+        || record.stage.is_some()
+        || !matches!(record.phase.as_str(), "preview" | "staging")
+    {
+        return Ok(false);
+    }
+    let plan = record.plan.ok_or_else(Error::internal)?;
+    blocking(move || plan.stage_absent(&operation)).await
+}
+
 pub async fn status(db: Arc<Database>, opid: &str) -> Result<Operation> {
     let c = db.connect().await?;
     status_in(&c, opid).await

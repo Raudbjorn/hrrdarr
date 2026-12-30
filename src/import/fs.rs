@@ -549,6 +549,18 @@ impl Plan {
         })()
         .map_err(|e: Error| e.at(PathRole::Stage))
     }
+    // mkdir precedes the journal checkpoint. A missing checkpoint alone cannot
+    // prove that no bytes were written, even after a recorded failure.
+    pub(super) fn stage_absent(&self, operation: &str) -> Result<bool> {
+        self.verify_root()?;
+        let parent = directory(parts(&self.destination)?.0)?;
+        self.destination_parent.verify(&parent)?;
+        Ok(self.stage_name == format!(".hrrdarr-import-{operation}")
+            && matches!(
+                fs::statat(&parent, self.stage_name.as_str(), AtFlags::SYMLINK_NOFOLLOW),
+                Err(rustix::io::Errno::NOENT)
+            ))
+    }
     pub fn create_stage(&self) -> Result<Stage> {
         (|| {
             let (s, d) = self.parents()?;

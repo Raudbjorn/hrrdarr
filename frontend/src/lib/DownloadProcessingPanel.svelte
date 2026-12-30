@@ -109,7 +109,13 @@
           {#if row.status==='blocked'||row.status==='cancelled'}<p role="status">A downloaded-folder scan holds this download's coverage. Retry is not offered here; open the scan and use “Scan remaining files” after the missing files are in place.</p>{/if}
         {:else}
           {#if row.status==='blocked'||row.status==='cancelled'}<button disabled={reading||locked||!currentPolicy?.enabled} aria-label={`Retry import of ${label}`} onclick={()=>mutate('retry',row)}>Retry import</button>{/if}
-          {#if canResumeProcessing(row)}<button disabled={reading||locked} aria-label={`Resume import of ${label}`} onclick={()=>mutate('retry',row)}>Resume import</button><p>Resume continues the same recorded import operation.</p>{/if}
+          {#if canResumeProcessing(row)}
+            <button disabled={reading||locked} aria-label={`Resume import of ${label}`} onclick={()=>mutate('retry',row)}>Resume import</button>
+            {#if row.import_phase==='preview'||row.import_phase==='staging'}
+              <button disabled={reading||locked} aria-label={`Cancel import of ${label}`} onclick={()=>mutate('cancel',row)}>Cancel import</button>
+              <p>Cancellation is possible only before staging starts. If stage creation failed before writing any files, resuming checks the download again.</p>
+            {:else}<p>Resume continues the same recorded import operation.</p>{/if}
+          {/if}
           {#if !row.operation_id && (row.status==='queued'||row.status==='checking')}<button disabled={reading||locked} aria-label={`Cancel import of ${label}`} onclick={()=>mutate('cancel',row)}>Cancel import</button>{/if}
         {/if}
       </li>
