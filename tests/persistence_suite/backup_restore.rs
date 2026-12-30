@@ -2937,7 +2937,7 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
                  DROP TRIGGER scan_cleanup_generations;"
             }
             "custom_format_conditions" => {
-                // 0255 rebuilds both tables of 0034 and the trigger of 0152 with a higher limit.
+                // 0256 rebuilds both tables of 0034 and the trigger of 0152 with a higher limit.
                 let tables = include_str!("../../migrations/0034_custom_formats.sql");
                 let start = tables.find("CREATE TABLE custom_formats (").unwrap();
                 let end = tables.find("-- Positive thresholds").unwrap();

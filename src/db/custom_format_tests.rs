@@ -169,7 +169,7 @@ async fn custom_format_upgrade_rollback_domains_bounds_and_reopen() -> Result<()
     }
     for bad in [
         json!([]).to_string(),
-        // 0255 raised the limit from 64, so the first refused count moved with it.
+        // 0256 raised the limit from 64, so the first refused count moved with it.
         serde_json::to_string(&vec![json!({}); MAX_SPECIFICATIONS + 1])?,
         format!("[\"{}\"]", "x".repeat(65_536)),
     ] {

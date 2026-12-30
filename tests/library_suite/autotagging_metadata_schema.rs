@@ -349,7 +349,7 @@ async fn upgrade_witness(
             "language_id BETWEEN -2 AND 57",
         );
     }
-    // 0255 raises only the condition limit of a custom format. Its rename quotes the table name.
+    // 0256 raises only the condition limit of a custom format. Its rename quotes the table name.
     for object in result
         .iter_mut()
         .flatten()

@@ -13,6 +13,7 @@ async fn manual_preview_reprocesses_only_the_selected_paths_without_transferring
     INSERT INTO movie_metadata(id,tmdb_id,title,year) VALUES(7,101,'Harbor',1982),(8,102,'Harbor',2011);
     INSERT INTO movies(id,metadata_id,path) VALUES(1,7,'/movies/Harbor'),(2,8,'/movies/Harbor2');
     ").await?;
+    let movies_db = db.clone();
     let router = Router::new()
         .nest("/sonarr", v3::router(db.clone(), MediaDomain::Tv))
         .nest("/radarr", v3::router(db, MediaDomain::Movies));
@@ -45,6 +46,30 @@ async fn manual_preview_reprocesses_only_the_selected_paths_without_transferring
         assert_eq!(candidates[0][kind]["id"], 1);
         assert_eq!(candidates[0]["size"], 9);
         assert_eq!(candidates[1]["rejections"][0]["type"], "permanent");
+        let mut missed = listing.clone();
+        missed.query_pairs_mut().append_pair(
+            if kind == "movie" {
+                "movieId"
+            } else {
+                "seriesId"
+            },
+            "99",
+        );
+        assert_eq!(
+            response(&http, missed.as_str(), 200)
+                .await
+                .as_array()
+                .unwrap()
+                .len(),
+            0
+        );
+        let chosen = if kind == "movie" {
+            json!([{"path":candidates[1]["path"],"movie":{"id":1}}])
+        } else {
+            json!([{"path":candidates[1]["path"],"episodes":[{"id":2}]}])
+        };
+        let accepted = write(http.post(endpoint), chosen, 200).await;
+        assert_eq!(accepted[0]["rejections"], json!([]));
         // A snapshot ID cannot silently select a second file, and a preview
         // cannot be promoted into an import by adding an execution option.
         write(
@@ -64,6 +89,18 @@ async fn manual_preview_reprocesses_only_the_selected_paths_without_transferring
             write(http.post(endpoint), recheck.clone(), 200).await,
             json!([candidates[0]])
         );
+        assert!(candidates[0].get("languages").is_some());
+        assert_eq!(candidates[0]["customFormats"], json!([]));
+        assert_eq!(candidates[0]["downloadId"], Value::Null);
+        let corrected = write(
+            http.post(endpoint),
+            json!([{"id":candidates[0]["id"],"path":path,"quality":{"id":3},"releaseGroup":"FIXED"}]),
+            200,
+        )
+        .await;
+        assert_eq!(corrected[0]["quality"]["id"], 3);
+        assert_eq!(corrected[0]["releaseGroup"], "FIXED");
+        response(&http, &format!("{endpoint}?downloadId=not-a-folder"), 200).await;
         assert_eq!(std::fs::read(&path)?, b"unchanged");
         // A recursive preview can select both a parent and a child file without selecting siblings.
         let nested = folder.join("sub").join(name);
@@ -114,5 +151,73 @@ async fn manual_preview_reprocesses_only_the_selected_paths_without_transferring
             "More than 1000 media files under this folder; choose a subfolder"
         );
     }
+    let command = tv.replace("/api/v3/manualimport", "/api/v3/command");
+    let folder = dir.0.join("series");
+    let started = write(
+        http.post(&command),
+        json!({"name":"ManualImport","folder":folder,"sendUpdatesToClient":true}),
+        201,
+    )
+    .await;
+    assert_eq!(started["priority"], "high");
+    assert_eq!(started["trigger"], "manual");
+    assert!(started.get("duration").is_some());
+    assert!(started.get("stateChangeTime").is_some());
+    write(http.post(&command), json!({"name":"RescanSeries"}), 400).await;
+    let movie_command = command.replace("sonarr", "radarr");
+    let library = dir.0.join("library");
+    std::fs::create_dir(&library)?;
+    let library = library.to_str().unwrap().to_owned();
+    movies_db
+        .connect()
+        .await?
+        .execute("UPDATE movies SET path=? WHERE id=1", [library.as_str()])
+        .await?;
+    let source = dir.0.join("incoming.mkv");
+    std::fs::write(&source, b"selected-import")?;
+    let imported = write(
+        http.post(&movie_command),
+        json!({"name":"ManualImport","importMode":"copy","files":[{"path":source,"movieId":1}]}),
+        201,
+    )
+    .await;
+    assert_eq!(imported["message"], "Imported 1 files");
+    assert_eq!(
+        std::fs::read(std::path::Path::new(&library).join("incoming.mkv"))?,
+        b"selected-import"
+    );
+    assert_eq!(std::fs::read(&source)?, b"selected-import");
+    write(
+        http.post(&movie_command),
+        json!({"name":"RescanMovie","sendUpdatesToClient":true}),
+        201,
+    )
+    .await;
+    for (name, code) in [
+        ("Housekeeping", 201),
+        ("ClearBlocklist", 201),
+        ("ProcessMonitoredDownloads", 201),
+        ("ApplicationCheckUpdate", 503),
+    ] {
+        let reply = http
+            .post(&command)
+            .header("content-type", "application/json")
+            .body(format!(r#"{{"name":"{name}"}}"#))
+            .send()
+            .await
+            .unwrap();
+        let status = reply.status().as_u16();
+        let text = reply.text().await.unwrap();
+        assert_eq!(status, code, "{name}: {text}");
+    }
+    let moved = http
+        .post(&movie_command)
+        .header("content-type", "application/json")
+        .body(r#"{"name":"MoveMovie","movieId":1,"destinationPath":"/movies/Other/Harbor","sendUpdatesToClient":true}"#)
+        .send()
+        .await
+        .unwrap();
+    let moved_text = moved.text().await.unwrap();
+    assert!(!moved_text.contains("Unsupported command"), "{moved_text}");
     Ok(())
 }

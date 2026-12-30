@@ -1803,6 +1803,12 @@ async fn process_candidate(
                     None => qbittorrent::AddSource::Url(release.download_url.clone()),
                 },
                 options,
+                title: release
+                    .metadata
+                    .title
+                    .clone()
+                    .filter(|v| !v.is_empty())
+                    .unwrap_or_else(|| p.title.clone()),
             }
         }
         None => crate::providers::download::ReleaseSource::Usenet {

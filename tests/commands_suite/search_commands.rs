@@ -69,7 +69,7 @@ async fn remote(
     if uri.path() == "/" || uri.path() == "/api" {
         s.indexer_requests.lock().unwrap().push(uri.to_string());
         if q.get("t").is_some_and(|v| v == "caps") {
-            return r#"<caps><limits max="100" default="100"/><searching><search available="yes" supportedParams="q"/><tv-search available="yes" supportedParams="q,tvdbid,season,ep"/><movie-search available="yes" supportedParams="q,tmdbid"/></searching><categories><category id="5000"><subcat id="5030"/></category><category id="2000"><subcat id="2030"/></category></categories></caps>"#.into_response();
+            return r#"<caps><limits max="100" default="100"/><searching><search available="yes" supportedParams="q"/><tv-search available="yes" supportedParams="q,tvdbid,season,ep"/><movie-search available="yes" supportedParams="q,tmdbid"/></searching><categories><category id="5000"><subcat id="5030"/><subcat id="5040"/></category><category id="2000"><subcat id="2030"/></category></categories></caps>"#.into_response();
         }
         if matches!(s.mode.load(Ordering::SeqCst), 10 | 11) {
             let hash = hash(true, true);
@@ -500,6 +500,139 @@ async fn library_tracker_search_refuses_unsupported_numbering_and_uses_verified_
         assert_eq!(q["category"], "24");
         assert_eq!(q["season"], season);
         assert_eq!(q["episode"], episode);
+    }
+    runtime.shutdown().await;
+    server.stop().await;
+    remote_server.stop().await;
+}
+
+/// #646: a scene-numbered series searches with the scene season/episode coordinates, and
+/// with the scene absolute number for anime. Without a known mapping the episode's own
+/// numbers remain the target, as in the reference.
+#[tokio::test]
+async fn scene_numbered_episode_searches_with_scene_coordinates() {
+    let scratch = Scratch(
+        std::env::temp_dir().join(format!("hrrdarr-scene-search-{}", uuid::Uuid::new_v4())),
+    );
+    std::fs::create_dir(&scratch.0).unwrap();
+    let db = Arc::new(Database::open_local(scratch.0.join("db")).await.unwrap());
+    seed(&db).await;
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let hits = seen.clone();
+    let (origin, remote_server) = serve(axum::Router::new().fallback(axum::routing::get(
+        move |axum::extract::OriginalUri(uri): axum::extract::OriginalUri,
+              axum::extract::Query(q): axum::extract::Query<
+            std::collections::HashMap<String, String>,
+        >| {
+            let hits = hits.clone();
+            async move {
+                if q.get("t").is_some_and(|v| v == "caps") {
+                    return r#"<caps><limits max="100" default="100"/><searching><search available="yes" supportedParams="q"/><tv-search available="yes" supportedParams="q,tvdbid,season,ep"/><movie-search available="yes" supportedParams="q,tmdbid"/></searching><categories><category id="5000"><subcat id="5030"/></category><category id="2000"><subcat id="2030"/></category></categories></caps>"#.into_response();
+                }
+                hits.lock().unwrap().push((uri.path().to_string(), q.clone()));
+                // The peer answers with the coordinates it was asked for.
+                let title = if q.get("season").is_some_and(|s| s == "1")
+                    && q.get("ep").is_some_and(|e| e == "1")
+                {
+                    "Harbor.S01E01.1080p.WEB-DL"
+                } else {
+                    "Harbor.S02E03.1080p.WEB-DL"
+                };
+                format!(r#"<rss xmlns:torznab="http://torznab.com/schemas/2015/feed"><channel><item><title>{title}</title><guid>scene-release</guid><pubDate>Mon, 01 Jan 2024 12:00:00 +0000</pubDate><link>magnet:?xt=urn:btih:cccccccccccccccccccccccccccccccccccccccc</link><torznab:attr name="category" value="5030"/><torznab:attr name="size" value="1073741824"/></item></channel></rss>"#).into_response()
+            }
+        },
+    )))
+    .await;
+    let (base, server, client) = app(db.clone()).await;
+    let (indexer, download) = providers(&base, &origin).await;
+    db.connect()
+        .await
+        .unwrap()
+        .execute_batch(
+            "UPDATE library_settings SET use_scene_numbering=1 WHERE series_id=1;
+             UPDATE episodes SET scene_season_number=2, scene_episode_number=3 WHERE id=1;",
+        )
+        .await
+        .unwrap();
+    let runtime = commands::start(db.clone(), client).await.unwrap();
+    let id = submit(&base, &indexer, &download, true, "interactive").await;
+    let done = settled(&base, &id).await;
+    assert_eq!(done["status"], "succeeded", "{done}");
+    let rows = offers(&base, &id).await;
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    // The scene-numbered release resolves to the episode through its scene columns.
+    assert_eq!(rows[0]["decision"]["disposition"], "accept", "{rows:?}");
+    assert_eq!(rows[0]["decision"]["target"]["episode_ids"], json!([1]));
+    {
+        let queries = seen.lock().unwrap();
+        assert!(
+            queries
+                .iter()
+                .any(|(_, q)| q.get("season").is_some_and(|s| s == "2")
+                    && q.get("ep").is_some_and(|e| e == "3")),
+            "{queries:?}"
+        );
+    }
+    // Without a known scene mapping the episode's own numbers remain the target.
+    seen.lock().unwrap().clear();
+    db.connect()
+        .await
+        .unwrap()
+        .execute_batch(
+            "UPDATE episodes SET scene_season_number=NULL, scene_episode_number=NULL WHERE id=1;",
+        )
+        .await
+        .unwrap();
+    let id = submit(&base, &indexer, &download, true, "interactive").await;
+    let done = settled(&base, &id).await;
+    assert_eq!(done["status"], "succeeded", "{done}");
+    {
+        let queries = seen.lock().unwrap();
+        assert!(
+            queries
+                .iter()
+                .any(|(_, q)| q.get("season").is_some_and(|s| s == "1")
+                    && q.get("ep").is_some_and(|e| e == "1")),
+            "{queries:?}"
+        );
+    }
+    // The ordinary-numbered answer is accepted too: matching honors the same fallback.
+    let rows = offers(&base, &id).await;
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0]["decision"]["disposition"], "accept", "{rows:?}");
+    assert_eq!(rows[0]["decision"]["target"]["episode_ids"], json!([1]));
+    // Anime searches with the scene absolute number.
+    seen.lock().unwrap().clear();
+    db.connect()
+        .await
+        .unwrap()
+        .execute_batch(
+            "UPDATE library_settings SET series_type='anime' WHERE series_id=1;
+             UPDATE episodes SET absolute_episode_number=23, scene_absolute_episode_number=50, scene_season_number=2, scene_episode_number=3 WHERE id=1;",
+        )
+        .await
+        .unwrap();
+    let mut settings = indexer["settings"].clone();
+    settings["tv"]["anime_categories"] = json!([5040]);
+    let (code, anime_indexer) = request(
+        &base,
+        "PUT",
+        &format!("/api/v1/providers/{}", indexer["id"].as_str().unwrap()),
+        json!({"revision":indexer["revision"],"name":"scene indexer","enabled":true,"priority":1,"settings":settings}),
+    )
+    .await;
+    assert_eq!(code, 200, "{anime_indexer}");
+    let id = submit(&base, &anime_indexer, &download, true, "interactive").await;
+    let done = settled(&base, &id).await;
+    assert_eq!(done["status"], "succeeded", "{done}");
+    {
+        let queries = seen.lock().unwrap();
+        assert!(
+            queries
+                .iter()
+                .any(|(_, q)| q.get("q").is_some_and(|v| v == "50")),
+            "{queries:?}"
+        );
     }
     runtime.shutdown().await;
     server.stop().await;
