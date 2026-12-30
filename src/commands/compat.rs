@@ -463,6 +463,9 @@ pub(crate) async fn clear_blocklist(c: &Connection, media: MediaDomain) -> Resul
     let id = match active {
         Some(row) => Uuid::parse_str(&row.get::<String>(0)?).map_err(|_| bad())?,
         None => {
+            if super::command_capacity(c).await? >= super::MAX_COMMANDS {
+                return Err(Error(StatusCode::TOO_MANY_REQUESTS, "command_history_full"));
+            }
             let id = Uuid::new_v4();
             let at = now()?;
             c.execute(

@@ -71,6 +71,15 @@ pub(super) async fn start(
     // transaction and show up on GET; a batch resource can replace this if a
     // client must poll one id for the whole library.
     let Some(cmd) = batch.commands.first() else {
+        if !batch.busy_target_ids.is_empty() {
+            tx.rollback().await?;
+            return Err(Failure::because(
+                StatusCode::CONFLICT,
+                "rescan_target_busy",
+                "Every title is already being rescanned",
+                None,
+            ));
+        }
         tx.commit().await?;
         let name = if app.is_tv() {
             "RescanSeries"

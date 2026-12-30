@@ -164,6 +164,7 @@ pub(in crate::v3) async fn start(
         {
             return Err(invalid());
         }
+        body.remove("sendUpdatesToClient");
         fields = body;
     }
     if name.eq_ignore_ascii_case(RESET_API_KEY) {

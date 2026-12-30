@@ -284,10 +284,24 @@ async fn preview(
             }
             row["releaseGroup"] = parsed[info]["releaseGroup"].clone();
             if !app.is_tv() {
-                row["qualityWeight"] = parsed[info]["quality"]["weight"].clone();
-                if row["qualityWeight"].is_null() {
-                    row["qualityWeight"] = json!(0);
-                }
+                let weight = match parsed[info]["quality"]["id"].as_i64() {
+                    Some(id) => c
+                        .query(
+                            "SELECT weight FROM quality_definitions WHERE media_type=?1 AND quality_id=?2",
+                            libsql::params![app.media(), id],
+                        )
+                        .await
+                        .map_err(|_| unavailable())?
+                        .next()
+                        .await
+                        .map_err(|_| unavailable())?
+                        .map(|row| row.get::<i64>(0))
+                        .transpose()
+                        .map_err(|_| unavailable())?
+                        .unwrap_or(0),
+                    None => 0,
+                };
+                row["qualityWeight"] = json!(weight);
             }
             let matched = if app.is_tv() {
                 row["series"] = parsed["series"].clone();
