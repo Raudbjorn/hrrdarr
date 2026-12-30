@@ -55,6 +55,7 @@ async fn check(tv: bool) -> Result<(), Error> {
         INSERT INTO episode_files(id,series_id,path) VALUES(3,7,'/tv/TV/pair.mkv');
         INSERT INTO episodes(id,series_id,season,number,title,episode_file_id) VALUES
           (7,7,0,1,'Special',NULL),(8,7,1,1,'A',3),(9,7,1,2,'B',3);
+        UPDATE episodes SET images_json='[{\"coverType\":\"screenshot\",\"url\":\"https://example.test/still\"}]' WHERE id=8;
         INSERT INTO movie_metadata(id,tmdb_id,title,year) VALUES(81,777,'Film',2024),(82,888,'Catalog only',2025);
         UPDATE movie_metadata SET digital_release='2025-01-05T12:00:00Z' WHERE id=81;
         INSERT INTO movies(id,metadata_id,path) VALUES(7,81,'/films/Film');
@@ -287,10 +288,14 @@ async fn check(tv: bool) -> Result<(), Error> {
         let special = response(&client, &url("episode/7"), 200).await;
         assert_eq!(special["hasFile"], false);
         assert_eq!(special["episodeFileId"], 0);
-        assert_eq!(
-            response(&client, &url("episode?seriesId=7&seasonNumber=0"), 200).await,
-            json!([special])
-        );
+        assert_eq!(special["series"], item);
+        assert_eq!(special.get("episodeFile"), Some(&Value::Null));
+        assert_eq!(special["images"], json!([]));
+        let plain = response(&client, &url("episode?seriesId=7&seasonNumber=0"), 200).await;
+        assert_eq!(plain[0]["id"], 7);
+        for field in ["series", "episodeFile", "images"] {
+            assert!(plain[0].get(field).is_none());
+        }
         let pair = response(&client, &url("episode?episodeFileId=3"), 200).await;
         assert_eq!(pair.as_array().unwrap().len(), 2);
         assert_eq!(
@@ -303,14 +308,27 @@ async fn check(tv: bool) -> Result<(), Error> {
             200,
         )
         .await;
-        assert_eq!(included[0]["series"]["title"], "TV");
+        assert_eq!(included[0]["series"], item);
+        assert!(included[0].get("images").is_none());
+        let detail = response(&client, &url("episode/8"), 200).await;
+        assert_eq!(detail["series"], item);
+        assert_eq!(detail["episodeFile"], file);
+        assert_eq!(
+            detail["images"],
+            json!([{"coverType":"screenshot","url":"https://example.test/still"}])
+        );
+        for flag in ["true", "false"] {
+            let route = format!("episode/8?includeSeries={flag}");
+            assert_eq!(response(&client, &url(&route), 200).await, detail);
+        }
         assert_eq!(included[1]["episodeFile"], file);
         for route in [
             "episode",
             "episode?seasonNumber=1",
             "episode?seriesId=7&episodeIds=8",
             "episode?episodeIds=8,8",
-            "episode/8?includeSeries=true",
+            "episode/8?includeSeries=invalid",
+            "episode/8?includeSeries=true&includeSeries=false",
             "episodefile?movieId=7",
         ] {
             response(&client, &url(route), 400).await;
