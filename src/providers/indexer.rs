@@ -2197,6 +2197,17 @@ pub(crate) async fn raw_search(
     };
     let mut page = page;
     redact_secrets(&mut page.items, access, None);
+    let (tv, movies) = scopes(settings)?;
+    let languages = match plan.media_type {
+        MediaDomain::Tv => tv.map(|s| &s.multi_languages),
+        MediaDomain::Movies => movies.map(|s| &s.multi_languages),
+    };
+    if let Some(ids) = languages.filter(|ids| !ids.is_empty()) {
+        let choices = crate::languages::language_choices(plan.media_type);
+        for item in &mut page.items {
+            apply_multi_languages(&mut item.metadata, ids, &choices);
+        }
+    }
     Ok(RawIndexerPage {
         next_window_paced: false,
         tolerates_item_warnings: false,
@@ -2211,6 +2222,52 @@ pub(crate) async fn raw_search(
         total: page.total,
         next_offset: page.next_offset,
     })
+}
+
+pub(crate) fn apply_multi_languages(
+    metadata: &mut ReleaseMetadata,
+    ids: &[u32],
+    choices: &[(i32, &str)],
+) {
+    let multi = metadata.title.as_deref().is_some_and(|title| {
+        title
+            .split(|c: char| !c.is_alphanumeric())
+            .any(|word| word.eq_ignore_ascii_case("multi"))
+    });
+    if !multi {
+        return;
+    }
+    for &id in ids {
+        if let Some(&(_, name)) = choices.iter().find(|(value, _)| *value == id as i32)
+            && metadata.languages.len() < 64
+            && !metadata
+                .languages
+                .iter()
+                .any(|s| s.eq_ignore_ascii_case(name))
+        {
+            metadata.languages.push(name.to_owned());
+        }
+    }
+}
+
+#[test]
+fn znab_policy_multi_is_a_token_and_augments_reported_languages() {
+    let mut metadata = ReleaseMetadata {
+        title: Some("Example.Multiverse.1080p".into()),
+        size_bytes: None,
+        published_at: String::new(),
+        categories: vec![],
+        seeders: None,
+        leechers: None,
+        peers: None,
+        languages: vec!["French".into()],
+    };
+    let choices = crate::languages::language_choices(MediaDomain::Movies);
+    apply_multi_languages(&mut metadata, &[1, 2], &choices);
+    assert_eq!(metadata.languages, ["French"]);
+    metadata.title = Some("Example.MULTI.1080p".into());
+    apply_multi_languages(&mut metadata, &[1, 2], &choices);
+    assert_eq!(metadata.languages, ["French", "English"]);
 }
 
 const MIN_REDACTED_COOKIE_VALUE: usize = 8;

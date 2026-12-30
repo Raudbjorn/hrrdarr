@@ -212,6 +212,17 @@ async fn apply(c: &Connection, app: &Application, section: Section, v: &mut Fiel
                     field(v, "importExtraFiles", policy.import_extra_files)?;
                 policy.extra_file_extensions =
                     field(v, "extraFileExtensions", policy.extra_file_extensions)?;
+                if app.is_tv() && v.contains_key("userRejectedExtensions") {
+                    let extensions = field(v, "userRejectedExtensions", String::new())?;
+                    if extensions.len() > 1024 || extensions.chars().any(char::is_control) {
+                        return Err(invalid());
+                    }
+                    c.execute(
+                        "UPDATE tv_rejected_extensions SET extensions=?",
+                        [extensions],
+                    )
+                    .await?;
+                }
                 let (old_perms, old_chmod, old_chown_str, old_file_date) =
                     super::read_media_extras(c, app.media()).await?;
                 let old_chown = (!old_chown_str.is_empty()).then_some(old_chown_str);

@@ -49,6 +49,22 @@ mod dto;
 mod error;
 mod mounted;
 pub(crate) use mounted::TransportPreferences;
+pub(crate) fn valid_selection(ids: &[u32], tv: bool, languages: bool) -> bool {
+    let range = if languages {
+        1..=crate::languages::max_language_id(tv) as u32
+    } else {
+        0..=if tv { 2 } else { 1 }
+    };
+    let mut seen = 0_u64;
+    ids.iter().all(|&id| {
+        if !range.contains(&id) || seen & (1 << id) != 0 {
+            return false;
+        }
+        seen |= 1 << id;
+        true
+    })
+}
+
 mod seed_criteria;
 pub(crate) use seed_criteria::{MAX_MINUTES, MAX_RATIO, SeedCriteria, SeedLimits};
 mod scopes;
@@ -1965,7 +1981,8 @@ async fn read_configuration(
     let endpoint: String = row.get(5)?;
     let mut scopes=conn.query("SELECT s.media_type,s.categories,s.anime_categories,s.category,s.imported_category,s.recent_priority,s.older_priority,s.anime_standard_format_search,s.remove_year,s.initial_state,s.content_layout,s.sequential_order,s.first_last_first,s.add_tags,s.enable_rss,s.enable_automatic_search,s.enable_interactive_search,s.download_client_id,s.minimum_seeders,
         o.minimum_seeders,o.required_flags,coalesce(o.allow_zero_size,1),o.anime_categories,coalesce(o.anime_standard_format_search,0),o.codecs,o.mediums,
-        x.imported_category,x.directory,x.completed_directory,x.seed_ratio_percent,x.utorrent_initial_state,coalesce(x.use_inactive_seeding_time,0),coalesce(x.upload_nzb,0)
+        x.imported_category,x.directory,x.completed_directory,x.seed_ratio_percent,x.utorrent_initial_state,coalesce(x.use_inactive_seeding_time,0),coalesce(x.upload_nzb,0),
+        s.multi_languages,s.fail_downloads,s.reject_blocklisted_hashes,s.reject_blocked_extensions
         FROM provider_scopes s LEFT JOIN indexer_release_options o USING(provider_id,media_type)
         LEFT JOIN download_scope_options x USING(provider_id,media_type) WHERE s.provider_id=?",[id]).await?;
     let mut tv_feed = None;
@@ -2186,6 +2203,10 @@ async fn read_configuration(
                 serde_json::from_str(&scope.get::<String>(1)?).map_err(|_| corrupt())?;
             if media == "tv" {
                 tv_index = Some(TvIndexerScope {
+                    multi_languages: list(33)?,
+                    fail_downloads: list(34)?,
+                    reject_blocklisted_hashes: stored_bool(scope.get(35)?)?,
+                    reject_blocked_extensions: stored_bool(scope.get(36)?)?,
                     enable_rss: stored_bool(scope.get(14)?)?,
                     enable_automatic_search: stored_bool(scope.get(15)?)?,
                     enable_interactive_search: stored_bool(scope.get(16)?)?,
@@ -2201,6 +2222,9 @@ async fn read_configuration(
                 })
             } else {
                 movie_index = Some(MovieIndexerScope {
+                    multi_languages: list(33)?,
+                    fail_downloads: list(34)?,
+                    reject_blocklisted_hashes: stored_bool(scope.get(35)?)?,
                     enable_rss: stored_bool(scope.get(14)?)?,
                     enable_automatic_search: stored_bool(scope.get(15)?)?,
                     enable_interactive_search: stored_bool(scope.get(16)?)?,
@@ -2618,13 +2642,28 @@ async fn write_scopes(conn: &Connection, id: &str, settings: &ProviderSettings) 
             {
                 let categories = serde_json::to_string(categories).map_err(|_| bad())?;
                 let anime = serde_json::to_string(anime).map_err(|_| bad())?;
-                conn.execute("INSERT INTO provider_scopes(provider_id,implementation,media_type,categories,anime_categories,anime_standard_format_search,remove_year,enable_rss,enable_automatic_search,enable_interactive_search,download_client_id) VALUES(?,?,?,?,?,?,?,?,?,?,?)",params![id,implementation,domain,categories,anime,standard,remove_year,rss,automatic,interactive,client]).await?;
-                let (minimum, flags) = if domain == "tv" {
-                    (tv.as_ref().and_then(|s| s.minimum_seeders), &[][..])
+                let (minimum, flags, languages, failures, hashes, extensions) = if domain == "tv" {
+                    let s = tv.as_ref().ok_or_else(bad)?;
+                    (
+                        s.minimum_seeders,
+                        &[][..],
+                        &s.multi_languages,
+                        &s.fail_downloads,
+                        s.reject_blocklisted_hashes,
+                        s.reject_blocked_extensions,
+                    )
                 } else {
                     let s = movies.as_ref().ok_or_else(bad)?;
-                    (s.minimum_seeders, s.required_flags.as_slice())
+                    (
+                        s.minimum_seeders,
+                        s.required_flags.as_slice(),
+                        &s.multi_languages,
+                        &s.fail_downloads,
+                        s.reject_blocklisted_hashes,
+                        false,
+                    )
                 };
+                conn.execute("INSERT INTO provider_scopes(provider_id,implementation,media_type,categories,anime_categories,anime_standard_format_search,remove_year,enable_rss,enable_automatic_search,enable_interactive_search,download_client_id,multi_languages,fail_downloads,reject_blocklisted_hashes,reject_blocked_extensions) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",params![id,implementation,domain,categories,anime,standard,remove_year,rss,automatic,interactive,client,encode(languages)?,encode(failures)?,i64::from(hashes),i64::from(extensions)]).await?;
                 if minimum.is_some() || !flags.is_empty() {
                     conn.execute("INSERT INTO indexer_release_options(provider_id,media_type,implementation,minimum_seeders,required_flags) VALUES(?,?,?,?,?)",params![id,domain,implementation,minimum.map(i64::from),encode(flags)?]).await?;
                 }

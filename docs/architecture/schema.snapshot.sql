@@ -1736,7 +1736,11 @@ CREATE TABLE provider_scopes (
     )
 ), minimum_seeders INTEGER DEFAULT NULL CHECK (
     minimum_seeders IS NULL OR (implementation='torrentrss' AND typeof(minimum_seeders)='integer' AND minimum_seeders BETWEEN 0 AND 1000000)
-),
+), multi_languages TEXT NOT NULL DEFAULT '[]'
+ CHECK(json_valid(multi_languages) AND json_type(multi_languages)='array' AND json_array_length(multi_languages)<=58 AND (implementation IN ('newznab','torznab') OR multi_languages='[]')), fail_downloads TEXT NOT NULL DEFAULT '[]'
+ CHECK(json_valid(fail_downloads) AND json_type(fail_downloads)='array' AND json_array_length(fail_downloads)<=3 AND (implementation IN ('newznab','torznab') OR fail_downloads='[]')), reject_blocklisted_hashes INTEGER NOT NULL DEFAULT 0
+ CHECK(reject_blocklisted_hashes=0 OR (implementation='torznab' AND reject_blocklisted_hashes=1)), reject_blocked_extensions INTEGER NOT NULL DEFAULT 0
+ CHECK(reject_blocked_extensions=0 OR (implementation='torznab' AND media_type='tv' AND reject_blocked_extensions=1)),
     PRIMARY KEY(provider_id,media_type),
     FOREIGN KEY(provider_id,implementation) REFERENCES providers(id,implementation) ON DELETE CASCADE
 );
@@ -1887,6 +1891,20 @@ CREATE TABLE quality_reset_commands (
  CHECK((status IN ('failed','retry_wait') AND error_code IS NOT NULL) OR (status NOT IN ('failed','retry_wait') AND error_code IS NULL)),
  CHECK((status='succeeded' AND definitions_reset IS NOT NULL) OR (status!='succeeded' AND definitions_reset IS NULL))
 );
+CREATE TABLE queue_choices (
+ id INTEGER PRIMARY KEY,
+ provider_id TEXT NOT NULL REFERENCES providers(id) ON DELETE CASCADE,
+ revision INTEGER NOT NULL,
+ media_type TEXT NOT NULL CHECK(media_type IN ('tv','movies')),
+ hash TEXT NOT NULL,
+ command_id TEXT NOT NULL,
+ candidate_id TEXT REFERENCES rss_candidates(id) ON DELETE CASCADE,
+ action TEXT NOT NULL CHECK(action IN ('ignore','remove_delete','remove_keep','mark_imported')),
+ status TEXT NOT NULL CHECK(status IN ('pending','running','confirmed','unknown','rejected')),
+ blocklist INTEGER NOT NULL CHECK(blocklist IN (0,1)),
+ search INTEGER NOT NULL CHECK(search IN (0,1)),
+ UNIQUE(provider_id,revision,media_type,hash)
+) STRICT;
 CREATE TABLE queue_refresh_failures (
  provider_id TEXT NOT NULL,
  media_type TEXT NOT NULL,
@@ -2205,7 +2223,8 @@ CREATE TABLE rss_candidates (
  selection_strict INTEGER NOT NULL DEFAULT 0 CHECK(typeof(selection_strict)='integer' AND selection_strict IN (0,1)),
  payload_expires_at INTEGER CHECK(payload_expires_at IS NULL OR (typeof(payload_expires_at)='integer' AND payload_expires_at BETWEEN 1800 AND 9007199254740991)), queue_grab_requested INTEGER NOT NULL DEFAULT 0
     CHECK(queue_grab_requested IN (0,1)), adopt_requested INTEGER NOT NULL DEFAULT 0 CHECK(adopt_requested IN (0,1)), override_json TEXT
- CHECK(override_json IS NULL OR (length(CAST(override_json AS BLOB))<=16384 AND json_valid(override_json) AND json_type(override_json)='object')),
+ CHECK(override_json IS NULL OR (length(CAST(override_json AS BLOB))<=16384 AND json_valid(override_json) AND json_type(override_json)='object')), size_bytes INTEGER
+ CHECK(size_bytes IS NULL OR (typeof(size_bytes)='integer' AND size_bytes>=0)),
  UNIQUE(id,series_id),
  CHECK((media_type='tv' AND movie_id IS NULL) OR (media_type='movies' AND series_id IS NULL)),
  CHECK(status NOT IN ('pending','prepared') OR private_payload IS NOT NULL),
@@ -2653,6 +2672,10 @@ CREATE TABLE tv_metadata_source (
  revision INTEGER NOT NULL CHECK(typeof(revision)='integer' AND revision BETWEEN 1 AND 9007199254740991),
  language TEXT NOT NULL CHECK(length(language)=2 AND language NOT GLOB '*[^a-z]*')
 );
+CREATE TABLE tv_rejected_extensions (
+ id INTEGER PRIMARY KEY CHECK(id=1),
+ extensions TEXT NOT NULL CHECK(length(extensions)<=1024)
+) STRICT;
 CREATE TABLE tv_search_group_indexers (
  group_id TEXT NOT NULL REFERENCES tv_search_groups(id) ON DELETE CASCADE,
  position INTEGER NOT NULL CHECK(position BETWEEN 0 AND 127),
@@ -2952,6 +2975,8 @@ CREATE INDEX quality_profile_propagation ON quality_profile_items(media_type,qua
 CREATE UNIQUE INDEX quality_reset_active ON quality_reset_commands(media_type) WHERE status IN ('queued','running','retry_wait');
 CREATE INDEX quality_reset_history ON quality_reset_commands(created_at,id);
 CREATE INDEX quality_reset_ready ON quality_reset_commands(status,next_attempt_at,priority,created_at,id);
+CREATE INDEX queue_choices_ready ON queue_choices(status,id);
+CREATE INDEX queue_choices_receipt ON queue_choices(candidate_id) WHERE candidate_id IS NOT NULL;
 CREATE UNIQUE INDEX recycle_bin_cleanup_active ON recycle_bin_cleanup_commands(media_type) WHERE status IN ('queued','running','retry_wait');
 CREATE INDEX recycle_bin_cleanup_history ON recycle_bin_cleanup_commands(created_at,id);
 CREATE INDEX recycle_bin_cleanup_ready ON recycle_bin_cleanup_commands(status,next_attempt_at,priority,created_at,id);

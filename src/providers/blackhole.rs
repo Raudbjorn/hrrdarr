@@ -38,9 +38,9 @@ pub struct FolderTest {
 }
 pub(crate) struct Prepared {
     pub(super) identity: SubmissionIdentity,
-    payload: Vec<u8>,
+    pub(super) payload: Vec<u8>,
     title: Option<String>,
-    extension: &'static str,
+    pub(super) extension: &'static str,
     /// Public handoff file name stem, cleaned from the release title. `None` keeps the
     /// legacy token name (Pneumatic, whose Kodi pointer references `<token>.nzb`).
     file_stem: Option<String>,

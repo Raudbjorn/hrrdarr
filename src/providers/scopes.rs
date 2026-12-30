@@ -122,6 +122,18 @@ pub struct TvIndexerScope {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional = nullable)]
     pub minimum_seeders: Option<u32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<u32>>", optional)]
+    pub multi_languages: Vec<u32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<u32>>", optional)]
+    pub fail_downloads: Vec<u32>,
+    #[serde(default)]
+    #[ts(as = "Option<bool>", optional)]
+    pub reject_blocklisted_hashes: bool,
+    #[serde(default)]
+    #[ts(as = "Option<bool>", optional)]
+    pub reject_blocked_extensions: bool,
 }
 #[derive(Clone, Deserialize, Serialize, ts_rs::TS)]
 #[serde(deny_unknown_fields)]
@@ -148,6 +160,15 @@ pub struct MovieIndexerScope {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[ts(as = "Option<Vec<u32>>", optional)]
     pub required_flags: Vec<u32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<u32>>", optional)]
+    pub multi_languages: Vec<u32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<u32>>", optional)]
+    pub fail_downloads: Vec<u32>,
+    #[serde(default)]
+    #[ts(as = "Option<bool>", optional)]
+    pub reject_blocklisted_hashes: bool,
 }
 // A generic feed scope. Feeds carry no capability list, so scope presence is the domain opt-in.
 // There are deliberately no search flags: sending one is rejected as an unknown field.

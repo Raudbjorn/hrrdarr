@@ -2364,105 +2364,168 @@ pub(crate) fn magnet_hashes(value: &str) -> Result<Vec<String>> {
     }
     Ok(identities.into_iter().collect())
 }
-/// Walk bencode without reserializing: info hashes cover the original byte slice.
-pub(crate) fn torrent_hashes(bytes: &[u8]) -> Result<Vec<String>> {
-    struct Decoder<'a> {
-        bytes: &'a [u8],
-        position: usize,
-        nodes: usize,
+#[derive(Clone, Copy, PartialEq)]
+enum TorrentField {
+    Other,
+    Info,
+    Files,
+    Path,
+    Name,
+    Tree,
+}
+
+struct Decoder<'a> {
+    bytes: &'a [u8],
+    position: usize,
+    nodes: usize,
+}
+impl<'a> Decoder<'a> {
+    fn string(&mut self) -> Result<&'a [u8]> {
+        let start = self.position;
+        while self
+            .bytes
+            .get(self.position)
+            .is_some_and(u8::is_ascii_digit)
+        {
+            self.position += 1;
+        }
+        if self.position == start
+            || self.position - start > 8
+            || self.bytes.get(self.position) != Some(&b':')
+        {
+            return Err(QbitError::InvalidRequest);
+        }
+        let digits = &self.bytes[start..self.position];
+        if digits.len() > 1 && digits[0] == b'0' {
+            return Err(QbitError::InvalidRequest);
+        }
+        let length = std::str::from_utf8(digits)
+            .ok()
+            .and_then(|s| s.parse::<usize>().ok())
+            .ok_or(QbitError::InvalidRequest)?;
+        self.position += 1;
+        let end = self
+            .position
+            .checked_add(length)
+            .filter(|n| *n <= self.bytes.len())
+            .ok_or(QbitError::InvalidRequest)?;
+        let slice = &self.bytes[self.position..end];
+        self.position = end;
+        Ok(slice)
     }
-    impl Decoder<'_> {
-        fn string(&mut self) -> Result<&[u8]> {
-            let start = self.position;
-            while self
-                .bytes
-                .get(self.position)
-                .is_some_and(u8::is_ascii_digit)
-            {
+    fn value(&mut self, depth: usize) -> Result<()> {
+        self.walk(depth, TorrentField::Other, &mut |_| {})
+    }
+    fn walk(
+        &mut self,
+        depth: usize,
+        field: TorrentField,
+        visit: &mut dyn FnMut(&[u8]),
+    ) -> Result<()> {
+        use TorrentField::*;
+        self.nodes += 1;
+        if depth > 32 || self.nodes > 20000 {
+            return Err(QbitError::InvalidRequest);
+        }
+        match self.bytes.get(self.position).copied() {
+            Some(b'0'..=b'9') => {
+                let text = self.string()?;
+                if field == Name {
+                    visit(text);
+                }
+            }
+            Some(b'i') => {
+                self.position += 1;
+                let start = self.position;
+                while self.bytes.get(self.position).is_some_and(|b| *b != b'e') {
+                    self.position += 1;
+                    if self.position - start > 20 {
+                        return Err(QbitError::InvalidRequest);
+                    }
+                }
+                if self.bytes.get(self.position) != Some(&b'e') {
+                    return Err(QbitError::InvalidRequest);
+                }
+                let raw = std::str::from_utf8(&self.bytes[start..self.position])
+                    .map_err(|_| QbitError::InvalidRequest)?;
+                if raw.parse::<i64>().is_err()
+                    || raw == "-0"
+                    || raw.starts_with('+')
+                    || (raw.len() > 1 && raw.starts_with('0'))
+                    || raw.starts_with("-0")
+                {
+                    return Err(QbitError::InvalidRequest);
+                }
                 self.position += 1;
             }
-            if self.position == start
-                || self.position - start > 8
-                || self.bytes.get(self.position) != Some(&b':')
-            {
-                return Err(QbitError::InvalidRequest);
-            }
-            let digits = &self.bytes[start..self.position];
-            if digits.len() > 1 && digits[0] == b'0' {
-                return Err(QbitError::InvalidRequest);
-            }
-            let length = std::str::from_utf8(digits)
-                .ok()
-                .and_then(|s| s.parse::<usize>().ok())
-                .ok_or(QbitError::InvalidRequest)?;
-            self.position += 1;
-            let end = self
-                .position
-                .checked_add(length)
-                .filter(|n| *n <= self.bytes.len())
-                .ok_or(QbitError::InvalidRequest)?;
-            let slice = &self.bytes[self.position..end];
-            self.position = end;
-            Ok(slice)
-        }
-        fn value(&mut self, depth: usize) -> Result<()> {
-            self.nodes += 1;
-            if depth > 32 || self.nodes > 20000 {
-                return Err(QbitError::InvalidRequest);
-            }
-            match self.bytes.get(self.position).copied() {
-                Some(b'0'..=b'9') => {
-                    self.string()?;
-                }
-                Some(b'i') => {
-                    self.position += 1;
-                    let start = self.position;
-                    while self.bytes.get(self.position).is_some_and(|b| *b != b'e') {
-                        self.position += 1;
-                        if self.position - start > 20 {
-                            return Err(QbitError::InvalidRequest);
+            Some(b'l') => {
+                self.position += 1;
+                while self.bytes.get(self.position) != Some(&b'e') {
+                    if field == Path {
+                        let name = self.string()?;
+                        if self.bytes.get(self.position) == Some(&b'e') {
+                            visit(name);
                         }
+                    } else {
+                        self.walk(depth + 1, field, visit)?;
                     }
-                    if self.bytes.get(self.position) != Some(&b'e') {
+                }
+                self.position += 1;
+            }
+            Some(b'd') => {
+                self.position += 1;
+                let mut previous: Option<&[u8]> = None;
+                while self.bytes.get(self.position) != Some(&b'e') {
+                    let key = self.string()?;
+                    if previous.is_some_and(|p| p >= key) {
                         return Err(QbitError::InvalidRequest);
                     }
-                    let raw = std::str::from_utf8(&self.bytes[start..self.position])
-                        .map_err(|_| QbitError::InvalidRequest)?;
-                    if raw.parse::<i64>().is_err()
-                        || raw == "-0"
-                        || raw.starts_with('+')
-                        || (raw.len() > 1 && raw.starts_with('0'))
-                        || raw.starts_with("-0")
-                    {
-                        return Err(QbitError::InvalidRequest);
-                    }
-                    self.position += 1;
-                }
-                Some(b'l') => {
-                    self.position += 1;
-                    while self.bytes.get(self.position) != Some(&b'e') {
-                        self.value(depth + 1)?;
-                    }
-                    self.position += 1;
-                }
-                Some(b'd') => {
-                    self.position += 1;
-                    let mut previous: Option<Vec<u8>> = None;
-                    while self.bytes.get(self.position) != Some(&b'e') {
-                        let key = self.string()?.to_vec();
-                        if previous.as_ref().is_some_and(|p| p >= &key) {
-                            return Err(QbitError::InvalidRequest);
+                    let child = match (field, key) {
+                        (Info, b"name" | b"name.utf-8") => Name,
+                        (Info, b"files") => Files,
+                        (Files, b"path" | b"path.utf-8") => Path,
+                        (Info, b"file tree") => Tree,
+                        (Tree, _) => {
+                            if self.bytes[self.position..].starts_with(b"d0:") {
+                                visit(key);
+                            }
+                            Tree
                         }
-                        previous = Some(key);
-                        self.value(depth + 1)?;
-                    }
-                    self.position += 1;
+                        _ => Other,
+                    };
+                    previous = Some(key);
+                    self.walk(depth + 1, child, visit)?;
                 }
-                _ => return Err(QbitError::InvalidRequest),
+                self.position += 1;
             }
-            Ok(())
+            _ => return Err(QbitError::InvalidRequest),
         }
+        Ok(())
     }
+}
+
+pub(crate) fn torrent_has_blocked_file(
+    bytes: &[u8],
+    blocked: impl Fn(&[u8]) -> bool,
+) -> Result<bool> {
+    let mut decoder = Decoder {
+        bytes,
+        position: 1,
+        nodes: 0,
+    };
+    let mut found = false;
+    while bytes.get(decoder.position) != Some(&b'e') {
+        if decoder.string()? == b"info" {
+            decoder.walk(1, TorrentField::Info, &mut |name| found |= blocked(name))?;
+            return Ok(found);
+        }
+        decoder.value(1)?;
+    }
+    Err(QbitError::InvalidRequest)
+}
+
+/// Walk bencode without reserializing: info hashes cover the original byte slice.
+pub(crate) fn torrent_hashes(bytes: &[u8]) -> Result<Vec<String>> {
     if bytes.is_empty() || bytes.len() > super::http::MAX_BODY_BYTES || bytes[0] != b'd' {
         return Err(QbitError::InvalidRequest);
     }
@@ -2783,7 +2846,7 @@ impl Session<'_, '_> {
 /// before handing this non-cloneable payload to `submit`.
 pub struct PreparedDownload {
     identity: SubmissionIdentity,
-    source: AddSource,
+    pub(super) source: AddSource,
     recent: bool,
     options: QbitOptions,
 }

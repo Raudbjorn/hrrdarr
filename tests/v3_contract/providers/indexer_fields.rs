@@ -32,7 +32,7 @@ fn check_schema(template: &Value, tv: bool) {
             );
             if tv {
                 assert_eq!(field(template, "categories"), &json!([5030, 5040]));
-                "baseUrl apiPath apiKey categories animeCategories animeStandardFormatSearch additionalParameters multiLanguages"
+                "baseUrl apiPath apiKey categories animeCategories animeStandardFormatSearch additionalParameters multiLanguages failDownloads"
             } else {
                 assert_eq!(
                     field(template, "categories"),
@@ -47,7 +47,7 @@ fn check_schema(template: &Value, tv: bool) {
                         "http://localhost:9117/api/v2.0/indexers/YOURINDEXER/results/torznab/"
                     );
                 }
-                "baseUrl apiPath apiKey categories additionalParameters multiLanguages removeYear"
+                "baseUrl apiPath apiKey categories additionalParameters multiLanguages failDownloads removeYear"
             }
         }
         "FileList" => {
@@ -84,6 +84,9 @@ fn check_schema(template: &Value, tv: bool) {
                 "seedCriteria.seasonPackSeedTime",
             ]);
         } else {
+            if key == "Torznab" {
+                expected.push("rejectBlocklistedTorrentHashesWhileGrabbing");
+            }
             expected.push("requiredFlags");
             let flags = template["fields"].as_array().unwrap().last().unwrap();
             let ids: Vec<_> = flags["selectOptions"]
@@ -93,6 +96,12 @@ fn check_schema(template: &Value, tv: bool) {
                 .map(|v| v["value"].as_i64().unwrap())
                 .collect();
             assert_eq!(ids, [1, 2, 4, 8, 16, 32, 128, 256, 512, 2048]);
+        }
+        if tv && key == "Torznab" {
+            expected.extend([
+                "rejectBlocklistedTorrentHashesWhileGrabbing",
+                "rejectTorrentFilesWithBlockedExtensionsWhileGrabbing",
+            ]);
         }
     }
     let fields = template["fields"].as_array().unwrap();
@@ -344,6 +353,9 @@ pub(super) async fn prowlarr(client: &reqwest::Client, base: &str, api: &str, tv
         "seedCriteria.seedRatio",
         "seedCriteria.seedTime",
         "multiLanguages",
+        "failDownloads",
+        "rejectBlocklistedTorrentHashesWhileGrabbing",
+        "rejectTorrentFilesWithBlockedExtensionsWhileGrabbing",
         "additionalParameters",
     ];
     wanted.extend(if tv {
@@ -370,6 +382,10 @@ pub(super) async fn prowlarr(client: &reqwest::Client, base: &str, api: &str, tv
                     "apiKey" => json!("fixture-value"),
                     "categories" => json!([if tv { 5030 } else { 2000 }]),
                     "minimumSeeders" => json!(2),
+                    "multiLanguages" => json!([2, 1]),
+                    "failDownloads" => json!([0, 1]),
+                    "rejectBlocklistedTorrentHashesWhileGrabbing"
+                    | "rejectTorrentFilesWithBlockedExtensionsWhileGrabbing" => json!(true),
                     "seedCriteria.seedRatio" => ratio.clone(),
                     "seedCriteria.seedTime" | "seedCriteria.seasonPackSeedTime" => minutes.clone(),
                     _ => return f,
@@ -392,6 +408,9 @@ pub(super) async fn prowlarr(client: &reqwest::Client, base: &str, api: &str, tv
         ("apiPath", json!("/api")),
         ("apiKey", json!("********")),
         ("minimumSeeders", json!(2)),
+        ("multiLanguages", json!([2, 1])),
+        ("failDownloads", json!([0, 1])),
+        ("rejectBlocklistedTorrentHashesWhileGrabbing", json!(true)),
         ("seedCriteria.seedRatio", json!(1.5)),
         ("seedCriteria.seedTime", json!(90)),
     ] {
@@ -405,6 +424,17 @@ pub(super) async fn prowlarr(client: &reqwest::Client, base: &str, api: &str, tv
         .unwrap()
         .retain(|f| !f["name"].as_str().unwrap().starts_with("seedCriteria."));
     let kept = write(client.put(&detail), partial, 202).await;
+    assert_eq!(field(&kept, "multiLanguages"), &json!([2, 1]));
+    assert_eq!(field(&kept, "failDownloads"), &json!([0, 1]));
+    if tv {
+        assert_eq!(
+            field(
+                &kept,
+                "rejectTorrentFilesWithBlockedExtensionsWhileGrabbing"
+            ),
+            true
+        );
+    }
     assert_eq!(field(&kept, "seedCriteria.seedRatio"), 1.5);
     let cleared = write(
         client.put(&detail),
@@ -417,7 +447,8 @@ pub(super) async fn prowlarr(client: &reqwest::Client, base: &str, api: &str, tv
     for (name, value) in [
         ("seedCriteria.seedRatio", json!(0)),
         ("seedCriteria.seedTime", json!(1.5)),
-        ("multiLanguages", json!([1])),
+        ("multiLanguages", json!([999])),
+        ("failDownloads", json!([3])),
     ] {
         let mut bad = build(id, json!(null), json!(null));
         for f in bad["fields"].as_array_mut().unwrap() {

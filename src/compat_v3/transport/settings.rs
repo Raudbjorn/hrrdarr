@@ -198,16 +198,6 @@ async fn project(
         }
     }
     let seed = providers::seed::read(&mut fields, stored_seed)?;
-    if let Some(languages) = fields.remove("multiLanguages")
-        && indexer_selection(languages)? != json!([])
-    {
-        return Err(Failure::because(
-            StatusCode::BAD_REQUEST,
-            "unsupported_field",
-            "Languages for multi-language releases are not supported; leave the list empty",
-            Some("multiLanguages"),
-        ));
-    }
     let credentials = credentials::read(&mut fields, key, app.is_tv(), has_credentials)?;
     let inherits_secret = has_credentials && matches!(credentials, crate::library::Change::Missing);
     connection::apply(&mut settings, kind, key, &mut fields, inherits_secret)?;
@@ -284,6 +274,34 @@ async fn project(
                     field => field,
                 }
             }
+            "multiLanguages" | "failDownloads" => {
+                let languages = name == "multiLanguages";
+                let property = if languages {
+                    "multiLanguages"
+                } else {
+                    "failDownloads"
+                };
+                let error = || {
+                    Failure::because(
+                        StatusCode::BAD_REQUEST,
+                        "invalid_field",
+                        "Choose distinct values from the available options",
+                        Some(property),
+                    )
+                };
+                v = indexer_selection(v).map_err(|_| error())?;
+                let ids = Vec::<u32>::deserialize(&v).map_err(|_| error())?;
+                if !native::valid_selection(&ids, app.is_tv(), languages) {
+                    return Err(error());
+                }
+                if languages {
+                    "multi_languages"
+                } else {
+                    "fail_downloads"
+                }
+            }
+            "rejectBlocklistedTorrentHashesWhileGrabbing" => "reject_blocklisted_hashes",
+            "rejectTorrentFilesWithBlockedExtensionsWhileGrabbing" => "reject_blocked_extensions",
             "animeStandardFormatSearch" => "anime_standard_format_search",
             "removeYear" => "remove_year",
             "minimumSeeders" => {

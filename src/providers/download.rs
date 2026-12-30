@@ -47,6 +47,20 @@ pub(crate) enum PreparedSubmission {
     Blackhole(super::blackhole::Prepared),
 }
 impl PreparedSubmission {
+    pub(crate) fn metainfo(&self) -> Option<&[u8]> {
+        let source = match self {
+            Self::Torrent(item) => &item.source,
+            Self::Transmission(item) => &item.source,
+            Self::Label(item) => &item.source,
+            Self::Blackhole(item) if item.extension == "torrent" => return Some(&item.payload),
+            _ => return None,
+        };
+        match source {
+            qbittorrent::AddSource::Torrent { bytes, .. } => Some(bytes),
+            _ => None,
+        }
+    }
+
     pub(crate) fn identity(&self) -> &qbittorrent::SubmissionIdentity {
         match self {
             Self::Torrent(prepared) => prepared.identity(),

@@ -219,7 +219,7 @@ pub(crate) async fn submit(
     // The writer rechecks the source revision, ownership and current policy.
     let config = c
         .query(
-            "SELECT p.endpoint FROM providers p JOIN provider_scopes s ON s.provider_id=p.id
+            "SELECT p.endpoint,s.multi_languages FROM providers p JOIN provider_scopes s ON s.provider_id=p.id
          WHERE p.id=? AND p.revision=? AND s.media_type=? AND (
              EXISTS(SELECT 1 FROM json_each(s.categories) WHERE value=?) OR
              EXISTS(SELECT 1 FROM json_each(s.anime_categories) WHERE value=?))",
@@ -241,7 +241,16 @@ pub(crate) async fn submit(
     let fingerprint = digest(release.guid.as_bytes());
     release.title = crate::text::show_direction_controls(&release.title).into_owned();
     let title = release.title.clone();
-    let release = release.into_release(source.media_type, protocol, &config.get::<String>(0)?)?;
+    let mut release =
+        release.into_release(source.media_type, protocol, &config.get::<String>(0)?)?;
+    let languages: Vec<u32> = serde_json::from_str(&config.get::<String>(1)?).map_err(|_| bad())?;
+    if !languages.is_empty() {
+        indexer::apply_multi_languages(
+            &mut release.metadata,
+            &languages,
+            &crate::languages::language_choices(source.media_type),
+        );
+    }
     let mut operation = crate::search::operation_evidence(&db)
         .map_err(|e| Error(StatusCode::SERVICE_UNAVAILABLE, e.0))?;
     crate::search::evaluate_with_evidence(

@@ -849,4 +849,8 @@ pub(super) const MIGRATIONS: &[(&str, &str)] = &[
         "queue_choices",
         include_str!("../../migrations/0265_queue_choices.sql"),
     ),
+    (
+        "znab_policy",
+        include_str!("../../migrations/0266_znab_policy.sql"),
+    ),
 ];

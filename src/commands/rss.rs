@@ -2004,6 +2004,13 @@ async fn process_candidate(
         if serde_json::to_string(current.identity.as_ref().ok_or_else(bad)?).map_err(|_|bad())?!=identity {
             candidate_state(&tx,p.id,"rejected",Some("target_changed"),None).await?;return Ok(false)
         }
+        if let Some(policy) = super::znab_policy::Policy::read(&tx, p.id).await?
+            && policy.rejects(&tx, &prepared, series, movie).await?
+        {
+            tx.execute("UPDATE rss_candidates SET decision_reasons_json='[\"blocklisted_release\"]' WHERE id=?", [p.id.to_string()]).await?;
+            candidate_state(&tx, p.id, "rejected", None, None).await?;
+            return Ok(false);
+        }
         for hash in prepared.identity().hashes(){
             let holder=tx.query("SELECT candidate_id FROM rss_hash_claims WHERE client_id=? AND hash=?",params![client_id.to_string(),hash.clone()]).await?.next().await?.map(|r|r.get::<String>(0)).transpose()?;
             if let Some(holder)=holder && !hand_over(&tx,&holder).await?{candidate_state(&tx,p.id,"rejected",Some("hash_conflict"),None).await?;return Ok(false)}

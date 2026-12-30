@@ -1142,13 +1142,35 @@ async fn failure_in(
         )
         && current.preflight_attempts < 3;
     let timestamp = now()?;
-    let status = if retry { "queued" } else { "blocked" };
+    let rejected_file = authorized
+        && code == "download_failed"
+        && reasons
+            .iter()
+            .any(|reason| reason == "blocked_file_extension");
+    let status = if rejected_file {
+        "cancelled"
+    } else if retry {
+        "queued"
+    } else {
+        "blocked"
+    };
     let next = if retry {
         timestamp + (1i64 << current.preflight_attempts)
     } else {
         current.next_attempt_at
     };
     if c.execute("UPDATE download_processing SET status=?,error_code=?,reasons_json=?,next_attempt_at=?,updated_at=? WHERE candidate_id=? AND status='checking' AND total_preflight_attempts=?",params![status,code,encoded_reasons(&reasons)?,next,timestamp,item.receipt_id.to_string(),item.total_preflight_attempts]).await? != 1 { return Err(conflict()); }
+    if rejected_file {
+        c.execute(
+            "INSERT INTO download_failures(candidate_id,failed_at,manual,policy_revision,blocklisted,replacement)
+             SELECT r.id,?1,0,p.revision,coalesce(p.blocklist,1),
+                    CASE WHEN coalesce(p.retry,1)=1 THEN 'pending' ELSE 'disabled' END
+             FROM rss_candidates r LEFT JOIN download_failure_policies p
+               ON p.provider_id=r.client_id AND p.media_type=r.media_type WHERE r.id=?2",
+            params![timestamp, item.receipt_id.to_string()],
+        )
+        .await?;
+    }
     changed(c, &current, crate::health::PathDiagnosticChange::Failure).await
 }
 fn processing_error(code: &str) -> &'static str {
@@ -1515,6 +1537,21 @@ async fn preflight(
             item,
             "target_changed",
             vec!["title_removed".into()],
+            None,
+        )
+        .await;
+    }
+    if let Some(policy) = super::znab_policy::Policy::read(&c, item.receipt_id).await?
+        && details
+            .files
+            .iter()
+            .any(|file| file.priority != 0 && policy.blocked(file.name.as_bytes()))
+    {
+        return blocked(
+            &c,
+            item,
+            "download_failed",
+            vec!["blocked_file_extension".into()],
             None,
         )
         .await;
@@ -2282,6 +2319,32 @@ mod path_diagnostics_tests {
         assert!(path_reasons(&[], &ordinary, PathReasonChange::Admission).is_err());
         assert!(path_reasons(&[], &["x".repeat(129)], PathReasonChange::Preserve).is_err());
     }
+    #[tokio::test]
+    async fn znab_policy_rejected_file_fails_the_receipt_before_import()
+    -> std::result::Result<(), crate::db::Error> {
+        let (_scratch, db, c) = fixture().await?;
+        let initial = receipt(&c, MediaDomain::Tv).await?;
+        retry(&db, &initial).await?;
+        let item = admitted(&c, initial.receipt_id).await?;
+        blocked(
+            &c,
+            &item,
+            "download_failed",
+            vec!["blocked_file_extension".into()],
+            None,
+        )
+        .await?;
+        let row = c.query(
+            "SELECT p.status,f.manual,f.blocklisted,f.replacement FROM download_processing p JOIN download_failures f USING(candidate_id) WHERE candidate_id=?",
+            [item.receipt_id.to_string()],
+        ).await?.next().await?.unwrap();
+        assert_eq!(row.get::<String>(0)?, "cancelled");
+        assert_eq!(row.get::<i64>(1)?, 0);
+        assert_eq!(row.get::<i64>(2)?, 1);
+        assert_eq!(row.get::<String>(3)?, "pending");
+        Ok(())
+    }
+
     /// The client is saved while its download is inspected. The attempt ends as parked, which the
     /// next refresh resumes, and not in a state that only a restart ends.
     #[tokio::test]
