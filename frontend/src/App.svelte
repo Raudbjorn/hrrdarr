@@ -36,6 +36,7 @@
   import LookupResults from './lib/LookupResults.svelte';
   import {changedSettings, type TitleSettings} from './lib/title-settings';
   import LibraryDestination from './lib/LibraryDestination.svelte';
+  import { addOptions, finishAdd } from './lib/add-options';
   import { rememberRoot } from './lib/library-root';
   import { editLibrary, findLibraryByExternalId, saveSelectedSeasons } from './lib/api';
   import { unknownTagWrite } from './lib/tag-draft';
@@ -300,6 +301,7 @@
   }
   let rootId=$state<number|null>(null), newProfileId=$state<number|null>(null), rootLocked=$state(false);
   let newMonitored=$state(true), createFolder=$state(false), openSearch=$state(false);
+  let options=$state(addOptions());
   let newAvailability=$state<MinimumAvailability>('released');
   let newPreset=$state<EpisodeMonitoringPreset | ''>('');
   let newSeasons=$state<LibrarySeasonInput[] | null>(null);
@@ -348,6 +350,7 @@
     path='';rootId=null;newProfileId=null;newMonitored=true;createFolder=false;
     newPreset='';newSeasons=null;newAvailability='released';
     openSearch=false;creationIds=[];creationReady=true;conflictingItem=null;
+    options=addOptions();
   }
   let episodeDescending = $state(false);
   let episodes: Episode[] = $state([]), episodeTotal = $state(0), episodeOffset = $state(0), episodeId: number | null = $state(null);
@@ -650,12 +653,16 @@
     if(newProfileId!==null)settings.quality_profile_id=newProfileId;
     if(scope==='movies')settings.minimum_availability=newAvailability;
     if(scope==='tv'){
+      settings.series_type=options.seriesType;
+      settings.season_folder=options.seasonFolder;
       if(newSeasons)settings.seasons=newSeasons;
       else if(newPreset)settings.episode_monitor=newPreset;
     }
+    const actions=options;
     const result=await addLibrary(scope, externalId, path, settings,
       rootId===null?{}:{root_folder_id:rootId,create_folder:createFolder},
       memberPolicy ? {member_of:memberPolicy.id,search_on_add:memberSearch && newMonitored} : {});
+    const outcome=result.ok ? await finishAdd(scope,result.data.id,actions,!!settings.monitored) : '';
     saving = false;
     if (!alive || scope !== domain || version !== searchVersion) return;
     if (result.ok) {
@@ -668,6 +675,7 @@
         transition(libraryHash(scope,result.data.id));
       }
       notice = rootId===null?'Added to library. Catalog only: the folder was not checked, and nothing can be imported until it exists.':'Added to library. Import folder checked.';
+      if(outcome)notice+=` ${outcome}`;
       await load();
     }
     else {
@@ -898,9 +906,8 @@
               title={choice.title} year={choice.year} externalId={choice.external_id} collectionRoot={memberPolicy?.root_folder_id} memberAdd={!!memberPolicy}
               preferredRoot={preferences?.[domain].root_folder_id} preferredProfile={memberPolicy?.quality_profile_id ?? preferences?.[domain].quality_profile_id}
               bind:path bind:rootId bind:profileId={newProfileId} bind:monitored={newMonitored}
-              bind:createFolder bind:openSearch bind:rootLocked />
+              bind:createFolder bind:openSearch bind:rootLocked bind:options />
             {#if domain==='tv'}
-              <p>Season folders are enabled by default. Automatic imports and Rename put episodes in the season folder when a folder format is set; otherwise episodes stay in the series folder.</p>
               <EpisodePreset bind:value={newPreset} adding disabled={libraryLocked} />
               <AddSeasonPicker tvdbId={choice.external_id} disabled={libraryLocked} presetActive={newPreset !== ''} bind:seasons={newSeasons} oncustomize={()=>{newPreset='';}} />
             {:else}

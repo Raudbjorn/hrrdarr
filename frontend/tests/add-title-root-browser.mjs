@@ -43,6 +43,23 @@ try {
           const own = saved ? { ...view, root_folder_id: saved } : view;
           return route.fulfill({ json: { revision: 1, library: { default_domain: 'tv', tv: domain === 'tv' ? own : view, movies: domain === 'movies' ? own : view } } });
         }
+        if (pathname === '/api/v1/providers') return route.fulfill({ json: {
+          items: [{ id: '11111111-1111-4111-8111-111111111111', revision: 3, name: 'Harbor indexer', enabled: true, settings: { implementation: 'torznab', [domain]: { enable_automatic_search: true } } }],
+          total: 1, limit: 25, offset: 0,
+        } });
+        if (pathname.includes('/metadata-source')) {
+          if (request.method() === 'PUT') added.push({ pathname, body: request.postDataJSON() });
+          return route.fulfill({ json: { revision: pathname.endsWith('/9') ? 4 : 1, languages: [{ code: 'is', name: 'Icelandic' }] } });
+        }
+        if (pathname.endsWith('/rescan-commands')) return route.fulfill({ json: { commands: [] } });
+        if (pathname.endsWith('/metadata-refresh/schedules')) return route.fulfill({ json: [] });
+        if (pathname.endsWith('/facts')) return route.fulfill({ status: 404, json: {} });
+        if (pathname.endsWith('/wanted/search')) {
+          const body = request.postDataJSON();
+          added.push({ pathname, body });
+          if (body.kind === 'cutoff') return route.fulfill({ status: 409, json: {} });
+          return route.fulfill({ json: { admitted: 1 } });
+        }
         if (request.method() === 'POST') {
           added.push({ pathname, body: request.postDataJSON() });
           if (accept) return route.fulfill({ status: 201, json: item(domain) });
@@ -100,6 +117,35 @@ try {
       await page.getByRole('alert').filter({ hasText: '422' }).waitFor();
       assert.equal(added.length, 1);
       assert.equal(added[0].body.root_folder_id, 1);
+    });
+
+    await scenario([a], { accept: true }, async ({ page, chosen, submit, added }) => {
+      await chosen('/media/a');
+      if (domain === 'tv') {
+        await page.getByLabel('Series type', { exact: true }).selectOption('anime');
+        await page.getByLabel('Use season folders').uncheck();
+        await page.getByLabel('Metadata language').selectOption('is');
+        await page.getByLabel('Search for cutoff unmet episodes').check();
+      }
+      await page.getByLabel(/Start search for missing/).check();
+      const indexer = page.getByLabel('Automatic search indexer');
+      assert.equal(await indexer.evaluate(node => node.validity.valueMissing), true);
+      await indexer.selectOption({ label: 'Harbor indexer' });
+      await submit.click();
+      await page.waitForFunction(key => localStorage.getItem(key) === '1', `hrrdarr.add.root.${domain}`);
+      await page.getByRole('status').filter({ hasText: 'Missing: 1 search queued.' }).waitFor();
+      if (domain === 'tv') await page.getByText(/Cutoff unmet search not confirmed/).waitFor();
+      if (domain === 'tv') {
+        assert.equal(added[0].body.settings.series_type, 'anime');
+        assert.equal(added[0].body.settings.season_folder, false);
+        assert.deepEqual(added[1], { pathname: '/api/v1/tv/metadata-source/9', body: { revision: 4, language: 'is' } });
+      }
+      const searches = added.filter(row => row.pathname === `/api/v1/${domain}/wanted/search`);
+      assert.deepEqual(searches.map(row => row.body.kind), domain === 'tv' ? ['missing', 'cutoff'] : ['missing']);
+      for (const { body } of searches) {
+        assert.equal(body.indexer_revision, 3);
+        assert.deepEqual(body.selection, domain === 'tv' ? { kind: 'series', series_id: 9 } : { kind: 'ids', ids: [9] });
+      }
     });
 
     // Several roots: last used, then the saved default, then the first that works.
