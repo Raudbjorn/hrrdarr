@@ -765,6 +765,8 @@ export type HistoryOrigin = "native_import" | "native_deletion" | "native_grab" 
 
 export type HistoryQuery = { media_type?: MediaDomain, episode_id?: number, movie_id?: number, series_id?: number, season?: number, from?: string, to?: string, origin?: HistoryOrigin, source_event?: SourceHistoryEventType, quality_id?: number, language_id?: number, oldest_first?: boolean, limit?: number, offset?: number, };
 
+export type HistoryReleaseFacts = { quality: string | null, languages: Array<string> | null, custom_formats: Array<string> | null, release_group: string | null, };
+
 export type HostApplyMode = "process_restart";
 
 export type HostAuthentication = "none" | "forms";
@@ -1422,7 +1424,7 @@ export type NamedHistoryEvent = {
 /**
  * Null when the target is no longer in the library.
  */
-target_name: TargetName | null, } & ({ "origin": "native_import" } & NativeHistoryEvent | { "origin": "source_snapshot" } & SourceHistoryEvent | { "origin": "native_deletion" } & NativeDeletionEvent | { "origin": "native_grab" } & NativeReceiptEvent | { "origin": "native_failure" } & NativeReceiptEvent | { "origin": "native_blocked" } & NativeBlockedEvent);
+target_name: TargetName | null, release_facts: HistoryReleaseFacts, } & ({ "origin": "native_import" } & NativeHistoryEvent | { "origin": "source_snapshot" } & SourceHistoryEvent | { "origin": "native_deletion" } & NativeDeletionEvent | { "origin": "native_grab" } & NativeReceiptEvent | { "origin": "native_failure" } & NativeReceiptEvent | { "origin": "native_blocked" } & NativeBlockedEvent);
 
 export type NamingErrorDetail = { code: string, message: string, };
 

@@ -21,7 +21,8 @@
     if(eventType && event.eventLabel!==eventType)return false;
     return [quality,languages].every((value,index)=>{
       const term=value.trim().toLocaleLowerCase();
-      return !term || event.facts.some(fact=>fact.recorded && fact.label===(index===0?'Quality':'Languages') && fact.value.toLocaleLowerCase().includes(term));
+      const matches=(fact:typeof event.columns[number])=>fact.recorded && fact.label===(index===0?'Quality':'Languages') && fact.value.toLocaleLowerCase().includes(term);
+      return !term || matches(event.columns[index]) || event.facts.some(matches);
     });
   }));
   const PAGE_SIZES=[25,50,100];
@@ -275,6 +276,11 @@
         {#each visible as event (event.key)}
           <li>
             <h2>{event.eventLabel}: {event.target} <small>({event.domain})</small></h2>
+            <dl class="release" aria-label="Release details">
+              {#each event.columns as item (item.label)}
+                <div><dt>{item.label}</dt><dd>{#if item.recorded}{item.value}{:else}<em>{item.value}</em>{/if}</dd></div>
+              {/each}
+            </dl>
             <p>{event.originLabel}</p>
             <p>{event.timeLabel}: <time datetime={event.time}>{formatInstant(event.time)}</time></p>
             <p>Custom format score: {#if event.customFormatScore!==null}<code>{formatCustomFormatScore(event.customFormatScore)}</code>{#if event.customFormats.length}{' '}({event.customFormats.join(', ')}){/if}{:else}<em>{formatCustomFormatScore(null)}</em>{/if}</p>
@@ -302,6 +308,9 @@
   fieldset label{flex:1 1 12rem;min-width:0;grid-template-columns:minmax(0,1fr)}
   fieldset input,fieldset select{min-width:0;width:100%}
   .history{overflow-wrap:anywhere}
+  .release{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,10rem),1fr));gap:.75rem}
+  .release dt{font-weight:600}
+  .release dd{margin:0}
   summary{cursor:pointer;font-weight:600;padding:.5rem 0}
   .table-scroll{overflow-x:auto;margin:.75rem 0}
   .history-summary{width:100%;border-collapse:collapse;text-align:left}

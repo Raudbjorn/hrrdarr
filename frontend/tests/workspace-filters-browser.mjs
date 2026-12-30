@@ -50,6 +50,7 @@ try {
     if(path.endsWith('/history')){
       if(query.get('origin')==='native_grab')return fulfill(paginate([{
         origin:'native_grab',receipt_id:id,client_id:id,client_revision:2,command_id:id,policy_revision:null,
+        release_facts:{quality:'WEBDL-1080p',languages:['English','French'],custom_formats:['HDR','Atmos'],release_group:'Crew'},
         can_mark_failed:!writes.length,target:{media_type:'episode',id:9},target_name:null,
         hash:'hash',title:'Harbor.S01E02',observed_at:'2026-01-02T03:04:05Z',client:'Client',indexer:'Indexer'
       }]));
@@ -216,6 +217,9 @@ try {
   assert.equal(await button('Mark as failed').count(),0);
   await eventFilter.selectOption('native_grab');
   await button('Apply filters').click();
+  const release=page.locator('dl[aria-label="Release details"]');
+  await release.getByText('Crew',{exact:true}).waitFor();
+  assert.deepEqual(await release.locator('dd').allTextContents(),['WEBDL-1080p','English, French','HDR, Atmos','Crew']);
   await button('Mark as failed').press('Enter');
   await page.getByRole('alertdialog').getByRole('button',{name:'Cancel'}).click();
   assert.deepEqual(writes,[]);

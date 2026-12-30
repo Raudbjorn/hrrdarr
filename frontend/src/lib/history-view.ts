@@ -158,6 +158,7 @@ export type HistoryEventView = {
   customFormatScore: number | null;
   customFormats: string[];
   markFailed: HistoryMarkFailed | null;
+  columns: HistoryFact[];
   facts: HistoryFact[];
   warnings: string[];
 };
@@ -236,14 +237,24 @@ function describeReceipt(event: NativeReceiptEvent): HistoryFact[] {
   ];
 }
 
+const names = (values: string[] | null | undefined) => values ? values.join(', ') || 'none' : null;
+
 export function describeEvent(event: NamedHistoryEvent): HistoryEventView {
   const domain = LIBRARY[event.target.media_type], label = targetLabel(event.target, event.target_name);
+  const release = event.release_facts;
+  const source = event.origin === 'source_snapshot' ? event : null;
+  const columns = [
+    fact('Quality', release?.quality ?? describeQuality(source?.quality ?? null)),
+    fact('Languages', names(release?.languages) ?? describeLanguages(source?.languages ?? null)),
+    fact('Custom formats', names(release?.custom_formats)),
+    fact('Release group', release?.release_group),
+  ];
   const { score: customFormatScore, formats: customFormats } = readCustomFormats(event);
   const mediaDomain: MediaDomain = event.target.media_type === 'episode' ? 'tv' : 'movies';
   const receipt = (at: string, timeLabel: string, extra: HistoryFact[] = [], markFailed: HistoryMarkFailed | null = null): HistoryEventView => ({
     key: `${event.origin}:${(event as NativeReceiptEvent).receipt_id}:${event.target.id}`, origin: event.origin, originLabel: 'Recorded by hrrdarr', domain, target: label,
     eventLabel: ORIGIN_LABELS[event.origin], sourceEventType: null, sourceCodeNote: null, time: at, timeLabel,
-    customFormatScore, customFormats, markFailed,
+    customFormatScore, customFormats, markFailed, columns,
     facts: [...extra, ...describeReceipt(event as NativeReceiptEvent)], warnings: [],
   });
   if (event.origin === 'native_grab') {
@@ -282,7 +293,7 @@ export function describeEvent(event: NamedHistoryEvent): HistoryEventView {
         fact('Source path (as recorded)', event.source), fact('Destination path (as recorded)', event.destination),
         fact('Size', formatBytes(event.size_bytes)), fact('SHA-256', event.sha256),
       ],
-      warnings,
+      columns, warnings,
     };
   }
   if (event.origin === 'native_deletion') {
@@ -299,7 +310,7 @@ export function describeEvent(event: NamedHistoryEvent): HistoryEventView {
         fact('Historical file', `${fileDomain} file ${event.file.id}`), fact('Path (as recorded)', event.path),
         { label: 'Recycle bin path', value: event.recycle_path ?? 'none — permanent or already missing', recorded: event.recycle_path !== null },
       ],
-      warnings,
+      columns, warnings,
     };
   }
   const id = event.id;
@@ -310,6 +321,7 @@ export function describeEvent(event: NamedHistoryEvent): HistoryEventView {
     eventLabel: semantic, sourceEventType: `${event.source_event_type}`, sourceCodeNote: sourceCodeNote(event.source_event_type, event.target),
     time: event.occurred_at, timeLabel: 'Occurred',
     customFormatScore, customFormats, markFailed: null,
+    columns,
     facts: [
       fact('Source event ID', id.source_id), fact('Snapshot fingerprint', id.fingerprint),
       fact('Source title', event.source_title), fact('Download ID', event.download_id),

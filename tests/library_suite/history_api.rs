@@ -522,6 +522,9 @@ async fn snapshot_history_and_native_receipts_share_truthful_scoped_pages() {
                 if tv { "file_renamed" } else { "file_deleted" }
             );
             assert_eq!(item["source_title"], "Original source title");
+            assert!(item["release_facts"]["quality"].is_string());
+            assert_eq!(item["release_facts"]["languages"][0], "English");
+            assert!(item["release_facts"]["custom_formats"].is_null());
             assert_eq!(item["download_id"], "SABnzbd_nzo_123");
             assert_eq!(
                 item["quality"],
