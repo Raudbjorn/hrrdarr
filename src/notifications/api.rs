@@ -231,6 +231,9 @@ pub(crate) async fn test_draft(
     let v = store::validate(&input.draft, &stored)?;
     if let Some(previous) = &previous {
         store::check_destination(&v, previous)?;
+        if v.implementation == "plex" && previous.get("url") != v.settings.get("url") {
+            secrets.clear();
+        }
     }
     for (name, change) in &v.secret_changes {
         match change {
