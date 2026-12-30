@@ -993,12 +993,13 @@ async fn provider_protocols_against_fake_server() {
         ),
         (
             "pushbullet",
-            json!({"device_ids":"dev1","channel_tags":"chan"}),
+            json!({"sender_id":"desk","device_ids":"dev1","channel_tags":"chan"}),
             json!({"api_key":"key"}),
             Box::new(|c| {
                 assert_eq!(c.target, "/v2/pushes");
                 assert_eq!(c.headers["authorization"], "Basic a2V5Og==");
                 assert_eq!(c.json()["type"], "note");
+                assert_eq!(c.json()["source_device_iden"], "desk");
             }),
         ),
         (
@@ -1929,6 +1930,55 @@ async fn disabled_notification_holds_pending_deliveries() {
     );
 }
 
+#[tokio::test]
+async fn notification_text_uses_event_quality_dates_and_removal_outcome() {
+    let h = harness().await;
+    let (code, n) = h.call("POST", "/api/v1/notifications", input(
+        "Messages", "gotify", json!({"server_url":format!("{}/texts/",h.fake_base)}),
+        json!({"app_token":"gt"}),
+        both(json!({"on_episode_file_delete":true,"on_series_delete":true}),
+             json!({"on_import":true,"on_upgrade":true,"on_grab":true,"on_movie_delete":true})),
+    )).await;
+    assert_eq!(code, 201, "{n}");
+    h.sql(r#"INSERT INTO series(id,title,path) VALUES(1,'Show','/tv/show');
+        INSERT INTO library_settings(media_type,series_id,series_type) VALUES('tv',1,'daily');
+        INSERT INTO seasons(series_id,number) VALUES(1,1);
+        INSERT INTO episode_files(id,series_id,path) VALUES(1,1,'/tv/show/a.mkv');
+        INSERT INTO episodes(id,series_id,season,number,title,air_date,episode_file_id)
+          VALUES(1,1,1,1,'Pilot','2025-01-02',1);
+        INSERT INTO file_metadata(media_type,episode_file_id,quality_id,revision_json)
+          VALUES('tv',1,3,'{"version":2}');
+        UPDATE episodes SET episode_file_id=NULL WHERE id=1;
+        DELETE FROM file_metadata WHERE episode_file_id=1;
+        DELETE FROM episode_files WHERE id=1;
+        INSERT INTO movie_metadata(id,tmdb_id,title,year,imdb_id) VALUES(1,201,'Film',2020,'tt1234567');
+        INSERT INTO movies(id,metadata_id,path) VALUES(1,1,'/movies/film');
+        INSERT INTO notification_events(kind,scope,subject_id,payload_json,tag_ids_json,created_at) VALUES
+          ('import','movies',1,'{"is_upgrade":1,"facts":{"quality":"WEBDL-1080p","qualityVersion":2}}','[]',1),
+          ('grab','movies',1,'{"release_title":"Film.2020.1080p.WEB-DL-GROUP"}','[]',1),
+          ('delete','tv',2,'{"title":"Gone","deleted_files":1}','[]',1),
+          ('delete','movies',2,'{"title":"Kept","deleted_files":0}','[]',1);"#).await;
+    h.pump().await;
+    let messages: Vec<_> = h
+        .seen()
+        .iter()
+        .filter(|c| c.target == "/texts/message")
+        .map(|c| c.json()["message"].as_str().unwrap().to_owned())
+        .collect();
+    for expected in [
+        "Show - 2025-01-02 - Pilot [WEBDL-1080p Proper]",
+        "Film (2020) [WEBDL-1080p Proper] https://www.imdb.com/title/tt1234567/",
+        "Film (2020) [WEBDL-1080p] https://www.imdb.com/title/tt1234567/",
+        "Gone - Series removed and all files were deleted",
+        "Kept - Movie removed, files were not deleted",
+    ] {
+        assert!(
+            messages.iter().any(|m| m == expected),
+            "{expected}: {messages:?}"
+        );
+    }
+}
+
 /// Only an unfinished deletion journal makes a file delete `Manual`: an aborted request kept the
 /// file, so a later reconciliation of the same file id is `MissingFromDisk`.
 #[tokio::test]
@@ -2548,7 +2598,10 @@ async fn synology_indexer_refuses_custom_commands_and_holds_unlisted_work() {
         "synology_indexer",
         json!({}),
         json!({}),
-        both(json!({"on_series_add":true}), json!({"on_import":true})),
+        both(
+            json!({"on_series_add":true,"on_series_delete":true}),
+            json!({"on_import":true}),
+        ),
     );
     for setting in ["path", "arguments"] {
         let mut unsafe_draft = draft.clone();
@@ -2579,11 +2632,18 @@ async fn synology_indexer_refuses_custom_commands_and_holds_unlisted_work() {
     let (code, created) = h.call("POST", "/api/v1/notifications", draft).await;
     assert_eq!(code, 201, "{created}");
     assert_eq!(created["settings"], json!({"update_library":true}));
+    h.sql(r#"INSERT INTO notification_events(kind,scope,subject_id,payload_json,tag_ids_json,created_at)
+        VALUES('delete','tv',90,'{"title":"Removed","path":"/tv/Removed","deleted_files":1}','[]',1);"#).await;
     h.sql("INSERT INTO series(id,title,path)VALUES(91,'Index','/tv/Index');")
         .await;
     h.pump().await;
     if cfg!(target_os = "linux") {
-        assert_eq!(h.count("SELECT count(*) FROM notification_deliveries WHERE state='pending' AND attempts=0 AND last_error='script_not_allowed' AND lease_until=0 AND lease_owner IS NULL").await,1);
+        assert_eq!(h.count("SELECT count(*) FROM notification_deliveries d JOIN notification_events e ON e.sequence=d.event_sequence WHERE e.kind='delete' AND d.state='pending' AND d.attempts=0 AND d.last_error='script_not_allowed' AND d.lease_until=0 AND d.lease_owner IS NULL").await,1);
+        assert_eq!(
+            h.count("SELECT count(*) FROM notification_deliveries WHERE state='pending'")
+                .await,
+            2
+        );
         assert_eq!(h.dispatcher.deliver_due().await.unwrap(), 0);
     }
     assert!(h.seen().is_empty());
