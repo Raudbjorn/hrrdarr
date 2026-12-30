@@ -8,4 +8,6 @@ The History tab in the workspace nav lists `GET /api/v1/history` ([contract](his
 - **Errors.** The envelope code is shown with a Retry button for `invalid_history_query` (400, change filters), `history_response_limit` (413, narrow), `history_timeout` (503) and 500. Responses that do not match the contract are rejected rather than shown.
 - **Caveats displayed in the UI.** An import's time does not show that cleanup finished; a blocked import is listed only while it is blocked; paths do not assert a file exists now; offset pages are not a frozen snapshot; series/season filters use current numbering. Offsets beyond 10000 are unreachable and the UI says so.
 
-The page filters below the form narrow only the current page. The mocked browser journey in `frontend/tests/workspace-filters-browser.mjs` covers the controls. V3 wire compatibility, custom-format columns and live updates remain open. Logic tests are in `frontend/tests/history-view.test.mjs`.
+**Release details.** Each event shows quality, languages, matched custom formats and release group. A recorded empty list reads `none`; missing facts read `not recorded`. Quality and group can come from the recorded release name or filename. Backup details retain the original quality and language IDs.
+
+The page filters below the form narrow only the current page. The mocked browser journey in `frontend/tests/workspace-filters-browser.mjs` covers the controls. Live updates remain open. Logic tests are in `frontend/tests/history-view.test.mjs`.

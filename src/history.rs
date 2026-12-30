@@ -194,6 +194,15 @@ pub struct NamedHistoryEvent {
     pub event: HistoryEvent,
     /// Null when the target is no longer in the library.
     pub target_name: Option<TargetName>,
+    pub release_facts: HistoryReleaseFacts,
+}
+
+#[derive(Serialize, ts_rs::TS)]
+pub struct HistoryReleaseFacts {
+    quality: Option<String>,
+    languages: Option<Vec<String>>,
+    custom_formats: Option<Vec<String>>,
+    release_group: Option<String>,
 }
 #[derive(Serialize, ts_rs::TS)]
 pub struct SourceHistoryIdentity {
@@ -902,7 +911,11 @@ async fn list(
                 .items
                 .into_iter()
                 .zip(names)
-                .map(|(event, target_name)| NamedHistoryEvent { event, target_name })
+                .map(|(event, (target_name, release_facts))| NamedHistoryEvent {
+                    event,
+                    target_name,
+                    release_facts,
+                })
                 .collect(),
             total: page.total,
             limit: page.limit,
@@ -913,6 +926,57 @@ async fn list(
     .map(Json)
 }
 
+// Native pages can mix domains. V3 blocklist keys instead use the mount's domain (?2).
+pub(crate) const RELEASE_FACTS: &str = "WITH page AS (SELECT value->>0 AS ordinal,value->>1 AS operation,value->>2 AS receipt,value->>3 AS target,coalesce(value->>4,?2) AS media FROM json_each(?1))
+                SELECT page.ordinal,json_object(
+                    'series',e.series_id,'profile',l.quality_profile_id,
+                    'title',r.title,'hash',r.observed_hash,'indexer',i.name,'client',p.name,'manual',fail.manual,
+                    'quality',coalesce(a.quality_id,f.quality_id,json_extract(g.match_json,'$.quality_id'),json_extract(s.decision_json,'$.quality_id')),
+                    'revision',json(coalesce(a.revision_json,f.revision_json,json_extract(r.comparison_facts_json,'$.revision.value'))),
+                    'evidence',json(coalesce(f.comparison_facts_json,json_extract(a.provenance_json,'$.comparison_facts'),r.comparison_facts_json)),
+                    'matched',json_type(s.decision_json,'$.custom_formats.format_ids')='array',
+                    'score',json_extract(s.decision_json,'$.custom_formats.score'),
+                    'formats',(SELECT json_group_array(json_object('id',cf.id,'name',cf.name))
+                        FROM json_each(s.decision_json,'$.custom_formats.format_ids') j
+                        JOIN custom_formats cf ON cf.id=j.value AND cf.media_type=page.media))
+                FROM page
+                LEFT JOIN episodes e ON page.media='tv' AND e.id=page.target
+                LEFT JOIN library_settings l ON l.media_type=page.media AND
+                    ((page.media='tv' AND l.series_id=e.series_id) OR (page.media='movies' AND l.movie_id=page.target))
+                LEFT JOIN rss_candidate_imports a ON a.operation_id=page.operation
+                LEFT JOIN scan_import_facts f ON f.operation_id=page.operation
+                LEFT JOIN downloaded_scan_commands d ON d.id=f.command_id
+                LEFT JOIN rss_candidates r ON r.id=coalesce(page.receipt,a.candidate_id,d.candidate_id) AND r.media_type=page.media
+                LEFT JOIN search_results s ON s.id=r.search_result_id
+                LEFT JOIN search_movie_grabs g ON g.result_id=s.id
+                LEFT JOIN providers i ON i.id=r.indexer_id
+                LEFT JOIN providers p ON p.id=r.client_id
+                LEFT JOIN download_failures fail ON fail.candidate_id=r.id";
+
+pub(crate) fn release_keys(events: &[HistoryEvent]) -> Vec<serde_json::Value> {
+    let mut keys = Vec::with_capacity(events.len());
+    for (index, event) in events.iter().enumerate() {
+        let (target, operation, receipt) = match event {
+            HistoryEvent::NativeImport(e) => (&e.target, Some(e.id), None),
+            HistoryEvent::NativeBlocked(e) => (&e.receipt.target, None, Some(e.receipt.receipt_id)),
+            HistoryEvent::NativeGrab(e) | HistoryEvent::NativeFailure(e) => {
+                (&e.target, None, Some(e.receipt_id))
+            }
+            HistoryEvent::NativeDeletion(e) => (&e.target, None, None),
+            HistoryEvent::SourceSnapshot(e) => (&e.target, None, None),
+        };
+        let id = match target {
+            MediaTarget::Movie(id) | MediaTarget::Episode(id) => id,
+        };
+        let media = match target {
+            MediaTarget::Episode(_) => "tv",
+            MediaTarget::Movie(_) => "movies",
+        };
+        keys.push(serde_json::json!([index, operation, receipt, id, media]));
+    }
+    keys
+}
+
 const NAMES: &str = concat!(
     "SELECT ",
     crate::commands::names::target_name_sql!(
@@ -921,7 +985,12 @@ const NAMES: &str = concat!(
     ),
     " FROM json_each(?) t ORDER BY t.key"
 );
-async fn names(c: &libsql::Connection, items: &[HistoryEvent]) -> Result<Vec<Option<TargetName>>> {
+type EventDetails = (Option<TargetName>, HistoryReleaseFacts);
+
+async fn details(c: &libsql::Connection, items: &[HistoryEvent]) -> Result<Vec<EventDetails>> {
+    if items.is_empty() {
+        return Ok(Vec::new());
+    }
     let targets: Vec<_> = items
         .iter()
         .map(|event| match event.target() {
@@ -935,7 +1004,106 @@ async fn names(c: &libsql::Connection, items: &[HistoryEvent]) -> Result<Vec<Opt
     while let Some(row) = rows.next().await? {
         names.push(crate::commands::names::target(&row, 0).map_err(|_| storage())?);
     }
-    Ok(names)
+    drop(rows);
+    let keys = serde_json::to_string(&release_keys(items)).map_err(|_| storage())?;
+    let mut rows = c.query(RELEASE_FACTS, libsql::params![keys, ""]).await?;
+    let mut catalogs = std::collections::BTreeMap::new();
+    let mut details = Vec::with_capacity(items.len());
+    while let Some(row) = rows.next().await? {
+        let index = row.get::<i64>(0)? as usize;
+        let event = items.get(index).ok_or_else(storage)?;
+        let tv = matches!(event.target(), MediaTarget::Episode(_));
+        let (qualities, languages) = match catalogs.entry(tv) {
+            std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
+            std::collections::btree_map::Entry::Vacant(entry) => entry.insert((
+                crate::qualities::fetch(c, if tv { "tv" } else { "movies" }, false)
+                    .await
+                    .map_err(|_| storage())?,
+                crate::languages::language_choices(if tv {
+                    MediaDomain::Tv
+                } else {
+                    MediaDomain::Movies
+                }),
+            )),
+        };
+        let facts: serde_json::Value =
+            serde_json::from_str(&row.get::<String>(1)?).map_err(|_| storage())?;
+        let evidence = &facts["evidence"];
+        let mut quality = facts["quality"].as_i64();
+        let mut ids: Option<Vec<i64>> =
+            serde_json::from_value(evidence["languages"].clone()).map_err(|_| storage())?;
+        let title = match event {
+            HistoryEvent::SourceSnapshot(e) => {
+                quality = e.quality.as_ref().map(|q| q.quality_id);
+                ids = e.languages.clone();
+                e.source_title.as_deref().unwrap_or_default()
+            }
+            HistoryEvent::NativeGrab(e) | HistoryEvent::NativeFailure(e) => &e.title,
+            HistoryEvent::NativeBlocked(e) => &e.receipt.title,
+            HistoryEvent::NativeImport(e) => facts["title"]
+                .as_str()
+                .or_else(|| evidence["title"].as_str())
+                .unwrap_or(&e.source),
+            HistoryEvent::NativeDeletion(e) => &e.path,
+        };
+        let title = std::path::Path::new(title)
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or_default();
+        let quality = quality
+            .map(|id| {
+                qualities
+                    .iter()
+                    .find(|d| d.quality.id == id)
+                    .map_or_else(|| format!("Quality ID {id}"), |d| d.title.clone())
+            })
+            .or_else(|| crate::search::parser::parse(title, tv).ok()?.quality_name);
+        let languages = ids.map(|ids| {
+            ids.into_iter()
+                .map(|id| {
+                    languages
+                        .iter()
+                        .find(|(value, _)| i64::from(*value) == id)
+                        .map_or_else(|| format!("ID {id}"), |(_, name)| (*name).to_owned())
+                })
+                .collect()
+        });
+        let custom_formats = (facts["matched"] == 1).then(|| {
+            facts["formats"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|format| format["name"].as_str().map(str::to_owned))
+                .collect()
+        });
+        let release_group = evidence["release_group"]
+            .as_str()
+            .or_else(|| crate::search::parser::release_group(title, tv))
+            .map(str::to_owned);
+        details.push((
+            index,
+            HistoryReleaseFacts {
+                quality,
+                languages,
+                custom_formats,
+                release_group,
+            },
+        ));
+    }
+    details.sort_unstable_by_key(|(index, _)| *index);
+    if details.len() != items.len()
+        || names.len() != items.len()
+        || details
+            .iter()
+            .enumerate()
+            .any(|(i, (index, _))| i != *index)
+    {
+        return Err(storage());
+    }
+    Ok(names
+        .into_iter()
+        .zip(details.into_iter().map(|(_, facts)| facts))
+        .collect())
 }
 
 async fn read(
@@ -945,7 +1113,7 @@ async fn read(
     event_types: Option<&[i64]>,
     download: Option<String>,
     parents: &[i64],
-) -> Result<(ApiPage<HistoryEvent>, Vec<Option<TargetName>>)> {
+) -> Result<(ApiPage<HistoryEvent>, Vec<EventDetails>)> {
     // Only V3 asks for settled receipts; its callers set their own page size and need no names.
     let v3 = receipts == Receipts::Settled;
     let (predicate, values) = if v3 {
@@ -1036,7 +1204,7 @@ async fn read(
             let names = if v3 {
                 vec![]
             } else {
-                names(&tx, &items).await?
+                details(&tx, &items).await?
             };
             let page = ApiPage {
                 items,

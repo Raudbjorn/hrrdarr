@@ -101,6 +101,13 @@ test('source code 6 is a rename for TV and a deletion for movies; semantic type 
 const receipt=over=>({origin:'native_grab',receipt_id:'r1',client_id:'c1',client_revision:1,target:{media_type:'episode',id:5},hash:'h1',title:'Harbor.S01E05',
   command_id:null,policy_revision:null,observed_at:'2026-01-02T03:04:05Z',failed_at:null,indexer:'Indexer',client:null,
   target_name:{title:'Harbor',year:null,episodes:[{season:1,number:5,title:null}]},...over});
+test('release columns distinguish missing evidence from an empty format match',()=>{
+  const release_facts={quality:'WEBDL-1080p',languages:['English','French'],custom_formats:['HDR','Atmos'],release_group:'Crew'};
+  const movie=describeEvent(receipt({target:{media_type:'movie',id:5},release_facts}));
+  assert.deepEqual(movie.columns.map(f=>f.value),['WEBDL-1080p','English, French','HDR, Atmos','Crew']);
+  assert.equal(describeEvent(receipt({release_facts:{...release_facts,custom_formats:[]}})).columns[2].value,'none');
+  assert.ok(describeEvent(source()).columns.every(f=>!f.recorded));
+});
 test('only eligible native grabs carry the exact failure receipt for their domain',()=>{
   const grab=receipt({command_id:'refresh',policy_revision:3,can_mark_failed:true});
   for(const [media_type,target] of [['tv',grab.target],['movies',{media_type:'movie',id:5}]]){

@@ -4,6 +4,8 @@ Client failure records are listed separately in [provider failure history](downl
 
 `GET /api/v1/history` returns a tagged `HistoryEvent` union. Every event has a `target_name` with the current title, and with the season, number and title of an episode. It is null once the target is no longer in the library.
 
+Each event also includes `release_facts`: `quality` and `release_group` are nullable strings, and `languages` and `custom_formats` are nullable lists of names. Null means unavailable; an empty list means no entries. Quality and release group can be parsed from the historical title or filename. Names resolve in the event's library, not from a current file with the same ID. Backup events retain the original `quality` and `languages` fields.
+
 `origin: native_grab` is a release that hrrdarr sent and then saw in the download client. It has the receipt, release title, download hash, and the names of the indexer and client (null after they are deleted). `origin: native_failure` is the same receipt when the download failed, with `failed_at`. `origin: native_blocked` is a finished download that could not be imported, with `blocked_at`, `error_code` and `reasons`. It describes the present: the event goes away when the download is imported or dismissed, and its time moves with every new attempt. A download for several episodes has one event per episode. A grab that the client never confirmed is not listed.
 
  `origin: native_import` preserves the existing fields: operation UUID, `file_imported` event type, typed episode/movie target, domain-qualified historical file ID, source/destination paths, byte size, SHA256 and UTC import timestamp. These facts are written atomically with the native association commit and remain after file-record retirement.
