@@ -147,7 +147,7 @@ pub struct Member {
     pub exclusion: Option<MemberExclusion>,
     /// Facts below come from the latest collection graph; null when that graph did not supply them.
     pub original_title: Option<String>,
-    /// Title in the movies interface language, when the graph translated it.
+    /// Title in the movie information language, when the graph translated it.
     pub translated_title: Option<String>,
     pub overview: Option<String>,
     /// For the configured certification country.
@@ -177,7 +177,7 @@ pub struct Collection {
     pub id: i64,
     pub tmdb_id: Option<i64>,
     pub title: String,
-    /// Collection title in the movies interface language, when the latest graph translated it.
+    /// Collection title in the movie information language, when the latest graph translated it.
     pub translated_title: Option<String>,
     pub overview: Option<String>,
     pub monitored: bool,
@@ -385,17 +385,14 @@ fn search_request(r: &libsql::Row, offset: i32) -> Result<Option<SearchRequest>>
     }))
 }
 
-/// The movies interface language selects translated titles.
-async fn interface_language(c: &Connection) -> Result<&'static str> {
-    crate::library::ui_language(c, MediaDomain::Movies)
-        .await
-        .map_err(|_| {
-            Error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "database_error",
-                "Interface language could not be read",
-            )
-        })
+async fn movie_info_language(c: &Connection) -> Result<String> {
+    crate::library::movie_info_language(c).await.map_err(|_| {
+        Error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "database_error",
+            "Movie information language could not be read.",
+        )
+    })
 }
 async fn decode(
     c: &Connection,
@@ -512,7 +509,7 @@ pub(crate) async fn read(c: &Connection, id: i64, with_members: bool) -> Result<
         .next()
         .await?
         .ok_or_else(missing)?;
-    decode(c, &row, with_members, interface_language(c).await?).await
+    decode(c, &row, with_members, &movie_info_language(c).await?).await
 }
 
 async fn list(
@@ -560,10 +557,10 @@ async fn list(
             params![monitored, pattern, i64::from(limit), i64::from(offset)],
         )
         .await?;
-    let language = interface_language(&c).await?;
+    let language = movie_info_language(&c).await?;
     let mut items = vec![];
     while let Some(row) = rows.next().await? {
-        items.push(decode(&c, &row, false, language).await?);
+        items.push(decode(&c, &row, false, &language).await?);
     }
     Ok(Json(ApiPage {
         items,

@@ -25,12 +25,14 @@ async fn display_choices_follow_the_domain_and_survive_old_editors_and_reopen() 
     let tv = json!({"language":"is","locale":"is-IS","time_zone":"Atlantic/Reykjavik","date_style":"short",
         "time_style":"twenty_four","theme":"dark","columns":["profile","size"],"unmonitored":true,
         "specials":false,"premieres_only":true,"all_day":true});
-    let movies = json!({"language":"en","locale":"en-GB","time_zone":"America/New_York","date_style":"full",
+    let movies = json!({"language":"en","movie_info_language":"es","locale":"en-GB","time_zone":"America/New_York","date_style":"full",
         "time_style":"twelve","theme":"system","columns":[],"unmonitored":false,"release_types":["digital"]});
     settings["library"]["tv"]["display"] = tv.clone();
     settings["library"]["movies"]["display"] = movies.clone();
     for (scope, key, bad) in [
         ("tv", "language", json!("other")),
+        ("tv", "movie_info_language", json!("es")),
+        ("movies", "movie_info_language", json!("not a language")),
         ("tv", "locale", json!("abc")),
         ("tv", "time_zone", json!("../../etc/passwd")),
         ("movies", "time_zone", json!("unknown")),

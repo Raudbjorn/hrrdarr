@@ -48,6 +48,9 @@ enum LibraryColumn {
 #[serde(deny_unknown_fields)]
 pub(super) struct LibraryDisplay {
     language: InterfaceLanguage,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    movie_info_language: Option<String>,
     locale: String,
     time_zone: String,
     date_style: DateStyle,
@@ -96,6 +99,12 @@ impl LibraryDisplay {
         {
             return Err(bad("Choose each library column once"));
         }
+        if let Some(code) = &self.movie_info_language
+            && (domain != Domain::Movies
+                || crate::metadata::description::language(code).as_ref() != Some(code))
+        {
+            return Err(bad("Invalid movie information language"));
+        }
         if (domain == Domain::Tv && self.release_types.is_some())
             || (domain == Domain::Movies
                 && (self.specials.is_some()
@@ -109,6 +118,21 @@ impl LibraryDisplay {
         }
         Ok(())
     }
+}
+
+pub(crate) async fn movie_info_language(c: &Connection) -> Result<String> {
+    let display = read_ui_settings(c).await?.library.movies.display;
+    Ok(match display {
+        Some(LibraryDisplay {
+            movie_info_language: Some(code),
+            ..
+        }) => code,
+        Some(LibraryDisplay {
+            language: InterfaceLanguage::Is,
+            ..
+        }) => "is".into(),
+        _ => "en".into(),
+    })
 }
 
 pub(crate) async fn ui_language(c: &Connection, domain: Domain) -> Result<&'static str> {

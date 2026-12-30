@@ -30,6 +30,8 @@ export function validDisplay(d: LibraryDisplay | undefined, domain: MediaDomain)
       !Array.isArray(d.columns) || d.columns.length > columnKeys.length ||
       d.columns.some(c => !columnKeys.includes(c)) || new Set(d.columns).size !== d.columns.length ||
       typeof d.unmonitored !== 'boolean') return false;
+  if (d.movie_info_language !== undefined && (domain !== 'movies' ||
+      typeof d.movie_info_language !== 'string' || !/^[a-z]{2,3}(-[a-z]{2})?$/.test(d.movie_info_language))) return false;
   const tv = [d.specials, d.premieres_only, d.all_day];
   if (domain === 'tv') {
     if (d.release_types !== undefined || !tv.every(flag => flag === undefined || typeof flag === 'boolean')) return false;

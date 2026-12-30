@@ -3,7 +3,7 @@
 //! Facts are written only by the movie metadata add/refresh transaction; reading never fetches
 //! metadata, never queues commands and has no TV counterpart.
 use crate::{
-    api::{ApiErrorEnvelope, MediaDomain},
+    api::ApiErrorEnvelope,
     db::Database,
     metadata::{
         MovieRating,
@@ -54,9 +54,9 @@ pub struct MovieFacts {
     pub tmdb_id: Option<i64>,
     pub title: String,
     pub original_title: Option<String>,
-    /// Title in the movies interface language, when the provider translated it.
+    /// Title in the movie information language, when the provider translated it.
     pub translated_title: Option<String>,
-    /// Interface language used for `translated_title`.
+    /// Movie information language used for the title and overview.
     pub language: String,
     pub overview: Option<String>,
     /// For the configured certification country.
@@ -96,12 +96,12 @@ async fn read(
     let c = db.connect().await?;
     // One read transaction: the language and the facts come from the same snapshot.
     let tx = c.transaction().await?;
-    let language = crate::library::ui_language(&tx, MediaDomain::Movies)
+    let language = crate::library::movie_info_language(&tx)
         .await
         .map_err(|_| storage())?;
     let row = tx
         .query(
-            "SELECT d.id,d.tmdb_id,d.title,d.original_title,d.overview,d.certification,d.studio,d.genres_json,d.ratings_json,d.translations_json,d.runtime,d.status,d.in_cinemas,d.digital_release,d.physical_release FROM movies m JOIN movie_metadata d ON d.id=m.metadata_id WHERE m.id=?",
+            "SELECT d.id,d.tmdb_id,d.title,d.original_title,d.overview,d.certification,d.studio,d.genres_json,d.ratings_json,d.translations_json,d.runtime,d.status,d.in_cinemas,d.digital_release,d.physical_release,d.localized_plots_json FROM movies m JOIN movie_metadata d ON d.id=m.metadata_id WHERE m.id=?",
             [id],
         )
         .await?
@@ -124,15 +124,23 @@ async fn read(
         .map(|v| parse_translations(&v).ok_or_else(storage))
         .transpose()?
         .unwrap_or_default();
+    let overview = match row.get::<Option<String>>(15)? {
+        Some(json) => crate::metadata::description::translated_plot(&json, &language)
+            .map_err(|_| storage())?,
+        None => None,
+    };
     let facts = MovieFacts {
         movie_id: id,
         metadata_id: row.get(0)?,
         tmdb_id,
-        translated_title: translated_title(&translations, language, &title),
+        translated_title: translated_title(&translations, &language, &title),
         title,
         original_title: row.get(3)?,
-        language: language.to_owned(),
-        overview: row.get(4)?,
+        language,
+        overview: match overview {
+            Some(plot) => Some(plot),
+            None => row.get(4)?,
+        },
         certification: row.get(5)?,
         studio: row.get(6)?,
         runtime: row.get(10)?,

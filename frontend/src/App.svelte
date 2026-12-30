@@ -130,7 +130,7 @@
     if (view==='not-found') return 'Page not found';
     if (view!=='library') return labels[view] ?? 'Library';
     if (adding) return domain==='movies'?'Add movie':'Add series';
-    if (selected) return `${selected.title} · ${domain==='tv'?'TV':'Movies'}`;
+    if (selected) return `${selected.translated_title ?? selected.title} · ${domain==='tv'?'TV':'Movies'}`;
     return domain==='movies'?'Movies':'TV series';
   });
   function showView(next: ViewId | 'settings-index' | 'not-found') {
@@ -952,7 +952,7 @@
           disabled={!selected || detailLoading || libraryLocked || fileDirty} oncomplete={command=>{refreshAfterScan({domain:command.media_type,commandId:command.id,owners:[(command.series_id??command.movie_id)!]});}} />{/key}
       {/if}
       {#if selected && !detailLoading}
-        <h2>{selected.title}</h2>
+        <h2>{selected.translated_title ?? selected.title}</h2>
         <p class="path">{selected.path}{' · '}<a href={permalinkHash(selected)}>Permalink</a></p>
         <p>{selected.statistics.file_count} associated {selected.statistics.file_count===1?'file':'files'} · {selected.monitored ? 'Monitored' : 'Unmonitored'}</p>
         <div class="detail-tabs" role="tablist" aria-label="Title views">
@@ -961,7 +961,7 @@
         </div>
         {#if detailTab === 'history'}
           {#key `${selected.media_type}:${selected.id}`}
-            <TitleHistoryTab domain={selected.media_type} id={selected.id} title={selected.title} />
+            <TitleHistoryTab domain={selected.media_type} id={selected.id} title={selected.translated_title ?? selected.title} />
           {/key}
         {:else}
         {#if selected.monitored && selected.settings.quality_profile_id === null}<p role="note">No quality profile is assigned, so every release for this title is rejected. Choose one under <strong>Library settings</strong>.</p>{/if}
