@@ -645,12 +645,39 @@ fn notification_contract(key: &str) -> Result<(&'static str, String)> {
     ))
 }
 
+// Expose input controls, never saved destinations, identities or credentials.
+// A blank control in a returned resource means “keep” on PUT and test.
+fn notification_control(provider: &str, name: &str) -> Option<&'static str> {
+    Some(match (provider, name) {
+        ("discord" | "slack", "webhook_url")
+        | ("telegram", "bot_token")
+        | ("email", "password")
+        | ("pushbullet", "api_key") => "password",
+        ("discord", "username" | "avatar_url")
+        | ("slack", "username" | "icon" | "channel")
+        | ("telegram", "chat_id")
+        | ("email", "server" | "username" | "from") => "textbox",
+        ("telegram", "topic_id") => "number",
+        ("email", "to" | "cc" | "bcc") => "tag",
+        _ => return None,
+    })
+}
+
 fn notification_fields(
     schema: &ImplementationSchema,
     notification: Option<&Notification>,
 ) -> Result<Vec<Value>> {
     let mut fields = Fields::default();
     for field in &schema.fields {
+        if let Some(kind) = notification_control(schema.implementation, field.name) {
+            let key = match field.name {
+                "webhook_url" => "webHookUrl".to_owned(),
+                "avatar_url" => "avatar".to_owned(),
+                _ => edits::camel(field.name),
+            };
+            fields.push(&key, field.label, kind, &Value::Null);
+            continue;
+        }
         if field.secret {
             continue;
         }
@@ -909,6 +936,21 @@ fn list_item(
     let minutes = schema.min_interval_minutes;
     let interval = format!("{:02}:{:02}:00", minutes / 60, minutes % 60);
     let mut fields = Fields::default();
+    if matches!(stem, "Sonarr" | "Radarr") {
+        fields.push("baseUrl", "Base URL", "textbox", &Value::Null);
+        fields.push("apiKey", "API Key", "password", &Value::Null);
+        if tv {
+            fields.push(
+                "syncSeasonMonitoring",
+                "Sync Season Monitoring",
+                "checkbox",
+                &json!(
+                    list.and_then(|l| l.settings.get("sync_season_monitoring"))
+                        .unwrap_or(&lists::model::SettingValue::Bool(false))
+                ),
+            );
+        }
+    }
     if matches!(stem, "Custom" | "RadarrList") {
         fields.push(
             if tv { "baseUrl" } else { "url" },

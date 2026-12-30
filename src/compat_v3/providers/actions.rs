@@ -112,7 +112,7 @@ pub(super) async fn notification(
     if input
         .fields
         .iter()
-        .all(|f| f.name != "apiKey" || f.value.as_str() == Some(""))
+        .all(|f| f.name != "apiKey" || f.value.is_null() || f.value.as_str() == Some(""))
     {
         return Ok(Json(json!({"devices":[]})));
     }

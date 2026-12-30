@@ -673,7 +673,27 @@ async fn check(tv: bool) -> Result<(), Error> {
     )
     .await;
     assert_eq!(devices, json!({"options":[{"id":"one","name":"Tablet"}]}));
-    let arr = json!({"implementation":if tv{"SonarrImport"}else{"RadarrImport"},"fields":[{"name":"baseUrl","value":format!("{base}/owned")},{"name":"apiKey","value":"credential-sentinel"}]});
+    let lists = format!("{api}/importlist");
+    let schemas = response(&client, &format!("{lists}/schema"), 200).await;
+    let implementation = if tv { "SonarrImport" } else { "RadarrImport" };
+    let mut arr = schemas
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["implementation"] == implementation)
+        .unwrap()
+        .clone();
+    assert!(field(&arr, "baseUrl").is_null());
+    assert!(field(&arr, "apiKey").is_null());
+    arr["name"] = json!("Peer list");
+    for f in arr["fields"].as_array_mut().unwrap() {
+        match f["name"].as_str().unwrap() {
+            "baseUrl" => f["value"] = json!(format!("{base}/owned")),
+            "apiKey" => f["value"] = json!("credential-sentinel"),
+            "syncSeasonMonitoring" => f["value"] = json!(true),
+            _ => (),
+        }
+    }
     let tags = write(
         client.post(format!("{api}/importlist/action/getTags")),
         arr.clone(),
@@ -684,13 +704,31 @@ async fn check(tv: bool) -> Result<(), Error> {
         tags,
         json!({"options":[{"value":1,"name":"Alpha"},{"value":2,"name":"Zed"}]})
     );
+    let peer = write(client.post(&lists), arr, 201).await;
+    assert!(field(&peer, "baseUrl").is_null());
+    assert!(field(&peer, "apiKey").is_null());
+    if tv {
+        assert_eq!(field(&peer, "syncSeasonMonitoring"), true);
+    }
+    let detail = format!("{lists}/{}", peer["id"]);
+    assert_eq!(write(client.put(&detail), peer.clone(), 202).await, peer);
+    assert_eq!(
+        write(
+            client.post(format!("{lists}/action/getTags")),
+            peer.clone(),
+            200
+        )
+        .await,
+        tags
+    );
     let bad = write(
-        client.post(format!("{api}/importlist/action/getProfiles")),
-        arr,
+        client.post(format!("{lists}/action/getProfiles")),
+        peer,
         502,
     )
     .await;
     assert!(!bad.to_string().contains("sentinel"));
+    assert_eq!(client.delete(&detail).send().await?.status(), 200);
     let options = write(
         client.post(format!("{api}/indexer/action/newznabCategories")),
         json!({"implementation":"Torznab","name":"Draft","fields":[]}),
@@ -1240,6 +1278,61 @@ async fn check(tv: bool) -> Result<(), Error> {
         !tv
     );
     assert!(!schema.to_string().contains("sentinel"));
+    let template = |name: &str| {
+        providers
+            .iter()
+            .find(|s| s["implementation"] == name)
+            .unwrap()
+    };
+    let empty = write(
+        client.post(format!("{route}/action/getDevices")),
+        template("PushBullet").clone(),
+        200,
+    )
+    .await;
+    assert_eq!(empty, json!({"devices":[]}));
+    assert!(field(template("Telegram"), "chatId").is_null());
+    assert!(field(template("Email"), "server").is_null());
+    let mut mail = template("Email").clone();
+    mail["name"] = json!("Email draft");
+    mail["onGrab"] = json!(true);
+    for f in mail["fields"].as_array_mut().unwrap() {
+        match f["name"].as_str().unwrap() {
+            "server" => f["value"] = json!("smtp.example.org"),
+            "from" => f["value"] = json!("sender@example.org"),
+            "to" => f["value"] = json!(["one@example.org", "two@example.org"]),
+            _ => (),
+        }
+    }
+    let mail = write(client.post(&route), mail, 201).await;
+    assert!(!mail.to_string().contains("example.org"));
+    let detail = format!("{route}/{}", mail["id"]);
+    assert_eq!(write(client.put(&detail), mail.clone(), 202).await, mail);
+    assert_eq!(client.delete(&detail).send().await?.status(), 200);
+    let mut discord = template("Discord").clone();
+    assert!(field(&discord, "webHookUrl").is_null());
+    discord["name"] = json!("Discord draft");
+    discord["onGrab"] = json!(true);
+    for f in discord["fields"].as_array_mut().unwrap() {
+        if f["name"] == "webHookUrl" {
+            f["value"] = json!("https://discord.com/api/webhooks/123/token-sentinel");
+        }
+    }
+    let mut duplicate = discord.clone();
+    duplicate["fields"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"name":"webhookUrl","value":"https://example.org"}));
+    write(client.post(&route), duplicate, 400).await;
+    let discord = write(client.post(&route), discord, 201).await;
+    assert!(field(&discord, "webHookUrl").is_null());
+    assert!(!discord.to_string().contains("sentinel"));
+    let detail = format!("{route}/{}", discord["id"]);
+    assert_eq!(
+        write(client.put(&detail), discord.clone(), 202).await,
+        discord
+    );
+    assert_eq!(client.delete(&detail).send().await?.status(), 200);
 
     // A shared notification cannot be replaced or deleted by one application.
     write(client.put(format!("{route}/{id}")), hook.clone(), 409).await;
