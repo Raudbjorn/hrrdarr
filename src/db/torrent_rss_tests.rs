@@ -343,6 +343,7 @@ async fn upgrade_from_67_preserves_populated_rows_children_and_foreign_keys() ->
         for row in &mut expected {
             row.push(libsql::Value::Null);
         }
+        crate::db::upgrade_defaults::provider_scopes(&mut expected);
         assert_eq!(rows(&c, "provider_scopes").await?, expected);
         assert_eq!(rows(&c, "provider_tests").await?, before[2]);
         assert_eq!(rows(&c, "rss_schedules").await?, before[3]);

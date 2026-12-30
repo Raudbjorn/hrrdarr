@@ -139,6 +139,7 @@ async fn health_schema41_upgrade_rollback_preserves_rows_and_admission_predicate
                 // Reasoning: 0050 appends the nullable feed-only minimum_seeders column (NULL for old rows).
                 row.push(libsql::Value::Null);
             }
+            crate::db::upgrade_defaults::provider_scopes(&mut expected);
         }
         if *table == "commands" {
             // Reasoning: 0051 appends explicit legacy provenance without inferring manual intent.

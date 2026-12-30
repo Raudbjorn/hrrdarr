@@ -126,6 +126,7 @@ async fn backoff_upgrade50_rollback_reopen_preserves_authority() -> Result<(), E
     for row in &mut scopes {
         row.push(libsql::Value::Null);
     }
+    crate::db::upgrade_defaults::provider_scopes(&mut scopes);
     assert_eq!(rows(&c, queries[1]).await?, scopes);
     let mut commands = before[2].clone();
     for row in &mut commands {

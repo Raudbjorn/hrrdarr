@@ -139,6 +139,7 @@ async fn registry_upgrade58_preserves_provider_rows_rolls_back_and_enforces_prot
             for row in &mut expected {
                 row.push(libsql::Value::Null);
             }
+            crate::db::upgrade_defaults::provider_scopes(&mut expected);
         }
         assert_eq!(rows(&c, sql).await?, expected, "{sql}");
     }

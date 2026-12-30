@@ -319,6 +319,9 @@ async fn upgrade_from_the_previous_head_preserves_data_and_survives_reopen() -> 
                 }
             }
         }
+        if table == "provider_scopes" {
+            crate::db::upgrade_defaults::provider_scopes(&mut expected);
+        }
         before.push(expected);
     }
     drop(c);

@@ -2379,7 +2379,10 @@ async fn changed_source_before_staging_can_be_rechecked_or_abandoned() {
                 let partial = stage.join("media");
                 std::fs::write(&partial, b"partial").unwrap();
                 let cancel = format!("{path}/cancel");
-                assert_eq!(request(&ctx.base, "POST", &cancel, Value::Null).await.0, 409);
+                assert_eq!(
+                    request(&ctx.base, "POST", &cancel, Value::Null).await.0,
+                    409
+                );
                 assert_eq!(std::fs::read(&partial).unwrap(), b"partial");
                 std::fs::remove_dir_all(stage).unwrap();
                 let (code, cancelled) = request(&ctx.base, "POST", &cancel, Value::Null).await;

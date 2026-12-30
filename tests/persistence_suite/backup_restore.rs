@@ -1998,6 +1998,10 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
         let previous_readiness;
         let previous_rqbit;
         let undo = match name.as_str() {
+             "unstaged_imports" => {
+                 "DROP TRIGGER candidate_import_retained;
+                  DROP TRIGGER processing_transition;"
+             }
             // 0260 only resets the untouched season_folder_naming health row; no schema objects change.
             "clear_season_folder_default_dirty" => "SELECT 1;",
             // 0259 relaxes rqbit_scope_insert/update; restore 0107's trigger definitions verbatim.
@@ -3063,6 +3067,20 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
         };
         assert_eq!(version as usize, hrrdarr::db::latest_schema_version());
         c.execute_batch(undo).await?;
+        if name == "unstaged_imports" {
+            // Restore both pre-0273 guards, not just the trigger names needed by DROP.
+            let retained = include_str!("../../migrations/0026_download_processing.sql")
+                .lines()
+                .find(|line| line.starts_with("CREATE TRIGGER candidate_import_retained "))
+                .unwrap();
+            c.execute_batch(retained).await?;
+            let source = include_str!("../../migrations/0182_client_tracking.sql");
+            let start = source
+                .find("CREATE TRIGGER processing_transition ")
+                .unwrap();
+            let end = start + source[start..].find("\nEND;").unwrap() + 5;
+            c.execute_batch(&source[start..end]).await?;
+        }
         if name == "release_capacity" {
             // Restore both admission contracts from the actual preceding migration bodies.
             for (source, trigger) in [

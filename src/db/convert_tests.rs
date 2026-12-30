@@ -452,15 +452,20 @@ async fn full_history_converts_populated_state_without_touching_the_source() -> 
     assert_eq!(
         count(
             &c,
-            "SELECT count(*) FROM search_commands WHERE dispatch_completed_at IS NOT NULL"
+            "SELECT count(*) FROM search_commands WHERE dispatch_completed_at IS NOT NULL OR interactive_season IS NOT NULL"
         )
         .await?,
         0
     );
 
-    // Conversion must preserve the candidate without inventing an operator grab.
+    // Historical series have aired order and no DVD or cast evidence.
     assert_eq!(
-        c.query("SELECT count(*) FROM rss_candidates WHERE id=? AND series_id=1 AND status='pending' AND queue_grab_requested=0", [candidate])
+        count(&c, "SELECT count(*) FROM series WHERE id=1 AND episode_order='aired' AND dvd_mapping IS NULL AND actors_json IS NULL").await?,
+        1
+    );
+    // Conversion must not invent a grab, a measured release size or a replaced download.
+    assert_eq!(
+        c.query("SELECT count(*) FROM rss_candidates WHERE id=? AND series_id=1 AND status='pending' AND queue_grab_requested=0 AND size_bytes IS NULL AND queue_upgrades_json='[]'", [candidate])
             .await?.next().await?.unwrap().get::<i64>(0)?,
         1
     );
@@ -516,6 +521,11 @@ async fn full_history_converts_populated_state_without_touching_the_source() -> 
     );
 
     // Providers, library and tracker options survive.
+    // Conversion must not opt existing providers into new rejection policies.
+    assert_eq!(
+        count(&c, "SELECT count(*) FROM provider_scopes WHERE multi_languages!='[]' OR fail_downloads!='[]' OR reject_blocklisted_hashes!=0 OR reject_blocked_extensions!=0").await?,
+        0
+    );
     assert_eq!(
         count(
             &c,

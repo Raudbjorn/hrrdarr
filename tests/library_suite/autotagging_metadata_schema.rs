@@ -290,7 +290,8 @@ async fn witness_with_schema(c: &Connection, schema: &str) -> Result<Vec<Vec<Str
         // one CREATE TABLE text. Its predecessor columns are still compared exactly via the table_info row below;
         // every other provider_scopes object (indexes/triggers) stays in the exact sqlite_schema comparison.
         // Reasoning: migration 0049 likewise appends the nullable download_client_id column, so it joins the exclusion list.
-        "SELECT * FROM pragma_table_info('provider_scopes') WHERE name NOT IN ('enable_rss','enable_automatic_search','enable_interactive_search','download_client_id','minimum_seeders') ORDER BY cid",
+        // 0266 appends the two selections and two rejection flags.
+        "SELECT * FROM pragma_table_info('provider_scopes') WHERE name NOT IN ('enable_rss','enable_automatic_search','enable_interactive_search','download_client_id','minimum_seeders','multi_languages','fail_downloads','reject_blocklisted_hashes','reject_blocked_extensions') ORDER BY cid",
         // Reasoning: 0051 appends command origin/bypass and replaces its transition trigger; preserve predecessor columns exactly.
         "SELECT * FROM pragma_table_info('commands') WHERE name NOT IN ('origin','manual_bypass') ORDER BY cid",
         // Reasoning: 0050 adds only indexer_status objects and its provider reset trigger; its dedicated migration tests cover them.
@@ -672,6 +673,29 @@ async fn foundation_real_runner_upgrade_backup_reopen_preserves_predecessor() ->
     let predecessor_names = predecessor_names.join(",");
     drop(names);
     let mut upgrade_before = upgrade_witness(&c, &predecessor_names).await?;
+    // 0269 widens the refresh payload limit and 0273 changes when a stopped
+    // import can release its plan. Compare both replacements exactly.
+    for (source, start) in [
+        (
+            include_str!("../../migrations/0269_large_download_refresh.sql"),
+            "CREATE TABLE download_refresh_snapshots ",
+        ),
+        (
+            include_str!("../../migrations/0273_unstaged_imports.sql"),
+            "CREATE TRIGGER candidate_import_retained ",
+        ),
+    ] {
+        let definition = source[source.find(start).unwrap()..]
+            .split_once(";\n")
+            .unwrap()
+            .0;
+        let row = upgrade_before[20]
+            .iter_mut()
+            .find(|row| row.contains(start))
+            .unwrap();
+        let (identity, _) = row.split_once("|Text(\"CREATE ").unwrap();
+        *row = format!("{identity}|Text({definition:?})");
+    }
     // 0255 leaves scene_name NULL on pre-existing file_metadata rows.
     for row in &mut upgrade_before[6] {
         row.push_str("|Null");
