@@ -10,13 +10,7 @@ pub(super) struct Facts {
 
 impl Facts {
     pub(super) async fn load(app: &Application, events: &[HistoryEvent]) -> Result<Self> {
-        let mut rows = BTreeMap::<usize, Value>::new();
-        let conn = app.db.connect().await?;
-        let c = conn.transaction().await?;
-        let qualities = qualities::fetch(&c, app.media(), false)
-            .await
-            .map_err(|_| unavailable())?;
-        let mut keys = vec![];
+        let mut keys = Vec::with_capacity(events.len());
         for (index, event) in events.iter().enumerate() {
             let (target, operation, receipt) = match event {
                 HistoryEvent::NativeImport(e) => (&e.target, Some(e.id), None),
@@ -34,6 +28,33 @@ impl Facts {
             };
             keys.push(json!([index, operation, receipt, id]));
         }
+        Self::lookup(app, keys).await
+    }
+
+    pub(super) async fn blocklist(
+        app: &Application,
+        entries: &[blocklist::BlocklistEntry],
+    ) -> Result<Self> {
+        let keys = entries
+            .iter()
+            .enumerate()
+            .filter_map(|(index, entry)| match &entry.id {
+                blocklist::BlocklistIdentity::Failure(id) => {
+                    Some(json!([index, null, id.receipt_id, null]))
+                }
+                blocklist::BlocklistIdentity::Snapshot(_) => None,
+            })
+            .collect();
+        Self::lookup(app, keys).await
+    }
+
+    async fn lookup(app: &Application, keys: Vec<Value>) -> Result<Self> {
+        let mut rows = BTreeMap::<usize, Value>::new();
+        let conn = app.db.connect().await?;
+        let c = conn.transaction().await?;
+        let qualities = qualities::fetch(&c, app.media(), false)
+            .await
+            .map_err(|_| unavailable())?;
         if !keys.is_empty() {
             let mut result=c.query(
                 "WITH page AS (SELECT value->>0 AS ordinal,value->>1 AS operation,value->>2 AS receipt,value->>3 AS target FROM json_each(?1))
@@ -68,7 +89,7 @@ impl Facts {
                 );
             }
         }
-        if rows.len() != events.len() {
+        if rows.len() != keys.len() {
             return Err(unavailable());
         }
         let mut thresholds = BTreeMap::new();
@@ -148,12 +169,67 @@ impl Facts {
             }
         }
         let title = row["sourceTitle"].as_str().unwrap_or_default();
-        let parsed = parser::parse(title, app.is_tv()).ok();
         let group = evidence["release_group"]
             .as_str()
             .or_else(|| parser::release_group(title, app.is_tv()))
             .unwrap_or_default()
             .to_owned();
+        let model = self.release(app, row, facts, quality, revision, languages);
+        // Compare event quality against today's profile, just like the V3 file resource.
+        let threshold = facts["profile"]
+            .as_i64()
+            .and_then(|id| self.thresholds.get(&id))
+            .and_then(Option::as_ref);
+        row["qualityCutoffNotMet"] = json!(threshold.zip(model).is_some_and(|(t, q)| {
+            t.ranks
+                .iter()
+                .any(|(id, rank)| *id == q.quality.id && *rank < t.threshold)
+        }));
+        if !group.is_empty()
+            || matches!(
+                event,
+                HistoryEvent::NativeGrab(_) | HistoryEvent::NativeFailure(_)
+            )
+        {
+            row["data"]["releaseGroup"] = json!(group);
+        }
+    }
+
+    pub(super) fn fill_blocklist(
+        &self,
+        app: &Application,
+        index: usize,
+        entry: &blocklist::BlocklistEntry,
+        row: &mut Value,
+    ) {
+        let facts = self.rows.get(&index).unwrap_or(&Value::Null);
+        let quality = entry
+            .quality
+            .as_ref()
+            .map(|q| q.quality_id)
+            .or_else(|| facts["quality"].as_i64());
+        let revision = entry
+            .quality
+            .as_ref()
+            .map_or_else(|| facts["revision"].clone(), |q| json!(q.revision));
+        let languages = entry
+            .languages
+            .as_ref()
+            .map_or_else(|| facts["evidence"]["languages"].clone(), |ids| json!(ids));
+        self.release(app, row, facts, quality, revision, languages);
+    }
+
+    fn release(
+        &self,
+        app: &Application,
+        row: &mut Value,
+        facts: &Value,
+        quality: Option<i64>,
+        mut revision: Value,
+        mut languages: Value,
+    ) -> Option<&qualities::Definition> {
+        let title = row["sourceTitle"].as_str().unwrap_or_default();
+        let parsed = parser::parse(title, app.is_tv()).ok();
         if languages.is_null()
             && let Some(parsed) = &parsed
         {
@@ -186,24 +262,7 @@ impl Facts {
         );
         row["customFormats"] = facts.get("formats").cloned().unwrap_or_else(|| json!([]));
         row["customFormatScore"] = json!(facts["score"].as_i64().unwrap_or_default());
-        // Compare event quality against today's profile, just like the V3 file resource.
-        let threshold = facts["profile"]
-            .as_i64()
-            .and_then(|id| self.thresholds.get(&id))
-            .and_then(Option::as_ref);
-        row["qualityCutoffNotMet"] = json!(threshold.zip(model).is_some_and(|(t, q)| {
-            t.ranks
-                .iter()
-                .any(|(id, rank)| *id == q.quality.id && *rank < t.threshold)
-        }));
-        if !group.is_empty()
-            || matches!(
-                event,
-                HistoryEvent::NativeGrab(_) | HistoryEvent::NativeFailure(_)
-            )
-        {
-            row["data"]["releaseGroup"] = json!(group);
-        }
+        model
     }
 }
 

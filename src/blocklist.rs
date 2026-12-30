@@ -157,6 +157,13 @@ pub enum BlocklistSort {
     #[default]
     Date,
     SourceTitle,
+    // V3-only keys; keep the native query and generated client unchanged.
+    #[serde(skip)]
+    #[ts(skip)]
+    Indexer,
+    #[serde(skip)]
+    #[ts(skip)]
+    Title,
 }
 #[derive(Clone, Copy, Default, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "lowercase")]
@@ -434,26 +441,34 @@ pub(crate) fn page_sql(
     sort: &BlocklistSort,
     direction: &BlocklistSortDirection,
 ) -> String {
+    let title;
     let column = match sort {
         BlocklistSort::Date => "occurred_at",
         BlocklistSort::SourceTitle => "source_title",
+        BlocklistSort::Indexer => {
+            "CASE WHEN b.application='native' THEN (SELECT p.name FROM rss_candidates r JOIN providers p ON p.id=r.indexer_id WHERE r.id=b.fingerprint) ELSE '' END COLLATE NOCASE"
+        }
+        BlocklistSort::Title => {
+            let sort = crate::library::sort_title_sql("title");
+            title = format!(
+                "CASE WHEN b.media_type='tv' THEN (SELECT {sort} FROM series WHERE id=b.series_id) ELSE (SELECT {sort} FROM movies m JOIN movie_metadata md ON md.id=m.metadata_id WHERE m.id=b.movie_id) END"
+            );
+            &title
+        }
     };
     let direction = match direction {
         BlocklistSortDirection::Asc => "ASC",
         BlocklistSortDirection::Desc => "DESC",
     };
     // Sort/page compact identities before loading quality, languages and episode sets.
-    let order = |column: &str| {
-        format!("ORDER BY {column} {direction},application,fingerprint,source_id DESC")
-    };
-    let (page, output) = (order(column), order("sort_key"));
+    let page = format!("ORDER BY sort_key {direction},application,fingerprint,source_id DESC");
     format!(
-        "WITH selected AS (SELECT application,fingerprint,source_id,{column} AS sort_key,occurred_at,protocol FROM {SOURCE} {predicate} {page} LIMIT ? OFFSET ?)
+        "WITH selected AS (SELECT application,fingerprint,source_id,{column} AS sort_key,occurred_at,protocol FROM {SOURCE} b {predicate} {page} LIMIT ? OFFSET ?)
          SELECT e.application AS application,e.fingerprint AS fingerprint,e.source_id AS source_id,e.media_type,e.series_id,e.movie_id,e.occurred_at,e.published_at,e.source_title,e.protocol,e.size,e.quality_id,e.quality_revision_json,e.languages_json,NULL,NULL,NULL,s.sort_key AS sort_key
          FROM selected s CROSS JOIN blocklist_entries e ON e.application=s.application AND e.fingerprint=s.fingerprint AND e.source_id=s.source_id
          UNION ALL SELECT s.application,s.fingerprint,s.source_id,r.media_type,r.series_id,r.movie_id,s.occurred_at,NULL,r.title,s.protocol,NULL,NULL,NULL,NULL,f.manual,f.blocklisted*(1+(f.policy_revision IS NOT NULL)),(SELECT name FROM providers WHERE id=r.indexer_id),s.sort_key
          FROM selected s CROSS JOIN download_failures f ON f.candidate_id=s.fingerprint CROSS JOIN rss_candidates r ON r.id=f.candidate_id WHERE s.application='native'
-         {output}"
+         {page}"
     )
 }
 /// Bytes one V3 page may hold before it is rendered.
@@ -599,8 +614,14 @@ async fn remove_bulk(
     input: std::result::Result<Json<BlocklistRemoval>, JsonRejection>,
 ) -> Result<StatusCode> {
     q.map_err(|_| bad())?;
-    remove(&db, input.map_err(|_| bad())?.0.ids).await
+    let ids = input.map_err(|_| bad())?.0.ids;
+    if ids.len() > 100 {
+        return Err(bad());
+    }
+    remove(&db, ids).await
 }
+pub(crate) const MAX_SCOPED_REMOVAL: usize = 1000;
+
 pub(crate) async fn remove_scoped(
     db: &Database,
     ids: Vec<BlocklistIdentity>,
@@ -612,7 +633,7 @@ pub(crate) async fn remove_scoped(
 }
 
 async fn remove(db: &Database, ids: Vec<BlocklistIdentity>) -> Result<StatusCode> {
-    if ids.is_empty() || ids.len() > 100 {
+    if ids.is_empty() || ids.len() > MAX_SCOPED_REMOVAL {
         return Err(bad());
     }
     let mut unique = BTreeSet::new();

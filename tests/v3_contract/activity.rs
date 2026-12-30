@@ -56,9 +56,9 @@ VALUES ('sonarr',lower(hex(zeroblob(32))),1,'episode',1,NULL,'2026-10-10 10:00:0
 ('radarr',lower(hex(zeroblob(32))),1,'movie',NULL,1,'2026-10-10 10:00:00','file_renamed',8,'movies','shared',3,'{"version":2,"real":1,"is_repack":true}','[1]');
 INSERT INTO snapshot_blocklist(application,fingerprint,source_id,facts_digest)
 SELECT application,fingerprint,source_id,fingerprint FROM snapshot_history_events;
-INSERT INTO blocklist_entries(application,fingerprint,source_id,media_type,series_id,movie_id,occurred_at,source_title,protocol)
-VALUES ('sonarr',lower(hex(zeroblob(32))),1,'tv',2,NULL,'2026-10-09 10:00:00','tv',2),
-('radarr',lower(hex(zeroblob(32))),1,'movies',NULL,1,'2026-10-09 10:00:00','movies',2);
+INSERT INTO blocklist_entries(application,fingerprint,source_id,media_type,series_id,movie_id,occurred_at,source_title,protocol,quality_id,quality_revision_json,languages_json)
+SELECT application,fingerprint,source_id,source_title,CASE WHEN application='sonarr' THEN 2 END,movie_id,
+       '2026-10-09 10:00:00',source_title,2,quality_id,quality_revision_json,languages_json FROM snapshot_history_events;
 INSERT INTO blocklist_episodes VALUES('sonarr',lower(hex(zeroblob(32))),1,2,1);
 "#).await?;
     conn.execute("INSERT INTO providers(id,implementation,name,enabled,priority,revision,settings_version,endpoint)
@@ -276,6 +276,30 @@ async fn check(tv: bool) -> Result<(), Error> {
     assert_eq!(block["totalRecords"], 1);
     let b = &block["records"][0];
     assert_eq!(b["sourceTitle"], media);
+    let (parent, filter, sort) = if tv {
+        (
+            "series",
+            "seriesIds=1&seriesIds=2&seriesIds=2",
+            "series.sortTitle",
+        )
+    } else {
+        ("movie", "movieIds=2&movieIds=1", "movieMetadata.sortTitle")
+    };
+    assert_eq!(b[parent]["id"], if tv { 2 } else { 1 });
+    assert_eq!(b["quality"]["quality"]["id"], 3);
+    assert_eq!(b["quality"]["revision"]["isRepack"], true);
+    assert_eq!(b["languages"][0]["id"], 1);
+    assert_eq!(b["customFormats"], json!([]));
+    assert_eq!(b["indexer"], "");
+    assert_eq!(b["message"], "");
+    for key in [sort, "indexer"] {
+        let page = read(&format!(
+            "blocklist?{filter}&protocols=usenet&protocols=torrent&sortKey={key}"
+        ))
+        .await;
+        assert_eq!(page["sortKey"], key);
+        assert_eq!(page["records"][0], *b);
+    }
     assert!(b.get(foreign).is_none());
     if tv {
         assert_eq!(b["episodeIds"], json!([1]));
@@ -498,6 +522,30 @@ async fn check(tv: bool) -> Result<(), Error> {
         foreign_block
     );
     assert_eq!(read("history").await["totalRecords"], 1);
+    if !tv {
+        c.execute_batch(
+            "WITH RECURSIVE ids(n) AS (VALUES(2) UNION ALL SELECT n+1 FROM ids WHERE n<102)
+             INSERT INTO snapshot_blocklist(application,fingerprint,source_id,facts_digest)
+             SELECT 'radarr',lower(hex(zeroblob(32))),n,lower(hex(zeroblob(32))) FROM ids;
+             INSERT INTO blocklist_entries(application,fingerprint,source_id,media_type,movie_id,occurred_at,source_title,protocol)
+             SELECT application,fingerprint,source_id,'movies',CASE WHEN source_id=2 THEN 2 ELSE 1 END,'2026-10-09 10:00:00','movie',2
+             FROM snapshot_blocklist WHERE application='radarr' AND source_id>1;",
+        ).await?;
+        let first =
+            read("blocklist?pageSize=1&sortKey=movieMetadata.sortTitle&sortDirection=descending")
+                .await;
+        assert_eq!(first["records"][0]["movie"]["title"], "Sequel");
+        let page = read("blocklist?pageSize=101").await;
+        let ids = page["records"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["id"].as_i64().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(ids.len(), 101);
+        assert_eq!(bulk(ids).send().await?.status(), 200);
+        assert_eq!(read("blocklist").await["totalRecords"], 0);
+    }
     Ok(())
 }
 

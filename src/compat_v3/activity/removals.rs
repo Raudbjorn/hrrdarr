@@ -32,7 +32,10 @@ pub(super) async fn bulk(
 }
 
 async fn remove(app: &Application, requested: Vec<i32>) -> Result<StatusCode> {
-    if requested.is_empty() || requested.len() > 100 || requested.iter().any(|id| *id <= 0) {
+    if requested.is_empty()
+        || requested.len() > blocklist::MAX_SCOPED_REMOVAL
+        || requested.iter().any(|id| *id <= 0)
+    {
         return Err(bad());
     }
     let c = app.db.connect().await?;

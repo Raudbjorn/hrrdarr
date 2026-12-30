@@ -74,7 +74,8 @@ pub(super) fn routes(domain: MediaDomain) -> Vec<(&'static str, MethodRouter<App
         (WRITES[0].1, axum::routing::delete(removals::one)),
         (
             WRITES[1].1,
-            axum::routing::delete(removals::bulk).layer(axum::extract::DefaultBodyLimit::max(4096)),
+            axum::routing::delete(removals::bulk)
+                .layer(axum::extract::DefaultBodyLimit::max(16 * 1024)),
         ),
     ];
     if domain == MediaDomain::Tv {
@@ -121,8 +122,24 @@ type Filters =
 struct Args(BTreeMap<String, String>);
 impl Args {
     fn new(query: Filters) -> Result<Self> {
-        let mut args = BTreeMap::new();
+        Self::with_lists(query, &[])
+    }
+    fn with_lists(query: Filters, lists: &[&str]) -> Result<Self> {
+        let mut args = BTreeMap::<String, String>::new();
         for (k, v) in query.map_err(Failure::query)?.0 {
+            if lists.contains(&k.as_str())
+                && let Some(previous) = args.get_mut(&k)
+            {
+                if previous.split(',').any(|part| part == v) {
+                    continue;
+                }
+                if previous.len() + 1 + v.len() > 1800 {
+                    return Err(bad());
+                }
+                previous.push(',');
+                previous.push_str(&v);
+                continue;
+            }
             if args.len() >= 20 || k.len() > 64 || v.len() > 1800 || args.insert(k, v).is_some() {
                 return Err(bad());
             }
@@ -738,9 +755,17 @@ async fn events(State(app): State<Application>, path: MatchedPath, query: Filter
         .await
 }
 async fn blocked(State(app): State<Application>, path: MatchedPath, query: Filters) -> Result {
-    let mut args = Args::new(query)?;
+    let (ids_key, title_key) = if app.is_tv() {
+        ("seriesIds", "series.sortTitle")
+    } else {
+        ("movieIds", "movieMetadata.sortTitle")
+    };
+    let mut args = Args::with_lists(query, &[ids_key, "protocols"])?;
     let mut page = Page::new(&mut args, route(&path).ends_with("/movie"), "date")?;
-    page.sort_or(&["date", "sourceTitle"], "date");
+    page.sort_or(
+        &["date", "sourceTitle", "indexer", "title", title_key],
+        "date",
+    );
     let mut q = BlocklistQuery {
         media_type: Some(app.domain),
         series_ids: None,
@@ -748,7 +773,9 @@ async fn blocked(State(app): State<Application>, path: MatchedPath, query: Filte
         protocols: None,
         sort: match page.sort.as_str() {
             "date" => BlocklistSort::Date,
-            _ => BlocklistSort::SourceTitle,
+            "indexer" => BlocklistSort::Indexer,
+            "sourceTitle" => BlocklistSort::SourceTitle,
+            _ => BlocklistSort::Title,
         },
         sort_direction: if page.asc {
             BlocklistSortDirection::Asc
@@ -776,8 +803,10 @@ async fn blocked(State(app): State<Application>, path: MatchedPath, query: Filte
         .map_err(Failure::native)?;
     let (total, found) = (data.total, data.items);
     let mut items = vec![];
-    for entry in found {
-        let mut row = json!({"date":entry.occurred_at,"sourceTitle":entry.source_title,"protocol":entry.protocol.unwrap_or(blocklist::BlocklistProtocol::Unknown)});
+    let facts = history_facts::Facts::blocklist(&app, &found).await?;
+    for (index, entry) in found.into_iter().enumerate() {
+        let mut row = json!({"date":entry.occurred_at,"sourceTitle":entry.source_title,"protocol":entry.protocol.unwrap_or(blocklist::BlocklistProtocol::Unknown),"indexer":"","message":""});
+        facts.fill_blocklist(&app, index, &entry, &mut row);
         match entry.target {
             BlocklistTarget::Tv {
                 series_id,
@@ -808,8 +837,17 @@ async fn blocked(State(app): State<Application>, path: MatchedPath, query: Filte
         }
         items.push((ids::digest(&entry.id)?, row));
     }
-    page.render(&app, Resource::Blocklist, total, items, Embeds::default())
-        .await
+    page.render(
+        &app,
+        Resource::Blocklist,
+        total,
+        items,
+        Embeds {
+            parent: true,
+            episode: false,
+        },
+    )
+    .await
 }
 
 // Resolve only observed, hash-claimed receipts on the same client revision.
