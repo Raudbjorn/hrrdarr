@@ -1285,7 +1285,7 @@ async fn movie_discovery_scopes_snapshots_and_commits_only_current_batches() -> 
     // Reject unsupported actions before any write, including when the movie is otherwise valid.
     for (field, value) in [
         ("tvdbId", json!(4)),
-        ("addOptions", json!({"searchForMovie":true})),
+        ("addOptions", json!({"searchForMovie":"yes"})),
         ("qualityProfileId", json!(0)),
     ] {
         let mut invalid = input.clone();
@@ -1321,11 +1321,86 @@ async fn movie_discovery_scopes_snapshots_and_commits_only_current_batches() -> 
          SELECT '00000000-0000-0000-0000-000000000001','tmdb:'||n,n,n,'Other',2020,1 FROM ids;",
     )
     .await?;
-    assert_eq!(request(addr, "GET", wire, "").await.0, 413);
+    // #726: the array includes catalog facts and can be posted back with a root
+    // instead of a path. Artwork points to the cache, never the private source.
+    c.execute_batch(
+        "INSERT INTO movie_metadata(tmdb_id,title,year,runtime,status,genres_json,overview,studio,in_cinemas)
+         VALUES(10,'Other',2020,111,'in_cinemas','[\"Drama\"]','Plot','Studio','2020-01-01 00:00:00');
+         UPDATE movie_metadata SET ratings_json='[{\"source\":\"imdb\",\"value\":7.9,\"votes\":2000,\"type\":\"user\"}]' WHERE tmdb_id=10;
+         INSERT INTO artwork_sources(domain,owner_id,cover_type,remote_url,observed_at)
+         VALUES('movie',10,'poster','https://private.invalid/art',1);
+         INSERT INTO movie_collections(tmdb_id,title) VALUES(88,'Saga');
+         INSERT INTO movie_collection_members(collection_id,metadata_id)
+         SELECT c.id,m.id FROM movie_collections c,movie_metadata m WHERE c.tmdb_id=88 AND m.tmdb_id=10;",
+    )
+    .await?;
+    let (status, movies) = request(addr, "GET", wire, "").await;
+    assert_eq!(status, 200);
+    let movies = movies.as_array().unwrap();
+    assert_eq!(movies.len(), 1004);
+    let movie = movies.iter().find(|m| m["tmdbId"] == 10).unwrap();
+    assert_eq!(movie["overview"], "Plot");
+    assert_eq!(movie["genres"], json!(["Drama"]));
+    assert_eq!(movie["runtime"], 111);
+    assert_eq!(movie["status"], "inCinemas");
+    assert_eq!(movie["studio"], "Studio");
+    assert_eq!(movie["ratings"]["imdb"]["votes"], 2000);
+    assert_eq!(movie["popularity"], 0.0);
+    assert_eq!(movie["inCinemas"], "2020-01-01T00:00:00Z");
+    assert_eq!(movie["collection"]["tmdbId"], 88);
+    assert_eq!(movie["remotePoster"], "/api/v1/artwork/movie/10/poster");
+    assert_eq!(movie["images"][0]["url"], movie["remotePoster"]);
+    assert!(!movie.to_string().contains("private.invalid"));
     let (status, last) = request(addr, "GET", &format!("{feed}?limit=1&offset=1000"), "").await;
     assert_eq!(status, 200);
     assert_eq!(last["total"], 1001);
     assert_eq!(last["items"][0]["tmdb_id"], 1010);
+    let mut batch = movies
+        .iter()
+        .filter(|m| m["title"] == "Other")
+        .take(26)
+        .cloned()
+        .collect::<Vec<_>>();
+    for item in &mut batch {
+        item["qualityProfileId"] = json!(2);
+        item["rootFolderPath"] = json!("/films");
+        item["addOptions"] = json!({"monitor":"movieOnly","searchForMovie":false});
+    }
+    // A full movie body can also contain read-only file and grab state.
+    batch[0]["grabbed"] = json!(true);
+    batch[0]["movieFile"] = json!({"id": 99});
+    batch[0]["monitored"] = json!(true);
+    batch[0]["minimumAvailability"] = json!("released");
+    batch[0]["addOptions"]["monitor"] = json!("movieAndCollection");
+    batch[0]["addOptions"]["searchForMovie"] = json!(true);
+    let (status, saved) = request(addr, "POST", wire, &json!(batch).to_string()).await;
+    assert_eq!(status, 200, "{saved}");
+    assert_eq!(saved.as_array().unwrap().len(), 26);
+    assert_eq!(saved[0]["path"], "/films/Other (2020)");
+    assert_eq!(saved[0]["hasFile"], false);
+    assert_eq!(saved[25]["tmdbId"], 35);
+    assert_eq!(saved[25]["path"], "/films/Other (2020) [tmdb-35]");
+    assert_eq!(
+        c.query("SELECT monitored FROM movie_collection_settings", ())
+            .await?
+            .next()
+            .await?
+            .unwrap()
+            .get::<i64>(0)?,
+        1
+    );
+    assert_eq!(
+        c.query(
+            "SELECT sum(search_on_add) FROM movie_discovery_additions",
+            ()
+        )
+        .await?
+        .next()
+        .await?
+        .unwrap()
+        .get::<i64>(0)?,
+        1
+    );
     server.abort();
     Ok(())
 }

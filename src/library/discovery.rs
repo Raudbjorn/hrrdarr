@@ -6,7 +6,6 @@
 use super::*;
 use crate::naming::render::ItemNamingFacts;
 use crate::{
-    api::ApiPage,
     commands::discovery_refresh::{self, DiscoveryRefreshCommand},
     import_lists::{exclusions, model::ExclusionInput},
 };
@@ -14,8 +13,6 @@ use crate::{
 const MAX_BATCH: usize = 25;
 const DEFAULT_LIMIT: u16 = 25;
 const MAX_LIMIT: u16 = 100;
-/// Unpaged compatibility reads refuse to truncate beyond this many candidates.
-const MAX_UNPAGED: u16 = 1000;
 #[derive(Serialize, ts_rs::TS)]
 pub struct DiscoveryMovie {
     pub tmdb_id: i64,
@@ -190,9 +187,9 @@ async fn query(
     q: DiscoveryQuery,
     sources: Sources,
     ids: Option<&[i64]>,
-    limit: u16,
+    limit: Option<u16>,
     known: bool,
-) -> Result<ApiPage<DiscoveryMovie>> {
+) -> Result<(Vec<DiscoveryMovie>, i64)> {
     if let Some(term) = q.q.as_deref() {
         title(Some(term))?;
     }
@@ -226,7 +223,7 @@ async fn query(
                 flag(sources.recommended),
                 flag(known),
                 q.q,
-                i64::from(limit),
+                limit.map_or(-1, i64::from),
                 i64::from(offset)
             ],
         )
@@ -280,14 +277,7 @@ async fn query(
             excluded: row.get::<i64>(11)? != 0,
         });
     }
-    let page = ApiPage {
-        items,
-        total,
-        offset,
-        limit,
-    };
-    budget(&page)?;
-    Ok(page)
+    Ok((items, total))
 }
 /// The committed feed revision; 0 before the first refresh.
 async fn revision(c: &Connection) -> Result<i64> {
@@ -371,12 +361,13 @@ pub(super) async fn page(
         if q.revision.is_some_and(|revision| revision != feed.revision) {
             return Err(feed_changed());
         }
-        let page = query(&tx, q, sources, None, limit, false).await?;
+        let offset = q.offset.unwrap_or(0);
+        let (items, total) = query(&tx, q, sources, None, Some(limit), false).await?;
         Ok(DiscoveryPage {
-            items: page.items,
-            total: page.total,
-            limit: page.limit,
-            offset: page.offset,
+            items,
+            total,
+            limit,
+            offset,
             feed,
         })
     }
@@ -388,46 +379,38 @@ pub(super) async fn page(
 }
 /// Every candidate of the requested sources, including library and excluded titles (marked), for
 /// unpaged compatibility feeds.
-pub(crate) async fn all(db: &Database, sources: Sources) -> Result<Vec<DiscoveryMovie>> {
-    let page = query(
-        &*db.connect().await?,
-        DiscoveryQuery::default(),
-        sources,
-        None,
-        MAX_UNPAGED,
-        true,
+pub(crate) async fn all(c: &Connection, sources: Sources) -> Result<Vec<DiscoveryMovie>> {
+    Ok(
+        query(c, DiscoveryQuery::default(), sources, None, None, true)
+            .await?
+            .0,
     )
-    .await?;
-    if page.total > i64::from(page.limit) {
-        return Err(Error(
-            StatusCode::PAYLOAD_TOO_LARGE,
-            "discovery_page_required",
-            "Use the paged discovery route",
-        ));
-    }
-    Ok(page.items)
 }
-async fn candidates(c: &Connection, ids: &[i64]) -> Result<BTreeMap<i64, DiscoveryMovie>> {
+async fn candidates(
+    c: &Connection,
+    ids: &[i64],
+    wire: bool,
+) -> Result<BTreeMap<i64, DiscoveryMovie>> {
     if ids.is_empty()
-        || ids.len() > MAX_BATCH
+        || (!wire && ids.len() > MAX_BATCH)
         || ids.iter().any(|id| *id <= 0)
         || ids.iter().collect::<BTreeSet<_>>().len() != ids.len()
     {
-        return Err(bad("Choose 1 to 25 distinct movies"));
+        return Err(bad("Choose distinct movies within the batch limit"));
     }
-    let page = query(
+    let (items, _) = query(
         c,
         DiscoveryQuery::default(),
         Sources::ALL,
         Some(ids),
-        MAX_BATCH as u16,
+        None,
         false,
     )
     .await?;
-    if page.items.len() != ids.len() {
+    if items.len() != ids.len() {
         return Err(changed());
     }
-    Ok(page.items.into_iter().map(|m| (m.tmdb_id, m)).collect())
+    Ok(items.into_iter().map(|m| (m.tmdb_id, m)).collect())
 }
 fn changed() -> Error {
     Error(
@@ -436,7 +419,17 @@ fn changed() -> Error {
         "Movie selection changed. Refresh discovery and review your choices.",
     )
 }
-pub(crate) async fn add_wire(db: &Database, requests: Vec<Create>) -> Result<Vec<LibraryItem>> {
+pub(crate) struct WireAdd {
+    pub request: Create,
+    pub under_root: bool,
+    pub search: bool,
+    pub collection: bool,
+}
+
+pub(crate) async fn add_wire(db: &Database, requests: Vec<WireAdd>) -> Result<Vec<LibraryItem>> {
+    if requests.is_empty() {
+        return Ok(Vec::new());
+    }
     let c = db.connect().await?;
     let tx = c
         .transaction_with_behavior(libsql::TransactionBehavior::Immediate)
@@ -444,12 +437,31 @@ pub(crate) async fn add_wire(db: &Database, requests: Vec<Create>) -> Result<Vec
     let result = async {
         let ids = requests
             .iter()
-            .map(|r| r.tmdb_id.ok_or_else(changed))
+            .map(|r| r.request.tmdb_id.ok_or_else(changed))
             .collect::<Result<Vec<_>>>()?;
-        let rows = candidates(&tx, &ids).await?;
-        let added = insert(&tx, &rows, requests, i64::from(i32::MAX), None).await?;
-        let movies = added.iter().map(|item| item.id).collect::<Vec<_>>();
-        record(&tx, &movies, false, revision(&tx).await?).await?;
+        let rows = candidates(&tx, &ids, true).await?;
+        let current = revision(&tx).await?;
+        let mut added = Vec::with_capacity(requests.len());
+        for (mut add, id) in requests.into_iter().zip(ids) {
+            let movie = &rows[&id];
+            if add.under_root {
+                let root = tx.query(
+                    "SELECT path FROM root_folders WHERE media_type='movies' AND rtrim(path,'/')=rtrim(?,'/')",
+                    [add.request.path.trim()],
+                ).await?.next().await?.ok_or_else(|| bad("Unknown movie root folder"))?.get::<String>(0)?;
+                let (title, facts) = match &movie.catalog {
+                    Some((title, facts)) => (title, facts.clone()),
+                    None => (&movie.title, naming_facts(id, movie.year, movie.imdb_id.clone())),
+                };
+                add.request.path = title_path(&tx, Domain::Movies, &root, title, facts).await?;
+            }
+            let item = insert_one(&tx, movie, add.request, i64::from(i32::MAX)).await?;
+            if add.collection {
+                monitor_collection(&tx, &item).await?;
+            }
+            record(&tx, &[item.id], add.search && item.monitored, current).await?;
+            added.push(item);
+        }
         Ok(added)
     }
     .await;
@@ -464,13 +476,56 @@ pub(crate) async fn add_wire(db: &Database, requests: Vec<Create>) -> Result<Vec
         }
     }
 }
+// Only a stored association can authorize enabling a collection, not a client echo.
+async fn monitor_collection(c: &Connection, item: &LibraryItem) -> Result<()> {
+    let metadata = item.metadata_id.ok_or_else(conflict)?;
+    let mut rows = c
+        .query(
+            "SELECT c.tmdb_id,c.title,s.settings_revision FROM movie_collection_members m
+         JOIN movie_collections c ON c.id=m.collection_id
+         LEFT JOIN movie_collection_settings s ON s.collection_id=c.id
+         WHERE m.metadata_id=? AND c.tmdb_id IS NOT NULL",
+            [metadata],
+        )
+        .await?;
+    let Some(row) = rows.next().await? else {
+        return Ok(());
+    };
+    let summary = crate::metadata::CollectionSummary {
+        tmdb_id: row.get(0)?,
+        title: row.get(1)?,
+    };
+    let revision = row.get(2)?;
+    drop(row);
+    if rows.next().await?.is_some() {
+        return Err(conflict());
+    }
+    drop(rows);
+    crate::collections::repository::adopt(
+        c,
+        item.id,
+        metadata,
+        crate::metadata::CollectionAssociation::Present(summary),
+        Some(revision),
+    )
+    .await
+    .map_err(|e| match e {
+        refresh::Error::Storage => Error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "database_error",
+            "Could not monitor collection",
+        ),
+        _ => conflict(),
+    })?;
+    Ok(())
+}
 /// Catalog titles and naming facts by TMDb ID.
 type Named = BTreeMap<i64, (String, ItemNamingFacts)>;
 /// Looks up the movies of a selection that only a list knows. A folder is never named after the
 /// text of a list, which can lack the year or hold a stand-in title. Runs before the write.
 async fn look_up(ctx: &MetadataContext, movies: &[DiscoverySelection]) -> LookupHttp<Named> {
     let ids: Vec<_> = movies.iter().map(|movie| movie.tmdb_id).collect();
-    let rows = async { candidates(&*ctx.db.connect().await?, &ids).await }
+    let rows = async { candidates(&*ctx.db.connect().await?, &ids, false).await }
         .await
         .map_err(IntoResponse::into_response)?;
     let unknown: Vec<_> = rows
@@ -514,41 +569,46 @@ async fn insert(
     c: &Connection,
     rows: &BTreeMap<i64, DiscoveryMovie>,
     requests: Vec<Create>,
-    max_id: i64,
-    found: Option<&Named>,
+    found: &Named,
 ) -> Result<Vec<LibraryItem>> {
     let mut added = Vec::new();
     for mut request in requests {
         let movie = rows
             .get(&request.tmdb_id.ok_or_else(changed)?)
             .ok_or_else(changed)?;
-        if request.title.as_ref() != Some(&movie.title)
-            || request.year != movie.year
-            || request
-                .imdb_id
-                .as_ref()
-                .is_some_and(|id| Some(id) != movie.imdb_id.as_ref())
-        {
-            return Err(changed());
-        }
-        request.imdb_id = movie.imdb_id.clone();
-        if let Some(found) = found {
-            let (title, facts) = movie
-                .catalog
-                .as_ref()
-                .or_else(|| found.get(&movie.tmdb_id))
-                .ok_or_else(changed)?;
-            let root = &request.path;
-            request.path = title_path(c, Domain::Movies, root, title, facts.clone()).await?;
-        }
-        let path = validate_create(Domain::Movies, &request)?;
-        let item = create_record(c, Domain::Movies, &mut request, &path).await?;
-        if item.id > max_id || item.tag_ids.iter().any(|id| *id > max_id) {
-            return Err(conflict());
-        }
-        added.push(item);
+        let (title, facts) = movie
+            .catalog
+            .as_ref()
+            .or_else(|| found.get(&movie.tmdb_id))
+            .ok_or_else(changed)?;
+        request.path = title_path(c, Domain::Movies, &request.path, title, facts.clone()).await?;
+        added.push(insert_one(c, movie, request, i64::MAX).await?);
     }
     Ok(added)
+}
+
+async fn insert_one(
+    c: &Connection,
+    movie: &DiscoveryMovie,
+    mut request: Create,
+    max_id: i64,
+) -> Result<LibraryItem> {
+    if request.title.as_ref() != Some(&movie.title)
+        || request.year != movie.year
+        || request
+            .imdb_id
+            .as_ref()
+            .is_some_and(|id| Some(id) != movie.imdb_id.as_ref())
+    {
+        return Err(changed());
+    }
+    request.imdb_id = movie.imdb_id.clone();
+    let path = validate_create(Domain::Movies, &request)?;
+    let item = create_record(c, Domain::Movies, &mut request, &path).await?;
+    if item.id > max_id || item.tag_ids.iter().any(|id| *id > max_id) {
+        return Err(conflict());
+    }
+    Ok(item)
 }
 /// Records discovery provenance for movies added in this transaction and, when requested, one
 /// durable search intent each. The collection search admission turns intents into background
@@ -653,7 +713,7 @@ async fn apply(c: &Connection, batch: DiscoveryBatch, found: &Named) -> Result<D
         return Err(feed_changed());
     }
     let ids = selected.iter().map(|m| m.tmdb_id).collect::<Vec<_>>();
-    let rows = candidates(c, &ids).await?;
+    let rows = candidates(c, &ids, false).await?;
     for item in selected {
         let row = rows.get(&item.tmdb_id).ok_or_else(changed)?;
         if row.title != item.title || row.year != item.year {
@@ -727,7 +787,7 @@ async fn apply(c: &Connection, batch: DiscoveryBatch, found: &Named) -> Result<D
                     },
                 })
                 .collect();
-            let added = insert(c, &rows, requests, i64::MAX, Some(found))
+            let added = insert(c, &rows, requests, found)
                 .await?
                 .into_iter()
                 .map(|item| item.id)
