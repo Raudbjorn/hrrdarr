@@ -97,6 +97,7 @@ pub(super) async fn start_move_one(
         &root,
         folder_name,
         move_files,
+        None,
     )
     .await
     .map_err(|e| Failure::because(e.0, e.1, e.2, None))?;
@@ -187,9 +188,17 @@ pub(super) async fn start_move_bulk(
     }
     drop(c);
     let ids: Vec<i64> = owners.iter().map(|(id, _)| *id).collect();
-    moves::change_folder(app.db.clone(), app.domain, ids.clone(), &root, None, true)
-        .await
-        .map_err(|e| Failure::because(e.0, e.1, e.2, None))?;
+    moves::change_folder(
+        app.db.clone(),
+        app.domain,
+        ids.clone(),
+        &root,
+        None,
+        true,
+        None,
+    )
+    .await
+    .map_err(|e| Failure::because(e.0, e.1, e.2, None))?;
     record_move_batch(app, body, ids[0]).await
 }
 

@@ -1290,7 +1290,7 @@ fn settings(mut fields: Fields, editor: bool) -> Result<native::Patch> {
     }
     if let Some(value) = fields.remove("tags") {
         let mode = if editor {
-            fields.remove("applyTags").ok_or_else(invalid)?
+            fields.remove("applyTags").unwrap_or_else(|| json!("add"))
         } else {
             json!("replace")
         };
@@ -1625,17 +1625,20 @@ async fn change_folder(
     } else {
         (target, None)
     };
-    if !fields.is_empty() {
-        return Err(Failure::because(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "SeparateFolderEdit",
-            "Submit folder changes separately from settings edits",
-            None,
-        ));
-    }
-    native::moves::change_folder(app.db.clone(), app.domain, ids, root, name, move_files)
-        .await
-        .map_err(|e| Failure::because(e.0, e.1, e.2, None))
+    let patch = (!fields.is_empty())
+        .then(|| settings(fields, !single))
+        .transpose()?;
+    native::moves::change_folder(
+        app.db.clone(),
+        app.domain,
+        ids,
+        root,
+        name,
+        move_files,
+        patch,
+    )
+    .await
+    .map_err(|e| Failure::because(e.0, e.1, e.2, None))
 }
 
 async fn edit(
@@ -1684,7 +1687,7 @@ async fn edit(
         return Err(invalid());
     } else if !fields.is_empty() {
         let patch = settings(fields, false)?;
-        native::edit_memberships(app.db.clone(), app.domain, vec![id.into()], patch)
+        native::edit_memberships(app.db.clone(), app.domain, &[id.into()], &patch)
             .await
             .map_err(Failure::native)?;
     }
@@ -1705,7 +1708,20 @@ async fn edit_many(
         Some(v) => v.as_bool().ok_or_else(invalid)?,
     };
     let key = if app.is_tv() { "seriesIds" } else { "movieIds" };
-    let ids = id_list(fields.remove(key).ok_or_else(invalid)?)?;
+    let Some(Value::Array(values)) = fields.remove(key) else {
+        return Err(invalid());
+    };
+    // Bound the write transaction and the parameter list used for the response.
+    if values.is_empty() || values.len() > 2_000 {
+        return Err(invalid());
+    }
+    let ids = values
+        .into_iter()
+        .map(id_field)
+        .collect::<Result<Vec<_>>>()?;
+    if ids.iter().collect::<BTreeSet<_>>().len() != ids.len() {
+        return Err(invalid());
+    }
     if let Some(root) = fields.remove("rootFolderPath") {
         change_folder(&app, ids.clone(), root, false, move_files, fields).await?;
     } else {
@@ -1713,7 +1729,7 @@ async fn edit_many(
             return Err(invalid());
         }
         let patch = settings(fields, true)?;
-        native::edit_memberships(app.db.clone(), app.domain, ids.clone(), patch)
+        native::edit_memberships(app.db.clone(), app.domain, &ids, &patch)
             .await
             .map_err(Failure::native)?;
     }

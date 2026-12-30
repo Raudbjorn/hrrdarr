@@ -3159,18 +3159,21 @@ async fn v3_folder_changes_repoint_or_journal_in_both_domains() -> R {
         let mut body = api.ok("GET", &detail, None, 200).await;
         let target = format!("{new}/Renamed");
         body["path"] = json!(target);
+        let monitored = !body["monitored"].as_bool().unwrap();
+        body["monitored"] = json!(monitored);
         api.ok(
             "PUT",
             &detail,
-            Some(json!({"path":target,"monitored":!body["monitored"].as_bool().unwrap()})),
-            // The pinned clients read validation failures from a 400 array, never from a 422 (#398).
+            Some(json!({"path":target,"qualityProfileId":999999})),
             400,
         )
         .await;
+        assert_eq!(api.ok("GET", &detail, None, 200).await["path"], source);
         let result = api
             .ok("PUT", &format!("{detail}?moveFiles=false"), Some(body), 202)
             .await;
         assert_eq!(result["path"], target);
+        assert_eq!(result["monitored"], monitored);
         assert!(Path::new(&file).exists() && !Path::new(&target).exists());
         let query = format!("SELECT path FROM {files} WHERE id=1");
         assert_eq!(
@@ -3221,10 +3224,14 @@ async fn v3_folder_changes_repoint_or_journal_in_both_domains() -> R {
         api.ok(
             "PUT",
             &editor,
-            Some(json!({(key):[1],"rootFolderPath":old,"moveFiles":true})),
+            Some(json!({(key):[1],"rootFolderPath":old,"moveFiles":true,"monitored":!monitored})),
             202,
         )
         .await;
+        assert_eq!(
+            api.ok("GET", &detail, None, 200).await["monitored"],
+            !monitored
+        );
         // FollowUp yields one iteration to ordinary commands after every move.
         for _ in 0..2 {
             driver.step().await.unwrap();
