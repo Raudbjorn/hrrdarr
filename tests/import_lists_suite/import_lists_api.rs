@@ -2071,13 +2071,14 @@ async fn plex_rss_requires_scoped_guids_and_keeps_private_urls_sealed() {
     h.meta.movie(1234, "Beacon", Some(2021), Some("tt1234567"));
     for (scope, scheme) in [("tv", "tvdb"), ("movies", "tmdb")] {
         let path = format!("/private-feed-{scope}.xml");
+        let cat = if scope == "tv" { "show" } else { "movie" };
         let extra = if scope == "tv" {
-            "<item><title>Beacon</title><guid>tmdb://34</guid></item><item><title>Beacon</title><guid>tmdb://35</guid></item>"
+            "<item><title>Beacon</title><category>show</category><guid>tmdb://34</guid></item><item><title>Beacon</title><category>show</category><guid>tmdb://35</guid></item>"
         } else {
             ""
         };
         let feed = format!(
-            "<rss><channel><item><title>Beacon</title><guid>{scheme}://1234</guid></item><item><guid>{scheme}://1234</guid></item>{extra}</channel></rss>"
+            "<rss><channel><item><title>Beacon</title><category>{cat}</category><guid>{scheme}://1234</guid></item><item><category>{cat}</category><guid>{scheme}://1234</guid></item>{extra}</channel></rss>"
         );
         h.feed.set(&path, 200, "application/rss+xml", feed);
         let mut input = h.input(&format!("Plex {scope}"), "plex_rss", scope, json!({}));
@@ -2114,7 +2115,7 @@ async fn plex_rss_requires_scoped_guids_and_keeps_private_urls_sealed() {
                 200,
                 "application/rss+xml",
                 format!(
-                    "<rss><channel><item><guid>{scheme}://1234</guid></item>{bad}</channel></rss>"
+                    "<rss><channel><item><category>{cat}</category><guid>{scheme}://1234</guid></item><item><category>{cat}</category>{bad}</item></channel></rss>"
                 ),
             );
             let failed = h.sync(id).await;
@@ -2127,10 +2128,29 @@ async fn plex_rss_requires_scoped_guids_and_keeps_private_urls_sealed() {
                 &path,
                 200,
                 "application/rss+xml",
-                "<rss><channel><item><guid>tvdb://1234</guid></item></channel></rss>",
+                "<rss><channel><item><category>movie</category><guid>tvdb://1234</guid></item></channel></rss>",
             );
             assert_eq!(h.sync(id).await["status"], "failed");
         }
+        // #654: items of the other category are skipped, never fail the fetch or enter the
+        // wrong domain — even a show carrying a TMDb id. Items without a category are skipped.
+        let (other_cat, other_scheme, other_id) = if scope == "tv" {
+            ("movie", "tmdb", "99")
+        } else {
+            ("show", "tvdb", "99")
+        };
+        h.feed.set(
+            &path,
+            200,
+            "application/rss+xml",
+            format!(
+                "<rss><channel><item><title>Beacon</title><category>{cat}</category><guid>{scheme}://1234</guid></item><item><title>Other</title><category>{other_cat}</category><guid>{other_scheme}://{other_id}</guid></item><item><title>No category</title><guid>{scheme}://5678</guid></item></channel></rss>"
+            ),
+        );
+        let mixed = h.sync(id).await;
+        assert_eq!(mixed["status"], "succeeded", "{mixed}");
+        assert_eq!(mixed["added"], 0, "{mixed}");
+        assert_eq!(h.items(id, "added").await, old);
     }
     assert_eq!(h.count("SELECT count(*) FROM import_lists WHERE settings_json LIKE '%private-feed%' OR credentials IS NULL").await,0);
 }
