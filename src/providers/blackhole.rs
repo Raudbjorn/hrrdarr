@@ -803,6 +803,24 @@ impl OpenFolders {
         if exists(dir, &claim)? {
             return Err(Error::ScopeConflict);
         }
+        // Another pending handoff already reserves one of these output names; two receipts
+        // must never authorize the same download's files. Observation also refuses an
+        // ambiguous name, covering receipts published before this check or racing it.
+        let mut reserve_budget = MAX_ENTRIES;
+        let others = self.pending_receipts(
+            &mut reserve_budget,
+            Instant::now() + Duration::from_secs(10),
+        )?;
+        if others.iter().any(|other| {
+            other
+                .output_names
+                .iter()
+                .any(|name| prepared.output_names.contains(name))
+        }) {
+            return Ok(AddOutcome::AlreadyPresent {
+                hash: id.to_owned(),
+            });
+        }
         // Output already on disk under an authorized name belongs to an earlier handoff.
         // Publishing would adopt it as this submission's completed data, so ask the user.
         let output_present = if self.paths.pneumatic {
@@ -815,6 +833,7 @@ impl OpenFolders {
                 id,
                 &prepared.output_names,
                 self.paths.domain == MediaDomain::Tv,
+                &[],
             )?
             .is_some()
         };
@@ -858,6 +877,7 @@ impl OpenFolders {
                 id,
                 &record.output_names,
                 self.paths.domain == MediaDomain::Tv,
+                &[],
             )?
             .is_some()
         };
@@ -975,12 +995,14 @@ fn watch_listing(dir: &File, remaining: &mut usize) -> Result<Vec<WatchEntry>> {
 
 /// The watch entry a receipt authorizes: its token directory first, else a job folder or
 /// loose video file named after the handoff. A link or special file under an authorized
-/// name is an error; it never becomes a partial "complete" listing.
+/// name is an error; it never becomes a partial "complete" listing. Entries claimed by
+/// more than one pending receipt (`ambiguous`) authorize none of them.
 fn authorized_output<'a>(
     watch: &'a [WatchEntry],
     id: &str,
     names: &[String],
     tv: bool,
+    ambiguous: &[String],
 ) -> Result<Option<(&'a str, bool)>> {
     let mut folder: Option<&str> = None;
     let mut loose: Option<&str> = None;
@@ -992,7 +1014,7 @@ fn authorized_output<'a>(
             }
             return Err(Error::Unstable);
         }
-        if names.is_empty() {
+        if names.is_empty() || ambiguous.contains(&entry.name) {
             continue;
         }
         let cleaned = clean_file_name(&entry.name);
@@ -1019,6 +1041,46 @@ fn authorized_output<'a>(
     Ok(folder
         .map(|name| (name, true))
         .or(loose.map(|name| (name, false))))
+}
+
+/// Watch entries claimed by more than one pending receipt. Two handoffs can share a
+/// content name (for example two torrents whose `info.name` is `Season 1`); one
+/// download's files must never complete an unrelated submission.
+fn ambiguous_entries(receipts: &[Receipt], watch: &[WatchEntry], tv: bool) -> Vec<String> {
+    let mut ambiguous = Vec::new();
+    for entry in watch {
+        if entry.kind != fs::FileType::Directory && entry.kind != fs::FileType::RegularFile {
+            continue;
+        }
+        let cleaned = clean_file_name(&entry.name);
+        let stem = entry.name.rsplit_once('.').map(|(s, _)| clean_file_name(s));
+        let video_ext = entry
+            .name
+            .rsplit_once('.')
+            .is_some_and(|(_, ext)| crate::search::downloaded::scan_extension_supported(ext, tv));
+        let mut claims = 0;
+        for receipt in receipts {
+            let matches = if entry.kind == fs::FileType::Directory {
+                receipt.output_names.contains(&cleaned)
+            } else {
+                video_ext
+                    && (receipt.output_names.contains(&cleaned)
+                        || stem
+                            .as_ref()
+                            .is_some_and(|s| receipt.output_names.contains(s)))
+            };
+            if matches {
+                claims += 1;
+                if claims > 1 {
+                    break;
+                }
+            }
+        }
+        if claims > 1 {
+            ambiguous.push(entry.name.clone());
+        }
+    }
+    ambiguous
 }
 
 fn partial_artifact(name: &str) -> bool {
@@ -1120,6 +1182,39 @@ fn walk_output(
 }
 
 impl OpenFolders {
+    /// Every durable receipt of this handoff folder, in name order, bounded like a refresh.
+    fn pending_receipts(&self, remaining: &mut usize, deadline: Instant) -> Result<Vec<Receipt>> {
+        let mut receipts = Vec::new();
+        for name in entries(&self.handoff, remaining)? {
+            if Instant::now() >= deadline {
+                return Err(Error::Unstable);
+            }
+            let Some(stem) = name.strip_prefix(".hrrdarr-") else {
+                continue;
+            };
+            let id = if let Some(id) = stem.strip_suffix(".receipt") {
+                id
+            } else if let Some(id) = stem.strip_suffix(".claim") {
+                if (self.paths.pneumatic && !exists(&self.watch, &format!("{id}.strm"))?)
+                    || exists(&self.handoff, &format!(".hrrdarr-{id}.receipt"))?
+                {
+                    continue;
+                }
+                id
+            } else {
+                continue;
+            };
+            if receipts.len() >= MAX_OUTPUTS {
+                return Err(Error::Unstable);
+            }
+            match self.receipt(id) {
+                Err(Error::NotFound) if name.ends_with(".claim") => continue,
+                result => receipts.push(result?),
+            }
+        }
+        Ok(receipts)
+    }
+
     // A durable receipt authorizes completed data under its token directory (the original
     // convention) or under a name the downloader took from the handoff: a job folder named
     // after the torrent or NZB, or a loose video file. The reference lists every folder and
@@ -1128,6 +1223,7 @@ impl OpenFolders {
         &self,
         receipt: &Receipt,
         watch: &[WatchEntry],
+        ambiguous: &[String],
         remaining: &mut usize,
         now: i64,
     ) -> Result<DownloadDetails> {
@@ -1141,6 +1237,7 @@ impl OpenFolders {
             id,
             &receipt.output_names,
             self.paths.domain == MediaDomain::Tv,
+            ambiguous,
         )?;
         let mut files = Vec::new();
         let mut size = 0u64;
@@ -1271,9 +1368,13 @@ pub(super) async fn details(
         }
         let mut remaining = MAX_ENTRIES;
         let watch = watch_listing(&dirs.watch, &mut remaining)?;
+        let receipts =
+            dirs.pending_receipts(&mut remaining, Instant::now() + Duration::from_secs(10))?;
+        let ambiguous = ambiguous_entries(&receipts, &watch, dirs.paths.domain == MediaDomain::Tv);
         dirs.inspect(
             &receipt,
             &watch,
+            &ambiguous,
             &mut remaining,
             chrono::Utc::now().timestamp(),
         )
@@ -1291,42 +1392,19 @@ pub(super) async fn refresh(
         let dirs = paths.open(provider)?;
         let deadline = Instant::now() + Duration::from_secs(10);
         let mut remaining = MAX_ENTRIES;
+        let receipts = dirs.pending_receipts(&mut remaining, deadline)?;
+        let watch = watch_listing(&dirs.watch, &mut remaining)?;
+        let ambiguous = ambiguous_entries(&receipts, &watch, dirs.paths.domain == MediaDomain::Tv);
         let mut items = vec![];
-        let mut watch: Option<Vec<WatchEntry>> = None;
-        for name in entries(&dirs.handoff, &mut remaining)? {
+        for receipt in &receipts {
             if Instant::now() >= deadline {
                 return Err(Error::Unstable);
             }
-            let Some(stem) = name.strip_prefix(".hrrdarr-") else {
-                continue;
-            };
-            let id = if let Some(id) = stem.strip_suffix(".receipt") {
-                id
-            } else if let Some(id) = stem.strip_suffix(".claim") {
-                if (dirs.paths.pneumatic && !exists(&dirs.watch, &format!("{id}.strm"))?)
-                    || exists(&dirs.handoff, &format!(".hrrdarr-{id}.receipt"))?
-                {
-                    continue;
-                }
-                id
-            } else {
-                continue;
-            };
-            if items.len() >= MAX_OUTPUTS {
-                return Err(Error::Unstable);
-            }
-            let receipt = match dirs.receipt(id) {
-                Err(Error::NotFound) if name.ends_with(".claim") => continue,
-                result => result?,
-            };
-            let listing: &[WatchEntry] = match &watch {
-                Some(listing) => listing,
-                None => watch.insert(watch_listing(&dirs.watch, &mut remaining)?),
-            };
             items.push(
                 dirs.inspect(
-                    &receipt,
-                    listing,
+                    receipt,
+                    &watch,
+                    &ambiguous,
                     &mut remaining,
                     chrono::Utc::now().timestamp(),
                 )?
@@ -1505,7 +1583,7 @@ mod tests {
         let inspect = |dirs: &OpenFolders, budget: &mut usize, at: i64| {
             let receipt = dirs.receipt(&id).unwrap();
             let watch = watch_listing(&dirs.watch, budget).unwrap();
-            dirs.inspect(&receipt, &watch, budget, at).unwrap()
+            dirs.inspect(&receipt, &watch, &[], budget, at).unwrap()
         };
         let now = output.metadata().unwrap().ctime();
         let settled = now + i64::from(GRACE_SECONDS) + 1;
@@ -1615,7 +1693,9 @@ mod tests {
         let listing = watch_listing(&dirs.watch, &mut budget).unwrap();
         let now = job.metadata().unwrap().ctime();
         let at = now + i64::from(GRACE_SECONDS) + 1;
-        let ready = dirs.inspect(&receipt, &listing, &mut budget, at).unwrap();
+        let ready = dirs
+            .inspect(&receipt, &listing, &[], &mut budget, at)
+            .unwrap();
         assert!(ready.item.completed);
         assert_eq!(ready.save_path, job.to_str().unwrap());
         assert!(ready.own_folder);
@@ -1654,7 +1734,9 @@ mod tests {
         let mut budget = MAX_ENTRIES;
         let listing = watch_listing(&dirs.watch, &mut budget).unwrap();
         let at = loose.metadata().unwrap().ctime() + i64::from(GRACE_SECONDS) + 1;
-        let ready = dirs.inspect(&receipt, &listing, &mut budget, at).unwrap();
+        let ready = dirs
+            .inspect(&receipt, &listing, &[], &mut budget, at)
+            .unwrap();
         assert!(ready.item.completed);
         assert!(!ready.own_folder);
         assert_eq!(ready.save_path, root.0.join("out/movies").to_str().unwrap());
@@ -1664,6 +1746,7 @@ mod tests {
             .inspect(
                 &receipt,
                 &listing,
+                &[],
                 &mut budget,
                 at - i64::from(GRACE_SECONDS) - 1,
             )
@@ -1806,7 +1889,7 @@ mod tests {
         let now = job.metadata().unwrap().ctime();
         let at = now + i64::from(GRACE_SECONDS) + 1;
         assert!(
-            dirs.inspect(&receipt, &listing, &mut budget, at)
+            dirs.inspect(&receipt, &listing, &[], &mut budget, at)
                 .unwrap()
                 .item
                 .completed
@@ -1826,8 +1909,90 @@ mod tests {
         // Let the move land past the job folder's own settling cutoff.
         std::thread::sleep(Duration::from_millis(2200));
         std::fs::rename(&outside, job.join("Subs/old.mkv")).unwrap();
-        let changed = dirs.inspect(&receipt, &listing, &mut budget, at).unwrap();
+        let changed = dirs
+            .inspect(&receipt, &listing, &[], &mut budget, at)
+            .unwrap();
         assert!(!changed.item.completed);
+    }
+
+    /// Review of #644: two torrents can share a content name (`Season 1`). The second
+    /// handoff is refused while the first reserves the name, and even if two receipts
+    /// coexist, the shared output completes neither of them.
+    #[tokio::test]
+    async fn overlapping_output_names_reserve_and_never_double_complete() {
+        let root = Scratch(std::env::temp_dir().join(format!("hrrdarr-dup-{}", Uuid::new_v4())));
+        for parent in ["in", "out"] {
+            let path = root.0.join(parent).join("tv");
+            std::fs::create_dir_all(&path).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let settings: ProviderSettings = serde_json::from_value(serde_json::json!({
+            "implementation":"torrentblackhole","handoff_folder":root.0.join("in"),"watch_folder":root.0.join("out"),
+            "tv":{"category":"tv"},"movies":null,"save_magnet_files":false
+        }))
+        .unwrap();
+        let provider = Uuid::new_v4();
+        let client = super::super::http::HttpClient::new().unwrap();
+        let operation = client.operation(provider).unwrap();
+        let metainfo = b"d4:infod6:lengthi1e4:name8:Season 112:piece lengthi16384e6:pieces20:01234567890123456789ee";
+        let prepare = |title: &str| {
+            prepare_source(
+                provider,
+                &operation,
+                &settings,
+                MediaTarget::Episode(1),
+                ReleaseSource::Torrent {
+                    source: AddSource::Torrent {
+                        filename: "ignored.torrent".into(),
+                        bytes: metainfo.to_vec(),
+                    },
+                    options: Default::default(),
+                    title: title.into(),
+                },
+            )
+        };
+        let first = prepare("Show.A.S01E01.1080p.WEB-DL").await.unwrap();
+        let id = token(&first.identity).unwrap().to_owned();
+        assert_eq!(
+            submit(provider, &settings, first).await.unwrap(),
+            AddOutcome::Observed { hash: id.clone() }
+        );
+        // The second release reserves the same content name; its handoff is refused.
+        let second = prepare("Show.B.S01E01.1080p.WEB-DL").await.unwrap();
+        assert!(matches!(
+            submit(provider, &settings, second).await.unwrap(),
+            AddOutcome::AlreadyPresent { .. }
+        ));
+        assert_eq!(std::fs::read_dir(root.0.join("in/tv")).unwrap().count(), 2);
+        // Even with two coexisting receipts (a race or an older publication), the shared
+        // output authorizes neither of them.
+        let second = prepare("Show.B.S01E01.1080p.WEB-DL").await.unwrap();
+        let dirs = folder(&settings, MediaDomain::Tv)
+            .unwrap()
+            .open(provider)
+            .unwrap();
+        let ra = dirs.receipt(&id).unwrap();
+        let rb = Receipt {
+            identity: second.identity,
+            file_stem: second.file_stem,
+            output_names: second.output_names,
+        };
+        let job = root.0.join("out/tv/Season 1");
+        std::fs::create_dir(&job).unwrap();
+        std::fs::write(job.join("a.mkv"), b"aa").unwrap();
+        let mut budget = MAX_ENTRIES;
+        let listing = watch_listing(&dirs.watch, &mut budget).unwrap();
+        let ambiguous = ambiguous_entries(&[ra, rb], &listing, true);
+        assert_eq!(ambiguous, ["Season 1"]);
+        let ra = dirs.receipt(&id).unwrap();
+        let at = job.metadata().unwrap().ctime() + i64::from(GRACE_SECONDS) + 1;
+        let blocked = dirs
+            .inspect(&ra, &listing, &ambiguous, &mut budget, at)
+            .unwrap();
+        assert!(!blocked.item.completed);
+        // A single receipt still completes against the same output.
+        let alone = dirs.inspect(&ra, &listing, &[], &mut budget, at).unwrap();
+        assert!(alone.item.completed);
     }
 
     #[test]
