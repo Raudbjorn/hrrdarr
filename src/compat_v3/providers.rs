@@ -9,6 +9,14 @@ mod metadata;
 mod notification;
 pub(super) mod seed;
 mod transport_fields;
+
+pub(super) fn needs_domain_category(key: &str) -> bool {
+    matches!(
+        key,
+        "aria2" | "rqbit" | "torrentblackhole" | "usenetblackhole" | "pneumatic"
+    )
+}
+
 pub(super) use transport_fields::{
     client_path, client_priorities, default_path, descriptor, fields, freebox_version,
     indexer_defaults,
