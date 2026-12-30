@@ -142,6 +142,45 @@ fn row(value: &Value, movie: i64) -> &Value {
 }
 
 #[tokio::test]
+async fn movie_catalog_tokens_use_stored_titles_and_omit_missing_facts() -> Result {
+    let scratch = Scratch::new();
+    let db = Arc::new(Database::open_local(scratch.0.join("db")).await?);
+    let c = db.connect().await?;
+    seed(&c, 1, "Movie", "/one", Some("/one/old.mkv")).await?;
+    seed(&c, 2, "Fallback", "/two", Some("/two/old.mkv")).await?;
+    c.execute_batch(
+        r#"UPDATE movie_metadata SET original_title='Film''s', certification='PG',
+            translations_json='[{"language":"de","title":"Der Film"}]' WHERE id=1001;
+           INSERT INTO movie_collections(id,tmdb_id,title) VALUES(1,90,'The Saga');
+           INSERT INTO movie_collection_members(collection_id,metadata_id) VALUES(1,1001);"#,
+    )
+    .await?;
+    let api = Api::start(db).await;
+    api.config(true, Some("{Movie Title:DE} {Movie CleanOriginalTitle} {Movie CollectionThe} {[Movie Certification]}")).await;
+    let preview = api.preview("1,2").await;
+    assert_eq!(
+        row(&preview, 1)["new_path"],
+        "Der Film Films Saga, The [PG].mkv"
+    );
+    assert_eq!(row(&preview, 2)["new_path"], "Fallback.mkv");
+    let mut config = api.request("GET", CONFIG, None, 200).await;
+    config["movie_folder_format"] =
+        json!("{Movie CleanCollectionThe} {Movie Title:de} {Movie OriginalTitle}");
+    api.request("PUT", CONFIG, Some(config), 200).await;
+    let folder = api
+        .request(
+            "GET",
+            &format!("{CONFIG}/title-folder?title=Movie&tmdb_id=10001"),
+            None,
+            200,
+        )
+        .await;
+    assert_eq!(folder["folder"], "Saga The Der Film Film's");
+    api.stop().await;
+    Ok(())
+}
+
+#[tokio::test]
 async fn complete_multi_movie_preview_bounds_relative_paths_and_http_read_only() -> Result {
     let scratch = Scratch::new();
     let db = Arc::new(Database::open_local(scratch.0.join("db")).await?);

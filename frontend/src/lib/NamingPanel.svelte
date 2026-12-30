@@ -247,6 +247,8 @@
     <p><code>{'{Series Title}'}</code>, <code>{'{Series Year}'}</code>, <code>{'{Series TitleFirstCharacter}'}</code>, <code>{'{TvdbId}'}</code>, <code>{'{ImdbId}'}</code>, <code>{'{season:00}'}</code>, <code>{'{episode:00}'}</code>, <code>{'{Episode Title}'}</code>, <code>{'{Episode CleanTitle}'}</code>, <code>{'{Air-Date}'}</code>. Anime filename formats also accept <code>{'{absolute:000}'}</code>. The zeros set how many digits a number has; <code>{'{season}'}</code> does not pad.</p>
     <h2>Movie tokens</h2>
     <p><code>{'{Movie Title}'}</code>, <code>{'{Release Year}'}</code>, <code>{'{Movie TitleFirstCharacter}'}</code>, <code>{'{TmdbId}'}</code>, <code>{'{ImdbId}'}</code>, <code>{'{Edition Tags}'}</code>.</p>
+    <p>Use <code>{'{Movie Title:DE}'}</code> for German, or replace DE with another language code. If no translation is saved, the movie title is used.</p>
+    <p><code>{'{Movie OriginalTitle}'}</code> is the original movie title, not the release name. <code>{'{Movie CleanOriginalTitle}'}</code> drops punctuation. <code>{'{Movie Collection}'}</code>, <code>{'{Movie CleanCollection}'}</code>, <code>{'{Movie CollectionThe}'}</code>, <code>{'{Movie CleanCollectionThe}'}</code> and <code>{'{Movie Certification}'}</code> also work in folders. Missing catalog details are left out.</p>
     <h2>File tokens, for filenames of both</h2>
     <p><code>{'{Quality Full}'}</code>, <code>{'{Quality Title}'}</code>, <code>{'{Quality Proper}'}</code>, <code>{'{Quality Real}'}</code>, <code>{'{Release Group}'}</code>, <code>{'{Release Hash}'}</code>, <code>{'{Original Title}'}</code>, <code>{'{Custom Formats}'}</code>, <code>{'{Custom Format:A}'}</code>.</p>
     <h2>Media tokens, for filenames of both</h2>

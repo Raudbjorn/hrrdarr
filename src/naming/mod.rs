@@ -355,14 +355,55 @@ fn example_episode_facts() -> render::EpisodeNamingFacts {
         },
     }
 }
+async fn movie_catalog(
+    c: &Connection,
+    movie: Option<i64>,
+    tmdb: Option<i64>,
+) -> libsql::Result<render::MovieCatalog> {
+    let Some(row) = c
+        .query(
+            "SELECT d.original_title,d.certification,d.translations_json,
+            (SELECT co.title FROM movie_collection_members cm
+             JOIN movie_collections co ON co.id=cm.collection_id
+             WHERE cm.metadata_id=d.id ORDER BY co.tmdb_id IS NULL,co.id LIMIT 1)
+         FROM movie_metadata d WHERE d.id=COALESCE(
+            (SELECT metadata_id FROM movies WHERE id=?1),
+            (SELECT id FROM movie_metadata WHERE tmdb_id=?2 ORDER BY id LIMIT 1))",
+            params![movie, tmdb],
+        )
+        .await?
+        .next()
+        .await?
+    else {
+        return Ok(Default::default());
+    };
+    Ok(render::MovieCatalog {
+        original: row.get(0)?,
+        certification: row.get(1)?,
+        translations: row
+            .get::<Option<String>>(2)?
+            .as_deref()
+            .and_then(crate::metadata::description::parse_translations)
+            .unwrap_or_default(),
+        collection: row.get(3)?,
+    })
+}
+
 /// A representative single movie, used only to render `/examples` previews.
 fn example_movie_facts() -> render::MovieNamingFacts {
     render::MovieNamingFacts {
+        catalog: render::MovieCatalog {
+            original: Some("Le Port errant".into()),
+            collection: Some("The Harbor Collection".into()),
+            certification: Some("PG-13".into()),
+            translations: vec![crate::metadata::TitleTranslation {
+                language: "de".into(),
+                title: "Der wandernde Hafen".into(),
+            }],
+        },
         movie_title: "The Wandering Harbor".into(),
         release_year: Some(2023),
         edition: Some("Director's Cut".into()),
-        certification: Some("PG-13".into()),
-        collection: Some("The Harbor Collection".into()),
         quality_title: "Bluray-1080p".into(),
         revision: None,
         custom_formats: vec!["Surround Sound".into(), "x265".into()],
@@ -1106,9 +1147,14 @@ async fn title_folder(
     } else {
         crate::api::MediaDomain::Movies
     };
-    let folder = plan::TitleFolders::read(&c, domain)
-        .await
-        .and_then(|folders| folders.name_with_tvmaze(&query.title, item, query.tvmaze_id));
+    let folder = match plan::TitleFolders::read(&c, domain).await {
+        Ok(folders) => {
+            folders
+                .name_with_tvmaze(&c, &query.title, item, query.tvmaze_id)
+                .await
+        }
+        Err(e) => Err(e),
+    };
     let folder = match folder {
         Ok(name) => Some(name),
         Err(e) if e.1 == "title_folder_unavailable" => None,

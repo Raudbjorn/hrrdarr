@@ -249,8 +249,12 @@ async fn query(
             None => None,
         };
         let folder = match &catalog {
-            Some((title, facts)) => folders.name(title, facts.clone()),
-            None => folders.name(&title, naming_facts(tmdb_id, year, imdb_id.clone())),
+            Some((title, facts)) => folders.name(&c, title, facts.clone()).await,
+            None => {
+                folders
+                    .name(&c, &title, naming_facts(tmdb_id, year, imdb_id.clone()))
+                    .await
+            }
         };
         let lists: Vec<_> = row
             .get::<String>(5)?

@@ -84,12 +84,13 @@ impl TemplateField {
         );
         let movie = matches!(
             token,
-            Token::MovieTitle(_)
+            Token::MovieTitle(..)
+                | Token::MovieOriginal(_)
+                | Token::MovieCollection(_)
+                | Token::MovieCertification
                 | Token::MovieInitial
                 | Token::ReleaseYear
                 | Token::EditionTags
-                | Token::MovieCertification
-                | Token::MovieCollection { .. }
                 | Token::TmdbId
                 | Token::ImdbId
         );
@@ -291,15 +292,13 @@ enum Token {
     ReleaseGroup,
     ReleaseHash,
     OriginalTitle,
-    MovieTitle(TitleForm),
+    MovieTitle(TitleForm, Option<String>),
+    MovieOriginal(TitleForm),
+    MovieCollection(TitleForm),
+    MovieCertification,
     MovieInitial,
     ReleaseYear,
     EditionTags,
-    MovieCertification,
-    MovieCollection {
-        clean: bool,
-        article_last: bool,
-    },
     Media(MediaToken),
     CustomFormats {
         singular: bool,
@@ -311,39 +310,45 @@ const NAMES: &[(&str, Token)] = &[
     ("Series Title", Token::SeriesTitle(TitleForm::PLAIN)),
     ("Series TitleFirstCharacter", Token::SeriesInitial),
     ("Series Year", Token::SeriesYear),
-    ("Movie Title", Token::MovieTitle(TitleForm::PLAIN)),
-    ("Movie TitleFirstCharacter", Token::MovieInitial),
-    ("Release Year", Token::ReleaseYear),
-    ("Edition Tags", Token::EditionTags),
-    ("Movie Certification", Token::MovieCertification),
+    ("Movie Title", Token::MovieTitle(TitleForm::PLAIN, None)),
     (
-        "Movie Collection",
-        Token::MovieCollection {
-            clean: false,
-            article_last: false,
-        },
+        "Movie OriginalTitle",
+        Token::MovieOriginal(TitleForm::PLAIN),
+    ),
+    (
+        "Movie CleanOriginalTitle",
+        Token::MovieOriginal(TitleForm {
+            clean: true,
+            ..TitleForm::PLAIN
+        }),
+    ),
+    ("Movie Collection", Token::MovieCollection(TitleForm::PLAIN)),
+    (
+        "Movie CleanCollection",
+        Token::MovieCollection(TitleForm {
+            clean: true,
+            ..TitleForm::PLAIN
+        }),
     ),
     (
         "Movie CollectionThe",
-        Token::MovieCollection {
-            clean: false,
+        Token::MovieCollection(TitleForm {
             article_last: true,
-        },
-    ),
-    (
-        "Movie CleanCollection",
-        Token::MovieCollection {
-            clean: true,
-            article_last: false,
-        },
+            ..TitleForm::PLAIN
+        }),
     ),
     (
         "Movie CleanCollectionThe",
-        Token::MovieCollection {
+        Token::MovieCollection(TitleForm {
             clean: true,
             article_last: true,
-        },
+            ..TitleForm::PLAIN
+        }),
     ),
+    ("Movie Certification", Token::MovieCertification),
+    ("Movie TitleFirstCharacter", Token::MovieInitial),
+    ("Release Year", Token::ReleaseYear),
+    ("Edition Tags", Token::EditionTags),
     ("TvdbId", Token::TvdbId),
     ("TvMazeId", Token::TvMazeId),
     ("TmdbId", Token::TmdbId),
@@ -420,13 +425,14 @@ impl Token {
             | Token::Absolute(_)
             | Token::EpisodeTitle { .. }
             | Token::AirDate => Some(MediaDomain::Tv),
-            Token::MovieTitle(_)
+            Token::MovieTitle(..)
+            | Token::MovieOriginal(_)
+            | Token::MovieCollection(_)
+            | Token::MovieCertification
             | Token::MovieInitial
             | Token::ReleaseYear
             | Token::Media(MediaToken::ThreeD)
-            | Token::EditionTags
-            | Token::MovieCertification
-            | Token::MovieCollection { .. } => Some(MediaDomain::Movies),
+            | Token::EditionTags => Some(MediaDomain::Movies),
             _ => None,
         }
     }
@@ -435,10 +441,11 @@ impl Token {
         matches!(
             self,
             Token::SeriesTitle(_)
-                | Token::MovieTitle(_)
+                | Token::MovieTitle(..)
+                | Token::MovieOriginal(_)
+                | Token::MovieCollection(_)
                 | Token::EpisodeTitle { .. }
                 | Token::EditionTags
-                | Token::MovieCollection { .. }
                 | Token::ReleaseGroup
                 | Token::OriginalTitle
         )
@@ -464,7 +471,7 @@ impl Token {
                 | Token::TmdbId
                 | Token::ImdbId
                 | Token::MovieCertification
-                | Token::MovieCollection { .. }
+                | Token::MovieCollection(_)
         )
     }
 }
@@ -612,7 +619,7 @@ fn parse_token(text: &str) -> Result<(Token, Style), TemplateError> {
             let form = |prefix| name.strip_prefix(prefix).and_then(TitleForm::read);
             let mut token = form("series")
                 .map(Token::SeriesTitle)
-                .or_else(|| form("movie").map(Token::MovieTitle))
+                .or_else(|| form("movie").map(|form| Token::MovieTitle(form, None)))
                 .or_else(|| {
                     NAMES
                         .iter()
@@ -637,6 +644,14 @@ fn parse_token(text: &str) -> Result<(Token, Style), TemplateError> {
                 }
                 // `{[MediaInfo AudioLanguages]}` brings the bracket that the list has by default.
                 filter.plain = style.prefix.ends_with('[') && name != "mediainfofull";
+            } else if let Token::MovieTitle(_, language) = &mut token
+                && let Some(code) = modifier
+                && code.starts_with(|c: char| c.is_ascii_alphabetic())
+            {
+                *language = Some(
+                    crate::metadata::description::language(code)
+                        .ok_or_else(|| TemplateError::UnknownToken(named()))?,
+                );
             } else if let Some(limit) = modifier {
                 if !token.shortens() {
                     return Err(TemplateError::UnknownToken(named()));
@@ -778,9 +793,10 @@ impl Template {
             ),
             TemplateField::SeasonFolder => (has(|t| matches!(t, Token::Season(_))), "{season:00}"),
             TemplateField::SpecialsFolder => (true, ""),
-            TemplateField::StandardMovie | TemplateField::MovieFolder => {
-                (has(|t| matches!(t, Token::MovieTitle(_))), "{Movie Title}")
-            }
+            TemplateField::StandardMovie | TemplateField::MovieFolder => (
+                has(|t| matches!(t, Token::MovieTitle(..) | Token::MovieOriginal(_))),
+                "{Movie Title}",
+            ),
         };
         (!identified).then_some(needs)
     }
@@ -825,11 +841,25 @@ impl Template {
             .any(|s| matches!(s, Segment::Token(Token::SeriesYear, _)));
         (dated && item.year.is_none()).then(|| self.clone().without_year())
     }
+    pub(super) fn uses_movie_catalog(&self) -> bool {
+        self.components.iter().flatten().any(|s| {
+            matches!(
+                s,
+                Segment::Token(
+                    Token::MovieTitle(_, Some(_))
+                        | Token::MovieOriginal(_)
+                        | Token::MovieCollection(_)
+                        | Token::MovieCertification,
+                    _
+                )
+            )
+        })
+    }
     pub(super) fn uses_movie_title(&self) -> bool {
         self.components.iter().flatten().any(|s| {
             matches!(
                 s,
-                Segment::Token(Token::MovieTitle(_) | Token::MovieInitial, _)
+                Segment::Token(Token::MovieTitle(..) | Token::MovieInitial, _)
             )
         })
     }
@@ -839,10 +869,13 @@ impl Template {
                 s,
                 Segment::Token(Token::ReleaseYear, _)
                     | Segment::Token(
-                        Token::MovieTitle(TitleForm {
-                            year: TitleYear::With,
-                            ..
-                        }),
+                        Token::MovieTitle(
+                            TitleForm {
+                                year: TitleYear::With,
+                                ..
+                            },
+                            _
+                        ),
                         _
                     )
             )
@@ -1137,14 +1170,20 @@ pub struct EpisodeNamingFacts {
     pub item: ItemNamingFacts,
     pub release: ReleaseNamingFacts,
 }
+#[derive(Debug, Clone, Default)]
+pub struct MovieCatalog {
+    pub original: Option<String>,
+    pub collection: Option<String>,
+    pub certification: Option<String>,
+    pub translations: Vec<crate::metadata::TitleTranslation>,
+}
 /// Trusted single-movie naming facts.
 #[derive(Debug, Clone)]
 pub struct MovieNamingFacts {
+    pub catalog: MovieCatalog,
     pub movie_title: String,
     pub release_year: Option<i64>,
     pub edition: Option<String>,
-    pub certification: Option<String>,
-    pub collection: Option<String>,
     pub quality_title: String,
     pub revision: Option<crate::media_files::FileRevision>,
     /// Already matched, rename-enabled names; selection is independent of profile scores.
@@ -1372,38 +1411,27 @@ fn token_value(token: &Token, facts: RenderFacts<'_>) -> String {
         }
         (Token::QualityTitle, RenderFacts::Episode(f)) => f.quality_title.clone(),
         (Token::QualityTitle, RenderFacts::Movie(f)) => f.quality_title.clone(),
-        (Token::MovieTitle(form), RenderFacts::Movie(f)) => {
-            form.write(&f.movie_title, f.release_year)
+        (Token::MovieTitle(form, language), RenderFacts::Movie(f)) => {
+            let title = language
+                .as_ref()
+                .and_then(|code| f.catalog.translations.iter().find(|t| t.language == *code))
+                .map_or(f.movie_title.as_str(), |t| t.title.as_str());
+            form.write(title, f.release_year)
+        }
+        (Token::MovieOriginal(form), RenderFacts::Movie(f)) => {
+            form.write(f.catalog.original.as_deref().unwrap_or_default(), None)
+        }
+        (Token::MovieCollection(form), RenderFacts::Movie(f)) => {
+            form.write(f.catalog.collection.as_deref().unwrap_or_default(), None)
+        }
+        (Token::MovieCertification, RenderFacts::Movie(f)) => {
+            f.catalog.certification.clone().unwrap_or_default()
         }
         (Token::MovieInitial, RenderFacts::Movie(f)) => initial(&f.movie_title),
         (Token::ReleaseYear, RenderFacts::Movie(f)) => {
             f.release_year.map(|y| y.to_string()).unwrap_or_default()
         }
         (Token::EditionTags, RenderFacts::Movie(f)) => f.edition.clone().unwrap_or_default(),
-        (Token::MovieCertification, RenderFacts::Movie(f)) => {
-            f.certification.clone().unwrap_or_default()
-        }
-        (
-            Token::MovieCollection {
-                clean,
-                article_last: move_article,
-            },
-            RenderFacts::Movie(f),
-        ) => f
-            .collection
-            .as_deref()
-            .map(|title| {
-                let mut out = if *move_article {
-                    article_last(title)
-                } else {
-                    title.to_owned()
-                };
-                if *clean {
-                    out = clean_title(&out);
-                }
-                out
-            })
-            .unwrap_or_default(),
         (Token::TvdbId, _) => id(facts.item().tvdb_id),
         (Token::TvMazeId, _) => id(facts.release().tvmaze_id),
         (Token::TmdbId, _) => id(facts.item().tmdb_id),
@@ -2032,11 +2060,14 @@ mod tests {
     }
     fn movie_facts() -> MovieNamingFacts {
         MovieNamingFacts {
+            catalog: MovieCatalog {
+                certification: Some("PG-13".into()),
+                collection: Some("The Harbor Collection".into()),
+                ..Default::default()
+            },
             movie_title: "The Wandering Harbor".into(),
             release_year: Some(2023),
             edition: Some("Director's Cut".into()),
-            certification: Some("PG-13".into()),
-            collection: Some("The Harbor Collection".into()),
             quality_title: "Bluray-1080p".into(),
             revision: None,
             custom_formats: vec![],
@@ -2581,8 +2612,8 @@ mod tests {
             );
         }
         // Standalone movie omits empty collection folder level and optional certification.
-        movie.collection = None;
-        movie.certification = None;
+        movie.catalog.collection = None;
+        movie.catalog.certification = None;
         let folder = parse(
             TemplateField::MovieFolder,
             "{Movie Collection}/{Movie Title} ({Release Year})",
@@ -2710,6 +2741,28 @@ mod tests {
             .len(),
             254
         );
+    }
+
+    #[test]
+    fn translated_movie_titles_keep_numeric_limits_and_reject_invalid_selectors() {
+        use TemplateField::*;
+        let facts = movie_facts();
+        let template = parse(MovieFolder, "{Movie Title:12} {Movie Title:pt-BR}").unwrap();
+        assert_eq!(
+            render(
+                &template,
+                RenderFacts::Movie(&facts),
+                &cfg(true, ColonPolicy::Dash)
+            )
+            .unwrap(),
+            "The Wande... The Wandering Harbor"
+        );
+        assert!(parse(StandardMovie, "{Movie Title:DE+FR}").is_err());
+        assert!(parse(StandardMovie, "{Movie Certification:DE}").is_err());
+        assert!(matches!(
+            parse(SeriesFolder, "{Movie Title:DE}"),
+            Err(TemplateError::WrongDomain(_))
+        ));
     }
 
     #[test]
