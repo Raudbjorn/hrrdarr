@@ -803,10 +803,22 @@ impl OpenFolders {
         if exists(dir, &claim)? {
             return Err(Error::ScopeConflict);
         }
-        if (self.paths.pneumatic && exists(&self.watch, &format!("{id}.strm"))?)
-            || exists(dir, &dest)?
-            || exists(&self.watch, id)?
-        {
+        // Output already on disk under an authorized name belongs to an earlier handoff.
+        // Publishing would adopt it as this submission's completed data, so ask the user.
+        let output_present = if self.paths.pneumatic {
+            exists(&self.watch, &format!("{id}.strm"))?
+        } else {
+            let mut watch_budget = MAX_ENTRIES;
+            let watch = watch_listing(&self.watch, &mut watch_budget)?;
+            authorized_output(
+                &watch,
+                id,
+                &prepared.output_names,
+                self.paths.domain == MediaDomain::Tv,
+            )?
+            .is_some()
+        };
+        if output_present || exists(dir, &dest)? {
             return Ok(AddOutcome::AlreadyPresent {
                 hash: id.to_owned(),
             });
@@ -836,7 +848,20 @@ impl OpenFolders {
             .map(|title| self.stage_pointer(id, title))
             .transpose()?;
         self.check_locations()?;
-        if exists(&self.watch, id)? {
+        let output_present = if self.paths.pneumatic {
+            exists(&self.watch, &format!("{id}.strm"))?
+        } else {
+            let mut watch_budget = MAX_ENTRIES;
+            let watch = watch_listing(&self.watch, &mut watch_budget)?;
+            authorized_output(
+                &watch,
+                id,
+                &record.output_names,
+                self.paths.domain == MediaDomain::Tv,
+            )?
+            .is_some()
+        };
+        if output_present {
             return Ok(AddOutcome::AlreadyPresent {
                 hash: id.to_owned(),
             });
@@ -948,6 +973,54 @@ fn watch_listing(dir: &File, remaining: &mut usize) -> Result<Vec<WatchEntry>> {
     Ok(listing)
 }
 
+/// The watch entry a receipt authorizes: its token directory first, else a job folder or
+/// loose video file named after the handoff. A link or special file under an authorized
+/// name is an error; it never becomes a partial "complete" listing.
+fn authorized_output<'a>(
+    watch: &'a [WatchEntry],
+    id: &str,
+    names: &[String],
+    tv: bool,
+) -> Result<Option<(&'a str, bool)>> {
+    let mut folder: Option<&str> = None;
+    let mut loose: Option<&str> = None;
+    for entry in watch {
+        // The original token-directory convention keeps its exact authority.
+        if entry.name == id {
+            if entry.kind == fs::FileType::Directory {
+                return Ok(Some((&entry.name, true)));
+            }
+            return Err(Error::Unstable);
+        }
+        if names.is_empty() {
+            continue;
+        }
+        let cleaned = clean_file_name(&entry.name);
+        let video = entry.name.rsplit_once('.').is_some_and(|(stem, ext)| {
+            crate::search::downloaded::scan_extension_supported(ext, tv)
+                && (names.contains(&cleaned) || names.contains(&clean_file_name(stem)))
+        });
+        let named = names.contains(&cleaned);
+        if !named && !video {
+            continue;
+        }
+        if entry.kind == fs::FileType::Directory {
+            if folder.is_none() && named {
+                folder = Some(&entry.name);
+            }
+        } else if entry.kind == fs::FileType::RegularFile {
+            if loose.is_none() && video {
+                loose = Some(&entry.name);
+            }
+        } else {
+            return Err(Error::Unstable);
+        }
+    }
+    Ok(folder
+        .map(|name| (name, true))
+        .or(loose.map(|name| (name, false))))
+}
+
 fn partial_artifact(name: &str) -> bool {
     name.starts_with('.')
         || [".part", ".partial", ".tmp", ".!qb"]
@@ -996,6 +1069,12 @@ fn walk_output(
             )
             .map_err(io)?
             .into();
+            // A change inside an existing subfolder only touches that folder's timestamps;
+            // an old multiply linked file moved into it must still start the wait again.
+            let sub_meta = sub.metadata().map_err(io)?;
+            if sub_meta.ctime().max(sub_meta.mtime()) > cutoff {
+                *settled = false;
+            }
             walk_output(
                 &sub,
                 &relative,
@@ -1057,46 +1136,12 @@ impl OpenFolders {
             return self.pneumatic_details(id);
         }
         let cutoff = now - i64::from(GRACE_SECONDS);
-        let mut folder: Option<&str> = None;
-        let mut loose: Option<&str> = None;
-        for entry in watch {
-            // The original token-directory convention keeps its exact authority.
-            if entry.name == id {
-                if entry.kind == fs::FileType::Directory {
-                    folder = Some(&entry.name);
-                    break;
-                }
-                return Err(Error::Unstable);
-            }
-            if receipt.output_names.is_empty() {
-                continue;
-            }
-            let cleaned = clean_file_name(&entry.name);
-            let video = entry.name.rsplit_once('.').is_some_and(|(stem, ext)| {
-                crate::search::downloaded::scan_extension_supported(
-                    ext,
-                    self.paths.domain == MediaDomain::Tv,
-                ) && (receipt.output_names.contains(&cleaned)
-                    || receipt.output_names.contains(&clean_file_name(stem)))
-            });
-            let named = receipt.output_names.contains(&cleaned);
-            if !named && !video {
-                continue;
-            }
-            if entry.kind == fs::FileType::Directory {
-                if folder.is_none() && named {
-                    folder = Some(&entry.name);
-                }
-            } else if entry.kind == fs::FileType::RegularFile {
-                if loose.is_none() && video {
-                    loose = Some(&entry.name);
-                }
-            } else {
-                // A link or special file under an authorized name blocks observation,
-                // as it always has; it never becomes a partial "complete" listing.
-                return Err(Error::Unstable);
-            }
-        }
+        let chosen = authorized_output(
+            watch,
+            id,
+            &receipt.output_names,
+            self.paths.domain == MediaDomain::Tv,
+        )?;
         let mut files = Vec::new();
         let mut size = 0u64;
         let mut settled = false;
@@ -1110,7 +1155,7 @@ impl OpenFolders {
             .file_stem
             .clone()
             .unwrap_or_else(|| format!("Blackhole {}", &id[..12]));
-        if let Some(entry) = folder {
+        if let Some((entry, true)) = chosen {
             let dir: File = fs::openat(
                 &self.watch,
                 entry,
@@ -1146,7 +1191,7 @@ impl OpenFolders {
             } else {
                 clean_file_name(entry)
             };
-        } else if let Some(entry) = loose {
+        } else if let Some((entry, false)) = chosen {
             let meta = fs::statat(&self.watch, entry, AtFlags::SYMLINK_NOFOLLOW).map_err(io)?;
             let bytes = u64::try_from(meta.st_size).map_err(io)?;
             if bytes > MAX_FILE_BYTES {
@@ -1624,6 +1669,165 @@ mod tests {
             )
             .unwrap();
         assert!(!fresh.item.completed);
+    }
+
+    /// Review of #644: output already on disk under an authorized name belongs to an earlier
+    /// handoff. Publication must ask the user instead of writing a receipt that adopts it.
+    #[tokio::test]
+    async fn preexisting_named_output_is_not_adopted_by_a_new_handoff() {
+        let root = Scratch(std::env::temp_dir().join(format!("hrrdarr-pre-{}", Uuid::new_v4())));
+        for parent in ["in", "out"] {
+            let path = root.0.join(parent).join("tv");
+            std::fs::create_dir_all(&path).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let settings: ProviderSettings = serde_json::from_value(serde_json::json!({
+            "implementation":"torrentblackhole","handoff_folder":root.0.join("in"),"watch_folder":root.0.join("out"),
+            "tv":{"category":"tv"},"movies":null,"save_magnet_files":false
+        }))
+        .unwrap();
+        let provider = Uuid::new_v4();
+        let client = super::super::http::HttpClient::new().unwrap();
+        let operation = client.operation(provider).unwrap();
+        let metainfo = b"d4:infod6:lengthi1e4:name26:Harbor.S01E01.1080p.WEB-DL12:piece lengthi16384e6:pieces20:01234567890123456789ee";
+        let source = || ReleaseSource::Torrent {
+            source: AddSource::Torrent {
+                filename: "ignored.torrent".into(),
+                bytes: metainfo.to_vec(),
+            },
+            options: Default::default(),
+            title: "Harbor.S01E01.1080p.WEB-DL".into(),
+        };
+        // A settled folder named after the torrent is already in the watch folder.
+        let job = root.0.join("out/tv/Harbor.S01E01.1080p.WEB-DL");
+        std::fs::create_dir(&job).unwrap();
+        std::fs::write(job.join("old.mkv"), b"stale").unwrap();
+        let prepared = prepare_source(
+            provider,
+            &operation,
+            &settings,
+            MediaTarget::Episode(1),
+            source(),
+        )
+        .await
+        .unwrap();
+        let id = token(&prepared.identity).unwrap().to_owned();
+        assert_eq!(
+            submit(provider, &settings, prepared).await.unwrap(),
+            AddOutcome::AlreadyPresent { hash: id.clone() }
+        );
+        // No receipt, claim or request file was written; the stale media is untouched.
+        assert_eq!(std::fs::read_dir(root.0.join("in/tv")).unwrap().count(), 0);
+        assert_eq!(std::fs::read(job.join("old.mkv")).unwrap(), b"stale");
+        assert!(
+            refresh(provider, &settings, MediaDomain::Tv)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        // The same holds for a loose video file named after a single-file torrent.
+        std::fs::remove_dir_all(&job).unwrap();
+        let single = b"d4:infod6:lengthi1e4:name10:Harbor.mkv12:piece lengthi16384e6:pieces20:01234567890123456789ee";
+        let prepared = prepare_source(
+            provider,
+            &operation,
+            &settings,
+            MediaTarget::Episode(1),
+            ReleaseSource::Torrent {
+                source: AddSource::Torrent {
+                    filename: "ignored.torrent".into(),
+                    bytes: single.to_vec(),
+                },
+                options: Default::default(),
+                title: "Harbor.S01E01.1080p.WEB-DL".into(),
+            },
+        )
+        .await
+        .unwrap();
+        let loose = root.0.join("out/tv/Harbor.mkv");
+        std::fs::write(&loose, b"stale").unwrap();
+        assert!(matches!(
+            submit(provider, &settings, prepared).await.unwrap(),
+            AddOutcome::AlreadyPresent { .. }
+        ));
+        assert_eq!(std::fs::read_dir(root.0.join("in/tv")).unwrap().count(), 0);
+        assert_eq!(std::fs::read(&loose).unwrap(), b"stale");
+    }
+
+    /// Review of #644: a change inside an existing subfolder only touches that folder's
+    /// timestamps, so the grace period must apply to every traversed directory.
+    #[tokio::test]
+    async fn a_nested_folder_change_restarts_the_wait() {
+        let root = Scratch(std::env::temp_dir().join(format!("hrrdarr-nest-{}", Uuid::new_v4())));
+        for parent in ["in", "out"] {
+            let path = root.0.join(parent).join("tv");
+            std::fs::create_dir_all(&path).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let settings: ProviderSettings = serde_json::from_value(serde_json::json!({
+            "implementation":"torrentblackhole","handoff_folder":root.0.join("in"),"watch_folder":root.0.join("out"),
+            "tv":{"category":"tv"},"movies":null,"save_magnet_files":false
+        }))
+        .unwrap();
+        let provider = Uuid::new_v4();
+        let client = super::super::http::HttpClient::new().unwrap();
+        let operation = client.operation(provider).unwrap();
+        let metainfo = b"d4:infod6:lengthi1e4:name26:Harbor.S01E01.1080p.WEB-DL12:piece lengthi16384e6:pieces20:01234567890123456789ee";
+        let prepared = prepare_source(
+            provider,
+            &operation,
+            &settings,
+            MediaTarget::Episode(1),
+            ReleaseSource::Torrent {
+                source: AddSource::Torrent {
+                    filename: "ignored.torrent".into(),
+                    bytes: metainfo.to_vec(),
+                },
+                options: Default::default(),
+                title: "Harbor.S01E01.1080p.WEB-DL".into(),
+            },
+        )
+        .await
+        .unwrap();
+        let id = token(&prepared.identity).unwrap().to_owned();
+        submit(provider, &settings, prepared).await.unwrap();
+        std::fs::remove_file(root.0.join("in/tv/Harbor.S01E01.1080p.WEB-DL.torrent")).unwrap();
+        let job = root.0.join("out/tv/Harbor.S01E01.1080p.WEB-DL");
+        std::fs::create_dir(&job).unwrap();
+        std::fs::create_dir(job.join("Subs")).unwrap();
+        std::fs::write(job.join("Harbor.mkv"), b"aa").unwrap();
+        let dirs = folder(&settings, MediaDomain::Tv)
+            .unwrap()
+            .open(provider)
+            .unwrap();
+        let receipt = dirs.receipt(&id).unwrap();
+        let mut budget = MAX_ENTRIES;
+        let listing = watch_listing(&dirs.watch, &mut budget).unwrap();
+        let now = job.metadata().unwrap().ctime();
+        let at = now + i64::from(GRACE_SECONDS) + 1;
+        assert!(
+            dirs.inspect(&receipt, &listing, &mut budget, at)
+                .unwrap()
+                .item
+                .completed
+        );
+        // An old, multiply linked file moved into the existing subfolder: the file's own
+        // mtime is old and the job folder is unchanged, but the subfolder just changed.
+        let outside = root.0.join("old.mkv");
+        std::fs::write(&outside, b"mm").unwrap();
+        std::fs::hard_link(&outside, root.0.join("link.mkv")).unwrap();
+        let old = std::time::UNIX_EPOCH + Duration::from_secs((now - 3600) as u64);
+        std::fs::File::options()
+            .write(true)
+            .open(&outside)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+        // Let the move land past the job folder's own settling cutoff.
+        std::thread::sleep(Duration::from_millis(2200));
+        std::fs::rename(&outside, job.join("Subs/old.mkv")).unwrap();
+        let changed = dirs.inspect(&receipt, &listing, &mut budget, at).unwrap();
+        assert!(!changed.item.completed);
     }
 
     #[test]
