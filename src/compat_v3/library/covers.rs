@@ -2,11 +2,13 @@
 //! supplies one. Sized variants (`poster-250.jpg`, `poster-500.jpg`, `fanart-360.jpg`, etc.) are
 //! downscaled on demand under bounded memory and concurrency without upscaling.
 use super::*;
-use crate::root_folders::{BUDGET, OBSERVERS};
+use crate::root_folders::BUDGET;
 use rustix::fs::{self, AtFlags, FileType, Mode, OFlags};
 use std::{fs::File, io::Read, path::Path as DiskPath};
 
 const MAX_IMAGE_BYTES: u64 = 8 * 1024 * 1024;
+/// Poster grids queue separately from folder probes; at most eight local reads across both mounts.
+static COVER_READERS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(8);
 const MAX_DECODE_DIMENSION: u32 = 8192;
 const MAX_DECODE_ALLOC: u64 = 64 * 1024 * 1024;
 /// Bounded concurrent image decode/resize jobs across both mounts.
@@ -278,7 +280,10 @@ async fn local(
         .get(0)?;
     crate::import::validate_path(&folder).map_err(|_| missing())?;
     drop(c);
-    let permit = OBSERVERS.try_acquire().map_err(|_| unavailable())?;
+    let permit = tokio::time::timeout(BUDGET, COVER_READERS.acquire())
+        .await
+        .map_err(|_| unavailable())?
+        .map_err(|_| unavailable())?;
     let job = tokio::task::spawn_blocking(move || {
         let _permit = permit;
         read_file(&folder, &filename, mime)

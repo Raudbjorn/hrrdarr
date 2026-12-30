@@ -51,6 +51,17 @@ async fn local_artwork_is_scoped_and_read_only() -> Result<(), Error> {
         assert_eq!(reply.headers()["content-type"], "image/gif");
         assert_eq!(reply.headers()["x-content-type-options"], "nosniff");
         assert_eq!(reply.bytes().await?.as_ref(), gif.as_slice());
+
+        // A poster grid can have more requests in flight than available file readers.
+        let mut grid = tokio::task::JoinSet::new();
+        for _ in 0..24 {
+            grid.spawn(client.get(format!("{url}/poster.gif")).send());
+        }
+        while let Some(reply) = grid.join_next().await {
+            let reply = reply??;
+            assert_eq!(reply.status(), 200);
+            assert_eq!(reply.bytes().await?.as_ref(), gif.as_slice());
+        }
         std::os::unix::fs::symlink(folder.join("poster.gif"), folder.join("fanart.gif"))?;
         std::fs::write(folder.join("banner.png"), b"incorrect format")?;
         std::fs::write(folder.join("private.gif"), gif)?;
