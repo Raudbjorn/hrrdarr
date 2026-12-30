@@ -137,9 +137,8 @@ pub(super) async fn disks(State(app): State<Application>) -> Result {
     })).collect())))
 }
 pub(super) fn root_item(root: RootFolder) -> Result<Value> {
-    let accessible = root
-        .accessible
-        .ok_or(Failure::new(StatusCode::SERVICE_UNAVAILABLE))?;
+    // V3 has no unknown state. Keep the declaration and leave unobserved data null.
+    let accessible = root.accessible.unwrap_or(false);
     let unmapped = root.unmapped_folders.map(|folders| {
         folders
             .into_iter()
