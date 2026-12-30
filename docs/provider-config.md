@@ -203,16 +203,14 @@ enabled domain. The service must own these subfolders. Keep them inaccessible
 to other writers. Kodi and the Pneumatic plugin must be able to read the same
 absolute NZB path as the service. Test checks access without writing a probe.
 
-A grab stages a validated NZB and a Kodi plugin pointer under a common
-target-specific identifier. The encoded pointer includes the release title and
+A grab stages a validated NZB under a target-specific identifier and a Kodi
+plugin pointer named `<cleaned release title>.strm`. The encoded pointer includes the release title and
 NZB location. The NZB is published first and the STRM second, with exclusive
 renames. Neither file is overwritten. A private receipt records ownership.
 Refresh lists only matching receipt-backed pairs and checks both artifacts.
-A completed pointer is available to Kodi and supplies no local media for import.
-The queue retains the completed observation and receipt. Enabled completed-download
-handling still refreshes the pair, but repeated refreshes never enqueue a media
-import. Explicit processing of a Pneumatic receipt returns HTTP 409
-(`invalid_processing_receipt`).
+Completed-download handling and manual processing import only the verified
+STRM as a video file, not the NZB or other files in the shared folder. Keep
+the NZB in place for playback. Older receipts still identify token-named pointers.
 Full TV seasons, unrecognized TV numbering and removal are unsupported.
 
 Publication across the two folders cannot be atomic. A crash between renames
