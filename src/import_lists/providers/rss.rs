@@ -321,6 +321,16 @@ fn parse_plex(media: MediaDomain, input: &str) -> Fetched {
         if index >= MAX_ITEMS {
             return Err(FetchError::ResourceLimit);
         }
+        // Both references keep only the items whose category matches the list's domain;
+        // a mixed watchlist feed must not fail the fetch or cross domains.
+        let expected = if media == MediaDomain::Tv {
+            "show"
+        } else {
+            "movie"
+        };
+        if child_text(entry, "category").as_deref() != Some(expected) {
+            continue;
+        }
         let mut guids = entry.children().filter(|n| n.has_tag_name("guid"));
         let guid = guids.next().ok_or(FetchError::InvalidResponse)?;
         if guids.next().is_some() || guid.children().any(|n| n.is_element()) {
