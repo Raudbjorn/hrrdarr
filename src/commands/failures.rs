@@ -24,7 +24,7 @@ pub struct DownloadFailurePolicy {
 macro_rules! reportable_sql {
     () => {
         "IN (SELECT implementation FROM provider_implementations WHERE kind='download_client'
-             AND (protocol='torrent' OR implementation IN ('sabnzbd','nzbget')))"
+             AND (protocol='torrent' OR implementation IN ('sabnzbd','nzbget','nzbvortex')))"
     };
 }
 pub(super) use reportable_sql;
@@ -120,7 +120,7 @@ async fn record(
     Ok(c.execute(concat!("INSERT INTO download_failures(candidate_id,failed_at,manual,policy_revision,blocklisted,replacement)
             SELECT r.id,?1,?2,p.revision,coalesce(p.blocklist,1),CASE WHEN coalesce(p.retry,1)=1 THEN 'pending' ELSE 'disabled' END
             FROM tracked_downloads r JOIN providers v ON v.id=r.client_id AND v.revision=r.tracking_revision AND v.enabled=1 AND v.implementation ",reportable_sql!(),"
-              AND (?2=1 OR v.implementation IN ('sabnzbd','nzbget'))
+              AND (?2=1 OR v.implementation IN ('sabnzbd','nzbget','nzbvortex'))
             LEFT JOIN download_failure_policies p ON p.provider_id=r.client_id AND p.media_type=r.media_type
             WHERE r.status='observed' AND r.client_id=?3 AND r.tracking_revision=?4 AND r.media_type=?5 AND r.observed_hash=?6
               AND NOT EXISTS(SELECT 1 FROM download_failures WHERE candidate_id=r.id)
@@ -1279,5 +1279,80 @@ mod tests {
         item.status = DownloadStatus::Failed;
         item.diagnostic = Some(DownloadDiagnostic::DiskFull);
         assert!(!check(&item));
+    }
+
+    /// #749: an observed NZBVortex job that needs a password is failed automatically, so
+    /// failed-download handling can blocklist it and search again, like SABnzbd/NZBGet.
+    #[tokio::test]
+    async fn nzbvortex_encrypted_failure_is_recorded_automatically() {
+        let db = libsql::Builder::new_local(":memory:")
+            .build()
+            .await
+            .unwrap();
+        let c = db.connect().unwrap();
+        c.execute_batch(
+            "CREATE TABLE provider_implementations(implementation TEXT,kind TEXT,protocol TEXT);
+             INSERT INTO provider_implementations VALUES('nzbvortex','download_client','usenet'),('sabnzbd','download_client','usenet');
+             CREATE TABLE providers(id TEXT,implementation TEXT,revision INTEGER,enabled INTEGER);
+             CREATE TABLE tracked_downloads(id TEXT,client_id TEXT,tracking_revision INTEGER,media_type TEXT,status TEXT,observed_hash TEXT,movie_id INTEGER);
+             CREATE TABLE download_failure_policies(provider_id TEXT,media_type TEXT,revision INTEGER,blocklist INTEGER,retry INTEGER);
+             CREATE TABLE download_failures(candidate_id TEXT,failed_at INTEGER,manual INTEGER,policy_revision INTEGER,blocklisted INTEGER,replacement TEXT);
+             CREATE TABLE download_processing(candidate_id TEXT);
+             CREATE TABLE downloaded_scan_commands(candidate_id TEXT);",
+        )
+        .await
+        .unwrap();
+        let item = |hash: &str| DownloadItem {
+            hash: hash.to_owned(),
+            domain: MediaDomain::Tv,
+            name: "Release".into(),
+            category: "tv".into(),
+            status: DownloadStatus::Failed,
+            diagnostic: Some(DownloadDiagnostic::Error),
+            message: Some("Encrypted download detected".into()),
+            progress: 0.0,
+            size_bytes: 1,
+            remaining_bytes: Some(1),
+            download_bytes_per_second: 0,
+            upload_bytes_per_second: 0,
+            eta_seconds: None,
+            ratio: 0.0,
+            seeding_seconds: None,
+            completed: false,
+        };
+        for (implementation, hash, recorded) in [("nzbvortex", "a", 1), ("sabnzbd", "b", 1)] {
+            let client = Uuid::new_v4();
+            c.execute(
+                "INSERT INTO providers VALUES(?1,?2,1,1)",
+                params![client.to_string(), implementation],
+            )
+            .await
+            .unwrap();
+            c.execute(
+                "INSERT INTO tracked_downloads VALUES(?1,?2,1,'tv','observed',?3,NULL)",
+                params![format!("cand-{hash}"), client.to_string(), hash],
+            )
+            .await
+            .unwrap();
+            let scope = RefreshTarget {
+                provider_id: client,
+                media_type: MediaDomain::Tv,
+            };
+            observe(&c, scope, 1, &[item(hash)], 100).await.unwrap();
+            let count: i64 = c
+                .query(
+                    "SELECT count(*) FROM download_failures WHERE candidate_id=?1 AND manual=0 AND replacement='pending' AND blocklisted=1",
+                    [format!("cand-{hash}")],
+                )
+                .await
+                .unwrap()
+                .next()
+                .await
+                .unwrap()
+                .unwrap()
+                .get(0)
+                .unwrap();
+            assert_eq!(count, recorded, "{implementation}");
+        }
     }
 }
