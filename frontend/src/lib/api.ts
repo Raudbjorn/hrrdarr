@@ -1,4 +1,4 @@
-import type { ClientControlAction, ClientControlInput, ClientControlResult, CommandStatus, ExtendedManualImportRequest, FileResource, ImportFileDate, ImportPolicy, ImportPolicyFullUpdate, SearchGrabInput, SeriesFileDeleteCommand, SeriesFileDeleteCommandInput } from './api.generated';
+import type { ClientControlAction, ClientControlInput, ClientControlResult, ExternalRemoval, PendingRemoval, CommandStatus, ExtendedManualImportRequest, FileResource, ImportFileDate, ImportPolicy, ImportPolicyFullUpdate, SearchGrabInput, SeriesFileDeleteCommand, SeriesFileDeleteCommandInput } from './api.generated';
 import type { UncertainAction, WaitingDownloads } from './api.generated';
 import type { ProviderBatchResult, ProviderBulkResult, ProviderBulkUpdate, ProviderFilter, ProviderSelection } from './api.generated';
 import type { TvSearchGroup, TvSearchGroupInput } from './api.generated';
@@ -470,7 +470,7 @@ export const listImportFolder = (media_type: MediaDomain, path: string) =>
 export type ImportMatch = {target: MediaTarget; owner: {domain: MediaDomain; id: number}; label: string};
 export async function matchImportFile(domain: MediaDomain, name: string): Promise<Result<ImportMatch>> {
   const title = name.replace(/\.[^.]+$/, '');
-  const result = await request<MovieParseResult | TvParseResult>(`/api/v1/${domain}/parse?${new URLSearchParams({title})}`, undefined, undefined, true);
+  const result = await queueFacts(domain, title);
   if (!result.ok) return result;
   const data = result.data;
   if (domain === 'movies' && 'movie' in data && data.movie) {
@@ -724,6 +724,12 @@ export const cancelRssCommand = (id:string) => validOperation(id)?request<RssCom
 export const listRssCandidates = (domain:MediaDomain,offset=0) => request<ApiPage<RssCandidate>>(`/api/v1/rss/candidates?media_type=${domain}&limit=25&offset=${offset}`,undefined,undefined,true);
 export const pendingQueue = (domain: MediaDomain, offset: number) =>
   request<ApiPage<RssCandidate>>(`/api/v1/rss/candidates?media_type=${domain}&status=pending&limit=25&offset=${offset}`, undefined, undefined, true);
+export const queueFacts = (domain: MediaDomain, title: string) =>
+  request<MovieParseResult | TvParseResult>(`/api/v1/${domain}/parse?${new URLSearchParams({title})}`, undefined, undefined, true);
+export const removePending = (domain: MediaDomain, ids: string[], blocklist: boolean) =>
+  request<number>(`/api/v1/${domain}/queue/remove-pending`, {ids, blocklist} satisfies PendingRemoval, 'POST', true);
+export const removeExternal = (input: ExternalRemoval) =>
+  request<ClientControlResult>('/api/v1/queue/remove', input, 'POST', true);
 export function grabPending(domain: MediaDomain, ids: string[]): Promise<Result<number>> {
   if (!ids.length || ids.length > 100 || new Set(ids).size !== ids.length || !ids.every(validOperation)) {
     return Promise.resolve({ok:false, error:'Choose distinct pending releases.'});

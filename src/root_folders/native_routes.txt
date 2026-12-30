@@ -149,6 +149,7 @@
 /api/v1/movies/quality-profiles/{id}
 /api/v1/movies/queue/grab/bulk
 /api/v1/movies/queue/grab/{id}
+/api/v1/movies/queue/remove-pending
 /api/v1/movies/release-profiles
 /api/v1/movies/release-profiles/schema
 /api/v1/movies/release-profiles/{id}
@@ -195,6 +196,7 @@
 /api/v1/queue
 /api/v1/queue/mark-failed
 /api/v1/queue/recover-failure
+/api/v1/queue/remove
 /api/v1/queue/{id}/control
 /api/v1/recycle-bin/cleanup-commands
 /api/v1/recycle-bin/cleanup-commands/{id}
@@ -305,6 +307,7 @@
 /api/v1/tv/quality-profiles/{id}
 /api/v1/tv/queue/grab/bulk
 /api/v1/tv/queue/grab/{id}
+/api/v1/tv/queue/remove-pending
 /api/v1/tv/release-profiles
 /api/v1/tv/release-profiles/schema
 /api/v1/tv/release-profiles/{id}

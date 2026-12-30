@@ -524,6 +524,22 @@ fn scope(settings: &ProviderSettings, domain: MediaDomain) -> Result<&DownloadSc
         _ => Err(QbitError::InvalidRequest),
     }
 }
+/// A control operates on a client category, not a library ID. Tracked callers may
+/// supply their validated media target; external jobs have only a domain.
+pub trait ControlScope {
+    fn control_domain(self) -> Result<MediaDomain>;
+}
+impl ControlScope for &MediaTarget {
+    fn control_domain(self) -> Result<MediaDomain> {
+        target_domain(self)
+    }
+}
+impl ControlScope for MediaDomain {
+    fn control_domain(self) -> Result<MediaDomain> {
+        Ok(self)
+    }
+}
+
 pub(crate) fn target_domain(target: &MediaTarget) -> Result<MediaDomain> {
     match target {
         MediaTarget::Episode(id) if *id > 0 => Ok(MediaDomain::Tv),
@@ -1929,11 +1945,11 @@ pub async fn control(
     operation: &HttpOperation<'_>,
     settings: &ProviderSettings,
     credentials: Option<&Credentials>,
-    target: &MediaTarget,
+    target: impl crate::providers::qbittorrent::ControlScope,
     expected: &str,
     action: Control,
 ) -> Result<()> {
-    let domain = target_domain(target)?;
+    let domain = target.control_domain()?;
     let configured = scope(settings, domain)?;
     let expected = hash(expected)?;
     let mut session = Session::connect(operation, settings, credentials).await?;

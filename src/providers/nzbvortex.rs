@@ -648,7 +648,7 @@ pub async fn control(
     op: &HttpOperation<'_>,
     settings: &ProviderSettings,
     credentials: Option<&Credentials>,
-    target: &MediaTarget,
+    target: impl crate::providers::qbittorrent::ControlScope,
     expected: &str,
     action: Control,
 ) -> Result<()> {
@@ -663,11 +663,11 @@ pub async fn remove(
     op: &HttpOperation<'_>,
     settings: &ProviderSettings,
     credentials: Option<&Credentials>,
-    target: &MediaTarget,
+    target: impl crate::providers::qbittorrent::ControlScope,
     remote: &str,
     delete_data: bool,
 ) -> Result<()> {
-    let domain = target_domain(target)?;
+    let domain = target.control_domain()?;
     let group = &sabnzbd::scope(settings, domain)?.category;
     let api = Api::connect(op, settings, credentials).await?;
     let rows = api.queue().await?;

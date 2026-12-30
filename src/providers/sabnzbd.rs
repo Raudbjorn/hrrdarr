@@ -1271,11 +1271,11 @@ pub async fn control(
     operation: &HttpOperation<'_>,
     settings: &ProviderSettings,
     credentials: Option<&Credentials>,
-    target: &MediaTarget,
+    target: impl crate::providers::qbittorrent::ControlScope,
     expected: &str,
     action: Control,
 ) -> Result<()> {
-    let domain = target_domain(target)?;
+    let domain = target.control_domain()?;
     let configured = scope(settings, domain)?;
     if !hex_token(expected) {
         return Err(QbitError::InvalidRequest);

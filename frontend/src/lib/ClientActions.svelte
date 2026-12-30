@@ -16,7 +16,7 @@
 
 <script lang="ts">
   import type { ClientControlInput, ClientControlResult, QueueObservation, QueueSnapshot } from './api.generated';
-  import { clientControlActions, validControlSource, type Result } from './api';
+  import { clientControlActions, removeExternal, validControlSource, type Result } from './api';
   import { targetLabel } from './target-label';
   import { confirmation } from './confirmation';
 
@@ -46,6 +46,16 @@
   let removing = $state<ClientControlAction | null>(null), blocklist = $state(false), search = $state(false);
   const removes = (action: ClientControlAction) => action === 'remove_keep' || action === 'remove_delete';
 
+  let external = $state(''), sending = $state(false);
+  async function remove(action: ClientControlAction) {
+    const {target, provider_revision, command_id} = snapshot;
+    if (disabled || sending || !command_id || !removes(action) || !window.confirm(`${effects[action]}\n\n${client} · ${item.download.name}`)) return;
+    sending = true;
+    const result = await removeExternal({target, provider_revision, command_id, action, hash:item.download.hash});
+    external = result.ok ? 'Removal requested. Refresh downloads to check the client.' : result.error + ' Check the client before trying again.';
+    sending = false;
+  }
+
   function submit(action: ClientControlAction) {
     const { target, command_id, provider_revision } = snapshot;
     const { receipt_id, association, download } = item;
@@ -68,7 +78,14 @@
 </script>
 
 {#if !owned}
-  <small>Controls require a matching library receipt.</small>
+  {#if !item.receipt_id && snapshot.command_id && item.download.domain === snapshot.target.media_type}
+    {#if item.last_control}<small role="status">{labels[item.last_control.action]}: {item.last_control.status}</small>{/if}
+    {#each actions.filter(removes) as action (action)}
+      <button type="button" disabled={disabled || sending} class:destructive={action === 'remove_delete'} onclick={() => remove(action)}>{labels[action]}</button>
+    {/each}
+    {#if external}<small role="status">{external}</small>{/if}
+    {#if !actions.length && !item.last_control}<small>No client controls available.</small>{/if}
+  {:else}<small>Refresh downloads to check ownership.</small>{/if}
 {:else if attempt === null}
   <span role="status">Sending client request…</span>
 {:else}

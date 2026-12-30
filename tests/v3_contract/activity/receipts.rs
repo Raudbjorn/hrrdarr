@@ -371,6 +371,88 @@ async fn pending_queue_cancellation_never_submits_or_removes_client_data() {
 }
 
 #[tokio::test]
+async fn native_pending_removal_is_atomic_and_blocks_only_when_requested() {
+    let _flow = FLOW_LOCK.lock().await;
+    let app = usenet_app("native-pending", UsenetFixture::Sab).await;
+    let worker = commands::start_driven_with_metadata(
+        app.db.clone(),
+        app.client.clone(),
+        app.metadata.clone(),
+    )
+    .await
+    .unwrap();
+    for media in ["tv", "movies"] {
+        let (code, v) = enqueue(&app.base, target(&app.indexer, &app.sab, media)).await;
+        assert_eq!(code, 202, "{v}");
+        for _ in 0..40 {
+            worker.step().await.unwrap();
+            if count(
+                &app.db,
+                "SELECT count(*) FROM rss_candidates WHERE status='pending'",
+            )
+            .await
+                == 1
+            {
+                break;
+            }
+        }
+        let uuid = request(
+            &app.base,
+            "GET",
+            &format!("/api/v1/rss/candidates?media_type={media}&status=pending"),
+            Value::Null,
+        )
+        .await
+        .1["items"][0]["id"]
+            .clone();
+        let native = format!("/api/v1/{media}/queue/remove-pending");
+        assert_eq!(
+            request(
+                &app.base,
+                "POST",
+                &native,
+                json!({"ids":[uuid,"00000000-0000-0000-0000-000000000000"],"blocklist":true})
+            )
+            .await
+            .0,
+            404
+        );
+        assert_eq!(
+            count(&app.db, "SELECT count(*) FROM download_failures").await,
+            if media == "tv" { 0 } else { 1 }
+        );
+        assert_eq!(
+            request(
+                &app.base,
+                "POST",
+                &native,
+                json!({"ids":[uuid],"blocklist":media=="tv"})
+            )
+            .await,
+            (200, json!(1))
+        );
+        assert_eq!(
+            count(
+                &app.db,
+                "SELECT count(*) FROM download_failures WHERE blocklisted=1"
+            )
+            .await,
+            1
+        );
+
+        let (_, list) = request(
+            &app.base,
+            "GET",
+            &format!("/api/v1/rss/candidates?media_type={media}&status=pending"),
+            Value::Null,
+        )
+        .await;
+        assert_eq!(list["total"], 0);
+    }
+    assert!(app.state.adds.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn queue_grab_skips_only_configured_delay_and_reuses_receipt() {
     use hrrdarr::{api::MediaDomain, v3};
     let _flow = FLOW_LOCK.lock().await;

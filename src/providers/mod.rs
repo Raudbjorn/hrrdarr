@@ -201,7 +201,7 @@ impl RefreshClient {
         &self,
         provider_id: &str,
         revision: i64,
-        target: &crate::db::MediaTarget,
+        target: MediaDomain,
         expected: &str,
         action: qbittorrent::Control,
     ) -> std::result::Result<(), qbittorrent::QbitError> {

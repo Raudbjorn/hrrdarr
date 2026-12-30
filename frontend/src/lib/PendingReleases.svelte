@@ -3,7 +3,8 @@
   import { onMount } from 'svelte';
   import { onReconnect } from './connection';
   import type { ApiPage, MediaDomain, RssCandidate } from './api.generated';
-  import { grabPending, pendingQueue } from './api';
+  import QueueFacts from './QueueFacts.svelte';
+  import { grabPending, pendingQueue, removePending } from './api';
 
   let { domain, term }: { domain: MediaDomain; term: string } = $props();
   const label = $derived(domain === 'tv' ? 'TV' : 'Movie');
@@ -15,7 +16,7 @@
 
   function eligible(c: RssCandidate) {
     return c.origin.kind === 'rss' && c.status === 'pending' && !c.queue_grab_requested
-      && c.target?.media_type === domain && (c.target.media_type === 'movies' || c.target.episode_ids.length === 1)
+      && c.target?.media_type === domain && (c.target.media_type === 'movies' || c.target.episode_ids.length > 0)
       && c.source.media_type === domain && !c.attempts && !c.client_attempts.length && !c.error_code
       && (!c.reasons.length || (c.reasons.length === 1 && c.reasons[0] === 'configured_delay'));
   }
@@ -31,16 +32,20 @@
     busy = false;
   }
 
-  async function grab(rows: RssCandidate[]) {
+  async function act(rows: RssCandidate[], action: 'grab' | 'remove' | 'block') {
     if (busy || !rows.length || !rows.every(eligible)) return;
     const names = rows.map(row => row.title).join('\n');
-    if (!window.confirm(`Request ${label} downloads now? This skips the configured delay. Other RSS rules still apply.\n\n${names}`)) return;
+    const question = action === 'grab' ? `Request ${label} downloads now? This skips the configured delay. Other RSS rules still apply.`
+      : action === 'block' ? 'Remove and block these releases from the same indexer?' : 'Remove these pending releases without downloading them?';
+    if (!window.confirm(`${question}\n\n${names}`)) return;
     busy = true;
     notice = error = '';
-    const result = await grabPending(domain, rows.map(row => row.id));
+    const ids = rows.map(row => row.id);
+    const result = action === 'grab' ? await grabPending(domain, ids) : await removePending(domain, ids, action === 'block');
     busy = false;
     if (result.ok) {
-      notice = `Requested ${result.data}. Check RSS receipts for submission outcomes.`;
+      notice = action === 'grab' ? `Requested ${result.data}. Check RSS receipts for submission outcomes.`
+        : `Removed ${result.data} pending releases${action === 'block' ? ' and added them to the blocklist' : ''}.`;
       await refresh(page?.offset);
     } else {
       selected = [];
@@ -68,11 +73,14 @@
           <li>
             {#if eligible(row)}
               <label><input type="checkbox" disabled={busy} value={row.id} bind:group={selected} />{row.title}</label>
-              <button disabled={busy} onclick={() => grab([row])}>Grab now</button>
+              <button disabled={busy} onclick={() => act([row], 'grab')}>Grab now</button>
+              <button disabled={busy} onclick={() => act([row], 'remove')}>Remove</button>
+              <button disabled={busy} onclick={() => act([row], 'block')}>Remove and blocklist</button>
             {:else}
               <strong>{row.title}</strong>
               {row.queue_grab_requested ? 'Grab requested' : 'Awaiting worker review'}
             {/if}
+            <QueueFacts {domain} title={row.title} />
             <small>{row.error_code ?? row.reasons.join(', ')}
               {#if row.not_before}Next check {formatSeconds(row.not_before)}{/if}
             </small>
@@ -80,7 +88,9 @@
         {/each}
       </ul>
       {#if visible.some(eligible)}
-        <button disabled={busy || !chosen.length} onclick={() => grab(chosen)}>Grab selected ({chosen.length})</button>
+        <button disabled={busy || !chosen.length} onclick={() => act(chosen, 'grab')}>Grab selected ({chosen.length})</button>
+        <button disabled={busy || !chosen.length} onclick={() => act(chosen, 'remove')}>Remove selected</button>
+        <button disabled={busy || !chosen.length} onclick={() => act(chosen, 'block')}>Remove and blocklist selected</button>
       {/if}
     {:else}<p>{page.total ? 'No matching pending releases on this page.' : 'No pending releases.'}</p>{/if}
     {#if page.offset || page.total > page.limit}

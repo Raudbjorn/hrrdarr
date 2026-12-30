@@ -343,11 +343,11 @@ pub async fn control(
     op: &HttpOperation<'_>,
     settings: &ProviderSettings,
     credentials: Option<&Credentials>,
-    target: &MediaTarget,
+    target: impl crate::providers::qbittorrent::ControlScope,
     expected: &str,
     action: Control,
 ) -> Result<()> {
-    let domain = target_domain(target)?;
+    let domain = target.control_domain()?;
     let configured = sabnzbd::scope(settings, domain)?;
     if !sabnzbd::hex_token(expected) {
         return Err(QbitError::InvalidRequest);

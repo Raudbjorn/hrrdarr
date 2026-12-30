@@ -872,11 +872,11 @@ pub(crate) async fn client_status_snapshot_with<W: Wire>(
 pub(crate) async fn control_with<W: Wire>(
     wire: &mut W,
     settings: &ProviderSettings,
-    target: &MediaTarget,
+    target: impl crate::providers::qbittorrent::ControlScope,
     expected: &str,
     action: Control,
 ) -> Result<()> {
-    let domain = target_domain(target)?;
+    let domain = target.control_domain()?;
     let configured = scope(settings, domain)?;
     let expected = qbittorrent::hash(expected)?;
     if !valid_hash(&expected) {
@@ -1196,7 +1196,7 @@ pub async fn control(
     operation: &HttpOperation<'_>,
     settings: &ProviderSettings,
     credentials: Option<&Credentials>,
-    target: &MediaTarget,
+    target: impl crate::providers::qbittorrent::ControlScope,
     expected: &str,
     action: Control,
 ) -> Result<()> {

@@ -651,6 +651,8 @@ export type EventQuery = { search?: string, scope?: string, level?: string, offs
 
 export type ExtendedManualImportRequest = { quality_id?: number, languages?: Array<number>, episode_ids?: Array<number>, replace?: boolean, target: MediaTarget, source: string, mode: Mode, destination: string, };
 
+export type ExternalRemoval = { target: RefreshTarget, provider_revision: number, command_id: string, hash: string, action: ClientControlAction, };
+
 export type ExtraFile = { kind: ExtraFileKind, relative_path: string, extension: string, language_tags: Array<string>, size: number | null, };
 
 export type ExtraFileKind = "subtitle" | "metadata" | "other";
@@ -1616,6 +1618,8 @@ export type Operation = { id: string, target: MediaTarget, status: string, messa
 export type ParseQuery = { title?: string, path?: string, };
 
 export type ParsedRelease = { title: string, year: number | null, numbering: Numbering | null, quality_name: string | null, edition: string | null, revision: FileRevision | null, revision_marker: boolean, technical_start: number | null, video_codec?: string, audio_codec?: string, languages: Array<string>, };
+
+export type PendingRemoval = { ids: Array<string>, blocklist: boolean, };
 
 export type PendingRestore = { source: RestoreSource, backup_id: string | null, backup_name: string | null, backup_type: BackupType, backup_created_at: number, schema_version: number, application_version: string, staged_at: number, database_sha256: string, database_bytes: number, restart_required: boolean, };
 
