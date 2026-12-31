@@ -2,7 +2,8 @@
   import type {EpisodeMonitoringPreset, LibraryItem, LibraryLayout, LibraryPage, LibrarySavedFilter, LibraryPatch, LibraryUpdate, MediaDomain} from './api.generated';
   import {fileBlob, installedFiles, listLibrary} from './api';
   import {completeSelection} from './saved-views';
-  import {columnKeys} from './display';
+  import {booleanField,columns as labels,defaultColumns,extraColumns,sortKeys} from './display';
+  import type {LibrarySort} from './api.generated';
   import {formatBytes} from './backup-view';
   import LibraryBulkEditor from './LibraryBulkEditor.svelte';
   import LibraryFileActions from './LibraryFileActions.svelte';
@@ -11,18 +12,25 @@
   import EpisodePreset from './EpisodePreset.svelte';
   import {hashFor,libraryHash} from './routes';
 
-  let {domain,columns=columnKeys,page,savedFilter,onfilter,loading,locked:parentLocked,presetLocked,ontags,onmove,onremove,onfilewrite,onfileschanged,selected,onload,onmonitor,onrefresh,refreshingTitles,query=$bindable(),sort=$bindable(),descending=$bindable(),layout=$bindable(),filters}:{
+  let {domain,columns=defaultColumns,page,savedFilter,onfilter,loading,locked:parentLocked,presetLocked,ontags,onmove,onremove,onfilewrite,onfileschanged,selected,onload,onmonitor,onrefresh,refreshingTitles,query=$bindable(),sort=$bindable(),descending=$bindable(),layout=$bindable(),filters}:{
     onfilewrite:(busy:boolean)=>void;
     onfileschanged:(event:{domain:MediaDomain;owners:number[]})=>void;
-    columns?:typeof columnKeys;domain:MediaDomain;page:LibraryPage|null;loading:boolean;locked:boolean;presetLocked:boolean;selected:number|undefined;
+    columns?:LibrarySort[];domain:MediaDomain;page:LibraryPage|null;loading:boolean;locked:boolean;presetLocked:boolean;selected:number|undefined;
     onremove:(items:LibraryItem[])=>void;
     onmove:(ids:number[],owners:LibraryItem[])=>void;
     savedFilter:LibrarySavedFilter|null;onfilter:(value:LibrarySavedFilter|null)=>void;
     ontags:(ids:number[],owners:LibraryItem[])=>void;
     onrefresh:(ids:number[],owners:LibraryItem[])=>Promise<void>;refreshingTitles:boolean;
     onload:(offset:number)=>void;onmonitor:(ids:number[],patch:LibraryPatch | LibraryUpdate[],owners:LibraryItem[])=>Promise<boolean>;
-    query:string;layout:LibraryLayout;filters:string[];sort:'title'|'year'|'added';descending:boolean;
+    query:string;layout:LibraryLayout;filters:string[];sort:LibrarySort;descending:boolean;
   }=$props();
+  const extra=$derived(extraColumns(columns));
+  function cell(item:LibraryItem,key:LibrarySort){
+    const value=item.columns?.[key];
+    if(value==null)return '—';
+    if(booleanField(key,domain))return value==='1'?'Yes':'No';
+    return value;
+  }
   const showDetails=$derived(columns.includes('profile') || columns.includes('size'));
   const showFacts=$derived(columns.includes('files') || columns.includes('monitoring'));
   function poster(node: HTMLImageElement, path: string) {
@@ -179,7 +187,7 @@
       <a href={hashFor('ui')}>Manage saved filters</a>
     </div>
     <div class="row">
-      <label>Sort by<select bind:value={sort} onchange={()=>queueMicrotask(()=>load())}><option value="title">Title</option><option value="year">Year</option><option value="added">Date added</option></select></label>
+      <label>Sort by<select bind:value={sort} onchange={()=>queueMicrotask(()=>load())}>{#each sortKeys(domain) as key}<option value={key}>{labels[key]}</option>{/each}</select></label>
       <button aria-pressed={descending} onclick={()=>{descending=!descending;load();}}>Descending</button>
       <div class="actions" role="group" aria-label="Library view">
         <button aria-pressed={layout==='table'} onclick={()=>layout='table'}>Table</button>
@@ -243,10 +251,12 @@
       <span class="facts" id={`facts-${domain}-${item.id}`}>{#if columns.includes('files')}{item.statistics.file_count} {item.statistics.file_count===1?'file':'files'}{/if}{#if columns.includes('monitoring')}<small>{item.monitored?'Monitored':'Unmonitored'}</small>{/if}</span>
     {/snippet}
     {#if layout==='table'}
-      <table aria-label={collection}>
+      <div class="table-scroll">
+      <table aria-label={collection} style:min-width={extra.length?`${28+extra.length*10}rem`:undefined}>
         <thead><tr><th scope="col">Select</th><th scope="col">Title</th>
           {#if showDetails}<th scope="col" class="extra">{columns.includes('profile')?(columns.includes('size')?'Profile and size':'Profile'):'Size'}</th>{/if}
-          {#if showFacts}<th scope="col">{columns.includes('files')?'Files':'Monitoring'}</th>{/if}</tr></thead>
+          {#if showFacts}<th scope="col">{columns.includes('files')?'Files':'Monitoring'}</th>{/if}
+          {#each extra as key}<th scope="col">{labels[key]}</th>{/each}</tr></thead>
         <tbody>
           {#each page.items as item (item.id)}
             <tr>
@@ -255,10 +265,12 @@
                 aria-labelledby={`title-${domain}-${item.id}`+(showFacts?` facts-${domain}-${item.id}`:'')}>{@render title(item)}</a></td>
               {#if showDetails}<td class="extra">{@render details(item)}</td>{/if}
               {#if showFacts}<td>{@render facts(item)}</td>{/if}
+              {#each extra as key}<td>{cell(item,key)}</td>{/each}
             </tr>
           {/each}
         </tbody>
       </table>
+      </div>
     {:else}
       <ul class="posters">
         {#each page.items as item (item.id)}
@@ -274,6 +286,7 @@
               {@render title(item)}
               {#if showFacts}{@render facts(item)}{/if}
               {#if showDetails}{@render details(item)}{/if}
+              {#each extra as key}<small>{labels[key]}: {cell(item,key)}</small>{/each}
             </a>
           </li>
         {/each}
@@ -303,6 +316,7 @@
   .row:first-child{align-items:center;justify-content:space-between} .row label{flex:1 1 9rem;min-width:0}
   .actions{align-items:center} button{font-size:.9rem}
   input[type=checkbox]{width:1.25rem;height:1.25rem;padding:0}
+  .table-scroll{overflow-x:auto}
   table{width:100%;table-layout:fixed;border-collapse:collapse;margin-top:1rem;overflow-wrap:anywhere}
   th,td{text-align:start;padding-block:.25rem}th:first-child,td:first-child{width:3.5rem;text-align:center}
   th:last-child,td:last-child{width:min(35%,8rem);text-align:end}td{border-top:1px solid #d7e0e7}

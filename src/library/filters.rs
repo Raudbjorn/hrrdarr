@@ -38,6 +38,7 @@ pub struct LibraryFilterDelete {
 )]
 #[ts(rename = "LibraryFilterCondition")]
 enum Predicate {
+    Field(FieldCondition),
     TitleContains(String),
     TitleEquals(String),
     TitleExcludes(String),
@@ -53,6 +54,189 @@ enum Predicate {
     TagExcludes(Vec<i64>),
     TypeIncludes(Vec<String>),
     TypeExcludes(Vec<String>),
+}
+
+#[derive(Serialize, Deserialize, ts_rs::TS)]
+#[serde(deny_unknown_fields)]
+#[ts(rename = "LibraryFieldCondition")]
+struct FieldCondition {
+    field: LibrarySort,
+    comparison: String,
+    values: Vec<String>,
+}
+
+impl FieldCondition {
+    const FIELDS: &'static [(LibrarySort, &'static str)] = {
+        use LibrarySort::*;
+        &[
+            (Status, "status"),
+            (LibrarySort::Path, "path"),
+            (Network, "network"),
+            (Studio, "studio"),
+            (Collection, "collection"),
+            (Genres, "genres"),
+            (Rating, "ratings"),
+            (Certification, "certification"),
+            (Added, "added"),
+            (Size, "sizeOnDisk"),
+            (ReleaseGroups, "releaseGroups"),
+            (Qualities, "episodeFileQualities"),
+            (Languages, "languages"),
+            (OriginalLanguage, "originalLanguage"),
+            (OriginalTitle, "originalTitle"),
+            (NextAiring, "nextAiring"),
+            (PreviousAiring, "previousAiring"),
+            (Progress, "episodeProgress"),
+            (Seasons, "seasonCount"),
+            (LatestSeason, "latestSeason"),
+            (Episodes, "episodeCount"),
+            (AverageSize, "averageSizePerEpisode"),
+            (Missing, "missing"),
+            (Wanted, "wanted"),
+            (CutoffUnmet, "qualityCutoffNotMet"),
+            (InCinemas, "inCinemas"),
+            (DigitalRelease, "digitalRelease"),
+            (PhysicalRelease, "physicalRelease"),
+            (ReleaseDate, "releaseDate"),
+            (TmdbRating, "tmdbRating"),
+            (ImdbRating, "imdbRating"),
+            (RottenTomatoesRating, "rottenTomatoesRating"),
+            (TraktRating, "traktRating"),
+            (Files, "fileCount"),
+            (Available, "isAvailable"),
+            (HasFile, "hasFile"),
+        ]
+    };
+    fn key(field: LibrarySort) -> &'static str {
+        Self::FIELDS
+            .iter()
+            .find(|(f, _)| *f == field)
+            .map_or("", |(_, k)| *k)
+    }
+
+    fn decode(
+        d: Domain,
+        key: &str,
+        op: &str,
+        value: &serde_json::Value,
+    ) -> std::result::Result<Self, &'static str> {
+        use LibrarySort::*;
+        let field = match key {
+            "movieFileQualities" | "quality" if d == Domain::Movies => Qualities,
+            "releaseGroup" if d == Domain::Movies => ReleaseGroups,
+            "movieFileLanguages" | "episodeFileLanguages" => Languages,
+            "episodeFileQualities" if d != Domain::Tv => return Err("Choose a movie quality."),
+            _ => Self::FIELDS
+                .iter()
+                .find(|(_, k)| *k == key)
+                .map(|(f, _)| *f)
+                .ok_or("Unsupported filter field.")?,
+        };
+        field
+            .validate(d)
+            .map_err(|_| "Field unavailable in this library.")?;
+        let ordered = field.date() || field.numeric();
+        let range = matches!(op, "greaterThan" | "lessThan");
+        if !(matches!(op, "equal" | "notEqual")
+            || (range && ordered)
+            || (!ordered && matches!(op, "contains" | "notContains")))
+        {
+            return Err("Unsupported field comparison.");
+        }
+        let values = choices(value, |v| {
+            let text = match v {
+                serde_json::Value::String(s) => s.clone(),
+                serde_json::Value::Number(n)
+                    if field.numeric() || matches!(field, Qualities | Languages) =>
+                {
+                    n.to_string()
+                }
+                serde_json::Value::Bool(b)
+                    if matches!(field, Missing | Wanted | CutoffUnmet | HasFile | Available) =>
+                {
+                    b.to_string()
+                }
+                _ => return None,
+            };
+            if text.trim().is_empty() || text.len() > 1024 || text.chars().any(char::is_control) {
+                return None;
+            }
+            if field.date() {
+                if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(&text) {
+                    return Some(dt.to_utc().date_naive().to_string());
+                }
+                return Some(
+                    chrono::NaiveDate::parse_from_str(&text, "%Y-%m-%d")
+                        .ok()?
+                        .to_string(),
+                );
+            } else if matches!(field, Wanted | CutoffUnmet | HasFile | Available)
+                || (field == Missing && d == Domain::Movies)
+            {
+                text.parse::<bool>().ok()?;
+            } else if field.numeric()
+                && !(field == Missing && matches!(text.as_str(), "true" | "false"))
+            {
+                let n = text.parse::<f64>().ok()?;
+                if !n.is_finite() || !(0.0..=9_007_199_254_740_991.0).contains(&n) {
+                    return None;
+                }
+            } else if matches!(field, Qualities | Languages) {
+                text.parse::<u32>().ok()?;
+            }
+            Some(text)
+        })?;
+        if range && (values.len() != 1 || values[0].parse::<bool>().is_ok()) {
+            return Err("Choose one comparison value.");
+        }
+        Ok(Self {
+            field,
+            comparison: op.into(),
+            values,
+        })
+    }
+
+    async fn clause(self, c: &Connection, d: Domain) -> Result<(String, Value)> {
+        let mut sql = self.field.sql(c, d).await?;
+        let op = match self.comparison.as_str() {
+            "greaterThan" => ">",
+            "lessThan" => "<",
+            _ => "=",
+        };
+        let mut values = self.values;
+        let test = if self.field.list() {
+            format!(
+                "EXISTS(SELECT 1 FROM json_each({sql}) item JOIN json_each(?) chosen ON CAST(item.value AS TEXT)=chosen.value COLLATE NOCASE)"
+            )
+        } else if self.field.numeric() {
+            if self.field == LibrarySort::Missing
+                && values.iter().all(|v| v.parse::<bool>().is_ok())
+            {
+                sql = format!("({sql}>0)");
+            }
+            for v in &mut values {
+                if let Ok(b) = v.parse::<bool>() {
+                    *v = i32::from(b).to_string();
+                }
+            }
+            format!(
+                "EXISTS(SELECT 1 FROM json_each(?) chosen WHERE ({sql}){op}CAST(chosen.value AS REAL))"
+            )
+        } else if self.field.date() {
+            format!(
+                "EXISTS(SELECT 1 FROM json_each(?) chosen WHERE date({sql}){op}date(chosen.value))"
+            )
+        } else if matches!(self.comparison.as_str(), "contains" | "notContains") {
+            format!(
+                "EXISTS(SELECT 1 FROM json_each(?) chosen WHERE instr(lower({sql}),lower(chosen.value))>0)"
+            )
+        } else {
+            format!(
+                "EXISTS(SELECT 1 FROM json_each(?) chosen WHERE ({sql})=chosen.value COLLATE NOCASE)"
+            )
+        };
+        Ok((test, selection(values)?))
+    }
 }
 
 // V3 criteria may contain a scalar or an array. Reject the entire criterion
@@ -168,6 +352,9 @@ fn decode(d: Domain, saved: &Filter) -> std::result::Result<Vec<Predicate>, &'st
                         _ => Predicate::Year(v),
                     })
                     .ok_or("Expected a year from 1 to 9999."),
+                (Some(key), Some(op)) => {
+                    FieldCondition::decode(d, key, op, value).map(Predicate::Field)
+                }
                 _ => Err("This filter uses an unsupported field or comparison."),
             }
         })
@@ -210,6 +397,12 @@ fn summary(domain: Domain, saved: Filter) -> Result<LibrarySavedFilter> {
     let criteria = conditions
         .iter()
         .map(|p| match p {
+            Predicate::Field(v) => format!(
+                "{} {} {}",
+                FieldCondition::key(v.field),
+                v.comparison,
+                v.values.join(", ")
+            ),
             Predicate::RootIncludes(v) => format!("Under {}", v.join(", ")),
             Predicate::RootExcludes(v) => format!("Outside {}", v.join(", ")),
             Predicate::TagIncludes(v) => format!("Has any tag {v:?}"),
@@ -264,16 +457,18 @@ pub(super) async fn apply(
     let facts = if d == Domain::Tv { "r" } else { "m" };
     let (media, tags, owner) = crate::tags::names(d);
     for predicate in decode(d, &saved).map_err(bad)? {
-        let exclude = matches!(
-            &predicate,
-            Predicate::RootExcludes(_)
-                | Predicate::TagExcludes(_)
-                | Predicate::ProfileExcludes(_)
-                | Predicate::TypeExcludes(_)
-        );
+        let exclude = matches!(&predicate, Predicate::Field(v) if matches!(v.comparison.as_str(),"notEqual"|"notContains"))
+            || matches!(
+                predicate,
+                Predicate::RootExcludes(_)
+                    | Predicate::TagExcludes(_)
+                    | Predicate::ProfileExcludes(_)
+                    | Predicate::TypeExcludes(_)
+            );
         // EXISTS keeps unassigned owners in exclusions and avoids multiplying a
         // title when two selected tags match. Every list is bound as one value.
         let (clause, value) = match predicate {
+            Predicate::Field(v) => v.clause(c,d).await?,
             Predicate::RootIncludes(v) | Predicate::RootExcludes(v) => (
                 format!("EXISTS(SELECT 1 FROM json_each(?) selected
                     WHERE substr(({STORED_PATH}),1,length(selected.value)+1)=selected.value||'/')"),
@@ -346,9 +541,23 @@ async fn current(c: &Connection, d: Domain, id: i32, expected: &str) -> Result<F
 }
 
 impl Predicate {
-    fn encode(self) -> serde_json::Map<String, serde_json::Value> {
+    fn encode(self, d: Domain) -> serde_json::Map<String, serde_json::Value> {
         use serde_json::Value as JsonValue;
         let (key, op, value) = match self {
+            Self::Field(v) => {
+                let key = if v.field == LibrarySort::Qualities && d == Domain::Movies {
+                    "movieFileQualities"
+                } else {
+                    FieldCondition::key(v.field)
+                };
+                return [
+                    ("key".into(), JsonValue::from(key)),
+                    ("type".into(), JsonValue::String(v.comparison)),
+                    ("value".into(), JsonValue::from(v.values)),
+                ]
+                .into_iter()
+                .collect();
+            }
             Self::RootIncludes(v) => ("rootFolderPath", "equal", serde_json::json!(v)),
             Self::RootExcludes(v) => ("rootFolderPath", "notEqual", serde_json::json!(v)),
             Self::TagIncludes(v) => ("tags", "contains", serde_json::json!(v)),
@@ -428,7 +637,7 @@ pub(super) async fn save(
             filters: input
                 .conditions
                 .into_iter()
-                .map(Predicate::encode)
+                .map(|p| p.encode(ctx.domain))
                 .collect(),
         };
         decode(ctx.domain, &value).map_err(bad)?;

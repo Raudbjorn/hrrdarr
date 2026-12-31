@@ -43,16 +43,6 @@ enum Theme {
     System,
 }
 
-#[derive(Serialize, Deserialize, ts_rs::TS, PartialEq, Eq, PartialOrd, Ord)]
-#[serde(rename_all = "snake_case")]
-enum LibraryColumn {
-    Year,
-    Profile,
-    Size,
-    Files,
-    Monitoring,
-}
-
 #[derive(Serialize, Deserialize, ts_rs::TS)]
 #[serde(deny_unknown_fields)]
 pub(super) struct LibraryDisplay {
@@ -74,7 +64,7 @@ pub(super) struct LibraryDisplay {
     show_relative_dates: Option<bool>,
     time_style: TimeStyle,
     theme: Theme,
-    columns: Vec<LibraryColumn>,
+    columns: Vec<LibrarySort>,
     unmonitored: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -112,7 +102,10 @@ impl LibraryDisplay {
         {
             return Err(bad("Invalid display locale or time zone"));
         }
-        if self.columns.len() > 5
+        for column in &self.columns {
+            column.validate(domain)?;
+        }
+        if self.columns.contains(&LibrarySort::Title)
             || self.columns.iter().collect::<BTreeSet<_>>().len() != self.columns.len()
         {
             return Err(bad("Choose each library column once"));

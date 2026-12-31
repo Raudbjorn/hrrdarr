@@ -11,6 +11,8 @@ try {
   const errors=[], requests=[];
   page.on('pageerror',e=>errors.push(e.message));
   const defaults={layout:'table',sort:'title',descending:false,limit:25,filters:[]};
+  const view=field=>({...defaults,display:{language:'en',locale:'en-US',time_zone:'UTC',date_style:'full',
+    time_style:'twenty_four',theme:'light',unmonitored:false,columns:['files',field]}});
   let stale=false, conflict=false, tagsOffline=false;
   const writes=[], bulk=[], tagEdits=[];
   let incomplete=false, oversized=false;
@@ -18,7 +20,7 @@ try {
   await page.route('**/api/**',async route=>{
     const url=new URL(route.request().url());
     const path=url.pathname;
-    if(path==='/api/v1/config/ui')return route.fulfill({json:{revision:1,library:{default_domain:'tv',tv:defaults,movies:defaults}}});
+    if(path==='/api/v1/config/ui')return route.fulfill({json:{revision:1,library:{default_domain:'tv',tv:view('network'),movies:view('studio')}}});
     if(path.endsWith('/editor') && route.request().method()==='PUT'){
       const input=route.request().postDataJSON();
       const domain=path.split('/')[3];
@@ -74,13 +76,24 @@ try {
         if(incomplete && limit===200)items.pop();
         return route.fulfill({json:{items,total,offset,limit}});
       }
-      const items=params.saved_filter?[]:[{id:1,media_type,title:media_type+' title',tag_ids:[8],settings:{},statistics:{file_count:0,size_on_disk:0}}];
+      const items=params.saved_filter?[]:[{id:1,media_type,title:media_type+' title',tag_ids:[8],settings:{},
+        columns:{[params.columns]:'Harbor Media'},statistics:{file_count:0,size_on_disk:0}}];
       return route.fulfill({json:{items,total:items.length,limit:25,offset:0}});
     }
     return route.fulfill({status:404,json:{}});
   });
   for(const [domain,hash] of [['tv','tv/series'],['movies','movies']]){
     await page.goto(origin+'/#/'+hash);
+    const field=domain==='tv'?'network':'studio';
+    await page.getByRole('cell',{name:'Harbor Media'}).waitFor();
+    const sort=page.getByRole('combobox',{name:'Sort by',exact:true});
+    assert.equal(await sort.locator(`option[value="${domain==='tv'?'studio':'network'}"]`).count(),0);
+    for(const key of [field,'title']){
+      const loaded=page.waitForResponse(r=>new URL(r.url()).searchParams.get('sort')===key);
+      await sort.selectOption(key);
+      await loaded;
+      assert.equal(requests.at(-1).columns,field);
+    }
     await page.getByLabel('Select '+domain+' title').check();
     // A failed first read is not an empty catalogue. Reopening loads labels without Reload.
     const toggleTags=page.getByText('Edit library tags',{exact:true});
@@ -163,16 +176,23 @@ try {
     assert.equal(requests.at(-1).filter_revision,undefined);
     await page.getByRole('button',{name:'New list filter'}).click();
     await page.getByLabel('Filter name').fill('Local filter');
-    await page.getByLabel('Title 1',{exact:true}).fill('Alpha');
+    await page.getByRole('combobox',{name:'Condition 1'}).selectOption('field');
+    await page.getByRole('combobox',{name:'Field 1',exact:true}).selectOption(field);
+    await page.getByLabel('Value 1',{exact:true}).fill('Harbor Media');
     await page.getByRole('button',{name:'Add condition'}).click();
+    await page.getByRole('combobox',{name:'Condition 2'}).selectOption('title_contains');
+    await page.getByLabel('Title 2',{exact:true}).fill('Alpha');
     await page.getByRole('button',{name:'Save list filter'}).click();
     await page.getByText('List filter saved.').waitFor();
     const path='/api/v1/'+domain+'/custom-filters';
     assert.deepEqual(writes.at(-1),{method:'POST',path,revision:null,payload:{label:'Local filter',revision:null,conditions:[
-      {operator:'title_contains',value:'Alpha'},{operator:'monitored',value:true}
+      {operator:'field',value:{field,comparison:'equal',values:['Harbor Media']}},{operator:'title_contains',value:'Alpha'}
     ]}});
     await page.getByRole('button',{name:'Edit list filter'}).click();
     await page.getByLabel('Filter name').fill('Changed');
+    assert.equal(await page.getByRole('combobox',{name:'Field 1',exact:true}).inputValue(),field);
+    await page.getByRole('combobox',{name:'Condition 1'}).selectOption('title_contains');
+    await page.getByLabel('Title 1',{exact:true}).fill('Alpha');
     await page.getByRole('combobox',{name:'Condition 2'}).selectOption('year_after');
     await page.getByLabel('Year 2',{exact:true}).fill('1999');
     await page.getByRole('button',{name:'Save list filter'}).click();

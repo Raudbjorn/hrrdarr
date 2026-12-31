@@ -16,7 +16,8 @@
   import TagsPanel from './lib/TagsPanel.svelte';
   import LibraryTagsPanel from './lib/LibraryTagsPanel.svelte';
   import CreateTags from './lib/CreateTags.svelte';
-  import type { UiSettings, LibraryLayout, LibrarySavedFilter, MetadataRefreshTarget } from './lib/api.generated';
+  import type { UiSettings, LibraryLayout, LibrarySavedFilter, LibrarySort, MetadataRefreshTarget } from './lib/api.generated';
+  import {extraColumns} from './lib/display';
   import { showTimesIn } from './lib/instant';
   import { createMetadataCommand, type Result as UiResult } from './lib/api';
   import UiSettingsPanel from './lib/UiSettingsPanel.svelte';
@@ -283,7 +284,7 @@
   });
   let layout=$state<LibraryLayout>('table');
   let savedFilter=$state<LibrarySavedFilter|null>(null);
-  let filter=$state(''), sort=$state<'title'|'year'|'added'>('title'), descending=$state(false);
+  let filter=$state(''), sort=$state<LibrarySort>('title'), descending=$state(false);
   function resetView() {
     const defaults = preferences?.[domain];
     layout = defaults?.layout ?? 'table';
@@ -297,7 +298,8 @@
     void load();
   }
   function libraryQuery() {
-    return {q:filter, saved_filter:savedFilter?.id, filter_revision:savedFilter?.revision, sort, descending, limit:preferences?.[domain].limit ?? 25};
+    return {q:filter, saved_filter:savedFilter?.id, filter_revision:savedFilter?.revision, sort, descending,
+      columns:extraColumns(preferences?.[domain].display?.columns ?? []).join(','), limit:preferences?.[domain].limit ?? 25};
   }
   let rootId=$state<number|null>(null), newProfileId=$state<number|null>(null), rootLocked=$state(false);
   let newMonitored=$state(true), createFolder=$state(false), openSearch=$state(false);

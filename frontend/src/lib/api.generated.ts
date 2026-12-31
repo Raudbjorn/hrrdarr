@@ -132,7 +132,7 @@ export type BlocklistScope = "title" | "title_from_indexer" | "release";
 
 export type BlocklistSnapshotIdentity = { application: SnapshotApplication, fingerprint: string, source_id: number, };
 
-export type BlocklistSort = "date" | "source_title";
+export type BlocklistSort = "date" | "source_title" | "quality" | "languages" | "size_bytes" | "published_at";
 
 export type BlocklistSortDirection = "asc" | "desc";
 
@@ -643,6 +643,8 @@ export type EpisodeQuery = { series_id?: number, season?: number, descending?: b
 
 export type EpisodeSeriesProjection = { runtime: number | null, id: number, tvdb_id: number | null, title: string, year: number | null, path: string, poster: string | null, monitored: boolean, };
 
+export type EpisodeTitleRequired = "always" | "bulk_season_releases" | "never";
+
 export type EvaluatedRelease = { metadata: ReleaseMetadata, decision: ReleaseDecision, };
 
 export type EventPage = { items: Array<SystemEvent>, total: number, offset: number, limit: number, through: number, };
@@ -1054,9 +1056,9 @@ chown_group: string | null,
 /**
  * Optional file mtime rewriting target (`none`, air date for TV, cinemas/release for movies).
  */
-file_date: ImportFileDate, unmonitor_deleted_files: boolean, };
+file_date: ImportFileDate, unmonitor_deleted_files: boolean, media_management: MediaManagement, };
 
-export type ImportPolicyFullUpdate = { revision: number, skip_free_space_check_when_importing: boolean, minimum_free_space_mib: number, download_client_working_folders: string, use_hardlinks: boolean, import_extra_files: boolean, extra_file_extensions: string, set_permissions_linux?: boolean, chmod_folder?: string, chown_group?: string | null, file_date?: ImportFileDate, unmonitor_deleted_files?: boolean, };
+export type ImportPolicyFullUpdate = { revision: number, skip_free_space_check_when_importing: boolean, minimum_free_space_mib: number, download_client_working_folders: string, use_hardlinks: boolean, import_extra_files: boolean, extra_file_extensions: string, set_permissions_linux?: boolean, chmod_folder?: string, chown_group?: string | null, file_date?: ImportFileDate, unmonitor_deleted_files?: boolean, media_management?: MediaManagement, };
 
 export type ImportPolicyUpdate = { revision: number, skip_free_space_check_when_importing: boolean, minimum_free_space_mib: number, download_client_working_folders: string, use_hardlinks: boolean, import_extra_files: boolean, extra_file_extensions: string, };
 
@@ -1144,21 +1146,21 @@ export type LibraryBreakdown = { id: number | null, name: string | null, titles:
 
 export type LibraryBulk = { items: Array<LibraryUpdate>, };
 
-export type LibraryColumn = "year" | "profile" | "size" | "files" | "monitoring";
-
 export type LibraryCreate = { title?: string | null, year?: number | null, tvdb_id?: number | null, tmdb_id?: number | null, imdb_id?: string | null, metadata_id?: number | null, path: string, settings?: LibraryPatch, };
 
-export type LibraryDisplay = { language: InterfaceLanguage, movie_info_language?: string, locale: string, time_zone: string, date_style: DateStyle, first_day_of_week?: number, week_column_header?: WeekColumnHeader, show_relative_dates?: boolean, time_style: TimeStyle, theme: Theme, columns: Array<LibraryColumn>, unmonitored: boolean, specials?: boolean, premieres_only?: boolean, all_day?: boolean, release_types?: Array<MovieReleaseType>, };
+export type LibraryDisplay = { language: InterfaceLanguage, movie_info_language?: string, locale: string, time_zone: string, date_style: DateStyle, first_day_of_week?: number, week_column_header?: WeekColumnHeader, show_relative_dates?: boolean, time_style: TimeStyle, theme: Theme, columns: Array<LibrarySort>, unmonitored: boolean, specials?: boolean, premieres_only?: boolean, all_day?: boolean, release_types?: Array<MovieReleaseType>, };
 
 export type LibraryEditor = { ids: Array<number>, patch: LibraryPatch, };
 
-export type LibraryFilterCondition = { "operator": "title_contains", "value": string } | { "operator": "title_equals", "value": string } | { "operator": "title_excludes", "value": string } | { "operator": "monitored", "value": boolean } | { "operator": "year", "value": number } | { "operator": "year_before", "value": number } | { "operator": "year_after", "value": number } | { "operator": "root_includes", "value": Array<string> } | { "operator": "root_excludes", "value": Array<string> } | { "operator": "profile_includes", "value": Array<number> } | { "operator": "profile_excludes", "value": Array<number> } | { "operator": "tag_includes", "value": Array<number> } | { "operator": "tag_excludes", "value": Array<number> } | { "operator": "type_includes", "value": Array<string> } | { "operator": "type_excludes", "value": Array<string> };
+export type LibraryFieldCondition = { field: LibrarySort, comparison: string, values: Array<string>, };
+
+export type LibraryFilterCondition = { "operator": "field", "value": LibraryFieldCondition } | { "operator": "title_contains", "value": string } | { "operator": "title_equals", "value": string } | { "operator": "title_excludes", "value": string } | { "operator": "monitored", "value": boolean } | { "operator": "year", "value": number } | { "operator": "year_before", "value": number } | { "operator": "year_after", "value": number } | { "operator": "root_includes", "value": Array<string> } | { "operator": "root_excludes", "value": Array<string> } | { "operator": "profile_includes", "value": Array<number> } | { "operator": "profile_excludes", "value": Array<number> } | { "operator": "tag_includes", "value": Array<number> } | { "operator": "tag_excludes", "value": Array<number> } | { "operator": "type_includes", "value": Array<string> } | { "operator": "type_excludes", "value": Array<string> };
 
 export type LibraryFilterDelete = { revision: string, };
 
 export type LibraryFilterInput = { label: string, view?: string, revision: string | null, conditions: Array<LibraryFilterCondition>, };
 
-export type LibraryItem = { collection_metadata_pending?: boolean, series_facts?: SeriesFacts, runtime: number | null, tag_ids: Array<number>, id: number, media_type: MediaDomain, metadata_id: number | null, title: string, translated_title?: string, year: number | null, tvdb_id: number | null, tmdb_id: number | null, tvmaze_id?: number, imdb_id: string | null, path: string, poster: string | null, monitored: boolean, settings: LibrarySettings, statistics: LibraryStatistics, seasons?: Array<LibrarySeason>, season_revision?: string, is_available: boolean | null, };
+export type LibraryItem = { columns?: { [key in string]: string | null }, collection_metadata_pending?: boolean, series_facts?: SeriesFacts, runtime: number | null, tag_ids: Array<number>, id: number, media_type: MediaDomain, metadata_id: number | null, title: string, translated_title?: string, year: number | null, tvdb_id: number | null, tmdb_id: number | null, tvmaze_id?: number, imdb_id: string | null, path: string, poster: string | null, monitored: boolean, settings: LibrarySettings, statistics: LibraryStatistics, seasons?: Array<LibrarySeason>, season_revision?: string, is_available: boolean | null, };
 
 export type LibraryLayout = "table" | "posters";
 
@@ -1168,7 +1170,7 @@ export type LibraryPatch = { episode_order?: string, episode_monitor?: EpisodeMo
 
 export type LibraryPreferences = { default_domain: MediaDomain, tv: LibraryView, movies: LibraryView, };
 
-export type LibraryQuery = { limit?: number, offset?: number, ids?: string, include_seasons?: boolean, tvdb_id?: number, tmdb_id?: number, q?: string, saved_filter?: number, filter_revision?: string, path?: string, sort?: LibrarySort, descending?: boolean, };
+export type LibraryQuery = { limit?: number, offset?: number, ids?: string, include_seasons?: boolean, tvdb_id?: number, tmdb_id?: number, q?: string, saved_filter?: number, filter_revision?: string, path?: string, sort?: LibrarySort, columns?: string, descending?: boolean, };
 
 export type LibrarySavedFilter = { id: number, label: string, view: string, revision: string, criteria: Array<string>, conditions: Array<LibraryFilterCondition>, unsupported: string | null, };
 
@@ -1178,7 +1180,7 @@ export type LibrarySeasonInput = { number: number, monitored: boolean, };
 
 export type LibrarySettings = { episode_order: string | null, dvd_available: boolean, quality_profile_id: number | null, profile_name: string | null, series_type: string | null, season_folder: boolean | null, use_scene_numbering: boolean | null, monitor_new_items: string | null, minimum_availability: string | null, added: string | null, };
 
-export type LibrarySort = "title" | "year" | "added";
+export type LibrarySort = "title" | "year" | "added" | "profile" | "monitoring" | "files" | "status" | "path" | "size" | "genres" | "rating" | "certification" | "original_language" | "tags" | "release_groups" | "qualities" | "languages" | "missing" | "network" | "next_airing" | "previous_airing" | "seasons" | "latest_season" | "episodes" | "progress" | "average_size" | "studio" | "collection" | "in_cinemas" | "digital_release" | "physical_release" | "release_date" | "original_title" | "wanted" | "has_file" | "available" | "cutoff_unmet" | "tmdb_rating" | "imdb_rating" | "rotten_tomatoes_rating" | "trakt_rating";
 
 export type LibraryStatistics = { total_episode_count: number | null, episode_count: number | null, episode_file_count: number | null, file_count: number, known_size_file_count: number, size_on_disk: number | null, season_count: number | null, };
 
@@ -1259,6 +1261,10 @@ export type MediaInfo = { schema_revision: number | null, container_format: stri
 export type MediaInfoAudioStream = { language: string | null, format: string | null, codec_id: string | null, profile: string | null, bitrate: number | null, channels: number | null, channel_positions: string | null, };
 
 export type MediaInfoSubtitleStream = { language: string | null, format: string | null, forced: boolean | null, hearing_impaired: boolean | null, };
+
+export type MediaManagement = { create_empty_folders: boolean, delete_empty_folders: boolean, rescan_after_refresh: RescanAfterRefresh, enable_media_info: boolean, use_script_import: boolean, script_import_path: string, scope: MediaManagementScope, };
+
+export type MediaManagementScope = { "media_type": "tv", episode_title_required: EpisodeTitleRequired, skip_free_space_check_when_grabbing: boolean, user_rejected_extensions: string, season_pack_upgrade: SeasonPackUpgrade, season_pack_upgrade_threshold: number, } | { "media_type": "movies", auto_rename_folders: boolean, };
 
 export type MediaTarget = { "media_type": "episode", "id": number } | { "media_type": "movie", "id": number };
 
@@ -1923,6 +1929,8 @@ export type RenameStatus = "change" | "unavailable" | "blocked";
 
 export type RenameTarget = { media_type: MediaDomain, series_ids: Array<number>, movie_ids: Array<number>, file_ids: Array<number>, };
 
+export type RescanAfterRefresh = "always" | "after_manual" | "never";
+
 export type RescanBatch = { commands: Array<RescanCommand>, busy_target_ids: Array<number>, };
 
 export type RescanCommand = { id: string, media_type: MediaDomain, series_id: number | null, movie_id: number | null, priority: CommandPriority, status: RescanStatus, attempts: number, next_attempt_at: number, created_at: number, started_at: number | null, completed_at: number | null, error_code: string | null, skip_reason: string | null, files_adopted: number | null, files_removed: number | null,
@@ -2076,6 +2084,8 @@ export type SearchGrabInput = { target?: ReleaseTarget, quality_id?: number, lan
 export type SearchMode = "automatic" | "interactive";
 
 export type SearchResult = { id: string, command_id: string, indexer_id?: string, indexer_name?: string, metadata: ReleaseMetadata, decision: ReleaseDecision, expires_at: number, selected_candidate_id: string | null, };
+
+export type SeasonPackUpgrade = "all" | "threshold" | "any";
 
 export type SelectionKind = "legacy_fixed" | "default" | "explicit";
 
