@@ -65,6 +65,7 @@ async fn enrich_import_event(c: &Connection, operation: &str) -> Result<(), libs
         let mut rows=c.query(
             "SELECT json_object('id',json_extract(old,'$.file_id'),'path',json_extract(old,'$.path'),
               'size',json_extract(old,'$.metadata.size'),'quality',q.name,
+              'dateAdded',json_extract(old,'$.metadata.date_added'),'recycleBinPath',json_extract(old,'$.recycle_bin_path'),
               'qualityVersion',json_extract(json_extract(old,'$.metadata.revision_json'),'$.version'),
               'releaseGroup',json_extract(old,'$.metadata.release_group'),'sceneName',json_extract(old,'$.metadata.original_release_title'))
              FROM (SELECT old_file_json old FROM rss_candidate_imports WHERE operation_id=?1 AND old_file_json IS NOT NULL
@@ -164,6 +165,17 @@ pub(super) fn enrich(
     }
     if let Some(info) = facts["mediaInfo"].as_object() {
         body[file]["mediaInfo"] = facts["mediaInfo"].clone();
+        if let Some((width, height)) = info
+            .get("resolution")
+            .and_then(Value::as_str)
+            .and_then(|r| r.split_once('x'))
+        {
+            env.push((format!("{p}_{key}_mediainfo_width"), width.into()));
+            env.push((format!("{p}_{key}_mediainfo_height"), height.into()));
+        }
+        if let Some(languages) = info.get("audioLanguages").and_then(Value::as_str) {
+            env.push((format!("{p}_{key}_mediainfo_languages"), languages.into()));
+        }
         for (name, v) in info {
             env.push((
                 format!("{p}_{key}_mediainfo_{}", name.to_ascii_lowercase()),
@@ -187,29 +199,44 @@ pub(super) fn enrich(
         for field in ["imdbId", "tmdbId", "type"] {
             if !facts[field].is_null() {
                 body["series"][field] = facts[field].clone();
-                env.push((
-                    format!("sonarr_series_{}", field.to_ascii_lowercase()),
-                    s(facts, field).unwrap_or_else(|| facts[field].to_string()),
-                ));
+                let key = format!("sonarr_series_{}", field.to_ascii_lowercase());
+                if let Some((_, value)) = env.iter_mut().find(|(name, _)| *name == key) {
+                    *value = s(facts, field).unwrap_or_else(|| facts[field].to_string());
+                }
             }
         }
     }
     if let Some(deleted) = facts["deletedFiles"].as_array() {
         body["deletedFiles"] = json!(deleted);
-        env.push((format!("{p}_deleted{key}_count"), deleted.len().to_string()));
-        if facts["deletedFilesTruncated"] == true {
-            body["deletedFilesTruncated"] = json!(true);
-        }
-        for (field, suffix) in [("id", "ids"), ("path", "paths"), ("quality", "qualities")] {
+        let root = body[if domain == MediaDomain::Tv {
+            "series"
+        } else {
+            "movie"
+        }]["path"]
+            .as_str()
+            .unwrap_or_default();
+        for (field, suffix) in [
+            ("path", "paths"),
+            ("relativePath", "relativepaths"),
+            ("dateAdded", "dateadded"),
+            ("recycleBinPath", "recyclebinpaths"),
+        ] {
             let values = deleted
                 .iter()
-                .map(|old| match &old[field] {
-                    Value::Null => String::new(),
-                    Value::String(v) => v.clone(),
-                    v => v.to_string(),
+                .map(|old| {
+                    s(old, field).unwrap_or_else(|| {
+                        if field == "relativePath" {
+                            relative(old["path"].as_str().unwrap_or_default(), root)
+                        } else {
+                            String::new()
+                        }
+                    })
                 })
                 .collect::<Vec<_>>();
-            env.push((format!("{p}_deleted{key}_{suffix}"), values.join("|")));
+            env.push((format!("{p}_deleted{suffix}"), values.join("|")));
+        }
+        if facts["deletedFilesTruncated"] == true {
+            body["deletedFilesTruncated"] = json!(true);
         }
     }
 }
@@ -218,6 +245,24 @@ pub(super) fn enrich(
 mod tests {
     use super::*;
     use crate::db::Database;
+
+    #[test]
+    fn movie_upgrade_keeps_deleted_fields_aligned() {
+        let mut body = json!({"movie":{"path":"/movies/A"},"movieFile":{}});
+        let mut env = Vec::new();
+        enrich(
+            &mut body,
+            &mut env,
+            MediaDomain::Movies,
+            &json!({"facts":{"mediaInfo":{"resolution":"1920x1080"},"deletedFiles":[{"path":"/movies/A/old/a.mkv","dateAdded":"2025-01-01"},{"path":"/movies/A/b.mkv","recycleBinPath":"/bin/b"}]}}),
+        );
+        let vars = env.into_iter().collect::<std::collections::HashMap<_, _>>();
+        assert_eq!(vars["radarr_deletedrelativepaths"], "old/a.mkv|b.mkv");
+        assert_eq!(vars["radarr_deleteddateadded"], "2025-01-01|");
+        assert_eq!(vars["radarr_deletedrecyclebinpaths"], "|/bin/b");
+        assert_eq!(vars["radarr_moviefile_mediainfo_height"], "1080");
+        assert_eq!(vars["radarr_moviefile_mediainfo_width"], "1920");
+    }
 
     #[tokio::test]
     async fn capture_emits_non_scan_tv_import_complete_even_when_only_on_import_complete_is_enabled()

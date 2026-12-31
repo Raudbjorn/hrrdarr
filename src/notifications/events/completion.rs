@@ -149,7 +149,10 @@ pub(super) async fn render(c: &Connection, event: &EventRow) -> Result<Message, 
                     (SELECT q.name FROM file_metadata fm JOIN quality_definitions q ON q.media_type=fm.media_type AND q.quality_id=fm.quality_id WHERE fm.episode_file_id=h.episode_file_id),
                     client.name, client.implementation, r.observed_hash,
                     (SELECT media_info_json FROM file_metadata WHERE episode_file_id=h.episode_file_id),
-                    strftime('%Y-%m-%dT%H:%M:%SZ',h.imported_at)
+                    strftime('%Y-%m-%dT%H:%M:%SZ',h.imported_at),
+                    (SELECT json_extract(revision_json,'$.version') FROM file_metadata WHERE episode_file_id=h.episode_file_id),
+                    (SELECT release_group FROM file_metadata WHERE episode_file_id=h.episode_file_id),
+                    (SELECT original_release_title FROM file_metadata WHERE episode_file_id=h.episode_file_id),r.title,e.air_date_utc,CASE WHEN length(CAST(e.overview AS BLOB))<=4096 THEN e.overview END,e.absolute_episode_number,e.finale_type
              FROM downloaded_scan_child_episodes m
              JOIN downloaded_scan_children x ON x.id=m.child_id AND x.command_id=m.command_id AND x.series_id=m.series_id
              JOIN downloaded_scan_commands p ON p.id=x.command_id
@@ -177,7 +180,10 @@ pub(super) async fn render(c: &Connection, event: &EventRow) -> Result<Message, 
                     (SELECT q.name FROM file_metadata fm JOIN quality_definitions q ON q.media_type=fm.media_type AND q.quality_id=fm.quality_id WHERE fm.episode_file_id=h.episode_file_id),
                     client.name, client.implementation, r.observed_hash,
                     (SELECT media_info_json FROM file_metadata WHERE episode_file_id=h.episode_file_id),
-                    strftime('%Y-%m-%dT%H:%M:%SZ',h.imported_at)
+                    strftime('%Y-%m-%dT%H:%M:%SZ',h.imported_at),
+                    (SELECT json_extract(revision_json,'$.version') FROM file_metadata WHERE episode_file_id=h.episode_file_id),
+                    (SELECT release_group FROM file_metadata WHERE episode_file_id=h.episode_file_id),
+                    (SELECT original_release_title FROM file_metadata WHERE episode_file_id=h.episode_file_id),r.title,e.air_date_utc,CASE WHEN length(CAST(e.overview AS BLOB))<=4096 THEN e.overview END,e.absolute_episode_number,e.finale_type
              FROM import_history h
              JOIN json_each(?1) op ON op.value=h.operation_id
              LEFT JOIN rss_candidate_imports a ON a.operation_id=h.operation_id
@@ -198,6 +204,9 @@ pub(super) async fn render(c: &Connection, event: &EventRow) -> Result<Message, 
     let mut seen_eps = std::collections::BTreeSet::new();
     let mut ids = std::collections::BTreeSet::new();
     let mut files = Vec::new();
+    let mut versions = Vec::new();
+    let mut groups = Vec::new();
+    let mut scenes = Vec::new();
     let mut paths = Vec::new();
     let mut source = String::new();
     let dedupe_episodes = subtype == "import_complete_v1";
@@ -214,8 +223,10 @@ pub(super) async fn render(c: &Connection, event: &EventRow) -> Result<Message, 
                 number: r.get(2)?,
                 title: r.get(3)?,
                 air_date: r.get(4)?,
-                air_date_utc: None,
-                overview: None,
+                air_date_utc: r.get(20)?,
+                overview: r.get(21)?,
+                absolute: r.get(22)?,
+                finale: r.get(23)?,
             });
             if eps.len() > 1000 {
                 return Err(BuildError::Storage);
@@ -225,6 +236,13 @@ pub(super) async fn render(c: &Connection, event: &EventRow) -> Result<Message, 
         if ids.insert(file) {
             let path: String = r.get(6)?;
             let quality: Option<String> = r.get(10)?;
+            versions.push(r.get::<Option<i64>>(16)?.unwrap_or(1).to_string());
+            groups.push(r.get::<Option<String>>(17)?.unwrap_or_default());
+            scenes.push(
+                r.get::<Option<String>>(18)?
+                    .or(r.get(19)?)
+                    .unwrap_or_default(),
+            );
             files.push(json!({"id":file,"path":&path,"relativePath":relative(&path,&v.path),"sourcePath":r.get::<String>(7)?,"size":r.get::<i64>(8)?,"quality":quality.or_else(|| quality_from_path(&path, true)),
                 "mediaInfo":super::import::media_info(r.get(14)?),"dateAdded":r.get::<Option<String>>(15)?}));
             paths.push(path);
@@ -246,7 +264,8 @@ pub(super) async fn render(c: &Connection, event: &EventRow) -> Result<Message, 
         return Err(BuildError::Storage);
     }
     let mut env = base_env(MediaDomain::Tv, "Download");
-    tv_env(&mut env, &v, true);
+    tv_env(&mut env, &v);
+    script_env::episodes(&mut env, &eps, false);
     for (key, value) in [
         ("count", files.len().to_string()),
         ("paths", paths.join("|")),
@@ -281,9 +300,61 @@ pub(super) async fn render(c: &Connection, event: &EventRow) -> Result<Message, 
                 .join(","),
         ),
         ("seasonnumber", season.to_string()),
-        ("sourcepath", source.clone()),
+        (
+            "qualities",
+            files
+                .iter()
+                .map(|f| f["quality"].as_str().unwrap_or_default())
+                .collect::<Vec<_>>()
+                .join("|"),
+        ),
+        ("qualityversions", versions.join("|")),
+        ("releasegroups", groups.join("|")),
+        ("scenenames", scenes.join("|")),
+        ("episodecount", eps.len().to_string()),
+        (
+            "episodetitles",
+            eps.iter()
+                .map(|e| e.title.as_str())
+                .collect::<Vec<_>>()
+                .join("|"),
+        ),
     ] {
         env.push((format!("sonarr_episodefile_{key}"), value));
+    }
+    let destination = if paths.len() == 1 {
+        paths[0].clone()
+    } else {
+        folder(&paths[0])
+    };
+    for (key, value) in [
+        ("sourcepath", source.clone()),
+        ("sourcefolder", folder(&source)),
+        ("destinationfolder", folder(&destination)),
+        ("destinationpath", destination),
+        (
+            "release_quality",
+            s(&files[0], "quality").unwrap_or_default(),
+        ),
+        ("release_qualityversion", versions[0].clone()),
+        ("release_group", groups[0].clone()),
+        (
+            "release_releasetype",
+            script_env::release_type(if scenes[0].is_empty() {
+                &source
+            } else {
+                &scenes[0]
+            })
+            .into(),
+        ),
+        ("download_client", client_name.clone().unwrap_or_default()),
+        (
+            "download_client_type",
+            client_type.clone().unwrap_or_default(),
+        ),
+        ("download_id", download_id.clone().unwrap_or_default()),
+    ] {
+        env.push((format!("sonarr_{key}"), value));
     }
     Ok(Message {
         kind: EventKind::ImportComplete,
@@ -387,6 +458,16 @@ mod tests {
         )
         .await
         .expect("overlapping ops on one file must render cleanly");
+        let vars = msg
+            .env
+            .into_iter()
+            .collect::<std::collections::HashMap<_, _>>();
+        assert_eq!(vars["sonarr_sourcefolder"], "/dl");
+        assert_eq!(
+            vars["sonarr_destinationpath"],
+            "/tv/Bay Watch/S01E01E02.mkv"
+        );
+        assert_eq!(vars["sonarr_episodefile_qualityversions"], "1");
         assert_eq!(msg.json["episodes"].as_array().unwrap().len(), 2);
         assert_eq!(msg.json["episodeFiles"].as_array().unwrap().len(), 1);
         for episode in msg.json["episodes"].as_array().unwrap() {

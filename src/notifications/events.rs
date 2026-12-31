@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 
 pub mod completion;
 pub(crate) mod import;
+mod script_env;
 
 pub const INSTANCE_NAME: &str = "hrrdarr";
 
@@ -317,6 +318,7 @@ struct Series {
     title: String,
     year: Option<i64>,
     tvdb_id: Option<i64>,
+    tvmaze_id: Option<i64>,
     path: String,
     tags: Vec<String>,
     genres: Vec<String>,
@@ -338,6 +340,8 @@ struct Movie {
     genres: Vec<String>,
     original_language: Option<i64>,
     release_date: Option<String>,
+    in_cinemas: Option<String>,
+    physical_release: Option<String>,
     images: Vec<Value>,
 }
 struct Episode {
@@ -348,6 +352,8 @@ struct Episode {
     air_date: Option<String>,
     air_date_utc: Option<String>,
     overview: Option<String>,
+    absolute: Option<i64>,
+    finale: Option<String>,
 }
 
 async fn snapshot_tags(
@@ -379,7 +385,7 @@ async fn snapshot_tags(
 async fn series(c: &Connection, id: i64, snapshot: &Value) -> Result<Series, BuildError> {
     let mut rows = c
         .query(
-            "SELECT title,year,tvdb_id,path,genres_json,original_language,imdb_id,tmdb_id,original_country,(SELECT series_type FROM library_settings WHERE series_id=series.id) FROM series WHERE id=?",
+            "SELECT title,year,tvdb_id,path,genres_json,original_language,imdb_id,tmdb_id,original_country,(SELECT series_type FROM library_settings WHERE series_id=series.id),tvmaze_id FROM series WHERE id=?",
             [id],
         )
         .await?;
@@ -394,6 +400,7 @@ async fn series(c: &Connection, id: i64, snapshot: &Value) -> Result<Series, Bui
         tmdb_id,
         original_country,
         series_type,
+        tvmaze_id,
     ) = if let Some(r) = rows.next().await? {
         (
             r.get(0)?,
@@ -406,6 +413,7 @@ async fn series(c: &Connection, id: i64, snapshot: &Value) -> Result<Series, Bui
             r.get(7)?,
             r.get(8)?,
             r.get::<Option<String>>(9)?.unwrap_or_default(),
+            r.get(10)?,
         )
     } else {
         (
@@ -419,6 +427,7 @@ async fn series(c: &Connection, id: i64, snapshot: &Value) -> Result<Series, Bui
             None,
             None,
             String::new(),
+            None,
         )
     };
     let mut tags = Vec::new();
@@ -437,6 +446,7 @@ async fn series(c: &Connection, id: i64, snapshot: &Value) -> Result<Series, Bui
         series_type,
         year,
         tvdb_id,
+        tvmaze_id,
         path,
         tags,
         genres,
@@ -462,6 +472,7 @@ async fn deleted_series(
         series_type: String::new(),
         year: i(snapshot, "year"),
         tvdb_id: i(snapshot, "tvdb_id"),
+        tvmaze_id: i(snapshot, "tvmaze_id"),
         path: s(snapshot, "path").unwrap_or_default(),
         tags: match tag_ids {
             Some(ids) => snapshot_tags(c, MediaDomain::Tv, ids).await?,
@@ -497,42 +508,59 @@ async fn deleted_movie(
         genres: Vec::new(),
         original_language: None,
         release_date: None,
+        in_cinemas: s(snapshot, "in_cinemas"),
+        physical_release: s(snapshot, "physical_release"),
         images: cover_images(c, "movie", i(snapshot, "tmdb_id")).await?,
     })
 }
 async fn movie(c: &Connection, id: i64, snapshot: &Value) -> Result<Movie, BuildError> {
     let mut rows = c
         .query(
-            "SELECT d.title,d.year,d.tmdb_id,d.imdb_id,m.path,d.overview,d.genres_json,d.original_language,substr(coalesce(d.physical_release,d.digital_release,d.in_cinemas),1,10) FROM movies m JOIN movie_metadata d ON d.id=m.metadata_id WHERE m.id=?",
+            "SELECT d.title,d.year,d.tmdb_id,d.imdb_id,m.path,d.overview,d.genres_json,d.original_language,substr(coalesce(d.physical_release,d.digital_release,d.in_cinemas),1,10),d.in_cinemas,d.physical_release FROM movies m JOIN movie_metadata d ON d.id=m.metadata_id WHERE m.id=?",
             [id],
         )
         .await?;
-    let (title, year, tmdb_id, imdb_id, path, overview, genres, original_language, release_date) =
-        if let Some(r) = rows.next().await? {
-            (
-                r.get(0)?,
-                r.get(1)?,
-                r.get(2)?,
-                r.get(3)?,
-                r.get(4)?,
-                r.get(5)?,
-                string_list(r.get(6)?),
-                r.get(7)?,
-                r.get(8)?,
-            )
-        } else {
-            (
-                s(snapshot, "title").unwrap_or_else(|| "Unknown movie".into()),
-                i(snapshot, "year"),
-                i(snapshot, "tmdb_id"),
-                s(snapshot, "imdb_id"),
-                s(snapshot, "path").unwrap_or_default(),
-                None,
-                Vec::new(),
-                None,
-                None,
-            )
-        };
+    let (
+        title,
+        year,
+        tmdb_id,
+        imdb_id,
+        path,
+        overview,
+        genres,
+        original_language,
+        release_date,
+        in_cinemas,
+        physical_release,
+    ) = if let Some(r) = rows.next().await? {
+        (
+            r.get(0)?,
+            r.get(1)?,
+            r.get(2)?,
+            r.get(3)?,
+            r.get(4)?,
+            r.get(5)?,
+            string_list(r.get(6)?),
+            r.get(7)?,
+            r.get(8)?,
+            r.get(9)?,
+            r.get(10)?,
+        )
+    } else {
+        (
+            s(snapshot, "title").unwrap_or_else(|| "Unknown movie".into()),
+            i(snapshot, "year"),
+            i(snapshot, "tmdb_id"),
+            s(snapshot, "imdb_id"),
+            s(snapshot, "path").unwrap_or_default(),
+            None,
+            Vec::new(),
+            None,
+            None,
+            s(snapshot, "in_cinemas"),
+            s(snapshot, "physical_release"),
+        )
+    };
     let mut tags = Vec::new();
     let mut rows = c
         .query(
@@ -555,6 +583,8 @@ async fn movie(c: &Connection, id: i64, snapshot: &Value) -> Result<Movie, Build
         genres,
         original_language,
         release_date,
+        in_cinemas,
+        physical_release,
         images: cover_images(c, "movie", tmdb_id).await?,
     })
 }
@@ -574,6 +604,8 @@ async fn episodes(
             air_date: r.get(4)?,
             air_date_utc: r.get(5)?,
             overview: r.get(6)?,
+            absolute: r.get(7)?,
+            finale: r.get(8)?,
         });
     }
     Ok(out)
@@ -609,7 +641,7 @@ async fn file_episodes(c: &Connection, payload: &Value) -> Result<Option<Vec<Val
     let mut rows = c
         .query(
             "SELECT json_extract(j.value,'$[0]'),json_extract(j.value,'$[1]'),json_extract(j.value,'$[2]'),\
-             e.title,e.air_date,e.episode_file_id IS NOT NULL \
+             e.title,e.air_date,e.episode_file_id IS NOT NULL,e.air_date_utc,CASE WHEN length(CAST(e.overview AS BLOB))<=4096 THEN e.overview END \
              FROM json_each(?1) j LEFT JOIN episodes e ON e.id=json_extract(j.value,'$[0]') ORDER BY j.key",
             [Value::Array(snapshot.clone()).to_string()],
         )
@@ -619,7 +651,7 @@ async fn file_episodes(c: &Connection, payload: &Value) -> Result<Option<Vec<Val
         let title = r.get::<Option<String>>(3)?.unwrap_or_default();
         let has_file = r.get::<Option<i64>>(5)? == Some(1);
         out.push(json!({"id":r.get::<i64>(0)?,"seasonNumber":r.get::<i64>(1)?,"episodeNumber":r.get::<i64>(2)?,
-            "title":title,"airDate":r.get::<Option<String>>(4)?,"hasFile":has_file}));
+            "title":title,"airDate":r.get::<Option<String>>(4)?,"hasFile":has_file,"airDateUtc":r.get::<Option<String>>(6)?,"overview":r.get::<Option<String>>(7)?}));
     }
     Ok(Some(out))
 }
@@ -737,6 +769,76 @@ fn removal_text(title: &str, kind: &str, deleted: bool) -> String {
         format!("{title} - {kind} removed, files were not deleted")
     }
 }
+fn language_code(domain: MediaDomain, id: Option<i64>) -> &'static str {
+    match id
+        .and_then(|id| language_name(domain, id))
+        .unwrap_or_default()
+    {
+        "English" => "eng",
+        "French" => "fra",
+        "Spanish" => "spa",
+        "German" => "deu",
+        "Italian" => "ita",
+        "Danish" => "dan",
+        "Dutch" => "nld",
+        "Japanese" => "jpn",
+        "Icelandic" => "isl",
+        "Chinese" => "zho",
+        "Russian" => "rus",
+        "Polish" => "pol",
+        "Vietnamese" => "vie",
+        "Swedish" => "swe",
+        "Norwegian" => "nor",
+        "Finnish" => "fin",
+        "Turkish" => "tur",
+        "Portuguese" => "por",
+        "Greek" => "ell",
+        "Korean" => "kor",
+        "Hungarian" => "hun",
+        "Hebrew" => "heb",
+        "Lithuanian" => "lit",
+        "Czech" => "ces",
+        "Arabic" => "ara",
+        "Hindi" => "hin",
+        "Bulgarian" => "bul",
+        "Malayalam" => "mal",
+        "Ukrainian" => "ukr",
+        "Slovak" => "slk",
+        "Thai" => "tha",
+        "Romanian" => "ron",
+        "Latvian" => "lav",
+        "Persian" => "fas",
+        "Catalan" => "cat",
+        "Croatian" => "hrv",
+        "Serbian" => "srp",
+        "Bosnian" => "bos",
+        "Estonian" => "est",
+        "Tamil" => "tam",
+        "Indonesian" => "ind",
+        "Macedonian" => "mkd",
+        "Slovenian" => "slv",
+        "Azerbaijani" => "aze",
+        "Uzbek" => "uzb",
+        "Malay" => "msa",
+        "Urdu" => "urd",
+        "Romansh" => "roh",
+        "Georgian" => "kat",
+        "Irish" => "gle",
+        "Bengali" => "ben",
+        "Telugu" => "tel",
+        "Kannada" => "kan",
+        "Albanian" => "sqi",
+        "Afrikaans" => "afr",
+        "Marathi" => "mar",
+        "Tagalog" => "tgl",
+        "Mongolian" => "mon",
+        "Portuguese (Brazil)" => "por",
+        "Spanish (Latino)" => "spa",
+        "Flemish" => "nld",
+        _ => "",
+    }
+}
+
 fn base_env(domain: MediaDomain, event_type: &str) -> Vec<(String, String)> {
     let p = prefix(domain);
     vec![
@@ -745,7 +847,7 @@ fn base_env(domain: MediaDomain, event_type: &str) -> Vec<(String, String)> {
         (format!("{p}_applicationurl"), String::new()),
     ]
 }
-fn tv_env(env: &mut Vec<(String, String)>, v: &Series, with_path: bool) {
+fn tv_env(env: &mut Vec<(String, String)>, v: &Series) {
     env.push(("sonarr_series_id".into(), v.id.to_string()));
     env.push(("sonarr_series_title".into(), v.title.clone()));
     env.push((
@@ -756,10 +858,29 @@ fn tv_env(env: &mut Vec<(String, String)>, v: &Series, with_path: bool) {
         "sonarr_series_year".into(),
         v.year.map(|n| n.to_string()).unwrap_or_default(),
     ));
-    env.push(("sonarr_series_tags".into(), v.tags.join("|")));
-    if with_path {
-        env.push(("sonarr_series_path".into(), v.path.clone()));
+    for (key, value) in [
+        ("titleslug", title_slug(&v.title)),
+        ("tvmazeid", v.tvmaze_id.unwrap_or_default().to_string()),
+        (
+            "tmdbid",
+            v.tmdb_id.map(|id| id.to_string()).unwrap_or_default(),
+        ),
+        ("imdbid", v.imdb_id.clone().unwrap_or_default()),
+        ("type", v.series_type.clone()),
+        ("genres", v.genres.join("|")),
+        (
+            "originalcountry",
+            v.original_country.clone().unwrap_or_default(),
+        ),
+        (
+            "originallanguage",
+            language_code(MediaDomain::Tv, v.original_language).into(),
+        ),
+    ] {
+        env.push((format!("sonarr_series_{key}"), value));
     }
+    env.push(("sonarr_series_tags".into(), v.tags.join("|")));
+    env.push(("sonarr_series_path".into(), v.path.clone()));
 }
 fn movie_env(env: &mut Vec<(String, String)>, v: &Movie, with_path: bool) {
     env.push(("radarr_movie_id".into(), v.id.to_string()));
@@ -776,6 +897,21 @@ fn movie_env(env: &mut Vec<(String, String)>, v: &Movie, with_path: bool) {
         "radarr_movie_tmdbid".into(),
         v.tmdb_id.map(|n| n.to_string()).unwrap_or_default(),
     ));
+    for (key, value) in [
+        ("overview", v.overview.clone().unwrap_or_default()),
+        ("genres", v.genres.join("|")),
+        (
+            "originallanguage",
+            language_code(MediaDomain::Movies, v.original_language).into(),
+        ),
+        ("in_cinemas_date", v.in_cinemas.clone().unwrap_or_default()),
+        (
+            "physical_release_date",
+            v.physical_release.clone().unwrap_or_default(),
+        ),
+    ] {
+        env.push((format!("radarr_movie_{key}"), value));
+    }
     env.push(("radarr_movie_tags".into(), v.tags.join("|")));
     if with_path {
         env.push(("radarr_movie_path".into(), v.path.clone()));
@@ -959,17 +1095,92 @@ pub async fn build(
             )
             .await?;
             let release_json = grabbed.release;
+            let tv = domain == MediaDomain::Tv;
+            let (formats, score) = script_env::custom_formats(
+                c,
+                domain,
+                event.subject_id.ok_or(BuildError::Storage)?,
+                &release,
+                release_json["size"].as_u64(),
+            )
+            .await?;
+            let flags = release_json["indexerFlags"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .collect::<Vec<_>>()
+                .join(", ");
+            let version = crate::search::parser::parse(&release, tv)
+                .ok()
+                .and_then(|r| r.revision)
+                .map_or(1, |r| r.version);
+            for (suffix, value) in [
+                ("release_size", release_json["size"].to_string()),
+                (
+                    "release_quality",
+                    s(&release_json, "quality").unwrap_or_else(|| "Unknown".into()),
+                ),
+                ("release_qualityversion", version.to_string()),
+                (
+                    "release_releasegroup",
+                    s(&release_json, "releaseGroup")
+                        .or_else(|| {
+                            crate::search::parser::release_group(&release, tv).map(str::to_owned)
+                        })
+                        .unwrap_or_default(),
+                ),
+                (
+                    if tv {
+                        "release_indexerflags"
+                    } else {
+                        "indexerflags"
+                    },
+                    if flags.is_empty() {
+                        "None".into()
+                    } else {
+                        flags
+                    },
+                ),
+                ("release_customformat", formats),
+                ("release_customformatscore", score),
+                (
+                    "download_client_type",
+                    grabbed.client_type.clone().unwrap_or_default(),
+                ),
+            ] {
+                env.push((format!("{p}_{suffix}"), value));
+            }
+            if tv {
+                env.push((
+                    "sonarr_release_releasetype".into(),
+                    script_env::release_type(&release).into(),
+                ));
+            }
+            if manual {
+                env.push((
+                    format!("{p}_download_size"),
+                    i(payload, "download_size")
+                        .map(|n| n.to_string())
+                        .unwrap_or_else(|| release_json["size"].to_string()),
+                ));
+                env.push((
+                    format!("{p}_download_title"),
+                    s(payload, "download_title").unwrap_or_else(|| release.clone()),
+                ));
+            }
             // Only a blocked import has these. A grab with an unknown outcome has no reason.
             let reasons = block_reasons(payload);
             if let (MediaDomain::Tv, Some(id)) = (domain, event.subject_id) {
                 let v = series(c, id, payload).await?;
                 let eps = episodes(
                     c,
-                    "SELECT e.id,e.season,e.number,e.title,e.air_date,NULL,NULL FROM rss_candidate_episodes ce JOIN episodes e ON e.id=ce.episode_id WHERE ce.candidate_id=? ORDER BY e.season,e.number",
+                    "SELECT e.id,e.season,e.number,e.title,e.air_date,e.air_date_utc,CASE WHEN length(CAST(e.overview AS BLOB))<=4096 THEN e.overview END,e.absolute_episode_number,e.finale_type FROM rss_candidate_episodes ce JOIN episodes e ON e.id=ce.episode_id WHERE ce.candidate_id=? ORDER BY e.season,e.number",
                     [candidate],
                 )
                 .await?;
-                tv_env(&mut env, &v, false);
+                tv_env(&mut env, &v);
+                script_env::episodes(&mut env, &eps, true);
                 env.push(("sonarr_release_title".into(), release.clone()));
                 env.push((
                     "sonarr_release_indexer".into(),
@@ -1089,11 +1300,12 @@ pub async fn build(
                 let operation = s(payload, "operation_id").unwrap_or_default();
                 let eps = episodes(
                     c,
-                    "SELECT e.id,e.season,e.number,e.title,e.air_date,e.air_date_utc,CASE WHEN length(CAST(e.overview AS BLOB))<=4096 THEN e.overview END FROM episodes e WHERE e.id IN (SELECT episode_id FROM import_history WHERE operation_id=?1 UNION SELECT episode_id FROM import_history_episodes WHERE operation_id=?1) ORDER BY e.season,e.number",
+                    "SELECT e.id,e.season,e.number,e.title,e.air_date,e.air_date_utc,CASE WHEN length(CAST(e.overview AS BLOB))<=4096 THEN e.overview END,e.absolute_episode_number,e.finale_type FROM episodes e WHERE e.id IN (SELECT episode_id FROM import_history WHERE operation_id=?1 UNION SELECT episode_id FROM import_history_episodes WHERE operation_id=?1) ORDER BY e.season,e.number",
                     [operation],
                 )
                 .await?;
-                tv_env(&mut env, &v, true);
+                script_env::episodes(&mut env, &eps, false);
+                tv_env(&mut env, &v);
                 env.push((
                     "sonarr_episodefile_id".into(),
                     i(payload, "episode_file_id")
@@ -1171,6 +1383,30 @@ pub async fn build(
             }
             import::enrich(&mut json, &mut env, domain, payload);
             let facts = &payload["facts"];
+            let scene = facts["sceneName"]
+                .as_str()
+                .unwrap_or_else(|| source.rsplit('/').next().unwrap_or_default());
+            let (formats, score) = script_env::custom_formats(
+                c,
+                domain,
+                event.subject_id.ok_or(BuildError::Storage)?,
+                scene,
+                payload["size"].as_u64(),
+            )
+            .await?;
+            let key = if domain == MediaDomain::Tv {
+                "sonarr_episodefile"
+            } else {
+                "radarr_moviefile"
+            };
+            env.push((format!("{key}_customformat"), formats));
+            env.push((format!("{key}_customformatscore"), score));
+            if domain == MediaDomain::Tv {
+                env.push((
+                    "sonarr_release_releasetype".into(),
+                    script_env::release_type(scene).into(),
+                ));
+            }
             json["release"] = json!({
                 "releaseTitle": facts.get("sceneName").and_then(Value::as_str).unwrap_or(&source),
                 "indexer": Value::Null,
@@ -1213,7 +1449,7 @@ pub async fn build(
                     deleted_series(c, id, payload, event.tag_ids.as_deref()).await?
                 };
                 env = base_env(domain, tv_type);
-                tv_env(&mut env, &v, !add);
+                tv_env(&mut env, &v);
                 title = if add {
                     "Series Added"
                 } else {
@@ -1253,12 +1489,20 @@ pub async fn build(
                 };
                 let mut body = json!({"eventType":movie_type,"instanceName":INSTANCE_NAME,"applicationUrl":"","mediaType":"movies","movie":movie_json(&v,true)});
                 if add {
-                    // ponytail: add origin is not stored; the key is present so clients do not drop the event.
                     body["addMethod"] = Value::Null;
+                    let method = match s(payload, "add_method") {
+                        Some(method) => method,
+                        None => c.query("SELECT CASE
+                            WHEN EXISTS(SELECT 1 FROM import_list_additions WHERE movie_id=?1) THEN 'List'
+                            WHEN EXISTS(SELECT 1 FROM collection_search_requests WHERE movie_id=?1 AND collection_id IS NOT NULL) THEN 'Collection'
+                            ELSE 'Manual' END", [id]).await?.next().await?.ok_or(BuildError::Storage)?.get(0)?,
+                    };
+                    env.push(("radarr_movie_addmethod".into(), method));
                 } else {
                     body["deletedFiles"] = json!(deleted_files);
                     if let Some(size) = i(payload, "movie_folder_size") {
                         body["movieFolderSize"] = json!(size);
+                        env.push(("radarr_movie_folder_size".into(), size.to_string()));
                     }
                     env.push((
                         "radarr_movie_deletedfiles".into(),
@@ -1283,7 +1527,7 @@ pub async fn build(
                 let v = series(c, id, payload).await?;
                 env = base_env(domain, "EpisodeFileDelete");
                 env.push(("sonarr_episodefile_deletereason".into(), reason.clone()));
-                tv_env(&mut env, &v, true);
+                tv_env(&mut env, &v);
                 env.push((
                     "sonarr_episodefile_id".into(),
                     i(payload, "episode_file_id")
@@ -1326,6 +1570,14 @@ pub async fn build(
                         "sonarr_episodefile_episodenumbers".into(),
                         field("episodeNumber", ","),
                     ));
+                    env.push((
+                        "sonarr_episodefile_episodeairdatesutc".into(),
+                        field("airDateUtc", ","),
+                    ));
+                    let overviews = field("overview", "|");
+                    if overviews.len() < 120 * 1024 {
+                        env.push(("sonarr_episodefile_episodeoverviews".into(), overviews));
+                    }
                     env.push((
                         "sonarr_episodefile_episodeairdates".into(),
                         field("airDate", ","),
@@ -1373,6 +1625,15 @@ pub async fn build(
             } else {
                 return Err(BuildError::Storage);
             }
+            script_env::file_delete(
+                c,
+                &mut env,
+                domain,
+                payload,
+                &path,
+                event.subject_id.ok_or(BuildError::Storage)?,
+            )
+            .await?;
             paths = vec![path];
             severity = None;
         }
@@ -1400,7 +1661,8 @@ pub async fn build(
             env = base_env(domain, "Rename");
             if let (MediaDomain::Tv, Some(id)) = (domain, event.subject_id) {
                 let v = series(c, id, payload).await?;
-                tv_env(&mut env, &v, true);
+                tv_env(&mut env, &v);
+                script_env::rename(c, &mut env, domain, id, &v.path, payload).await?;
                 env.push(("sonarr_episodefile_paths".into(), paths_now.join("|")));
                 env.push((
                     "sonarr_episodefile_previouspaths".into(),
@@ -1413,6 +1675,7 @@ pub async fn build(
             } else if let (MediaDomain::Movies, Some(id)) = (domain, event.subject_id) {
                 let v = movie(c, id, payload).await?;
                 movie_env(&mut env, &v, true);
+                script_env::rename(c, &mut env, domain, id, &v.path, payload).await?;
                 env.push(("radarr_moviefile_paths".into(), paths_now.join("|")));
                 env.push(("radarr_moviefile_previouspaths".into(), previous.join("|")));
                 title = "Movie Renamed".into();
@@ -1693,7 +1956,68 @@ mod webhook_contract {
             }),
             tag_ids: None,
         };
-        let body = build(&c, &grab, MediaDomain::Tv).await.unwrap().json;
+        let message = build(&c, &grab, MediaDomain::Tv).await.unwrap();
+        let env = message
+            .env
+            .into_iter()
+            .collect::<std::collections::HashMap<_, _>>();
+        assert_eq!(env["sonarr_series_titleslug"], "the-show");
+        assert_eq!(env["sonarr_series_genres"], "Drama");
+        assert_eq!(env["sonarr_series_originallanguage"], "eng");
+        assert_eq!(env["sonarr_release_quality"], "WEBDL-1080p");
+        assert_eq!(env["sonarr_release_releasetype"], "SingleEpisode");
+        assert_eq!(env["sonarr_download_client_type"], "qbittorrent");
+        assert_eq!(env["sonarr_applicationurl"], "http://127.0.0.1:8787/hrr");
+        let mut movie = EventRow {
+            sequence: 10,
+            kind: EventKind::ManualInteraction,
+            scope: Scope::Domain(MediaDomain::Movies),
+            subject_id: Some(2),
+            payload: json!({"release_title":"Film.2024.1080p.WEB-DL-GROUP","download_title":"Film.mkv","download_size":987,"client_id":"22222222-2222-4222-8222-222222222222"}),
+            tag_ids: None,
+        };
+        let vars = build(&c, &movie, MediaDomain::Movies)
+            .await
+            .unwrap()
+            .env
+            .into_iter()
+            .collect::<std::collections::HashMap<_, _>>();
+        assert_eq!(vars["radarr_download_size"], "987");
+        assert_eq!(vars["radarr_download_title"], "Film.mkv");
+        assert_eq!(vars["radarr_download_client_type"], "qbittorrent");
+        assert_eq!(vars["radarr_release_releasegroup"], "GROUP");
+        assert_eq!(vars["radarr_indexerflags"], "None");
+        assert!(!vars.contains_key("sonarr_release_quality"));
+        movie.kind = EventKind::FileDelete;
+        movie.payload = json!({"path":"/movies/a.mkv","movie_file_id":7,"facts":{"quality":"Bluray-1080p","qualityVersion":2,"releaseGroup":"GROUP","sceneName":"A-GROUP","size":456}});
+        let vars = build(&c, &movie, MediaDomain::Movies)
+            .await
+            .unwrap()
+            .env
+            .into_iter()
+            .collect::<std::collections::HashMap<_, _>>();
+        assert_eq!(vars["radarr_moviefile_quality"], "Bluray-1080p");
+        assert_eq!(vars["radarr_moviefile_qualityversion"], "2");
+        assert_eq!(vars["radarr_moviefile_scenename"], "A-GROUP");
+        assert_eq!(vars["radarr_moviefile_size"], "456");
+        c.execute_batch("INSERT INTO rename_events(id,kind,media_type,series_id,file_id,command_id,old_path,new_path) VALUES
+            ('11111111-1111-4111-8111-111111111111','file','tv',1,8,'rename','/tv/a','/tv/S1/a'),
+            ('22222222-2222-4222-8222-222222222222','file','tv',1,4,'rename','/tv/b','/tv/S1/b');").await.unwrap();
+        let rename = EventRow {
+            kind: EventKind::Rename,
+            payload: json!({"paths":["/tv/S1/b","/tv/S1/a"],"previous_paths":["/tv/b","/tv/a"]}),
+            ..grab
+        };
+        let vars = build(&c, &rename, MediaDomain::Tv)
+            .await
+            .unwrap()
+            .env
+            .into_iter()
+            .collect::<std::collections::HashMap<_, _>>();
+        assert_eq!(vars["sonarr_episodefile_ids"], "4,8");
+        assert_eq!(vars["sonarr_episodefile_relativepaths"], "S1/b|S1/a");
+        assert_eq!(vars["sonarr_episodefile_previousrelativepaths"], "b|a");
+        let body = message.json;
         assert_eq!(body["applicationUrl"], "http://127.0.0.1:8787/hrr");
         assert_eq!(
             body["release"]["releaseTitle"],
