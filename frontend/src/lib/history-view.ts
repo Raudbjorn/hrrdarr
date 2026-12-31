@@ -192,6 +192,8 @@ export const NATIVE_EVENT_LABELS = {
   native_grab: 'Release grabbed',
   native_failure: 'Download failed',
   native_blocked: 'Import blocked',
+  native_rename: 'Renamed',
+  native_ignored: 'Download ignored',
   native_import: 'File imported',
   native_deletion: 'File deleted',
 } as const;
@@ -279,6 +281,17 @@ export function describeEvent(event: NamedHistoryEvent): HistoryEventView {
     const codes = event.reasons.filter(reason => !reason.startsWith('hc021_'));
     return receipt(event.blocked_at, 'Blocked', [fact('Reason', (codes.length ? codes : [event.error_code]).map(releaseReason).join('. '))]);
   }
+  if (event.origin === 'native_rename' || event.origin === 'native_ignored') {
+    return {
+      key: `${event.origin}:${event.id}`, origin: event.origin, originLabel: 'Recorded by hrrdarr', domain, target: label,
+      eventLabel: event.origin === 'native_ignored' ? 'Download ignored' : event.folder ? 'Folder renamed' : 'File renamed',
+      sourceEventType: null, sourceCodeNote: null, time: event.occurred_at, timeLabel: event.origin === 'native_ignored' ? 'Ignored' : 'Renamed',
+      customFormatScore, customFormats, markFailed: null, columns, warnings: [],
+      facts: [fact('Library title', event.title), ...(event.origin === 'native_ignored'
+        ? [fact('Release', event.release_title), fact('Download ID', event.download_id), fact('Reason', event.reason)]
+        : [fact('Old path', event.old_path), fact('New path', event.new_path)])],
+    };
+  }
   if (event.origin === 'native_import') {
     const warnings: string[] = [];
     const fileDomain = event.file.media_type === 'tv' ? 'TV' : 'Movies';
@@ -352,6 +365,11 @@ const isEvent = (value: unknown): value is NamedHistoryEvent => {
   const e = value as Record<string, any>;
   const target = e.target;
   if (!target || (target.media_type !== 'episode' && target.media_type !== 'movie') || !Number.isSafeInteger(target.id)) return false;
+  if (e.origin === 'native_rename' || e.origin === 'native_ignored') {
+    return e.version === 1 && Number.isSafeInteger(e.id) && typeof e.occurred_at === 'string' && typeof e.title === 'string' &&
+      (e.origin === 'native_rename' ? typeof e.old_path === 'string' && typeof e.new_path === 'string' && typeof e.folder === 'boolean'
+        : typeof e.download_id === 'string' && typeof e.release_title === 'string' && typeof e.reason === 'string');
+  }
   if (e.origin === 'native_import') return typeof e.id === 'string' && !!e.file && typeof e.imported_at === 'string';
   if (e.origin === 'source_snapshot') return !!e.id && typeof e.id === 'object' && Number.isSafeInteger(e.source_event_type) && typeof e.occurred_at === 'string';
   if (e.origin === 'native_deletion') return typeof e.id === 'string' && typeof e.deletion_id === 'string' && !!e.file && typeof e.path === 'string' && (e.recycle_path === null || typeof e.recycle_path === 'string') && typeof e.deleted_at === 'string';

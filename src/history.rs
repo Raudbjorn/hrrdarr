@@ -49,6 +49,8 @@ pub enum HistoryOrigin {
     NativeDeletion,
     NativeGrab,
     NativeFailure,
+    NativeRename,
+    NativeIgnored,
     NativeBlocked,
     SourceSnapshot,
 }
@@ -168,6 +170,32 @@ pub struct NativeBlockedEvent {
     pub reasons: Vec<String>,
 }
 #[derive(Serialize, ts_rs::TS)]
+pub struct NativeRenameEvent {
+    pub version: i64,
+    pub id: i64,
+    pub target: MediaTarget,
+    pub title: String,
+    pub occurred_at: String,
+    pub old_path: String,
+    pub new_path: String,
+    pub folder: bool,
+    #[serde(skip)]
+    #[ts(skip)]
+    pub(crate) root: String,
+}
+#[derive(Serialize, ts_rs::TS)]
+pub struct NativeIgnoredEvent {
+    pub version: i64,
+    pub id: i64,
+    pub target: MediaTarget,
+    pub title: String,
+    pub occurred_at: String,
+    pub receipt_id: Uuid,
+    pub download_id: String,
+    pub release_title: String,
+    pub reason: String,
+}
+#[derive(Serialize, ts_rs::TS)]
 #[serde(tag = "origin", rename_all = "snake_case")]
 pub enum HistoryEvent {
     NativeImport(NativeHistoryEvent),
@@ -176,6 +204,8 @@ pub enum HistoryEvent {
     NativeGrab(NativeReceiptEvent),
     NativeFailure(NativeReceiptEvent),
     NativeBlocked(NativeBlockedEvent),
+    NativeRename(NativeRenameEvent),
+    NativeIgnored(NativeIgnoredEvent),
 }
 impl HistoryEvent {
     pub(crate) fn target(&self) -> &MediaTarget {
@@ -183,6 +213,8 @@ impl HistoryEvent {
             Self::NativeImport(e) => &e.target,
             Self::SourceSnapshot(e) => &e.target,
             Self::NativeDeletion(e) => &e.target,
+            Self::NativeRename(e) => &e.target,
+            Self::NativeIgnored(e) => &e.target,
             Self::NativeGrab(e) | Self::NativeFailure(e) => &e.target,
             Self::NativeBlocked(e) => &e.receipt.target,
         }
@@ -541,6 +573,47 @@ fn blocked_event(row: libsql::Row) -> Result<NativeBlockedEvent> {
         reasons,
     })
 }
+fn action_event(row: libsql::Row) -> Result<HistoryEvent> {
+    // Action columns follow the optional receipt projection and precede import_anyway.
+    let start = row.column_count() - 15;
+    let id = positive(row.get(start)?)?;
+    let version = row.get(start + 1)?;
+    let target = match row.get::<String>(start + 2)?.as_str() {
+        "episode" => MediaTarget::Episode(positive(row.get(start + 3)?)?),
+        "movie" => MediaTarget::Movie(positive(row.get(start + 4)?)?),
+        _ => return Err(storage()),
+    };
+    let title = row.get(start + 5)?;
+    let occurred_at = NaiveDateTime::parse_from_str(&row.get::<String>(10)?, "%Y-%m-%d %H:%M:%S")
+        .map_err(|_| storage())?
+        .and_utc()
+        .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    if let Some(receipt) = row.get::<Option<String>>(start + 6)? {
+        Ok(HistoryEvent::NativeIgnored(NativeIgnoredEvent {
+            version,
+            id,
+            target,
+            title,
+            occurred_at,
+            receipt_id: Uuid::parse_str(&receipt).map_err(|_| storage())?,
+            download_id: row.get(start + 7)?,
+            release_title: row.get(start + 8)?,
+            reason: row.get(start + 9)?,
+        }))
+    } else {
+        Ok(HistoryEvent::NativeRename(NativeRenameEvent {
+            version,
+            id,
+            target,
+            title,
+            occurred_at,
+            root: row.get(start + 10)?,
+            old_path: row.get(start + 11)?,
+            new_path: row.get(start + 12)?,
+            folder: row.get(start + 13)?,
+        }))
+    }
+}
 fn event(row: libsql::Row) -> Result<HistoryEvent> {
     match row.get::<i64>(11)? {
         0 => native_event(row).map(HistoryEvent::NativeImport),
@@ -550,6 +623,7 @@ fn event(row: libsql::Row) -> Result<HistoryEvent> {
         4 => receipt_event(row, false).map(HistoryEvent::NativeGrab),
         5 => receipt_event(row, true).map(HistoryEvent::NativeFailure),
         6 => blocked_event(row).map(HistoryEvent::NativeBlocked),
+        7 => action_event(row),
         _ => Err(storage()),
     }
 }
@@ -578,7 +652,7 @@ const RECEIPT_ROWS: &str = "
  SELECT r.id AS candidate_id,e.episode_id,r.movie_id,coalesce(r.observed_hash,json_extract(r.submission_identity_json,'$.hashes[0]')) AS download_id,
         CASE r.media_type WHEN 'tv' THEN 'episode' ELSE 'movie' END AS media_type,
         CASE r.status WHEN 'observed' THEN strftime('%Y-%m-%d %H:%M:%S',r.updated_at,'unixepoch') END AS grabbed_at,
-        CASE WHEN f.imported_operation IS NULL THEN strftime('%Y-%m-%d %H:%M:%S',CASE r.status WHEN 'cancelled' THEN r.updated_at ELSE f.failed_at END,'unixepoch') END AS failed_at,
+        CASE WHEN f.imported_operation IS NULL AND NOT EXISTS(SELECT 1 FROM history_actions ha WHERE ha.candidate_id=r.id) THEN strftime('%Y-%m-%d %H:%M:%S',CASE r.status WHEN 'cancelled' THEN r.updated_at ELSE f.failed_at END,'unixepoch') END AS failed_at,
         strftime('%Y-%m-%d %H:%M:%S',p.updated_at,'unixepoch') AS blocked_at
  FROM rss_candidates r
  LEFT JOIN rss_candidate_episodes e ON e.candidate_id=r.id
@@ -661,6 +735,47 @@ fn receipt_predicates(
         ),
         on("h.blocked_at", HistoryOrigin::NativeBlocked),
     ]
+}
+fn action_predicate(
+    predicate: &str,
+    event_types: Option<&[i64]>,
+    q: &HistoryQuery,
+    receipts: Receipts,
+) -> String {
+    let mut sql = predicate.replace("h.imported_at", "h.occurred_at");
+    let mut constrain = |clause: &str| {
+        sql.push_str(if sql.is_empty() { " WHERE " } else { " AND " });
+        sql.push_str(clause);
+    };
+    if snapshot_facts(q) {
+        constrain("0");
+    }
+    match q.origin {
+        Some(HistoryOrigin::NativeRename) => constrain("h.rename_id IS NOT NULL"),
+        Some(HistoryOrigin::NativeIgnored) => constrain("h.candidate_id IS NOT NULL"),
+        Some(_) => constrain("0"),
+        None => (),
+    }
+    if let Some(types) = event_types {
+        let (rename, ignored) = if q.media_type == Some(MediaDomain::Movies) {
+            (8, 9)
+        } else {
+            (6, 7)
+        };
+        if !types.contains(&rename) {
+            constrain("h.rename_id IS NULL");
+        }
+        if !types.contains(&ignored) {
+            constrain("h.candidate_id IS NULL");
+        }
+    }
+    // V3 defines file renames, not library folder moves.
+    if receipts == Receipts::Settled {
+        constrain(
+            "NOT EXISTS(SELECT 1 FROM rename_events re WHERE re.id=h.rename_id AND re.kind='folder')",
+        );
+    }
+    sql
 }
 // Apply the same predicates to the count and each compact identity scan. Source-only
 // facts never match native events where those facts were not recorded.
@@ -746,6 +861,7 @@ fn ordered_page_sql(
 ) -> String {
     let (import_predicate, deletion_predicate, source_predicate) =
         branch_predicates(predicate, event_types, q);
+    let action_predicate = action_predicate(predicate, event_types, q, receipts);
     let direction = if q.oldest_first.unwrap_or(false) {
         "ASC"
     } else {
@@ -814,6 +930,9 @@ fn ordered_page_sql(
     ), source_keys AS (
         SELECT h.application,h.fingerprint,h.source_id,h.occurred_at AS event_at FROM snapshot_history_events h {source_predicate}
         ORDER BY h.occurred_at {direction},h.application ASC,h.fingerprint ASC,h.source_id DESC LIMIT ?
+    ), action_keys AS (
+        SELECT h.id AS native_id,h.occurred_at AS event_at FROM history_actions h {action_predicate}
+        ORDER BY h.occurred_at {direction},h.id DESC LIMIT ?
     ){receipt_ctes}, selected AS (
         SELECT * FROM (
             SELECT 0 AS origin_rank,native_id,event_at,NULL AS application,NULL AS fingerprint,NULL AS source_id{extra} FROM native_keys
@@ -822,18 +941,22 @@ fn ordered_page_sql(
             UNION ALL
             SELECT 2,native_id,event_at,NULL,NULL,NULL{extra} FROM deletion_keys
             UNION ALL
-            SELECT 3,native_id,event_at,NULL,NULL,NULL{extra} FROM recycle_keys{receipt_union}
+            SELECT 3,native_id,event_at,NULL,NULL,NULL{extra} FROM recycle_keys
+            UNION ALL SELECT 7,native_id,event_at,NULL,NULL,NULL{extra} FROM action_keys{receipt_union}
         ) ORDER BY event_at {direction},origin_rank ASC,native_id DESC{extra_order},application ASC,fingerprint ASC,source_id DESC LIMIT ? OFFSET ?
     ) SELECT COALESCE(n.operation_id,d.id,u.id),COALESCE(n.media_type,e.media_type,d.media_type,u.media_type{receipt_media}),COALESCE(n.episode_id,e.episode_id,d.episode_id,u.episode_id{receipt_episode}),COALESCE(n.movie_id,e.movie_id,d.movie_id,u.movie_id{receipt_movie}),
         n.episode_file_id,n.movie_file_id,n.source,n.destination,n.size,n.sha256,s.event_at,s.origin_rank,
         e.application,e.fingerprint,e.source_id,e.event_type,e.source_event_type,e.source_title,e.download_id,e.quality_id,e.quality_revision_json,e.languages_json,
         COALESCE(d.deletion_id,u.recycle_id),COALESCE(d.file_id,u.file_id),COALESCE(d.path,u.path),COALESCE(d.recycle_path,u.recycle_path){receipt_columns},
+        a.id,a.version,a.media_type,a.episode_id,a.movie_id,a.title,a.candidate_id,a.download_id,a.release_title,a.reason,a.root,re.old_path,re.new_path,re.kind='folder',
         EXISTS(SELECT 1 FROM rss_candidate_imports a JOIN download_processing o ON o.candidate_id=a.candidate_id WHERE a.operation_id=n.operation_id AND o.import_anyway=1)
     FROM selected s
     LEFT JOIN import_history n ON s.origin_rank=0 AND n.operation_id=s.native_id
     LEFT JOIN snapshot_history_events e ON s.origin_rank=1 AND e.application=s.application AND e.fingerprint=s.fingerprint AND e.source_id=s.source_id
     LEFT JOIN file_deletion_history d ON s.origin_rank=2 AND d.id=s.native_id
     LEFT JOIN upgrade_recycle_history u ON s.origin_rank=3 AND u.id=s.native_id{receipt_joins}
+    LEFT JOIN history_actions a ON s.origin_rank=7 AND a.id=s.native_id
+    LEFT JOIN rename_events re ON re.id=a.rename_id
     ORDER BY s.event_at {direction},s.origin_rank ASC,s.native_id DESC{extra_order},s.application ASC,s.fingerprint ASC,s.source_id DESC")
 }
 fn count_sql(
@@ -844,8 +967,9 @@ fn count_sql(
 ) -> String {
     let (import_predicate, deletion_predicate, source_predicate) =
         branch_predicates(predicate, event_types, q);
+    let action_predicate = action_predicate(predicate, event_types, q, receipts);
     let base = format!(
-        "SELECT (SELECT count(*) FROM import_history h {import_predicate}) + (SELECT count(*) FROM snapshot_history_events h {source_predicate}) + (SELECT count(*) FROM file_deletion_history h {deletion_predicate}) + (SELECT count(*) FROM upgrade_recycle_history h {deletion_predicate})"
+        "SELECT (SELECT count(*) FROM import_history h {import_predicate}) + (SELECT count(*) FROM snapshot_history_events h {source_predicate}) + (SELECT count(*) FROM file_deletion_history h {deletion_predicate}) + (SELECT count(*) FROM upgrade_recycle_history h {deletion_predicate}) + (SELECT count(*) FROM history_actions h {action_predicate})"
     );
     if receipts == Receipts::None {
         return base;
@@ -963,6 +1087,8 @@ pub(crate) fn release_keys(events: &[HistoryEvent]) -> Vec<serde_json::Value> {
                 (&e.target, None, Some(e.receipt_id))
             }
             HistoryEvent::NativeDeletion(e) => (&e.target, None, None),
+            HistoryEvent::NativeRename(e) => (&e.target, None, None),
+            HistoryEvent::NativeIgnored(e) => (&e.target, None, Some(e.receipt_id)),
             HistoryEvent::SourceSnapshot(e) => (&e.target, None, None),
         };
         let id = match target {
@@ -1045,6 +1171,8 @@ async fn details(c: &libsql::Connection, items: &[HistoryEvent]) -> Result<Vec<E
                 .or_else(|| evidence["title"].as_str())
                 .unwrap_or(&e.source),
             HistoryEvent::NativeDeletion(e) => &e.path,
+            HistoryEvent::NativeRename(e) => &e.old_path,
+            HistoryEvent::NativeIgnored(e) => &e.release_title,
         };
         let title = std::path::Path::new(title)
             .file_name()
@@ -1157,16 +1285,10 @@ async fn read(
             .transaction_with_behavior(TransactionBehavior::ReadOnly)
             .await?;
         let result = async {
-            let mut count_values = values
-                .iter()
-                .chain(values.iter())
-                .chain(values.iter())
-                .chain(values.iter())
-                .cloned()
+            let branches = 5 + receipts.branches();
+            let count_values = (0..branches)
+                .flat_map(|_| values.iter().cloned())
                 .collect::<Vec<_>>();
-            for _ in 0..receipts.branches() {
-                count_values.extend(values.clone());
-            }
             let total = tx
                 .query(
                     &count_sql(&predicate, receipts, event_types, &q),
@@ -1182,9 +1304,9 @@ async fn read(
             }
             let candidate_limit = i64::from(q.offset) + i64::from(q.limit);
             // Parameter order follows the CTEs: native, deletion, upgrade recycle, source,
-            // then (when enabled) grab, failure and blocked keys.
+            // action, then (when enabled) grab, failure and blocked keys.
             let mut page_values = Vec::new();
-            for _ in 0..4 + receipts.branches() {
+            for _ in 0..branches {
                 page_values.extend(values.clone());
                 page_values.push(Value::Integer(candidate_limit));
             }

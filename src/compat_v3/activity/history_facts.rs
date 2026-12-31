@@ -105,6 +105,19 @@ impl Facts {
                 row["data"]["importedPath"] = json!(e.destination);
             }
             HistoryEvent::NativeDeletion(e) => row["sourceTitle"] = basename(&e.path),
+            HistoryEvent::NativeRename(e) => {
+                let relative = |path: &str| {
+                    std::path::Path::new(path)
+                        .strip_prefix(&e.root)
+                        .ok()
+                        .map(|p| p.to_string_lossy().into_owned())
+                };
+                row["data"] = json!({"sourcePath":e.old_path,"path":e.new_path,
+                    "sourceRelativePath":relative(&e.old_path),"relativePath":relative(&e.new_path)});
+            }
+            HistoryEvent::NativeIgnored(e) => {
+                row["data"] = json!({"message":e.reason,"reason":e.reason,"downloadClientName":facts["client"],"indexer":facts["indexer"]});
+            }
             HistoryEvent::SourceSnapshot(e) => {
                 if let Some(q) = &e.quality {
                     quality = Some(q.quality_id);

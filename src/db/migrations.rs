@@ -894,7 +894,12 @@ pub(super) const MIGRATIONS: &[(&str, &str)] = &[
         include_str!("../../migrations/0276_unmonitor_deleted_files.sql"),
     ),
     (
+<<<<<<< HEAD
         "blocklist_release",
         include_str!("../../migrations/0279_blocklist_release.sql"),
+=======
+        "history_actions",
+        include_str!("../../migrations/0277_history_actions.sql"),
+>>>>>>> origin/issue-694-history
     ),
 ];
