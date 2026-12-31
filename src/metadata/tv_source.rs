@@ -73,6 +73,14 @@ fn choices() -> Vec<TvMetadataLanguage> {
     languages.sort_by(|a, b| a.name.cmp(&b.name));
     languages
 }
+pub(super) fn provider_language(code: &str) -> Result<&'static str, MetadataError> {
+    choices()
+        .into_iter()
+        .find(|choice| choice.code == code)
+        .map(|choice| crate::languages::iso639_2(&choice.name))
+        .filter(|code| !code.is_empty())
+        .ok_or(MetadataError::InvalidInput)
+}
 pub(super) fn allowed(code: &str) -> bool {
     CODES.contains(&code) && iso_language_id(MediaDomain::Tv, code).is_some()
 }

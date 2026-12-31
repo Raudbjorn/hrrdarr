@@ -8,7 +8,7 @@ use axum::{
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use uuid::Uuid;
-const TV_ORIGIN: &str = "https://skyhook.sonarr.tv/v1/tvdb/";
+const TV_ORIGIN: &str = "https://skyhook.sonarr.tv/v2/tvdb/";
 const MOVIE_ORIGIN: &str = "https://api.radarr.video/v1/";
 const MAX_RESULTS: usize = 100;
 const MAX_EPISODES: usize = 10000;
@@ -186,6 +186,7 @@ pub struct LookupFacts {
     pub network: Option<String>,
     pub first_aired: Option<String>,
     pub seasons: Vec<i64>,
+    pub season_types: Vec<SeasonType>,
     pub studio: Option<String>,
     pub original_title: Option<String>,
     pub certification: Option<String>,
@@ -445,7 +446,7 @@ impl MetadataClient {
             if url.scheme() != "http"
                 || url.host_str() != Some("127.0.0.1")
                 || url.port().is_none_or(|port| port == 0)
-                || url.path() != "/"
+                || !(url.path() == "/" || (production == TV_ORIGIN && url.path() == "/v2/tvdb/"))
                 || url.query().is_some()
                 || url.fragment().is_some()
                 || !url.username().is_empty()
@@ -498,8 +499,12 @@ impl MetadataClient {
         if matches!(&response, Ok(reply) if reply.status == 400)
             && let Some(english) = english_fallback
         {
+            let mut fallback = query.to_vec();
+            if let Some((_, language)) = fallback.iter_mut().find(|(key, _)| key == "language") {
+                *language = "eng".into();
+            }
             response = operation
-                .request(&english, query, &[], HttpRequestBody::Empty)
+                .request(&english, &fallback, &[], HttpRequestBody::Empty)
                 .await;
         }
         let response = response.map_err(|error| match error {
@@ -533,20 +538,34 @@ impl MetadataClient {
         self.series_in(id, &language).await
     }
     pub(crate) async fn series_in(&self, id: i64, language: &str) -> Result<SeriesDetails> {
-        self.show_in(id, language).await?.details()
+        self.show_in(id, language, "official").await?.details()
     }
-    async fn show_in(&self, id: i64, language: &str) -> Result<Show> {
+    async fn show_in(&self, id: i64, language: &str, order: &str) -> Result<Show> {
         input_id(id)?;
-        if !tv_source::allowed(language) {
+        if !tv_source::allowed(language) || !valid_order(order) {
             return Err(MetadataError::InvalidInput);
         }
+        let path = |lang: &str| -> Result<String> {
+            if self.tv.ends_with("/v2/tvdb/") {
+                Ok(format!(
+                    "{}shows/{}/{id}/{order}",
+                    self.tv,
+                    tv_source::provider_language(lang)?
+                ))
+            } else if order == "official" {
+                // Existing root-only loopback fixtures model the legacy contract.
+                Ok(format!("{}shows/{lang}/{id}", self.tv))
+            } else {
+                Err(MetadataError::InvalidInput)
+            }
+        };
         let wire: Show = match self
             .fetch_service(
                 1,
-                &format!("{}shows/{language}/{id}", self.tv),
+                &path(language)?,
                 &[],
                 MAX_SERIES_BYTES,
-                (language != "en").then(|| format!("{}shows/en/{id}", self.tv)),
+                (language != "en").then(|| path("en")).transpose()?,
             )
             .await
         {
@@ -595,12 +614,20 @@ impl MetadataClient {
         wire.details_for(country)
     }
     pub async fn lookup_tv(&self, term: &str) -> Result<Vec<LookupResult>> {
-        self.lookup_tv_in(term, "en").await
+        self.lookup_tv_in(term, "en", "official").await
     }
     pub(crate) async fn lookup_tv_configured(
         &self,
         db: &crate::db::Database,
         term: &str,
+    ) -> Result<Vec<LookupResult>> {
+        self.lookup_tv_order(db, term, "official").await
+    }
+    pub(crate) async fn lookup_tv_order(
+        &self,
+        db: &crate::db::Database,
+        term: &str,
+        order: &str,
     ) -> Result<Vec<LookupResult>> {
         let id = query(term)?
             .split_once(':')
@@ -610,7 +637,7 @@ impl MetadataClient {
             .map(parse_id)
             .transpose()?;
         let language = tv_source::configured(db, id).await?;
-        self.lookup_tv_in(term, &language).await
+        self.lookup_tv_in(term, &language, order).await
     }
     /// Series the TV catalog maps to a TMDb or IMDb id (the catalog's `tmdb:N` / `imdb:ttN` search
     /// terms). A result that names a different IMDb id than the one requested is dropped.
@@ -637,12 +664,17 @@ impl MetadataClient {
             TvExternalId::Tmdb(_) => results,
         })
     }
-    async fn lookup_tv_in(&self, term: &str, language: &str) -> Result<Vec<LookupResult>> {
+    async fn lookup_tv_in(
+        &self,
+        term: &str,
+        language: &str,
+        order: &str,
+    ) -> Result<Vec<LookupResult>> {
         let term = query(term)?;
         if let Some((prefix, id)) = term.split_once(':') {
             if matches!(prefix.to_ascii_lowercase().as_str(), "tvdb" | "tvdbid") {
                 let id = parse_id(id)?;
-                return match self.show_in(id, language).await {
+                return match self.show_in(id, language, order).await {
                     Ok(show) => {
                         let facts = Box::new(show.facts()?);
                         let show = show.details()?;
@@ -672,19 +704,42 @@ impl MetadataClient {
                 return Err(MetadataError::InvalidInput);
             }
         }
+        if order != "official" {
+            return Err(MetadataError::InvalidInput);
+        }
         if let Some(split) = split_year(term) {
             return by_year(split, |term| self.search_tv(term.to_owned(), language)).await;
         }
         self.search_tv(term.to_owned(), language).await
     }
     async fn search_tv(&self, term: String, language: &str) -> Result<Vec<LookupResult>> {
+        let (url, fallback, params) = if self.tv.ends_with("/v2/tvdb/") {
+            let url = format!("{}search/", self.tv);
+            (
+                url.clone(),
+                url,
+                vec![
+                    (
+                        "language".into(),
+                        tv_source::provider_language(language)?.to_owned(),
+                    ),
+                    ("term".into(), term.to_lowercase()),
+                ],
+            )
+        } else {
+            (
+                format!("{}search/{language}", self.tv),
+                format!("{}search/en", self.tv),
+                vec![("term".into(), term)],
+            )
+        };
         let results: Vec<Show> = match self
             .fetch_service(
                 1,
-                &format!("{}search/{language}", self.tv),
-                &[("term".into(), term)],
+                &url,
+                &params,
                 MAX_BODY_BYTES,
-                (language != "en").then(|| format!("{}search/en", self.tv)),
+                (language != "en").then_some(fallback),
             )
             .await
         {
@@ -976,6 +1031,24 @@ fn validate_results(results: Vec<LookupResult>) -> Result<Vec<LookupResult>> {
     }
     Ok(results)
 }
+fn valid_order(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 64
+        && value
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SeasonType {
+    name: String,
+    #[serde(rename = "type")]
+    order: String,
+    season_numbers: Vec<u16>,
+    episode_count: u32,
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Show {
@@ -1000,6 +1073,7 @@ struct Show {
     first_aired: Option<String>,
     imdb_id: Option<String>,
     seasons: Option<Vec<Season>>,
+    season_types: Option<Vec<SeasonType>>,
     episodes: Option<Vec<Episode>>,
     // Untyped on purpose: an unexpected artwork shape must never fail the whole document.
     images: Option<serde_json::Value>,
@@ -1053,7 +1127,19 @@ impl Show {
             .flatten()
             .map(|season| season.season_number)
             .collect::<BTreeSet<_>>();
+        let orders = self.season_types.as_deref().unwrap_or_default();
+        if orders.len() > 64
+            || orders.iter().any(|entry| {
+                !valid_order(&entry.order)
+                    || text(&entry.name, 256, false).is_err()
+                    || entry.season_numbers.len() > 1000
+                    || entry.episode_count > i32::MAX as u32
+            })
+        {
+            return Err(MetadataError::InvalidResponse);
+        }
         Ok(LookupFacts {
+            season_types: orders.to_vec(),
             runtime: self.runtime,
             overview: self
                 .overview
@@ -2243,14 +2329,18 @@ mod tests {
             }
         }
         let router = Router::new()
-            .route("/shows/en/{id}", get(show))
+            .route("/v2/tvdb/shows/eng/{id}/official", get(show))
             .route(
-                "/search/en",
+                "/v2/tvdb/search/",
                 get(|Query(query): Query<HashMap<String, String>>| async move {
+                    if query["language"] == "isl" {
+                        return StatusCode::BAD_REQUEST.into_response();
+                    }
+                    assert_eq!(query["language"], "eng");
                     if query.get("term").unwrap() == "absent" {
                         return StatusCode::NOT_FOUND.into_response();
                     }
-                    assert_eq!(query.get("term").unwrap(), "A & B + C: Test");
+                    assert_eq!(query.get("term").unwrap(), "a & b + c: test");
                     Json(json!([{"tvdbId":1,"title":"Catalog TV"}])).into_response()
                 }),
             )
@@ -2292,7 +2382,16 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let origin = format!("http://{}/", listener.local_addr().unwrap());
         let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-        let client = MetadataClient::with_origins(&origin, &origin).unwrap();
+        let client = MetadataClient::with_origins(&format!("{origin}v2/tvdb/"), &origin).unwrap();
+        // A localized search rejected by the provider retries with the English query parameter.
+        assert_eq!(
+            client
+                .lookup_tv_in("A & B + C: Test", "is", "official")
+                .await
+                .unwrap()[0]
+                .external_id,
+            1
+        );
         assert_eq!(
             client.lookup_tv("A & B + C: Test").await.unwrap()[0].year,
             None

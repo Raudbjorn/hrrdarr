@@ -3,7 +3,7 @@ use axum::{Json, routing::get};
 use hrrdarr::metadata::MetadataClient;
 
 fn show() -> Value {
-    json!({"tvdbId":101,"title":"Signal","images":[{"coverType":"poster","url":"https://artworks.thetvdb.com/series.jpg"}],"status":"Ended","network":"Net","overview":"Text","genres":["Drama"],"firstAired":"2020-01-01","imdbId":"tt1234567","seasons":[{"seasonNumber":1}],"episodes":[{"tvdbId":501,"seasonNumber":1,"episodeNumber":1,"title":"Pilot","airDate":"2020-01-01","airDateUtc":"2020-01-01T12:00:00Z"}]})
+    json!({"tvdbId":101,"title":"Signal","seasonTypes":[{"type":"dvd","name":"DVD","episodeCount":1,"seasonNumbers":[1]}],"images":[{"coverType":"poster","url":"https://artworks.thetvdb.com/series.jpg"}],"status":"Ended","network":"Net","overview":"Text","genres":["Drama"],"firstAired":"2020-01-01","imdbId":"tt1234567","seasons":[{"seasonNumber":1}],"episodes":[{"tvdbId":501,"seasonNumber":1,"episodeNumber":1,"title":"Pilot","airDate":"2020-01-01","airDateUtc":"2020-01-01T12:00:00Z"}]})
 }
 fn film() -> Value {
     json!({"tmdbId":101,"title":"Beacon","images":[{"coverType":"poster","url":"https://image.tmdb.org/t/p/original/film.jpg"}],"year":2021,"imdbId":"tt7654321","runtime":117})
@@ -27,16 +27,30 @@ async fn scoped_catalog_lookup() -> Result<(), Error> {
     let db = Arc::new(Database::open_local(sandbox.0.join("library.db")).await?);
     let (origin, _provider) = serve(
         Router::new()
-            .route("/search/en", get(async || Json(json!([show()]))))
-            .route("/shows/en/101", get(async || Json(show())))
-            .route("/shows/en/102", get(async || Json(show())))
+            .route(
+                "/v2/tvdb/search/",
+                get(async |uri: axum::http::Uri| {
+                    assert!(uri.query().unwrap().contains("language=eng"));
+                    Json(json!([show()]))
+                }),
+            )
+            .route("/v2/tvdb/shows/eng/101/dvd", get(async || Json(show())))
+            .route(
+                "/v2/tvdb/shows/eng/101/official",
+                get(async || Json(show())),
+            )
+            .route(
+                "/v2/tvdb/shows/eng/102/official",
+                get(async || Json(show())),
+            )
             .route("/search", get(async || Json(json!([film()]))))
             .route("/movie/101", get(async || Json(film())))
             .route("/movie/imdb/tt7654321", get(async || Json(json!([film()])))),
     )
     .await;
     let origin = format!("{origin}/");
-    let metadata = Arc::new(MetadataClient::with_origins(&origin, &origin).unwrap());
+    let metadata =
+        Arc::new(MetadataClient::with_origins(&format!("{origin}v2/tvdb/"), &origin).unwrap());
     let (host, _server) = serve(
         Router::new()
             .nest(
@@ -71,6 +85,27 @@ async fn scoped_catalog_lookup() -> Result<(), Error> {
     // Request managers build the season picker and status badge from the lookup (#363).
     let exact = response(&client, &format!("{tv}/lookup?term=tvdb:101"), 200).await;
     assert_eq!(exact, shows);
+    assert_eq!(exact[0]["seasonType"], "official");
+    assert_eq!(exact[0]["seasonTypes"][0]["type"], "dvd");
+    let dvd = response(
+        &client,
+        &format!("{tv}/lookup?term=tvdb:101&seasonType=dvd"),
+        200,
+    )
+    .await;
+    assert_eq!(dvd[0]["seasonType"], "dvd");
+    response(
+        &client,
+        &format!("{tv}/lookup?term=tvdb:101&seasonType=..%2Fx"),
+        400,
+    )
+    .await;
+    response(
+        &client,
+        &format!("{tv}/lookup?term=Signal&seasonType=dvd"),
+        400,
+    )
+    .await;
     for (key, value) in [
         ("seasons", json!([{"seasonNumber":1,"monitored":true}])),
         ("status", json!("ended")),
@@ -146,6 +181,8 @@ async fn scoped_catalog_lookup() -> Result<(), Error> {
     // No unvalidated declaration may leak through on provider failure or an unsupported effect.
     for (field, value, status) in [
         ("tvdbId", json!(102), 502),
+        // Adding a preview with an unsupported order must never silently switch numbering.
+        ("seasonType", json!("dvd"), 400),
         // This router has nothing to search with, so the title must not be added either (#335).
         ("addOptions", json!({"searchForMissingEpisodes":true}), 503),
         ("addOptions", json!({"monitor":"sometimes"}), 400),
@@ -250,7 +287,7 @@ async fn lookup_bodies_are_added_under_a_root_folder() -> Result<(), Error> {
     let image = json!([{"coverType":"poster","url":"/x.jpg","remoteUrl":"https://example.com/x"}]);
     let series = json!({"id":0,"title":"Signal","sortTitle":"signal","titleSlug":"signal","status":"ended",
         "ended":true,"overview":"Text","network":"Net","images":image,"year":2020,"tvdbId":101,"tmdbId":5,
-        "tvMazeId":6,"imdbId":"tt1234567","ratings":{"votes":1,"value":8.0},"statistics":{"seasonCount":1},
+        "tvMazeId":6,"imdbId":"tt1234567","ratings":{"votes":1,"value":8.0},"statistics":{"seasonCount":1},"seasonType":"official","seasonTypes":[],
         "genres":["Drama"],"certification":"TV-MA","added":"0001-01-01T00:00:00Z","seriesType":"standard",
         "seasons":[{"seasonNumber":1,"monitored":true,"images":image,"statistics":{"episodeCount":0}}],
         "qualityProfileId":31,"languageProfileId":1,"rootFolderPath":format!("{}/",shows.display()),

@@ -1438,7 +1438,7 @@ const READ_ONLY: [&str; 24] = [
     "titleSlug",
     "website",
 ];
-const TV_READ_ONLY: [&str; 14] = [
+const TV_READ_ONLY: [&str; 15] = [
     "airTime",
     "aniListIds",
     "ended",
@@ -1453,6 +1453,7 @@ const TV_READ_ONLY: [&str; 14] = [
     "tvMazeId",
     "tvRageId",
     "seasonCount",
+    "seasonTypes",
 ];
 const MOVIE_READ_ONLY: [&str; 16] = [
     "collection",
@@ -1473,7 +1474,14 @@ const MOVIE_READ_ONLY: [&str; 16] = [
     "youTubeTrailerId",
 ];
 
-fn drop_read_only(app: &Application, fields: &mut Fields) {
+fn drop_read_only(app: &Application, fields: &mut Fields) -> Result<()> {
+    if app.is_tv()
+        && fields
+            .remove("seasonType")
+            .is_some_and(|v| !v.is_null() && v != "official")
+    {
+        return Err(invalid().on("seasonType"));
+    }
     let own: &[&str] = if app.is_tv() {
         &TV_READ_ONLY
     } else {
@@ -1482,6 +1490,7 @@ fn drop_read_only(app: &Application, fields: &mut Fields) {
     for key in READ_ONLY.iter().chain(own) {
         fields.remove(*key);
     }
+    Ok(())
 }
 
 /// A title to add. `under_root` marks a path that is only the root folder.
@@ -1501,7 +1510,7 @@ fn create_input(app: &Application, mut fields: Fields, provider: bool) -> Result
             Some(property),
         )
     };
-    drop_read_only(app, &mut fields);
+    drop_read_only(app, &mut fields)?;
     if fields.remove("id").is_some_and(|value| value != 0) {
         return Err(refuse("id", "A new title cannot have an id"));
     }
@@ -1789,7 +1798,7 @@ async fn edit(
     }
     // Clients also send a lookup or an addition back as the update, and airing times move between
     // a read and a write. Catalog facts in the body are therefore ignored, as they are upstream.
-    drop_read_only(&app, &mut fields);
+    drop_read_only(&app, &mut fields)?;
     fields.remove("rootFolderPath");
     fields.remove("addOptions");
     if let Some(path) = fields.remove("path") {
