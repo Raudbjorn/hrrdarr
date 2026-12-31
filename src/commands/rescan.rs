@@ -621,8 +621,7 @@ struct WalkFile {
     relative: String,
     absolute: String,
     size: u64,
-    /// Whether the library takes this video format.
-    supported: bool,
+    format: crate::media_files::VideoFormat,
 }
 enum ScanOutcome {
     Skip(&'static str),
@@ -704,17 +703,6 @@ fn io_folder_empty(path: &FsPath) -> std::result::Result<bool, &'static str> {
         }
     }
     Ok(true)
-}
-/// Whether the library takes this video format. `None` for a file that is not a video.
-fn video_format(name: &str) -> Option<bool> {
-    match name.rsplit_once('.')?.1.to_ascii_lowercase().as_str() {
-        "mkv" | "mp4" | "avi" | "m4v" | "ts" | "m2ts" => Some(true),
-        "3gp" | "asf" | "divx" | "dvr-ms" | "flv" | "img" | "iso" | "m2v" | "mk3d" | "mov"
-        | "mpeg" | "mpg" | "ogm" | "ogv" | "rm" | "rmvb" | "vob" | "webm" | "wmv" | "wtv" => {
-            Some(false)
-        }
-        _ => None,
-    }
 }
 /// What to tell the user about a name that the parser refused.
 fn refused_name(stem: Option<&str>, error: &str) -> UnmatchedReason {
@@ -848,7 +836,10 @@ fn walk_dir(
                 if skip_file(name) {
                     continue;
                 }
-                let Some(supported) = video_format(name) else {
+                let Some(format) = name
+                    .rsplit_once('.')
+                    .and_then(|(_, ext)| crate::media_files::video_extension(ext))
+                else {
                     continue;
                 };
                 let rel = relative.join(name);
@@ -857,7 +848,7 @@ fn walk_dir(
                     relative: rel.to_str().ok_or("storage_error")?.to_string(),
                     absolute: full.to_str().ok_or("storage_error")?.to_string(),
                     size: u64::try_from(stat.st_size).map_err(|_| "storage_error")?,
-                    supported,
+                    format,
                 });
             }
             _ => {}
@@ -1318,7 +1309,7 @@ async fn reconcile_series(
     let mut claimed = HashSet::new();
     let mut unmatched = Unmatched::default();
     for file in &files {
-        if !file.supported {
+        if matches!(file.format, crate::media_files::VideoFormat::MovieOnly) {
             // An imported library can already have such a file; it is kept, not adopted.
             if !in_library.contains(&file.absolute) {
                 unmatched.add(file, UnmatchedReason::UnsupportedFormat);
@@ -1407,10 +1398,6 @@ async fn reconcile_movie(
         }
         if own_file.is_some() {
             unmatched.add(file, UnmatchedReason::MovieHasFile);
-            continue;
-        }
-        if !file.supported {
-            unmatched.add(file, UnmatchedReason::UnsupportedFormat);
             continue;
         }
         let stem = stem_of(&file.relative);

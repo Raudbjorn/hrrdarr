@@ -169,6 +169,20 @@ async fn actual_claim(db: &Database, id: Uuid) -> RescanCommand {
     command
 }
 
+#[test]
+fn rescan_recognizes_video_extensions_but_not_sidecars() {
+    for ext in [
+        "WMV", "mov", "mpg", "mpeg", "webm", "flv", "wtv", "iso", "img", "vob", "strm", "m3u",
+        "dvr-ms", "3gp", "rmvb", "nsv", "qt", "ogv", "bivx", "pva", "wpl",
+    ] {
+        assert!(matches!(
+            crate::media_files::video_extension(ext),
+            Some(crate::media_files::VideoFormat::Common)
+        ));
+    }
+    assert!(crate::media_files::video_extension("srt").is_none());
+}
+
 #[tokio::test]
 async fn tv_adopt_in_place_happy_path() {
     let scratch = Scratch::new();
@@ -183,7 +197,7 @@ async fn tv_adopt_in_place_happy_path() {
     .await
     .unwrap();
     write_file(
-        &format!("{series_path}/Show.S01E01.1080p.WEB-DL.mkv"),
+        &format!("{series_path}/Show.S01E01.1080p.WEB-DL.MOV"),
         b"episode-bytes",
     );
     let created = create(
@@ -215,7 +229,7 @@ async fn tv_adopt_in_place_happy_path() {
         .unwrap()
         .unwrap();
     let path: String = row.get(0).unwrap();
-    assert_eq!(path, format!("{series_path}/Show.S01E01.1080p.WEB-DL.mkv"));
+    assert_eq!(path, format!("{series_path}/Show.S01E01.1080p.WEB-DL.MOV"));
     assert_eq!(row.get::<i64>(1).unwrap(), 3); // WEBDL-1080p
 }
 
@@ -232,7 +246,7 @@ async fn movies_adopt_in_place_happy_path() {
     .await
     .unwrap();
     write_file(
-        &format!("{movie_path}/Movie.2020.1080p.WEB-DL.mkv"),
+        &format!("{movie_path}/Movie.2020.1080p.WEB-DL.iso"),
         b"movie-bytes",
     );
     let created = create(
@@ -262,7 +276,7 @@ async fn movies_adopt_in_place_happy_path() {
         .unwrap()
         .unwrap();
     let path: String = row.get(0).unwrap();
-    assert_eq!(path, format!("{movie_path}/Movie.2020.1080p.WEB-DL.mkv"));
+    assert_eq!(path, format!("{movie_path}/Movie.2020.1080p.WEB-DL.iso"));
     assert_eq!(row.get::<i64>(1).unwrap(), 3);
 }
 
@@ -289,7 +303,7 @@ async fn adoption_measures_files_whose_name_states_no_quality() {
         relative: "Movie (2020).webm".into(),
         absolute: path.clone(),
         size: 1,
-        supported: true,
+        format: crate::media_files::VideoFormat::Common,
     };
     let later = Instant::now() + Duration::from_secs(20);
     assert_eq!(
@@ -1417,7 +1431,7 @@ async fn local_reconciliation_revalidates_metadata_and_rolls_back_rebinding_as_o
         relative: "Show.2020.01.02.mkv".into(),
         absolute: filename.clone(),
         size: 9,
-        supported: true,
+        format: crate::media_files::VideoFormat::Common,
     };
     let parsed = parser::parse("Show.2020.01.02", true).unwrap();
     let present = HashSet::from([filename.clone()]);
@@ -1704,13 +1718,12 @@ async fn unreadable_names_and_formats_are_reported_as_what_they_are() {
         ("S01E01 - Pilot.mkv", NoTitle),
         ("S01E01.mkv", NoTitle),
         ("Show - S01E01 - S01E02.mkv", UnclearName),
-        ("Show.S01E02.MOV", UnsupportedFormat),
+        ("Show.S01E02.mk3d", UnsupportedFormat),
         ("clip.mkv", NoEpisodeNumber),
     ];
     let movies = [
         ("4x4 (2019).mkv", UnclearName),
-        ("Film.2020.webm", UnsupportedFormat),
-        ("Film.mkv", NoReleaseYear),
+        ("Film.webm", NoReleaseYear),
     ];
     write_file(&format!("{series}/Show.S01E01.wmv"), b"x");
     write_file(&format!("{series}/Show.S01E01.srt"), b"x");
