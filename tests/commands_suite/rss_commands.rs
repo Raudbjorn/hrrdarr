@@ -478,7 +478,7 @@ async fn rss_grabs_both_domains_and_replay_does_not_duplicate_submissions() {
     // fresh sends can decrement the backoff history under test.
     assert_eq!(
         c.execute(
-            "UPDATE download_refresh_schedules SET enabled=0 WHERE provider_id=?",
+            "UPDATE download_refresh_schedules SET enabled=0,intent='suppressed',requested_enabled=NULL WHERE provider_id=?",
             [download["id"].as_str().unwrap()]
         )
         .await

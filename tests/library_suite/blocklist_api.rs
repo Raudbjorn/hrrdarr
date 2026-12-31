@@ -261,7 +261,7 @@ async fn source_blocklist_pages_and_atomic_removals_survive_reopen_and_reupload(
         "?media_type=movies&movie_ids=0",
         "?protocols=torrent,torrent",
         "?protocols=999",
-        "?sort=quality",
+        "?sort=unknown",
         "?limit=101",
         // V3 clients page deeper than the former 10,000 row bound (#334).
         "?offset=100001",

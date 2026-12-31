@@ -181,6 +181,8 @@ async fn schema56_actual55_rollback_backup_reopen_and_constraints() -> Result<()
                 Value::Null,
                 Value::Text("none".into()),
                 Value::Integer(0),
+                // 0278 leaves media management overrides unset.
+                Value::Null,
             ]
         );
     }

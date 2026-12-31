@@ -178,6 +178,11 @@ async fn scan_tracking(c: &Connection, media: &str, id: &str) -> Result<Option<S
     let Some(row) = rows.next().await? else {
         return Ok(None);
     };
+    // Advancing the libSQL cursor invalidates the current row.
+    let tracked = ScanTracked {
+        provider_id: row.get::<String>(0)?.parse().map_err(|_| unavailable())?,
+        remote_id: row.get(1)?,
+    };
     if row.get::<String>(2)? != media
         || rows
             .next()
@@ -192,10 +197,7 @@ async fn scan_tracking(c: &Connection, media: &str, id: &str) -> Result<Option<S
             "Name one download in this application",
         ));
     }
-    Ok(Some(ScanTracked {
-        provider_id: row.get::<String>(0)?.parse().map_err(|_| unavailable())?,
-        remote_id: row.get(1)?,
-    }))
+    Ok(Some(tracked))
 }
 
 async fn admit(

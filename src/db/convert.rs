@@ -381,6 +381,9 @@ async fn plan(conn: &Connection, lineage: SourceLineage) -> Result<Vec<String>, 
                 "override_json",
                 "queue_grab_requested",
                 "queue_upgrades_json",
+                // 0279 cannot recover quality or publication time from older grabs.
+                "release_published_at",
+                "release_quality_id",
                 "size_bytes",
             ],
             // 0249 records only consent given after it.

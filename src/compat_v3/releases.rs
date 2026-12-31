@@ -773,7 +773,8 @@ pub(super) async fn grab(
                 episode_ids,
             }),
             quality_id: Some(quality_id),
-            languages: Some(languages),
+            // A listed release with no language evidence has no language override.
+            languages: (!languages.is_empty()).then_some(languages),
             should_override: Some(true),
         })
     } else {

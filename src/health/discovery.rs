@@ -436,8 +436,14 @@ mod tests {
         let c = db.connect().unwrap();
         c.execute_batch("CREATE TABLE root_folders(id,media_type,path);
             CREATE TABLE import_lists(root_folder_id,media_type,name);
-            INSERT INTO root_folders VALUES(1,'tv','/missing/676'),(2,'tv','/');
+            INSERT INTO root_folders VALUES(1,'tv','/missing/676');
             INSERT INTO import_lists VALUES(1,'tv','Anime'),(1,'tv','Drama'),(NULL,'tv','News'),(2,'tv','Healthy'),(1,'movies','Other');").await.unwrap();
+        c.execute(
+            "INSERT INTO root_folders VALUES(2,'tv',?)",
+            [std::env::temp_dir().to_str().unwrap()],
+        )
+        .await
+        .unwrap();
         let missing = roots(&c, "tv").await.unwrap();
         assert_eq!(
             missing,
