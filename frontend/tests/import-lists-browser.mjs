@@ -167,7 +167,7 @@ try{
  await form.waitFor();
  assert.equal(await form.getByLabel('Series type',{exact:true}).count(),1);
  assert.equal(await form.getByLabel('Minimum availability',{exact:true}).count(),0,'movie-only field hidden for TV');
- assert.deepEqual(await form.getByLabel('Monitor',{exact:true}).locator('option').allTextContents(),['All','None','First season only','Last season only']);
+ assert.deepEqual(await form.getByLabel('Monitor',{exact:true}).locator('option').allTextContents(),['All','None','First season only','Last season only','Future episodes','Recent episodes','Missing episodes','Existing episodes','Pilot episode','Monitor specials','Unmonitor specials']);
  await form.getByLabel('Name',{exact:true}).fill('TV feed');
  await form.getByLabel(/^List URL/).fill(`${fixture.list_origin}/feed/tv`);
  const token=form.getByLabel('Bearer token',{exact:true});
@@ -239,7 +239,7 @@ try{
  await mform.waitFor();
  assert.equal(await mform.getByLabel('Minimum availability',{exact:true}).count(),1);
  assert.equal(await mform.getByLabel('Series type',{exact:true}).count(),0,'tv-only field hidden for movies');
- assert.deepEqual(await mform.getByLabel('Monitor',{exact:true}).locator('option').allTextContents(),['Monitored','Not monitored']);
+ assert.deepEqual(await mform.getByLabel('Monitor',{exact:true}).locator('option').allTextContents(),['Monitored','Not monitored','Movie and collection']);
  assert.deepEqual(await mform.getByRole('group',{name:'Tags',exact:true}).locator('label').allTextContents().then(t=>t.map(x=>x.trim())),['movie-list'],'only movie tags offered');
  await mform.getByLabel('Name',{exact:true}).fill('Movie feed');
  await mform.getByLabel(/^List URL/).fill(`${fixture.list_origin}/feed/movies`);

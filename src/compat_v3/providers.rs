@@ -1009,8 +1009,6 @@ fn list_item(
     let mut item = json!({"implementation":format!("{stem}Import"),"implementationName":schema.label,
         "configContract":format!("{contract}Settings"),"fields":fields.0,"tags":[],"listType":kind,"minRefreshInterval":interval});
     if tv {
-        // Native list additions always monitor new items. Existing library
-        // assignments never change just because they appear in a feed.
         item["monitorNewItems"] = json!("all");
         item["tagExisting"] = json!("none");
     }
@@ -1032,11 +1030,20 @@ fn list_item(
         if tv {
             item["enableAutomaticAdd"] = json!(list.enabled && list.enable_automatic_add);
             item["searchForMissingEpisodes"] = json!(list.search_on_add);
+            item["monitorNewItems"] = json!(list.monitor_new_items);
             item["shouldMonitor"] = json!(match list.monitor {
                 Monitor::All => "all",
                 Monitor::None => "none",
                 Monitor::FirstSeason => "firstSeason",
                 Monitor::LastSeason => "lastSeason",
+                Monitor::Future => "future",
+                Monitor::Recent => "recent",
+                Monitor::Missing => "missing",
+                Monitor::Existing => "existing",
+                Monitor::Pilot => "pilot",
+                Monitor::MonitorSpecials => "monitorSpecials",
+                Monitor::UnmonitorSpecials => "unmonitorSpecials",
+                Monitor::MovieAndCollection => return Err(unavailable()),
             });
             item["seriesType"] = json!(list.series_type);
             item["seasonFolder"] = json!(list.season_folder);
@@ -1046,6 +1053,7 @@ fn list_item(
             item["searchOnAdd"] = json!(list.search_on_add);
             item["monitor"] = json!(match list.monitor {
                 Monitor::All => "movieOnly",
+                Monitor::MovieAndCollection => "movieAndCollection",
                 Monitor::None => "none",
                 _ => return Err(unavailable()),
             });

@@ -692,12 +692,23 @@ impl Engine {
         // 3. The one safe add path, with provenance and the exclusion fence inside its transaction.
         let search = list.search_on_add && list.monitor != Monitor::None;
         let mut patch = target.patch(list);
-        let mut season_monitor = match list.monitor {
-            Monitor::All => SeasonMonitor::All,
-            Monitor::None => SeasonMonitor::None,
-            Monitor::FirstSeason => SeasonMonitor::FirstSeason,
-            Monitor::LastSeason => SeasonMonitor::LastSeason,
+        use library::EpisodeMonitor;
+        let (mut season_monitor, preset) = match list.monitor {
+            Monitor::All | Monitor::MovieAndCollection => (SeasonMonitor::All, None),
+            Monitor::None => (SeasonMonitor::None, None),
+            Monitor::FirstSeason => (SeasonMonitor::FirstSeason, None),
+            Monitor::LastSeason => (SeasonMonitor::LastSeason, None),
+            Monitor::Future => (SeasonMonitor::All, Some(EpisodeMonitor::Future)),
+            Monitor::Recent => (SeasonMonitor::All, Some(EpisodeMonitor::Recent)),
+            Monitor::Missing => (SeasonMonitor::All, Some(EpisodeMonitor::Missing)),
+            Monitor::Existing => (SeasonMonitor::All, Some(EpisodeMonitor::Existing)),
+            Monitor::Pilot => (SeasonMonitor::All, Some(EpisodeMonitor::Pilot)),
+            Monitor::MonitorSpecials => (SeasonMonitor::All, Some(EpisodeMonitor::MonitorSpecials)),
+            Monitor::UnmonitorSpecials => {
+                (SeasonMonitor::All, Some(EpisodeMonitor::UnmonitorSpecials))
+            }
         };
+        patch.episode_monitor = preset;
         // A peer Sonarr list can carry the source's per-season monitoring instead.
         if media == MediaDomain::Tv
             && runtime.implementation == "sonarr"
@@ -711,6 +722,7 @@ impl Engine {
                             .map(|(number, monitored)| SeasonInput { number, monitored })
                             .collect(),
                     );
+                    patch.episode_monitor = None;
                     season_monitor = SeasonMonitor::Source;
                 }
                 // A source series without seasons has nothing to copy; the list's setting applies.
@@ -725,6 +737,7 @@ impl Engine {
             list_name: list.name.clone(),
             run_id: run_id.to_owned(),
             season_monitor,
+            monitor_collection: list.monitor == Monitor::MovieAndCollection,
             search_requested: search,
         };
         match library::add_from_catalog(
@@ -890,7 +903,8 @@ impl AddTarget {
             if let Some(folder) = list.season_folder {
                 patch.season_folder = Change::Value(folder);
             }
-            patch.monitor_new_items = Change::Value(NewItems::All);
+            patch.monitor_new_items =
+                Change::Value(list.monitor_new_items.clone().unwrap_or(NewItems::All));
         } else if let Some(availability) = list.minimum_availability.clone() {
             patch.minimum_availability = Change::Value(availability);
         }

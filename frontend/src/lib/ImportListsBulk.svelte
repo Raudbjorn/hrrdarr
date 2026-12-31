@@ -1,11 +1,11 @@
 <script lang="ts">
   // Bulk edit and delete of the selected import lists (api.014). The server applies the change to every
   // selected list at the revision shown, or to none, so a failure never leaves a partial batch.
-  import type {ImportList,ImportListMonitor,ImportListTagMode,MinimumAvailability,SeriesType} from './api.generated';
+  import type {ImportList,ImportListTagMode,MinimumAvailability,SeriesType} from './api.generated';
   import {bulkEditImportLists,bulkDeleteImportLists,IMPORT_LIST_MAX_BULK} from './api';
   import {blankBulkForm,buildBulkEdit,refsOf,selectionDomains,describeBulkDone,describeBulkFailure,bulkUpdatePending,bulkDeletePending,forDomain,type BulkForm,type BulkPending,type Toggle} from './import-list-bulk';
   import {uncertainFailure} from './write-readback';
-  import {SERIES_TYPES,AVAILABILITIES,DOMAIN_LABELS} from './import-list-draft';
+  import {SERIES_TYPES,AVAILABILITIES,DOMAIN_LABELS,monitorOptions} from './import-list-draft';
 
   interface Props {
     lists: ImportList[];
@@ -37,9 +37,7 @@
   const toggles:{key:'enabled'|'automaticAdd'|'searchOnAdd';label:string}[]=[
     {key:'enabled',label:'Enabled'},{key:'automaticAdd',label:'Add items automatically'},{key:'searchOnAdd',label:'Search on add'},
   ];
-  const monitors=$derived<{value:ImportListMonitor;label:string}[]>(single==='tv'
-    ?[{value:'all',label:'All seasons'},{value:'first_season',label:'First season'},{value:'last_season',label:'Last season'},{value:'none',label:'None'}]
-    :[{value:'all',label:'Monitored'},{value:'none',label:'Not monitored'}]);
+  const monitors=$derived(monitorOptions(single));
 
   function setToggle(key:'enabled'|'automaticAdd'|'searchOnAdd'|'seasonFolder',value:string){form[key]=(value==='on'||value==='off'?value:'') as Toggle;}
   function toggleTag(id:number,checked:boolean){form.tagIds=checked?[...form.tagIds,id]:form.tagIds.filter(t=>t!==id);}

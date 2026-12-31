@@ -1061,7 +1061,6 @@ CREATE TABLE import_lists (
  enable_automatic_add INTEGER NOT NULL DEFAULT 1 CHECK(typeof(enable_automatic_add)='integer' AND enable_automatic_add IN (0,1)),
  search_on_add INTEGER NOT NULL DEFAULT 0 CHECK(typeof(search_on_add)='integer' AND search_on_add IN (0,1)),
  -- TV: which seasons start monitored. Movies: only all (monitored) or none.
- monitor TEXT NOT NULL DEFAULT 'all' CHECK(monitor IN ('all','none','first_season','last_season') AND (media_type='tv' OR monitor IN ('all','none'))),
  -- Defaults applied to items this list adds. NULL profile or root disables adding until configured.
  quality_profile_id INTEGER CHECK(quality_profile_id IS NULL OR typeof(quality_profile_id)='integer'),
  root_folder_id INTEGER CHECK(root_folder_id IS NULL OR typeof(root_folder_id)='integer'),
@@ -1079,7 +1078,7 @@ CREATE TABLE import_lists (
  last_error TEXT CHECK(last_error IS NULL OR (length(last_error) BETWEEN 1 AND 64 AND last_error NOT GLOB '*[^a-z0-9_]*')),
  created_at INTEGER NOT NULL CHECK(typeof(created_at)='integer' AND created_at BETWEEN 0 AND 9007199254740991),
  updated_at INTEGER NOT NULL CHECK(typeof(updated_at)='integer' AND updated_at BETWEEN 0 AND 9007199254740991), scheduled_sync_at INTEGER
-    CHECK(scheduled_sync_at IS NULL OR typeof(scheduled_sync_at)='integer'),
+    CHECK(scheduled_sync_at IS NULL OR typeof(scheduled_sync_at)='integer'), monitor TEXT NOT NULL DEFAULT 'all' CHECK(monitor IN ('all','none') OR (media_type='tv' AND monitor IN ('first_season','last_season','future','recent','missing','existing','pilot','monitor_specials','unmonitor_specials')) OR (media_type='movies' AND monitor='movie_and_collection')), monitor_new_items TEXT CHECK(monitor_new_items IS NULL OR (media_type='tv' AND monitor_new_items IN ('all','none'))),
  UNIQUE(id,media_type)
 );
 CREATE TABLE import_policies (

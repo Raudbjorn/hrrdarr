@@ -793,7 +793,7 @@ export type ImportFileDate = "none" | "local_air_date" | "utc_air_date" | "cinem
 
 export type ImportInput = ManualImportRequest | ExtendedManualImportRequest | ImportRequest;
 
-export type ImportList = { id: string, name: string, implementation: string, media_type: MediaDomain, enabled: boolean, enable_automatic_add: boolean, search_on_add: boolean, monitor: ImportListMonitor, quality_profile_id: number | null, root_folder_id: number | null, minimum_availability: MinimumAvailability | null, series_type: SeriesType | null, season_folder: boolean | null, interval_minutes: number, tag_ids: Array<number>, revision: number, settings: { [key in string]: ImportListSettingValue },
+export type ImportList = { id: string, name: string, implementation: string, media_type: MediaDomain, enabled: boolean, enable_automatic_add: boolean, search_on_add: boolean, monitor: ImportListMonitor, monitor_new_items: MonitorNewItems | null, quality_profile_id: number | null, root_folder_id: number | null, minimum_availability: MinimumAvailability | null, series_type: SeriesType | null, season_folder: boolean | null, interval_minutes: number, tag_ids: Array<number>, revision: number, settings: { [key in string]: ImportListSettingValue },
 /**
  * Names of secrets that are configured; the values are never returned.
  */
@@ -915,7 +915,7 @@ export type ImportListInput = { name: string, implementation: string, media_type
 /**
  * Off: the list is fetched and its membership recorded, but nothing is added.
  */
-enable_automatic_add: boolean, search_on_add: boolean, monitor: ImportListMonitor, quality_profile_id?: number, root_folder_id?: number,
+enable_automatic_add: boolean, search_on_add: boolean, monitor: ImportListMonitor, monitor_new_items?: MonitorNewItems, quality_profile_id?: number, root_folder_id?: number,
 /**
  * Movies only.
  */
@@ -973,7 +973,7 @@ search_commands_admitted: number | null, };
 
 export type ImportListItemPage = { items: Array<ImportListItem>, total: number, limit: number, offset: number, };
 
-export type ImportListMonitor = "all" | "none" | "first_season" | "last_season";
+export type ImportListMonitor = "all" | "none" | "first_season" | "last_season" | "future" | "recent" | "missing" | "existing" | "pilot" | "monitor_specials" | "unmonitor_specials" | "movie_and_collection";
 
 export type ImportListRef = { id: string, revision: number, };
 

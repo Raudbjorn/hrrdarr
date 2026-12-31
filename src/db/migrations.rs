@@ -909,4 +909,8 @@ pub(super) const MIGRATIONS: &[(&str, &str)] = &[
         "custom_format_size",
         include_str!("../../migrations/0280_custom_format_size.sql"),
     ),
+    (
+        "import_list_monitor",
+        include_str!("../../migrations/0281_import_list_monitor.sql"),
+    ),
 ];
