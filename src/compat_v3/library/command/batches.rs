@@ -33,7 +33,12 @@ enum Action {
 /// Canonical name, label and action of the names this module answers for.
 fn known(app: &Application, name: &str) -> Option<(&'static str, &'static str, Action)> {
     use Action::*;
-    const SHARED: [(&str, &str, Action); 10] = [
+    const SHARED: [(&str, &str, Action); 11] = [
+        (
+            "CheckForFinishedDownload",
+            "Check For Finished Download",
+            Downloads,
+        ),
         ("RssSync", "RSS Sync", Rss),
         (
             "RefreshMonitoredDownloads",
@@ -298,8 +303,18 @@ async fn admit(
         }
     }
     .map_err(failure)?;
+    let deprecated = body["name"] == "CheckForFinishedDownload";
     let response = save(&tx, app, body, admission).await?;
     tx.commit().await?;
+    if deprecated {
+        eprintln!(
+            "{}",
+            json!({
+                "level": "WARN", "event": "deprecated_command", "media_type": app.media(),
+                "requested": "CheckForFinishedDownload", "replacement": "RefreshMonitoredDownloads",
+            })
+        );
+    }
     if let (Some(run), Some(axum::Extension(checker))) = (launch, checker) {
         checker.launch(run, true, None);
     }

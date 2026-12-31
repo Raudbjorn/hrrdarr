@@ -345,8 +345,23 @@ async fn expanded_v3_commands_dispatch_track_and_cancel_across_domains() -> Resu
         2
     );
 
+    for (client, url) in [(&http[0], &sonarr), (&http[1], &radarr)] {
+        let refresh = post_cmd(
+            client,
+            url,
+            json!({"name":"CheckForFinishedDownload"}),
+            None,
+            201,
+        )
+        .await;
+        assert_eq!(refresh["name"], "CheckForFinishedDownload");
+        assert_eq!(refresh["status"], "completed");
+        assert_eq!(refresh["message"], "No download client is being followed");
+    }
+
     // 5. Operator-gated commands: DeleteLogFiles, DeleteUpdateLogFiles, ApplicationUpdate.
     for cmd in [
+        json!({"name":"ClearLog"}),
         json!({"name":"DeleteLogFiles"}),
         json!({"name":"DeleteUpdateLogFiles"}),
         json!({"name":"ApplicationUpdate"}),
@@ -387,6 +402,25 @@ async fn expanded_v3_commands_dispatch_track_and_cancel_across_domains() -> Resu
         .unwrap()
         .get::<i64>(0)?,
         1
+    );
+    let cleared = post_cmd(
+        &http[1],
+        &radarr,
+        json!({"name":"ClearLog"}),
+        Some(&operator),
+        201,
+    )
+    .await;
+    assert_eq!(cleared["status"], "completed");
+    assert_eq!(cleared["message"], "Cleared 1 log records");
+    assert_eq!(
+        c.query("SELECT logged FROM system_events WHERE scope='movies'", ())
+            .await?
+            .next()
+            .await?
+            .unwrap()
+            .get::<i64>(0)?,
+        0
     );
     let cleared_upd = post_cmd(
         &http[0],
@@ -610,6 +644,17 @@ async fn v3_move_and_manual_import_commands_persist_and_execute() -> Result<(), 
     );
 
     // 3. ManualImport (TV multi-episode -> operation_episodes + Movies -> manual_import_commands + real worker tick).
+    let mut listing = reqwest::Url::parse(&format!("{origin}/sonarr/api/v3/manualimport"))?;
+    listing
+        .query_pairs_mut()
+        .append_pair("folder", incoming.to_str().unwrap());
+    let preview = http[0].get(listing).send().await?.error_for_status()?;
+    let candidates: Vec<Value> = serde_json::from_str(&preview.text().await?)?;
+    let selected = candidates
+        .iter()
+        .find(|file| file["path"] == json!(tv_src))
+        .unwrap();
+    assert_eq!(selected["series"]["id"], 1);
     let tv_import = post_cmd(
         &http[0],
         &sonarr,
@@ -617,8 +662,8 @@ async fn v3_move_and_manual_import_commands_persist_and_execute() -> Result<(), 
             "name":"ManualImport",
             "importMode":"copy",
             "files":[{
-                "path": tv_src.to_str().unwrap(),
-                "seriesId": 1,
+                "path": selected["path"],
+                "seriesId": selected["series"]["id"],
                 "episodeIds": [11, 12],
                 "quality": {"quality": {"id": 4}},
                 "languages": [{"id": 1}]
