@@ -5,14 +5,14 @@
   import {DEFAULT_CHMOD_FOLDER,FILE_DATE_CHOICES,importPolicyUpdate,MIN_FREE_SPACE_MIB,MAX_FREE_SPACE_MIB,type ImportPolicyDraft} from './import-policy-draft';
 
   let domain=$state<MediaDomain>('tv'),saved=$state<ExtendedImportPolicy|null>(null);
-  let draft=$state<ImportPolicyDraft>({skip_free_space_check_when_importing:false,minimum_free_space_mib:MIN_FREE_SPACE_MIB,download_client_working_folders:'',use_hardlinks:true,import_extra_files:false,extra_file_extensions:'srt',set_permissions_linux:false,chmod_folder:DEFAULT_CHMOD_FOLDER,chown_group:'',file_date:'none'});
+  let draft=$state<ImportPolicyDraft>({skip_free_space_check_when_importing:false,minimum_free_space_mib:MIN_FREE_SPACE_MIB,download_client_working_folders:'',unmonitor_deleted_files:false,use_hardlinks:true,import_extra_files:false,extra_file_extensions:'srt',set_permissions_linux:false,chmod_folder:DEFAULT_CHMOD_FOLDER,chown_group:'',file_date:'none'});
   let write=$state<SettingsWriteState>('idle'),loading=$state(false),stale=$state(false),dirty=$state(false),error=$state(''),notice=$state('');
   const busy=$derived(write==='busy'),uncertain=$derived(write==='uncertain');
   let alive=true,epoch=0;
 
   function fill(policy:ExtendedImportPolicy) {
     saved=policy;
-    draft={skip_free_space_check_when_importing:policy.skip_free_space_check_when_importing,minimum_free_space_mib:policy.minimum_free_space_mib,download_client_working_folders:policy.download_client_working_folders,use_hardlinks:policy.use_hardlinks,import_extra_files:policy.import_extra_files,extra_file_extensions:policy.extra_file_extensions,set_permissions_linux:policy.set_permissions_linux??false,chmod_folder:policy.chmod_folder??DEFAULT_CHMOD_FOLDER,chown_group:policy.chown_group??'',file_date:policy.file_date??'none'};
+    draft={skip_free_space_check_when_importing:policy.skip_free_space_check_when_importing,minimum_free_space_mib:policy.minimum_free_space_mib,download_client_working_folders:policy.download_client_working_folders,unmonitor_deleted_files:policy.unmonitor_deleted_files??false,use_hardlinks:policy.use_hardlinks,import_extra_files:policy.import_extra_files,extra_file_extensions:policy.extra_file_extensions,set_permissions_linux:policy.set_permissions_linux??false,chmod_folder:policy.chmod_folder??DEFAULT_CHMOD_FOLDER,chown_group:policy.chown_group??'',file_date:policy.file_date??'none'};
     dirty=false;stale=false;write='idle';
   }
   async function load() {
@@ -56,6 +56,7 @@
   <form onsubmit={event=>{event.preventDefault();void save();}} oninput={()=>dirty=true} onchange={()=>dirty=true}>
     <fieldset disabled={!saved||busy||loading||uncertain||stale}>
       <legend>{domain==='tv'?'TV':'Movie'} import settings</legend>
+      <label class="check"><input type="checkbox" bind:checked={draft.unmonitor_deleted_files}/>Unmonitor deleted {domain === 'tv' ? 'episodes' : 'movies'}</label>
       <label class="check"><input type="checkbox" bind:checked={draft.use_hardlinks} aria-describedby="import-hardlink-hint"/>Use hardlinks instead of copy</label>
       <p id="import-hardlink-hint">A completed torrent is linked into the library, so it takes no extra space while it seeds. It is copied when a link is not possible, for example across filesystems. Usenet downloads are moved out of the folder hrrdarr named for them, and copied from anywhere else. A Usenet watch folder follows this setting as a torrent does. A download client can have its own setting under Activity.</p>
       <label class="check"><input type="checkbox" bind:checked={draft.import_extra_files} aria-describedby="import-extras-hint"/>Import extra files</label>

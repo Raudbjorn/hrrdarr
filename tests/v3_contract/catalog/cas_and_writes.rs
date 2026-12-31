@@ -241,9 +241,15 @@ async fn mediamanagement_permissions_file_date_and_file_scene_name_contracts() -
         ("radarr", "movies", ["cinemas", "release"], "localAirDate"),
     ] {
         let url = format!("{base}/{app}/api/v3/config/mediamanagement");
+        let key = if app == "sonarr" {
+            "autoUnmonitorPreviouslyDownloadedEpisodes"
+        } else {
+            "autoUnmonitorPreviouslyDownloadedMovies"
+        };
         let put = format!("{url}/1");
         let initial = response(&client, &url, 200).await;
         assert_eq!(initial["setPermissionsLinux"], false);
+        assert_eq!(initial[key], false);
         assert_eq!(initial["chmodFolder"], "755");
         assert_eq!(initial["chownGroup"], "");
         assert_eq!(initial["fileDate"], "none");
@@ -266,7 +272,8 @@ async fn mediamanagement_permissions_file_date_and_file_scene_name_contracts() -
                 "setPermissionsLinux": true,
                 "chmodFolder": "0775",
                 "chownGroup": "media",
-                "fileDate": valid_dates[0]
+                "fileDate": valid_dates[0],
+                (key): true
             }),
             200,
         )
@@ -275,6 +282,7 @@ async fn mediamanagement_permissions_file_date_and_file_scene_name_contracts() -
         assert_eq!(saved["chmodFolder"], "0775");
         assert_eq!(saved["chownGroup"], "media");
         assert_eq!(saved["fileDate"], valid_dates[0]);
+        assert_eq!(saved[key], true);
 
         let rev_after: i64 = c
             .query(

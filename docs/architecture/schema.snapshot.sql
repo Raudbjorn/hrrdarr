@@ -1083,7 +1083,8 @@ CREATE TABLE import_policies (
  CHECK(typeof(set_permissions_linux)='integer' AND set_permissions_linux IN (0,1)), chmod_folder TEXT NOT NULL DEFAULT '755'
  CHECK(typeof(chmod_folder)='text' AND length(CAST(chmod_folder AS BLOB)) BETWEEN 1 AND 64 AND instr(chmod_folder,char(0))=0), chown_group TEXT
  CHECK(chown_group IS NULL OR (typeof(chown_group)='text' AND length(CAST(chown_group AS BLOB)) BETWEEN 1 AND 256 AND instr(chown_group,char(0))=0)), file_date TEXT NOT NULL DEFAULT 'none'
- CHECK(file_date IN ('none','local_air_date','utc_air_date','cinemas','release')));
+ CHECK(file_date IN ('none','local_air_date','utc_air_date','cinemas','release')), unmonitor_deleted_files INTEGER NOT NULL DEFAULT 0
+ CHECK(typeof(unmonitor_deleted_files)='integer' AND unmonitor_deleted_files IN (0,1)));
 CREATE TABLE indexer_options (
     media_type TEXT PRIMARY KEY NOT NULL CHECK(media_type IN ('tv','movies')),
     revision INTEGER NOT NULL DEFAULT 1 CHECK(revision>0),

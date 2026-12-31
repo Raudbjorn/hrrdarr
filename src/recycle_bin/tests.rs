@@ -267,6 +267,12 @@ async fn crash_between_move_and_commit_recovers_on_restart_in_both_domains() {
     let dbpath = base.join("library.db");
     let mut db = Arc::new(Database::open_local(&dbpath).await.unwrap());
     let (episode, movie) = library(&db, &base).await;
+    db.connect()
+        .await
+        .unwrap()
+        .execute("UPDATE import_policies SET unmonitor_deleted_files=1", ())
+        .await
+        .unwrap();
     let bin = base.join("bin");
     std::fs::create_dir(&bin).unwrap();
     configure(&db, MediaDomain::Tv, &bin).await;
@@ -294,6 +300,11 @@ async fn crash_between_move_and_commit_recovers_on_restart_in_both_domains() {
     {
         let c = db.connect().await.unwrap();
         // TV was already rolled forward by the second request's recovery pass.
+        assert_eq!(scalar(&c, "SELECT sum(monitored) FROM episodes").await, 0);
+        assert_eq!(
+            scalar(&c, "SELECT monitored FROM movies WHERE id=1").await,
+            1
+        );
         assert_eq!(scalar(&c, "SELECT count(*) FROM episode_files").await, 0);
         assert_eq!(
             scalar(
@@ -320,6 +331,10 @@ async fn crash_between_move_and_commit_recovers_on_restart_in_both_domains() {
     db = restart(db, &dbpath).await;
     let c = db.connect().await.unwrap();
     assert_eq!(scalar(&c, "SELECT count(*) FROM movie_files").await, 0);
+    assert_eq!(
+        scalar(&c, "SELECT monitored FROM movies WHERE id=1").await,
+        0
+    );
     assert_eq!(scalar(&c, "SELECT count(*) FROM file_metadata").await, 0);
     assert_eq!(
         scalar(

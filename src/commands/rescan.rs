@@ -956,7 +956,7 @@ fn stem_of(relative: &str) -> Option<&str> {
 }
 // Called only inside the owning reconciliation transaction; metadata and associations
 // must roll back with a failed replacement. A replacement receipt keeps its FK protection.
-async fn clear_episode_file(c: &Connection, file_id: i64) -> Result<bool> {
+async fn clear_episode_file(c: &Connection, file_id: i64, deleted: bool) -> Result<bool> {
     // A pending/recovered replacement owns this record even when the old path is absent.
     if c.query(
         "SELECT 1 FROM rss_candidate_imports WHERE old_episode_file_id=?1
@@ -969,6 +969,9 @@ async fn clear_episode_file(c: &Connection, file_id: i64) -> Result<bool> {
     .is_some()
     {
         return Ok(false);
+    }
+    if deleted {
+        crate::import_policy::unmonitor_deleted(c, MediaDomain::Tv, file_id).await?;
     }
     c.execute(
         "UPDATE episodes SET episode_file_id=NULL WHERE episode_file_id=?",
@@ -1025,7 +1028,7 @@ async fn delete_stale_episode_file(
         {
             return Ok(false);
         }
-        clear_episode_file(&tx, file_id).await
+        clear_episode_file(&tx, file_id, true).await
     }
     .await;
     match result {
@@ -1063,6 +1066,7 @@ async fn delete_movie_file(
         {
             return Ok(false);
         }
+        crate::import_policy::unmonitor_deleted(&tx, MediaDomain::Movies, file_id).await?;
         tx.execute("DELETE FROM file_metadata WHERE movie_file_id=?", [file_id])
             .await?;
         tx.execute("DELETE FROM movie_files WHERE id=?", [file_id])
@@ -1256,7 +1260,7 @@ async fn reconcile_episode_candidate(
             }
         }
         if let Some(fid)=replace
-            && !clear_episode_file(&tx,fid).await? {return Ok(Candidate::Kept(vec![]))}
+            && !clear_episode_file(&tx,fid,false).await? {return Ok(Candidate::Kept(vec![]))}
         let quality=quality_for(&tx,"tv",parsed.quality_name.as_deref()).await?;
         let size=storage_size(file.size)?;
         tx.execute(&crate::db::resource_ids::insert_sql("episode_files", "series_id,path", "?,?"),params![series_id,file.absolute.clone()]).await?;

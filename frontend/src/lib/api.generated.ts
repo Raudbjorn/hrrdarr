@@ -1054,9 +1054,9 @@ chown_group: string | null,
 /**
  * Optional file mtime rewriting target (`none`, air date for TV, cinemas/release for movies).
  */
-file_date: ImportFileDate, };
+file_date: ImportFileDate, unmonitor_deleted_files: boolean, };
 
-export type ImportPolicyFullUpdate = { revision: number, skip_free_space_check_when_importing: boolean, minimum_free_space_mib: number, download_client_working_folders: string, use_hardlinks: boolean, import_extra_files: boolean, extra_file_extensions: string, set_permissions_linux?: boolean, chmod_folder?: string, chown_group?: string | null, file_date?: ImportFileDate, };
+export type ImportPolicyFullUpdate = { revision: number, skip_free_space_check_when_importing: boolean, minimum_free_space_mib: number, download_client_working_folders: string, use_hardlinks: boolean, import_extra_files: boolean, extra_file_extensions: string, set_permissions_linux?: boolean, chmod_folder?: string, chown_group?: string | null, file_date?: ImportFileDate, unmonitor_deleted_files?: boolean, };
 
 export type ImportPolicyUpdate = { revision: number, skip_free_space_check_when_importing: boolean, minimum_free_space_mib: number, download_client_working_folders: string, use_hardlinks: boolean, import_extra_files: boolean, extra_file_extensions: string, };
 

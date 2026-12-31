@@ -95,6 +95,7 @@ pub struct Policy {
     pub chown_group: Option<String>,
     /// Optional file mtime rewriting target (`none`, air date for TV, cinemas/release for movies).
     pub file_date: FileDate,
+    pub unmonitor_deleted_files: bool,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, ts_rs::TS)]
 #[serde(deny_unknown_fields)]
@@ -147,6 +148,13 @@ pub struct PolicyUpdate {
     )]
     #[ts(as = "Option<FileDate>", optional)]
     pub file_date: crate::api::Change<FileDate>,
+    #[serde(
+        default,
+        deserialize_with = "crate::api::change",
+        skip_serializing_if = "crate::api::Change::is_missing"
+    )]
+    #[ts(as = "Option<bool>", optional)]
+    pub unmonitor_deleted_files: crate::api::Change<bool>,
 }
 #[derive(Debug)]
 pub struct Error(StatusCode, &'static str);
@@ -177,6 +185,24 @@ pub(crate) fn domain(media: MediaDomain) -> &'static str {
         MediaDomain::Movies => "movies",
     }
 }
+// Call while the file still owns its targets, in the transaction removing it.
+pub(crate) async fn unmonitor_deleted(
+    c: &Connection,
+    media: MediaDomain,
+    file_id: i64,
+) -> libsql::Result<()> {
+    let sql = match media {
+        MediaDomain::Tv => {
+            "UPDATE episodes SET monitored=0 WHERE episode_file_id=? AND (SELECT unmonitor_deleted_files FROM import_policies WHERE media_type='tv')=1"
+        }
+        MediaDomain::Movies => {
+            "UPDATE movies SET monitored=0 WHERE id=(SELECT movie_id FROM movie_files WHERE id=?) AND (SELECT unmonitor_deleted_files FROM import_policies WHERE media_type='movies')=1"
+        }
+    };
+    c.execute(sql, [file_id]).await?;
+    Ok(())
+}
+
 fn invalid() -> Error {
     Error(StatusCode::BAD_REQUEST, "invalid_import_policy")
 }
@@ -358,7 +384,7 @@ impl Policy {
     }
 }
 pub async fn read(c: &Connection, media: MediaDomain) -> Result<Policy> {
-    let row=c.query("SELECT revision,skip_free_space_check_when_importing,minimum_free_space_mib,substr(CAST(download_client_working_folders AS BLOB),1,4097),locally_edited,use_hardlinks,import_extra_files,extra_file_extensions,set_permissions_linux,chmod_folder,chown_group,file_date FROM import_policies WHERE media_type=?",[domain(media)]).await?.next().await?.ok_or(Error(StatusCode::SERVICE_UNAVAILABLE,"import_policy_missing"))?;
+    let row=c.query("SELECT revision,skip_free_space_check_when_importing,minimum_free_space_mib,substr(CAST(download_client_working_folders AS BLOB),1,4097),locally_edited,use_hardlinks,import_extra_files,extra_file_extensions,set_permissions_linux,chmod_folder,chown_group,file_date,unmonitor_deleted_files FROM import_policies WHERE media_type=?",[domain(media)]).await?.next().await?.ok_or(Error(StatusCode::SERVICE_UNAVAILABLE,"import_policy_missing"))?;
     let revision: i64 = row.get(0)?;
     let skip: i64 = row.get(1)?;
     let minimum: i64 = row.get(2)?;
@@ -370,6 +396,7 @@ pub async fn read(c: &Connection, media: MediaDomain) -> Result<Policy> {
     let chmod_folder: String = row.get(9)?;
     let chown_group: Option<String> = row.get(10)?;
     let file_date_raw: String = row.get(11)?;
+    let unmonitor_deleted_files: i64 = row.get(12)?;
     let working = String::from_utf8(bytes)
         .map_err(|_| Error(StatusCode::SERVICE_UNAVAILABLE, "import_policy_invalid"))?;
     let input = Update {
@@ -392,6 +419,7 @@ pub async fn read(c: &Connection, media: MediaDomain) -> Result<Policy> {
         use_hardlinks,
         import_extra_files,
         set_permissions_linux,
+        unmonitor_deleted_files,
     ]
     .iter()
     .any(|v| !matches!(v, 0 | 1))
@@ -416,6 +444,7 @@ pub async fn read(c: &Connection, media: MediaDomain) -> Result<Policy> {
         chmod_folder,
         chown_group,
         file_date,
+        unmonitor_deleted_files: unmonitor_deleted_files == 1,
     })
 }
 /// Caller owns an IMMEDIATE transaction. The transaction presence guard and exact
@@ -438,6 +467,7 @@ pub(crate) async fn set(
         chmod_folder: crate::api::Change::Missing,
         chown_group: crate::api::Change::Missing,
         file_date: crate::api::Change::Missing,
+        unmonitor_deleted_files: crate::api::Change::Missing,
     };
     set_full(c, media, &full, local).await
 }
@@ -473,12 +503,17 @@ pub(crate) async fn set_full(
         crate::api::Change::Null => None,
         crate::api::Change::Missing => old.chown_group,
     };
+    let unmonitor_deleted_files = match input.unmonitor_deleted_files {
+        crate::api::Change::Value(v) => v,
+        crate::api::Change::Missing => old.unmonitor_deleted_files,
+        crate::api::Change::Null => return Err(invalid()),
+    };
     let file_date = match input.file_date {
         crate::api::Change::Value(v) => v,
         crate::api::Change::Missing => old.file_date,
         crate::api::Change::Null => return Err(invalid()),
     };
-    let changed=c.execute("UPDATE import_policies SET skip_free_space_check_when_importing=?,minimum_free_space_mib=?,download_client_working_folders=?,use_hardlinks=?,import_extra_files=?,extra_file_extensions=?,set_permissions_linux=?,chmod_folder=?,chown_group=?,file_date=?,revision=revision+1,locally_edited=CASE WHEN ? THEN 1 ELSE locally_edited END WHERE media_type=? AND revision=?",params![input.skip_free_space_check_when_importing,input.minimum_free_space_mib,canonical_working_folders(&input.download_client_working_folders)?,input.use_hardlinks,input.import_extra_files,canonical_extra_extensions(&input.extra_file_extensions)?,i64::from(set_permissions_linux),chmod_folder,chown_group,file_date.as_str(),local,domain(media),input.revision]).await?;
+    let changed=c.execute("UPDATE import_policies SET skip_free_space_check_when_importing=?,minimum_free_space_mib=?,download_client_working_folders=?,use_hardlinks=?,import_extra_files=?,extra_file_extensions=?,set_permissions_linux=?,chmod_folder=?,chown_group=?,file_date=?,unmonitor_deleted_files=?,revision=revision+1,locally_edited=CASE WHEN ? THEN 1 ELSE locally_edited END WHERE media_type=? AND revision=?",params![input.skip_free_space_check_when_importing,input.minimum_free_space_mib,canonical_working_folders(&input.download_client_working_folders)?,input.use_hardlinks,input.import_extra_files,canonical_extra_extensions(&input.extra_file_extensions)?,i64::from(set_permissions_linux),chmod_folder,chown_group,file_date.as_str(),unmonitor_deleted_files,local,domain(media),input.revision]).await?;
     if changed != 1 {
         return Err(Error(StatusCode::CONFLICT, "import_policy_conflict"));
     }
@@ -567,6 +602,7 @@ mod tests {
             chmod_folder: DEFAULT_CHMOD_FOLDER.into(),
             chown_group: None,
             file_date: FileDate::None,
+            unmonitor_deleted_files: false,
         }
     }
     #[test]

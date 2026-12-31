@@ -68,6 +68,7 @@ export function importPolicyUpdate(revision: number, draft: ImportPolicyDraft, d
       data.chown_group = rawGroup;
     }
   }
+  if (draft.unmonitor_deleted_files !== undefined) data.unmonitor_deleted_files = draft.unmonitor_deleted_files;
   if (draft.file_date !== undefined) {
     const allowed = domain ? FILE_DATE_CHOICES[domain].map(c => c.value) : ALL_FILE_DATES;
     if (!allowed.includes(draft.file_date)) {

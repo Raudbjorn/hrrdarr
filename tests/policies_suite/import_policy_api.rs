@@ -122,7 +122,8 @@ async fn import_policy_defaults_domain_isolation_and_cas() {
                 "set_permissions_linux": false,
                 "chmod_folder": "755",
                 "chown_group": null,
-                "file_date": "none"
+                "file_date": "none",
+                "unmonitor_deleted_files": false
             })
         );
         assert_eq!(local(&c, media).await, 0);
@@ -288,6 +289,7 @@ async fn import_policy_permissions_and_file_date_validation_and_domain_isolation
     tv["chmod_folder"] = json!("0750");
     tv["chown_group"] = json!("media");
     tv["file_date"] = json!("local_air_date");
+    tv["unmonitor_deleted_files"] = json!(true);
     let (status, saved) = request(&base, "PUT", "/api/v1/tv/import-policy", tv).await;
     assert_eq!(status, 200, "{saved}");
     assert_eq!(saved["revision"], 2);
@@ -302,6 +304,7 @@ async fn import_policy_permissions_and_file_date_validation_and_domain_isolation
     assert_eq!(movies_default["chmod_folder"], "755");
     assert_eq!(movies_default["chown_group"], Value::Null);
     assert_eq!(movies_default["file_date"], "none");
+    assert_eq!(movies_default["unmonitor_deleted_files"], false);
 
     // Omitting the 4 new fields on a legacy 7-field PUT preserves their persisted values.
     let (status, preserved) = request(&base, "PUT", "/api/v1/tv/import-policy", input(2)).await;
@@ -311,6 +314,7 @@ async fn import_policy_permissions_and_file_date_validation_and_domain_isolation
     assert_eq!(preserved["chmod_folder"], "0750");
     assert_eq!(preserved["chown_group"], "media");
     assert_eq!(preserved["file_date"], "local_air_date");
+    assert_eq!(preserved["unmonitor_deleted_files"], true);
 
     // Clearing chown_group with empty string, switching to utc_air_date and 4-digit octal.
     let mut tv2 = input(3);
@@ -359,6 +363,7 @@ async fn import_policy_permissions_and_file_date_validation_and_domain_isolation
         ("chown_group", json!("-leading-dash")),
         ("chown_group", json!("a".repeat(257))),
         ("file_date", json!(null)),
+        ("unmonitor_deleted_files", json!(null)),
         ("file_date", json!("invalid")),
         ("file_date", json!("cinemas")),
         ("file_date", json!("release")),

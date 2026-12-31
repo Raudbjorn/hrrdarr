@@ -293,6 +293,14 @@ fn file_date_to_wire(tv: bool, stored: &str) -> &'static str {
     }
 }
 
+fn unmonitor_key(tv: bool) -> &'static str {
+    if tv {
+        "autoUnmonitorPreviouslyDownloadedEpisodes"
+    } else {
+        "autoUnmonitorPreviouslyDownloadedMovies"
+    }
+}
+
 async fn read_media_extras(
     tx: &libsql::Connection,
     media: &str,
@@ -412,6 +420,7 @@ async fn settings(
             let mut item = json!({"id":1,"downloadPropersAndRepacks":proper,"recycleBin":recycle.path,
                 "recycleBinCleanupDays":recycle.cleanup_days,"skipFreeSpaceCheckWhenImporting":policy.skip_free_space_check_when_importing,
                 "copyUsingHardlinks":policy.use_hardlinks,
+                (unmonitor_key(app.is_tv())):policy.unmonitor_deleted_files,
                 "importExtraFiles":policy.import_extra_files,"extraFileExtensions":policy.extra_file_extensions,
                 "minimumFreeSpaceWhenImporting":wire_id(policy.minimum_free_space_mib)?,
                 "setPermissionsLinux":set_permissions_linux,
