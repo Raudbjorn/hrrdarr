@@ -663,7 +663,7 @@ async fn series(c: &Connection, id: i64, detail: SeriesDetails) -> Result<u16> {
         seasons.insert(row.get::<i64>(0)?, row.get::<i64>(1)?);
     }
     drop(rows);
-    if seasons.len() > MAX_SEASONS || seasons.keys().any(|n| !incoming_seasons.contains(n)) {
+    if seasons.len() > MAX_SEASONS {
         return Err(Error::Conflict);
     }
     let mut old = BTreeMap::new();
@@ -680,13 +680,34 @@ async fn series(c: &Connection, id: i64, detail: SeriesDetails) -> Result<u16> {
         }
     }
     drop(rows);
-    if old.keys().any(|external| !incoming_ids.contains(external)) {
-        return Err(Error::Conflict);
-    }
+    let removed = old
+        .iter()
+        .filter_map(|(external, stored)| (!incoming_ids.contains(external)).then_some(stored.id))
+        .collect::<Vec<_>>();
+    let mut moves = Vec::new();
     for episode in &detail.episodes {
         if let Some(stored) = old.get(&episode.tvdb_id)
             && (stored.season != episode.season || stored.number != episode.number)
         {
+            moves.push(stored.id);
+        }
+    }
+    // Completed receipts outlive episodes. Active transfers and immutable blocklist
+    // targets still need the live row; never cascade away a pending import member.
+    if !removed.is_empty() || !moves.is_empty() {
+        let row = c.query(
+            "WITH removed AS (SELECT value AS id FROM json_each(?1)),
+                  affected AS (SELECT id FROM removed UNION SELECT value FROM json_each(?2))
+             SELECT 1 FROM blocklist_episodes WHERE episode_id IN removed
+             UNION ALL SELECT 1 FROM downloaded_scan_child_episodes m
+                 JOIN downloaded_scan_reserved_children c ON c.id=m.child_id WHERE m.episode_id IN affected
+             UNION ALL SELECT 1 FROM operations o JOIN import_journal j ON j.operation_id=o.id
+                 WHERE j.phase NOT IN ('preview','complete') AND (o.episode_id IN affected OR
+                    o.id IN (SELECT operation_id FROM operation_episodes WHERE episode_id IN affected))
+             LIMIT 1",
+            params![serde_json::to_string(&removed).unwrap(),serde_json::to_string(&moves).unwrap()]
+        ).await?.next().await?;
+        if row.is_some() {
             return Err(Error::Conflict);
         }
     }
@@ -714,7 +735,7 @@ async fn series(c: &Connection, id: i64, detail: SeriesDetails) -> Result<u16> {
         }
     }
     let mut additions = Vec::new();
-    for number in incoming_seasons {
+    for &number in &incoming_seasons {
         if let std::collections::btree_map::Entry::Vacant(e) = seasons.entry(number) {
             let monitored = if number == 0 {
                 0
@@ -742,11 +763,26 @@ async fn series(c: &Connection, id: i64, detail: SeriesDetails) -> Result<u16> {
         .await?;
         changed += 1;
     }
+    // Delete only catalog rows. Shared and detached files stay with their owner.
+    for episode_id in removed {
+        changed += c
+            .execute("DELETE FROM episodes WHERE id=?", [episode_id])
+            .await? as u16;
+    }
+    // Free every moving slot before assigning any of them, including swaps.
+    // As in episode_order::select, provider numbers fit in a signed 32-bit integer.
+    for episode_id in moves {
+        c.execute(
+            "UPDATE episodes SET number=number+2147483648 WHERE id=?",
+            [episode_id],
+        )
+        .await?;
+    }
     for episode in detail.episodes {
         let mut facts = episode_facts(&episode);
         if let Some(stored) = old.get(&episode.tvdb_id) {
-            facts.push(stored.id.into());
-            changed+=c.execute("UPDATE episodes SET title=?1,air_date=COALESCE(?2,air_date),air_date_utc=COALESCE(?3,air_date_utc),absolute_episode_number=COALESCE(?4,absolute_episode_number),runtime=COALESCE(?5,runtime),overview=COALESCE(?6,overview),finale_type=COALESCE(?7,finale_type) WHERE id=?8 AND (title IS NOT ?1 OR air_date IS NOT COALESCE(?2,air_date) OR air_date_utc IS NOT COALESCE(?3,air_date_utc) OR absolute_episode_number IS NOT COALESCE(?4,absolute_episode_number) OR runtime IS NOT COALESCE(?5,runtime) OR overview IS NOT COALESCE(?6,overview) OR finale_type IS NOT COALESCE(?7,finale_type))",facts).await? as u16;
+            facts.extend([stored.id, episode.season, episode.number].map(Value::Integer));
+            changed+=c.execute("UPDATE episodes SET season=?9,number=?10,title=?1,air_date=COALESCE(?2,air_date),air_date_utc=COALESCE(?3,air_date_utc),absolute_episode_number=COALESCE(?4,absolute_episode_number),runtime=COALESCE(?5,runtime),overview=COALESCE(?6,overview),finale_type=COALESCE(?7,finale_type) WHERE id=?8 AND (season IS NOT ?9 OR number IS NOT ?10 OR title IS NOT ?1 OR air_date IS NOT COALESCE(?2,air_date) OR air_date_utc IS NOT COALESCE(?3,air_date_utc) OR absolute_episode_number IS NOT COALESCE(?4,absolute_episode_number) OR runtime IS NOT COALESCE(?5,runtime) OR overview IS NOT COALESCE(?6,overview) OR finale_type IS NOT COALESCE(?7,finale_type))",facts).await? as u16;
         } else {
             let monitored = if episode.number == 0 && episode.season != 1 {
                 0
@@ -765,9 +801,19 @@ async fn series(c: &Connection, id: i64, detail: SeriesDetails) -> Result<u16> {
             changed += 1;
         }
     }
+    for number in seasons.keys().filter(|n| !incoming_seasons.contains(n)) {
+        changed += c
+            .execute(
+                "DELETE FROM seasons WHERE series_id=? AND number=?",
+                params![id, *number],
+            )
+            .await? as u16;
+    }
     crate::artwork::record_tv_sources(c, id, &detail.season_posters, &detail.episode_stills)
         .await?;
-    Ok(changed)
+    // A complete replacement can touch both old and new catalogs. The command
+    // receipt is bounded to one catalog (migration 0021).
+    Ok(changed.min((MAX_SEASONS + MAX_EPISODES + 1) as u16))
 }
 
 #[cfg(test)]

@@ -270,26 +270,14 @@ async fn metadata_reconciliation_preserves_local_identity_policy_and_files() -> 
         tx.rollback().await?;
     }
     let before = facts(&c).await;
-    for kind in 0..3 {
-        let mut incoming = series();
-        match kind {
-            0 => {
-                incoming.episodes.remove(0);
-            }
-            1 => {
-                incoming.episodes[0].number = 99;
-            }
-            _ => {
-                incoming.seasons.remove(0);
-                incoming.episodes.retain(|e| e.season != 0);
-            }
-        }
-        assert_eq!(
-            apply(&c, &tv, Details::Series(incoming)).await,
-            Err(refresh::Error::Conflict)
-        );
-        assert_eq!(facts(&c).await, before);
-    }
+    // A complete catalog may drop episodes and seasons, but not duplicate a slot.
+    let mut collision = series();
+    collision.episodes[0].number = 2;
+    assert_eq!(
+        apply(&c, &tv, Details::Series(collision)).await,
+        Err(refresh::Error::Conflict)
+    );
+    assert_eq!(facts(&c).await, before);
     for sql in [
         "UPDATE episodes SET tvdb_id=NULL WHERE id=10",
         "INSERT INTO series(id,tvdb_id,title,path) VALUES(2,202,'Other','/other');INSERT INTO seasons VALUES(2,1,1);INSERT INTO episodes(series_id,tvdb_id,season,number,title) VALUES(2,501,1,1,'Collision')",
@@ -341,6 +329,8 @@ async fn metadata_reconciliation_preserves_local_identity_policy_and_files() -> 
     c.execute_batch("CREATE TRIGGER late_refresh BEFORE INSERT ON episodes WHEN NEW.tvdb_id=508 BEGIN SELECT RAISE(ABORT,'fixture');END;").await?;
     let mut incoming = series();
     incoming.title = "Must roll back".into();
+    incoming.episodes.remove(0);
+    incoming.episodes[0].number = 1;
     incoming.episodes.push(episode(508, 2, 2, "New"));
     assert_eq!(
         apply(&c, &tv, Details::Series(incoming)).await,
@@ -404,6 +394,45 @@ async fn metadata_reconciliation_preserves_local_identity_policy_and_files() -> 
         2
     );
     assert_eq!(scalar(&c,"SELECT count(*) FROM library_settings WHERE series_type='anime' AND use_scene_numbering=1 AND quality_profile_id=1").await,1);
+    // Monitoring, scene numbers and shared files follow TVDB identity through a swap.
+    let mut revised = series();
+    revised.episodes[0].number = 2;
+    revised.episodes[1].number = 1;
+    revised.episodes[0].absolute_episode_number = Some(42);
+    c.execute("UPDATE episodes SET scene_episode_number=8 WHERE id=10", ())
+        .await?;
+    apply(&c, &tv, Details::Series(revised.clone())).await?;
+    assert_eq!(scalar(&c,"SELECT count(*) FROM episodes WHERE id=10 AND tvdb_id=501 AND number=2 AND monitored=1 AND episode_file_id=7 AND scene_episode_number=8 AND absolute_episode_number=42").await,1);
+    assert_eq!(scalar(&c,"SELECT count(*) FROM episodes WHERE id=11 AND number=1 AND monitored=0 AND episode_file_id=7").await,1);
+    c.execute_batch("INSERT INTO operations(id,media_type,episode_id,source,mode,destination,status,message) VALUES('retained','episode',11,'/source','copy','/tv/local/shared.mkv','complete','done')").await?;
+    revised.episodes.remove(1);
+    revised.episodes[0].season = 0;
+    revised.seasons.retain(|&n| n != 2);
+    revised.episodes.retain(|e| e.season != 2);
+    revised.episodes.push(episode(600, 1, 1, "Replacement"));
+    apply(&c, &tv, Details::Series(revised.clone())).await?;
+    assert_eq!(apply(&c, &tv, Details::Series(revised)).await?, 0);
+    assert_eq!(
+        scalar(&c, "SELECT count(*) FROM episodes WHERE id=11 OR season=2").await,
+        0
+    );
+    assert_eq!(
+        scalar(&c, "SELECT count(*) FROM seasons WHERE number=2").await,
+        0
+    );
+    assert_eq!(scalar(&c,"SELECT count(*) FROM episodes WHERE id=10 AND season=0 AND number=2 AND episode_file_id=7").await,1);
+    assert_eq!(
+        scalar(
+            &c,
+            "SELECT count(*) FROM episodes WHERE tvdb_id=600 AND id>11 AND episode_file_id IS NULL"
+        )
+        .await,
+        1
+    );
+    assert_eq!(
+        scalar(&c, "SELECT episode_id FROM operations WHERE id='retained'").await,
+        11
+    );
     assert_eq!(
         scalar(
             &c,
