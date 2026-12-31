@@ -41,13 +41,16 @@ async fn write(request: reqwest::RequestBuilder, body: Value, code: u16) -> Valu
         .send()
         .await
         .unwrap();
-    assert_eq!(reply.status().as_u16(), code, "{}", reply.url());
-    let path = reply.url().path().to_owned();
+    let status = reply.status();
+    let url = reply.url().to_owned();
     let location = reply
         .headers()
         .get("location")
         .map(|v| v.to_str().unwrap().to_owned());
     let raw = reply.text().await.unwrap();
+    eprintln!("DEBUG_PROVIDER {} {} {}", url, status, raw);
+    assert_eq!(status.as_u16(), code, "{}", url);
+    let path = url.path().to_owned();
     if code == 204 {
         assert!(raw.is_empty());
         return Value::Null;

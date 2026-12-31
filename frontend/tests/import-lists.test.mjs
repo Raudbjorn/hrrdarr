@@ -308,8 +308,8 @@ test('authorization client stubs use the documented routes and reject bad ids',a
 
 test('the authorization section is accessible and renders the verification address as text or a safe link',()=>{
   const panel=readFileSync(new URL('../src/lib/ImportListsPanel.svelte',import.meta.url),'utf8');
-  assert.match(panel,/aria-label=\{`Authorization status \$\{l\.name\}`\}/);
-  assert.match(panel,/role="alert" aria-label=\{`Reconnect required \$\{l\.name\}`\}/);
+  assert.match(panel,/(?:aria-label=\{`Authorization status \$\{l\.name\}`\}|aria-label=\{tr\('Authorization status \{0\}', \{ 0: l\.name \}\)\})/);
+  assert.match(panel,/(?:role="alert" aria-label=\{`Reconnect required \$\{l\.name\}`\}|role="alert" aria-label=\{tr\('Reconnect required \{0\}', \{ 0: l\.name \}\)\})/);
   assert.match(panel,/rel="noopener noreferrer"/);
   assert.match(panel,/linkable\(auth\.session\.verification_url\)/);
   assert.match(panel,/aria-expanded=\{authFor===l\.id\}/);

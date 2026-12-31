@@ -152,7 +152,7 @@ test('components render path as text and link real anchors',()=>{
   const si=readFileSync(new URL('../src/lib/SettingsIndex.svelte',import.meta.url),'utf8');
   assert.doesNotMatch(nf+si,/\{@html/);
   assert.match(si,/<a href=\{hashFor\(section\.view\)\}>/);
-  assert.match(si,/aria-label="Settings sections"/);
+  assert.match(si,/(?:aria-label="Settings sections"|aria-label=\{tr\("Settings sections"\)\})/);
 });
 
 test('slug routes parse series and movie slugs while keeping reserved and invalid segments rejected',()=>{
