@@ -24,8 +24,8 @@ verification evidence and boundaries.
 - Separate TV (series, season, episode, episode file) and movie (movie, metadata,
   movie file, collection, credits) schemas with typed media targets, so a movie and an
   episode with the same numeric ID never collide. Ordered, checksummed migrations
-  (234 registered in `MIGRATIONS` in [src/db/migrations.rs](src/db/migrations.rs), out of
-  235 top-level `.sql` files under `migrations/` including legacy-only
+  (236 registered in `MIGRATIONS` in [src/db/migrations.rs](src/db/migrations.rs), out of
+  237 top-level `.sql` files under `migrations/` including legacy-only
   `0083_pr31_main_alignment.sql`).
 - Sonarr and Radarr snapshot importers (separate readers, namespaced source IDs,
   dry-run reconciliation, idempotent replay, including provider configs, movie credits
@@ -173,6 +173,24 @@ and use the hostname and published port in your browser. The list replaces the d
 bound address and localhost on the listener port. A wildcard bind does not allow arbitrary
 Host headers. Keep the listener private, use a trusted HTTPS proxy for remote sign-in,
 and keep browser writes same-origin. See [host configuration](docs/host-api.md).
+
+#### Linux container and portable bundle
+
+Build the image with `docker build -t hrrdarr:local .`. On Linux, run the initial
+setup on the host loopback interface so the service can verify the local peer.
+
+```sh
+docker volume create hrrdarr-data
+docker run --name hrrdarr --network host --mount source=hrrdarr-data,target=/data hrrdarr:local
+```
+
+The container runs as UID/GID 10001. Provide media mounts with appropriate
+permissions, and supply the provider key through a protected environment file
+when configuring providers. Save the key separately from database backups.
+For a portable Linux build without a running container, use
+`docker build --target bundle --output type=local,dest=./target/bundle .`.
+Keep the executable and its adjacent `web/` together. Install ffprobe and CA
+certificates on the target host.
 
 #### Create the local administrator
 

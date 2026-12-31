@@ -1,0 +1,35 @@
+name: Linux release candidate
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  bundle:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build and extract the tested image
+        run: |
+          docker build -t hrrdarr:candidate .
+          container=$(docker run --network none -d hrrdarr:candidate)
+          trap 'docker rm -f "$container"' EXIT
+          timeout 90 docker exec "$container" bash -ec '
+            until exec 3<>/dev/tcp/127.0.0.1/8760; do sleep 1; done
+            printf "GET / HTTP/1.1\r\nHost: localhost:8760\r\nConnection: close\r\n\r\n" >&3
+            read -r protocol status detail <&3
+            test "$status" = 200
+          '
+          docker cp "$container:/opt/hrrdarr" hrrdarr-linux-amd64
+          test -s hrrdarr-linux-amd64/web/index.html
+          tar -czf hrrdarr-linux-amd64.tar.gz hrrdarr-linux-amd64
+          sha256sum hrrdarr-linux-amd64.tar.gz > SHA256SUMS
+      - name: Prepare draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" --verify-tag --draft --generate-notes hrrdarr-linux-amd64.tar.gz SHA256SUMS
