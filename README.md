@@ -24,8 +24,9 @@ verification evidence and boundaries.
 - Separate TV (series, season, episode, episode file) and movie (movie, metadata,
   movie file, collection, credits) schemas with typed media targets, so a movie and an
   episode with the same numeric ID never collide. Ordered, checksummed migrations
-  (213 SQL files under `migrations/`) are registered in `MIGRATIONS` in
-  [src/db/migrations.rs](src/db/migrations.rs).
+  (234 registered in `MIGRATIONS` in [src/db/migrations.rs](src/db/migrations.rs), out of
+  235 top-level `.sql` files under `migrations/` including legacy-only
+  `0083_pr31_main_alignment.sql`).
 - Sonarr and Radarr snapshot importers (separate readers, namespaced source IDs,
   dry-run reconciliation, idempotent replay, including provider configs, movie credits
   and auto-tagging rules); see [docs/snapshot-import.md](docs/snapshot-import.md).
@@ -297,7 +298,7 @@ ignored research files.
 
 | Check (job name) | Commands | Time bound |
 | --- | --- | --- |
-| Rust format, locked build and whitespace | `cargo fmt --check`, `tools/check_migrations.py`, `tools/agent-specs/sync.py --check`, `dump-schema` snapshot check, `tools/check_file_sizes.py`, `cargo check --locked --all-targets`, `cargo clippy --locked --all-targets -- -D clippy::correctness`, single `rustls`/`rustls-webpki` lockfile check, `git diff --check` | 30 min |
+| Rust format, locked build and whitespace | `cargo fmt --check`, `tools/check_migrations.py`, `tools/agent-specs/sync.py --check`, `python3 -B -m unittest discover -s tests -p test_verify_release.py`, `dump-schema` snapshot check, `tools/check_file_sizes.py`, `cargo check --locked --all-targets`, `cargo clippy --locked --all-targets -- -D clippy::correctness`, single `rustls`/`rustls-webpki` lockfile check, `git diff --check` | 30 min |
 | Rust tests | Four parallel groups with `npm ci` and `ffprobe`: `cargo test --locked` for library, binaries and doctests on one runner, integration targets on three others | 120 min per group, 5 min for the final check |
 | Frontend check, test and build | `npm ci`, `npm run check` (generated API contract drift and `svelte-check`), `npm test`, `npm run build` | 30 min |
 | Release browser journeys | [Installed sessions, automation, smoke and four UI fixtures](docs/release-verification.md#browser-checks-in-ci) with locked Playwright and managed Chromium | 90 min |
