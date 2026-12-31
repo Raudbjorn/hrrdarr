@@ -203,6 +203,8 @@ async fn source_blocklist_pages_and_atomic_removals_survive_reopen_and_reupload(
         );
         sources.push((app, bytes));
     }
+    db.connect().await.unwrap().execute_batch(r#"INSERT INTO custom_formats(media_type,name,include_when_renaming,specifications_json)
+        VALUES ('tv','Pack',0,'[{"name":"Title","required":false,"negate":false,"condition":{"kind":"release_title","pattern":"Zeta"}}]')"#).await.unwrap();
     let all = page(&base, "").await;
     assert_eq!(all["total"], 6);
     let items = all["items"].as_array().unwrap();
@@ -219,6 +221,11 @@ async fn source_blocklist_pages_and_atomic_removals_survive_reopen_and_reupload(
         .iter()
         .find(|v| v["id"]["source_id"] == 1)
         .unwrap();
+    assert_eq!(pack["library_title"], "Series");
+    assert_eq!(pack["episode_titles"], json!(["One", "Two"]));
+    assert_eq!(pack["language_names"], json!(["English", "French"]));
+    assert_eq!(pack["custom_formats"], json!(["Pack"]));
+    assert_eq!(tv["items"][0]["custom_formats"], json!([]));
     // The source pack remains a series-scoped episode set, not a fabricated single episode target.
     assert_eq!(
         pack["target"],
@@ -227,6 +234,10 @@ async fn source_blocklist_pages_and_atomic_removals_survive_reopen_and_reupload(
     assert_eq!(tv["items"][0]["target"]["episode_ids"], json!([]));
     let movies = page(&base, "?media_type=movies&movie_ids=1").await;
     assert_eq!(movies["total"], 4);
+    for movie in movies["items"].as_array().unwrap() {
+        assert_eq!(movie["library_title"], "Movie");
+        assert_eq!(movie["custom_formats"], json!([]));
+    }
     assert_eq!(
         movies["items"][0]["target"],
         json!({"media_type":"movies","movie_id":1})

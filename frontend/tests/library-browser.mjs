@@ -909,17 +909,18 @@ async function verifyBlocklist() {
   await page.getByRole('button',{name:'Next blocklist page',exact:true}).click();
   assert.equal((await (await next).json()).items.length,2);
   await page.getByLabel('Blocklist media').selectOption('tv');
-  await page.getByLabel('Library IDs',{exact:true}).fill(`${tv.target.series_id}, 999999`);
+  await page.getByRole('listbox',{name:'Library titles',exact:true}).selectOption(String(tv.target.series_id));
   await page.getByLabel('Blocklist protocol').selectOption('torrent');
   const filtered=page.waitForResponse(response=>response.url().includes('/api/v1/blocklist?')&&response.url().includes('series_ids='));
   await page.getByRole('button',{name:'Apply blocklist filters',exact:true}).click();
   const filterResponse=await filtered;
-  assert.equal(new URL(filterResponse.url()).searchParams.get('series_ids'),`${tv.target.series_id},999999`,'Validated CSV whitespace is canonicalized before sending');
+  assert.equal(new URL(filterResponse.url()).searchParams.get('series_ids'),String(tv.target.series_id));
   assert.equal((await filterResponse.json()).total,1);
   await page.getByRole('button',{name:'Blocked TV pack',exact:true}).click();
   const detail=page.getByRole('region',{name:'Blocklist entry detail'});
-  assert.match(await detail.innerText(),new RegExp(`episodes ${tv.target.episode_ids.join(', ')}`));
-  assert.match(await detail.innerText(),/source_snapshot/);
+  await detail.getByRole('link',{name:'Blocklist series'}).waitFor();
+  for(const title of ['Blocked pilot','Blocked second','English']) await detail.getByText(title,{exact:true}).waitFor();
+  assert.match(await detail.innerText(),/Imported/);
   assert.ok(!(await page.locator('body').innerText()).includes('PRIVATE_BLOCKLIST_SENTINEL'));
   // Single removal requires confirmation; abandoning it has no effect.
   await page.getByRole('button',{name:'Remove this entry',exact:true}).click();
@@ -930,7 +931,6 @@ async function verifyBlocklist() {
   await page.getByText('Blocklist entries removed. Library records, files and client downloads remain intact.',{exact:true}).waitFor();
   assert.equal((await read()).total,26);
   await page.getByLabel('Blocklist media').selectOption('');
-  await page.getByLabel('Library IDs',{exact:true}).fill('');
   await page.getByLabel('Blocklist protocol').selectOption('');
   await page.getByRole('button',{name:'Apply blocklist filters',exact:true}).click();
   await page.getByLabel('Select movies Blocked movie (1)',{exact:true}).check();

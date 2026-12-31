@@ -2,10 +2,30 @@
   import { formatInstant, formatSeconds } from './instant';
   import { confirmation as confirming } from './confirmation';
   import { onMount } from 'svelte';
+  import { libraryHash } from './routes';
   import type { ApiPage, BlocklistClearCommand, BlocklistEntry, BlocklistIdentity, BlocklistQuery, MediaDomain } from './api.generated';
-  import { blocklistKey, listBlocklist, deleteBlocklistEntry, deleteBlocklistEntries, listBlocklistClearCommands, createBlocklistClearCommand, getBlocklistClearCommand, cancelBlocklistClearCommand, deleteBlocklistClearCommand } from './api';
+  import { blocklistKey, listLibrary, listBlocklist, deleteBlocklistEntry, deleteBlocklistEntries, listBlocklistClearCommands, createBlocklistClearCommand, getBlocklistClearCommand, cancelBlocklistClearCommand, deleteBlocklistClearCommand } from './api';
   let page: ApiPage<BlocklistEntry> | null = $state(null), detail: BlocklistEntry | null = $state(null);
-  let media = $state(''), libraryIds = $state(''), protocol = $state(''), sort = $state('date'), direction = $state('desc');
+  let media = $state(''), libraryIds = $state<string[]>([]), protocol = $state(''), sort = $state('date'), direction = $state('desc');
+  let titles = $state<{id:number; label:string}[]>([]), totalTitles = $state(0), loadingTitles = $state(false);
+  let titleError = $state('');
+  async function loadTitles() {
+    if (!media || loadingTitles) return;
+    loadingTitles = true;
+    titleError = '';
+    const result = await listLibrary(media as MediaDomain, titles.length, {limit:100});
+    loadingTitles = false;
+    if (!result.ok) { titleError = result.error; return; }
+    totalTitles = result.data.total;
+    for (const {id,title,year} of result.data.items) {
+      titles.push({id, label: year ? title + ' (' + year + ')' : title});
+    }
+  }
+  function changeMedia(event: Event) {
+    media = (event.currentTarget as HTMLSelectElement).value;
+    libraryIds = []; titles = []; totalTitles = 0; titleError = '';
+    void loadTitles();
+  }
   let query: BlocklistQuery = $state({limit:25,offset:0}), selected: BlocklistIdentity[] = $state([]);
   let confirmation: {ids:BlocklistIdentity[]; single:boolean} | null = $state(null);
   let busy = $state(false), ready = $state(false), uncertain = $state(false), error = $state(''), notice = $state('');
@@ -53,6 +73,8 @@
   }
 
   const key = blocklistKey;
+  const languages = (entry:BlocklistEntry) => entry.language_names.join(', ') || 'Unknown';
+  const formats = (entry:BlocklistEntry) => entry.custom_formats === null ? 'Unavailable' : entry.custom_formats.join(', ') || 'None';
   const origin = (entry:BlocklistEntry) => entry.failure ? entry.failure.manual ? 'Marked as failed' : 'Failed in the download client' : 'Imported';
   // Entries on other pages are never selected, so the title is always at hand.
   const titleOf = (id:BlocklistIdentity) => page?.items.find(entry=>key(entry.id)===key(id))?.source_title ?? 'Blocklist entry';
@@ -70,12 +92,8 @@
   }
   async function apply() {
     if(busy || uncertain) return;
-    const ids=libraryIds.trim().split(',').map(value=>value.trim()).join(',');
-    if(ids && !media){error='Choose TV or Movies before filtering library IDs.';return;}
-    if(ids){
-      const parts=ids.split(',').map(value=>value.trim());
-      if(parts.length>100 || parts.some(value=>!/^[1-9]\d*$/.test(value)||!Number.isSafeInteger(Number(value))) || new Set(parts.map(Number)).size!==parts.length){error='Enter up to 100 distinct positive library IDs, separated by commas.';return;}
-    }
+    if(libraryIds.length>100){error='Select up to 100 titles.';return;}
+    const ids=libraryIds.join(',');
     query={limit:25,offset:0,...(media?{media_type:media as MediaDomain}:{}),...(ids?media==='tv'?{series_ids:ids}:{movie_ids:ids}:{}),...(protocol?{protocols:protocol}:{}),sort:sort as BlocklistQuery['sort'],sort_direction:direction as BlocklistQuery['sort_direction']};
     error='';notice='';await load();
   }
@@ -95,10 +113,25 @@
     return()=>{alive=false;clearTimeout(clearTimer);document.removeEventListener('visibilitychange',visibility);};
   });
 </script>
+{#snippet target(entry:BlocklistEntry)}
+  {@const id = entry.target.media_type === 'tv' ? entry.target.series_id : entry.target.movie_id}
+  <a href={libraryHash(entry.target.media_type, id)}>{entry.library_title}</a>
+  {#each entry.episode_titles as title}<small>{title || 'Untitled episode'}</small>{/each}
+{/snippet}
 <section aria-labelledby="blocklist-heading">
   <div class="heading"><div><h1 id="blocklist-heading">Blocklist</h1><p>Searches and RSS skip these releases. Entries come from downloads that failed here and from imported Sonarr and Radarr snapshots. Remove an entry to allow its release again.</p></div><button disabled={busy} onclick={()=>load(true)}>Refresh blocklist</button></div>
   {#if busy}<p role="status">Reading or updating blocklist…</p>{/if}{#if error}<p role="alert" class="error">{error}</p>{/if}{#if notice}<p role="status">{notice}</p>{/if}
-  <form class="filters" onsubmit={(event)=>{event.preventDefault();void apply();}}><fieldset disabled={busy || uncertain || !!confirmation}><legend>Blocklist filters</legend><label>Blocklist media<select bind:value={media}><option value="">All media</option><option value="tv">TV</option><option value="movies">Movies</option></select></label><label>Library IDs<input bind:value={libraryIds} placeholder="Series IDs for TV, movie IDs for Movies" /></label><label>Blocklist protocol<select bind:value={protocol}><option value="">All protocols, including absent</option><option value="torrent">Torrent</option><option value="usenet">Usenet</option><option value="unknown">Explicitly unknown</option></select></label><label>Sort blocklist by<select bind:value={sort}><option value="date">Date</option><option value="source_title">Source title</option></select></label><label>Blocklist sort direction<select bind:value={direction}><option value="desc">Descending</option><option value="asc">Ascending</option></select></label><button>Apply blocklist filters</button></fieldset></form>
+  <form class="filters" onsubmit={(event)=>{event.preventDefault();void apply();}}><fieldset disabled={busy || uncertain || !!confirmation}><legend>Blocklist filters</legend><label>Blocklist media<select value={media} disabled={loadingTitles} onchange={changeMedia}><option value="">All media</option><option value="tv">TV</option><option value="movies">Movies</option></select></label>
+    {#if media}
+      <label>Library titles<select multiple bind:value={libraryIds}>
+        {#each titles as title (title.id)}<option value={String(title.id)}>{title.label}</option>{/each}
+      </select></label>
+      {#if loadingTitles}<span role="status">Loading titles…</span>
+      {:else if titleError}<span role="alert">{titleError}</span><button type="button" onclick={loadTitles}>Retry titles</button>
+      {:else if titles.length < totalTitles}<button type="button" onclick={loadTitles}>Load more titles</button>{/if}
+      {#if libraryIds.length}<button type="button" onclick={()=>libraryIds=[]}>All titles</button>{/if}
+    {/if}
+    <label>Blocklist protocol<select bind:value={protocol}><option value="">All protocols, including absent</option><option value="torrent">Torrent</option><option value="usenet">Usenet</option><option value="unknown">Explicitly unknown</option></select></label><label>Sort blocklist by<select bind:value={sort}><option value="date">Date</option><option value="source_title">Source title</option></select></label><label>Blocklist sort direction<select bind:value={direction}><option value="desc">Descending</option><option value="asc">Ascending</option></select></label><button>Apply blocklist filters</button></fieldset></form>
   <section class="surface clear-section" aria-label="Clear whole blocklist domain">
     <h2>Clear an entire domain</h2>
     <p>This is separate from selected-entry removal. It clears every entry in the chosen media domain when the command executes, including entries added while it waits. Current list filters and selection are ignored. Files, library records and client downloads remain.</p>
@@ -113,8 +146,8 @@
     {#if deleteClearHistory}<section class="confirmation" aria-label="Confirm clear history deletion" {@attach confirming(()=>{if(!clearBusy)deleteClearHistory=false;})}><p>Delete only this terminal clear command history? Removed blocklist entries stay removed.</p><button disabled={clearBusy||clearUncertain} onclick={()=>clearAction('delete')}>Confirm delete clear history</button><button disabled={clearBusy} onclick={()=>deleteClearHistory=false}>Keep clear history</button></section>{/if}
   </section>
   <div class="surface">
-    {#if page}<p>{page.total} matching entries. Selection applies only to the current page.</p><button disabled={busy || uncertain || !ready || selected.length===0} onclick={()=>confirmation={ids:[...selected],single:false}}>Remove selected entries ({selected.length})</button><div class="scroll"><table><thead><tr><th scope="col">Select</th><th scope="col">Source title</th><th scope="col">Library target</th><th scope="col">Date</th><th scope="col">Protocol</th><th scope="col">Reason</th></tr></thead><tbody>{#each page.items as entry (key(entry.id))}<tr><td><input type="checkbox" aria-label={`Select ${entry.target.media_type} ${entry.source_title}${'source_id' in entry.id ? ` (${entry.id.source_id})` : ''}`} checked={checked(entry.id)} disabled={busy || uncertain || !!confirmation} onchange={()=>toggle(entry.id)} /></td><td><button disabled={busy || !!confirmation} onclick={()=>detail=entry}>{entry.source_title}</button></td><td>{#if entry.target.media_type==='tv'}TV series {entry.target.series_id}<small>Episodes: {entry.target.episode_ids.join(', ') || 'None recorded'}</small>{:else}Movie {entry.target.movie_id}{/if}</td><td>{date(entry.occurred_at)}</td><td>{entry.protocol??'Not supplied'}</td><td>{origin(entry)}</td></tr>{:else}<tr><td colspan="5">No matching blocklist entries.</td></tr>{/each}</tbody></table></div><div class="actions"><button disabled={busy || uncertain || !!confirmation || page.offset===0} onclick={()=>{query={...query,offset:Math.max(0,page!.offset-25)};void load();}}>Previous blocklist page</button><button disabled={busy || uncertain || !!confirmation || page.offset+page.limit>=page.total} onclick={()=>{query={...query,offset:page!.offset+page!.limit};void load();}}>Next blocklist page</button></div>{/if}
-    {#if detail}<section aria-label="Blocklist entry detail"><h2>{detail.source_title}</h2><dl><dt>Reason</dt><dd>{origin(detail)}</dd>{#if detail.failure}<dt>Skipped</dt><dd>{detail.failure.scope==='title'?'Every release with this title':detail.failure.scope==='title_from_indexer'?'Every release with this title from its indexer':'This release from its indexer; the same title from another indexer is allowed'}</dd><dt>Indexer</dt><dd>{detail.failure.indexer??'Removed'}</dd>{/if}{#if 'source_id' in detail.id}<dt>Snapshot application</dt><dd>{detail.id.application}</dd><dt>Snapshot fingerprint</dt><dd>{detail.id.fingerprint}</dd><dt>Source record ID</dt><dd>{detail.id.source_id}</dd>{/if}<dt>Library target</dt><dd>{detail.target.media_type==='tv'?`TV series ${detail.target.series_id}; episodes ${detail.target.episode_ids.join(', ')}`:`Movie ${detail.target.movie_id}`}</dd><dt>Date</dt><dd>{date(detail.occurred_at)}</dd><dt>Published</dt><dd>{date(detail.published_at)}</dd><dt>Protocol</dt><dd>{detail.protocol??'Not supplied'}</dd><dt>Size (bytes)</dt><dd>{detail.size_bytes??'Unknown'}</dd><dt>Quality ID</dt><dd>{detail.quality?.quality_id??'Unknown'}</dd><dt>Quality revision</dt><dd>{detail.quality?.revision ? `Version ${detail.quality.revision.version}, real ${detail.quality.revision.real}, repack ${detail.quality.revision.is_repack ? 'yes' : 'no'}` : 'Unknown'}</dd><dt>Language IDs</dt><dd>{detail.languages===null?'Unknown':detail.languages.join(', ')||'None recorded'}</dd></dl><button disabled={busy || uncertain || !ready} onclick={()=>confirmation={ids:[detail!.id],single:true}}>Remove this entry</button></section>{/if}
+    {#if page}<p>{page.total} matching entries. Selection applies only to the current page.</p><button disabled={busy || uncertain || !ready || selected.length===0} onclick={()=>confirmation={ids:[...selected],single:false}}>Remove selected entries ({selected.length})</button><div class="scroll"><table><thead><tr><th scope="col">Select</th><th scope="col">Source title</th><th scope="col">Library target</th><th scope="col">Languages</th><th scope="col">Custom formats</th><th scope="col">Date</th><th scope="col">Protocol</th><th scope="col">Reason</th></tr></thead><tbody>{#each page.items as entry (key(entry.id))}<tr><td><input type="checkbox" aria-label={`Select ${entry.target.media_type} ${entry.source_title}${'source_id' in entry.id ? ` (${entry.id.source_id})` : ''}`} checked={checked(entry.id)} disabled={busy || uncertain || !!confirmation} onchange={()=>toggle(entry.id)} /></td><td><button disabled={busy || !!confirmation} onclick={()=>detail=entry}>{entry.source_title}</button></td><td>{@render target(entry)}</td><td>{languages(entry)}</td><td>{formats(entry)}</td><td>{date(entry.occurred_at)}</td><td>{entry.protocol??'Not supplied'}</td><td>{origin(entry)}</td></tr>{:else}<tr><td colspan="8">No matching blocklist entries.</td></tr>{/each}</tbody></table></div><div class="actions"><button disabled={busy || uncertain || !!confirmation || page.offset===0} onclick={()=>{query={...query,offset:Math.max(0,page!.offset-25)};void load();}}>Previous blocklist page</button><button disabled={busy || uncertain || !!confirmation || page.offset+page.limit>=page.total} onclick={()=>{query={...query,offset:page!.offset+page!.limit};void load();}}>Next blocklist page</button></div>{/if}
+    {#if detail}<section aria-label="Blocklist entry detail"><h2>{detail.source_title}</h2><dl><dt>Reason</dt><dd>{origin(detail)}</dd>{#if detail.failure}<dt>Skipped</dt><dd>{detail.failure.scope==='title'?'Every release with this title':detail.failure.scope==='title_from_indexer'?'Every release with this title from its indexer':'This release from its indexer; the same title from another indexer is allowed'}</dd><dt>Indexer</dt><dd>{detail.failure.indexer??'Removed'}</dd>{/if}{#if 'source_id' in detail.id}<dt>Snapshot application</dt><dd>{detail.id.application}</dd><dt>Snapshot fingerprint</dt><dd>{detail.id.fingerprint}</dd><dt>Source record ID</dt><dd>{detail.id.source_id}</dd>{/if}<dt>Library target</dt><dd>{@render target(detail)}</dd><dt>Date</dt><dd>{date(detail.occurred_at)}</dd><dt>Published</dt><dd>{date(detail.published_at)}</dd><dt>Protocol</dt><dd>{detail.protocol??'Not supplied'}</dd><dt>Size (bytes)</dt><dd>{detail.size_bytes??'Unknown'}</dd><dt>Quality ID</dt><dd>{detail.quality?.quality_id??'Unknown'}</dd><dt>Quality revision</dt><dd>{detail.quality?.revision ? `Version ${detail.quality.revision.version}, real ${detail.quality.revision.real}, repack ${detail.quality.revision.is_repack ? 'yes' : 'no'}` : 'Unknown'}</dd><dt>Languages</dt><dd>{languages(detail)}</dd><dt>Custom formats</dt><dd>{formats(detail)}</dd></dl><button disabled={busy || uncertain || !ready} onclick={()=>confirmation={ids:[detail!.id],single:true}}>Remove this entry</button></section>{/if}
     {#if confirmation}<section class="confirmation" aria-label="Confirm blocklist removal" {@attach confirming(()=>{if(!busy)confirmation=null;})}><h2>Remove {confirmation.ids.length} blocklist {confirmation.ids.length===1?'entry':'entries'}?</h2><p>Searches can take the selected releases again. Importing the same snapshot does not bring its entries back. Files, library titles and client downloads stay as they are.</p><ul>{#each confirmation.ids as id (key(id))}<li>{titleOf(id)}{#if 'source_id' in id}<small>{id.application} source record {id.source_id}, {id.fingerprint}</small>{/if}</li>{/each}</ul><div class="actions"><button disabled={busy || uncertain} onclick={remove}>Confirm blocklist removal</button><button disabled={busy} onclick={()=>confirmation=null}>Keep blocklist entries</button></div></section>{/if}
   </div>
 </section>
