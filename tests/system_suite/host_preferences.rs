@@ -114,7 +114,8 @@ async fn complete_host_writes_require_an_operator_and_compare_the_whole_revision
         ("proxy", "http://127.0.0.1:8000"),
         ("tls", "direct"),
         ("certificate_validation", "disabled"),
-        ("log_level", "trace"),
+        // Trace now emits a redacted request ID, so use an unsupported level here.
+        ("log_level", "verbose"),
         ("update_channel", "nightly"),
         ("unknown", "not a setting"),
     ] {

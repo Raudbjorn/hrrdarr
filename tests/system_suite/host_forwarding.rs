@@ -116,6 +116,20 @@ async fn real_peer_trust_consumes_only_the_verified_right_hand_chain() {
     assert!(peer.ip().is_loopback());
     assert_ne!(peer.port(), 0);
     assert_eq!(value["forwarding_headers_present"], false);
+    let (code, value) = request(
+        &server,
+        "internal.example",
+        &[
+            ("x-forwarded-for", "198.51.100.9, 203.0.113.7, 10.1.2.3"),
+            ("x-forwarded-host", "external.example"),
+            ("x-forwarded-proto", "https"),
+        ],
+    )
+    .await;
+    assert_eq!(code, 200);
+    assert_eq!(value["context"]["client_ip"], "203.0.113.7");
+    assert_eq!(value["context"]["authority"], "external.example");
+    assert_eq!(value["context"]["scheme"], "https");
     // The left prefix is not trusted merely because a later hop asserted it.
     let (code, value) = request(
         &server,
@@ -166,8 +180,9 @@ async fn trusted_malformed_or_ambiguous_forwarding_fails_without_reflecting_inpu
         vec![("x-forwarded-for", "_hidden")],
         vec![("x-forwarded-for", "203.0.113.1,")],
         vec![
-            ("x-forwarded-for", "203.0.113.1,10.0.0.1"),
-            ("x-forwarded-host", "external.example"),
+            // A single proxy-wide value is valid, but partial chains are ambiguous.
+            ("x-forwarded-for", "203.0.113.1,10.0.0.1,10.0.0.2"),
+            ("x-forwarded-host", "external.example,allowed.example"),
         ],
         vec![
             ("x-forwarded-for", "203.0.113.1"),
