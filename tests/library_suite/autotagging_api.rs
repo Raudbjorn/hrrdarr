@@ -326,7 +326,8 @@ async fn rules_apply_on_add_refresh_and_update_per_domain() -> Result<(), Error>
     let movie = h.add_movie().await;
     assert_eq!(movie["tag_ids"], json!([movie_tag, studio_tag]));
     let series = h.add_series().await;
-    assert_eq!(series["tag_ids"], json!([tv_tag]));
+    // HBO matches, but the 50-minute series misses the separate runtime group.
+    assert_eq!(series["tag_ids"], json!([]));
     // Domain isolation: the TV series (id 1) did not receive movie rules and vice versa.
     let (_, listed) = h.call("GET", "/api/v1/movies/1", None).await;
     assert_eq!(listed["tag_ids"], json!([movie_tag, studio_tag]));
