@@ -348,6 +348,90 @@ async fn long_series_lookup_and_add_keep_all_episodes() {
 }
 
 #[tokio::test]
+async fn successful_refreshes_coalesce_title_rescans_and_failures_schedule_none() {
+    let scratch = Scratch::new();
+    let state = Arc::new(Remote::default());
+    let (endpoint, upstream) = serve(
+        axum::Router::new()
+            .fallback(remote)
+            .with_state(state.clone()),
+    )
+    .await;
+    let client = Arc::new(
+        MetadataClient::with_origins(&format!("{endpoint}/"), &format!("{endpoint}/")).unwrap(),
+    );
+    let db = Arc::new(Database::open_local(&scratch.0.join("db")).await.unwrap());
+    let (base, server, refresh) = app(db.clone(), client.clone()).await;
+    let targets = seed(&base, &scratch).await;
+    defer_backup_and_health(&db).await;
+    let c = db.connect().await.unwrap();
+    // Keep the first scan pending while the same title refreshes again.
+    c.execute_batch(
+        "CREATE TRIGGER hold_rescan AFTER INSERT ON rescan_commands BEGIN
+           UPDATE rescan_commands SET status='running',attempts=1,started_at=unixepoch() WHERE id=NEW.id;
+           UPDATE rescan_commands SET status='retry_wait',error_code='interrupted',
+             next_attempt_at=unixepoch()+3600 WHERE id=NEW.id;
+         END;",
+    )
+    .await
+    .unwrap();
+    let runtime = commands::start_with_metadata(db.clone(), refresh, client)
+        .await
+        .unwrap();
+    state.mode.store(3, Ordering::SeqCst);
+    for target in &targets {
+        let failed = enqueue(&base, target, "normal").await;
+        until(&base, &failed["id"], "failed").await;
+    }
+    assert!(
+        c.query("SELECT 1 FROM rescan_commands", ())
+            .await
+            .unwrap()
+            .next()
+            .await
+            .unwrap()
+            .is_none()
+    );
+    state.mode.store(0, Ordering::SeqCst);
+    c.execute_batch(
+        "CREATE TRIGGER refuse_rescan BEFORE INSERT ON rescan_commands BEGIN
+           SELECT RAISE(ABORT, 'scan unavailable');
+         END;",
+    )
+    .await
+    .unwrap();
+    let isolated = enqueue(&base, &targets[0], "normal").await;
+    until(&base, &isolated["id"], "succeeded").await;
+    c.execute_batch("DROP TRIGGER refuse_rescan;")
+        .await
+        .unwrap();
+    for target in &targets {
+        for _ in 0..2 {
+            let command = enqueue(&base, target, "normal").await;
+            until(&base, &command["id"], "succeeded").await;
+        }
+    }
+    let mut scans = c
+        .query(
+            "SELECT media_type,series_id,movie_id,status FROM rescan_commands ORDER BY media_type",
+            (),
+        )
+        .await
+        .unwrap();
+    for (media, series, movie) in [("movies", None, Some(1)), ("tv", Some(1), None)] {
+        let row = scans.next().await.unwrap().unwrap();
+        assert_eq!(row.get::<String>(0).unwrap(), media);
+        assert_eq!(row.get::<Option<i64>>(1).unwrap(), series);
+        assert_eq!(row.get::<Option<i64>>(2).unwrap(), movie);
+        assert_eq!(row.get::<String>(3).unwrap(), "retry_wait");
+    }
+    assert!(scans.next().await.unwrap().is_none());
+    runtime.shutdown().await;
+    stop(server).await;
+    stop(upstream).await;
+}
+
+#[tokio::test]
 async fn metadata_commands_share_worker_preserve_targets_and_recover_atomic_updates() {
     let scratch = Scratch::new();
     let path = scratch.0.join("db");
