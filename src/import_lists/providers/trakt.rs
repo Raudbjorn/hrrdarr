@@ -15,7 +15,7 @@
 //! [`validate`] rejects every other
 //! combination when the list is saved, and the fetch re-checks it.
 //!
-//! Identity: shows carry the TVDB id, movies the TMDb id, and both always carry the IMDb id. Pages
+//! Shows prefer TVDB, otherwise use TMDb like movies. Both retain the IMDb id. Pages
 //! are requested with `page`/`limit`; fetching stops at `limit` items or at the first short page, a
 //! full page that repeats only already-seen entries fails with `invalid_response` (a service that
 //! ignores paging must not be read as a longer list), and a list needing more than
@@ -540,9 +540,14 @@ fn parse_entry(
         Some(_) => return Err(FetchError::InvalidResponse),
     };
     let id = |name: &str| ids.and_then(|ids| ids.get(name));
+    let tvdb_id = if tv { id_of(id("tvdb"))? } else { None };
     let item = ListItem {
-        tvdb_id: if tv { id_of(id("tvdb"))? } else { None },
-        tmdb_id: if tv { None } else { id_of(id("tmdb"))? },
+        tvdb_id,
+        tmdb_id: if tvdb_id.is_none() {
+            id_of(id("tmdb"))?
+        } else {
+            None
+        },
         imdb_id: imdb_of(id("imdb"))?,
         title: title_of(node.get("title")),
         year: year_of(node.get("year"))?,

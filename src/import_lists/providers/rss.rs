@@ -348,7 +348,7 @@ pub fn plex_watchlist() -> Implementation {
     Implementation {
         name: "plex_rss",
         label: "Plex Watchlist RSS",
-        description: "A private Plex RSS feed with explicit provider identifiers. TV TMDb-only entries require a TVDB mapping and remain unresolved.",
+        description: "A private Plex RSS feed with explicit provider identifiers. TV entries without a TVDB ID use TMDb or IMDb to find it.",
         domains: &[MediaDomain::Tv, MediaDomain::Movies],
         default_interval_minutes: 360,
         min_interval_minutes: 360,
