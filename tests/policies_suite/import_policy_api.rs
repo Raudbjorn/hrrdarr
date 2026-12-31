@@ -108,10 +108,22 @@ async fn import_policy_defaults_domain_isolation_and_cas() {
         // Reasoning: migration 0255 added POSIX permissions and file-date policy columns
         // (`set_permissions_linux`, `chmod_folder`, `chown_group`, `file_date`) to
         // `import_policies` (`api.006`/`ui.014`); defaults match upstream Sonarr/Radarr.
+        // #692: an unedited domain exposes its reference defaults, never the other domain's controls.
+        let scope = if media == "tv" {
+            json!({"media_type":"tv","episode_title_required":"always","skip_free_space_check_when_grabbing":false,
+                "user_rejected_extensions":"","season_pack_upgrade":"all","season_pack_upgrade_threshold":100.0})
+        } else {
+            json!({"media_type":"movies","auto_rename_folders":false})
+        };
         assert_eq!(
             value,
             json!({
                 "media_type": media,
+                "media_management": {
+                    "create_empty_folders":false, "delete_empty_folders":false,
+                    "rescan_after_refresh":"always", "enable_media_info":true,
+                    "use_script_import":false,"script_import_path":"","scope":scope
+                },
                 "revision": 1,
                 "skip_free_space_check_when_importing": false,
                 "minimum_free_space_mib": 100,

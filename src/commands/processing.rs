@@ -1837,6 +1837,14 @@ async fn named_media(
             ));
         }
     }
+    if !crate::import_policy::read(c, domain)
+        .await
+        .map_err(|_| bad())?
+        .media_management
+        .enable_media_info
+    {
+        return Ok(None);
+    }
     let path = std::path::PathBuf::from(source);
     let info =
         tokio::task::spawn_blocking(move || crate::import::probe::stored_info(&path, domain))

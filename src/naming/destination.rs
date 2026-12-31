@@ -411,13 +411,17 @@ pub(crate) async fn resolve_owned_destination_pin(
             };
             let (parsed, custom_formats) =
                 matching_names(c, target, field, &template, evidence, remembered).await?;
+            let title: String = row.get(3)?;
+            if parsed.uses_episode_title() && missing_title(&title) {
+                require_episode_title(c, &[*id], field).await?;
+            }
             let facts = EpisodeNamingFacts {
                 custom_formats,
                 series_title: row.get(0)?,
                 anime: series_type.as_deref() == Some("anime"),
                 season: row.get(1)?,
                 episode: row.get(2)?,
-                episode_title: Some(row.get(3)?),
+                episode_title: Some(title),
                 quality_title: quality_title(c, "tv", quality_id).await?,
                 revision: Some(revision.clone()),
                 air_date: row.get(4)?,
@@ -578,6 +582,42 @@ pub(crate) struct EpisodeSetDestination {
     )]
     pub naming_revision: i64,
     pub naming_pin: Option<crate::custom_formats::PinnedScore>,
+}
+fn missing_title(title: &str) -> bool {
+    matches!(title.trim(), "" | "TBA")
+}
+
+async fn require_episode_title(
+    c: &Connection,
+    ids: &[i64],
+    field: TemplateField,
+) -> Result<(), DestinationError> {
+    use crate::import_policy::{self, EpisodeTitleRequired, MediaManagementScope};
+    let policy = import_policy::read(c, crate::api::MediaDomain::Tv)
+        .await
+        .map_err(|_| internal("import_policy_unavailable"))?;
+    let MediaManagementScope::Tv {
+        episode_title_required,
+        ..
+    } = policy.media_management.scope
+    else {
+        return Err(internal("invalid_import_domain"));
+    };
+    if episode_title_required == EpisodeTitleRequired::Never {
+        return Ok(());
+    }
+    // A missing title stops a new name only during the first two days. A bulk release
+    // has at least four episodes sharing the same air time (including unknown times).
+    let encoded = serde_json::to_string(ids).map_err(|_| internal("episode_ids_encoding"))?;
+    if c.query("SELECT 1 FROM episodes e WHERE e.id IN (SELECT value FROM json_each(?1))
+        AND trim(coalesce(e.title,'')) IN ('','TBA')
+        AND coalesce(julianday(e.air_date_utc) >= julianday('now','-48 hours'),1)
+        AND (?2 OR e.air_date_utc IS NULL OR (SELECT count(*) FROM episodes other
+        WHERE other.series_id=e.series_id AND other.season=e.season AND (other.air_date_utc IS NULL OR other.air_date_utc=e.air_date_utc)) >= 4)
+        LIMIT 1",params![encoded,episode_title_required == EpisodeTitleRequired::Always]).await?.next().await?.is_some() {
+        return Err(scan_failure(field,"episode_title_required"));
+    }
+    Ok(())
 }
 fn scan_failure(field: TemplateField, class: &'static str) -> DestinationError {
     DestinationError::Render(RenderFailure {
@@ -839,6 +879,13 @@ pub(crate) async fn preview_episode_set_destination_pin(
         remembered,
     )
     .await?;
+    if parsed.uses_episode_title()
+        && members
+            .iter()
+            .any(|member| missing_title(member.title.as_deref().unwrap_or_default()))
+    {
+        require_episode_title(c, episode_ids, field).await?;
+    }
     let facts = EpisodeSetNamingFacts {
         series_title: series_title.ok_or_else(|| fail("target_missing"))?,
         anime: series_type.as_deref() == Some("anime"),
@@ -867,6 +914,48 @@ pub(crate) async fn preview_episode_set_destination_pin(
 mod tests {
     use super::*;
     use render::ColonPolicy;
+    #[tokio::test]
+    async fn media_management_episode_title_wait_expires_and_respects_bulk_policy() {
+        let dir = std::env::temp_dir().join(format!("hrrdarr-title-wait-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        {
+            let db = crate::db::Database::open_local(dir.join("db"))
+                .await
+                .unwrap();
+            let c = db.connect().await.unwrap();
+            c.execute_batch("INSERT INTO series(id,title,path) VALUES(1,'Show','/library/Show');
+                INSERT INTO seasons(series_id,number) VALUES(1,1);
+                INSERT INTO episodes(id,series_id,season,number,title,air_date_utc) VALUES(1,1,1,1,'TBA',datetime('now')),(2,1,1,2,'TBA',datetime('now','-3 days')); ").await.unwrap();
+            let field = TemplateField::StandardEpisode;
+            assert!(matches!(
+                require_episode_title(&c, &[1, 2], field).await,
+                Err(DestinationError::Render(RenderFailure {
+                    class: "episode_title_required",
+                    ..
+                }))
+            ));
+            require_episode_title(&c, &[2], field).await.unwrap();
+            let mut policy = crate::import_policy::read(&c, crate::api::MediaDomain::Tv)
+                .await
+                .unwrap();
+            if let crate::import_policy::MediaManagementScope::Tv {
+                episode_title_required,
+                ..
+            } = &mut policy.media_management.scope
+            {
+                *episode_title_required =
+                    crate::import_policy::EpisodeTitleRequired::BulkSeasonReleases;
+            }
+            c.execute(
+                "UPDATE import_policies SET media_management_json=? WHERE media_type='tv'",
+                [serde_json::to_string(&policy.media_management).unwrap()],
+            )
+            .await
+            .unwrap();
+            require_episode_title(&c, &[1], field).await.unwrap();
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn transient_evaluation_failures_retry_and_decided_ones_render() {

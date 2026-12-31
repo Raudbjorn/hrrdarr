@@ -1115,9 +1115,14 @@ pub(crate) async fn check_space(
         return Ok(());
     };
     let path = row.get::<String>(0)?;
-    let reserve = crate::import_policy::read(c, media)
+    let policy = crate::import_policy::read(c, media)
         .await
-        .and_then(|p| p.minimum_bytes())
+        .map_err(|_| SearchError("release_storage_error"))?;
+    if policy.media_management.skip_grab_space() {
+        return Ok(());
+    }
+    let reserve = policy
+        .minimum_bytes()
         .map_err(|_| SearchError("release_storage_error"))? as u64;
     if crate::root_folders::insufficient_space(path, size, reserve).await {
         decision.deny("minimum_free_space");
@@ -1478,9 +1483,18 @@ pub(super) async fn apply_quality(
                             result.upgrades.push(row.get(0)?);
                         }
                     }
-                    let unique_files: std::collections::BTreeSet<_> =
-                        files.iter().flatten().copied().collect();
-                    for file in unique_files {
+                    let mut unique_files = std::collections::BTreeMap::new();
+                    for &file in files.iter().flatten() {
+                        *unique_files.entry(file).or_insert(0usize) += 1;
+                    }
+                    // A pack may contain files we won't import. Relax only release selection;
+                    // the per-file replacement checks still apply at import time.
+                    let pack = tv
+                        && import.is_none()
+                        && matches!(parsed.numbering, Some(parser::Numbering::Season { .. }));
+                    let mut blocked = 0;
+                    let mut pack_reasons = Vec::new();
+                    for (file, episode_count) in unique_files {
                         let column = if tv {
                             "episode_file_id"
                         } else {
@@ -1550,7 +1564,23 @@ pub(super) async fn apply_quality(
                         let comparison =
                             revision::compare(&incoming, &current, &comparison_policy, &context);
                         assessment.revision_bypass |= comparison.delay_bypass(tv, true, mode);
-                        for reason in comparison.reasons {
+                        if pack && !comparison.reasons.is_empty() {
+                            blocked += episode_count;
+                            pack_reasons.extend(comparison.reasons);
+                        } else {
+                            for reason in comparison.reasons {
+                                result.deny(reason);
+                            }
+                        }
+                    }
+                    if blocked > 0
+                        && !crate::import_policy::read(c, media)
+                            .await
+                            .map_err(|_| SearchError("release_storage_error"))?
+                            .media_management
+                            .accepts_pack(files.len() - blocked, files.len())
+                    {
+                        for reason in pack_reasons {
                             result.deny(reason);
                         }
                     }
@@ -2080,6 +2110,60 @@ async fn failed_search_release_stays_excluded_across_request_ids() {
     assert!(rows.next().await.unwrap().is_none());
 }
 
+#[tokio::test]
+async fn media_management_skip_grab_space_does_not_skip_import_checks() {
+    let dir = std::env::temp_dir().join(format!("hrrdarr-grab-space-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir(&dir).unwrap();
+    {
+        let db = crate::db::Database::open_local(dir.join("db"))
+            .await
+            .unwrap();
+        let c = db.connect().await.unwrap();
+        c.execute(
+            "INSERT INTO series(id,title,path) VALUES(1,'Show',?)",
+            [dir.to_str().unwrap()],
+        )
+        .await
+        .unwrap();
+        for skip in [false, true] {
+            let mut policy = crate::import_policy::read(&c, MediaDomain::Tv)
+                .await
+                .unwrap();
+            if let crate::import_policy::MediaManagementScope::Tv {
+                skip_free_space_check_when_grabbing,
+                ..
+            } = &mut policy.media_management.scope
+            {
+                *skip_free_space_check_when_grabbing = skip;
+            }
+            c.execute(
+                "UPDATE import_policies SET media_management_json=? WHERE media_type='tv'",
+                [serde_json::to_string(&policy.media_management).unwrap()],
+            )
+            .await
+            .unwrap();
+            let mut decision = ReleaseDecision::reject("test");
+            decision.target = Some(ReleaseTarget::Tv {
+                series_id: 1,
+                episode_ids: vec![1],
+            });
+            check_space(&c, Some(u64::MAX), &mut decision)
+                .await
+                .unwrap();
+            assert_eq!(
+                decision.reasons.iter().any(|r| r == "minimum_free_space"),
+                !skip
+            );
+            assert!(
+                !crate::import_policy::read(&c, MediaDomain::Tv)
+                    .await
+                    .unwrap()
+                    .skip_free_space_check_when_importing
+            );
+        }
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
 #[tokio::test]
 async fn failed_releases_seek_the_library_target_in_both_domains() {
     let dir = std::env::temp_dir().join(format!("hrrdarr-release-plan-{}", uuid::Uuid::new_v4()));

@@ -1317,6 +1317,11 @@ async fn reconcile_series(
     let mut adopted = 0;
     let mut claimed = HashSet::new();
     let mut unmatched = Unmatched::default();
+    let analyze = crate::import_policy::read(c, MediaDomain::Tv)
+        .await
+        .map_err(|_| bad())?
+        .media_management
+        .enable_media_info;
     for file in &files {
         if !file.supported {
             // An imported library can already have such a file; it is kept, not adopted.
@@ -1335,7 +1340,7 @@ async fn reconcile_series(
                 continue;
             }
         };
-        if parsed.quality_name.is_none() && parsed.numbering.is_some() {
+        if analyze && parsed.quality_name.is_none() && parsed.numbering.is_some() {
             parsed.quality_name = measured_quality(c, file, deadline).await?;
         }
         let candidate = reconcile_episode_candidate(
@@ -1395,6 +1400,11 @@ async fn reconcile_movie(
     }
     let mut adopted = 0i64;
     let mut unmatched = Unmatched::default();
+    let analyze = crate::import_policy::read(c, MediaDomain::Movies)
+        .await
+        .map_err(|_| bad())?
+        .media_management
+        .enable_media_info;
     files.sort_by(|a, b| a.relative.cmp(&b.relative));
     for file in &files {
         if own_file.as_ref() == Some(&file.absolute) {
@@ -1421,7 +1431,7 @@ async fn reconcile_movie(
                 continue;
             }
         };
-        if parsed.quality_name.is_none() {
+        if analyze && parsed.quality_name.is_none() {
             parsed.quality_name = measured_quality(c, file, deadline).await?;
         }
         let quality_id = quality_for(c, "movies", parsed.quality_name.as_deref()).await?;
@@ -1502,5 +1512,7 @@ async fn scan(db: &Database, command: &RescanCommand) -> Settlement {
     }
 }
 
+#[cfg(test)]
+mod media_management_tests;
 #[cfg(test)]
 mod tests;

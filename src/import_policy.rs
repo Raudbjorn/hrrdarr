@@ -16,6 +16,12 @@ use std::{
     sync::Arc,
 };
 
+mod management;
+pub use management::{
+    EpisodeTitleRequired, MediaManagement, MediaManagementScope, RescanAfterRefresh,
+    SeasonPackUpgrade,
+};
+
 pub(crate) const DEFAULT_WORKING_FOLDERS: &str = "_UNPACK_|_FAILED_";
 pub(crate) const DEFAULT_EXTRA_EXTENSIONS: &str = "srt";
 #[cfg(test)]
@@ -73,7 +79,7 @@ impl FileDate {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ts_rs::TS)]
 #[ts(rename = "ImportPolicy")]
 pub struct Policy {
     pub media_type: MediaDomain,
@@ -96,6 +102,7 @@ pub struct Policy {
     /// Optional file mtime rewriting target (`none`, air date for TV, cinemas/release for movies).
     pub file_date: FileDate,
     pub unmonitor_deleted_files: bool,
+    pub media_management: MediaManagement,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, ts_rs::TS)]
 #[serde(deny_unknown_fields)]
@@ -155,6 +162,13 @@ pub struct PolicyUpdate {
     )]
     #[ts(as = "Option<bool>", optional)]
     pub unmonitor_deleted_files: crate::api::Change<bool>,
+    #[serde(
+        default,
+        deserialize_with = "crate::api::change",
+        skip_serializing_if = "crate::api::Change::is_missing"
+    )]
+    #[ts(as = "Option<MediaManagement>", optional)]
+    pub media_management: crate::api::Change<MediaManagement>,
 }
 #[derive(Debug)]
 pub struct Error(StatusCode, &'static str);
@@ -384,7 +398,7 @@ impl Policy {
     }
 }
 pub async fn read(c: &Connection, media: MediaDomain) -> Result<Policy> {
-    let row=c.query("SELECT revision,skip_free_space_check_when_importing,minimum_free_space_mib,substr(CAST(download_client_working_folders AS BLOB),1,4097),locally_edited,use_hardlinks,import_extra_files,extra_file_extensions,set_permissions_linux,chmod_folder,chown_group,file_date,unmonitor_deleted_files FROM import_policies WHERE media_type=?",[domain(media)]).await?.next().await?.ok_or(Error(StatusCode::SERVICE_UNAVAILABLE,"import_policy_missing"))?;
+    let row=c.query("SELECT revision,skip_free_space_check_when_importing,minimum_free_space_mib,substr(CAST(download_client_working_folders AS BLOB),1,4097),locally_edited,use_hardlinks,import_extra_files,extra_file_extensions,set_permissions_linux,chmod_folder,chown_group,file_date,unmonitor_deleted_files,media_management_json,(SELECT extensions FROM tv_rejected_extensions) FROM import_policies WHERE media_type=?",[domain(media)]).await?.next().await?.ok_or(Error(StatusCode::SERVICE_UNAVAILABLE,"import_policy_missing"))?;
     let revision: i64 = row.get(0)?;
     let skip: i64 = row.get(1)?;
     let minimum: i64 = row.get(2)?;
@@ -413,6 +427,20 @@ pub async fn read(c: &Connection, media: MediaDomain) -> Result<Policy> {
     let chown_group =
         canonical_chown_group(chown_group.as_deref()).map_err(|_| storage_invalid())?;
     let file_date = FileDate::parse(&file_date_raw).map_err(|_| storage_invalid())?;
+    let mut media_management: MediaManagement = match row.get::<Option<String>>(13)? {
+        Some(raw) => serde_json::from_str(&raw).map_err(|_| storage_invalid())?,
+        None => MediaManagement::defaults(media),
+    };
+    if let MediaManagementScope::Tv {
+        user_rejected_extensions,
+        ..
+    } = &mut media_management.scope
+    {
+        *user_rejected_extensions = row.get(14)?;
+    }
+    media_management
+        .validate(media)
+        .map_err(|_| storage_invalid())?;
     if [
         skip,
         locally_edited,
@@ -445,6 +473,7 @@ pub async fn read(c: &Connection, media: MediaDomain) -> Result<Policy> {
         chown_group,
         file_date,
         unmonitor_deleted_files: unmonitor_deleted_files == 1,
+        media_management,
     })
 }
 /// Caller owns an IMMEDIATE transaction. The transaction presence guard and exact
@@ -455,21 +484,26 @@ pub(crate) async fn set(
     input: &Update,
     local: bool,
 ) -> Result<Policy> {
-    let full = PolicyUpdate {
-        revision: input.revision,
-        skip_free_space_check_when_importing: input.skip_free_space_check_when_importing,
-        minimum_free_space_mib: input.minimum_free_space_mib,
-        download_client_working_folders: input.download_client_working_folders.clone(),
-        use_hardlinks: input.use_hardlinks,
-        import_extra_files: input.import_extra_files,
-        extra_file_extensions: input.extra_file_extensions.clone(),
-        set_permissions_linux: crate::api::Change::Missing,
-        chmod_folder: crate::api::Change::Missing,
-        chown_group: crate::api::Change::Missing,
-        file_date: crate::api::Change::Missing,
-        unmonitor_deleted_files: crate::api::Change::Missing,
-    };
-    set_full(c, media, &full, local).await
+    set_full(c, media, &PolicyUpdate::from(input), local).await
+}
+impl From<&Update> for PolicyUpdate {
+    fn from(input: &Update) -> Self {
+        Self {
+            revision: input.revision,
+            skip_free_space_check_when_importing: input.skip_free_space_check_when_importing,
+            minimum_free_space_mib: input.minimum_free_space_mib,
+            download_client_working_folders: input.download_client_working_folders.clone(),
+            use_hardlinks: input.use_hardlinks,
+            import_extra_files: input.import_extra_files,
+            extra_file_extensions: input.extra_file_extensions.clone(),
+            set_permissions_linux: crate::api::Change::Missing,
+            chmod_folder: crate::api::Change::Missing,
+            chown_group: crate::api::Change::Missing,
+            file_date: crate::api::Change::Missing,
+            unmonitor_deleted_files: crate::api::Change::Missing,
+            media_management: crate::api::Change::Missing,
+        }
+    }
 }
 pub(crate) async fn set_full(
     c: &Connection,
@@ -513,7 +547,28 @@ pub(crate) async fn set_full(
         crate::api::Change::Missing => old.file_date,
         crate::api::Change::Null => return Err(invalid()),
     };
-    let changed=c.execute("UPDATE import_policies SET skip_free_space_check_when_importing=?,minimum_free_space_mib=?,download_client_working_folders=?,use_hardlinks=?,import_extra_files=?,extra_file_extensions=?,set_permissions_linux=?,chmod_folder=?,chown_group=?,file_date=?,unmonitor_deleted_files=?,revision=revision+1,locally_edited=CASE WHEN ? THEN 1 ELSE locally_edited END WHERE media_type=? AND revision=?",params![input.skip_free_space_check_when_importing,input.minimum_free_space_mib,canonical_working_folders(&input.download_client_working_folders)?,input.use_hardlinks,input.import_extra_files,canonical_extra_extensions(&input.extra_file_extensions)?,i64::from(set_permissions_linux),chmod_folder,chown_group,file_date.as_str(),unmonitor_deleted_files,local,domain(media),input.revision]).await?;
+    let management = match &input.media_management {
+        crate::api::Change::Missing => &old.media_management,
+        crate::api::Change::Null => return Err(invalid()),
+        crate::api::Change::Value(value) => {
+            value.validate(media)?;
+            value
+        }
+    };
+    if let MediaManagementScope::Tv {
+        user_rejected_extensions,
+        ..
+    } = &management.scope
+        && management.scope != old.media_management.scope
+    {
+        c.execute(
+            "UPDATE tv_rejected_extensions SET extensions=? WHERE id=1",
+            [user_rejected_extensions.as_str()],
+        )
+        .await?;
+    }
+    let management_json = serde_json::to_string(management).map_err(|_| invalid())?;
+    let changed=c.execute("UPDATE import_policies SET skip_free_space_check_when_importing=?,minimum_free_space_mib=?,download_client_working_folders=?,use_hardlinks=?,import_extra_files=?,extra_file_extensions=?,set_permissions_linux=?,chmod_folder=?,chown_group=?,file_date=?,unmonitor_deleted_files=?,media_management_json=json_remove(?,'$.scope.user_rejected_extensions'),revision=revision+1,locally_edited=CASE WHEN ? THEN 1 ELSE locally_edited END WHERE media_type=? AND revision=?",params![input.skip_free_space_check_when_importing,input.minimum_free_space_mib,canonical_working_folders(&input.download_client_working_folders)?,input.use_hardlinks,input.import_extra_files,canonical_extra_extensions(&input.extra_file_extensions)?,i64::from(set_permissions_linux),chmod_folder,chown_group,file_date.as_str(),unmonitor_deleted_files,management_json,local,domain(media),input.revision]).await?;
     if changed != 1 {
         return Err(Error(StatusCode::CONFLICT, "import_policy_conflict"));
     }
@@ -603,6 +658,7 @@ mod tests {
             chown_group: None,
             file_date: FileDate::None,
             unmonitor_deleted_files: false,
+            media_management: MediaManagement::defaults(MediaDomain::Tv),
         }
     }
     #[test]

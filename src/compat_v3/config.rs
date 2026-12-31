@@ -301,27 +301,6 @@ fn unmonitor_key(tv: bool) -> &'static str {
     }
 }
 
-async fn read_media_extras(
-    tx: &libsql::Connection,
-    media: &str,
-) -> Result<(bool, String, String, String)> {
-    let row = tx
-        .query(
-            "SELECT set_permissions_linux,chmod_folder,chown_group,file_date FROM import_policies WHERE media_type=?",
-            [media],
-        )
-        .await?
-        .next()
-        .await?
-        .ok_or_else(unavailable)?;
-    Ok((
-        row.get::<i64>(0)? != 0,
-        row.get::<String>(1)?,
-        row.get::<Option<String>>(2)?.unwrap_or_default(),
-        row.get::<String>(3)?,
-    ))
-}
-
 async fn settings(
     State(app): State<Application>,
     Extension(section): Extension<Section>,
@@ -404,8 +383,7 @@ async fn settings(
             let policy = crate::import_policy::read(&tx, app.domain)
                 .await
                 .map_err(|_| unavailable())?;
-            let (set_permissions_linux, chmod_folder, chown_group, file_date) =
-                read_media_extras(&tx, app.media()).await?;
+
             let revision = revision_policy::read(&tx, app.domain)
                 .await
                 .map_err(|_| unavailable())?;
@@ -423,19 +401,11 @@ async fn settings(
                 (unmonitor_key(app.is_tv())):policy.unmonitor_deleted_files,
                 "importExtraFiles":policy.import_extra_files,"extraFileExtensions":policy.extra_file_extensions,
                 "minimumFreeSpaceWhenImporting":wire_id(policy.minimum_free_space_mib)?,
-                "setPermissionsLinux":set_permissions_linux,
-                "chmodFolder":chmod_folder,
-                "chownGroup":chown_group,
-                "fileDate":file_date_to_wire(app.is_tv(), &file_date)});
-            if app.is_tv() {
-                let row = tx
-                    .query("SELECT extensions FROM tv_rejected_extensions", ())
-                    .await?
-                    .next()
-                    .await?
-                    .ok_or_else(unavailable)?;
-                item["userRejectedExtensions"] = json!(row.get::<String>(0)?);
-            }
+                "setPermissionsLinux":policy.set_permissions_linux,
+                "chmodFolder":policy.chmod_folder,
+                "chownGroup":policy.chown_group.as_deref().unwrap_or_default(),
+                "fileDate":file_date_to_wire(app.is_tv(), policy.file_date.as_str())});
+            save::management_fields(&mut item, &policy.media_management);
             item
         }
         Section::Indexers => {

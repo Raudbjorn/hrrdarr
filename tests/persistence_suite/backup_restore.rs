@@ -2063,6 +2063,7 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
                      ALTER TABLE import_policies DROP COLUMN chmod_folder;
                      ALTER TABLE import_policies DROP COLUMN chown_group;
                      ALTER TABLE import_policies DROP COLUMN file_date;
+                     ALTER TABLE import_policies DROP COLUMN media_management_json;
                      ALTER TABLE series DROP COLUMN tvmaze_id;
                      {batch_table}
                      INSERT INTO v3_command_batch_members_new(wire_id,position,family,command_id,owned)

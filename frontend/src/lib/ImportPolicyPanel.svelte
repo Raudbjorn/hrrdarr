@@ -1,6 +1,6 @@
 <script lang="ts">
   import {onMount} from 'svelte';
-  import type {MediaDomain} from './api.generated';
+  import type {MediaDomain,MediaManagement} from './api.generated';
   import {getImportPolicy,updateImportPolicy,type ExtendedImportPolicy,type SettingsWriteState} from './api';
   import {DEFAULT_CHMOD_FOLDER,FILE_DATE_CHOICES,importPolicyUpdate,MIN_FREE_SPACE_MIB,MAX_FREE_SPACE_MIB,type ImportPolicyDraft} from './import-policy-draft';
 
@@ -9,9 +9,11 @@
   let write=$state<SettingsWriteState>('idle'),loading=$state(false),stale=$state(false),dirty=$state(false),error=$state(''),notice=$state('');
   const busy=$derived(write==='busy'),uncertain=$derived(write==='uncertain');
   let alive=true,epoch=0;
+  let management=$state<MediaManagement>();
 
   function fill(policy:ExtendedImportPolicy) {
     saved=policy;
+    management=policy.media_management;
     draft={skip_free_space_check_when_importing:policy.skip_free_space_check_when_importing,minimum_free_space_mib:policy.minimum_free_space_mib,download_client_working_folders:policy.download_client_working_folders,unmonitor_deleted_files:policy.unmonitor_deleted_files??false,use_hardlinks:policy.use_hardlinks,import_extra_files:policy.import_extra_files,extra_file_extensions:policy.extra_file_extensions,set_permissions_linux:policy.set_permissions_linux??false,chmod_folder:policy.chmod_folder??DEFAULT_CHMOD_FOLDER,chown_group:policy.chown_group??'',file_date:policy.file_date??'none'};
     dirty=false;stale=false;write='idle';
   }
@@ -34,7 +36,7 @@
     const input=importPolicyUpdate(saved.revision,draft,domain);
     if(!input.ok){error=input.error;return;}
     write='busy';error='';notice='';
-    const version=++epoch,scope=domain,result=await updateImportPolicy(scope,input.data);
+    const version=++epoch,scope=domain,result=await updateImportPolicy(scope,{...input.data,media_management:management});
     if(!alive||version!==epoch)return;
     if(!result.ok){write=result.status===undefined||result.status>=500?'uncertain':'idle';stale=result.status===409;error=result.error;return;}
     if(result.data?.media_type!==scope){write='uncertain';error='The save response does not match this media type. Reload the saved policy to check the write.';return;}
@@ -78,6 +80,39 @@
       <p id="import-chmod-hint">3- or 4-digit octal mode applied to imported folders (files drop execute bits), for example 755 or 0775.</p>
       <label>chown group<input type="text" maxlength="256" bind:value={draft.chown_group} disabled={!draft.set_permissions_linux} aria-describedby="import-chown-hint"/></label>
       <p id="import-chown-hint">Optional POSIX group name or numeric GID. Leave blank to keep the service’s default group.</p>
+      {#if saved && management}
+        <label class="check"><input type="checkbox" bind:checked={management.enable_media_info}/>Analyse video files</label>
+        <p>Read video details for quality detection during rescans and for completed download names. Download scans still check duration and audio for safety.</p>
+        {#if management.scope.media_type==='tv'}
+          <label class="check"><input type="checkbox" bind:checked={management.scope.skip_free_space_check_when_grabbing}/>Skip free-space check when grabbing</label>
+          <label>Rejected extensions<input maxlength="1024" bind:value={management.scope.user_rejected_extensions}/></label>
+          <p>Separate extensions with commas. Applies to indexers that reject the custom extension list.</p>
+          <label>Episode title required<select bind:value={management.scope.episode_title_required}>
+            <option value="always">Always</option><option value="bulk_season_releases">Bulk season releases only</option><option value="never">Never</option>
+          </select></label>
+          <p>Wait up to 48 hours after airing for missing titles when the naming format uses them.</p>
+          <label>Season pack upgrade<select bind:value={management.scope.season_pack_upgrade}>
+            <option value="all">All episodes</option><option value="threshold">Minimum percentage</option><option value="any">Any episode</option>
+          </select></label>
+          {#if management.scope.season_pack_upgrade==='threshold'}
+            <label>Season pack upgrade threshold (%)<input type="number" min="0" max="100" step="0.01" required bind:value={management.scope.season_pack_upgrade_threshold}/></label>
+          {/if}
+        {/if}
+        <fieldset>
+          <legend>Saved preferences only</legend>
+          <p>These preferences are saved for compatibility. hrrdarr does not automatically change folders, rescan after refresh or run import scripts.</p>
+          <label class="check"><input type="checkbox" bind:checked={management.create_empty_folders}/>Create empty {domain==='tv'?'series':'movie'} folders</label>
+          <label class="check"><input type="checkbox" bind:checked={management.delete_empty_folders}/>Delete empty folders</label>
+          {#if management.scope.media_type==='movies'}
+            <label class="check"><input type="checkbox" bind:checked={management.scope.auto_rename_folders}/>Automatically rename movie folders</label>
+          {/if}
+          <label>Rescan after refresh<select bind:value={management.rescan_after_refresh}>
+            <option value="always">Always</option><option value="after_manual">After manual refresh</option><option value="never">Never</option>
+          </select></label>
+          <label class="check"><input type="checkbox" bind:checked={management.use_script_import}/>Import with a script</label>
+          <label>Absolute import script path<input maxlength="4096" required={management.use_script_import} bind:value={management.script_import_path}/></label>
+        </fieldset>
+      {/if}
       <button>Save import policy</button>
     </fieldset>
   </form>
