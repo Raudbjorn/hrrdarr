@@ -138,6 +138,7 @@ impl Outgoing {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SendError {
     InvalidRequest,
+    UnmappedPath,
     PolicyDenied,
     Timeout,
     Transport,
@@ -154,6 +155,7 @@ impl SendError {
     pub fn code(self) -> &'static str {
         match self {
             Self::InvalidRequest => "invalid_request",
+            Self::UnmappedPath => "unmapped_path",
             Self::PolicyDenied => "host_denied",
             Self::Timeout => "timeout",
             Self::Transport => "transport",
