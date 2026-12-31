@@ -906,16 +906,16 @@ pub(super) const MIGRATIONS: &[(&str, &str)] = &[
         include_str!("../../migrations/0279_blocklist_release.sql"),
     ),
     (
-<<<<<<< HEAD
         "custom_format_size",
         include_str!("../../migrations/0280_custom_format_size.sql"),
     ),
     (
         "import_list_monitor",
         include_str!("../../migrations/0281_import_list_monitor.sql"),
-=======
+    ),
+    (
         "client_cleanup",
         include_str!("../../migrations/0282_client_cleanup.sql"),
->>>>>>> origin/fix/665-client-removal
+Done. 
     ),
 ];
