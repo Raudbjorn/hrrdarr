@@ -7,6 +7,7 @@ use crate::{
     providers::{ClientSelection, RefreshClient, indexer},
     search::{Disposition, InteractiveGrabOverride, ReleaseDecision, SearchContext},
 };
+use futures_util::StreamExt;
 #[derive(Clone, Copy, PartialEq, Eq, Deserialize, Serialize, ts_rs::TS)]
 #[serde(rename_all = "snake_case")]
 pub enum SearchMode {
@@ -2669,9 +2670,17 @@ pub(super) async fn recover(c: &Connection, timestamp: i64, code: &str) -> Resul
     c.execute("UPDATE search_commands SET status=CASE WHEN attempts<3 THEN 'retry_wait' ELSE 'failed' END,next_attempt_at=?,completed_at=CASE WHEN attempts<3 THEN NULL ELSE ? END,error_code=? WHERE status='running'",params![timestamp,timestamp,code]).await?;
     Ok(())
 }
+pub const MAX_CONCURRENT_INDEXERS: usize = 4;
+
 struct FetchedRelease {
     source: rss::RssTarget,
     encoded: Vec<u8>,
+}
+
+struct SourceFetch {
+    releases: Vec<FetchedRelease>,
+    ok: bool,
+    error: Option<Error>,
 }
 
 async fn fetch_request_pages(
@@ -2825,10 +2834,11 @@ async fn fetch(
         return Ok(releases);
     }
 
-    let mut any_valid = false;
-    let mut any_ok = false;
-    let mut last_error: Option<Error> = None;
     let timestamp = now()?;
+    let mut eligible = Vec::new();
+    let mut any_valid = false;
+    let mut backoff = false;
+    let mut last_error: Option<Error> = None;
     for src in sources {
         if !rss::valid_target(&c, src, command.mode.operation()).await? {
             continue;
@@ -2854,45 +2864,81 @@ async fn fetch(
         .await?
         .is_some()
         {
+            backoff = true;
             last_error = Some(Error(StatusCode::BAD_GATEWAY, "provider_unavailable"));
             continue;
         }
         any_valid = true;
-        if want_season_pack {
-            let _ = Box::pin(fetch_request_pages(
+        eligible.push(src);
+    }
+
+    let outcomes = futures_util::stream::iter(eligible.into_iter().map(|src| {
+        let progress = progress.clone();
+        async move {
+            let c = match connection(db).await {
+                Ok(c) => c,
+                Err(error) => {
+                    return SourceFetch {
+                        releases: Vec::new(),
+                        ok: false,
+                        error: Some(error),
+                    };
+                }
+            };
+            let mut releases = Vec::new();
+            let mut bytes_total = 0usize;
+            if want_season_pack {
+                let _ = Box::pin(fetch_request_pages(
+                    &c,
+                    client,
+                    command,
+                    src,
+                    true,
+                    issued,
+                    &progress,
+                    &mut releases,
+                    &mut bytes_total,
+                ))
+                .await;
+            }
+            let result = Box::pin(fetch_request_pages(
                 &c,
                 client,
                 command,
                 src,
-                true,
+                command.season.is_some(),
                 issued,
                 &progress,
                 &mut releases,
                 &mut bytes_total,
             ))
             .await;
+            SourceFetch {
+                releases,
+                ok: result.is_ok(),
+                error: result.err(),
+            }
         }
-        match Box::pin(fetch_request_pages(
-            &c,
-            client,
-            command,
-            src,
-            false,
-            issued,
-            &progress,
-            &mut releases,
-            &mut bytes_total,
-        ))
-        .await
-        {
-            Ok(()) => any_ok = true,
-            Err(e) => last_error = Some(e),
+    }))
+    .buffered(MAX_CONCURRENT_INDEXERS)
+    .collect::<Vec<_>>()
+    .await;
+
+    let mut any_ok = false;
+    for outcome in outcomes {
+        any_ok |= outcome.ok;
+        if let Some(error) = outcome.error {
+            last_error = Some(error);
         }
+        releases.extend(outcome.releases);
     }
     if any_ok {
         return Ok(releases);
     }
     if !any_valid {
+        if backoff {
+            return Err(Error(StatusCode::BAD_GATEWAY, "provider_unavailable"));
+        }
         return Err(Error(StatusCode::CONFLICT, "provider_changed"));
     }
     Err(last_error.unwrap_or(Error(StatusCode::BAD_GATEWAY, "provider_unavailable")))
