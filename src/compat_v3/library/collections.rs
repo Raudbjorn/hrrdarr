@@ -12,7 +12,12 @@ fn collection_revision(value: &Value) -> Result<String> {
     Ok(crate::api::sha256_hex(&bytes))
 }
 
-async fn resource(c: &Connection, id: i64, folders: &TitleFolders) -> Result<Value> {
+async fn resource(
+    app: &Application,
+    c: &Connection,
+    id: i64,
+    folders: &TitleFolders,
+) -> Result<Value> {
     let collection = native_collections::read(c, id, true)
         .await
         .map_err(Failure::native)?;
@@ -56,7 +61,13 @@ async fn resource(c: &Connection, id: i64, folders: &TitleFolders) -> Result<Val
     let mut images = BTreeMap::<Option<i64>, Vec<Value>>::new();
     while let Some(row) = covers.next().await? {
         let cover = row.get::<String>(3)?;
-        let url = native_collections::artwork_path(&row.get::<String>(1)?, row.get(2)?, &cover);
+        let url = format!(
+            "{}/MediaCover/{}/{}/{}",
+            app.prefix(),
+            row.get::<String>(1)?,
+            row.get::<i64>(2)?,
+            cover
+        );
         let mut image = json!({"coverType":cover,"url":url});
         if let Some(remote) = crate::artwork::raster_source(&row.get::<String>(4)?) {
             image["remoteUrl"] = json!(remote);
@@ -156,7 +167,7 @@ pub(super) async fn read(
     drop(rows);
     let mut output = Output::default();
     for key in keys {
-        output.push(resource(&tx, key, &folders).await?)?;
+        output.push(resource(&app, &tx, key, &folders).await?)?;
     }
     tx.commit().await?;
     let Json(value) = output.finish(id)?;
@@ -258,7 +269,7 @@ pub(super) async fn edit(
             .await
             .map_err(Failure::native)?;
         if let Some(key) = id {
-            let current = resource(&tx, key.into(), &folders).await?;
+            let current = resource(&app, &tx, key.into(), &folders).await?;
             let current_rev = collection_revision(&current)?;
             let expected_etag = catalog::entity_etag(&app, "collection", key, &current_rev)?;
             catalog::check_if_match(&headers, &expected_etag)?;
@@ -282,7 +293,7 @@ pub(super) async fn edit(
             native_collections::apply_patch(&tx, key, &update)
                 .await
                 .map_err(Failure::native)?;
-            out.push(resource(&tx, key, &folders).await?)?;
+            out.push(resource(&app, &tx, key, &folders).await?)?;
         }
         if id.is_none() {
             // A refresh of a single collection is already running: keep the change and let it pass.

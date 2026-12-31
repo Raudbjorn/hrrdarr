@@ -3,10 +3,10 @@ use axum::{Json, routing::get};
 use hrrdarr::metadata::MetadataClient;
 
 fn show() -> Value {
-    json!({"tvdbId":101,"title":"Signal","status":"Ended","network":"Net","overview":"Text","genres":["Drama"],"firstAired":"2020-01-01","imdbId":"tt1234567","seasons":[{"seasonNumber":1}],"episodes":[{"tvdbId":501,"seasonNumber":1,"episodeNumber":1,"title":"Pilot","airDate":"2020-01-01","airDateUtc":"2020-01-01T12:00:00Z"}]})
+    json!({"tvdbId":101,"title":"Signal","images":[{"coverType":"poster","url":"https://artworks.thetvdb.com/series.jpg"}],"status":"Ended","network":"Net","overview":"Text","genres":["Drama"],"firstAired":"2020-01-01","imdbId":"tt1234567","seasons":[{"seasonNumber":1}],"episodes":[{"tvdbId":501,"seasonNumber":1,"episodeNumber":1,"title":"Pilot","airDate":"2020-01-01","airDateUtc":"2020-01-01T12:00:00Z"}]})
 }
 fn film() -> Value {
-    json!({"tmdbId":101,"title":"Beacon","year":2021,"imdbId":"tt7654321","runtime":117})
+    json!({"tmdbId":101,"title":"Beacon","images":[{"coverType":"poster","url":"https://image.tmdb.org/t/p/original/film.jpg"}],"year":2021,"imdbId":"tt7654321","runtime":117})
 }
 async fn serve(app: Router) -> (String, Listener) {
     let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -57,6 +57,13 @@ async fn scoped_catalog_lookup() -> Result<(), Error> {
         .unwrap();
     let shows = response(&client, &format!("{tv}/lookup?term=signal"), 200).await;
     let films = response(&client, &format!("{movies}/lookup?term=beacon"), 200).await;
+    for (entries, poster) in [
+        (&shows, "https://artworks.thetvdb.com/series.jpg"),
+        (&films, "https://image.tmdb.org/t/p/original/film.jpg"),
+    ] {
+        assert_eq!(entries[0]["remotePoster"], poster);
+        assert_eq!(entries[0]["images"][0]["url"], poster);
+    }
     assert_eq!(shows[0]["tvdbId"], 101);
     assert_eq!(films[0]["tmdbId"], 101);
     assert_eq!(shows[0]["id"], 0);

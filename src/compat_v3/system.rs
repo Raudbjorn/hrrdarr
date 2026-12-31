@@ -123,7 +123,10 @@ pub(super) async fn health(State(app): State<Application>) -> Result {
     let mut rows = c
         .query(
             "SELECT rowid,compatibility_type,severity,message,wiki_url FROM health_checks
-         WHERE scope IN ('system',?) AND severity>0 ORDER BY scope,check_key LIMIT 128",
+         WHERE scope IN ('system',?1) AND severity>0
+           AND NOT (?1='tv' AND check_key IN ('release_branch','sqlite_version'))
+           AND NOT (?1='movies' AND check_key='password_reset_token')
+         ORDER BY scope,check_key LIMIT 128",
             [app.media()],
         )
         .await?;

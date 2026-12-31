@@ -1048,7 +1048,7 @@ pub fn router(service: Arc<Service>) -> Router {
         .with_state(service)
 }
 
-async fn read(
+pub(crate) async fn read(
     State(service): State<Arc<Service>>,
     Path((kind, id, cover)): Path<(String, String, String)>,
     query: RawQuery,

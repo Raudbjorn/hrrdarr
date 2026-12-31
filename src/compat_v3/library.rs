@@ -16,7 +16,7 @@ mod browse;
 pub(super) mod budget;
 mod collections;
 pub(super) mod command;
-mod covers;
+pub(super) mod covers;
 mod credits;
 pub(super) mod discovery;
 mod file_deletion;
@@ -1698,12 +1698,8 @@ async fn add(
     }
     let wire = wire_id(item.id)?;
     let row = membership_output(&app, select("r.id", vec![item.id]), Some(wire)).await?;
-    let out_headers = catalog::etag_header(
-        &app,
-        title_kind(&app),
-        wire,
-        &title_revision(&app, &row.0)?,
-    )?;
+    let out_headers =
+        catalog::etag_header(&app, title_kind(&app), wire, &title_revision(&app, &row.0)?)?;
     Ok((StatusCode::CREATED, out_headers, row))
 }
 

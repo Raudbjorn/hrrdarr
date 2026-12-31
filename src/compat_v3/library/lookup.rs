@@ -48,6 +48,20 @@ async fn results(app: &Application, client: Client, term: &str, one: bool) -> Re
         }
         let mut item = json!({"id":0,"title":entry.title,"year":entry.year,"imdbId":entry.imdb_id});
         item[if app.is_tv() { "tvdbId" } else { "tmdbId" }] = json!(wire_id(entry.external_id)?);
+        // Catalog entries have no library ID yet. Use only admitted provider raster sources.
+        let images: Vec<Value> = entry
+            .images
+            .iter()
+            .flatten()
+            .filter_map(|(kind, raw)| {
+                let remote = crate::artwork::raster_source(raw)?;
+                if *kind == crate::artwork::CoverType::Poster {
+                    item["remotePoster"] = json!(remote);
+                }
+                Some(json!({"coverType":kind.as_str(),"url":remote,"remoteUrl":remote}))
+            })
+            .collect();
+        item["images"] = json!(images);
         let facts = &entry.facts;
         item["runtime"] = json!(facts.runtime);
         item["overview"] = json!(facts.overview);

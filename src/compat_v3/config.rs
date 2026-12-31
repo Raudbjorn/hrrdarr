@@ -346,24 +346,8 @@ fn reference_fields(section: Section, app: &Application) -> serde_json::Map<Stri
             }
             fields
         }
-        Section::Media => {
-            let mut fields = json!({
-                "deleteEmptyFolders":false,"rescanAfterRefresh":"always",
-                "useScriptImport":false,"scriptImportPath":"","enableMediaInfo":true
-            });
-            if tv {
-                fields["createEmptySeriesFolders"] = json!(false);
-                fields["episodeTitleRequired"] = json!("always");
-                fields["skipFreeSpaceCheckWhenGrabbing"] = json!(false);
-                fields["seasonPackUpgrade"] = json!("all");
-                fields["seasonPackUpgradeThreshold"] = json!(100);
-            } else {
-                fields["createEmptyMovieFolders"] = json!(false);
-                fields["autoRenameFolders"] = json!(false);
-                fields["pathsDefaultStatic"] = json!(false);
-            }
-            fields
-        }
+        // Only synthetic fields belong here. Persisted fields also use this map as a PUT exclusion list.
+        Section::Media if !tv => json!({"pathsDefaultStatic":false}),
         _ => return serde_json::Map::new(),
     };
     let Value::Object(fields) = fields else {
