@@ -441,9 +441,11 @@ async function grab(item, indexer, client) {
   if (manual) {
     assert.equal(item.submissions, 0);
     step('recover ' + item.category + ' selection after losing its acknowledgement');
+    // Reasoning: PR #875 (#655) added "Download anyway <title>" on rejected offers;
+    // exclude that override button so Playwright clicks only the accepted offer.
     await loseAcknowledgement(
       panel,
-      panel.getByRole('button', { name: /^Download .*1080p/ }),
+      panel.getByRole('button', { name: /^Download (?!anyway ).*1080p/ }),
       '**/api/v1/search/results/*/grab',
     );
   }
