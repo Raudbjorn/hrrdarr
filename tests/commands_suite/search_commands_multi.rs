@@ -568,7 +568,7 @@ async fn tv_season_and_series_search_groups_acquire_season_packs_and_honor_cutof
         )
         .await,
         8,
-        "each of the 4 member commands gets both indexers"
+        "each member command gets both indexers"
     );
 
     step_until_idle(&db, &driver, 30).await;
