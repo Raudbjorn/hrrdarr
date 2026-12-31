@@ -1998,7 +1998,17 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
         let previous_readiness;
         let previous_rqbit;
         let previous_durability;
+        let live_triggers;
         let undo = match name.as_str() {
+            "live_changes" => {
+                // Most 0285 triggers belong to existing tables and survive dropping live_changes.
+                live_triggers = include_str!("../../migrations/0285_live_changes.sql")
+                    .lines()
+                    .filter_map(|line| line.strip_prefix("CREATE TRIGGER "))
+                    .map(|sql| format!("DROP TRIGGER {};", sql.split_whitespace().next().unwrap()))
+                    .collect::<String>() + "DROP TABLE live_changes;";
+                &live_triggers
+            }
             "durability_closure" => {
                 let trans_src = include_str!("../../migrations/0261_search_movie_grabs.sql");
                 let trans_start = trans_src

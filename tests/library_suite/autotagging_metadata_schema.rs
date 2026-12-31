@@ -738,7 +738,7 @@ async fn foundation_real_runner_upgrade_backup_reopen_preserves_predecessor() ->
         upgrade_before
     );
     // 0141 replaces single-episode admission with pack membership, and 0148
-    // extends client identity. Check their exact replacements separately, with those of 0182 and 0188.
+    // extends client identity. 0284 replaces that trigger for v2 pack receipts.
     assert_eq!(
         scalar(
             &c,
@@ -754,7 +754,7 @@ async fn foundation_real_runner_upgrade_backup_reopen_preserves_predecessor() ->
         ),
         (
             "rss_identity_closed",
-            include_str!("../../migrations/0148_client_identity_facts.sql"),
+            include_str!("../../migrations/0284_durability_closure.sql"),
         ),
         (
             "processing_admit",
