@@ -20,26 +20,10 @@ fn webhook(c: &Config, m: &Message) -> Result<Vec<Outgoing>, &'static str> {
         headers: Vec::new(),
         body: Body::Json(m.json.clone()),
     };
-    let basic_auth_set = c.opt("username").is_some();
-    for line in c.text("headers").lines() {
-        let Some((name, value)) = line.split_once(':') else {
-            continue;
-        };
-        let name = name.trim();
-        let value = value.trim();
-        if name.is_empty()
-            || value.is_empty()
-            || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
-            || (basic_auth_set && name.eq_ignore_ascii_case("authorization"))
-        {
-            continue;
-        }
-        request = request.header(name, value);
-    }
     if let Some(user) = c.opt("username") {
         request = request.header("Authorization", basic_auth(user, c.text("password")));
     }
-    Ok(vec![request])
+    Ok(vec![c.with_custom_headers(request)])
 }
 
 fn apprise_type(m: &Message) -> &'static str {
@@ -177,9 +161,7 @@ pub fn implementations() -> Vec<Implementation> {
                     Field::select("method", "Method", "POST", &["POST", "PUT"]),
                     Field::text("username", "Username"),
                     Field::secret("password", "Password"),
-                    Field::secret("headers", "Custom headers").help(
-                        "One Name: value per line. Stored encrypted. A configured username replaces a custom Authorization header.",
-                    ),
+                    Field::custom_headers(),
                 ]
             },
             build: Build::Http(webhook),

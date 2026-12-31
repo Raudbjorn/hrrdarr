@@ -567,6 +567,14 @@ mod tests {
         assert_eq!(decompress(&bomb, 4096), Err(SendError::TooLarge));
     }
     #[test]
+    fn custom_header_values_are_redacted_in_request_debug_output() {
+        let out = Outgoing::get("https://example.com").header("X-Tenant-Key", "SUPER-SECRET-TOKEN");
+        let request = Transport::new().unwrap().build(&out).unwrap();
+        assert_eq!(request.headers()["x-tenant-key"], "SUPER-SECRET-TOKEN");
+        assert!(!format!("{request:?}").contains("SUPER-SECRET-TOKEN"));
+    }
+
+    #[test]
     fn part_ids_separate_requests_and_are_stable() {
         let a = Outgoing::post_json("https://ntfy.sh", serde_json::json!({"topic":"a"}));
         let b = Outgoing::post_json("https://ntfy.sh", serde_json::json!({"topic":"b"}));

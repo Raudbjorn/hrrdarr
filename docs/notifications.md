@@ -44,6 +44,11 @@ Errors, logs, the delivery journal and the test results never contain URLs, toke
 Custom-script diagnostics record only the stream name and captured byte count; script paths and
 stdout/stderr text are excluded because they can contain private event data or secrets.
 
+For ntfy and Webhook, enter one `Name: value` per line in **Custom headers**, or send
+`"secrets":{"headers":"X-Tenant: media\nX-Api-Key: example"}` in the native API.
+The list is encrypted and write-only. It applies to every topic and retry. A configured
+ntfy access token or username/password takes precedence over a custom `Authorization` header.
+
 ### Validation
 
 Strict and bounded: unknown settings/secrets rejected, secrets sent as settings rejected, types and

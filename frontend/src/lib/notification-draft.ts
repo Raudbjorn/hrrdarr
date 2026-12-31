@@ -111,7 +111,8 @@ export function buildInput(draft: NotificationDraft, impl: NotificationImplement
     if (f.secret) {
       const typed = draft.secrets[f.name] ?? '';
       if (typed !== '') {
-        if (typed !== typed.trim() || CONTROL.test(typed)) return fail(`${f.label} must not contain control characters or surrounding whitespace.`);
+        const checked = f.name === 'headers' ? typed.replaceAll('\n', '') : typed;
+        if (typed !== typed.trim() || CONTROL.test(checked)) return fail(`${f.label} must not contain control characters or surrounding whitespace.`);
         if (f.kind === 'url' && !HTTP_URL.test(typed)) return fail(`${f.label} must be an http(s) URL without credentials.`);
         secrets[f.name] = typed;
       } else if (draft.cleared.includes(f.name)) secrets[f.name] = null;

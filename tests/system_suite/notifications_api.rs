@@ -894,8 +894,9 @@ async fn provider_protocols_against_fake_server() {
         (
             "webhook",
             json!({"url":format!("{base}/hook?x=1"),"username":"u"}),
-            json!({"password":"p"}),
+            json!({"password":"p","headers":"X-Proxy: secret:token\nAuthorization: ignored"}),
             Box::new(|c| {
+                assert_eq!(c.headers["x-proxy"], "secret:token");
                 assert_eq!(
                     (c.method.as_str(), c.target.as_str()),
                     ("POST", "/hook?x=1")
@@ -949,9 +950,10 @@ async fn provider_protocols_against_fake_server() {
         (
             "ntfy",
             json!({"server_url":base,"topics":"a, b","priority":"4","tags":"tv,x"}),
-            json!({"access_token":"tok"}),
+            json!({"access_token":"tok","headers":"X-Proxy: secret:token\nauthorization: ignored"}),
             Box::new(|c| {
                 assert_eq!(c.headers["authorization"], "Bearer tok");
+                assert_eq!(c.headers["x-proxy"], "secret:token");
                 let j = c.json();
                 assert!(["a", "b"].contains(&j["topic"].as_str().unwrap()));
                 assert_eq!(j["priority"], 4);
@@ -1849,18 +1851,20 @@ async fn retry_resends_only_unacknowledged_requests() {
                 "Topics",
                 "ntfy",
                 json!({"server_url":format!("{base}/ntfy"),"topics":"alpha,FAILME"}),
-                json!({}),
+                json!({"headers":"X-Proxy: SUPER-SECRET-TOKEN\nX-Tenant: test"}),
                 tv_only(json!({"on_series_add":true})),
             ),
         )
         .await;
     assert_eq!(code, 201, "{n}");
+    assert_eq!(n["secrets_configured"], json!(["headers"]));
+    assert!(!n.to_string().contains("SUPER-SECRET-TOKEN"));
     *h.fake.fail_status.lock().unwrap() = 503;
     h.sql("INSERT INTO series(id,title,path)VALUES(1,'S','/tv/s');")
         .await;
     h.pump().await;
     assert_eq!(
-        h.count("SELECT state='pending' AND attempts=1 AND json_array_length(sent_parts)=1 FROM notification_deliveries")
+         h.count("SELECT state='pending' AND attempts=1 AND last_error='server_error' AND json_array_length(sent_parts)=1 FROM notification_deliveries")
             .await,
         1,
         "alpha was acknowledged and recorded before FAILME failed"
@@ -1877,7 +1881,11 @@ async fn retry_resends_only_unacknowledged_requests() {
     let topics: Vec<String> = h
         .seen()
         .iter()
-        .map(|c| c.json()["topic"].as_str().unwrap_or("").to_owned())
+        .map(|c| {
+            assert_eq!(c.headers["x-proxy"], "SUPER-SECRET-TOKEN");
+            assert_eq!(c.headers["x-tenant"], "test");
+            c.json()["topic"].as_str().unwrap_or("").to_owned()
+        })
         .collect();
     assert_eq!(topics, ["alpha", "FAILME", "FAILME"], "alpha is sent once");
 }

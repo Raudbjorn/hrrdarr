@@ -147,7 +147,7 @@ fn ntfy(c: &Config, m: &Message) -> Result<Vec<Outgoing>, &'static str> {
         } else if let Some(user) = c.opt("username") {
             request = request.header("Authorization", basic_auth(user, c.text("password")));
         }
-        out.push(request);
+        out.push(c.with_custom_headers(request));
     }
     Ok(out)
 }
@@ -438,6 +438,7 @@ pub fn implementations() -> Vec<Implementation> {
                     Field::text("username", "Username"),
                     Field::secret("password", "Password"),
                     Field::secret("access_token", "Access token"),
+                    Field::custom_headers(),
                 ]
             },
             build: Build::Http(ntfy),

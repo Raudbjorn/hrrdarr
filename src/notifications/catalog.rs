@@ -54,6 +54,11 @@ impl Field {
         f.max_length = Some(4096);
         f
     }
+    fn custom_headers() -> Self {
+        Self::secret("headers", "Custom headers").help(
+            "One Name: value per line. Stored encrypted. Built-in authentication takes precedence over a custom Authorization header.",
+        )
+    }
     pub(super) fn secret(name: &'static str, label: &'static str) -> Self {
         let mut f = Self::new(name, label, FieldKind::Text);
         f.secret = true;
@@ -135,6 +140,28 @@ impl Config<'_> {
     }
     pub fn bool(&self, name: &str) -> bool {
         matches!(self.settings.get(name), Some(SettingValue::Bool(true)))
+    }
+    fn with_custom_headers(&self, mut request: Outgoing) -> Outgoing {
+        let authenticated = request
+            .headers
+            .iter()
+            .any(|(name, _)| name.eq_ignore_ascii_case("authorization"));
+        for line in self.text("headers").lines() {
+            let Some((name, value)) = line.split_once(':') else {
+                continue;
+            };
+            let name = name.trim();
+            let value = value.trim();
+            if name.is_empty()
+                || value.is_empty()
+                || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                || (authenticated && name.eq_ignore_ascii_case("authorization"))
+            {
+                continue;
+            }
+            request = request.header(name, value);
+        }
+        request
     }
     /// Comma separated list, trimmed, empties dropped.
     pub fn list(&self, name: &str) -> Vec<String> {
