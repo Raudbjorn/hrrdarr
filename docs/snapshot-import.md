@@ -65,6 +65,13 @@ conflict if local records were edited or deleted. Numeric source IDs are scoped 
 application, upload fingerprint and destination entity; destination IDs are allocated
 independently. Uploading a different backup reconciles by domain identities/paths.
 
+A complete, supported `NamingConfig` replaces untouched naming defaults for its
+domain, including the rename switch. This does not rename existing files. An
+identical configuration is a duplicate and leaves the revision unchanged. A
+different saved configuration blocks the import rather than losing local edits.
+Unknown columns, invalid formats and unsupported options leave the entire naming
+configuration archived and reported under `unsupported`, without applying part of it.
+
 `missing_file_records` counts references to absent *source database file records*.
 Such references become absent associations and the original raw data remains retained.
 It does **not** count absent media on disk: the importer never reads library paths or

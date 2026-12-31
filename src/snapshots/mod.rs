@@ -10,6 +10,7 @@ mod custom_formats;
 mod delay_profiles;
 mod history;
 mod import_policy;
+mod naming;
 mod profiles;
 mod providers;
 mod readers;
@@ -304,6 +305,7 @@ async fn import_inner(
     let cdh_plan = completed_download_handling::read(&source, &mut plan.unsupported)?;
     let revision_policy_plan = revision_policy::read(&source, &mut plan.unsupported)?;
     let import_policy_plan = import_policy::read(&source, &mut plan.unsupported)?;
+    let naming_plan = naming::read(&source, app, &mut plan.unsupported);
     let release_profile_plan = release_profiles::read(&source, app, &mut plan.unsupported).await?;
     let delay_plan = delay_profiles::read(&source, app, &mut plan.unsupported)?;
     let tag_plan = tags::read(&source, app, &mut plan.unsupported)?;
@@ -377,6 +379,7 @@ async fn import_inner(
         }
         revision_policy::write(&tx, revision_policy_plan, &mut report).await?;
         import_policy::write(&tx, import_policy_plan.as_ref(), &mut report).await?;
+        naming::write(&tx, naming_plan, &mut report).await?;
         delay_profiles::write(&tx, delay_plan.as_ref(), &mut report).await?;
         history::write(&tx, &history_plan, &mut report).await?;
         blocklist::write(&tx, &blocklist_plan, &mut report).await?;
