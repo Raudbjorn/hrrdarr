@@ -1522,6 +1522,57 @@ pub async fn build(
     })
 }
 
+/// Annotate the destination's private message without changing the webhook contract.
+pub(super) async fn enrich_push(
+    c: &Connection,
+    event: &EventRow,
+    m: &mut Message,
+    discord: bool,
+) -> Result<(), BuildError> {
+    if let Some(id)=m.json["series"]["id"].as_i64() {
+        if let Some(row)=c.query("SELECT tvmaze_id,rating,substr(overview,1,1024) FROM series WHERE id=?",[id]).await?.next().await? {
+            let series=&mut m.json["series"];
+            series["tvMazeId"]=json!(row.get::<Option<i64>>(0)?);
+            if discord {
+                series["rating"]=json!(row.get::<Option<f64>>(1)?);
+                series["overview"]=json!(row.get::<Option<String>>(2)?);
+            }
+        }
+    } else if discord && let Some(id)=m.json["movie"]["id"].as_i64()
+        && let Some(row)=c.query("SELECT CAST(json_extract(d.ratings_json,'$[0].value') AS REAL) FROM movies m JOIN movie_metadata d ON d.id=m.metadata_id WHERE m.id=?",[id]).await?.next().await? {
+        m.json["movie"]["rating"]=json!(row.get::<Option<f64>>(0)?);
+    }
+    if !discord
+        || !matches!(
+            m.kind,
+            EventKind::Grab | EventKind::ManualInteraction | EventKind::Import
+        )
+    {
+        return Ok(());
+    }
+    // Same search decision snapshot as history; don't rescore old releases with today's profile.
+    let candidate = s(&event.payload, "candidate_id");
+    let operation = s(&event.payload, "operation_id");
+    if candidate.is_none() && operation.is_none() {
+        return Ok(());
+    }
+    if let Some(row)=c.query("SELECT p.name,json_extract(s.decision_json,'$.custom_formats.score'),
+          (SELECT json_group_array(cf.name) FROM json_each(s.decision_json,'$.custom_formats.format_ids') j
+           JOIN custom_formats cf ON cf.id=j.value AND cf.media_type=r.media_type)
+        FROM rss_candidates r LEFT JOIN search_results s ON s.id=r.search_result_id
+        LEFT JOIN providers p ON p.id=r.indexer_id
+        WHERE r.id=coalesce(?1,(SELECT candidate_id FROM rss_candidate_imports WHERE operation_id=?2),
+          (SELECT d.candidate_id FROM scan_import_facts f JOIN downloaded_scan_commands d ON d.id=f.command_id WHERE f.operation_id=?2))",
+        params![candidate,operation]).await?.next().await? {
+        if let Some(indexer)=row.get::<Option<String>>(0)? {m.json["release"]["indexer"]=json!(indexer);}
+        if let Some(score)=row.get::<Option<i64>>(1)? {
+            let formats:Value=serde_json::from_str(&row.get::<String>(2)?).map_err(|_|BuildError::Storage)?;
+            m.json["customFormatInfo"]=json!({"customFormats":formats,"customFormatScore":score});
+        }
+    }
+    Ok(())
+}
+
 /// Records an event that no database trigger captures (rename, application update). Callers
 /// must hold the transaction that made the change. Returns the new outbox sequence, or `None`
 /// when no enabled notification could consume it.

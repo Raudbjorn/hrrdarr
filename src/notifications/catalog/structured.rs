@@ -2,7 +2,7 @@
 use super::{BOTH, Build, Config, Implementation, clip};
 use crate::api::MediaDomain;
 use crate::notifications::{
-    events::{EventKind, Message},
+    events::Message,
     model::{Field, ImplementationKind},
     transport::{Body, Method, Outgoing, basic_auth},
 };
@@ -26,50 +26,7 @@ fn webhook(c: &Config, m: &Message) -> Result<Vec<Outgoing>, &'static str> {
     Ok(vec![c.with_custom_headers(request)])
 }
 
-fn apprise_type(m: &Message) -> &'static str {
-    match m.kind {
-        EventKind::HealthIssue => {
-            if m.severity == Some(3) {
-                "failure"
-            } else {
-                "warning"
-            }
-        }
-        EventKind::ManualInteraction => "warning",
-        EventKind::Import
-        | EventKind::ImportComplete
-        | EventKind::Add
-        | EventKind::Test
-        | EventKind::HealthRestored => "success",
-        _ => "info",
-    }
-}
-fn apprise(c: &Config, m: &Message) -> Result<Vec<Outgoing>, &'static str> {
-    let base = c.text("server_url").trim_end_matches('/').to_owned();
-    let mut body = json!({
-        "title": clip(&m.title, 250),
-        "body": clip(&m.text, 3500),
-        "type": apprise_type(m),
-    });
-    let url = if let Some(key) = c.opt("configuration_key") {
-        if let Some(tags) = c.opt("tags") {
-            body["tag"] = json!(tags);
-        }
-        let mut url = url::Url::parse(&format!("{base}/notify")).map_err(|_| "invalid_url")?;
-        url.path_segments_mut()
-            .map_err(|_| "invalid_url")?
-            .push(key);
-        String::from(url)
-    } else {
-        body["urls"] = json!(c.text("stateless_urls"));
-        format!("{base}/notify")
-    };
-    let mut request = Outgoing::post_json(url, body);
-    if let Some(user) = c.opt("username") {
-        request = request.header("Authorization", basic_auth(user, c.text("password")));
-    }
-    Ok(vec![request])
-}
+mod apprise;
 
 fn notifiarr(c: &Config, m: &Message) -> Result<Vec<Outgoing>, &'static str> {
     let app = match m.domain {
@@ -172,19 +129,8 @@ pub fn implementations() -> Vec<Implementation> {
             description: "Relay through an Apprise API server.",
             kind: ImplementationKind::Message,
             domains: BOTH,
-            fields: || {
-                vec![
-                    Field::url("server_url", "Apprise API URL").required(),
-                    Field::text("configuration_key", "Configuration key")
-                        .help("Persistent key; leave empty to use stateless URLs."),
-                    Field::secret("stateless_urls", "Stateless URLs")
-                        .help("Comma or space separated Apprise URLs."),
-                    Field::text("tags", "Tags"),
-                    Field::text("username", "Username"),
-                    Field::secret("password", "Password"),
-                ]
-            },
-            build: Build::Http(apprise),
+            fields: apprise::fields,
+            build: Build::Http(apprise::build),
         },
         Implementation {
             name: "notifiarr",

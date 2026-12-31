@@ -35,13 +35,11 @@ fn clip_encoded(value: &str, max_bytes: usize) -> &str {
     &value[..end]
 }
 
-fn join_path(base: &str, tail: &str) -> String {
-    format!(
-        "{}/{}",
-        base.trim_end_matches('/'),
-        tail.trim_start_matches('/')
-    )
-}
+mod discord;
+mod gotify;
+pub(super) mod metadata;
+mod pushcut;
+mod telegram;
 
 fn color(kind: EventKind) -> u32 {
     match kind {
@@ -55,21 +53,6 @@ fn color(kind: EventKind) -> u32 {
         EventKind::HealthIssue | EventKind::Delete | EventKind::FileDelete => 0xE74C3C,
         EventKind::ManualInteraction => 0xF1C40F,
     }
-}
-
-fn discord(c: &Config, m: &Message) -> Result<Vec<Outgoing>, &'static str> {
-    let mut body = json!({
-        "username": c.opt("username").unwrap_or("hrrdarr"),
-        "embeds": [{
-            "title": clip(&m.title, 256),
-            "description": clip(&m.text, 4000),
-            "color": color(m.kind),
-        }],
-    });
-    if let Some(avatar) = c.opt("avatar_url") {
-        body["avatar_url"] = json!(avatar);
-    }
-    Ok(vec![Outgoing::post_json(c.text("webhook_url"), body)])
 }
 
 fn slack(c: &Config, m: &Message) -> Result<Vec<Outgoing>, &'static str> {
@@ -95,32 +78,6 @@ fn slack(c: &Config, m: &Message) -> Result<Vec<Outgoing>, &'static str> {
         body["channel"] = json!(channel);
     }
     Ok(vec![Outgoing::post_json(c.text("webhook_url"), body)])
-}
-
-fn telegram(c: &Config, m: &Message) -> Result<Vec<Outgoing>, &'static str> {
-    // sendMessage allows 4096 characters *after entity parsing*: `&amp;` counts as one, so the
-    // escaped text fits whenever the clipped plain text (256 + 1 + 3500) does.
-    let text = format!(
-        "<b>{}</b>\n{}",
-        html_escape::encode_text(&clip(&m.title, 256)),
-        html_escape::encode_text(&clip(&m.text, 3500))
-    );
-    let mut body = json!({
-        "chat_id": c.text("chat_id"),
-        "text": text,
-        "parse_mode": "HTML",
-        "disable_notification": c.bool("send_silently"),
-    });
-    if let Some(topic) = c.int("topic_id") {
-        body["message_thread_id"] = json!(topic);
-    }
-    Ok(vec![Outgoing::post_json(
-        format!(
-            "https://api.telegram.org/bot{}/sendMessage",
-            c.text("bot_token")
-        ),
-        body,
-    )])
 }
 
 fn ntfy(c: &Config, m: &Message) -> Result<Vec<Outgoing>, &'static str> {
@@ -152,6 +109,7 @@ fn ntfy(c: &Config, m: &Message) -> Result<Vec<Outgoing>, &'static str> {
     Ok(out)
 }
 
+<<<<<<< HEAD
 fn gotify(c: &Config, m: &Message) -> Result<Vec<Outgoing>, &'static str> {
     let body = json!({
         "title": clip(&m.title, 250),
@@ -189,6 +147,8 @@ fn pushover_encrypt(text: &str, key: &[u8; 32]) -> Result<String, &'static str> 
     Ok(STANDARD.encode(payload))
 }
 
+=======
+>>>>>>> origin/issue-700-702
 fn pushover(c: &Config, m: &Message) -> Result<Vec<Outgoing>, &'static str> {
     let priority: i64 = c.text("priority").parse().unwrap_or(0);
     let mut form = vec![
@@ -394,21 +354,6 @@ fn join_receipt(_: &Config, _: &Message, _: &Outgoing, body: &Value) -> Result<(
     })
 }
 
-fn pushcut(c: &Config, m: &Message) -> Result<Vec<Outgoing>, &'static str> {
-    let mut url =
-        url::Url::parse("https://api.pushcut.io/v1/notifications").map_err(|_| "invalid_url")?;
-    url.path_segments_mut()
-        .map_err(|_| "invalid_url")?
-        .push(c.text("notification_name"));
-    Ok(vec![
-        Outgoing::post_json(
-            String::from(url),
-            json!({"title":clip(&m.title,250),"text":clip(&m.text,1000)}),
-        )
-        .header("API-Key", c.text("api_key")),
-    ])
-}
-
 fn priority_options() -> [&'static str; 5] {
     ["-2", "-1", "0", "1", "2"]
 }
@@ -422,16 +367,8 @@ pub fn implementations() -> Vec<Implementation> {
             description: "Post an embed to a Discord channel webhook.",
             kind: message,
             domains: BOTH,
-            fields: || {
-                vec![
-                    Field::secret_url("webhook_url", "Webhook URL")
-                        .required()
-                        .help("Channel webhook; treated as a secret."),
-                    Field::text("username", "Username").default_text("hrrdarr"),
-                    Field::url("avatar_url", "Avatar URL"),
-                ]
-            },
-            build: Build::Http(discord),
+            fields: discord::fields,
+            build: Build::Http(discord::build),
         },
         Implementation {
             name: "slack",
@@ -457,15 +394,8 @@ pub fn implementations() -> Vec<Implementation> {
             description: "Send a message through the Telegram Bot API.",
             kind: message,
             domains: BOTH,
-            fields: || {
-                vec![
-                    Field::secret("bot_token", "Bot token").required(),
-                    Field::text("chat_id", "Chat ID").required(),
-                    Field::number("topic_id", "Topic (thread) ID", 1, 2_147_483_647),
-                    Field::boolean("send_silently", "Send silently", false),
-                ]
-            },
-            build: Build::Http(telegram),
+            fields: telegram::fields,
+            build: Build::Http(telegram::build),
         },
         Implementation {
             name: "ntfy",
@@ -496,14 +426,8 @@ pub fn implementations() -> Vec<Implementation> {
             description: "Push to a Gotify server application.",
             kind: message,
             domains: BOTH,
-            fields: || {
-                vec![
-                    Field::url("server_url", "Server URL").required(),
-                    Field::secret("app_token", "Application token").required(),
-                    Field::number("priority", "Priority", 0, 10).default_int(5),
-                ]
-            },
-            build: Build::Http(gotify),
+            fields: gotify::fields,
+            build: Build::Http(gotify::build),
         },
         Implementation {
             name: "pushover",
@@ -621,13 +545,8 @@ pub fn implementations() -> Vec<Implementation> {
             description: "Trigger a named Pushcut notification.",
             kind: message,
             domains: BOTH,
-            fields: || {
-                vec![
-                    Field::secret("api_key", "API key").required(),
-                    Field::text("notification_name", "Notification name").required(),
-                ]
-            },
-            build: Build::Http(pushcut),
+            fields: pushcut::fields,
+            build: Build::Http(pushcut::build),
         },
     ]
 }
