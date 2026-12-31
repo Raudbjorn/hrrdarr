@@ -338,7 +338,7 @@ pub(crate) async fn remove_tracked(
     }
     if let Some(row) = c
         .query(
-            "SELECT id,status FROM client_controls WHERE candidate_id=? AND action IN ('remove_keep','remove_delete')
+            "SELECT id,status FROM client_controls WHERE candidate_id=? AND cleanup=0 AND action IN ('remove_keep','remove_delete')
              AND (status IN ('pending','running') OR (command_id=? AND status!='rejected')) ORDER BY id DESC LIMIT 1",
             params![receipt, command.clone()],
         )
@@ -461,6 +461,7 @@ async fn listed(c: &Connection, o: &Owner) -> Result<Option<(String, DownloadIte
 
 enum Source {
     Receipt,
+    Cleanup,
     External,
     Choice,
 }
@@ -473,13 +474,30 @@ pub(super) struct Claim {
 }
 
 pub(super) async fn claim(c: &Connection) -> Result<Option<Claim>> {
-    let Some(row)=c.query("SELECT id,candidate_id,action,command_id FROM client_controls WHERE status='pending' ORDER BY id LIMIT 1",()).await?.next().await? else {if let Some(job) = external::claim(c).await? { return Ok(Some(job)); } return choices::claim(c).await};
+    // failures::admit decides one replacement per turn. Leave later failures pending.
+    let Some(row) = c.query(
+        "SELECT id,candidate_id,action,command_id,cleanup FROM client_controls k
+         WHERE status='pending' AND (cleanup=0 OR NOT EXISTS(
+           SELECT 1 FROM download_failures f WHERE f.candidate_id=k.candidate_id AND f.replacement='pending'))
+         ORDER BY id LIMIT 1", (),
+    ).await?.next().await? else {
+        if let Some(job) = external::claim(c).await? {
+            return Ok(Some(job));
+        }
+        return choices::claim(c).await;
+    };
     let id = row.get::<i64>(0)?;
     let action = ClientControlAction::parse(&row.get::<String>(2)?)?;
-    let mut current = owner(c, &row.get::<String>(1)?).await?;
+    let receipt = row.get::<String>(1)?;
+    let cleanup = row.get::<bool>(4)?;
+    let mut current = owner(c, &receipt).await?;
     let mut used = row.get::<Option<String>>(3)?;
     if let Some(o) = &current {
-        let allowed = match used {
+        let allowed = match &used {
+            Some(command) if cleanup => {
+                authorized(c, o, action).await?.as_ref() == Some(command)
+                    && cleanup_enabled(c, &receipt, o).await?
+            }
             Some(_) => {
                 let listing = authorized(c, o, action).await?;
                 let allowed = listing.is_some();
@@ -506,7 +524,11 @@ pub(super) async fn claim(c: &Connection) -> Result<Option<Claim>> {
         return Err(conflict());
     }
     Ok(Some(Claim {
-        source: Source::Receipt,
+        source: if cleanup {
+            Source::Cleanup
+        } else {
+            Source::Receipt
+        },
         id,
         owner: current,
         action,
@@ -514,7 +536,24 @@ pub(super) async fn claim(c: &Connection) -> Result<Option<Claim>> {
 }
 
 pub(super) async fn run(db: &Database, client: &RefreshClient, job: Claim) -> Result<()> {
-    let status = if let Some(o) = job.owner {
+    let mut owner = job.owner;
+    if matches!(job.source, Source::Cleanup)
+        && let Some(o) = &owner
+    {
+        // A queued cleanup can outlive the observation, including across a restart.
+        let id = Uuid::parse_str(&o.provider).map_err(|_| bad())?;
+        let still_ready = client
+            .refresh(id, o.revision, o.media)
+            .await
+            .is_ok_and(|listing| {
+                unique_item(&listing.items, &o.hash)
+                    .is_some_and(|item| cleanup_action(o, item) == Some(job.action))
+            });
+        if !still_ready {
+            owner = None;
+        }
+    }
+    let status = if let Some(o) = owner {
         match client
             .control_download(
                 &o.provider,
@@ -574,7 +613,7 @@ pub(super) async fn run(db: &Database, client: &RefreshClient, job: Claim) -> Re
 async fn given_up(c: &Connection, control: i64) -> Result<()> {
     let Some(row) = c
         .query(
-            "SELECT candidate_id,blocklist,search FROM client_controls WHERE id=? AND action IN ('remove_keep','remove_delete')",
+            "SELECT candidate_id,blocklist,search FROM client_controls WHERE id=? AND cleanup=0 AND action IN ('remove_keep','remove_delete')",
             [control],
         )
         .await?
@@ -589,12 +628,100 @@ async fn given_up(c: &Connection, control: i64) -> Result<()> {
     Ok(())
 }
 
+fn unique_item<'a>(items: &'a [DownloadItem], hash: &str) -> Option<&'a DownloadItem> {
+    let mut matches = items.iter().filter(|item| item.hash == hash);
+    let item = matches.next()?;
+    matches.next().is_none().then_some(item)
+}
+
+fn cleanup_action(o: &Owner, item: &DownloadItem) -> Option<ClientControlAction> {
+    use ClientControlAction::{RemoveDelete, RemoveKeep};
+    if o.imported {
+        if !item.completed
+            || !item.cleanup_ready
+            || item.status != DownloadStatus::Completed
+            || item.diagnostic.is_some()
+        {
+            return None;
+        }
+    } else if !o.unclaimed
+        || item.completed
+        || item.status != DownloadStatus::Failed
+        || item.diagnostic != Some(DownloadDiagnostic::Error)
+    {
+        return None;
+    }
+    let actions = o.actions(item);
+    [RemoveDelete, RemoveKeep]
+        .into_iter()
+        .find(|action| actions.contains(action))
+}
+
+async fn cleanup_enabled(c: &Connection, receipt: &str, o: &Owner) -> Result<bool> {
+    Ok(c.query(
+        "SELECT 1 FROM transport_preferences t
+         WHERE t.provider_id=?1 AND t.media_type=?2
+         AND NOT EXISTS(SELECT 1 FROM queue_choices WHERE candidate_id=?3)
+         AND ((?4 AND t.remove_completed=1) OR (NOT ?4 AND t.remove_failed=1 AND EXISTS(
+            SELECT 1 FROM download_failures f WHERE f.candidate_id=?3 AND f.manual=0
+            AND f.vanished=0 AND f.imported_operation IS NULL AND f.replacement IN ('admitted','disabled','skipped'))))",
+        params![o.provider.clone(),domain(o.media),receipt,i64::from(o.imported)],
+    ).await?.next().await?.is_some())
+}
+
+// The refresh transaction journals intent only. The worker rechecks the receipt, policy,
+// replacement decision and the client's live terminal state before issuing a mutation.
+async fn schedule_cleanup(
+    c: &Connection,
+    scope: RefreshTarget,
+    items: &[DownloadItem],
+) -> Result<()> {
+    let mut rows = c.query(
+        "SELECT r.id,r.observed_hash,s.command_id FROM transport_preferences t
+         JOIN download_refresh_snapshots s USING(provider_id,media_type)
+         JOIN tracked_downloads r ON r.client_id=t.provider_id AND r.media_type=t.media_type
+            AND r.tracking_revision=s.provider_revision
+         LEFT JOIN download_processing d ON d.candidate_id=r.id
+         LEFT JOIN download_failures f ON f.candidate_id=r.id
+         WHERE t.provider_id=? AND t.media_type=? AND r.status='observed' AND s.command_id IS NOT NULL
+         AND ((t.remove_completed=1 AND d.status='imported') OR
+              (t.remove_failed=1 AND f.manual=0 AND f.vanished=0 AND f.imported_operation IS NULL))
+         AND NOT EXISTS(SELECT 1 FROM queue_choices WHERE candidate_id=r.id)
+         AND NOT EXISTS(SELECT 1 FROM client_controls k WHERE k.candidate_id=r.id
+            AND (k.status IN ('pending','running','unknown') OR
+                 (k.action IN ('remove_keep','remove_delete') AND k.status='confirmed')))",
+        params![scope.provider_id.to_string(),domain(scope.media_type)],
+    ).await?;
+    while let Some(row) = rows.next().await? {
+        let receipt = row.get::<String>(0)?;
+        let Some(hash) = row.get::<Option<String>>(1)? else {
+            continue;
+        };
+        let Some(item) = unique_item(items, &hash) else {
+            continue;
+        };
+        let Some(o) = owner(c, &receipt).await? else {
+            continue;
+        };
+        let Some(action) = cleanup_action(&o, item) else {
+            continue;
+        };
+        c.execute(
+            "INSERT OR REPLACE INTO client_controls(candidate_id,automatic,command_id,action,cleanup)
+             VALUES(?,0,?,?,1)",
+            params![receipt,row.get::<String>(2)?,action.name()],
+        ).await?;
+    }
+    Ok(())
+}
+
 /// A removal without a clear answer took effect when the job is gone from the next full listing.
 pub(super) async fn settle_removals(
     c: &Connection,
     scope: RefreshTarget,
     listing: &crate::providers::Listing,
 ) -> Result<()> {
+    schedule_cleanup(c, scope, &listing.items).await?;
     if !listing.complete {
         return Ok(());
     }

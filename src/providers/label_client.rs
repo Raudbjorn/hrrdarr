@@ -339,6 +339,7 @@ fn item<W: Wire>(wire: &W, torrent: &RawTorrent, domain: MediaDomain) -> Result<
             0.0
         },
         seeding_seconds: torrent.seeding_seconds,
+        cleanup_ready: false,
         completed,
     })
 }
@@ -402,7 +403,13 @@ async fn observe<W: Wire>(
         if items.len() == MAX_DOMAIN_ITEMS {
             return Err(HttpError::ResponseTooLarge.into());
         }
-        items.push(item(wire, &torrent, domain)?);
+        let mut job = item(wire, &torrent, domain)?;
+        job.cleanup_ready = job.completed
+            && torrent.state == RawState::Paused
+            && configured
+                .seed_ratio_percent
+                .is_some_and(|ratio| job.ratio * 100.0 >= f64::from(ratio));
+        items.push(job);
     }
     Ok(items)
 }

@@ -335,6 +335,7 @@ impl<'o, 'a> Api<'o, 'a> {
             upload_bytes_per_second: 0,
             ratio: 0.,
             seeding_seconds: None,
+            cleanup_ready: true,
             eta_seconds: None,
         })
     }

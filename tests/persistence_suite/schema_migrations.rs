@@ -340,6 +340,32 @@ async fn unknown_or_modified_history_is_rejected_without_new_backup() -> Result<
 }
 
 #[tokio::test]
+async fn cleanup_upgrade_preserves_manual_controls_and_rolls_back() -> Result<(), Error> {
+    let db = libsql::Builder::new_local(":memory:").build().await?;
+    let c = db.connect()?;
+    c.execute_batch(
+        "CREATE TABLE client_controls(automatic INTEGER, action TEXT);
+        INSERT INTO client_controls VALUES(0,'remove_delete'),(1,'mark_imported');",
+    )
+    .await?;
+    let migration = include_str!("../../migrations/0282_client_cleanup.sql");
+    let tx = c.transaction().await?;
+    tx.execute_batch(migration).await?;
+    assert!(
+        tx.execute("UPDATE client_controls SET cleanup=1 WHERE automatic=1", ())
+            .await
+            .is_err()
+    );
+    tx.rollback().await?;
+    c.execute_batch(migration).await?;
+    assert_eq!(
+        scalar(&c, "SELECT count(*) FROM client_controls WHERE cleanup=0").await,
+        2
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn each_migration_ddl_and_writes_rollback_on_failure() -> Result<(), Error> {
     let db = libsql::Builder::new_local(":memory:").build().await?;
     let conn = db.connect()?;

@@ -569,6 +569,11 @@ async fn failed_history_replays_once_and_only_authorized_domain_replaces() {
         app.state.fail_original.store(true, Ordering::SeqCst);
         // #450: replacement and blocking are on until turned off, here for the other domain only.
         let other = if retry == "tv" { "movies" } else { "tv" };
+        app.db.connect().await.unwrap().execute(
+            "INSERT INTO transport_preferences(provider_id,media_type,remove_completed,remove_failed)
+             SELECT provider_id,media_type,0,media_type=? FROM provider_scopes WHERE provider_id=?",
+            [retry, app.sab["id"].as_str().unwrap()],
+        ).await.unwrap();
         let policy = |media: &str| {
             format!(
                 "/api/v1/download-processing/failure-policies/{}/{media}",
@@ -662,6 +667,15 @@ async fn failed_history_replays_once_and_only_authorized_domain_replaces() {
             if retry == "tv" { "episode" } else { "movie" }
         );
         assert_eq!(history["items"][0]["replacement"], "admitted");
+        assert_eq!(app.state.removals.lock().unwrap().len(), 1);
+        assert!(
+            app.state
+                .history
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|item| item["category"] == other && item["status"] == "Failed")
+        );
         assert_eq!(history["items"][0]["blocklisted"], true);
         {
             let adds = app.state.adds.lock().unwrap();

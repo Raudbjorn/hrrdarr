@@ -161,10 +161,10 @@ impl Context {
                 .is_some_and(|n| n != before.season_search_maximum_single_episode_age.unwrap_or(0))
                 || preferences
                     .remove_completed_downloads
-                    .is_some_and(|b| b != before.remove_completed_downloads.unwrap_or(true))
+                    .is_some_and(|b| Some(b) != before.remove_completed_downloads)
                 || preferences
                     .remove_failed_downloads
-                    .is_some_and(|b| b != before.remove_failed_downloads.unwrap_or(true))
+                    .is_some_and(|b| Some(b) != before.remove_failed_downloads)
                 || preferences
                     .seed
                     .is_some_and(|seed| seed != before.seed.unwrap_or_default());

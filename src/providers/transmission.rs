@@ -746,6 +746,7 @@ fn item(
             ratio.min(MAX_RATIO)
         },
         seeding_seconds: optional_number(value, "secondsSeeding")?,
+        cleanup_ready: completed && code == STOPPED && value["isFinished"] == true,
         completed,
     })
 }

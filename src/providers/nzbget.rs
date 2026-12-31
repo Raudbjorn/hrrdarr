@@ -627,6 +627,7 @@ fn queue_item(
         eta_seconds: eta,
         ratio: 0.0,
         seeding_seconds: None,
+        cleanup_ready: true,
         completed: false,
     };
     Ok(Active { id, item })
@@ -820,6 +821,7 @@ fn history_item(rpc: &Rpc<'_, '_>, entry: &Value, domain: MediaDomain) -> Result
         eta_seconds: if completed { Some(0) } else { None },
         ratio: 0.0,
         seeding_seconds: None,
+        cleanup_ready: true,
         completed,
     };
     Ok(Finished {

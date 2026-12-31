@@ -544,6 +544,53 @@ async fn unfinished_torrents_can_be_marked_failed_blocked_and_replaced() {
 }
 
 #[tokio::test]
+async fn cleanup_waits_for_import_and_seed_goal_then_reopens_in_one_domain() {
+    let app = mixed_client(false).await;
+    let worker = app.worker().await;
+    let receipts = app.grab_both(&worker).await;
+    for (i, receipt) in receipts.iter().enumerate() {
+        app.import(&worker, i, receipt).await;
+        app.refresh(&worker, i).await;
+    }
+    settle(&worker).await;
+    assert!(app.state.controls.lock().unwrap().is_empty());
+    for job in app.state.items.lock().unwrap().iter_mut() {
+        job["state"] = json!("stoppedUP");
+        job["ratio_limit"] = json!(1.0);
+        job["ratio"] = json!(1.0);
+    }
+    // Even a stopped torrent at its goal needs an explicit per-client preference.
+    app.refresh(&worker, 0).await;
+    settle(&worker).await;
+    assert!(app.state.controls.lock().unwrap().is_empty());
+    app.db.connect().await.unwrap().execute(
+        "INSERT INTO transport_preferences(provider_id,media_type,remove_completed,remove_failed)
+         SELECT provider_id,media_type,media_type='tv',0 FROM provider_scopes WHERE provider_id=?",
+        [app.download["id"].as_str().unwrap()],
+    ).await.unwrap();
+    for job in app.state.items.lock().unwrap().iter_mut() {
+        job["ratio"] = json!(0.5);
+    }
+    app.refresh(&worker, 0).await;
+    settle(&worker).await;
+    assert!(app.state.controls.lock().unwrap().is_empty());
+    for job in app.state.items.lock().unwrap().iter_mut() {
+        job["ratio"] = json!(1.0);
+    }
+    app.refresh(&worker, 1).await;
+    app.refresh(&worker, 0).await;
+    let app = app.reopen(worker).await;
+    let worker = app.worker().await;
+    settle(&worker).await;
+    assert_eq!(
+        app.state.controls.lock().unwrap().as_slice(),
+        [json!({"hashes":TV,"deleteFiles":"true"})]
+    );
+    assert_bytes(app.roots[0].join(NAMES[0]), 1);
+    assert_bytes(app.sources[1].join(NAMES[1]), 2);
+}
+
+#[tokio::test]
 async fn removal_requires_an_owned_unused_snapshot_and_preserves_library_bytes() {
     let app = mixed_client(false).await;
     let worker = app.worker().await;
