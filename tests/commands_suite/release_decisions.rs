@@ -1626,6 +1626,34 @@ async fn factual_revisions_apply_domain_policy_to_every_current_file() {
         } else {
             "Harbor.2020.1080p.WEB-DL"
         };
+        c.execute(
+            "UPDATE import_policies SET unmonitor_deleted_files=1 WHERE media_type=?",
+            [domain],
+        )
+        .await
+        .unwrap();
+        for context in [SearchContext::Rss, SearchContext::UserSearch] {
+            let decision = search::evaluate(
+                &c,
+                media,
+                fixture_indexer_id,
+                &release(stem, tv),
+                context,
+                now,
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                decision.reasons.contains(&"file_missing_on_disk".into()),
+                context == SearchContext::Rss
+            );
+        }
+        c.execute(
+            "UPDATE import_policies SET unmonitor_deleted_files=0 WHERE media_type=?",
+            [domain],
+        )
+        .await
+        .unwrap();
         for mode in ["prefer_and_upgrade", "do_not_upgrade", "do_not_prefer"] {
             c.execute("UPDATE revision_policies SET mode=?,revision=revision+1,locally_edited=1 WHERE media_type=?",libsql::params![mode,domain]).await.unwrap();
             for context in [SearchContext::UserSearch, SearchContext::Rss] {

@@ -886,6 +886,7 @@ async fn commit(
         let mut targets = Vec::new();
         let mut note: Option<&str> = None;
         if present {
+            crate::import_policy::unmonitor_deleted(&tx, j.media, j.file_id).await?;
             match j.media {
                 MediaDomain::Tv => {
                     let count = scalar(

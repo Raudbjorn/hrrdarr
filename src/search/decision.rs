@@ -582,8 +582,12 @@ pub(crate) async fn evaluate_with_pending(
         operation,
     )
     .await?;
-    if context == SearchContext::Rss && !candidate.monitored {
-        result.deny("not_monitored")
+    if context == SearchContext::Rss {
+        if !candidate.monitored {
+            result.deny("not_monitored")
+        } else if missing_library_file(c, media, &candidate.files).await? {
+            result.deny("file_missing_on_disk")
+        }
     }
     if release.facts.nuked == Some(true) {
         result.deny("nuked_release")
@@ -689,6 +693,46 @@ pub(crate) async fn evaluate_with_pending(
     }
     check_space(c, release.metadata.size_bytes, &mut result).await?;
     Ok(result)
+}
+
+async fn missing_library_file(
+    c: &Connection,
+    media: MediaDomain,
+    files: &[Option<i64>],
+) -> Result<bool> {
+    if files.iter().all(Option::is_none)
+        || c.query(
+            "SELECT 1 FROM import_policies WHERE media_type=? AND unmonitor_deleted_files=1",
+            [domain(media)],
+        )
+        .await?
+        .next()
+        .await?
+        .is_none()
+    {
+        return Ok(false);
+    }
+    let sql = match media {
+        MediaDomain::Tv => "SELECT path FROM episode_files WHERE id=?",
+        MediaDomain::Movies => "SELECT path FROM movie_files WHERE id=?",
+    };
+    for id in files
+        .iter()
+        .flatten()
+        .copied()
+        .collect::<std::collections::BTreeSet<_>>()
+    {
+        if let Some(row) = c.query(sql, [id]).await?.next().await? {
+            let path: String = row.get(0)?;
+            if !tokio::fs::try_exists(path)
+                .await
+                .map_err(|_| SearchError("release_storage_error"))?
+            {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
 }
 
 async fn load_override_candidate(

@@ -180,6 +180,7 @@ async fn schema56_actual55_rollback_backup_reopen_and_constraints() -> Result<()
                 Value::Text("755".into()),
                 Value::Null,
                 Value::Text("none".into()),
+                Value::Integer(0),
             ]
         );
     }

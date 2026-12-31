@@ -182,7 +182,8 @@ async fn apply(c: &Connection, app: &Application, section: Section, v: &mut Fiel
                 import_extra_files: old.import_extra_files,
                 extra_file_extensions: old.extra_file_extensions.clone(),
             };
-            let mut media_extras_update: Option<(bool, String, Option<String>, String)> = None;
+            let mut media_extras_update: Option<(bool, String, Option<String>, String, bool)> =
+                None;
             if matches!(section, Section::Downloads) {
                 policy.download_client_working_folders = field(
                     v,
@@ -226,6 +227,11 @@ async fn apply(c: &Connection, app: &Application, section: Section, v: &mut Fiel
                 let (old_perms, old_chmod, old_chown_str, old_file_date) =
                     super::read_media_extras(c, app.media()).await?;
                 let old_chown = (!old_chown_str.is_empty()).then_some(old_chown_str);
+                let unmonitor = field(
+                    v,
+                    super::unmonitor_key(app.is_tv()),
+                    old.unmonitor_deleted_files,
+                )?;
                 let new_perms = field(v, "setPermissionsLinux", old_perms)?;
                 let new_chmod = field(v, "chmodFolder", old_chmod.clone())?;
                 if !valid_chmod_folder(&new_chmod) {
@@ -245,8 +251,10 @@ async fn apply(c: &Connection, app: &Application, section: Section, v: &mut Fiel
                     || new_chmod != old_chmod
                     || new_chown != old_chown
                     || new_file_date != old_file_date
+                    || unmonitor != old.unmonitor_deleted_files
                 {
-                    media_extras_update = Some((new_perms, new_chmod, new_chown, new_file_date));
+                    media_extras_update =
+                        Some((new_perms, new_chmod, new_chown, new_file_date, unmonitor));
                 }
                 if let Some(mode) = v.remove("downloadPropersAndRepacks") {
                     use revision_policy::Mode;
@@ -281,15 +289,22 @@ async fn apply(c: &Connection, app: &Application, section: Section, v: &mut Fiel
                     .await
                     .map_err(native_error)?;
             }
-            if let Some((perms, chmod, chown, file_date)) = media_extras_update {
+            if let Some((perms, chmod, chown, file_date, unmonitor)) = media_extras_update {
                 let sql = if base_changed {
-                    "UPDATE import_policies SET set_permissions_linux=?,chmod_folder=?,chown_group=?,file_date=? WHERE media_type=?"
+                    "UPDATE import_policies SET set_permissions_linux=?,chmod_folder=?,chown_group=?,file_date=?,unmonitor_deleted_files=? WHERE media_type=?"
                 } else {
-                    "UPDATE import_policies SET set_permissions_linux=?,chmod_folder=?,chown_group=?,file_date=?,revision=revision+1,locally_edited=1 WHERE media_type=?"
+                    "UPDATE import_policies SET set_permissions_linux=?,chmod_folder=?,chown_group=?,file_date=?,unmonitor_deleted_files=?,revision=revision+1,locally_edited=1 WHERE media_type=?"
                 };
                 c.execute(
                     sql,
-                    params![i64::from(perms), chmod, chown, file_date, app.media()],
+                    params![
+                        i64::from(perms),
+                        chmod,
+                        chown,
+                        file_date,
+                        unmonitor,
+                        app.media()
+                    ],
                 )
                 .await?;
             }

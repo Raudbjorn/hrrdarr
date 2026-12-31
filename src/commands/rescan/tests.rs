@@ -406,6 +406,12 @@ async fn missing_subfolder_with_root_present_is_a_real_deletion() {
     write_file(&format!("{root}/keepalive.txt"), b"x");
     let db = scratch.database().await;
     let c = connection(&db).await.unwrap();
+    c.execute(
+        "UPDATE import_policies SET unmonitor_deleted_files=1 WHERE media_type='tv'",
+        (),
+    )
+    .await
+    .unwrap();
     c.execute_batch(&format!(
         "INSERT INTO series(id,title,path) VALUES(1,'Gone','{root}/Show');
          INSERT INTO seasons(series_id,number) VALUES(1,1);
@@ -432,6 +438,17 @@ async fn missing_subfolder_with_root_present_is_a_real_deletion() {
     assert!(matches!(done.status, RescanStatus::Succeeded));
     assert_eq!(done.files_adopted, Some(0));
     assert_eq!(done.files_removed, Some(1));
+    let monitored: i64 = c
+        .query("SELECT monitored FROM episodes WHERE id=1", ())
+        .await
+        .unwrap()
+        .next()
+        .await
+        .unwrap()
+        .unwrap()
+        .get(0)
+        .unwrap();
+    assert_eq!(monitored, 0);
     let file_id: Option<i64> = c
         .query("SELECT episode_file_id FROM episodes WHERE id=1", ())
         .await
@@ -546,6 +563,12 @@ async fn missing_subfolder_with_root_present_is_a_real_deletion_for_movies() {
     write_file(&format!("{root}/keepalive.txt"), b"x");
     let db = scratch.database().await;
     let c = connection(&db).await.unwrap();
+    c.execute(
+        "UPDATE import_policies SET unmonitor_deleted_files=1 WHERE media_type='movies'",
+        (),
+    )
+    .await
+    .unwrap();
     c.execute_batch(&format!(
         "INSERT INTO movie_metadata(id,title,year) VALUES(1,'Gone',2020);
          INSERT INTO movies(id,metadata_id,path) VALUES(1,1,'{root}/Movie (2020)');
@@ -570,6 +593,17 @@ async fn missing_subfolder_with_root_present_is_a_real_deletion_for_movies() {
     assert!(matches!(done.status, RescanStatus::Succeeded));
     assert_eq!(done.files_adopted, Some(0));
     assert_eq!(done.files_removed, Some(1));
+    let monitored: i64 = c
+        .query("SELECT monitored FROM movies WHERE id=1", ())
+        .await
+        .unwrap()
+        .next()
+        .await
+        .unwrap()
+        .unwrap()
+        .get(0)
+        .unwrap();
+    assert_eq!(monitored, 0);
     let remaining: i64 = c
         .query("SELECT count(*) FROM movie_files", ())
         .await
