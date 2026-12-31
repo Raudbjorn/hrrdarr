@@ -175,13 +175,9 @@ pub(super) async fn render(c: &Connection, event: &EventRow) -> Result<Message, 
         c.query(
             "SELECT e.id,e.season,e.number,e.title,e.air_date,h.episode_file_id,h.destination,h.source,h.size,?4,
                     (SELECT q.name FROM file_metadata fm JOIN quality_definitions q ON q.media_type=fm.media_type AND q.quality_id=fm.quality_id WHERE fm.episode_file_id=h.episode_file_id),
-<<<<<<< HEAD
-                    client.name, client.implementation, r.observed_hash
-=======
-                    NULL, NULL, NULL,
+                    client.name, client.implementation, r.observed_hash,
                     (SELECT media_info_json FROM file_metadata WHERE episode_file_id=h.episode_file_id),
                     strftime('%Y-%m-%dT%H:%M:%SZ',h.imported_at)
->>>>>>> origin/issue-707-trakt-metadata
              FROM import_history h
              JOIN json_each(?1) op ON op.value=h.operation_id
              LEFT JOIN rss_candidate_imports a ON a.operation_id=h.operation_id
