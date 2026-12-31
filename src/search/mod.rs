@@ -63,10 +63,17 @@ pub struct InteractiveGrabOverride {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub languages: Option<Vec<i32>>,
+    /// Explicitly waive policy rejection for this interactive grab.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub should_override: Option<bool>,
 }
 impl InteractiveGrabOverride {
     pub fn is_empty(&self) -> bool {
-        self.target.is_none() && self.quality_id.is_none() && self.languages.is_none()
+        self.target.is_none()
+            && self.quality_id.is_none()
+            && self.languages.is_none()
+            && self.should_override != Some(true)
     }
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]

@@ -2166,8 +2166,9 @@ async fn grab(
 ) -> Result<(StatusCode, Json<rss::RssCandidate>)> {
     q.map_err(|_| bad())?;
     let input = body.map_err(|_| bad())?.0;
+    let should_override = input.should_override == Some(true);
     let override_spec = (!input.is_empty()).then_some(input);
-    grab_with_options(s, uuid(id)?, None, override_spec, false, None).await
+    grab_with_options(s, uuid(id)?, None, override_spec, should_override, None).await
 }
 
 #[derive(Serialize, Deserialize)]
@@ -2196,6 +2197,19 @@ fn manual_policy_reason(reason: &str) -> bool {
             | "nuked_release"
             | "quality_unknown"
             | "original_language_unknown"
+            | "quality_policy_unconfigured"
+            | "quality_profile_unconfigured"
+            | "upgrades_disabled"
+            | "not_quality_upgrade"
+            | "not_revision_upgrade"
+            | "custom_format_not_upgrade"
+            | "custom_format_upgrade_increment"
+            | "revision_unknown"
+            | "revision_upgrade_disabled"
+            | "revision_age_unknown"
+            | "revision_too_old"
+            | "repack_upgrade_disabled"
+            | "repack_group_mismatch"
     )
 }
 
@@ -2289,10 +2303,11 @@ pub(crate) async fn grab_with_client(
     s: Context,
     id: Uuid,
     selection: Option<ClientSelection>,
+    override_spec: Option<InteractiveGrabOverride>,
     should_override: bool,
     replacement: Option<MovieMatch>,
 ) -> Result<(StatusCode, Json<rss::RssCandidate>)> {
-    grab_with_options(s, id, selection, None, should_override, replacement).await
+    grab_with_options(s, id, selection, override_spec, should_override, replacement).await
 }
 
 async fn grab_with_options(
