@@ -487,20 +487,10 @@ pub(crate) fn parsed(
 ) -> Evidence {
     use crate::search::parser::Numbering;
     let (source, resolution, modifier) = (0, 0, 0);
-    let tokens = title
-        .get(parsed.technical_start.unwrap_or(title.len())..)
-        .unwrap_or("")
-        .split(|c: char| !c.is_alphanumeric())
-        .filter(|s| !s.is_empty())
-        .collect::<Vec<_>>();
-    let mut languages = Vec::new();
-    for token in tokens {
-        if token.len() > 2
-            && let Some(id) = language(token, tv)
-            && !languages.contains(&id)
-        {
-            languages.push(id);
-        }
+    let (mut languages, multi) = title_languages(title, parsed, tv);
+    if multi && languages.is_empty() {
+        // Multiple tracks are advertised, but no particular language is known.
+        languages.push(0);
     }
     Evidence {
         version: 1,
@@ -528,6 +518,41 @@ pub(crate) fn parsed(
         modifier,
     }
 }
+pub(crate) fn title_languages(
+    title: &str,
+    parsed: &crate::search::parser::ParsedRelease,
+    tv: bool,
+) -> (Vec<i32>, bool) {
+    let mut ids = Vec::new();
+    let mut multi = false;
+    let suffix = title
+        .get(parsed.technical_start.unwrap_or(title.len())..)
+        .unwrap_or("");
+    for token in suffix.split(|c: char| !c.is_alphanumeric()) {
+        if token.eq_ignore_ascii_case("multi") || token.eq_ignore_ascii_case("dual") {
+            multi = true;
+            continue;
+        }
+        // Require capitals on short codes so episode words like It, Is and No stay words.
+        if token.len() < 2 || (token.len() == 2 && !token.bytes().all(|b| b.is_ascii_uppercase())) {
+            continue;
+        }
+        let name =
+            if token.eq_ignore_ascii_case("truefrench") || token.eq_ignore_ascii_case("vostfr") {
+                "French"
+            } else {
+                token
+            };
+        if let Some(id) = language(name, tv)
+            && id > 0
+            && !ids.contains(&id)
+        {
+            ids.push(id);
+        }
+    }
+    (ids, multi)
+}
+
 pub(crate) fn language(text: &str, tv: bool) -> Option<i32> {
     let media = if tv {
         MediaDomain::Tv
@@ -636,11 +661,7 @@ fn parsed_facts(
 /// Movie scoring also treats empty and Unknown-only lists as unnamed. TV callers only
 /// infer a language for releases with no language evidence.
 pub(crate) fn assume_original(languages: &mut Option<Vec<i32>>, original: Option<i64>) {
-    const UNKNOWN: i32 = 0;
-    let unnamed = languages
-        .as_ref()
-        .is_none_or(|ids| ids.iter().all(|id| *id == UNKNOWN));
-    if unnamed
+    if languages.is_none()
         && let Some(id) = original
             .filter(|id| *id > 0)
             .and_then(|id| i32::try_from(id).ok())
@@ -1126,6 +1147,30 @@ mod tests {
             }
         }
     }
+    #[test]
+    fn release_language_tags_are_bounded_by_identity_and_tokens() {
+        for (identity, tv) in [("2025", false), ("S01E01", true)] {
+            for (tags, expected) in [
+                ("TrueFrench.FR.French", Some(vec![2])),
+                ("VOSTFR", Some(vec![2])),
+                ("PL-DE.Dual.Audio", Some(vec![12, 4])),
+                ("MULTi.DE.DE", Some(vec![4])),
+                ("MULTi", Some(vec![0])),
+                ("Dual.Audio", Some(vec![0])),
+                ("It.Is.No.Time.Multiverse.Duality.NotTrueFrench", None),
+            ] {
+                let title = format!("DE.Dual.PL.{identity}.{tags}.1080p.WEB-DL");
+                let p = crate::search::parser::parse(&title, tv).unwrap();
+                let mut ids = parsed(&title, &p, tv, None).languages;
+                assert_eq!(ids, expected, "{title}");
+                if !tv {
+                    assume_original(&mut ids, Some(1));
+                    assert_eq!(ids, expected.or(Some(vec![1])), "{title}");
+                }
+            }
+        }
+    }
+
     #[test]
     fn original_names_are_not_language_evidence_and_domains_differ() {
         assert_eq!(

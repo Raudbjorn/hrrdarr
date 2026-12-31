@@ -52,7 +52,14 @@ type Fields = BTreeMap<String, Value>;
 fn indexer_selection(value: Value) -> Result<Value> {
     match value {
         Value::Null => Ok(json!([])),
-        Value::Array(_) => Ok(value),
+        Value::Array(mut ids) => {
+            for id in &mut ids {
+                if let Some(text) = id.as_str() {
+                    *id = Value::from(text.trim().parse::<u32>().map_err(|_| invalid())?);
+                }
+            }
+            Ok(Value::Array(ids))
+        }
         Value::Number(_) => Ok(Value::Array(vec![value])),
         Value::String(text) => {
             let mut ids = Vec::new();

@@ -249,6 +249,7 @@ pub(crate) async fn submit(
             &mut release.metadata,
             &languages,
             &crate::languages::language_choices(source.media_type),
+            matches!(source.media_type, crate::api::MediaDomain::Tv),
         );
     }
     let mut operation = crate::search::operation_evidence(&db)

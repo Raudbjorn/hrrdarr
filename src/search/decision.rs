@@ -1360,12 +1360,8 @@ pub(super) async fn apply_quality(
                         };
                         // Without catalog facts only a release that names a language can be
                         // checked. An unnamed one is in the original language, whichever it is.
-                        let named = evidence
-                            .languages
-                            .as_ref()
-                            .filter(|ids| ids.iter().any(|id| *id > 0));
-                        match (named, wanted) {
-                            (Some(ids), Some(id)) if ids.contains(&id) => {}
+                        match (&evidence.languages, wanted) {
+                            (Some(ids), Some(id)) if id > 0 && ids.contains(&id) => {}
                             (None, _) if wants_original => {}
                             (Some(_), None) | (None, Some(_)) if original.is_none() => {
                                 result.deny("original_language_unknown");
