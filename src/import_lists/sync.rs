@@ -639,20 +639,9 @@ impl Engine {
         let media = list.media_type;
         // 1. Library identity: the list's own id, else exact-match metadata resolution.
         let external = match media {
-            // Missing TMDb mappings cannot safely fall back to a same-title show.
-            MediaDomain::Tv
-                if tmdb_scoped::tv_source(&runtime.implementation) && item.tvdb_id.is_none() =>
-            {
-                return Outcome::Unresolved;
-            }
-            MediaDomain::Tv if runtime.implementation == "plex_rss" && item.tmdb_id.is_some() => {
-                return Outcome::Unresolved;
-            }
             // A TMDb or IMDb id is an identity: map it, never fall back to the list's title.
             MediaDomain::Tv
-                if item.tvdb_id.is_none()
-                    && id_mapped_tv(&runtime.implementation)
-                    && (item.tmdb_id.is_some() || item.imdb_id.is_some()) =>
+                if item.tvdb_id.is_none() && (item.tmdb_id.is_some() || item.imdb_id.is_some()) =>
             {
                 match self.resolve_tv_ids(item).await {
                     Ok(Some(found)) => {
@@ -855,12 +844,6 @@ impl Engine {
 fn is_untitled(item: &PendingItem) -> bool {
     super::providers::untitled(item.tvdb_id, item.tmdb_id, item.imdb_id.as_deref()).as_deref()
         == Some(item.title.as_str())
-}
-
-/// TV sources whose items may carry only a TMDb or IMDb id. Those ids are mapped to a TVDB series
-/// through the catalog; the list's title is never used for such an item.
-fn id_mapped_tv(implementation: &str) -> bool {
-    implementation == "custom"
 }
 
 /// Where and how this list's items are added.

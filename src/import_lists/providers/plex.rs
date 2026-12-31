@@ -2,7 +2,7 @@
 //!
 //! `GET https://discover.provider.plex.tv/library/sections/watchlist/all` with the account token in
 //! the `X-Plex-Token` header (never in the URL), paged by `X-Plex-Container-Start`. A TV list keeps
-//! `show` rows (TVDB id, IMDb id), a movie list keeps `movie` rows (TMDb id, IMDb id); rows of other
+//! `show` rows (TVDB or TMDb, IMDb), a movie list keeps `movie` rows (TMDb, IMDb); rows of other
 //! types are skipped. GUID schemes other than imdb/tmdb/tvdb are ignored, but a recognised GUID with
 //! a malformed id fails the whole fetch.
 //!
@@ -78,13 +78,10 @@ fn parse_row(media: MediaDomain, row: &Value) -> Result<Option<ListItem>, FetchE
         }
         Some(_) => return Err(FetchError::InvalidResponse),
     }
+    let tvdb_id = if media == MediaDomain::Tv { tvdb } else { None };
     Ok(Some(ListItem {
-        tvdb_id: if media == MediaDomain::Tv { tvdb } else { None },
-        tmdb_id: if media == MediaDomain::Movies {
-            tmdb
-        } else {
-            None
-        },
+        tvdb_id,
+        tmdb_id: if tvdb_id.is_none() { tmdb } else { None },
         imdb_id: imdb,
         title: title_of(object.get("title")),
         year: year_of(object.get("year"))?,

@@ -719,6 +719,63 @@ async fn custom_tv_items_with_one_title_and_different_ids_stay_distinct() {
 }
 
 #[tokio::test]
+async fn tv_rss_maps_imdb_and_plex_tmdb_without_guessing_by_title() {
+    let h = Harness::new().await;
+    let catalog = Catalog::default();
+    catalog.show(801, "Mapped By Imdb", 2015, None, Some("tt0800001"));
+    catalog.show(802, "Mapped By Tmdb", 2016, Some(7002), None);
+    catalog.show(803, "Title Twin", 2017, None, None);
+    let engine = engine_with(&h, &catalog).await;
+    h.feed.set(
+        "/rss.xml",
+        200,
+        "application/rss+xml",
+        r#"<rss><channel>
+        <item><title>Other Name</title><link>https://example.test/title/tt0800001/</link></item>
+        <item><title>Title Twin</title><link>https://example.test/title/tt0999999/</link></item>
+        </channel></rss>"#,
+    );
+    let rss = h
+        .create(named(
+            &h,
+            "rss",
+            "tv",
+            json!({"url": format!("{}/rss.xml", h.feed_base)}),
+            json!({}),
+        ))
+        .await;
+    let run = sync_with(&h, &engine, &rss).await;
+    assert_eq!(run["added"], 1, "{run}");
+    assert_eq!(run["unresolved"], 1, "{run}");
+    h.feed.set(
+        "/plex.xml",
+        200,
+        "application/rss+xml",
+        "<rss><channel><item><category>show</category><guid>tmdb://7002</guid></item></channel></rss>",
+    );
+    let plex = h
+        .create(named(
+            &h,
+            "plex_rss",
+            "tv",
+            json!({}),
+            json!({"url": format!("{}/plex.xml", h.feed_base)}),
+        ))
+        .await;
+    let run = sync_with(&h, &engine, &plex).await;
+    assert_eq!(run["added"], 1, "{run}");
+    assert_eq!(
+        catalog.terms(),
+        ["imdb:tt0800001", "imdb:tt0999999", "tmdb:7002"]
+    );
+    assert_eq!(
+        h.count("SELECT count(*) FROM series WHERE tvdb_id IN (801,802)")
+            .await,
+        2
+    );
+}
+
+#[tokio::test]
 async fn custom_tv_items_resolve_by_tmdb_then_imdb_and_never_by_title() {
     let h = Harness::new().await;
     let catalog = Catalog::default();

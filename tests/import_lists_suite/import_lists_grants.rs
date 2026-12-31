@@ -785,7 +785,7 @@ async fn simkl_pin_authorizes_and_reads_shows_movies_and_disambiguated_anime() {
     assert_eq!(connected["state"], "connected", "{connected}");
     assert_eq!(connected["expires_at"], Value::Null);
 
-    // The anime catalog: series-shaped rows only, TVDB ids only (a series' TMDb id is a TV id).
+    // Series without a TVDB id retain their TMDb TV id for catalog mapping.
     let run = h.sync(&tv).await;
     assert_eq!(run["status"], "succeeded", "{run}");
     assert_eq!(
@@ -793,7 +793,7 @@ async fn simkl_pin_authorizes_and_reads_shows_movies_and_disambiguated_anime() {
         vec![
             json!(["Anime Series", 1301, null, null]),
             json!(["Anime OVA", 1302, null, null]),
-            json!(["Tmdb Only Series", null, null, null]),
+            json!(["Tmdb Only Series", null, 9399, null]),
             json!(["Twin Title", null, null, null]),
         ]
     );
@@ -808,8 +808,7 @@ async fn simkl_pin_authorizes_and_reads_shows_movies_and_disambiguated_anime() {
         Some("Bearer SIMKL-TOKEN-SECRET-1")
     );
 
-    // End to end: an anime series without a TVDB id is matched by exact title only, and a title
-    // two shows share stays unresolved instead of being guessed.
+    // Neither an unmapped id with an exact title match nor an ambiguous title is safe to add.
     h.meta.show(1301, "Anime Series", Some(2015));
     h.meta.show(1302, "Anime OVA", Some(2015));
     h.meta.show(1401, "Twin Title", Some(2015));
@@ -830,14 +829,15 @@ async fn simkl_pin_authorizes_and_reads_shows_movies_and_disambiguated_anime() {
     let run = h.sync(&adder).await;
     assert_eq!(
         (run["added"].clone(), run["unresolved"].clone()),
-        (json!(3), json!(1)),
+        (json!(2), json!(2)),
         "{run}"
     );
     let unresolved = h.items(&adder, "unresolved").await;
-    assert_eq!(unresolved.len(), 1);
-    assert_eq!(unresolved[0]["title"], "Twin Title");
+    assert_eq!(unresolved.len(), 2);
+    assert_eq!(unresolved[0]["title"], "Tmdb Only Series");
+    assert_eq!(unresolved[1]["title"], "Twin Title");
     assert_eq!(
-        h.count("SELECT count(*) FROM series WHERE tvdb_id IN (1401,1402)")
+        h.count("SELECT count(*) FROM series WHERE tvdb_id IN (1401,1402,1403)")
             .await,
         0
     );

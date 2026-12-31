@@ -139,18 +139,19 @@ pub fn parse(media: MediaDomain, filters: &Filters, document: &Value) -> Fetched
             && (filters.tags.is_empty() || tags.iter().any(|t| filters.tags.contains(t)))
             && (filters.roots.is_empty()
                 || filters.roots.iter().any(|f| root.contains(f.as_str())));
+        let tvdb_id = if media == MediaDomain::Tv {
+            sentinel_id(object.get("tvdbId"))?
+        } else {
+            None
+        };
         let item = ListItem {
-            tvdb_id: if media == MediaDomain::Tv {
-                sentinel_id(object.get("tvdbId"))?
-            } else {
-                None
-            },
-            tmdb_id: if media == MediaDomain::Movies {
+            tvdb_id,
+            tmdb_id: if tvdb_id.is_none() {
                 sentinel_id(object.get("tmdbId"))?
             } else {
                 None
             },
-            imdb_id: if media == MediaDomain::Movies {
+            imdb_id: if tvdb_id.is_none() {
                 imdb_of(object.get("imdbId"))?
             } else {
                 None

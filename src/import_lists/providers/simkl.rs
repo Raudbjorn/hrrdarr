@@ -9,10 +9,7 @@
 //! The anime catalog mixes series and films under `anime` rows (`show` objects with an
 //! `anime_type`). A TV list keeps only series-shaped anime (`tv`, `ona`, `ova`, `special`) and a
 //! movie list only `movie` anime, as Sonarr and Radarr do; music videos and unknown types are never
-//! imported. An anime row's `tmdb` id is a TV id for series, so a TV list never uses it, and a
-//! movie list uses it only for `movie` rows. An anime series without a TVDB id carries no identity
-//! the library can use, so the sync can only match its exact title, and a title that matches more
-//! than one show stays unresolved rather than guessed.
+//! imported. Series without a TVDB id keep their TMDb TV id for catalog mapping.
 use super::*;
 use crate::import_lists::model::ListItem;
 
@@ -133,13 +130,14 @@ pub fn parse_catalog(media: MediaDomain, anime: bool, document: &Value) -> Fetch
             Some(_) => return Err(FetchError::InvalidResponse),
         };
         let id = |name: &str| ids.and_then(|ids| ids.get(name));
+        let tvdb_id = if media == MediaDomain::Tv {
+            id_of(id("tvdb"))?
+        } else {
+            None
+        };
         items.push(ListItem {
-            tvdb_id: if media == MediaDomain::Tv {
-                id_of(id("tvdb"))?
-            } else {
-                None
-            },
-            tmdb_id: if media == MediaDomain::Movies {
+            tvdb_id,
+            tmdb_id: if tvdb_id.is_none() {
                 id_of(id("tmdb"))?
             } else {
                 None
