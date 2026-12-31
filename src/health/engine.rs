@@ -451,9 +451,8 @@ async fn publish_deferred(
             .map(|code| if code == NOT_REACHED { "check_timeout" } else { stored_code(code) });
         // Retrying cannot dispatch inside a cooldown; only another failure earns the retry budget.
         let deferred = |r: &CheckOutcome, s: &Option<u32>| s.is_some() && r.as_ref().err() == Some(&PROVIDER_COOLDOWN);
-        let retry = cmd.attempts < 3 && results.iter().zip(&cooldowns).any(|(r, s)| r.is_err() && !deferred(r, s));
-        // A grace batch blocked by a cooldown must not re-arm every minute until it expires.
-        let grace_delay = results.iter().zip(&cooldowns).filter(|(r, s)| deferred(r, s)).filter_map(|(_, s)| *s).max().map_or(60, |s| i64::from(s.clamp(1, 86_400)).max(60));
+        // A failed probe keeps its last observation but cannot extend startup silence.
+        let retry = !cmd.is_grace && cmd.attempts < 3 && results.iter().zip(&cooldowns).any(|(r, s)| r.is_err() && !deferred(r, s));
         let life = lifecycle(&tx).await?;
         let in_grace = life.grace_phase != "expired";
         for ((member, result), seconds) in cmd.members.iter().zip(results).zip(cooldowns) {
@@ -481,7 +480,7 @@ async fn publish_deferred(
             }
             if let Some(seconds) = cooldown.filter(|_| !retry) {
                 // Cooldown is not an observation: keep every non-grace reason (startup, scheduled,
-                // manual, config) pending until the cached limit expires; grace re-arms via reset_grace.
+                // manual, config) pending until the cached limit expires.
                 let keep = STARTUP | SCHEDULED | MANUAL | CONFIG;
                 tx.execute("UPDATE health_checks SET pending_reasons=pending_reasons & ?,due_at=CASE WHEN (pending_reasons & ?)!=0 THEN max(coalesce(due_at,0),?) ELSE NULL END WHERE scope=? AND check_key=? AND generation=?",params![keep,keep,timestamp+i64::from(seconds.clamp(1,86_400)),member.identity.scope.text(),member.identity.check_key.clone(),member.captured_generation]).await?;
             } else if !retry {
@@ -489,13 +488,6 @@ async fn publish_deferred(
                 let grace_only = cmd.is_grace && error.is_some();
                 tx.execute("UPDATE health_checks SET pending_reasons=CASE WHEN ? THEN pending_reasons & 15 ELSE 0 END,due_at=CASE WHEN ? AND (pending_reasons & 15)!=0 THEN due_at ELSE NULL END WHERE scope=? AND check_key=? AND generation=?",params![grace_only,grace_only,member.identity.scope.text(),member.identity.check_key.clone(),member.captured_generation]).await?;
             }
-        }
-        if let Some(code) = error {
-            // Retain ALL selected pending markers while retrying: claim must recapture every
-            // frozen member, and a previously completed observation may change next attempt.
-            if !retry { reset_grace(&tx,cmd,timestamp,grace_delay).await?; }
-            settle_failure(&tx,cmd,timestamp,code,retry).await?;
-            return Ok(());
         }
         if cmd.is_grace {
             if life.epoch != cmd.epoch || life.grace_phase != "rechecking" || life.grace_due_at > timestamp { return Err(invariant()); }
@@ -505,8 +497,15 @@ async fn publish_deferred(
                 if let Some(v)=issue(&tx,&key.identity).await? { transition(&tx,cmd,&v,"issue",false,timestamp).await?; }
             }
             tx.execute("UPDATE health_lifecycle SET grace_phase='expired',last_batch_completed_at=? WHERE id=1",[timestamp]).await?;
+        } else if error.is_none() {
+            tx.execute("UPDATE health_lifecycle SET last_batch_completed_at=? WHERE id=1",[timestamp]).await?;
         }
-        tx.execute("UPDATE health_lifecycle SET last_batch_completed_at=? WHERE id=1",[timestamp]).await?;
+        if let Some(code) = error {
+            // Retain ALL selected pending markers while retrying: claim must recapture every
+            // frozen member, and a previously completed observation may change next attempt.
+            settle_failure(&tx,cmd,timestamp,code,retry).await?;
+            return Ok(());
+        }
         tx.execute("UPDATE health_commands SET status='succeeded',completed_at=?,error_code=NULL WHERE id=?",params![timestamp,cmd.id.to_string()]).await?;
         Ok(())
     }.await;
