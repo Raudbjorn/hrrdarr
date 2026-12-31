@@ -925,4 +925,8 @@ pub(super) const MIGRATIONS: &[(&str, &str)] = &[
         "durability_closure",
         include_str!("../../migrations/0284_durability_closure.sql"),
     ),
+    (
+        "live_changes",
+        include_str!("../../migrations/0285_live_changes.sql"),
+    ),
 ];

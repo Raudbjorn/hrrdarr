@@ -943,7 +943,10 @@ fn client_query(request: &mut Request, uri: &axum::http::Uri) -> Result<(), Resp
     let mut kept = Vec::new();
     for part in query.split('&') {
         if let Some((name, value)) = url::form_urlencoded::parse(part.as_bytes()).next() {
-            if name.eq_ignore_ascii_case("apikey") && credentials::requires_client_key(uri.path()) {
+            if (name.eq_ignore_ascii_case("apikey")
+                || (name == "access_token" && uri.path().ends_with("/signalr/messages")))
+                && credentials::requires_client_key(uri.path())
+            {
                 if key.replace(value).is_some() {
                     return Err(denied());
                 }
@@ -1006,7 +1009,8 @@ async fn require(
     };
     if credentials::requires_client_key(path) || credentials::key_present(request.headers()) {
         match credentials::authorize(&auth.0.db, path, request.headers()).await {
-            Ok(true) => {
+            Ok(Some(revision)) => {
+                request.extensions_mut().insert(revision);
                 // Backups and process controls affect both libraries. A backup also holds the
                 // administrator's password hash, so neither downloading one nor staging a
                 // restore may rest on an application key alone: together they would let a key
@@ -1051,7 +1055,7 @@ async fn require(
                 request.headers_mut().remove(AUTHORIZATION);
                 return next.run(request).await;
             }
-            Ok(false) => return denied(),
+            Ok(None) => return denied(),
             Err(error) => return error,
         }
     }

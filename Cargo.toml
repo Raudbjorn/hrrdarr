@@ -23,7 +23,7 @@ url = "=2.5.8"
 chrono = { version = "=0.4.45", default-features = false, features = ["std", "clock"] }
 ring = "0.17.14"
 rustix = { version = "=0.38.44", features = ["fs", "process"] }
-axum = { version = "0.8", features = ["multipart"] }
+axum = { version = "0.8", features = ["multipart", "ws"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # Default features minus `tls`, `replication` and `sync`: libsql's `tls` feature pins hyper-rustls
@@ -50,3 +50,4 @@ rustix = { version = "=0.38.44", features = ["event"] }
 # tests/commands_api.rs spawns a child process. libsql's default features used to enable this
 # tokio feature for the whole build; production code does not need it.
 tokio = { version = "1", features = ["process", "test-util"] }
+tokio-tungstenite = "=0.29.0"
