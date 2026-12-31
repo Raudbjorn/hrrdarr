@@ -115,13 +115,15 @@ pub async fn fetch(transport: &Transport, list: &ListRuntime) -> Fetched {
         serde_json::from_slice(&response.body).map_err(|_| FetchError::InvalidResponse)?;
     if list.implementation == "radarr_custom" {
         let rows = document.as_array_mut().ok_or(FetchError::InvalidResponse)?;
-        for row in rows {
+        for (index, row) in rows.iter_mut().enumerate() {
             let object = row.as_object_mut().ok_or(FetchError::InvalidResponse)?;
-            let id = object
-                .get("id")
-                .and_then(Value::as_i64)
-                .filter(|n| (1..=MAX_SAFE).contains(n))
-                .ok_or(FetchError::InvalidResponse)?;
+            let id = match object.get("id") {
+                None | Some(Value::Null) => 0,
+                Some(value) => value
+                    .as_i64()
+                    .filter(|n| *n <= MAX_SAFE)
+                    .ok_or(FetchError::InvalidResponse)?,
+            };
             if ["tmdb_id", "tmdbId"]
                 .iter()
                 .any(|key| object.get(*key).is_some_and(|v| v.as_i64() != Some(id)))
@@ -130,7 +132,17 @@ pub async fn fetch(transport: &Transport, list: &ListRuntime) -> Fetched {
             {
                 return Err(FetchError::InvalidResponse);
             }
-            object.insert("tmdb_id".into(), Value::from(id));
+            if id <= 0 {
+                // Keep a distinct unresolved row so cleanup cannot treat a partial list
+                // as proof of removal. Never resolve it by title or another identifier.
+                object.clear();
+                object.insert(
+                    "title".into(),
+                    Value::from(format!("Radarr row {}", index + 1)),
+                );
+            } else {
+                object.insert("tmdb_id".into(), Value::from(id));
+            }
         }
     }
     parse(list.media, &document)

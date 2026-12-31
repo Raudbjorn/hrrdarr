@@ -1455,7 +1455,7 @@ async fn radarr_custom_numeric_id_is_explicit_and_mixed_or_conflicting_rows_fail
         json!([{"id":"5"}]),
         json!([{"id":5,"tmdbId":6}]),
         json!([{"id":5,"media_type":"tv"}]),
-        json!([{"id":5},{"id":0}]),
+        json!([{"id":5},{"id":0,"tmdbId":6}]),
     ] {
         h.feed.json("/numeric", invalid);
         assert_eq!(error_of(&h, &draft).await, "invalid_response");
@@ -1467,6 +1467,34 @@ async fn radarr_custom_numeric_id_is_explicit_and_mixed_or_conflicting_rows_fail
     assert_eq!(h.sync(&id).await["added"], 1);
     assert_eq!(all_items(&h, &id).await[0]["key"], "tmdb:5");
     assert_eq!(h.sync(&id).await["added"], 0);
+}
+
+#[tokio::test]
+async fn radarr_custom_skips_rows_without_positive_tmdb_ids() {
+    let h = Harness::new().await;
+    let draft = h.input(
+        "Custom Radarr",
+        "radarr_custom",
+        "movies",
+        json!({"url":format!("{}/mixed",h.feed_base)}),
+    );
+    // Radarr skips a missing or nonpositive ID rather than rejecting the list.
+    h.feed.json(
+        "/mixed",
+        json!([{"id":5}, {"id":0}, {"title":"Numeric"}, {"id":null}, {"id":-1}, {"id":6}]),
+    );
+    h.meta.movie(5, "Numeric", Some(2021), None);
+    h.meta.movie(6, "Another", Some(2022), None);
+    let id = h.create(draft).await;
+    let run = h.sync(&id).await;
+    assert_eq!(run["added"], 2, "{run}");
+    assert_eq!(run["unresolved"], 4);
+    assert_eq!(run["failed"], 0);
+    let skipped = h.items(&id, "unresolved").await;
+    assert_eq!(skipped.len(), 4);
+    for item in skipped {
+        assert_eq!(item["error_code"], "missing_tmdb_id");
+    }
 }
 
 #[tokio::test]
