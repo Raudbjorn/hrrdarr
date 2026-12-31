@@ -359,7 +359,7 @@ async fn health_grace_recheck_restores_previous_payload_and_announces_once() {
     assert_eq!(count(&c,"SELECT count(*) FROM health_transitions WHERE kind='restored' AND in_grace=0 AND message='continuing'").await,1);
 }
 #[tokio::test]
-async fn health_restart_retry_budget_and_bounded_grace_failures() {
+async fn health_restart_cancels_old_grace_and_expires_even_if_all_checks_fail() {
     let (_s, _db, c) = fixture().await;
     init(&c, 100).await;
     tick(&c, 1000).await;
@@ -384,16 +384,10 @@ async fn health_restart_retry_budget_and_bounded_grace_failures() {
     );
     tick(&c, 1910).await;
     let id = active(&c).await.unwrap().unwrap().id;
-    for attempt in 1..=3 {
-        let cmd = take(&c, id, 1910 + attempt * 10).await;
-        assert_eq!(cmd.epoch, epoch);
-        assert_eq!(i64::from(cmd.attempts), attempt);
-        publish(&c, &cmd, Err("check_failed"), 1911 + attempt * 10)
-            .await
-            .unwrap();
-    }
-    assert_eq!(lifecycle(&c).await.unwrap().grace_due_at, 2001);
-    assert_eq!(lifecycle(&c).await.unwrap().grace_phase, "pending");
+    let cmd = take(&c, id, 1910).await;
+    assert_eq!(cmd.epoch, epoch);
+    publish(&c, &cmd, Err("check_failed"), 1911).await.unwrap();
+    assert_eq!(lifecycle(&c).await.unwrap().grace_phase, "expired");
     assert!(matches!(
         read(&c, id).await.unwrap().status,
         CommandStatus::Failed
@@ -928,28 +922,39 @@ async fn communication_partial_attempts_preserve_failed_payload_and_retry_member
 }
 
 #[tokio::test]
-async fn communication_partial_grace_exhaustion_preserves_other_reasons_and_later_completion() {
-    let (_scratch, _db, c) = fixture_all().await;
+async fn communication_partial_grace_announces_and_restores_despite_failed_tv_probe() {
+    let (_scratch, db, c) = fixture_all().await;
+    let db = std::sync::Arc::new(db);
+    escalation_targets(&c).await;
     init(&c, 100).await;
     tick(&c, 1000).await;
     let id = active(&c).await.unwrap().unwrap().id;
-    for attempt in 1..=3 {
-        let cmd = take(&c, id, 1000 + attempt * 10).await;
-        assert!(cmd.is_grace);
-        publish_outcomes(&c, &cmd, mixed(&cmd, true), 1001 + attempt * 10)
-            .await
-            .unwrap();
-        assert_ne!(lifecycle(&c).await.unwrap().grace_phase, "expired");
-        assert_eq!(
-            count(
-                &c,
-                "SELECT count(*) FROM health_transitions WHERE in_grace=0"
-            )
-            .await,
-            0
-        );
-    }
-    assert_eq!(lifecycle(&c).await.unwrap().grace_due_at, 1091);
+    let cmd = take(&c, id, 1000).await;
+    assert!(cmd.is_grace);
+    let results = cmd
+        .members
+        .iter()
+        .map(|m| match m.identity.check_key.as_str() {
+            "completed_download_handling" if m.identity.scope == HealthScope::Tv => {
+                Err("check_failed")
+            }
+            "download_client_communication" => Ok(warning(m, "unreachable")),
+            _ => Ok(None),
+        })
+        .collect();
+    publish_outcomes(&c, &cmd, results, 1001).await.unwrap();
+    assert_eq!(lifecycle(&c).await.unwrap().grace_phase, "expired");
+    assert_eq!(
+        count(&c, "SELECT count(*) FROM health_checks WHERE scope='tv' AND check_key='completed_download_handling' AND last_error='check_failed'").await,
+        1
+    );
+    assert_eq!(
+        drain_deliveries(&db, &c).await,
+        expect(&[
+            ("all", "movies", "health_issue", 2),
+            ("all", "tv", "health_issue", 2),
+        ])
+    );
     assert_eq!(
         count(
             &c,
@@ -961,52 +966,15 @@ async fn communication_partial_grace_exhaustion_preserves_other_reasons_and_late
     tick(&c, 1032).await;
     let ordinary = take(&c, active(&c).await.unwrap().unwrap().id, 1032).await;
     assert!(!ordinary.is_grace);
-    publish(
-        &c,
-        &ordinary,
-        Ok(ordinary
-            .members
-            .iter()
-            .map(|m| {
-                if m.identity.check_key == "download_client_communication" {
-                    warning(m, "continuing")
-                } else {
-                    None
-                }
-            })
-            .collect()),
-        1033,
-    )
-    .await
-    .unwrap();
-    tick(&c, 1091).await;
-    let grace = take(&c, active(&c).await.unwrap().unwrap().id, 1091).await;
-    publish(
-        &c,
-        &grace,
-        Ok(grace
-            .members
-            .iter()
-            .map(|m| {
-                if m.identity.check_key == "download_client_communication" {
-                    warning(m, "continuing")
-                } else {
-                    None
-                }
-            })
-            .collect()),
-        1092,
-    )
-    .await
-    .unwrap();
-    assert_eq!(lifecycle(&c).await.unwrap().grace_phase, "expired");
+    publish(&c, &ordinary, Ok(vec![None; ordinary.members.len()]), 1033)
+        .await
+        .unwrap();
     assert_eq!(
-        count(
-            &c,
-            "SELECT count(*) FROM health_transitions WHERE in_grace=0 AND kind='issue'"
-        )
-        .await,
-        2
+        drain_deliveries(&db, &c).await,
+        expect(&[
+            ("all", "movies", "health_restored", 2),
+            ("all", "tv", "health_restored", 2),
+        ])
     );
 }
 
@@ -2615,7 +2583,7 @@ async fn communication_cooldown_defers_config_recheck_to_cooldown_boundary() {
 }
 
 #[tokio::test]
-async fn communication_cooldown_keeps_scheduled_marker_and_defers_grace() {
+async fn communication_cooldown_keeps_scheduled_marker_without_deferring_grace() {
     let (_scratch, _db, c) = fixture_all().await;
     init(&c, 100).await;
     // Grace batch: only the communication checks hit a 600s cooldown.
@@ -2646,18 +2614,9 @@ async fn communication_cooldown_keeps_scheduled_marker_and_defers_grace() {
         read(&c, grace.id).await.unwrap().status,
         CommandStatus::Failed
     ));
-    // Grace is re-armed at the cooldown boundary, not every 60s.
-    let life = lifecycle(&c).await.unwrap();
-    assert_eq!(life.grace_phase, "pending");
-    assert_eq!(life.grace_due_at, 1601);
+    assert_eq!(lifecycle(&c).await.unwrap().grace_phase, "expired");
     // Scheduled-only marker: a cooldown keeps it pending until the boundary.
     c.execute("UPDATE health_checks SET pending_reasons=2,due_at=1700 WHERE scope='tv' AND check_key='download_client_communication'",()).await.unwrap();
-    c.execute(
-        "UPDATE health_lifecycle SET grace_phase='expired',last_batch_completed_at=grace_due_at WHERE id=1",
-        (),
-    )
-    .await
-    .unwrap();
     tick(&c, 1700).await;
     let scheduled = take(&c, active(&c).await.unwrap().unwrap().id, 1700).await;
     assert!(!scheduled.is_grace);
