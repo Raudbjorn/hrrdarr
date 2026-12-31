@@ -106,6 +106,11 @@ async fn remote(
         return StatusCode::NOT_FOUND.into_response();
     }
     let mode = s.mode.load(Ordering::SeqCst);
+    if mode == 9 && series {
+        return axum::Json(json!({"tvdbId":101,"title":"DVD","seasons":[{"seasonNumber":1}],
+            "episodes":[{"tvdbId":501,"seasonNumber":1,"episodeNumber":1,"title":"Special","dvdSeason":0,"dvdEpisodeNumber":3}]
+        })).into_response();
+    }
     if mode == 8 && series {
         let episodes: Vec<_> = (1..=1600).map(|n| json!({"tvdbId":n,"seasonNumber":1,"episodeNumber":n,"title":"Episode","overview":"x".repeat(768)})).collect();
         let body = json!({"tvdbId":101,"title":"Long series","seasons":[{"seasonNumber":1}],"episodes":episodes});
@@ -307,6 +312,47 @@ async fn seed(base: &str, scratch: &Scratch) -> [Value; 2] {
     }
     targets.try_into().unwrap()
 }
+#[tokio::test]
+async fn targeted_dvd_refresh_moves_an_episode_to_specials() {
+    let scratch = Scratch::new();
+    let state = Arc::new(Remote::default());
+    let (endpoint, upstream) = serve(
+        axum::Router::new()
+            .fallback(remote)
+            .with_state(state.clone()),
+    )
+    .await;
+    let client = Arc::new(
+        MetadataClient::with_origins(&format!("{endpoint}/"), &format!("{endpoint}/")).unwrap(),
+    );
+    let db = Arc::new(Database::open_local(&scratch.0.join("db")).await.unwrap());
+    let (base, server, refresh) = app(db.clone(), client.clone()).await;
+    let targets = seed(&base, &scratch).await;
+    let c = db.connect().await.unwrap();
+    c.execute("UPDATE series SET episode_order='dvd' WHERE id=1", ())
+        .await
+        .unwrap();
+    state.mode.store(9, Ordering::SeqCst);
+    let driver = commands::start_driven_with_metadata(db.clone(), refresh, client)
+        .await
+        .unwrap();
+    defer_backup_and_health(&db).await;
+    let manual = enqueue(&base, &targets[0], "high").await;
+    assert!(driver.step().await.unwrap());
+    until(&base, &manual["id"], "succeeded").await;
+    let row = c.query("SELECT e.season,e.number,s.monitored FROM episodes e JOIN seasons s ON s.series_id=e.series_id AND s.number=e.season WHERE e.tvdb_id=501",()).await.unwrap().next().await.unwrap().unwrap();
+    assert_eq!(
+        (
+            row.get::<i64>(0).unwrap(),
+            row.get::<i64>(1).unwrap(),
+            row.get::<i64>(2).unwrap()
+        ),
+        (0, 3, 0)
+    );
+    stop(server).await;
+    stop(upstream).await;
+}
+
 #[tokio::test]
 async fn long_series_lookup_and_add_keep_all_episodes() {
     let scratch = Scratch::new();
@@ -1809,6 +1855,17 @@ async fn scheduled_refresh_coalesces_missed_runs_and_resumes_both_libraries() {
         .await
         .unwrap();
     defer_backup_and_health(&db).await;
+    // The scheduled pass joins a targeted command; neither may reject a vanished
+    // episode or leave its slot occupied when the surviving identity moves there.
+    db.connect()
+        .await
+        .unwrap()
+        .execute_batch(
+            "UPDATE episodes SET number=2 WHERE tvdb_id=501;
+         INSERT INTO episodes(series_id,tvdb_id,season,number,title) VALUES(1,502,1,1,'Gone');",
+        )
+        .await
+        .unwrap();
     let before = schedule(&base, "tv").await;
     let manual = enqueue(&base, &targets[0], "high").await;
     assert_eq!(schedule(&base, "tv").await, before);
@@ -1833,6 +1890,28 @@ async fn scheduled_refresh_coalesces_missed_runs_and_resumes_both_libraries() {
     assert!(active["run_id"].is_string());
     assert!(active["next_run_at"].is_null());
     assert_eq!(schedule(&base, "tv").await["refreshed"], 1);
+    let row = db
+        .connect()
+        .await
+        .unwrap()
+        .query(
+            "SELECT tvdb_id,number,count(*) FROM episodes WHERE series_id=1",
+            (),
+        )
+        .await
+        .unwrap()
+        .next()
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (
+            row.get::<i64>(0).unwrap(),
+            row.get::<i64>(1).unwrap(),
+            row.get::<i64>(2).unwrap()
+        ),
+        (501, 1, 1)
+    );
     drop(driver);
     stop(server).await;
     drop(db);
