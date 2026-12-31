@@ -77,7 +77,7 @@ async fn due(c: &libsql::Connection) {
 }
 
 #[tokio::test]
-async fn scheduled_scene_refresh_keeps_only_full_unique_tv_mappings_and_survives_restart() {
+async fn scheduled_scene_refresh_accepts_unique_tv_prefixes_and_survives_restart() {
     let scratch = Scratch::new();
     let path = scratch.0.join("db");
     let state = Arc::new(Remote::default());
@@ -175,7 +175,7 @@ async fn scheduled_scene_refresh_keeps_only_full_unique_tv_mappings_and_survives
         (3, "ambiguous"),
         (4, "ambiguous"),
         (5, "unresolved"),
-        (6, "unresolved"),
+        (6, "succeeded"),
         (7, "unresolved"),
         (8, "unresolved"),
         (9, "invalid_response"),
@@ -188,6 +188,9 @@ async fn scheduled_scene_refresh_keeps_only_full_unique_tv_mappings_and_survives
         assert!(driver.step().await.unwrap());
         let outcome = get(&base).await;
         assert_eq!(outcome["outcome"], expect, "mode {mode}");
+        if mode == 6 {
+            assert_eq!(outcome["mapped"], 1);
+        }
         if mode == 13 {
             assert!(
                 outcome["next_run_at"].as_i64().unwrap()
