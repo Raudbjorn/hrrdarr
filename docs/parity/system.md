@@ -45,6 +45,8 @@ These entries supplement the original TV and movie rows. A passing route test co
 
 | Rows | Domain | Branch implementation and focused checks | Remaining evidence or work |
 | --- | --- | --- | --- |
+| `scn.004` | TV | `frontend/tests/installed-automation-browser.mjs` and `--manual-tv` passed with the current Vite build, including best-match and interactive selection, restart, scoped file counts and exact bytes | System Chromium 159 and local peers only |
+| `scn.004` | Movie | The same two installed journeys passed with the selection modes reversed, including recovery after a lost acknowledgement and comparison with Radarr V3 file records | System Chromium 159 and local peers only |
 | `api.035` | TV | SkyHook v2 lookup with language fallback and season order previews in `src/metadata.rs` and `tests/v3_contract/library/lookup.rs` | Writes require official numbering. Live provider responses and alternate ordering on refresh remain unverified |
 | `fnd.015`, `per.001` | TV | Migration 0284, `src/library/removal.rs`, `tests/library_suite/owner_removal.rs` cover restart, multi-episode history, tracked scan conflicts and re-addition | Physical power loss and case-folding volumes |
 | `fnd.015`, `per.001` | Movie | The same removal suite checks movie file retirement, exclusions, untracked scans and stable history across re-addition | Production storage topologies |
