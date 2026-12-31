@@ -633,6 +633,23 @@ pub(super) async fn run(
     };
     publish(db, &command, result, tv_language.as_deref()).await
 }
+async fn enqueue_rescan(tx: &Connection, command: &MetadataCommand) {
+    let (media, id) = match command.target {
+        MetadataRefreshTarget::Tv { series_id } => (MediaDomain::Tv, series_id),
+        MetadataRefreshTarget::Movies { movie_id } => (MediaDomain::Movies, movie_id),
+    };
+    let input = rescan::RescanInput {
+        target_id: Some(id),
+        priority: CommandPriority::Normal,
+    };
+    if let Err(Error(_, code)) = rescan::enqueue(tx, media, input).await {
+        eprintln!(
+            "event=metadata_rescan_not_queued command_id={} error_code={code}",
+            command.id
+        );
+    }
+}
+
 async fn publish(
     db: &Database,
     command: &MetadataCommand,
@@ -662,6 +679,8 @@ async fn publish(
             Ok(details)=>{
                 let count=refresh::apply(&tx,&command.captured(),details).await.map_err(capture_error)?;
                 tx.execute("UPDATE metadata_refresh_commands SET status='succeeded',completed_at=?,records_updated=? WHERE id=?",params![now()?,i64::from(count),command.id.to_string()]).await?;
+                // Commit accepted work with the refresh, but never fail metadata on scan refusal.
+                enqueue_rescan(&tx, command).await;
             },
             Err(error)=>{
                 // Only an actual refresh HTTP404, after the running/identity fences above,
