@@ -991,6 +991,51 @@ async fn provider_protocols_against_fake_server() {
                     "emergency priority carries retry and expire"
                 );
                 assert_eq!(f["expire"], "3600");
+                assert!(!f.contains_key("ttl") && !f.contains_key("encrypted"));
+                assert_eq!(f["title"], "Test Notification");
+            }),
+        ),
+        (
+            "pushover",
+            json!({"ttl":300}),
+            json!({"user_key":"uk","api_token":"at","encryption_key":"ab".repeat(32)}),
+            Box::new(|c| {
+                use aws_lc_rs::cipher::{
+                    AES_256, DecryptionContext, PaddedBlockDecryptingKey, UnboundCipherKey,
+                };
+                use base64::{Engine, engine::general_purpose::STANDARD};
+                use ring::hmac;
+                use std::io::Read;
+
+                let f = c.form();
+                assert_eq!(f["ttl"], "300");
+                assert_eq!(f["encrypted"], "1");
+                let key = [0xab; 32];
+                let mac = hmac::Key::new(hmac::HMAC_SHA256, &key);
+                let cipher = PaddedBlockDecryptingKey::cbc_pkcs7(
+                    UnboundCipherKey::new(&AES_256, &key).unwrap(),
+                )
+                .unwrap();
+                let decrypt = |field: &str, expected: &str| {
+                    let mut bytes = STANDARD.decode(&f[field]).unwrap();
+                    let tag_start = bytes.len() - 32;
+                    let (payload, tag) = bytes.split_at_mut(tag_start);
+                    hmac::verify(&mac, payload, tag).unwrap();
+                    let (iv, ciphertext) = payload.split_at_mut(16);
+                    let iv: [u8; 16] = iv.try_into().unwrap();
+                    let context = DecryptionContext::Iv128(iv.into());
+                    let compressed = cipher.decrypt(ciphertext, context).unwrap();
+                    let mut text = String::new();
+                    flate2::read::GzDecoder::new(&*compressed)
+                        .read_to_string(&mut text)
+                        .unwrap();
+                    assert_eq!(text, expected);
+                    iv
+                };
+                assert_ne!(
+                    decrypt("title", "Test Notification"),
+                    decrypt("message", "This is a test message from hrrdarr.")
+                );
             }),
         ),
         (
@@ -1148,6 +1193,28 @@ async fn provider_protocols_against_fake_server() {
             .unwrap_or_else(|| panic!("{implementation}: nothing sent"));
         check(request);
     }
+    for draft in [
+        input(
+            "Bad key",
+            "pushover",
+            json!({}),
+            json!({"user_key":"uk","api_token":"at","encryption_key":"zz".repeat(32)}),
+            tv_only(json!({})),
+        ),
+        input(
+            "Bad color",
+            "pushsafer",
+            json!({"icon_color":"#abcdefg"}),
+            json!({"private_key":"psk"}),
+            json!({"movies":{}}),
+        ),
+    ] {
+        h.clear();
+        let (code, result) = h.call("POST", "/api/v1/notifications", draft).await;
+        assert_eq!(code, 400, "{result}");
+        assert!(!result.to_string().contains(&"zz".repeat(32)));
+        assert!(h.seen().is_empty());
+    }
     // Pushsafer is a movie-only implementation.
     h.clear();
     let draft = input(
@@ -1163,9 +1230,30 @@ async fn provider_protocols_against_fake_server() {
     assert_eq!(result["results"][0]["status"], "delivered", "{result}");
     let f = h.seen()[0].form();
     assert_eq!(
-        (f["k"].as_str(), f["p"].as_str(), f["s"].as_str()),
+        (f["k"].as_str(), f["pr"].as_str(), f["s"].as_str()),
         ("psk", "1", "3")
     );
+    for field in ["p", "re", "ex", "i", "c"] {
+        assert!(!f.contains_key(field));
+    }
+    h.clear();
+    let draft = input(
+        "Emergency",
+        "pushsafer",
+        json!({"priority":"2","retry":90,"expire":600,"icon":42,"icon_color":"#aBc123"}),
+        json!({"private_key":"psk"}),
+        json!({"movies":{}}),
+    );
+    let (_, result) = h
+        .call("POST", "/api/v1/notifications/test", json!({"draft":draft}))
+        .await;
+    assert_eq!(result["results"][0]["status"], "delivered", "{result}");
+    let f = h.seen()[0].form();
+    assert_eq!(f["pr"], "2");
+    assert_eq!(f["re"], "90");
+    assert_eq!(f["ex"], "600");
+    assert_eq!(f["i"], "42");
+    assert_eq!(f["c"], "#aBc123");
     // A movie draft renders the Radarr application contract.
     h.clear();
     let draft = input(

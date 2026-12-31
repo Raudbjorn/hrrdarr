@@ -165,15 +165,52 @@ fn gotify(c: &Config, m: &Message) -> Result<Vec<Outgoing>, &'static str> {
     ])
 }
 
+// Pushover E2EE: base64(IV || AES-CBC(gzip(text)) || HMAC-SHA256(IV || ciphertext)).
+fn pushover_encrypt(text: &str, key: &[u8; 32]) -> Result<String, &'static str> {
+    use aws_lc_rs::cipher::{AES_256, PaddedBlockEncryptingKey, UnboundCipherKey};
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use ring::hmac;
+    use std::io::Write;
+
+    const ERROR: &str = "encryption_failed";
+    let mut gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    gzip.write_all(text.as_bytes()).map_err(|_| ERROR)?;
+    let mut ciphertext = gzip.finish().map_err(|_| ERROR)?;
+    let cipher = UnboundCipherKey::new(&AES_256, key)
+        .and_then(PaddedBlockEncryptingKey::cbc_pkcs7)
+        .map_err(|_| ERROR)?;
+    let context = cipher.encrypt(&mut ciphertext).map_err(|_| ERROR)?;
+    let iv: &[u8] = (&context).try_into().map_err(|_| ERROR)?;
+    let mut payload = Vec::with_capacity(iv.len() + ciphertext.len() + 32);
+    payload.extend_from_slice(iv);
+    payload.extend_from_slice(&ciphertext);
+    let tag = hmac::sign(&hmac::Key::new(hmac::HMAC_SHA256, key), &payload);
+    payload.extend_from_slice(tag.as_ref());
+    Ok(STANDARD.encode(payload))
+}
+
 fn pushover(c: &Config, m: &Message) -> Result<Vec<Outgoing>, &'static str> {
     let priority: i64 = c.text("priority").parse().unwrap_or(0);
     let mut form = vec![
         ("token".to_owned(), c.text("api_token").to_owned()),
         ("user".to_owned(), c.text("user_key").to_owned()),
-        ("title".to_owned(), clip(&m.title, 250)),
-        ("message".to_owned(), clip(&m.text, 1000)),
         ("priority".to_owned(), priority.to_string()),
     ];
+    let title = clip(&m.title, 250);
+    let message = clip(&m.text, 1000);
+    if let Some(raw) = c.opt("encryption_key") {
+        let mut key = [0; 32];
+        hex::decode_to_slice(raw, &mut key).map_err(|_| "invalid_encryption_key")?;
+        form.push(("title".into(), pushover_encrypt(&title, &key)?));
+        form.push(("message".into(), pushover_encrypt(&message, &key)?));
+        form.push(("encrypted".into(), "1".into()));
+    } else {
+        form.push(("title".into(), title));
+        form.push(("message".into(), message));
+    }
+    if let Some(ttl) = c.int("ttl").filter(|ttl| *ttl > 0) {
+        form.push(("ttl".into(), ttl.to_string()));
+    }
     let devices = c.list("devices");
     if !devices.is_empty() {
         form.push(("device".into(), devices.join(",")));
@@ -229,8 +266,18 @@ fn pushsafer(c: &Config, m: &Message) -> Result<Vec<Outgoing>, &'static str> {
         ("d".to_owned(), c.opt("device").unwrap_or("a").to_owned()),
         ("t".to_owned(), clip(&m.title, 250)),
         ("m".to_owned(), clip(&m.text, 1000)),
-        ("p".to_owned(), c.text("priority").to_owned()),
+        ("pr".to_owned(), c.text("priority").to_owned()),
     ];
+    if c.text("priority") == "2" {
+        form.push(("re".into(), c.int("retry").unwrap_or(60).to_string()));
+        form.push(("ex".into(), c.int("expire").unwrap_or(3600).to_string()));
+    }
+    if let Some(icon) = c.int("icon") {
+        form.push(("i".into(), icon.to_string()));
+    }
+    if let Some(color) = c.opt("icon_color") {
+        form.push(("c".into(), color.to_owned()));
+    }
     if let Some(sound) = c.int("sound") {
         form.push(("s".into(), sound.to_string()));
     }
@@ -469,6 +516,12 @@ pub fn implementations() -> Vec<Implementation> {
                     Field::secret("user_key", "User key").required(),
                     Field::secret("api_token", "API token").required(),
                     Field::text("devices", "Devices").help("Comma separated; empty means all."),
+                    Field::number("ttl", "Time to live (seconds)", 0, i64::from(i32::MAX))
+                        .default_int(0)
+                        .help("Use 0 to keep messages until dismissed."),
+                    Field::secret("encryption_key", "Encryption key")
+                        .max_length(64)
+                        .help("Enter the 64 hexadecimal characters from Pushover to encrypt the title and message."),
                     Field::select("priority", "Priority", "0", &priority_options()),
                     Field::number("retry", "Retry seconds (emergency)", 30, 86_400).default_int(60),
                     Field::number("expire", "Expire seconds (emergency)", 30, 10_800)
@@ -509,6 +562,11 @@ pub fn implementations() -> Vec<Implementation> {
                     Field::select("priority", "Priority", "0", &priority_options()),
                     Field::number("sound", "Sound", 0, 62),
                     Field::number("vibration", "Vibration", 0, 3),
+                    Field::number("retry", "Retry seconds (emergency)", 60, 10_800).default_int(60),
+                    Field::number("expire", "Expire seconds (emergency)", 60, 10_800)
+                        .default_int(3600),
+                    Field::number("icon", "Icon number", 1, 181),
+                    Field::text("icon_color", "Icon color").help("Hex color: #RGB or #RRGGBB."),
                 ]
             },
             build: Build::CheckedHttp(pushsafer, pushsafer_receipt),
