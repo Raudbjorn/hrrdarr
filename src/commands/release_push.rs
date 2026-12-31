@@ -50,9 +50,40 @@ fn text_ok(value: &str, limit: usize) -> bool {
         && !value.chars().any(char::is_control)
 }
 
+// The download client may contact tracker URLs. Only the configured origin is trusted.
+fn wire_magnet(url: &url::Url, endpoint: &str) -> Result<String> {
+    let origin = url::Url::parse(endpoint).map_err(|_| bad())?.origin();
+    let mut magnet = url::Url::parse("magnet:").map_err(|_| bad())?;
+    for (key, value) in url.query_pairs() {
+        if key == "xt"
+            || (key == "tr"
+                && url::Url::parse(&value).is_ok_and(|tracker| {
+                    matches!(tracker.scheme(), "https" | "http")
+                        && tracker.origin() == origin
+                        && tracker.username().is_empty()
+                        && tracker.password().is_none()
+                        && tracker.fragment().is_none()
+                }))
+        {
+            magnet.query_pairs_mut().append_pair(&key, &value);
+        }
+    }
+    Ok(magnet.into())
+}
+
+#[test]
+fn wire_magnets_keep_topics_and_only_configured_trackers() {
+    let input = url::Url::parse("magnet:?dn=A+B&xt=urn:btih:00&tr=https://a/announce&tr=http://a/announce&tr=https://b&tr=https://user@a&ws=https://a").unwrap();
+    assert_eq!(
+        wire_magnet(&input, "https://a/api").unwrap(),
+        "magnet:?xt=urn%3Abtih%3A00&tr=https%3A%2F%2Fa%2Fannounce"
+    );
+}
+
 impl PushRelease {
     fn into_release(
-        self,
+        mut self,
+        from_wire: bool,
         media: MediaDomain,
         protocol: Protocol,
         endpoint: &str,
@@ -83,8 +114,9 @@ impl PushRelease {
         let url = url::Url::parse(&self.download_url).map_err(|_| bad())?;
         let torrent = protocol == Protocol::Torrent;
         let magnet_url = if torrent && url.scheme() == "magnet" {
-            // Do not forward caller-supplied auxiliary tracker or web-seed URLs.
-            if url.query_pairs().any(|(k, _)| k != "xt") {
+            if from_wire {
+                self.download_url = wire_magnet(&url, endpoint)?;
+            } else if url.query_pairs().any(|(k, _)| k != "xt") {
                 return Err(bad());
             }
             qbittorrent::magnet_hashes(&self.download_url).map_err(|_| bad())?;
@@ -241,8 +273,12 @@ pub(crate) async fn submit(
     let fingerprint = digest(release.guid.as_bytes());
     release.title = crate::text::show_direction_controls(&release.title).into_owned();
     let title = release.title.clone();
-    let mut release =
-        release.into_release(source.media_type, protocol, &config.get::<String>(0)?)?;
+    let mut release = release.into_release(
+        from_wire,
+        source.media_type,
+        protocol,
+        &config.get::<String>(0)?,
+    )?;
     let languages: Vec<u32> = serde_json::from_str(&config.get::<String>(1)?).map_err(|_| bad())?;
     // A live libsql row pins the read snapshot. A concurrent push can commit
     // during evaluation, so release it before acquiring the writer for replay.

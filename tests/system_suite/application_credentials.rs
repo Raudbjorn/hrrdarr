@@ -1054,6 +1054,11 @@ async fn signalr_hubs_follow_commits_and_revoke_scoped_access() {
         );
         let version = socket.next().await.unwrap().unwrap().into_text().unwrap();
         assert!(version.contains("\"name\":\"version\""));
+        // SignalR clients may coalesce heartbeats and vary JSON whitespace.
+        socket
+            .send(Message::Text("{ \"type\": 6 }\x1e{\"type\":6}\x1e".into()))
+            .await
+            .unwrap();
         let c = server.db.connect().await.unwrap();
         c.execute_batch("BEGIN;INSERT INTO series(id,title,path) VALUES(90,'Rollback','/tv/Rollback');ROLLBACK;").await.unwrap();
         let id = if app == "sonarr" { 1 } else { 2 };

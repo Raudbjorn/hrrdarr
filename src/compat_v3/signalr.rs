@@ -106,7 +106,14 @@ async fn serve(app: &Application, key: KeyRevision, socket: &mut WebSocket) -> H
     loop {
         tokio::select! {
             message=socket.recv()=>match message {
-                Some(Ok(Message::Text(value))) if value.trim_end_matches('\x1e')=="{\"type\":6}"=>last_client=Instant::now(),
+                Some(Ok(Message::Text(value))) => {
+                    for frame in value.strip_suffix('\x1e').ok_or("missing frame separator")?.split('\x1e') {
+                        if serde_json::from_str::<Value>(frame)?["type"] != 6 {
+                            return Ok(());
+                        }
+                    }
+                    last_client = Instant::now();
+                }
                 Some(Ok(Message::Ping(_) | Message::Pong(_)))=>last_client=Instant::now(),
                 _=>return Ok(())
             },

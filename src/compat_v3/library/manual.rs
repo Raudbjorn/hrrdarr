@@ -84,7 +84,7 @@ async fn download_files(
     if id.is_empty() || id.len() > 512 || !app.db.permits_local_imports() {
         return Err(invalid());
     }
-    let hash = if id.len() == 40 && id.bytes().all(|b| b.is_ascii_hexdigit()) {
+    let hash = if matches!(id.len(), 40 | 64) && id.bytes().all(|b| b.is_ascii_hexdigit()) {
         id.to_ascii_lowercase()
     } else {
         id.to_owned()
@@ -94,8 +94,10 @@ async fn download_files(
         let mut rows = c.query("SELECT r.client_id,r.tracking_revision,r.movie_id,
           (SELECT min(episode_id) FROM rss_candidate_episodes WHERE candidate_id=r.id),r.observed_hash
           FROM tracked_downloads r JOIN providers p ON p.id=r.client_id AND p.enabled=1 AND p.revision=r.tracking_revision
-          JOIN rss_hash_claims h ON h.candidate_id=r.id AND h.client_id=r.client_id
-          WHERE r.media_type=?1 AND r.status='observed' AND r.observed_hash IN (?2,?3) LIMIT 2",
+          JOIN provider_scopes s ON s.provider_id=p.id AND s.media_type=r.media_type
+          WHERE r.media_type=?1 AND r.status='observed' AND r.observed_hash IN (?2,?3)
+          AND EXISTS(SELECT 1 FROM rss_hash_claims h WHERE h.candidate_id=r.id AND h.client_id=r.client_id)
+          LIMIT 2",
           libsql::params![app.media(),id,hash]).await?;
         let Some(row) = rows.next().await? else {
             return Ok(BTreeMap::new());
