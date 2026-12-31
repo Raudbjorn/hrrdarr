@@ -172,7 +172,7 @@ async fn dispatch(
     }
 
     let mut reset_titles = false;
-    let mut series_id = None;
+    let mut series_ids = Vec::new();
     let mut requested_version = None;
     match action {
         ExtraAction::ResetQualityDefinitions => {
@@ -183,10 +183,14 @@ async fn dispatch(
             }
         }
         ExtraAction::DeleteSeriesFiles => {
-            let raw = fields
-                .remove("seriesId")
-                .ok_or_else(|| refuse("seriesId", "Name the series whose files to delete"))?;
-            series_id = Some(id_field(raw)?);
+            series_ids =
+                if let Some(raw) = fields.remove("seriesId") {
+                    vec![id_field(raw)?]
+                } else {
+                    id_list(fields.remove("seriesIds").ok_or_else(|| {
+                        refuse("seriesIds", "Name the series whose files to delete")
+                    })?)?
+                };
         }
         ExtraAction::ApplicationUpdate => {
             if let Some(value) = fields.remove("version")
@@ -239,7 +243,24 @@ async fn dispatch(
             admit_quality_reset(&tx, app.media(), reset_titles, now).await?
         }
         ExtraAction::DeleteSeriesFiles => {
-            admit_series_file_delete(&tx, series_id.ok_or_else(invalid)?, now).await?
+            let input = series_file_delete::BatchInput {
+                series_ids,
+                priority: Some(CommandPriority::Normal),
+            };
+            let members = series_file_delete::admit_batch(&tx, input, now)
+                .await
+                .map_err(failure)?
+                .into_iter()
+                .map(|(command, owned)| ExtraMember {
+                    family: "series_file_delete",
+                    id: command.id,
+                    owned,
+                })
+                .collect();
+            ExtraAdmission {
+                members,
+                message: None,
+            }
         }
         ExtraAction::DeleteLogFiles => {
             let cleared = tx
@@ -495,52 +516,6 @@ async fn admit_quality_reset(
             family: "quality_reset",
             id,
             owned: true,
-        }],
-        message: None,
-    })
-}
-
-async fn admit_series_file_delete(
-    tx: &Connection,
-    series_id: i64,
-    now: i64,
-) -> Result<ExtraAdmission> {
-    let newest: i64 = tx
-        .query(
-            "SELECT coalesce(max(rowid),0) FROM series_file_delete_commands",
-            (),
-        )
-        .await?
-        .next()
-        .await?
-        .ok_or_else(unavailable)?
-        .get(0)?;
-    let cmd = series_file_delete::admit(
-        tx,
-        series_file_delete::CommandInput {
-            series_id,
-            priority: Some(CommandPriority::Normal),
-        },
-        now,
-    )
-    .await
-    .map_err(failure)?;
-    let owned = tx
-        .query(
-            "SELECT rowid>? FROM series_file_delete_commands WHERE id=?",
-            params![newest, cmd.id.to_string()],
-        )
-        .await?
-        .next()
-        .await?
-        .ok_or_else(unavailable)?
-        .get::<i64>(0)?
-        == 1;
-    Ok(ExtraAdmission {
-        members: vec![ExtraMember {
-            family: "series_file_delete",
-            id: cmd.id,
-            owned,
         }],
         message: None,
     })

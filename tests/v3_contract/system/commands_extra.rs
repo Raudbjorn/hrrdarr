@@ -256,6 +256,30 @@ async fn expanded_v3_commands_dispatch_track_and_cancel_across_domains() -> Resu
         200
     );
 
+    for selector in [
+        json!({"name":"DeleteSeriesFiles","seriesIds":[]}),
+        json!({"name":"DeleteSeriesFiles","seriesIds":[7,7]}),
+        json!({"name":"DeleteSeriesFiles","seriesIds":[7],"seriesId":8}),
+    ] {
+        post_cmd(&http[0], &sonarr, selector, None, 400).await;
+    }
+    post_cmd(
+        &http[0],
+        &sonarr,
+        json!({"name":"DeleteSeriesFiles","seriesIds":[7,999]}),
+        None,
+        404,
+    )
+    .await;
+    assert_eq!(
+        c.query("SELECT count(*) FROM series_file_delete_commands", ())
+            .await?
+            .next()
+            .await?
+            .unwrap()
+            .get::<i64>(0)?,
+        0
+    );
     let del_files = post_cmd(
         &http[0],
         &sonarr,
@@ -289,6 +313,36 @@ async fn expanded_v3_commands_dispatch_track_and_cancel_across_domains() -> Resu
     assert_eq!(
         response(&http[0], &format!("{sonarr}/{}", del_files["id"]), 200).await["status"],
         "cancelled"
+    );
+
+    let batch = post_cmd(
+        &http[0],
+        &sonarr,
+        json!({"name":"DeleteSeriesFiles","seriesIds":[7,8]}),
+        None,
+        201,
+    )
+    .await;
+    assert_eq!(batch["body"]["seriesIds"], json!([7, 8]));
+    assert_eq!(
+        http[0]
+            .delete(format!("{sonarr}/{}", batch["id"]))
+            .send()
+            .await?
+            .status(),
+        200
+    );
+    assert_eq!(
+        c.query(
+            "SELECT count(DISTINCT series_id) FROM series_file_delete_commands WHERE status='cancelled' AND series_id IN (7,8)",
+            (),
+        )
+        .await?
+        .next()
+        .await?
+        .unwrap()
+        .get::<i64>(0)?,
+        2
     );
 
     // 5. Operator-gated commands: DeleteLogFiles, DeleteUpdateLogFiles, ApplicationUpdate.

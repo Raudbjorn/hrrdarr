@@ -1097,6 +1097,41 @@ async fn delete_series_files_command_honors_policy_preserves_series_and_recovers
     assert_eq!(st, 404, "{missing}");
     assert_eq!(missing["error"]["code"], "series_not_found");
 
+    let route = "/api/v1/tv/series-file-delete-commands";
+    for input in [
+        json!({"series_ids":[]}),
+        json!({"series_ids":[1,1]}),
+        json!({"series_ids":[1],"series_id":1}),
+    ] {
+        assert_eq!(
+            app.call(reqwest::Method::POST, route, Some(input)).await.0,
+            400
+        );
+    }
+    let c = db.connect().await.unwrap();
+    assert_eq!(
+        app.call(
+            reqwest::Method::POST,
+            route,
+            Some(json!({"series_ids":[1,999]}))
+        )
+        .await
+        .0,
+        404
+    );
+    assert_eq!(
+        app.scalar("SELECT count(*) FROM series_file_delete_commands")
+            .await,
+        0
+    );
+    c.execute(
+        "INSERT INTO series(id,title,path) VALUES(2,'Empty',?)",
+        [scratch.0.join("Empty").to_string_lossy().into_owned()],
+    )
+    .await
+    .unwrap();
+    drop(c);
+
     // 1) Recycle-bin mode: deletes both episode files (including multi-episode file 1),
     // retains series/season/episodes, preserves colliding movie file 1 untouched.
     assert_eq!(app.settings("tv", Some(&bin), 7).await.0, 200);
@@ -1104,11 +1139,16 @@ async fn delete_series_files_command_honors_policy_preserves_series_and_recovers
         .call(
             reqwest::Method::POST,
             "/api/v1/tv/series-file-delete-commands",
-            Some(json!({"series_id": 1, "priority": "high"})),
+            Some(json!({"series_ids": [1,2], "priority": "high"})),
         )
         .await;
     assert_eq!(st, 202, "{created}");
-    let cmd_id = created["id"].as_str().unwrap().to_owned();
+    assert_eq!(created[0]["series_id"], 1);
+    assert_eq!(created[1]["series_id"], 2);
+    let empty = wait_cmd(&app, created[1]["id"].as_str().unwrap()).await;
+    assert_eq!(empty["status"], "succeeded");
+    assert_eq!(empty["files_deleted"], 0);
+    let cmd_id = created[0]["id"].as_str().unwrap().to_owned();
     let settled = wait_cmd(&app, &cmd_id).await;
     assert_eq!(settled["status"], "succeeded", "{settled}");
     assert_eq!(settled["files_deleted"], 2);
