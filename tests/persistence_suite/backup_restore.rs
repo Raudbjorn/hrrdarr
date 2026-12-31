@@ -1998,6 +1998,10 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
         let previous_readiness;
         let previous_rqbit;
         let undo = match name.as_str() {
+            // 0276 only appends this preference; restore the exact 0275 table.
+            "unmonitor_deleted_files" => {
+                "ALTER TABLE import_policies DROP COLUMN unmonitor_deleted_files;"
+            }
             "imported_hash_handover" => {
                 "DROP TRIGGER rss_hash_retained; DROP VIEW rss_imports_without_files;"
             }

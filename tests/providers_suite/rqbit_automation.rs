@@ -225,7 +225,11 @@ async fn lost_forget_ack_reopens_unknown_with_one_import_and_no_second_effect() 
         .find(|i| i["download"]["hash"] == OTHER)
         .unwrap();
     assert!(foreign["receipt_id"].is_null());
-    assert_eq!(foreign["client_actions"], json!([]));
+    // #777 permits removal of a listed external job, but no ownership-dependent actions.
+    assert_eq!(
+        foreign["client_actions"],
+        json!(["remove_keep", "remove_delete"])
+    );
     let operation = tokio::time::timeout(Duration::from_secs(30), async {
         loop {
             if !app.worker.step().await.unwrap() {

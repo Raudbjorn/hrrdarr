@@ -678,6 +678,11 @@ async fn real_add_rss_owned_completed_downloads_import_both_domains_once() {
         sources,
     } = mixed_client(false).await;
     let c = db.connect().await.unwrap();
+    // 0272 schedules both domains after a grab. Only the explicit refresh below
+    // should start the three preflight attempts counted for each receipt.
+    c.execute("UPDATE download_refresh_schedules SET enabled=0", ())
+        .await
+        .unwrap();
     let mut receipts = Vec::new();
     let runtime = commands::start_with_metadata(db.clone(), client, metadata)
         .await
@@ -2370,9 +2375,10 @@ async fn completed_download_waits_for_the_import_policy() {
                 libsql::params![minimum, skip, folders, media]).await.unwrap();
         };
         let folder = if movie { "source-mov" } else { "source-t" };
-        // No disk keeps 2 PiB free.
-        set(i64::from(i32::MAX), false, "_UNPACK_").await;
+        // #801 checks space before a grab too. Impose the impossible 2 PiB reserve
+        // after acceptance so this test exercises the independent import check.
         let receipt = naming_grab_and_complete(&ctx).await;
+        set(i64::from(i32::MAX), false, "_UNPACK_").await;
         let path = format!("/api/v1/download-processing/{}", receipt.as_str().unwrap());
         for (reason, next) in [
             ("minimum_free_space", (i64::from(i32::MAX), true, folder)),

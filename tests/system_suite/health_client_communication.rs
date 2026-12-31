@@ -97,7 +97,8 @@ async fn peer(State(p): State<Peer>, OriginalUri(uri): OriginalUri) -> Response 
                     let item = json!({"hash":"1111111111111111111111111111111111111111","infohash_v1":"1111111111111111111111111111111111111111","infohash_v2":"","category":domain,"name":"private-item-sentinel","state":"downloading","progress":0.5,"size":100,"amount_left":50,"dlspeed":2,"upspeed":1,"eta":25,"ratio":0.2,"seeding_time":0,"save_path":"/private","content_path":"/private/item","priority":5,"force_start":false,"file_priority":1,"ratio_limit":-2.0,"seeding_time_limit":-2,"inactive_seeding_time_limit":-1,"seq_dl":false,"f_l_piece_prio":false,"auto_tmm":false,"tags":""});
                     if mode == 7 { axum::Json(json!([item])).into_response() } else {
                         let offset = url::form_urlencoded::parse(uri.query().unwrap_or("").as_bytes()).find(|(key,_)|key=="offset").map(|(_,value)|value.parse::<usize>().unwrap()).unwrap_or(0);
-                        let items:Vec<_>=(offset..(offset+500).min(1001)).map(|n| { let mut row=item.clone(); let hash=format!("{:040x}",n+1);row["hash"]=json!(hash);row["infohash_v1"]=row["hash"].clone();row }).collect();
+                        // #811 raised the category ceiling to 10,000. Exercise the first excess item.
+                        let items:Vec<_>=(offset..(offset+500).min(10_001)).map(|n| { let mut row=item.clone(); let hash=format!("{:040x}",n+1);row["hash"]=json!(hash);row["infohash_v1"]=row["hash"].clone();row }).collect();
                         axum::Json(json!(items)).into_response()
                     }
                 }
