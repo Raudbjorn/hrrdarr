@@ -2630,11 +2630,12 @@ async fn capacity_driver(db: &Arc<Database>, client: providers::RefreshClient) -
     let worker = commands::start_driven(db.clone(), client).await.unwrap();
     // Keep the independent active-command pool and worker turns free of background
     // schedules while seeding 1,024 searches and driving grabs step by step.
+    // Observed grabs advance enabled schedules to five seconds even for seeded history.
     db.connect()
         .await
         .unwrap()
         .execute_batch(
-            "UPDATE download_refresh_schedules SET next_run_at=unixepoch()+3600;
+            "UPDATE download_refresh_schedules SET enabled=0;
          UPDATE backup_settings SET next_backup_at=unixepoch()+86400;
          UPDATE health_lifecycle SET grace_due_at=unixepoch()+86400,next_scheduled_at=unixepoch()+86400;
          UPDATE health_checks SET due_at=unixepoch()+3600 WHERE due_at IS NOT NULL;",

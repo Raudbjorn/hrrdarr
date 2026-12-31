@@ -640,7 +640,7 @@ async fn bulk_refresh_settles_through_the_native_worker_on_both_mounts() -> Resu
     )
     .await
     .unwrap();
-    // Keep unrelated startup work out of the four explicitly driven worker turns.
+    // Keep unrelated periodic work out of the driven worker turns.
     c.execute_batch("UPDATE backup_settings SET next_backup_at=unixepoch()+86400;
         UPDATE health_lifecycle SET grace_due_at=unixepoch()+86400,next_scheduled_at=unixepoch()+86400;
         UPDATE health_checks SET due_at=unixepoch()+86400 WHERE due_at IS NOT NULL;").await?;
@@ -648,10 +648,21 @@ async fn bulk_refresh_settles_through_the_native_worker_on_both_mounts() -> Resu
         let client = &http[index];
         let queued = submit_refresh(client, &origin, app, &json!({"name":name,key:[1,2]})).await?;
         let detail = format!("{origin}/{app}/api/v3/command/{}", queued["id"]);
-        assert!(worker.step().await.unwrap());
-        assert_eq!(response(client, &detail, 200).await["status"], "started");
-        assert!(worker.step().await.unwrap());
-        let done = response(client, &detail, 200).await;
+        // Each refresh queues a normal-priority rescan. Both mounts share the
+        // worker, so those scans may run before either member of this batch.
+        let mut started = false;
+        let mut done = response(client, &detail, 200).await;
+        assert_eq!(done["status"], "queued");
+        for _ in 0..6 {
+            assert!(worker.step().await.unwrap());
+            done = response(client, &detail, 200).await;
+            match done["status"].as_str() {
+                Some("queued") if !started => continue,
+                Some("started") => started = true,
+                _ => break,
+            }
+        }
+        assert!(started, "{done}");
         assert_eq!(done["result"], "successful", "{done}");
         assert_eq!(done["body"], queued["body"]);
         assert!(done["started"].is_string() && done["ended"].is_string());
