@@ -1060,13 +1060,9 @@ CREATE TABLE import_lists (
  -- Off: the list is fetched and its membership recorded, but nothing is added to the library.
  enable_automatic_add INTEGER NOT NULL DEFAULT 1 CHECK(typeof(enable_automatic_add)='integer' AND enable_automatic_add IN (0,1)),
  search_on_add INTEGER NOT NULL DEFAULT 0 CHECK(typeof(search_on_add)='integer' AND search_on_add IN (0,1)),
-<<<<<<< HEAD
  -- TV: initial episode monitoring. Movies: monitor the movie, its collection too, or neither.
  monitor TEXT NOT NULL DEFAULT 'all' CHECK(monitor IN ('all','none') OR (media_type='tv' AND monitor IN ('first_season','last_season','future','recent','missing','existing','pilot','monitor_specials','unmonitor_specials')) OR (media_type='movies' AND monitor='movie_and_collection')),
  -- Defaults applied to items this list adds. NULL profile or root disables adding until configured.
-=======
- -- TV: which seasons start monitored. Movies: only all (monitored) or none.
->>>>>>> origin/issue-652-manual-import
  quality_profile_id INTEGER CHECK(quality_profile_id IS NULL OR typeof(quality_profile_id)='integer'),
  root_folder_id INTEGER CHECK(root_folder_id IS NULL OR typeof(root_folder_id)='integer'),
  minimum_availability TEXT CHECK((media_type='movies' AND coalesce(minimum_availability,'') IN ('tba','announced','in_cinemas','released')) OR (media_type='tv' AND minimum_availability IS NULL)),
