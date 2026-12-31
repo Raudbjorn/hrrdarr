@@ -20,8 +20,8 @@ pub use matching::Score;
 pub(crate) use matching::*;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
-pub const MAX_FORMATS: usize = 128;
-const MAX_CATALOG_BYTES: usize = 262144;
+pub const MAX_FORMATS: usize = 1024;
+const MAX_CATALOG_BYTES: usize = 16_777_216;
 #[derive(Clone, Debug, Deserialize, Serialize, ts_rs::TS)]
 #[serde(deny_unknown_fields)]
 #[ts(rename = "CustomFormatInput")]
@@ -131,7 +131,7 @@ pub fn router(db: Arc<Database>) -> Router {
                     get(read).put(replace).delete(delete),
                 )
                 .layer(Extension(media.to_owned()))
-                .layer(DefaultBodyLimit::max(73728))
+                .layer(DefaultBodyLimit::max(2_097_152))
                 .with_state(db.clone()),
         );
     }
@@ -274,7 +274,7 @@ pub(crate) async fn persist_validated(
         .any(|f| Some(f.id) != id && f.definition.name == input.name)
     {
         return Err(Error(
-            StatusCode::CONFLICT,
+            StatusCode::BAD_REQUEST,
             "custom_format_name_conflict",
             "Name already exists",
         ));
@@ -660,7 +660,7 @@ pub(crate) async fn schema(
                 });
         }
     }
-    Ok(Json(Schema{version:1,media_type:domain,conditions,presets,choices,max_formats:MAX_FORMATS,max_specifications:64,regex:"fancy-regex 0.19.2; case insensitive; bounded AST/backtracking; unsupported syntax rejected".into()}))
+    Ok(Json(Schema{version:1,media_type:domain,conditions,presets,choices,max_formats:MAX_FORMATS,max_specifications:crate::db::custom_formats::MAX_SPECIFICATIONS,regex:"fancy-regex 0.19.2; case insensitive; bounded AST/backtracking; unsupported syntax rejected".into()}))
 }
 
 pub(crate) fn condition_kind(condition: &crate::db::custom_formats::Condition) -> &'static str {

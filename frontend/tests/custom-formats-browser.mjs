@@ -111,9 +111,9 @@ try {
   await panel.getByRole('button',{name:'Apply JSON to new draft',exact:true}).click();
   await panel.getByText('Invalid JSON.',{exact:true}).waitFor();
   // Valid JSON over the limit is too large, not malformed: the field must not cut it.
-  await panel.getByLabel('Custom format JSON',{exact:true}).fill(JSON.stringify({...exported,padding:'x'.repeat(80*1024)}));
+  await panel.getByLabel('Custom format JSON',{exact:true}).fill(JSON.stringify({...exported,padding:'x'.repeat(2*1024*1024)}));
   await panel.getByRole('button',{name:'Apply JSON to new draft',exact:true}).click();
-  await panel.getByText('JSON exceeds 72 KiB.',{exact:true}).waitFor();
+  await panel.getByText('JSON exceeds 2 MiB.',{exact:true}).waitFor();
   await panel.getByLabel('Custom format JSON',{exact:true}).fill(JSON.stringify(exported));
   await panel.getByRole('button',{name:'Apply JSON to new draft',exact:true}).click();
   assert.equal((await (await page.request.get(`${origin}/api/v1/movies/custom-formats`)).json()).length,1);

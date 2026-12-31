@@ -59,7 +59,7 @@ const interchangeCases=[
 ];
 function interchangeSchema(media) {
  const cases=interchangeCases.filter(([,c])=>media==='tv' ? !['edition','quality_modifier','year'].includes(c.kind) : c.kind!=='release_type');
- return {max_specifications:64,media_type:media,conditions:cases.map(([,c])=>c),choices:Object.fromEntries(cases.filter(([,c])=>'value' in c).map(([,c])=>[c.kind,(c.kind==='indexer_flag'?[1,8]:[0,1,1080]).map(value=>({value,label:String(value)}))]))};
+ return {max_specifications:512,media_type:media,conditions:cases.map(([,c])=>c),choices:Object.fromEntries(cases.filter(([,c])=>'value' in c).map(([,c])=>[c.kind,(c.kind==='indexer_flag'?[1,8]:[0,1,1080]).map(value=>({value,label:String(value)}))]))};
 }
 test('community format roundtrips every supported implementation across explicit domains',()=>{
  for(const media of ['tv','movies']) {
@@ -100,10 +100,10 @@ test('community defaults come from source zero/false fields, never native exampl
 test('community import rejects unknown semantics atomically, invalid values and oversized documents',()=>{
  const contract=interchangeSchema('tv');
  const valid={name:'Valid',specifications:[{name:'Title',implementation:'ReleaseTitleSpecification',fields:{value:'ok'}}]};
- const variations=[null,[], {...valid,specifications:[...valid.specifications,{name:'Future',implementation:'FutureSpecification',fields:{value:1}}]}, {...valid,specifications:[{...valid.specifications[0],fields:{value:'ok',future:true}}]}, {...valid,specifications:[{...valid.specifications[0],fields:[]}]}, {...valid,specifications:[{...valid.specifications[0],fields:{value:null}}]}, {...valid,specifications:[{name:'Edition',implementation:'EditionSpecification',fields:{value:'extended'}}]}, {...valid,specifications:[{name:'Language',implementation:'LanguageSpecification',fields:{value:57}}]}, {...valid,specifications:Array(65).fill(valid.specifications[0])}];
+ const variations=[null,[], {...valid,specifications:[...valid.specifications,{name:'Future',implementation:'FutureSpecification',fields:{value:1}}]}, {...valid,specifications:[{...valid.specifications[0],fields:{value:'ok',future:true}}]}, {...valid,specifications:[{...valid.specifications[0],fields:[]}]}, {...valid,specifications:[{...valid.specifications[0],fields:{value:null}}]}, {...valid,specifications:[{name:'Edition',implementation:'EditionSpecification',fields:{value:'extended'}}]}, {...valid,specifications:[{name:'Language',implementation:'LanguageSpecification',fields:{value:57}}]}, {...valid,specifications:Array(contract.max_specifications+1).fill(valid.specifications[0])}];
  for(const value of variations) {const result=parseCommunityCustomFormat(JSON.stringify(value),contract);assert.equal(result.ok,false,JSON.stringify(value));assert.equal('data' in result,false);}
  assert.equal(parseCommunityCustomFormat('{',contract).ok,false);
- assert.equal(parseCommunityCustomFormat('界'.repeat(25000),contract).ok,false);
+ assert.equal(parseCommunityCustomFormat('界'.repeat(700000),contract).error,'JSON exceeds 2 MiB.');
  assert.equal(parseCommunityCustomFormat(JSON.stringify({...valid,specifications:[{name:'Prototype',implementation:'__proto__'}]}),contract).ok,false);
  assert.equal(parseCommunityCustomFormat(JSON.stringify({name:'Wrong domain',specifications:[{name:'Pack',implementation:'ReleaseTypeSpecification',fields:{value:0}}]}),interchangeSchema('movies')).ok,false);
 });
@@ -123,9 +123,9 @@ test('community import accepts the API list form of fields and still rejects unk
 });
 
 test('community export rejects output expansion beyond the bounded interchange size',()=>{
- const many={name:'Bounded',include_when_renaming:false,specifications:Array.from({length:64},(_,i)=>({name:`Condition ${i}`,negate:false,required:false,condition:{kind:'release_title',pattern:'x'.repeat(1000)}}))};
+ const many={name:'Bounded',include_when_renaming:false,specifications:Array.from({length:512},(_,i)=>({name:`Condition ${i}`,negate:false,required:false,condition:{kind:'release_title',pattern:'x'.repeat(3960)}}))};
  const exported=exportCommunityCustomFormat(many,interchangeSchema('tv'));
- assert.equal(exported.ok,false);assert.match(exported.error,/72 KiB/);
+ assert.equal(exported.ok,false);assert.match(exported.error,/2 MiB/);
 });
 
 test('future schema conditions cannot silently export without a community mapping',()=>{
@@ -137,10 +137,10 @@ test('future schema conditions cannot silently export without a community mappin
 import { exportNativeCustomFormat } from '../src/lib/custom-format-draft.ts';
 test('native export validates the actual pretty bytes and preserves its import roundtrip',()=>{
  const contract=interchangeSchema('tv');
- const many={name:'Bounded',include_when_renaming:false,specifications:Array.from({length:64},(_,i)=>({name:`Condition ${i}`,negate:false,required:false,condition:{kind:'release_title',pattern:'界'.repeat(333)}}))};
+ const many={name:'Bounded',include_when_renaming:false,specifications:Array.from({length:512},(_,i)=>({name:`Condition ${i}`,negate:false,required:false,condition:{kind:'release_title',pattern:'界'.repeat(1320)}}))};
  assert.equal(parseCustomFormatDraft(JSON.stringify(many),contract).ok,true);
  const exported=exportNativeCustomFormat(many,contract);
- assert.equal(exported.ok,false);assert.match(exported.error,/72 KiB/);
+ assert.equal(exported.ok,false);assert.match(exported.error,/2 MiB/);
  const valid=exportNativeCustomFormat(draft,contract);assert.equal(valid.ok,true);
  assert.deepEqual(parseCustomFormatDraft(valid.data,contract),{ok:true,data:draft});
  assert.equal(exportNativeCustomFormat({...draft,specifications:[]},contract).ok,false);

@@ -2118,6 +2118,27 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
                 INSERT INTO v3_command_batch_members_previous SELECT * FROM v3_command_batch_members;
                 DROP TABLE v3_command_batch_members;
                 ALTER TABLE v3_command_batch_members_previous RENAME TO v3_command_batch_members;",
+            // 0280 replaces the format table to widen its stored byte bound.
+            "custom_format_size" => "PRAGMA legacy_alter_table=ON;
+                CREATE TABLE custom_formats_previous (
+                    id INTEGER PRIMARY KEY,
+                    media_type TEXT NOT NULL CHECK(media_type IN ('tv','movies')),
+                    name TEXT NOT NULL CHECK(typeof(name)='text' AND length(trim(name)) BETWEEN 1 AND 100 AND instr(name,char(0))=0),
+                    include_when_renaming INTEGER NOT NULL CHECK(typeof(include_when_renaming)='integer' AND include_when_renaming IN (0,1)),
+                    specification_version INTEGER NOT NULL DEFAULT 1 CHECK(specification_version=1),
+                    specifications_json TEXT NOT NULL CHECK(typeof(specifications_json)='text' AND length(CAST(specifications_json AS BLOB))<=65536 AND json_valid(specifications_json) AND json_type(specifications_json)='array' AND json_array_length(specifications_json) BETWEEN 1 AND 512),
+                    UNIQUE(id,media_type),
+                    UNIQUE(media_type,name)
+                );
+                INSERT INTO custom_formats_previous SELECT * FROM custom_formats;
+                ALTER TABLE custom_formats RENAME TO custom_formats_next;
+                ALTER TABLE custom_formats_previous RENAME TO custom_formats;
+                DROP TABLE custom_formats_next;
+                PRAGMA legacy_alter_table=OFF;
+                CREATE TRIGGER retire_custom_formats_id AFTER DELETE ON custom_formats WHEN OLD.id > 0 BEGIN
+                    INSERT INTO retired_resource_ids(resource, high_water) VALUES ('custom_formats', OLD.id)
+                    ON CONFLICT(resource) DO UPDATE SET high_water = max(high_water, excluded.high_water);
+                END;",
             // 0253 adds one table.
             "scan_holders" => "DROP TABLE downloaded_scan_holders;",
             // 0252 adds a column and widens four guards: put them back.
