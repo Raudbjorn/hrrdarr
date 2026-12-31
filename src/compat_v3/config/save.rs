@@ -15,6 +15,117 @@ fn field<T: DeserializeOwned>(values: &mut Fields, name: &str, current: T) -> Re
         Some(value) => serde_json::from_value(value).map_err(Failure::value),
     }
 }
+pub(super) fn management_fields(item: &mut Value, m: &import_policy::MediaManagement) {
+    use import_policy::{EpisodeTitleRequired, MediaManagementScope, RescanAfterRefresh};
+    item["deleteEmptyFolders"] = json!(m.delete_empty_folders);
+    item["enableMediaInfo"] = json!(m.enable_media_info);
+    item["useScriptImport"] = json!(m.use_script_import);
+    item["scriptImportPath"] = json!(m.script_import_path);
+    item["rescanAfterRefresh"] = json!(match m.rescan_after_refresh {
+        RescanAfterRefresh::AfterManual => "afterManual",
+        RescanAfterRefresh::Always => "always",
+        RescanAfterRefresh::Never => "never",
+    });
+    match &m.scope {
+        MediaManagementScope::Tv {
+            episode_title_required,
+            skip_free_space_check_when_grabbing,
+            user_rejected_extensions,
+            season_pack_upgrade,
+            season_pack_upgrade_threshold,
+        } => {
+            item["createEmptySeriesFolders"] = json!(m.create_empty_folders);
+            item["episodeTitleRequired"] = json!(match episode_title_required {
+                EpisodeTitleRequired::BulkSeasonReleases => "bulkSeasonReleases",
+                EpisodeTitleRequired::Always => "always",
+                EpisodeTitleRequired::Never => "never",
+            });
+            item["skipFreeSpaceCheckWhenGrabbing"] = json!(skip_free_space_check_when_grabbing);
+            item["userRejectedExtensions"] = json!(user_rejected_extensions);
+            item["seasonPackUpgrade"] = json!(season_pack_upgrade);
+            item["seasonPackUpgradeThreshold"] = json!(season_pack_upgrade_threshold);
+        }
+        MediaManagementScope::Movies {
+            auto_rename_folders,
+        } => {
+            item["createEmptyMovieFolders"] = json!(m.create_empty_folders);
+            item["autoRenameFolders"] = json!(auto_rename_folders);
+        }
+    }
+}
+fn update_management(v: &mut Fields, m: &mut import_policy::MediaManagement) -> Result<()> {
+    use import_policy::MediaManagementScope;
+    m.delete_empty_folders = field(v, "deleteEmptyFolders", m.delete_empty_folders)?;
+    m.enable_media_info = field(v, "enableMediaInfo", m.enable_media_info)?;
+    m.use_script_import = field(v, "useScriptImport", m.use_script_import)?;
+    m.script_import_path = field(
+        v,
+        "scriptImportPath",
+        std::mem::take(&mut m.script_import_path),
+    )?;
+    if v.get("rescanAfterRefresh").and_then(Value::as_str) == Some("afterManual") {
+        v.insert("rescanAfterRefresh".into(), json!("after_manual"));
+    }
+    m.rescan_after_refresh = field(v, "rescanAfterRefresh", m.rescan_after_refresh)?;
+    match &mut m.scope {
+        MediaManagementScope::Tv {
+            episode_title_required,
+            skip_free_space_check_when_grabbing,
+            user_rejected_extensions,
+            season_pack_upgrade,
+            season_pack_upgrade_threshold,
+        } => {
+            m.create_empty_folders = field(v, "createEmptySeriesFolders", m.create_empty_folders)?;
+            if v.get("episodeTitleRequired").and_then(Value::as_str) == Some("bulkSeasonReleases") {
+                v.insert("episodeTitleRequired".into(), json!("bulk_season_releases"));
+            }
+            *episode_title_required = field(v, "episodeTitleRequired", *episode_title_required)?;
+            *skip_free_space_check_when_grabbing = field(
+                v,
+                "skipFreeSpaceCheckWhenGrabbing",
+                *skip_free_space_check_when_grabbing,
+            )?;
+            *user_rejected_extensions = field(
+                v,
+                "userRejectedExtensions",
+                std::mem::take(user_rejected_extensions),
+            )?;
+            *season_pack_upgrade = field(v, "seasonPackUpgrade", *season_pack_upgrade)?;
+            *season_pack_upgrade_threshold = field(
+                v,
+                "seasonPackUpgradeThreshold",
+                *season_pack_upgrade_threshold,
+            )?;
+        }
+        MediaManagementScope::Movies {
+            auto_rename_folders,
+        } => {
+            m.create_empty_folders = field(v, "createEmptyMovieFolders", m.create_empty_folders)?;
+            *auto_rename_folders = field(v, "autoRenameFolders", *auto_rename_folders)?;
+        }
+    }
+    Ok(())
+}
+#[test]
+fn media_management_v3_sparse_edit_maps_domain_fields_and_wire_enums() {
+    let mut management: import_policy::MediaManagement = serde_json::from_value(json!({
+        "create_empty_folders":false,"delete_empty_folders":false,"rescan_after_refresh":"never",
+        "enable_media_info":true,"use_script_import":false,"script_import_path":"",
+        "scope":{"media_type":"movies","auto_rename_folders":false}
+    }))
+    .unwrap();
+    let mut patch = json!({"rescanAfterRefresh":"afterManual","createEmptyMovieFolders":true,"autoRenameFolders":true,"episodeTitleRequired":"never"});
+    let fields = patch.as_object_mut().unwrap();
+    assert!(update_management(fields, &mut management).is_ok());
+    assert!(complete(fields).is_err());
+    let mut output = json!({});
+    management_fields(&mut output, &management);
+    assert_eq!(output["rescanAfterRefresh"], "afterManual");
+    assert_eq!(output["createEmptyMovieFolders"], true);
+    assert_eq!(output["autoRenameFolders"], true);
+    assert_eq!(output["enableMediaInfo"], true);
+    assert!(output.get("episodeTitleRequired").is_none());
+}
 fn unchanged<T: DeserializeOwned + PartialEq + Clone>(
     values: &mut Fields,
     key: &str,
@@ -151,30 +262,6 @@ pub(super) async fn update(
     Ok((status, saved))
 }
 
-fn valid_chmod_folder(mode: &str) -> bool {
-    (3..=4).contains(&mode.len()) && mode.bytes().all(|b| matches!(b, b'0'..=b'7'))
-}
-
-fn valid_chown_group_name(s: &str) -> bool {
-    if s.is_empty() || s.len() > 256 || s.starts_with('-') {
-        return false;
-    }
-    if s.bytes().all(|b| b.is_ascii_digit()) {
-        return s.parse::<u32>().is_ok();
-    }
-    s.bytes()
-        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
-}
-
-fn validate_chown_group(value: Value) -> Result<Option<String>> {
-    match value {
-        Value::Null => Ok(None),
-        Value::String(s) if s.is_empty() => Ok(None),
-        Value::String(s) if valid_chown_group_name(&s) => Ok(Some(s)),
-        _ => Err(invalid()),
-    }
-}
-
 fn parse_file_date(tv: bool, raw: &str) -> Result<&'static str> {
     match (tv, raw) {
         (_, "none") => Ok("none"),
@@ -191,17 +278,7 @@ async fn apply(c: &Connection, app: &Application, section: Section, v: &mut Fiel
     match section {
         Section::Downloads | Section::Media => {
             let old = import_policy::read(c, domain).await.map_err(native_error)?;
-            let mut policy = import_policy::Update {
-                revision: old.revision,
-                download_client_working_folders: old.download_client_working_folders.clone(),
-                skip_free_space_check_when_importing: old.skip_free_space_check_when_importing,
-                minimum_free_space_mib: old.minimum_free_space_mib,
-                use_hardlinks: old.use_hardlinks,
-                import_extra_files: old.import_extra_files,
-                extra_file_extensions: old.extra_file_extensions.clone(),
-            };
-            let mut media_extras_update: Option<(bool, String, Option<String>, String, bool)> =
-                None;
+            let mut policy = old.clone();
             if matches!(section, Section::Downloads) {
                 policy.download_client_working_folders = field(
                     v,
@@ -231,48 +308,25 @@ async fn apply(c: &Connection, app: &Application, section: Section, v: &mut Fiel
                     field(v, "importExtraFiles", policy.import_extra_files)?;
                 policy.extra_file_extensions =
                     field(v, "extraFileExtensions", policy.extra_file_extensions)?;
-                if app.is_tv() && v.contains_key("userRejectedExtensions") {
-                    let extensions = field(v, "userRejectedExtensions", String::new())?;
-                    if extensions.len() > 1024 || extensions.chars().any(char::is_control) {
-                        return Err(invalid());
-                    }
-                    c.execute(
-                        "UPDATE tv_rejected_extensions SET extensions=?",
-                        [extensions],
-                    )
-                    .await?;
-                }
-                let (old_perms, old_chmod, old_chown_str, old_file_date) =
-                    super::read_media_extras(c, app.media()).await?;
-                let old_chown = (!old_chown_str.is_empty()).then_some(old_chown_str);
-                let unmonitor = field(
+                update_management(v, &mut policy.media_management)?;
+                policy.unmonitor_deleted_files = field(
                     v,
                     super::unmonitor_key(app.is_tv()),
-                    old.unmonitor_deleted_files,
+                    policy.unmonitor_deleted_files,
                 )?;
-                let new_perms = field(v, "setPermissionsLinux", old_perms)?;
-                let new_chmod = field(v, "chmodFolder", old_chmod.clone())?;
-                if !valid_chmod_folder(&new_chmod) {
-                    return Err(invalid());
-                }
-                let new_chown = match v.remove("chownGroup") {
-                    None => old_chown.clone(),
-                    Some(raw) => validate_chown_group(raw)?,
-                };
-                let new_file_date = match v.remove("fileDate") {
-                    None => old_file_date.clone(),
-                    Some(raw) => {
-                        parse_file_date(app.is_tv(), raw.as_str().ok_or_else(invalid)?)?.to_owned()
-                    }
-                };
-                if new_perms != old_perms
-                    || new_chmod != old_chmod
-                    || new_chown != old_chown
-                    || new_file_date != old_file_date
-                    || unmonitor != old.unmonitor_deleted_files
-                {
-                    media_extras_update =
-                        Some((new_perms, new_chmod, new_chown, new_file_date, unmonitor));
+                policy.set_permissions_linux =
+                    field(v, "setPermissionsLinux", policy.set_permissions_linux)?;
+                policy.chmod_folder = field(v, "chmodFolder", policy.chmod_folder)?;
+                policy.chown_group = import_policy::canonical_chown_group(
+                    field(v, "chownGroup", policy.chown_group)?.as_deref(),
+                )
+                .map_err(native_error)?;
+                if let Some(raw) = v.remove("fileDate") {
+                    policy.file_date = import_policy::FileDate::parse(parse_file_date(
+                        app.is_tv(),
+                        raw.as_str().ok_or_else(invalid)?,
+                    )?)
+                    .map_err(native_error)?;
                 }
                 if let Some(mode) = v.remove("downloadPropersAndRepacks") {
                     use revision_policy::Mode;
@@ -294,37 +348,27 @@ async fn apply(c: &Connection, app: &Application, section: Section, v: &mut Fiel
                 unchanged(v, "recycleBin", bin.path)?;
                 unchanged(v, "recycleBinCleanupDays", bin.cleanup_days)?;
             }
-            let base_changed = policy.download_client_working_folders
-                != old.download_client_working_folders
-                || policy.skip_free_space_check_when_importing
-                    != old.skip_free_space_check_when_importing
-                || policy.minimum_free_space_mib != old.minimum_free_space_mib
-                || policy.use_hardlinks != old.use_hardlinks
-                || policy.import_extra_files != old.import_extra_files
-                || policy.extra_file_extensions != old.extra_file_extensions;
-            if base_changed {
-                import_policy::set(c, domain, &policy, true)
+            if policy != old {
+                use crate::api::Change;
+                let update = import_policy::PolicyUpdate {
+                    revision: policy.revision,
+                    download_client_working_folders: policy.download_client_working_folders,
+                    skip_free_space_check_when_importing: policy
+                        .skip_free_space_check_when_importing,
+                    minimum_free_space_mib: policy.minimum_free_space_mib,
+                    use_hardlinks: policy.use_hardlinks,
+                    import_extra_files: policy.import_extra_files,
+                    extra_file_extensions: policy.extra_file_extensions,
+                    set_permissions_linux: Change::Value(policy.set_permissions_linux),
+                    chmod_folder: Change::Value(policy.chmod_folder),
+                    chown_group: policy.chown_group.map_or(Change::Null, Change::Value),
+                    file_date: Change::Value(policy.file_date),
+                    unmonitor_deleted_files: Change::Value(policy.unmonitor_deleted_files),
+                    media_management: Change::Value(policy.media_management),
+                };
+                import_policy::set_full(c, domain, &update, true)
                     .await
                     .map_err(native_error)?;
-            }
-            if let Some((perms, chmod, chown, file_date, unmonitor)) = media_extras_update {
-                let sql = if base_changed {
-                    "UPDATE import_policies SET set_permissions_linux=?,chmod_folder=?,chown_group=?,file_date=?,unmonitor_deleted_files=? WHERE media_type=?"
-                } else {
-                    "UPDATE import_policies SET set_permissions_linux=?,chmod_folder=?,chown_group=?,file_date=?,unmonitor_deleted_files=?,revision=revision+1,locally_edited=1 WHERE media_type=?"
-                };
-                c.execute(
-                    sql,
-                    params![
-                        i64::from(perms),
-                        chmod,
-                        chown,
-                        file_date,
-                        unmonitor,
-                        app.media()
-                    ],
-                )
-                .await?;
             }
         }
         Section::Metadata if !app.is_tv() => {

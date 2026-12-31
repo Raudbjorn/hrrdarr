@@ -918,6 +918,12 @@ impl Template {
             .flatten()
             .any(|s| matches!(s, Segment::Token(Token::Absolute(_), _)))
     }
+    pub(super) fn uses_episode_title(&self) -> bool {
+        self.components
+            .iter()
+            .flatten()
+            .any(|segment| matches!(segment, Segment::Token(Token::EpisodeTitle { .. }, _)))
+    }
     pub(super) fn uses_air_date(&self) -> bool {
         self.components
             .iter()
