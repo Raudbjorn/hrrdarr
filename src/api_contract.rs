@@ -159,6 +159,7 @@ pub fn render() -> String {
         crate::api::ApiPage<crate::commands::search::SearchResult>,
         crate::search::InteractiveGrabOverride,
         crate::commands::series_file_delete::CommandInput,
+        crate::commands::series_file_delete::BatchInput,
         crate::commands::series_file_delete::CommandResponse,
         crate::commands::failures::DownloadFailurePolicy,
         crate::commands::failures::MarkFailedInput,

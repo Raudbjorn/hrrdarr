@@ -2,6 +2,20 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {resource} from './file-metadata-draft.test.mjs';
 import {selectionRename, prepareDeletion, deleteSelection} from '../src/lib/library-files.ts';
+import {queueSeriesFileDeletion} from '../src/lib/api.ts';
+
+test('queued deletion submits only the explicitly selected series in one request', async t => {
+  const writes = [];
+  t.mock.method(globalThis, 'fetch', async (path, options) => {
+    writes.push([path, options.method, JSON.parse(options.body)]);
+    return Response.json([{series_id:8},{series_id:2}], {status:202});
+  });
+  for (const series_ids of [[], [2,2], [8,0], Array.from({length:201}, (_,i)=>i+1)]) {
+    assert.equal((await queueSeriesFileDeletion({series_ids})).ok, false);
+  }
+  assert.ok((await queueSeriesFileDeletion({series_ids:[8,2]})).ok);
+  assert.deepEqual(writes, [['/api/v1/tv/series-file-delete-commands','POST',{series_ids:[8,2]}]]);
+});
 
 for (const domain of ['tv', 'movies']) {
   test(`${domain} selection targets whole titles, not folders or individual file IDs`, () => {

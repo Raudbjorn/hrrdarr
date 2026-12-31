@@ -1102,6 +1102,13 @@ export async function readMediaFiles(domain: MediaDomain, ownerId: number, fileI
 }
 
 export type { SeriesFileDeleteCommandInput, SeriesFileDeleteCommand };
+import type { SeriesFileDeleteBatchInput } from './api.generated';
+export const queueSeriesFileDeletion = (input: SeriesFileDeleteBatchInput) => {
+  const ids = input.series_ids;
+  return ids.length > 0 && ids.length <= 200 && ids.every(validId) && new Set(ids).size === ids.length
+    ? request<SeriesFileDeleteCommand[]>('/api/v1/tv/series-file-delete-commands', input, 'POST', true)
+    : Promise.resolve(invalidFiles<SeriesFileDeleteCommand[]>('Select 1 to 200 distinct series.'));
+};
 export const createSeriesFileDeleteCommand = (input: SeriesFileDeleteCommandInput) =>
   validId(input.series_id)
     ? request<SeriesFileDeleteCommand>('/api/v1/tv/series-file-delete-commands', input, 'POST', true)

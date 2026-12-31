@@ -2083,6 +2083,8 @@ export type SeriesDetails = { overview: string | null, first_aired: string | nul
 
 export type SeriesFacts = { overview: string | null, first_aired: string | null, next_airing: string | null, network: string | null, status: string | null, genres: Array<string>, };
 
+export type SeriesFileDeleteBatchInput = { series_ids: Array<number>, priority?: CommandPriority, };
+
 export type SeriesFileDeleteCommand = { id: string, series_id: number, priority: CommandPriority, status: CommandStatus, attempts: number, next_attempt_at: number, created_at: number, started_at: number | null, completed_at: number | null, error_code: string | null, files_deleted: number, };
 
 export type SeriesFileDeleteCommandInput = { series_id: number, priority?: CommandPriority, };
