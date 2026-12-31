@@ -903,3 +903,782 @@ async fn a_client_that_moves_to_another_server_does_not_own_the_jobs_there() {
     assert_ne!(page["items"][0]["receipt_id"], old[1].as_str(), "{page}");
     steps(imports, 2).await;
 }
+
+/// Original SABnzbd download fails -> worker/DB restarts -> first replacement also fails ->
+/// worker/DB restarts -> exact failure events & blocklist entries prevent re-submitting either
+/// failed fingerprint; one eligible alternate succeeds (TV) while clean exhaustion stops cleanly
+/// with no extra submissions (movies), plus negative checks for disabled retry, wrong domain,
+/// and paused/unknown/disk-full statuses.
+#[tokio::test]
+async fn sabnzbd_failed_twice_across_restarts_blocklists_both_and_enforces_negative_guards() {
+    #[derive(Default)]
+    struct MultiFailState {
+        origin: Mutex<String>,
+        local_roots: Mutex<HashMap<String, PathBuf>>,
+        queue: Mutex<Vec<Value>>,
+        history: Mutex<Vec<Value>>,
+        adds: Mutex<Vec<HashMap<String, String>>>,
+        next_id: AtomicU32,
+        /// 0: [orig], 1: [orig, ALT1], 2: [orig, ALT1, ALT2 (tv only)]
+        stage: AtomicU32,
+        /// Optional queue status override for negative-status checks (e.g. "Paused", "AlienState").
+        hold_queue_status: Mutex<Option<String>>,
+    }
+
+    async fn mock_peer(
+        State(s): State<Arc<MultiFailState>>,
+        OriginalUri(uri): OriginalUri,
+        body: axum::body::Bytes,
+    ) -> Response {
+        let mut q: HashMap<String, String> =
+            url::form_urlencoded::parse(uri.query().unwrap_or("").as_bytes())
+                .into_owned()
+                .collect();
+        match uri.path() {
+            "/shows/en/101" => axum::Json(json!({
+                "tvdbId": 101,
+                "title": "Harbor",
+                "seasons": [{"seasonNumber": 1}],
+                "episodes": [{
+                    "tvdbId": 501,
+                    "seasonNumber": 1,
+                    "episodeNumber": 1,
+                    "title": "Pilot",
+                    "runtime": 45,
+                    "airDate": "2020-01-01",
+                    "airDateUtc": "2020-01-01T00:00:00Z",
+                    "absoluteEpisodeNumber": 1
+                }]
+            }))
+            .into_response(),
+            "/movie/201" => axum::Json(json!({
+                "tmdbId": 201,
+                "title": "Harbor",
+                "year": 2020,
+                "runtime": 100,
+                "digitalRelease": "2020-01-01T00:00:00Z"
+            }))
+            .into_response(),
+            path if path.starts_with("/getnzb/") => {
+                assert_eq!(q.get("apikey").map(String::as_str), Some("PRIVATE_RSS_LOCATOR"));
+                "<nzb><file><segments><segment bytes='1' number='1'>sample@invalid</segment></segments></file></nzb>"
+                    .into_response()
+            }
+            "/sabnzbd/api" => {
+                if !body.is_empty() && q.get("mode").map(String::as_str) != Some("addfile") {
+                    q.extend(url::form_urlencoded::parse(&body).into_owned());
+                }
+                let mode = q.get("mode").map(String::as_str).unwrap_or("");
+                if mode == "version" {
+                    return axum::Json(json!({"version": "4.5.1"})).into_response();
+                }
+                if q.get("apikey").map(String::as_str) != Some(KEY) {
+                    return "error: API Key Incorrect\n".into_response();
+                }
+                match mode {
+                    "get_cats" => {
+                        axum::Json(json!({"categories": ["*", "movies", "tv"]})).into_response()
+                    }
+                    "get_config" => axum::Json(json!({
+                        "config": {
+                            "misc": {
+                                "complete_dir": "/remote",
+                                "history_retention_option": "all",
+                                "enable_tv_sorting": 0,
+                                "enable_movie_sorting": 0,
+                                "enable_date_sorting": 0
+                            },
+                            "categories": [
+                                {"name": "*", "dir": ""},
+                                {"name": "tv", "dir": "tv"},
+                                {"name": "movies", "dir": "movies"}
+                            ],
+                            "sorters": []
+                        }
+                    }))
+                    .into_response(),
+                    "queue" => {
+                        let hold = s.hold_queue_status.lock().unwrap().clone();
+                        if q.get("nzo_ids").is_none() && q.get("search").is_none() {
+                            let category = q.get("cat").cloned().unwrap_or_default();
+                            if let Some(status) = hold {
+                                let mut queue = s.queue.lock().unwrap();
+                                for slot in queue.iter_mut() {
+                                    if slot["cat"] == category.as_str() {
+                                        slot["status"] = json!(status);
+                                    }
+                                }
+                            } else {
+                                let mut queue = s.queue.lock().unwrap();
+                                let (done, kept): (Vec<_>, Vec<_>) = queue
+                                    .drain(..)
+                                    .partition(|slot| slot["cat"] == category.as_str());
+                                *queue = kept;
+                                for slot in done {
+                                    let name = slot["filename"].as_str().unwrap();
+                                    let failed = !name.contains(".ALT2");
+                                    let storage = format!("/remote/{category}/{name}");
+                                    s.history.lock().unwrap().push(json!({
+                                        "fail_message": "",
+                                        "loaded": false,
+                                        "size": "1 MB",
+                                        "category": category,
+                                        "pp": "D",
+                                        "retry": 0,
+                                        "script": "None",
+                                        "nzb_name": format!("{name}.nzb"),
+                                        "download_time": 1,
+                                        "storage": storage,
+                                        "status": if failed { "Failed" } else { "Completed" },
+                                        "completed": 1700000000,
+                                        "nzo_id": slot["nzo_id"],
+                                        "downloaded": FILE_BYTES,
+                                        "report": "",
+                                        "password": "",
+                                        "path": "/incomplete/x",
+                                        "postproc_time": 1,
+                                        "name": name,
+                                        "url": "",
+                                        "md5sum": "",
+                                        "archive": false,
+                                        "bytes": FILE_BYTES,
+                                        "url_info": "",
+                                        "stage_log": []
+                                    }));
+                                }
+                            }
+                        }
+                        let slots: Vec<_> = s
+                            .queue
+                            .lock()
+                            .unwrap()
+                            .iter()
+                            .filter(|v| matches(v, &q, "cat", "filename"))
+                            .cloned()
+                            .collect();
+                        axum::Json(json!({
+                            "queue": {
+                                "status": "Downloading",
+                                "paused": false,
+                                "noofslots": slots.len(),
+                                "slots": slots
+                            }
+                        }))
+                        .into_response()
+                    }
+                    "history" => {
+                        let slots: Vec<_> = s
+                            .history
+                            .lock()
+                            .unwrap()
+                            .iter()
+                            .filter(|v| matches(v, &q, "category", "name"))
+                            .cloned()
+                            .collect();
+                        axum::Json(json!({
+                            "history": {"noofslots": slots.len(), "slots": slots}
+                        }))
+                        .into_response()
+                    }
+                    "addurl" | "addfile" => {
+                        let category = q["cat"].clone();
+                        let name = q["nzbname"].clone();
+                        let (stem, _) =
+                            name.rsplit_once(".hrrdarr-").expect("marker on nzbname");
+                        let folder = s.local_roots.lock().unwrap()[&category]
+                            .join(&category)
+                            .join(&name);
+                        std::fs::create_dir_all(&folder).unwrap();
+                        std::fs::write(
+                            folder.join(format!("{stem}.mkv")),
+                            vec![if category == "tv" { 1 } else { 2 }; FILE_BYTES],
+                        )
+                        .unwrap();
+                        let nzo = format!(
+                            "SABnzbd_nzo_{:06}",
+                            s.next_id.fetch_add(1, Ordering::SeqCst) + 1
+                        );
+                        s.queue.lock().unwrap().push(json!({
+                            "status": "Downloading",
+                            "index": 0,
+                            "password": "",
+                            "avg_age": "1d",
+                            "script": "None",
+                            "mb": "1.00",
+                            "mbleft": "0.50",
+                            "mbmissing": "0.0",
+                            "size": "1 MB",
+                            "sizeleft": "0.5 MB",
+                            "filename": name,
+                            "labels": [],
+                            "priority": "Normal",
+                            "cat": category,
+                            "timeleft": "0:00:05",
+                            "percentage": "50",
+                            "nzo_id": nzo,
+                            "unpackopts": "3"
+                        }));
+                        s.adds.lock().unwrap().push(q);
+                        axum::Json(json!({"status": true, "nzo_ids": [nzo]})).into_response()
+                    }
+                    _ => axum::Json(json!({"status": false, "error": "unexpected mode"}))
+                        .into_response(),
+                }
+            }
+            "/" | "/api" => {
+                if q.get("t").is_some_and(|t| t == "caps") {
+                    return caps().into_response();
+                }
+                let tv = q.get("cat").is_some_and(|v| v.contains("5030"));
+                let (base_title, category, id_prefix) = if tv {
+                    ("Harbor.S01E01.1080p.WEB-DL", 5030, "tv")
+                } else {
+                    ("Harbor.2020.1080p.WEB-DL", 2030, "mv")
+                };
+                let stage = s.stage.load(Ordering::SeqCst);
+                let mut entries = vec![(base_title.to_owned(), format!("{id_prefix}-orig"))];
+                if stage >= 1 {
+                    entries.push((format!("{base_title}.ALT1"), format!("{id_prefix}-alt1")));
+                }
+                if stage >= 2 && tv {
+                    entries.push((format!("{base_title}.ALT2"), format!("{id_prefix}-alt2")));
+                }
+                let origin = s.origin.lock().unwrap().clone();
+                let items: String = entries
+                    .into_iter()
+                    .map(|(title, slug)| {
+                        let link = format!(
+                            "{origin}/getnzb/{slug}.nzb?apikey=PRIVATE_RSS_LOCATOR"
+                        )
+                        .replace('&', "&amp;");
+                        format!(
+                            r#"<item><title>{title}</title><guid isPermaLink="false">PRIVATE_RSS_GUID-{slug}</guid><pubDate>Mon, 01 Jan 2024 12:00:00 +0000</pubDate><link>{link}</link><enclosure url="{link}" length="1073741824" type="application/x-nzb"/><newznab:attr name="category" value="{category}"/><newznab:attr name="size" value="1073741824"/></item>"#
+                        )
+                    })
+                    .collect();
+                format!(
+                    r#"<rss version="2.0" xmlns:newznab="http://www.newznab.com/DTD/2010/feeds/attributes/"><channel>{items}</channel></rss>"#
+                )
+                .into_response()
+            }
+            _ => (StatusCode::NOT_FOUND, "unexpected multi-fail request").into_response(),
+        }
+    }
+
+    struct Instance {
+        db: Arc<Database>,
+        base: String,
+        driver: commands::Driver,
+        _api: Server,
+    }
+
+    async fn open_instance(
+        db_path: &std::path::Path,
+        origin: &str,
+        key: &Arc<providers::CredentialKey>,
+    ) -> Instance {
+        let db = Arc::new(Database::open_local(db_path).await.unwrap());
+        let metadata = Arc::new(
+            hrrdarr::metadata::MetadataClient::with_origins(
+                &format!("{origin}/"),
+                &format!("{origin}/"),
+            )
+            .unwrap(),
+        );
+        let (router, client) = providers::router_with_refresh(db.clone(), Some(key.clone()));
+        let router = router
+            .merge(commands::router(db.clone()))
+            .merge(hrrdarr::search::router(db.clone(), client.clone()))
+            .merge(hrrdarr::library::router(db.clone()))
+            .merge(hrrdarr::episodes::router(db.clone()))
+            .merge(hrrdarr::media_files::router(db.clone()))
+            .merge(hrrdarr::library::metadata_router(
+                db.clone(),
+                metadata.clone(),
+            ))
+            .merge(hrrdarr::remote_paths::router(db.clone()))
+            .merge(hrrdarr::history::router(db.clone()));
+        let (base, api) = serve(router).await;
+        let driver = commands::start_driven_with_metadata(db.clone(), client, metadata)
+            .await
+            .unwrap();
+        Instance {
+            db,
+            base,
+            driver,
+            _api: api,
+        }
+    }
+
+    async fn step_until(inst: &Instance, sql: &str, expected: i64) {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
+        while count(&inst.db, sql).await != expected {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "{sql} did not reach {expected}, observed {}",
+                count(&inst.db, sql).await
+            );
+            inst.driver.step().await.unwrap();
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+
+    async fn refresh_domain(inst: &Instance, sab: &Value, media: &str) {
+        let (code, cmd) = request(
+            &inst.base,
+            "POST",
+            "/api/v1/commands",
+            json!({
+                "name": "refresh_downloads",
+                "target": {"provider_id": sab["id"], "media_type": media},
+                "provider_revision": sab["revision"],
+                "priority": "high"
+            }),
+        )
+        .await;
+        assert_eq!(code, 202, "{cmd}");
+        let done = format!(
+            "SELECT count(*) FROM commands WHERE id='{}' AND status='succeeded'",
+            cmd["id"].as_str().unwrap()
+        );
+        step_until(inst, &done, 1).await;
+    }
+
+    let scratch = Scratch(
+        std::env::temp_dir().join(format!("hrrdarr-sab-fail-twice-{}", uuid::Uuid::new_v4())),
+    );
+    std::fs::create_dir(&scratch.0).unwrap();
+    let db_path = scratch.0.join("db");
+    let state = Arc::new(MultiFailState::default());
+    let (origin, _upstream) = serve(
+        axum::Router::new()
+            .fallback(mock_peer)
+            .with_state(state.clone()),
+    )
+    .await;
+    *state.origin.lock().unwrap() = origin.clone();
+    let key = Arc::new(providers::CredentialKey::from_hex(&"33".repeat(32)).unwrap());
+
+    let inst = open_instance(&db_path, &origin, &key).await;
+    inst.db
+        .connect()
+        .await
+        .unwrap()
+        .execute_batch(
+            "UPDATE quality_definitions SET min_size=0;
+             INSERT INTO quality_profiles VALUES(1,'tv','HD'),(2,'movies','HD');
+             INSERT INTO quality_profile_items(profile_id,media_type,quality_id,position,allowed)
+               VALUES(1,'tv',3,0,1),(2,'movies',3,0,1),(1,'tv',7,1,1),(2,'movies',7,1,1);
+             INSERT INTO quality_profile_policies(profile_id,media_type,upgrade_allowed,cutoff_quality_id,min_format_score,cutoff_format_score,min_upgrade_format_score,language_id)
+               VALUES(1,'tv',1,7,0,0,1,NULL),(2,'movies',1,7,0,0,1,-1);
+             INSERT INTO release_delay_policies VALUES('tv',0,0,0),('movies',0,0,0);",
+        )
+        .await
+        .unwrap();
+
+    let (code, indexer) = request(
+        &inst.base,
+        "POST",
+        "/api/v1/providers",
+        json!({
+            "name": "MultiFailNewznab",
+            "enabled": true,
+            "priority": 1,
+            "settings": {
+                "implementation": "newznab",
+                "endpoint": origin,
+                "tv": {"categories": [5030], "anime_categories": []},
+                "movies": {"categories": [2030]}
+            }
+        }),
+    )
+    .await;
+    assert_eq!(code, 201, "{indexer}");
+    let (code, sab) = request(
+        &inst.base,
+        "POST",
+        "/api/v1/providers",
+        json!({
+            "name": "MultiFailSab",
+            "enabled": true,
+            "priority": 1,
+            "credentials": {"kind": "api_key", "api_key": KEY},
+            "settings": {
+                "implementation": "sabnzbd",
+                "endpoint": format!("{origin}/sabnzbd"),
+                "tv": {"category": "tv", "recent_priority": "high", "older_priority": "low"},
+                "movies": {"category": "movies", "recent_priority": "force", "older_priority": "normal"}
+            }
+        }),
+    )
+    .await;
+    assert_eq!(code, 201, "{sab}");
+
+    let tv_root = scratch.0.join("tv");
+    let mv_root = scratch.0.join("movies");
+    for (media, profile, root) in [("tv", 1, &tv_root), ("movies", 2, &mv_root)] {
+        let source = scratch.0.join(format!("source-{media}"));
+        std::fs::create_dir(root).unwrap();
+        std::fs::create_dir(&source).unwrap();
+        state
+            .local_roots
+            .lock()
+            .unwrap()
+            .insert(media.into(), source.clone());
+        let (route, input) = if media == "tv" {
+            (
+                "/api/v1/tv/series/lookup",
+                json!({"tvdb_id": 101, "path": root, "settings": {"quality_profile_id": profile, "series_type": "standard", "use_scene_numbering": false, "monitored": true}}),
+            )
+        } else {
+            (
+                "/api/v1/movies/lookup",
+                json!({"tmdb_id": 201, "path": root, "settings": {"quality_profile_id": profile, "minimum_availability": "released", "monitored": true}}),
+            )
+        };
+        assert_eq!(request(&inst.base, "POST", route, input).await.0, 201);
+        assert_eq!(
+            request(
+                &inst.base,
+                "POST",
+                &format!("/api/v1/{media}/remote-path-mappings"),
+                json!({"host": "127.0.0.1", "remote_path": "/remote", "local_path": source}),
+            )
+            .await
+            .0,
+            201
+        );
+    }
+
+    // 1) Initial grab for both TV and Movies -> both original downloads fail in SABnzbd.
+    for media in ["tv", "movies"] {
+        assert_eq!(
+            enqueue(&inst.base, target(&indexer, &sab, media)).await.0,
+            202
+        );
+    }
+    step_until(
+        &inst,
+        "SELECT count(*) FROM rss_candidates WHERE status='observed'",
+        2,
+    )
+    .await;
+    assert_eq!(state.adds.lock().unwrap().len(), 2);
+
+    // Negative status checks BEFORE failure #1: Paused, Unknown, and DiskFull (Warning) statuses
+    // must NOT record failures, blocklist entries, or replacement searches.
+    for non_terminal in ["Paused", "AlienState"] {
+        *state.hold_queue_status.lock().unwrap() = Some(non_terminal.to_owned());
+        refresh_domain(&inst, &sab, "tv").await;
+        assert_eq!(count(&inst.db, "SELECT count(*) FROM download_failures").await, 0);
+        assert_eq!(count(&inst.db, "SELECT count(*) FROM search_commands").await, 0);
+        let (_, queue_page) = request(
+            &inst.base,
+            "GET",
+            &format!("/api/v1/queue?provider_id={}&media_type=tv", sab["id"].as_str().unwrap()),
+            Value::Null,
+        )
+        .await;
+        assert_eq!(
+            queue_page["items"][0]["status"],
+            if non_terminal == "Paused" { "paused" } else { "unknown" },
+            "{queue_page}"
+        );
+    }
+    *state.hold_queue_status.lock().unwrap() = None;
+
+    // DiskFull warning check: SABnzbd history status=Failed with "Insufficient disk space"
+    // maps to DownloadStatus::Warning/DiskFull (non-terminal) and must NOT trigger failure/retry.
+    let mut saved_tv_slot = {
+        let mut q = state.queue.lock().unwrap();
+        let idx = q.iter().position(|slot| slot["cat"] == "tv").unwrap();
+        q.remove(idx)
+    };
+    saved_tv_slot["status"] = json!("Downloading");
+    let tv_nzo = saved_tv_slot["nzo_id"].as_str().unwrap().to_owned();
+    let tv_name = saved_tv_slot["filename"].as_str().unwrap().to_owned();
+    state.history.lock().unwrap().push(json!({
+        "fail_message": "Insufficient disk space",
+        "loaded": false,
+        "size": "1 MB",
+        "category": "tv",
+        "pp": "D",
+        "retry": 0,
+        "script": "None",
+        "nzb_name": format!("{tv_name}.nzb"),
+        "download_time": 1,
+        "storage": format!("/remote/tv/{tv_name}"),
+        "status": "Failed",
+        "completed": 1700000000,
+        "nzo_id": tv_nzo,
+        "downloaded": FILE_BYTES,
+        "report": "",
+        "password": "",
+        "path": "/incomplete/x",
+        "postproc_time": 1,
+        "name": tv_name,
+        "url": "",
+        "md5sum": "",
+        "archive": false,
+        "bytes": FILE_BYTES,
+        "url_info": "",
+        "stage_log": []
+    }));
+    refresh_domain(&inst, &sab, "tv").await;
+    assert_eq!(count(&inst.db, "SELECT count(*) FROM download_failures").await, 0);
+    assert_eq!(count(&inst.db, "SELECT count(*) FROM search_commands").await, 0);
+    let (_, disk_full_queue) = request(
+        &inst.base,
+        "GET",
+        &format!("/api/v1/queue?provider_id={}&media_type=tv", sab["id"].as_str().unwrap()),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(disk_full_queue["items"][0]["status"], "warning", "{disk_full_queue}");
+    state.history.lock().unwrap().clear();
+    state.queue.lock().unwrap().push(saved_tv_slot);
+
+    // Wrong-domain check: placing TV's nzo_id as Failed under category="movies" and refreshing
+    // movies must NOT record a failure against the TV receipt.
+    state.history.lock().unwrap().push(json!({
+        "fail_message": "corrupt",
+        "loaded": false,
+        "size": "1 MB",
+        "category": "movies",
+        "pp": "D",
+        "retry": 0,
+        "script": "None",
+        "nzb_name": "wrong-domain.nzb",
+        "download_time": 1,
+        "storage": "/remote/movies/wrong-domain",
+        "status": "Failed",
+        "completed": 1700000000,
+        "nzo_id": tv_nzo,
+        "downloaded": FILE_BYTES,
+        "report": "",
+        "password": "",
+        "path": "/incomplete/x",
+        "postproc_time": 1,
+        "name": "wrong-domain",
+        "url": "",
+        "md5sum": "",
+        "archive": false,
+        "bytes": FILE_BYTES,
+        "url_info": "",
+        "stage_log": []
+    }));
+    // Keep movies queued during wrong-domain refresh so only the spoofed history row is observed.
+    *state.hold_queue_status.lock().unwrap() = Some("Paused".to_owned());
+    refresh_domain(&inst, &sab, "movies").await;
+    assert_eq!(count(&inst.db, "SELECT count(*) FROM download_failures").await, 0);
+    state.history.lock().unwrap().clear();
+    *state.hold_queue_status.lock().unwrap() = None;
+
+    // Now allow both originals to transition to terminal Failed in their own categories.
+    for media in ["tv", "movies"] {
+        refresh_domain(&inst, &sab, media).await;
+    }
+    step_until(
+        &inst,
+        "SELECT count(*) FROM download_failures WHERE blocklisted=1",
+        2,
+    )
+    .await;
+
+    // 2) WORKER + DB RESTART #1 -> first replacement (ALT1) admitted and submitted for both domains,
+    //    rejecting each failed original via blocklisted_release; both ALT1 downloads ALSO fail!
+    drop(inst);
+    state.stage.store(1, Ordering::SeqCst);
+    let inst = open_instance(&db_path, &origin, &key).await;
+    step_until(
+        &inst,
+        "SELECT count(*) FROM rss_candidates WHERE status='observed'",
+        4,
+    )
+    .await;
+    {
+        let adds = state.adds.lock().unwrap();
+        assert_eq!(adds.len(), 4);
+        assert!(adds[2]["nzbname"].contains(".ALT1"), "{adds:?}");
+        assert!(adds[3]["nzbname"].contains(".ALT1"), "{adds:?}");
+    }
+    for media in ["tv", "movies"] {
+        refresh_domain(&inst, &sab, media).await;
+    }
+    step_until(
+        &inst,
+        "SELECT count(*) FROM download_failures WHERE blocklisted=1",
+        4,
+    )
+    .await;
+
+    // 3) WORKER + DB RESTART #2 -> TV finds and imports ALT2 while rejecting BOTH orig and ALT1;
+    //    Movies rejects BOTH orig and ALT1 and exhausts cleanly with zero additional submissions!
+    drop(inst);
+    state.stage.store(2, Ordering::SeqCst);
+    let inst = open_instance(&db_path, &origin, &key).await;
+    step_until(
+        &inst,
+        "SELECT count(*) FROM search_commands WHERE status='succeeded'",
+        4,
+    )
+    .await;
+    step_until(
+        &inst,
+        "SELECT count(*) FROM rss_candidates WHERE status='observed'",
+        5,
+    )
+    .await;
+    // Let TV ALT2 complete and import; movies refresh sees only its two already-recorded failures.
+    for media in ["tv", "movies"] {
+        refresh_domain(&inst, &sab, media).await;
+    }
+    step_until(&inst, "SELECT count(*) FROM import_history", 1).await;
+
+    // Verify exact failure events, exact blocklist entries, and zero re-submission of failed releases.
+    for media in ["tv", "movies"] {
+        let (code, failures) = request(
+            &inst.base,
+            "GET",
+            &format!(
+                "/api/v1/download-processing/failures/{}/{media}",
+                sab["id"].as_str().unwrap()
+            ),
+            Value::Null,
+        )
+        .await;
+        assert_eq!(code, 200, "{failures}");
+        assert_eq!(failures["total"], 2, "{media}: {failures}");
+        let items = failures["items"].as_array().unwrap();
+        assert_eq!(items.len(), 2);
+        assert_ne!(items[0]["receipt_id"], items[1]["receipt_id"]);
+        for item in items {
+            assert_eq!(item["blocklisted"], true, "{media}: {item}");
+            assert_eq!(item["replacement"], "admitted", "{media}: {item}");
+        }
+    }
+    // Search #1 blocked 1 release per domain; search #2 blocked BOTH failed releases per domain (6 total).
+    assert_eq!(
+        count(
+            &inst.db,
+            "SELECT count(*) FROM search_results WHERE decision_json LIKE '%blocklisted_release%'"
+        )
+        .await,
+        6
+    );
+    {
+        let adds = state.adds.lock().unwrap();
+        let tv_stems: Vec<&str> = adds
+            .iter()
+            .filter(|q| q["cat"] == "tv")
+            .map(|q| q["nzbname"].rsplit_once(".hrrdarr-").unwrap().0)
+            .collect();
+        let mv_stems: Vec<&str> = adds
+            .iter()
+            .filter(|q| q["cat"] == "movies")
+            .map(|q| q["nzbname"].rsplit_once(".hrrdarr-").unwrap().0)
+            .collect();
+        assert_eq!(
+            tv_stems,
+            vec![
+                "Harbor.S01E01.1080p.WEB-DL",
+                "Harbor.S01E01.1080p.WEB-DL.ALT1",
+                "Harbor.S01E01.1080p.WEB-DL.ALT2",
+            ],
+            "TV failed fingerprints must never be re-submitted"
+        );
+        assert_eq!(
+            mv_stems,
+            vec![
+                "Harbor.2020.1080p.WEB-DL",
+                "Harbor.2020.1080p.WEB-DL.ALT1",
+            ],
+            "Movies must exhaust cleanly after both releases fail with no third submission"
+        );
+    }
+    // Imported TV file exists on disk; movies library remains empty.
+    assert!(
+        std::fs::read_dir(&tv_root)
+            .unwrap()
+            .filter_map(Result::ok)
+            .any(|e| e.file_name().to_string_lossy().contains("ALT2"))
+    );
+    assert_eq!(std::fs::read_dir(&mv_root).unwrap().count(), 0);
+
+    // 4) Negative check: disabled retry records replacement='disabled' and admits ZERO searches.
+    let app_neg = app("neg-disabled-retry").await;
+    app_neg.state.fail_original.store(true, Ordering::SeqCst);
+    let sab_neg = app_neg.sab["id"].as_str().unwrap();
+    let (code, pol) = request(
+        &app_neg.base,
+        "PUT",
+        &format!("/api/v1/download-processing/failure-policies/{sab_neg}/tv"),
+        json!({
+            "provider_revision": app_neg.sab["revision"],
+            "revision": null,
+            "blocklist": true,
+            "retry": false
+        }),
+    )
+    .await;
+    assert_eq!(code, 200, "{pol}");
+    assert_eq!(
+        enqueue(&app_neg.base, target(&app_neg.indexer, &app_neg.sab, "tv"))
+            .await
+            .0,
+        202
+    );
+    let drv_neg = commands::start_driven_with_metadata(
+        app_neg.db.clone(),
+        app_neg.client.clone(),
+        app_neg.metadata.clone(),
+    )
+    .await
+    .unwrap();
+    for _ in 0..40 {
+        drv_neg.step().await.unwrap();
+        if count(
+            &app_neg.db,
+            "SELECT count(*) FROM rss_candidates WHERE status='observed'",
+        )
+        .await
+            == 1
+        {
+            break;
+        }
+    }
+    let (code, cmd) = request(
+        &app_neg.base,
+        "POST",
+        "/api/v1/commands",
+        json!({
+            "name": "refresh_downloads",
+            "target": {"provider_id": sab_neg, "media_type": "tv"},
+            "provider_revision": app_neg.sab["revision"],
+            "priority": "high"
+        }),
+    )
+    .await;
+    assert_eq!(code, 202, "{cmd}");
+    for _ in 0..40 {
+        if !drv_neg.step().await.unwrap()
+            && count(&app_neg.db, "SELECT count(*) FROM download_failures").await == 1
+        {
+            break;
+        }
+    }
+    assert_eq!(
+        count(
+            &app_neg.db,
+            "SELECT count(*) FROM download_failures WHERE blocklisted=1 AND replacement='disabled'"
+        )
+        .await,
+        1
+    );
+    assert_eq!(
+        count(&app_neg.db, "SELECT count(*) FROM search_commands").await,
+        0,
+        "disabled retry must admit zero replacement searches"
+    );
+    assert_eq!(app_neg.state.adds.lock().unwrap().len(), 1);
+}

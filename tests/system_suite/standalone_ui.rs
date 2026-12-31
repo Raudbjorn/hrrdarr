@@ -717,3 +717,195 @@ async fn external_sign_in_returns_under_the_url_base() {
     }
     assert!(!install.log().contains(&secret));
 }
+
+#[tokio::test]
+async fn installed_ui_revalidates_html_with_etag_and_if_none_match() {
+    use reqwest::header::{ETAG, IF_NONE_MATCH};
+
+    let install = Installation::new();
+    let web = install.0.join("web");
+    let assets = web.join("assets");
+    fs::create_dir_all(&assets).unwrap();
+    let raw_html = r#"<!doctype html><head><link rel="stylesheet" href="/assets/index-abCD1234.css"></head><div id="app"></div><script type="module" src="/assets/index-12_4abcD.js"></script>"#;
+    fs::write(web.join("index.html"), raw_html).unwrap();
+    fs::write(assets.join("index-12_4abcD.js"), "export {};").unwrap();
+    fs::write(assets.join("index-abCD1234.css"), "body{}".repeat(1000)).unwrap();
+
+    let client = Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(5))
+        .build()
+        .unwrap();
+
+    let root_etag = {
+        let (_server, origin) = install.ready(&client, None, false).await;
+        let first = client.get(format!("{origin}/")).send().await.unwrap();
+        assert_eq!(first.status(), StatusCode::OK);
+        assert_eq!(first.headers()[CACHE_CONTROL], "no-cache");
+        let etag = first.headers()[ETAG].to_str().unwrap().to_owned();
+        let body = first.text().await.unwrap();
+        let digest = ring::digest::digest(&ring::digest::SHA256, body.as_bytes());
+        let expected_etag = format!("\"{}\"", hex::encode(digest.as_ref()));
+        assert_eq!(etag, expected_etag, "ETag must be strong SHA-256 of rendered HTML");
+
+        for url in ["/", "/index.html"] {
+            let full = client.get(format!("{origin}{url}")).send().await.unwrap();
+            assert_eq!(full.status(), StatusCode::OK, "{url}");
+            assert_eq!(full.headers()[ETAG], etag.as_str(), "{url}");
+            assert_eq!(full.headers()[CACHE_CONTROL], "no-cache", "{url}");
+            assert_eq!(full.text().await.unwrap(), body, "{url}");
+
+            let head = client.head(format!("{origin}{url}")).send().await.unwrap();
+            assert_eq!(head.status(), StatusCode::OK, "HEAD {url}");
+            assert_eq!(head.headers()[ETAG], etag.as_str(), "HEAD {url}");
+            assert_eq!(head.headers()[CACHE_CONTROL], "no-cache", "HEAD {url}");
+            assert!(head.bytes().await.unwrap().is_empty(), "HEAD {url}");
+
+            for inm in [
+                etag.clone(),
+                format!("W/{etag}"),
+                format!("\"other\", {etag}"),
+                "*".to_owned(),
+            ] {
+                let not_mod = client
+                    .get(format!("{origin}{url}"))
+                    .header(IF_NONE_MATCH, &inm)
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    not_mod.status(),
+                    StatusCode::NOT_MODIFIED,
+                    "GET {url} If-None-Match: {inm}"
+                );
+                assert_eq!(not_mod.headers()[ETAG], etag.as_str());
+                assert_eq!(not_mod.headers()[CACHE_CONTROL], "no-cache");
+                assert!(not_mod.bytes().await.unwrap().is_empty());
+
+                let head_304 = client
+                    .head(format!("{origin}{url}"))
+                    .header(IF_NONE_MATCH, &inm)
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    head_304.status(),
+                    StatusCode::NOT_MODIFIED,
+                    "HEAD {url} If-None-Match: {inm}"
+                );
+                assert_eq!(head_304.headers()[ETAG], etag.as_str());
+                assert_eq!(head_304.headers()[CACHE_CONTROL], "no-cache");
+                assert!(head_304.bytes().await.unwrap().is_empty());
+            }
+
+            let stale = client
+                .get(format!("{origin}{url}"))
+                .header(
+                    IF_NONE_MATCH,
+                    "\"0000000000000000000000000000000000000000000000000000000000000000\"",
+                )
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(stale.status(), StatusCode::OK, "stale {url}");
+            assert_eq!(stale.headers()[ETAG], etag.as_str());
+            assert_eq!(stale.headers()[CACHE_CONTROL], "no-cache");
+            assert_eq!(stale.text().await.unwrap(), body);
+        }
+        etag
+    };
+
+    // Serving under a URL base rewrites the rendered HTML and therefore changes the ETag.
+    let server = install.start_under("127.0.0.1:0", None, false, None, Some("/media/tools"));
+    let (_server, origin) = install.wait_for_listener(&client, server).await;
+    let based = client
+        .get(format!("{origin}/media/tools/"))
+        .header(IF_NONE_MATCH, &root_etag)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(based.status(), StatusCode::OK);
+    let based_etag = based.headers()[ETAG].to_str().unwrap().to_owned();
+    assert_ne!(based_etag, root_etag);
+    let based_body = based.text().await.unwrap();
+    assert!(based_body.contains(r#"<meta name="hrrdarr-base" content="/media/tools">"#));
+    let based_304 = client
+        .get(format!("{origin}/media/tools/index.html"))
+        .header(IF_NONE_MATCH, &based_etag)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(based_304.status(), StatusCode::NOT_MODIFIED);
+    assert_eq!(based_304.headers()[ETAG], based_etag.as_str());
+    assert_eq!(based_304.headers()[CACHE_CONTROL], "no-cache");
+    assert!(based_304.bytes().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn wildcard_bind_without_allowed_hosts_rejects_foreign_and_lan_hosts() {
+    let install = Installation::new();
+    let web = install.0.join("web");
+    let assets = web.join("assets");
+    fs::create_dir_all(&assets).unwrap();
+    let html = r#"<!doctype html><link rel="stylesheet" href="/assets/index-abCD1234.css"><div id="app"></div><script type="module" src="/assets/index-12_4abcD.js"></script>"#;
+    fs::write(web.join("index.html"), html).unwrap();
+    fs::write(assets.join("index-12_4abcD.js"), "export {};").unwrap();
+    fs::write(assets.join("index-abCD1234.css"), "body{}".repeat(1000)).unwrap();
+
+    let client = Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(5))
+        .build()
+        .unwrap();
+
+    // Bind wildcard with HRRDARR_ALLOWED_HOSTS unset: default policy keeps foreign/LAN hosts rejected.
+    let server = install.start_under("0.0.0.0:0", None, false, None, None);
+    let (_server, origin) = install.wait_for_listener(&client, server).await;
+    let port = origin.rsplit_once(':').unwrap().1;
+
+    for (path, expected) in [
+        ("/", StatusCode::OK),
+        ("/index.html", StatusCode::OK),
+        ("/assets/index-12_4abcD.js", StatusCode::OK),
+        ("/api/v1/movies", StatusCode::UNAUTHORIZED),
+    ] {
+        let ok = client
+            .get(format!("{origin}{path}"))
+            .header(HOST, format!("localhost:{port}"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(ok.status(), expected, "localhost:{port} {path}");
+    }
+
+    for path in [
+        "/",
+        "/index.html",
+        "/assets/index-12_4abcD.js",
+        "/api/v1/config/host",
+        "/api/v1/movies",
+    ] {
+        for host in [
+            format!("192.168.1.50:{port}"),
+            format!("10.0.0.5:{port}"),
+            format!("192.0.2.10:{port}"),
+            format!("nas.local:{port}"),
+            format!("foreign.invalid:{port}"),
+            "foreign.invalid".to_owned(),
+            format!("127.0.0.1:{port}"),
+            "localhost:1".to_owned(),
+        ] {
+            let rejected = client
+                .get(format!("{origin}{path}"))
+                .header(HOST, &host)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(
+                rejected.status(),
+                StatusCode::FORBIDDEN,
+                "wildcard default host policy must reject Host={host} on {path}"
+            );
+        }
+    }
+}

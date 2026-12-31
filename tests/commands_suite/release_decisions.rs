@@ -3016,3 +3016,267 @@ async fn tv_scene_aliases_and_extended_tokens_drive_release_decisions() {
         "{english_only:?}"
     );
 }
+
+/// Dedicated Radarr `Movies/Movie.cs:77-118` (`IsAvailable(int delay = 0)`) boundary tests:
+/// (a) `released` fallback at `in_cinemas + 90 days` (rejected at +89d, accepted at +90d;
+///     delay applies to finite dates only; `announced`/`tba` have no date barrier).
+/// (b) `minimum_availability = 'in_cinemas'` with `in_cinemas = tomorrow` and
+///     `digital_release = yesterday` (`delay = 0`): background `Rss` rejects while explicit
+///     `UserSearch` accepts, and `UserSearch` bypasses availability/delay ONLY (never quality,
+///     blocklist, or release restrictions).
+#[tokio::test]
+async fn movie_availability_matches_radarr_boundaries_and_user_search_bypass_is_narrow() {
+    let _serial = TERM_ADMISSION.lock().await;
+    let scratch = Scratch(
+        std::env::temp_dir().join(format!("hrrdarr-radarr-avail-{}", uuid::Uuid::new_v4())),
+    );
+    std::fs::create_dir(&scratch.0).unwrap();
+    let db = Database::open_local(scratch.0.join("test.db"))
+        .await
+        .unwrap();
+    let c = db.connect().await.unwrap();
+    let provider = fixture_indexer(&c).await;
+    c.execute_batch(
+        "UPDATE quality_definitions SET min_size=0;
+         INSERT INTO quality_profiles VALUES(2,'movies','HD 1080p');
+         INSERT INTO quality_profile_items(profile_id,media_type,quality_id,position,allowed) VALUES
+            (2,'movies',3,0,1),
+            (2,'movies',5,1,0);
+         INSERT INTO quality_profile_policies(profile_id,media_type,upgrade_allowed,cutoff_quality_id,min_format_score,cutoff_format_score,min_upgrade_format_score,language_id) VALUES
+            (2,'movies',1,3,0,0,1,-1);
+         INSERT INTO movie_metadata(id,tmdb_id,title,year,runtime,in_cinemas,digital_release,physical_release)
+            VALUES(1,201,'Harbor',2026,100,'2026-10-01 12:00:00',NULL,NULL);
+         INSERT INTO movies(id,metadata_id,path) VALUES(1,1,'/synthetic/movie-avail');
+         INSERT INTO library_settings(media_type,movie_id,quality_profile_id,minimum_availability)
+            VALUES('movies',1,2,'released');
+         INSERT INTO release_delay_policies VALUES('tv',0,0,0),('movies',0,0,0);",
+    )
+    .await
+    .unwrap();
+
+    // Pick dates strictly after `release()`'s `pubDate` (`2026-09-24T12:00:00Z`) so torrent
+    // publication delay never interferes with availability-boundary assertions.
+    let t0 = chrono::DateTime::parse_from_rfc3339("2026-10-01T12:00:00Z")
+        .unwrap()
+        .timestamp();
+    let day = 86_400_i64;
+    let eval = async |title: &str, ctx: SearchContext, now: i64| {
+        search::evaluate(
+            &c,
+            MediaDomain::Movies,
+            provider,
+            &release(title, false),
+            ctx,
+            now,
+        )
+        .await
+        .unwrap()
+    };
+
+    // (a) `released` with only `in_cinemas` falls back to `in_cinemas + 90 days`.
+    let r89 = eval("Harbor.2026.1080p.WEB-DL", SearchContext::Rss, t0 + 89 * day).await;
+    assert_eq!(r89.disposition, Disposition::Reject, "{r89:?}");
+    assert!(r89.reasons.iter().any(|r| r == "movie_unavailable"), "{r89:?}");
+    let r90_minus_1s =
+        eval("Harbor.2026.1080p.WEB-DL", SearchContext::Rss, t0 + 90 * day - 1).await;
+    assert_eq!(r90_minus_1s.disposition, Disposition::Reject, "{r90_minus_1s:?}");
+    assert!(
+        r90_minus_1s.reasons.iter().any(|r| r == "movie_unavailable"),
+        "{r90_minus_1s:?}"
+    );
+    let r90 = eval("Harbor.2026.1080p.WEB-DL", SearchContext::Rss, t0 + 90 * day).await;
+    assert_eq!(r90.disposition, Disposition::Accept, "{r90:?}");
+
+    // Positive delay shifts finite fallback date (`in_cinemas + 90d + delay`).
+    c.execute(
+        "UPDATE release_delay_policies SET availability_delay_days=5 WHERE media_type='movies'",
+        (),
+    )
+    .await
+    .unwrap();
+    let d94 = eval("Harbor.2026.1080p.WEB-DL", SearchContext::Rss, t0 + 94 * day).await;
+    assert_eq!(d94.disposition, Disposition::Reject, "{d94:?}");
+    assert!(d94.reasons.iter().any(|r| r == "movie_unavailable"), "{d94:?}");
+    let d95 = eval("Harbor.2026.1080p.WEB-DL", SearchContext::Rss, t0 + 95 * day).await;
+    assert_eq!(d95.disposition, Disposition::Accept, "{d95:?}");
+
+    // Negative delay shifts finite fallback date earlier (`in_cinemas + 90d - 3d`).
+    c.execute(
+        "UPDATE release_delay_policies SET availability_delay_days=-3 WHERE media_type='movies'",
+        (),
+    )
+    .await
+    .unwrap();
+    let d86 = eval("Harbor.2026.1080p.WEB-DL", SearchContext::Rss, t0 + 86 * day).await;
+    assert_eq!(d86.disposition, Disposition::Reject, "{d86:?}");
+    let d87 = eval("Harbor.2026.1080p.WEB-DL", SearchContext::Rss, t0 + 87 * day).await;
+    assert_eq!(d87.disposition, Disposition::Accept, "{d87:?}");
+
+    // Infinite upper bound (all dates NULL -> DateTime.MaxValue) is NOT made available by a negative delay.
+    c.execute(
+        "UPDATE movie_metadata SET in_cinemas=NULL,digital_release=NULL,physical_release=NULL WHERE id=1",
+        (),
+    )
+    .await
+    .unwrap();
+    c.execute(
+        "UPDATE release_delay_policies SET availability_delay_days=-365 WHERE media_type='movies'",
+        (),
+    )
+    .await
+    .unwrap();
+    let nodates = eval("Harbor.2026.1080p.WEB-DL", SearchContext::Rss, t0 + 3650 * day).await;
+    assert_eq!(nodates.disposition, Disposition::Reject, "{nodates:?}");
+    assert!(
+        nodates.reasons.iter().any(|r| r == "movie_unavailable"),
+        "{nodates:?}"
+    );
+    let nodates_user =
+        eval("Harbor.2026.1080p.WEB-DL", SearchContext::UserSearch, t0).await;
+    assert_eq!(nodates_user.disposition, Disposition::Accept, "{nodates_user:?}");
+
+    // `announced` and `tba` have NO date barrier even with large positive delay and missing/future dates.
+    c.execute(
+        "UPDATE release_delay_policies SET availability_delay_days=365 WHERE media_type='movies'",
+        (),
+    )
+    .await
+    .unwrap();
+    for mode in ["announced", "tba"] {
+        c.execute(
+            "UPDATE library_settings SET minimum_availability=? WHERE movie_id=1",
+            [mode],
+        )
+        .await
+        .unwrap();
+        let res = eval("Harbor.2026.1080p.WEB-DL", SearchContext::Rss, t0).await;
+        assert_eq!(res.disposition, Disposition::Accept, "{mode}: {res:?}");
+    }
+
+    // Earliest of `physical_release` and `digital_release` wins under `released`.
+    c.execute(
+        "UPDATE library_settings SET minimum_availability='released' WHERE movie_id=1",
+        (),
+    )
+    .await
+    .unwrap();
+    c.execute(
+        "UPDATE release_delay_policies SET availability_delay_days=0 WHERE media_type='movies'",
+        (),
+    )
+    .await
+    .unwrap();
+    c.execute(
+        "UPDATE movie_metadata SET in_cinemas='2026-01-01 00:00:00',digital_release='2026-10-03 12:00:00',physical_release='2026-10-11 12:00:00' WHERE id=1",
+        (),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        eval("Harbor.2026.1080p.WEB-DL", SearchContext::Rss, t0 + day)
+            .await
+            .disposition,
+        Disposition::Reject
+    );
+    assert_eq!(
+        eval("Harbor.2026.1080p.WEB-DL", SearchContext::Rss, t0 + 2 * day)
+            .await
+            .disposition,
+        Disposition::Accept
+    );
+
+    // (b) `minimum_availability = 'in_cinemas'` with `in_cinemas = tomorrow` and
+    //     `digital_release = yesterday` (`delay = 0`): `InCinemas.HasValue` governs,
+    //     so background `Rss` rejects while explicit `UserSearch` accepts.
+    let now = chrono::DateTime::parse_from_rfc3339("2026-10-10T12:00:00Z")
+        .unwrap()
+        .timestamp();
+    c.execute(
+        "UPDATE library_settings SET minimum_availability='in_cinemas' WHERE movie_id=1",
+        (),
+    )
+    .await
+    .unwrap();
+    c.execute(
+        "UPDATE movie_metadata SET in_cinemas='2026-10-11 12:00:00',digital_release='2026-10-09 12:00:00',physical_release=NULL WHERE id=1",
+        (),
+    )
+    .await
+    .unwrap();
+    let rss_in_cinemas = eval("Harbor.2026.1080p.WEB-DL", SearchContext::Rss, now).await;
+    assert_eq!(rss_in_cinemas.disposition, Disposition::Reject, "{rss_in_cinemas:?}");
+    assert!(
+        rss_in_cinemas.reasons.iter().any(|r| r == "movie_unavailable"),
+        "{rss_in_cinemas:?}"
+    );
+    let user_in_cinemas = eval("Harbor.2026.1080p.WEB-DL", SearchContext::UserSearch, now).await;
+    assert_eq!(
+        user_in_cinemas.disposition,
+        Disposition::Accept,
+        "{user_in_cinemas:?}"
+    );
+
+    // Verify `UserSearch` bypasses availability & delay ONLY — it still rejects quality,
+    // release restrictions, and blocklist entries!
+    // 1) Disallowed quality (720p WEB-DL is quality_id=5, allowed=0).
+    let bad_quality = eval("Harbor.2026.720p.WEB-DL", SearchContext::UserSearch, now).await;
+    assert_eq!(bad_quality.disposition, Disposition::Reject, "{bad_quality:?}");
+    assert!(
+        !bad_quality.reasons.iter().any(|r| r == "movie_unavailable"),
+        "{bad_quality:?}"
+    );
+    assert!(
+        bad_quality.reasons.iter().any(|r| r == "quality_not_allowed"),
+        "{bad_quality:?}"
+    );
+
+    // 2) Release profile restriction (`ignored` term).
+    c.execute(
+        "INSERT INTO release_profiles(id,media_type,name,enabled,required_json,ignored_json) VALUES(1,'movies','NoBadTag',1,'[]','[\"FORBIDDEN\"]')",
+        (),
+    )
+    .await
+    .unwrap();
+    let restricted = eval(
+        "Harbor.2026.1080p.WEB-DL.FORBIDDEN",
+        SearchContext::UserSearch,
+        now,
+    )
+    .await;
+    assert_eq!(restricted.disposition, Disposition::Reject, "{restricted:?}");
+    assert!(
+        !restricted.reasons.iter().any(|r| r == "movie_unavailable"),
+        "{restricted:?}"
+    );
+    assert!(
+        restricted
+            .reasons
+            .iter()
+            .any(|r| r.contains("ignored") || r.contains("term") || r.contains("restriction")),
+        "{restricted:?}"
+    );
+    c.execute("DELETE FROM release_profiles WHERE id=1", ())
+        .await
+        .unwrap();
+
+    // 3) Blocklist entry.
+    c.execute_batch(
+        "INSERT INTO snapshot_imports(application,fingerprint,schema_version) VALUES('radarr','fp-avail-test',1);
+         INSERT INTO snapshot_blocklist(application,fingerprint,source_id,facts_digest)
+         VALUES('radarr','fp-avail-test',1,'0000000000000000000000000000000000000000000000000000000000000001');
+         INSERT INTO blocklist_entries(application,fingerprint,source_id,media_type,movie_id,occurred_at,source_title)
+         VALUES('radarr','fp-avail-test',1,'movies',1,'2026-09-24 00:00:00','Harbor.2026.1080p.WEB-DL');",
+    )
+    .await
+    .unwrap();
+    let blocklisted = eval("Harbor.2026.1080p.WEB-DL", SearchContext::UserSearch, now).await;
+    assert_eq!(blocklisted.disposition, Disposition::Reject, "{blocklisted:?}");
+    assert!(
+        !blocklisted.reasons.iter().any(|r| r == "movie_unavailable"),
+        "{blocklisted:?}"
+    );
+    assert!(
+        blocklisted.reasons.iter().any(|r| r == "blocklisted_release"),
+        "{blocklisted:?}"
+    );
+}

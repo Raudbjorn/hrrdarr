@@ -3,6 +3,8 @@
 //! and databases and 127.0.0.1:0 listeners; no live service is contacted. Each test owns its
 //! database and worker. Library roots under `/fictional` do not exist, so tests that keep them
 //! observe a measured prepare refusal instead of a transfer.
+#[path = "../common/real_disk.rs"]
+mod real_disk;
 use hrrdarr::{commands, db::Database, metadata::MetadataClient, providers};
 use serde_json::{Value, json};
 use std::{
@@ -36,6 +38,9 @@ impl Harness {
     async fn new() -> Self {
         let path = std::env::temp_dir().join(format!("hrrdarr-scan-http-{}", Uuid::new_v4()));
         std::fs::create_dir(&path).unwrap();
+        Self::new_in(path).await
+    }
+    async fn new_in(path: PathBuf) -> Self {
         let db = Arc::new(Database::open_local(path.join("db")).await.unwrap());
         db.connect()
             .await
@@ -2080,4 +2085,149 @@ async fn a_settled_scan_reaches_every_destination_that_delivers_import_complete(
     let webhook = seen.iter().find(|(t, _)| t == "/webhook").unwrap();
     let group: Value = serde_json::from_str(&webhook.1).unwrap();
     assert_eq!(group["episodes"].as_array().unwrap().len(), 2, "{group}");
+}
+
+/// Real-disk (verified non-tmpfs) sibling for downloaded-scan cleanup directory generation
+/// (`FS_IOC_GETVERSION` / birth time) and cross-device copy from tmpfs to real disk.
+#[tokio::test]
+async fn real_disk_scan_cleanup_verifies_dir_generation_and_cross_device_copy() {
+    use std::os::unix::fs::MetadataExt;
+
+    let disk = real_disk::RealDiskScratch::new("hrrdarr-scan-real");
+    let fs_magic = disk.fs_type();
+    let disk_dev = disk.dev();
+    assert_ne!(
+        fs_magic,
+        real_disk::TMPFS_MAGIC,
+        "real-disk scan test must not run on tmpfs"
+    );
+    let harness_root = disk.path().join("work");
+    std::fs::create_dir(&harness_root).unwrap();
+    let mut h = Harness::new_in(harness_root).await;
+    let (tv_library, movie_library) = h.library().await;
+
+    // 1) Real-disk move + interrupted cleanup: persisted cleanup_json records proven DirGeneration
+    //    (birth time + FS_IOC_GETVERSION when supported) and refuses to delete a recreated root.
+    let parent = h.dir("cleanup-real");
+    let source = parent.join("Harbor.2020.1080p.WEB-DL");
+    let movie_name = "Harbor.2020.1080p.WEB-DL.flv";
+    write(&source.join(movie_name), &payload(41));
+    let before_gen =
+        hrrdarr::rename::DirGeneration::read(&std::fs::File::open(&source).unwrap()).unwrap();
+    eprintln!(
+        "real-disk scan fs_type=0x{fs_magic:x} dev={disk_dev} source_dir_gen={before_gen:?}"
+    );
+
+    let c = h.db.connect().await.unwrap();
+    c.execute_batch(
+        "CREATE TRIGGER lose_real_cleanup_settlement
+         BEFORE UPDATE OF cleanup_state ON downloaded_scan_commands
+         WHEN NEW.cleanup_state IN ('complete','retained')
+         BEGIN SELECT RAISE(ABORT,'lost settlement on real disk'); END;",
+    )
+    .await
+    .unwrap();
+    let id = Uuid::new_v4();
+    assert_eq!(h.admit("movies", id, &source, "move").await.0, 202);
+    h.start_worker().await;
+    h.wait("movies", id, |v| v["cleanup"]["recovery_required"] == true)
+        .await;
+    h.stop_worker().await;
+    assert!(!source.exists(), "original source directory was rmdired");
+
+    let key = id.to_string();
+    let evidence_raw: String = c
+        .query(
+            "SELECT cleanup_json FROM downloaded_scan_commands WHERE id=?",
+            [key.as_str()],
+        )
+        .await
+        .unwrap()
+        .next()
+        .await
+        .unwrap()
+        .unwrap()
+        .get(0)
+        .unwrap();
+    let evidence: Value = serde_json::from_str(&evidence_raw).unwrap();
+    assert!(
+        evidence["root_identity"]["generation"]["created"].is_object(),
+        "real-disk cleanup must persist proven root generation: {evidence}"
+    );
+    assert!(
+        evidence["parent_identity"]["generation"]["created"].is_object(),
+        "real-disk cleanup must persist proven parent generation: {evidence}"
+    );
+
+    // Recreate the source directory on real disk before resuming cleanup.
+    std::fs::create_dir(&source).unwrap();
+    let after_gen =
+        hrrdarr::rename::DirGeneration::read(&std::fs::File::open(&source).unwrap()).unwrap();
+    assert_ne!(
+        before_gen, after_gen,
+        "recreated directory on real disk must have a distinct generation"
+    );
+    c.execute_batch("DROP TRIGGER lose_real_cleanup_settlement;")
+        .await
+        .unwrap();
+    drop(c);
+
+    h = h.reopen().await;
+    let (code, reply) = h
+        .call(
+            "POST",
+            &format!("/api/v1/movies/downloaded-scan-commands/{id}/resume-cleanup"),
+            json!({"inventory_revision": 1, "expected_cleanup_resume_generation": 0}),
+        )
+        .await;
+    assert_eq!(code, 200, "{reply}");
+    h.start_worker().await;
+    let done = h.settled("movies", id).await;
+    assert_eq!(done["cleanup"]["state"], "retained", "{done}");
+    assert_eq!(done["cleanup"]["reason"], "identity_changed", "{done}");
+    assert_eq!(done["cleanup"]["removed"], 0);
+    assert!(source.is_dir(), "recreated real-disk directory must not be deleted");
+    assert_eq!(
+        std::fs::read(movie_library.join(movie_name)).unwrap(),
+        payload(41)
+    );
+
+    // 2) Cross-device copy from tmpfs (/tmp) into the real-disk TV library root.
+    let tmpfs_scratch = Scratch(
+        std::env::temp_dir().join(format!("hrrdarr-xdev-src-{}", Uuid::new_v4())),
+    );
+    std::fs::create_dir(&tmpfs_scratch.0).unwrap();
+    let tmp_dev = std::fs::metadata(&tmpfs_scratch.0).unwrap().dev();
+    assert_ne!(
+        tmp_dev, disk_dev,
+        "cross-device test requires distinct devices between temp_dir ({tmp_dev}) and real disk ({disk_dev})"
+    );
+    let tv_source_dir = tmpfs_scratch.0.join("Harbor.S01E01.1080p.WEB-DL");
+    let tv_name = "Harbor.S01E01.1080p.WEB-DL.flv";
+    let tv_source_file = tv_source_dir.join(tv_name);
+    write(&tv_source_file, &payload(42));
+
+    let tv_id = Uuid::new_v4();
+    assert_eq!(h.admit("tv", tv_id, &tv_source_dir, "copy").await.0, 202);
+    let tv_done = h.settled("tv", tv_id).await;
+    h.stop_worker().await;
+    assert_eq!(
+        (tv_done["status"].as_str(), tv_done["outcome"].as_str()),
+        (Some("succeeded"), Some("success")),
+        "{tv_done}"
+    );
+    assert_eq!(tv_done["counts"]["imported"], 1, "{tv_done}");
+
+    let imported_tv = tv_library.join(tv_name);
+    assert_eq!(std::fs::read(&imported_tv).unwrap(), payload(42));
+    assert_eq!(std::fs::metadata(&imported_tv).unwrap().dev(), disk_dev);
+    assert_eq!(
+        std::fs::read(&tv_source_file).unwrap(),
+        payload(42),
+        "copy mode must preserve the tmpfs source file"
+    );
+    assert_eq!(
+        h.count("SELECT count(*) FROM import_history", vec![]).await,
+        2
+    );
 }

@@ -3252,3 +3252,151 @@ fn apply_season_monitor(monitoring: &mut BTreeMap<i64, bool>, mode: SeasonMonito
         *flag = Some(*number) == keep;
     }
 }
+
+#[cfg(test)]
+mod episode_monitor_tests {
+    use super::*;
+
+    /// Verifies `apply_episode_monitor` against pinned Sonarr
+    /// (`5c6c271fdabaf3f6dda17511672f1f2ad7596ec5`: `EpisodeMonitoredService.cs` +
+    /// `EpisodeRepository.cs:194-269`):
+    /// - Every non-special preset (`All`, `None`, `Future`, `Recent`, `Missing`, `Existing`,
+    ///   `Pilot`, `FirstSeason`, `LastSeason`) unmonitors `season = 0` episodes and season `0`,
+    ///   even when specials have future/null/recent air dates or existing/missing files.
+    /// - `MonitorSpecials` / `UnmonitorSpecials` toggle ONLY `season = 0` without altering regular
+    ///   episodes or reserved empty regular seasons.
+    /// - `Future` reserves an empty latest regular season for `continuing`/`upcoming` series only.
+    /// - `Pilot` monitors episode 1 of the first regular season while keeping every season off.
+    #[tokio::test]
+    async fn apply_episode_monitor_matches_pinned_sonarr_specials_and_regular_presets() {
+        let dir = std::env::temp_dir().join(format!(
+            "hrrdarr-lib-ep-monitor-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir(&dir).unwrap();
+        let db = Database::open_local(dir.join("lib.db")).await.unwrap();
+        let c = db.connect().await.unwrap();
+
+        // Series 1 (continuing): season 0 (3 specials: old missing, future missing, old with file),
+        // season 1 (ep1 old missing, ep2 old with file, ep3 recent missing, ep4 future missing, ep5 TBA missing),
+        // season 2 (empty latest season, to verify All/Future reservation).
+        // Series 2 (ended): season 0 (1 special), season 1 (old missing), season 2 (empty latest season).
+        c.execute_batch(
+            "INSERT INTO series(id,title,path,status) VALUES
+                (1,'Continuing','/synthetic/c','continuing'),
+                (2,'Ended','/synthetic/e','ended');
+             INSERT INTO seasons(series_id,number,monitored) VALUES
+                (1,0,1),(1,1,0),(1,2,0),
+                (2,0,1),(2,1,0),(2,2,0);
+             INSERT INTO episode_files(id,series_id,path) VALUES
+                (10,1,'/synthetic/c/s00e03.mkv'),
+                (11,1,'/synthetic/c/s01e02.mkv');
+             INSERT INTO episodes(id,series_id,season,number,title,monitored,air_date_utc,episode_file_id) VALUES
+                (1,1,0,1,'Sp Old Missing',1,'2001-01-01 00:00:00',NULL),
+                (2,1,0,2,'Sp Future',1,'2999-01-01 00:00:00',NULL),
+                (3,1,0,3,'Sp Existing',1,'2001-01-01 00:00:00',10),
+                (4,1,1,1,'S1E1 Pilot Old Missing',0,'2001-01-01 00:00:00',NULL),
+                (5,1,1,2,'S1E2 Old Existing',0,'2001-01-01 00:00:00',11),
+                (6,1,1,3,'S1E3 Recent Missing',0,datetime('now','-10 days'),NULL),
+                (7,1,1,4,'S1E4 Future Missing',0,'2999-01-01 00:00:00',NULL),
+                (8,1,1,5,'S1E5 TBA Missing',0,NULL,NULL),
+                (9,2,0,1,'Ended Special',1,NULL,NULL),
+                (10,2,1,1,'Ended S1E1',0,'2001-01-01 00:00:00',NULL);",
+        )
+        .await
+        .unwrap();
+
+        let state = async |series_id: i64| -> (Vec<i64>, Vec<i64>) {
+            let mut eps = Vec::new();
+            let mut rows = c
+                .query(
+                    "SELECT id FROM episodes WHERE series_id=? AND monitored=1 ORDER BY id",
+                    [series_id],
+                )
+                .await
+                .unwrap();
+            while let Some(r) = rows.next().await.unwrap() {
+                eps.push(r.get(0).unwrap());
+            }
+            let mut seasons = Vec::new();
+            let mut rows = c
+                .query(
+                    "SELECT number FROM seasons WHERE series_id=? AND monitored=1 ORDER BY number",
+                    [series_id],
+                )
+                .await
+                .unwrap();
+            while let Some(r) = rows.next().await.unwrap() {
+                seasons.push(r.get(0).unwrap());
+            }
+            (eps, seasons)
+        };
+
+        use EpisodeMonitor::*;
+        for (preset, expected_eps, expected_seasons) in [
+            // All non-special presets clear season=0 even when specials start monitored.
+            (All, vec![4, 5, 6, 7, 8], vec![1, 2]),
+            (MonitorSpecials, vec![1, 2, 3, 4, 5, 6, 7, 8], vec![0, 1, 2]),
+            (Future, vec![7, 8], vec![1, 2]),
+            (MonitorSpecials, vec![1, 2, 3, 7, 8], vec![0, 1, 2]),
+            (Recent, vec![6, 7, 8], vec![1]),
+            (MonitorSpecials, vec![1, 2, 3, 6, 7, 8], vec![0, 1]),
+            (Missing, vec![4, 6, 7, 8], vec![1]),
+            (MonitorSpecials, vec![1, 2, 3, 4, 6, 7, 8], vec![0, 1]),
+            (Existing, vec![5], vec![1]),
+            (MonitorSpecials, vec![1, 2, 3, 5], vec![0, 1]),
+            (Pilot, vec![4], vec![]),
+            (MonitorSpecials, vec![1, 2, 3, 4], vec![0]),
+            (UnmonitorSpecials, vec![4], vec![]),
+            (FirstSeason, vec![4, 5, 6, 7, 8], vec![1]),
+            (MonitorSpecials, vec![1, 2, 3, 4, 5, 6, 7, 8], vec![0, 1]),
+            // Series 1 season 2 is empty, so LastSeason monitors zero episodes and zero seasons.
+            (LastSeason, vec![], vec![]),
+            (MonitorSpecials, vec![1, 2, 3], vec![0]),
+            (None, vec![], vec![]),
+        ] {
+            apply_episode_monitor(&c, 1, preset).await.unwrap();
+            let (eps, seasons) = state(1).await;
+            assert_eq!(eps, expected_eps, "series 1 episodes for preset");
+            assert_eq!(seasons, expected_seasons, "series 1 seasons for preset");
+        }
+
+        // Ended series: Future does NOT reserve the empty latest season (unlike continuing/upcoming),
+        // while All DOES reserve the latest regular season, and both unmonitor specials.
+        apply_episode_monitor(&c, 2, MonitorSpecials).await.unwrap();
+        assert_eq!(state(2).await, (vec![9], vec![0]));
+        apply_episode_monitor(&c, 2, Future).await.unwrap();
+        assert_eq!(state(2).await, (vec![], vec![]));
+        apply_episode_monitor(&c, 2, All).await.unwrap();
+        assert_eq!(state(2).await, (vec![10], vec![1, 2]));
+
+        // Legacy preset respects unmonitored seasons, with_files/without_files, and leaves future/TBA untouched.
+        c.execute_batch(
+            "UPDATE seasons SET monitored=1 WHERE series_id=1;
+             UPDATE seasons SET monitored=0 WHERE series_id=1 AND number=0;
+             UPDATE episodes SET monitored=1 WHERE series_id=1 AND id IN (1, 7, 8);
+             UPDATE episodes SET monitored=0 WHERE series_id=1 AND id IN (4, 5);",
+        )
+        .await
+        .unwrap();
+        apply_episode_monitor(
+            &c,
+            1,
+            Legacy {
+                with_files: true,
+                without_files: false,
+            },
+        )
+        .await
+        .unwrap();
+        // Season 0 was unmonitored -> all specials (1,2,3) forced to 0;
+        // S1E1 (4) & S1E3 (6) aired without file -> 0 (without_files=false);
+        // S1E2 (5) has file -> 1 (with_files=true);
+        // S1E4 (7) future & S1E5 (8) TBA -> preserved as 1!
+        assert_eq!(state(1).await, (vec![5, 7, 8], vec![1, 2]));
+
+        drop(c);
+        drop(db);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
