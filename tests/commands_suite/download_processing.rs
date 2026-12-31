@@ -4492,6 +4492,10 @@ async fn downloaded_scan_accepts_v2_and_legacy_v1_multi_episode_receipts_and_rej
     )
     .await
     .unwrap();
+    // The v1 source would short-circuit as already_imported before receipt validation.
+    let bad_source = ctx_v1.scratch.0.join("Harbor.S01E01E02.1080p.WEB-DL.flv");
+    media_bytes.push(1);
+    std::fs::write(&bad_source, media_bytes).unwrap();
     let scan_bad = uuid::Uuid::new_v4();
     let (code, body) = request(
         &ctx_v1.base,
@@ -4499,7 +4503,7 @@ async fn downloaded_scan_accepts_v2_and_legacy_v1_multi_episode_receipts_and_rej
         "/api/v1/tv/downloaded-scan-commands",
         json!({
             "id": scan_bad,
-            "path": scan_v1_dir,
+            "path": bad_source,
             "mode": "copy",
             "priority": "normal",
             "tracked": {
@@ -4517,7 +4521,9 @@ async fn downloaded_scan_accepts_v2_and_legacy_v1_multi_episode_receipts_and_rej
     )
     .await;
     assert_eq!(
-        failed_bad["error_code"], "invalid_receipt_authority",
+        // The command maps receipt-level evaluator refusals to one public error.
+        failed_bad["error_code"],
+        "scan_tracked_receipt_unavailable",
         "tampered v2 receipt must be rejected by scan_receipt: {failed_bad}"
     );
     ctx_v1.shutdown().await;
