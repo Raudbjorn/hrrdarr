@@ -384,3 +384,66 @@ async fn radarr_credits_and_both_domain_autotagging_snapshots_import_and_replay_
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn radarr_split_schema_boundaries_preserve_owner_and_policy() -> Result<(), Error> {
+    let _guard = IMPORT_LOCK.lock().await;
+    let files = Sandbox::new();
+    // Movie 1 points at metadata 101. Joining credits by movie ID would drop both.
+    for version in [207, 229, 230, 241, 243] {
+        let mut sql =
+            format!("{RADARR_CREDITS_AND_AUTOTAGGING} UPDATE VersionInfo SET Version={version};");
+        if version < 239 {
+            sql.push_str("ALTER TABLE QualityProfiles DROP COLUMN MinUpgradeFormatScore;");
+        }
+        if version < 230 {
+            sql.push_str(
+                "ALTER TABLE QualityProfiles RENAME TO Profiles;
+                          ALTER TABLE Movies RENAME COLUMN QualityProfileId TO ProfileId;",
+            );
+        }
+        if version == 207 {
+            sql.push_str(r#"
+                DROP TABLE AutoTagging;
+                ALTER TABLE MovieMetadata ADD COLUMN Collection TEXT;
+                UPDATE MovieMetadata SET Collection='{"tmdbId":900,"name":"Harbor"}';
+                CREATE TABLE Restrictions(Id INTEGER,Required TEXT,Ignored TEXT,Preferred TEXT,Tags TEXT);
+                INSERT INTO Restrictions VALUES(7,'WEB','CAM',NULL,'[]');
+                CREATE TABLE ImportLists(Id INTEGER,Name TEXT,Implementation TEXT,Settings TEXT,Tags TEXT,ProfileId INTEGER,ShouldMonitor INTEGER,MinimumAvailability INTEGER);
+                INSERT INTO ImportLists VALUES(1,'Imported','RadarrListImport','{"url":"https://example.org/movies"}','[]',10,0,3);
+            "#);
+        }
+        let db = Database::open_local(files.0.join(format!("target-{version}.db"))).await?;
+        let c = db.connect().await?;
+        let bytes = fixture(&files, &format!("source-{version}.db"), &sql).await;
+        let applied = snapshots::import(&db, Application::Radarr, bytes.clone(), false).await?;
+        assert!(applied.applied && applied.conflicts == 0, "{applied:?}");
+        assert_eq!(applied.schema_version, version);
+        assert_eq!(count(&c, "SELECT count(*) FROM movie_credits").await, 2);
+        assert_eq!(count(&c, "SELECT count(*) FROM library_settings s JOIN quality_profile_policies p ON s.quality_profile_id=p.profile_id WHERE p.min_upgrade_format_score=1").await, 1, "{version}: {applied:?}");
+        if version == 207 {
+            assert_eq!(
+                count(&c, "SELECT count(*) FROM movie_collection_members").await,
+                1
+            );
+            assert_eq!(count(&c, "SELECT count(*) FROM release_profiles").await, 1);
+            assert_eq!(count(&c, "SELECT count(*) FROM import_lists WHERE monitor='none' AND quality_profile_id IS NOT NULL AND enabled=0").await, 1, "{applied:?}");
+            let replay = snapshots::import(&db, Application::Radarr, bytes, false).await?;
+            assert!(replay.applied && replay.conflicts == 0, "{replay:?}");
+            assert_eq!(count(&c, "SELECT count(*) FROM movie_credits").await, 2);
+            let invalid = fixture(
+                &files,
+                "invalid.db",
+                &format!("{sql} UPDATE Movies SET MovieMetadataId=1;"),
+            )
+            .await;
+            assert!(
+                snapshots::import(&db, Application::Radarr, invalid, false)
+                    .await
+                    .is_err()
+            );
+            assert_eq!(count(&c, "SELECT count(*) FROM snapshot_imports").await, 1);
+        }
+    }
+    Ok(())
+}

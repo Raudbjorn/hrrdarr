@@ -94,7 +94,7 @@ fn leaf(value: &J, tv: bool) -> Option<Leaf> {
         preferred_size: number(&obj, "preferredsize")?,
     })
 }
-fn parse(row: &Record, items: &J, formats: &J, tv: bool, old: bool) -> Option<ProfileInput> {
+fn parse(row: &Record, items: &J, formats: &J, tv: bool, version: i64) -> Option<ProfileInput> {
     let mut seen = std::collections::BTreeSet::new();
     let format_items = formats
         .as_array()?
@@ -191,7 +191,10 @@ fn parse(row: &Record, items: &J, formats: &J, tv: bool, old: bool) -> Option<Pr
             cutoff: selected.pop()?,
             min_format_score: i32::try_from(int(row, "MinFormatScore")?).ok()?,
             cutoff_format_score: i32::try_from(int(row, "CutoffFormatScore")?).ok()?,
-            min_upgrade_format_score: if old && !row.contains_key("MinUpgradeFormatScore") {
+            min_upgrade_format_score: if !tv
+                && version < 239
+                && !row.contains_key("MinUpgradeFormatScore")
+            {
                 1
             } else {
                 i32::try_from(int(row, "MinUpgradeFormatScore")?).ok()?
@@ -211,7 +214,7 @@ pub(super) async fn read(
     unsupported: &mut Vec<Unsupported>,
 ) -> Result<Profiles> {
     let tv = matches!(app, Application::Sonarr);
-    let old = !tv && source.version == 206;
+    let old = !tv && source.version < 230;
     let table = if old { "Profiles" } else { "QualityProfiles" };
     let mut result = Profiles {
         table,
@@ -253,7 +256,7 @@ pub(super) async fn read(
                 items
                     .as_ref()
                     .zip(formats.as_ref())
-                    .and_then(|(i, f)| parse(row, i, f, tv, old))
+                    .and_then(|(i, f)| parse(row, i, f, tv, source.version))
             } else {
                 None
             };
@@ -468,7 +471,7 @@ pub(super) async fn prepare(
             issue(
                 &mut report.unsupported,
                 if media == "tv" { "Series" } else { "Movies" },
-                if media == "movies" && report.schema_version == 206 {
+                if media == "movies" && report.schema_version < 230 {
                     "ProfileId"
                 } else {
                     "QualityProfileId"

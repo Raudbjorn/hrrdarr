@@ -286,9 +286,8 @@ pub(crate) fn normalize(raw: &str, media: &str) -> Result<(Option<String>, bool)
         "videoHdrFormat",
         "scanType",
     ];
-    // Radarr migration 243 can reshape an older probe without refreshing its revision.
-    let stream_layout =
-        media == "tv" || o.contains_key("audioStreams") || o.contains_key("subtitleStreams");
+    // Sonarr 225 and Radarr 243 can reshape an older probe without changing its revision.
+    let stream_layout = o.contains_key("audioStreams") || o.contains_key("subtitleStreams");
     let audio = if stream_layout {
         vec!["audioStreams", "subtitleStreams"]
     } else {

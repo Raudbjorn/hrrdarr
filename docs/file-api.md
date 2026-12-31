@@ -83,7 +83,7 @@ Existing files and imported snapshot mappings stay intact. No metadata is invent
 at migration time. Physical deletion ([recycle-bin.md](recycle-bin.md)) removes these rows
 with the file record and leaves snapshot mapping records in place.
 
-Sonarr 233 and Radarr 206/242 readers map optional file size/date/season/original
+Sonarr 212-241 and Radarr 206-243 readers map optional file size/date/season/original
 path/group/flags/type plus serialized quality/revision and language metadata.
 DB quality is an integer under `quality`, distinct from the HTTP quality object.
 Revision `isRepack` becomes `is_repack`; absent revision remains null. DB language
@@ -93,8 +93,11 @@ values stay privately archived and are reported, with the active field null.
 Malformed known numeric/date/quality structures reject import atomically. Dates
 accept RFC 3339 or naive SQLite timestamps explicitly interpreted as UTC, returning
 RFC 3339 with a Z suffix. Size/season must be nonnegative. Original path is at most 4096 bytes and
-is retained as text, never accessed. SceneName remains an unsupported private archive field; arbitrary quality/revision
-keys and unsupported MediaInfo fields are also private and reported.
+is retained as text for movies, never accessed. TV original paths remain in the
+private archive. Both readers map nonblank `SceneName` into `scene_name` and
+`original_release_title` for naming and format scoring. Replaying a snapshot
+with a different stored scene name reports a conflict and preserves local state.
+Arbitrary quality/revision keys and unsupported MediaInfo fields remain private and reported.
 No arbitrary JSON source object is exposed as public media info.
 
 Exact re-upload of a schema 5 import validates all prior core fields/mappings,
@@ -114,9 +117,9 @@ to undocumented routes/methods. Success is synchronous 200, not a queued command
 
 The source `MediaInfo` embedded-document contracts come from each pinned
 `MediaInfoModel`, audio/subtitle models, `EmbeddedDocumentConverter`,
-`STJTimeSpanConverter`, `HdrFormat`, and `MediaInfoResource`. Sonarr and Radarr 243 use
+`STJTimeSpanConverter`, `HdrFormat`, and `MediaInfoResource`. Sonarr 225+ and Radarr 243 use
 `audioStreams`/`subtitleStreams`, with the first audio stream providing the primary
-facts. Earlier Radarr snapshots use flattened audio facts and `audioLanguages`/
+facts. Earlier snapshots use flattened audio facts and `audioLanguages`/
 `subtitles` string arrays. The reader recognizes migrated arrays even when the
 original probe revision is unchanged. Revisions above Sonarr 14 or Radarr 16
 remain archived and reported with public media info null.
