@@ -822,6 +822,26 @@ export const getCustomFormatSchema = (domain: MediaDomain) => request<import('./
 export const createCustomFormat = (domain: MediaDomain, input: import('./api.generated').CustomFormatInput) => request<import('./api.generated').CustomFormat>(`/api/v1/${domain}/custom-formats`, input, 'POST', true);
 export const updateCustomFormat = (domain: MediaDomain, id: number, input: import('./api.generated').CustomFormatUpdate) => validId(id) ? request<import('./api.generated').CustomFormat>(`/api/v1/${domain}/custom-formats/${id}`, input, 'PUT', true) : invalid<import('./api.generated').CustomFormat>();
 export const deleteCustomFormat = (domain: MediaDomain, id: number) => validId(id) ? request<void>(`/api/v1/${domain}/custom-formats/${id}`, undefined, 'DELETE', true) : invalid<void>();
+const validCustomFormatIds = (ids: number[]) =>
+  Array.isArray(ids) && ids.length > 0 && ids.length <= 1024 && ids.every(validId) && new Set(ids).size === ids.length;
+export const bulkUpdateCustomFormats = (domain: MediaDomain, input: import('./api.generated').CustomFormatBulkInput) =>
+  validCustomFormatIds(input.ids) && typeof input.include_when_renaming === 'boolean'
+    ? request<import('./api.generated').CustomFormat[]>(
+        `/api/v1/${domain}/custom-formats/bulk`,
+        { ids: [...input.ids], include_when_renaming: input.include_when_renaming },
+        'PUT',
+        true,
+      )
+    : invalid<import('./api.generated').CustomFormat[]>();
+export const bulkDeleteCustomFormats = (domain: MediaDomain, ids: number[]) =>
+  validCustomFormatIds(ids)
+    ? request<void>(
+        `/api/v1/${domain}/custom-formats/bulk`,
+        { ids: [...ids] } satisfies import('./api.generated').CustomFormatBulkInput,
+        'DELETE',
+        true,
+      )
+    : invalid<void>();
 export const getQualityProfile = (domain: MediaDomain, id: number) => validId(id) ? request<QualityProfile>(`/api/v1/${domain}/quality-profiles/${id}`, undefined, undefined, true) : invalid<QualityProfile>();
 export const getQualityProfileSchema = (domain: MediaDomain) => request<QualityProfileInput>(`/api/v1/${domain}/quality-profiles/schema`, undefined, undefined, true);
 export const listQualityDefinitions = (domain: MediaDomain) => request<QualityDefinition[]>(`/api/v1/${domain}/quality-definitions`, undefined, undefined, true);

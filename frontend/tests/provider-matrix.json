@@ -4,11 +4,20 @@
   {"name":"downloadstation","script":"downloadstation-provider-browser.mjs","protocol":"http","domains":["tv","movies"]},
   {"name":"flood","script":"flood-provider-browser.mjs","protocol":"http","domains":["tv","movies"]},
   {"name":"freebox","script":"freebox-provider-browser.mjs","protocol":"http","domains":["tv","movies"]},
+  {"name":"hadouken","script":"hadouken-provider-browser.mjs","protocol":"json-rpc","domains":["tv","movies"]},
   {"name":"nzbget","script":"nzbget-provider-browser.mjs","protocol":"json-rpc","domains":["tv","movies"]},
+  {"name":"nzbvortex","script":"nzbvortex-provider-browser.mjs","protocol":"http","domains":["tv","movies"]},
+  {"name":"pneumatic","script":"pneumatic-provider-browser.mjs","protocol":"filesystem","domains":["tv","movies"]},
   {"name":"qbittorrent","script":"qbittorrent-provider-browser.mjs","protocol":"http","domains":["tv","movies"]},
+  {"name":"rqbit","script":"rqbit-provider-browser.mjs","protocol":"http","domains":["tv","movies"]},
   {"name":"rtorrent","script":"rtorrent-provider-browser.mjs","protocol":"xml-rpc","domains":["tv","movies"]},
   {"name":"sabnzbd","script":"sabnzbd-provider-browser.mjs","protocol":"http","domains":["tv","movies"]},
+  {"name":"torrentblackhole","script":"torrentblackhole-provider-browser.mjs","protocol":"filesystem","domains":["tv","movies"]},
   {"name":"tracker","script":"tracker-provider-browser.mjs","protocol":"http","domains":["tv","movies"]},
   {"name":"transmission","script":"transmission-provider-browser.mjs","protocol":"json-rpc","domains":["tv","movies"]},
-  {"name":"utorrent","script":"utorrent-provider-browser.mjs","protocol":"http","domains":["tv","movies"]}
+  {"name":"tribler","script":"tribler-provider-browser.mjs","protocol":"http","domains":["tv"]},
+  {"name":"usenetblackhole","script":"usenetblackhole-provider-browser.mjs","protocol":"filesystem","domains":["tv","movies"]},
+  {"name":"usenetdownloadstation","script":"usenetdownloadstation-provider-browser.mjs","protocol":"http","domains":["tv","movies"]},
+  {"name":"utorrent","script":"utorrent-provider-browser.mjs","protocol":"http","domains":["tv","movies"]},
+  {"name":"vuze","script":"vuze-provider-browser.mjs","protocol":"json-rpc","domains":["tv","movies"]}
 ]

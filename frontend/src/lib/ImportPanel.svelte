@@ -16,6 +16,8 @@
     validateManualImportAdmission, markAdmissionUncertain, markExecutionUncertain, recordKnownCommand, markCancelUncertain, resolveCancelUncertain,
   } from './manual-import-state';
   import type { ManualImportEntry, ManualImportOwner } from './manual-import-state';
+  import { hashFor } from './routes';
+  import { unresolvedWrites } from './unresolved-writes';
 
   const tr = useTranslation();
 
@@ -80,8 +82,39 @@
   let mounted = false, generation = 0, failures = 0, commandCursor = 0;
   let timer: ReturnType<typeof setTimeout>|undefined, lastStored: string|null = null;
   const completed = new Set<string>();
+  const bannerKeys = new Set<string>();
 
   $effect(() => { onwrite?.(busy ? 'busy' : 'idle'); });
+  $effect(() => {
+    const activeKeys = new Set<string>();
+    for (const entry of entries) {
+      const op = observations[entry.operationId]?.operation;
+      const unresolved = op?.status !== 'complete' && (entry.admissionUncertain || entry.executionUncertain || entry.cancelUncertainIds.length > 0);
+      if (!unresolved) continue;
+      const key = `import:${entry.operationId}`;
+      activeKeys.add(key);
+      bannerKeys.add(key);
+      const action = entry.executionUncertain
+        ? 'Manual import execution outcome unknown'
+        : entry.admissionUncertain
+          ? 'Manual import queue admission outcome unknown'
+          : 'Manual import cancellation outcome unknown';
+      unresolvedWrites.record({
+        key,
+        requestId: entry.operationId,
+        kind: 'import',
+        summary: `${action} (${entry.label}).`,
+        routeHash: hashFor('library'),
+        onReconcile: () => { onrestore?.(); if (mounted) void check(); },
+      });
+    }
+    for (const key of [...bannerKeys]) {
+      if (!activeKeys.has(key)) {
+        unresolvedWrites.resolve(key);
+        bannerKeys.delete(key);
+      }
+    }
+  });
   $effect(() => { ondirty?.(draftDirty); });
   $effect(() => {
     if (ready && target && !busy && (!draftTarget || (!source && !destination && incomingKey!==draftKey))) captureTarget();

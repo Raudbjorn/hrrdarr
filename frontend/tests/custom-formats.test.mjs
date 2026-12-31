@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { listCustomFormats, getCustomFormatSchema, createCustomFormat, updateCustomFormat, deleteCustomFormat } from '../src/lib/api.ts';
+import { listCustomFormats, getCustomFormatSchema, createCustomFormat, updateCustomFormat, deleteCustomFormat, bulkUpdateCustomFormats, bulkDeleteCustomFormats } from '../src/lib/api.ts';
 
 test('custom format helpers keep domain, exact names and copied specifications in their wire contract', async () => {
   const original = globalThis.fetch;
@@ -156,4 +156,31 @@ test('community explicit null follows each pinned importer instead of assuming o
   assert.equal(parseCommunityCustomFormat(JSON.stringify(input),interchangeSchema('movies')).ok,field==='includeCustomFormatWhenRenaming',field);
   if(field==='includeCustomFormatWhenRenaming') for(const media of ['tv','movies']) assert.equal(parseCommunityCustomFormat(JSON.stringify(input),interchangeSchema(media)).data.include_when_renaming,false);
  }
+});
+
+test('custom format bulk helpers target atomic PUT/DELETE bulk endpoints and reject invalid id selections', async () => {
+  const original = globalThis.fetch;
+  const calls = [];
+  globalThis.fetch = async (path, options) => {
+    calls.push([path, options.method, options.body ? JSON.parse(options.body) : undefined]);
+    if (options.method === 'DELETE') return new Response(null, { status: 204 });
+    return Response.json([{ id: 1, media_type: 'tv', revision: 'rev-2', name: 'A', include_when_renaming: true, specifications: [] }]);
+  };
+  try {
+    assert.equal((await bulkUpdateCustomFormats('tv', { ids: [1, 2], include_when_renaming: true })).ok, true);
+    assert.equal((await bulkUpdateCustomFormats('movies', { ids: [5], include_when_renaming: false })).ok, true);
+    assert.deepEqual(await bulkDeleteCustomFormats('tv', [1, 2]), { ok: true, data: undefined });
+    for (const badIds of [[], [0], [-1], [1, 1], [1.5], Array.from({ length: 1025 }, (_, i) => i + 1)]) {
+      assert.equal((await bulkUpdateCustomFormats('tv', { ids: badIds, include_when_renaming: true })).ok, false);
+      assert.equal((await bulkDeleteCustomFormats('movies', badIds)).ok, false);
+    }
+    assert.equal((await bulkUpdateCustomFormats('tv', { ids: [1], include_when_renaming: null })).ok, false);
+    assert.deepEqual(calls, [
+      ['/api/v1/tv/custom-formats/bulk', 'PUT', { ids: [1, 2], include_when_renaming: true }],
+      ['/api/v1/movies/custom-formats/bulk', 'PUT', { ids: [5], include_when_renaming: false }],
+      ['/api/v1/tv/custom-formats/bulk', 'DELETE', { ids: [1, 2] }],
+    ]);
+  } finally {
+    globalThis.fetch = original;
+  }
 });

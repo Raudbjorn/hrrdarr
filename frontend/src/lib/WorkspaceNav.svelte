@@ -2,7 +2,7 @@
   import { onMount } from 'svelte';
   import { useTranslation } from './i18n';
   import type { MediaDomain } from './api.generated';
-  import { hashFor, libraryHash, SETTINGS_INDEX_HASH, SETTINGS_SECTIONS, type Route } from './routes';
+  import { activeNavHref, hashFor, libraryHash, SETTINGS_INDEX_HASH, SETTINGS_SECTIONS, type Route } from './routes';
 
   let { route, domain, importHref }: { route: Route; domain: MediaDomain; importHref: string } = $props();
   // A keyboard user can activate a link before the queued toggle event.
@@ -17,17 +17,7 @@
     breakpoint.addEventListener('change', resize);
     return () => breakpoint.removeEventListener('change', resize);
   });
-  const current = $derived.by(() => {
-    switch (route.kind) {
-      case 'view': return hashFor(route.view);
-      case 'settings-index': return SETTINGS_INDEX_HASH;
-      case 'add': return `#/add/${route.domain}`;
-      case 'collection': case 'detail': case 'scan': return libraryHash(route.domain);
-      case 'import-root': return importHref;
-      case 'receipt': return hashFor('activity');
-      default: return '';
-    }
-  });
+  const current = $derived(activeNavHref(route, importHref));
 </script>
 
 {#snippet link(label: string, href: string)}
