@@ -1,6 +1,6 @@
 //! AutoTagging (api.002): per-domain rules that add (and optionally remove) tags from library items
-//! using stored catalog facts. A rule matches when every `required` specification matches and, if
-//! any non-required specifications exist, at least one of them matches. A fact that is unknown
+//! using stored catalog facts. Every `required` specification must match, as must at least one
+//! optional specification of each optional type present. A fact that is unknown
 //! (NULL) never matches, even when the specification is negated: absence of evidence is not evidence.
 //! Rules are applied inside the caller's transaction on add, metadata refresh and library update.
 use crate::{
@@ -17,7 +17,7 @@ use axum::{
 use libsql::{Connection, params};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashMap},
     sync::Arc,
 };
 
@@ -634,10 +634,20 @@ pub fn rule_matches(rule: &Rule, facts: &Facts) -> bool {
     if rule.specifications.is_empty() {
         return false;
     }
-    let (required, optional): (Vec<_>, Vec<_>) =
-        rule.specifications.iter().partition(|s| s.required);
-    required.iter().all(|s| spec_matches(s, facts))
-        && (optional.is_empty() || optional.iter().any(|s| spec_matches(s, facts)))
+    let mut optional = HashMap::new();
+    for spec in &rule.specifications {
+        if spec.required {
+            if !spec_matches(spec, facts) {
+                return false;
+            }
+        } else {
+            let matched = optional
+                .entry(std::mem::discriminant(&spec.condition))
+                .or_insert(false);
+            *matched = *matched || spec_matches(spec, facts);
+        }
+    }
+    optional.values().all(|&matched| matched)
 }
 /// Final tag set after applying all rules to the existing assignment (add, then remove losers).
 pub fn plan(rules: &[Rule], facts: &Facts, existing: &BTreeSet<i64>) -> BTreeSet<i64> {
@@ -1332,6 +1342,35 @@ mod tests {
         ];
         let next = plan(&rules, &facts, &BTreeSet::from([7]));
         assert_eq!(next, BTreeSet::from([7, 8, 10]));
+    }
+
+    #[test]
+    fn optional_conditions_match_any_within_each_type() {
+        let rules = [rule(
+            false,
+            &[7],
+            vec![
+                (false, false, genre(&["Drama"])),
+                (false, false, Condition::Monitored(Flag { value: true })),
+                (false, false, genre(&["Comedy"])),
+            ],
+        )];
+        for (genre, monitored, expected) in [
+            ("Drama", true, true),
+            ("Comedy", true, true),
+            ("Drama", false, false),
+            ("Horror", true, false),
+        ] {
+            let facts = Facts {
+                genres: Some(vec![genre.into()]),
+                monitored: Some(monitored),
+                ..Facts::default()
+            };
+            assert_eq!(
+                plan(&rules, &facts, &BTreeSet::new()).contains(&7),
+                expected
+            );
+        }
     }
 
     #[test]

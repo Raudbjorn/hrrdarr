@@ -25,8 +25,9 @@ matches the longest configured root folder that contains the item path.
 
 ## Semantics
 
-* A rule matches when every `required` specification matches and, if non-required specifications exist, at
-  least one of them matches. A rule needs at least one specification.
+* Every `required` specification must match. For each type of optional specification, at least one
+  must match. For example, two optional genres and one optional network require either genre and
+  the network. A rule needs at least one specification.
 * A `tag` condition reads the tags an item had before the rules ran, so one rule does not see what another
   adds in the same run. A tag that a condition tests counts as used and cannot be deleted.
 * `negate` flips a known fact. An unknown fact (NULL, not yet fetched) never matches, even when negated.
