@@ -266,9 +266,7 @@ pub(crate) async fn submit(
     .await
     .map_err(|e| Error(StatusCode::INTERNAL_SERVER_ERROR, e.0))?;
 
-    let tx = c
-        .transaction_with_behavior(TransactionBehavior::Immediate)
-        .await?;
+    let tx = db.begin_write(&c).await?;
     let outcome = async {
         // A V3 name may have changed owners since the initial digest lookup.
         if from_wire && let Some(receipt) = replay_wire(&tx, &hash).await? {

@@ -194,6 +194,8 @@ async fn upgrade76_preserves_both_domains_unknowns_and_multiple_memberships() ->
     // 0175 appends five series facts and 0255 appends tvmaze_id; all stay unknown until refresh.
     for row in &mut before[SERIES_ROWS] {
         row.push_str(&"|Null".repeat(6));
+        // 0268 defaults to aired order without a DVD mapping; 0271 leaves cast unknown.
+        row.push_str("|Text(\"aired\")|Null|Null");
     }
     drop(c);
     drop(raw);

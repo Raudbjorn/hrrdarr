@@ -167,6 +167,17 @@ async fn selection_upgrade51_preserves_legacy_children_and_late_failure_rolls_ba
             "rollback {table}"
         );
     }
+    // 0272 changes the 60-second schedules only on success. Keep the original
+    // rollback witness above and require the migrated deadlines on both opens.
+    for (table, expected) in tables.iter().zip(&mut before) {
+        if *table == "rss_schedules" {
+            for row in expected {
+                row[6] = libsql::Value::Integer(2); // revision
+                row[7] = libsql::Value::Integer(600); // interval_seconds
+                row[9] = libsql::Value::Integer(640); // next_run_at: 100 + (600 - 60)
+            }
+        }
+    }
     c.execute("DROP TRIGGER selection_fail_history", ()).await?;
     drop(c);
     drop(raw);

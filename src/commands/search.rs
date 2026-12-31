@@ -837,9 +837,7 @@ async fn admit_multi(
         None
     };
     let c = connection(&s.db).await?;
-    let tx = c
-        .transaction_with_behavior(TransactionBehavior::Immediate)
-        .await?;
+    let tx = s.db.begin_write(&c).await?;
     let outcome = async {
         // Check idempotent replay before live preflight/backoff so receipt readback survives
         // provider edits or outages, matching single-indexer `admit`.
@@ -936,9 +934,7 @@ pub(crate) async fn admit(
     }
     .normalize()?;
     let c = connection(&s.db).await?;
-    let tx = c
-        .transaction_with_behavior(TransactionBehavior::Immediate)
-        .await?;
+    let tx = s.db.begin_write(&c).await?;
     let outcome = async {
         match read(&tx, input.request_id).await {
             Ok(existing) => {
@@ -2058,9 +2054,7 @@ async fn cancel(
     q.map_err(|_| bad())?;
     let id = uuid(id)?;
     let c = connection(&s.db).await?;
-    let tx = c
-        .transaction_with_behavior(TransactionBehavior::Immediate)
-        .await?;
+    let tx = s.db.begin_write(&c).await?;
     let outcome=async{let command=read(&tx,id).await?;if !matches!(command.status,CommandStatus::Queued|CommandStatus::Running|CommandStatus::RetryWait){return Err(conflict())}tx.execute("UPDATE search_commands SET status='cancelled',completed_at=?,error_code=NULL WHERE id=?",params![now()?,id.to_string()]).await?;bounded(read(&tx,id).await?)}.await;
     finish(tx, outcome).await
 }
@@ -2072,9 +2066,7 @@ async fn delete(
     q.map_err(|_| bad())?;
     let id = uuid(id)?;
     let c = connection(&s.db).await?;
-    let tx = c
-        .transaction_with_behavior(TransactionBehavior::Immediate)
-        .await?;
+    let tx = s.db.begin_write(&c).await?;
     let outcome = async {
         let command = read(&tx, id).await?;
         if matches!(
@@ -2361,9 +2353,9 @@ async fn grab_with_options(
             }
         }
     }
-    let tx = c
-        .transaction_with_behavior(TransactionBehavior::Immediate)
-        .await?;
+    // A competing grab can yield for filesystem evidence while holding the writer.
+    // Wait cooperatively so it can finish on a single-threaded runtime.
+    let tx = s.db.begin_write(&c).await?;
     let outcome = async {
         let command_id = tx
             .query(
@@ -2949,9 +2941,7 @@ async fn publish_fetched(
         ))
         .await?;
     }
-    let tx = c
-        .transaction_with_behavior(TransactionBehavior::Immediate)
-        .await?;
+    let tx = db.begin_write(&c).await?;
     let outcome = async {
         if !matches!(read(&tx, command.id).await?.status, CommandStatus::Running) {
             return Ok(());

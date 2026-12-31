@@ -474,11 +474,12 @@ async fn rss_grabs_both_domains_and_replay_does_not_duplicate_submissions() {
     for media in ["tv", "movies"] {
         c.execute("INSERT INTO download_client_status(provider_id,media_type,config_revision,escalation_level,initial_failure_at,last_failure_at,disabled_until,next_health_at) VALUES(?,?,?,3,?,?,?,?)",libsql::params![download["id"].as_str().unwrap(),media,download["revision"].as_i64().unwrap(),timestamp-600,timestamp-10,timestamp+900,timestamp+900]).await.unwrap();
     }
-    // Keep unrelated successful polling from decrementing the same history during send assertions.
+    // 0272 advances even distant polls after a grab. Disable automatic refresh so only
+    // fresh sends can decrement the backoff history under test.
     assert_eq!(
         c.execute(
-            "UPDATE download_refresh_schedules SET next_run_at=? WHERE provider_id=?",
-            libsql::params![timestamp + 3600, download["id"].as_str().unwrap()]
+            "UPDATE download_refresh_schedules SET enabled=0 WHERE provider_id=?",
+            [download["id"].as_str().unwrap()]
         )
         .await
         .unwrap(),

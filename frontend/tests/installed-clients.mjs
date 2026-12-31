@@ -5,8 +5,8 @@ import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
 const applications = [
-  { name: 'Sonarr', domain: 'TV', operations: 226, paths: 155, compatExtras: ['PUT /api/v3/series'] },
-  { name: 'Radarr', domain: 'Movie', operations: 228, paths: 156, compatExtras: ['PUT /api/v3/movie'] },
+  { name: 'Sonarr', domain: 'TV', operations: 226, paths: 155 },
+  { name: 'Radarr', domain: 'Movie', operations: 228, paths: 156 },
 ];
 
 function unique(set, operation) {
@@ -31,12 +31,14 @@ export function manifest(ledger, app) {
   return expected;
 }
 
-// Reasoning: commit b97348aa (#400) intentionally added id-less PUT /api/v3/series and
-// PUT /api/v3/movie (matching tests/v3_contract/system.rs) for request managers that pass
-// the resource id in the body; upstream OpenAPI documents only list the /{id} form.
+// #820 extends body-ID PUT to collections with a GET and a PUT /{id}.
+// Derive those aliases from the pinned manifest, not the server under test.
 export function expectedOperations(ledger, app) {
   const expected = manifest(ledger, app);
-  for (const extra of app.compatExtras ?? []) unique(expected, extra);
+  for (const entry of expected) {
+    const collection = /^PUT (.+)\/\{id\}$/.exec(entry)?.[1];
+    if (collection && expected.has('GET ' + collection)) expected.add('PUT ' + collection);
+  }
   return expected;
 }
 
@@ -111,6 +113,7 @@ export async function checkInstalledRoutes(origin, keys, inspect, step, page) {
     const siblingFeed = await other(prefix + feed);
     assert.equal(siblingFeed.status, 401);
 
+    step('check ' + app.name + ' advertised operations against the manifest');
     const allowed = new Set();
     // Probe only advertised templates. A missing literal (e.g. /update)
     // can otherwise hit an existing /{id} and report the wrong methods.
