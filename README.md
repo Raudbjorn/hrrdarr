@@ -57,7 +57,7 @@ verification evidence and boundaries.
   copy/move/hardlink, extra-file/subtitle companion import, POSIX permissions and file-date
   rewriting, HDR/media probing, naming and rename, series-wide file deletion, folder moves,
   same-path replacement with recovery and per-domain recycle bins.
-- Authentication and operations: installed single-origin loopback UI, local administrator
+- Authentication and operations: installed single-origin UI, local administrator
   enrollment and offline recovery, HTTP Basic and OpenID Connect (OIDC) sign-in, scoped
   application API keys, health checks and live event stream, redacted application/updater
   logs, signed local update checks and rollback, backup/restore, movie discovery,
@@ -151,7 +151,7 @@ shell (`200 text/html`) instead of JSON, and the UI cannot load data. For end-to
 of the built binary, bundled UI and both V3 mounts, see [Verify](#verify) and
 [docs/release-verification.md](docs/release-verification.md).
 
-### Installed loopback UI
+### Installed UI
 
 [`install.py`](#install) automates this section. To do it by hand, build with `npm --prefix frontend run build` and `cargo build --locked --release --bin hrrdarr`.
 Install `target/release/hrrdarr` and place the **contents** of `frontend/dist/` in a `web/`
@@ -159,11 +159,14 @@ directory beside the executable. Keep this bundle owner-controlled and immutable
 server runs. Store the database and credentials separately. On loopback, open the printed
 listener URL with any configured [URL base](docs/host-api.md#general-settings) appended.
 No Vite process is needed. An absent `web/` gives API-only mode; a partial
-bundle or symlink in the asset tree stops startup. Other bind addresses never serve the UI.
+bundle or symlink in the asset tree stops startup.
 
-The installed UI defaults to the bound address and localhost on the actual port. An explicit
-host list overrides these defaults. Browser writes must be same-origin. Keep the listener
-private. See [host configuration](docs/host-api.md).
+After local setup, you can bind a private LAN address or publish a container port.
+For example, set `HRRDARR_BIND=0.0.0.0:8760` and `HRRDARR_ALLOWED_HOSTS=library.example`
+and use the hostname and published port in your browser. The list replaces the default
+bound address and localhost on the listener port. A wildcard bind does not allow arbitrary
+Host headers. Keep the listener private, use a trusted HTTPS proxy for remote sign-in,
+and keep browser writes same-origin. See [host configuration](docs/host-api.md).
 
 #### Create the local administrator
 
@@ -269,7 +272,7 @@ loaded machine. Browser workflows use the Playwright version locked in
 downloads its matching Chromium and `npm --prefix frontend run browser:smoke` runs a self-contained
 browser regression (see [browser toolchain](docs/library-ui.md#browser-toolchain)).
 
-To exercise the [installed UI](#installed-loopback-ui) after building the release binary
+To exercise the [installed UI](#installed-ui) after building the release binary
 and frontend and installing Chromium, run `npm --prefix frontend run browser:installed`.
 It copies `target/release/hrrdarr` and `frontend/dist/` into a temporary directory, uses
 a fresh database and loopback port, and tests setup, login, settings, logout and restart.

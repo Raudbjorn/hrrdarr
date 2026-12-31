@@ -32,10 +32,11 @@ impl Installation {
         Self(root)
     }
     fn start(&self, hosts: Option<&str>, trust_proxy: bool, oidc_secret: Option<&str>) -> Server {
-        self.start_under(hosts, trust_proxy, oidc_secret, None)
+        self.start_under("127.0.0.1:0", hosts, trust_proxy, oidc_secret, None)
     }
     fn start_under(
         &self,
+        bind: &str,
         hosts: Option<&str>,
         trust_proxy: bool,
         oidc_secret: Option<&str>,
@@ -45,7 +46,7 @@ impl Installation {
         let log = fs::File::create(self.0.join("startup.log")).unwrap();
         cmd.env_clear()
             .env("SQLITE_TMPDIR", self.0.join("data"))
-            .env("HRRDARR_BIND", "127.0.0.1:0")
+            .env("HRRDARR_BIND", bind)
             .env("HRRDARR_DATABASE_PATH", self.0.join("data/library.db"))
             .current_dir(self.0.join("data"))
             .stdout(log.try_clone().unwrap())
@@ -87,9 +88,10 @@ impl Installation {
                 if let Some(url) = self
                     .log()
                     .lines()
-                    .find_map(|s| s.strip_prefix("hrrdarr listening on http://127.0.0.1:"))
+                    .find_map(|s| s.strip_prefix("hrrdarr listening on http://"))
                 {
-                    let origin = format!("http://127.0.0.1:{}", url.parse::<u16>().unwrap());
+                    let port = url.parse::<std::net::SocketAddr>().unwrap().port();
+                    let origin = format!("http://127.0.0.1:{port}");
                     if client
                         .get(format!("{origin}/api/v1/config/host"))
                         .send()
@@ -125,7 +127,7 @@ impl Installation {
 }
 
 #[tokio::test]
-async fn installed_ui_is_loopback_scoped_and_never_a_fallback() {
+async fn installed_ui_respects_host_policy_and_never_falls_back() {
     let install = Installation::new();
     let web = install.0.join("web");
     let assets = web.join("assets");
@@ -160,6 +162,25 @@ async fn installed_ui_is_loopback_scoped_and_never_a_fallback() {
     }
     fs::write(assets.join("debug.js.map"), "private-source").unwrap();
     fs::write(assets.join("library.db"), "private-config").unwrap();
+    {
+        // A published port can differ from the wildcard listener's actual port.
+        let server = install.start_under("0.0.0.0:0", Some("library.test"), false, None, None);
+        let (_server, origin) = install.wait_for_listener(&client, server).await;
+        assert_eq!(client.get(&origin).send().await.unwrap().status(), 403);
+        for (path, expected) in [
+            ("/", 200),
+            ("/assets/index-12_4abcD.js", 200),
+            ("/api/v1/movies", 401),
+        ] {
+            let response = client
+                .get(format!("{origin}{path}"))
+                .header(HOST, "library.test:8760")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status(), expected, "{path}");
+        }
+    }
     {
         let (_server, origin) = install.ready(&client, None, false).await;
         for url in ["/", "/index.html"] {
@@ -646,6 +667,7 @@ async fn external_sign_in_returns_under_the_url_base() {
         .unwrap();
     let secret = uuid::Uuid::new_v4().to_string();
     let server = install.start_under(
+        "127.0.0.1:0",
         Some("127.0.0.1,library.test"),
         true,
         Some(&secret),
