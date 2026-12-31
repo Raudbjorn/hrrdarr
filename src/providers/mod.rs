@@ -366,7 +366,8 @@ impl Context {
                                              JOIN import_journal j ON j.operation_id=i.operation_id
                                              JOIN import_history h ON h.operation_id=j.operation_id
                                              WHERE i.candidate_id=r.id AND j.phase='complete')
-                             AND NOT EXISTS (SELECT 1 FROM downloaded_scan_complete_coverage v WHERE v.candidate_id=r.id)))
+                             AND NOT EXISTS(SELECT 1 FROM downloaded_scan_complete_coverage v WHERE v.candidate_id=r.id)
+                             AND NOT EXISTS(SELECT 1 FROM manual_import_complete_coverage v WHERE v.candidate_id=r.id)))
                 )",
             params![id, media, i64::from(deleting)],
         ).await?.next().await?.is_some();

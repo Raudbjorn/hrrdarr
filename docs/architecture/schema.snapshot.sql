@@ -1060,9 +1060,13 @@ CREATE TABLE import_lists (
  -- Off: the list is fetched and its membership recorded, but nothing is added to the library.
  enable_automatic_add INTEGER NOT NULL DEFAULT 1 CHECK(typeof(enable_automatic_add)='integer' AND enable_automatic_add IN (0,1)),
  search_on_add INTEGER NOT NULL DEFAULT 0 CHECK(typeof(search_on_add)='integer' AND search_on_add IN (0,1)),
+<<<<<<< HEAD
  -- TV: initial episode monitoring. Movies: monitor the movie, its collection too, or neither.
  monitor TEXT NOT NULL DEFAULT 'all' CHECK(monitor IN ('all','none') OR (media_type='tv' AND monitor IN ('first_season','last_season','future','recent','missing','existing','pilot','monitor_specials','unmonitor_specials')) OR (media_type='movies' AND monitor='movie_and_collection')),
  -- Defaults applied to items this list adds. NULL profile or root disables adding until configured.
+=======
+ -- TV: which seasons start monitored. Movies: only all (monitored) or none.
+>>>>>>> origin/issue-652-manual-import
  quality_profile_id INTEGER CHECK(quality_profile_id IS NULL OR typeof(quality_profile_id)='integer'),
  root_folder_id INTEGER CHECK(root_folder_id IS NULL OR typeof(root_folder_id)='integer'),
  minimum_availability TEXT CHECK((media_type='movies' AND coalesce(minimum_availability,'') IN ('tba','announced','in_cinemas','released')) OR (media_type='tv' AND minimum_availability IS NULL)),
@@ -1316,6 +1320,12 @@ CREATE TABLE manual_import_commands (
  CHECK(status!='retry_wait' OR attempts<3),
  CHECK((status IN ('failed','retry_wait') AND error_code IS NOT NULL) OR (status NOT IN ('failed','retry_wait') AND error_code IS NULL))
 );
+CREATE TABLE manual_import_receipts (
+    candidate_id TEXT PRIMARY KEY NOT NULL REFERENCES rss_candidates(id) ON DELETE RESTRICT,
+    operation_id TEXT NOT NULL UNIQUE REFERENCES import_journal(operation_id) ON DELETE RESTRICT,
+    media_type TEXT NOT NULL CHECK(media_type IN ('tv','movies')),
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+) STRICT;
 CREATE TABLE membership_removal_guard (
     media_type TEXT NOT NULL CHECK(media_type IN ('tv','movies')),
     owner_id INTEGER NOT NULL CHECK(owner_id>0),
@@ -2967,6 +2977,7 @@ CREATE UNIQUE INDEX manual_import_commands_active ON manual_import_commands(oper
 CREATE INDEX manual_import_commands_batch ON manual_import_commands(batch_id,created_at,id);
 CREATE INDEX manual_import_commands_history ON manual_import_commands(created_at,id);
 CREATE INDEX manual_import_commands_ready ON manual_import_commands(status,next_attempt_at,priority,created_at,id);
+CREATE INDEX manual_import_receipts_operation ON manual_import_receipts(operation_id);
 CREATE INDEX metadata_files_media ON metadata_files(media_path) WHERE media_path IS NOT NULL;
 CREATE INDEX metadata_files_owner ON metadata_files(media_type,owner_id);
 CREATE INDEX metadata_files_retired ON metadata_files(written_at) WHERE retired=1;
@@ -4302,6 +4313,25 @@ BEGIN
  SELECT CASE WHEN NEW.id IS NOT OLD.id OR NEW.batch_id IS NOT OLD.batch_id OR NEW.operation_id IS NOT OLD.operation_id OR NEW.created_at IS NOT OLD.created_at OR NEW.priority IS NOT OLD.priority THEN RAISE(ABORT,'command identity is immutable') END;
  SELECT CASE WHEN NOT ((OLD.status IN ('queued','retry_wait') AND NEW.status IN ('running','cancelled','failed')) OR (OLD.status='running' AND NEW.status IN ('running','retry_wait','succeeded','failed','cancelled'))) THEN RAISE(ABORT,'invalid command transition') END;
  SELECT CASE WHEN NEW.attempts != OLD.attempts + CASE WHEN NEW.status='running' AND OLD.status IN ('queued','retry_wait') THEN 1 ELSE 0 END THEN RAISE(ABORT,'invalid command attempt counter') END;
+END;
+CREATE TRIGGER manual_import_receipt_admit BEFORE INSERT ON manual_import_receipts BEGIN
+ SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM rss_candidates r WHERE r.id=NEW.candidate_id AND r.status='observed' AND r.media_type=NEW.media_type) THEN RAISE(ABORT,'manual receipt requires observed receipt') END;
+ SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM operations o JOIN import_journal j ON j.operation_id=o.id WHERE o.id=NEW.operation_id AND j.phase IN ('preview','staging','staged','published','committed')) THEN RAISE(ABORT,'manual receipt requires manual journal') END;
+ SELECT CASE WHEN EXISTS(SELECT 1 FROM rss_candidate_imports WHERE candidate_id=NEW.candidate_id) THEN RAISE(ABORT,'manual receipt conflicts with RSS import') END;
+END;
+CREATE TRIGGER manual_import_receipt_immutable BEFORE UPDATE ON manual_import_receipts BEGIN SELECT RAISE(ABORT,'manual receipt is immutable'); END;
+CREATE TRIGGER manual_import_receipt_retained BEFORE DELETE ON manual_import_receipts BEGIN SELECT RAISE(ABORT,'manual receipt must be retained'); END;
+CREATE TRIGGER manual_receipt_after_complete AFTER UPDATE OF phase ON import_journal
+WHEN NEW.phase='complete' AND OLD.phase IS NOT 'complete' AND EXISTS(SELECT 1 FROM manual_import_receipts r WHERE r.operation_id=NEW.operation_id)
+BEGIN
+ INSERT INTO client_controls(candidate_id,automatic,action)
+ SELECT r.candidate_id,1,'mark_imported' FROM manual_import_receipts r
+ JOIN rss_candidates c ON c.id=r.candidate_id AND c.status='observed'
+ JOIN providers p ON p.id=c.client_id AND p.revision=c.client_revision AND p.enabled=1
+ JOIN provider_scopes s ON s.provider_id=p.id AND s.media_type=c.media_type
+ LEFT JOIN download_scope_options o ON o.provider_id=p.id AND o.media_type=c.media_type
+ WHERE r.operation_id=NEW.operation_id AND coalesce(s.imported_category,o.imported_category) IS NOT NULL
+ ON CONFLICT(candidate_id,automatic) DO NOTHING;
 END;
 CREATE TRIGGER metadata_files_episode_file_gone AFTER DELETE ON episode_files
 BEGIN
@@ -6578,6 +6608,8 @@ FROM downloaded_scan_children c JOIN downloaded_scan_commands p ON p.id=c.comman
 LEFT JOIN import_journal j ON j.operation_id=c.operation_id
 WHERE c.selected=1 AND (p.status IN ('queued','running','retry_wait') OR
  (j.phase!='complete' AND NOT(c.disposition='cancelled' AND j.phase='preview' AND j.path_failure_code IS NULL AND j.error_code IS NULL)));
+CREATE VIEW manual_import_complete_coverage AS
+ SELECT candidate_id FROM manual_import_receipts r JOIN import_journal j ON j.operation_id=r.operation_id WHERE j.phase='complete';
 CREATE VIEW moving_owners AS SELECT media_type,owner_id,root_id,old_path,new_path FROM library_moves WHERE phase IN ('queued','moving','attention');
 CREATE VIEW moving_paths AS SELECT old_path AS path FROM moving_owners UNION ALL SELECT new_path FROM moving_owners;
 CREATE VIEW release_payload_usage AS SELECT

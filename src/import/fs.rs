@@ -139,6 +139,10 @@ pub struct Plan {
     pub(super) quality_id: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) languages: Option<Vec<i32>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) release_group: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) download_id: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(super) manual_old_files: Vec<OldFile>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -498,6 +502,8 @@ impl Plan {
                 mode,
                 quality_id: None,
                 languages: None,
+                release_group: None,
+                download_id: None,
                 manual_old_files: Vec::new(),
                 manual_members: Vec::new(),
                 manual_old_movie: None,

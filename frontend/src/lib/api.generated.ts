@@ -651,7 +651,7 @@ export type EventPage = { items: Array<SystemEvent>, total: number, offset: numb
 
 export type EventQuery = { search?: string, scope?: string, level?: string, offset?: number, limit?: number, ascending?: boolean, };
 
-export type ExtendedManualImportRequest = { quality_id?: number, languages?: Array<number>, episode_ids?: Array<number>, replace?: boolean, target: MediaTarget, source: string, mode: Mode, destination: string, };
+export type ExtendedManualImportRequest = { quality_id?: number, languages?: Array<number>, episode_ids?: Array<number>, replace?: boolean, release_group?: string, download_id?: string, target: MediaTarget, source: string, mode: Mode, destination: string, };
 
 export type ExternalRemoval = { target: RefreshTarget, provider_revision: number, command_id: string, hash: string, action: ClientControlAction, };
 

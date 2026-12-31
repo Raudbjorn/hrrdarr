@@ -334,11 +334,9 @@ pub(super) async fn start_manual_import(
         }
     };
 
-    const IGNORED_PREVIEW_FIELDS: [&str; 18] = [
+    const IGNORED_PREVIEW_FIELDS: [&str; 16] = [
         "id",
         "folderName",
-        "releaseGroup",
-        "downloadId",
         "indexerFlags",
         "releaseType",
         "episodeFileId",
@@ -366,6 +364,12 @@ pub(super) async fn start_manual_import(
             Some(Value::String(p)) if !p.is_empty() => p,
             _ => return Err(refuse("path", "Each file entry needs a path")),
         };
+        let release_group = obj
+            .remove("releaseGroup")
+            .and_then(|v| v.as_str().map(str::to_owned));
+        let download_id = obj
+            .remove("downloadId")
+            .and_then(|v| v.as_str().map(str::to_owned));
         if !seen_sources.insert(source.clone()) {
             return Err(refuse("path", "Each file path can appear only once"));
         }
@@ -477,13 +481,17 @@ pub(super) async fn start_manual_import(
             ));
         }
         prepared.push((
-            import::ManualImportRequest {
+            import::ExtendedManualImportRequest {
                 target,
                 source,
                 mode,
                 destination,
                 quality_id,
                 languages,
+                episode_ids: app.is_tv().then_some(episode_ids.clone()),
+                replace: false,
+                release_group,
+                download_id,
             },
             episode_ids,
         ));
@@ -492,7 +500,7 @@ pub(super) async fn start_manual_import(
 
     let mut planned = Vec::with_capacity(prepared.len());
     for (req, episode_ids) in prepared {
-        match import::preview(app.db.clone(), import::ImportInput::Typed(req)).await {
+        match import::preview(app.db.clone(), import::ImportInput::Extended(req)).await {
             Ok(op) => planned.push(PlannedManualImport {
                 operation_id: op.id,
                 episode_ids,
@@ -514,15 +522,6 @@ pub(super) async fn start_manual_import(
         let batch_id = Uuid::new_v4();
         let mut members = Vec::with_capacity(planned.len());
         for item in &planned {
-            if item.episode_ids.len() > 1 {
-                for &ep in &item.episode_ids {
-                    tx.execute(
-                        "INSERT INTO operation_episodes(operation_id,episode_id) VALUES(?,?)",
-                        params![item.operation_id.to_string(), ep],
-                    )
-                    .await?;
-                }
-            }
             let cmd_id = Uuid::new_v4();
             tx.execute(
                 "INSERT INTO manual_import_commands(id,batch_id,operation_id,priority,status,attempts,next_attempt_at,created_at)

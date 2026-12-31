@@ -398,6 +398,12 @@ pub struct ExtendedManualImportRequest {
     #[serde(default)]
     #[ts(as = "Option<bool>", optional)]
     pub replace: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub release_group: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub download_id: Option<String>,
     pub target: MediaTarget,
     pub source: String,
     pub mode: Mode,
@@ -805,6 +811,8 @@ pub async fn preview(db: Arc<Database>, input: ImportInput) -> Result<Operation>
     policy_allows(&c, &req.target, &plan).await?;
     plan.quality_id = req.quality_id;
     plan.languages = req.languages.clone();
+    plan.release_group = req.release_group.clone();
+    plan.download_id = req.download_id.clone();
     let plan_json = json(&plan)?;
     if plan_json.len() > 16384 {
         return Err(Error::bad("Import plan exceeds the journal limit"));
@@ -1909,9 +1917,15 @@ async fn commit(
             }
             let languages=plan.languages.clone().or_else(||audio_languages(info.as_deref(),tv)).as_ref().map(json).transpose()?;
             let revision=plan.quality_id.map(|_|json(&crate::media_files::FileRevision{version:1,real:0,is_repack:false})).transpose()?;
-            tx.execute(&format!("UPDATE file_metadata SET quality_id=coalesce(?,quality_id),revision_json=coalesce(revision_json,?),languages_json=coalesce(?,languages_json),media_info_json=? WHERE media_type=? AND {column}=?"),params![plan.quality_id,revision,languages,info,scope,fid]).await?;
+            tx.execute(&format!("UPDATE file_metadata SET quality_id=coalesce(?,quality_id),revision_json=coalesce(revision_json,?),languages_json=coalesce(?,languages_json),release_group=coalesce(?,release_group),media_info_json=? WHERE media_type=? AND {column}=?"),params![plan.quality_id,revision,languages,plan.release_group.clone(),info,scope,fid]).await?;
         }
         tx.execute("INSERT INTO import_history(operation_id,media_type,episode_id,movie_id,episode_file_id,movie_file_id,source,destination,size,sha256)VALUES(?,?,?,?,?,?,?,?,?,?)",params![opid,domain,episode,movie,file_episode,file_movie,plan.source.clone(),plan.destination.clone(),size,stage.sha256.clone().ok_or_else(Error::internal)?]).await?;
+        if let Some(candidate_id) = &plan.download_id {
+            tx.execute(
+                "INSERT OR IGNORE INTO manual_import_receipts(candidate_id,operation_id,media_type) VALUES(?,?,?)",
+                params![candidate_id.clone(), opid, domain],
+            ).await?;
+        }
         if let Some(fid) = file_episode
             && tx
                 .query(

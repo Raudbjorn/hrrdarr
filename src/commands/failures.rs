@@ -620,6 +620,7 @@ macro_rules! waiting_sql {
            AND NOT EXISTS(SELECT 1 FROM download_processing p WHERE p.candidate_id=r.id AND p.status NOT IN ('blocked','cancelled'))
            AND NOT EXISTS(SELECT 1 FROM rss_candidate_imports i WHERE i.candidate_id=r.id)
            AND NOT EXISTS(SELECT 1 FROM downloaded_scan_complete_coverage v WHERE v.candidate_id=r.id)
+           AND NOT EXISTS(SELECT 1 FROM manual_import_complete_coverage v WHERE v.candidate_id=r.id)
            AND NOT ", scan_busy_sql!("r.id"))
     };
 }
