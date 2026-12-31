@@ -316,7 +316,11 @@ fn timestamp(raw: String) -> Result<String> {
 /// Identities, filters and sort keys of both kinds of entry. A failure keeps its receipt in
 /// `fingerprint`. The casts give both halves the same affinity, which lets a page read imported
 /// records in index order instead of sorting all of them.
-const SOURCE: &str = "(SELECT application,fingerprint,source_id,media_type,series_id,movie_id,occurred_at,source_title,protocol,quality_id,languages_json,size,published_at FROM blocklist_entries
+const SOURCE: &str = "(SELECT application,fingerprint,source_id,media_type,series_id,movie_id,occurred_at,source_title,protocol FROM blocklist_entries
+ UNION ALL SELECT CAST('native' AS TEXT),r.id,CAST(0 AS INTEGER),r.media_type,r.series_id,r.movie_id,CAST(datetime(f.failed_at,'unixepoch') AS TEXT),r.title,
+  CAST((SELECT CASE i.protocol WHEN 'usenet' THEN 1 ELSE 2 END FROM providers p JOIN provider_implementations i ON i.implementation=p.implementation WHERE p.id=r.client_id) AS INTEGER)
+ FROM download_failures f JOIN rss_candidates r ON r.id=f.candidate_id WHERE f.allowed_at IS NULL)";
+const SOURCE_FIELDS: &str = "(SELECT application,fingerprint,source_id,media_type,series_id,movie_id,occurred_at,source_title,protocol,quality_id,languages_json,size,published_at FROM blocklist_entries
  UNION ALL SELECT CAST('native' AS TEXT),r.id,CAST(0 AS INTEGER),r.media_type,r.series_id,r.movie_id,CAST(datetime(f.failed_at,'unixepoch') AS TEXT),r.title,
   CAST((SELECT CASE i.protocol WHEN 'usenet' THEN 1 ELSE 2 END FROM providers p JOIN provider_implementations i ON i.implementation=p.implementation WHERE p.id=r.client_id) AS INTEGER),
   r.release_quality_id,json_extract(r.comparison_facts_json,'$.languages'),coalesce(r.size_bytes,json_extract(r.comparison_facts_json,'$.size')),r.release_published_at
@@ -325,7 +329,12 @@ const SOURCE: &str = "(SELECT application,fingerprint,source_id,media_type,serie
 async fn failure(
     c: &Connection,
     row: &libsql::Row,
-) -> Result<(BlocklistIdentity, BlocklistTarget, BlocklistFailure)> {
+) -> Result<(
+    BlocklistIdentity,
+    BlocklistTarget,
+    BlocklistFailure,
+    Vec<String>,
+)> {
     let receipt = row.get::<String>(1)?;
     let mut episode_titles = vec![];
     let target = match row.get::<String>(3)?.as_str() {
@@ -359,25 +368,7 @@ async fn failure(
             receipt_id: Uuid::parse_str(&receipt).map_err(|_| storage())?,
         }),
         target,
-<<<<<<< HEAD
-        occurred_at: timestamp(row.get(6)?)?,
-        published_at: None,
-        source_title: row.get(8)?,
-        protocol: row.get::<Option<i64>>(9)?.map(|value| match value {
-            1 => BlocklistProtocol::Usenet,
-            _ => BlocklistProtocol::Torrent,
-        }),
-        size_bytes: None,
-        quality: None,
-        languages: None,
-        library_title: String::new(),
-        episode_titles,
-        language_names: vec![],
-        custom_formats: None,
-        failure: Some(BlocklistFailure {
-=======
         BlocklistFailure {
->>>>>>> origin/issue-691-release-fields
             manual: row.get::<i64>(14)? == 1,
             scope: match row.get::<i64>(15)? {
                 0 => BlocklistScope::Release,
@@ -386,13 +377,14 @@ async fn failure(
             },
             indexer: row.get(16)?,
         },
+        episode_titles,
     ))
 }
 
 async fn snapshot(
     c: &Connection,
     row: &libsql::Row,
-) -> Result<(BlocklistIdentity, BlocklistTarget)> {
+) -> Result<(BlocklistIdentity, BlocklistTarget, Vec<String>)> {
     let app = match row.get::<String>(0)?.as_str() {
         "sonarr" => Application::Sonarr,
         "radarr" => Application::Radarr,
@@ -427,16 +419,22 @@ async fn snapshot(
         },
         _ => return Err(storage()),
     };
-    Ok((BlocklistIdentity::Snapshot(id), target))
+    Ok((BlocklistIdentity::Snapshot(id), target, episode_titles))
 }
 
 async fn entry(c: &Connection, row: libsql::Row) -> Result<BlocklistEntry> {
-    let (id, target, origin, failure) = if row.get::<String>(0)? == "native" {
-        let (id, target, details) = failure(c, &row).await?;
-        (id, target, BlocklistOrigin::FailedDownload, Some(details))
+    let (id, target, origin, failure, episode_titles) = if row.get::<String>(0)? == "native" {
+        let (id, target, details, titles) = failure(c, &row).await?;
+        (
+            id,
+            target,
+            BlocklistOrigin::FailedDownload,
+            Some(details),
+            titles,
+        )
     } else {
-        let (id, target) = snapshot(c, &row).await?;
-        (id, target, BlocklistOrigin::SourceSnapshot, None)
+        let (id, target, titles) = snapshot(c, &row).await?;
+        (id, target, BlocklistOrigin::SourceSnapshot, None, titles)
     };
     let revision = row
         .get::<Option<String>>(12)?
@@ -469,15 +467,11 @@ async fn entry(c: &Connection, row: libsql::Row) -> Result<BlocklistEntry> {
             .get::<Option<String>>(13)?
             .map(|s| serde_json::from_str(&s).map_err(|_| storage()))
             .transpose()?,
-<<<<<<< HEAD
         library_title: String::new(),
         episode_titles,
         language_names: vec![],
         custom_formats: None,
-        failure: None,
-=======
         failure,
->>>>>>> origin/issue-691-release-fields
     })
 }
 async fn describe(
@@ -623,17 +617,20 @@ pub(crate) fn page_sql(
     };
     // Sort/page compact identities before loading quality, languages and episode sets.
     let page = format!("ORDER BY sort_key {direction},application,fingerprint,source_id DESC");
+    let source = match sort {
+        BlocklistSort::Quality
+        | BlocklistSort::Languages
+        | BlocklistSort::SizeBytes
+        | BlocklistSort::PublishedAt => SOURCE_FIELDS,
+        _ => SOURCE,
+    };
     format!(
-        "WITH selected AS (SELECT application,fingerprint,source_id,{column} AS sort_key,occurred_at,protocol FROM {SOURCE} b {predicate} {page} LIMIT ? OFFSET ?)
+        "WITH selected AS (SELECT application,fingerprint,source_id,{column} AS sort_key,occurred_at,protocol FROM {source} b {predicate} {page} LIMIT ? OFFSET ?)
          SELECT e.application AS application,e.fingerprint AS fingerprint,e.source_id AS source_id,e.media_type,e.series_id,e.movie_id,e.occurred_at,e.published_at,e.source_title,e.protocol,e.size,e.quality_id,e.quality_revision_json,e.languages_json,NULL,NULL,NULL,s.sort_key AS sort_key,NULL AS facts
          FROM selected s CROSS JOIN blocklist_entries e ON e.application=s.application AND e.fingerprint=s.fingerprint AND e.source_id=s.source_id
-<<<<<<< HEAD
-         UNION ALL SELECT s.application,s.fingerprint,s.source_id,r.media_type,r.series_id,r.movie_id,s.occurred_at,NULL,r.title,s.protocol,NULL,NULL,NULL,NULL,f.manual,f.blocklisted*(1+(f.policy_revision IS NOT NULL)),(SELECT name FROM providers WHERE id=r.indexer_id),s.sort_key,r.comparison_facts_json
-=======
          UNION ALL SELECT s.application,s.fingerprint,s.source_id,r.media_type,r.series_id,r.movie_id,s.occurred_at,r.release_published_at,r.title,s.protocol,
          coalesce(r.size_bytes,json_extract(r.comparison_facts_json,'$.size')),r.release_quality_id,json_extract(r.comparison_facts_json,'$.revision.value'),json_extract(r.comparison_facts_json,'$.languages'),
-         f.manual,f.blocklisted*(1+(f.policy_revision IS NOT NULL)),(SELECT name FROM providers WHERE id=r.indexer_id),s.sort_key
->>>>>>> origin/issue-691-release-fields
+         f.manual,f.blocklisted*(1+(f.policy_revision IS NOT NULL)),(SELECT name FROM providers WHERE id=r.indexer_id),s.sort_key,r.comparison_facts_json
          FROM selected s CROSS JOIN download_failures f ON f.candidate_id=s.fingerprint CROSS JOIN rss_candidates r ON r.id=f.candidate_id WHERE s.application='native'
          {page}"
     )

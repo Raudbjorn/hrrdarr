@@ -34,7 +34,7 @@ async fn media_management_disabled_analysis_adopts_without_inferred_quality() {
             relative: name.into(),
             absolute: format!("{path}/{name}"),
             size: bytes.len() as u64,
-            supported: true,
+            format: crate::media_files::VideoFormat::Common,
         };
         let found = reconcile_movie(
             &c,
