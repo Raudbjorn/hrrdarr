@@ -1,6 +1,7 @@
 //! Custom list (Sonarr "Custom Lists"): any HTTP(S) endpoint that returns a JSON array of objects.
 //!
-//! Accepted keys per object (snake_case or camelCase): `tvdb_id`, `tmdb_id`, `imdb_id`, `title`,
+//! ID keys ignore case and the underscore before `id`. Zero TVDB ids are absent.
+//! Accepted keys per object: `tvdb_id`, `tmdb_id`, `imdb_id`, `title`,
 //! `year`. An optional bearer token is sent as `Authorization: Bearer`. The whole document must be
 //! a JSON array of objects: any other shape, or a present-but-malformed identity, fails the fetch
 //! so a corrupt document never authorises additions. A TV item without a TVDB id is resolved by its
@@ -60,7 +61,11 @@ fn pick<'a>(
     snake: &str,
     camel: &str,
 ) -> Option<&'a Value> {
-    object.get(snake).or_else(|| object.get(camel))
+    object.get(snake).or_else(|| object.get(camel)).or_else(|| {
+        object.iter().find_map(|(key, value)| {
+            (key.eq_ignore_ascii_case(snake) || key.eq_ignore_ascii_case(camel)).then_some(value)
+        })
+    })
 }
 
 pub fn parse(media: MediaDomain, document: &Value) -> Fetched {
@@ -69,7 +74,11 @@ pub fn parse(media: MediaDomain, document: &Value) -> Fetched {
     for value in array {
         let object = value.as_object().ok_or(FetchError::InvalidResponse)?;
         let item = ListItem {
-            tvdb_id: id_of(pick(object, "tvdb_id", "tvdbId"))?,
+            tvdb_id: match pick(object, "tvdb_id", "tvdbId") {
+                Some(Value::Number(n)) if n.as_i64() == Some(0) => None,
+                Some(Value::String(s)) if s.trim() == "0" => None,
+                value => id_of(value)?,
+            },
             tmdb_id: id_of(pick(object, "tmdb_id", "tmdbId"))?,
             imdb_id: imdb_of(pick(object, "imdb_id", "imdbId"))?,
             title: title_of(object.get("title")),
@@ -117,8 +126,7 @@ pub async fn fetch(transport: &Transport, list: &ListRuntime) -> Fetched {
                 .iter()
                 .any(|key| object.get(*key).is_some_and(|v| v.as_i64() != Some(id)))
                 || object.get("media_type").is_some_and(|kind| kind != "movie")
-                || object.contains_key("tvdb_id")
-                || object.contains_key("tvdbId")
+                || pick(object, "tvdb_id", "tvdbId").is_some()
             {
                 return Err(FetchError::InvalidResponse);
             }
@@ -130,3 +138,35 @@ pub async fn fetch(transport: &Transport, list: &ListRuntime) -> Fetched {
 
 #[allow(dead_code)]
 fn _unused(_: SettingValue) {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn custom_tvdb_key_casing() {
+        for key in ["tvdb_id", "tvdbId", "tvdbid", "TvDbID", "TVDB_ID"] {
+            let items = parse(MediaDomain::Tv, &json!([{(key): 42, "imdbId": "tt123"}])).unwrap();
+            assert_eq!(items[0].tvdb_id, Some(42), "{key}");
+        }
+    }
+
+    #[test]
+    fn custom_tvdb_zero_preserves_fallback_ids_and_neighbors() {
+        let document = json!([
+            {"tvdbid": 1},
+            {"tvdbId": 0, "imdbid": "tt123"},
+            {"tvdb_id": "0", "tmdbId": 22},
+            {"TVDBID": 3}
+        ]);
+        let items = parse(MediaDomain::Tv, &document).unwrap();
+        assert_eq!(items.len(), 4);
+        assert_eq!(items[0].tvdb_id, Some(1));
+        assert_eq!(items[1].tvdb_id, None);
+        assert_eq!(items[1].imdb_id.as_deref(), Some("tt123"));
+        assert_eq!(items[2].tvdb_id, None);
+        assert_eq!(items[2].tmdb_id, Some(22));
+        assert_eq!(items[3].tvdb_id, Some(3));
+    }
+}
