@@ -140,6 +140,14 @@ async fn edition_phrase_in_movie_title_prefers_the_longest_matching_identity() {
         (name, None),
         ("The.Final.Cut.Extended.2004.1080p.WEB-DL", Some("Extended")),
         (
+            "The.Final.Cut.25th.Anniversary.Edition.2004.1080p.WEB-DL",
+            Some("25th Anniversary Edition"),
+        ),
+        (
+            "The.Final.Cut.Ultimate.Edition.2004.Uncensored.1080p.WEB-DL",
+            Some("Ultimate Edition Uncensored"),
+        ),
+        (
             "The.Final.Cut.2004.Directors.Cut.1080p.WEB-DL",
             Some("Directors Cut"),
         ),
