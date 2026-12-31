@@ -6,6 +6,7 @@
   const unresolved = new Map<string, {id:string; input:SearchCommandInput|null; writing:boolean}>();
 </script>
 <script lang="ts">
+  import { useTranslation } from './i18n';
   import { onMount, type Snippet } from 'svelte';
   import RankedReleases from './RankedReleases.svelte';
   import GrabOverrideForm from './GrabOverrideForm.svelte';
@@ -17,6 +18,8 @@
   import { isActiveSearch as active } from './search-activity';
   import { providerLabel } from './target-label';
   import { eventReason } from './release-reasons';
+
+  const tr = useTranslation();
   let { target, season, releaseSummary }: {target:MediaTarget;season?:number;releaseSummary:Snippet<[EvaluatedRelease,string]>} = $props();
   const key=$derived(`${target.media_type}:${target.id}:${season??''}`);
   const domain=$derived(target.media_type==='episode'?'tv':'movies');
@@ -195,78 +198,78 @@
     return()=>{alive=false;clearTimeout(timer);document.removeEventListener('visibilitychange',visible);};
   });
 </script>
-<section aria-label="Search and download" class="grab-search">
-  <h3>Search and download</h3>
+<section aria-label={tr("Search and download")} class="grab-search">
+  <h3>{tr("Search and download")}</h3>
   {#if season!==undefined}
     <p>Search for season packs, then choose a release to send to your download client. No download starts until you choose one.</p>
   {:else}
-    <p><strong>Manual selection:</strong> search first, then choose a release to send to the client. <strong>Automatic:</strong> send the best eligible match using this title’s quality profile.</p>
+    <p><strong>{tr("Manual selection:")}</strong> {tr("search first, then choose a release to send to the client.")} <strong>{tr("Automatic:")}</strong> {tr("send the best eligible match using this title’s quality profile.")}</p>
   {/if}
   {#if providerError}<p role="alert">{providerError}</p>{/if}
-  {#if error}<p role="alert">{error}</p>{/if}
-  {#if uncertain}<p role="alert">The request may have committed. Check search status before another action.</p>{/if}
-  {#if notice}<p role="status">{notice}</p>{/if}
-  {#if reading||saving}<p role="status">{saving?'Saving search action…':'Reading search status…'}</p>{/if}
-  <button disabled={reading||saving} onclick={()=>read(true)}>Check search status</button>
+  {#if error}<p role="alert">{tr(error)}</p>{/if}
+  {#if uncertain}<p role="alert">{tr("The request may have committed. Check search status before another action.")}</p>{/if}
+  {#if notice}<p role="status">{tr(notice)}</p>{/if}
+  {#if reading||saving}<p role="status">{saving?tr('Saving search action…'):tr('Reading search status…')}</p>{/if}
+  <button disabled={reading||saving} onclick={()=>read(true)}>{tr("Check search status")}</button>
   <fieldset disabled={providerBusy||reading||saving||uncertain||pending!==null}>
-    <legend>Search providers</legend>
-    <label>Download search indexer<select bind:value={indexerId} onchange={chooseIndexer}><option value="">Choose an indexer</option><option value="all">All indexers</option>{#if indexer&&!providers?.items.some(p=>p.id===indexer!.id)}<option value={indexer.id}>{indexer.name}</option>{/if}{#each indexers as provider (provider.id)}<option value={provider.id}>{provider.name}</option>{/each}</select></label>
-    {#if providers&&!indexer&&!indexers.length}<p>No eligible {domain} search indexers on this page. <a href={hashFor('providers')}>Manage providers</a></p>{/if}
-    {#if all}<p>Each indexer uses its default client. Choose one indexer for automatic download.</p>{/if}
-    <label>Search download client<select disabled={all} bind:value={clientId} onchange={()=>{client=providers?.items.find(p=>p.id===clientId)??null;}}><option value="">Default — choose from eligible clients</option>{#if client&&!providers?.items.some(p=>p.id===client!.id&&eligibleDownloadClient(p,domain,indexer))}<option value={client.id}>{client.name}</option>{/if}{#each providers?.items.filter(p=>eligibleDownloadClient(p,domain,indexer))??[] as provider (provider.id)}<option value={provider.id}>{provider.name}</option>{/each}</select></label>
-    {#if client&&!eligibleDownloadClient(client,domain,indexer)}<p role="alert">The chosen client does not match this indexer. Choose a compatible client or use the default.</p>{/if}
+    <legend>{tr("Search providers")}</legend>
+    <label>{tr("Download search indexer")}<select bind:value={indexerId} onchange={chooseIndexer}><option value="">{tr("Choose an indexer")}</option><option value="all">{tr("All indexers")}</option>{#if indexer&&!providers?.items.some(p=>p.id===indexer!.id)}<option value={indexer.id}>{indexer.name}</option>{/if}{#each indexers as provider (provider.id)}<option value={provider.id}>{provider.name}</option>{/each}</select></label>
+    {#if providers&&!indexer&&!indexers.length}<p>{tr("No eligible")} {domain} {tr("search indexers on this page.")} <a href={hashFor('providers')}>{tr("Manage providers")}</a></p>{/if}
+    {#if all}<p>{tr("Each indexer uses its default client. Choose one indexer for automatic download.")}</p>{/if}
+    <label>{tr("Search download client")}<select disabled={all} bind:value={clientId} onchange={()=>{client=providers?.items.find(p=>p.id===clientId)??null;}}><option value="">{tr("Default — choose from eligible clients")}</option>{#if client&&!providers?.items.some(p=>p.id===client!.id&&eligibleDownloadClient(p,domain,indexer))}<option value={client.id}>{client.name}</option>{/if}{#each providers?.items.filter(p=>eligibleDownloadClient(p,domain,indexer))??[] as provider (provider.id)}<option value={provider.id}>{provider.name}</option>{/each}</select></label>
+    {#if client&&!eligibleDownloadClient(client,domain,indexer)}<p role="alert">{tr("The chosen client does not match this indexer. Choose a compatible client or use the default.")}</p>{/if}
     <div class="actions">
       {#if providers&&providers.total>providers.limit}
-        <button disabled={providers.offset===0} onclick={()=>loadProviders(Math.max(0,providers!.offset-providers!.limit))}>Previous download search providers</button>
+        <button disabled={providers.offset===0} onclick={()=>loadProviders(Math.max(0,providers!.offset-providers!.limit))}>{tr("Previous download search providers")}</button>
         <button disabled={providers.offset+providers.limit>=providers.total} onclick={()=>loadProviders(providers!.offset+providers!.limit)}>Next download search providers</button>
       {/if}
-      <button onclick={()=>loadProviders(providers?.offset??0,true)}>Reload download search providers</button>
+      <button onclick={()=>loadProviders(providers?.offset??0,true)}>{tr("Reload download search providers")}</button>
     </div>
-    {#if boundClientId}<p>Default selection uses this indexer’s {domain} client preference: {boundClientName}. Selecting a client above overrides that preference.</p>{/if}
-    {#if indexerScope(indexer,domain)?.enable_interactive_search===false}<p>Interactive search is disabled for this indexer’s {domain} scope.</p>{/if}
-    {#if indexerScope(indexer,domain)?.enable_automatic_search===false}<p>Automatic search is disabled for this indexer’s {domain} scope.</p>{/if}
+    {#if boundClientId}<p>{tr("Default selection uses this indexer’s")} {domain} {tr("client preference:")} {boundClientName}{tr(". Selecting a client above overrides that preference.")}</p>{/if}
+    {#if indexerScope(indexer,domain)?.enable_interactive_search===false}<p>{tr("Interactive search is disabled for this indexer’s")} {domain} {tr("scope.")}</p>{/if}
+    {#if indexerScope(indexer,domain)?.enable_automatic_search===false}<p>Automatic search is disabled for this indexer’s {domain} {tr("scope.")}</p>{/if}
     <button disabled={!all&&(!selectionReady||indexerScope(indexer,domain)?.enable_interactive_search===false)} onclick={()=>start('interactive')}>Search to choose a download</button>
     {#if season===undefined}
-      <button disabled={!selectionReady||indexerScope(indexer,domain)?.enable_automatic_search===false} onclick={()=>start('automatic')}>Search and download best match</button>
+      <button disabled={!selectionReady||indexerScope(indexer,domain)?.enable_automatic_search===false} onclick={()=>start('automatic')}>{tr("Search and download best match")}</button>
     {/if}
   </fieldset>
-  {#if pending}<p>Request {pending.request_id}</p>{#if retryMissing}<button disabled={reading||saving||uncertain} onclick={()=>start(pending!.mode,true)}>Retry same search request</button>{/if}{/if}
+  {#if pending}<p>{tr("Request")} {pending.request_id}</p>{#if retryMissing}<button disabled={reading||saving||uncertain} onclick={()=>start(pending!.mode,true)}>{tr("Retry same search request")}</button>{/if}{/if}
   <h4>Search history</h4>
-  {#if commands}<ul>{#each commands.items.filter(c=>(c.season??undefined)===season) as command (command.id)}<li><button disabled={reading||saving||uncertain||pending!==null} onclick={()=>selectCommand(command)}>{command.mode} search · {command.status} · {when(command.created_at)}</button><small>{command.id}</small></li>{:else}<li>No saved searches for this target on this page.</li>{/each}</ul>
-    {#if commands.total>commands.limit||commandOffset>0}<div class="actions"><button disabled={reading||saving||uncertain||pending!==null||commandOffset===0} onclick={()=>{commandOffset=Math.max(0,commandOffset-25);void read();}}>Previous searches</button><button disabled={reading||saving||uncertain||pending!==null||commandOffset+commands.limit>=commands.total} onclick={()=>{commandOffset+=25;void read();}}>Next searches</button></div>{/if}
+  {#if commands}<ul>{#each commands.items.filter(c=>(c.season??undefined)===season) as command (command.id)}<li><button disabled={reading||saving||uncertain||pending!==null} onclick={()=>selectCommand(command)}>{command.mode} {tr("search ·")} {command.status} · {when(command.created_at)}</button><small>{command.id}</small></li>{:else}<li>{tr("No saved searches for this target on this page.")}</li>{/each}</ul>
+    {#if commands.total>commands.limit||commandOffset>0}<div class="actions"><button disabled={reading||saving||uncertain||pending!==null||commandOffset===0} onclick={()=>{commandOffset=Math.max(0,commandOffset-25);void read();}}>{tr("Previous searches")}</button><button disabled={reading||saving||uncertain||pending!==null||commandOffset+commands.limit>=commands.total} onclick={()=>{commandOffset+=25;void read();}}>{tr("Next searches")}</button></div>{/if}
   {/if}
   {#if selected}
-    <p>Selected search from {when(selected.created_at)}: {selected.status}. Attempts {selected.attempts}; {selected.fetched} releases fetched.<small>{selected.id}</small></p>
+    <p>{tr("Selected search from")} {when(selected.created_at)}: {selected.status}. Attempts {selected.attempts}; {selected.fetched} {tr("releases fetched.")}<small>{selected.id}</small></p>
     {#if selected.error_code}<p role="alert">{selected.error_code}</p>{/if}
     {#if selected.selected_candidate_error_code||selected.selected_candidate_reasons.length}
       <p role="alert">
-        {#if selected.selected_candidate_status==='rejected'}Download rejected.{/if}
+        {#if selected.selected_candidate_status==='rejected'}{tr("Download rejected.")}{/if}
         {selected.selected_candidate_error_code ? eventReason(selected.selected_candidate_error_code) : ''}
         {selected.selected_candidate_reasons.map(eventReason).join('. ')}
-        {#if selected.selected_candidate_error_code==='preexisting_download'}Open the receipt to adopt it.{/if}
+        {#if selected.selected_candidate_error_code==='preexisting_download'}{tr("Open the receipt to adopt it.")}{/if}
       </p>
     {/if}
     {#if selected.selected_candidate_id}
-      <p role="status">Download: {selected.selected_candidate_status??'Awaiting status'}. <a href={receiptHash(selected.selected_candidate_id)}>View receipt</a></p>
+      <p role="status">{tr("Download:")} {selected.selected_candidate_status??tr('Awaiting status')}. <a href={receiptHash(selected.selected_candidate_id)}>{tr("View receipt")}</a></p>
     {/if}
-    {#if selected.selected_client_id}<p>Selected client {providerLabel(selected.selected_client_name,'client')}</p>{/if}
-    {#if selected.selected_client_attempts.length}<ol aria-label="Selected download client attempts">{#each selected.selected_client_attempts as attempt(attempt.ordinal)}<li>{providerLabel(attempt.client_name,'client')}: {clientAttemptLabel(attempt.state)} · Round {attempt.selection_round}{attempt.error_code?` · ${attempt.error_code}`:''}</li>{/each}</ol>{/if}
-    {#if active(selected)}<button disabled={reading||saving||uncertain||pending!==null} onclick={()=>act('cancel',selected!.id)}>Cancel selected search</button>{/if}
-    {#if !active(selected)&&!selected.selected_candidate_id}<button disabled={reading||saving||uncertain||pending!==null} onclick={()=>act('delete',selected!.id)}>Remove unused search history</button>{/if}
+    {#if selected.selected_client_id}<p>{tr("Selected client")} {providerLabel(selected.selected_client_name,'client')}</p>{/if}
+    {#if selected.selected_client_attempts.length}<ol aria-label={tr("Selected download client attempts")}>{#each selected.selected_client_attempts as attempt(attempt.ordinal)}<li>{providerLabel(attempt.client_name,'client')}: {clientAttemptLabel(attempt.state)} · Round {attempt.selection_round}{attempt.error_code?` · ${attempt.error_code}`:''}</li>{/each}</ol>{/if}
+    {#if active(selected)}<button disabled={reading||saving||uncertain||pending!==null} onclick={()=>act('cancel',selected!.id)}>{tr("Cancel selected search")}</button>{/if}
+    {#if !active(selected)&&!selected.selected_candidate_id}<button disabled={reading||saving||uncertain||pending!==null} onclick={()=>act('delete',selected!.id)}>{tr("Remove unused search history")}</button>{/if}
     {#if batch.length>1}<p role="status">{batchStatus.join(' · ')}</p>{/if}
     {#if results}
       <RankedReleases items={results}>{#snippet children(result)}
       {@render releaseSummary(result,result.indexer)}
-      {#if result.selected_candidate_id}<p>Selected for download.</p>{:else}<p>Offer expires {formatSeconds(result.expires_at)}.</p>{/if}
+      {#if result.selected_candidate_id}<p>{tr("Selected for download.")}</p>{:else}<p>{tr("Offer expires")} {formatSeconds(result.expires_at)}.</p>{/if}
       {#if result.command.mode==='interactive'&&result.command.status==='succeeded'}
         {@const grabDisabled = reading||saving||uncertain||pending!==null||result.command.selected_candidate_id!==null||result.expires_at*1000<=Date.now()}
         <div class="actions">
           {#if result.decision.disposition==='accept'}
-            <button disabled={grabDisabled} onclick={()=>act('grab',result.id,result.command)}>Download {result.metadata.title??'release'}</button>
+            <button disabled={grabDisabled} onclick={()=>act('grab',result.id,result.command)}>{tr("Download")} {result.metadata.title??'release'}</button>
           {/if}
           {#if !result.selected_candidate_id}
             <button type="button" disabled={grabDisabled} aria-expanded={overrideResultId===result.id} onclick={()=>{overrideResultId=overrideResultId===result.id?null:result.id;}}>
-              {overrideResultId===result.id?'Hide override':'Override match'} for {result.metadata.title??'release'}
+              {overrideResultId===result.id?tr('Hide override'):tr('Override match')} for {result.metadata.title??'release'}
             </button>
           {/if}
         </div>
@@ -277,7 +280,7 @@
         {/if}
       {/if}
       {/snippet}</RankedReleases>
-      {#if !results.length}<p>{!batchActive&&selected.fetch_complete?selected.fetched===0?'No releases found.':'No retained offers. Unselected offers expire after 30 minutes.':'Results appear after the complete search finishes.'}</p>{/if}
+      {#if !results.length}<p>{!batchActive&&selected.fetch_complete?selected.fetched===0?tr('No releases found.'):tr('No retained offers. Unselected offers expire after 30 minutes.'):tr('Results appear after the complete search finishes.')}</p>{/if}
     {/if}
   {/if}
 </section>

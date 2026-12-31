@@ -15,10 +15,13 @@
 </script>
 
 <script lang="ts">
+  import { useTranslation } from './i18n';
   import type { ClientControlInput, ClientControlResult, QueueObservation, QueueSnapshot } from './api.generated';
   import { clientControlActions, removeExternal, validControlSource, type Result } from './api';
   import { targetLabel } from './target-label';
   import { confirmation } from './confirmation';
+
+  const tr = useTranslation();
 
   let { snapshot, item, client, disabled, attempt, oncontrol, refused, ondismiss }: {
     snapshot: QueueSnapshot;
@@ -84,57 +87,57 @@
       <button type="button" disabled={disabled || sending} class:destructive={action === 'remove_delete'} onclick={() => remove(action)}>{labels[action]}</button>
     {/each}
     {#if external}<small role="status">{external}</small>{/if}
-    {#if !actions.length && !item.last_control}<small>No client controls available.</small>{/if}
-  {:else}<small>Refresh downloads to check ownership.</small>{/if}
+    {#if !actions.length && !item.last_control}<small>{tr("No client controls available.")}</small>{/if}
+  {:else}<small>{tr("Refresh downloads to check ownership.")}</small>{/if}
 {:else if attempt === null}
-  <span role="status">Sending client request…</span>
+  <span role="status">{tr("Sending client request…")}</span>
 {:else}
   {#if refused}
-    <span role="alert">{refused} <button type="button" onclick={ondismiss}>Dismiss</button></span>
+    <span role="alert">{refused} <button type="button" onclick={ondismiss}>{tr("Dismiss")}</button></span>
   {:else if attempt && !attempt.ok && (!attempt.status || attempt.status >= 500)}
     <!-- The client may have acted. A refusal is shown above until it is dismissed. -->
-    <span role="alert">{attempt.error} The request may have taken effect. Check the client before acting again.</span>
+    <span role="alert">{attempt.error} {tr("The request may have taken effect. Check the client before acting again.")}</span>
   {/if}
   {#if last}
     <span role={last.status === 'unknown' || last.status === 'rejected' ? 'alert' : 'status'}>
       {labels[last.action]}: {last.status}.
-      {#if last.status === 'unknown'}Check the client before acting again.{/if}
+      {#if last.status === 'unknown'}{tr("Check the client before acting again.")}{/if}
     </span>
   {/if}
   {#if !valid}
-    <small>Refresh downloads to replace the missing or invalid observation.</small>
+    <small>{tr("Refresh downloads to replace the missing or invalid observation.")}</small>
   {:else if pending}
-    <small>Waiting for the client. The queue checks for results automatically.</small>
+    <small>{tr("Waiting for the client. The queue checks for results automatically.")}</small>
   {:else if attempt !== undefined || (last && !actions.length)}
     <small>Refresh downloads before another action.</small>
   {:else if !actions.length}
     {#if item.processing && item.processing !== 'imported'}
-      <small>Removal is unavailable while the import is in progress.</small>
+      <small>{tr("Removal is unavailable while the import is in progress.")}</small>
     {:else}
-      <small>This client has no available actions for the current download state.</small>
+      <small>{tr("This client has no available actions for the current download state.")}</small>
     {/if}
   {:else}
-    <div class="actions" role="group" aria-label={`Client actions for ${item.download.name}`}>
+    <div class="actions" role="group" aria-label={tr('Client actions for {0}', { 0: item.download.name })}>
       {#each actions as action (action)}
         <button type="button" disabled={disabled || removing !== null} class:destructive={action === 'remove_delete'}
           onclick={() => submit(action)}>{labels[action]}</button>
       {/each}
     </div>
     {#if removing}
-      <section class="removal" aria-label={`Remove ${item.download.name}`} {@attach confirmation(() => { removing = null; })}>
-        <p>{effects[removing]} hrrdarr stops waiting for it, so {targetLabel(item.association!, item.association_name)} can be downloaded again.</p>
-        <label><input type="checkbox" bind:checked={blocklist} /> Block this release, so searches skip it</label>
-        <label><input type="checkbox" bind:checked={search} /> Search for another release now</label>
+      <section class="removal" aria-label={tr('Remove {0}', { 0: item.download.name })} {@attach confirmation(() => { removing = null; })}>
+        <p>{effects[removing]} hrrdarr stops waiting for it, so {targetLabel(item.association!, item.association_name)} {tr("can be downloaded again.")}</p>
+        <label><input type="checkbox" bind:checked={blocklist} /> {tr("Block this release, so searches skip it")}</label>
+        <label><input type="checkbox" bind:checked={search} /> {tr("Search for another release now")}</label>
         <div class="actions">
           <button type="button" {disabled} class="destructive" onclick={() => submit(removing!)}>{labels[removing]}</button>
-          <button type="button" onclick={() => { removing = null; }}>Cancel removal</button>
+          <button type="button" onclick={() => { removing = null; }}>{tr("Cancel removal")}</button>
         </div>
       </section>
     {/if}
     {#if actions.includes('remove_keep') && !actions.includes('remove_delete')}
-      <small>The client does not support deleting files for this job.</small>
+      <small>{tr("The client does not support deleting files for this job.")}</small>
     {:else if actions.includes('remove_delete') && !actions.includes('remove_keep')}
-      <small>The client cannot remove this job without deleting its files.</small>
+      <small>{tr("The client cannot remove this job without deleting its files.")}</small>
     {/if}
   {/if}
 {/if}

@@ -19,7 +19,7 @@ try {
   const tv=page.getByRole('group',{name:'TV series',exact:true});
   const films=page.getByRole('group',{name:'Movies',exact:true});
   await tv.getByText('Display and Calendar',{exact:true}).press('Enter');
-  await tv.getByLabel('Navigation language').selectOption('is');
+  await tv.getByLabel('Interface language').selectOption('is');
   await tv.getByRole('combobox',{name:'Locale',exact:true}).selectOption('is-IS');
   await tv.getByRole('combobox',{name:'Time zone',exact:true}).selectOption('Atlantic/Reykjavik');
   await tv.getByRole('combobox',{name:'Theme',exact:true}).selectOption('dark');
@@ -38,7 +38,7 @@ try {
   await films.getByRole('checkbox',{name:'In cinemas'}).uncheck();
   await films.getByLabel('Include unmonitored').check();
   await page.getByRole('button',{name:'Save UI settings'}).click();
-  await page.getByText('Library preferences saved.').waitFor();
+  await page.getByText('Safnstillingar vistaðar.').waitFor();
   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
   const saved=await (await page.request.get(origin+'/api/v1/config/ui')).json();
   assert.deepEqual(saved.library.tv.display.columns,['files','monitoring']);
@@ -48,33 +48,33 @@ try {
   assert.deepEqual(saved.library.movies.display.release_types,['digital','physical']);
   await page.goto(origin+'/#/calendar');
   await page.reload();
-  const cal=page.getByRole('region',{name:'Calendar',exact:true});
-  await cal.getByRole('checkbox',{name:'Season premieres only',checked:true}).waitFor();
+  const cal=page.getByRole('region',{name:'Dagatal',exact:true});
+  await cal.getByRole('checkbox',{name:'Aðeins fyrstu þættir hverrar þáttaraðar',checked:true}).waitFor();
   assert.equal(await page.locator('html').getAttribute('data-theme'),'dark');
   await page.getByRole('navigation',{name:'Vinnusvæði'}).waitFor();
-  const query = async name => new URL(await cal.getByLabel(name+' feed link',{exact:true}).inputValue()).searchParams;
-  assert.equal((await query('TV')).get('all_day'),'true');
-  assert.equal((await query('TV')).has('unmonitored'),false);
-  assert.equal((await query('Movies')).get('unmonitored'),'true');
-  assert.equal((await query('Movies')).get('release_types'),'digital,physical');
+  const query = async name => new URL(await cal.getByLabel(name+' – straumtengill',{exact:true}).inputValue()).searchParams;
+  assert.equal((await query('Sjónvarp')).get('all_day'),'true');
+  assert.equal((await query('Sjónvarp')).has('unmonitored'),false);
+  assert.equal((await query('Kvikmyndir')).get('unmonitored'),'true');
+  assert.equal((await query('Kvikmyndir')).get('release_types'),'digital,physical');
   await cal.locator('li.entry.tv').filter({hasText:'Calendar pilot'}).getByText('02:30',{exact:true}).waitFor();
   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
   await page.setViewportSize({width:1440,height:900});
-  await cal.getByRole('button',{name:'Week',exact:true}).click();
+  await cal.getByRole('button',{name:'Vika',exact:true}).click();
   assert.equal(await cal.getByRole('columnheader').first().innerText(),
     await page.evaluate(()=>new Intl.DateTimeFormat('is-IS',{weekday:'long',timeZone:'UTC'}).format(new Date('2026-01-05'))));
-  await cal.getByRole('button',{name:'Month',exact:true}).click();
+  await cal.getByRole('button',{name:'Mánuður',exact:true}).click();
   // Chromium and Node can have different ICU versions and short-date conventions.
   const dayLabel=await page.evaluate(day=>new Intl.DateTimeFormat('is-IS',
     {dateStyle:'short',timeZone:'UTC',calendar:'gregory'}).format(new Date(day)),day);
   await cal.locator('button[data-date="'+day+'"]').press('Enter');
   assert.equal(await cal.locator('#calendar-day-heading').innerText(),dayLabel);
   const detail=cal.getByRole('region',{name:dayLabel,exact:true});
-  await detail.getByRole('list',{name:'Entries for '+dayLabel,exact:true}).getByText('Calendar pilot',{exact:false}).waitFor();
+  await detail.getByRole('list',{name:'Færslur fyrir '+dayLabel,exact:true}).getByText('Calendar pilot',{exact:false}).waitFor();
   // A light adjacent-month cell would hide the dark theme's light foreground.
   const outside=cal.locator('td.outside').first();
   // A four-week February starting on Sunday has no adjacent-month cells.
-  if(!await outside.count())await cal.getByRole('button',{name:'Next month'}).click();
+  if(!await outside.count())await cal.getByRole('button',{name:'Næsti mánuður'}).click();
   await outside.waitFor();
   assert.ok(await outside.evaluate(cell=>{
     const style=getComputedStyle(cell);
@@ -82,9 +82,9 @@ try {
   }));
   await page.goto(origin+'/#/tv/series');
   await page.getByRole('link',{name:'Dagatal',exact:true}).waitFor();
-  const table=page.getByRole('table',{name:'Series',exact:true});
-  await table.getByRole('columnheader',{name:'Files'}).waitFor();
-  assert.equal(await table.getByRole('columnheader',{name:/Profile/}).count(),0);
+  const table=page.getByRole('table',{name:'Þáttaraðir',exact:true});
+  await table.getByRole('columnheader',{name:'Skrár'}).waitFor();
+  assert.equal(await table.getByRole('columnheader',{name:/Snið/}).count(),0);
   await page.goto(origin+'/#/movies');
   await page.getByRole('table',{name:'Movies',exact:true}).getByRole('columnheader',{name:'Profile and size'}).waitFor();
   assert.equal(await page.locator('html').getAttribute('data-theme'),null);

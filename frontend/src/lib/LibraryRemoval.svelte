@@ -1,7 +1,10 @@
 <script lang="ts">
+  import { useTranslation } from './i18n';
   import type {FileDeletionMode, LibraryItem, MediaDomain} from './api.generated';
   import {getRecycleBin, removeLibrary} from './api';
   import {MAX_DELETE_FILES} from './recycle-bin-draft';
+
+  const tr = useTranslation();
 
   let {domain, locked, onwrite, onremoved}: {
     domain: MediaDomain; locked: boolean; onwrite: (writing: boolean) => void;
@@ -45,31 +48,31 @@
 </script>
 
 <dialog bind:this={dialog} aria-labelledby="removal-heading" oncancel={event => {if (writing) event.preventDefault();}}>
-  <h2 id="removal-heading">Remove from library</h2>
-  <p>Remove {titles.length} {domain === 'tv' ? 'series' : titles.length === 1 ? 'movie' : 'movies'} and their library settings?</p>
+  <h2 id="removal-heading">{tr("Remove from library")}</h2>
+  <p>{tr("Remove")} {titles.length} {domain === 'tv' ? 'series' : titles.length === 1 ? 'movie' : 'movies'} {tr("and their library settings?")}</p>
   <ul>{#each titles as item (item.id)}<li><strong>{item.title}</strong> {item.year ?? ''}<br/>{item.path}</li>{/each}</ul>
   <fieldset disabled={writing || !!error}>
-    <legend>Associated files ({files})</legend>
-    <label><input type="radio" bind:group={mode} value="keep" /> Keep files on disk</label>
+    <legend>{tr("Associated files (")}{files})</legend>
+    <label><input type="radio" bind:group={mode} value="keep" /> {tr("Keep files on disk")}</label>
     {#if files > MAX_DELETE_FILES}
-      <p>At most {MAX_DELETE_FILES} files can be deleted together. Use the file editor first or keep the files.</p>
+      <p>{tr("At most")} {MAX_DELETE_FILES} {tr("files can be deleted together. Use the file editor first or keep the files.")}</p>
     {:else if files && binError}
-      <p role="alert">Cannot check the recycle bin. {binError}</p>
+      <p role="alert">{tr("Cannot check the recycle bin.")} {binError}</p>
     {:else if files && bin === undefined}
-      <p role="status">Checking the recycle bin…</p>
+      <p role="status">{tr("Checking the recycle bin…")}</p>
     {:else if files && bin}
-      <label><input type="radio" bind:group={mode} value="recycle" /> Move files to the recycle bin ({bin})</label>
+      <label><input type="radio" bind:group={mode} value="recycle" /> {tr("Move files to the recycle bin (")}{bin})</label>
     {:else if files}
-      <label><input type="radio" bind:group={mode} value="permanent" /> Permanently delete files. This cannot be undone.</label>
+      <label><input type="radio" bind:group={mode} value="permanent" /> {tr("Permanently delete files. This cannot be undone.")}</label>
     {/if}
-    <label><input type="checkbox" bind:checked={exclude} disabled={!canExclude} /> Exclude from import lists to prevent automatic re-adding</label>
-    {#if !canExclude}<p>Exclusion requires an external ID for every title.</p>{/if}
+    <label><input type="checkbox" bind:checked={exclude} disabled={!canExclude} /> {tr("Exclude from import lists to prevent automatic re-adding")}</label>
+    {#if !canExclude}<p>{tr("Exclusion requires an external ID for every title.")}</p>{/if}
   </fieldset>
-  {#if writing}<p role="status">Removing from library…</p>{/if}
-  {#if error}<p role="alert">{error}</p>{/if}
-  <button disabled={writing} onclick={() => dialog.close()}>{error ? 'Close' : 'Cancel'}</button>
+  {#if writing}<p role="status">{tr("Removing from library…")}</p>{/if}
+  {#if error}<p role="alert">{tr(error)}</p>{/if}
+  <button disabled={writing} onclick={() => dialog.close()}>{error ? tr('Close') : tr('Cancel')}</button>
   <button disabled={locked || writing || !!error} onclick={confirm}>
-    {mode === 'keep' ? 'Remove and keep files' : mode === 'recycle' ? 'Remove and recycle files' : 'Remove and permanently delete files'}
+    {mode === 'keep' ? tr('Remove and keep files') : mode === 'recycle' ? tr('Remove and recycle files') : 'Remove and permanently delete files'}
   </button>
 </dialog>
 

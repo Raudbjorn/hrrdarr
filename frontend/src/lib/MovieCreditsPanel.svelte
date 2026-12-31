@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { useTranslation } from './i18n';
   import { onMount } from 'svelte';
   import type { MovieCredit } from './api.generated';
   import { listMovieAlternativeTitles, listMovieCredits } from './api';
@@ -6,6 +7,8 @@
   import ArtworkImage from './ArtworkImage.svelte';
   import { thumbnailPath } from './artwork';
   import { creditedPeople, leadingPeople } from './movie-credits';
+
+  const tr = useTranslation();
 
   let { movieId }: { movieId: number } = $props();
   let titles = $derived(listMovieAlternativeTitles(movieId));
@@ -33,41 +36,41 @@
   onMount(() => { void load(); return () => { alive = false; ++generation; }; });
 </script>
 
-<section aria-label="Alternative titles">
-  <h2>Alternative titles</h2>
+<section aria-label={tr("Alternative titles")}>
+  <h2>{tr("Alternative titles")}</h2>
   {#await titles}
-    <p role="status">Loading alternative titles…</p>
+    <p role="status">{tr("Loading alternative titles…")}</p>
   {:then result}
     {#if !result.ok}
       <p role="alert" class="error">{result.error}</p>
-      <button type="button" onclick={() => titles = listMovieAlternativeTitles(movieId)}>Retry alternative titles</button>
+      <button type="button" onclick={() => titles = listMovieAlternativeTitles(movieId)}>{tr("Retry alternative titles")}</button>
     {:else if result.data.length}
       <ul>{#each result.data as title}<li>{title}</li>{/each}</ul>
     {:else}
-      <p>No alternative titles recorded.</p>
+      <p>{tr("No alternative titles recorded.")}</p>
     {/if}
   {/await}
 </section>
 
-<section class="movie-credits" aria-label="Movie credits" aria-busy={loading}>
-  <h2>Cast and crew</h2>
+<section class="movie-credits" aria-label={tr("Movie credits")} aria-busy={loading}>
+  <h2>{tr("Cast and crew")}</h2>
   {#if loading}
-    <p role="status">Loading movie credits…</p>
+    <p role="status">{tr("Loading movie credits…")}</p>
   {:else if error}
-    <p role="alert" class="error">{error}</p>
-    <button type="button" onclick={() => void load()}>Retry movie credits</button>
+    <p role="alert" class="error">{tr(error)}</p>
+    <button type="button" onclick={() => void load()}>{tr("Retry movie credits")}</button>
   {:else}
-    <button type="button" onclick={() => void load()}>Reload movie credits</button>
+    <button type="button" onclick={() => void load()}>{tr("Reload movie credits")}</button>
     {#if credits.length === 0}
-      <p>No credits available for this movie.</p>
+      <p>{tr("No credits available for this movie.")}</p>
     {:else}
       {#each groups as group (group.kind)}
         {@const everyone = creditedPeople(credits, group.kind)}
         {@const members = showAll ? everyone : leadingPeople(everyone, group.kind)}
         <section aria-label={group.label}>
           <h3>{group.label}</h3>
-          {#if everyone.length === 0}<p>No {group.kind} credits available.</p>
-          {:else if members.length === 0}<p>No director or writer recorded.</p>
+          {#if everyone.length === 0}<p>No {group.kind} {tr("credits available.")}</p>
+          {:else if members.length === 0}<p>{tr("No director or writer recorded.")}</p>
           {:else}
             <ul>
               {#each members as { person: credit, roles } (credit.id)}
@@ -89,7 +92,7 @@
         </section>
       {/each}
       {#if showAll || groups.some(({ kind }) => { const everyone = creditedPeople(credits, kind); return leadingPeople(everyone, kind).length < everyone.length; })}
-        <button type="button" aria-expanded={showAll} onclick={() => showAll = !showAll}>{showAll ? 'Show fewer credits' : 'Show all cast and crew'}</button>
+        <button type="button" aria-expanded={showAll} onclick={() => showAll = !showAll}>{showAll ? tr('Show fewer credits') : tr('Show all cast and crew')}</button>
       {/if}
     {/if}
   {/if}

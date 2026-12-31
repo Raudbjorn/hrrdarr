@@ -1,15 +1,13 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import icelandic from './is.json';
-  import type { InterfaceLanguage, MediaDomain } from './api.generated';
+  import { useTranslation } from './i18n';
+  import type { MediaDomain } from './api.generated';
   import { hashFor, libraryHash, SETTINGS_INDEX_HASH, SETTINGS_SECTIONS, type Route } from './routes';
 
-  let { route, domain, importHref, language='en' }: { language?: InterfaceLanguage; route: Route; domain: MediaDomain; importHref: string } = $props();
+  let { route, domain, importHref }: { route: Route; domain: MediaDomain; importHref: string } = $props();
   // A keyboard user can activate a link before the queued toggle event.
   // Keep the native disclosure as the only source of its open state.
-  function translate(text: string) {
-    return language === 'is' ? (icelandic as Record<string,string>)[text] ?? text : text;
-  }
+  const translate = useTranslation();
   let disclosure: HTMLDetailsElement;
   let compact = $state(false);
   onMount(() => {
@@ -36,7 +34,7 @@
   <a {href} aria-current={href === current ? 'page' : undefined} onclick={() => { if (compact) disclosure.open = false; }}>{translate(label)}</a>
 {/snippet}
 
-<nav lang={language} aria-label={translate('Workspace')}>
+<nav aria-label={translate('Workspace')}>
   <details bind:this={disclosure} open>
     <summary>{translate('Workspace')}</summary>
     <div class="links">

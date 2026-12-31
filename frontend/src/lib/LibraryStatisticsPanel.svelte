@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { useTranslation } from './i18n';
   import { onMount } from 'svelte';
   import { onReconnect } from './connection';
   import SeriesStatistics from './SeriesStatistics.svelte';
@@ -7,6 +8,8 @@
   import type { LibraryTotals, LibrarySavedFilter, MediaDomain } from './api.generated';
   import { formatBytes } from './backup-view';
   import { libraryHash } from './routes';
+
+  const tr = useTranslation();
   const breakdowns = [
     ['statuses','Status','Unknown status'],
     ['series_types','Series types','Unknown type'],
@@ -36,58 +39,58 @@
   $effect(() => load('tv'));
   $effect(() => load('movies'));
 </script>
-<h1>Statistics</h1>
+<h1>{tr("Statistics")}</h1>
 <form role="search" onsubmit={e => { e.preventDefault(); apply(); }}>
-  <label>Filter titles<input type="search" maxlength="120" bind:value={filter}/></label>
-  <button>Apply filter</button>
-  {#if query}<button type="button" onclick={()=>{filter='';apply();}}>Clear filter</button>{/if}
+  <label>{tr("Filter titles")}<input type="search" maxlength="120" bind:value={filter}/></label>
+  <button>{tr("Apply filter")}</button>
+  {#if query}<button type="button" onclick={()=>{filter='';apply();}}>{tr("Clear filter")}</button>{/if}
 </form>
-<p>{#if query}Matching “{query}”. {/if}Shared episode files count once. Sizes come from library records.</p>
+<p>{#if query}{tr("Matching “")}{query}”. {/if}{tr("Shared episode files count once. Sizes come from library records.")}</p>
 {#each domains as domain}
   {@const result = results[domain]}
   {@const saved = selected[domain]}
   <section aria-labelledby={`stats-${domain}`}>
-    <h2 id={`stats-${domain}`}><a href={libraryHash(domain)}>{domain==='tv'?'TV series':'Movies'}</a></h2>
+    <h2 id={`stats-${domain}`}><a href={libraryHash(domain)}>{domain==='tv'?tr('TV series'):tr('Movies')}</a></h2>
     <LibraryFilters {domain} statistics active={saved} disabled={false} onapply={next => selected[domain] = next} />
-    {#if !result}<p role="status">Loading statistics…</p>
-    {:else if !result.ok}<p role="alert">{result.error}</p><button onclick={()=>revision[domain]++}>Retry statistics</button>
-    {:else if !result.data.titles}<p role="status">{query||saved?'No matching titles.':'No titles yet.'}</p>
+    {#if !result}<p role="status">{tr("Loading statistics…")}</p>
+    {:else if !result.ok}<p role="alert">{result.error}</p><button onclick={()=>revision[domain]++}>{tr("Retry statistics")}</button>
+    {:else if !result.data.titles}<p role="status">{query||saved?tr('No matching titles.'):tr('No titles yet.')}</p>
     {:else}
       {@const data = result.data}
       <dl>
-        <div><dt>Titles</dt><dd>{data.titles}</dd></div>
-        <div><dt>Monitored</dt><dd>{data.monitored}</dd></div>
+        <div><dt>{tr("Titles")}</dt><dd>{data.titles}</dd></div>
+        <div><dt>{tr("Monitored")}</dt><dd>{data.monitored}</dd></div>
         {#if data.episodes!==null}
           <div><dt>Completed series</dt><dd>{data.completed_series}</dd></div>
-          <div><dt>Seasons</dt><dd>{data.seasons}</dd></div>
+          <div><dt>{tr("Seasons")}</dt><dd>{data.seasons}</dd></div>
           <div><dt>Completed seasons</dt><dd>{data.completed_seasons}</dd></div>
-          <div><dt>Episodes</dt><dd>{data.episodes}</dd></div>
-          <div><dt>Monitored episodes</dt><dd>{data.monitored_episodes}</dd></div>
-          <div><dt>Downloaded episodes</dt><dd>{data.downloaded_episodes}</dd></div>
-          <div><dt>Missing episodes</dt><dd>{data.missing_episodes}</dd></div>
-          <div><dt>Unaired or undated without files</dt><dd>{data.unaired_episodes}</dd></div>
+          <div><dt>{tr("Episodes")}</dt><dd>{data.episodes}</dd></div>
+          <div><dt>{tr("Monitored episodes")}</dt><dd>{data.monitored_episodes}</dd></div>
+          <div><dt>{tr("Downloaded episodes")}</dt><dd>{data.downloaded_episodes}</dd></div>
+          <div><dt>{tr("Missing episodes")}</dt><dd>{data.missing_episodes}</dd></div>
+          <div><dt>{tr("Unaired or undated without files")}</dt><dd>{data.unaired_episodes}</dd></div>
         {/if}
-        <div><dt>Files</dt><dd>{data.files}</dd></div>
-        <div><dt>Recorded size</dt><dd>{data.bytes===null?'Unknown':formatBytes(data.bytes)}</dd></div>
+        <div><dt>{tr("Files")}</dt><dd>{data.files}</dd></div>
+        <div><dt>{tr("Recorded size")}</dt><dd>{data.bytes===null?tr('Unknown'):formatBytes(data.bytes)}</dd></div>
       </dl>
       {#if domain==='tv'}
-        <p>Series totals include specials. Season counts exclude specials. Completion requires at least one download and files for every aired monitored episode.</p>
+        <p>{tr("Series totals include specials. Season counts exclude specials. Completion requires at least one download and files for every aired monitored episode.")}</p>
         {#key data}<SeriesStatistics {query} {saved} />{/key}
       {/if}
       {#each breakdowns.filter(([key])=>domain==='tv'||key!=='series_types') as [key,label,fallback]}
         <details>
           <summary>{label}</summary>
           {#if !data[key].length}
-            <p>No files recorded.</p>
+            <p>{tr("No files recorded.")}</p>
           {:else}
-            {#if key==='tags'}<p>Titles with multiple tags count once under each tag.</p>
-            {:else if key==='qualities'}<p>A title can have files of different qualities.</p>
-            {:else if key==='roots'}<p>Each title counts once, under its most specific root folder.</p>{/if}
+            {#if key==='tags'}<p>{tr("Titles with multiple tags count once under each tag.")}</p>
+            {:else if key==='qualities'}<p>{tr("A title can have files of different qualities.")}</p>
+            {:else if key==='roots'}<p>{tr("Each title counts once, under its most specific root folder.")}</p>{/if}
             <table aria-label={label} class:roots={key==='roots'}>
-              <thead><tr><th scope="col">Name</th><th scope="col">Titles</th><th scope="col">Files</th><th scope="col">Size</th></tr></thead>
+              <thead><tr><th scope="col">{tr("Name")}</th><th scope="col">{tr("Titles")}</th><th scope="col">{tr("Files")}</th><th scope="col">{tr("Size")}</th></tr></thead>
               <tbody>
                 {#each data[key] as group (group.id??group.name)}
-                  <tr><th scope="row">{group.name ?? fallback}</th><td>{group.titles}</td><td>{group.files}</td><td>{group.bytes===null?'Unknown':formatBytes(group.bytes)}</td></tr>
+                  <tr><th scope="row">{group.name ?? fallback}</th><td>{group.titles}</td><td>{group.files}</td><td>{group.bytes===null?tr('Unknown'):formatBytes(group.bytes)}</td></tr>
                 {/each}
               </tbody>
             </table>

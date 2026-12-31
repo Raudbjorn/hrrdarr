@@ -1,9 +1,12 @@
 <script lang="ts">
+  import { useTranslation } from './i18n';
   import { onDestroy, tick } from 'svelte';
   import type { MovieRenamePreview, MovieRenamePreviewReason } from './api.generated';
   import type { FolderRenamePreview, RenameCommand, RenameCommandDetail } from './api.generated';
   import { getFolderRenamePreview, getMovieRenamePreview } from './api';
   import { renameFailures, cancelRename, isTerminal, reasonText, runRename, selectedChangeIds, summarize } from './rename-state';
+
+  const tr = useTranslation();
   let { movieId, onrenamed }: { movieId: number; onrenamed?: () => void } = $props();
   let folder: FolderRenamePreview | null = $state(null);
   let selected: Set<number> = $state(new Set());
@@ -67,57 +70,57 @@
   onDestroy(() => { alive = false; ++generation; });
 </script>
 
-<section aria-label="Movie filename preview" aria-busy={loading}>
-  <h2>Filename preview</h2>
-  <button bind:this={previewButton} type="button" disabled={loading || running} onclick={() => void load()}>{opened ? 'Reload filename preview' : 'Preview filenames'}</button>
-  {#if opened}<button type="button" onclick={close}>Close filename preview</button>{/if}
-  <p class="muted">The preview does not check destination occupancy or links. Renaming moves the file with its subtitle and NFO files on disk and re-checks every destination before it moves anything.</p>
+<section aria-label={tr("Movie filename preview")} aria-busy={loading}>
+  <h2>{tr("Filename preview")}</h2>
+  <button bind:this={previewButton} type="button" disabled={loading || running} onclick={() => void load()}>{opened ? tr('Reload filename preview') : tr('Preview filenames')}</button>
+  {#if opened}<button type="button" onclick={close}>{tr("Close filename preview")}</button>{/if}
+  <p class="muted">{tr("The preview does not check destination occupancy or links. Renaming moves the file with its subtitle and NFO files on disk and re-checks every destination before it moves anything.")}</p>
   {#if loading}
-    <p role="status">Loading filename preview…</p>
+    <p role="status">{tr("Loading filename preview…")}</p>
   {:else if error}
-    <p class="error" role="alert">{error}</p>
+    <p class="error" role="alert">{tr(error)}</p>
   {:else if result}
-    <p>Naming revision {result.naming_revision}. Paths are relative to this movie’s folder.</p>
+    <p>{tr("Naming revision")} {result.naming_revision}{tr(". Paths are relative to this movie’s folder.")}</p>
     {#if result.rename_enabled}
-      <p class="pattern">Pattern: <code>{result.standard_movie_format}</code></p>
+      <p class="pattern">{tr("Pattern:")} <code>{result.standard_movie_format}</code></p>
     {:else}
       <p>Renaming is disabled. The preview uses the original release title when available, otherwise the current filename.</p>
     {/if}
-    <p>{result.files_considered} files considered; {result.unchanged_count} unchanged; {result.unavailable_count} unavailable.</p>
-    {#if result.files_considered === 0}<p>No movie files to preview.</p>
-    {:else if result.items.length === 0}<p>No filename changes.</p>{/if}
+    <p>{result.files_considered} {tr("files considered;")} {result.unchanged_count} {tr("unchanged;")} {result.unavailable_count} {tr("unavailable.")}</p>
+    {#if result.files_considered === 0}<p>{tr("No movie files to preview.")}</p>
+    {:else if result.items.length === 0}<p>{tr("No filename changes.")}</p>{/if}
     {#if result.items.length}
       <ul>
         {#each result.items as item (item.movie_file_id)}
           <li>
             {#if item.status === 'change'}
-              <label><input type="checkbox" checked={selected.has(item.movie_file_id)} disabled={running} onchange={() => toggle(item.movie_file_id)} /> File {item.movie_file_id}</label>
-            {:else}<p>File {item.movie_file_id}</p>{/if}
-            <dl><dt>Existing path</dt><dd>{item.existing_path ?? 'Unavailable'}</dd><dt>Proposed path</dt><dd>{item.new_path ?? 'Unavailable'}</dd></dl>
+              <label><input type="checkbox" checked={selected.has(item.movie_file_id)} disabled={running} onchange={() => toggle(item.movie_file_id)} /> {tr("File")} {item.movie_file_id}</label>
+            {:else}<p>{tr("File")} {item.movie_file_id}</p>{/if}
+            <dl><dt>{tr("Existing path")}</dt><dd>{item.existing_path ?? tr('Unavailable')}</dd><dt>{tr("Proposed path")}</dt><dd>{item.new_path ?? tr('Unavailable')}</dd></dl>
             {#each item.reasons as reason}<p>{reasons[reason]}</p>{/each}
           </li>
         {/each}
       </ul>
       <div class="actions">
-        <button type="button" disabled={running || picked.length === 0} onclick={() => void execute('rename_files', picked)}>Rename selected ({picked.length})</button>
-        <button type="button" disabled={running || rows.every((r: { status: string }) => r.status !== 'change')} onclick={() => void execute('rename_movie', [])}>Rename all</button>
+        <button type="button" disabled={running || picked.length === 0} onclick={() => void execute('rename_files', picked)}>{tr("Rename selected (")}{picked.length})</button>
+        <button type="button" disabled={running || rows.every((r: { status: string }) => r.status !== 'change')} onclick={() => void execute('rename_movie', [])}>{tr("Rename all")}</button>
       </div>
     {/if}
     {#if folder}
-      <h3>Movie folder</h3>
+      <h3>{tr("Movie folder")}</h3>
       {#each folder.items as f (f.movie_id)}
-        <dl><dt>Existing folder</dt><dd>{f.existing_path}</dd><dt>Proposed folder</dt><dd>{f.new_path ?? 'Unavailable'}</dd></dl>
+        <dl><dt>{tr("Existing folder")}</dt><dd>{f.existing_path}</dd><dt>{tr("Proposed folder")}</dt><dd>{f.new_path ?? tr('Unavailable')}</dd></dl>
         {#each f.reasons as reason}<p>{reasonText[reason]}</p>{/each}
-        {#if f.status === 'change'}<button type="button" disabled={running} onclick={() => void execute('rename_movie_folder', [])}>Rename movie folder</button>{/if}
+        {#if f.status === 'change'}<button type="button" disabled={running} onclick={() => void execute('rename_movie_folder', [])}>{tr("Rename movie folder")}</button>{/if}
       {:else}
-        <p>The movie folder already matches its naming format.</p>
+        <p>{tr("The movie folder already matches its naming format.")}</p>
       {/each}
     {/if}
   {/if}
   {#if command}
     <p role="status">{summarize(command as RenameCommandDetail)}</p>
-    {#if running && !isTerminal(command)}<button type="button" onclick={() => void cancel()}>Cancel rename</button>{/if}
-    {#each renameFailures(command) as item}<p>Not renamed: {item.old_path}{item.error_code ? ` (${item.error_code})` : ''}</p>{/each}
+    {#if running && !isTerminal(command)}<button type="button" onclick={() => void cancel()}>{tr("Cancel rename")}</button>{/if}
+    {#each renameFailures(command) as item}<p>{tr("Not renamed:")} {item.old_path}{item.error_code ? ` (${item.error_code})` : ''}</p>{/each}
   {/if}
   {#if runError}<p class="error" role="alert">{runError}</p>{/if}
 </section>

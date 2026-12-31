@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { useTranslation } from './i18n';
   import { staleWarning } from './queue-refresh';
   import { formatSeconds } from './instant';
   import type { Snippet } from 'svelte';
@@ -14,6 +15,8 @@
   import type { MediaDomain, QueueObservation, QueueSnapshot, RefreshSchedule } from './api.generated';
   import { hashFor, receiptHash, scanHash } from './routes';
   import { targetLabel } from './target-label';
+
+  const tr = useTranslation();
 
   type RefreshScope = Pick<QueueSnapshot, 'target' | 'provider_revision'>;
   type Scope = RefreshScope & { domain: MediaDomain; key: string; name: string; media: string; snapshot?: QueueSnapshot; error?: string };
@@ -214,65 +217,64 @@
 
 <section aria-labelledby="queue-title" aria-busy={busy}>
   <header><h2 id="queue-title">Client downloads</h2><button disabled={busy} onclick={() => refresh++}>Reload client downloads</button></header>
-  {#if marking}<p role="status">Sending the request…</p>{/if}
+  {#if marking}<p role="status">{tr("Sending the request…")}</p>{/if}
   {#if markError}<p role="alert">{markError}</p>{/if}
   {#if markNotice}<p role="status">{markNotice}</p>{/if}
   {#each scans as scan (scan.href)}<a href={scan.href}>Review scan for {scan.name}</a>{/each}
-  <div role="search" aria-label="Queue filters">
-    <label>Queue media<select value={media} onchange={event=>applyView({...view,media:event.currentTarget.value as QueueView['media'],search:search.trim()})}>
-      <option value="">TV and movies</option><option value="tv">TV</option><option value="movies">Movies</option>
+  <div role="search" aria-label={tr("Queue filters")}>
+    <label>{tr("Queue media")}<select value={media} onchange={event=>applyView({...view,media:event.currentTarget.value as QueueView['media'],search:search.trim()})}>
+      <option value="">{tr("TV and movies")}</option><option value="tv">{tr("TV")}</option><option value="movies">{tr("Movies")}</option>
     </select></label>
-    <label>Search client downloads<input type="search" maxlength="120" bind:value={search} /></label>
-    <label>Sort downloads by<select value={view.sort} onchange={event=>applyView({...view,sort:event.currentTarget.value as QueueView['sort'],search:search.trim()})}>
-      <option value="name">Name</option><option value="progress">Progress</option><option value="status">Client status</option>
+    <label>{tr("Search client downloads")}<input type="search" maxlength="120" bind:value={search} /></label>
+    <label>{tr("Sort downloads by")}<select value={view.sort} onchange={event=>applyView({...view,sort:event.currentTarget.value as QueueView['sort'],search:search.trim()})}>
+      <option value="name">{tr("Name")}</option><option value="progress">{tr("Progress")}</option><option value="status">{tr("Client status")}</option>
     </select></label>
-    <label>Download order<select value={view.descending?'desc':'asc'} onchange={event=>applyView({...view,descending:event.currentTarget.value==='desc',search:search.trim()})}>
-      <option value="asc">Ascending</option><option value="desc">Descending</option>
+    <label>{tr("Download order")}<select value={view.descending?'desc':'asc'} onchange={event=>applyView({...view,descending:event.currentTarget.value==='desc',search:search.trim()})}>
+      <option value="asc">{tr("Ascending")}</option><option value="desc">{tr("Descending")}</option>
     </select></label>
     <button onclick={()=>applyView(defaults())}>Clear queue filters</button>
   </div>
   <SavedViews label="Queue" scope={`queue.${media||'all'}`} disabled={disabled||marking}
     current={()=>({...view,search})} decode={raw=>savedQueueView(raw,media)} apply={applyView} reset={()=>applyView(defaults())}/>
-  {#if error}<p role="alert">Cannot read enabled clients: {error}</p>
+  {#if error}<p role="alert">{tr("Cannot read enabled clients:")} {tr(error)}</p>
   {:else if !scopes.length}
-    {#if busy}<p role="status">Reading client downloads…</p>
-    {:else}<p>No enabled download clients. <a href={hashFor('providers')}>Configure a client</a></p>{/if}
+    {#if busy}<p role="status">{tr("Reading client downloads…")}</p>
+    {:else}<p>{tr("No enabled download clients.")} <a href={hashFor('providers')}>{tr("Configure a client")}</a></p>{/if}
   {:else}
-    <p>Reload reads saved results. Refresh checks the client and can start enabled imports.
-      Actions depend on client support and transfer state. A download can be removed until its import starts, and again after it is imported or has failed.</p>
+    <p>{tr("Reload reads saved results. Refresh checks the client and can start enabled imports.\n      Actions depend on client support and transfer state. A download can be removed until its import starts, and again after it is imported or has failed.")}</p>
     {#each scopes as scope (scope.key)}
       {@const snapshot = scope.snapshot}
       {@const label = `${scope.name} · ${scope.media}`}
       <header class="scope">
-        <h3>{label}{#if snapshot}<small>Observed {formatSeconds(snapshot.observed_at)}</small>{/if}</h3>
-        <button type="button" disabled={disabled || busy || marking} aria-label={`Refresh ${scope.media} downloads for ${scope.name}`}
-          onclick={() => onrefresh(scope)}>Refresh {scope.media} downloads</button>
+        <h3>{label}{#if snapshot}<small>{tr("Observed")} {formatSeconds(snapshot.observed_at)}</small>{/if}</h3>
+        <button type="button" disabled={disabled || busy || marking} aria-label={tr('Refresh {0} downloads for {1}', { 0: scope.media, 1: scope.name })}
+          onclick={() => onrefresh(scope)}>{tr("Refresh")} {scope.media} {tr("downloads")}</button>
       </header>
       {#if schedules.some(s=>s.target.provider_id===scope.target.provider_id&&s.target.media_type===scope.domain&&!s.enabled&&s.error_code==='provider_changed')}
         <p role="alert">{label}: Automatic refresh stopped because the client settings changed. Review and save the refresh schedule to resume observation.</p>
       {/if}
-      {#if scope.error}<p role="alert">{label} unavailable: {scope.error}</p>
-      {:else if !snapshot}<p>{label}: no successful observation yet.</p>
+      {#if scope.error}<p role="alert">{label} {tr("unavailable:")} {scope.error}</p>
+      {:else if !snapshot}<p>{label}{tr(": no successful observation yet.")}</p>
       {:else}
         {@const warning = staleWarning(snapshot)}
-        {#if warning}<p role="alert">{label} · {warning}</p>{/if}
+        {#if warning}<p role="alert">{label} · {tr(warning)}</p>{/if}
         {#if snapshot.items.length}
-          <p role="status">Showing {snapshot.offset+1}–{snapshot.offset+snapshot.items.length} of {snapshot.total} {term?'matching ':''}downloads.</p>
+          <p role="status">{tr("Showing")} {snapshot.offset+1}–{snapshot.offset+snapshot.items.length} of {snapshot.total} {term?'matching ':''}{tr("downloads.")}</p>
           {@const chosen = snapshot.items.filter(row => selected.includes(keyFor(snapshot,row)))}
           {#if chosen.length}
-            <div role="group" aria-label={`Selected downloads for ${label}`}>
+            <div role="group" aria-label={tr('Selected downloads for {0}', { 0: label })}>
               <strong>{chosen.length} selected</strong>
-              <button disabled={disabled || busy || marking || !chosen.every(row => allowed(snapshot,row,'import') && (row.receipt_id || paths[keyFor(snapshot,row)]?.trim()))} onclick={() => batch(snapshot,chosen,'import')}>Import selected</button>
-              <button disabled={disabled || busy || marking || !chosen.every(row => allowed(snapshot,row,'remove_keep'))} onclick={() => batch(snapshot,chosen,'remove_keep')}>Remove selected and keep files</button>
-              <button class="destructive" disabled={disabled || busy || marking || !chosen.every(row => allowed(snapshot,row,'remove_delete'))} onclick={() => batch(snapshot,chosen,'remove_delete')}>Remove selected and delete files</button>
+              <button disabled={disabled || busy || marking || !chosen.every(row => allowed(snapshot,row,'import') && (row.receipt_id || paths[keyFor(snapshot,row)]?.trim()))} onclick={() => batch(snapshot,chosen,'import')}>{tr("Import selected")}</button>
+              <button disabled={disabled || busy || marking || !chosen.every(row => allowed(snapshot,row,'remove_keep'))} onclick={() => batch(snapshot,chosen,'remove_keep')}>{tr("Remove selected and keep files")}</button>
+              <button class="destructive" disabled={disabled || busy || marking || !chosen.every(row => allowed(snapshot,row,'remove_delete'))} onclick={() => batch(snapshot,chosen,'remove_delete')}>{tr("Remove selected and delete files")}</button>
               {#if chosen.every(row => row.receipt_id && !row.failed && (!row.processing || row.processing === 'blocked' || row.processing === 'cancelled'))}
-                <button disabled={disabled || busy || marking || !chosen.every(row => allowed(snapshot,row,'remove_keep'))} onclick={() => batch(snapshot,chosen,'remove_keep',true)}>Remove and blocklist selected (keep files)</button>
-                <button class="destructive" disabled={disabled || busy || marking || !chosen.every(row => allowed(snapshot,row,'remove_delete'))} onclick={() => batch(snapshot,chosen,'remove_delete',true)}>Remove and blocklist selected (delete files)</button>
+                <button disabled={disabled || busy || marking || !chosen.every(row => allowed(snapshot,row,'remove_keep'))} onclick={() => batch(snapshot,chosen,'remove_keep',true)}>{tr("Remove and blocklist selected (keep files)")}</button>
+                <button class="destructive" disabled={disabled || busy || marking || !chosen.every(row => allowed(snapshot,row,'remove_delete'))} onclick={() => batch(snapshot,chosen,'remove_delete',true)}>{tr("Remove and blocklist selected (delete files)")}</button>
               {/if}
             </div>
           {/if}
           <table aria-label={label}>
-            <thead><tr><th>Download</th><th>Client status</th><th>Library</th><th>Quality</th><th>Languages</th><th>Custom formats</th><th>Client actions</th></tr></thead>
+            <thead><tr><th>{tr("Download")}</th><th>{tr("Client status")}</th><th>{tr("Library")}</th><th>{tr("Quality")}</th><th>{tr("Languages")}</th><th>{tr("Custom formats")}</th><th>{tr("Client actions")}</th></tr></thead>
             <tbody>{#each snapshot.items as item (item.download.hash)}
               {@const id = keyFor(snapshot,item)}
               <tr><th scope="row">
@@ -285,53 +287,53 @@
                   <a href={receiptHash(item.receipt_id)}>{targetLabel(item.association, item.association_name)} · {item.failed ? 'failed' : item.processing ?? 'observed'}</a>
                   {#if item.processing === 'blocked' && !item.failed}
                     {#if item.import_reasons.includes('downloaded_scan_incomplete')}
-                      <a href={receiptHash(item.receipt_id)}>See its files and continue the import</a>
+                      <a href={receiptHash(item.receipt_id)}>{tr("See its files and continue the import")}</a>
                     {:else}
-                      <button type="button" disabled={disabled || busy || marking} aria-label={`Retry import of ${item.download.name}`} onclick={() => retryImport(snapshot,item)}>Retry import</button>
+                      <button type="button" disabled={disabled || busy || marking} aria-label={tr('Retry import of {0}', { 0: item.download.name })} onclick={() => retryImport(snapshot,item)}>{tr("Retry import")}</button>
                     {/if}
                     {#if refusedByProfile(item.import_reasons)}
-                      <button type="button" disabled={disabled || busy || marking} aria-label={`Import ${item.download.name} anyway`} onclick={() => retryImport(snapshot,item,true)}>Import anyway</button>
+                      <button type="button" disabled={disabled || busy || marking} aria-label={tr('Import {0} anyway', { 0: item.download.name })} onclick={() => retryImport(snapshot,item,true)}>{tr("Import anyway")}</button>
                     {/if}
-                    <ul class="reasons" aria-label={`Why ${item.download.name} is blocked`}>{#each importReasons(item.import_reasons) as text (text)}<li>{text}</li>{/each}</ul>
+                    <ul class="reasons" aria-label={tr('Why {0} is blocked', { 0: item.download.name })}>{#each importReasons(item.import_reasons) as text (text)}<li>{text}</li>{/each}</ul>
                   {/if}
                   {#if item.failed}
-                    <small>This failed download no longer holds its target. <a href={hashFor('providers')}>Failure settings</a></small>
+                    <small>{tr("This failed download no longer holds its target.")} <a href={hashFor('providers')}>{tr("Failure settings")}</a></small>
                   {/if}
                   {#if item.can_replace}
-                    <button type="button" disabled={disabled || busy || marking} aria-label={`Search for a replacement for ${item.download.name}`} onclick={() => replace(snapshot,item)}>Search for replacement</button>
+                    <button type="button" disabled={disabled || busy || marking} aria-label={tr('Search for a replacement for {0}', { 0: item.download.name })} onclick={() => replace(snapshot,item)}>{tr("Search for replacement")}</button>
                   {/if}
                   {#if item.can_mark_failed}
-                    <button type="button" disabled={disabled || busy || marking} onclick={() => mark(snapshot,item)}>Mark failed</button>
+                    <button type="button" disabled={disabled || busy || marking} onclick={() => mark(snapshot,item)}>{tr("Mark failed")}</button>
                   {/if}
                 {:else}Unassociated{/if}</td>
                 <QueueFacts domain={scope.domain} title={item.download.name} columns />
                 <td>
                   {#if allowed(snapshot,item,'import') && item.processing !== 'blocked'}
                     {#if !item.receipt_id}
-                      <label>Local file or folder for {item.download.name}<input disabled={marking} bind:value={paths[id]} placeholder="/downloads/…" /></label>
+                      <label>{tr("Local file or folder for")} {item.download.name}<input disabled={marking} bind:value={paths[id]} placeholder="/downloads/…" /></label>
                     {/if}
-                    <button disabled={disabled || busy || marking || (!item.receipt_id && !paths[id]?.trim())} onclick={() => batch(snapshot,[item],'import')}>Import</button>
+                    <button disabled={disabled || busy || marking || (!item.receipt_id && !paths[id]?.trim())} onclick={() => batch(snapshot,[item],'import')}>{tr("Import")}</button>
                   {/if}
                   {@render clientControls(snapshot, item, scope.name, busy || marking)}
                 </td>
               </tr>
             {/each}</tbody>
           </table>
-        {:else if term && !snapshot.total}<p>No matching downloads for this client.</p>
-        {:else}<p>{snapshot.total ? 'Queue changed. Returning to the first page…' : 'No downloads observed.'}</p>{/if}
+        {:else if term && !snapshot.total}<p>{tr("No matching downloads for this client.")}</p>
+        {:else}<p>{snapshot.total ? tr('Queue changed. Returning to the first page…') : tr('No downloads observed.')}</p>{/if}
         {#if snapshot.total > snapshot.limit || snapshot.offset}
           <div role="group" aria-label={label}>
-            <button disabled={busy || !snapshot.offset} onclick={() => move(scope.key, Math.max(0, snapshot.offset - snapshot.limit))}>Previous observations</button>
-            <button disabled={busy || snapshot.offset + snapshot.limit >= snapshot.total} onclick={() => move(scope.key, snapshot.offset + snapshot.limit)}>Next observations</button>
+            <button disabled={busy || !snapshot.offset} onclick={() => move(scope.key, Math.max(0, snapshot.offset - snapshot.limit))}>{tr("Previous observations")}</button>
+            <button disabled={busy || snapshot.offset + snapshot.limit >= snapshot.total} onclick={() => move(scope.key, snapshot.offset + snapshot.limit)}>{tr("Next observations")}</button>
           </div>
         {/if}
       {/if}
     {/each}
   {/if}
   {#if !error && total > limit}
-    <footer><button disabled={busy || offset === 0} onclick={() => page(Math.max(0, offset - limit))}>Previous queue clients</button>
-      <span>Clients {offset + 1}–{Math.min(total, offset + limit)} of {total}</span>
-      <button disabled={busy || offset + limit >= total} onclick={() => page(offset + limit)}>Next queue clients</button></footer>
+    <footer><button disabled={busy || offset === 0} onclick={() => page(Math.max(0, offset - limit))}>{tr("Previous queue clients")}</button>
+      <span>{tr("Clients")} {offset + 1}–{Math.min(total, offset + limit)} of {total}</span>
+      <button disabled={busy || offset + limit >= total} onclick={() => page(offset + limit)}>{tr("Next queue clients")}</button></footer>
   {/if}
   {#if !media || media === 'tv'}<PendingReleases domain="tv" {term} />{/if}
   {#if !media || media === 'movies'}<PendingReleases domain="movies" {term} />{/if}

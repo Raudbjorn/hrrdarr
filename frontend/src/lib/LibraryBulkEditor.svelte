@@ -1,6 +1,9 @@
 <script lang="ts">
+  import { useTranslation } from './i18n';
   import type { LibraryPatch, MediaDomain, MinimumAvailability, MonitorNewItems, QualityProfilePage, SeriesType } from './api.generated';
   import { listQualityProfiles } from './api';
+
+  const tr = useTranslation();
 
   let {domain, count, otherPagesCount = 0, disabled, apply}: {
     domain: MediaDomain; count: number; otherPagesCount?: number; disabled: boolean;
@@ -51,48 +54,48 @@
 </script>
 
 <details>
-  <summary>Edit selected titles</summary>
+  <summary>{tr("Edit selected titles")}</summary>
   <fieldset disabled={disabled || pending}>
-    <legend>{domain === 'tv' ? 'TV series' : 'Movies'} · {count} selected{otherPagesCount ? ` (${otherPagesCount} on other pages)` : ''}</legend>
-    <p>Only changed fields apply. Selection persists across library pages; changing the selection resets this form.</p>
-    <label>Monitoring<select bind:value={monitored}>
-      <option value="">Keep current</option><option value={true}>Monitored</option><option value={false}>Unmonitored</option>
+    <legend>{domain === 'tv' ? tr('TV series') : tr('Movies')} · {count} selected{otherPagesCount ? ` (${otherPagesCount} on other pages)` : ''}</legend>
+    <p>{tr("Only changed fields apply. Selection persists across library pages; changing the selection resets this form.")}</p>
+    <label>{tr("Monitoring")}<select bind:value={monitored}>
+      <option value="">{tr("Keep current")}</option><option value={true}>{tr("Monitored")}</option><option value={false}>{tr("Unmonitored")}</option>
     </select></label>
     {#if domain === 'tv'}
-      <label>Series type<select bind:value={series}>
-        <option value="">Keep current</option><option value="standard">Standard</option>
-        <option value="daily">Daily</option><option value="anime">Anime</option>
+      <label>{tr("Series type")}<select bind:value={series}>
+        <option value="">{tr("Keep current")}</option><option value="standard">{tr("Standard")}</option>
+        <option value="daily">{tr("Daily")}</option><option value="anime">Anime</option>
       </select></label>
-      <label>New seasons<select bind:value={future}>
-        <option value="">Keep current</option><option value="all">Monitor all</option><option value="none">Monitor none</option>
+      <label>{tr("New seasons")}<select bind:value={future}>
+        <option value="">{tr("Keep current")}</option><option value="all">{tr("Monitor all")}</option><option value="none">{tr("Monitor none")}</option>
       </select></label>
-      <label>Season folders<select aria-describedby="bulk-season-help" bind:value={folder}>
-        <option value="">Keep current</option><option value={true}>Use folders</option><option value={false}>Do not use folders</option>
+      <label>{tr("Season folders")}<select aria-describedby="bulk-season-help" bind:value={folder}>
+        <option value="">{tr("Keep current")}</option><option value={true}>{tr("Use folders")}</option><option value={false}>{tr("Do not use folders")}</option>
       </select></label>
-    <small id="bulk-season-help">Season folders apply to Rename with a saved folder format. Automatic imports use the series folder.</small>
+    <small id="bulk-season-help">{tr("Season folders apply to Rename with a saved folder format. Automatic imports use the series folder.")}</small>
     {:else}
-      <label>Minimum availability<select bind:value={availability}>
-        <option value="">Keep current</option><option value="tba">To be announced</option>
-        <option value="announced">Announced</option><option value="in_cinemas">In cinemas</option>
-        <option value="released">Released</option>
+      <label>{tr("Minimum availability")}<select bind:value={availability}>
+        <option value="">{tr("Keep current")}</option><option value="tba">{tr("To be announced")}</option>
+        <option value="announced">{tr("Announced")}</option><option value="in_cinemas">{tr("In cinemas")}</option>
+        <option value="released">{tr("Released")}</option>
       </select></label>
     {/if}
-    {#if pending}<p role="status">Loading profiles…</p>{/if}
-    {#if error}<p role="alert">{error}</p>{/if}
+    {#if pending}<p role="status">{tr("Loading profiles…")}</p>{/if}
+    {#if error}<p role="alert">{tr(error)}</p>{/if}
     {#if !profiles || error}
-      <button onclick={() => load()}>Load profiles</button>
+      <button onclick={() => load()}>{tr("Load profiles")}</button>
     {:else}
-      <label>Quality profile<select bind:value={profile}>
-        <option value="">Keep current</option><option value={null}>Clear profile</option>
+      <label>{tr("Quality profile")}<select bind:value={profile}>
+        <option value="">{tr("Keep current")}</option><option value={null}>{tr("Clear profile")}</option>
         {#each profiles.items as item}<option value={item.id}>{item.name}</option>{/each}
       </select></label>
       {#if profiles.total > profiles.limit}
-        <p>Changing profile pages resets the profile choice.</p>
-        <button disabled={!profiles.offset} onclick={() => profiles && load(profiles.offset - profiles.limit)}>Previous profiles</button>
-        <button disabled={profiles.offset + profiles.limit >= profiles.total} onclick={() => profiles && load(profiles.offset + profiles.limit)}>Next profiles</button>
+        <p>{tr("Changing profile pages resets the profile choice.")}</p>
+        <button disabled={!profiles.offset} onclick={() => profiles && load(profiles.offset - profiles.limit)}>{tr("Previous profiles")}</button>
+        <button disabled={profiles.offset + profiles.limit >= profiles.total} onclick={() => profiles && load(profiles.offset + profiles.limit)}>{tr("Next profiles")}</button>
       {/if}
     {/if}
-    <button class="primary" disabled={!ready} onclick={save}>Save selected titles</button>
+    <button class="primary" disabled={!ready} onclick={save}>{tr("Save selected titles")}</button>
   </fieldset>
 </details>
 

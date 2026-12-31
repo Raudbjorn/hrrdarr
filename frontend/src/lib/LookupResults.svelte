@@ -1,21 +1,24 @@
 <script lang="ts">
+  import { useTranslation } from './i18n';
   import type { LookupResult } from './api.generated';
   import { libraryHash } from './routes';
   import { artworkSrc } from './collections-view';
   import ArtworkImage from './ArtworkImage.svelte';
   import { thumbnailPath } from './artwork';
 
+  const tr = useTranslation();
+
   let { results, disabled, onchoose }: { results: readonly LookupResult[]; disabled: boolean; onchoose: (result: LookupResult) => void } = $props();
   const facts = (result: LookupResult) => [result.studio, result.status?.replaceAll('_', ' ')].filter(Boolean).join(' · ');
 </script>
 
-<ul class="lookup-results" aria-label="Catalogue results">
+<ul class="lookup-results" aria-label={tr("Catalogue results")}>
   {#each results as result (`${result.media_type}:${result.external_id}`)}
     <li data-result={result.external_id}>
       <span class="poster"><ArtworkImage path={thumbnailPath(artworkSrc(result.poster))} alt="" fallback="No poster" /></span>
       <div>
         <button {disabled} onclick={() => onchoose(result)}>{result.title} {result.year ?? ''}<small>{result.media_type === 'tv' ? 'TVDB' : 'TMDB'} {result.external_id}</small></button>
-        {#if result.library_id !== null}<p><a href={libraryHash(result.media_type, result.library_id)}>Already in your library: open {result.title}</a></p>{/if}
+        {#if result.library_id !== null}<p><a href={libraryHash(result.media_type, result.library_id)}>{tr("Already in your library: open")} {result.title}</a></p>{/if}
         {#if facts(result)}<p class="muted">{facts(result)}</p>{/if}
         {#if result.overview}<p class="overview">{result.overview}</p>{/if}
       </div>

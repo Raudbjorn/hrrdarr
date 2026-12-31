@@ -1,6 +1,9 @@
 <script lang="ts">
+  import { useTranslation } from './i18n';
   import { changeAccount } from './api';
   import { accountChange, accountProblem, accountRefusal } from './account';
+
+  const tr = useTranslation();
 
   const { username, renamed, logoutEverywhere }: { username: string; renamed: (username: string) => void; logoutEverywhere: () => void } = $props();
   let open = $state(false);
@@ -45,19 +48,19 @@
   }
 </script>
 
-<p>Signed in as <strong>{username}</strong>.</p>
-{#if notice}<p role="status">{notice}</p>{/if}
-<button type="button" aria-expanded={open} disabled={busy} onclick={toggle}>{open ? 'Cancel' : 'Change username or password'}</button>
-<button type="button" disabled={busy} onclick={logoutEverywhere}>Sign out everywhere</button>
+<p>{tr("Signed in as")} <strong>{username}</strong>.</p>
+{#if notice}<p role="status">{tr(notice)}</p>{/if}
+<button type="button" aria-expanded={open} disabled={busy} onclick={toggle}>{open ? tr('Cancel') : tr('Change username or password')}</button>
+<button type="button" disabled={busy} onclick={logoutEverywhere}>{tr("Sign out everywhere")}</button>
 {#if open}
-  <form onsubmit={submit} aria-label="Change username or password" aria-busy={busy}>
-    <label>Username<input required autocomplete="username" autocapitalize="none" spellcheck={false} disabled={busy} bind:value={name} /></label>
-    <label>Current password<input type="password" required autocomplete="current-password" disabled={busy} bind:value={current} /></label>
-    <label>New password<input type="password" autocomplete="new-password" aria-describedby="account-password-help" disabled={busy} bind:value={next} /></label>
-    <label>Repeat new password<input type="password" autocomplete="new-password" required={!!next} disabled={busy} bind:value={repeated} /></label>
-    <small id="account-password-help">12 to 256 bytes. Leave both empty to keep the current password. Every other session is signed out.</small>
-    {#if error}<p role="alert">{error}</p>{/if}
-    <button type="submit" class="primary" disabled={busy}>{busy ? 'Saving…' : 'Save account'}</button>
+  <form onsubmit={submit} aria-label={tr("Change username or password")} aria-busy={busy}>
+    <label>{tr("Username")}<input required autocomplete="username" autocapitalize="none" spellcheck={false} disabled={busy} bind:value={name} /></label>
+    <label>{tr("Current password")}<input type="password" required autocomplete="current-password" disabled={busy} bind:value={current} /></label>
+    <label>{tr("New password")}<input type="password" autocomplete="new-password" aria-describedby="account-password-help" disabled={busy} bind:value={next} /></label>
+    <label>{tr("Repeat new password")}<input type="password" autocomplete="new-password" required={!!next} disabled={busy} bind:value={repeated} /></label>
+    <small id="account-password-help">{tr("12 to 256 bytes. Leave both empty to keep the current password. Every other session is signed out.")}</small>
+    {#if error}<p role="alert">{tr(error)}</p>{/if}
+    <button type="submit" class="primary" disabled={busy}>{busy ? tr('Saving…') : tr('Save account')}</button>
   </form>
 {/if}
 

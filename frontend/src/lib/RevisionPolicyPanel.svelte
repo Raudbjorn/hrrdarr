@@ -1,5 +1,8 @@
 <script lang="ts">
+  import { useTranslation } from './i18n';
   import { confirmUnload } from './confirmation';
+
+  const tr = useTranslation();
  import {onMount} from 'svelte';
  import type {MediaDomain,RevisionPolicy,RevisionPolicyMode} from './api.generated';
  import {getRevisionPolicy,updateRevisionPolicy} from './api';
@@ -11,9 +14,9 @@
  onMount(()=>{void load();return()=>{alive=false;++epoch;};});
 </script>
 <svelte:window onbeforeunload={event => confirmUnload(event, dirty || busy || uncertain)} />
-<section aria-label="Revision policy"><h2>Propers and repacks</h2><nav aria-label="Revision policy media"><button disabled={busy||loading||uncertain} aria-pressed={domain==='tv'} onclick={()=>change('tv')}>TV</button><button disabled={busy||loading||uncertain} aria-pressed={domain==='movies'} onclick={()=>change('movies')}>Movies</button></nav>
-<p>This controls revision preference. “Prefer without automatic upgrades” is not a blanket ban on proper releases; other release rules still apply.</p>
-{#if loading}<p role="status">Loading revision policy…</p>{/if}{#if busy}<p role="status">Saving revision policy…</p>{/if}{#if error}<p role="alert">{error}</p>{/if}{#if notice}<p role="status">{notice}</p>{/if}
-{#if uncertain||stale}<p role="alert">{uncertain?'Write outcome unknown.':'Revision policy changed in another request.'} Your draft is retained. Reload saved policy before another write.</p>{/if}
-<button disabled={busy||loading} onclick={()=>{if(!dirty||window.confirm('Replace this draft with the saved revision policy?'))void load();}}>Reload revision policy</button>
-<form onsubmit={event=>{event.preventDefault();void save();}}><fieldset disabled={!saved||busy||loading||uncertain||stale}><legend>{domain==='tv'?'TV':'Movie'} revision preference</legend><label>Propers and repacks<select aria-label="Propers and repacks" bind:value={mode} onchange={()=>dirty=true}><option value="prefer_and_upgrade">Prefer and upgrade</option><option value="do_not_upgrade">Prefer without automatic upgrades</option><option value="do_not_prefer">Do not prefer</option></select></label><button>Save revision policy</button></fieldset></form></section>
+<section aria-label={tr("Revision policy")}><h2>{tr("Propers and repacks")}</h2><nav aria-label={tr("Revision policy media")}><button disabled={busy||loading||uncertain} aria-pressed={domain==='tv'} onclick={()=>change('tv')}>{tr("TV")}</button><button disabled={busy||loading||uncertain} aria-pressed={domain==='movies'} onclick={()=>change('movies')}>{tr("Movies")}</button></nav>
+<p>{tr("This controls revision preference. “Prefer without automatic upgrades” is not a blanket ban on proper releases; other release rules still apply.")}</p>
+{#if loading}<p role="status">{tr("Loading revision policy…")}</p>{/if}{#if busy}<p role="status">{tr("Saving revision policy…")}</p>{/if}{#if error}<p role="alert">{tr(error)}</p>{/if}{#if notice}<p role="status">{tr(notice)}</p>{/if}
+{#if uncertain||stale}<p role="alert">{uncertain?tr('Write outcome unknown.'):tr('Revision policy changed in another request.')} {tr("Your draft is retained. Reload saved policy before another write.")}</p>{/if}
+<button disabled={busy||loading} onclick={()=>{if(!dirty||window.confirm('Replace this draft with the saved revision policy?'))void load();}}>{tr("Reload revision policy")}</button>
+<form onsubmit={event=>{event.preventDefault();void save();}}><fieldset disabled={!saved||busy||loading||uncertain||stale}><legend>{domain==='tv'?tr('TV'):tr('Movie')} {tr("revision preference")}</legend><label>{tr("Propers and repacks")}<select aria-label={tr("Propers and repacks")} bind:value={mode} onchange={()=>dirty=true}><option value="prefer_and_upgrade">{tr("Prefer and upgrade")}</option><option value="do_not_upgrade">{tr("Prefer without automatic upgrades")}</option><option value="do_not_prefer">{tr("Do not prefer")}</option></select></label><button>{tr("Save revision policy")}</button></fieldset></form></section>

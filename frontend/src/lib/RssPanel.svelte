@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { useTranslation } from './i18n';
   import { formatSeconds } from './instant';
   import { onMount, untrack } from 'svelte';
   import {clientAttemptLabel,eligibleDownloadClient,indexerScope,isDownloadClient,isIndexer} from './provider-draft';
@@ -7,6 +8,8 @@
   import { targetLabel } from './target-label';
   import { releaseReason } from './release-reasons';
   import { runAllRss } from './rss-all';
+
+  const tr = useTranslation();
   let {openDelay,initial='tv'}:{openDelay:(domain:MediaDomain)=>void;initial?:MediaDomain}=$props();
   // The page starts with the media type of the event that opened it.
   let domain:MediaDomain=$state(untrack(()=>initial)), providers:ApiPage<Provider>|null=$state(null), indexer:Provider|null=$state(null), client:Provider|null=$state(null);
@@ -63,44 +66,44 @@
   }
   onMount(()=>{alive=true;void loadProviders();void read();const visibility=()=>{clearTimeout(timer);if(!document.hidden)void read();};document.addEventListener('visibilitychange',visibility);return()=>{alive=false;++version;clearTimeout(timer);document.removeEventListener('visibilitychange',visibility);};});
 </script>
-<section class="rss-panel" aria-label="RSS automation">
-  <h1>RSS automation</h1><p>RSS can choose a download client for each matching release, or use a client you explicitly select. Titles need a quality profile. Release delays are optional: <a href="#/settings/profiles">Settings → Profiles → Delay profiles</a>.</p>
-  <button onclick={()=>openDelay(domain)}>Configure {domain==='tv'?'TV':'movie'} delay profiles</button>
-  <label>RSS media<select bind:value={domain} disabled={busy} onchange={scope}><option value="tv">TV</option><option value="movies">Movies</option></select></label>
-  <button disabled={busy||loadingProviders||!ready||uncertain} onclick={runAll}>Run RSS for all enabled indexers</button>
-  <p>Uses each indexer’s default client selection for the selected media type.</p>
+<section class="rss-panel" aria-label={tr("RSS automation")}>
+  <h1>{tr("RSS automation")}</h1><p>{tr("RSS can choose a download client for each matching release, or use a client you explicitly select. Titles need a quality profile. Release delays are optional:")} <a href="#/settings/profiles">{tr("Settings → Profiles → Delay profiles")}</a>.</p>
+  <button onclick={()=>openDelay(domain)}>{tr("Configure")} {domain==='tv'?tr('TV'):'movie'} {tr("delay profiles")}</button>
+  <label>RSS media<select bind:value={domain} disabled={busy} onchange={scope}><option value="tv">{tr("TV")}</option><option value="movies">{tr("Movies")}</option></select></label>
+  <button disabled={busy||loadingProviders||!ready||uncertain} onclick={runAll}>{tr("Run RSS for all enabled indexers")}</button>
+  <p>{tr("Uses each indexer’s default client selection for the selected media type.")}</p>
   <form onsubmit={e=>{e.preventDefault();void mutate('run');}}>
-    <label>RSS indexer<select bind:value={indexerId} disabled={busy||loadingProviders} onchange={chooseIndexer}><option value="">Choose an indexer</option>{#if indexer&&!providers?.items.some(p=>p.id===indexer!.id)}<option value={indexer.id}>{indexer.name}</option>{/if}{#each providers?.items.filter(p=>eligible(p,'indexer'))??[] as p(p.id)}<option value={p.id}>{p.name} · revision {p.revision}</option>{/each}</select></label>
-    <label>RSS download client<select bind:value={clientId} disabled={busy||loadingProviders} onchange={()=>client=providers?.items.find(p=>p.id===clientId)??null}><option value="">Default — choose for each matching release</option>{#if clientId&&!client}<option value={clientId}>Unavailable selected client {clientId}</option>{/if}{#if client&&!providers?.items.some(p=>p.id===client!.id&&eligibleDownloadClient(p,domain,indexer))}<option value={client.id}>{client.name}</option>{/if}{#each providers?.items.filter(p=>eligible(p,'client')&&eligibleDownloadClient(p,domain,indexer))??[] as p(p.id)}<option value={p.id}>{p.name} · revision {p.revision}</option>{/each}</select></label>
-    {#if providers}<div class="actions"><button type="button" disabled={busy||loadingProviders||providers.offset===0} onclick={()=>loadProviders(Math.max(0,providers!.offset-25))}>Previous RSS providers</button><button type="button" disabled={busy||loadingProviders||providers.offset+providers.limit>=providers.total} onclick={()=>loadProviders(providers!.offset+providers!.limit)}>Next RSS providers</button><button type="button" disabled={busy||loadingProviders} onclick={()=>loadProviders(providers!.offset)}>Reload RSS providers</button></div>{/if}
-    {#if boundClientId}<p>Default selection uses this indexer’s {domain} client preference: {boundClientId}. Selecting a client above overrides that preference.</p>{/if}
-    {#if clientId&&!client}<p role="alert">The explicitly selected client is unavailable for {domain}. Reload providers or choose another client.</p>{/if}
-    {#if indexerScope(indexer,domain)?.enable_rss===false}<p role="alert">RSS is disabled for this indexer’s {domain} scope.</p>{/if}
-    <button disabled={busy||loadingProviders||!ready||uncertain||!target}>Run RSS now</button>
+    <label>RSS indexer<select bind:value={indexerId} disabled={busy||loadingProviders} onchange={chooseIndexer}><option value="">{tr("Choose an indexer")}</option>{#if indexer&&!providers?.items.some(p=>p.id===indexer!.id)}<option value={indexer.id}>{indexer.name}</option>{/if}{#each providers?.items.filter(p=>eligible(p,'indexer'))??[] as p(p.id)}<option value={p.id}>{p.name} {tr("· revision")} {p.revision}</option>{/each}</select></label>
+    <label>{tr("RSS download client")}<select bind:value={clientId} disabled={busy||loadingProviders} onchange={()=>client=providers?.items.find(p=>p.id===clientId)??null}><option value="">{tr("Default — choose for each matching release")}</option>{#if clientId&&!client}<option value={clientId}>{tr("Unavailable selected client")} {clientId}</option>{/if}{#if client&&!providers?.items.some(p=>p.id===client!.id&&eligibleDownloadClient(p,domain,indexer))}<option value={client.id}>{client.name}</option>{/if}{#each providers?.items.filter(p=>eligible(p,'client')&&eligibleDownloadClient(p,domain,indexer))??[] as p(p.id)}<option value={p.id}>{p.name} {tr("· revision")} {p.revision}</option>{/each}</select></label>
+    {#if providers}<div class="actions"><button type="button" disabled={busy||loadingProviders||providers.offset===0} onclick={()=>loadProviders(Math.max(0,providers!.offset-25))}>{tr("Previous RSS providers")}</button><button type="button" disabled={busy||loadingProviders||providers.offset+providers.limit>=providers.total} onclick={()=>loadProviders(providers!.offset+providers!.limit)}>{tr("Next RSS providers")}</button><button type="button" disabled={busy||loadingProviders} onclick={()=>loadProviders(providers!.offset)}>{tr("Reload RSS providers")}</button></div>{/if}
+    {#if boundClientId}<p>{tr("Default selection uses this indexer’s")} {domain} {tr("client preference:")} {boundClientId}{tr(". Selecting a client above overrides that preference.")}</p>{/if}
+    {#if clientId&&!client}<p role="alert">{tr("The explicitly selected client is unavailable for")} {domain}{tr(". Reload providers or choose another client.")}</p>{/if}
+    {#if indexerScope(indexer,domain)?.enable_rss===false}<p role="alert">RSS is disabled for this indexer’s {domain} {tr("scope.")}</p>{/if}
+    <button disabled={busy||loadingProviders||!ready||uncertain||!target}>{tr("Run RSS now")}</button>
   </form>
-  <form onsubmit={e=>{e.preventDefault();void mutate('schedule');}}><label>RSS interval (seconds)<input type="number" min="600" max="86400" step="1" required bind:value={interval}/></label><label>RSS scheduling<select bind:value={enabled}><option value={false}>Disabled</option><option value={true}>Enabled</option></select></label><button disabled={busy||loadingProviders||!ready||uncertain||!target}>Save RSS schedule</button></form>
-  <button disabled={busy} onclick={()=>read(true)}>Check RSS status</button>
-  {#if busy}<p role="status">Checking RSS…</p>{/if}{#if error}<p role="alert" class="error">{error}</p>{/if}{#if notice}<p role="status">{notice}</p>{/if}
-  <h2>Schedules</h2><ul>{#each schedules.filter(s=>s.target.media_type===domain) as s(s.id)}<li>{s.enabled?'Enabled':'Disabled'} · every {s.interval_seconds}s · indexer {s.target.indexer_id} → {s.target.selection_kind==='default'?'Default client selection':`Client ${s.target.client_id} (${s.target.selection_kind==='legacy_fixed'?'saved fixed selection':'explicit choice'})`} · {s.error_code??'No recorded error'}</li>{:else}<li>No schedules for this media type.</li>{/each}</ul>
-  <h2>RSS commands</h2><p>Succeeded means the feed and decision pass ended. Check release receipts for later delays, failures and submission outcomes.</p>{#if commands}<p>{commands.total} commands for {domain}.</p><ul>{#each commands.items as c(c.id)}<li><strong>{c.status}</strong> · {c.id}<p>Fetched {c.fetched}, evaluated {c.evaluated}, rejected {c.rejected}, pending {c.pending}, observed {c.observed}, uncertain {c.uncertain}. {c.error_code??''}</p>{#if active(c)}<button disabled={busy||uncertain||!ready} onclick={()=>mutate('cancel',c.id)}>Cancel RSS {c.id}</button>{/if}</li>{/each}</ul><div class="actions"><button disabled={busy||commandOffset===0} onclick={()=>{commandOffset=Math.max(0,commandOffset-25);void read();}}>Previous RSS commands</button><button disabled={busy||commandOffset+25>=commands.total} onclick={()=>{commandOffset+=25;void read();}}>Next RSS commands</button></div>{/if}
-  <h2>Release receipts</h2><p>Needs attention means submission could not be confirmed. It will not be submitted again automatically. Observed means present in the client; client options, download completion and import are not confirmed.</p>
-  {#if candidates}<p>{candidates.total} receipts for {domain}.</p><ul>{#each candidates.items as c(c.id)}
+  <form onsubmit={e=>{e.preventDefault();void mutate('schedule');}}><label>{tr("RSS interval (seconds)")}<input type="number" min="600" max="86400" step="1" required bind:value={interval}/></label><label>{tr("RSS scheduling")}<select bind:value={enabled}><option value={false}>{tr("Disabled")}</option><option value={true}>{tr("Enabled")}</option></select></label><button disabled={busy||loadingProviders||!ready||uncertain||!target}>{tr("Save RSS schedule")}</button></form>
+  <button disabled={busy} onclick={()=>read(true)}>{tr("Check RSS status")}</button>
+  {#if busy}<p role="status">{tr("Checking RSS…")}</p>{/if}{#if error}<p role="alert" class="error">{tr(error)}</p>{/if}{#if notice}<p role="status">{tr(notice)}</p>{/if}
+  <h2>{tr("Schedules")}</h2><ul>{#each schedules.filter(s=>s.target.media_type===domain) as s(s.id)}<li>{s.enabled?tr('Enabled'):tr('Disabled')} · every {s.interval_seconds}{tr("s · indexer")} {s.target.indexer_id} → {s.target.selection_kind==='default'?tr('Default client selection'):`Client ${s.target.client_id} (${s.target.selection_kind==='legacy_fixed'?'saved fixed selection':'explicit choice'})`} · {s.error_code??tr('No recorded error')}</li>{:else}<li>{tr("No schedules for this media type.")}</li>{/each}</ul>
+  <h2>{tr("RSS commands")}</h2><p>{tr("Succeeded means the feed and decision pass ended. Check release receipts for later delays, failures and submission outcomes.")}</p>{#if commands}<p>{commands.total} commands for {domain}.</p><ul>{#each commands.items as c(c.id)}<li><strong>{c.status}</strong> · {c.id}<p>{tr("Fetched")} {c.fetched}{tr(", evaluated")} {c.evaluated}{tr(", rejected")} {c.rejected}{tr(", pending")} {c.pending}{tr(", observed")} {c.observed}{tr(", uncertain")} {c.uncertain}. {c.error_code??''}</p>{#if active(c)}<button disabled={busy||uncertain||!ready} onclick={()=>mutate('cancel',c.id)}>{tr("Cancel RSS")} {c.id}</button>{/if}</li>{/each}</ul><div class="actions"><button disabled={busy||commandOffset===0} onclick={()=>{commandOffset=Math.max(0,commandOffset-25);void read();}}>{tr("Previous RSS commands")}</button><button disabled={busy||commandOffset+25>=commands.total} onclick={()=>{commandOffset+=25;void read();}}>{tr("Next RSS commands")}</button></div>{/if}
+  <h2>{tr("Release receipts")}</h2><p>{tr("Needs attention means submission could not be confirmed. It will not be submitted again automatically. Observed means present in the client; client options, download completion and import are not confirmed.")}</p>
+  {#if candidates}<p>{candidates.total} {tr("receipts for")} {domain}.</p><ul>{#each candidates.items as c(c.id)}
     {@const codes = c.error_code ? [...new Set([...c.reasons,c.error_code])] : c.reasons}
     <li>
       <strong>{c.title}</strong> · {c.status}
-      <p>{c.origin.kind==='search'?`${c.origin.mode} search · ${c.origin.command_id}`:'RSS feed'}</p>
-      <p>{c.target?targetLabel(c.target,c.target_name):'No target recorded'} · {c.id}</p>
+      <p>{c.origin.kind==='search'?`${c.origin.mode} search · ${c.origin.command_id}`:tr('RSS feed')}</p>
+      <p>{c.target?targetLabel(c.target,c.target_name):tr('No target recorded')} · {c.id}</p>
       {#if codes.length}
         <p>{codes.map(releaseReason).join('. ')}.</p>
-        <details><summary>Decision codes</summary><code>{codes.join(', ')}</code></details>
+        <details><summary>{tr("Decision codes")}</summary><code>{codes.join(', ')}</code></details>
       {/if}
       {#if c.status!=='rejected'&&c.status!=='cancelled'}
-        {#if c.source.client_id}<p>Selected client {c.source.client_id}</p>
-        {:else if c.status==='pending'}<p>Awaiting an eligible download client</p>{/if}
-        {#if c.not_before}<p>Next check {formatSeconds(c.not_before)}</p>{/if}
+        {#if c.source.client_id}<p>{tr("Selected client")} {c.source.client_id}</p>
+        {:else if c.status==='pending'}<p>{tr("Awaiting an eligible download client")}</p>{/if}
+        {#if c.not_before}<p>{tr("Next check")} {formatSeconds(c.not_before)}</p>{/if}
       {/if}
-      {#if c.client_attempts.length}<ol aria-label={`Client attempts for ${c.id}`}>{#each c.client_attempts as attempt(attempt.ordinal)}<li>Client {attempt.client_id}: {clientAttemptLabel(attempt.state)} · Round {attempt.selection_round}{attempt.error_code?` · ${attempt.error_code}`:''}</li>{/each}</ol>{/if}
+      {#if c.client_attempts.length}<ol aria-label={tr('Client attempts for {0}', { 0: c.id })}>{#each c.client_attempts as attempt(attempt.ordinal)}<li>{tr("Client")} {attempt.client_id}: {clientAttemptLabel(attempt.state)} · Round {attempt.selection_round}{attempt.error_code?` · ${attempt.error_code}`:''}</li>{/each}</ol>{/if}
     </li>
-  {/each}</ul><div class="actions"><button disabled={busy||candidateOffset===0} onclick={()=>{candidateOffset=Math.max(0,candidateOffset-25);void read();}}>Previous RSS receipts</button><button disabled={busy||candidateOffset+25>=candidates.total} onclick={()=>{candidateOffset+=25;void read();}}>Next RSS receipts</button></div>{/if}
+  {/each}</ul><div class="actions"><button disabled={busy||candidateOffset===0} onclick={()=>{candidateOffset=Math.max(0,candidateOffset-25);void read();}}>{tr("Previous RSS receipts")}</button><button disabled={busy||candidateOffset+25>=candidates.total} onclick={()=>{candidateOffset+=25;void read();}}>{tr("Next RSS receipts")}</button></div>{/if}
 </section>
 <style>.rss-panel{background:white;border:1px solid #cbd5de;padding:1.5rem}li{padding:.6rem 0;overflow-wrap:anywhere}ul{padding-left:1.25rem}.actions{margin:.75rem 0}</style>

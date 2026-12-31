@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { useTranslation } from './i18n';
   import { formatSeconds } from './instant';
   import { onMount } from 'svelte';
   import type { LibrarySeason, MediaDomain, TvSearchGroup } from './api.generated';
@@ -8,6 +9,8 @@
     activeGroup, canRetry, pendingSearch, resolved, searchError, searchScope, validGroups,
     visibleGroups, type PendingSearch
   } from './tv-search-groups';
+
+  const tr = useTranslation();
 
   let { seriesId, monitored, seasons, disabled, onsettings }: {
     seriesId: number; monitored: boolean; seasons: LibrarySeason[]; disabled: boolean;
@@ -120,82 +123,82 @@
   });
 </script>
 
-<section aria-label="Series searches">
-  <h3>Series searches</h3>
-  <p class="muted">Search aired, monitored episodes for missing files and eligible upgrades. Matches can be sent to your download client.</p>
+<section aria-label={tr("Series searches")}>
+  <h3>{tr("Series searches")}</h3>
+  <p class="muted">{tr("Search aired, monitored episodes for missing files and eligible upgrades. Matches can be sent to your download client.")}</p>
   {#if !monitored}
-    <p>Monitor this series to start a search.</p>
+    <p>{tr("Monitor this series to start a search.")}</p>
   {:else if !seasons.some(s => s.monitored)}
-    <p>With no monitored seasons, a series search checks only monitored missing episodes.</p>
+    <p>{tr("With no monitored seasons, a series search checks only monitored missing episodes.")}</p>
   {/if}
   <div class="actions">
-    <label>Search scope
+    <label>{tr("Search scope")}
       <select bind:value={selected} onchange={() => interactive=null} disabled={busy || !!pending || disabled}>
-        <option value={null}>Whole series</option>
+        <option value={null}>{tr("Whole series")}</option>
         {#each seasons as season (season.number)}
           <option value={season.number}>{searchScope(season.number)}{season.monitored ? '' : ' (unmonitored)'}</option>
         {/each}
       </select>
     </label>
     <button disabled={!ready || busy || !!pending || !monitored || !eligible || overlap || disabled} onclick={start}>
-      {selected === null ? 'Search series' : 'Search season'}
+      {selected === null ? tr('Search series') : tr('Search season')}
     </button>
     {#if selected !== null}
       <button {disabled} aria-expanded={!!interactive}
         onclick={() => interactive=interactive ? null : listSeasonEpisodes(seriesId,selected!)}>
-        {interactive ? 'Close interactive season search' : 'Interactive season search'}
+        {interactive ? 'Close interactive season search' : tr('Interactive season search')}
       </button>
     {/if}
     <button disabled={busy} onclick={() => void read()}>Check search progress</button>
   </div>
   {#if interactive && selected !== null}
     {#await interactive}
-      <p role="status">Loading season episodes…</p>
+      <p role="status">{tr("Loading season episodes…")}</p>
     {:then page}
       {#if !page.ok}
         <p role="alert">{page.error}</p>
       {:else if !page.data.items.length}
-        <p role="status">No episodes in this season.</p>
+        <p role="status">{tr("No episodes in this season.")}</p>
       {:else}
         <ReleaseSearchPanel target={{media_type:'episode',id:page.data.items[0].id}}
           season={selected} label={searchScope(selected)} {onsettings}/>
       {/if}
     {/await}
   {/if}
-  {#if error}<p class="error" role="alert">{error}</p>{/if}
-  {#if storageWarning}<p role="alert">This tab cannot save pending searches. Check progress after leaving the page.</p>{/if}
-  {#if busy && !ready}<p role="status">Checking searches…</p>
-  {:else if busy && pending}<p role="status">Submitting request…</p>
+  {#if error}<p class="error" role="alert">{tr(error)}</p>{/if}
+  {#if storageWarning}<p role="alert">{tr("This tab cannot save pending searches. Check progress after leaving the page.")}</p>{/if}
+  {#if busy && !ready}<p role="status">{tr("Checking searches…")}</p>
+  {:else if busy && pending}<p role="status">{tr("Submitting request…")}</p>
   {:else if message}<p role="status">{message}</p>{/if}
   {#if pending && !busy}
-    <p role="alert">The {pending.action === 'start' ? 'search' : 'cancellation'} may have been accepted. Check progress before retrying.</p>
+    <p role="alert">The {pending.action === 'start' ? 'search' : 'cancellation'} {tr("may have been accepted. Check progress before retrying.")}</p>
     <div class="actions">
       {#if canRetry(pending,Date.now())}
-        <button disabled={!ready || disabled} onclick={() => pending && void submit(pending)}>Retry same request</button>
+        <button disabled={!ready || disabled} onclick={() => pending && void submit(pending)}>{tr("Retry same request")}</button>
       {:else}
-        <p>The retry window has closed. Check search history before starting again.</p>
+        <p>{tr("The retry window has closed. Check search history before starting again.")}</p>
       {/if}
       <button disabled={!ready} onclick={() => remember(null)}>Discard pending request</button>
     </div>
   {/if}
   {#if visible.length}
-    <h4>Active and recent searches</h4>
+    <h4>{tr("Active and recent searches")}</h4>
     <ul>
       {#each visible as group (group.id)}
         <li>
           <strong>{searchScope(group.season)} · {group.status}</strong>
           <span>{formatSeconds(group.created_at)}</span>
-          <span>{group.completed} completed, {group.failed} failed, {group.cancelled} cancelled of {group.total} episodes</span>
+          <span>{group.completed} {tr("completed,")} {group.failed} {tr("failed,")} {group.cancelled} {tr("cancelled of")} {group.total} {tr("episodes")}</span>
           {#if activeGroup(group)}
             <button disabled={!ready || busy || !!pending || disabled}
-              onclick={() => void submit({action:'cancel',seriesId,id:group.id,saved:Date.now()})}>Cancel {searchScope(group.season).toLowerCase()} search</button>
+              onclick={() => void submit({action:'cancel',seriesId,id:group.id,saved:Date.now()})}>{tr("Cancel")} {searchScope(group.season).toLowerCase()} {tr("search")}</button>
           {/if}
         </li>
       {/each}
     </ul>
-    {#if groups.some(activeGroup)}<p class="muted">Cancelling stops unfinished searches. Downloads already sent to a client may continue.</p>{/if}
+    {#if groups.some(activeGroup)}<p class="muted">{tr("Cancelling stops unfinished searches. Downloads already sent to a client may continue.")}</p>{/if}
   {:else if ready}
-    <p>No recent searches for this series.</p>
+    <p>{tr("No recent searches for this series.")}</p>
   {/if}
 </section>
 

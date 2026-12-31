@@ -1,8 +1,11 @@
 <script lang="ts">
+  import { useTranslation } from './i18n';
   import {onMount} from 'svelte';
   import type {MediaDomain,RecycleBinSettings,RecycleBinCleanupCommand} from './api.generated';
   import {getRecycleBin,updateRecycleBin,listRecycleBinCleanups,createRecycleBinCleanup,getRecycleBinCleanup,type SettingsWriteState} from './api';
   import {recycleBinUpdate,describeCleanup,MAX_CLEANUP_DAYS,type RecycleBinDraft} from './recycle-bin-draft';
+
+  const tr = useTranslation();
 
   const POLL_MS=500,POLL_LIMIT=240;
   let domain=$state<MediaDomain>('tv'),saved=$state<RecycleBinSettings|null>(null);
@@ -73,31 +76,31 @@
 <svelte:window onbeforeunload={event=>{if(dirty||write!=='idle'){event.preventDefault();event.returnValue='';}}}/>
 <section aria-label="Recycle bin" aria-busy={loading||busy}>
   <h2>Recycle bin</h2>
-  <nav aria-label="Recycle bin media"><button disabled={busy||loading||uncertain||cleaning} aria-pressed={domain==='tv'} onclick={()=>change('tv')}>TV</button><button disabled={busy||loading||uncertain||cleaning} aria-pressed={domain==='movies'} onclick={()=>change('movies')}>Movies</button></nav>
-  <p>When set, deleting {domain==='tv'?'an episode':'a movie'} file moves it into this folder (inside a folder named after the {domain==='tv'?'series':'movie'}) instead of deleting it. Leave the path empty to delete files permanently; every deletion still asks for confirmation.</p>
-  {#if loading}<p role="status">Loading recycle bin settings…</p>{/if}
-  {#if busy}<p role="status">Saving recycle bin settings…</p>{/if}
-  {#if error}<p role="alert">{error}</p>{/if}
-  {#if notice}<p role="status">{notice}</p>{/if}
-  {#if uncertain||stale}<p role="alert">{uncertain?'Write outcome unknown.':'Recycle bin settings changed in another request.'} Your draft is retained. Reload saved settings before another write.</p>{/if}
-  <button disabled={busy||loading} onclick={()=>{if(!dirty||window.confirm('Replace this draft with the saved recycle bin settings?'))void load();}}>Reload recycle bin settings</button>
+  <nav aria-label="Recycle bin media"><button disabled={busy||loading||uncertain||cleaning} aria-pressed={domain==='tv'} onclick={()=>change('tv')}>{tr("TV")}</button><button disabled={busy||loading||uncertain||cleaning} aria-pressed={domain==='movies'} onclick={()=>change('movies')}>{tr("Movies")}</button></nav>
+  <p>{tr("When set, deleting")} {domain==='tv'?'an episode':'a movie'} {tr("file moves it into this folder (inside a folder named after the")} {domain==='tv'?'series':'movie'}{tr(") instead of deleting it. Leave the path empty to delete files permanently; every deletion still asks for confirmation.")}</p>
+  {#if loading}<p role="status">{tr("Loading recycle bin settings…")}</p>{/if}
+  {#if busy}<p role="status">{tr("Saving recycle bin settings…")}</p>{/if}
+  {#if error}<p role="alert">{tr(error)}</p>{/if}
+  {#if notice}<p role="status">{tr(notice)}</p>{/if}
+  {#if uncertain||stale}<p role="alert">{uncertain?tr('Write outcome unknown.'):'Recycle bin settings changed in another request.'} {tr("Your draft is retained. Reload saved settings before another write.")}</p>{/if}
+  <button disabled={busy||loading} onclick={()=>{if(!dirty||window.confirm('Replace this draft with the saved recycle bin settings?'))void load();}}>{tr("Reload recycle bin settings")}</button>
   <form onsubmit={event=>{event.preventDefault();void save();}} oninput={()=>dirty=true} onchange={()=>dirty=true}>
     <fieldset disabled={!saved||busy||loading||uncertain||stale}>
-      <legend>{domain==='tv'?'TV':'Movie'} recycle bin</legend>
-      <label>Recycle bin folder<input bind:value={draft.path} placeholder="/data/recycle" autocomplete="off" spellcheck="false" aria-describedby="recycle-path-hint"/></label>
-      <p id="recycle-path-hint">An absolute folder outside every root folder and library folder (TV and movies). It must already exist, and it cannot hold hrrdarr's data, backups or a download client's folder. TV and movies may share one folder but cannot nest. A shared folder uses the longer cleanup period; 0 in either domain disables cleanup for both.</p>
-      <label>Cleanup after (days)<input type="number" required min="0" max={MAX_CLEANUP_DAYS} step="1" bind:value={draft.cleanup_days} aria-describedby="recycle-days-hint"/></label>
-      <p id="recycle-days-hint">Once a day, files in this folder older than this many days are permanently removed, then empty subfolders. Anything already in the folder counts, not only files hrrdarr moved there. 0 disables automatic cleanup. The first scheduled run is one day after choosing a folder.</p>
-      <button>Save recycle bin settings</button>
+      <legend>{domain==='tv'?tr('TV'):tr('Movie')} {tr("recycle bin")}</legend>
+      <label>{tr("Recycle bin folder")}<input bind:value={draft.path} placeholder="/data/recycle" autocomplete="off" spellcheck="false" aria-describedby="recycle-path-hint"/></label>
+      <p id="recycle-path-hint">{tr("An absolute folder outside every root folder and library folder (TV and movies). It must already exist, and it cannot hold hrrdarr's data, backups or a download client's folder. TV and movies may share one folder but cannot nest. A shared folder uses the longer cleanup period; 0 in either domain disables cleanup for both.")}</p>
+      <label>{tr("Cleanup after (days)")}<input type="number" required min="0" max={MAX_CLEANUP_DAYS} step="1" bind:value={draft.cleanup_days} aria-describedby="recycle-days-hint"/></label>
+      <p id="recycle-days-hint">{tr("Once a day, files in this folder older than this many days are permanently removed, then empty subfolders. Anything already in the folder counts, not only files hrrdarr moved there. 0 disables automatic cleanup. The first scheduled run is one day after choosing a folder.")}</p>
+      <button>{tr("Save recycle bin settings")}</button>
     </fieldset>
   </form>
-  <section aria-label="Recycle bin cleanup">
-    <h3>Cleanup</h3>
-    <button disabled={!saved||saved.path===null||saved.cleanup_days===0||cleaning||busy||loading||dirty} onclick={runCleanup}>Clean up recycle bin now</button>
-    {#if saved&&saved.path===null}<p>Configure a recycle bin to enable cleanup.</p>{:else if saved&&saved.cleanup_days===0}<p>Cleanup is disabled (0 days).</p>{:else if dirty}<p>Save or reload your draft before running cleanup.</p>{/if}
-    {#if cleaning}<p role="status">Waiting for cleanup to finish…</p>{/if}
+  <section aria-label={tr("Recycle bin cleanup")}>
+    <h3>{tr("Cleanup")}</h3>
+    <button disabled={!saved||saved.path===null||saved.cleanup_days===0||cleaning||busy||loading||dirty} onclick={runCleanup}>{tr("Clean up recycle bin now")}</button>
+    {#if saved&&saved.path===null}<p>{tr("Configure a recycle bin to enable cleanup.")}</p>{:else if saved&&saved.cleanup_days===0}<p>{tr("Cleanup is disabled (0 days).")}</p>{:else if dirty}<p>{tr("Save or reload your draft before running cleanup.")}</p>{/if}
+    {#if cleaning}<p role="status">{tr("Waiting for cleanup to finish…")}</p>{/if}
     {#if cleanupError}<p role="alert">{cleanupError}</p>{/if}
-    {#if cleanup}<p role="status" aria-label="Latest recycle bin cleanup">{describeCleanup(cleanup)}</p>{/if}
+    {#if cleanup}<p role="status" aria-label={tr("Latest recycle bin cleanup")}>{describeCleanup(cleanup)}</p>{/if}
   </section>
 </section>
 <style>

@@ -1,9 +1,12 @@
 <script lang="ts">
+  import { useTranslation } from './i18n';
   import {onDestroy,untrack} from 'svelte';
   import type {LibraryFilterCondition,LibrarySavedFilter,MediaDomain} from './api.generated';
   import {booleanField,columns,columnKeys} from './display';
   import type {LibrarySort} from './api.generated';
   import {deleteListFilter,saveListFilter,listTags,listQualityProfiles,listRootFolders,type Result} from './api';
+
+  const tr = useTranslation();
 
   let {domain,original,disabled,onfinish,oncancel,statistics=false}:{
     statistics?:boolean;
@@ -114,11 +117,11 @@
 
 <form onsubmit={event=>{event.preventDefault();void write();}}>
   <fieldset disabled={busy||disabled||uncertain}>
-    <legend>{original?'Edit':'New'} list filter</legend>
-    <label>Filter name<input required maxlength="256" bind:value={label}/></label>
+    <legend>{original?tr('Edit'):tr('New')} {tr("list filter")}</legend>
+    <label>{tr("Filter name")}<input required maxlength="256" bind:value={label}/></label>
     {#each conditions as condition,i}
       <div>
-        <label>Condition {i+1}
+        <label>{tr("Condition")} {i+1}
           <select value={condition.operator} onchange={e=>change(i,e.currentTarget.value)}>
             {#each Object.entries(operators).filter(([key])=>domain==='tv'||!key.startsWith('type_')) as [key,name]}<option value={key}>{name}</option>{/each}
           </select>
@@ -152,40 +155,40 @@
         {:else if Array.isArray(condition.value)}
           {@const kind=condition.operator.split('_')[0]}
           {#if failures[kind]}
-            <p role="alert">{failures[kind]}</p><button type="button" onclick={()=>load(kind)}>Retry options</button>
-          {:else if !choices[kind]}<p role="status">Loading options…</p>
+            <p role="alert">{failures[kind]}</p><button type="button" onclick={()=>load(kind)}>{tr("Retry options")}</button>
+          {:else if !choices[kind]}<p role="status">{tr("Loading options…")}</p>
           {:else}
-            <label>Values {i+1} (choose 1 to 200)
+            <label>{tr("Values")} {i+1} {tr("(choose 1 to 200)")}
               <select multiple required bind:value={condition.value}>
                 {#each options(kind,condition.value) as option}
                   <option value={option.value}>{option.label}</option>
                 {/each}
               </select>
             </label>
-            {#if !choices[kind].length}<p>No options configured.</p>{/if}
+            {#if !choices[kind].length}<p>{tr("No options configured.")}</p>{/if}
           {/if}
         {:else if condition.operator==='monitored'}
-          <label>Monitoring {i+1}
+          <label>{tr("Monitoring")} {i+1}
             <select bind:value={condition.value}>
-              <option value={true}>Monitored</option>
-              <option value={false}>Unmonitored</option>
+              <option value={true}>{tr("Monitored")}</option>
+              <option value={false}>{tr("Unmonitored")}</option>
             </select>
           </label>
         {:else if condition.operator==='year'||condition.operator==='year_after'||condition.operator==='year_before'}
-          <label>Year {i+1}<input type="number" required min="1" max="9999" bind:value={condition.value}/></label>
+          <label>{tr("Year")} {i+1}<input type="number" required min="1" max="9999" bind:value={condition.value}/></label>
         {:else}
-          <label>Title {i+1}<input required maxlength="120" bind:value={condition.value}/></label>
+          <label>{tr("Title")} {i+1}<input required maxlength="120" bind:value={condition.value}/></label>
         {/if}
-        <button type="button" disabled={conditions.length===1} onclick={()=>conditions.splice(i,1)}>Remove condition {i+1}</button>
+        <button type="button" disabled={conditions.length===1} onclick={()=>conditions.splice(i,1)}>{tr("Remove condition")} {i+1}</button>
       </div>
     {/each}
-    <button type="button" disabled={conditions.length>=64} onclick={()=>conditions.push({operator:'monitored',value:true})}>Add condition</button>
-    <button disabled={!label.trim()||invalidSelection}>Save list filter</button>
-    {#if original}<button type="button" onclick={()=>write(true)}>Delete list filter</button>{/if}
+    <button type="button" disabled={conditions.length>=64} onclick={()=>conditions.push({operator:'monitored',value:true})}>{tr("Add condition")}</button>
+    <button disabled={!label.trim()||invalidSelection}>{tr("Save list filter")}</button>
+    {#if original}<button type="button" onclick={()=>write(true)}>{tr("Delete list filter")}</button>{/if}
   </fieldset>
-  {#if busy}<p role="status">Updating saved filters…</p>{/if}
+  {#if busy}<p role="status">{tr("Updating saved filters…")}</p>{/if}
   {#if message}<p role="alert">{message}</p>{/if}
-  <button type="button" disabled={busy} onclick={oncancel}>Cancel filter edit</button>
+  <button type="button" disabled={busy} onclick={oncancel}>{tr("Cancel filter edit")}</button>
 </form>
 
 <style>

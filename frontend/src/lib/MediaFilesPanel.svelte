@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { useTranslation } from './i18n';
   import { confirmation } from './confirmation';
   import { onDestroy, untrack } from 'svelte';
   import ExtraFilesPanel from './ExtraFilesPanel.svelte';
@@ -7,6 +8,8 @@
   import { listMediaFiles, getMediaFile, readMediaFiles, updateMediaFile, editMediaFiles, listQualityDefinitions, getCustomFormatSchema, getRecycleBin, deleteMediaFile, deleteMediaFiles, createSeriesFileDeleteCommand, getSeriesFileDeleteCommand } from './api';
   import { deletionOwnerMatches, deletionPlan, describeDeletionFailure, describeDeletions, MAX_DELETE_FILES, type DeletionPlan } from './recycle-bin-draft';
   import { emptyFileMetadataDraft, fileMetadataCatalogs, buildFileMetadataPatch, validateFileReadback, mixedFileValue, fileValueLabel, type FileMetadataCatalogs } from './file-metadata-draft';
+
+  const tr = useTranslation();
 
   type Owner = { domain: MediaDomain; id: number; title: string };
   type Action = 'keep' | 'clear' | 'set';
@@ -356,121 +359,121 @@
 
 <svelte:window onbeforeunload={event => { if (dirty || busy || uncertain || deleting) { event.preventDefault(); event.returnValue = ''; } }} />
 
-<section aria-label="File metadata" aria-busy={loading || busy}>
-  {#if pollError}<p role="status">File information may be out of date. {pollError}</p>{/if}
-  {#if stale}<p role="status">An import completed. Your retained edit is unchanged; the file listing will refresh when the edit and any pending write are resolved.</p>{/if}
-  <h2>Files and metadata</h2>
+<section aria-label={tr("File metadata")} aria-busy={loading || busy}>
+  {#if pollError}<p role="status">{tr("File information may be out of date.")} {pollError}</p>{/if}
+  {#if stale}<p role="status">{tr("An import completed. Your retained edit is unchanged; the file listing will refresh when the edit and any pending write are resolved.")}</p>{/if}
+  <h2>{tr("Files and metadata")}</h2>
   {#if owner}
-    <p>{owner.title} · {owner.domain === 'tv' ? 'TV series' : 'Movie'} {owner.id}</p>
-    <p>Inspect stored file facts and correct metadata. Metadata edits do not move or rename files; Delete removes a file only after an explicit confirmation.</p>
-    {#if loading}<p role="status">Loading file metadata and choices…</p>{/if}
-    {#if busy}<p role="status">Saving or reading back file metadata…</p>{/if}
-    {#if error}<p role="alert">{error}</p>{/if}
+    <p>{owner.title} · {owner.domain === 'tv' ? tr('TV series') : tr('Movie')} {owner.id}</p>
+    <p>{tr("Inspect stored file facts and correct metadata. Metadata edits do not move or rename files; Delete removes a file only after an explicit confirmation.")}</p>
+    {#if loading}<p role="status">{tr("Loading file metadata and choices…")}</p>{/if}
+    {#if busy}<p role="status">{tr("Saving or reading back file metadata…")}</p>{/if}
+    {#if error}<p role="alert">{tr(error)}</p>{/if}
     {#if contextError}<p role="alert">{contextError}</p>{/if}
-    {#if notice}<p role="status">{notice}</p>{/if}
-    {#if relatedWrite !== 'idle'}<p role="status">Finish or reconcile the related library write before editing files.</p>{/if}
-    {#if uncertain}<p role="alert">The write outcome has not been fully reconciled. Read back every attempted file before another edit. Missing files keep this recovery state open.</p>{/if}
-    <button type="button" disabled={loading || busy || relatedWrite !== 'idle' || !active} onclick={refresh}>{uncertain ? 'Read back attempted files' : 'Reload file metadata'}</button>
+    {#if notice}<p role="status">{tr(notice)}</p>{/if}
+    {#if relatedWrite !== 'idle'}<p role="status">{tr("Finish or reconcile the related library write before editing files.")}</p>{/if}
+    {#if uncertain}<p role="alert">{tr("The write outcome has not been fully reconciled. Read back every attempted file before another edit. Missing files keep this recovery state open.")}</p>{/if}
+    <button type="button" disabled={loading || busy || relatedWrite !== 'idle' || !active} onclick={refresh}>{uncertain ? tr('Read back attempted files') : tr('Reload file metadata')}</button>
     {#if page}
-      <p>{page.total} files. Selection applies only to this page.</p>
-      <div class="scroll"><table><thead><tr><th scope="col">Select</th><th scope="col">File</th><th scope="col">Stored quality / languages</th><th scope="col">Actions</th></tr></thead><tbody>
+      <p>{page.total} {tr("files. Selection applies only to this page.")}</p>
+      <div class="scroll"><table><thead><tr><th scope="col">{tr("Select")}</th><th scope="col">{tr("File")}</th><th scope="col">{tr("Stored quality / languages")}</th><th scope="col">{tr("Actions")}</th></tr></thead><tbody>
         {#each page.items as file (file.id)}<tr>
-          <td><input type="checkbox" aria-label={`Select file ${file.id}`} value={file.id} bind:group={selected} disabled={locked || editing.length > 0} /></td>
-          <td>File {file.id}<span class="path">{file.relative_path ?? file.path}</span><span>{file.size === null ? 'Size unknown' : `${file.size} stored bytes`}</span>
-            {#if file.scene_name}<span class="path">Scene: {file.scene_name}</span>{/if}
+          <td><input type="checkbox" aria-label={tr('Select file {0}', { 0: file.id })} value={file.id} bind:group={selected} disabled={locked || editing.length > 0} /></td>
+          <td>{tr("File")} {file.id}<span class="path">{file.relative_path ?? file.path}</span><span>{file.size === null ? tr('Size unknown') : `${file.size} stored bytes`}</span>
+            {#if file.scene_name}<span class="path">{tr("Scene:")} {file.scene_name}</span>{/if}
             {#if !locked}
               {#key file}<ExtraFilesPanel domain={owner.domain} ownerId={owner.id} fileId={file.id} />{/key}
             {/if}
           </td>
           <td>{qualityLabel(file)}<br />{languageLabel(file.languages)}
-            {#if file.custom_format_score !== null}<br />CF score: {file.custom_format_score > 0 ? `+${file.custom_format_score}` : file.custom_format_score}{/if}
-            {#if file.quality_cutoff_not_met !== null}<br />{file.quality_cutoff_not_met ? 'Below quality cutoff' : 'Quality cutoff met'}{/if}
+            {#if file.custom_format_score !== null}<br />{tr("CF score:")} {file.custom_format_score > 0 ? `+${file.custom_format_score}` : file.custom_format_score}{/if}
+            {#if file.quality_cutoff_not_met !== null}<br />{file.quality_cutoff_not_met ? tr('Below quality cutoff') : tr('Quality cutoff met')}{/if}
           </td>
-          <td><button type="button" disabled={locked} onclick={() => inspect(file.id)}>Inspect file {file.id}</button><button type="button" disabled={locked || !catalogs} onclick={() => begin([file])}>Edit file {file.id}</button><button type="button" class="danger" disabled={locked || editing.length > 0} onclick={event => askDelete(event.currentTarget, [file])}>Delete file {file.id}</button></td>
-        </tr>{:else}<tr><td colspan="4">No file records for this library item.</td></tr>{/each}
+          <td><button type="button" disabled={locked} onclick={() => inspect(file.id)}>{tr("Inspect file")} {file.id}</button><button type="button" disabled={locked || !catalogs} onclick={() => begin([file])}>{tr("Edit file")} {file.id}</button><button type="button" class="danger" disabled={locked || editing.length > 0} onclick={event => askDelete(event.currentTarget, [file])}>{tr("Delete file")} {file.id}</button></td>
+        </tr>{:else}<tr><td colspan="4">{tr("No file records for this library item.")}</td></tr>{/each}
       </tbody></table></div>
-      <div class="actions"><button type="button" disabled={locked || !catalogs || !selected.length} onclick={() => begin(page!.items.filter(file => selected.includes(file.id)))}>Edit selected files ({selected.length})</button>
-        <button type="button" class="danger" disabled={locked || editing.length > 0 || !selected.length || selected.length > MAX_DELETE_FILES} onclick={event => askDelete(event.currentTarget, page!.items.filter(file => selected.includes(file.id)))}>Delete selected files ({selected.length})</button>
+      <div class="actions"><button type="button" disabled={locked || !catalogs || !selected.length} onclick={() => begin(page!.items.filter(file => selected.includes(file.id)))}>{tr("Edit selected files (")}{selected.length})</button>
+        <button type="button" class="danger" disabled={locked || editing.length > 0 || !selected.length || selected.length > MAX_DELETE_FILES} onclick={event => askDelete(event.currentTarget, page!.items.filter(file => selected.includes(file.id)))}>{tr("Delete selected files (")}{selected.length})</button>
         {#if owner.domain === 'tv' && page.total > 0}
-          <button type="button" class="danger" disabled={locked || editing.length > 0} onclick={event => askDeleteAllSeriesFiles(event.currentTarget)}>Delete all series files</button>
+          <button type="button" class="danger" disabled={locked || editing.length > 0} onclick={event => askDeleteAllSeriesFiles(event.currentTarget)}>{tr("Delete all series files")}</button>
         {/if}
-        <button type="button" disabled={locked || offset === 0} onclick={() => changePage(Math.max(0, offset - 25))}>Previous files</button>
-        <button type="button" disabled={locked || offset + 25 >= page.total} onclick={() => changePage(offset + 25)}>Next files</button></div>
+        <button type="button" disabled={locked || offset === 0} onclick={() => changePage(Math.max(0, offset - 25))}>{tr("Previous files")}</button>
+        <button type="button" disabled={locked || offset + 25 >= page.total} onclick={() => changePage(offset + 25)}>{tr("Next files")}</button></div>
     {/if}
     {#if seriesDeleteCommand}
       <p role="status">Series file deletion ({seriesDeleteCommand.id}): {seriesDeleteCommand.status}{seriesDeleteCommand.status === 'succeeded' ? ` · ${seriesDeleteCommand.files_deleted} deleted` : ''}{seriesDeleteCommand.error_code ? ` · ${seriesDeleteCommand.error_code}` : ''}.
         {#if ['queued', 'running', 'retry_wait'].includes(seriesDeleteCommand.status)}
-          <button type="button" onclick={() => owner && pollSeriesDelete(seriesDeleteCommand!.id, { ...owner }, epoch)}>Check series deletion status</button>
+          <button type="button" onclick={() => owner && pollSeriesDelete(seriesDeleteCommand!.id, { ...owner }, epoch)}>{tr("Check series deletion status")}</button>
         {/if}
       </p>
     {/if}
     {#if confirmingSeriesDelete}
       <div class="confirm" role="alertdialog" aria-modal="false" aria-labelledby="series-delete-title" aria-describedby="series-delete-detail" tabindex="-1"
         {@attach confirmation(cancelSeriesDelete, confirmingSeriesDelete.opener)}>
-        <h3 id="series-delete-title">Delete all files for {confirmingSeriesDelete.owner.title}?</h3>
-        <p id="series-delete-detail">Queue deletion of all {confirmingSeriesDelete.total} episode {confirmingSeriesDelete.total === 1 ? 'file' : 'files'} for this series ({confirmingSeriesDelete.mode === 'recycle' ? 'moved to the TV recycle bin' : 'permanently deleted from disk'}). The series, seasons, and episode records will be kept.</p>
-        <div class="actions"><button type="button" class="danger" disabled={seriesDeleteBusy} onclick={confirmDeleteAllSeriesFiles}>Confirm delete all series files</button><button type="button" disabled={seriesDeleteBusy} onclick={cancelSeriesDelete}>Cancel deletion</button></div>
+        <h3 id="series-delete-title">{tr("Delete all files for")} {confirmingSeriesDelete.owner.title}?</h3>
+        <p id="series-delete-detail">{tr("Queue deletion of all")} {confirmingSeriesDelete.total} {tr("episode")} {confirmingSeriesDelete.total === 1 ? 'file' : 'files'} {tr("for this series (")}{confirmingSeriesDelete.mode === 'recycle' ? 'moved to the TV recycle bin' : 'permanently deleted from disk'}{tr("). The series, seasons, and episode records will be kept.")}</p>
+        <div class="actions"><button type="button" class="danger" disabled={seriesDeleteBusy} onclick={confirmDeleteAllSeriesFiles}>{tr("Confirm delete all series files")}</button><button type="button" disabled={seriesDeleteBusy} onclick={cancelSeriesDelete}>{tr("Cancel deletion")}</button></div>
       </div>
     {/if}
-    {#if preparing}<p role="status">Reading recycle bin settings before confirming deletion…</p>{/if}
-    {#if deleting}<p role="status">Deleting files… Cross-device recycling copies and verifies each file and can take a while.</p>{/if}
+    {#if preparing}<p role="status">{tr("Reading recycle bin settings before confirming deletion…")}</p>{/if}
+    {#if deleting}<p role="status">{tr("Deleting files… Cross-device recycling copies and verifies each file and can take a while.")}</p>{/if}
     {#if confirming}
       <div class="confirm" role="alertdialog" aria-modal="false" aria-labelledby="file-delete-title" aria-describedby="file-delete-detail" tabindex="-1"
         {@attach confirmation(cancelDelete, confirming.opener)}>
         <h3 id="file-delete-title">{confirming.plan.title}</h3>
         <p id="file-delete-detail">{confirming.plan.detail}</p>
-        <ul aria-label="Files to delete">{#each confirming.paths as path, index (confirming.ids[index])}<li>File {confirming.ids[index]}: <span class="path">{path}</span></li>{/each}</ul>
-        <div class="actions"><button type="button" class="danger" disabled={deleting} onclick={confirmDelete}>{confirming.plan.confirm}</button><button type="button" disabled={deleting} onclick={cancelDelete}>Cancel deletion</button></div>
+        <ul aria-label={tr("Files to delete")}>{#each confirming.paths as path, index (confirming.ids[index])}<li>{tr("File")} {confirming.ids[index]}: <span class="path">{path}</span></li>{/each}</ul>
+        <div class="actions"><button type="button" class="danger" disabled={deleting} onclick={confirmDelete}>{confirming.plan.confirm}</button><button type="button" disabled={deleting} onclick={cancelDelete}>{tr("Cancel deletion")}</button></div>
       </div>
     {/if}
     {#if inspected}
-      <section aria-label={`File ${inspected.id} facts`}><h3>File {inspected.id} facts</h3>
-        <dl><dt>Path</dt><dd>{inspected.path}</dd><dt>Relative path</dt><dd>{inspected.relative_path ?? 'Unavailable'}</dd><dt>Added</dt><dd>{inspected.date_added ?? 'Unknown'}</dd>
-          {#if 'season_number' in inspected}<dt>Season</dt><dd>{inspected.season_number ?? 'Unknown'}</dd>{/if}
-          {#if 'original_file_path' in inspected}<dt>Original path</dt><dd>{inspected.original_file_path ?? 'Unknown'}</dd>{/if}
+      <section aria-label={tr('File {0} facts', { 0: inspected.id })}><h3>{tr("File")} {inspected.id} {tr("facts")}</h3>
+        <dl><dt>{tr("Path")}</dt><dd>{inspected.path}</dd><dt>{tr("Relative path")}</dt><dd>{inspected.relative_path ?? tr('Unavailable')}</dd><dt>{tr("Added")}</dt><dd>{inspected.date_added ?? tr('Unknown')}</dd>
+          {#if 'season_number' in inspected}<dt>{tr("Season")}</dt><dd>{inspected.season_number ?? tr('Unknown')}</dd>{/if}
+          {#if 'original_file_path' in inspected}<dt>{tr("Original path")}</dt><dd>{inspected.original_file_path ?? tr('Unknown')}</dd>{/if}
           {#each fields as field}<dt>{field.label}</dt><dd>{shownValue([inspected], field.key)}</dd>{/each}
-          <dt>Custom-format score</dt><dd>{inspected.custom_format_score ?? 'Unknown'}</dd>
-          <dt>Matching format IDs</dt><dd>{inspected.custom_formats === null ? 'Unknown' : inspected.custom_formats.join(', ') || 'None'}</dd>
-          <dt>Quality cutoff</dt><dd>{inspected.quality_cutoff_not_met === null ? 'Unknown' : inspected.quality_cutoff_not_met ? 'Below cutoff' : 'Met'}</dd>
+          <dt>{tr("Custom-format score")}</dt><dd>{inspected.custom_format_score ?? tr('Unknown')}</dd>
+          <dt>{tr("Matching format IDs")}</dt><dd>{inspected.custom_formats === null ? tr('Unknown') : inspected.custom_formats.join(', ') || tr('None')}</dd>
+          <dt>{tr("Quality cutoff")}</dt><dd>{inspected.quality_cutoff_not_met === null ? tr('Unknown') : inspected.quality_cutoff_not_met ? tr('Below cutoff') : 'Met'}</dd>
         </dl>
-        {#if inspected.media_info}<details><summary>Stored media information</summary><dl>{#each Object.entries(inspected.media_info) as [name, value]}<dt>{name.replaceAll('_', ' ')}</dt><dd>{fileValueLabel(value)}</dd>{/each}</dl></details>{:else}<p>Media information is unknown.</p>{/if}
-        <button type="button" onclick={() => inspected = null}>Close file facts</button>
+        {#if inspected.media_info}<details><summary>{tr("Stored media information")}</summary><dl>{#each Object.entries(inspected.media_info) as [name, value]}<dt>{name.replaceAll('_', ' ')}</dt><dd>{fileValueLabel(value)}</dd>{/each}</dl></details>{:else}<p>{tr("Media information is unknown.")}</p>{/if}
+        <button type="button" onclick={() => inspected = null}>{tr("Close file facts")}</button>
       </section>
     {/if}
     {#if editing.length && catalogs}
-      <form onsubmit={event => { event.preventDefault(); void save(); }} aria-label="Edit file metadata">
-        <h3>Edit {editing.length === 1 ? `file ${editing[0].id}` : `${editing.length} selected files`}</h3>
+      <form onsubmit={event => { event.preventDefault(); void save(); }} aria-label={tr("Edit file metadata")}>
+        <h3>{tr("Edit")} {editing.length === 1 ? `file ${editing[0].id}` : `${editing.length} selected files`}</h3>
         <p>Keep unchanged preserves each file's value. Clear records an unknown value. Set replaces the field for every selected file.</p>
-        <p>Only explicitly changed fields are sent. Concurrent edits by another client are not detected by this API.</p>
-        <fieldset disabled={locked || reconciled}><legend>Metadata changes</legend>
+        <p>{tr("Only explicitly changed fields are sent. Concurrent edits by another client are not detected by this API.")}</p>
+        <fieldset disabled={locked || reconciled}><legend>{tr("Metadata changes")}</legend>
           {#each fields as field}
-            <div class="field"><label>{field.label} action<select aria-label={`${field.label} action`} bind:value={actions[field.key]}><option value="keep">Keep unchanged</option><option value="clear">Clear to unknown</option><option value="set">Set value</option></select></label>
-              <p>Before edit: {shownValue(editing, field.key)}</p>
+            <div class="field"><label>{field.label} {tr("action")}<select aria-label={tr('{0} action', { 0: field.label })} bind:value={actions[field.key]}><option value="keep">{tr("Keep unchanged")}</option><option value="clear">{tr("Clear to unknown")}</option><option value="set">{tr("Set value")}</option></select></label>
+              <p>{tr("Before edit:")} {shownValue(editing, field.key)}</p>
               {#if actions[field.key] === 'set'}
                 {#if field.key === 'quality'}
-                  <label>Quality<select bind:value={qualityId}><option value="">Choose a quality</option>{#if qualityId && !catalogs.qualities.some(choice => String(choice.value) === qualityId)}<option value={qualityId}>Unrecognized quality {qualityId}</option>{/if}{#each catalogs.qualities as choice}<option value={String(choice.value)}>{choice.label}</option>{/each}</select></label>
-                  <label>Quality revision<select bind:value={revisionMode}><option value="unknown">Replace revision with unknown</option><option value="known">Set complete revision</option></select></label>
-                  {#if revisionMode === 'known'}<label>Revision version<input inputmode="numeric" bind:value={revisionVersion} /></label><label>Revision real<input inputmode="numeric" bind:value={revisionReal} /></label><label class="check"><input type="checkbox" bind:checked={repack} />Repack</label>{/if}
+                  <label>{tr("Quality")}<select bind:value={qualityId}><option value="">{tr("Choose a quality")}</option>{#if qualityId && !catalogs.qualities.some(choice => String(choice.value) === qualityId)}<option value={qualityId}>{tr("Unrecognized quality")} {qualityId}</option>{/if}{#each catalogs.qualities as choice}<option value={String(choice.value)}>{choice.label}</option>{/each}</select></label>
+                  <label>{tr("Quality revision")}<select bind:value={revisionMode}><option value="unknown">{tr("Replace revision with unknown")}</option><option value="known">{tr("Set complete revision")}</option></select></label>
+                  {#if revisionMode === 'known'}<label>Revision version<input inputmode="numeric" bind:value={revisionVersion} /></label><label>{tr("Revision real")}<input inputmode="numeric" bind:value={revisionReal} /></label><label class="check"><input type="checkbox" bind:checked={repack} />{tr("Repack")}</label>{/if}
                 {:else if field.key === 'languages'}
-                  <fieldset><legend>Concrete languages</legend><div class="choices">{#each catalogs.languages as choice}<label class="check"><input type="checkbox" value={choice.value} bind:group={languageIds} />{choice.label}</label>{/each}</div>{#if languageIds.some(id => !catalogs!.languages.some(choice => choice.value === id))}<p role="alert">The retained language selection contains unsupported values. Clear the selection and choose concrete languages before saving this field.</p>{/if}<button type="button" onclick={() => languageIds = []}>Clear language selection</button><p>No selected languages sets a known empty list. Unknown language is a concrete entry, distinct from clearing the field.</p></fieldset>
-                {:else if field.key === 'release_group'}<label>Release group<input bind:value={group} /></label><p>An empty value is saved as an empty string.</p>
-                {:else if field.key === 'scene_name'}<label>Scene name<input maxlength="4096" bind:value={sceneName} /></label><p>Enter 1–4096 UTF-8 bytes without NUL, or choose Clear to unknown to erase the scene name.</p>
-                {:else if field.key === 'edition'}<label>Edition<input bind:value={edition} /></label><p>An empty value is saved as an empty string.</p>
-                {:else if field.key === 'indexer_flags'}<fieldset><legend>Indexer flags</legend><div class="choices">{#each catalogs.indexer_flags as choice}<label class="check"><input type="checkbox" value={choice.value} bind:group={flags} />{choice.label}</label>{/each}</div><p>No selected flags records known no flags.</p></fieldset>
-                {:else if field.key === 'release_type'}<label>Release type<select bind:value={releaseType}><option value="">Choose a release type</option>{#each catalogs.release_types as choice}<option value={String(choice.value)}>{choice.label}</option>{/each}</select></label>{/if}
+                  <fieldset><legend>Concrete languages</legend><div class="choices">{#each catalogs.languages as choice}<label class="check"><input type="checkbox" value={choice.value} bind:group={languageIds} />{choice.label}</label>{/each}</div>{#if languageIds.some(id => !catalogs!.languages.some(choice => choice.value === id))}<p role="alert">{tr("The retained language selection contains unsupported values. Clear the selection and choose concrete languages before saving this field.")}</p>{/if}<button type="button" onclick={() => languageIds = []}>{tr("Clear language selection")}</button><p>{tr("No selected languages sets a known empty list. Unknown language is a concrete entry, distinct from clearing the field.")}</p></fieldset>
+                {:else if field.key === 'release_group'}<label>{tr("Release group")}<input bind:value={group} /></label><p>{tr("An empty value is saved as an empty string.")}</p>
+                {:else if field.key === 'scene_name'}<label>{tr("Scene name")}<input maxlength="4096" bind:value={sceneName} /></label><p>Enter 1–4096 UTF-8 bytes without NUL, or choose Clear to unknown to erase the scene name.</p>
+                {:else if field.key === 'edition'}<label>{tr("Edition")}<input bind:value={edition} /></label><p>{tr("An empty value is saved as an empty string.")}</p>
+                {:else if field.key === 'indexer_flags'}<fieldset><legend>{tr("Indexer flags")}</legend><div class="choices">{#each catalogs.indexer_flags as choice}<label class="check"><input type="checkbox" value={choice.value} bind:group={flags} />{choice.label}</label>{/each}</div><p>{tr("No selected flags records known no flags.")}</p></fieldset>
+                {:else if field.key === 'release_type'}<label>{tr("Release type")}<select bind:value={releaseType}><option value="">{tr("Choose a release type")}</option>{#each catalogs.release_types as choice}<option value={String(choice.value)}>{choice.label}</option>{/each}</select></label>{/if}
               {/if}
             </div>
           {/each}
-          <button type="submit" disabled={!dirty}>Save file metadata</button>
+          <button type="submit" disabled={!dirty}>{tr("Save file metadata")}</button>
         </fieldset>
         {#if reconciled}
-          <section aria-label="Current file metadata readback"><h4>Current values after readback</h4>
-            {#each page?.items.filter(file => attempted?.ids.includes(file.id)) ?? [] as file (file.id)}<h5>File {file.id}</h5><dl>{#each fields as field}<dt>{field.label}</dt><dd>{shownValue([file], field.key)}</dd>{/each}</dl>{/each}
-          </section><button type="button" disabled={locked} onclick={finishReview}>Finish readback review</button>
-        {:else}<button type="button" disabled={locked} onclick={closeEdit}>Close metadata edit</button>{/if}
+          <section aria-label={tr("Current file metadata readback")}><h4>{tr("Current values after readback")}</h4>
+            {#each page?.items.filter(file => attempted?.ids.includes(file.id)) ?? [] as file (file.id)}<h5>{tr("File")} {file.id}</h5><dl>{#each fields as field}<dt>{field.label}</dt><dd>{shownValue([file], field.key)}</dd>{/each}</dl>{/each}
+          </section><button type="button" disabled={locked} onclick={finishReview}>{tr("Finish readback review")}</button>
+        {:else}<button type="button" disabled={locked} onclick={closeEdit}>{tr("Close metadata edit")}</button>{/if}
       </form>
     {/if}
-  {:else}<p>Select a library item to inspect its files.</p>{/if}
+  {:else}<p>{tr("Select a library item to inspect its files.")}</p>{/if}
 </section>
 
 <style>

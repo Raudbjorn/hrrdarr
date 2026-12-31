@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { useTranslation } from './i18n';
+  const tr = useTranslation();
   // A live feed link for a calendar app. hrrdarr stores application keys hashed, so the key is
   // entered here; it stays in this component and is dropped when the section closes.
   import { appAddress } from './api';
@@ -30,25 +32,25 @@
   }
 </script>
 
-<button type="button" bind:this={opener} aria-expanded={open} aria-controls={`${uid}-subscribe`} onclick={() => open ? close() : open = true}>Subscribe to {name} calendar</button>
+<button type="button" bind:this={opener} aria-expanded={open} aria-controls={`${uid}-subscribe`} onclick={() => open ? close() : open = true}>{tr("Subscribe to")} {name} {tr("calendar")}</button>
 <div id={`${uid}-subscribe`} class="subscribe" hidden={!open}>
   {#if open}
-    <div role="group" aria-label={`${name} calendar subscription`} {@attach onEscape(close)}>
-      <p>Paste your {application} application key to get a link that calendar apps can refresh on their own. Keys are shown only when created. Create or replace one in <a href={hashFor('general')}>Settings → General</a>; replacing it breaks links that use the old one.</p>
-      <label>{application} application key<input type={shown ? 'text' : 'password'} bind:value={key} oninput={() => notice = error = ''} autocomplete="off" spellcheck="false" maxlength="256" /></label>
+    <div role="group" aria-label={tr('{0} calendar subscription', { 0: name })} {@attach onEscape(close)}>
+      <p>Paste your {application} {tr("application key to get a link that calendar apps can refresh on their own. Keys are shown only when created. Create or replace one in")} <a href={hashFor('general')}>{tr("Settings → General")}</a>{tr("; replacing it breaks links that use the old one.")}</p>
+      <label>{application} {tr("application key")}<input type={shown ? 'text' : 'password'} bind:value={key} oninput={() => notice = error = ''} autocomplete="off" spellcheck="false" maxlength="256" /></label>
       {#if link}
-        <p role="note"><strong>This link contains the key.</strong> Anyone who has it can use hrrdarr's {application} API with full access, so share it only with your own calendar app.</p>
-        <label>{name} subscription link<input readonly value={visible} onfocus={e => e.currentTarget.select()} /></label>
+        <p role="note"><strong>{tr("This link contains the key.")}</strong> {tr("Anyone who has it can use hrrdarr's")} {application} {tr("API with full access, so share it only with your own calendar app.")}</p>
+        <label>{name} {tr("subscription link")}<input readonly value={visible} onfocus={e => e.currentTarget.select()} /></label>
         <div class="actions">
-          <button type="button" onclick={copy}>Copy {name} subscription link</button>
-          <button type="button" aria-pressed={shown} onclick={() => shown = !shown}>{shown ? 'Hide key' : 'Show key'}</button>
+          <button type="button" onclick={copy}>{tr("Copy")} {name} {tr("subscription link")}</button>
+          <button type="button" aria-pressed={shown} onclick={() => shown = !shown}>{shown ? tr('Hide key') : tr('Show key')}</button>
         </div>
       {:else if key.trim()}
-        <p role="alert">Choose at least one release type first.</p>
+        <p role="alert">{tr("Choose at least one release type first.")}</p>
       {/if}
-      <p class="muted">The link covers 7 days back to 28 days ahead and keeps the filters you have now: unmonitored titles, tags{domain === 'tv' ? ', premieres only and all-day events' : ' and release types'}. {domain === 'tv' ? 'Specials are always included, and the title search does not carry over.' : 'A movie with one release in that range also lists its other release dates. The title search does not carry over.'}</p>
-      {#if notice}<p role="status">{notice}</p>{/if}
-      {#if error}<p role="alert" class="error">{error}</p>{/if}
+      <p class="muted">{tr("The link covers 7 days back to 28 days ahead and keeps the filters you have now: unmonitored titles, tags")}{domain === 'tv' ? ', premieres only and all-day events' : ' and release types'}. {domain === 'tv' ? tr('Specials are always included, and the title search does not carry over.') : tr('A movie with one release in that range also lists its other release dates. The title search does not carry over.')}</p>
+      {#if notice}<p role="status">{tr(notice)}</p>{/if}
+      {#if error}<p role="alert" class="error">{tr(error)}</p>{/if}
     </div>
   {/if}
 </div>

@@ -1,8 +1,11 @@
 <script lang="ts">
+  import { useTranslation } from './i18n';
   import { confirmUnload } from './confirmation';
   import { onMount } from 'svelte';
   import type { ColonReplacement, MediaDomain, MovieNamingConfig, MovieNamingUpdate, TvNamingConfig, TvNamingUpdate, TvNamingExamples, MultiEpisodeNamingExample } from './api.generated';
   import { getTvNaming, updateTvNaming, getTvNamingExamples, getMovieNaming, updateMovieNaming, getMovieNamingExamples } from './api';
+
+  const tr = useTranslation();
   let domain: MediaDomain = $state('tv');
   let config: TvNamingConfig | MovieNamingConfig | null = $state(null);
   let revision = $state(0);
@@ -154,123 +157,123 @@
 
 <section aria-labelledby="naming-heading" class="naming-panel">
   <div class="heading">
-    <div><h1 id="naming-heading">Naming</h1><p>Configure destination filename and folder templates for TV and movies. Filename formats are used by the automated import path when renaming is enabled. Automatic imports place episodes in the season or specials folder when the series uses season folders and a folder format is set, and Rename applies the same folders; otherwise episodes stay in the series folder.</p></div>
-    <nav aria-label="Naming domain"><button aria-pressed={domain === 'tv'} disabled={busy || loading} onclick={() => changeDomain('tv')}>TV</button><button aria-pressed={domain === 'movies'} disabled={busy || loading} onclick={() => changeDomain('movies')}>Movies</button></nav>
+    <div><h1 id="naming-heading">{tr("Naming")}</h1><p>{tr("Configure destination filename and folder templates for TV and movies. Filename formats are used by the automated import path when renaming is enabled. Automatic imports place episodes in the season or specials folder when the series uses season folders and a folder format is set, and Rename applies the same folders; otherwise episodes stay in the series folder.")}</p></div>
+    <nav aria-label={tr("Naming domain")}><button aria-pressed={domain === 'tv'} disabled={busy || loading} onclick={() => changeDomain('tv')}>{tr("TV")}</button><button aria-pressed={domain === 'movies'} disabled={busy || loading} onclick={() => changeDomain('movies')}>{tr("Movies")}</button></nav>
   </div>
-  {#if error}<p class="error" role="alert">{error}</p>{/if}
-  {#if notice}<p role="status">{notice}</p>{/if}
-  {#if loading}<p role="status">Loading naming settings…</p>{/if}
+  {#if error}<p class="error" role="alert">{tr(error)}</p>{/if}
+  {#if notice}<p role="status">{tr(notice)}</p>{/if}
+  {#if loading}<p role="status">{tr("Loading naming settings…")}</p>{/if}
   {#if conflict || uncertain}
     <div class="conflict">
-      <p>{conflict ? 'Naming settings changed elsewhere since these were loaded. Reload before saving again.' : 'The previous save outcome is unknown; it may have committed.'}</p>
-      <button disabled={busy} onclick={load}>Reload saved naming settings</button>
+      <p>{conflict ? tr('Naming settings changed elsewhere since these were loaded. Reload before saving again.') : 'The previous save outcome is unknown; it may have committed.'}</p>
+      <button disabled={busy} onclick={load}>{tr("Reload saved naming settings")}</button>
     </div>
   {/if}
   {#if config}
     {#if config.format_problems?.length}
-      <div class="error" role="alert"><p>Some saved formats need to change before anything else here can be saved:</p>
+      <div class="error" role="alert"><p>{tr("Some saved formats need to change before anything else here can be saved:")}</p>
         <ul>{#each config.format_problems as problem (problem.field)}<li>{problem.message}</li>{/each}</ul></div>
     {/if}
     <form onsubmit={(event) => { event.preventDefault(); void save(); }} oninput={() => { dirty = true; schedulePreview(); }} onchange={() => { dirty = true; schedulePreview(); }}>
-      <fieldset disabled={busy || conflict || uncertain}><legend>Behavior</legend>
-        <label class="check"><input type="checkbox" bind:checked={renameEnabled} />Rename on automated import</label>
-        <p>Single-episode and movie examples render the configured template. Multi-episode examples retain the original filename when renaming is disabled.</p>
-        <label class="check"><input type="checkbox" bind:checked={replaceIllegal} />Replace illegal filename characters</label>
-        <label>Colon replacement<select bind:value={colonReplacement}>
-          <option value="delete">Delete</option><option value="dash">Dash ( - )</option><option value="space_dash">Space + dash ( -)</option><option value="space_dash_space">Space + dash + space ( - )</option><option value="smart">Smart</option><option value="custom">Custom</option>
+      <fieldset disabled={busy || conflict || uncertain}><legend>{tr("Behavior")}</legend>
+        <label class="check"><input type="checkbox" bind:checked={renameEnabled} />{tr("Rename on automated import")}</label>
+        <p>{tr("Single-episode and movie examples render the configured template. Multi-episode examples retain the original filename when renaming is disabled.")}</p>
+        <label class="check"><input type="checkbox" bind:checked={replaceIllegal} />{tr("Replace illegal filename characters")}</label>
+        <label>{tr("Colon replacement")}<select bind:value={colonReplacement}>
+          <option value="delete">{tr("Delete")}</option><option value="dash">{tr("Dash ( - )")}</option><option value="space_dash">{tr("Space + dash ( -)")}</option><option value="space_dash_space">{tr("Space + dash + space ( - )")}</option><option value="smart">{tr("Smart")}</option><option value="custom">{tr("Custom")}</option>
         </select></label>
-        {#if colonReplacement === 'custom'}<label>Custom colon replacement text<input bind:value={customColon} maxlength="16" required placeholder="e.g. ~" /></label>{/if}
+        {#if colonReplacement === 'custom'}<label>{tr("Custom colon replacement text")}<input bind:value={customColon} maxlength="16" required placeholder={tr("e.g. ~")} /></label>{/if}
       </fieldset>
 
       <p class="preview-status" role="status" aria-live="polite">{previewStatus()}</p>
 
       {#if domain === 'tv'}
-        <fieldset disabled={busy || conflict || uncertain}><legend>TV filename formats</legend>
-          <label>Standard episode format<input bind:value={standardEpisode} maxlength="1024" aria-describedby="preview-standard_episode_format" placeholder="{'{Series Title} - S{season:00}E{episode:00} - {Episode Title} [{Quality Title}]'}" /></label>
+        <fieldset disabled={busy || conflict || uncertain}><legend>{tr("TV filename formats")}</legend>
+          <label>{tr("Standard episode format")}<input bind:value={standardEpisode} maxlength="1024" aria-describedby="preview-standard_episode_format" placeholder="{'{Series Title} - S{season:00}E{episode:00} - {Episode Title} [{Quality Title}]'}" /></label>
           <p class="preview" id="preview-standard_episode_format">{previewLabel('standard_episode_format')}</p>
-          <p class="muted">If it is empty, episodes that need it keep their original file names.</p>
-          <label>Daily episode format<input bind:value={dailyEpisode} maxlength="1024" aria-describedby="preview-daily_episode_format" placeholder="{'{Series Title} - {Air-Date} - {Episode Title} [{Quality Title}]'}" /></label>
+          <p class="muted">{tr("If it is empty, episodes that need it keep their original file names.")}</p>
+          <label>{tr("Daily episode format")}<input bind:value={dailyEpisode} maxlength="1024" aria-describedby="preview-daily_episode_format" placeholder="{'{Series Title} - {Air-Date} - {Episode Title} [{Quality Title}]'}" /></label>
           <p class="preview" id="preview-daily_episode_format">{previewLabel('daily_episode_format')}</p>
-          <p class="muted">Used for series of type Daily. If it is empty, or an episode has no air date for it, the standard format is used.</p>
-          <label>Anime episode format<input bind:value={animeEpisode} maxlength="1024" aria-describedby="preview-anime_episode_format" placeholder="{'{Series Title} - S{season:00}E{episode:00} - {Episode Title} [{Quality Title}]'}" /></label>
+          <p class="muted">{tr("Used for series of type Daily. If it is empty, or an episode has no air date for it, the standard format is used.")}</p>
+          <label>{tr("Anime episode format")}<input bind:value={animeEpisode} maxlength="1024" aria-describedby="preview-anime_episode_format" placeholder="{'{Series Title} - S{season:00}E{episode:00} - {Episode Title} [{Quality Title}]'}" /></label>
           <p class="preview" id="preview-anime_episode_format">{previewLabel('anime_episode_format')}</p>
-          <p class="muted">Used for series of type Anime. If it is empty, the standard format is used. Anime formats also accept {'{absolute:000}'} when complete absolute numbering is available.</p>
-          <label>Multi-episode style<select bind:value={multiEpisodeStyle}><option value="">Not set</option><option value="0">Extend</option><option value="1">Duplicate</option><option value="2">Repeat</option><option value="3">Scene</option><option value="4">Range</option><option value="5">Prefixed range</option></select></label>
-          <p class="muted">Choose how a filename represents several episodes. When renaming needs this setting, an unset style requires a choice before import.</p>
+          <p class="muted">{tr("Used for series of type Anime. If it is empty, the standard format is used. Anime formats also accept")} {'{absolute:000}'} when complete absolute numbering is available.</p>
+          <label>{tr("Multi-episode style")}<select bind:value={multiEpisodeStyle}><option value="">{tr("Not set")}</option><option value="0">{tr("Extend")}</option><option value="1">Duplicate</option><option value="2">{tr("Repeat")}</option><option value="3">{tr("Scene")}</option><option value="4">{tr("Range")}</option><option value="5">{tr("Prefixed range")}</option></select></label>
+          <p class="muted">{tr("Choose how a filename represents several episodes. When renaming needs this setting, an unset style requires a choice before import.")}</p>
           {#if multiExamples.length && !previewLoading && !previewError && !previewSkipped}
             <div aria-labelledby="multi-episode-examples-heading" aria-live="polite">
-              <h2 id="multi-episode-examples-heading">Multi-episode examples</h2>
+              <h2 id="multi-episode-examples-heading">{tr("Multi-episode examples")}</h2>
               <dl class="multi-examples">
                 {#each multiExamples as example}
-                  <dt>{example.field === 'standard_episode_format' ? 'Standard' : example.field === 'daily_episode_format' ? 'Daily' : 'Anime'} — {example.contiguous ? 'consecutive' : 'nonconsecutive'} episodes {example.episodes.join(', ')}</dt>
+                  <dt>{example.field === 'standard_episode_format' ? tr('Standard') : example.field === 'daily_episode_format' ? tr('Daily') : 'Anime'} — {example.contiguous ? 'consecutive' : 'nonconsecutive'} {tr("episodes")} {example.episodes.join(', ')}</dt>
                   <dd>
                     {#if example.status === 'rendered'}{example.filename}
-                    {:else if example.status === 'preserved'}Original filename retained: {example.filename}
-                    {:else if example.status === 'needs_policy'}Choose a multi-episode style to preview this filename.
-                    {:else}Cannot render this example{example.reason ? `: ${example.reason.replaceAll('_', ' ')}` : '.'}{/if}
+                    {:else if example.status === 'preserved'}{tr("Original filename retained:")} {example.filename}
+                    {:else if example.status === 'needs_policy'}{tr("Choose a multi-episode style to preview this filename.")}
+                    {:else}{tr("Cannot render this example")}{example.reason ? `: ${example.reason.replaceAll('_', ' ')}` : '.'}{/if}
                   </dd>
                 {/each}
               </dl>
             </div>
           {/if}
         </fieldset>
-        <fieldset disabled={busy || conflict || uncertain}><legend>TV folder formats</legend>
-          <p class="muted">Folder templates are validated and previewed here but not yet used to create directories during automated import; imports still land in the existing library root.</p>
+        <fieldset disabled={busy || conflict || uncertain}><legend>{tr("TV folder formats")}</legend>
+          <p class="muted">{tr("Folder templates are validated and previewed here but not yet used to create directories during automated import; imports still land in the existing library root.")}</p>
           <label>Series folder format<input bind:value={seriesFolder} maxlength="1024" aria-describedby="preview-series_folder_format" placeholder="{'{Series Title}'}" /></label>
           <p class="preview" id="preview-series_folder_format">{previewLabel('series_folder_format')}</p>
-          <label>Season folder format<input bind:value={seasonFolder} maxlength="1024" aria-describedby="preview-season_folder_format" placeholder="{'Season {season:00}'}" /></label>
+          <label>{tr("Season folder format")}<input bind:value={seasonFolder} maxlength="1024" aria-describedby="preview-season_folder_format" placeholder="{'Season {season:00}'}" /></label>
           <p class="preview" id="preview-season_folder_format">{previewLabel('season_folder_format')}</p>
-          <label>Specials folder format<input bind:value={specialsFolder} maxlength="1024" aria-describedby="preview-specials_folder_format" placeholder="Specials" /></label>
+          <label>{tr("Specials folder format")}<input bind:value={specialsFolder} maxlength="1024" aria-describedby="preview-specials_folder_format" placeholder={tr("Specials")} /></label>
           <p class="preview" id="preview-specials_folder_format">{previewLabel('specials_folder_format')}</p>
         </fieldset>
       {:else}
-        <fieldset disabled={busy || conflict || uncertain}><legend>Movie filename format</legend>
-          <label>Standard movie format<input bind:value={standardMovie} maxlength="1024" aria-describedby="preview-standard_movie_format" placeholder="{'{Movie Title} ({Release Year}) {Edition Tags} [{Quality Title}]'}" /></label>
+        <fieldset disabled={busy || conflict || uncertain}><legend>{tr("Movie filename format")}</legend>
+          <label>{tr("Standard movie format")}<input bind:value={standardMovie} maxlength="1024" aria-describedby="preview-standard_movie_format" placeholder="{'{Movie Title} ({Release Year}) {Edition Tags} [{Quality Title}]'}" /></label>
           <p class="preview" id="preview-standard_movie_format">{previewLabel('standard_movie_format')}</p>
-          <p class="muted">If it is empty, movies keep their original file names.</p>
+          <p class="muted">{tr("If it is empty, movies keep their original file names.")}</p>
         </fieldset>
-        <fieldset disabled={busy || conflict || uncertain}><legend>Movie folder format</legend>
-          <p class="muted">Folder templates are validated and previewed here but not yet used to create directories during automated import; imports still land in the existing library root.</p>
-          <label>Movie folder format<input bind:value={movieFolder} maxlength="1024" aria-describedby="preview-movie_folder_format" placeholder="{'{Movie Title} ({Release Year})'}" /></label>
+        <fieldset disabled={busy || conflict || uncertain}><legend>{tr("Movie folder format")}</legend>
+          <p class="muted">{tr("Folder templates are validated and previewed here but not yet used to create directories during automated import; imports still land in the existing library root.")}</p>
+          <label>{tr("Movie folder format")}<input bind:value={movieFolder} maxlength="1024" aria-describedby="preview-movie_folder_format" placeholder="{'{Movie Title} ({Release Year})'}" /></label>
           <p class="preview" id="preview-movie_folder_format">{previewLabel('movie_folder_format')}</p>
         </fieldset>
       {/if}
-      <button class="primary" disabled={busy || conflict || uncertain || !dirty}>Save naming settings</button>
+      <button class="primary" disabled={busy || conflict || uncertain || !dirty}>{tr("Save naming settings")}</button>
     </form>
   {:else if !loading && !error}
-    <p>No naming settings loaded.</p>
+    <p>{tr("No naming settings loaded.")}</p>
   {/if}
 
   <details class="token-reference">
-    <summary>Naming token reference</summary>
-    <h2>TV tokens</h2>
-    <p><code>{'{Series Title}'}</code>, <code>{'{Series Year}'}</code>, <code>{'{Series TitleFirstCharacter}'}</code>, <code>{'{TvdbId}'}</code>, <code>{'{ImdbId}'}</code>, <code>{'{season:00}'}</code>, <code>{'{episode:00}'}</code>, <code>{'{Episode Title}'}</code>, <code>{'{Episode CleanTitle}'}</code>, <code>{'{Air-Date}'}</code>. Anime filename formats also accept <code>{'{absolute:000}'}</code>. The zeros set how many digits a number has; <code>{'{season}'}</code> does not pad.</p>
-    <h2>Movie tokens</h2>
+    <summary>{tr("Naming token reference")}</summary>
+    <h2>{tr("TV tokens")}</h2>
+    <p><code>{'{Series Title}'}</code>, <code>{'{Series Year}'}</code>, <code>{'{Series TitleFirstCharacter}'}</code>, <code>{'{TvdbId}'}</code>, <code>{'{ImdbId}'}</code>, <code>{'{season:00}'}</code>, <code>{'{episode:00}'}</code>, <code>{'{Episode Title}'}</code>, <code>{'{Episode CleanTitle}'}</code>, <code>{'{Air-Date}'}</code>{tr(". Anime filename formats also accept")} <code>{'{absolute:000}'}</code>{tr(". The zeros set how many digits a number has;")} <code>{'{season}'}</code> {tr("does not pad.")}</p>
+    <h2>{tr("Movie tokens")}</h2>
     <p><code>{'{Movie Title}'}</code>, <code>{'{Release Year}'}</code>, <code>{'{Movie TitleFirstCharacter}'}</code>, <code>{'{TmdbId}'}</code>, <code>{'{ImdbId}'}</code>, <code>{'{Edition Tags}'}</code>.</p>
-    <p>Use <code>{'{Movie Title:DE}'}</code> for German, or replace DE with another language code. If no translation is saved, the movie title is used.</p>
-    <p><code>{'{Movie OriginalTitle}'}</code> is the original movie title, not the release name. <code>{'{Movie CleanOriginalTitle}'}</code> drops punctuation. <code>{'{Movie Collection}'}</code>, <code>{'{Movie CleanCollection}'}</code>, <code>{'{Movie CollectionThe}'}</code>, <code>{'{Movie CleanCollectionThe}'}</code> and <code>{'{Movie Certification}'}</code> also work in folders. Missing catalog details are left out.</p>
-    <h2>File tokens, for filenames of both</h2>
+    <p>{tr("Use")} <code>{'{Movie Title:DE}'}</code> {tr("for German, or replace DE with another language code. If no translation is saved, the movie title is used.")}</p>
+    <p><code>{'{Movie OriginalTitle}'}</code> {tr("is the original movie title, not the release name.")} <code>{'{Movie CleanOriginalTitle}'}</code> {tr("drops punctuation.")} <code>{'{Movie Collection}'}</code>, <code>{'{Movie CleanCollection}'}</code>, <code>{'{Movie CollectionThe}'}</code>, <code>{'{Movie CleanCollectionThe}'}</code> {tr("and")} <code>{'{Movie Certification}'}</code> {tr("also work in folders. Missing catalog details are left out.")}</p>
+    <h2>{tr("File tokens, for filenames of both")}</h2>
     <p><code>{'{Quality Full}'}</code>, <code>{'{Quality Title}'}</code>, <code>{'{Quality Proper}'}</code>, <code>{'{Quality Real}'}</code>, <code>{'{Release Group}'}</code>, <code>{'{Release Hash}'}</code>, <code>{'{Original Title}'}</code>, <code>{'{Custom Formats}'}</code>, <code>{'{Custom Format:A}'}</code>.</p>
-    <h2>Media tokens, for filenames of both</h2>
-    <p><code>{'{MediaInfo VideoCodec}'}</code>, <code>{'{MediaInfo VideoBitDepth}'}</code>, <code>{'{MediaInfo VideoDynamicRange}'}</code>, <code>{'{MediaInfo VideoDynamicRangeType}'}</code>, <code>{'{MediaInfo AudioCodec}'}</code>, <code>{'{MediaInfo AudioChannels}'}</code>, <code>{'{MediaInfo AudioLanguages}'}</code>, <code>{'{MediaInfo AudioLanguagesAll}'}</code>, <code>{'{MediaInfo SubtitleLanguages}'}</code>, <code>{'{MediaInfo Simple}'}</code>, <code>{'{MediaInfo Full}'}</code>. Movies also accept <code>{'{MediaInfo 3D}'}</code>. They are empty for files that were never measured.</p>
-    <p><code>{'{MediaInfo AudioLanguages:EN+DE}'}</code> writes only these languages, <code>{'{MediaInfo AudioLanguages:-DE}'}</code> leaves one out, and <code>{'{MediaInfo AudioLanguages:EN+}'}</code> writes <code>--</code> for the rest. English is left out when it is the only audio language; <code>{'{MediaInfo AudioLanguagesAll}'}</code> always writes it.</p>
-    <h2>Variants</h2>
-    <p>Titles can be written as <code>{'{Movie CleanTitle}'}</code> (no punctuation), <code>{'{Movie TitleThe}'}</code> (<code>Title, The</code>), <code>{'{Movie TitleYear}'}</code> and <code>{'{Movie TitleWithoutYear}'}</code>, or combined as <code>{'{Movie CleanTitleTheYear}'}</code>. The same works for series.</p>
-    <p><code>{'{Series.Title}'}</code> writes dots for spaces, <code>{'{series_title}'}</code> lowercase and <code>{'{SERIES TITLE}'}</code> uppercase. <code>{'{Episode Title:30}'}</code> keeps at most 30 bytes; <code>{'{Episode Title:-30}'}</code> keeps the end.</p>
-    <p>Text inside the braces appears only when there is a value: <code>{'{-Release Group}'}</code>, <code>{'{[Quality Full]}'}</code>. <code>{'{imdb-{ImdbId}}'}</code> keeps its outer braces, as media servers expect.</p>
-    <p>Custom formats include matching names marked for renaming, regardless of score. Use {'{Custom Formats:A,B}'} to include exact names or {'{Custom Formats:-A,B}'} to exclude them. {'{[Custom Formats]}'} adds brackets only when matches exist. {'{CUSTOM.FORMATS}'} uses uppercase names and dots. Examples use the sample names Surround Sound and x265.</p>
-    <h2>Allowed tokens per field</h2>
+    <h2>{tr("Media tokens, for filenames of both")}</h2>
+    <p><code>{'{MediaInfo VideoCodec}'}</code>, <code>{'{MediaInfo VideoBitDepth}'}</code>, <code>{'{MediaInfo VideoDynamicRange}'}</code>, <code>{'{MediaInfo VideoDynamicRangeType}'}</code>, <code>{'{MediaInfo AudioCodec}'}</code>, <code>{'{MediaInfo AudioChannels}'}</code>, <code>{'{MediaInfo AudioLanguages}'}</code>, <code>{'{MediaInfo AudioLanguagesAll}'}</code>, <code>{'{MediaInfo SubtitleLanguages}'}</code>, <code>{'{MediaInfo Simple}'}</code>, <code>{'{MediaInfo Full}'}</code>{tr(". Movies also accept")} <code>{'{MediaInfo 3D}'}</code>{tr(". They are empty for files that were never measured.")}</p>
+    <p><code>{'{MediaInfo AudioLanguages:EN+DE}'}</code> {tr("writes only these languages,")} <code>{'{MediaInfo AudioLanguages:-DE}'}</code> {tr("leaves one out, and")} <code>{'{MediaInfo AudioLanguages:EN+}'}</code> {tr("writes")} <code>--</code> {tr("for the rest. English is left out when it is the only audio language;")} <code>{'{MediaInfo AudioLanguagesAll}'}</code> {tr("always writes it.")}</p>
+    <h2>{tr("Variants")}</h2>
+    <p>{tr("Titles can be written as")} <code>{'{Movie CleanTitle}'}</code> {tr("(no punctuation),")} <code>{'{Movie TitleThe}'}</code> (<code>Title, The</code>), <code>{'{Movie TitleYear}'}</code> {tr("and")} <code>{'{Movie TitleWithoutYear}'}</code>{tr(", or combined as")} <code>{'{Movie CleanTitleTheYear}'}</code>{tr(". The same works for series.")}</p>
+    <p><code>{'{Series.Title}'}</code> {tr("writes dots for spaces,")} <code>{'{series_title}'}</code> {tr("lowercase and")} <code>{'{SERIES TITLE}'}</code> {tr("uppercase.")} <code>{'{Episode Title:30}'}</code> {tr("keeps at most 30 bytes;")} <code>{'{Episode Title:-30}'}</code> {tr("keeps the end.")}</p>
+    <p>{tr("Text inside the braces appears only when there is a value:")} <code>{'{-Release Group}'}</code>, <code>{'{[Quality Full]}'}</code>. <code>{'{imdb-{ImdbId}}'}</code> {tr("keeps its outer braces, as media servers expect.")}</p>
+    <p>{tr("Custom formats include matching names marked for renaming, regardless of score. Use")} {'{Custom Formats:A,B}'} {tr("to include exact names or")} {'{Custom Formats:-A,B}'} {tr("to exclude them.")} {'{[Custom Formats]}'} {tr("adds brackets only when matches exist.")} {'{CUSTOM.FORMATS}'} {tr("uses uppercase names and dots. Examples use the sample names Surround Sound and x265.")}</p>
+    <h2>{tr("Allowed tokens per field")}</h2>
     <table>
-      <thead><tr><th scope="col">Field</th><th scope="col">Allowed tokens</th></tr></thead>
+      <thead><tr><th scope="col">{tr("Field")}</th><th scope="col">{tr("Allowed tokens")}</th></tr></thead>
       <tbody>
-        <tr><td>Standard / daily / anime episode format</td><td>TV, file and media tokens</td></tr>
-        <tr><td>Series folder format</td><td>Series title, year and ID tokens</td></tr>
-        <tr><td>Season / specials folder format</td><td>The same, and <code>{'{season:00}'}</code></td></tr>
-        <tr><td>Standard movie format</td><td>Movie, file and media tokens</td></tr>
-        <tr><td>Movie folder format</td><td>Movie tokens</td></tr>
+        <tr><td>{tr("Standard / daily / anime episode format")}</td><td>TV, file and media tokens</td></tr>
+        <tr><td>Series folder format</td><td>{tr("Series title, year and ID tokens")}</td></tr>
+        <tr><td>{tr("Season / specials folder format")}</td><td>{tr("The same, and")} <code>{'{season:00}'}</code></td></tr>
+        <tr><td>{tr("Standard movie format")}</td><td>{tr("Movie, file and media tokens")}</td></tr>
+        <tr><td>{tr("Movie folder format")}</td><td>{tr("Movie tokens")}</td></tr>
       </tbody>
     </table>
-    <p class="muted">An unrecognized token, a token from the other domain or a token not allowed in a given field is rejected with the offending text named in the error.</p>
+    <p class="muted">{tr("An unrecognized token, a token from the other domain or a token not allowed in a given field is rejected with the offending text named in the error.")}</p>
   </details>
 </section>
 <style>

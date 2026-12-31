@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { useTranslation } from './i18n';
+  const tr = useTranslation();
   // Read-only movie facts: translated and original titles, overview, certification, ratings and
   // poster. Reading never refreshes metadata; a superseded or late response is ignored.
   import { onMount } from 'svelte';
@@ -56,50 +58,50 @@
   });
 </script>
 
-<section class="movie-facts" aria-label="Movie details" aria-busy={loading}>
-  <h2>Details</h2>
+<section class="movie-facts" aria-label={tr("Movie details")} aria-busy={loading}>
+  <h2>{tr("Details")}</h2>
   {#if loading && !facts}
-    <p role="status">Loading movie details…</p>
+    <p role="status">{tr("Loading movie details…")}</p>
   {:else if error}
-    <p role="alert" class="error">{error}</p>
-    <button type="button" onclick={() => void load()}>Retry movie details</button>
+    <p role="alert" class="error">{tr(error)}</p>
+    <button type="button" onclick={() => void load()}>{tr("Retry movie details")}</button>
   {:else if facts && lines}
     <div class="facts">
       <!-- ArtworkImage sends an installed session's tab proof, which a plain <img src> cannot. -->
-      <span class="poster"><ArtworkImage path={thumbnailPath(artworkSrc(facts.poster))} alt={`${lines.primary} poster`} fallback="No poster" /></span>
+      <span class="poster"><ArtworkImage path={thumbnailPath(artworkSrc(facts.poster))} alt={tr('{0} poster', { 0: lines.primary })} fallback="No poster" /></span>
       <dl>
-        <dt>Title</dt><dd data-fact="title">{lines.primary}</dd>
-        {#each lines.secondary as line}<dt class="sr-only">Also known as</dt><dd>{line}</dd>{/each}
+        <dt>{tr("Title")}</dt><dd data-fact="title">{lines.primary}</dd>
+        {#each lines.secondary as line}<dt class="sr-only">{tr("Also known as")}</dt><dd>{line}</dd>{/each}
         {#each facts.collections as [id, title]}
           <dt>Collection</dt><dd><button type="button" onclick={() => oncollection(id)}>{title}</button></dd>
         {/each}
-        <dt>Tags</dt><dd>{facts.tags.join(', ') || 'No tags'}</dd>
-        <dt>Original language</dt><dd>{facts.original_language ?? 'Unknown'}</dd>
+        <dt>{tr("Tags")}</dt><dd>{facts.tags.join(', ') || tr('No tags')}</dd>
+        <dt>{tr("Original language")}</dt><dd>{facts.original_language ?? tr('Unknown')}</dd>
         {#if trailers}
-          <dt>Trailers</dt><dd><a href={trailers} target="_blank" rel="noopener noreferrer">View trailers on TMDB</a></dd>
+          <dt>{tr("Trailers")}</dt><dd><a href={trailers} target="_blank" rel="noopener noreferrer">{tr("View trailers on TMDB")}</a></dd>
         {/if}
-        {#if facts.status}<dt>Status</dt><dd>{facts.status}</dd>{/if}
-        {#if facts.runtime}<dt>Runtime</dt><dd>{facts.runtime} min</dd>{/if}
+        {#if facts.status}<dt>{tr("Status")}</dt><dd>{facts.status}</dd>{/if}
+        {#if facts.runtime}<dt>{tr("Runtime")}</dt><dd>{facts.runtime} {tr("min")}</dd>{/if}
         {#if facts.in_cinemas}<dt>Cinema</dt><dd>{releaseDate(facts.in_cinemas)}</dd>{/if}
-        {#if facts.digital_release}<dt>Digital</dt><dd>{releaseDate(facts.digital_release)}</dd>{/if}
-        {#if facts.physical_release}<dt>Physical</dt><dd>{releaseDate(facts.physical_release)}</dd>{/if}
-        <dt>Certification</dt><dd data-fact="certification">{facts.certification ?? 'Not rated'}</dd>
-        <dt>Ratings</dt><dd data-fact="ratings">{facts.ratings.length ? ratingsLabel(facts.ratings) : 'No ratings recorded'}</dd>
-        {#if facts.studio}<dt>Studio</dt><dd>{facts.studio}</dd>{/if}
-        {#if facts.genres.length}<dt>Genres</dt><dd>{facts.genres.join(', ')}</dd>{/if}
+        {#if facts.digital_release}<dt>{tr("Digital")}</dt><dd>{releaseDate(facts.digital_release)}</dd>{/if}
+        {#if facts.physical_release}<dt>{tr("Physical")}</dt><dd>{releaseDate(facts.physical_release)}</dd>{/if}
+        <dt>{tr("Certification")}</dt><dd data-fact="certification">{facts.certification ?? tr('Not rated')}</dd>
+        <dt>{tr("Ratings")}</dt><dd data-fact="ratings">{facts.ratings.length ? ratingsLabel(facts.ratings) : tr('No ratings recorded')}</dd>
+        {#if facts.studio}<dt>{tr("Studio")}</dt><dd>{facts.studio}</dd>{/if}
+        {#if facts.genres.length}<dt>{tr("Genres")}</dt><dd>{facts.genres.join(', ')}</dd>{/if}
       </dl>
     </div>
     {#if facts.overview}<p class="overview">{facts.overview}</p>{/if}
   {/if}
 </section>
 
-<section aria-label="Movie history" aria-busy={historyLoading}>
-  <h2>Movie history</h2>
+<section aria-label={tr("Movie history")} aria-busy={historyLoading}>
+  <h2>{tr("Movie history")}</h2>
   {#if historyLoading}
-    <p role="status">Loading movie history…</p>
+    <p role="status">{tr("Loading movie history…")}</p>
   {:else if historyError}
-    <p role="alert">Movie history could not be loaded: {historyError}</p>
-    <button type="button" onclick={() => void loadHistory(historyOffset)}>Retry movie history</button>
+    <p role="alert">{tr("Movie history could not be loaded:")} {historyError}</p>
+    <button type="button" onclick={() => void loadHistory(historyOffset)}>{tr("Retry movie history")}</button>
   {:else if history}
     {#each history.events as event}
       <details>
@@ -111,13 +113,13 @@
         </dl>
       </details>
     {:else}
-      <p>No history recorded for this movie.</p>
+      <p>{tr("No history recorded for this movie.")}</p>
     {/each}
     {#if history.total > history.limit}
       <p role="status">{history.rangeLabel}</p>
-      <button type="button" disabled={history.prevOffset === null} onclick={() => void loadHistory(history!.prevOffset!)}>Previous events</button>
-      <button type="button" disabled={history.nextOffset === null} onclick={() => void loadHistory(history!.nextOffset!)}>Next events</button>
-      {#if history.beyondOffsetCap}<p>Use the History page to filter older events by date.</p>{/if}
+      <button type="button" disabled={history.prevOffset === null} onclick={() => void loadHistory(history!.prevOffset!)}>{tr("Previous events")}</button>
+      <button type="button" disabled={history.nextOffset === null} onclick={() => void loadHistory(history!.nextOffset!)}>{tr("Next events")}</button>
+      {#if history.beyondOffsetCap}<p>{tr("Use the History page to filter older events by date.")}</p>{/if}
     {/if}
   {/if}
 </section>

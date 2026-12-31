@@ -1,6 +1,9 @@
 <script lang="ts">
+  import { useTranslation } from './i18n';
   import { queueFacts } from './api';
   import type { MediaDomain } from './api.generated';
+
+  const tr = useTranslation();
   let { domain, title, columns = false }: { domain: MediaDomain; title: string; columns?: boolean } = $props();
   // Up to eight client scopes can share a page. Only parse releases near the viewport.
   let visible = $state(false);
@@ -20,11 +23,11 @@
 
 {#snippet values(quality:string, languages:string, formats:string)}
   {#if columns}
-    <td {@attach observe}><small>Quality: </small>{quality}</td>
-    <td><small>Languages: </small>{languages}</td>
-    <td><small>Custom formats: </small>{formats}</td>
+    <td {@attach observe}><small>{tr("Quality:")} </small>{quality}</td>
+    <td><small>{tr("Languages:")} </small>{languages}</td>
+    <td><small>{tr("Custom formats:")} </small>{formats}</td>
   {:else}
-    <small {@attach observe}>Quality: {quality} · Languages: {languages} · Custom formats: {formats}</small>
+    <small {@attach observe}>{tr("Quality:")} {quality} {tr("· Languages:")} {languages} {tr("· Custom formats:")} {formats}</small>
   {/if}
 {/snippet}
 

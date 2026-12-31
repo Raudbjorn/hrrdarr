@@ -1,6 +1,9 @@
 <script lang="ts">
+  import { useTranslation } from './i18n';
   import type { IndexerOptions, MediaDomain } from './api.generated';
   import { getIndexerOptions, saveIndexerOptions, type SettingsWriteState } from './api';
+
+  const tr = useTranslation();
 
   let { locked, onwrite }: { locked: boolean; onwrite: (state: SettingsWriteState) => void } = $props();
   let domain = $state<MediaDomain>('tv'), draft = $state<IndexerOptions | null>(null);
@@ -55,41 +58,41 @@
 
 <svelte:window onbeforeunload={event=>{if(dirty || write !== 'idle'){event.preventDefault();event.returnValue='';}}}/>
 <details class="surface" ontoggle={event=>{if(event.currentTarget.open && !draft)void load();}}>
-  <summary>Global indexer options{write === 'uncertain' ? ' · Check pending change' : dirty ? ' · Unsaved changes' : ''}</summary>
-  <section aria-label="Global indexer options">
+  <summary>{tr("Global indexer options")}{write === 'uncertain' ? ' · Check pending change' : dirty ? ' · Unsaved changes' : ''}</summary>
+  <section aria-label={tr("Global indexer options")}>
     <div class="actions">
-      <label>Indexer library
+      <label>{tr("Indexer library")}
         <select value={domain} disabled={busy || write === 'uncertain'} onchange={event=>{
           void load(event.currentTarget.value as MediaDomain);
           event.currentTarget.value = domain;
         }}>
-          <option value="tv">TV</option><option value="movies">Movies</option>
+          <option value="tv">{tr("TV")}</option><option value="movies">{tr("Movies")}</option>
         </select>
       </label>
-      <button disabled={busy} onclick={()=>load()}>Reload indexer options</button>
+      <button disabled={busy} onclick={()=>load()}>{tr("Reload indexer options")}</button>
     </div>
-    {#if loading || write === 'busy'}<p role="status">{loading ? 'Loading' : 'Saving'} indexer options…</p>{/if}
-    {#if error}<p role="alert">{error}</p>{/if}
-    {#if conflict}<p role="alert">These options changed elsewhere. Reload before saving again.</p>{/if}
-    {#if write === 'uncertain'}<p role="alert">Save outcome unknown. Reload indexer options to check the saved values.</p>{/if}
-    {#if notice}<p role="status">{notice}</p>{/if}
+    {#if loading || write === 'busy'}<p role="status">{loading ? tr('Loading') : tr('Saving')} {tr("indexer options…")}</p>{/if}
+    {#if error}<p role="alert">{tr(error)}</p>{/if}
+    {#if conflict}<p role="alert">{tr("These options changed elsewhere. Reload before saving again.")}</p>{/if}
+    {#if write === 'uncertain'}<p role="alert">{tr("Save outcome unknown. Reload indexer options to check the saved values.")}</p>{/if}
+    {#if notice}<p role="status">{tr(notice)}</p>{/if}
     {#if draft}
       <form onsubmit={save} oninput={()=>{dirty=true;notice=error='';}}>
         <fieldset disabled={disabled}>
-          <legend>{domain === 'tv' ? 'TV' : 'Movie'} release limits · Revision {draft.revision}</legend>
+          <legend>{domain === 'tv' ? tr('TV') : tr('Movie')} {tr("release limits · Revision")} {draft.revision}</legend>
           <p>Use 0 for no limit. Minimum age and retention apply only to Usenet. Maximum size applies to Usenet and torrents.</p>
           <div class="limits">
-            <label>Minimum age (minutes)<input type="number" required min="0" max="2147483647" step="1" bind:value={draft.minimum_age_minutes} /></label>
-            <label>Retention (days)<input type="number" required min="0" max="2147483647" step="1" bind:value={draft.retention_days} /></label>
-            <label>Maximum size (MiB)<input type="number" required min="0" max="2147483647" step="1" bind:value={draft.maximum_size_mib} /></label>
+            <label>{tr("Minimum age (minutes)")}<input type="number" required min="0" max="2147483647" step="1" bind:value={draft.minimum_age_minutes} /></label>
+            <label>{tr("Retention (days)")}<input type="number" required min="0" max="2147483647" step="1" bind:value={draft.retention_days} /></label>
+            <label>{tr("Maximum size (MiB)")}<input type="number" required min="0" max="2147483647" step="1" bind:value={draft.maximum_size_mib} /></label>
           </div>
           {#if domain === 'movies'}
-            <label class="check"><input type="checkbox" bind:checked={draft.prefer_indexer_flags} />Prefer releases with indexer flags</label>
-            <label class="check"><input type="checkbox" bind:checked={draft.allow_hardcoded_subs} />Allow hardcoded subtitles</label>
-            <label>Allowed hardcoded subtitle tags<input maxlength="1024" bind:value={draft.whitelisted_hardcoded_subs} aria-describedby="subtitle-tag-help" /></label>
-            <p id="subtitle-tag-help">When hardcoded subtitles are blocked, allow exceptions by entering comma-separated tags such as KORSUB.</p>
+            <label class="check"><input type="checkbox" bind:checked={draft.prefer_indexer_flags} />{tr("Prefer releases with indexer flags")}</label>
+            <label class="check"><input type="checkbox" bind:checked={draft.allow_hardcoded_subs} />{tr("Allow hardcoded subtitles")}</label>
+            <label>{tr("Allowed hardcoded subtitle tags")}<input maxlength="1024" bind:value={draft.whitelisted_hardcoded_subs} aria-describedby="subtitle-tag-help" /></label>
+            <p id="subtitle-tag-help">{tr("When hardcoded subtitles are blocked, allow exceptions by entering comma-separated tags such as KORSUB.")}</p>
           {/if}
-          <button class="primary" disabled={!dirty}>Save indexer options</button>
+          <button class="primary" disabled={!dirty}>{tr("Save indexer options")}</button>
         </fieldset>
       </form>
     {/if}

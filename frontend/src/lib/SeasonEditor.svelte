@@ -3,8 +3,11 @@
 </script>
 
 <script lang="ts">
+  import { useTranslation } from './i18n';
   import {untrack} from 'svelte';
   import type { LibrarySeason, LibrarySeasonInput } from './api.generated';
+
+  const tr = useTranslation();
   let { choices = $bindable(), seasons, disabled, save }: {
     choices: SeasonChoices;
     seasons:LibrarySeason[]; disabled:boolean; save:(changes:LibrarySeasonInput[])=>Promise<void>;
@@ -20,25 +23,25 @@
 
 {#if seasons.length}
   <details bind:open={expanded}>
-    <summary>Edit multiple seasons</summary>
+    <summary>{tr("Edit multiple seasons")}</summary>
     <fieldset disabled={disabled}>
-      <legend>Season monitoring</legend>
-      <p>Changing a season also updates its episodes. Unchanged seasons keep individual episode choices.</p>
+      <legend>{tr("Season monitoring")}</legend>
+      <p>{tr("Changing a season also updates its episodes. Unchanged seasons keep individual episode choices.")}</p>
       {#if Object.values(choices).some(Boolean)}
-        <p>Save or reset these choices before editing individual seasons or title settings.</p>
+        <p>{tr("Save or reset these choices before editing individual seasons or title settings.")}</p>
       {/if}
-      <button onclick={()=>chooseAll('monitor')}>Monitor all seasons</button>
-      <button onclick={()=>chooseAll('unmonitor')}>Unmonitor all seasons</button>
+      <button onclick={()=>chooseAll('monitor')}>{tr("Monitor all seasons")}</button>
+      <button onclick={()=>chooseAll('unmonitor')}>{tr("Unmonitor all seasons")}</button>
       {#each seasons as season (season.number)}
-        <label>{season.number === 0 ? 'Specials' : 'Season ' + season.number}
+        <label>{season.number === 0 ? tr('Specials') : 'Season ' + season.number}
           <select value={choices[season.number] ?? ''} onchange={event=>choices[season.number]=event.currentTarget.value as '' | 'monitor' | 'unmonitor'}>
-            <option value="">Keep {season.monitored ? 'monitored' : 'unmonitored'}</option>
-            <option value="monitor">Monitor</option><option value="unmonitor">Unmonitor</option>
+            <option value="">{tr("Keep")} {season.monitored ? 'monitored' : 'unmonitored'}</option>
+            <option value="monitor">{tr("Monitor")}</option><option value="unmonitor">{tr("Unmonitor")}</option>
           </select>
         </label>
       {/each}
-      <button disabled={!Object.values(choices).some(Boolean)} onclick={()=>choices={}}>Reset changes</button>
-      <button class="primary" disabled={!changes.length} onclick={()=>save(changes)}>Save season changes ({changes.length})</button>
+      <button disabled={!Object.values(choices).some(Boolean)} onclick={()=>choices={}}>{tr("Reset changes")}</button>
+      <button class="primary" disabled={!changes.length} onclick={()=>save(changes)}>{tr("Save season changes (")}{changes.length})</button>
     </fieldset>
   </details>
 {/if}

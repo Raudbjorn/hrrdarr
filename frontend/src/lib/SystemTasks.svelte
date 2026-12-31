@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { useTranslation } from './i18n';
   import { formatSeconds } from './instant';
   import { onMount, tick } from 'svelte';
   import {
@@ -8,6 +9,8 @@
   import { describeTaskFailure } from './import-list-draft';
   import { hashFor } from './routes';
   import type { ApiPage, SystemTask, SystemTaskRun } from './api.generated';
+
+  const tr = useTranslation();
 
   const storageKey = 'hrrdarr.system-task';
   const pollMs = 2000, reconnectMs = 4000, pollLimitMs = 5 * 60_000;
@@ -144,86 +147,86 @@
 
 {#snippet outcome(key: string, text: string | null)}
   {@const failure = describeTaskFailure(key, text)}
-  {#if failure}{failure} <a href={hashFor('import-lists')}>Open import lists</a>{:else}{text ?? 'No result recorded'}{/if}
+  {#if failure}{failure} <a href={hashFor('import-lists')}>{tr("Open import lists")}</a>{:else}{text ?? tr('No result recorded')}{/if}
 {/snippet}
 
 {#snippet result(key: string, run: SystemTaskRun)}
   <p role="status"><strong>{run.status}</strong> {@render outcome(key, run.detail)}</p>
   <dl>
-    <dt>Command</dt><dd><code>{run.id}</code></dd>
-    <dt>Priority</dt><dd>{run.priority}</dd>
-    {#if run.progress != null}<dt>Progress</dt><dd><progress aria-label="Command progress" value={run.progress} max="100"></progress> {run.progress}%</dd>{/if}
-    <dt>Started</dt><dd>{stamp(run.started_at)}</dd>
-    <dt>Completed</dt><dd>{run.completed_at === null ? 'Pending' : stamp(run.completed_at)}</dd>
+    <dt>{tr("Command")}</dt><dd><code>{run.id}</code></dd>
+    <dt>{tr("Priority")}</dt><dd>{run.priority}</dd>
+    {#if run.progress != null}<dt>{tr("Progress")}</dt><dd><progress aria-label={tr("Command progress")} value={run.progress} max="100"></progress> {run.progress}%</dd>{/if}
+    <dt>{tr("Started")}</dt><dd>{stamp(run.started_at)}</dd>
+    <dt>{tr("Completed")}</dt><dd>{run.completed_at === null ? tr('Pending') : stamp(run.completed_at)}</dd>
   </dl>
 {/snippet}
 
-<h1>System tasks</h1>
+<h1>{tr("System tasks")}</h1>
 <div class="actions">
-  <button disabled={busy} onclick={() => refresh()}>Refresh tasks</button>
-  {#if !canManageProcess()}<span>Running and cancelling tasks requires administrator sign-in.</span>{/if}
+  <button disabled={busy} onclick={() => refresh()}>{tr("Refresh tasks")}</button>
+  {#if !canManageProcess()}<span>{tr("Running and cancelling tasks requires administrator sign-in.")}</span>{/if}
 </div>
-{#if busy && !page}<p role="status">Loading schedules…</p>{/if}
-{#if error}<p class="error" role="alert">{error}</p>{/if}
-{#if notice}<p class="error" role="alert">{notice}</p>{/if}
-{#if storageWarning}<p role="alert">Tab storage unavailable. Save the command ID before leaving this page.</p>{/if}
+{#if busy && !page}<p role="status">{tr("Loading schedules…")}</p>{/if}
+{#if error}<p class="error" role="alert">{tr(error)}</p>{/if}
+{#if notice}<p class="error" role="alert">{tr(notice)}</p>{/if}
+{#if storageWarning}<p role="alert">{tr("Tab storage unavailable. Save the command ID before leaving this page.")}</p>{/if}
 
 {#if tracked}
-  <section aria-label="Tracked command">
-    <h2>Tracked command · {tracked}</h2>
+  <section aria-label={tr("Tracked command")}>
+    <h2>{tr("Tracked command ·")} {tracked}</h2>
     {#if !commandId}
-      {#if busy}<p role="status">Waiting for acknowledgement…</p>
-      {:else}<p role="alert">No command ID received. Check task details before retrying. The latest run may be unrelated.</p>{/if}
+      {#if busy}<p role="status">{tr("Waiting for acknowledgement…")}</p>
+      {:else}<p role="alert">{tr("No command ID received. Check task details before retrying. The latest run may be unrelated.")}</p>{/if}
     {:else if command}
       {@render result(tracked, command)}
     {:else}
-      <p>Checking command <code>{commandId}</code>…</p>
+      <p>{tr("Checking command")} <code>{commandId}</code>…</p>
     {/if}
     {#if commandError}<p role="alert">{commandError}</p>{/if}
-    <button disabled={busy} onclick={() => { window.clearTimeout(timer); track(''); }}>Stop tracking</button>
+    <button disabled={busy} onclick={() => { window.clearTimeout(timer); track(''); }}>{tr("Stop tracking")}</button>
   </section>
 {/if}
 
 {#if selected}
-  <section aria-label="Task details">
+  <section aria-label={tr("Task details")}>
     <h2 bind:this={heading} tabindex="-1">{task?.name ?? selected}</h2>
     {#if task}
       {@const row = task}
       {@const active = row.command?.id === commandId ? command : row.command}
       <dl>
-        <dt>Task key</dt><dd><code>{row.key}</code></dd>
-        <dt>Scope</dt><dd>{scope(row)}</dd>
-        <dt>Interval</dt><dd>{interval(row.interval_seconds)}</dd>
-        <dt>Last run</dt><dd>{stamp(row.last_run_at)}</dd>
-        <dt>Next run</dt><dd>{stamp(row.next_run_at)}</dd>
-        <dt>Last result</dt><dd>{@render outcome(row.key, row.result)}</dd>
+        <dt>{tr("Task key")}</dt><dd><code>{row.key}</code></dd>
+        <dt>{tr("Scope")}</dt><dd>{scope(row)}</dd>
+        <dt>{tr("Interval")}</dt><dd>{interval(row.interval_seconds)}</dd>
+        <dt>{tr("Last run")}</dt><dd>{stamp(row.last_run_at)}</dd>
+        <dt>{tr("Next run")}</dt><dd>{stamp(row.next_run_at)}</dd>
+        <dt>{tr("Last result")}</dt><dd>{@render outcome(row.key, row.result)}</dd>
       </dl>
       {#if row.command && row.command.id !== commandId}
-        <h3>Latest command</h3>
+        <h3>{tr("Latest command")}</h3>
         {@render result(row.key, row.command)}
       {/if}
       <div class="actions">
         {#if canManageProcess() && row.can_run}
-          <button class="primary" disabled={busy} onclick={() => submit(row)}>Run now</button>
-        {:else if !row.can_run}<span>Run now unavailable</span>{/if}
+          <button class="primary" disabled={busy} onclick={() => submit(row)}>{tr("Run now")}</button>
+        {:else if !row.can_run}<span>{tr("Run now unavailable")}</span>{/if}
         {#if row.command && row.command.id !== commandId}
-          <button disabled={busy} onclick={() => { track(row.key, row.command!); void refresh(); }}>Track command</button>
+          <button disabled={busy} onclick={() => { track(row.key, row.command!); void refresh(); }}>{tr("Track command")}</button>
         {/if}
         {#if canManageProcess() && active?.cancellable && active.completed_at === null}
-          <button disabled={busy || (active.id === commandId && !!commandError)} onclick={() => submit(row, active)}>Cancel run</button>
+          <button disabled={busy || (active.id === commandId && !!commandError)} onclick={() => submit(row, active)}>{tr("Cancel run")}</button>
         {/if}
       </div>
-    {:else if busy}<p role="status">Loading task details…</p>{/if}
+    {:else if busy}<p role="status">{tr("Loading task details…")}</p>{/if}
   </section>
 {/if}
 
 {#if page}
-  <h2>Schedules ({page.total})</h2>
+  <h2>{tr("Schedules (")}{page.total})</h2>
   {#if page.items.length}
-    <p class="muted">Select a task for details and available actions.</p>
+    <p class="muted">{tr("Select a task for details and available actions.")}</p>
     <div class="schedules">
-      <table aria-label="Scheduled tasks">
-        <thead><tr><th>Task</th><th>Interval</th><th>Last run</th><th>Next run</th><th>Result</th></tr></thead>
+      <table aria-label={tr("Scheduled tasks")}>
+        <thead><tr><th>{tr("Task")}</th><th>{tr("Interval")}</th><th>{tr("Last run")}</th><th>{tr("Next run")}</th><th>{tr("Result")}</th></tr></thead>
         <tbody>
           {#each page.items as row}
             <tr>
@@ -240,11 +243,11 @@
         </tbody>
       </table>
     </div>
-  {:else}<p>No scheduled tasks on this page.</p>{/if}
+  {:else}<p>{tr("No scheduled tasks on this page.")}</p>{/if}
   {#if page.offset || page.total > page.limit}
     <div class="actions">
-      <button disabled={busy || !page.offset} onclick={() => refresh(false, Math.max(0, page!.offset - page!.limit))}>Previous tasks</button>
-      <button disabled={busy || page.offset + page.limit >= page.total} onclick={() => refresh(false, page!.offset + page!.limit)}>Next tasks</button>
+      <button disabled={busy || !page.offset} onclick={() => refresh(false, Math.max(0, page!.offset - page!.limit))}>{tr("Previous tasks")}</button>
+      <button disabled={busy || page.offset + page.limit >= page.total} onclick={() => refresh(false, page!.offset + page!.limit)}>{tr("Next tasks")}</button>
     </div>
   {/if}
 {/if}

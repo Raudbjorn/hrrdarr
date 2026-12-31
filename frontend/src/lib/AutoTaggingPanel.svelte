@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { useTranslation } from './i18n';
   import { confirmUnload, confirmation } from './confirmation';
   import { onMount, untrack } from 'svelte';
   import type { AutoTag, AutoTagPreview, AutoTagSchemaEntry, MediaDomain, Tag } from './api.generated';
@@ -6,6 +7,8 @@
   import { unknownTagWrite } from './tag-draft';
   import { emptyRule, newSpec, initFields, draftFromRule, toInput, parseIntList, summarizeSpecification, valueLabel, MAX_RULE_TAGS, MAX_SPECIFICATIONS, type RuleDraft, type SpecDraft } from './autotag-draft';
   import { loadChoices, offeredChoices, pickerFor, type Choice } from './autotag-choices';
+
+  const tr = useTranslation();
 
   // A rule another workspace asked to open; taken once, so a later visit starts normally.
   let { target = null, ontaken }: { target?: { domain: MediaDomain; id: number } | null; ontaken?: () => void } = $props();
@@ -224,56 +227,56 @@
 </script>
 <svelte:window onbeforeunload={event => confirmUnload(event, dirty || busy || uncertain)} />
 
-<section aria-label="Auto tagging settings">
-  <h1>Auto tagging</h1>
-  <nav aria-label="Auto tagging media type">
-    <button disabled={busy || uncertain} aria-pressed={domain === 'tv'} onclick={() => switchDomain('tv')}>TV</button>
-    <button disabled={busy || uncertain} aria-pressed={domain === 'movies'} onclick={() => switchDomain('movies')}>Movies</button>
+<section aria-label={tr("Auto tagging settings")}>
+  <h1>{tr("Auto tagging")}</h1>
+  <nav aria-label={tr("Auto tagging media type")}>
+    <button disabled={busy || uncertain} aria-pressed={domain === 'tv'} onclick={() => switchDomain('tv')}>{tr("TV")}</button>
+    <button disabled={busy || uncertain} aria-pressed={domain === 'movies'} onclick={() => switchDomain('movies')}>{tr("Movies")}</button>
   </nav>
-  <p>Rules add their tags to library items that match. A rule matches when every required specification matches and, if there are optional ones, at least one of them matches. Unknown facts never match, even when negated.</p>
-  {#if error}<p role="alert">{error}</p>{/if}
-  {#if notice}<p role="status">{notice}</p>{/if}
-  {#if uncertain}<p role="alert">Write outcome unknown. Reload rules and review them before any further write.</p>{/if}
-  {#if loading}<p role="status">Loading auto tagging rules…</p>{/if}
+  <p>{tr("Rules add their tags to library items that match. A rule matches when every required specification matches and, if there are optional ones, at least one of them matches. Unknown facts never match, even when negated.")}</p>
+  {#if error}<p role="alert">{tr(error)}</p>{/if}
+  {#if notice}<p role="status">{tr(notice)}</p>{/if}
+  {#if uncertain}<p role="alert">{tr("Write outcome unknown. Reload rules and review them before any further write.")}</p>{/if}
+  {#if loading}<p role="status">{tr("Loading auto tagging rules…")}</p>{/if}
   {#if applying && preview}
-    <p role="status">Reapplying to {scopeName}. Examined {examined} of {preview.total} previewed, changed {changed}.</p>
-    <button disabled={stopping} onclick={()=>stopping=true}>{stopping ? 'Stopping after this batch…' : 'Stop after this batch'}</button>
-  {:else if busy}<p role="status">Saving auto tagging change…</p>{/if}
-  <p><button disabled={busy || loading} onclick={()=>{if(!dirty||window.confirm("Discard this draft and reload saved rules?")){cancel();void load();}}}>Reload rules</button>
-    <button disabled={blocked || !loaded || !!draft || tags.length === 0} onclick={startCreate}>New rule</button>
-    <button disabled={blocked || !loaded || !!draft || !!deleting || !tags.length} onclick={review}>Preview reapply</button></p>
+    <p role="status">{tr("Reapplying to")} {scopeName}{tr(". Examined")} {examined} of {preview.total} {tr("previewed, changed")} {changed}.</p>
+    <button disabled={stopping} onclick={()=>stopping=true}>{stopping ? tr('Stopping after this batch…') : tr('Stop after this batch')}</button>
+  {:else if busy}<p role="status">{tr("Saving auto tagging change…")}</p>{/if}
+  <p><button disabled={busy || loading} onclick={()=>{if(!dirty||window.confirm("Discard this draft and reload saved rules?")){cancel();void load();}}}>{tr("Reload rules")}</button>
+    <button disabled={blocked || !loaded || !!draft || tags.length === 0} onclick={startCreate}>{tr("New rule")}</button>
+    <button disabled={blocked || !loaded || !!draft || !!deleting || !tags.length} onclick={review}>{tr("Preview reapply")}</button></p>
   {#if loaded && !tags.length}
-    <p role="status">Rules need a tag. Open <a href="#/settings/tags">Tags</a>, select
-      {domain === 'tv' ? 'TV' : 'Movies'} and create a tag. Then return to Auto tagging for {scopeName}.</p>
+    <p role="status">{tr("Rules need a tag. Open")} <a href="#/settings/tags">{tr("Tags")}</a>{tr(", select")}
+      {domain === 'tv' ? tr('TV') : tr('Movies')} {tr("and create a tag. Then return to Auto tagging for")} {scopeName}.</p>
   {:else if loaded && !rules.length && !draft && !notice}
-    <p>Choose New rule to start tagging {scopeName}. Preview reapply checks for the latest saved rules.</p>
+    <p>{tr("Choose New rule to start tagging")} {scopeName}{tr(". Preview reapply checks for the latest saved rules.")}</p>
   {/if}
 
   {#if draft}
-    <form aria-label={editingId === null ? 'Create rule' : 'Edit rule'} onsubmit={event => { event.preventDefault(); void save(); }}>
+    <form aria-label={editingId === null ? tr('Create rule') : tr('Edit rule')} onsubmit={event => { event.preventDefault(); void save(); }}>
       <fieldset disabled={blocked}>
-        <legend>{editingId === null ? 'Create rule' : `Edit rule ${editingId}`}</legend>
-        <label>Rule name<input bind:value={draft.name} required maxlength="256" /></label>
-        <label><input type="checkbox" bind:checked={draft.remove} /> Remove tags automatically when the rule stops matching</label>
+        <legend>{editingId === null ? tr('Create rule') : `Edit rule ${editingId}`}</legend>
+        <label>{tr("Rule name")}<input bind:value={draft.name} required maxlength="256" /></label>
+        <label><input type="checkbox" bind:checked={draft.remove} /> {tr("Remove tags automatically when the rule stops matching")}</label>
         <fieldset>
-          <legend>Tags (1 to {MAX_RULE_TAGS})</legend>
+          <legend>{tr("Tags (1 to")} {MAX_RULE_TAGS})</legend>
           {#each tags as tag (tag.id)}
             <label><input type="checkbox" checked={draft.tagIds.includes(tag.id)} onchange={event => toggleTag(tag.id, event.currentTarget.checked)} /> {tag.label}</label>
           {/each}
         </fieldset>
         {#each draft.specs as spec, index (spec.key)}
           {@const entry = entryFor(spec.implementation)}
-          <fieldset aria-label={`Specification ${index + 1}`}>
-            <legend>Specification {index + 1}</legend>
-            <label>Specification name<input bind:value={spec.name} required maxlength="256" /></label>
-            <label>Implementation
+          <fieldset aria-label={tr('Specification {0}', { 0: index + 1 })}>
+            <legend>{tr("Specification")} {index + 1}</legend>
+            <label>{tr("Specification name")}<input bind:value={spec.name} required maxlength="256" /></label>
+            <label>{tr("Implementation")}
               <select value={spec.implementation} onchange={event => changeImplementation(spec, event.currentTarget.value)}>
                 {#each schema as option (option.implementation)}<option value={option.implementation}>{option.label}</option>{/each}
-                {#if !entry}<option value={spec.implementation}>{spec.implementation} (unavailable)</option>{/if}
+                {#if !entry}<option value={spec.implementation}>{spec.implementation} {tr("(unavailable)")}</option>{/if}
               </select>
             </label>
-            <label><input type="checkbox" bind:checked={spec.required} /> Required</label>
-            <label><input type="checkbox" bind:checked={spec.negate} /> Negate</label>
+            <label><input type="checkbox" bind:checked={spec.required} /> {tr("Required")}</label>
+            <label><input type="checkbox" bind:checked={spec.negate} /> {tr("Negate")}</label>
             {#each entry?.fields ?? [] as field (field.name)}
               {#if field.kind === 'boolean'}
                 <label><input type="checkbox" bind:checked={spec.flag[field.name]} /> {field.label}</label>
@@ -289,8 +292,8 @@
                 {@const failure = choiceErrors[choiceKey(domain, spec.implementation)]}
                 {#if failure}
                   <div role="alert"><p>{failure}{known ? ' Showing the list loaded earlier.' : ''}</p>
-                    <button type="button" onclick={() => void readChoices(domain, spec.implementation)}>Retry {picker.label.toLowerCase()}</button></div>
-                {:else if !known}<p role="status">Loading {picker.label.toLowerCase()}…</p>
+                    <button type="button" onclick={() => void readChoices(domain, spec.implementation)}>{tr("Retry")} {picker.label.toLowerCase()}</button></div>
+                {:else if !known}<p role="status">{tr("Loading")} {picker.label.toLowerCase()}…</p>
                 {:else if !known.length}<p>{picker.empty}</p>{/if}
                 {#if field.kind === 'integer_list'}
                   {@const picked = idsOf(spec.text[field.name])}
@@ -305,67 +308,66 @@
                 {:else}
                   <label>{picker.label}
                     <select aria-label={picker.label} bind:value={spec.text[field.name]}>
-                      <option value="">Choose…</option>
+                      <option value="">{tr("Choose…")}</option>
                       {#each offeredChoices(spec.implementation, known, [spec.saved[field.name] ?? '', spec.text[field.name] ?? '']) as choice (choice.value)}<option value={choice.value}>{choice.label}</option>{/each}
                     </select>
                   </label>
                 {/if}
               {:else if field.kind === 'text_list' || field.kind === 'integer_list'}
-                <label>{field.label} (comma or newline separated)<textarea rows="2" bind:value={spec.text[field.name]}></textarea></label>
+                <label>{field.label} {tr("(comma or newline separated)")}<textarea rows="2" bind:value={spec.text[field.name]}></textarea></label>
               {:else if field.kind === 'integer'}
                 <label>{field.label}<input inputmode="numeric" bind:value={spec.text[field.name]} /></label>
               {:else}
                 <label>{field.label}<input bind:value={spec.text[field.name]} /></label>
               {/if}
             {/each}
-            <button type="button" disabled={draft.specs.length <= 1} onclick={() => removeSpec(spec.key)}>Remove specification {index + 1}</button>
+            <button type="button" disabled={draft.specs.length <= 1} onclick={() => removeSpec(spec.key)}>{tr("Remove specification")} {index + 1}</button>
           </fieldset>
         {/each}
-        <button type="button" disabled={draft.specs.length >= MAX_SPECIFICATIONS} onclick={addSpec}>Add specification</button>
-        <button type="submit">{editingId === null ? 'Create rule' : 'Save rule'}</button>
-        <button type="button" disabled={busy} onclick={cancel}>Cancel</button>
+        <button type="button" disabled={draft.specs.length >= MAX_SPECIFICATIONS} onclick={addSpec}>{tr("Add specification")}</button>
+        <button type="submit">{editingId === null ? tr('Create rule') : tr('Save rule')}</button>
+        <button type="button" disabled={busy} onclick={cancel}>{tr("Cancel")}</button>
       </fieldset>
     </form>
   {/if}
 
   {#if loaded}
-    <ul aria-label="Auto tagging rules">
+    <ul aria-label={tr("Auto tagging rules")}>
       {#each rules as rule (rule.id)}
         <li>
           <strong>{rule.name}</strong>
-          · tags: {#each rule.tag_ids as id, i (id)}{i ? ', ' : ''}{tagLabel(id)}{/each}
-          {#if rule.remove_tags_automatically}· removes tags automatically{/if}
+          {tr("· tags:")} {#each rule.tag_ids as id, i (id)}{i ? ', ' : ''}{tagLabel(id)}{/each}
+          {#if rule.remove_tags_automatically}{tr("· removes tags automatically")}{/if}
           <ul>{#each rule.specifications as spec (spec.id)}<li>{summarizeSpecification(spec, choicesFor(spec.condition.implementation))}</li>{/each}</ul>
-          <button disabled={blocked || !!draft} onclick={() => startEdit(rule)}>Edit {rule.name}</button>
-          <button disabled={blocked || !!draft} onclick={() => startEdit(rule, true)}>Clone {rule.name}</button>
-          <button disabled={blocked} onclick={() => { deleting = rule; }}>Delete {rule.name}</button>
+          <button disabled={blocked || !!draft} onclick={() => startEdit(rule)}>{tr("Edit")} {rule.name}</button>
+          <button disabled={blocked || !!draft} onclick={() => startEdit(rule, true)}>{tr("Clone")} {rule.name}</button>
+          <button disabled={blocked} onclick={() => { deleting = rule; }}>{tr("Delete")} {rule.name}</button>
         </li>
       {:else}
-        <li>No auto tagging rules in this media type.</li>
+        <li>{tr("No auto tagging rules in this media type.")}</li>
       {/each}
     </ul>
   {/if}
   {#if preview && !applying}
     <fieldset>
-      <legend>Review rules for {scopeName}</legend>
+      <legend>{tr("Review rules for")} {scopeName}</legend>
       {#if preview.total === 0}
-        <p>There are no {scopeName} to update.
-          <a href={domain === 'tv' ? '#/add/tv' : '#/add/movies'}>{domain === 'tv' ? 'Add a series' : 'Add a movie'}</a>
-          before previewing again.</p>
+        <p>{tr("There are no")} {scopeName} {tr("to update.")}
+          <a href={domain === 'tv' ? '#/add/tv' : '#/add/movies'}>{domain === 'tv' ? tr('Add a series') : tr('Add a movie')}</a>
+          {tr("before previewing again.")}</p>
       {:else}
-        <p>{preview.total} {titles(preview.total)} in this preview. Matching rules above can add tags.
-          Rules with automatic removal can remove their tags from titles that no longer match.</p>
-        <p>Completed batches stay saved. Leaving this view stops new batches.</p>
-        <button disabled={!preview.total || !preview.rules.length} onclick={reapply}>Reapply to {preview.total} {titles(preview.total)}</button>
+        <p>{preview.total} {titles(preview.total)} {tr("in this preview. Matching rules above can add tags.\n          Rules with automatic removal can remove their tags from titles that no longer match.")}</p>
+        <p>{tr("Completed batches stay saved. Leaving this view stops new batches.")}</p>
+        <button disabled={!preview.total || !preview.rules.length} onclick={reapply}>{tr("Reapply to")} {preview.total} {titles(preview.total)}</button>
       {/if}
-      <button onclick={()=>preview=null}>Cancel reapply</button>
+      <button onclick={()=>preview=null}>{tr("Cancel reapply")}</button>
     </fieldset>
   {/if}
   {#if deleting}
-    <div role="group" aria-label="Confirm rule deletion" {@attach confirmation(() => { if (!busy) deleting = null; })}>
-      <p>Delete rule “{deleting.name}”? Tags it already applied stay on library items.</p>
-      <button disabled={blocked} onclick={remove}>Confirm delete rule</button>
-      <button disabled={busy} onclick={() => { deleting = null; }}>Cancel rule deletion</button>
+    <div role="group" aria-label={tr("Confirm rule deletion")} {@attach confirmation(() => { if (!busy) deleting = null; })}>
+      <p>{tr("Delete rule “")}{deleting.name}{tr("”? Tags it already applied stay on library items.")}</p>
+      <button disabled={blocked} onclick={remove}>{tr("Confirm delete rule")}</button>
+      <button disabled={busy} onclick={() => { deleting = null; }}>{tr("Cancel rule deletion")}</button>
     </div>
   {/if}
 </section>

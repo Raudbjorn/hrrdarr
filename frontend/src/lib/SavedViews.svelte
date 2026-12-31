@@ -1,6 +1,9 @@
 <script lang="ts" generics="T">
+  import { useTranslation } from './i18n';
   import {untrack} from 'svelte';
   import {MAX_VIEW_NAMES, readViews, viewName, type NamedView} from './saved-views';
+
+  const tr = useTranslation();
   let {label, scope, disabled, current, decode, apply, reset, legacyKey}: {
     label:string; scope:string; disabled:boolean;
     current:()=>T; decode:(value:unknown)=>T|null; apply:(options:T)=>void;
@@ -97,29 +100,29 @@
 </script>
 
 <details>
-  <summary>Saved {label} filters</summary>
-  <p>Saved in this browser for this list and media choice. Applying starts on page one.</p>
+  <summary>{tr("Saved")} {label} {tr("filters")}</summary>
+  <p>{tr("Saved in this browser for this list and media choice. Applying starts on page one.")}</p>
   <fieldset disabled={disabled}>
-    <legend class="sr-only">{label} filters</legend>
+    <legend class="sr-only">{label} {tr("filters")}</legend>
     {#if !damaged}
       {#if views.length}
-        <label>Saved {label} filter
+        <label>{tr("Saved")} {label} filter
           <select value={selected} onchange={event=>{name=selected=event.currentTarget.value;error=notice='';}}>
             {#each views as view (view.name)}<option value={view.name}>{view.name}</option>{/each}
           </select>
         </label>
       {/if}
-      <label>{label} filter name<input maxlength="64" bind:value={name}/></label>
-      <button type="button" onclick={()=>save(false)}>Save filters</button>
-      {#if chosen}<button type="button" onclick={()=>save(true)}>Update saved filter</button>{/if}
-      <button type="button" onclick={restore}>Apply saved filters</button>
+      <label>{label} {tr("filter name")}<input maxlength="64" bind:value={name}/></label>
+      <button type="button" onclick={()=>save(false)}>{tr("Save filters")}</button>
+      {#if chosen}<button type="button" onclick={()=>save(true)}>{tr("Update saved filter")}</button>{/if}
+      <button type="button" onclick={restore}>{tr("Apply saved filters")}</button>
     {/if}
-    {#if chosen||damaged}<button type="button" onclick={forget}>Remove saved filters</button>{/if}
-    <button type="button" onclick={()=>{notice=error='';reset();}}>Reset filters</button>
-    <button type="button" onclick={reload}>Reload saved filters</button>
+    {#if chosen||damaged}<button type="button" onclick={forget}>{tr("Remove saved filters")}</button>{/if}
+    <button type="button" onclick={()=>{notice=error='';reset();}}>{tr("Reset filters")}</button>
+    <button type="button" onclick={reload}>{tr("Reload saved filters")}</button>
   </fieldset>
-  {#if notice}<p role="status">{notice}</p>{/if}
-  {#if error}<p role="alert">{error}</p>{/if}
+  {#if notice}<p role="status">{tr(notice)}</p>{/if}
+  {#if error}<p role="alert">{tr(error)}</p>{/if}
 </details>
 
 <style>

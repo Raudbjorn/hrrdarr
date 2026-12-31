@@ -1,9 +1,12 @@
 <script lang="ts">
+  import { useTranslation } from './i18n';
   import {startTmdbGrant,createTmdbList,loadTmdbLists,type TmdbListChoice,appAddress} from './api';
   import {onMount} from 'svelte';
   import {loadPeerChoices,type PeerChoices} from './api';
   import ListCleanup from './ListCleanup.svelte';
   import ImportListsBulk from './ImportListsBulk.svelte';
+
+  const tr = useTranslation();
   let cleanupFor=$state<string|null>(null);
   import type {ImportList,ImportListImplementation,ImportListRun,ImportListItem,ImportListExclusion,MediaDomain,QualityProfileSummary,RootFolder,ImportListAuthorization} from './api.generated';
   import {listImportLists,getImportListSchema,createImportList,updateImportList,deleteImportList,testImportListDraft,testSavedImportList,syncImportList,syncAllImportLists,resumeImportListRun,listImportListRuns,listImportListItems,listImportListExclusions,addImportListExclusion,deleteImportListExclusion,bulkDeleteImportListExclusions,listQualityProfiles,listRootFolders,IMPORT_LIST_ITEM_STATES,IMPORT_LIST_MAX_BULK_DELETE,getImportListAuthorization,startImportListAuthorization,pollImportListAuthorization,cancelImportListAuthorization,disconnectImportListAuthorization,completeImportListAuthorization,type SettingsWriteState,type Result} from './api';
@@ -570,24 +573,24 @@
     return()=>{alive=false;document.removeEventListener('visibilitychange',onVisibility);};
   });
 </script>
-<section aria-label="Import lists" aria-busy={loading||inFlight}>
-  <h2>Import lists</h2>
-  <p>Import lists add series and movies from external sources on a schedule. Credentials are write-only: they are stored encrypted and never shown again. A list with automatic add turned off records what it finds without adding anything.</p>
-  {#if loading}<p role="status">Loading import lists…</p>{/if}
-  {#if error}<p role="alert">{error}</p>{/if}
+<section aria-label={tr("Import lists")} aria-busy={loading||inFlight}>
+  <h2>{tr("Import lists")}</h2>
+  <p>{tr("Import lists add series and movies from external sources on a schedule. Credentials are write-only: they are stored encrypted and never shown again. A list with automatic add turned off records what it finds without adding anything.")}</p>
+  {#if loading}<p role="status">{tr("Loading import lists…")}</p>{/if}
+  {#if error}<p role="alert">{tr(error)}</p>{/if}
   {#if lookupError}<p role="alert">{lookupError}</p>{/if}
-  {#if notice}<p role="status" aria-label="Notice">{notice}</p>{/if}
-  {#if staleEdit}<p role="alert">This draft is out of date. Copy any edits you want to keep, then choose Cancel to return to the saved import lists.</p>{/if}
+  {#if notice}<p role="status" aria-label={tr("Notice")}>{tr(notice)}</p>{/if}
+  {#if staleEdit}<p role="alert">{tr("This draft is out of date. Copy any edits you want to keep, then choose Cancel to return to the saved import lists.")}</p>{/if}
   {#if pending}
     <div role="alert">
-      <p>{write==='conflict'?'The import list changed elsewhere. Reload to get the current revision.':'Write outcome unknown. Reload before another write.'}{draft?' Your draft is kept.':''}</p>
-      <button type="button" disabled={loading||inFlight} onclick={()=>void load(pending)}>Reload import lists</button>
+      <p>{write==='conflict'?tr('The import list changed elsewhere. Reload to get the current revision.'):tr('Write outcome unknown. Reload before another write.')}{draft?' Your draft is kept.':''}</p>
+      <button type="button" disabled={loading||inFlight} onclick={()=>void load(pending)}>{tr("Reload import lists")}</button>
     </div>
   {/if}
   {#if !draft}
     <div class="toolbar">
-      <button type="button" disabled={writeLocked||lists.length===0} onclick={syncAll}>Sync all</button>
-      <button type="button" disabled={writeLocked||selectedLists.length===0||bulkOpen} onclick={()=>{bulkOpen=true;}}>Edit selected ({selectedLists.length})</button>
+      <button type="button" disabled={writeLocked||lists.length===0} onclick={syncAll}>{tr("Sync all")}</button>
+      <button type="button" disabled={writeLocked||selectedLists.length===0||bulkOpen} onclick={()=>{bulkOpen=true;}}>{tr("Edit selected (")}{selectedLists.length})</button>
     </div>
     {#if bulkOpen&&selectedLists.length}
       <ImportListsBulk lists={selectedLists}
@@ -601,31 +604,31 @@
         onbusy={b=>{bulkBusy=b;}}
         onuncertain={(target,message)=>{pending=target;write='uncertain';bulkOpen=false;error=message;}} />
     {/if}
-    <ul class="list-items" aria-label="Configured import lists">
+    <ul class="list-items" aria-label={tr("Configured import lists")}>
       {#each lists as l (l.id)}
         {@const run=runs[l.id]}
         <li>
           <div class="head">
-            <input type="checkbox" aria-label={`Select ${l.name}`} disabled={writeLocked} checked={selected.includes(l.id)} onchange={e=>toggleSelected(l.id,e.currentTarget.checked)}/>
+            <input type="checkbox" aria-label={tr('Select {0}', { 0: l.name })} disabled={writeLocked} checked={selected.includes(l.id)} onchange={e=>toggleSelected(l.id,e.currentTarget.checked)}/>
             <strong>{l.name}</strong>
             <span class="badge">{implLabel(l.implementation)}</span>
-            <span class="badge" aria-label={`Media type ${DOMAIN_LABELS[l.media_type]}`}>{DOMAIN_LABELS[l.media_type]}</span>
-            <span class="badge">{l.enabled?'Enabled':'Disabled'}</span>
-            <span class="badge">{l.enable_automatic_add?'Automatic add':'Record only'}</span>
+            <span class="badge" aria-label={tr('Media type {0}', { 0: DOMAIN_LABELS[l.media_type] })}>{DOMAIN_LABELS[l.media_type]}</span>
+            <span class="badge">{l.enabled?tr('Enabled'):tr('Disabled')}</span>
+            <span class="badge">{l.enable_automatic_add?tr('Automatic add'):tr('Record only')}</span>
           </div>
-          <p class="meta">Every {l.interval_minutes} min{l.tag_ids.length?`, ${l.tag_ids.length} tag${l.tag_ids.length===1?'':'s'}`:''}. {listStatus(l)}.</p>
-          {#if run}<p role="status" aria-label={`Sync status ${l.name}`}>{describeRun(run,true,!l.enable_automatic_add)}</p>{/if}
+          <p class="meta">Every {l.interval_minutes} {tr("min")}{l.tag_ids.length?`, ${l.tag_ids.length} tag${l.tag_ids.length===1?'':'s'}`:''}. {listStatus(l)}.</p>
+          {#if run}<p role="status" aria-label={tr('Sync status {0}', { 0: l.name })}>{describeRun(run,true,!l.enable_automatic_add)}</p>{/if}
           {#if runErrors[l.id]}<p role="alert">{runErrors[l.id]}</p>{/if}
           <div class="actions">
-            <button type="button" disabled={writeLocked||isRunActive(run)} onclick={()=>syncNow(l)} aria-label={`Sync now ${l.name}`}>Sync now</button>
-            {#if run&&isRunResumable(run)}<button type="button" disabled={writeLocked} onclick={()=>resumeRun(l,run)} aria-label={`Resume interrupted sync ${l.name}`}>Resume</button>{/if}
-            <button type="button" disabled={writeLocked||!lookupsReady} onclick={()=>startEdit(l)} aria-label={`Edit ${l.name}`}>Edit</button>
-            <button type="button" disabled={writeLocked} onclick={()=>testSaved(l)} aria-label={`Test ${l.name}`}>Test</button>
-            <button type="button" aria-expanded={historyFor===l.id} onclick={()=>toggleHistory(l)} aria-label={`Recent syncs ${l.name}`}>Recent syncs</button>
-            <button type="button" aria-expanded={itemsFor?.id===l.id} onclick={()=>openItems(l)} aria-label={`Items ${l.name}`}>Items</button>
-            <button type="button" aria-label={`Cleanup ${l.name}`} aria-expanded={cleanupFor===l.id} onclick={()=>cleanupFor=cleanupFor===l.id?null:l.id}>Cleanup</button>
-            {#if authSupported(l)}<button type="button" aria-expanded={authFor===l.id} onclick={()=>toggleAuth(l)} aria-label={`Authorization ${l.name}`}>Authorization</button>{/if}
-            <button type="button" disabled={writeLocked} onclick={()=>remove(l)} aria-label={`Delete ${l.name}`}>Delete</button>
+            <button type="button" disabled={writeLocked||isRunActive(run)} onclick={()=>syncNow(l)} aria-label={tr('Sync now {0}', { 0: l.name })}>{tr("Sync now")}</button>
+            {#if run&&isRunResumable(run)}<button type="button" disabled={writeLocked} onclick={()=>resumeRun(l,run)} aria-label={tr('Resume interrupted sync {0}', { 0: l.name })}>{tr("Resume")}</button>{/if}
+            <button type="button" disabled={writeLocked||!lookupsReady} onclick={()=>startEdit(l)} aria-label={tr('Edit {0}', { 0: l.name })}>{tr("Edit")}</button>
+            <button type="button" disabled={writeLocked} onclick={()=>testSaved(l)} aria-label={tr('Test {0}', { 0: l.name })}>{tr("Test")}</button>
+            <button type="button" aria-expanded={historyFor===l.id} onclick={()=>toggleHistory(l)} aria-label={tr('Recent syncs {0}', { 0: l.name })}>{tr("Recent syncs")}</button>
+            <button type="button" aria-expanded={itemsFor?.id===l.id} onclick={()=>openItems(l)} aria-label={tr('Items {0}', { 0: l.name })}>{tr("Items")}</button>
+            <button type="button" aria-label={tr('Cleanup {0}', { 0: l.name })} aria-expanded={cleanupFor===l.id} onclick={()=>cleanupFor=cleanupFor===l.id?null:l.id}>{tr("Cleanup")}</button>
+            {#if authSupported(l)}<button type="button" aria-expanded={authFor===l.id} onclick={()=>toggleAuth(l)} aria-label={tr('Authorization {0}', { 0: l.name })}>{tr("Authorization")}</button>{/if}
+            <button type="button" disabled={writeLocked} onclick={()=>remove(l)} aria-label={tr('Delete {0}', { 0: l.name })}>{tr("Delete")}</button>
           </div>
           {#if cleanupFor===l.id}
             {#key l.revision}
@@ -633,123 +636,123 @@
             {/key}
           {/if}
           {#if authFor===l.id}
-            <div role="group" aria-label={`Authorization for ${l.name}`} class="sub" aria-busy={authBusy}>
-              {#if authError}<p role="alert" aria-label="Authorization error">{authError}</p>{/if}
-              {#if !auth&&!authError}<p role="status">Loading authorization…</p>{/if}
+            <div role="group" aria-label={tr('Authorization for {0}', { 0: l.name })} class="sub" aria-busy={authBusy}>
+              {#if authError}<p role="alert" aria-label={tr("Authorization error")}>{authError}</p>{/if}
+              {#if !auth&&!authError}<p role="status">{tr("Loading authorization…")}</p>{/if}
               {#if auth}
-                <p role="status" aria-label={`Authorization status ${l.name}`}>{describeAuthorization(auth,authLabel(l.id))}</p>
-                {#if auth.state==='reconnect_required'}<p role="alert" aria-label={`Reconnect required ${l.name}`}>Syncs of this list fail until it is connected again.</p>{/if}
+                <p role="status" aria-label={tr('Authorization status {0}', { 0: l.name })}>{describeAuthorization(auth,authLabel(l.id))}</p>
+                {#if auth.state==='reconnect_required'}<p role="alert" aria-label={tr('Reconnect required {0}', { 0: l.name })}>{tr("Syncs of this list fail until it is connected again.")}</p>{/if}
                 {#if auth.session&&sessionActive(auth)}
                   <div class="device">
                     {#if auth.method==='redirect'}
-                      <p>{#if linkable(auth.session.verification_url)}<a href={auth.session.verification_url} target="_blank" rel="noopener noreferrer">Approve access on MyAnimeList (opens a new tab)</a>{/if}. MyAnimeList then sends you to the redirect URL saved on this list. If that is this app, opening Import lists there completes the authorization; otherwise paste the full address you were sent to:</p>
+                      <p>{#if linkable(auth.session.verification_url)}<a href={auth.session.verification_url} target="_blank" rel="noopener noreferrer">{tr("Approve access on MyAnimeList (opens a new tab)")}</a>{/if}{tr(". MyAnimeList then sends you to the redirect URL saved on this list. If that is this app, opening Import lists there completes the authorization; otherwise paste the full address you were sent to:")}</p>
                       <form class="code-row" onsubmit={e=>{e.preventDefault();void completeAuth(l.id,authAnswer);}}>
-                        <label>Address after approval<input type="url" autocomplete="off" spellcheck="false" maxlength="4096" bind:value={authAnswer} aria-describedby={`auth-expiry-${l.id}`}/></label>
-                        <button type="submit" disabled={authBusy||!authAnswer.trim()}>Complete authorization</button>
+                        <label>{tr("Address after approval")}<input type="url" autocomplete="off" spellcheck="false" maxlength="4096" bind:value={authAnswer} aria-describedby={`auth-expiry-${l.id}`}/></label>
+                        <button type="submit" disabled={authBusy||!authAnswer.trim()}>{tr("Complete authorization")}</button>
                       </form>
-                      <p id={`auth-expiry-${l.id}`}>This authorization can be completed for <span class="countdown">{formatCountdown(authRemaining)}</span>, once.</p>
+                      <p id={`auth-expiry-${l.id}`}>This authorization can be completed for <span class="countdown">{formatCountdown(authRemaining)}</span>{tr(", once.")}</p>
                     {:else if auth.method==='pin'}
-                      <p>{#if linkable(auth.session.verification_url)}<a href={auth.session.verification_url} target="_blank" rel="noopener noreferrer">Sign in with plex.tv (opens a new tab)</a>{/if} and approve this device. The page shows PIN <code class="user-code" aria-label="Plex PIN">{auth.session.user_code}</code>.</p>
-                      <p>The PIN expires in <span class="countdown">{formatCountdown(authRemaining)}</span>. Approval is checked every {auth.session.interval_seconds} s.</p>
+                      <p>{#if linkable(auth.session.verification_url)}<a href={auth.session.verification_url} target="_blank" rel="noopener noreferrer">{tr("Sign in with plex.tv (opens a new tab)")}</a>{/if} {tr("and approve this device. The page shows PIN")} <code class="user-code" aria-label="Plex PIN">{auth.session.user_code}</code>.</p>
+                      <p>{tr("The PIN expires in")} <span class="countdown">{formatCountdown(authRemaining)}</span>{tr(". Approval is checked every")} {auth.session.interval_seconds} s.</p>
                     {:else}
-                      <p>Open {#if linkable(auth.session.verification_url)}<a href={auth.session.verification_url} target="_blank" rel="noopener noreferrer">{auth.session.verification_url}</a>{:else}{auth.session.verification_url}{/if} on any device, sign in to {authLabel(l.id)} and enter this code:</p>
-                      <p class="code-row"><code class="user-code" aria-label={`${authLabel(l.id)} user code`}>{auth.session.user_code}</code>
-                        <button type="button" onclick={()=>copyCode(auth!.session!.user_code)}>Copy code</button></p>
-                      <p>The code expires in <span class="countdown">{formatCountdown(authRemaining)}</span>. Approval is checked every {auth.session.interval_seconds} s.</p>
+                      <p>{tr("Open")} {#if linkable(auth.session.verification_url)}<a href={auth.session.verification_url} target="_blank" rel="noopener noreferrer">{auth.session.verification_url}</a>{:else}{auth.session.verification_url}{/if} {tr("on any device, sign in to")} {authLabel(l.id)} {tr("and enter this code:")}</p>
+                      <p class="code-row"><code class="user-code" aria-label={tr('{0} user code', { 0: authLabel(l.id) })}>{auth.session.user_code}</code>
+                        <button type="button" onclick={()=>copyCode(auth!.session!.user_code)}>{tr("Copy code")}</button></p>
+                      <p>{tr("The code expires in")} <span class="countdown">{formatCountdown(authRemaining)}</span>{tr(". Approval is checked every")} {auth.session.interval_seconds} s.</p>
                     {/if}
                   </div>
                 {/if}
-                {#if auth.session&&describeSession(auth,authLabel(l.id))}<p role="status" aria-label={`Authorization progress ${l.name}`}>{describeSession(auth,authLabel(l.id))}</p>{/if}
+                {#if auth.session&&describeSession(auth,authLabel(l.id))}<p role="status" aria-label={tr('Authorization progress {0}', { 0: l.name })}>{describeSession(auth,authLabel(l.id))}</p>{/if}
                 <div class="actions">
                   {#if sessionActive(auth)}
-                    {#if auth.method!=='redirect'}<button type="button" disabled={authBusy} onclick={()=>checkAuth(l.id)}>Check approval now</button>{/if}
-                    <button type="button" disabled={authBusy} onclick={()=>cancelAuth(l.id)}>Cancel authorization</button>
+                    {#if auth.method!=='redirect'}<button type="button" disabled={authBusy} onclick={()=>checkAuth(l.id)}>{tr("Check approval now")}</button>{/if}
+                    <button type="button" disabled={authBusy} onclick={()=>cancelAuth(l.id)}>{tr("Cancel authorization")}</button>
                   {:else}
                     <button type="button" disabled={authBusy} onclick={()=>startAuth(l)}>{auth.state==='none'?`Connect with ${authLabel(l.id)}`:`Reconnect with ${authLabel(l.id)}`}</button>
                   {/if}
-                  {#if auth.state!=='none'}<button type="button" disabled={authBusy} onclick={()=>disconnectAuth(l)}>Disconnect</button>{/if}
+                  {#if auth.state!=='none'}<button type="button" disabled={authBusy} onclick={()=>disconnectAuth(l)}>{tr("Disconnect")}</button>{/if}
                 </div>
-                {#if authNotice}<p role="status" aria-label="Authorization notice">{authNotice}</p>{/if}
+                {#if authNotice}<p role="status" aria-label={tr("Authorization notice")}>{authNotice}</p>{/if}
               {/if}
             </div>
           {/if}
           {#if historyFor===l.id}
             {@const snapshot=history.find(h=>h.fetched)}
-            <div role="group" aria-label={`Recent syncs for ${l.name}`} class="sub">
+            <div role="group" aria-label={tr('Recent syncs for {0}', { 0: l.name })} class="sub">
               {#if historyError}<p role="alert">{historyError}</p>{/if}
-              <ul>{#each history as h (h.id)}<li>{formatTime(h.created_at)} ({h.origin}): {describeRun(h,h===snapshot,!l.enable_automatic_add)}</li>{:else}<li>No syncs yet.</li>{/each}</ul>
+              <ul>{#each history as h (h.id)}<li>{formatTime(h.created_at)} ({h.origin}): {describeRun(h,h===snapshot,!l.enable_automatic_add)}</li>{:else}<li>{tr("No syncs yet.")}</li>{/each}</ul>
             </div>
           {/if}
           {#if itemsFor?.id===l.id}
-            <div role="group" aria-label={`Items for ${l.name}`} class="sub">
-              <label>Show
-                <select aria-label="Item state" bind:value={itemState} onchange={()=>{itemPage=0;void loadItems();}}>
+            <div role="group" aria-label={tr('Items for {0}', { 0: l.name })} class="sub">
+              <label>{tr("Show")}
+                <select aria-label={tr("Item state")} bind:value={itemState} onchange={()=>{itemPage=0;void loadItems();}}>
                   <option value="">All items</option>
                   {#each IMPORT_LIST_ITEM_STATES as s (s)}<option value={s}>{ITEM_STATE_LABELS[s]}</option>{/each}
                 </select>
               </label>
-              {#if itemsLoading}<p role="status">Loading items…</p>{/if}
+              {#if itemsLoading}<p role="status">{tr("Loading items…")}</p>{/if}
               {#if itemsError}<p role="alert">{itemsError}</p>{/if}
               <button type="button" disabled={itemsLoading} onclick={()=>void loadItems()}>Refresh items</button>
-              <ul aria-label="List items">
+              <ul aria-label={tr("List items")}>
                 {#each itemRows as i (i.key)}
                   <li>{i.title}{i.year?` (${i.year})`:''} <span class="badge">{ITEM_STATE_LABELS[i.state]??i.state}</span> <small>{itemIds(i)}</small>{#if i.error_code} <small>{describeError(i.error_code)}</small>{/if}{#if i.search_status} <small>{describeSearch(i.search_status,i.search_error_code,i)}</small>{/if}</li>
-                {:else}{#if !itemsLoading}<li>No items{itemState?` in this state`:' recorded yet; sync the list to fetch them'}.</li>{/if}{/each}
+                {:else}{#if !itemsLoading}<li>{tr("No items")}{itemState?` in this state`:' recorded yet; sync the list to fetch them'}.</li>{/if}{/each}
               </ul>
               <div class="actions">
-                <button type="button" disabled={itemPage===0||itemsLoading} onclick={()=>{itemPage--;void loadItems();}}>Previous items</button>
-                <span>Page {itemPage+1} of {pageCount(itemTotal,PAGE)} ({itemTotal} item{itemTotal===1?'':'s'})</span>
+                <button type="button" disabled={itemPage===0||itemsLoading} onclick={()=>{itemPage--;void loadItems();}}>{tr("Previous items")}</button>
+                <span>{tr("Page")} {itemPage+1} of {pageCount(itemTotal,PAGE)} ({itemTotal} {tr("item")}{itemTotal===1?'':'s'})</span>
                 <button type="button" disabled={itemPage+1>=pageCount(itemTotal,PAGE)||itemsLoading} onclick={()=>{itemPage++;void loadItems();}}>Next items</button>
               </div>
             </div>
           {/if}
         </li>
       {:else}
-        {#if !loading}<li>No import lists are configured.</li>{/if}
+        {#if !loading}<li>{tr("No import lists are configured.")}</li>{/if}
       {/each}
     </ul>
-    <form class="add" onsubmit={e=>{e.preventDefault();startAdd();}} aria-label="Add import list">
-      <label>Implementation
-        <select aria-label="Implementation" disabled={writeLocked} value={pickImpl} onchange={e=>choosePick(e.currentTarget.value)}>
+    <form class="add" onsubmit={e=>{e.preventDefault();startAdd();}} aria-label={tr("Add import list")}>
+      <label>{tr("Implementation")}
+        <select aria-label={tr("Implementation")} disabled={writeLocked} value={pickImpl} onchange={e=>choosePick(e.currentTarget.value)}>
           {#each schema.filter(s=>!s.discontinued) as s (s.implementation)}<option value={s.implementation}>{s.label}</option>{/each}
         </select>
       </label>
-      <label>Media type
-        <select aria-label="List media type" disabled={writeLocked} bind:value={pickMedia}>
+      <label>{tr("Media type")}
+        <select aria-label={tr("List media type")} disabled={writeLocked} bind:value={pickMedia}>
           {#each pickable?supportedDomains(pickable):[] as d (d)}<option value={d}>{DOMAIN_LABELS[d]}</option>{/each}
         </select>
       </label>
-      <button type="submit" disabled={writeLocked||!lookupsReady||!pickable}>Add list</button>
+      <button type="submit" disabled={writeLocked||!lookupsReady||!pickable}>{tr("Add list")}</button>
     </form>
   {:else if impl}
     {@const tagSection=tagSections[draft.media]}
     {@const missing=tagSection.missingIds(draft.tagIds)}
     <form onsubmit={e=>{e.preventDefault();void save();}} aria-label={editing?`Edit ${editing.name}`:`Add ${impl.label}`}>
       <fieldset disabled={writeLocked}>
-        <legend>{editing?'Edit':'Add'} {impl.label} ({DOMAIN_LABELS[draft.media]})</legend>
+        <legend>{editing?tr('Edit'):tr('Add')} {impl.label} ({DOMAIN_LABELS[draft.media]})</legend>
         <p>{impl.description}</p>
         {#if impl.implementation.startsWith('tmdb_tv_')}
-          <p>Sync checks each series against its TMDb external IDs. Series without a TVDB match remain unresolved.</p>
+          <p>{tr("Sync checks each series against its TMDb external IDs. Series without a TVDB match remain unresolved.")}</p>
         {/if}
-        <label>Name<input bind:value={draft.name} autocomplete="off" required/></label>
-        <label class="inline"><input type="checkbox" bind:checked={draft.enabled}/> Enabled</label>
+        <label>{tr("Name")}<input bind:value={draft.name} autocomplete="off" required/></label>
+        <label class="inline"><input type="checkbox" bind:checked={draft.enabled}/> {tr("Enabled")}</label>
         {#if !editing&&supportedDomains(impl).length>1}
-          <label>Media type
-            <select aria-label="Media type" value={draft.media} onchange={e=>{if(draft)draft=withDomain(draft,e.currentTarget.value==='movies'?'movies':'tv',impl??undefined);}}>
+          <label>{tr("Media type")}
+            <select aria-label={tr("Media type")} value={draft.media} onchange={e=>{if(draft)draft=withDomain(draft,e.currentTarget.value==='movies'?'movies':'tv',impl??undefined);}}>
               {#each supportedDomains(impl) as d (d)}<option value={d}>{DOMAIN_LABELS[d]}</option>{/each}
             </select>
           </label>
         {/if}
         {#if canGrant}
-          <label class="inline"><input type="checkbox" checked={useGrant} onchange={e=>{resetGrant();useGrant=e.currentTarget.checked;}}/> Authorize a new TMDb account</label>
+          <label class="inline"><input type="checkbox" checked={useGrant} onchange={e=>{resetGrant();useGrant=e.currentTarget.checked;}}/> {tr("Authorize a new TMDb account")}</label>
           {#if grantMode}
-            <label>TMDb application read token
+            <label>{tr("TMDb application read token")}
               <input type="password" autocomplete="new-password" maxlength="1024" bind:value={tmdbApp} oninput={()=>tmdbRequest=''}/>
             </label>
-            <button type="button" disabled={draftBlocked||!tmdbApp} onclick={startGrant}>Request TMDb approval</button>
+            <button type="button" disabled={draftBlocked||!tmdbApp} onclick={startGrant}>{tr("Request TMDb approval")}</button>
             {#if tmdbRequest}
-              <a target="_blank" rel="noopener noreferrer" href={`https://www.themoviedb.org/auth/access?request_token=${encodeURIComponent(tmdbRequest)}`}>Approve on TMDb (opens a new tab)</a>
-              <p role="status">Approve the request, then return here and save this list. Test the saved list to check access.</p>
+              <a target="_blank" rel="noopener noreferrer" href={`https://www.themoviedb.org/auth/access?request_token=${encodeURIComponent(tmdbRequest)}`}>{tr("Approve on TMDb (opens a new tab)")}</a>
+              <p role="status">{tr("Approve the request, then return here and save this list. Test the saved list to check access.")}</p>
             {/if}
           {/if}
         {/if}
@@ -757,9 +760,9 @@
         {#each impl.fields.filter(f=>!grantMode||!grantField(f.name)).filter(f=>fieldApplies(impl!,draft!.settings,draft!.media,f.name)) as f (f.name)}
           {#if f.secret}
             <label>{f.label}{f.required?' *':''}
-              <input type="password" autocomplete="new-password" placeholder={editing?.secrets_configured.includes(f.name)?'Configured (leave blank to keep)':''} bind:value={draft.secrets[f.name]} oninput={()=>{tmdbChoices=null;peerChoices=null;}}/>
+              <input type="password" autocomplete="new-password" placeholder={editing?.secrets_configured.includes(f.name)?tr('Configured (leave blank to keep)'):''} bind:value={draft.secrets[f.name]} oninput={()=>{tmdbChoices=null;peerChoices=null;}}/>
             </label>
-            {#if editing?.secrets_configured.includes(f.name)&&!f.required}<label class="inline"><input type="checkbox" checked={draft.cleared.includes(f.name)} onchange={()=>draft!.cleared=draft!.cleared.includes(f.name)?draft!.cleared.filter(c=>c!==f.name):[...draft!.cleared,f.name]}/> Clear {f.label}</label>{/if}
+            {#if editing?.secrets_configured.includes(f.name)&&!f.required}<label class="inline"><input type="checkbox" checked={draft.cleared.includes(f.name)} onchange={()=>draft!.cleared=draft!.cleared.includes(f.name)?draft!.cleared.filter(c=>c!==f.name):[...draft!.cleared,f.name]}/> {tr("Clear")} {f.label}</label>{/if}
           {:else if f.kind==='boolean'}
             <label class="inline"><input type="checkbox" checked={draft.settings[f.name]===true} onchange={e=>draft!.settings[f.name]=e.currentTarget.checked}/> {f.label}</label>
           {:else if f.kind==='select'||f.options.length>0}
@@ -769,23 +772,23 @@
                 if(value==='')delete draft.settings[f.name];else draft.settings[f.name]=f.kind==='number'?Number(value):value;
                 const minimum=minimumInterval(impl,draft.settings,draft.media);
                 if(Number(draft.intervalMinutes)<minimum)draft.intervalMinutes=minimum;
-              }}>{#if draft.settings[f.name]===undefined||!f.required}<option value="" disabled={f.required}>{f.required?'Choose…':'Not set'}</option>{/if}{#each fieldOptions(impl,f,draft.media,draft.settings[f.name]) as o (o)}<option value={o}>{f.option_labels?.[o]??o}</option>{/each}</select></label>
+              }}>{#if draft.settings[f.name]===undefined||!f.required}<option value="" disabled={f.required}>{f.required?tr('Choose…'):tr('Not set')}</option>{/if}{#each fieldOptions(impl,f,draft.media,draft.settings[f.name]) as o (o)}<option value={o}>{f.option_labels?.[o]??o}</option>{/each}</select></label>
           {:else if impl.implementation==='tmdb_tv_list'&&f.name==='account_list_id'}
-            <label>TMDb v4 account ID
+            <label>{tr("TMDb v4 account ID")}
               <input autocomplete="off" maxlength="128" bind:value={tmdbAccount} oninput={()=>tmdbChoices=null}/>
             </label>
-            <button type="button" disabled={draftBlocked||!tmdbAccount.trim()||!draft.secrets.access_token?.trim()} onclick={loadAccountLists}>Load account lists</button>
-            {#if tmdbChoices?.length===0}<p role="status">No lists found for this account.</p>{/if}
-            <label>Account list
+            <button type="button" disabled={draftBlocked||!tmdbAccount.trim()||!draft.secrets.access_token?.trim()} onclick={loadAccountLists}>{tr("Load account lists")}</button>
+            {#if tmdbChoices?.length===0}<p role="status">{tr("No lists found for this account.")}</p>{/if}
+            <label>{tr("Account list")}
               <select value={String(draft.settings.account_list_id??'')} onchange={e=>{
                 if(!draft)return;
                 const value=e.currentTarget.value;
                 if(!value)delete draft.settings.account_list_id;
                 else {draft.settings.account_list_id=Number(value);delete draft.settings.list_id;}
               }}>
-                <option value="">Use manual list ID</option>
+                <option value="">{tr("Use manual list ID")}</option>
                 {#if draft.settings.account_list_id&&!tmdbChoices?.some(c=>c.id===draft?.settings.account_list_id)}
-                  <option value={String(draft.settings.account_list_id)}>List #{draft.settings.account_list_id}</option>
+                  <option value={String(draft.settings.account_list_id)}>{tr("List #")}{draft.settings.account_list_id}</option>
                 {/if}
                 {#each tmdbChoices??[] as choice (choice.id)}
                   <option value={String(choice.id)}>{choice.name} ({choice.item_count}) · #{choice.id}</option>
@@ -798,13 +801,13 @@
           {:else}
             {#if peerChoices?.[f.name]}
               {@const values=String(draft.settings[f.name]??'').split(f.name==='root_folder_filter'?',':/[, ]/).map(v=>v.trim()).filter(Boolean)}
-              <label>Add to {f.label}
+              <label>{tr("Add to")} {f.label}
                 <select onchange={e=>{
                   const value=e.currentTarget.value;
                   if(draft&&value)draft.settings[f.name]=[...values,value].join(', ');
                   e.currentTarget.value='';
                 }}>
-                  <option value="">{peerChoices[f.name].length?'Choose from peer…':'No choices on peer'}</option>
+                  <option value="">{peerChoices[f.name].length?tr('Choose from peer…'):tr('No choices on peer')}</option>
                   {#each peerChoices[f.name] as choice}
                     <option value={String(choice.value)} disabled={values.includes(String(choice.value))||String(choice.value).includes(',')}>
                       {choice.name}{typeof choice.value==='number'?` (#${choice.value})`:''}
@@ -817,111 +820,116 @@
           {/if}
           {#if f.help}<small>{f.help}</small>{/if}
           {#if impl.implementation==='mal'&&f.name==='redirect_uri'&&draft.settings.redirect_uri!==suggestedRedirect()}
-            <button type="button" onclick={()=>{if(draft)draft.settings.redirect_uri=suggestedRedirect();}}>Use {suggestedRedirect()}</button>
+            <button type="button" onclick={()=>{if(draft)draft.settings.redirect_uri=suggestedRedirect();}}>{tr("Use")} {suggestedRedirect()}</button>
           {/if}
         {/each}
         {#if impl.implementation==='sonarr'||impl.implementation==='radarr'}
-          <button type="button" disabled={draftBlocked} onclick={loadPeerFilters}>Load peer profiles, tags and root folders</button>
+          <button type="button" disabled={draftBlocked} onclick={loadPeerFilters}>{tr("Load peer profiles, tags and root folders")}</button>
         {/if}
-        <fieldset class="scope" aria-label="Defaults for added items">
-          <legend>Defaults for added {draft.media==='tv'?'series':'movies'}</legend>
-          <label>Quality profile
-            <select aria-label="Quality profile" bind:value={draft.qualityProfileId}><option value="">Not set</option>{#each lookups.profiles[draft.media] as p (p.id)}<option value={String(p.id)}>{p.name}</option>{/each}</select>
+        <fieldset class="scope" aria-label={tr("Defaults for added items")}>
+          <legend>{tr("Defaults for added")} {draft.media==='tv'?'series':'movies'}</legend>
+          <label>{tr("Quality profile")}
+            <select aria-label={tr("Quality profile")} bind:value={draft.qualityProfileId}><option value="">{tr("Not set")}</option>{#each lookups.profiles[draft.media] as p (p.id)}<option value={String(p.id)}>{p.name}</option>{/each}</select>
           </label>
-          <label>Root folder
-            <select aria-label="Root folder" bind:value={draft.rootFolderId}><option value="">Not set</option>{#each lookups.roots[draft.media] as r (r.id)}<option value={String(r.id)}>{r.path}</option>{/each}</select>
+          <label>{tr("Root folder")}
+            <select aria-label={tr("Root folder")} bind:value={draft.rootFolderId}><option value="">{tr("Not set")}</option>{#each lookups.roots[draft.media] as r (r.id)}<option value={String(r.id)}>{r.path}</option>{/each}</select>
           </label>
-          <label>Monitor
-            <select aria-label="Monitor" bind:value={draft.monitor}>{#each monitorOptions(draft.media) as o (o.value)}<option value={o.value}>{o.label}</option>{/each}</select>
+          <label>{tr("Monitor")}
+            <select aria-label={tr("Monitor")} bind:value={draft.monitor}>{#each monitorOptions(draft.media) as o (o.value)}<option value={o.value}>{o.label}</option>{/each}</select>
           </label>
           {#if domainFields(draft.media).seriesType}
+<<<<<<< HEAD
             <label>Monitor new seasons
               <select aria-label="Monitor new seasons" bind:value={draft.monitorNewItems}><option value="all">All</option><option value="none">None</option></select>
             </label>
             <label>Series type
               <select aria-label="Series type" bind:value={draft.seriesType}>{#each SERIES_TYPES as o (o.value)}<option value={o.value}>{o.label}</option>{/each}</select>
+=======
+            <label>{tr("Series type")}
+              <select aria-label={tr("Series type")} bind:value={draft.seriesType}>{#each SERIES_TYPES as o (o.value)}<option value={o.value}>{o.label}</option>{/each}</select>
+>>>>>>> origin/ui/696
             </label>
           {/if}
           {#if domainFields(draft.media).seasonFolder}
-            <label class="inline"><input type="checkbox" bind:checked={draft.seasonFolder}/> Use season folders</label>
+            <label class="inline"><input type="checkbox" bind:checked={draft.seasonFolder}/> {tr("Use season folders")}</label>
           {/if}
           {#if domainFields(draft.media).minimumAvailability}
-            <label>Minimum availability
-              <select aria-label="Minimum availability" bind:value={draft.minimumAvailability}>{#each AVAILABILITIES as o (o.value)}<option value={o.value}>{o.label}</option>{/each}</select>
+            <label>{tr("Minimum availability")}
+              <select aria-label={tr("Minimum availability")} bind:value={draft.minimumAvailability}>{#each AVAILABILITIES as o (o.value)}<option value={o.value}>{o.label}</option>{/each}</select>
             </label>
           {/if}
-          <label class="inline"><input type="checkbox" bind:checked={draft.enableAutomaticAdd}/> Enable automatic add</label>
-          <label class="inline"><input type="checkbox" bind:checked={draft.searchOnAdd}/> Search on add</label>
-          <label>Sync interval (minutes, at least {minimumInterval(impl,draft.settings,draft.media)})
+          <label class="inline"><input type="checkbox" bind:checked={draft.enableAutomaticAdd}/> {tr("Enable automatic add")}</label>
+          <label class="inline"><input type="checkbox" bind:checked={draft.searchOnAdd}/> {tr("Search on add")}</label>
+          <label>{tr("Sync interval (minutes, at least")} {minimumInterval(impl,draft.settings,draft.media)})
             <input type="number" min={minimumInterval(impl,draft.settings,draft.media)} max="43200" step="1" bind:value={draft.intervalMinutes}/>
           </label>
-          <div role="group" aria-label="Tags">
-            <small>Tags applied to added {draft.media==='tv'?'series':'movies'}</small>
+          <div role="group" aria-label={tr("Tags")}>
+            <small>{tr("Tags applied to added")} {draft.media==='tv'?'series':'movies'}</small>
             {#if tagSection.error}
               <div role="alert">
                 <p>{tagSection.error}{tagSection.loaded?' Showing the tags loaded earlier.':''}</p>
-                <button type="button" disabled={tagSection.loading} onclick={()=>void tagSection.load()}>Retry {draft.media==='tv'?'TV':'movie'} tags</button>
+                <button type="button" disabled={tagSection.loading} onclick={()=>void tagSection.load()}>{tr("Retry")} {draft.media==='tv'?tr('TV'):'movie'} {tr("tags")}</button>
               </div>
             {/if}
-            {#if missing.length}<p>{missing.length} selected tag{missing.length===1?' is':'s are'} kept unchanged. IDs: {missing.join(', ')}.</p>{/if}
+            {#if missing.length}<p>{missing.length} {tr("selected tag")}{missing.length===1?' is':'s are'} {tr("kept unchanged. IDs:")} {missing.join(', ')}.</p>{/if}
             {#if tagSection.loaded}
               {#each tagSection.items as t (t.id)}
                 <label class="inline"><input type="checkbox" checked={draft.tagIds.includes(t.id)} onchange={()=>draft!.tagIds=toggleId(draft!.tagIds,t.id)}/> {t.label}</label>
-              {:else}{#if !tagSection.error}<small>No {DOMAIN_LABELS[draft.media]} tags exist.</small>{/if}{/each}
-            {:else if tagSection.loading}<small role="status">Loading {DOMAIN_LABELS[draft.media]} tags…</small>{/if}
+              {:else}{#if !tagSection.error}<small>No {DOMAIN_LABELS[draft.media]} {tr("tags exist.")}</small>{/if}{/each}
+            {:else if tagSection.loading}<small role="status">{tr("Loading")} {DOMAIN_LABELS[draft.media]} {tr("tags…")}</small>{/if}
           </div>
         </fieldset>
         <div class="actions">
-          <button type="submit" disabled={draftBlocked||(grantMode&&!tmdbRequest)}>Save</button>
-          <button type="button" disabled={draftBlocked||grantMode} onclick={runTest}>Test</button>
-          <button type="button" onclick={cancel}>Cancel</button>
+          <button type="submit" disabled={draftBlocked||(grantMode&&!tmdbRequest)}>{tr("Save")}</button>
+          <button type="button" disabled={draftBlocked||grantMode} onclick={runTest}>{tr("Test")}</button>
+          <button type="button" onclick={cancel}>{tr("Cancel")}</button>
         </div>
-        {#if testing}<p role="status">Testing the list…</p>{/if}
-        {#if testNote}<p role="status" aria-label="Test result">{testNote}</p>{/if}
+        {#if testing}<p role="status">{tr("Testing the list…")}</p>{/if}
+        {#if testNote}<p role="status" aria-label={tr("Test result")}>{testNote}</p>{/if}
       </fieldset>
     </form>
   {/if}
 
-  <section aria-label="Import list exclusions" aria-busy={exLoading||exBusy}>
-    <h3>Exclusions</h3>
-    <p>No import list will add an excluded title. TV exclusions use TVDB ids and movie exclusions TMDb ids.</p>
-    {#if exError}<p role="alert" aria-label="Exclusion error">{exError}</p>{/if}
-    {#if exNotice}<p role="status" aria-label="Exclusion notice">{exNotice}</p>{/if}
-    <form class="add" onsubmit={e=>{e.preventDefault();void addExclusion();}} aria-label="Add exclusion">
-      <label>Media type
-        <select aria-label="Exclusion media type" bind:value={exAdd.media}><option value="tv">TV</option><option value="movies">Movies</option></select>
+  <section aria-label={tr("Import list exclusions")} aria-busy={exLoading||exBusy}>
+    <h3>{tr("Exclusions")}</h3>
+    <p>{tr("No import list will add an excluded title. TV exclusions use TVDB ids and movie exclusions TMDb ids.")}</p>
+    {#if exError}<p role="alert" aria-label={tr("Exclusion error")}>{exError}</p>{/if}
+    {#if exNotice}<p role="status" aria-label={tr("Exclusion notice")}>{exNotice}</p>{/if}
+    <form class="add" onsubmit={e=>{e.preventDefault();void addExclusion();}} aria-label={tr("Add exclusion")}>
+      <label>{tr("Media type")}
+        <select aria-label={tr("Exclusion media type")} bind:value={exAdd.media}><option value="tv">{tr("TV")}</option><option value="movies">{tr("Movies")}</option></select>
       </label>
-      <label>{exAdd.media==='tv'?'TVDB ID':'TMDb ID'}<input inputmode="numeric" autocomplete="off" bind:value={exAdd.id}/></label>
-      <label>Title<input autocomplete="off" bind:value={exAdd.title}/></label>
-      <label>Year (optional)<input inputmode="numeric" autocomplete="off" bind:value={exAdd.year}/></label>
-      <button type="submit" disabled={exBusy}>Add exclusion</button>
+      <label>{exAdd.media==='tv'?tr('TVDB ID'):tr('TMDb ID')}<input inputmode="numeric" autocomplete="off" bind:value={exAdd.id}/></label>
+      <label>{tr("Title")}<input autocomplete="off" bind:value={exAdd.title}/></label>
+      <label>{tr("Year (optional)")}<input inputmode="numeric" autocomplete="off" bind:value={exAdd.year}/></label>
+      <button type="submit" disabled={exBusy}>{tr("Add exclusion")}</button>
     </form>
-    <label>Show exclusions for
-      <select aria-label="Exclusion media type filter" value={exFilter} onchange={e=>setFilter(e.currentTarget.value)}>
-        <option value="">All</option><option value="tv">TV</option><option value="movies">Movies</option>
+    <label>{tr("Show exclusions for")}
+      <select aria-label={tr("Exclusion media type filter")} value={exFilter} onchange={e=>setFilter(e.currentTarget.value)}>
+        <option value="">{tr("All")}</option><option value="tv">{tr("TV")}</option><option value="movies">{tr("Movies")}</option>
       </select>
     </label>
-    {#if exLoading}<p role="status">Loading exclusions…</p>
-    {:else if !exLoaded}<button type="button" onclick={()=>gotoExPage(exPage)}>Retry loading exclusions</button>
+    {#if exLoading}<p role="status">{tr("Loading exclusions…")}</p>
+    {:else if !exLoaded}<button type="button" onclick={()=>gotoExPage(exPage)}>{tr("Retry loading exclusions")}</button>
     {:else}
     {#if exRows.length>0}
-      <label class="inline"><input type="checkbox" disabled={exLoading||exBusy} checked={allSelected} onchange={e=>exSelected=e.currentTarget.checked?exRows.map(r=>r.id):[]}/> Select all on this page</label>
-      <button type="button" disabled={exLoading||exBusy||exSelected.length===0||exSelected.length>IMPORT_LIST_MAX_BULK_DELETE} onclick={removeSelected}>Delete selected ({exSelected.length})</button>
+      <label class="inline"><input type="checkbox" disabled={exLoading||exBusy} checked={allSelected} onchange={e=>exSelected=e.currentTarget.checked?exRows.map(r=>r.id):[]}/> {tr("Select all on this page")}</label>
+      <button type="button" disabled={exLoading||exBusy||exSelected.length===0||exSelected.length>IMPORT_LIST_MAX_BULK_DELETE} onclick={removeSelected}>{tr("Delete selected (")}{exSelected.length})</button>
     {/if}
-    <ul class="list-items" aria-label="Exclusions">
+    <ul class="list-items" aria-label={tr("Exclusions")}>
       {#each exRows as e (e.id)}
         <li>
-          <label class="inline"><input type="checkbox" disabled={exLoading||exBusy} checked={exSelected.includes(e.id)} onchange={()=>exSelected=toggleId(exSelected,e.id)} aria-label={`Select ${e.title}`}/> <strong>{e.title}</strong></label>
+          <label class="inline"><input type="checkbox" disabled={exLoading||exBusy} checked={exSelected.includes(e.id)} onchange={()=>exSelected=toggleId(exSelected,e.id)} aria-label={tr('Select {0}', { 0: e.title })}/> <strong>{e.title}</strong></label>
           <span class="badge">{DOMAIN_LABELS[e.media_type]}</span>
           <span class="meta">{e.media_type==='tv'?'TVDB':'TMDb'} {e.external_id}{e.year?`, ${e.year}`:''}</span>
-          <button type="button" disabled={exLoading||exBusy} onclick={()=>removeExclusion(e)} aria-label={`Remove exclusion ${e.title}`}>Remove</button>
+          <button type="button" disabled={exLoading||exBusy} onclick={()=>removeExclusion(e)} aria-label={tr('Remove exclusion {0}', { 0: e.title })}>{tr("Remove")}</button>
         </li>
-      {:else}<li>No exclusions.</li>{/each}
+      {:else}<li>{tr("No exclusions.")}</li>{/each}
     </ul>
     <div class="actions">
-      <button type="button" disabled={exPage===0||exLoading} onclick={()=>gotoExPage(exPage-1)}>Previous exclusions</button>
-      <span>Page {exPage+1} of {pageCount(exTotal,PAGE)} ({exTotal} exclusion{exTotal===1?'':'s'})</span>
-      <button type="button" disabled={exPage+1>=pageCount(exTotal,PAGE)||exLoading} onclick={()=>gotoExPage(exPage+1)}>Next exclusions</button>
+      <button type="button" disabled={exPage===0||exLoading} onclick={()=>gotoExPage(exPage-1)}>{tr("Previous exclusions")}</button>
+      <span>{tr("Page")} {exPage+1} of {pageCount(exTotal,PAGE)} ({exTotal} {tr("exclusion")}{exTotal===1?'':'s'})</span>
+      <button type="button" disabled={exPage+1>=pageCount(exTotal,PAGE)||exLoading} onclick={()=>gotoExPage(exPage+1)}>{tr("Next exclusions")}</button>
     </div>
     {/if}
   </section>

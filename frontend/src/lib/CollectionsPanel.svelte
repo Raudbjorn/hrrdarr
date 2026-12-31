@@ -1,5 +1,8 @@
 <script lang="ts">
+  import { useTranslation } from './i18n';
   import { confirmUnload } from './confirmation';
+
+  const tr = useTranslation();
   // Movie collections: browse, monitor, edit the add-policy and refresh from the metadata service.
   // Superseded reads are ignored, writes are serialised through one write state, and the
   // refresh poll never overlaps itself and stops on unmount.
@@ -234,38 +237,38 @@
 </script>
 <svelte:window onbeforeunload={event => confirmUnload(event, dirty || write !== 'idle')} />
 
-<section aria-label="Collections" aria-busy={loading}>
-  <h2>Collections</h2>
-  <p>Movie collections group related movies. Monitoring a collection needs a quality profile, a root folder and a minimum availability; it adds missing movies marked in cinemas or released by a complete refresh from the past 15 days. Refresh again for newer release information. A refresh also updates collection artwork. Excluding a movie keeps collections and import lists from adding it. With “Search on add”, each movie a collection adds is searched automatically on every enabled movie indexer, using the same availability and delay rules as other background searches; a search that cannot start yet keeps retrying and shows why.</p>
+<section aria-label={tr("Collections")} aria-busy={loading}>
+  <h2>{tr("Collections")}</h2>
+  <p>{tr("Movie collections group related movies. Monitoring a collection needs a quality profile, a root folder and a minimum availability; it adds missing movies marked in cinemas or released by a complete refresh from the past 15 days. Refresh again for newer release information. A refresh also updates collection artwork. Excluding a movie keeps collections and import lists from adding it. With “Search on add”, each movie a collection adds is searched automatically on every enabled movie indexer, using the same availability and delay rules as other background searches; a search that cannot start yet keeps retrying and shows why.")}</p>
 
-  <div role="group" aria-label="Refresh collections">
-    <button onclick={() => startRefresh()} disabled={refreshRunning}>Refresh collections</button>
-    {#if refreshStarting}<p role="status">Starting refresh…</p>{/if}
-    {#if refresh}<p role="status" aria-live="polite" data-refresh-status={refresh.status}>{refreshSummary(refresh)}{#if watching} Checking again every {POLL_INTERVAL_MS / 1000} s.{/if}</p>{/if}
+  <div role="group" aria-label={tr("Refresh collections")}>
+    <button onclick={() => startRefresh()} disabled={refreshRunning}>{tr("Refresh collections")}</button>
+    {#if refreshStarting}<p role="status">{tr("Starting refresh…")}</p>{/if}
+    {#if refresh}<p role="status" aria-live="polite" data-refresh-status={refresh.status}>{refreshSummary(refresh)}{#if watching} {tr("Checking again every")} {POLL_INTERVAL_MS / 1000} s.{/if}</p>{/if}
     {#if refreshError}<p role="alert">{refreshError}</p>{/if}
   </div>
 
   <form role="search" aria-label="Filter collections" onsubmit={applyFilter}>
     <label>Search collections <input type="search" bind:value={queryText} maxlength="100" /></label>
-    <label>Show
+    <label>{tr("Show")}
       <select bind:value={filter} onchange={() => applyFilter()}>
-        <option value="all">All collections</option><option value="monitored">Monitored</option><option value="unmonitored">Unmonitored</option>
+        <option value="all">{tr("All collections")}</option><option value="monitored">{tr("Monitored")}</option><option value="unmonitored">{tr("Unmonitored")}</option>
       </select>
     </label>
-    <button>Search</button>
+    <button>{tr("Search")}</button>
   </form>
 
   {#if lookupError}<p role="alert">{lookupError}</p>{/if}
   {#if searchPollError}<p role="status" aria-live="polite">{searchPollError}</p>{/if}
   {#if writeError}<p role="alert">{writeError}</p>{/if}
-  {#if notice}<p role="status">{notice}</p>{/if}
-  {#if write === 'busy'}<p role="status">Saving…</p>{/if}
-  {#if write === 'uncertain'}<button onclick={reconcile}>Reload collections</button>{/if}
+  {#if notice}<p role="status">{tr(notice)}</p>{/if}
+  {#if write === 'busy'}<p role="status">{tr("Saving…")}</p>{/if}
+  {#if write === 'uncertain'}<button onclick={reconcile}>{tr("Reload collections")}</button>{/if}
 
-  <div role="group" aria-label="Bulk actions">
-    <label><input type="checkbox" checked={allSelected} disabled={items.length === 0} onchange={e => selectAll(e.currentTarget.checked)} /> Select all on this page</label>
-    <button disabled={!idle || selected.length === 0} onclick={() => bulk(true)}>Monitor selected</button>
-    <button disabled={!idle || selected.length === 0} onclick={() => bulk(false)}>Unmonitor selected</button>
+  <div role="group" aria-label={tr("Bulk actions")}>
+    <label><input type="checkbox" checked={allSelected} disabled={items.length === 0} onchange={e => selectAll(e.currentTarget.checked)} /> {tr("Select all on this page")}</label>
+    <button disabled={!idle || selected.length === 0} onclick={() => bulk(true)}>{tr("Monitor selected")}</button>
+    <button disabled={!idle || selected.length === 0} onclick={() => bulk(false)}>{tr("Unmonitor selected")}</button>
     <span>{selected.length} selected</span>
     {#if selected.length > 0}
       {#key selected.join(',')}
@@ -275,86 +278,86 @@
     {/if}
   </div>
 
-  {#if loading && !loadedOnce}<p role="status">Loading collections…</p>{/if}
-  {#if listError}<p role="alert">{listError} <button onclick={loadList}>Retry loading collections</button></p>{/if}
+  {#if loading && !loadedOnce}<p role="status">{tr("Loading collections…")}</p>{/if}
+  {#if listError}<p role="alert">{listError} <button onclick={loadList}>{tr("Retry loading collections")}</button></p>{/if}
   {#if loadedOnce && !listError}
     {#if items.length === 0}
-      <p role="status">{appliedText || filter !== 'all' ? 'No collections match this filter.' : 'No collections yet. Collections appear as movies with collection metadata are added or refreshed.'}</p>
+      <p role="status">{appliedText || filter !== 'all' ? tr('No collections match this filter.') : tr('No collections yet. Collections appear as movies with collection metadata are added or refreshed.')}</p>
     {:else}
-      <ul aria-label="Collection list">
+      <ul aria-label={tr("Collection list")}>
         {#each items as c (c.id)}
           <li>
-            <input type="checkbox" aria-label={`Select ${c.title}`} checked={selected.includes(c.id)} onchange={e => setSelected(c.id, e.currentTarget.checked)} />
+            <input type="checkbox" aria-label={tr('Select {0}', { 0: c.title })} checked={selected.includes(c.id)} onchange={e => setSelected(c.id, e.currentTarget.checked)} />
             {#if artworkSrc(c.poster)}<span class="thumb"><ArtworkImage path={thumbnailPath(artworkSrc(c.poster))} attempt={artworkAttempt} alt="" fallback="" /></span>{/if}
             <strong>{c.title}</strong>{#if c.translated_title}<span class="secondary"> ({c.translated_title})</span>{/if}
-            <label><input type="checkbox" aria-label={`Monitor ${c.title}`} checked={c.monitored} disabled={!idle} onchange={e => toggleMonitor(c, e.currentTarget.checked, e.currentTarget)} /> Monitored</label>
+            <label><input type="checkbox" aria-label={tr('Monitor {0}', { 0: c.title })} checked={c.monitored} disabled={!idle} onchange={e => toggleMonitor(c, e.currentTarget.checked, e.currentTarget)} /> {tr("Monitored")}</label>
             <span>{countsLabel(c)}</span>
             {#if membersLoaded(c)} · <span>{progressLabel(c.progress)}</span>
             {:else if c.tmdb_id !== null}
-              <button aria-label={`Refresh ${c.title}`} disabled={refreshRunning} onclick={() => startRefresh(c.id)}>Refresh</button>
+              <button aria-label={tr('Refresh {0}', { 0: c.title })} disabled={refreshRunning} onclick={() => startRefresh(c.id)}>{tr("Refresh")}</button>
             {/if}{#if c.searches_pending > 0} · <span>{pendingSearchesLabel(c)}</span>{/if} · <span>{lastSyncLabel(c.last_info_sync)}</span> · <span>{policySummary(c, profileNames)}</span>
-            <button aria-expanded={detailId === c.id} onclick={() => openDetail(c.id)}>{detailId === c.id ? 'Hide' : 'Details for'} {c.title}</button>
+            <button aria-expanded={detailId === c.id} onclick={() => openDetail(c.id)}>{detailId === c.id ? tr('Hide') : tr('Details for')} {c.title}</button>
           </li>
         {/each}
       </ul>
-      <nav aria-label="Collection pages">
-        <button disabled={page === 0 || loading} onclick={() => goTo(page - 1)}>Previous page</button>
-        <span>Page {page + 1} of {pages} ({total} collection{total === 1 ? '' : 's'})</span>
-        <button disabled={page + 1 >= pages || loading} onclick={() => goTo(page + 1)}>Next page</button>
+      <nav aria-label={tr("Collection pages")}>
+        <button disabled={page === 0 || loading} onclick={() => goTo(page - 1)}>{tr("Previous page")}</button>
+        <span>{tr("Page")} {page + 1} of {pages} ({total} collection{total === 1 ? '' : 's'})</span>
+        <button disabled={page + 1 >= pages || loading} onclick={() => goTo(page + 1)}>{tr("Next page")}</button>
       </nav>
     {/if}
   {/if}
 
   {#if detailId !== null}
-    <section aria-label="Collection details">
-      {#if detailLoading && !detail}<p role="status">Loading collection…</p>{/if}
-      {#if detailError}<p role="alert">{detailError} <button onclick={() => loadDetail(detailId!, true)}>Retry loading collection</button></p>{/if}
+    <section aria-label={tr("Collection details")}>
+      {#if detailLoading && !detail}<p role="status">{tr("Loading collection…")}</p>{/if}
+      {#if detailError}<p role="alert">{detailError} <button onclick={() => loadDetail(detailId!, true)}>{tr("Retry loading collection")}</button></p>{/if}
       {#if detail}
         {@const percent = downloadedPercent(detail.progress)}
         <div class="collection-head">
-          <span class="poster"><ArtworkImage path={artworkSrc(detail.poster)} attempt={artworkAttempt} alt={`${detail.title} poster`} fallback="No poster" /></span>
+          <span class="poster"><ArtworkImage path={artworkSrc(detail.poster)} attempt={artworkAttempt} alt={tr('{0} poster', { 0: detail.title })} fallback="No poster" /></span>
           <div>
             <h3>{detail.translated_title ?? detail.title}</h3>
             {#if detail.translated_title}<p class="secondary">{detail.title}</p>{/if}
             {#if detail.overview}<p>{detail.overview}</p>{/if}
-            <p>{detail.monitored ? 'Monitored' : 'Not monitored'} · {countsLabel(detail)}{#if detail.searches_pending > 0} · {pendingSearchesLabel(detail)}{/if} · {lastSyncLabel(detail.last_info_sync)}</p>
+            <p>{detail.monitored ? tr('Monitored') : tr('Not monitored')} · {countsLabel(detail)}{#if detail.searches_pending > 0} · {pendingSearchesLabel(detail)}{/if} · {lastSyncLabel(detail.last_info_sync)}</p>
             {#if membersLoaded(detail)}
-            <div class="progress" role="group" aria-label="Collection progress">
-              <progress max="100" value={percent} aria-label={`${percent}% of this collection downloaded`}>{percent}%</progress>
+            <div class="progress" role="group" aria-label={tr("Collection progress")}>
+              <progress max="100" value={percent} aria-label={tr('{0}% of this collection downloaded', { 0: percent })}>{percent}%</progress>
               <span data-collection-progress>{progressLabel(detail.progress)}</span>
             </div>
             {/if}
           </div>
         </div>
 
-        <form aria-label="Collection settings" onsubmit={e => { e.preventDefault(); void savePolicy(); }}>
+        <form aria-label={tr("Collection settings")} onsubmit={e => { e.preventDefault(); void savePolicy(); }}>
           <fieldset disabled={!idle}>
-            <legend>Add policy</legend>
-            <label>Quality profile
-              <select bind:value={draft.qualityProfileId}><option value="">Not set</option>{#each profiles as p (p.id)}<option value={String(p.id)}>{p.name}</option>{/each}</select>
+            <legend>{tr("Add policy")}</legend>
+            <label>{tr("Quality profile")}
+              <select bind:value={draft.qualityProfileId}><option value="">{tr("Not set")}</option>{#each profiles as p (p.id)}<option value={String(p.id)}>{p.name}</option>{/each}</select>
             </label>
-            <label>Root folder
-              <select bind:value={draft.rootFolderId}><option value="">Not set</option>{#each roots as r (r.id)}<option value={String(r.id)}>{r.path}</option>{/each}</select>
+            <label>{tr("Root folder")}
+              <select bind:value={draft.rootFolderId}><option value="">{tr("Not set")}</option>{#each roots as r (r.id)}<option value={String(r.id)}>{r.path}</option>{/each}</select>
             </label>
-            <label>Minimum availability
-              <select bind:value={draft.minimumAvailability}><option value="">Not set</option>{#each AVAILABILITIES as a}<option value={a}>{AVAILABILITY_LABELS[a]}</option>{/each}</select>
+            <label>{tr("Minimum availability")}
+              <select bind:value={draft.minimumAvailability}><option value="">{tr("Not set")}</option>{#each AVAILABILITIES as a}<option value={a}>{AVAILABILITY_LABELS[a]}</option>{/each}</select>
             </label>
-            <label><input type="checkbox" bind:checked={draft.searchOnAdd} /> Search on add (each movie this collection adds is searched automatically)</label>
+            <label><input type="checkbox" bind:checked={draft.searchOnAdd} /> {tr("Search on add (each movie this collection adds is searched automatically)")}</label>
             <fieldset>
-              <legend>Tags applied to added movies</legend>
+              <legend>{tr("Tags applied to added movies")}</legend>
               {#each tags as t (t.id)}
                 <label><input type="checkbox" checked={draft.tagIds.includes(t.id)} onchange={e => { draft.tagIds = toggleId(draft.tagIds, t.id, e.currentTarget.checked); }} /> {t.label}</label>
-              {:else}<span>No movie tags exist.</span>{/each}
+              {:else}<span>{tr("No movie tags exist.")}</span>{/each}
             </fieldset>
-            <button disabled={!dirty}>Save settings</button>
-            {#if dirty}<span role="status">Unsaved changes</span>{/if}
+            <button disabled={!dirty}>{tr("Save settings")}</button>
+            {#if dirty}<span role="status">{tr("Unsaved changes")}</span>{/if}
           </fieldset>
         </form>
 
-        <div role="group" aria-label="Library movie monitoring">
+        <div role="group" aria-label={tr("Library movie monitoring")}>
           <button disabled={!idle} onclick={() => monitorLibrary(true)}>Monitor library movies</button>
-          <button disabled={!idle} onclick={() => monitorLibrary(false)}>Unmonitor library movies</button>
-          <span>One-shot: changes monitoring of this collection's movies already in the library.</span>
+          <button disabled={!idle} onclick={() => monitorLibrary(false)}>{tr("Unmonitor library movies")}</button>
+          <span>{tr("One-shot: changes monitoring of this collection's movies already in the library.")}</span>
         </div>
 
         {#snippet memberFacts(m: CollectionMovie)}
@@ -365,41 +368,41 @@
             <span><strong>{lines.primary}</strong>{m.year ? ` (${m.year})` : ''}</span>
             {#each lines.secondary as line}<span class="secondary"> · {line}</span>{/each}
             <span data-member-state={m.state}> · {memberStateText(m.state)}</span>
-            {#if m.movie_id !== null} · movie {m.movie_id} · {m.monitored ? 'monitored' : 'unmonitored'}{#if m.search_request} · {searchRequestText(m.search_request)}{/if}
-            {:else} · not in library · {m.release_status?.replace('_', ' ') ?? 'release unknown'}{/if}
-            {#if m.certification}<span> · Rated {m.certification}</span>{/if}
+            {#if m.movie_id !== null} {tr("· movie")} {m.movie_id} · {m.monitored ? 'monitored' : 'unmonitored'}{#if m.search_request} · {searchRequestText(m.search_request)}{/if}
+            {:else} {tr("· not in library ·")} {m.release_status?.replace('_', ' ') ?? 'release unknown'}{/if}
+            {#if m.certification}<span> {tr("· Rated")} {m.certification}</span>{/if}
             {#if m.ratings.length}<span class="ratings"> · {ratingsLabel(m.ratings)}</span>{/if}
             {#if m.overview}<p class="overview">{m.overview}</p>{/if}
             {#if m.movie_id === null && m.state === 'available' && m.tmdb_id}
-              <p><button type="button" disabled={!idle || dirty} onclick={()=>onadd(detail!,m)}>Add {m.title}</button>
-              {#if dirty}Save or discard collection changes before adding a movie.{/if}</p>
+              <p><button type="button" disabled={!idle || dirty} onclick={()=>onadd(detail!,m)}>{tr("Add")} {m.title}</button>
+              {#if dirty}{tr("Save or discard collection changes before adding a movie.")}{/if}</p>
             {:else if m.state === 'announced'}
-              <p>Not available to add until it reaches cinemas or is released.</p>
+              <p>{tr("Not available to add until it reaches cinemas or is released.")}</p>
             {:else if m.state === 'unknown' || (m.state === 'available' && !m.tmdb_id)}
               <p>Refresh the collection to check the release and movie ID before adding.</p>
             {/if}
             {#if action.kind === 'remove'}
-              <p><span>Excluded from automatic additions.</span> <button type="button" disabled={!idle} onclick={() => unexclude(m, action.id)}>Remove exclusion for {m.title}</button></p>
+              <p><span>{tr("Excluded from automatic additions.")}</span> <button type="button" disabled={!idle} onclick={() => unexclude(m, action.id)}>{tr("Remove exclusion for")} {m.title}</button></p>
             {:else if action.kind === 'imported'}
-              <p><span>Excluded by an imported Radarr exclusion; it cannot be edited here.</span></p>
+              <p><span>{tr("Excluded by an imported Radarr exclusion; it cannot be edited here.")}</span></p>
             {:else if action.kind === 'add' && m.movie_id === null}
-              <p><button type="button" disabled={!idle} onclick={() => exclude(m)}>Exclude {m.title}</button></p>
+              <p><button type="button" disabled={!idle} onclick={() => exclude(m)}>{tr("Exclude")} {m.title}</button></p>
             {/if}
           </div>
         {/snippet}
         {#if !membersLoaded(detail)}
-          <h4>Known movies</h4>
-          <ul class="members" aria-label="Known movies">
-            {#each members as m (m.metadata_id)}<li data-member-tmdb={m.tmdb_id}>{@render memberFacts(m)}</li>{:else}<li>No movies loaded yet.</li>{/each}
+          <h4>{tr("Known movies")}</h4>
+          <ul class="members" aria-label={tr("Known movies")}>
+            {#each members as m (m.metadata_id)}<li data-member-tmdb={m.tmdb_id}>{@render memberFacts(m)}</li>{:else}<li>{tr("No movies loaded yet.")}</li>{/each}
           </ul>
         {:else}
-        <h4>In library ({inLibrary.length})</h4>
-        <ul class="members" aria-label="Movies in library">
-          {#each inLibrary as m (m.metadata_id)}<li data-member-tmdb={m.tmdb_id}>{@render memberFacts(m)}</li>{:else}<li>None of this collection's movies are in the library.</li>{/each}
+        <h4>{tr("In library (")}{inLibrary.length})</h4>
+        <ul class="members" aria-label={tr("Movies in library")}>
+          {#each inLibrary as m (m.metadata_id)}<li data-member-tmdb={m.tmdb_id}>{@render memberFacts(m)}</li>{:else}<li>{tr("None of this collection's movies are in the library.")}</li>{/each}
         </ul>
-        <h4>Missing ({missing.length})</h4>
-        <ul class="members" aria-label="Missing movies">
-          {#each missing as m (m.metadata_id)}<li data-member-tmdb={m.tmdb_id}>{@render memberFacts(m)}</li>{:else}<li>No missing movies.</li>{/each}
+        <h4>{tr("Missing (")}{missing.length})</h4>
+        <ul class="members" aria-label={tr("Missing movies")}>
+          {#each missing as m (m.metadata_id)}<li data-member-tmdb={m.tmdb_id}>{@render memberFacts(m)}</li>{:else}<li>{tr("No missing movies.")}</li>{/each}
         </ul>
         {/if}
       {/if}

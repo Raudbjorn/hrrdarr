@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { useTranslation } from './i18n';
   import { formatSeconds } from './instant';
   import ImportFolder from './ImportFolder.svelte';
   import { getLibrary, type ImportMatch } from './api';
@@ -15,6 +16,8 @@
     validateManualImportAdmission, markAdmissionUncertain, markExecutionUncertain, recordKnownCommand, markCancelUncertain, resolveCancelUncertain,
   } from './manual-import-state';
   import type { ManualImportEntry, ManualImportOwner } from './manual-import-state';
+
+  const tr = useTranslation();
 
   let { target, label, owner = null, episodes = [], targetHasFile = false, active = true, relatedWrite = 'idle', onwrite, ondirty, onrestore, oncomplete }: {
     target: MediaTarget | null; label: string; owner?: ManualImportOwner | null; episodes?: Episode[]; targetHasFile?: boolean; active?: boolean;
@@ -467,22 +470,22 @@
 </script>
 
 <section aria-labelledby="import-heading" class="import-panel">
-  <h2 id="import-heading">Manual import</h2>
-  <p>Preview files for episode or movie targets, then explicitly execute one or queue selected imports. You can associate one file with multiple episodes of the same series, and explicitly confirm replacing an existing file.</p>
+  <h2 id="import-heading">{tr("Manual import")}</h2>
+  <p>{tr("Preview files for episode or movie targets, then explicitly execute one or queue selected imports. You can associate one file with multiple episodes of the same series, and explicitly confirm replacing an existing file.")}</p>
   <ImportFolder disabled={busy} selected={target && owner ? {target, owner, label} : null} choose={chooseFile} />
-  <p>{entries.length} / {MANUAL_IMPORT_LIMIT} retained imports. Reviewed rows keep their captured targets when you navigate.</p>
+  <p>{entries.length} / {MANUAL_IMPORT_LIMIT} {tr("retained imports. Reviewed rows keep their captured targets when you navigate.")}</p>
   {#if targetChanged}
-    <div class="target-notice" role="status"><p>The selected library target changed. This form still belongs to {draftLabel}.</p><div class="actions"><button bind:this={keepButton} disabled={busy} onclick={()=>{keptTarget=incomingKey;sourceField.focus();}}>Keep current draft</button><button disabled={busy} onclick={discardAndChange}>Discard form and use {label}</button></div></div>
+    <div class="target-notice" role="status"><p>{tr("The selected library target changed. This form still belongs to")} {draftLabel}.</p><div class="actions"><button bind:this={keepButton} disabled={busy} onclick={()=>{keptTarget=incomingKey;sourceField.focus();}}>{tr("Keep current draft")}</button><button disabled={busy} onclick={discardAndChange}>{tr("Discard form and use")} {label}</button></div></div>
   {/if}
   <form onsubmit={(event)=>{event.preventDefault();void preview();}}>
-    <h3>Prepare an import</h3><p>{draftTarget?`Selected target: ${draftLabel} (${draftTarget.media_type} ${draftTarget.id})`:'Select a movie or an episode to import.'}</p>
-    <label>Source file<textarea bind:this={sourceField} bind:value={source} required maxlength="4096" rows="2" disabled={busy}></textarea></label>
-    <label>Destination file<textarea bind:value={destination} required maxlength="4096" rows="2" disabled={busy}></textarea></label>
-    <label>Transfer mode<select bind:value={mode} disabled={busy}><option value="copy">Copy (keep source)</option><option value="move">Move (retire source after import)</option><option value="hardlink">Hardlink (same filesystem)</option></select></label>
+    <h3>{tr("Prepare an import")}</h3><p>{draftTarget?`Selected target: ${draftLabel} (${draftTarget.media_type} ${draftTarget.id})`:tr('Select a movie or an episode to import.')}</p>
+    <label>{tr("Source file")}<textarea bind:this={sourceField} bind:value={source} required maxlength="4096" rows="2" disabled={busy}></textarea></label>
+    <label>{tr("Destination file")}<textarea bind:value={destination} required maxlength="4096" rows="2" disabled={busy}></textarea></label>
+    <label>{tr("Transfer mode")}<select bind:value={mode} disabled={busy}><option value="copy">{tr("Copy (keep source)")}</option><option value="move">{tr("Move (retire source after import)")}</option><option value="hardlink">{tr("Hardlink (same filesystem)")}</option></select></label>
     {#if draftTarget?.media_type === 'episode' && otherEpisodes.length}
       <fieldset disabled={busy}>
-        <legend>Additional episodes for this file (multi-episode)</legend>
-        <p>The primary episode ({draftTarget.id}) is always included. Check extra episodes in this series that share the same file.</p>
+        <legend>{tr("Additional episodes for this file (multi-episode)")}</legend>
+        <p>{tr("The primary episode (")}{draftTarget.id}{tr(") is always included. Check extra episodes in this series that share the same file.")}</p>
         <div class="episode-choices">
           {#each otherEpisodes as ep (ep.id)}
             <label class="select-row">
@@ -496,72 +499,72 @@
     {#if draftTarget}
       <label class="select-row">
         <input type="checkbox" bind:checked={replaceExisting} disabled={busy} />
-        Replace existing file if present
+        {tr("Replace existing file if present")}
       </label>
       {#if anySelectedHasFile}
-        <p role="note">At least one selected target already has a file. Check "Replace existing file if present" to stage the replacement and retire the original only after commit.</p>
+        <p role="note">{tr("At least one selected target already has a file. Check \"Replace existing file if present\" to stage the replacement and retire the original only after commit.")}</p>
       {/if}
       <fieldset disabled={busy}>
-        <legend>File information</legend>
-        <label>Import quality<select bind:value={quality}><option value="">Detect from filename</option>
+        <legend>{tr("File information")}</legend>
+        <label>{tr("Import quality")}<select bind:value={quality}><option value="">{tr("Detect from filename")}</option>
           {#each catalogs?.qualities ?? [] as item}<option value={String(item.value)}>{item.label}</option>{/each}
         </select></label>
-        <label>Audio languages<select multiple bind:value={languages}>
+        <label>{tr("Audio languages")}<select multiple bind:value={languages}>
           {#each catalogs?.languages ?? [] as item}<option value={item.value}>{item.label}</option>{/each}
         </select></label>
-        <p>Leave languages unselected to use audio tracks or the filename. The file is probed during import.</p>
-        {#if languages.length}<button type="button" onclick={()=>languages=[]}>Use detected languages</button>{/if}
-        {#if catalogError}<p role="alert">Could not load import choices. {catalogError}</p>{/if}
+        <p>{tr("Leave languages unselected to use audio tracks or the filename. The file is probed during import.")}</p>
+        {#if languages.length}<button type="button" onclick={()=>languages=[]}>{tr("Use detected languages")}</button>{/if}
+        {#if catalogError}<p role="alert">{tr("Could not load import choices.")} {catalogError}</p>{/if}
       </fieldset>
     {/if}
-    <button class="primary" disabled={!draftTarget || targetChanged || mutationBlocked || entries.length>=MANUAL_IMPORT_LIMIT}>Preview import</button>
+    <button class="primary" disabled={!draftTarget || targetChanged || mutationBlocked || entries.length>=MANUAL_IMPORT_LIMIT}>{tr("Preview import")}</button>
   </form>
   {#if entries.length}
     <div class="batch-review">
-      <h3>Reviewed collection</h3>
-      <p>{selection.length} selected. Queueing authorizes the captured source, destination and mode for every selected row. Admission is atomic; file transfers can finish with different outcomes.</p>
-      <label>Import priority<select bind:value={priority} disabled={busy}><option value="normal">Normal</option><option value="high">High</option></select></label>
-      <div class="actions"><button disabled={mutationBlocked || !selection.length || selection.some(e=>!queueEligible(e))} onclick={()=>queue()}>{selection.some(e=>e.admissionUncertain)?'Authorize selected queue again':'Queue selected imports'}</button><button disabled={checking || busy} onclick={()=>check()}>Check status</button><button disabled={busy} onclick={exportReceipt}>Export recovery receipt</button></div>
-      {#if selection.some(e=>e.admissionUncertain)}<p>Some selected rows have an unresolved admission. Authorizing the selected queue again is a new explicit authorization of these same operations after fresh reconciliation; the old request remains uncertain.</p>{/if}
+      <h3>{tr("Reviewed collection")}</h3>
+      <p>{selection.length} {tr("selected. Queueing authorizes the captured source, destination and mode for every selected row. Admission is atomic; file transfers can finish with different outcomes.")}</p>
+      <label>{tr("Import priority")}<select bind:value={priority} disabled={busy}><option value="normal">{tr("Normal")}</option><option value="high">{tr("High")}</option></select></label>
+      <div class="actions"><button disabled={mutationBlocked || !selection.length || selection.some(e=>!queueEligible(e))} onclick={()=>queue()}>{selection.some(e=>e.admissionUncertain)?tr('Authorize selected queue again'):tr('Queue selected imports')}</button><button disabled={checking || busy} onclick={()=>check()}>{tr("Check status")}</button><button disabled={busy} onclick={exportReceipt}>{tr("Export recovery receipt")}</button></div>
+      {#if selection.some(e=>e.admissionUncertain)}<p>{tr("Some selected rows have an unresolved admission. Authorizing the selected queue again is a new explicit authorization of these same operations after fresh reconciliation; the old request remains uncertain.")}</p>{/if}
     </div>
     <ol class="import-rows">
       {#each entries as entry (entry.operationId)}
         {@const view=observed(entry)}{@const op=view?.operation}{@const action=directAction(entry)}
         {@const diagnostic=op?pathDiagnostic(op.path_failure_code,op.recovery_required===true,op.status==='complete'):null}
-        <li><article aria-label={`Import ${entry.label}`}>
-          <h3>Confirmed import: {entry.label}</h3>
-          <label class="select-row"><input type="checkbox" checked={selected.includes(entry.operationId)} disabled={busy || (!queueEligible(entry) && !selected.includes(entry.operationId))} onchange={event=>toggle(entry,event.currentTarget.checked)} />Select {entry.label} for queued import</label>
-          <dl><dt>Target</dt><dd>{entry.request.target.media_type} {entry.request.target.id}</dd><dt>Source</dt><dd>{entry.request.source}</dd><dt>Destination</dt><dd>{entry.request.destination}</dd><dt>Transfer mode</dt><dd>{entry.request.mode}</dd><dt>Operation ID</dt><dd>{entry.operationId}</dd><dt>Status</dt><dd>{op?.status??'Not yet verified'}{op?.error_code?` (${op.error_code})`:''}{view?.fresh?'':' — refresh required'}</dd></dl>
-          {#if entry.request.episode_ids && entry.request.episode_ids.length > 1}<p>Multi-episode targets: {entry.request.episode_ids.join(', ')}</p>{/if}
-          {#if entry.request.replace}<p>Replacement authorized: existing file will be retired after commit.</p>{/if}
-          {#if entry.request.quality_id !== undefined}<p>Quality override: {catalogs?.domain===entry.owner?.domain ? catalogs?.qualities.find(q=>q.value===entry.request.quality_id)?.label ?? entry.request.quality_id : entry.request.quality_id}</p>{/if}
+        <li><article aria-label={tr('Import {0}', { 0: entry.label })}>
+          <h3>{tr("Confirmed import:")} {entry.label}</h3>
+          <label class="select-row"><input type="checkbox" checked={selected.includes(entry.operationId)} disabled={busy || (!queueEligible(entry) && !selected.includes(entry.operationId))} onchange={event=>toggle(entry,event.currentTarget.checked)} />{tr("Select")} {entry.label} {tr("for queued import")}</label>
+          <dl><dt>{tr("Target")}</dt><dd>{entry.request.target.media_type} {entry.request.target.id}</dd><dt>{tr("Source")}</dt><dd>{entry.request.source}</dd><dt>{tr("Destination")}</dt><dd>{entry.request.destination}</dd><dt>{tr("Transfer mode")}</dt><dd>{entry.request.mode}</dd><dt>{tr("Operation ID")}</dt><dd>{entry.operationId}</dd><dt>{tr("Status")}</dt><dd>{op?.status??tr('Not yet verified')}{op?.error_code?` (${op.error_code})`:''}{view?.fresh?'':' — refresh required'}</dd></dl>
+          {#if entry.request.episode_ids && entry.request.episode_ids.length > 1}<p>{tr("Multi-episode targets:")} {entry.request.episode_ids.join(', ')}</p>{/if}
+          {#if entry.request.replace}<p>{tr("Replacement authorized: existing file will be retired after commit.")}</p>{/if}
+          {#if entry.request.quality_id !== undefined}<p>{tr("Quality override:")} {catalogs?.domain===entry.owner?.domain ? catalogs?.qualities.find(q=>q.value===entry.request.quality_id)?.label ?? entry.request.quality_id : entry.request.quality_id}</p>{/if}
           {#if entry.request.languages}<p>Language overrides: {entry.request.languages.map(id=>catalogs?.domain===entry.owner?.domain ? catalogs?.languages.find(l=>l.value===id)?.label ?? id : id).join(', ')}</p>{/if}
           {#if view?.error}<p role="alert">{view.error}</p>{/if}
           {#if diagnostic}<p role={op?.recovery_required?'alert':'status'}>{diagnostic}</p>{/if}
-          {#if entry.executionUncertain && op?.status!=='complete'}<p role="status">This import was started. Check its status before resuming it. Do not start a second import for the same file.</p>{/if}
-          {#if entry.admissionUncertain && op?.status!=='complete'}<p role="status">An earlier queue admission has no confirmed response. Current command observations do not identify that original batch. Cancelling a known command does not revoke a request still in flight.</p>{/if}
-          {#if op?.status==='complete'}<p>Import complete. Dismissing this receipt keeps the imported file in your library.</p>{/if}
-          {#if !view?.fresh || !view.ownershipFresh}<p>Check status before authorizing this operation. Saved receipts never restore action freshness.</p>{:else if view.activeCommand}<p>Current command: {view.activeCommand.status}. Execution and recovery remain under that command’s authority.</p>{:else if !action && op?.status!=='complete'}<p>No direct execution or recovery action is currently available.</p>{/if}
+          {#if entry.executionUncertain && op?.status!=='complete'}<p role="status">{tr("This import was started. Check its status before resuming it. Do not start a second import for the same file.")}</p>{/if}
+          {#if entry.admissionUncertain && op?.status!=='complete'}<p role="status">{tr("An earlier queue admission has no confirmed response. Current command observations do not identify that original batch. Cancelling a known command does not revoke a request still in flight.")}</p>{/if}
+          {#if op?.status==='complete'}<p>{tr("Import complete. Dismissing this receipt keeps the imported file in your library.")}</p>{/if}
+          {#if !view?.fresh || !view.ownershipFresh}<p>{tr("Check status before authorizing this operation. Saved receipts never restore action freshness.")}</p>{:else if view.activeCommand}<p>{tr("Current command:")} {view.activeCommand.status}{tr(". Execution and recovery remain under that command’s authority.")}</p>{:else if !action && op?.status!=='complete'}<p>{tr("No direct execution or recovery action is currently available.")}</p>{/if}
           <div class="actions">
-            {#if !entry.authorized && canForget(entry)}<button disabled={busy} onclick={()=>edit(entry)}>Edit unexecuted preview</button>{/if}
-            {#if action}<button class="primary" disabled={mutationBlocked} onclick={()=>execute(entry)}>{action==='execute' && !entry.authorized?'Execute import':'Resume import'}</button>{/if}
-            {#if entry.admissionUncertain && queueEligible(entry)}<button disabled={mutationBlocked} onclick={()=>queue([entry])}>Authorize queue again</button>{/if}
-            {#if canForget(entry)}<button disabled={busy} onclick={()=>forget(entry)}>{op?.status==='complete'?'Dismiss receipt':entry.authorized?'Remove cancelled preview':'Remove unexecuted preview'}</button>{/if}
+            {#if !entry.authorized && canForget(entry)}<button disabled={busy} onclick={()=>edit(entry)}>{tr("Edit unexecuted preview")}</button>{/if}
+            {#if action}<button class="primary" disabled={mutationBlocked} onclick={()=>execute(entry)}>{action==='execute' && !entry.authorized?tr('Execute import'):tr('Resume import')}</button>{/if}
+            {#if entry.admissionUncertain && queueEligible(entry)}<button disabled={mutationBlocked} onclick={()=>queue([entry])}>{tr("Authorize queue again")}</button>{/if}
+            {#if canForget(entry)}<button disabled={busy} onclick={()=>forget(entry)}>{op?.status==='complete'?tr('Dismiss receipt'):entry.authorized?tr('Remove cancelled preview'):'Remove unexecuted preview'}</button>{/if}
           </div>
-          {#if entry.admissionUncertain && action==='resume'}<p>Resume explicitly continues this same marked operation. Its retained failure prevents a late queue admission from authorizing another attempt; the older HTTP request remains recorded as uncertain.</p>{/if}
-          {#if !entry.authorized}<p>No transfer has been authorized from this confirmation. Execute import or Queue selected imports authorizes the captured {entry.request.mode} operation.</p>{/if}
-          {#if entry.commands.length>=MANUAL_IMPORT_LIMIT}<p role="status">The retained command-reference limit has been reached. No new queue authorization is available for this operation; preserve its receipt and use current operation status for any explicit recovery.</p>{/if}
+          {#if entry.admissionUncertain && action==='resume'}<p>{tr("Resume explicitly continues this same marked operation. Its retained failure prevents a late queue admission from authorizing another attempt; the older HTTP request remains recorded as uncertain.")}</p>{/if}
+          {#if !entry.authorized}<p>{tr("No transfer has been authorized from this confirmation. Execute import or Queue selected imports authorizes the captured")} {entry.request.mode} {tr("operation.")}</p>{/if}
+          {#if entry.commands.length>=MANUAL_IMPORT_LIMIT}<p role="status">{tr("The retained command-reference limit has been reached. No new queue authorization is available for this operation; preserve its receipt and use current operation status for any explicit recovery.")}</p>{/if}
           {#if entry.commands.length}
-            <h4>Known commands</h4><ul class="command-rows">
+            <h4>{tr("Known commands")}</h4><ul class="command-rows">
               {#each entry.commands as known (known.id)}
                 {@const saved=commands[known.id]}{@const command=saved?.command}
-                <li><p>Command <code>{known.id}</code><br/>Batch <code>{known.batchId}</code></p>
-                  <p>{command?.status??(saved?.fresh?'History unavailable':'History not yet checked')}{saved?.fresh?'':' — refresh required'}{command?` · attempts ${command.attempts}/3`:''}{command?.error_code?` · ${command.error_code}`:''}</p>
-                  {#if command?.status==='retry_wait'}<p>Next attempt: {formatSeconds(command.next_attempt_at)}</p>{/if}
+                <li><p>{tr("Command")} <code>{known.id}</code><br/>{tr("Batch")} <code>{known.batchId}</code></p>
+                  <p>{command?.status??(saved?.fresh?tr('History unavailable'):tr('History not yet checked'))}{saved?.fresh?'':' — refresh required'}{command?` · attempts ${command.attempts}/3`:''}{command?.error_code?` · ${command.error_code}`:''}</p>
+                  {#if command?.status==='retry_wait'}<p>{tr("Next attempt:")} {formatSeconds(command.next_attempt_at)}</p>{/if}
                   {#if saved?.error}<p role="status">{saved.error}</p>{/if}
-                  {#if entry.cancelUncertainIds.includes(known.id)}<p role="status">Cancellation outcome is unknown for this command. Check status; cancellation was not retried.</p>{/if}
-                  {#if command && cancelEligible(entry,command)}<button disabled={mutationBlocked} onclick={()=>cancel(entry,command)}>Cancel queued command</button>{/if}
-                  {#if command?.status==='failed' && op?.status==='complete'}<p>This command failed historically; the actual operation subsequently completed.</p>{/if}
+                  {#if entry.cancelUncertainIds.includes(known.id)}<p role="status">{tr("Cancellation outcome is unknown for this command. Check status; cancellation was not retried.")}</p>{/if}
+                  {#if command && cancelEligible(entry,command)}<button disabled={mutationBlocked} onclick={()=>cancel(entry,command)}>{tr("Cancel queued command")}</button>{/if}
+                  {#if command?.status==='failed' && op?.status==='complete'}<p>{tr("This command failed historically; the actual operation subsequently completed.")}</p>{/if}
                 </li>
               {/each}
             </ul>
@@ -570,13 +573,13 @@
       {/each}
     </ol>
   {/if}
-  {#if busy}<p role="status">Saving import authorization or checking its immediate outcome…</p>{/if}
-  {#if checking}<p role="status">Checking import operations and command history…</p>{/if}
-  {#if relatedWrite!=='idle'}<p role="status">Another library write must settle before new import authorization. Status checks remain available.</p>{/if}
+  {#if busy}<p role="status">{tr("Saving import authorization or checking its immediate outcome…")}</p>{/if}
+  {#if checking}<p role="status">{tr("Checking import operations and command history…")}</p>{/if}
+  {#if relatedWrite!=='idle'}<p role="status">{tr("Another library write must settle before new import authorization. Status checks remain available.")}</p>{/if}
   {#if readError}<p role="alert" class="error">{readError}</p>{/if}
-  {#if notice}<p role="status">{notice}</p>{/if}{#if error}<p role="alert" class="error">{error}</p>{/if}
-  {#if storageError}<p role="alert" class="error">{storageError}</p><div class="actions"><button onclick={exportReceipt}>Show retained recovery receipt</button>{#if !storageBlocked}<button disabled={busy} onclick={()=>save(entries)}>Retry saving receipt</button>{/if}</div>{/if}
-  {#if exportOpen}<div class="receipt-export"><h3>Recovery receipt</h3><p>This contains local file paths and retained operation identities. Keep it private. Export contains only the validated identities retained in this tab; unreadable or newer data from another tab is not included. Export does not execute, cancel or reconcile anything; a full receipt is bounded to {MANUAL_IMPORT_RECEIPT_BYTES/1024/1024} MiB. If the full receipt is too large, the export is explicitly an identity-only recovery list.</p><label>Retained import receipt<textarea readonly value={exportText} rows="8"></textarea></label><div class="actions"><button onclick={downloadReceipt}>Download recovery receipt</button><button onclick={()=>exportOpen=false}>Close receipt</button></div></div>{/if}
+  {#if notice}<p role="status">{tr(notice)}</p>{/if}{#if error}<p role="alert" class="error">{tr(error)}</p>{/if}
+  {#if storageError}<p role="alert" class="error">{storageError}</p><div class="actions"><button onclick={exportReceipt}>{tr("Show retained recovery receipt")}</button>{#if !storageBlocked}<button disabled={busy} onclick={()=>save(entries)}>{tr("Retry saving receipt")}</button>{/if}</div>{/if}
+  {#if exportOpen}<div class="receipt-export"><h3>{tr("Recovery receipt")}</h3><p>{tr("This contains local file paths and retained operation identities. Keep it private. Export contains only the validated identities retained in this tab; unreadable or newer data from another tab is not included. Export does not execute, cancel or reconcile anything; a full receipt is bounded to")} {MANUAL_IMPORT_RECEIPT_BYTES/1024/1024} {tr("MiB. If the full receipt is too large, the export is explicitly an identity-only recovery list.")}</p><label>{tr("Retained import receipt")}<textarea readonly value={exportText} rows="8"></textarea></label><div class="actions"><button onclick={downloadReceipt}>{tr("Download recovery receipt")}</button><button onclick={()=>exportOpen=false}>Close receipt</button></div></div>{/if}
 </section>
 
 <style>

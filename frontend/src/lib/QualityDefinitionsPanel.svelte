@@ -1,10 +1,13 @@
 <script lang="ts">
+  import { useTranslation } from './i18n';
   import { confirmUnload, confirmation } from './confirmation';
   import { onMount, tick } from 'svelte';
   import type { MediaDomain, QualityDefinition, QualityDefinitionLimits } from './api.generated';
   import type { SettingsWriteState } from './api';
   import { listQualityDefinitions, getQualityDefinitionLimits, getQualityDefinitionDefaults, updateQualityDefinitions, resetQualityDefinitions } from './api';
   import { definitionDrafts, definitionUpdates, type DefinitionDraft } from './quality-definition-draft';
+
+  const tr = useTranslation();
   let { onchange = (_domain: MediaDomain) => {}, relatedWrites = {tv:'idle',movies:'idle'}, onwritestate = (_domain: MediaDomain, _state: SettingsWriteState) => {} } = $props<{ onchange?: (domain: MediaDomain) => void; relatedWrites?: Record<MediaDomain,SettingsWriteState>; onwritestate?: (domain:MediaDomain,state:SettingsWriteState)=>void }>();
   let domain: MediaDomain = $state('tv'), rows: QualityDefinition[] = $state([]), defaults: QualityDefinition[] = $state([]), drafts: DefinitionDraft[] = $state([]), limits: QualityDefinitionLimits | null = $state(null);
   let loading = $state(false), busy = $state(false), ready = $state(false), dirty = $state(false), uncertain = $state(false), confirming = $state(false), resetTitles = $state(false), showDefaults = $state(false);
@@ -66,48 +69,49 @@
   onMount(()=>{void load();return()=>{alive=false;++epoch;};});
 </script>
 <svelte:window onbeforeunload={event => confirmUnload(event, dirty || busy || uncertain)} />
-<section aria-label="Global quality settings" class="quality-settings">
-  <h2>Global quality settings</h2>
-  <nav aria-label="Quality settings media"><button disabled={loading || busy || uncertain} aria-pressed={domain==='tv'} onclick={()=>changeDomain('tv')}>TV</button><button disabled={loading || busy || uncertain} aria-pressed={domain==='movies'} onclick={()=>changeDomain('movies')}>Movies</button></nav>
-  <p>Edit display titles and global size limits. Quality identity and ordering stay fixed. Blank means unset, not zero. Changes are saved together; concurrent edits by other users are not detected.</p>
-  {#if domain==='tv'}<p>Saving a changed TV definition with any size set copies all three sizes, including blanks, into every matching TV profile item. An all-blank size edit leaves profile overrides unchanged. Title-only edits also copy sizes when any is set.</p>{:else}<p>Movie settings do not change profile size overrides.</p>{/if}
-  {#if limits}<p>Sizes: {limits.min}–{limits.max} {limits.unit}. Minimum ≤ preferred ≤ maximum for supplied values.</p>{/if}
-  {#if loading}<p role="status">Loading quality settings…</p>{/if}{#if busy}<p role="status">Saving quality settings…</p>{/if}
-  {#if error}<p role="alert" tabindex="-1">{error}</p>{/if}{#if notice}<p role="status">{notice}</p>{/if}
-  {#if relatedWrites[domain]!=='idle'}<p role="status">Quality profile write {relatedWrites[domain]==='busy'?'in progress':'outcome unknown'}. Global quality writes are blocked until it completes or is reconciled in Quality profiles.</p>{/if}
-  {#if uncertain}<p role="alert">The write outcome is unknown. Your draft is retained and retries are blocked. Reload saved settings to reconcile before making another write.</p>{/if}
-  <button disabled={loading || busy} onclick={load}>Reload saved settings</button>
-  <label><input type="checkbox" bind:checked={showDefaults} /> Show catalog defaults</label>
-  {#if ready && !drafts.length}<p>No quality definitions in this media domain.</p>{/if}
+<section aria-label={tr("Global quality settings")} class="quality-settings">
+  <h2>{tr("Global quality settings")}</h2>
+  <nav aria-label={tr("Quality settings media")}><button disabled={loading || busy || uncertain} aria-pressed={domain==='tv'} onclick={()=>changeDomain('tv')}>{tr("TV")}</button><button disabled={loading || busy || uncertain} aria-pressed={domain==='movies'} onclick={()=>changeDomain('movies')}>{tr("Movies")}</button></nav>
+  <p>{tr("Edit display titles and global size limits. Quality identity and ordering stay fixed. Blank means unset, not zero. Changes are saved together; concurrent edits by other users are not detected.")}</p>
+  {#if domain==='tv'}<p>{tr("Saving a changed TV definition with any size set copies all three sizes, including blanks, into every matching TV profile item. An all-blank size edit leaves profile overrides unchanged. Title-only edits also copy sizes when any is set.")}</p>{:else}<p>{tr("Movie settings do not change profile size overrides.")}</p>{/if}
+  {#if limits}<p>{tr("Sizes:")} {limits.min}–{limits.max} {limits.unit}{tr(". Minimum ≤ preferred ≤ maximum for supplied values.")}</p>{/if}
+  {#if loading}<p role="status">{tr("Loading quality settings…")}</p>{/if}{#if busy}<p role="status">{tr("Saving quality settings…")}</p>{/if}
+  {#if error}<p role="alert" tabindex="-1">{tr(error)}</p>{/if}{#if notice}<p role="status">{tr(notice)}</p>{/if}
+  {#if relatedWrites[domain]!=='idle'}<p role="status">{tr("Quality profile write")} {relatedWrites[domain]==='busy'?'in progress':'outcome unknown'}{tr(". Global quality writes are blocked until it completes or is reconciled in Quality profiles.")}</p>{/if}
+  {#if uncertain}<p role="alert">{tr("The write outcome is unknown. Your draft is retained and retries are blocked. Reload saved settings to reconcile before making another write.")}</p>{/if}
+  <button disabled={loading || busy} onclick={load}>{tr("Reload saved settings")}</button>
+  <label><input type="checkbox" bind:checked={showDefaults} /> {tr("Show catalog defaults")}</label>
+  {#if ready && !drafts.length}<p>{tr("No quality definitions in this media domain.")}</p>{/if}
   <form bind:this={editor} onsubmit={event=>{event.preventDefault();void save();}} oninput={()=>{dirty=true;confirming=false;}}>
-    <fieldset disabled={!ready || loading || busy || uncertain || relatedWrites[domain]!=='idle'}><legend>{domain==='tv'?'TV':'Movie'} quality definitions</legend>
-      {#if compact}<p>Open a quality to edit its title and sizes. Values show minimum / preferred / maximum.</p>{/if}
+    <fieldset disabled={!ready || loading || busy || uncertain || relatedWrites[domain]!=='idle'}><legend>{domain==='tv'?tr('TV'):tr('Movie')} {tr("quality definitions")}</legend>
+      {#if compact}<p>{tr("Open a quality to edit its title and sizes. Values show minimum / preferred / maximum.")}</p>{/if}
       {#each drafts as draft (draft.id)}
         {@const metadata=rows.find(row=>row.id===draft.id)}
+        {@const qualityName = metadata?.quality.name ?? `${tr('Quality')} ${draft.id}`}
         {@const original=defaults.find(row=>row.id===draft.id)}
         <details open={!compact}>
           <summary>
-            <strong>{metadata?.quality.name ?? `Quality ${draft.id}`}</strong>
+            <strong>{qualityName}</strong>
             {#if compact}<span>{draft.min_size || '–'} / {draft.preferred_size || '–'} / {draft.max_size || '–'}</span>{/if}
           </summary>
           <div class="definition">
-          <label>Display title <input aria-label={`${metadata?.quality.name} display title`} maxlength="100" required oninvalid={event=>{const row=event.currentTarget.closest('details');if(row)row.open=true;}} bind:value={draft.title} /></label>
-          <label>Minimum <input aria-label={`${metadata?.quality.name} minimum size`} inputmode="decimal" bind:value={draft.min_size} /></label>
-          <label>Preferred <input aria-label={`${metadata?.quality.name} preferred size`} inputmode="decimal" bind:value={draft.preferred_size} /></label>
-          <label>Maximum <input aria-label={`${metadata?.quality.name} maximum size`} inputmode="decimal" bind:value={draft.max_size} /></label>
-          {#if showDefaults && original}<p>Defaults: {original.title}; minimum {value(original.min_size)}, preferred {value(original.preferred_size)}, maximum {value(original.max_size)} {limits?.unit}.</p>{/if}
+          <label>{tr("Display title")} <input aria-label={tr('{0} display title', { 0: qualityName })} maxlength="100" required oninvalid={event=>{const row=event.currentTarget.closest('details');if(row)row.open=true;}} bind:value={draft.title} /></label>
+          <label>{tr("Minimum")} <input aria-label={tr('{0} minimum size', { 0: qualityName })} inputmode="decimal" bind:value={draft.min_size} /></label>
+          <label>{tr("Preferred")} <input aria-label={tr('{0} preferred size', { 0: qualityName })} inputmode="decimal" bind:value={draft.preferred_size} /></label>
+          <label>{tr("Maximum")} <input aria-label={tr('{0} maximum size', { 0: qualityName })} inputmode="decimal" bind:value={draft.max_size} /></label>
+          {#if showDefaults && original}<p>{tr("Defaults:")} {original.title}{tr("; minimum")} {value(original.min_size)}{tr(", preferred")} {value(original.preferred_size)}{tr(", maximum")} {value(original.max_size)} {limits?.unit}.</p>{/if}
           </div>
         </details>
       {/each}
-      <button type="submit" disabled={!drafts.length}>Save quality settings</button><button type="button" disabled={!drafts.length} onclick={requestReset}>Reset quality settings</button>
+      <button type="submit" disabled={!drafts.length}>{tr("Save quality settings")}</button><button type="button" disabled={!drafts.length} onclick={requestReset}>{tr("Reset quality settings")}</button>
     </fieldset>
   </form>
-  {#if confirming}<div role="group" aria-label="Confirm quality reset" {@attach confirmation(()=>{if(!busy)confirming=false;})}>
-    <p>{domain==='tv'?'TV reset preserves all sizes. Only selected title resets change saved settings.':'Movie reset restores all default size limits.'} Unsaved changes will be discarded.</p>
-    <label><input type="checkbox" bind:checked={resetTitles} disabled={loading || busy || uncertain} /> Also reset display titles</label>
-    <button disabled={loading || busy || uncertain || relatedWrites[domain]!=='idle'} onclick={reset}>Confirm quality reset</button><button disabled={busy} onclick={()=>confirming=false}>Cancel quality reset</button>
+  {#if confirming}<div role="group" aria-label={tr("Confirm quality reset")} {@attach confirmation(()=>{if(!busy)confirming=false;})}>
+    <p>{domain==='tv'?tr('TV reset preserves all sizes. Only selected title resets change saved settings.'):tr('Movie reset restores all default size limits.')} {tr("Unsaved changes will be discarded.")}</p>
+    <label><input type="checkbox" bind:checked={resetTitles} disabled={loading || busy || uncertain} /> {tr("Also reset display titles")}</label>
+    <button disabled={loading || busy || uncertain || relatedWrites[domain]!=='idle'} onclick={reset}>{tr("Confirm quality reset")}</button><button disabled={busy} onclick={()=>confirming=false}>{tr("Cancel quality reset")}</button>
   </div>{/if}
-  {#if dirty}<p role="status">Unsaved quality changes</p>{/if}
+  {#if dirty}<p role="status">{tr("Unsaved quality changes")}</p>{/if}
 </section>
 <style>
   .quality-settings{max-width:1100px;margin:1rem auto}

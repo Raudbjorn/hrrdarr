@@ -1,7 +1,10 @@
 <script lang="ts">
+  import { useTranslation } from './i18n';
   import { onMount } from 'svelte';
   import { listLibrary, tvFolderPreview, tvMetadataSource } from './api';
   import type { LibraryPage, TvFolderPreview, TvMetadataSource } from './api.generated';
+
+  const tr = useTranslation();
 
   let source = $state<TvMetadataSource | null>(null);
   let selected = $state<number | null>(null);
@@ -100,26 +103,26 @@
 </script>
 
 <svelte:window onbeforeunload={event => { if (dirty) { event.preventDefault(); event.returnValue = ''; } }} />
-<section aria-label="TV metadata source">
-  <h1>TV metadata source</h1>
-  <h2>TV metadata language</h2>
-  <p>SkyHook may offer English only. If it rejects your preferred language, searches and refreshes retry in English. Your preference, the original language and media files stay unchanged.</p>
+<section aria-label={tr("TV metadata source")}>
+  <h1>{tr("TV metadata source")}</h1>
+  <h2>{tr("TV metadata language")}</h2>
+  <p>{tr("SkyHook may offer English only. If it rejects your preferred language, searches and refreshes retry in English. Your preference, the original language and media files stay unchanged.")}</p>
   <fieldset disabled={busy}>
-    <legend>Find a series</legend>
+    <legend>{tr("Find a series")}</legend>
     <form onsubmit={event => { event.preventDefault(); void search(0, draft.trim()); }}>
-      <label>Series title <input type="search" maxlength="128" bind:value={draft} /></label>
-      <button>Search series</button>
+      <label>{tr("Series title")} <input type="search" maxlength="128" bind:value={draft} /></label>
+      <button>{tr("Search series")}</button>
     </form>
     {#if searchError}<p role="alert">{searchError}</p>
     {:else if series}
-      {#if !series.items.length}<p>No matching series.</p>
+      {#if !series.items.length}<p>{tr("No matching series.")}</p>
       {:else}
-        <button disabled={!series.offset} onclick={() => search(Math.max(0, series!.offset - series!.limit))}>Previous</button>
+        <button disabled={!series.offset} onclick={() => search(Math.max(0, series!.offset - series!.limit))}>{tr("Previous")}</button>
         {series.offset + 1}–{series.offset + series.items.length} of {series.total}
-        <button disabled={series.offset + series.items.length >= series.total} onclick={() => search(series!.offset + series!.limit)}>Next</button>
+        <button disabled={series.offset + series.items.length >= series.total} onclick={() => search(series!.offset + series!.limit)}>{tr("Next")}</button>
       {/if}
     {/if}
-    <label>Apply to
+    <label>{tr("Apply to")}
       <select bind:value={selected} onchange={() => queueMicrotask(changeSeries)}>
         <option value={null}>TV default</option>
         {#each series?.items ?? [] as item (item.id)}
@@ -128,37 +131,37 @@
       </select>
     </label>
   </fieldset>
-  {#if busy}<p role="status">Updating TV settings…</p>{/if}
-  {#if error}<p role="alert">{error}</p>{/if}
+  {#if busy}<p role="status">{tr("Updating TV settings…")}</p>{/if}
+  {#if error}<p role="alert">{tr(error)}</p>{/if}
   {#if source && source.series_id === selected}
-    <p>Source: {source.source}. Preferred language: {source.languages.find(item => item.code === source?.effective_language)?.name ?? source.effective_language}.</p>
-    <label>Metadata language
+    <p>{tr("Source:")} {source.source}{tr(". Preferred language:")} {source.languages.find(item => item.code === source?.effective_language)?.name ?? source.effective_language}.</p>
+    <label>{tr("Metadata language")}
       <select bind:value={language} disabled={busy || stale} onchange={() => { clearPreview(); notice = ''; }}>
         {#if selected !== null}<option value="inherit">Use TV default ({source.default_language})</option>{/if}
         {#each source.languages as item (item.code)}<option value={item.code}>{item.name}</option>{/each}
       </select>
     </label>
-    <button disabled={busy || stale || !dirty} onclick={() => load(true)}>Save language</button>
+    <button disabled={busy || stale || !dirty} onclick={() => load(true)}>{tr("Save language")}</button>
   {/if}
-  <button disabled={busy} onclick={() => { if (discardChanges()) void load(); }}>Reload settings</button>
-  {#if stale}<p>Reload settings before saving or previewing again.</p>{/if}
-  {#if notice}<p role="status">{notice}</p>{/if}
+  <button disabled={busy} onclick={() => { if (discardChanges()) void load(); }}>{tr("Reload settings")}</button>
+  {#if stale}<p>{tr("Reload settings before saving or previewing again.")}</p>{/if}
+  {#if notice}<p role="status">{tr(notice)}</p>{/if}
   {#if source && source.series_id === selected}
-    <h2>Series folder preview</h2>
+    <h2>{tr("Series folder preview")}</h2>
     {#if selected === null}
-      <p>Choose a series above to preview its folder name in another language.</p>
+      <p>{tr("Choose a series above to preview its folder name in another language.")}</p>
     {:else}
-      <p>Use the selected language and your saved TV naming format. This preview leaves your library and settings unchanged.</p>
-      <button disabled={busy || previewBusy || stale} onclick={previewFolder}>Preview series folder</button>
-      {#if previewBusy}<p role="status">Looking up the translated title…</p>{/if}
+      <p>{tr("Use the selected language and your saved TV naming format. This preview leaves your library and settings unchanged.")}</p>
+      <button disabled={busy || previewBusy || stale} onclick={previewFolder}>{tr("Preview series folder")}</button>
+      {#if previewBusy}<p role="status">{tr("Looking up the translated title…")}</p>{/if}
       {#if previewError}<p role="alert">{previewError}</p>{/if}
       {#if preview}
         <div role="status" class="preview">
-          <p>Title (requested {preview.language}) <bdi>{preview.title}</bdi></p>
+          <p>{tr("Title (requested")} {preview.language}) <bdi>{preview.title}</bdi></p>
           {#if preview.folder}
-            <p>Folder <code><bdi>{preview.folder}</bdi></code></p>
+            <p>{tr("Folder")} <code><bdi>{preview.folder}</bdi></code></p>
           {:else}
-            <p>Set a series folder format in <a href="#/settings/naming">Naming</a> to preview the folder name.</p>
+            <p>{tr("Set a series folder format in")} <a href="#/settings/naming">{tr("Naming")}</a> {tr("to preview the folder name.")}</p>
           {/if}
         </div>
       {/if}

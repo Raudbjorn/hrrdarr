@@ -1,7 +1,10 @@
 <script lang="ts">
+  import { useTranslation } from '../../lib/i18n';
   import type {LibrarySavedFilter, MediaDomain} from '../../lib/api.generated';
   import LibraryFilterEditor from '../../lib/LibraryFilterEditor.svelte';
   import {listSavedFilters} from '../../lib/api';
+
+  const tr = useTranslation();
 
   let {domain,active,disabled,onapply,statistics=false}: {
     statistics?:boolean;
@@ -48,44 +51,44 @@
 </script>
 
 {#if active}
-  <p role="status">Saved filter <strong>{active.label}</strong> · {active.criteria.join(' and ')}</p>
-  <button disabled={disabled} onclick={()=>onapply(null)}>Clear saved filter</button>
+  <p role="status">{tr("Saved filter")} <strong>{active.label}</strong> · {active.criteria.join(' and ')}</p>
+  <button disabled={disabled} onclick={()=>onapply(null)}>{tr("Clear saved filter")}</button>
 {/if}
 <details ontoggle={event=>{if(event.currentTarget.open && !choices)void reload();}}>
-  <summary>Saved list filters</summary>
-  <p>All conditions must match. Title search also applies.</p>
-  {#if statistics}<p>New filters here apply only to Statistics. Editing a library filter also changes it in the library.</p>{/if}
-  {#if notice}<p role="status">{notice}</p>{/if}
+  <summary>{tr("Saved list filters")}</summary>
+  <p>{tr("All conditions must match. Title search also applies.")}</p>
+  {#if statistics}<p>{tr("New filters here apply only to Statistics. Editing a library filter also changes it in the library.")}</p>{/if}
+  {#if notice}<p role="status">{tr(notice)}</p>{/if}
   {#if editing!==undefined}
     <LibraryFilterEditor {domain} {statistics} original={editing} {disabled} onfinish={finish} oncancel={()=>editing=undefined}/>
   {:else if busy}
-    <p role="status">Loading saved filters…</p>
+    <p role="status">{tr("Loading saved filters…")}</p>
   {:else if error}
-    <p role="alert">{error}</p>
+    <p role="alert">{tr(error)}</p>
   {:else if choices}
-    {#if changed}<p role="alert">The selected filter changed or was removed. Apply a current filter or clear the selection.</p>{/if}
+    {#if changed}<p role="alert">{tr("The selected filter changed or was removed. Apply a current filter or clear the selection.")}</p>{/if}
     {#if choices.length}
-      <label>List filter
+      <label>{tr("List filter")}
         <select bind:value={selected} disabled={disabled}>
-          <option value="">Choose a filter</option>
+          <option value="">{tr("Choose a filter")}</option>
           {#each choices as choice (choice.id)}
             <option value={String(choice.id)} disabled={!!choice.unsupported}>{choice.label} ({choice.view})</option>
           {/each}
         </select>
       </label>
       {#if chosen && !chosen.unsupported}<p>{chosen.criteria.join(' and ')}</p>{/if}
-      <button disabled={disabled||!chosen||!!chosen.unsupported} onclick={()=>chosen && !chosen.unsupported && onapply(chosen)}>Apply list filter</button>
-      <button disabled={disabled||!chosen||!!chosen.unsupported} onclick={()=>{notice='';editing=chosen;}}>Edit list filter</button>
+      <button disabled={disabled||!chosen||!!chosen.unsupported} onclick={()=>chosen && !chosen.unsupported && onapply(chosen)}>{tr("Apply list filter")}</button>
+      <button disabled={disabled||!chosen||!!chosen.unsupported} onclick={()=>{notice='';editing=chosen;}}>{tr("Edit list filter")}</button>
       {#each choices as choice (choice.id)}
         {#if choice.unsupported}<p>{choice.label} ({choice.view}) — {choice.unsupported}</p>{/if}
       {/each}
     {:else}
-      <p>No saved list filters for {domain==='tv'?'TV':'movies'}.</p>
+      <p>{tr("No saved list filters for")} {domain==='tv'?tr('TV'):'movies'}.</p>
     {/if}
   {/if}
   {#if editing===undefined}
-    {#if choices}<button disabled={disabled} onclick={()=>{notice='';editing=null;}}>New list filter</button>{/if}
-    <button disabled={busy} onclick={reload}>Reload filters</button>
+    {#if choices}<button disabled={disabled} onclick={()=>{notice='';editing=null;}}>{tr("New list filter")}</button>{/if}
+    <button disabled={busy} onclick={reload}>{tr("Reload filters")}</button>
   {/if}
 </details>
 

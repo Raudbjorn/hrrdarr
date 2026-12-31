@@ -1,9 +1,12 @@
 <script lang="ts">
+  import { useTranslation } from './i18n';
   import {confirmation} from './confirmation';
   import {onMount} from 'svelte';
   import type {BackupFile,BackupSettings,BackupCommand,PendingRestore} from './api.generated';
   import {downloadFile,installedFiles,listBackups,deleteBackup,restoreBackup,uploadRestore,getPendingRestore,cancelPendingRestore,getBackupSettings,updateBackupSettings,createBackupCommand,listBackupCommands,getBackupCommand,type SettingsWriteState} from './api';
   import {backupSettingsUpdate,describeBackupCommand,describePending,restoreErrorMessage,checkUploadFile,formatBytes,formatTime,typeLabel,pageSummary,downloadPath,BACKUP_PAGE_SIZE,MIN_INTERVAL_DAYS,MAX_INTERVAL_DAYS,MIN_RETENTION_DAYS,MAX_RETENTION_DAYS,type BackupSettingsDraft} from './backup-view';
+
+  const tr = useTranslation();
 
   const POLL_MS=500,POLL_LIMIT=240;
   let backups=$state<BackupFile[]>([]),total=$state(0),offset=$state(0),listing=$state(false),listError=$state('');
@@ -144,43 +147,43 @@
   onMount(()=>{void loadList(0);void loadPending();void loadSettings();void loadLatestCommand();return()=>{alive=false;++listEpoch;++commandEpoch;};});
 </script>
 <svelte:window onbeforeunload={event=>{if(dirty||write!=='idle'){event.preventDefault();event.returnValue='';}}}/>
-<section aria-label="Backup" class="backup">
-  <h2>Backup</h2>
-  <p>Backups contain the database only: library, settings, history and provider configuration for TV and movies. Media files are never included. Stored credentials stay encrypted; the key is not in the backup, so a restored instance needs the same <code>HRRDARR_PROVIDER_KEY</code>.</p>
-  {#if notice}<p role="status">{notice}</p>{/if}
+<section aria-label={tr("Backup")} class="backup">
+  <h2>{tr("Backup")}</h2>
+  <p>{tr("Backups contain the database only: library, settings, history and provider configuration for TV and movies. Media files are never included. Stored credentials stay encrypted; the key is not in the backup, so a restored instance needs the same")} <code>HRRDARR_PROVIDER_KEY</code>.</p>
+  {#if notice}<p role="status">{tr(notice)}</p>{/if}
 
-  <section aria-label="Pending restore" aria-live="polite">
+  <section aria-label={tr("Pending restore")} aria-live="polite">
     {#if pendingUncertain}
-      <p role="alert">Restore status is unknown. A restore may already be staged and replace the database on restart. Check pending restore status or cancel it before restarting.</p>
+      <p role="alert">{tr("Restore status is unknown. A restore may already be staged and replace the database on restart. Check pending restore status or cancel it before restarting.")}</p>
     {/if}
-    {#if pendingLoading}<p role="status">Checking pending restore status…</p>{/if}
+    {#if pendingLoading}<p role="status">{tr("Checking pending restore status…")}</p>{/if}
     {#if pending&&!pendingUncertain}
       <div class="pending">
-        <h3>Restore pending — applies on restart</h3>
+        <h3>{tr("Restore pending — applies on restart")}</h3>
         <p>{describePending(pending)}</p>
-        <p>Changes made before the restart are not kept in the restored database.</p>
+        <p>{tr("Changes made before the restart are not kept in the restored database.")}</p>
       </div>
     {/if}
-    {#if pending||pendingUncertain}<button disabled={acting||pendingLoading} onclick={cancelRestore}>Cancel pending restore</button>{/if}
-    {#if pendingUncertain||pendingError}<button disabled={acting||pendingLoading} onclick={loadPending}>Check pending restore status</button>{/if}
+    {#if pending||pendingUncertain}<button disabled={acting||pendingLoading} onclick={cancelRestore}>{tr("Cancel pending restore")}</button>{/if}
+    {#if pendingUncertain||pendingError}<button disabled={acting||pendingLoading} onclick={loadPending}>{tr("Check pending restore status")}</button>{/if}
     {#if pendingError}<p role="alert">{pendingError}</p>{/if}
   </section>
 
-  <section aria-label="Create backup">
-    <h3>Create</h3>
-    <button class="primary" disabled={running} onclick={backupNow}>Back up now</button>
-    {#if running}<p role="status">Backing up the database…</p>{/if}
+  <section aria-label={tr("Create backup")}>
+    <h3>{tr("Create")}</h3>
+    <button class="primary" disabled={running} onclick={backupNow}>{tr("Back up now")}</button>
+    {#if running}<p role="status">{tr("Backing up the database…")}</p>{/if}
     {#if commandError}<p role="alert">{commandError}</p>{/if}
-    {#if command}<p role="status" aria-label="Latest backup">{describeBackupCommand(command)}</p>{/if}
+    {#if command}<p role="status" aria-label={tr("Latest backup")}>{describeBackupCommand(command)}</p>{/if}
   </section>
 
-  <section aria-label="Backups list">
-    <h3>Backups</h3>
-    <button disabled={listing} onclick={()=>loadList()}>Refresh backups</button>
+  <section aria-label={tr("Backups list")}>
+    <h3>{tr("Backups")}</h3>
+    <button disabled={listing} onclick={()=>loadList()}>{tr("Refresh backups")}</button>
     {#if listError}<p role="alert">{listError}</p>{/if}
-    {#if listing&&backups.length===0}<p role="status">Loading backups…</p>{/if}
-    <div class="scroll"><table aria-label="Backups" aria-busy={listing}>
-      <thead><tr><th scope="col">Name</th><th scope="col">Type</th><th scope="col">Created</th><th scope="col">Size</th><th scope="col">Actions</th></tr></thead>
+    {#if listing&&backups.length===0}<p role="status">{tr("Loading backups…")}</p>{/if}
+    <div class="scroll"><table aria-label={tr("Backups")} aria-busy={listing}>
+      <thead><tr><th scope="col">{tr("Name")}</th><th scope="col">{tr("Type")}</th><th scope="col">{tr("Created")}</th><th scope="col">{tr("Size")}</th><th scope="col">{tr("Actions")}</th></tr></thead>
       <tbody>
         {#each backups as backup (backup.id)}
           <tr>
@@ -188,66 +191,66 @@
             <td class="actions">
               {#if downloadPath(backup)}
                 {#if installedFiles()}
-                  <button disabled={downloading} onclick={()=>download(backup)} aria-label={`Download ${backup.name}`}>Download</button>
+                  <button disabled={downloading} onclick={()=>download(backup)} aria-label={tr('Download {0}', { 0: backup.name })}>{tr("Download")}</button>
                 {:else}
-                  <a href={downloadPath(backup)} download={backup.name} aria-label={`Download ${backup.name}`}>Download</a>
+                  <a href={downloadPath(backup)} download={backup.name} aria-label={tr('Download {0}', { 0: backup.name })}>{tr("Download")}</a>
                 {/if}
               {/if}
-              <button disabled={acting||pendingLoading||pendingUncertain||!!pending} aria-label={`Restore ${backup.name}`} onclick={()=>ask({kind:'restore',backup})}>Restore</button>
-              <button disabled={acting} aria-label={`Delete ${backup.name}`} onclick={()=>ask({kind:'delete',backup})}>Delete</button>
+              <button disabled={acting||pendingLoading||pendingUncertain||!!pending} aria-label={tr('Restore {0}', { 0: backup.name })} onclick={()=>ask({kind:'restore',backup})}>{tr("Restore")}</button>
+              <button disabled={acting} aria-label={tr('Delete {0}', { 0: backup.name })} onclick={()=>ask({kind:'delete',backup})}>{tr("Delete")}</button>
             </td>
           </tr>
         {/each}
       </tbody>
     </table></div>
     {#if !listing&&!listError}<p>{pageSummary(offset,backups.length,total)}</p>{/if}
-    <nav aria-label="Backup pages">
-      <button disabled={listing||offset===0} onclick={()=>loadList(Math.max(0,offset-BACKUP_PAGE_SIZE))}>Previous page</button>
-      <button disabled={listing||offset+backups.length>=total} onclick={()=>loadList(offset+BACKUP_PAGE_SIZE)}>Next page</button>
+    <nav aria-label={tr("Backup pages")}>
+      <button disabled={listing||offset===0} onclick={()=>loadList(Math.max(0,offset-BACKUP_PAGE_SIZE))}>{tr("Previous page")}</button>
+      <button disabled={listing||offset+backups.length>=total} onclick={()=>loadList(offset+BACKUP_PAGE_SIZE)}>{tr("Next page")}</button>
     </nav>
   </section>
 
-  <section aria-label="Restore from file">
-    <h3>Restore from file</h3>
-    <label>Backup archive<input bind:this={fileInput} type="file" accept=".zip,application/zip" disabled={acting||pendingLoading||pendingUncertain||!!pending} onchange={event=>{file=(event.currentTarget as HTMLInputElement).files?.[0]??null;actionError='';}}/></label>
-    <button disabled={acting||pendingLoading||pendingUncertain||!!pending||!file} onclick={chooseUpload}>Restore from file</button>
-    {#if pending}<p>Cancel the pending restore before staging another.</p>{/if}
+  <section aria-label={tr("Restore from file")}>
+    <h3>{tr("Restore from file")}</h3>
+    <label>{tr("Backup archive")}<input bind:this={fileInput} type="file" accept=".zip,application/zip" disabled={acting||pendingLoading||pendingUncertain||!!pending} onchange={event=>{file=(event.currentTarget as HTMLInputElement).files?.[0]??null;actionError='';}}/></label>
+    <button disabled={acting||pendingLoading||pendingUncertain||!!pending||!file} onclick={chooseUpload}>{tr("Restore from file")}</button>
+    {#if pending}<p>{tr("Cancel the pending restore before staging another.")}</p>{/if}
   </section>
 
   {#if confirm}
     <div role="alertdialog" aria-modal="false" aria-labelledby="backup-confirm-title" aria-describedby="backup-confirm-body" class="confirm" tabindex="-1" {@attach confirmation(()=>{if(!acting)closeConfirm();})}>
       {#if confirm.kind==='delete'}
-        <h3 id="backup-confirm-title">Delete backup {confirm.backup.name}?</h3>
-        <p id="backup-confirm-body">This permanently removes this archive from the backup folder. Other backups and the live database are not affected.</p>
-        <button class="danger" disabled={acting} onclick={confirmAction}>Confirm delete</button>
+        <h3 id="backup-confirm-title">{tr("Delete backup")} {confirm.backup.name}?</h3>
+        <p id="backup-confirm-body">{tr("This permanently removes this archive from the backup folder. Other backups and the live database are not affected.")}</p>
+        <button class="danger" disabled={acting} onclick={confirmAction}>{tr("Confirm delete")}</button>
       {:else}
-        <h3 id="backup-confirm-title">Restore {confirm.kind==='restore'?`backup ${confirm.backup.name}`:`from ${confirm.file.name}`}?</h3>
-        <p id="backup-confirm-body">The archive is validated now (checksums, schema version and database integrity) and staged. It replaces the current database the next time hrrdarr restarts; nothing changes before then. Everything recorded after this backup was taken is lost on restart, but the current database is kept beside it as a recoverable original. Media files are not changed.</p>
-        <button class="danger" disabled={acting} onclick={confirmAction}>Confirm restore</button>
+        <h3 id="backup-confirm-title">{tr("Restore")} {confirm.kind==='restore'?`backup ${confirm.backup.name}`:`from ${confirm.file.name}`}?</h3>
+        <p id="backup-confirm-body">{tr("The archive is validated now (checksums, schema version and database integrity) and staged. It replaces the current database the next time hrrdarr restarts; nothing changes before then. Everything recorded after this backup was taken is lost on restart, but the current database is kept beside it as a recoverable original. Media files are not changed.")}</p>
+        <button class="danger" disabled={acting} onclick={confirmAction}>{tr("Confirm restore")}</button>
       {/if}
-      <button disabled={acting} onclick={closeConfirm}>Cancel</button>
-      {#if acting}<p role="status">{confirm.kind==='delete'?'Deleting backup…':'Validating and staging the restore…'}</p>{/if}
+      <button disabled={acting} onclick={closeConfirm}>{tr("Cancel")}</button>
+      {#if acting}<p role="status">{confirm.kind==='delete'?tr('Deleting backup…'):tr('Validating and staging the restore…')}</p>{/if}
     </div>
   {/if}
   {#if actionError}<p role="alert">{actionError}</p>{/if}
 
-  <section aria-label="Backup settings" aria-busy={settingsLoading||write==='busy'}>
-    <h3>Settings</h3>
-    {#if settingsLoading}<p role="status">Loading backup settings…</p>{/if}
+  <section aria-label={tr("Backup settings")} aria-busy={settingsLoading||write==='busy'}>
+    <h3>{tr("Settings")}</h3>
+    {#if settingsLoading}<p role="status">{tr("Loading backup settings…")}</p>{/if}
     {#if settingsError}<p role="alert">{settingsError}</p>{/if}
     {#if settingsNotice}<p role="status">{settingsNotice}</p>{/if}
-    {#if write==='uncertain'||stale}<p role="alert">{write==='uncertain'?'Write outcome unknown.':'Backup settings changed in another request.'} Your draft is retained. Reload saved settings before another write.</p>{/if}
-    <button disabled={settingsLoading||write==='busy'} onclick={()=>{if(!dirty||window.confirm('Replace this draft with the saved backup settings?'))void loadSettings();}}>Reload backup settings</button>
+    {#if write==='uncertain'||stale}<p role="alert">{write==='uncertain'?tr('Write outcome unknown.'):tr('Backup settings changed in another request.')} {tr("Your draft is retained. Reload saved settings before another write.")}</p>{/if}
+    <button disabled={settingsLoading||write==='busy'} onclick={()=>{if(!dirty||window.confirm('Replace this draft with the saved backup settings?'))void loadSettings();}}>{tr("Reload backup settings")}</button>
     <form onsubmit={event=>{event.preventDefault();void saveSettings();}} oninput={()=>dirty=true} onchange={()=>dirty=true}>
       <fieldset disabled={!saved||write!=='idle'||stale}>
-        <legend>Backup policy</legend>
-        <label>Backup folder<input bind:value={draft.folder} placeholder={saved?.effective_folder??'Default folder'} autocomplete="off" spellcheck="false" aria-describedby="backup-folder-hint"/></label>
-        <p id="backup-folder-hint">An absolute folder outside every root folder, library folder and recycle bin. Leave empty for the default{saved?.effective_folder&&!saved.folder?` (${saved.effective_folder})`:''}. It is created if missing and must be writable.</p>
-        <label>Scheduled backup interval (days)<input type="number" required min={MIN_INTERVAL_DAYS} max={MAX_INTERVAL_DAYS} step="1" bind:value={draft.interval_days}/></label>
-        <label>Keep scheduled and update backups for (days)<input type="number" required min={MIN_RETENTION_DAYS} max={MAX_RETENTION_DAYS} step="1" bind:value={draft.retention_days} aria-describedby="backup-retention-hint"/></label>
-        <p id="backup-retention-hint">Older scheduled and update backups are removed only after a newer backup of the same type succeeds. Manual backups are kept until you delete them.</p>
-        {#if saved?.next_backup_at}<p>Next scheduled backup: {formatTime(saved.next_backup_at)}.</p>{/if}
-        <button>Save backup settings</button>
+        <legend>{tr("Backup policy")}</legend>
+        <label>{tr("Backup folder")}<input bind:value={draft.folder} placeholder={saved?.effective_folder??tr('Default folder')} autocomplete="off" spellcheck="false" aria-describedby="backup-folder-hint"/></label>
+        <p id="backup-folder-hint">{tr("An absolute folder outside every root folder, library folder and recycle bin. Leave empty for the default")}{saved?.effective_folder&&!saved.folder?` (${saved.effective_folder})`:''}{tr(". It is created if missing and must be writable.")}</p>
+        <label>{tr("Scheduled backup interval (days)")}<input type="number" required min={MIN_INTERVAL_DAYS} max={MAX_INTERVAL_DAYS} step="1" bind:value={draft.interval_days}/></label>
+        <label>{tr("Keep scheduled and update backups for (days)")}<input type="number" required min={MIN_RETENTION_DAYS} max={MAX_RETENTION_DAYS} step="1" bind:value={draft.retention_days} aria-describedby="backup-retention-hint"/></label>
+        <p id="backup-retention-hint">{tr("Older scheduled and update backups are removed only after a newer backup of the same type succeeds. Manual backups are kept until you delete them.")}</p>
+        {#if saved?.next_backup_at}<p>{tr("Next scheduled backup:")} {formatTime(saved.next_backup_at)}.</p>{/if}
+        <button>{tr("Save backup settings")}</button>
       </fieldset>
     </form>
   </section>

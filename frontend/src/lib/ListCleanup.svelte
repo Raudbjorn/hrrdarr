@@ -1,7 +1,10 @@
 <script lang="ts">
+  import { useTranslation } from './i18n';
   import { onMount } from 'svelte';
   import { readListCleanup, previewListCleanup, setListCleanup } from './api';
   import type { CleanupConfirmation, CleanupMode, CleanupScope, CleanupRequest, CleanupStatus, CleanupPreview, ImportList, Tag } from './api.generated';
+
+  const tr = useTranslation();
 
   let { list, tags, locked }: { list: ImportList; tags: Tag[]; locked: boolean } = $props();
   const labels: Record<CleanupMode, string> = {
@@ -137,32 +140,32 @@
   }
 </script>
 
-<section aria-label={`Cleanup for ${list.name}`} aria-busy={busy}>
+<section aria-label={tr('Cleanup for {0}', { 0: list.name })} aria-busy={busy}>
   <div class="row">
-    <strong>Unattended cleanup</strong>
-    <button type="button" disabled={busy} onclick={refresh}>Reload policy</button>
+    <strong>{tr("Unattended cleanup")}</strong>
+    <button type="button" disabled={busy} onclick={refresh}>{tr("Reload policy")}</button>
     {#if current && current.policy.mode !== 'off'}
-      <button type="button" disabled={busy || uncertain} onclick={() => save(true)}>Disable cleanup</button>
+      <button type="button" disabled={busy || uncertain} onclick={() => save(true)}>{tr("Disable cleanup")}</button>
     {/if}
   </div>
-  {#if busy}<p role="status">Checking policy…</p>{/if}
-  {#if error}<p role="alert">{error}</p>{/if}
-  {#if notice}<p role="status">{notice}</p>{/if}
+  {#if busy}<p role="status">{tr("Checking policy…")}</p>{/if}
+  {#if error}<p role="alert">{tr(error)}</p>{/if}
+  {#if notice}<p role="status">{tr(notice)}</p>{/if}
   {#if current && !uncertain}
-    <p>Saved action <strong>{labels[current.policy.mode]}</strong> · Complete syncs {current.generation} · Last actions {current.last_effects}</p>
+    <p>{tr("Saved action")} <strong>{labels[current.policy.mode]}</strong> {tr("· Complete syncs")} {current.generation} {tr("· Last actions")} {current.last_effects}</p>
     {#if current.blocked_reason}
-      <p role="status">The last file removal stopped ({current.blocked_reason.replaceAll('_', ' ')}). Files it already removed stay removed. The title stays in the library and later complete syncs try again.</p>
+      <p role="status">The last file removal stopped ({current.blocked_reason.replaceAll('_', ' ')}{tr("). Files it already removed stay removed. The title stays in the library and later complete syncs try again.")}</p>
     {/if}
     {#if current.pending_effects > 0}
-      <p role="status">{current.pending_effects} {current.pending_effects === 1 ? 'removal is' : 'removals are'} waiting to delete files. Disabling cleanup stops removals that have not started.</p>
+      <p role="status">{current.pending_effects} {current.pending_effects === 1 ? 'removal is' : 'removals are'} {tr("waiting to delete files. Disabling cleanup stops removals that have not started.")}</p>
     {/if}
     <p>{reasons[current.reason] ?? current.reason.replaceAll('_', ' ')}</p>
     {#if !list.enabled}
-      <p>Enable the list and sync it before reviewing cleanup.</p>
+      <p>{tr("Enable the list and sync it before reviewing cleanup.")}</p>
     {:else}
-      <p>A title must be absent from every enabled list in this media library for two consecutive complete syncs. Editing a list can revoke cleanup.</p>
+      <p>{tr("A title must be absent from every enabled list in this media library for two consecutive complete syncs. Editing a list can revoke cleanup.")}</p>
       <div class="row">
-        <label>Cleanup action
+        <label>{tr("Cleanup action")}
           <select bind:value={mode} disabled={busy} onchange={resetReview}>
             <option value="off">Choose an action</option>
             <option value="log">{labels.log}</option>
@@ -176,23 +179,23 @@
           </select>
         </label>
         {#if mode === 'tag'}
-          <label>TV tag
+          <label>{tr("TV tag")}
             <select bind:value={tag} disabled={busy} onchange={resetReview}>
-              <option value={null}>Choose a TV tag</option>
+              <option value={null}>{tr("Choose a TV tag")}</option>
               {#each tags as t (t.id)}<option value={t.id}>{t.label}</option>{/each}
             </select>
           </label>
-          {#if !tags.length}<p>No TV tags available. Create a tag or reload the list settings.</p>{/if}
+          {#if !tags.length}<p>{tr("No TV tags available. Create a tag or reload the list settings.")}</p>{/if}
         {/if}
         {#if list.media_type === 'movies'}
-          <label>Cleanup scope
+          <label>{tr("Cleanup scope")}
             <select bind:value={scope} disabled={busy} onchange={resetReview}>
-              <option value="attributed">Movies added by this list</option>
-              <option value="whole_library">All movies, including manual additions</option>
+              <option value="attributed">{tr("Movies added by this list")}</option>
+              <option value="whole_library">{tr("All movies, including manual additions")}</option>
             </select>
           </label>
         {/if}
-        <button type="button" disabled={!ready} onclick={review}>Preview cleanup</button>
+        <button type="button" disabled={!ready} onclick={review}>{tr("Preview cleanup")}</button>
       </div>
       {#if preview && same(preview.policy, policy)}
         <div class="review">
@@ -202,32 +205,32 @@
               {#each preview.owners as owner (owner.id)}
                 <li>
                   <strong>{owner.title}</strong> · {list.media_type === 'tv' ? 'TVDB' : 'TMDB'} {owner.external_id}
-                  · {owner.reason === 'retained_by_list' ? 'Still listed' : 'Absent from current lists'}
+                  · {owner.reason === 'retained_by_list' ? tr('Still listed') : tr('Absent from current lists')}
                   <div>{owner.path}</div>
                   {#if owner.files.length}
-                    <div>{owner.file_effect === 'keep' ? 'Keep files' : owner.file_effect === 'permanent' ? 'Permanent deletion' : owner.file_effect.replace('recycle:', 'Recycle in ')}</div>
+                    <div>{owner.file_effect === 'keep' ? tr('Keep files') : owner.file_effect === 'permanent' ? tr('Permanent deletion') : owner.file_effect.replace('recycle:', 'Recycle in ')}</div>
                     {#each owner.files as path}<div>{path}</div>{/each}
-                  {:else}<div>No linked files</div>{/if}
+                  {:else}<div>{tr("No linked files")}</div>{/if}
                 </li>
               {/each}
             </ol>
-          {:else}<p>No titles match this scope yet.</p>{/if}
+          {:else}<p>{tr("No titles match this scope yet.")}</p>{/if}
           {#if preview.preview_token}
-            <p>This applies to future titles in the same scope. Saving will not change files now.</p>
+            <p>{tr("This applies to future titles in the same scope. Saving will not change files now.")}</p>
             {#if preview.policy.mode === 'remove_delete_files'}
-              <p>After two complete syncs, a background task deletes each removed title's files as listed above, then removes the title. Disabling cleanup stops removals that have not started.</p>
+              <p>{tr("After two complete syncs, a background task deletes each removed title's files as listed above, then removes the title. Disabling cleanup stops removals that have not started.")}</p>
             {/if}
             {#each preview.confirmations as c (c)}
               <label class="confirm"><input type="checkbox" bind:group={confirmations} value={c} />
                 {confirmationText[c]}</label>
             {/each}
             <label class="confirm"><input type="checkbox" bind:checked={confirmed} />
-              I reviewed the titles and authorize unattended cleanup for {list.name}.</label>
-            <button type="button" disabled={!confirmed || !allConfirmed || !ready} onclick={() => save(false)}>Enable unattended cleanup</button>
+              {tr("I reviewed the titles and authorize unattended cleanup for")} {list.name}.</label>
+            <button type="button" disabled={!confirmed || !allConfirmed || !ready} onclick={() => save(false)}>{tr("Enable unattended cleanup")}</button>
           {:else}
-            <p role="status">This preview cannot enable cleanup. Request a new preview.</p>
+            <p role="status">{tr("This preview cannot enable cleanup. Request a new preview.")}</p>
           {/if}
-          <button type="button" onclick={resetReview}>Cancel review</button>
+          <button type="button" onclick={resetReview}>{tr("Cancel review")}</button>
         </div>
       {/if}
     {/if}
