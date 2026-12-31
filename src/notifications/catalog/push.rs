@@ -109,7 +109,6 @@ fn ntfy(c: &Config, m: &Message) -> Result<Vec<Outgoing>, &'static str> {
     Ok(out)
 }
 
-<<<<<<< HEAD
 fn gotify(c: &Config, m: &Message) -> Result<Vec<Outgoing>, &'static str> {
     let body = json!({
         "title": clip(&m.title, 250),
@@ -147,8 +146,6 @@ fn pushover_encrypt(text: &str, key: &[u8; 32]) -> Result<String, &'static str> 
     Ok(STANDARD.encode(payload))
 }
 
-=======
->>>>>>> origin/issue-700-702
 fn pushover(c: &Config, m: &Message) -> Result<Vec<Outgoing>, &'static str> {
     let priority: i64 = c.text("priority").parse().unwrap_or(0);
     let mut form = vec![
