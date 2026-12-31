@@ -1,6 +1,8 @@
 <script lang="ts">
   import {onDestroy,untrack} from 'svelte';
   import type {LibraryFilterCondition,LibrarySavedFilter,MediaDomain} from './api.generated';
+  import {booleanField,columns,columnKeys} from './display';
+  import type {LibrarySort} from './api.generated';
   import {deleteListFilter,saveListFilter,listTags,listQualityProfiles,listRootFolders,type Result} from './api';
 
   let {domain,original,disabled,onfinish,oncancel,statistics=false}:{
@@ -61,7 +63,15 @@
   }
   const invalidSelection=$derived(conditions.some(c=>Array.isArray(c.value) &&
     (!choices[c.operator.split('_')[0]] || !c.value.length || c.value.length>200)));
+  const fields=$derived(columnKeys(domain).filter(k=>!['year','profile','tags','monitoring'].includes(k)));
+  function kind(key:LibrarySort){
+    if(['added','next_airing','previous_airing','in_cinemas','digital_release','physical_release','release_date'].includes(key))return 'date';
+    if(booleanField(key,domain))return 'boolean';
+    if(key.endsWith('rating')||['progress','files','size','average_size','episodes','seasons','latest_season','missing','original_language'].includes(key))return 'number';
+    return 'text';
+  }
   const operators={
+    field:'Library field',
     tag_includes:'Has any tag',tag_excludes:'Has none of tags',
     profile_includes:'Quality profile in',profile_excludes:'Quality profile outside',
     type_includes:'Series type in',type_excludes:'Series type outside',
@@ -71,6 +81,7 @@
   } satisfies Record<LibraryFilterCondition['operator'],string>;
   function change(index:number,operator:string){
     switch(operator){
+      case 'field':conditions[index]={operator,value:{field:'status',comparison:'equal',values:['']}};break;
       case 'tag_includes':case 'tag_excludes':case 'profile_includes':case 'profile_excludes':
       case 'root_includes':case 'root_excludes':case 'type_includes':case 'type_excludes':
         conditions[index]={operator,value:[]};break;
@@ -112,7 +123,33 @@
             {#each Object.entries(operators).filter(([key])=>domain==='tv'||!key.startsWith('type_')) as [key,name]}<option value={key}>{name}</option>{/each}
           </select>
         </label>
-        {#if Array.isArray(condition.value)}
+        {#if condition.operator==='field'}
+          {@const rule=condition.value}
+          {@const type=kind(rule.field)}
+          <label>Field {i+1}<select bind:value={rule.field} onchange={()=>{rule.comparison='equal';rule.values=[''];}}>
+            {#each fields as key}<option value={key}>{key==='size'?'Size (bytes)':columns[key]}</option>{/each}
+          </select></label>
+          <label>Comparison {i+1}<select bind:value={rule.comparison}>
+            <option value="equal">Is</option><option value="notEqual">Is not</option>
+            {#if type==='date'||type==='number'}
+              <option value="lessThan">{type==='date'?'Before':'Less than'}</option>
+              <option value="greaterThan">{type==='date'?'After':'Greater than'}</option>
+            {:else if type==='text'}
+              <option value="contains">Contains</option><option value="notContains">Does not contain</option>
+            {/if}
+          </select></label>
+          {#each rule.values as value,j}
+            {#if type==='boolean'}
+              <label>Value {i+1}<select required bind:value={rule.values[j]}><option value="">Choose</option><option value="true">Yes</option><option value="false">No</option></select></label>
+            {:else}
+              <label>Value {i+1}<input {type} required step="any" maxlength="1024" value={value} oninput={e=>rule.values[j]=e.currentTarget.value}/></label>
+            {/if}
+            {#if rule.values.length>1}<button type="button" onclick={()=>rule.values.splice(j,1)}>Remove value</button>{/if}
+          {/each}
+          {#if !['lessThan','greaterThan'].includes(rule.comparison)&&type!=='boolean'}
+            <button type="button" disabled={rule.values.length>=200} onclick={()=>rule.values.push('')}>Add alternative</button>
+          {/if}
+        {:else if Array.isArray(condition.value)}
           {@const kind=condition.operator.split('_')[0]}
           {#if failures[kind]}
             <p role="alert">{failures[kind]}</p><button type="button" onclick={()=>load(kind)}>Retry options</button>

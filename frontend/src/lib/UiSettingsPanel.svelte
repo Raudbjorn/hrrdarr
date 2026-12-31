@@ -1,5 +1,6 @@
 <script lang="ts">
   import DisplayControls from './DisplayControls.svelte';
+  import {columns,sortKeys} from './display';
   import type { UiSettings, MediaDomain } from './api.generated';
   import { certificationCountries, getUiSettings, saveUiSettings, type Result } from './api';
   import { tick, untrack } from 'svelte';
@@ -85,7 +86,7 @@
         <div class="fields">
           <label>View<select bind:value={view.layout}><option value="table">Table</option><option value="posters">Posters</option></select></label>
           <label>Titles per page<select bind:value={view.limit}>{#each [10,25,50,100] as size}<option value={size}>{size}</option>{/each}</select></label>
-          <label>Sort by<select bind:value={view.sort}><option value="title">Title</option><option value="added">Date added</option><option value="year">Year</option></select></label>
+          <label>Sort by<select bind:value={view.sort}>{#each sortKeys(domain) as key}<option value={key}>{columns[key]}</option>{/each}</select></label>
           <label><input type="checkbox" bind:checked={view.descending}/>Descending</label>
         </div>
         <DisplayControls {domain} value={view.display} onchange={display=>{view.display=display;edit();}} />

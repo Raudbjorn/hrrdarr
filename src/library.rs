@@ -3,7 +3,9 @@ pub(crate) mod covers;
 pub mod discovery;
 mod display;
 pub(crate) use display::{movie_info_language, ui_language};
+mod fields;
 mod filters;
+use fields::LibrarySort;
 pub use filters::{LibraryFilterDelete, LibraryFilterInput, LibrarySavedFilter};
 mod episode_order;
 mod folder;
@@ -361,13 +363,6 @@ pub struct Editor {
     ids: Vec<i64>,
     patch: Patch,
 }
-#[derive(Serialize, Deserialize, ts_rs::TS)]
-#[serde(rename_all = "snake_case")]
-enum LibrarySort {
-    Title,
-    Year,
-    Added,
-}
 #[derive(Deserialize, ts_rs::TS)]
 #[serde(deny_unknown_fields)]
 #[ts(rename = "LibraryQuery", optional_fields)]
@@ -383,6 +378,7 @@ pub struct Page {
     filter_revision: Option<String>,
     path: Option<String>,
     sort: Option<LibrarySort>,
+    columns: Option<String>,
     descending: Option<bool>,
 }
 #[derive(Debug, Serialize, ts_rs::TS)]
@@ -443,6 +439,9 @@ pub struct SeriesFacts {
 #[derive(Debug, Serialize, ts_rs::TS)]
 #[ts(rename = "LibraryItem")]
 pub struct LibraryItem {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub columns: Option<BTreeMap<String, Option<String>>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub collection_metadata_pending: Option<bool>,
@@ -606,6 +605,7 @@ struct LibraryPreferences {
 impl LibraryPreferences {
     fn validate(&self) -> Result<()> {
         for (domain, view) in [(Domain::Tv, &self.tv), (Domain::Movies, &self.movies)] {
+            view.sort.validate(domain)?;
             if let Some(display) = &view.display {
                 display.validate(domain)?;
             }
@@ -1207,7 +1207,6 @@ async fn list<const STATISTICS: bool>(
     } else {
         ("1=1".into(), vec![])
     };
-    let facts = if ctx.domain == Domain::Tv { "r" } else { "m" };
     if let Some(term) = q.q {
         title(Some(&term))?;
         filter.push_str(" AND ");
@@ -1219,17 +1218,15 @@ async fn list<const STATISTICS: bool>(
     } else {
         "ASC"
     };
-    let order = match q.sort {
-        Some(LibrarySort::Title) => format!(
-            "{} {direction},r.id",
-            sort_title_sql(&format!("{facts}.title"))
-        ),
-        Some(LibrarySort::Year) => format!("{facts}.year {direction} NULLS LAST,r.id"),
-        Some(LibrarySort::Added) => format!("julianday(s.added) {direction} NULLS LAST,r.id"),
-        None => format!("r.id {direction}"),
-    };
     let c = ctx.db.connect().await?;
     let tx = c.transaction().await?;
+    let order = match q.sort {
+        Some(field) => {
+            let key = field.order(&tx, ctx.domain).await?;
+            format!("{key} {direction} NULLS LAST,r.id")
+        }
+        None => format!("r.id {direction}"),
+    };
     filters::apply(
         &tx,
         ctx.domain,
@@ -1241,13 +1238,15 @@ async fn list<const STATISTICS: bool>(
     )
     .await?;
     let count_sql = format!(
-        "SELECT count(*) FROM {} r {} WHERE {filter}",
+        "SELECT count(*) FROM {} r {} LEFT JOIN library_settings s ON s.{}=r.id AND s.media_type='{}' WHERE {filter}",
         ctx.domain.table(),
         if ctx.domain == Domain::Movies {
             "JOIN movie_metadata m ON m.id=r.metadata_id"
         } else {
             ""
-        }
+        },
+        ctx.domain.target(),
+        ctx.domain.name()
     );
     let total = tx
         .query(&count_sql, values.clone())
@@ -1267,6 +1266,9 @@ async fn list<const STATISTICS: bool>(
         include_seasons,
     )
     .await?;
+    if let Some(columns) = q.columns {
+        fields::project(&tx, ctx.domain, &columns, &mut items).await?;
+    }
     if include_seasons {
         let selected = items.iter().map(|item| item.id).collect::<Vec<_>>();
         let mut revisions = season_revision::revisions(&tx, &selected).await?;
@@ -1478,6 +1480,7 @@ pub(crate) async fn fetch(
             None
         };
         let item = LibraryItem {
+            columns: None,
             collection_metadata_pending: (r.get::<Option<i64>>(19)? == Some(1)).then_some(true),
             series_facts: None,
             runtime: r.get(18)?,

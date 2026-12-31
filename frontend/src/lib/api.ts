@@ -2,7 +2,7 @@ import type { ClientControlAction, ClientControlInput, ClientControlResult, Exte
 import type { UncertainAction, WaitingDownloads } from './api.generated';
 import type { ProviderBatchResult, ProviderBulkResult, ProviderBulkUpdate, ProviderFilter, ProviderSelection } from './api.generated';
 import type { TvSearchGroup, TvSearchGroupInput } from './api.generated';
-import { validDisplay } from './display.ts';
+import { sortKeys, validDisplay } from './display.ts';
 import { gatewayFailure, serverReturned } from './connection.ts';
 import type { TvMetadataSource, TvMetadataUpdate } from './api.generated';
 import type { MoveBatch, MovePreview, MoveConfirmation } from './api.generated';
@@ -325,7 +325,7 @@ function uiSettingsResult(result: Result<UiSettings>): Result<UiSettings> {
       !['tv','movies'].includes(library.default_domain) ||
       !validDisplay(library.tv?.display,'tv') || !validDisplay(library.movies?.display,'movies') ||
       ![library.tv,library.movies].every(view => view && [10,25,50,100].includes(view.limit) &&
-        ['table','posters'].includes(view.layout) && ['title','year','added'].includes(view.sort) &&
+        ['table','posters'].includes(view.layout) && sortKeys(view===library.tv?'tv':'movies').includes(view.sort) &&
         typeof view.descending === 'boolean' && Array.isArray(view.filters) && view.filters.length <= 32 &&
         view.filters.every(filter => typeof filter === 'string' && filter.length > 0 && filter.length <= 120))) {
     return {ok:false, error:'Invalid library preferences. Reload to try again.'};
@@ -385,7 +385,7 @@ const DISCOVERY_REFRESH='/api/v1/movies/discover/refresh-commands';
 export const startDiscoveryRefresh=()=>request<DiscoveryRefreshCommand>(DISCOVERY_REFRESH,{},'POST',true);
 export const getDiscoveryRefresh=(id:string)=>
   request<DiscoveryRefreshCommand>(`${DISCOVERY_REFRESH}/${encodeURIComponent(id)}`,undefined,undefined,true);
-type LibraryFilter = Pick<LibraryQuery,'q'|'saved_filter'|'filter_revision'|'sort'|'descending'|'path'|'limit'>;
+type LibraryFilter = Pick<LibraryQuery,'q'|'saved_filter'|'filter_revision'|'sort'|'descending'|'path'|'limit'|'columns'>;
 export const listLibrary = (domain: MediaDomain, offset = 0, filter: LibraryFilter = {}) =>
   libraryPage(collection(domain),offset,filter);
 export const listSeriesStatistics = (offset = 0, filter: LibraryFilter = {}) =>
@@ -396,6 +396,7 @@ function libraryPage(path:string, offset:number, filter:LibraryFilter) {
   if (filter.saved_filter!==undefined) params.set('saved_filter',String(filter.saved_filter));
   if (filter.filter_revision!==undefined) params.set('filter_revision',filter.filter_revision);
   if (filter.sort) params.set('sort',filter.sort);
+  if (filter.columns) params.set('columns',filter.columns);
   if (filter.descending) params.set('descending','true');
   if (filter.path) params.set('path',filter.path);
   return request<LibraryPage>(`${path}?${params}`, undefined, undefined, true);

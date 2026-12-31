@@ -200,6 +200,92 @@ async fn library_search_sorts_before_paging_and_finds_only_the_exact_scoped_path
     let addr = listener.local_addr()?;
     let app = library::router(db);
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    conn.execute_batch(
+        "UPDATE series SET network=CASE id WHEN 1 THEN 'Zulu' WHEN 3 THEN 'Alpha' END;
+         UPDATE movie_metadata SET studio=CASE id WHEN 41 THEN 'Zulu' WHEN 43 THEN 'Alpha' END;
+         UPDATE movie_metadata SET digital_release='2000-01-01T12:00:00Z' WHERE id=41;
+         INSERT INTO episode_files(id,series_id,path) VALUES(7,3,'/tv/third/pack.mkv');
+         INSERT INTO movie_files(id,movie_id,path) VALUES(7,3,'/movies/third/file.mkv');
+         INSERT INTO file_metadata(media_type,episode_file_id,movie_file_id,quality_id,languages_json,size,release_group)
+         VALUES('tv',7,NULL,3,'[1,53]',123,'North'),('movies',NULL,7,3,'[1,58]',456,'South');",
+    )
+    .await?;
+    for (path, domain, field, other) in [
+        ("tv/series", "tv", "network", "studio"),
+        ("movies", "movies", "studio", "network"),
+    ] {
+        let specific = if domain == "tv" {
+            "network,next_airing,previous_airing,seasons,latest_season,episodes,progress,average_size"
+        } else {
+            "studio,collection,in_cinemas,digital_release,physical_release,release_date,original_title,wanted,available,has_file,cutoff_unmet,tmdb_rating,imdb_rating,rotten_tomatoes_rating,trakt_rating"
+        };
+        let url = format!(
+            "/api/v1/{path}?sort={field}&columns={specific},status,path,size,genres,rating,certification,original_language,tags,release_groups,qualities,languages,missing,added&limit=1&offset=1"
+        );
+        let (status, page) = request(addr, "GET", &url, "").await;
+        assert_eq!(status, 200, "{page}");
+        assert_eq!(page["items"][0]["id"], 1);
+        assert_eq!(page["items"][0]["columns"][field], "Zulu");
+        assert_eq!(page["items"][0]["columns"]["size"], "0");
+        if domain == "movies" {
+            assert_eq!(page["items"][0]["columns"]["missing"], "1");
+            assert_eq!(page["items"][0]["columns"]["available"], "1");
+            assert_eq!(page["items"][0]["columns"]["has_file"], "0");
+            assert_eq!(page["items"][0]["columns"]["cutoff_unmet"], "0");
+        }
+        assert_eq!(
+            request(addr, "GET", &format!("/api/v1/{path}?sort={other}"), "")
+                .await
+                .0,
+            400
+        );
+        let (language, group, bytes) = if domain == "tv" {
+            ("53", "North", "123")
+        } else {
+            ("58", "South", "456")
+        };
+        let size_url = format!(
+            "/api/v1/{path}?sort=size&descending=true&limit=1&columns=size,languages,release_groups"
+        );
+        let (status, largest) = request(addr, "GET", &size_url, "").await;
+        assert_eq!(status, 200, "{largest}");
+        assert_eq!(largest["items"][0]["id"], 3);
+        assert_eq!(largest["items"][0]["columns"]["size"], bytes);
+        assert_eq!(largest["items"][0]["columns"]["release_groups"], group);
+        let body = json!({"label":"Network or studio","conditions":[
+            {"operator":"field","value":{"field":field,"comparison":"equal","values":["Alpha"]}},
+            {"operator":"field","value":{"field":"languages","comparison":"contains","values":[language]}},
+            {"operator":"field","value":{"field":"qualities","comparison":"contains","values":["3"]}},
+            {"operator":"field","value":{"field":"release_groups","comparison":"contains","values":[group]}},
+            {"operator":"field","value":{"field":"size","comparison":"greaterThan","values":["100"]}}
+        ]});
+        let (status, saved) = request(
+            addr,
+            "POST",
+            &format!("/api/v1/{domain}/custom-filters"),
+            &body.to_string(),
+        )
+        .await;
+        assert!((200..300).contains(&status), "{saved}");
+        let query = format!(
+            "saved_filter={}&filter_revision={}",
+            saved["id"],
+            saved["revision"].as_str().unwrap()
+        );
+        let (status, filtered) = request(addr, "GET", &format!("/api/v1/{path}?{query}"), "").await;
+        assert_eq!(status, 200, "{filtered}");
+        assert_eq!(filtered["total"], 1);
+        assert_eq!(filtered["items"][0]["id"], 3);
+        let (status, totals) = request(
+            addr,
+            "GET",
+            &format!("/api/v1/{domain}/statistics?{query}"),
+            "",
+        )
+        .await;
+        assert_eq!(status, 200, "{totals}");
+        assert_eq!(totals["titles"], 1);
+    }
     // Resolve by library ID even when TV IDs collide and the metadata IDs differ.
     for (id, expected) in [
         (1, json!(["Harbor 100%_", "Harbor 100%_ extended"])),
@@ -241,6 +327,7 @@ async fn library_search_sorts_before_paging_and_finds_only_the_exact_scoped_path
                 if domain == "movies" { vec![2] } else { vec![] },
             ),
             ("q=harbor&ids=4", 0, vec![]),
+            ("sort=path&descending=true&limit=1", 4, vec![3]),
             ("sort=year", 4, vec![2, 3, 1, 4]),
             ("sort=year&descending=true", 4, vec![1, 2, 3, 4]),
             ("sort=added", 4, vec![2, 1, 3, 4]),
@@ -264,7 +351,7 @@ async fn library_search_sorts_before_paging_and_finds_only_the_exact_scoped_path
             assert_eq!(actual, ids, "{route}?{query}");
         }
         for query in [
-            "sort=path",
+            "sort=unknown",
             "sort=title%20desc",
             "descending=1",
             "q=%00",
@@ -743,11 +830,12 @@ async fn library_preferences_validate_scope_and_reject_stale_writes() -> Result<
     assert_eq!(settings["revision"], 0);
     assert_eq!(settings["library"]["default_domain"], "tv");
     settings["library"]["default_domain"] = json!("movies");
-    settings["library"]["movies"] = json!({"layout":"posters","sort":"year","descending":true,"limit":10,"filters":["Harbor"],
+    settings["library"]["tv"]["sort"] = json!("path");
+    settings["library"]["movies"] = json!({"layout":"posters","sort":"studio","descending":true,"limit":10,"filters":["Harbor"],
             "quality_profile_id":12,"root_folder_id":2});
     for (field, value) in [
         ("limit", json!(501)),
-        ("sort", json!("path")),
+        ("sort", json!("studio")),
         ("layout", json!("oversize")),
         ("filters", json!(["a", "A"])),
         ("filters", json!(vec!["a"; 33])),

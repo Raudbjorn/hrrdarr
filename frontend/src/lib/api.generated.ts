@@ -1146,21 +1146,21 @@ export type LibraryBreakdown = { id: number | null, name: string | null, titles:
 
 export type LibraryBulk = { items: Array<LibraryUpdate>, };
 
-export type LibraryColumn = "year" | "profile" | "size" | "files" | "monitoring";
-
 export type LibraryCreate = { title?: string | null, year?: number | null, tvdb_id?: number | null, tmdb_id?: number | null, imdb_id?: string | null, metadata_id?: number | null, path: string, settings?: LibraryPatch, };
 
-export type LibraryDisplay = { language: InterfaceLanguage, movie_info_language?: string, locale: string, time_zone: string, date_style: DateStyle, first_day_of_week?: number, week_column_header?: WeekColumnHeader, show_relative_dates?: boolean, time_style: TimeStyle, theme: Theme, columns: Array<LibraryColumn>, unmonitored: boolean, specials?: boolean, premieres_only?: boolean, all_day?: boolean, release_types?: Array<MovieReleaseType>, };
+export type LibraryDisplay = { language: InterfaceLanguage, movie_info_language?: string, locale: string, time_zone: string, date_style: DateStyle, first_day_of_week?: number, week_column_header?: WeekColumnHeader, show_relative_dates?: boolean, time_style: TimeStyle, theme: Theme, columns: Array<LibrarySort>, unmonitored: boolean, specials?: boolean, premieres_only?: boolean, all_day?: boolean, release_types?: Array<MovieReleaseType>, };
 
 export type LibraryEditor = { ids: Array<number>, patch: LibraryPatch, };
 
-export type LibraryFilterCondition = { "operator": "title_contains", "value": string } | { "operator": "title_equals", "value": string } | { "operator": "title_excludes", "value": string } | { "operator": "monitored", "value": boolean } | { "operator": "year", "value": number } | { "operator": "year_before", "value": number } | { "operator": "year_after", "value": number } | { "operator": "root_includes", "value": Array<string> } | { "operator": "root_excludes", "value": Array<string> } | { "operator": "profile_includes", "value": Array<number> } | { "operator": "profile_excludes", "value": Array<number> } | { "operator": "tag_includes", "value": Array<number> } | { "operator": "tag_excludes", "value": Array<number> } | { "operator": "type_includes", "value": Array<string> } | { "operator": "type_excludes", "value": Array<string> };
+export type LibraryFieldCondition = { field: LibrarySort, comparison: string, values: Array<string>, };
+
+export type LibraryFilterCondition = { "operator": "field", "value": LibraryFieldCondition } | { "operator": "title_contains", "value": string } | { "operator": "title_equals", "value": string } | { "operator": "title_excludes", "value": string } | { "operator": "monitored", "value": boolean } | { "operator": "year", "value": number } | { "operator": "year_before", "value": number } | { "operator": "year_after", "value": number } | { "operator": "root_includes", "value": Array<string> } | { "operator": "root_excludes", "value": Array<string> } | { "operator": "profile_includes", "value": Array<number> } | { "operator": "profile_excludes", "value": Array<number> } | { "operator": "tag_includes", "value": Array<number> } | { "operator": "tag_excludes", "value": Array<number> } | { "operator": "type_includes", "value": Array<string> } | { "operator": "type_excludes", "value": Array<string> };
 
 export type LibraryFilterDelete = { revision: string, };
 
 export type LibraryFilterInput = { label: string, view?: string, revision: string | null, conditions: Array<LibraryFilterCondition>, };
 
-export type LibraryItem = { collection_metadata_pending?: boolean, series_facts?: SeriesFacts, runtime: number | null, tag_ids: Array<number>, id: number, media_type: MediaDomain, metadata_id: number | null, title: string, translated_title?: string, year: number | null, tvdb_id: number | null, tmdb_id: number | null, tvmaze_id?: number, imdb_id: string | null, path: string, poster: string | null, monitored: boolean, settings: LibrarySettings, statistics: LibraryStatistics, seasons?: Array<LibrarySeason>, season_revision?: string, is_available: boolean | null, };
+export type LibraryItem = { columns?: { [key in string]: string | null }, collection_metadata_pending?: boolean, series_facts?: SeriesFacts, runtime: number | null, tag_ids: Array<number>, id: number, media_type: MediaDomain, metadata_id: number | null, title: string, translated_title?: string, year: number | null, tvdb_id: number | null, tmdb_id: number | null, tvmaze_id?: number, imdb_id: string | null, path: string, poster: string | null, monitored: boolean, settings: LibrarySettings, statistics: LibraryStatistics, seasons?: Array<LibrarySeason>, season_revision?: string, is_available: boolean | null, };
 
 export type LibraryLayout = "table" | "posters";
 
@@ -1170,7 +1170,7 @@ export type LibraryPatch = { episode_order?: string, episode_monitor?: EpisodeMo
 
 export type LibraryPreferences = { default_domain: MediaDomain, tv: LibraryView, movies: LibraryView, };
 
-export type LibraryQuery = { limit?: number, offset?: number, ids?: string, include_seasons?: boolean, tvdb_id?: number, tmdb_id?: number, q?: string, saved_filter?: number, filter_revision?: string, path?: string, sort?: LibrarySort, descending?: boolean, };
+export type LibraryQuery = { limit?: number, offset?: number, ids?: string, include_seasons?: boolean, tvdb_id?: number, tmdb_id?: number, q?: string, saved_filter?: number, filter_revision?: string, path?: string, sort?: LibrarySort, columns?: string, descending?: boolean, };
 
 export type LibrarySavedFilter = { id: number, label: string, view: string, revision: string, criteria: Array<string>, conditions: Array<LibraryFilterCondition>, unsupported: string | null, };
 
@@ -1180,7 +1180,7 @@ export type LibrarySeasonInput = { number: number, monitored: boolean, };
 
 export type LibrarySettings = { episode_order: string | null, dvd_available: boolean, quality_profile_id: number | null, profile_name: string | null, series_type: string | null, season_folder: boolean | null, use_scene_numbering: boolean | null, monitor_new_items: string | null, minimum_availability: string | null, added: string | null, };
 
-export type LibrarySort = "title" | "year" | "added";
+export type LibrarySort = "title" | "year" | "added" | "profile" | "monitoring" | "files" | "status" | "path" | "size" | "genres" | "rating" | "certification" | "original_language" | "tags" | "release_groups" | "qualities" | "languages" | "missing" | "network" | "next_airing" | "previous_airing" | "seasons" | "latest_season" | "episodes" | "progress" | "average_size" | "studio" | "collection" | "in_cinemas" | "digital_release" | "physical_release" | "release_date" | "original_title" | "wanted" | "has_file" | "available" | "cutoff_unmet" | "tmdb_rating" | "imdb_rating" | "rotten_tomatoes_rating" | "trakt_rating";
 
 export type LibraryStatistics = { total_episode_count: number | null, episode_count: number | null, episode_file_count: number | null, file_count: number, known_size_file_count: number, size_on_disk: number | null, season_count: number | null, };
 

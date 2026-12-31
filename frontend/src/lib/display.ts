@@ -1,14 +1,43 @@
-import type { LibraryColumn, LibraryDisplay, MediaDomain } from './api.generated';
+import type { LibrarySort, LibraryDisplay, MediaDomain } from './api.generated';
 
-export const columns: Record<LibraryColumn, string> = {
-  year: 'Year', profile: 'Quality profile', size: 'Size', files: 'Files', monitoring: 'Monitoring',
+const tv = {
+  network:'Network', next_airing:'Next airing', previous_airing:'Previous airing',
+  seasons:'Seasons', latest_season:'Latest season', episodes:'Episodes', progress:'Progress (%)',
+  average_size:'Average size per episode (bytes)',
 };
-export const columnKeys = Object.keys(columns) as LibraryColumn[];
+const movies = {
+  studio:'Studio', collection:'Collection', in_cinemas:'In cinemas', digital_release:'Digital release',
+  physical_release:'Physical release', release_date:'First release', original_title:'Original title',
+  wanted:'Wanted', has_file:'Has file', available:'Available', cutoff_unmet:'Cutoff unmet',
+  tmdb_rating:'TMDB rating', imdb_rating:'IMDb rating',
+  rotten_tomatoes_rating:'Rotten Tomatoes rating', trakt_rating:'Trakt rating',
+};
+export const columns: Record<LibrarySort,string> = {
+  title:'Title', year:'Year', profile:'Quality profile', size:'Size', files:'Files', monitoring:'Monitoring',
+  added:'Date added', status:'Status', path:'Path', genres:'Genres', rating:'Rating',
+  certification:'Certification', original_language:'Original language ID', tags:'Tags',
+  release_groups:'Release groups', qualities:'Quality IDs', languages:'Language IDs', missing:'Missing',
+  ...tv, ...movies,
+};
+export const defaultColumns: LibrarySort[] = ['year','profile','size','files','monitoring'];
+const keys = Object.keys(columns) as LibrarySort[];
+export function sortKeys(domain:MediaDomain) {
+  return keys.filter(key=>!Object.hasOwn(domain==='tv'?movies:tv,key));
+}
+export function columnKeys(domain:MediaDomain) {
+  return sortKeys(domain).filter((key):boolean=>key!=='title');
+}
+export function booleanField(key:LibrarySort,domain:MediaDomain) {
+  return domain==='movies' && ['wanted','has_file','available','cutoff_unmet','missing'].includes(key);
+}
+export function extraColumns(selected:LibrarySort[]) {
+  return selected.filter(key=>!defaultColumns.includes(key));
+}
 
 export function defaultDisplay(domain: MediaDomain): LibraryDisplay {
   return {
     language: 'en', locale: 'en-US', time_zone: 'local', date_style: 'full',
-    time_style: 'twenty_four', theme: 'light', columns: [...columnKeys], unmonitored: false,
+    time_style: 'twenty_four', theme: 'light', columns: [...defaultColumns], unmonitored: false,
     ...(domain === 'tv' ? { specials: true, premieres_only: false, all_day: false }
       : { release_types: ['in_cinemas', 'digital', 'physical'] }),
   };
@@ -30,8 +59,8 @@ export function validDisplay(d: LibraryDisplay | undefined, domain: MediaDomain)
       (d.week_column_header !== undefined && !['short', 'long', 'short_date', 'date'].includes(d.week_column_header)) ||
       (d.show_relative_dates !== undefined && typeof d.show_relative_dates !== 'boolean') ||
       !['locale', 'twelve', 'twenty_four'].includes(d.time_style) || !['light','dark','system'].includes(d.theme) ||
-      !Array.isArray(d.columns) || d.columns.length > columnKeys.length ||
-      d.columns.some(c => !columnKeys.includes(c)) || new Set(d.columns).size !== d.columns.length ||
+      !Array.isArray(d.columns) || d.columns.length > keys.length ||
+      d.columns.some(c => !columnKeys(domain).includes(c)) || new Set(d.columns).size !== d.columns.length ||
       typeof d.unmonitored !== 'boolean') return false;
   if (d.movie_info_language !== undefined && (domain !== 'movies' ||
       typeof d.movie_info_language !== 'string' || !/^[a-z]{2,3}(-[a-z]{2})?$/.test(d.movie_info_language))) return false;
