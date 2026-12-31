@@ -8,8 +8,8 @@ use std::path::PathBuf;
 use super::IMPORT_LOCK;
 
 mod credits_autotagging;
-mod notifications;
 mod naming;
+mod notifications;
 
 struct Sandbox(PathBuf);
 impl Sandbox {

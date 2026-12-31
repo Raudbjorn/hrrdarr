@@ -643,8 +643,7 @@ async fn tv_season_and_series_search_groups_acquire_season_packs_and_honor_cutof
 
 #[tokio::test]
 async fn interactive_grab_overrides_persist_across_restart_and_validate_strictly() {
-    let scratch =
- Scratch(
+    let scratch = Scratch(
         std::env::temp_dir().join(format!("hrrdarr-grab-override-{}", uuid::Uuid::new_v4())),
     );
     std::fs::create_dir(&scratch.0).unwrap();
