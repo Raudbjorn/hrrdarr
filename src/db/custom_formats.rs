@@ -3,9 +3,8 @@ use crate::api::MediaDomain;
 use serde::{Deserialize, Serialize};
 
 pub const SPECIFICATION_VERSION: i32 = 1;
-/// Published formats list one condition per release group; the largest have a few hundred.
 pub const MAX_SPECIFICATIONS: usize = 512;
-pub const MAX_SPECIFICATION_BYTES: usize = 65_536;
+pub const MAX_SPECIFICATION_BYTES: usize = 1_048_576;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(deny_unknown_fields)]

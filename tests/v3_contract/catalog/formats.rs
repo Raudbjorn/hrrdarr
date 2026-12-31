@@ -29,7 +29,7 @@ pub(super) async fn check(
     let path = format!("{base}/{id}");
     assert_eq!(response(client, &path, 200).await, created);
     assert_eq!(response(client, &base, 200).await, json!([created]));
-    write(client.post(&base), input, 409).await;
+    write(client.post(&base), input, 400).await;
     // The full set necessarily contains at least one wrong-domain specification.
     let mut wrong = created.clone();
     wrong["id"] = json!(0);
@@ -55,6 +55,53 @@ pub(super) async fn check(
     bad["specifications"][0]["fields"][0]["value"] = json!("(");
     write(client.put(&path), bad, 400).await;
     assert_eq!(response(client, &path, 200).await, updated);
+    // The reference names each condition and links to its documentation.
+    let title = created["specifications"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["implementation"] == "ReleaseTitleSpecification")
+        .expect("the schema offers a release title condition");
+    assert_eq!(title["implementationName"], "Release Title");
+    assert_eq!(title["fields"][0]["label"], "Regular Expression");
+    assert!(title["infoLink"].as_str().unwrap().starts_with(if tv {
+        "https://wiki.servarr.com/sonarr/"
+    } else {
+        "https://wiki.servarr.com/radarr/"
+    }));
+    let language = created["specifications"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["implementation"] == "LanguageSpecification")
+        .expect("the schema offers a language condition");
+    assert_eq!(language["implementationName"], "Language");
+    assert_eq!(language["fields"][0]["label"], "Language");
+    assert_eq!(language["fields"][1]["label"], "Except Language");
+
+    // Exercise the condition ceiling with a definition larger than the old 64 KiB bound.
+    let many: Vec<Value> = (0..512)
+        .map(|i| {
+            json!({"name":format!("Release title condition for group {i:03} (high quality)"),"implementation":"ReleaseTitleSpecification",
+                "negate":false,"required":false,"fields":[{"name":"value","value":"x264"}]})
+        })
+        .collect();
+    let wide = write(
+        client.post(&base),
+        json!({"name":"Anime LQ Groups","specifications":many}),
+        201,
+    )
+    .await;
+    assert_eq!(wide["specifications"].as_array().unwrap().len(), 512);
+    assert_eq!(
+        client
+            .delete(format!("{base}/{}", wide["id"]))
+            .send()
+            .await?
+            .status(),
+        200
+    );
+
     let second=write(client.post(&base),json!({"name":"HD","includeCustomFormatWhenRenaming":false,
         "specifications":[{"name":"1080p","implementation":"ResolutionSpecification","negate":false,"required":true,
         "fields":[{"name":"value","value":1080}]}]}),201).await;

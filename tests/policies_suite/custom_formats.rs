@@ -109,11 +109,12 @@ async fn native_crud_scores_atomicity_and_current_file_recomputation() {
                 .0,
             400
         );
+        // The reference refuses a duplicate name as an invalid request.
         assert_eq!(
             request(&base, "POST", &prefix, definition("Preferred", "x"))
                 .await
                 .0,
-            409
+            400
         );
         let profile = json!({"name":"HD","items":[{"kind":"quality","quality_id":3,"allowed":true}],"policy":{"upgrade_allowed":true,"cutoff":{"kind":"quality","quality_id":3},"min_format_score":0,"cutoff_format_score":100,"min_upgrade_format_score":10,"language_id":if tv{Value::Null}else{json!(-1)},"format_items":[{"format_id":fid,"score":10}]}});
         let (code, profile) = request(
@@ -638,9 +639,10 @@ async fn format_clone_and_native_json_roundtrip_stay_domain_scoped() {
         assert_eq!(cloned["include_when_renaming"], true);
         assert_eq!(cloned["specifications"], document["specifications"]);
         // The export is not a second copy of the source, and native JSON stays strict.
+        // The reference refuses a duplicate name as an invalid request.
         assert_eq!(
             request(&base, "POST", &prefix, document.clone()).await.0,
-            409
+            400
         );
         let mut unknown = document.clone();
         unknown["specifications"][0]["condition"]["unknown"] = json!(true);
