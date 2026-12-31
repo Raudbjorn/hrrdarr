@@ -125,6 +125,23 @@ fn doctype_len(input: &str) -> Option<usize> {
     None
 }
 
+// A quoted attribute can contain `/>` without closing the element.
+fn self_closing(mut tag: &str) -> Result<bool, FetchError> {
+    while let Some(i) = tag.find(['\'', '"', '>', '<']) {
+        match tag.as_bytes()[i] {
+            b'>' => return Ok(tag[..i].ends_with('/')),
+            b'<' => break,
+            quote => {
+                tag = tag[i + 1..]
+                    .split_once(char::from(quote))
+                    .ok_or(FetchError::InvalidResponse)?
+                    .1;
+            }
+        }
+    }
+    Err(FetchError::InvalidResponse)
+}
+
 fn feed_xml(input: &str) -> Result<std::borrow::Cow<'_, str>, FetchError> {
     use std::borrow::Cow;
     use std::fmt::Write;
@@ -136,6 +153,7 @@ fn feed_xml(input: &str) -> Result<std::borrow::Cow<'_, str>, FetchError> {
     let mut copied = 0;
     let mut pos = 0;
     let mut prolog = true;
+    let mut depth = 0usize;
     while let Some(offset) = input[pos..].find(['<', '&']) {
         let start = pos + offset;
         let rest = &input[start..];
@@ -162,6 +180,14 @@ fn feed_xml(input: &str) -> Result<std::borrow::Cow<'_, str>, FetchError> {
         pos = start + 1;
         if rest.starts_with('<') {
             prolog = false;
+            // Bound nesting before roxmltree descends into the document.
+            if rest.starts_with("</") {
+                depth = depth.checked_sub(1).ok_or(FetchError::InvalidResponse)?;
+            } else if depth == MAX_DEPTH {
+                return Err(FetchError::InvalidResponse);
+            } else if !self_closing(&rest[1..])? {
+                depth += 1;
+            }
             continue;
         }
         // Only convert named HTML references. XML escapes and invalid references
@@ -273,16 +299,7 @@ fn document(input: &str) -> Result<Document<'_>, FetchError> {
         nodes_limit: 200_000,
         ..roxmltree::ParsingOptions::default()
     };
-    let doc =
-        Document::parse_with_options(input, options).map_err(|_| FetchError::InvalidResponse)?;
-    if doc
-        .descendants()
-        .filter(Node::is_element)
-        .any(|node| node.ancestors().nth(MAX_DEPTH + 1).is_some())
-    {
-        return Err(FetchError::InvalidResponse);
-    }
-    Ok(doc)
+    Document::parse_with_options(input, options).map_err(|_| FetchError::InvalidResponse)
 }
 
 pub fn parse(media: MediaDomain, input: &str) -> Fetched {
@@ -462,6 +479,14 @@ fn parse_plex(media: MediaDomain, input: &str) -> Fetched {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn quoted_tag_end_does_not_change_feed_depth() {
+        let siblings = r#"<a value=">" />"#.repeat(MAX_DEPTH);
+        let nested = r#"<a value="/>">"#.repeat(MAX_DEPTH);
+        assert!(feed_xml(&format!("<rss>{siblings}</rss>")).is_ok());
+        assert!(feed_xml(&format!("<rss>{nested}{}</rss>", "</a>".repeat(MAX_DEPTH))).is_err());
+    }
 
     #[test]
     fn cdata_html_does_not_add_xml_depth() {

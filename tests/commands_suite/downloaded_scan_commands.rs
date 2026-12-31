@@ -1805,7 +1805,13 @@ async fn a_settled_scan_reaches_every_destination_that_delivers_import_complete(
         }
         if uri.path().ends_with("/jsonrpc") {
             let rpc: Value = serde_json::from_slice(&body).unwrap();
-            return json!({"jsonrpc":"2.0","id":rpc["id"],"result":"OK"})
+            let result = match rpc["method"].as_str().unwrap() {
+                "Player.GetActivePlayers" => json!([]),
+                "VideoLibrary.GetTVShows" => json!({"tvshows":[]}),
+                "GUI.ShowNotification" | "VideoLibrary.Scan" => json!("OK"),
+                method => panic!("unexpected Kodi method {method}"),
+            };
+            return json!({"jsonrpc":"2.0","id":rpc["id"],"result":result})
                 .to_string()
                 .into_response();
         }
