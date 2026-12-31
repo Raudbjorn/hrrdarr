@@ -551,6 +551,7 @@ fn parse_entry(
         imdb_id: imdb_of(id("imdb"))?,
         title: title_of(node.get("title")),
         year: year_of(node.get("year"))?,
+        ..Default::default()
     };
     Ok(Some((item, keeps(progress, object, node)?)))
 }

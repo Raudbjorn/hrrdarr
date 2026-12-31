@@ -215,6 +215,7 @@ pub fn parse(media: MediaDomain, filters: &Filters, document: &Value) -> Fetched
                 Ok(None) => None,
                 Err(e) => return Err(e),
             },
+            ..Default::default()
         };
         if keep {
             items.push(item);

@@ -83,6 +83,7 @@ pub fn parse(media: MediaDomain, document: &Value) -> Fetched {
             imdb_id: imdb_of(pick(object, "imdb_id", "imdbId"))?,
             title: title_of(object.get("title")),
             year: year_of(object.get("year"))?,
+            ..Default::default()
         };
         // A skipped row could otherwise turn partial source data into
         // positive evidence that a previously listed owner disappeared.

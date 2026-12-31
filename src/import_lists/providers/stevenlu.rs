@@ -47,6 +47,7 @@ pub fn parse(media: MediaDomain, document: &Value) -> Fetched {
             imdb_id: imdb_of(object.get("imdb_id"))?,
             title: title_of(object.get("title")),
             year: None,
+            ..Default::default()
         });
     }
     finish(media, items)

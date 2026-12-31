@@ -5,9 +5,8 @@
 //! `GET https://api.myanimelist.net/v2/users/{username}/animelist` with the client id in the
 //! `X-MAL-CLIENT-ID` header. Either way: 100 entries per page, following `paging.next` by advancing
 //! `offset` (the URL MAL returns is never fetched), and a minimum score (0 to 10, MAL's own scale;
-//! an unscored entry scores 0) drops lower-scored entries. Items carry title and start year only:
-//! MAL ids are not mapped to TVDB ids, so the sync resolves them by exact title, and a title that
-//! matches more than one show stays unresolved.
+//! an unscored entry scores 0) drops lower-scored entries. Sync looks up `mal:ID` before exact
+//! title and start year.
 use super::*;
 use crate::import_lists::model::ListItem;
 
@@ -27,7 +26,7 @@ pub fn implementation() -> Implementation {
     Implementation {
         name: "mal",
         label: "MyAnimeList",
-        description: "A MyAnimeList user's anime list filtered by status. Entries carry title and year only; MAL ids are not mapped to TVDB ids, so items are resolved by exact title.",
+        description: "A MyAnimeList user's anime list filtered by status. Matches by MAL id, then exact title and year. Ambiguous matches stay unresolved.",
         domains: &[MediaDomain::Tv],
         default_interval_minutes: 360,
         // Sonarr's MinRefreshInterval for MyAnimeList (6 h).
@@ -172,7 +171,7 @@ pub fn parse_page(
             .get("node")
             .and_then(Value::as_object)
             .ok_or(FetchError::InvalidResponse)?;
-        id_of(node.get("id"))?;
+        let anime_id = id_of(node.get("id"))?.map(|id| ("mal", id));
         let year = match node.get("start_season") {
             None | Some(Value::Null) => None,
             Some(Value::Object(season)) => year_of(season.get("year"))?,
@@ -182,11 +181,10 @@ pub fn parse_page(
             continue;
         }
         items.push(ListItem {
-            tvdb_id: None,
-            tmdb_id: None,
-            imdb_id: None,
+            anime_id,
             title: title_of(node.get("title")),
             year,
+            ..Default::default()
         });
     }
     Ok((items, data.len(), next))

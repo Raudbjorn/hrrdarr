@@ -8,8 +8,7 @@
 //! none of the keys and keep every entry. The English title is preferred over the romaji one;
 //! `startDate.year` is the year. Movies and music formats are skipped (a TV list). A GraphQL `errors`
 //! array, or a null collection (unknown or private user), is `rejected`; a response of the wrong
-//! shape is `invalid_response`. Items carry no TVDB id, so the sync resolves them by exact title and
-//! year, and leaves an ambiguous title unresolved.
+//! shape is `invalid_response`. Sync looks up `anilist:ID` before exact title and year.
 use super::*;
 use crate::import_lists::model::ListItem;
 use serde_json::json;
@@ -45,13 +44,13 @@ const AIRING: &[(&str, &str, bool)] = &[
 ];
 const MAX_LISTS: usize = 64;
 const MAX_ENTRIES: usize = 20_000;
-const SELECTION: &str = "lists { entries { status media { title { romaji english } startDate { year } format status } } }";
+const SELECTION: &str = "lists { entries { status media { id title { romaji english } startDate { year } format status } } }";
 
 pub fn implementation() -> Implementation {
     Implementation {
         name: "anilist",
         label: "AniList",
-        description: "An AniList user's anime lists filtered by list and airing status. AniList ids are not mapped to TVDB ids, so items are resolved by exact title; ambiguous titles stay unresolved.",
+        description: "An AniList user's anime lists filtered by list and airing status. Matches by AniList id, then exact title and year. Ambiguous matches stay unresolved.",
         domains: &[MediaDomain::Tv],
         default_interval_minutes: 720,
         min_interval_minutes: 720,
@@ -318,11 +317,10 @@ pub fn parse(
                 (Some(_), _) => return Err(FetchError::InvalidResponse),
             }
             items.push(ListItem {
-                tvdb_id: None,
-                tmdb_id: None,
-                imdb_id: None,
+                anime_id: id_of(media.get("id"))?.map(|id| ("anilist", id)),
                 title: if english.is_empty() { romaji } else { english },
                 year,
+                ..Default::default()
             });
         }
     }
