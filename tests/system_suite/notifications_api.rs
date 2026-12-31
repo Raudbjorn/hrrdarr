@@ -1406,7 +1406,7 @@ async fn outbox_delivers_domain_events_with_tag_scope_and_idle_install_records_n
     // The episodes the file served, recorded when they were unlinked (0171).
     assert_eq!(
         file_delete.json()["episodes"],
-        json!([{"id":1,"seasonNumber":1,"episodeNumber":1,"title":"Pilot","airDate":null,"airDateUtc":null,"overview":null,"hasFile":false}])
+        json!([{"id":1,"seasonNumber":1,"episodeNumber":1,"title":"Pilot","airDate":null,"hasFile":false}])
     );
     assert!(
         seen.iter()
@@ -3877,9 +3877,9 @@ async fn trakt_tv_file_deletion_removes_only_the_episodes_it_left_without_a_file
     assert_eq!(
         message.json["episodes"],
         json!([
-            {"id":1,"seasonNumber":1,"episodeNumber":1,"title":"Tide","airDate":"2020-01-01","airDateUtc":null,"overview":null,"hasFile":false},
-            {"id":2,"seasonNumber":1,"episodeNumber":2,"title":"Flood","airDate":"2020-01-08","airDateUtc":null,"overview":null,"hasFile":true},
-            {"id":4,"seasonNumber":2,"episodeNumber":1,"title":"Spring","airDate":null,"airDateUtc":null,"overview":null,"hasFile":false}
+            {"id":1,"seasonNumber":1,"episodeNumber":1,"title":"Tide","airDate":"2020-01-01","hasFile":false},
+            {"id":2,"seasonNumber":1,"episodeNumber":2,"title":"Flood","airDate":"2020-01-08","hasFile":true},
+            {"id":4,"seasonNumber":2,"episodeNumber":1,"title":"Spring","airDate":null,"hasFile":false}
         ])
     );
     // The deletion consumed the file's unlinks; 1x02's row went with it.
