@@ -250,7 +250,12 @@ async fn emby_movie_admin_remapped_paths_and_kodi_upgrade_and_deletion_work_in_b
         .collect();
     assert_eq!(
         kodi_methods,
-        vec![json!("GUI.ShowNotification"), json!("VideoLibrary.Scan")]
+        vec![
+            json!("Player.GetActivePlayers"),
+            json!("VideoLibrary.GetMovies"),
+            json!("GUI.ShowNotification"),
+            json!("VideoLibrary.Scan")
+        ]
     );
 
     // Upgrade imports in BOTH Movie and TV trigger Kodi VideoLibrary.Scan + VideoLibrary.Clean!
@@ -300,6 +305,12 @@ async fn emby_movie_admin_remapped_paths_and_kodi_upgrade_and_deletion_work_in_b
         assert_eq!(
             kodi_methods,
             vec![
+                json!("Player.GetActivePlayers"),
+                json!(if domain == hrrdarr::api::MediaDomain::Movies {
+                    "VideoLibrary.GetMovies"
+                } else {
+                    "VideoLibrary.GetTVShows"
+                }),
                 json!("GUI.ShowNotification"),
                 json!("VideoLibrary.Scan"),
                 json!("VideoLibrary.Clean")
@@ -330,6 +341,8 @@ async fn emby_movie_admin_remapped_paths_and_kodi_upgrade_and_deletion_work_in_b
     assert_eq!(
         kodi_methods,
         vec![
+            json!("Player.GetActivePlayers"),
+            json!("VideoLibrary.GetMovies"),
             json!("GUI.ShowNotification"),
             json!("VideoLibrary.Scan"),
             json!("VideoLibrary.Clean")
@@ -353,6 +366,8 @@ async fn emby_movie_admin_remapped_paths_and_kodi_upgrade_and_deletion_work_in_b
     assert_eq!(
         kodi_methods,
         vec![
+            json!("Player.GetActivePlayers"),
+            json!("VideoLibrary.GetTVShows"),
             json!("GUI.ShowNotification"),
             json!("VideoLibrary.Scan"),
             json!("VideoLibrary.Clean")

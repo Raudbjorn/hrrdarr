@@ -438,6 +438,23 @@ async fn fake_handler(
                 json!({"jsonrpc":"2.0","id":rpc["id"],"error":{"message":"private-sentinel"}})
             }
             "/wrong-id/jsonrpc" => json!({"jsonrpc":"2.0","id":4242,"result":"OK"}),
+            path if rpc["method"] == "Player.GetActivePlayers" => {
+                let players = if path == "/playing/jsonrpc" {
+                    json!([{"type":"video"}])
+                } else {
+                    json!([{"type":"audio"}])
+                };
+                json!({"jsonrpc":"2.0","id":rpc["id"],"result":players})
+            }
+            _ if rpc["method"] == "VideoLibrary.GetMovies" => {
+                json!({"jsonrpc":"2.0","id":rpc["id"],"result":{"movies":[
+                    {"uniqueid":{"tmdb":"208"},"file":"/other/Film/movie.mkv"},
+                    {"uniqueid":{"tmdb":"207"},"file":"/mapped/Film/movie.mkv"}
+                ]}})
+            }
+            _ if rpc["method"] == "VideoLibrary.GetTVShows" => {
+                json!({"jsonrpc":"2.0","id":rpc["id"],"result":{"tvshows":[]}})
+            }
             _ => {
                 json!({"jsonrpc":"2.0","id":rpc["id"],"result":if rpc["method"]=="JSONRPC.Ping"{"pong"}else{"OK"}})
             }
@@ -3044,6 +3061,39 @@ async fn push_services_that_refuse_with_a_success_status_fail() {
 }
 
 #[tokio::test]
+async fn kodi_playback_preserves_gui_and_gates_scan_and_clean() {
+    for always in [false, true] {
+        let h = harness().await;
+        let draft = input(
+            "kodi",
+            "kodi",
+            json!({"url":format!("{}/playing",h.fake_base),"always_update":always,"clean_library":true}),
+            json!({}),
+            both(json!({"on_series_add":true}), json!({})),
+        );
+        assert_eq!(h.call("POST", "/api/v1/notifications", draft).await.0, 201);
+        h.sql("INSERT INTO series(id,title,path) VALUES(7,'Catalog','/tv/series');")
+            .await;
+        h.pump().await;
+        let methods: Vec<_> = h
+            .seen()
+            .iter()
+            .map(|r| r.json()["method"].clone())
+            .collect();
+        let expected = if always {
+            json!([
+                "GUI.ShowNotification",
+                "VideoLibrary.Scan",
+                "VideoLibrary.Clean"
+            ])
+        } else {
+            json!(["Player.GetActivePlayers", "GUI.ShowNotification"])
+        };
+        assert_eq!(json!(methods), expected);
+    }
+}
+
+#[tokio::test]
 async fn media_server_delivery_scopes_series_add_and_movie_import() {
     let h = harness().await;
     let base = h.fake_base.clone();
@@ -3085,7 +3135,11 @@ async fn media_server_delivery_scopes_series_add_and_movie_import() {
         .collect();
     assert_eq!(
         methods,
-        vec![json!("VideoLibrary.Scan"), json!("VideoLibrary.Clean")]
+        vec![
+            json!("Player.GetActivePlayers"),
+            json!("VideoLibrary.Scan"),
+            json!("VideoLibrary.Clean")
+        ]
     );
     let change = seen
         .iter()
@@ -3119,8 +3173,10 @@ async fn media_server_delivery_scopes_series_add_and_movie_import() {
     h.pump().await;
     let seen = h.seen();
     let rpc: Vec<_> = seen.iter().filter(|r| r.target == "/jsonrpc").collect();
-    assert_eq!(rpc.len(), 1);
-    assert_eq!(rpc[0].json()["method"], "VideoLibrary.Scan");
+    assert_eq!(rpc.len(), 3);
+    assert_eq!(rpc[1].json()["method"], "VideoLibrary.GetMovies");
+    assert_eq!(rpc[2].json()["method"], "VideoLibrary.Scan");
+    assert_eq!(rpc[2].json()["params"]["directory"], "/mapped/Film/");
     let change = seen
         .iter()
         .find(|r| r.target == "/Library/Media/Updated")

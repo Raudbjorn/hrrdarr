@@ -339,6 +339,7 @@ impl Dispatcher {
         enum Plan {
             Http(Vec<super::transport::Outgoing>, Option<catalog::HttpAck>),
             Plex,
+            Kodi,
             Email,
             Local {
                 path: String,
@@ -358,6 +359,7 @@ impl Dispatcher {
                 }
                 Build::Email => Plan::Email,
                 Build::Plex => Plan::Plex,
+                Build::Kodi => Plan::Kodi,
                 Build::Script => {
                     let path = config.text("path");
                     script::check_allowed(path, &self.script_allowlist)?;
@@ -390,6 +392,10 @@ impl Dispatcher {
         };
         let (requests, ack) = match plan {
             Plan::Http(requests, ack) => (requests, ack),
+            Plan::Kodi => (
+                catalog::library::kodi(&self.transport, &config, msg).await?,
+                Some(catalog::library::kodi_receipt as catalog::HttpAck),
+            ),
             // Rediscover sections on retry, then skip already accepted refreshes
             // using the delivery's persisted request identities below.
             Plan::Plex => {

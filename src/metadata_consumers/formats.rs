@@ -75,10 +75,159 @@ fn number(field: &str, value: Option<i64>) -> String {
         .map(|v| format!("<{field}>{v}</{field}>"))
         .unwrap_or_default()
 }
+fn actor(name: &str, role: Option<String>) -> Result<String> {
+    Ok(format!(
+        "<actor><name>{}</name>{}</actor>",
+        xml(name)?,
+        optional("role", role)?
+    ))
+}
+
+async fn tags(c: &Connection, id: i64, tv: bool, out: &mut String) -> Result<()> {
+    let sql = if tv {
+        "SELECT label FROM series_tags JOIN tags ON tags.id=tag_id WHERE series_id=? ORDER BY label"
+    } else {
+        "SELECT label FROM movie_tags JOIN tags ON tags.id=tag_id WHERE movie_id=? ORDER BY label"
+    };
+    let mut rows = c.query(sql, [id]).await?;
+    while let Some(row) = rows.next().await? {
+        out.push_str(&optional("tag", row.get(0)?)?);
+        if out.len() > render::MAX_BYTES {
+            return Err(invalid());
+        }
+    }
+    Ok(())
+}
+
+fn streams(raw: Option<String>) -> Result<String> {
+    let Some(raw) = raw else {
+        return Ok(String::new());
+    };
+    let info: serde_json::Value = serde_json::from_str(&raw).map_err(|_| invalid())?;
+    let text = |field: &str, value: Option<&str>| optional(field, value.map(str::to_owned));
+    let mut video = text(
+        "codec",
+        info["video_codec"]
+            .as_str()
+            .or(info["video_format"].as_str()),
+    )?;
+    for key in ["width", "height"] {
+        video.push_str(&number(key, info[key].as_i64()));
+    }
+    video.push_str(&number(
+        "durationinseconds",
+        info["runtime_ticks"].as_i64().map(|n| n / 10_000_000),
+    ));
+    let mut out = String::new();
+    if !video.is_empty() {
+        out.push_str(&format!("<video>{video}</video>"));
+    }
+    let mut audio =
+        |codec: Option<&str>, channels: Option<i64>, language: Option<&str>| -> Result<()> {
+            let fields = format!(
+                "{}{}{}",
+                text("codec", codec)?,
+                number("channels", channels),
+                text("language", language)?
+            );
+            if !fields.is_empty() {
+                out.push_str(&format!("<audio>{fields}</audio>"));
+            }
+            Ok(())
+        };
+    if let Some(rows) = info["audio_streams"].as_array() {
+        for row in rows {
+            audio(
+                row["format"].as_str().or(row["codec_id"].as_str()),
+                row["channels"].as_i64(),
+                row["language"].as_str(),
+            )?;
+        }
+    } else {
+        let languages = info["audio_languages"].as_str().unwrap_or_default();
+        for (i, language) in languages.split('/').enumerate() {
+            audio(
+                if i == 0 {
+                    info["audio_codec"]
+                        .as_str()
+                        .or(info["audio_format"].as_str())
+                } else {
+                    None
+                },
+                if i == 0 {
+                    info["audio_channel_count"].as_i64()
+                } else {
+                    None
+                },
+                Some(language),
+            )?;
+        }
+    }
+    let mut subtitle = |language: &str| -> Result<()> {
+        if !language.trim().is_empty() {
+            out.push_str(&format!(
+                "<subtitle><language>{}</language></subtitle>",
+                xml(language)?
+            ));
+        }
+        Ok(())
+    };
+    if let Some(rows) = info["subtitle_streams"].as_array() {
+        for language in rows.iter().filter_map(|row| row["language"].as_str()) {
+            subtitle(language)?;
+        }
+    } else if let Some(languages) = info["subtitles"].as_str() {
+        for language in languages.split('/') {
+            subtitle(language)?;
+        }
+    }
+    if !out.is_empty() {
+        out = format!("<fileinfo><streamdetails>{out}</streamdetails></fileinfo>");
+    }
+    Ok(out)
+}
+
+async fn movie_details(c: &Connection, id: i64, out: &mut String) -> Result<()> {
+    tags(c, id, false, out).await?;
+    let mut credits=c.query("SELECT credit_type,person_name,character,job FROM movie_credits JOIN movies ON movies.metadata_id=movie_credits.metadata_id WHERE movies.id=? ORDER BY credit_order,movie_credits.id",[id]).await?;
+    while let Some(row) = credits.next().await? {
+        let name: String = row.get(1)?;
+        if row.get::<String>(0)? == "cast" {
+            out.push_str(&actor(&name, row.get(2)?)?);
+        } else {
+            let field = match row.get::<Option<String>>(3)?.as_deref() {
+                Some("Director") => "director",
+                Some("Writer" | "Screenplay" | "Story") => "credits",
+                _ => continue,
+            };
+            out.push_str(&optional(field, Some(name))?);
+        }
+        if out.len() > render::MAX_BYTES {
+            return Err(invalid());
+        }
+    }
+    let mut images=c.query("SELECT cover_type,remote_url FROM artwork_sources WHERE domain='movie' AND owner_id=(SELECT tmdb_id FROM movie_metadata JOIN movies ON movies.metadata_id=movie_metadata.id WHERE movies.id=?) ORDER BY cover_type",[id]).await?;
+    while let Some(row) = images.next().await? {
+        let Some(url) =
+            crate::artwork::admit(&row.get::<String>(1)?).filter(|url| url.query().is_none())
+        else {
+            continue;
+        };
+        let kind: String = row.get(0)?;
+        let url = xml(url.as_str())?;
+        if kind == "fanart" {
+            out.push_str(&format!("<fanart><thumb>{url}</thumb></fanart>"));
+        } else {
+            out.push_str(&format!(r#"<thumb aspect="{kind}">{url}</thumb>"#));
+        }
+    }
+    Ok(())
+}
+
 pub(super) async fn show(c: &Connection, id: i64, options: ConsumerOptions) -> Result<Document> {
     let r = c
         .query(
-            "SELECT path,title,tvdb_id,genres_json,status,year,overview,first_aired,network,certification,imdb_id,rating,tmdb_id FROM series WHERE id=?
+            "SELECT path,title,tvdb_id,genres_json,status,year,overview,first_aired,network,certification,imdb_id,rating,tmdb_id,tvmaze_id,actors_json FROM series WHERE id=?
          AND length(CAST(path AS BLOB))<=4096 AND length(CAST(title AS BLOB))<=4096",
             [id],
         )
@@ -112,6 +261,16 @@ pub(super) async fn show(c: &Connection, id: i64, options: ConsumerOptions) -> R
         if let Some(tmdb) = r.get::<Option<i64>>(12)? {
             out.push_str(&format!(r#"<uniqueid type="tmdb">{tmdb}</uniqueid>"#));
         }
+        if let Some(maze) = r.get::<Option<i64>>(13)? {
+            out.push_str(&format!(r#"<uniqueid type="tvmaze">{maze}</uniqueid>"#));
+        }
+        if let Some(raw) = r.get::<Option<String>>(14)? {
+            let cast: Vec<(String, String)> = serde_json::from_str(&raw).map_err(|_| invalid())?;
+            for (name, role) in cast {
+                out.push_str(&actor(&name, Some(role))?);
+            }
+        }
+        tags(c, id, true, &mut out).await?;
         if let Some(tvdb) = tvdb
             && options.on(Opt::SeriesEpisodeGuide)
         {
@@ -190,7 +349,7 @@ pub(super) async fn episode(
         return Err(invalid());
     }
     let sql=format!("SELECT s.path,s.title,s.genres_json,f.path,f.id,
-            (SELECT count(*) FROM episodes other WHERE other.episode_file_id=f.id),s.actors_json,s.certification
+            (SELECT count(*) FROM episodes other WHERE other.episode_file_id=f.id),s.actors_json,s.certification,(SELECT media_info_json FROM file_metadata WHERE episode_file_id=f.id)
         FROM series s JOIN episodes e ON e.series_id=s.id JOIN episode_files f ON f.id=e.episode_file_id AND f.series_id=s.id
         WHERE s.id=? AND e.id=? AND length(CAST(f.path AS BLOB))<=4096 AND length(CAST(s.path AS BLOB))<=4096
         AND length(CAST(s.title AS BLOB))<=4096 AND {}",crate::media_files::active_file_sql("tv"));
@@ -223,6 +382,11 @@ pub(super) async fn episode(
     } else {
         genres(file.get(2)?, false)?
     };
+    let details = if matches!(consumer, KodiTv) {
+        streams(file.get(8)?)?
+    } else {
+        String::new()
+    };
     let cast = episode_cast(consumer, file.get(6)?)?;
     let mpaa = if matches!(consumer, RoksboxTv) {
         roksbox_rating(file.get(7)?)
@@ -254,7 +418,7 @@ pub(super) async fn episode(
                     String::new()
                 };
                 format!(
-                    "<episodedetails><title>{title}</title><season>{season}</season><episode>{episode}</episode>{aired}{plot}{unique}{thumb}</episodedetails>\n"
+                    "<episodedetails><title>{title}</title><season>{season}</season><episode>{episode}</episode>{aired}{plot}{unique}{thumb}<watched>false</watched>{details}</episodedetails>\n"
                 )
             }
             WdtvTv => {
@@ -307,7 +471,9 @@ pub(super) async fn film(
 ) -> Result<Document> {
     let id = target.library_id;
     let r=c.query("SELECT m.path,d.title,d.tmdb_id,d.year,d.imdb_id,d.runtime,d.genres_json,f.path,d.studio,d.certification,
-         (SELECT CASE WHEN count(*)=1 THEN min(k.title) END FROM movie_collection_members l JOIN movie_collections k ON k.id=l.collection_id WHERE l.metadata_id=d.id AND length(CAST(k.title AS BLOB))<=4096),d.overview, d.translations_json, d.localized_plots_json, d.regional_certifications_json, d.original_title,d.original_language
+         (SELECT CASE WHEN count(*)=1 THEN min(k.title) END FROM movie_collection_members l JOIN movie_collections k ON k.id=l.collection_id WHERE l.metadata_id=d.id AND length(CAST(k.title AS BLOB))<=4096),d.overview, d.translations_json, d.localized_plots_json, d.regional_certifications_json, d.original_title,d.original_language,d.ratings_json,d.status,substr(coalesce(d.in_cinemas,d.digital_release,d.physical_release),1,10),
+         (SELECT media_info_json FROM file_metadata WHERE movie_file_id=f.id),
+         (SELECT CASE WHEN count(*)=1 THEN min(k.tmdb_id) END FROM movie_collection_members l JOIN movie_collections k ON k.id=l.collection_id WHERE l.metadata_id=d.id)
         FROM movies m JOIN movie_metadata d ON d.id=m.metadata_id LEFT JOIN movie_files f ON f.movie_id=m.id WHERE m.id=?
         AND length(CAST(m.path AS BLOB))<=4096 AND length(CAST(coalesce(f.path,'') AS BLOB))<=4096
         AND length(CAST(d.title AS BLOB))<=4096 AND length(CAST(coalesce(d.imdb_id,'') AS BLOB))<=128",[id]).await?.next().await?.ok_or_else(missing)?;
@@ -368,10 +534,40 @@ pub(super) async fn film(
                 out.push_str(&optional("plot", overview)?);
                 out.push_str(&optional("studio", r.get(8)?)?);
                 out.push_str(&mpaa);
+                out.push_str(&optional("originaltitle", r.get(15)?)?);
+                out.push_str(&optional("sorttitle", r.get(1)?)?);
+                out.push_str(&optional("status", r.get(18)?)?);
+                out.push_str(&optional("premiered", r.get(19)?)?);
+                out.push_str("<watched>false</watched>");
+                out.push_str(&streams(r.get(20)?)?);
+                movie_details(c, id, &mut out).await?;
+                if let Some(raw) = r.get::<Option<String>>(17)? {
+                    let ratings =
+                        crate::metadata::description::parse_ratings(&raw).ok_or_else(invalid)?;
+                    if !ratings.is_empty() {
+                        out.push_str("<ratings>");
+                        for (i, rating) in ratings.into_iter().enumerate() {
+                            let name = xml(&rating.source)?.replace('"', "&quot;");
+                            let max = if rating.value > 10.0
+                                || matches!(name.as_str(), "rotten_tomatoes" | "metacritic")
+                            {
+                                100
+                            } else {
+                                10
+                            };
+                            out.push_str(&format!(r#"<rating name="{name}" max="{max}" default="{}"><value>{}</value><votes>{}</votes></rating>"#,i==0,rating.value,rating.votes));
+                        }
+                        out.push_str("</ratings>");
+                    }
+                }
                 if let Some(set) = r.get::<Option<String>>(10)?
                     && options.on(Opt::CollectionName)
                 {
-                    out.push_str(&format!("<set><name>{}</name></set>", xml(&set)?));
+                    out.push_str(&format!(
+                        "<set><name>{}</name>{}</set>",
+                        xml(&set)?,
+                        number("tmdbid", r.get(21)?)
+                    ));
                 }
                 out.push_str("</movie>\n");
             }

@@ -383,6 +383,19 @@ async fn file_bound_formats_preserve_owner_and_conflicting_xml() -> Result<(), E
         [film.to_str().unwrap()],
     )
     .await?;
+    c.execute_batch(r#"
+        UPDATE series SET tvmaze_id=32 WHERE id=7;
+        INSERT INTO tags(id,media_type,label) VALUES(71,'tv','family'),(72,'movies','classic');
+        INSERT INTO series_tags(series_id,tag_id) VALUES(7,71);
+        INSERT INTO movie_tags(movie_id,tag_id) VALUES(7,72);
+        UPDATE movie_metadata SET ratings_json='[{"source":"imdb","value":7.8,"votes":12}]' WHERE id=9;
+        INSERT INTO movie_credits(metadata_id,credit_tmdb_id,person_tmdb_id,person_name,character,credit_order,credit_type)
+        VALUES(9,'abc',45,'A & B','<Lead>',0,'cast');
+        INSERT INTO file_metadata(media_type,episode_file_id,media_info_json)
+        VALUES('tv',4,'{"video_codec":"h264","width":1920,"audio_streams":[{"format":"AAC","channels":2}],"subtitle_streams":[{"language":"en"}]}');
+        INSERT INTO file_metadata(media_type,movie_file_id,media_info_json)
+        VALUES('movies',8,'{"video_codec":"hevc","height":1080}');
+    "#).await?;
     for (domain, root) in [("tv", 1), ("movies", 2)] {
         for implementation in ["kodi", "wdtv", "roksbox"] {
             f.call(
@@ -408,6 +421,18 @@ async fn file_bound_formats_preserve_owner_and_conflicting_xml() -> Result<(), E
             standalone_xml.root_element().tag_name().name(),
             if tv { "tvshow" } else { "movie" }
         );
+        for (field, text) in [
+            ("name", "A & B"),
+            ("role", "<Lead>"),
+            ("tag", if tv { "family" } else { "classic" }),
+        ] {
+            assert!(
+                standalone_xml
+                    .descendants()
+                    .any(|node| node.has_tag_name(field) && node.text() == Some(text)),
+                "{field}"
+            );
+        }
         if tv {
             for (field, text) in [
                 ("plot", "A < B & C"),
@@ -459,6 +484,21 @@ async fn file_bound_formats_preserve_owner_and_conflicting_xml() -> Result<(), E
                             .find(|n| n.has_tag_name(name))
                             .and_then(|n| n.text())
                     };
+                    if writer == "kodi" {
+                        for (name, text) in [
+                            ("codec", "h264"),
+                            ("codec", "AAC"),
+                            ("language", "en"),
+                            ("watched", "false"),
+                        ] {
+                            assert!(
+                                fragment
+                                    .descendants()
+                                    .any(|n| n.has_tag_name(name) && n.text() == Some(text)),
+                                "{name}"
+                            );
+                        }
+                    }
                     if writer == "wdtv" {
                         assert_eq!(
                             field("actor"),
@@ -499,6 +539,14 @@ async fn file_bound_formats_preserve_owner_and_conflicting_xml() -> Result<(), E
             .await?;
         } else {
             // Both Kodi filename modes describe the same movie.
+            for (name, text) in [("codec", "hevc"), ("votes", "12"), ("value", "7.8")] {
+                assert!(
+                    standalone_xml
+                        .descendants()
+                        .any(|n| n.has_tag_name(name) && n.text() == Some(text)),
+                    "{name}"
+                );
+            }
             assert!(
                 standalone_xml
                     .descendants()
