@@ -736,10 +736,29 @@ pub(super) async fn grab(
     } else {
         None
     };
+    let override_spec = if app.is_tv() && body.should_override == Some(true) {
+        let series_id = body.other.get("seriesId").and_then(Value::as_i64).ok_or_else(bad)?;
+        let episode_ids = body.other.get("episodeIds").and_then(Value::as_array).ok_or_else(bad)?
+            .iter().map(|v| v.as_i64().ok_or_else(bad)).collect::<Result<Vec<_>>>()?;
+        let quality = body.other.get("quality").ok_or_else(bad)?;
+        let quality_id = quality["quality"]["id"].as_i64().ok_or_else(bad)?;
+        let languages = body.other.get("languages").and_then(Value::as_array).ok_or_else(bad)?
+            .iter().map(|item| item["id"].as_i64().and_then(|v| i32::try_from(v).ok()).ok_or_else(bad))
+            .collect::<Result<Vec<_>>>()?;
+        Some(crate::search::InteractiveGrabOverride {
+            target: Some(crate::search::ReleaseTarget::Tv { series_id, episode_ids }),
+            quality_id: Some(quality_id),
+            languages: Some(languages),
+            should_override: Some(true),
+        })
+    } else {
+        None
+    };
     let (_, Json(mut candidate)) = search::grab_with_client(
         context(&app, client)?.0,
         body.guid,
         Some(selection),
+        override_spec,
         body.should_override.unwrap_or(false),
         replacement,
     )

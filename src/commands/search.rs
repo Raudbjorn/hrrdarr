@@ -2302,10 +2302,11 @@ pub(crate) async fn grab_with_client(
     s: Context,
     id: Uuid,
     selection: Option<ClientSelection>,
+    override_spec: Option<InteractiveGrabOverride>,
     should_override: bool,
     replacement: Option<MovieMatch>,
 ) -> Result<(StatusCode, Json<rss::RssCandidate>)> {
-    grab_with_options(s, id, selection, None, should_override, replacement).await
+    grab_with_options(s, id, selection, override_spec, should_override, replacement).await
 }
 
 async fn grab_with_options(
