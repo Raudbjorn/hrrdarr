@@ -139,7 +139,7 @@ explain which changes can remain after a failure.
 The Vite server proxies `/api` only when `HRRDARR_API_ORIGIN` explicitly supplies
 an HTTP(S) origin without credentials, paths, queries or fragments. It binds to
 loopback. No local service port is assumed and no broad CORS configuration is added.
-For an installed loopback service, place the built bundle under `web/` beside
+For an installed service, place the built bundle under `web/` beside
 the executable as described in the [installation instructions](../README.md).
 
 ## Installed loopback journeys

@@ -56,12 +56,7 @@ pub(super) fn validate_web(root: &Path) -> std::io::Result<String> {
     Ok(html)
 }
 
-pub fn with_web_ui(
-    app: Router,
-    bound: std::net::SocketAddr,
-    root: &std::path::Path,
-    base: &str,
-) -> std::io::Result<Router> {
+pub fn with_web_ui(app: Router, root: &Path, base: &str) -> std::io::Result<Router> {
     use axum::{
         extract::Request,
         http::{HeaderValue, header::CACHE_CONTROL},
@@ -69,9 +64,6 @@ pub fn with_web_ui(
     };
     use tower_http::{compression::CompressionLayer, services::ServeDir};
 
-    if !bound.ip().is_loopback() {
-        return Ok(app);
-    }
     let html = validate_web(root)?;
     let assets = root.join("assets");
     let mut marker = String::from(r#"<meta name="hrrdarr-auth" content="required">"#);

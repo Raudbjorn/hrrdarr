@@ -289,7 +289,7 @@ async fn run() -> Result<(), ProcessFailure> {
     let bound = listener
         .local_addr()
         .map_err(|e| ProcessFailure::at("listener_bind", e))?;
-    let app = if bound.ip().is_loopback() {
+    let app = {
         let web = env::current_exe()
             .map_err(|e| ProcessFailure::at("web_ui", e))?
             .with_file_name("web");
@@ -303,16 +303,13 @@ async fn run() -> Result<(), ProcessFailure> {
                 host = host.for_installed_ui();
                 let base = host.url_base().to_owned();
                 tokio::task::spawn_blocking(move || {
-                    hrrdarr::diagnostics::releases::with_web_ui(app, bound, &web, &base)
+                    hrrdarr::diagnostics::releases::with_web_ui(app, &web, &base)
                 })
                 .await
                 .map_err(|e| ProcessFailure::at("web_ui", e))?
                 .map_err(|e| ProcessFailure::at("web_ui", e))?
             }
         }
-    } else {
-        eprintln!("event=web_ui_disabled mode=api_only reason=non_loopback");
-        app
     };
     let trial_host = host.clone();
     let app = host

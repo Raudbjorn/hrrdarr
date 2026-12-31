@@ -133,10 +133,12 @@ value takes precedence over a stored choice, then the built-in default.
 | Variable | Default | Supported values |
 | --- | --- | --- |
 | `HRRDARR_BIND` | `127.0.0.1:8760` | IPv4 or bracketed IPv6 socket address with a u16 port; maximum 64 bytes. No hostname resolution. Port zero is supported for owned test listeners. |
-| `HRRDARR_ALLOWED_HOSTS` | API only: filtering disabled. Installed loopback UI: bound address and localhost on the listener port. | Comma-separated exact hostnames/IP literals. An empty list uses the mode's default. |
+| `HRRDARR_ALLOWED_HOSTS` | API only: filtering disabled. Installed UI: bound address and localhost on the listener port. | Comma-separated exact hostnames/IP literals. An empty list uses the mode's default. |
 | `HRRDARR_TRUSTED_NETWORKS` | Absent: forwarding disabled | Comma-separated proxy-source IP addresses or CIDRs. Empty string or ordinary spaces disables forwarding; no implicit trusted ranges. |
 
-For an installed loopback UI, an absent or empty host list accepts only the
+For wildcard binds such as `0.0.0.0:8760`, explicitly list the LAN addresses or
+hostnames browsers use, without ports. A wildcard listener is not a wildcard host allowlist.
+For an installed UI, an absent or empty host list accepts only the
 bound address and `localhost` on the actual listener port. A mutation with an
 `Origin` header must match the effective scheme and authority. Requests with
 multiple origins are refused. These restrictions apply to the API as well as
@@ -189,7 +191,7 @@ and restart before reconnecting the proxy.
 
 | Stored field | Override | Default and allowed values |
 | --- | --- | --- |
-| `bind` | `HRRDARR_BIND` | The default above. Stored addresses must be loopback with a nonzero port. A non-loopback listener requires an explicit deployment override and runs API-only. |
+| `bind` | `HRRDARR_BIND` | The default above. Stored addresses must be loopback with a nonzero port. A non-loopback listener requires an explicit deployment override and serves the same installed UI when present. |
 | `allowed_hosts` | `HRRDARR_ALLOWED_HOSTS` | The host list above, shared by all applications. |
 | `trusted_networks` | `HRRDARR_TRUSTED_NETWORKS` | The trusted proxy sources above. |
 | `url_base` | `HRRDARR_URL_BASE` | Empty for the root. Otherwise up to 128 bytes, with slash-prefixed segments of ASCII letters, digits, hyphens and underscores. |
