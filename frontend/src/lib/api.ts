@@ -420,8 +420,8 @@ export const saveSelectedSeasons = (items: LibraryUpdate[]) =>
     /^[0-9a-f]{64}$/.test(item.expected_season_revision ?? '') && item.patch.seasons?.length)
     ? request<LibraryItem[]>('/api/v1/tv/series/bulk', {items} satisfies LibraryBulk, 'PUT', true)
     : invalid<LibraryItem[]>();
-export const listDirectories = (path: string) =>
-  request<FilesystemContents>(`/api/v1/filesystem?${new URLSearchParams({path, allow_folders_without_trailing_slashes:'true'})}`, undefined, undefined, true);
+export const listDirectories = (path: string, includeFiles=false) =>
+  request<FilesystemContents>(`/api/v1/filesystem?${new URLSearchParams({path, allow_folders_without_trailing_slashes:'true',...(includeFiles?{include_files:'true'}:{})})}`, undefined, undefined, true);
 export const libraryDirectoryType = (path:string) =>
   request<FilesystemType>(`/api/v1/filesystem/type?${new URLSearchParams({path, require_directory:'true'})}`, undefined, undefined, true);
 export const getLibrary = (domain: MediaDomain, id: number) => validId(id) ? request<LibraryItem>(`${collection(domain)}/${id}`, undefined, undefined, true) : invalid<LibraryItem>();

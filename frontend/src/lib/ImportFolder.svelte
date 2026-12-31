@@ -1,4 +1,5 @@
 <script lang="ts">
+  import PathPicker from './PathPicker.svelte';
   import { useTranslation } from './i18n';
   import { listImportFolder, matchImportFile, type ImportMatch } from './api';
   import type { FilesystemMediaFile, FilesystemMediaFiles, MediaDomain } from './api.generated';
@@ -41,6 +42,7 @@
   <summary>{tr("Review a source folder")}</summary>
   <form onsubmit={event => { event.preventDefault(); void browse(); }}>
     <label>{tr("Server folder")}<input required maxlength="4096" bind:value={path} disabled={loading} /></label>
+    <PathPicker label={tr('Browse server folders')} path={path} disabled={loading||disabled} choose={value=>{path=value;folder=null;error='';}} />
     <label>{tr("Match against")}<select bind:value={domain} disabled={loading}><option value="tv">{tr("TV")}</option><option value="movies">{tr("Movies")}</option></select></label>
     <button disabled={loading}>{tr("List media files")}</button>
   </form>

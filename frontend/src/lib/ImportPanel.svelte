@@ -1,4 +1,5 @@
 <script lang="ts">
+  import PathPicker from './PathPicker.svelte';
   import { useTranslation } from './i18n';
   import { formatSeconds } from './instant';
   import ImportFolder from './ImportFolder.svelte';
@@ -513,6 +514,7 @@
   <form onsubmit={(event)=>{event.preventDefault();void preview();}}>
     <h3>{tr("Prepare an import")}</h3><p>{draftTarget?`Selected target: ${draftLabel} (${draftTarget.media_type} ${draftTarget.id})`:tr('Select a movie or an episode to import.')}</p>
     <label>{tr("Source file")}<textarea bind:this={sourceField} bind:value={source} required maxlength="4096" rows="2" disabled={busy}></textarea></label>
+    <PathPicker label={tr('Browse source files')} path={source} files disabled={busy} choose={value=>{source=value;}} />
     <label>{tr("Destination file")}<textarea bind:value={destination} required maxlength="4096" rows="2" disabled={busy}></textarea></label>
     <label>{tr("Transfer mode")}<select bind:value={mode} disabled={busy}><option value="copy">{tr("Copy (keep source)")}</option><option value="move">{tr("Move (retire source after import)")}</option><option value="hardlink">{tr("Hardlink (same filesystem)")}</option></select></label>
     {#if draftTarget?.media_type === 'episode' && otherEpisodes.length}

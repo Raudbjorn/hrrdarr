@@ -253,6 +253,13 @@ try {
     if(p==='/api/v1/importlist')return send({items:[{...saved,name:'Demo feed',implementation:'rss',media_type:'tv',monitor:'all',interval_minutes:60,enable_automatic_add:false,search_on_add:false,quality_profile_id:null,root_folder_id:null,tag_ids:[],minimum_availability:null,series_type:null,season_folder:null,last_sync_at:null,last_success_at:null,last_error:null}]});
     if(p===`/api/v1/importlist/${INDEXER_ID}/test`&&m==='POST')return send({ok:true,item_count:8});
     if(p==='/api/v1/providers/testall' && m==='POST')return send({items:[{provider_id:INDEXER_ID,revision:1,outcome:{status:'success',tested_at:1}}]});
+    if(p==='/api/v1/filesystem'){
+      const path=url.searchParams.get('path');
+      const files=url.searchParams.get('include_files')==='true';
+      if(path==='/')return send({path,parent:null,directories:[{name:'incoming',path:'/incoming/'}],files:[]});
+      if(path==='/incoming/')return send({path,parent:'/',directories:[],files:files?[{name:'deep.mkv',path:'/incoming/deep.mkv'}]:[]});
+      return send({},400);
+    }
     if (p === '/api/v1/providers/schema') return send({ templates: [] });
 
     if (p === '/api/v1/providers' && m === 'GET') {
@@ -672,7 +679,12 @@ try {
   await page.getByRole('heading', { name: 'Deep Catalog Film', level: 2, exact: true }).waitFor();
   await page.getByRole('button', { name: 'Import movie', exact: true }).click();
   const manual = page.getByRole('region', { name: 'Manual import', exact: true });
-  await manual.getByLabel('Source file', { exact: true }).fill('/incoming/deep.mkv');
+  // Choose through the server listing and verify the same source reaches the import draft.
+  await manual.getByRole('button',{name:'Browse source files'}).click();
+  const picker=page.getByRole('dialog',{name:'Browse source files'});
+  await picker.getByRole('button',{name:'incoming/'}).click();
+  await picker.getByRole('button',{name:'deep.mkv'}).click();
+  assert.equal(await manual.getByLabel('Source file',{exact:true}).inputValue(),'/incoming/deep.mkv');
   await manual.getByLabel('Destination file', { exact: true }).fill('/media/movies/deep-catalog-film/deep.mkv');
   await manual.getByRole('button', { name: 'Preview import', exact: true }).click();
   await manual.getByRole('button', { name: 'Execute import', exact: true }).waitFor();
