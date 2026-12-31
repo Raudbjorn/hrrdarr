@@ -230,7 +230,7 @@ Routes below are relative to `/api/v1/`. Substitute `tv` or `movies` for `{domai
 | fnd.019 | Naming settings and examples | 1 (foundation) / 4 (gates naming acceptance) | Verified | Verified | `{domain}/config/naming/examples` | [#116][i116] |
 | api.001 | Bulk tags across owners | 5 | Verified | Verified | `tv/series/editor`, `movies/editor`, `providers/bulk`, `frontend/tests/library-editor-browser.mjs` | [#110][i110] |
 | api.002 | Automatic tagging | 5 | Verified | Verified | `{domain}/autotagging` | [#110][i110] |
-| api.003 | Blocklist operations | 2 | Verified | Verified | `blocklist` | [#115][i115] |
+| api.003 | Blocklist operations and failed release metadata | 2 | Verified | Verified | `blocklist` | [#115][i115] |
 | api.004 | Calendar and iCal | 5 | Verified | Verified | `{domain}/calendar` | [#131][i131] |
 | api.005 | Commands and progress | 2 | Verified | Verified | `commands`, `system/tasks` | [#127][i127] |
 | api.006 | Shared and scoped configuration | 1 | Verified | Verified | `config/host`, `{domain}/config/naming`, `config/host/preferences` | [#127][i127] |

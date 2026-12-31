@@ -817,7 +817,17 @@ async fn blocked(State(app): State<Application>, path: MatchedPath, query: Filte
     let mut args = Args::with_lists(query, &[ids_key, "protocols"])?;
     let mut page = Page::new(&mut args, route(&path).ends_with("/movie"), "date")?;
     page.sort_or(
-        &["date", "sourceTitle", "indexer", "title", title_key],
+        &[
+            "date",
+            "sourceTitle",
+            "indexer",
+            "title",
+            title_key,
+            "quality",
+            "languages",
+            "size",
+            "publishDate",
+        ],
         "date",
     );
     let mut q = BlocklistQuery {
@@ -829,6 +839,10 @@ async fn blocked(State(app): State<Application>, path: MatchedPath, query: Filte
             "date" => BlocklistSort::Date,
             "indexer" => BlocklistSort::Indexer,
             "sourceTitle" => BlocklistSort::SourceTitle,
+            "quality" => BlocklistSort::Quality,
+            "languages" => BlocklistSort::Languages,
+            "size" => BlocklistSort::SizeBytes,
+            "publishDate" => BlocklistSort::PublishedAt,
             _ => BlocklistSort::Title,
         },
         sort_direction: if page.asc {
@@ -880,6 +894,8 @@ async fn blocked(State(app): State<Application>, path: MatchedPath, query: Filte
             _ => return Err(unavailable()),
         }
         if let Some(failure) = &entry.failure {
+            row["size"] = json!(entry.size_bytes);
+            row["publishDate"] = json!(entry.published_at);
             row["message"] = json!(if failure.manual {
                 "Marked as failed"
             } else {
