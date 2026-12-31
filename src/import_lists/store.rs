@@ -84,6 +84,7 @@ fn check_credential_binding(
     let (secret, bound_fields): (&str, &[&str]) = match draft.implementation {
         TV_ACCOUNT | MOVIE_USER => ("access_token", &["account_id"]),
         "couchpotato" => ("api_key", &["link", "port", "url_base"]),
+        "sonarr" | "radarr" => ("api_key", &["url"]),
         _ => return Ok(()),
     };
     if !draft.secret_changes.contains_key(secret)

@@ -75,6 +75,57 @@ fn radarr_fields() -> Vec<Field> {
     )
 }
 
+pub(crate) enum PeerField {
+    Profiles,
+    Tags,
+    Roots,
+}
+
+pub(crate) async fn choices(
+    transport: &Transport,
+    list: &ListRuntime,
+    field: PeerField,
+) -> Result<Vec<Value>, FetchError> {
+    let (path, label) = match field {
+        PeerField::Profiles => ("api/v3/qualityprofile", "name"),
+        PeerField::Tags => ("api/v3/tag", "label"),
+        PeerField::Roots => ("api/v3/rootfolder", "path"),
+    };
+    let url = join(list.need_text("url")?, path);
+    let key = list.need_secret("api_key")?;
+    let data = get_json(transport, url, &[("x-api-key", key)]).await?;
+    let rows = data
+        .as_array()
+        .filter(|rows| rows.len() <= 1000)
+        .ok_or(FetchError::InvalidResponse)?;
+    let mut options = Vec::with_capacity(rows.len());
+    for row in rows {
+        let name = row[label]
+            .as_str()
+            .filter(|s| {
+                !s.trim().is_empty()
+                    && s.len() <= 512
+                    && !s.chars().any(char::is_control)
+                    && !s.contains(key)
+                    && !s.contains("://")
+            })
+            .ok_or(FetchError::InvalidResponse)?;
+        let value = if matches!(field, PeerField::Roots) {
+            Value::from(name)
+        } else {
+            Value::from(
+                row["id"]
+                    .as_i64()
+                    .filter(|v| *v > 0 && *v <= i64::from(i32::MAX))
+                    .ok_or(FetchError::InvalidResponse)?,
+            )
+        };
+        options.push(serde_json::json!({"name":name,"value":value}));
+    }
+    options.sort_by_cached_key(|r| r["name"].as_str().unwrap_or_default().to_lowercase());
+    Ok(options)
+}
+
 /// Remote filters; an empty one accepts everything.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Filters {

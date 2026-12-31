@@ -1273,6 +1273,8 @@ export const createImportList = (input: ImportListInput) => request<ImportList>(
 export const updateImportList = (id: string, input: ImportListInput) => validUuid(id) ? request<ImportList>(`${IL}/${id}`, input, 'PUT', true) : badListId<ImportList>();
 export const deleteImportList = (id: string) => validUuid(id) ? request<void>(`${IL}/${id}`, undefined, 'DELETE', true) : badListId<void>();
 export const testImportListDraft = (input: ImportListTestInput) => input.existing_id !== undefined && !validUuid(input.existing_id) ? badListId<ImportListTestResult>() : request<ImportListTestResult>(`${IL}/test`, input, 'POST', true, 60_000);
+export type PeerChoices = Record<string, {name: string; value: string | number}[]>;
+export const loadPeerChoices = (input: ImportListTestInput) => request<PeerChoices>(`${IL}/peer-choices`, input, 'POST', true, 35_000);
 export const testSavedImportList = (id: string) => validUuid(id) ? request<ImportListTestResult>(`${IL}/${id}/test`, undefined, 'POST', true, 60_000) : badListId<ImportListTestResult>();
 export const syncImportList = (id: string) => validUuid(id) ? request<ImportListRun>(`${IL}/${id}/sync`, undefined, 'POST', true, 60_000) : badListId<ImportListRun>();
 export const syncAllImportLists = () => request<ImportListSyncAll>(`${IL}/sync`, undefined, 'POST', true, 60_000);

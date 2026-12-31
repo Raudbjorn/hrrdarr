@@ -5,7 +5,10 @@ use super::{
     edits::*,
     *,
 };
-use lists::providers::{get_json, join};
+use lists::providers::{
+    arr::{PeerField, choices},
+    get_json,
+};
 use notify::transport::basic_auth;
 
 fn upstream() -> Failure {
@@ -43,10 +46,10 @@ pub(super) async fn importlist(
     if input.implementation != expected {
         return Err(invalid());
     }
-    let (path, field) = match action.as_str() {
-        "getProfiles" => ("api/v3/qualityprofile", "name"),
-        "getTags" => ("api/v3/tag", "label"),
-        "getRootFolders" => ("api/v3/rootfolder", "path"),
+    let field = match action.as_str() {
+        "getProfiles" => PeerField::Profiles,
+        "getTags" => PeerField::Tags,
+        "getRootFolders" => PeerField::Roots,
         _ => return Err(invalid()),
     };
     let d = service(&app, dispatcher)?;
@@ -67,31 +70,10 @@ pub(super) async fn importlist(
         .draft_runtime(&draft, old.map(|l| l.id))
         .await
         .map_err(Failure::native)?;
-    let url = runtime.need_text("url").map_err(|_| invalid())?;
-    let key = runtime.need_secret("api_key").map_err(|_| invalid())?;
-    let data = get_json(&d.transport, join(url, path), &[("x-api-key", key)])
+    let rows = choices(&d.transport, &runtime, field)
         .await
         .map_err(|_| upstream())?;
-    let mut result = vec![];
-    for item in data
-        .as_array()
-        .filter(|v| v.len() <= 1000)
-        .ok_or_else(upstream)?
-    {
-        let name = label(&item[field], key)?;
-        let value = if field == "path" {
-            json!(name)
-        } else {
-            json!(
-                item["id"]
-                    .as_i64()
-                    .filter(|v| *v > 0 && *v <= i64::from(i32::MAX))
-                    .ok_or_else(upstream)?
-            )
-        };
-        result.push(json!({"name":name,"value":value}));
-    }
-    Ok(options(result))
+    Ok(Json(json!({"options":rows})))
 }
 
 pub(super) async fn notification(

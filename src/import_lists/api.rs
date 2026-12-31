@@ -50,6 +50,7 @@ pub fn router(engine: Arc<Engine>) -> Router {
         )
         .route("/api/v1/importlist/schema", get(schema))
         .route("/api/v1/importlist/test", post(test_draft))
+        .route("/api/v1/importlist/peer-choices", post(peer_choices))
         .route("/api/v1/importlist/sync", post(sync_all))
         .route(
             "/api/v1/importlist/bulk",
@@ -116,6 +117,51 @@ struct TmdbComplete {
 struct TmdbLists {
     account_id: String,
     access_token: String,
+}
+
+async fn peer_choices(
+    State(e): S,
+    input: std::result::Result<Json<TestInput>, JsonRejection>,
+) -> Result<impl axum::response::IntoResponse> {
+    use super::providers::{
+        FetchError,
+        arr::{PeerField, choices},
+    };
+    let input = body(input)?;
+    if !matches!(input.draft.implementation.as_str(), "sonarr" | "radarr") {
+        return Err(ApiError::invalid("Expected a Sonarr or Radarr list"));
+    }
+    let list = e
+        .store
+        .draft_runtime(&input.draft, input.existing_id)
+        .await?;
+    let (profiles, tags, roots) = tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        tokio::try_join!(
+            choices(&e.transport, &list, PeerField::Profiles),
+            choices(&e.transport, &list, PeerField::Tags),
+            choices(&e.transport, &list, PeerField::Roots),
+        )
+    })
+    .await
+    .unwrap_or(Err(FetchError::Timeout))
+    .map_err(|err| {
+        ApiError::new(
+            StatusCode::BAD_GATEWAY,
+            "peer_choices_failed",
+            format!(
+                "Could not load peer filters ({}). Check the URL and API key.",
+                err.code()
+            ),
+        )
+    })?;
+    Ok((
+        [(axum::http::header::CACHE_CONTROL, "no-store")],
+        Json(serde_json::json!({
+            "quality_profile_ids": profiles,
+            "tag_ids": tags,
+            "root_folder_filter": roots,
+        })),
+    ))
 }
 
 async fn tmdb_lists(

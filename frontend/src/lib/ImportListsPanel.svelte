@@ -1,6 +1,7 @@
 <script lang="ts">
   import {startTmdbGrant,createTmdbList,loadTmdbLists,type TmdbListChoice,appAddress} from './api';
   import {onMount} from 'svelte';
+  import {loadPeerChoices,type PeerChoices} from './api';
   import ListCleanup from './ListCleanup.svelte';
   import ImportListsBulk from './ImportListsBulk.svelte';
   let cleanupFor=$state<string|null>(null);
@@ -177,7 +178,21 @@
   const grantMode=$derived(canGrant && useGrant);
   const grantField=(name:string)=>name==='account_id'||name==='access_token';
   let tmdbAccount=$state(''),tmdbChoices=$state.raw<TmdbListChoice[]|null>(null);
-  function resetGrant(){tmdbApp='';tmdbRequest='';useGrant=false;tmdbAccount='';tmdbChoices=null;}
+  function resetGrant(){tmdbApp='';tmdbRequest='';useGrant=false;tmdbAccount='';tmdbChoices=null;peerChoices=null;}
+  let peerChoices=$state.raw<PeerChoices|null>(null);
+  async function loadPeerFilters(){
+    if(!draft||!impl||writeLocked||draftBlocked)return;
+    peerChoices=null;
+    // Local defaults for automatic adds aren't needed to query the remote instance.
+    const input=buildInput({...draft,enableAutomaticAdd:false},impl,editing?.secrets_configured??[]);
+    if(!input.ok){error=input.error;return;}
+    testing=true;error='';
+    const result=await loadPeerChoices({draft:input.data,...(editing?{existing_id:editing.id}:{})});
+    if(!alive)return;
+    testing=false;
+    if(!result.ok){error=result.error;return;}
+    peerChoices=result.data;
+  }
   async function loadAccountLists(){
     const access=draft?.secrets.access_token?.trim();
     if(writeLocked||draftBlocked||!tmdbAccount.trim()||!access)return;
@@ -742,7 +757,7 @@
         {#each impl.fields.filter(f=>!grantMode||!grantField(f.name)).filter(f=>fieldApplies(impl!,draft!.settings,draft!.media,f.name)) as f (f.name)}
           {#if f.secret}
             <label>{f.label}{f.required?' *':''}
-              <input type="password" autocomplete="new-password" placeholder={editing?.secrets_configured.includes(f.name)?'Configured (leave blank to keep)':''} bind:value={draft.secrets[f.name]} oninput={()=>tmdbChoices=null}/>
+              <input type="password" autocomplete="new-password" placeholder={editing?.secrets_configured.includes(f.name)?'Configured (leave blank to keep)':''} bind:value={draft.secrets[f.name]} oninput={()=>{tmdbChoices=null;peerChoices=null;}}/>
             </label>
             {#if editing?.secrets_configured.includes(f.name)&&!f.required}<label class="inline"><input type="checkbox" checked={draft.cleared.includes(f.name)} onchange={()=>draft!.cleared=draft!.cleared.includes(f.name)?draft!.cleared.filter(c=>c!==f.name):[...draft!.cleared,f.name]}/> Clear {f.label}</label>{/if}
           {:else if f.kind==='boolean'}
@@ -781,13 +796,33 @@
             {@const target=targetIdLabel(draft,f.name)}
             <label>{target??f.label}{f.required||target?' *':''}<input type="number" min={f.min??undefined} max={f.max??undefined} step="1" bind:value={draft.settings[f.name]}/></label>
           {:else}
-            <label>{f.label}{f.required?' *':''}<input type={f.kind==='url'?'url':'text'} autocomplete="off" spellcheck="false" bind:value={draft.settings[f.name]}/></label>
+            {#if peerChoices?.[f.name]}
+              {@const values=String(draft.settings[f.name]??'').split(f.name==='root_folder_filter'?',':/[, ]/).map(v=>v.trim()).filter(Boolean)}
+              <label>Add to {f.label}
+                <select onchange={e=>{
+                  const value=e.currentTarget.value;
+                  if(draft&&value)draft.settings[f.name]=[...values,value].join(', ');
+                  e.currentTarget.value='';
+                }}>
+                  <option value="">{peerChoices[f.name].length?'Choose from peer…':'No choices on peer'}</option>
+                  {#each peerChoices[f.name] as choice}
+                    <option value={String(choice.value)} disabled={values.includes(String(choice.value))||String(choice.value).includes(',')}>
+                      {choice.name}{typeof choice.value==='number'?` (#${choice.value})`:''}
+                    </option>
+                  {/each}
+                </select>
+              </label>
+            {/if}
+            <label>{f.label}{f.required?' *':''}<input type={f.kind==='url'?'url':'text'} autocomplete="off" spellcheck="false" bind:value={draft.settings[f.name]} oninput={()=>{if(f.name==='url')peerChoices=null;}}/></label>
           {/if}
           {#if f.help}<small>{f.help}</small>{/if}
           {#if impl.implementation==='mal'&&f.name==='redirect_uri'&&draft.settings.redirect_uri!==suggestedRedirect()}
             <button type="button" onclick={()=>{if(draft)draft.settings.redirect_uri=suggestedRedirect();}}>Use {suggestedRedirect()}</button>
           {/if}
         {/each}
+        {#if impl.implementation==='sonarr'||impl.implementation==='radarr'}
+          <button type="button" disabled={draftBlocked} onclick={loadPeerFilters}>Load peer profiles, tags and root folders</button>
+        {/if}
         <fieldset class="scope" aria-label="Defaults for added items">
           <legend>Defaults for added {draft.media==='tv'?'series':'movies'}</legend>
           <label>Quality profile
