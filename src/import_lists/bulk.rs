@@ -132,6 +132,7 @@ impl BulkEdit {
                 .unwrap_or(old.enable_automatic_add),
             search_on_add: self.search_on_add.unwrap_or(old.search_on_add),
             monitor: self.monitor.unwrap_or(old.monitor),
+            monitor_new_items: old.monitor_new_items,
             quality_profile_id: self.quality_profile_id.or(old.quality_profile_id),
             root_folder_id: self.root_folder_id.or(old.root_folder_id),
             minimum_availability: self

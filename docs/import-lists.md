@@ -41,7 +41,9 @@ Naming: upstream names the exclusion sub-resource differently per application
 
 A list has an `implementation`, non-secret `settings`, write-only `secrets`, and these defaults
 for the items it adds: `quality_profile_id`, `root_folder_id`, `tag_ids`, `monitor`
-(`all | none | first_season | last_season`; movies accept `all | none`), `search_on_add`,
+(TV: `all`, `none`, `first_season`, `last_season`, `future`, `recent`, `missing`, `existing`, `pilot`,
+`monitor_specials` or `unmonitor_specials`; movies: `all`, `none` or `movie_and_collection`),
+TV-only `monitor_new_items` (`all` by default, or `none` for newly discovered seasons), `search_on_add`,
 `enable_automatic_add`, TV-only `series_type` / `season_folder`, movie-only `minimum_availability`,
 plus `enabled` and `interval_minutes` (not below the implementation's minimum, at most 30 days).
 Profile, root folder and tags must exist in the list's own domain. Automatic add requires a

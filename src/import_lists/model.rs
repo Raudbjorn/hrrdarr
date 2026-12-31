@@ -26,7 +26,7 @@ pub enum SettingValue {
     Text(String),
 }
 
-/// TV seasons that start monitored (movies accept only `all` = monitored and `none`).
+/// Monitoring policy applied when a list adds a title.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "snake_case")]
 #[ts(rename = "ImportListMonitor")]
@@ -36,6 +36,14 @@ pub enum Monitor {
     None,
     FirstSeason,
     LastSeason,
+    Future,
+    Recent,
+    Missing,
+    Existing,
+    Pilot,
+    MonitorSpecials,
+    UnmonitorSpecials,
+    MovieAndCollection,
 }
 impl Monitor {
     pub fn text(self) -> &'static str {
@@ -44,6 +52,14 @@ impl Monitor {
             Self::None => "none",
             Self::FirstSeason => "first_season",
             Self::LastSeason => "last_season",
+            Self::Future => "future",
+            Self::Recent => "recent",
+            Self::Missing => "missing",
+            Self::Existing => "existing",
+            Self::Pilot => "pilot",
+            Self::MonitorSpecials => "monitor_specials",
+            Self::UnmonitorSpecials => "unmonitor_specials",
+            Self::MovieAndCollection => "movie_and_collection",
         }
     }
     pub fn parse(value: &str) -> Option<Self> {
@@ -52,6 +68,14 @@ impl Monitor {
             "none" => Self::None,
             "first_season" => Self::FirstSeason,
             "last_season" => Self::LastSeason,
+            "future" => Self::Future,
+            "recent" => Self::Recent,
+            "missing" => Self::Missing,
+            "existing" => Self::Existing,
+            "pilot" => Self::Pilot,
+            "monitor_specials" => Self::MonitorSpecials,
+            "unmonitor_specials" => Self::UnmonitorSpecials,
+            "movie_and_collection" => Self::MovieAndCollection,
             _ => return None,
         })
     }
@@ -73,6 +97,7 @@ pub struct ImportListInput {
     pub search_on_add: bool,
     #[serde(default)]
     pub monitor: Monitor,
+    pub monitor_new_items: Option<crate::library::NewItems>,
     pub quality_profile_id: Option<i64>,
     pub root_folder_id: Option<i64>,
     /// Movies only.
@@ -108,6 +133,7 @@ pub struct ImportList {
     pub enable_automatic_add: bool,
     pub search_on_add: bool,
     pub monitor: Monitor,
+    pub monitor_new_items: Option<crate::library::NewItems>,
     pub quality_profile_id: Option<i64>,
     pub root_folder_id: Option<i64>,
     pub minimum_availability: Option<Availability>,

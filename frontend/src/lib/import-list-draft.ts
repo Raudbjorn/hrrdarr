@@ -15,7 +15,7 @@ export type ImportListDraft = {
   id?: string; revision?: number;
   name: string; implementation: string; media: MediaDomain;
   enabled: boolean; enableAutomaticAdd: boolean; searchOnAdd: boolean;
-  monitor: ImportListMonitor;
+  monitor: ImportListMonitor; monitorNewItems: 'all' | 'none';
   /** Select values: '' means not chosen. */
   qualityProfileId: string; rootFolderId: string;
   minimumAvailability: MinimumAvailability; seriesType: SeriesType; seasonFolder: boolean;
@@ -36,6 +36,9 @@ export type ImportListDraft = {
 
 export const MONITOR_LABELS: Readonly<Record<ImportListMonitor, string>> = {
   all: 'All', none: 'None', first_season: 'First season only', last_season: 'Last season only',
+  future: 'Future episodes', recent: 'Recent episodes', missing: 'Missing episodes', existing: 'Existing episodes',
+  pilot: 'Pilot episode', monitor_specials: 'Monitor specials', unmonitor_specials: 'Unmonitor specials',
+  movie_and_collection: 'Movie and collection',
 };
 export const SERIES_TYPES: readonly { value: SeriesType; label: string }[] = [
   { value: 'standard', label: 'Standard' }, { value: 'daily', label: 'Daily' }, { value: 'anime', label: 'Anime' },
@@ -46,10 +49,12 @@ export const AVAILABILITIES: readonly { value: MinimumAvailability; label: strin
 ];
 export const DOMAIN_LABELS: Readonly<Record<MediaDomain, string>> = { tv: 'TV', movies: 'Movies' };
 
-/** Monitor choices per domain: movies are either monitored (all) or not (none). */
-export function monitorOptions(media: MediaDomain): readonly { value: ImportListMonitor; label: string }[] {
-  const all: ImportListMonitor[] = media === 'tv' ? ['all', 'none', 'first_season', 'last_season'] : ['all', 'none'];
-  return all.map(value => ({ value, label: media === 'movies' && value === 'all' ? 'Monitored' : media === 'movies' ? 'Not monitored' : MONITOR_LABELS[value] }));
+export function monitorOptions(media: MediaDomain | null): readonly { value: ImportListMonitor; label: string }[] {
+  const values: ImportListMonitor[] = media === 'tv'
+    ? ['all', 'none', 'first_season', 'last_season', 'future', 'recent', 'missing', 'existing', 'pilot', 'monitor_specials', 'unmonitor_specials']
+    : media === 'movies' ? ['all', 'none', 'movie_and_collection'] : ['all', 'none'];
+  return values.map(value => ({ value, label: media === 'movies' && value === 'all' ? 'Monitored'
+    : media === 'movies' && value === 'none' ? 'Not monitored' : MONITOR_LABELS[value] }));
 }
 
 /** Which domain-specific default controls apply; mirrors the server's domain rules. */
@@ -121,7 +126,7 @@ export function blankDraft(impl: ImportListImplementation, media: MediaDomain = 
   for (const f of impl.fields) if (!f.secret && f.default !== null) settings[f.name] = f.default;
   return {
     name: impl.label, implementation: impl.implementation, media,
-    enabled: true, enableAutomaticAdd: true, searchOnAdd: false, monitor: 'all',
+    enabled: true, enableAutomaticAdd: true, searchOnAdd: false, monitor: 'all', monitorNewItems: 'all',
     qualityProfileId: '', rootFolderId: '', minimumAvailability: 'released', seriesType: 'standard', seasonFolder: true,
     // Never below the minimum for this domain and the default settings (RSS movie lists: 12 h).
     intervalMinutes: Math.max(impl.default_interval_minutes, minimumInterval(impl, settings, media)),
@@ -146,7 +151,7 @@ export function withDomain(draft: ImportListDraft, media: MediaDomain, impl?: Im
   const current = Number(draft.intervalMinutes);
   return {
     ...draft, media, settings, tagIds: [], qualityProfileId: '', rootFolderId: '',
-    monitor: media === 'movies' && draft.monitor !== 'all' && draft.monitor !== 'none' ? 'all' : draft.monitor,
+    monitor: monitorOptions(media).some(o => o.value === draft.monitor) ? draft.monitor : 'all',
     intervalMinutes: Number.isFinite(current) && current < floor ? floor : draft.intervalMinutes,
   };
 }
@@ -155,7 +160,7 @@ export function draftFromList(list: ImportList, impl: ImportListImplementation):
   const base = blankDraft(impl, list.media_type);
   return {
     ...base, id: list.id, revision: list.revision, name: list.name, enabled: list.enabled,
-    enableAutomaticAdd: list.enable_automatic_add, searchOnAdd: list.search_on_add, monitor: list.monitor,
+    enableAutomaticAdd: list.enable_automatic_add, searchOnAdd: list.search_on_add, monitor: list.monitor, monitorNewItems: list.monitor_new_items ?? 'all',
     qualityProfileId: list.quality_profile_id === null ? '' : String(list.quality_profile_id),
     rootFolderId: list.root_folder_id === null ? '' : String(list.root_folder_id),
     minimumAvailability: list.minimum_availability ?? base.minimumAvailability,
@@ -216,7 +221,7 @@ export function buildInput(draft: ImportListDraft, impl: ImportListImplementatio
     return fail(`Name requires 1 to ${MAX_NAME_BYTES} bytes without control characters or surrounding whitespace.`);
   if (!supportedDomains(impl).includes(draft.media)) return fail(`${impl.label} does not support the ${DOMAIN_LABELS[draft.media]} domain.`);
   const tv = draft.media === 'tv';
-  if (!monitorOptions(draft.media).some(o => o.value === draft.monitor)) return fail('Movie lists monitor either all or none.');
+  if (!monitorOptions(draft.media).some(o => o.value === draft.monitor)) return fail(draft.media === 'movies' ? 'Movie lists monitor a movie, its collection, or neither.' : 'Choose a TV monitoring option.');
   const interval = typeof draft.intervalMinutes === 'number' ? draft.intervalMinutes : Number(draft.intervalMinutes);
   const minimum = minimumInterval(impl, draft.settings, draft.media);
   if (draft.intervalMinutes === '' || !Number.isSafeInteger(interval) || interval < minimum || interval > MAX_INTERVAL_MINUTES)
@@ -280,7 +285,7 @@ export function buildInput(draft: ImportListDraft, impl: ImportListImplementatio
       enable_automatic_add: draft.enableAutomaticAdd, search_on_add: draft.searchOnAdd, monitor: draft.monitor,
       ...(profile !== null ? { quality_profile_id: profile } : {}),
       ...(root !== null ? { root_folder_id: root } : {}),
-      ...(tv ? { series_type: draft.seriesType, season_folder: draft.seasonFolder } : { minimum_availability: draft.minimumAvailability }),
+      ...(tv ? { series_type: draft.seriesType, season_folder: draft.seasonFolder, monitor_new_items: draft.monitorNewItems } : { minimum_availability: draft.minimumAvailability }),
       interval_minutes: interval, tag_ids: [...draft.tagIds],
       // Validated above with their values; still-defaulted settings are left to the server.
       settings: Object.fromEntries(Object.entries(settings).filter(([name, value]) => !stillDefaulted(draft, name, value))),

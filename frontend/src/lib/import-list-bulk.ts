@@ -2,6 +2,7 @@
 // revision it was read, or to none; this module only builds that request and refuses selections a
 // field cannot apply to, so the user gets a reason instead of a rejected batch.
 import type { ImportList, ImportListBulkEdit, ImportListMonitor, ImportListRef, ImportListTagMode, MediaDomain, MinimumAvailability, SeriesType } from './api.generated';
+import { monitorOptions } from './import-list-draft.ts';
 
 export const BULK_MAX_INTERVAL_MINUTES = 43200;
 export type Toggle = '' | 'on' | 'off';
@@ -36,7 +37,9 @@ export function buildBulkEdit(lists: readonly ImportList[], f: BulkForm, minimum
     if (single !== 'movies') return { ok: false, error: 'Minimum availability applies only to movie lists. Select movie lists only.' };
     edit.minimum_availability = f.minimumAvailability;
   }
-  if (f.seriesType || f.seasonFolder || f.monitor === 'first_season' || f.monitor === 'last_season') {
+  if (f.monitor && !monitorOptions(single).some(o => o.value === f.monitor))
+    return { ok: false, error: f.monitor === 'movie_and_collection' ? 'Select movie lists only.' : 'Select TV lists only.' };
+  if (f.seriesType || f.seasonFolder) {
     if (single !== 'tv') return { ok: false, error: 'Series type, season folders and season monitoring apply only to TV lists. Select TV lists only.' };
   }
   if (f.monitor) edit.monitor = f.monitor;
@@ -120,6 +123,6 @@ export const forDomain = (f: BulkForm, single: MediaDomain | null): BulkForm => 
   seriesType: single === 'tv' ? f.seriesType : '',
   seasonFolder: single === 'tv' ? f.seasonFolder : '',
   minimumAvailability: single === 'movies' ? f.minimumAvailability : '',
-  monitor: f.monitor === 'all' || f.monitor === 'none' || single === 'tv' ? f.monitor : '',
+  monitor: monitorOptions(single).some(o => o.value === f.monitor) ? f.monitor : '',
   qualityProfileId: '', rootFolderId: '', tagMode: '', tagIds: [],
 });

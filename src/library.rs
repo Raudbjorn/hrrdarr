@@ -2812,6 +2812,7 @@ pub struct ListAdd {
     pub list_name: String,
     pub run_id: String,
     pub season_monitor: SeasonMonitor,
+    pub monitor_collection: bool,
     pub search_requested: bool,
 }
 
@@ -3131,7 +3132,8 @@ async fn add_inner(
         if domain == Domain::Movies {
             let enable = match &collection {
                 crate::metadata::CollectionAssociation::Present(summary)
-                    if selection.as_ref().is_some_and(|s| s.collection) =>
+                    if selection.as_ref().is_some_and(|s| s.collection)
+                        || list.is_some_and(|l| l.monitor_collection) =>
                 {
                     let row = tx
                         .query(

@@ -534,6 +534,101 @@ async fn custom_list_sync_adds_series_with_defaults_tags_provenance_and_monitori
 }
 
 #[tokio::test]
+async fn list_monitor_presets_round_trip_and_apply_on_add() {
+    let h = Harness::new().await;
+    // The catalog fixture has S01E01 and S02E01, both aired and without files.
+    for (i, (mode, seasons, specials)) in [
+        ("all", 3, 0),
+        ("none", 0, 0),
+        ("first_season", 1, 0),
+        ("last_season", 2, 0),
+        ("future", 0, 0),
+        ("recent", 0, 0),
+        ("missing", 3, 0),
+        ("existing", 0, 0),
+        ("pilot", 1, 0),
+        ("monitor_specials", 3, 1),
+        ("unmonitor_specials", 3, 0),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let external = 4000 + i as i64;
+        let path = format!("/{mode}.json");
+        h.meta.show(external, mode, Some(2020));
+        h.feed
+            .json(&path, json!([{"tvdb_id":external,"title":mode}]));
+        let mut input = h.input(
+            mode,
+            "custom",
+            "tv",
+            json!({"url":format!("{}{path}", h.feed_base)}),
+        );
+        input["monitor"] = json!(mode);
+        input["monitor_new_items"] = json!("none");
+        let id = h.create(input).await;
+        let (_, saved) = h
+            .call("GET", &format!("/api/v1/importlist/{id}"), Value::Null)
+            .await;
+        assert_eq!(saved["monitor"], mode);
+        assert_eq!(saved["monitor_new_items"], "none");
+        let run = h.sync(&id).await;
+        assert_eq!(run["added"], 1, "{mode}: {run}");
+        let series = format!("series_id=(SELECT id FROM series WHERE tvdb_id={external})");
+        assert_eq!(
+            h.count(&format!(
+                "SELECT sum(season*monitored) FROM episodes WHERE {series}"
+            ))
+            .await,
+            seasons,
+            "{mode}"
+        );
+        assert_eq!(
+            h.count(&format!(
+                "SELECT monitored FROM seasons WHERE number=0 AND {series}"
+            ))
+            .await,
+            specials,
+            "{mode}"
+        );
+        assert_eq!(
+            h.count(&format!(
+                "SELECT count(*) FROM library_settings WHERE monitor_new_items='none' AND {series}"
+            ))
+            .await,
+            1
+        );
+    }
+    h.meta.movie(5001, "Film", Some(2020), None);
+    h.meta
+        .collections
+        .lock()
+        .unwrap()
+        .insert(5001, json!({"tmdbId":901,"name":"Saga"}));
+    h.feed
+        .json("/films.json", json!([{"tmdb_id":5001,"title":"Film"}]));
+    let mut input = h.input(
+        "Films",
+        "custom",
+        "movies",
+        json!({"url":format!("{}/films.json", h.feed_base)}),
+    );
+    input["monitor"] = json!("movie_and_collection");
+    let id = h.create(input).await;
+    assert_eq!(h.sync(&id).await["added"], 1);
+    assert_eq!(
+        h.count("SELECT count(*) FROM movies WHERE monitored=1")
+            .await,
+        1
+    );
+    assert_eq!(
+        h.count("SELECT count(*) FROM movie_collection_settings WHERE monitored=1")
+            .await,
+        1
+    );
+}
+
+#[tokio::test]
 async fn movie_list_applies_availability_monitoring_and_exclusions_by_domain() {
     let h = Harness::new().await;
     h.meta

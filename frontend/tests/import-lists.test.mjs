@@ -34,14 +34,18 @@ test('blank drafts use implementation defaults and the chosen domain',()=>{
 });
 
 test('monitor options and visible controls are domain scoped',()=>{
-  assert.deepEqual(monitorOptions('tv').map(o=>o.value),['all','none','first_season','last_season']);
-  assert.deepEqual(monitorOptions('movies').map(o=>o.value),['all','none']);
+  assert.deepEqual(monitorOptions('tv').map(o=>o.value),['all','none','first_season','last_season','future','recent','missing','existing','pilot','monitor_specials','unmonitor_specials']);
+  assert.deepEqual(monitorOptions('movies').map(o=>o.value),['all','none','movie_and_collection']);
   assert.deepEqual(domainFields('tv'),{seriesType:true,seasonFolder:true,minimumAvailability:false});
   assert.deepEqual(domainFields('movies'),{seriesType:false,seasonFolder:false,minimumAvailability:true});
-  const tv=valid();tv.monitor='first_season';tv.tagIds=[1];
+  const tv=valid();tv.monitor='pilot';tv.monitorNewItems='none';tv.tagIds=[1];
+  assert.equal(buildInput(tv,custom).data.monitor_new_items,'none');
   const m=withDomain(tv,'movies');
   assert.equal(m.monitor,'all');assert.deepEqual(m.tagIds,[]);assert.equal(m.qualityProfileId,'');assert.equal(m.rootFolderId,'');
   assert.equal(withDomain(tv,'tv'),tv);
+  const movie=valid('movies');movie.monitor='movie_and_collection';
+  assert.equal(buildInput(movie,custom).data.monitor,'movie_and_collection');
+  assert.equal(withDomain(movie,'tv').monitor,'all');
 });
 
 test('buildInput emits domain-specific fields only',()=>{

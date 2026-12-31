@@ -905,4 +905,8 @@ pub(super) const MIGRATIONS: &[(&str, &str)] = &[
         "blocklist_release",
         include_str!("../../migrations/0279_blocklist_release.sql"),
     ),
+    (
+        "import_list_monitor",
+        include_str!("../../migrations/0281_import_list_monitor.sql"),
+    ),
 ];

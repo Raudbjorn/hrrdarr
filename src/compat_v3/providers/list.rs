@@ -44,7 +44,7 @@ struct Options {
     enable_automatic_add: Option<bool>,
     search_for_missing_episodes: Option<bool>,
     should_monitor: Option<String>,
-    monitor_new_items: Option<String>,
+    monitor_new_items: Option<crate::library::NewItems>,
     tag_existing: Option<String>,
     series_type: Option<SeriesType>,
     season_folder: Option<bool>,
@@ -189,11 +189,7 @@ pub(super) async fn draft(
         settings.insert(definition.name.into(), v);
     }
     let (enabled, automatic, search, monitor) = if app.is_tv() {
-        if options
-            .monitor_new_items
-            .as_deref()
-            .is_some_and(|v| v != "all")
-            || options.tag_existing.as_deref().is_some_and(|v| v != "none")
+        if options.tag_existing.as_deref().is_some_and(|v| v != "none")
             || options.enabled.is_some()
             || options.enable_auto.is_some()
             || options.search_on_add.is_some()
@@ -207,6 +203,13 @@ pub(super) async fn draft(
             "none" => Monitor::None,
             "firstSeason" => Monitor::FirstSeason,
             "lastSeason" => Monitor::LastSeason,
+            "future" => Monitor::Future,
+            "recent" => Monitor::Recent,
+            "missing" => Monitor::Missing,
+            "existing" => Monitor::Existing,
+            "pilot" => Monitor::Pilot,
+            "monitorSpecials" => Monitor::MonitorSpecials,
+            "unmonitorSpecials" => Monitor::UnmonitorSpecials,
             _ => return Err(invalid()),
         };
         let automatic = options.enable_automatic_add.unwrap_or(false);
@@ -229,6 +232,7 @@ pub(super) async fn draft(
         }
         let monitor = match options.monitor.as_deref().unwrap_or("movieOnly") {
             "movieOnly" => Monitor::All,
+            "movieAndCollection" => Monitor::MovieAndCollection,
             "none" => Monitor::None,
             _ => return Err(invalid()),
         };
@@ -252,6 +256,7 @@ pub(super) async fn draft(
         enable_automatic_add: automatic,
         search_on_add: search,
         monitor,
+        monitor_new_items: options.monitor_new_items,
         quality_profile_id: options
             .quality_profile_id
             .filter(|n| *n != 0)
@@ -413,6 +418,7 @@ impl Bulk {
             enable_automatic_add: automatic,
             search_on_add: old.search_on_add,
             monitor: old.monitor,
+            monitor_new_items: old.monitor_new_items,
             quality_profile_id: self
                 .quality_profile_id
                 .map(i64::from)
