@@ -36,6 +36,56 @@ fn release(title: &str, tv: bool) -> indexer::Release {
     .remove(0)
 }
 #[tokio::test]
+async fn tv_language_conditions_assume_series_language_only_for_untagged_releases() {
+    let _serial = TERM_ADMISSION.lock().await;
+    let scratch =
+        Scratch(std::env::temp_dir().join(format!("hrrdarr-tv-lang-{}", uuid::Uuid::new_v4())));
+    std::fs::create_dir(&scratch.0).unwrap();
+    let db = Database::open_local(scratch.0.join("test.db"))
+        .await
+        .unwrap();
+    let c = db.connect().await.unwrap();
+    let provider = fixture_indexer(&c).await;
+    c.execute_batch(
+        r#"INSERT INTO series(id,title,path) VALUES(1,'Harbor','/synthetic/tv');
+        INSERT INTO seasons(series_id,number) VALUES(1,1);
+        INSERT INTO episodes(id,series_id,season,number,title,runtime) VALUES(1,1,1,1,'Pilot',45);
+        INSERT INTO quality_profiles VALUES(1,'tv','HD');
+        INSERT INTO quality_profile_items(profile_id,media_type,quality_id,position,allowed) VALUES(1,'tv',3,0,1);
+        INSERT INTO quality_profile_policies(profile_id,media_type,upgrade_allowed,cutoff_quality_id,min_format_score,cutoff_format_score,min_upgrade_format_score,language_id) VALUES(1,'tv',1,3,0,0,1,NULL);
+        INSERT INTO library_settings(media_type,series_id,quality_profile_id,series_type,use_scene_numbering) VALUES('tv',1,1,'standard',0);
+        INSERT INTO custom_formats(id,media_type,name,include_when_renaming,specifications_json) VALUES
+        (1,'tv','French',0,'[{"name":"French","required":false,"negate":false,"condition":{"kind":"language","value":2,"except_language":false}}]'),
+        (2,'tv','Not English',0,'[{"name":"Not English","required":false,"negate":true,"condition":{"kind":"language","value":1,"except_language":false}}]');
+        INSERT INTO quality_profile_format_scores VALUES(1,1,'tv',10),(1,2,'tv',-1);"#,
+    )
+    .await
+    .unwrap();
+    for (original, suffix, languages, expected) in [
+        (Some(2), "", None, 9),
+        (Some(2), ".English", None, 0),
+        (Some(2), "", Some("English"), 0),
+        (Some(2), "", Some("English,French"), 10),
+        (Some(2), "", Some("Unknown"), -1),
+        (None, "", None, 0),
+        (Some(0), "", None, 0),
+    ] {
+        c.execute("UPDATE series SET original_language=?", [original])
+            .await
+            .unwrap();
+        let mut item = release(&format!("Harbor.S01E01.1080p.WEB-DL{suffix}"), true);
+        item.metadata.languages = languages.into_iter().map(str::to_owned).collect();
+        for context in [SearchContext::UserSearch, SearchContext::Rss] {
+            let decision =
+                search::evaluate(&c, MediaDomain::Tv, provider, &item, context, 1790253000)
+                    .await
+                    .unwrap();
+            assert_eq!(decision.custom_formats.unwrap().score, expected);
+        }
+    }
+}
+
+#[tokio::test]
 async fn edition_phrase_in_movie_title_prefers_the_longest_matching_identity() {
     let _serial = TERM_ADMISSION.lock().await;
     let scratch =

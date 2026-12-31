@@ -1269,7 +1269,8 @@ pub(super) async fn apply_quality(
     let mut assessment = QualityAssessment::default();
     let tv = matches!(media, MediaDomain::Tv);
     let mut assumed = evidence.clone();
-    if !tv {
+    // Only untagged TV releases inherit the series language, never file or override facts.
+    if !tv || (import.is_none() && assumed.languages.is_none()) {
         crate::custom_formats::assume_original(&mut assumed.languages, original_language);
     }
     let evidence = &assumed;

@@ -586,7 +586,7 @@ impl Titles {
             }
             None => (None, None),
         };
-        if !tv {
+        if !tv || evidence.languages.is_none() {
             crate::custom_formats::assume_original(&mut evidence.languages, original_language);
         }
         let format_items = if let Some(pid) = profile_id {
