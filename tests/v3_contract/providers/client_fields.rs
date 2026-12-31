@@ -244,7 +244,10 @@ pub(super) async fn check(client: &reqwest::Client, base: &str, api: &str, tv: b
                 set(&mut draft, "safeSeeding", json!(false));
             }
             "UsenetDownloadStation" | "TorrentDownloadStation" => {
-                set(&mut draft, "tvCategory", json!(domain))
+                set(&mut draft, "tvCategory", json!(domain));
+                if key == "UsenetDownloadStation" {
+                    set(&mut draft, "tvDirectory", json!("/share/NZBs"));
+                }
             }
             "TorrentFreeboxDownload" => set(&mut draft, "category", json!(domain)),
             "Flood" => {
@@ -268,6 +271,7 @@ pub(super) async fn check(client: &reqwest::Client, base: &str, api: &str, tv: b
             "QBittorrent" => Some(("initialState", json!(3))),
             "UTorrent" => Some(("intialState", json!(4))),
             "RTorrent" => Some((older, json!(0))),
+            "UsenetDownloadStation" => Some(("tvDirectory", json!("/share/../other"))),
             "Nzbget" => Some((recent, json!(1))),
             "NzbVortex" => Some((older, json!(2))),
             "Flood" => Some(("tags", json!(["one", "two"]))),
@@ -324,6 +328,10 @@ pub(super) async fn check(client: &reqwest::Client, base: &str, api: &str, tv: b
                 assert_eq!(scope["older_priority"], "low");
             }
             "Transmission" => assert_eq!(scope["imported_category"], "finished"),
+            "UsenetDownloadStation" => {
+                assert_eq!(scope["directory"], "/share/NZBs");
+                assert_eq!(field(&saved, "tvDirectory"), "/share/NZBs");
+            }
             "RTorrent" => {
                 assert_eq!(scope["recent_priority"], "first");
                 assert_eq!(scope["add_paused"], true);

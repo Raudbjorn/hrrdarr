@@ -116,6 +116,10 @@
         triblerSafe=item.settings.safe_seeding;
         triblerDirectory=item.settings.directory??'';
       }
+      if(item.settings.implementation==='usenetdownloadstation'){
+        tvDirectory=item.settings.tv?.directory??'';
+        movieDirectory=item.settings.movies?.directory??'';
+      }
       freeboxDirectory=item.settings.implementation==='freebox'?item.settings.directory??'':'';
       rqRoot=item.settings.implementation==='rqbit'?item.settings.download_root:'';
       implementation = item.settings.implementation; name = item.name; endpoint = 'handoff_folder' in item.settings ? item.settings.handoff_folder : item.settings.endpoint;
@@ -292,7 +296,9 @@
   }
   function usenetScope(domain:MediaDomain,category:string,tags:number[]):UsenetScope {
     const {recent,older}=usenetPriority[domain];
+    const directory=(domain==='tv'?tvDirectory:movieDirectory).trim();
     return {category:category.trim(),tags,recent_priority:recent,older_priority:older,
+      ...(implementation==='usenetdownloadstation'&&directory?{directory}:{}),
       ...(implementation==='sabnzbd'&&uploadNzb[domain]?{upload_nzb:true}:{})};
   }
   function input(enabled:boolean): ProviderInput | null {
@@ -545,6 +551,10 @@
         <option value="directory">Download directory</option>
       </select>
     </label>
+  {/if}
+  {#if implementation==='usenetdownloadstation'}
+    {#if domain==='tv'}<label>TV download directory<input bind:value={tvDirectory} maxlength="1024" placeholder="/downloads/tv" /></label>
+    {:else}<label>Movie download directory<input bind:value={movieDirectory} maxlength="1024" placeholder="/downloads/movies" /></label>{/if}
   {/if}
   {#if isTransmission&&placement[domain]==='directory'}
     {#if domain==='tv'}<label>TV download directory<input bind:value={tvDirectory} required maxlength="1024" placeholder="/downloads/tv" /></label>

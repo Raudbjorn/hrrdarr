@@ -275,7 +275,7 @@ fn client_fields(
     if station || matches!(key, "transmission" | "vuze" | "rtorrent" | "tribler") {
         let directory = match key {
             "tribler" => &settings["directory"],
-            "rtorrent" => &scope["directory"],
+            "rtorrent" | "usenetdownloadstation" => &scope["directory"],
             _ => &scope["placement"]["directory"],
         };
         let name = if tv || station {

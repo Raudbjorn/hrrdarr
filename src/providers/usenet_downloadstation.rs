@@ -35,7 +35,40 @@ fn wire<'o, 'a>(
     DownloadStationWire::new(op, settings.endpoint(), credentials)
 }
 
-fn root(info: &WireInfo, category: &str) -> Result<String> {
+pub(super) fn overlap(a: &str, b: &str) -> bool {
+    let a = a.trim_start_matches('/').to_lowercase();
+    let b = b.trim_start_matches('/').to_lowercase();
+    a == b
+        || a.strip_prefix(&b).is_some_and(|rest| rest.starts_with('/'))
+        || b.strip_prefix(&a).is_some_and(|rest| rest.starts_with('/'))
+}
+
+fn scoped_root(
+    info: &WireInfo,
+    settings: &ProviderSettings,
+    scope: &super::UsenetScope,
+) -> Result<String> {
+    // A default category can collide with an explicit path only once DSM reports its root.
+    if let ProviderSettings::UsenetDownloadStation {
+        tv: Some(tv),
+        movies: Some(movies),
+        ..
+    } = settings
+        && tv.directory.is_some() != movies.directory.is_some()
+        && overlap(&root(info, tv)?, &root(info, movies)?)
+    {
+        return Err(QbitError::ScopeConflict);
+    }
+    root(info, scope)
+}
+
+fn root(info: &WireInfo, scope: &super::UsenetScope) -> Result<String> {
+    if let Some(directory) = &scope.directory {
+        let path = format!("/{}", directory.trim_start_matches('/'));
+        validate_remote_path(&path)?;
+        return Ok(path);
+    }
+    let category = &scope.category;
     let base = info
         .default_dir
         .strip_prefix('/')
@@ -74,7 +107,7 @@ async fn jobs_inner(
     expected: Option<&str>,
 ) -> Result<Vec<(UsenetJob, String, String)>> {
     let configured = sabnzbd::scope(settings, domain)?;
-    let directory = root(info, &configured.category)?;
+    let directory = scoped_root(info, settings, configured)?;
     let mut seen = BTreeSet::new();
     let mut results = Vec::new();
     for row in wire.task_rows(true).await? {
@@ -222,14 +255,14 @@ pub(crate) async fn client_status_snapshot(
     credentials: Option<&Credentials>,
     domain: MediaDomain,
 ) -> Result<ClientStatusSnapshot> {
-    let category = &sabnzbd::scope(settings, domain)?.category;
+    let configured = sabnzbd::scope(settings, domain)?;
     let mut wire = wire(op, settings, credentials)?;
     let info = wire.open_session().await;
     wire.finish().await;
     Ok(ClientStatusSnapshot::Status(ClientStatus {
         sorting_applies: Some(false),
         domain,
-        remote_root: root(&info?, category)?,
+        remote_root: scoped_root(&info?, settings, configured)?,
         root_source: RootSource::Category,
         locality: endpoint_locality(settings.endpoint())?,
         removes_completed_downloads: false,
@@ -337,7 +370,7 @@ pub async fn reconcile(
 /// marker and exact destination before the DSM id is addressed, so a torrent or a
 /// moved/duplicate task on the same host can never be removed in its place. When
 /// `delete_files` is requested, File Station v2 availability is checked first and
-/// only the private `<root>/<category>/<token>` folder is deleted after the task is
+/// only the private `<directory>/<token>` folder is deleted after the task is
 /// confirmed gone. Pause/resume remain refused for NZB tasks.
 pub async fn control(
     op: &HttpOperation<'_>,
@@ -392,7 +425,7 @@ pub async fn control(
             return Err(QbitError::MutationUnknown);
         }
         if delete_files {
-            wire.delete_destination(&configured.category, &token)
+            wire.delete_destination(&root(&info, configured)?, &token)
                 .await
                 .map_err(|_| QbitError::MutationUnknown)?;
         }
@@ -424,12 +457,9 @@ pub(super) async fn submit_inner(
             });
         }
         let bytes = super::sabnzbd::fetch_nzb(op, &prepared).await?;
-        wire.prepare_destination(&configured.category, &token)
-            .await?;
-        let destination = format!(
-            "{}/{token}",
-            root(&info, &configured.category)?.trim_start_matches('/')
-        );
+        let parent = root(&info, configured)?;
+        let destination = format!("{}/{token}", parent.trim_start_matches('/'));
+        wire.create_task_folder(parent, &token).await?;
         op.ensure_active()?;
         *add_started = true;
         op.arm_add();

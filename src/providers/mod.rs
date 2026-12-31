@@ -1994,7 +1994,7 @@ async fn read_configuration(
     let mut scopes=conn.query("SELECT s.media_type,s.categories,s.anime_categories,s.category,s.imported_category,s.recent_priority,s.older_priority,s.anime_standard_format_search,s.remove_year,s.initial_state,s.content_layout,s.sequential_order,s.first_last_first,s.add_tags,s.enable_rss,s.enable_automatic_search,s.enable_interactive_search,s.download_client_id,s.minimum_seeders,
         o.minimum_seeders,o.required_flags,coalesce(o.allow_zero_size,1),o.anime_categories,coalesce(o.anime_standard_format_search,0),o.codecs,o.mediums,
         x.imported_category,x.directory,x.completed_directory,x.seed_ratio_percent,x.utorrent_initial_state,coalesce(x.use_inactive_seeding_time,0),coalesce(x.upload_nzb,0),
-        s.multi_languages,s.fail_downloads,s.reject_blocklisted_hashes,s.reject_blocked_extensions
+        s.multi_languages,s.fail_downloads,s.reject_blocklisted_hashes,s.reject_blocked_extensions,x.station_directory
         FROM provider_scopes s LEFT JOIN indexer_release_options o USING(provider_id,media_type)
         LEFT JOIN download_scope_options x USING(provider_id,media_type) WHERE s.provider_id=?",[id]).await?;
     let mut tv_feed = None;
@@ -2170,6 +2170,7 @@ async fn read_configuration(
                 | "pneumatic"
         ) {
             let item = UsenetScope {
+                directory: scope.get(37)?,
                 upload_nzb: stored_bool(scope.get(32)?)?,
                 category: scope.get(3)?,
                 recent_priority: UsenetPriority::stored(scope.get::<i64>(5)?)?,

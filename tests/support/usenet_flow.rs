@@ -254,7 +254,13 @@ async fn request(base: &str, method: &str, path: &str, body: Value) -> (u16, Val
         .unwrap();
     let status = response.status().as_u16();
     let text = response.text().await.unwrap();
-    for private in ["PRIVATE_RSS_GUID", "PRIVATE_RSS_LOCATOR", KEY, SAB_USER, SAB_PASSWORD] {
+    for private in [
+        "PRIVATE_RSS_GUID",
+        "PRIVATE_RSS_LOCATOR",
+        KEY,
+        SAB_USER,
+        SAB_PASSWORD,
+    ] {
         assert!(
             !text.contains(private),
             "{private} cannot enter API responses: {method} {path}: {text}"
@@ -341,7 +347,7 @@ async fn usenet_app(label: &str, variant: UsenetFixture) -> App {
             )
         } else if variant == UsenetFixture::Dsm {
             (
-                json!({"implementation":"usenetdownloadstation","endpoint":origin,"tv":{"category":"tv"},"movies":{"category":"movies"}}),
+                json!({"implementation":"usenetdownloadstation","endpoint":origin,"tv":{"category":"tv","directory":"/remote/tv"},"movies":{"category":"movies","directory":"remote/movies"}}),
                 json!({"kind":"username_password","username":"fixture","password":"owned-secret"}),
             )
         } else {
@@ -464,7 +470,13 @@ async fn usenet_flow(client: UsenetFixture) {
     if client == UsenetFixture::Sab {
         // Exercise one direct loopback path alongside a mapped movie path on the same client.
         app.state.local_tv.store(true, Ordering::SeqCst);
-        app.db.connect().await.unwrap().execute("DELETE FROM remote_path_mappings WHERE media_type='tv'",()).await.unwrap();
+        app.db
+            .connect()
+            .await
+            .unwrap()
+            .execute("DELETE FROM remote_path_mappings WHERE media_type='tv'", ())
+            .await
+            .unwrap();
         enable_upload(&mut app).await;
     }
     let base = &app.base.clone();
@@ -674,7 +686,14 @@ async fn lost_usenet_response(client: UsenetFixture) {
     let app = usenet_app("lost", client).await;
     if client == UsenetFixture::Sab {
         restart_before_reconciliation(&app).await;
-        assert!(app.state.adds.lock().unwrap().iter().all(|add| add["mode"] == "addurl"));
+        assert!(
+            app.state
+                .adds
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|add| add["mode"] == "addurl")
+        );
         return;
     }
     let base = &app.base;
@@ -723,7 +742,13 @@ async fn lost_usenet_response(client: UsenetFixture) {
     // journaled as sent, so the job is adopted and imported.
     assert!(receipt["error_code"].is_null(), "{receipt}");
     tokio::time::timeout(Duration::from_secs(90), async {
-        while count(&app.db, "SELECT count(*) FROM import_history WHERE media_type='episode'").await == 0 {
+        while count(
+            &app.db,
+            "SELECT count(*) FROM import_history WHERE media_type='episode'",
+        )
+        .await
+            == 0
+        {
             tokio::time::sleep(Duration::from_millis(40)).await;
         }
     })
@@ -808,7 +833,7 @@ fn dsm_request(s: &Remote, path: &str, body: &[u8]) -> Response {
             ok(json!({"sid":"fixture_session"}))
         }
         "getinfo" => ok(json!({"version_string":"DSM owned v1"})),
-        "getconfig" => ok(json!({"default_destination":"remote"})),
+        "getconfig" => ok(json!({"default_destination":"other"})),
         "list" => {
             let mut tasks = s.history.lock().unwrap().clone();
             if s.pending_visibility.swap(false, Ordering::SeqCst) {
@@ -818,6 +843,10 @@ fn dsm_request(s: &Remote, path: &str, body: &[u8]) -> Response {
         }
         "create" => {
             assert_eq!(path, "/webapi/entry.cgi");
+            assert!(matches!(
+                form["folder_path"].as_str(),
+                "/remote/tv" | "/remote/movies"
+            ));
             ok(json!({"folders":[{"path":format!("{}/{}",form["folder_path"],form["name"])}]}))
         }
         "delete" => {
@@ -827,7 +856,11 @@ fn dsm_request(s: &Remote, path: &str, body: &[u8]) -> Response {
             let mut history = s.history.lock().unwrap();
             let before = history.len();
             history.retain(|t| t["id"].as_str() != Some(id.as_str()));
-            assert_eq!(before - history.len(), 1, "delete must remove exactly the addressed task");
+            assert_eq!(
+                before - history.len(),
+                1,
+                "delete must remove exactly the addressed task"
+            );
             s.removals.lock().unwrap().push(id.clone());
             ok(json!([{"id":id,"error":0}]))
         }
@@ -904,9 +937,7 @@ fn vortex_request(s: &Remote, path: &str, q: &HashMap<String, String>, body: &[u
             }
             ok(json!({"add_uuid":uuid,"result":"ok"}))
         }
-        p if p.starts_with("nzb/")
-            && (p.ends_with("/cancel") || p.ends_with("/cancelDelete")) =>
-        {
+        p if p.starts_with("nzb/") && (p.ends_with("/cancel") || p.ends_with("/cancelDelete")) => {
             let id: i64 = p.split('/').nth(1).unwrap().parse().unwrap();
             let delete_data = p.ends_with("/cancelDelete");
             let mut history = s.history.lock().unwrap();
@@ -918,7 +949,11 @@ fn vortex_request(s: &Remote, path: &str, q: &HashMap<String, String>, body: &[u
             s.removals.lock().unwrap().push(id.to_string());
             drop(history);
             if delete_data {
-                let job = row["nzbFilename"].as_str().unwrap().strip_suffix(".nzb").unwrap();
+                let job = row["nzbFilename"]
+                    .as_str()
+                    .unwrap()
+                    .strip_suffix(".nzb")
+                    .unwrap();
                 let media = row["groupName"].as_str().unwrap();
                 let local = s.local_roots.lock().unwrap()[media].join(job);
                 let _ = std::fs::remove_dir_all(local);

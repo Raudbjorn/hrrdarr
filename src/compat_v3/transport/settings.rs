@@ -383,6 +383,12 @@ async fn project(
                 }
             }
             "additionalTags" if v == json!([]) => continue,
+            "tvDirectory" if key == "usenetdownloadstation" => {
+                if v == "" {
+                    v = Value::Null;
+                }
+                "directory"
+            }
             "downloadDirectory" | "completedDirectory" => {
                 if v == "" {
                     v = Value::Null;
@@ -402,10 +408,7 @@ async fn project(
             // These clients isolate domains via a native label, not an arbitrary directory.
             "directory" | "destination" | "tvDirectory"
                 if (v.is_null() || v == "")
-                    && matches!(
-                        key,
-                        "aria2" | "flood" | "downloadstation" | "usenetdownloadstation"
-                    ) =>
+                    && matches!(key, "aria2" | "flood" | "downloadstation") =>
             {
                 continue;
             }
