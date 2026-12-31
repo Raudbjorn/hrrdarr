@@ -117,7 +117,7 @@ export const HOST_FIELDS: Record<HostField, Field> = {
   bind: { label: 'Bind address', max: 64, hint: 'Loopback address and port, such as 127.0.0.1:8760 or [::1]:8760.' },
   allowed_hosts: { label: 'Allowed hosts', max: 16384, hint: 'Comma-separated hostnames or IP addresses, without ports. Include the hostname you use to sign in.' },
   trusted_networks: { label: 'Trusted networks', max: 16384, hint: 'Comma-separated proxy IPs or CIDR ranges. Only trust proxies that set the forwarded headers.' },
-  proxy: { label: 'Health proxy', max: 2048, hint: 'HTTP or HTTPS origin without credentials. Requires HRRDARR_HEALTH_URL on the server.' },
+  proxy: { label: 'Outbound proxy', max: 2048, hint: 'HTTP, HTTPS or SOCKS (4, 4a, 5, 5h) origin without credentials. Requires HRRDARR_HEALTH_URL. Set login and bypass rules on the server.' },
   url_base: { label: 'URL base', max: 128, hint: 'A path such as /media. After restart, open the app at that path and update client URLs.' },
   tls: { label: 'TLS', max: 16, options: ['off', 'proxy'], hint: 'Proxy mode requires HTTPS from a trusted reverse proxy. The application does not serve TLS itself.' },
   certificate_validation: { label: 'Provider certificate validation', max: 24, options: ['enabled', 'disabled-local', 'disabled-everywhere'], hint: 'Keep enabled unless a download client or indexer uses a self-signed certificate. Disabled-local skips checks for localhost and private, loopback or link-local IP addresses. Use an IP address for local indexer downloads. Disabled-everywhere skips checks for all provider requests. Disabling checks lets attackers impersonate providers and steal credentials.' },
@@ -128,7 +128,7 @@ export const hostFields = Object.keys(HOST_FIELDS) as HostField[];
 export const sameHostValues = (a: HostValues, b: HostValues) => hostFields.every(key => a[key] === b[key]);
 
 function validProxy(value: string) {
-  return !value || (/^https?:\/\/[^/?#@\\\s]+\/?$/i.test(value) && URL.canParse(value));
+  return !value || (/^(?:https?|socks4a?|socks5h?):\/\/[^/?#@%\\\s]+\/?$/i.test(value) && URL.canParse(value) && new URL(value).port !== '0');
 }
 
 function completeValues(value: HostValues): boolean {
@@ -196,7 +196,7 @@ export function hostWriteError(input: HostWrite, current?: HostPreferences): str
     return 'Reload host settings to get the current revision.';
   }
   const v = input.stored;
-  if (v && typeof v.proxy === 'string' && !validProxy(v.proxy)) return 'Use a health proxy origin without credentials, a path, query or fragment.';
+  if (v && typeof v.proxy === 'string' && !validProxy(v.proxy)) return 'Use a proxy origin without credentials, a path, query or fragment.';
   if (!completeValues(v)) return 'Use valid values for all eight host settings.';
   if (v.bind && !validBind(v.bind)) return 'Use a loopback IP address and a port from 1 to 65535.';
   if (v.url_base && !/^(\/[a-zA-Z0-9_-]+)+$/.test(v.url_base)) return 'Use a URL base such as /media, without a trailing slash.';

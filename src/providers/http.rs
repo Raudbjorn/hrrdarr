@@ -191,8 +191,7 @@ impl HttpClient {
 
     pub(super) fn with_validation(policy: CertificateValidation) -> Result<Self, HttpError> {
         let builder = || {
-            reqwest::Client::builder()
-                .no_proxy()
+            crate::proxy::builder()
                 .redirect(reqwest::redirect::Policy::none())
                 .retry(reqwest::retry::never())
                 .referer(false)

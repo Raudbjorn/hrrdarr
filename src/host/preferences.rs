@@ -260,6 +260,11 @@ impl HostConfig {
         Ok(())
     }
 
+    /// Install once, after loading stored settings and before constructing any network clients.
+    pub fn install_outbound_proxy(&self) -> Result<(), &'static str> {
+        crate::proxy::install(&self.choices.active.proxy)
+    }
+
     pub fn certificate_validation(&self) -> crate::providers::http::CertificateValidation {
         self.choices
             .active

@@ -278,8 +278,7 @@ pub struct Transport {
 }
 impl Transport {
     pub fn new() -> Result<Self, SendError> {
-        let client = reqwest::Client::builder()
-            .no_proxy()
+        let client = crate::proxy::builder()
             .redirect(reqwest::redirect::Policy::none())
             .retry(reqwest::retry::never())
             .referer(false)

@@ -163,8 +163,8 @@ async fn run() -> Result<(), ProcessFailure> {
             .map_err(|e| ProcessFailure::at("supervisor", e))?;
     // Installed-process tests need a local catalog and must never fall back to live lookups.
     use hrrdarr::metadata::MetadataClient;
-    let metadata = match env::var("HRRDARR_TEST_METADATA_ORIGIN") {
-        Err(env::VarError::NotPresent) => MetadataClient::new(),
+    let metadata_origin = match env::var("HRRDARR_TEST_METADATA_ORIGIN") {
+        Err(env::VarError::NotPresent) => None,
         Ok(origin)
             if cfg!(debug_assertions)
                 && host.bind_address().ip().is_loopback()
@@ -173,8 +173,7 @@ async fn run() -> Result<(), ProcessFailure> {
                 && env::var_os("TURSO_DATABASE_URL").is_none()
                 && env::var_os("TURSO_AUTH_TOKEN").is_none() =>
         {
-            MetadataClient::with_origins(&origin, &origin)
-                .inspect(|_| println!("event=metadata_fixture_enabled"))
+            Some(origin)
         }
         _ => {
             return Err(ProcessFailure::at(
@@ -182,9 +181,7 @@ async fn run() -> Result<(), ProcessFailure> {
                 "invalid fixture configuration",
             ));
         }
-    }
-    .map_err(|e| ProcessFailure::at("metadata_client", e))?;
-    let metadata = Arc::new(metadata);
+    };
     // Read once: a refused or partial list must stop startup rather than silently allow a
     // different file. The value itself is never echoed.
     let scripts_configured =
@@ -233,6 +230,15 @@ async fn run() -> Result<(), ProcessFailure> {
     host.load_preferences(&db)
         .await
         .map_err(|_| ProcessFailure::at("host_configuration", "invalid_host_preferences"))?;
+    host.install_outbound_proxy()
+        .map_err(|e| ProcessFailure::at("host_configuration", e))?;
+    let metadata = match metadata_origin {
+        None => MetadataClient::new(),
+        Some(origin) => MetadataClient::with_origins(&origin, &origin)
+            .inspect(|_| println!("event=metadata_fixture_enabled")),
+    }
+    .map_err(|e| ProcessFailure::at("metadata_client", e))?;
+    let metadata = Arc::new(metadata);
     let db = Arc::new(db);
     if !control.trial()
         && let Some(snapshot) = db.migration_backup()
