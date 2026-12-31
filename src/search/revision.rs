@@ -402,6 +402,7 @@ pub(crate) type ReleasePreference = ((usize, i64, i64, i64), bool, u32, u32, i64
 pub(crate) async fn release_preference(
     c: &libsql::Connection,
     media: crate::api::MediaDomain,
+    indexer_id: uuid::Uuid,
     release: &crate::providers::indexer::Release,
     decision: &super::ReleaseDecision,
 ) -> super::Result<ReleasePreference> {
@@ -441,22 +442,35 @@ pub(crate) async fn release_preference(
     )
     .map_err(super::SearchError)?;
     let delay = super::delay::select(c, media, target).await?;
+    let priority = c
+        .query(
+            "SELECT priority FROM providers WHERE id=?",
+            [indexer_id.to_string()],
+        )
+        .await?
+        .next()
+        .await?
+        .ok_or(super::SearchError("release_storage_error"))?
+        .get::<u32>(0)?;
+    let flag_score = if media == crate::api::MediaDomain::Movies
+        && release.facts.torrent.is_some()
+        && crate::providers::indexer_options::read(c, media)
+            .await
+            .map_err(|_| super::SearchError("release_storage_error"))?
+            .prefer_indexer_flags
+    {
+        let flags = crate::custom_formats::release_flags(release, false);
+        // Free, double upload, approved, golden and internal count twice; half leech once.
+        2 * (flags & (1 | 4 | 8 | 16 | 32)).count_ones() + (flags & 2).count_ones()
+    } else {
+        0
+    };
+    // Keep persisted decision tuples readable. Priorities 1..=100 occupy the
+    // low two digits, so one flag point always wins over any priority difference.
     Ok((
         quality,
         super::delay::preferred(&delay, release),
-        if media == crate::api::MediaDomain::Movies
-            && release.facts.torrent.is_some()
-            && crate::providers::indexer_options::read(c, media)
-                .await
-                .map_err(|_| super::SearchError("release_storage_error"))?
-                .prefer_indexer_flags
-        {
-            let flags = crate::custom_formats::release_flags(release, false);
-            // Free, double upload, approved, golden and internal count twice; half leech once.
-            2 * (flags & (1 | 4 | 8 | 16 | 32)).count_ones() + (flags & 2).count_ones()
-        } else {
-            0
-        },
+        flag_score * 100 + (100 - priority),
         release.metadata.seeders.unwrap_or(0),
         super::timestamp(&release.metadata.published_at).unwrap_or(0),
     ))

@@ -317,6 +317,7 @@ async fn rank<'a>(
         let rank = match crate::search::revision::release_preference(
             c,
             p.source.media_type,
+            p.source.indexer_id,
             &item.release,
             &decision,
         )

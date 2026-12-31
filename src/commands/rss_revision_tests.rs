@@ -733,31 +733,42 @@ async fn pending_cohort_crosses_commands_and_attributes_sibling_errors() {
         )
         .await
         .unwrap();
-        let torrent_rank =
-            crate::search::revision::release_preference(&c, media, &torrent, &torrent_decision)
+        let rank = async |indexer,
+                          release: &indexer::Release,
+                          decision: &crate::search::ReleaseDecision| {
+            crate::search::revision::release_preference(&c, media, indexer, release, decision)
                 .await
-                .unwrap();
-        let usenet_rank =
-            crate::search::revision::release_preference(&c, media, &usenet, &usenet_decision)
-                .await
-                .unwrap();
+                .unwrap()
+        };
+        let preferred = new_command.target.indexer_id;
+        let other = old_command.target.indexer_id;
+        let torrent_rank = rank(preferred, &torrent, &torrent_decision).await;
+        let usenet_rank = rank(preferred, &usenet, &usenet_decision).await;
         assert!(torrent_rank > usenet_rank);
+        let mut popular = release(media, timestamp + 1);
+        popular.metadata.seeders = Some(100);
+        assert!(rank(other, &popular, &torrent_decision).await > torrent_rank);
+        c.execute(
+            "UPDATE providers SET priority=100,revision=revision+1 WHERE id=?",
+            [other.to_string()],
+        )
+        .await
+        .unwrap();
+        assert!(rank(other, &popular, &torrent_decision).await < torrent_rank);
         if media == MediaDomain::Movies {
             let mut free = release(media, timestamp);
             free.facts.torrent.as_mut().unwrap().download_volume_factor = Some(0.0);
-            let rank = async || {
-                crate::search::revision::release_preference(&c, media, &free, &torrent_decision)
-                    .await
-                    .unwrap()
-            };
-            assert_eq!(rank().await, torrent_rank);
+            assert_eq!(
+                rank(preferred, &free, &torrent_decision).await,
+                torrent_rank
+            );
             c.execute(
                 "UPDATE indexer_options SET prefer_indexer_flags=1 WHERE media_type='movies'",
                 (),
             )
             .await
             .unwrap();
-            assert!(rank().await > torrent_rank);
+            assert!(rank(other, &free, &torrent_decision).await > torrent_rank);
             c.execute(
                 "UPDATE indexer_options SET prefer_indexer_flags=0 WHERE media_type='movies'",
                 (),
@@ -766,14 +777,8 @@ async fn pending_cohort_crosses_commands_and_attributes_sibling_errors() {
             .unwrap();
         }
         full_delay_preferred(&base, media, 10, "usenet").await;
-        let torrent_rank =
-            crate::search::revision::release_preference(&c, media, &torrent, &torrent_decision)
-                .await
-                .unwrap();
-        let usenet_rank =
-            crate::search::revision::release_preference(&c, media, &usenet, &usenet_decision)
-                .await
-                .unwrap();
+        let torrent_rank = rank(preferred, &torrent, &torrent_decision).await;
+        let usenet_rank = rank(other, &usenet, &usenet_decision).await;
         assert!(usenet_rank > torrent_rank);
         // Excess stored assignments are semantic corruption, not temporary SQL
         // unavailability. They must retain the permanent failure classification.
