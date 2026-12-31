@@ -241,19 +241,40 @@ fn daily_date(tokens: &[&str]) -> Option<(String, usize)> {
 
 fn edition_phrase(tokens: &[String], allow_short: bool) -> usize {
     let word = |i: usize| tokens.get(i).map(String::as_str).unwrap_or("");
+    let suffix = |i| matches!(word(i), "cut" | "edition" | "version");
+    let label = |i| {
+        let first = word(i);
+        let digits = first.strip_suffix("th").unwrap_or(first);
+        if word(i + 1) == "anniversary"
+            && (2..=3).contains(&digits.len())
+            && digits.bytes().all(|b| b.is_ascii_digit())
+        {
+            return 2 + usize::from(suffix(i + 2) || word(i + 2) == "remastered");
+        }
+        match first {
+            "director's" | "directors" | "collector's" | "collectors" | "theatrical"
+            | "ultimate" | "extended" | "despecialized" => 1 + usize::from(suffix(i + 1)),
+            "special" | "rouge" | "final" | "assembly" | "imperial" | "diamond" | "signature"
+            | "hunter" | "rekall"
+                if suffix(i + 1) =>
+            {
+                2
+            }
+            _ => 0,
+        }
+    };
     match (word(0), word(1), word(2)) {
         ("ultimate" | "limited" | "special", "collector's" | "collectors", "edition")
         | ("special", "extended", "edition")
         | ("criterion", "collection", "edition")
-        | ("black", "and", "chrome" | "white")
-        | (
-            "10th" | "15th" | "20th" | "25th" | "30th" | "35th" | "40th" | "50th",
-            "anniversary",
-            "edition" | "remastered",
-        ) => return 3,
+        | ("black", "and", "chrome" | "white") => return 3,
         _ => {}
     }
     match (word(0), word(1)) {
+        ("recut", _) => match label(1) {
+            0 => 0,
+            width => width + 1,
+        },
         (
             "director's" | "directors" | "final" | "assembly" | "extended" | "theatrical"
             | "unrated" | "uncut" | "ultimate" | "alternate" | "rogue" | "producer's" | "producers"
@@ -276,18 +297,15 @@ fn edition_phrase(tokens: &[String], allow_short: bool) -> usize {
         | ("imax", "enhanced")
         | ("fan", "edit")
         | ("open", "matte")
-        | ("3d", "hsbs" | "sbs" | "hou" | "ou")
-        | ("10th" | "15th" | "20th" | "25th" | "30th" | "35th" | "40th" | "50th", "anniversary") => {
-            2
-        }
+        | ("3d", "hsbs" | "sbs" | "hou" | "ou") => 2,
         (
-            "extended" | "unrated" | "uncut" | "imax" | "restored" | "remastered" | "fanedit"
-            | "redux" | "despecialized" | "2in1" | "criterion" | "uncensored" | "superbit"
-            | "hybrid",
+            "unrated" | "uncut" | "imax" | "restored" | "remastered" | "fanedit" | "redux" | "2in1"
+            | "criterion" | "uncensored" | "superbit" | "hybrid" | "openmatte" | "encore" | "3in1"
+            | "4in1",
             _,
         ) => 1,
         ("dc", _) if allow_short => 1,
-        _ => 0,
+        _ => label(0),
     }
 }
 
@@ -491,7 +509,8 @@ pub(crate) fn release_hash(value: &str) -> Option<&str> {
 /// Consider only complete edition phrases. Each cut leaves at least one title token.
 fn movie_title_ends(lower: &[String], year: usize) -> impl Iterator<Item = usize> + '_ {
     std::iter::successors(Some(year), |&end| {
-        (end.saturating_sub(3).max(1)..end)
+        // Longest phrase: Recut 25th Anniversary Edition.
+        (end.saturating_sub(4).max(1)..end)
             .find(|&start| edition_phrase(&lower[start..end], false) == end - start)
     })
 }
@@ -1410,6 +1429,45 @@ mod tests {
                 None,
             ),
             ("Uncut.Gems.2019.1080p.WEB-DL", "Uncut Gems", None),
+            (
+                "Haven.Ultimate.Edition.2020",
+                "Haven",
+                Some("Ultimate Edition"),
+            ),
+            (
+                "Haven.2020.25th.Anniversary.Edition",
+                "Haven",
+                Some("25th Anniversary Edition"),
+            ),
+            (
+                "Haven.100.Anniversary.2020",
+                "Haven",
+                Some("100 Anniversary"),
+            ),
+            (
+                "Haven.Uncensored.2020.3in1",
+                "Haven",
+                Some("Uncensored 3in1"),
+            ),
+            (
+                "Haven.2020.Imperial.Edition",
+                "Haven",
+                Some("Imperial Edition"),
+            ),
+            ("Haven.2020.4in1", "Haven", Some("4in1")),
+            ("The.Imperial.2020.5in1", "The Imperial", None),
+            (
+                "Haven.25x.Anniversary.Edition.2020",
+                "Haven 25x",
+                Some("Anniversary Edition"),
+            ),
+            ("Haven.25x.Anniversary.2020", "Haven 25x Anniversary", None),
+            (
+                "Haven.Recut.25th.Anniversary.Edition.2020",
+                "Haven",
+                Some("Recut 25th Anniversary Edition"),
+            ),
+            ("Haven.2020.UncensoredStory.13in1", "Haven", None),
         ] {
             let parsed = parse(input, false).unwrap();
             assert_eq!(parsed.title, title);
