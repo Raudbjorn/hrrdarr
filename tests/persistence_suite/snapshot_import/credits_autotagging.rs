@@ -96,6 +96,80 @@ INSERT INTO AutoTagging VALUES
 "#;
 
 #[tokio::test]
+async fn import_lists_remap_both_domains_and_replay_without_resync() -> Result<(), Error> {
+    let _guard = IMPORT_LOCK.lock().await;
+    let files = Sandbox::new();
+    let db = Database::open_local(files.0.join("dest.db")).await?;
+    let c = db.connect().await?;
+    let tv = r#"
+        CREATE TABLE RootFolders(Id INTEGER PRIMARY KEY,Path TEXT);
+        INSERT INTO RootFolders VALUES(8,'/tv');
+        CREATE TABLE ImportLists(Id INTEGER PRIMARY KEY,Name TEXT,Implementation TEXT,Settings TEXT,Tags TEXT,QualityProfileId INTEGER,RootFolderPath TEXT,EnableAutomaticAdd INTEGER,SearchForMissingEpisodes INTEGER,MonitorNewItems INTEGER);
+        INSERT INTO ImportLists VALUES(1,'Shared','CustomImport','{"baseUrl":"https://example.org/tv","futureField":"private-value"}','[2]',12,'/tv/',1,1,1);
+        CREATE TABLE ImportListItems(Id INTEGER PRIMARY KEY,ImportListId INTEGER,TvdbId INTEGER,Title TEXT,Year INTEGER);
+        INSERT INTO ImportListItems VALUES(1,1,5501,'TV pick',2022);
+    "#;
+    let movies = r#"
+        CREATE TABLE RootFolders(Id INTEGER PRIMARY KEY,Path TEXT);
+        INSERT INTO RootFolders VALUES(8,'/movies');
+        CREATE TABLE ImportLists(Id INTEGER PRIMARY KEY,Name TEXT,Implementation TEXT,Settings TEXT,Tags TEXT,QualityProfileId INTEGER,RootFolderPath TEXT,Enabled INTEGER,EnableAuto INTEGER,MinimumAvailability INTEGER);
+        INSERT INTO ImportLists VALUES(1,'Shared','RadarrListImport','{"url":"https://example.org/movies","futureField":"private-value"}','[4]',10,'/movies',1,0,3);
+        CREATE TABLE ImportListMovies(Id INTEGER PRIMARY KEY,ListId INTEGER,MovieMetadataId INTEGER);
+        INSERT INTO ImportListMovies VALUES(1,1,101);
+    "#;
+    for (app, file, base, lists) in [
+        (Application::Sonarr, "tv.db", SONARR_AUTOTAGGING, tv),
+        (
+            Application::Radarr,
+            "movies.db",
+            RADARR_CREDITS_AND_AUTOTAGGING,
+            movies,
+        ),
+    ] {
+        let bytes = fixture(&files, file, &format!("{base}{lists}")).await;
+        let before = count(&c, "SELECT count(*) FROM import_lists").await;
+        let dry = snapshots::import(&db, app, bytes.clone(), true).await?;
+        assert!(
+            dry.unsupported.iter().any(|u| u.table == "ImportLists"
+                && u.columns.iter().any(|c| c == "Settings.futureField"))
+        );
+        assert!(
+            !serde_json::to_string(&dry)
+                .unwrap()
+                .contains("private-value")
+        );
+        assert_eq!(count(&c, "SELECT count(*) FROM import_lists").await, before);
+        assert!(
+            snapshots::import(&db, app, bytes.clone(), false)
+                .await?
+                .applied
+        );
+        c.execute("UPDATE import_list_items SET state='existing'", ())
+            .await?;
+        assert!(snapshots::import(&db, app, bytes, false).await?.applied);
+        assert_eq!(
+            count(
+                &c,
+                "SELECT count(*) FROM import_list_items WHERE state='existing'"
+            )
+            .await,
+            before + 1
+        );
+    }
+    assert_eq!(count(&c, "SELECT count(*) FROM import_lists").await, 2);
+    assert_eq!(count(&c, "SELECT count(*) FROM import_list_items").await, 2);
+    assert_eq!(count(&c, "SELECT count(*) FROM import_lists l
+        JOIN import_list_tags lt ON lt.list_id=l.id JOIN tags t ON t.id=lt.tag_id AND t.media_type=l.media_type
+        JOIN quality_profiles p ON p.id=l.quality_profile_id AND p.media_type=l.media_type
+        JOIN root_folders r ON r.id=l.root_folder_id AND r.media_type=l.media_type
+        JOIN import_list_items i ON i.list_id=l.id
+        WHERE l.enabled=0 AND l.name='Shared' AND json_extract(l.settings_json,'$.futureField') IS NULL AND (
+        (l.implementation='custom' AND l.monitor_new_items='none' AND l.search_on_add=1 AND l.enable_automatic_add=1 AND t.label='bbc-uk' AND r.path='/tv' AND json_extract(l.settings_json,'$.url')='https://example.org/tv' AND i.key='tvdb:5501' AND i.title='TV pick') OR
+        (l.implementation='radarr_custom' AND l.minimum_availability='released' AND l.enable_automatic_add=0 AND t.label='british-12a' AND r.path='/movies' AND json_extract(l.settings_json,'$.url')='https://example.org/movies' AND i.key='tmdb:5501' AND i.title='Harbor Light'))").await, 2);
+    Ok(())
+}
+
+#[tokio::test]
 async fn radarr_credits_and_both_domain_autotagging_snapshots_import_and_replay_cleanly()
 -> Result<(), Error> {
     let _guard = IMPORT_LOCK.lock().await;
