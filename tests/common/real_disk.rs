@@ -44,7 +44,10 @@ impl RealDiskScratch {
         if let Some(explicit) = std::env::var_os("HRRDARR_REAL_DISK_SCRATCH") {
             let base = PathBuf::from(explicit);
             let magic = fs_type(&base).unwrap_or_else(|e| {
-                panic!("HRRDARR_REAL_DISK_SCRATCH ({}) statfs failed: {e}", base.display())
+                panic!(
+                    "HRRDARR_REAL_DISK_SCRATCH ({}) statfs failed: {e}",
+                    base.display()
+                )
             });
             assert!(
                 is_non_tmpfs_block_fs(magic),

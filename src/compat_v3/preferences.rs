@@ -190,12 +190,13 @@ pub(super) async fn save_tags(
     let domain = Extension(app.media().to_owned());
     let status = saved_status(id.is_none());
     let Json(saved) = if let Some(id) = id {
-        let current = native::load_rules(&*app.db.connect().await?, app.domain, Some(i64::from(id)))
-            .await
-            .map_err(error)?
-            .into_iter()
-            .next()
-            .ok_or_else(missing)?;
+        let current =
+            native::load_rules(&*app.db.connect().await?, app.domain, Some(i64::from(id)))
+                .await
+                .map_err(error)?
+                .into_iter()
+                .next()
+                .ok_or_else(missing)?;
         let expected_etag = catalog::entity_etag(&app, "autotagging", id, &current.revision)?;
         catalog::check_if_match(&headers, &expected_etag)?;
         let expected = supplied_revision.unwrap_or(current.revision);
@@ -219,12 +220,13 @@ pub(super) async fn delete_tags(
 ) -> Result<StatusCode> {
     let id = positive(&raw)?;
     if headers.contains_key(IF_MATCH) {
-        let current = native::load_rules(&*app.db.connect().await?, app.domain, Some(i64::from(id)))
-            .await
-            .map_err(error)?
-            .into_iter()
-            .next()
-            .ok_or_else(missing)?;
+        let current =
+            native::load_rules(&*app.db.connect().await?, app.domain, Some(i64::from(id)))
+                .await
+                .map_err(error)?
+                .into_iter()
+                .next()
+                .ok_or_else(missing)?;
         let expected_etag = catalog::entity_etag(&app, "autotagging", id, &current.revision)?;
         catalog::check_if_match(&headers, &expected_etag)?;
     }
@@ -248,8 +250,8 @@ pub(super) struct FilterInput {
 }
 
 fn filter_revision(filter: &custom_filters::Filter) -> Result<String> {
-    let bytes = serde_json::to_vec(filter)
-        .map_err(|_| Failure::new(StatusCode::INTERNAL_SERVER_ERROR))?;
+    let bytes =
+        serde_json::to_vec(filter).map_err(|_| Failure::new(StatusCode::INTERNAL_SERVER_ERROR))?;
     Ok(crate::api::sha256_hex(&bytes))
 }
 

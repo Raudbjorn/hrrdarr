@@ -135,7 +135,11 @@ pub fn with_web_ui(app: Router, root: &Path, base: &str) -> std::io::Result<Rout
             if if_none_match_matches(&headers, &etag_str) {
                 (StatusCode::NOT_MODIFIED, [(ETAG, etag_header)]).into_response()
             } else {
-                ([(ETAG, etag_header)], axum::response::Html(html.to_string())).into_response()
+                (
+                    [(ETAG, etag_header)],
+                    axum::response::Html(html.to_string()),
+                )
+                    .into_response()
             }
         }
     });

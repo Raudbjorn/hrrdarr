@@ -960,7 +960,10 @@ async fn sabnzbd_failed_twice_across_restarts_blocklists_both_and_enforces_negat
             }))
             .into_response(),
             path if path.starts_with("/getnzb/") => {
-                assert_eq!(q.get("apikey").map(String::as_str), Some("PRIVATE_RSS_LOCATOR"));
+                assert_eq!(
+                    q.get("apikey").map(String::as_str),
+                    Some("PRIVATE_RSS_LOCATOR")
+                );
                 "<nzb><file><segments><segment bytes='1' number='1'>sample@invalid</segment></segments></file></nzb>"
                     .into_response()
             }
@@ -1083,8 +1086,7 @@ async fn sabnzbd_failed_twice_across_restarts_blocklists_both_and_enforces_negat
                     "addurl" | "addfile" => {
                         let category = q["cat"].clone();
                         let name = q["nzbname"].clone();
-                        let (stem, _) =
-                            name.rsplit_once(".hrrdarr-").expect("marker on nzbname");
+                        let (stem, _) = name.rsplit_once(".hrrdarr-").expect("marker on nzbname");
                         let folder = s.local_roots.lock().unwrap()[&category]
                             .join(&category)
                             .join(&name);
@@ -1370,18 +1372,31 @@ async fn sabnzbd_failed_twice_across_restarts_blocklists_both_and_enforces_negat
     for non_terminal in ["Paused", "AlienState"] {
         *state.hold_queue_status.lock().unwrap() = Some(non_terminal.to_owned());
         refresh_domain(&inst, &sab, "tv").await;
-        assert_eq!(count(&inst.db, "SELECT count(*) FROM download_failures").await, 0);
-        assert_eq!(count(&inst.db, "SELECT count(*) FROM search_commands").await, 0);
+        assert_eq!(
+            count(&inst.db, "SELECT count(*) FROM download_failures").await,
+            0
+        );
+        assert_eq!(
+            count(&inst.db, "SELECT count(*) FROM search_commands").await,
+            0
+        );
         let (_, queue_page) = request(
             &inst.base,
             "GET",
-            &format!("/api/v1/queue?provider_id={}&media_type=tv", sab["id"].as_str().unwrap()),
+            &format!(
+                "/api/v1/queue?provider_id={}&media_type=tv",
+                sab["id"].as_str().unwrap()
+            ),
             Value::Null,
         )
         .await;
         assert_eq!(
             queue_page["items"][0]["status"],
-            if non_terminal == "Paused" { "paused" } else { "unknown" },
+            if non_terminal == "Paused" {
+                "paused"
+            } else {
+                "unknown"
+            },
             "{queue_page}"
         );
     }
@@ -1425,16 +1440,28 @@ async fn sabnzbd_failed_twice_across_restarts_blocklists_both_and_enforces_negat
         "stage_log": []
     }));
     refresh_domain(&inst, &sab, "tv").await;
-    assert_eq!(count(&inst.db, "SELECT count(*) FROM download_failures").await, 0);
-    assert_eq!(count(&inst.db, "SELECT count(*) FROM search_commands").await, 0);
+    assert_eq!(
+        count(&inst.db, "SELECT count(*) FROM download_failures").await,
+        0
+    );
+    assert_eq!(
+        count(&inst.db, "SELECT count(*) FROM search_commands").await,
+        0
+    );
     let (_, disk_full_queue) = request(
         &inst.base,
         "GET",
-        &format!("/api/v1/queue?provider_id={}&media_type=tv", sab["id"].as_str().unwrap()),
+        &format!(
+            "/api/v1/queue?provider_id={}&media_type=tv",
+            sab["id"].as_str().unwrap()
+        ),
         Value::Null,
     )
     .await;
-    assert_eq!(disk_full_queue["items"][0]["status"], "warning", "{disk_full_queue}");
+    assert_eq!(
+        disk_full_queue["items"][0]["status"], "warning",
+        "{disk_full_queue}"
+    );
     state.history.lock().unwrap().clear();
     state.queue.lock().unwrap().push(saved_tv_slot);
 
@@ -1470,7 +1497,10 @@ async fn sabnzbd_failed_twice_across_restarts_blocklists_both_and_enforces_negat
     // Keep movies queued during wrong-domain refresh so only the spoofed history row is observed.
     *state.hold_queue_status.lock().unwrap() = Some("Paused".to_owned());
     refresh_domain(&inst, &sab, "movies").await;
-    assert_eq!(count(&inst.db, "SELECT count(*) FROM download_failures").await, 0);
+    assert_eq!(
+        count(&inst.db, "SELECT count(*) FROM download_failures").await,
+        0
+    );
     state.history.lock().unwrap().clear();
     *state.hold_queue_status.lock().unwrap() = None;
 
@@ -1589,10 +1619,7 @@ async fn sabnzbd_failed_twice_across_restarts_blocklists_both_and_enforces_negat
         );
         assert_eq!(
             mv_stems,
-            vec![
-                "Harbor.2020.1080p.WEB-DL",
-                "Harbor.2020.1080p.WEB-DL.ALT1",
-            ],
+            vec!["Harbor.2020.1080p.WEB-DL", "Harbor.2020.1080p.WEB-DL.ALT1",],
             "Movies must exhaust cleanly after both releases fail with no third submission"
         );
     }

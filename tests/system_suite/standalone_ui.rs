@@ -746,7 +746,10 @@ async fn installed_ui_revalidates_html_with_etag_and_if_none_match() {
         let body = first.text().await.unwrap();
         let digest = ring::digest::digest(&ring::digest::SHA256, body.as_bytes());
         let expected_etag = format!("\"{}\"", hex::encode(digest.as_ref()));
-        assert_eq!(etag, expected_etag, "ETag must be strong SHA-256 of rendered HTML");
+        assert_eq!(
+            etag, expected_etag,
+            "ETag must be strong SHA-256 of rendered HTML"
+        );
 
         for url in ["/", "/index.html"] {
             let full = client.get(format!("{origin}{url}")).send().await.unwrap();

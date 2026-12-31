@@ -3394,7 +3394,8 @@ async fn movie_selected_file_rename_command_moves_only_selected_movie_and_sideca
 /// Exercises same-path/same-size/same-mtime replacement (both unlink+recreate and in-place
 /// same-inode overwrite) plus recreated-directory generation protection on a non-tmpfs mount.
 #[tokio::test]
-async fn real_disk_unlink_recreate_and_same_inode_overwrite_do_not_transfer_rename_authority() -> R {
+async fn real_disk_unlink_recreate_and_same_inode_overwrite_do_not_transfer_rename_authority() -> R
+{
     let _lock = SERIAL.lock().await;
     let disk = real_disk::RealDiskScratch::new("hrrdarr-rename-real");
     assert_ne!(
@@ -3449,7 +3450,10 @@ async fn real_disk_unlink_recreate_and_same_inode_overwrite_do_not_transfer_rena
         1,
         false,
         Some(25),
-        (same_ino_old.to_str().unwrap(), same_ino_new.to_str().unwrap()),
+        (
+            same_ino_old.to_str().unwrap(),
+            same_ino_new.to_str().unwrap(),
+        ),
         &journal_identity(&same_ino_old),
         json!([]),
     )

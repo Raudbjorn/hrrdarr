@@ -3074,17 +3074,41 @@ async fn movie_availability_matches_radarr_boundaries_and_user_search_bypass_is_
     };
 
     // (a) `released` with only `in_cinemas` falls back to `in_cinemas + 90 days`.
-    let r89 = eval("Harbor.2026.1080p.WEB-DL", SearchContext::Rss, t0 + 89 * day).await;
+    let r89 = eval(
+        "Harbor.2026.1080p.WEB-DL",
+        SearchContext::Rss,
+        t0 + 89 * day,
+    )
+    .await;
     assert_eq!(r89.disposition, Disposition::Reject, "{r89:?}");
-    assert!(r89.reasons.iter().any(|r| r == "movie_unavailable"), "{r89:?}");
-    let r90_minus_1s =
-        eval("Harbor.2026.1080p.WEB-DL", SearchContext::Rss, t0 + 90 * day - 1).await;
-    assert_eq!(r90_minus_1s.disposition, Disposition::Reject, "{r90_minus_1s:?}");
     assert!(
-        r90_minus_1s.reasons.iter().any(|r| r == "movie_unavailable"),
+        r89.reasons.iter().any(|r| r == "movie_unavailable"),
+        "{r89:?}"
+    );
+    let r90_minus_1s = eval(
+        "Harbor.2026.1080p.WEB-DL",
+        SearchContext::Rss,
+        t0 + 90 * day - 1,
+    )
+    .await;
+    assert_eq!(
+        r90_minus_1s.disposition,
+        Disposition::Reject,
         "{r90_minus_1s:?}"
     );
-    let r90 = eval("Harbor.2026.1080p.WEB-DL", SearchContext::Rss, t0 + 90 * day).await;
+    assert!(
+        r90_minus_1s
+            .reasons
+            .iter()
+            .any(|r| r == "movie_unavailable"),
+        "{r90_minus_1s:?}"
+    );
+    let r90 = eval(
+        "Harbor.2026.1080p.WEB-DL",
+        SearchContext::Rss,
+        t0 + 90 * day,
+    )
+    .await;
     assert_eq!(r90.disposition, Disposition::Accept, "{r90:?}");
 
     // Positive delay shifts finite fallback date (`in_cinemas + 90d + delay`).
@@ -3094,10 +3118,23 @@ async fn movie_availability_matches_radarr_boundaries_and_user_search_bypass_is_
     )
     .await
     .unwrap();
-    let d94 = eval("Harbor.2026.1080p.WEB-DL", SearchContext::Rss, t0 + 94 * day).await;
+    let d94 = eval(
+        "Harbor.2026.1080p.WEB-DL",
+        SearchContext::Rss,
+        t0 + 94 * day,
+    )
+    .await;
     assert_eq!(d94.disposition, Disposition::Reject, "{d94:?}");
-    assert!(d94.reasons.iter().any(|r| r == "movie_unavailable"), "{d94:?}");
-    let d95 = eval("Harbor.2026.1080p.WEB-DL", SearchContext::Rss, t0 + 95 * day).await;
+    assert!(
+        d94.reasons.iter().any(|r| r == "movie_unavailable"),
+        "{d94:?}"
+    );
+    let d95 = eval(
+        "Harbor.2026.1080p.WEB-DL",
+        SearchContext::Rss,
+        t0 + 95 * day,
+    )
+    .await;
     assert_eq!(d95.disposition, Disposition::Accept, "{d95:?}");
 
     // Negative delay shifts finite fallback date earlier (`in_cinemas + 90d - 3d`).
@@ -3107,9 +3144,19 @@ async fn movie_availability_matches_radarr_boundaries_and_user_search_bypass_is_
     )
     .await
     .unwrap();
-    let d86 = eval("Harbor.2026.1080p.WEB-DL", SearchContext::Rss, t0 + 86 * day).await;
+    let d86 = eval(
+        "Harbor.2026.1080p.WEB-DL",
+        SearchContext::Rss,
+        t0 + 86 * day,
+    )
+    .await;
     assert_eq!(d86.disposition, Disposition::Reject, "{d86:?}");
-    let d87 = eval("Harbor.2026.1080p.WEB-DL", SearchContext::Rss, t0 + 87 * day).await;
+    let d87 = eval(
+        "Harbor.2026.1080p.WEB-DL",
+        SearchContext::Rss,
+        t0 + 87 * day,
+    )
+    .await;
     assert_eq!(d87.disposition, Disposition::Accept, "{d87:?}");
 
     // Infinite upper bound (all dates NULL -> DateTime.MaxValue) is NOT made available by a negative delay.
@@ -3125,15 +3172,23 @@ async fn movie_availability_matches_radarr_boundaries_and_user_search_bypass_is_
     )
     .await
     .unwrap();
-    let nodates = eval("Harbor.2026.1080p.WEB-DL", SearchContext::Rss, t0 + 3650 * day).await;
+    let nodates = eval(
+        "Harbor.2026.1080p.WEB-DL",
+        SearchContext::Rss,
+        t0 + 3650 * day,
+    )
+    .await;
     assert_eq!(nodates.disposition, Disposition::Reject, "{nodates:?}");
     assert!(
         nodates.reasons.iter().any(|r| r == "movie_unavailable"),
         "{nodates:?}"
     );
-    let nodates_user =
-        eval("Harbor.2026.1080p.WEB-DL", SearchContext::UserSearch, t0).await;
-    assert_eq!(nodates_user.disposition, Disposition::Accept, "{nodates_user:?}");
+    let nodates_user = eval("Harbor.2026.1080p.WEB-DL", SearchContext::UserSearch, t0).await;
+    assert_eq!(
+        nodates_user.disposition,
+        Disposition::Accept,
+        "{nodates_user:?}"
+    );
 
     // `announced` and `tba` have NO date barrier even with large positive delay and missing/future dates.
     c.execute(
@@ -3204,9 +3259,16 @@ async fn movie_availability_matches_radarr_boundaries_and_user_search_bypass_is_
     .await
     .unwrap();
     let rss_in_cinemas = eval("Harbor.2026.1080p.WEB-DL", SearchContext::Rss, now).await;
-    assert_eq!(rss_in_cinemas.disposition, Disposition::Reject, "{rss_in_cinemas:?}");
+    assert_eq!(
+        rss_in_cinemas.disposition,
+        Disposition::Reject,
+        "{rss_in_cinemas:?}"
+    );
     assert!(
-        rss_in_cinemas.reasons.iter().any(|r| r == "movie_unavailable"),
+        rss_in_cinemas
+            .reasons
+            .iter()
+            .any(|r| r == "movie_unavailable"),
         "{rss_in_cinemas:?}"
     );
     let user_in_cinemas = eval("Harbor.2026.1080p.WEB-DL", SearchContext::UserSearch, now).await;
@@ -3220,13 +3282,20 @@ async fn movie_availability_matches_radarr_boundaries_and_user_search_bypass_is_
     // release restrictions, and blocklist entries!
     // 1) Disallowed quality (720p WEB-DL is quality_id=5, allowed=0).
     let bad_quality = eval("Harbor.2026.720p.WEB-DL", SearchContext::UserSearch, now).await;
-    assert_eq!(bad_quality.disposition, Disposition::Reject, "{bad_quality:?}");
+    assert_eq!(
+        bad_quality.disposition,
+        Disposition::Reject,
+        "{bad_quality:?}"
+    );
     assert!(
         !bad_quality.reasons.iter().any(|r| r == "movie_unavailable"),
         "{bad_quality:?}"
     );
     assert!(
-        bad_quality.reasons.iter().any(|r| r == "quality_not_allowed"),
+        bad_quality
+            .reasons
+            .iter()
+            .any(|r| r == "quality_not_allowed"),
         "{bad_quality:?}"
     );
 
@@ -3243,7 +3312,11 @@ async fn movie_availability_matches_radarr_boundaries_and_user_search_bypass_is_
         now,
     )
     .await;
-    assert_eq!(restricted.disposition, Disposition::Reject, "{restricted:?}");
+    assert_eq!(
+        restricted.disposition,
+        Disposition::Reject,
+        "{restricted:?}"
+    );
     assert!(
         !restricted.reasons.iter().any(|r| r == "movie_unavailable"),
         "{restricted:?}"
@@ -3270,13 +3343,20 @@ async fn movie_availability_matches_radarr_boundaries_and_user_search_bypass_is_
     .await
     .unwrap();
     let blocklisted = eval("Harbor.2026.1080p.WEB-DL", SearchContext::UserSearch, now).await;
-    assert_eq!(blocklisted.disposition, Disposition::Reject, "{blocklisted:?}");
+    assert_eq!(
+        blocklisted.disposition,
+        Disposition::Reject,
+        "{blocklisted:?}"
+    );
     assert!(
         !blocklisted.reasons.iter().any(|r| r == "movie_unavailable"),
         "{blocklisted:?}"
     );
     assert!(
-        blocklisted.reasons.iter().any(|r| r == "blocklisted_release"),
+        blocklisted
+            .reasons
+            .iter()
+            .any(|r| r == "blocklisted_release"),
         "{blocklisted:?}"
     );
 }

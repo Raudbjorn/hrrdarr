@@ -360,7 +360,8 @@ pub(super) async fn read(
     let link = info_link(&app);
     if let Some(id) = selected {
         let format = all.into_iter().find(|v| v.id == id).ok_or_else(missing)?;
-        let headers = catalog::etag_header(&app, "customformat", wire_id(format.id)?, &format.revision)?;
+        let headers =
+            catalog::etag_header(&app, "customformat", wire_id(format.id)?, &format.revision)?;
         return Ok((headers, Json(output(format, link)?)));
     }
     Ok((
@@ -409,8 +410,12 @@ pub(super) async fn save(
             .into_iter()
             .find(|v| v.id == target_id)
             .ok_or_else(missing)?;
-        let expected_etag =
-            catalog::entity_etag(&app, "customformat", wire_id(current.id)?, &current.revision)?;
+        let expected_etag = catalog::entity_etag(
+            &app,
+            "customformat",
+            wire_id(current.id)?,
+            &current.revision,
+        )?;
         catalog::check_if_match(&headers, &expected_etag)?;
         Some(supplied_revision.unwrap_or(current.revision))
     } else {
@@ -488,8 +493,12 @@ pub(super) async fn remove(
             .into_iter()
             .find(|v| v.id == target_id)
             .ok_or_else(missing)?;
-        let expected_etag =
-            catalog::entity_etag(&app, "customformat", wire_id(current.id)?, &current.revision)?;
+        let expected_etag = catalog::entity_etag(
+            &app,
+            "customformat",
+            wire_id(current.id)?,
+            &current.revision,
+        )?;
         catalog::check_if_match(&headers, &expected_etag)?;
     }
     native::mutate(

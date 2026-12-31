@@ -87,7 +87,11 @@ impl Harness {
         self._server.0.abort();
         let _ = (&mut self._server.0).await;
         drop(self.db);
-        let db = Arc::new(Database::open_local(self.scratch.0.join("db")).await.unwrap());
+        let db = Arc::new(
+            Database::open_local(self.scratch.0.join("db"))
+                .await
+                .unwrap(),
+        );
         Self::serve(db, self.scratch).await
     }
     async fn serve(db: Arc<Database>, scratch: Scratch) -> Self {
@@ -833,7 +837,10 @@ async fn real_disk_upgrade_recycle_verifies_content_and_recovers_across_restart(
             |v| v["phase"] == "settled" || v["counts"]["failed"].as_i64().unwrap_or(0) > 0,
         )
         .await;
-    assert!(recycled_tv.exists(), "original must already be in bin before crash: {interrupted}");
+    assert!(
+        recycled_tv.exists(),
+        "original must already be in bin before crash: {interrupted}"
+    );
     assert_eq!(
         h.count(
             "SELECT count(*) FROM upgrade_recycles WHERE media_type='tv' AND phase='admitted'",

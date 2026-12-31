@@ -224,7 +224,11 @@ struct Input {
     movie_year: Option<i32>,
 }
 impl Input {
-    fn native(self, app: &Application, id: Option<i64>) -> Result<(ExclusionInput, Option<String>)> {
+    fn native(
+        self,
+        app: &Application,
+        id: Option<i64>,
+    ) -> Result<(ExclusionInput, Option<String>)> {
         if self.id.is_some_and(|v| i64::from(v) != id.unwrap_or(0)) {
             return Err(bad());
         }
@@ -303,7 +307,8 @@ async fn save(
         .ok_or_else(missing)?;
     let current = native::from_row(&current).map_err(Failure::native)?;
     let current_rev = exclusion_revision(&current)?;
-    let expected_etag = catalog::entity_etag(&app, "exclusion", wire_id(current.id)?, &current_rev)?;
+    let expected_etag =
+        catalog::entity_etag(&app, "exclusion", wire_id(current.id)?, &current_rev)?;
     catalog::check_if_match(&headers, &expected_etag)?;
     if supplied_revision
         .as_deref()

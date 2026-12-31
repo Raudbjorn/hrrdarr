@@ -2114,9 +2114,7 @@ async fn real_disk_scan_cleanup_verifies_dir_generation_and_cross_device_copy() 
     write(&source.join(movie_name), &payload(41));
     let before_gen =
         hrrdarr::rename::DirGeneration::read(&std::fs::File::open(&source).unwrap()).unwrap();
-    eprintln!(
-        "real-disk scan fs_type=0x{fs_magic:x} dev={disk_dev} source_dir_gen={before_gen:?}"
-    );
+    eprintln!("real-disk scan fs_type=0x{fs_magic:x} dev={disk_dev} source_dir_gen={before_gen:?}");
 
     let c = h.db.connect().await.unwrap();
     c.execute_batch(
@@ -2186,16 +2184,18 @@ async fn real_disk_scan_cleanup_verifies_dir_generation_and_cross_device_copy() 
     assert_eq!(done["cleanup"]["state"], "retained", "{done}");
     assert_eq!(done["cleanup"]["reason"], "identity_changed", "{done}");
     assert_eq!(done["cleanup"]["removed"], 0);
-    assert!(source.is_dir(), "recreated real-disk directory must not be deleted");
+    assert!(
+        source.is_dir(),
+        "recreated real-disk directory must not be deleted"
+    );
     assert_eq!(
         std::fs::read(movie_library.join(movie_name)).unwrap(),
         payload(41)
     );
 
     // 2) Cross-device copy from tmpfs (/tmp) into the real-disk TV library root.
-    let tmpfs_scratch = Scratch(
-        std::env::temp_dir().join(format!("hrrdarr-xdev-src-{}", Uuid::new_v4())),
-    );
+    let tmpfs_scratch =
+        Scratch(std::env::temp_dir().join(format!("hrrdarr-xdev-src-{}", Uuid::new_v4())));
     std::fs::create_dir(&tmpfs_scratch.0).unwrap();
     let tmp_dev = std::fs::metadata(&tmpfs_scratch.0).unwrap().dev();
     assert_ne!(

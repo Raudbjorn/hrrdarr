@@ -3269,10 +3269,8 @@ mod episode_monitor_tests {
     /// - `Pilot` monitors episode 1 of the first regular season while keeping every season off.
     #[tokio::test]
     async fn apply_episode_monitor_matches_pinned_sonarr_specials_and_regular_presets() {
-        let dir = std::env::temp_dir().join(format!(
-            "hrrdarr-lib-ep-monitor-{}",
-            uuid::Uuid::new_v4()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("hrrdarr-lib-ep-monitor-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir(&dir).unwrap();
         let db = Database::open_local(dir.join("lib.db")).await.unwrap();
         let c = db.connect().await.unwrap();
