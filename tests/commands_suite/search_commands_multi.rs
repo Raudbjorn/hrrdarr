@@ -1,7 +1,7 @@
 //! Multi-indexer grouped search, TV season-pack acquisition, and interactive grab
 //! match-override tests (`api.042`, `grb.003`, `cmd.005–006`, `cmd.020–021`).
 use super::*;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicUsize};
 
 #[derive(Clone)]
 struct MockOffer {
@@ -15,6 +15,9 @@ struct MultiPeer {
     idx_a_offers: Mutex<Vec<MockOffer>>,
     idx_b_offers: Mutex<Vec<MockOffer>>,
     idx_a_fail: AtomicBool,
+    delay_ms: AtomicUsize,
+    inflight: AtomicUsize,
+    max_inflight: AtomicUsize,
     idx_a_requests: Mutex<Vec<String>>,
     idx_b_requests: Mutex<Vec<String>>,
     adds: Mutex<Vec<String>>,
@@ -72,6 +75,12 @@ async fn multi_peer(
         }
         let tv = q.get("cat").is_some_and(|v| v.contains("5030"));
         let cat = if tv { 5030 } else { 2030 };
+        let current = s.inflight.fetch_add(1, Ordering::SeqCst) + 1;
+        s.max_inflight.fetch_max(current, Ordering::SeqCst);
+        let delay = s.delay_ms.load(Ordering::SeqCst);
+        if delay != 0 {
+            tokio::time::sleep(Duration::from_millis(delay as u64)).await;
+        }
         let season_filter = if tv && q.get("t").is_some_and(|v| v == "tvsearch") {
             Some(!q.contains_key("ep"))
         } else {
@@ -96,6 +105,7 @@ async fn multi_peer(
         } else {
             season_filter
         };
+        s.inflight.fetch_sub(1, Ordering::SeqCst);
         return feed_xml(&filtered, cat, season_only).into_response();
     }
     if path.ends_with("webapiVersion") {
@@ -219,6 +229,7 @@ async fn multi_indexer_search_fans_out_ranks_across_indexers_and_falls_back_on_o
     let db = Arc::new(Database::open_local(scratch.0.join("db")).await.unwrap());
     seed(&db).await;
     let peer = Arc::new(MultiPeer::default());
+    peer.delay_ms.store(20, Ordering::SeqCst);
     let (remote_base, _remote) = serve(
         axum::Router::new()
             .fallback(multi_peer)
@@ -435,6 +446,11 @@ async fn multi_indexer_search_fans_out_ranks_across_indexers_and_falls_back_on_o
         vec![tv_1080, mv_1080],
         "only the cross-indexer winning offers are submitted"
     );
+    let max_inflight = peer.max_inflight.load(Ordering::SeqCst);
+    assert!(
+        max_inflight > 1 && max_inflight <= hrrdarr::commands::search::MAX_CONCURRENT_INDEXERS,
+        "multi-indexer search must overlap requests within its bound, observed {max_inflight}"
+    );
 }
 
 #[tokio::test]
@@ -627,7 +643,8 @@ async fn tv_season_and_series_search_groups_acquire_season_packs_and_honor_cutof
 
 #[tokio::test]
 async fn interactive_grab_overrides_persist_across_restart_and_validate_strictly() {
-    let scratch = Scratch(
+    let scratch =
+ Scratch(
         std::env::temp_dir().join(format!("hrrdarr-grab-override-{}", uuid::Uuid::new_v4())),
     );
     std::fs::create_dir(&scratch.0).unwrap();

@@ -520,6 +520,7 @@ pub(super) async fn with_hash_progress<T>(
 
 pub(super) const MAX_FETCH_PAGES: u32 = 10;
 
+#[derive(Clone)]
 pub(super) struct FetchProgress(tokio::sync::watch::Sender<()>);
 
 impl FetchProgress {
