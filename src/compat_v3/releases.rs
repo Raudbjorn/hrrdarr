@@ -659,7 +659,9 @@ pub(super) async fn grab(
         LEFT JOIN rss_candidates a ON a.id=r.selected_candidate_id AND a.selection_kind='explicit'
         WHERE r.id=? AND c.media_type=? AND c.mode='interactive' AND c.selection_kind='default'",params![body.guid.to_string(),app.media()]).await?.next().await?.ok_or_else(missing)?;
     let source = Uuid::parse_str(&row.get::<String>(0)?).map_err(|_| unavailable())?;
-    if body.episode_id.is_some() && body.episode_id != row.get::<Option<i64>>(1)?
+    if (!body.should_override.unwrap_or(false)
+        && body.episode_id.is_some()
+        && body.episode_id != row.get::<Option<i64>>(1)?)
         || !rematch && body.movie_id.is_some() && body.movie_id != row.get::<Option<i64>>(2)?
     {
         return Err(Failure::conflict(
