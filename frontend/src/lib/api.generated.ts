@@ -761,7 +761,7 @@ export type HistoricalFile = { media_type: MediaDomain, id: number, };
 
 export type HistoryEventType = "file_imported";
 
-export type HistoryOrigin = "native_import" | "native_deletion" | "native_grab" | "native_failure" | "native_blocked" | "source_snapshot";
+export type HistoryOrigin = "native_import" | "native_deletion" | "native_grab" | "native_failure" | "native_rename" | "native_ignored" | "native_blocked" | "source_snapshot";
 
 export type HistoryQuery = { media_type?: MediaDomain, episode_id?: number, movie_id?: number, series_id?: number, season?: number, from?: string, to?: string, origin?: HistoryOrigin, source_event?: SourceHistoryEventType, quality_id?: number, language_id?: number, oldest_first?: boolean, limit?: number, offset?: number, };
 
@@ -1424,7 +1424,7 @@ export type NamedHistoryEvent = {
 /**
  * Null when the target is no longer in the library.
  */
-target_name: TargetName | null, release_facts: HistoryReleaseFacts, } & ({ "origin": "native_import" } & NativeHistoryEvent | { "origin": "source_snapshot" } & SourceHistoryEvent | { "origin": "native_deletion" } & NativeDeletionEvent | { "origin": "native_grab" } & NativeReceiptEvent | { "origin": "native_failure" } & NativeReceiptEvent | { "origin": "native_blocked" } & NativeBlockedEvent);
+target_name: TargetName | null, release_facts: HistoryReleaseFacts, } & ({ "origin": "native_import" } & NativeHistoryEvent | { "origin": "source_snapshot" } & SourceHistoryEvent | { "origin": "native_deletion" } & NativeDeletionEvent | { "origin": "native_grab" } & NativeReceiptEvent | { "origin": "native_failure" } & NativeReceiptEvent | { "origin": "native_blocked" } & NativeBlockedEvent | { "origin": "native_rename" } & NativeRenameEvent | { "origin": "native_ignored" } & NativeIgnoredEvent);
 
 export type NamingErrorDetail = { code: string, message: string, };
 
@@ -1458,6 +1458,8 @@ sha256: string | null, imported_at: string,
  */
 import_anyway: boolean, };
 
+export type NativeIgnoredEvent = { version: number, id: number, target: MediaTarget, title: string, occurred_at: string, receipt_id: string, download_id: string, release_title: string, reason: string, };
+
 export type NativeReceiptEvent = { receipt_id: string, client_id: string, client_revision: number, target: MediaTarget, hash: string, title: string, command_id: string | null, policy_revision: number | null, observed_at: string, failed_at: string | null, can_mark_failed: boolean,
 /**
  * The client stopped listing the job. Nothing says that it failed.
@@ -1471,6 +1473,8 @@ released: boolean,
  * Null once the indexer or client has been deleted.
  */
 indexer: string | null, client: string | null, };
+
+export type NativeRenameEvent = { version: number, id: number, target: MediaTarget, title: string, occurred_at: string, old_path: string, new_path: string, folder: boolean, };
 
 export type Notification = { id: string, name: string, implementation: string, enabled: boolean, revision: number, settings: { [key in string]: NotificationSettingValue },
 /**

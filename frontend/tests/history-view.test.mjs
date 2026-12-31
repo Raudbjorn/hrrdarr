@@ -131,6 +131,19 @@ test('grabs, failures and blocked imports name the release, its source and the r
   assert.equal(new Set([grab,failure,blocked].map(v=>v.key)).size,3);
   assert.equal(describeEvent(receipt({target_name:null})).target,'Episode 5 (no longer in the library)');
 });
+test('retained actions show both paths or the ignore reason without offering a retry',()=>{
+  const action={version:1,title:'Harbor',target:{media_type:'episode',id:5},target_name:null,occurred_at:'2026-01-02T04:00:00Z'};
+  const items=[
+    {...action,origin:'native_rename',id:1,folder:false,old_path:'/old.mkv',new_path:'/new.mkv'},
+    {...action,origin:'native_ignored',id:2,release_title:'Harbor.S01E05',download_id:'dl',reason:'Ignored by user'},
+  ];
+  const page=describeHistoryPage({items,total:2,limit:50,offset:0});
+  assert.equal(page.kind,'ready');
+  const [rename,ignored]=page.view.events;
+  assert.deepEqual(rename.facts.map(f=>f.value),['Harbor','/old.mkv','/new.mkv']);
+  assert.equal(ignored.facts.find(f=>f.label==='Reason').value,'Ignored by user');
+  assert.equal(ignored.markFailed,null);
+});
 test('page view validates shape and computes range and navigation',()=>{
   const ok=describeHistoryPage({items:[native(),source()],total:120,limit:50,offset:50});
   assert.equal(ok.kind,'ready');assert.equal(ok.view.rangeLabel,'Showing 51–52 of 120');

@@ -240,7 +240,7 @@ Routes below are relative to `/api/v1/`. Substitute `tv` or `movies` for `{domai
 | api.010 | Download client configuration and tests | 1 | Verified | Verified | `providers` · `frontend/tests/label-client-observations.test.mjs` · `frontend/tests/downloadstation-provider-browser.mjs` · `frontend/tests/deluge-provider-browser.mjs` | [#118][i118] · [3eef33ca2f](../parity-ledger.md#existing-client-verification) |
 | api.011 | Filesystem browsing and media discovery | 1 | Verified | Verified | `filesystem` | [#116][i116] |
 | api.012 | Health status | 5 | Verified | Verified | `health` | [#130][i130] |
-| api.013 | Filtered and per-item history | 2 | Verified | Verified | `history` | [#115][i115] |
+| api.013 | Filtered and per-item history | 2 | Verified | Verified | `history`; `tests/history_actions.rs` (renames and ignored downloads) | [#115][i115] |
 | api.014 | Lists, sync and exclusions | 5 | Verified | Verified | `importlist` | [#121][i121] |
 | api.015 | Indexer configuration and tests | 1 | Verified | Verified | `providers` · [run](../parity-ledger.md#indexer-verification) | [#117][i117] |
 | api.016 | Localization | 5 | Verified | Verified | `/api/v1/config/ui`, `src/compat_v3/config.rs` | [#131][i131] |

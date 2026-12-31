@@ -510,6 +510,16 @@ async fn render_history_chunk(
                 &e.target,
                 json!({"date":e.imported_at,"eventType":"downloadFolderImported","data":{"size":e.size_bytes.to_string()}}),
             ),
+            HistoryEvent::NativeRename(e) => (
+                ids::digest(&("rename", e.id))?,
+                &e.target,
+                json!({"date":e.occurred_at,"eventType":label(&Event::FileRenamed,app.is_tv()),"sourceTitle":e.old_path,"data":{}}),
+            ),
+            HistoryEvent::NativeIgnored(e) => (
+                ids::digest(&("ignored", e.id))?,
+                &e.target,
+                json!({"date":e.occurred_at,"eventType":"downloadIgnored","sourceTitle":e.release_title,"downloadId":download_id(&e.download_id),"data":{}}),
+            ),
             HistoryEvent::NativeDeletion(e) => (
                 ids::digest(&("deletion", e.id))?,
                 &e.target,

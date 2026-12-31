@@ -1998,6 +1998,8 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
         let previous_readiness;
         let previous_rqbit;
         let undo = match name.as_str() {
+            "history_actions" => "DROP TRIGGER history_rename; DROP TRIGGER history_ignore_insert;
+                DROP TRIGGER history_ignore_update; DROP TABLE history_actions;",
             "imported_hash_handover" => {
                 "DROP TRIGGER rss_hash_retained; DROP VIEW rss_imports_without_files;"
             }

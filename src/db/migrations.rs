@@ -893,4 +893,8 @@ pub(super) const MIGRATIONS: &[(&str, &str)] = &[
         "unmonitor_deleted_files",
         include_str!("../../migrations/0276_unmonitor_deleted_files.sql"),
     ),
+    (
+        "history_actions",
+        include_str!("../../migrations/0277_history_actions.sql"),
+    ),
 ];

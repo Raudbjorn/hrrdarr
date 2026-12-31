@@ -252,7 +252,13 @@ async fn remove_downloads(
         QueueChoice, block_tracked, queue_choice, remove_tracked,
     };
     let mut found = BTreeMap::new();
-    let mut rows = c.query(QUEUE_SQL, [app.media()]).await?;
+    use crate::providers::MAX_REFRESH_ITEMS;
+    let mut rows = c
+        .query(
+            QUEUE_SQL,
+            params![app.media(), (MAX_REFRESH_ITEMS + 1) as i64],
+        )
+        .await?;
     while let Some(row) = rows.next().await? {
         let item: Value =
             serde_json::from_str(&row.get::<String>(3)?).map_err(|_| unavailable())?;

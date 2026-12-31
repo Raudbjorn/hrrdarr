@@ -202,7 +202,7 @@ async fn mixed_history_page_uses_covering_candidate_indices() -> Result<(), Erro
                     "EXPLAIN QUERY PLAN {}",
                     crate::history::page_sql(predicate, crate::history::Receipts::None, None)
                 ),
-                params![100, 100, 100, 0],
+                params![100, 100, 100, 100, 100, 100, 0],
             )
             .await?;
         let mut details = String::new();
@@ -237,7 +237,7 @@ async fn receipt_history_page_seeks_claim_ownership_by_candidate() -> Result<(),
     std::fs::create_dir(&files.0)?;
     let db = Database::open_local(files.0.join("db")).await?;
     let conn = db.connect().await?;
-    // Six candidate-key LIMITs (native, deletion, recycle, source, grab, failure),
+    // Seven candidate-key LIMITs (import, deletion, recycle, source, action, grab, failure),
     // then the merged page LIMIT and OFFSET.
     let mut rows = conn
         .query(
@@ -245,7 +245,7 @@ async fn receipt_history_page_seeks_claim_ownership_by_candidate() -> Result<(),
                 "EXPLAIN QUERY PLAN {}",
                 crate::history::page_sql("", crate::history::Receipts::Settled, None)
             ),
-            params![100, 100, 100, 100, 100, 100, 100, 0],
+            params![100, 100, 100, 100, 100, 100, 100, 100, 0],
         )
         .await?;
     let mut details = String::new();
