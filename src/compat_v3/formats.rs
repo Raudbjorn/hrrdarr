@@ -8,6 +8,7 @@ use crate::{
 use axum::{
     Extension,
     extract::{Path, State, rejection::JsonRejection},
+    http::{HeaderMap, header::IF_MATCH},
 };
 use serde::Deserialize;
 use std::collections::BTreeMap;
@@ -21,6 +22,8 @@ type Body<T> = std::result::Result<Json<T>, JsonRejection>;
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct Format {
     id: Option<i32>,
+    #[serde(default)]
+    revision: Option<String>,
     name: String,
     // Upstream binds an absent flag to false.
     #[serde(default)]
@@ -346,37 +349,50 @@ fn id(raw: &str) -> Result<i64> {
     }
     Ok(i64::from(id))
 }
-pub(super) async fn read(State(app): State<Application>, path: Option<Path<String>>) -> Result {
+pub(super) async fn read(
+    State(app): State<Application>,
+    path: Option<Path<String>>,
+) -> Result<(HeaderMap, Json<Value>)> {
     let selected = path.map(|Path(raw)| id(&raw)).transpose()?;
     let all = native::catalog(&*app.db.connect().await?, app.domain)
         .await
         .map_err(Failure::native)?;
     let link = info_link(&app);
     if let Some(id) = selected {
-        return Ok(Json(output(
-            all.into_iter().find(|v| v.id == id).ok_or_else(missing)?,
-            link,
-        )?));
+        let format = all.into_iter().find(|v| v.id == id).ok_or_else(missing)?;
+        let headers = catalog::etag_header(&app, "customformat", wire_id(format.id)?, &format.revision)?;
+        return Ok((headers, Json(output(format, link)?)));
     }
-    Ok(Json(Value::Array(
-        all.into_iter()
-            .map(|format| output(format, link))
-            .collect::<Result<Vec<_>>>()?,
-    )))
+    Ok((
+        HeaderMap::new(),
+        Json(Value::Array(
+            all.into_iter()
+                .map(|format| output(format, link))
+                .collect::<Result<Vec<_>>>()?,
+        )),
+    ))
 }
 pub(super) async fn save(
     State(app): State<Application>,
     path: Option<Path<String>>,
+    headers: HeaderMap,
     body: Body<Format>,
-) -> Result<(StatusCode, Json<Value>)> {
+) -> Result<(StatusCode, HeaderMap, Json<Value>)> {
     let Json(input) = body.map_err(Failure::json)?;
     let selected = path.map(|Path(raw)| id(&raw)).transpose()?;
+    if selected.is_none() {
+        catalog::reject_if_match_on_create(&headers)?;
+        if input.revision.is_some() {
+            return Err(invalid());
+        }
+    }
     if input
         .id
         .is_some_and(|v| i64::from(v) != selected.unwrap_or(0))
     {
         return Err(invalid());
     }
+    let supplied_revision = input.revision;
     let definition = native::Input {
         name: input.name,
         include_when_renaming: input.include_custom_format_when_renaming,
@@ -386,22 +402,39 @@ pub(super) async fn save(
             .map(Spec::convert)
             .collect::<Result<Vec<_>>>()?,
     };
+    let expected_revision = if let Some(target_id) = selected {
+        let current = native::catalog(&*app.db.connect().await?, app.domain)
+            .await
+            .map_err(Failure::native)?
+            .into_iter()
+            .find(|v| v.id == target_id)
+            .ok_or_else(missing)?;
+        let expected_etag =
+            catalog::entity_etag(&app, "customformat", wire_id(current.id)?, &current.revision)?;
+        catalog::check_if_match(&headers, &expected_etag)?;
+        Some(supplied_revision.unwrap_or(current.revision))
+    } else {
+        None
+    };
     let saved = native::save_bounded(
         &app.db,
         app.domain,
         selected,
         definition,
         i64::from(i32::MAX),
-        None,
+        expected_revision.as_deref(),
     )
     .await
     .map_err(Failure::native)?;
+    let out_headers =
+        catalog::etag_header(&app, "customformat", wire_id(saved.id)?, &saved.revision)?;
     Ok((
         if selected.is_some() {
             StatusCode::ACCEPTED
         } else {
             StatusCode::CREATED
         },
+        out_headers,
         Json(output(saved, info_link(&app))?),
     ))
 }
@@ -445,12 +478,25 @@ pub(super) async fn remove_many(State(app): State<Application>, body: Body<Batch
 pub(super) async fn remove(
     State(app): State<Application>,
     Path(raw): Path<String>,
+    headers: HeaderMap,
 ) -> Result<StatusCode> {
+    let target_id = id(&raw)?;
+    if headers.contains_key(IF_MATCH) {
+        let current = native::catalog(&*app.db.connect().await?, app.domain)
+            .await
+            .map_err(Failure::native)?
+            .into_iter()
+            .find(|v| v.id == target_id)
+            .ok_or_else(missing)?;
+        let expected_etag =
+            catalog::entity_etag(&app, "customformat", wire_id(current.id)?, &current.revision)?;
+        catalog::check_if_match(&headers, &expected_etag)?;
+    }
     native::mutate(
         &app.db,
         app.domain,
         native::Bulk {
-            ids: vec![id(&raw)?],
+            ids: vec![target_id],
             include_when_renaming: None,
         },
         true,

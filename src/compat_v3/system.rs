@@ -392,6 +392,8 @@ async fn import_list_cadence(
     Ok(())
 }
 
+const COLLECTION_REFRESH_INTERVAL_SECONDS: i64 = 24 * 60 * 60;
+
 pub(super) async fn tasks(
     State(app): State<Application>,
     path: Option<Path<String>>,
@@ -403,27 +405,82 @@ pub(super) async fn tasks(
     // A scheduler admission timestamp is not a completion timestamp. Report
     // only known next slots and real completion timestamps. List retries
     // and in-flight runs do not have a guaranteed next execution time.
-    let schedules = "SELECT 'Backup' AS task,'global' AS identity,interval_days*86400 AS seconds,next_backup_at,
+    let schedules = "SELECT CASE ?1 WHEN 'tv' THEN 'ApplicationUpdateCheck' ELSE 'ApplicationCheckUpdate' END AS task,
+            'global' AS identity,?7 AS seconds,
+            (SELECT next_run_at FROM release_check_runs ORDER BY rowid DESC LIMIT 1),
+            (SELECT started_at FROM release_check_runs
+             WHERE completed_at IS NOT NULL ORDER BY completed_at DESC,rowid DESC LIMIT 1),
+            (SELECT completed_at FROM release_check_runs
+             WHERE completed_at IS NOT NULL ORDER BY completed_at DESC,rowid DESC LIMIT 1)
+        WHERE ?2
+        UNION ALL SELECT 'Backup','global',interval_days*86400,next_backup_at,
            (SELECT started_at FROM backup_commands
             WHERE backup_type='scheduled' AND completed_at IS NOT NULL AND started_at IS NOT NULL
             ORDER BY completed_at DESC,id DESC LIMIT 1),
            (SELECT max(completed_at) FROM backup_commands
             WHERE backup_type='scheduled' AND started_at IS NOT NULL)
         FROM backup_settings WHERE id=1 AND ?2
+        UNION ALL SELECT 'CheckHealth','global',?8,nullif(next_scheduled_at,0),
+            (SELECT started_at FROM health_commands
+             WHERE completed_at IS NOT NULL AND started_at IS NOT NULL
+             ORDER BY completed_at DESC,id DESC LIMIT 1),
+            coalesce(
+                (SELECT completed_at FROM health_commands
+                 WHERE completed_at IS NOT NULL AND started_at IS NOT NULL
+                 ORDER BY completed_at DESC,id DESC LIMIT 1),
+                last_batch_completed_at
+            )
+        FROM health_lifecycle WHERE id=1 AND ?2
+        UNION ALL SELECT CASE m.task
+                WHEN 'housekeeping' THEN 'Housekeeping'
+                WHEN 'trim-commands' THEN 'MessagingCleanup'
+                ELSE 'ClearExpiredCache' END,
+            'global',
+            CASE m.task WHEN 'housekeeping' THEN ?9 ELSE ?10 END,
+            CASE WHEN NOT EXISTS(SELECT 1 FROM system_task_passes p WHERE p.task=m.task AND p.completed_at IS NULL)
+                 THEN m.next_run_at END,
+            coalesce(
+                (SELECT p.started_at FROM system_task_passes p
+                 WHERE p.task=m.task AND p.completed_at IS NOT NULL AND p.started_at IS NOT NULL
+                 ORDER BY p.completed_at DESC,p.rowid DESC LIMIT 1),
+                m.last_run_at
+            ),
+            (SELECT p.completed_at FROM system_task_passes p
+             WHERE p.task=m.task AND p.completed_at IS NOT NULL AND p.started_at IS NOT NULL
+             ORDER BY p.completed_at DESC,p.rowid DESC LIMIT 1)
+        FROM maintenance_schedules m WHERE ?2
+        UNION ALL SELECT 'RefreshCollections','movies',?11,
+            CASE WHEN NOT EXISTS(SELECT 1 FROM collection_refresh_commands WHERE status IN ('queued','running','retry_wait'))
+                  AND EXISTS(SELECT 1 FROM movie_collections WHERE tmdb_id IS NOT NULL)
+                 THEN (SELECT max(completed_at)+?11 FROM collection_refresh_commands
+                       WHERE collection_id IS NULL AND started_at IS NOT NULL AND completed_at IS NOT NULL) END,
+            (SELECT started_at FROM collection_refresh_commands
+             WHERE collection_id IS NULL AND started_at IS NOT NULL AND completed_at IS NOT NULL
+             ORDER BY completed_at DESC,id DESC LIMIT 1),
+            (SELECT completed_at FROM collection_refresh_commands
+             WHERE collection_id IS NULL AND started_at IS NOT NULL AND completed_at IS NOT NULL
+             ORDER BY completed_at DESC,id DESC LIMIT 1)
+        WHERE ?1='movies' AND ?2
         UNION ALL SELECT CASE media_type WHEN 'tv' THEN 'RefreshSeries' ELSE 'RefreshMovie' END,
             media_type,interval_seconds,CASE WHEN upper_id IS NULL THEN next_run_at END,started_at,completed_at
             FROM library_refresh_schedules WHERE media_type=?1 AND ?2
         UNION ALL SELECT 'UpdateSceneMapping','tv',?6,min(CASE WHEN running=0 THEN next_run_at END),
             max(started_at),max(completed_at) FROM scene_refresh_schedules WHERE ?1='tv' AND ?2 AND next_run_at IS NOT NULL HAVING count(*)>0
-    UNION ALL SELECT 'RssSync',media_type,min(interval_seconds),min(next_run_at),
-      (SELECT started_at FROM rss_commands WHERE media_type=?1 AND completed_at IS NOT NULL AND started_at IS NOT NULL AND priority=0 ORDER BY completed_at DESC,id DESC LIMIT 1),
-      (SELECT max(completed_at) FROM rss_commands WHERE media_type=?1 AND started_at IS NOT NULL AND priority=0)
-      FROM rss_schedules WHERE media_type=?1 AND enabled=1 GROUP BY media_type
-    UNION ALL SELECT 'RefreshMonitoredDownloads',media_type,min(interval_seconds),min(next_run_at),
-      (SELECT started_at FROM commands WHERE media_type=?1 AND completed_at IS NOT NULL AND started_at IS NOT NULL AND origin='automatic' ORDER BY completed_at DESC,id DESC LIMIT 1),
-      (SELECT max(completed_at) FROM commands WHERE media_type=?1 AND started_at IS NOT NULL AND origin='automatic')
-      FROM download_refresh_schedules WHERE media_type=?1 AND enabled=1 GROUP BY media_type
-        UNION ALL SELECT 'CleanUpRecycleBin',media_type,?4,next_cleanup_at,NULL,NULL
+        UNION ALL SELECT 'RssSync',media_type,min(interval_seconds),min(next_run_at),
+            (SELECT started_at FROM rss_commands WHERE media_type=?1 AND completed_at IS NOT NULL AND started_at IS NOT NULL AND priority=0 ORDER BY completed_at DESC,id DESC LIMIT 1),
+            (SELECT max(completed_at) FROM rss_commands WHERE media_type=?1 AND started_at IS NOT NULL AND priority=0)
+            FROM rss_schedules WHERE media_type=?1 AND enabled=1 GROUP BY media_type
+        UNION ALL SELECT 'RefreshMonitoredDownloads',media_type,min(interval_seconds),min(next_run_at),
+            (SELECT started_at FROM commands WHERE media_type=?1 AND completed_at IS NOT NULL AND started_at IS NOT NULL AND origin='automatic' ORDER BY completed_at DESC,id DESC LIMIT 1),
+            (SELECT max(completed_at) FROM commands WHERE media_type=?1 AND started_at IS NOT NULL AND origin='automatic')
+            FROM download_refresh_schedules WHERE media_type=?1 AND enabled=1 GROUP BY media_type
+        UNION ALL SELECT 'CleanUpRecycleBin',media_type,?4,next_cleanup_at,
+            (SELECT started_at FROM recycle_bin_cleanup_commands
+             WHERE media_type=?1 AND completed_at IS NOT NULL AND started_at IS NOT NULL
+             ORDER BY completed_at DESC,id DESC LIMIT 1),
+            (SELECT completed_at FROM recycle_bin_cleanup_commands
+             WHERE media_type=?1 AND completed_at IS NOT NULL AND started_at IS NOT NULL
+             ORDER BY completed_at DESC,id DESC LIMIT 1)
             FROM recycle_bin_settings WHERE media_type=?1 AND path IS NOT NULL AND cleanup_days>0 AND ?2
         UNION ALL SELECT 'ImportListSync',l.id,l.interval_minutes*60,
             CASE WHEN l.last_error IS NULL AND NOT EXISTS(SELECT 1 FROM import_list_runs r WHERE r.list_id=l.id AND r.status IN ('queued','running'))
@@ -440,6 +497,11 @@ pub(super) async fn tasks(
                 crate::recycle_bin::CLEANUP_INTERVAL_SECONDS,
                 crate::import_lists::sync::INTERRUPTED,
                 crate::commands::scene_refresh::INTERVAL_SECONDS,
+                crate::diagnostics::releases::INTERVAL.as_secs() as i64,
+                crate::health::INTERVAL_SECONDS,
+                crate::commands::housekeeping::DAILY_INTERVAL_SECONDS,
+                crate::commands::housekeeping::RUN_INTERVAL_SECONDS,
+                COLLECTION_REFRESH_INTERVAL_SECONDS,
             ],
         )
         .await?;
@@ -455,14 +517,21 @@ pub(super) async fn tasks(
         keys.push(ids::digest(&("system/task", &task, &key))?);
         lists.push((task == "ImportListSync").then_some(key));
         let label = match task.as_str() {
+            "ApplicationUpdateCheck" => "Application Update Check",
+            "ApplicationCheckUpdate" => "Application Check Update",
             "Backup" => "Backup",
-            "RefreshSeries" => "Refresh Series",
-            "UpdateSceneMapping" => "Update Scene Mapping",
-            "RefreshMovie" => "Refresh Movie",
-            "RssSync" => "RSS Sync",
+            "CheckHealth" => "Check Health",
             "CleanUpRecycleBin" => "Clean Up Recycle Bin",
+            "ClearExpiredCache" => "Clear Expired Cache",
+            "Housekeeping" => "Housekeeping",
             "ImportListSync" => "Import List Sync",
+            "MessagingCleanup" => "Messaging Cleanup",
+            "RefreshCollections" => "Refresh Collections",
             "RefreshMonitoredDownloads" => "Refresh Monitored Downloads",
+            "RefreshMovie" => "Refresh Movie",
+            "RefreshSeries" => "Refresh Series",
+            "RssSync" => "RSS Sync",
+            "UpdateSceneMapping" => "Update Scene Mapping",
             _ => return Err(unavailable()),
         };
         // V3 exposes integer minutes. Round sub-minute remainders up to

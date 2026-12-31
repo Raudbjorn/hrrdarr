@@ -133,6 +133,7 @@ pub(in crate::v3) async fn start(
     client: Option<axum::Extension<crate::providers::RefreshClient>>,
     checker: Option<axum::Extension<Arc<crate::diagnostics::releases::Checker>>>,
     operator: Option<axum::Extension<crate::host::credentials::OperatorKeyReset>>,
+    control: Option<axum::Extension<crate::lifecycle::Control>>,
     headers: axum::http::HeaderMap,
     input: Body,
 ) -> Result<axum::response::Response> {
@@ -190,7 +191,7 @@ pub(in crate::v3) async fn start(
     if let Some(response) = batches::start(&app, &name, fields.clone(), client, checker).await {
         return response;
     }
-    if let Some(response) = extra::start(&app, &name, fields.clone(), operator).await {
+    if let Some(response) = extra::start(&app, &name, fields.clone(), operator, control).await {
         return response;
     }
     if name.eq_ignore_ascii_case(if app.is_tv() {

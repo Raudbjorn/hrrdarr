@@ -548,6 +548,12 @@ pub(super) async fn read(c: &Connection, app: &Application, id: Option<i32>) -> 
         {
             rescan::load_batch_states(c, app, &rescan_members, &mut members).await?;
         }
+        if let Some(diagnostic_member) = body
+            .as_object_mut()
+            .and_then(|map| map.remove(extra::DIAGNOSTIC_MEMBER_KEY))
+        {
+            extra::load_diagnostic_state(c, &diagnostic_member, &mut members).await?;
+        }
         out.push(Batch {
             id: wire_id(wire)?,
             body,

@@ -37,13 +37,22 @@ pub(super) async fn one(
     State(app): State<Application>,
     Path(raw): Path<String>,
     query: RawQuery,
+    headers: HeaderMap,
     bytes: axum::body::Bytes,
 ) -> Result {
     if !bytes.is_empty() {
         return Err(invalid());
     }
+    let id = positive(&raw)?;
     let mode = confirmed(&app, query).await?;
-    submit(app, vec![positive(&raw)?.into()], mode).await
+    if headers.contains_key(axum::http::header::IF_MATCH) {
+        let (current_headers, _) =
+            file(State(app.clone()), Some(Path(raw.clone())), RawQuery(None)).await?;
+        if let Some(expected_etag) = current_headers.get(axum::http::header::ETAG) {
+            catalog::check_if_match(&headers, expected_etag)?;
+        }
+    }
+    submit(app, vec![id.into()], mode).await
 }
 
 // A typed resource also rejects duplicate properties. A map could overwrite an ID list.

@@ -2,9 +2,15 @@
 //! for native changes, including any adoption and search-on-add intents.
 use super::*;
 use crate::collections::{self as native_collections, Patch};
+use axum::http::HeaderMap;
 
 use crate::metadata::LookupFacts;
 use crate::naming::{plan::TitleFolders, render::ItemNamingFacts};
+
+fn collection_revision(value: &Value) -> Result<String> {
+    let bytes = serde_json::to_vec(value).map_err(|_| unavailable())?;
+    Ok(crate::api::sha256_hex(&bytes))
+}
 
 async fn resource(c: &Connection, id: i64, folders: &TitleFolders) -> Result<Value> {
     let collection = native_collections::read(c, id, true)
@@ -128,7 +134,7 @@ pub(super) async fn read(
     State(app): State<Application>,
     path: Option<Path<String>>,
     raw: RawQuery,
-) -> Result {
+) -> Result<(HeaderMap, Json<Value>)> {
     let id = detail(path)?;
     let mut q = Selectors::new(raw)?;
     let tmdb = if id.is_none() {
@@ -153,7 +159,13 @@ pub(super) async fn read(
         output.push(resource(&tx, key, &folders).await?)?;
     }
     tx.commit().await?;
-    output.finish(id)
+    let Json(value) = output.finish(id)?;
+    let headers = if let Some(key) = id {
+        catalog::etag_header(&app, "collection", key, &collection_revision(&value)?)?
+    } else {
+        HeaderMap::new()
+    };
+    Ok((headers, Json(value)))
 }
 
 async fn patch(c: &Connection, mut fields: Fields, bulk: bool) -> Result<Patch> {
@@ -208,13 +220,25 @@ pub(super) async fn edit(
     State(app): State<Application>,
     path: Option<Path<String>>,
     raw: RawQuery,
+    headers: HeaderMap,
     input: Body,
-) -> Result<(StatusCode, Json<Value>)> {
+) -> Result<(StatusCode, HeaderMap, Json<Value>)> {
     Selectors::new(raw)?.finish()?;
     let id = detail(path)?;
     let mut fields = body(input)?;
     if fields.is_empty() {
         return Err(invalid());
+    }
+    let supplied_revision = match fields.remove("revision") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(rev)) if !rev.is_empty() => Some(rev),
+        Some(_) => return Err(invalid()),
+    };
+    if id.is_none() {
+        catalog::reject_if_match_on_create(&headers)?;
+        if supplied_revision.is_some() {
+            return Err(invalid());
+        }
     }
     let keys = if let Some(id) = id {
         vec![i64::from(id)]
@@ -235,9 +259,21 @@ pub(super) async fn edit(
             .map_err(Failure::native)?;
         if let Some(key) = id {
             let current = resource(&tx, key.into(), &folders).await?;
+            let current_rev = collection_revision(&current)?;
+            let expected_etag = catalog::entity_etag(&app, "collection", key, &current_rev)?;
+            catalog::check_if_match(&headers, &expected_etag)?;
+            if supplied_revision
+                .as_deref()
+                .is_some_and(|rev| rev != current_rev)
+            {
+                return Err(Failure::conflict(
+                    "The collection changed since it was read; reload it and try again",
+                ));
+            }
             fields.retain(|k, v| current.get(k) != Some(v));
             if fields.is_empty() {
-                return Ok(Json(current));
+                let out_headers = catalog::etag_header(&app, "collection", key, &current_rev)?;
+                return Ok((out_headers, Json(current)));
             }
         }
         let update = patch(&tx, fields, id.is_none()).await?;
@@ -256,18 +292,24 @@ pub(super) async fn edit(
                 }
             }
         }
-        out.finish(id)
+        let Json(value) = out.finish(id)?;
+        let out_headers = if let Some(key) = id {
+            catalog::etag_header(&app, "collection", key, &collection_revision(&value)?)?
+        } else {
+            HeaderMap::new()
+        };
+        Ok((out_headers, Json(value)))
     }
     .await;
     match outcome {
-        Ok(value) => {
+        Ok((out_headers, value)) => {
             tx.commit().await?;
             let status = if id.is_some() {
                 StatusCode::ACCEPTED
             } else {
                 StatusCode::OK
             };
-            Ok((status, value))
+            Ok((status, out_headers, value))
         }
         Err(e) => {
             tx.rollback().await?;

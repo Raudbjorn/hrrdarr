@@ -5,6 +5,7 @@ use crate::{
 };
 use axum::{
     extract::{Path, RawQuery, State},
+    http::HeaderMap,
     routing::MethodRouter,
 };
 use libsql::{Connection, Value as Sql};
@@ -491,11 +492,83 @@ fn build_images(
     Value::Array(entries)
 }
 
+pub(super) fn title_kind(app: &Application) -> &'static str {
+    if app.is_tv() { "series" } else { "movie" }
+}
+pub(super) fn file_kind(app: &Application) -> &'static str {
+    if app.is_tv() {
+        "episodefile"
+    } else {
+        "moviefile"
+    }
+}
+pub(super) fn file_revision(value: &Value) -> Result<String> {
+    let mut normalized = value.clone();
+    if let Some(map) = normalized.as_object_mut() {
+        map.remove("customFormats");
+        map.remove("customFormatScore");
+    }
+    let bytes = serde_json::to_vec(&normalized).map_err(|_| unavailable())?;
+    Ok(crate::api::sha256_hex(&bytes))
+}
+pub(super) fn title_revision(app: &Application, value: &Value) -> Result<String> {
+    let mut snap = serde_json::Map::new();
+    for key in [
+        "id",
+        "title",
+        "year",
+        "path",
+        "monitored",
+        "tags",
+        "qualityProfileId",
+    ] {
+        if let Some(v) = value.get(key) {
+            snap.insert(key.into(), v.clone());
+        }
+    }
+    if app.is_tv() {
+        for key in [
+            "tvdbId",
+            "seriesType",
+            "seasonFolder",
+            "useSceneNumbering",
+            "monitorNewItems",
+        ] {
+            if let Some(v) = value.get(key) {
+                snap.insert(key.into(), v.clone());
+            }
+        }
+        if let Some(seasons) = value.get("seasons").and_then(Value::as_array) {
+            let projected: Vec<Value> = seasons
+                .iter()
+                .map(|s| json!([s.get("seasonNumber"), s.get("monitored")]))
+                .collect();
+            snap.insert("seasons".into(), Value::Array(projected));
+        }
+    } else {
+        for key in ["tmdbId", "minimumAvailability"] {
+            if let Some(v) = value.get(key) {
+                snap.insert(key.into(), v.clone());
+            }
+        }
+    }
+    let bytes = serde_json::to_vec(&Value::Object(snap)).map_err(|_| unavailable())?;
+    Ok(crate::api::sha256_hex(&bytes))
+}
+pub(super) fn title_edit_lock(domain: MediaDomain, id: i32) -> &'static tokio::sync::Mutex<()> {
+    use std::sync::OnceLock;
+    static LOCKS: OnceLock<Vec<tokio::sync::Mutex<()>>> = OnceLock::new();
+    let locks = LOCKS.get_or_init(|| (0..64).map(|_| tokio::sync::Mutex::new(())).collect());
+    let domain_bit = usize::from(matches!(domain, MediaDomain::Movies));
+    let idx = ((id as usize).wrapping_mul(2) ^ domain_bit) % locks.len();
+    &locks[idx]
+}
+
 async fn library(
     State(app): State<Application>,
     path: Option<Path<String>>,
     raw: RawQuery,
-) -> Result {
+) -> Result<(HeaderMap, Json<Value>)> {
     let id = detail(path)?;
     let mut q = Selectors::new(raw)?;
     let mut options = MembershipOptions::default();
@@ -518,7 +591,13 @@ async fn library(
         }
     };
     q.finish()?;
-    membership_output_with(&app, filter, id, options).await
+    let Json(value) = membership_output_with(&app, filter, id, options).await?;
+    let headers = if let Some(key) = id {
+        catalog::etag_header(&app, title_kind(&app), key, &title_revision(&app, &value)?)?
+    } else {
+        HeaderMap::new()
+    };
+    Ok((headers, Json(value)))
 }
 pub(super) async fn membership_output(
     app: &Application,
@@ -888,7 +967,11 @@ fn episode_output(
     Ok(())
 }
 
-async fn file(State(app): State<Application>, path: Option<Path<String>>, raw: RawQuery) -> Result {
+async fn file(
+    State(app): State<Application>,
+    path: Option<Path<String>>,
+    raw: RawQuery,
+) -> Result<(HeaderMap, Json<Value>)> {
     let id = detail(path)?;
     let mut q = Selectors::new(raw)?;
     let selected = if let Some(id) = id {
@@ -909,7 +992,13 @@ async fn file(State(app): State<Application>, path: Option<Path<String>>, raw: R
     let tx = c.transaction().await?;
     let items = file_records(&tx, &app, selected, true).await?;
     tx.commit().await?;
-    Output { items, bytes: 0 }.finish(id)
+    let Json(value) = Output { items, bytes: 0 }.finish(id)?;
+    let headers = if let Some(key) = id {
+        catalog::etag_header(&app, file_kind(&app), key, &file_revision(&value)?)?
+    } else {
+        HeaderMap::new()
+    };
+    Ok((headers, Json(value)))
 }
 
 fn language(domain: MediaDomain, id: i32) -> Result<Value> {
@@ -1562,9 +1651,11 @@ async fn add(
     client: lookup::Client,
     searches: Option<axum::Extension<crate::providers::RefreshClient>>,
     raw: RawQuery,
+    headers: HeaderMap,
     input: Body,
-) -> Result<(StatusCode, Json<Value>)> {
+) -> Result<(StatusCode, HeaderMap, Json<Value>)> {
     Selectors::new(raw)?.finish()?;
+    catalog::reject_if_match_on_create(&headers)?;
     let mut addition = create_input(&app, body(input)?, client.is_some())?;
     check_addition(&app, &mut addition).await?;
     let Addition {
@@ -1605,9 +1696,15 @@ async fn add(
     if let Some(axum::Extension(client)) = searches {
         lookup::search_added(&app, &client, item.id).await;
     }
-    let row =
-        membership_output(&app, select("r.id", vec![item.id]), Some(wire_id(item.id)?)).await?;
-    Ok((StatusCode::CREATED, row))
+    let wire = wire_id(item.id)?;
+    let row = membership_output(&app, select("r.id", vec![item.id]), Some(wire)).await?;
+    let out_headers = catalog::etag_header(
+        &app,
+        title_kind(&app),
+        wire,
+        &title_revision(&app, &row.0)?,
+    )?;
+    Ok((StatusCode::CREATED, out_headers, row))
 }
 
 async fn change_folder(
@@ -1645,8 +1742,9 @@ async fn edit(
     State(app): State<Application>,
     path: Option<Path<String>>,
     raw: RawQuery,
+    headers: HeaderMap,
     input: Body,
-) -> Result<(StatusCode, Json<Value>)> {
+) -> Result<(StatusCode, HeaderMap, Json<Value>)> {
     let id = detail(path)?;
     let mut q = Selectors::new(raw)?;
     let move_files = q.boolean("moveFiles")?;
@@ -1655,14 +1753,31 @@ async fn edit(
     if fields.is_empty() {
         return Err(invalid());
     }
+    let supplied_revision = match fields.remove("revision") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(rev)) if !rev.is_empty() => Some(rev),
+        Some(_) => return Err(invalid()),
+    };
     // Request managers update a title without naming it in the path.
     let id = match id {
         Some(id) => id,
         None => wire_id(id_field(fields.get("id").cloned().unwrap_or_default())?)?,
     };
+    let _guard = title_edit_lock(app.domain, id).lock().await;
     let current = membership_output(&app, select("r.id", vec![id.into()]), Some(id))
         .await?
         .0;
+    let current_rev = title_revision(&app, &current)?;
+    let expected_etag = catalog::entity_etag(&app, title_kind(&app), id, &current_rev)?;
+    catalog::check_if_match(&headers, &expected_etag)?;
+    if supplied_revision
+        .as_deref()
+        .is_some_and(|rev| rev != current_rev)
+    {
+        return Err(Failure::conflict(
+            "The title changed since it was read; reload it and try again",
+        ));
+    }
     // Permit a client to PUT a retrieved resource, without treating changes to
     // identities, titles or unknown fields as successful.
     // An unset season-folder choice reads as false. A whole resource written back leaves it unset;
@@ -1691,10 +1806,14 @@ async fn edit(
             .await
             .map_err(Failure::native)?;
     }
-    Ok((
-        StatusCode::ACCEPTED,
-        membership_output(&app, select("r.id", vec![id.into()]), Some(id)).await?,
-    ))
+    let updated = membership_output(&app, select("r.id", vec![id.into()]), Some(id)).await?;
+    let out_headers = catalog::etag_header(
+        &app,
+        title_kind(&app),
+        id,
+        &title_revision(&app, &updated.0)?,
+    )?;
+    Ok((StatusCode::ACCEPTED, out_headers, updated))
 }
 async fn edit_many(
     State(app): State<Application>,
