@@ -766,6 +766,63 @@ async fn rss_stops_after_too_many_failed_downloads_of_a_title() {
     }
 }
 
+#[tokio::test]
+async fn failed_releases_keep_their_grab_metadata() {
+    let case = CapacityCase::new().await;
+    for (domain, title, hash) in [
+        ("tv", "Harbor.S01E01.French.1080p.WEB-DL", TV),
+        ("movies", "Harbor.2020.French.1080p.WEB-DL", MOVIE),
+    ] {
+        *case.remote.feed_override.lock().unwrap() = Some((title.into(), hash.into()));
+        let done = case.run(domain).await;
+        assert_eq!(done["observed"], 1, "{done}");
+    }
+    case.c
+        .execute(
+            "INSERT INTO download_failures(candidate_id,failed_at,manual,blocklisted,replacement)
+             SELECT id,unixepoch(),0,1,'disabled' FROM rss_candidates WHERE status='observed'",
+            (),
+        )
+        .await
+        .unwrap();
+    drop(case.driver);
+    case.server.stop().await;
+    drop(case.c);
+    let db = Arc::new(
+        Database::open_local(case.scratch.0.join("db"))
+            .await
+            .unwrap(),
+    );
+    let (base, _server) = serve(hrrdarr::blocklist::router(db.clone())).await;
+    let (status, page) = request(&base, "GET", "/api/v1/blocklist?sort=quality", Value::Null).await;
+    assert_eq!(status, 200, "{page}");
+    assert_eq!(page["total"], 2);
+    for entry in page["items"].as_array().unwrap() {
+        assert_eq!(entry["quality"]["quality_id"], 3, "{entry}");
+        assert_eq!(entry["languages"], json!([2]));
+        assert_eq!(entry["size_bytes"], 1073741824);
+        assert_eq!(entry["published_at"], "2024-01-01T12:00:00Z");
+    }
+    use hrrdarr::api::MediaDomain;
+    for domain in [MediaDomain::Tv, MediaDomain::Movies] {
+        let (base, _server) = serve(hrrdarr::v3::router(db.clone(), domain)).await;
+        let (status, page) = request(
+            &base,
+            "GET",
+            "/api/v3/blocklist?sortKey=languages",
+            Value::Null,
+        )
+        .await;
+        assert_eq!(status, 200, "{page}");
+        assert_eq!(page["sortKey"], "languages");
+        let row = &page["records"][0];
+        assert_eq!(row["quality"]["quality"]["id"], 3, "{page}");
+        assert_eq!(row["languages"][0]["id"], 2);
+        assert_eq!(row["size"], 1073741824);
+        assert_eq!(row["publishDate"], "2024-01-01T12:00:00Z");
+    }
+}
+
 /// #450: a failed pack is searched for by episode, without those nobody monitors.
 #[tokio::test]
 async fn a_failed_pack_gets_a_replacement_search_for_each_monitored_episode() {

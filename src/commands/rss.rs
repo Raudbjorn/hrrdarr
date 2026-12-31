@@ -2063,7 +2063,10 @@ async fn process_candidate(
         if !matches!(p.source.selection_kind,SelectionKind::LegacyFixed) {
             tx.execute("UPDATE rss_client_attempts SET state='dispatching',error_code=NULL,updated_at=? WHERE candidate_id=? AND ordinal=(SELECT active_attempt FROM rss_candidates WHERE id=?) AND state='prepared'",params![timestamp,p.id.to_string(),p.id.to_string()]).await?;
         }
-        tx.execute("UPDATE rss_candidates SET status='submitting',decision_reasons_json='[]',private_payload=CASE WHEN selection_kind='legacy_fixed' THEN NULL ELSE private_payload END,comparison_facts_json=?,updated_at=? WHERE id=?",params![evidence,now()?,p.id.to_string()]).await?;Ok(true)
+        let published=crate::search::timestamp(&release.metadata.published_at)
+            .and_then(|seconds| chrono::DateTime::from_timestamp(seconds,0))
+            .and_then(|date| crate::history::canonical_timestamp(&date));
+        tx.execute("UPDATE rss_candidates SET status='submitting',decision_reasons_json='[]',private_payload=CASE WHEN selection_kind='legacy_fixed' THEN NULL ELSE private_payload END,comparison_facts_json=?,release_quality_id=?,release_published_at=?,updated_at=? WHERE id=?",params![evidence,latest.quality_id,published,now()?,p.id.to_string()]).await?;Ok(true)
     }.await;
     if !finish(tx, outcome).await? {
         return Ok(());

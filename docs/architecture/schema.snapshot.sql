@@ -2232,7 +2232,7 @@ CREATE TABLE rss_candidates (
     CHECK(queue_grab_requested IN (0,1)), adopt_requested INTEGER NOT NULL DEFAULT 0 CHECK(adopt_requested IN (0,1)), override_json TEXT
  CHECK(override_json IS NULL OR (length(CAST(override_json AS BLOB))<=16384 AND json_valid(override_json) AND json_type(override_json)='object')), size_bytes INTEGER
  CHECK(size_bytes IS NULL OR (typeof(size_bytes)='integer' AND size_bytes>=0)), queue_upgrades_json TEXT NOT NULL DEFAULT '[]'
- CHECK(json_valid(queue_upgrades_json) AND json_type(queue_upgrades_json)='array'),
+ CHECK(json_valid(queue_upgrades_json) AND json_type(queue_upgrades_json)='array'), release_quality_id INTEGER, release_published_at TEXT,
  UNIQUE(id,series_id),
  CHECK((media_type='tv' AND movie_id IS NULL) OR (media_type='movies' AND series_id IS NULL)),
  CHECK(status NOT IN ('pending','prepared') OR private_payload IS NOT NULL),
