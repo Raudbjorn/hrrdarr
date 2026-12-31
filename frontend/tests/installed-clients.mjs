@@ -222,7 +222,7 @@ export async function checkInstalledFiles(origin, keys, inspect, item, imported)
   assert.equal(record[tv ? 'series_id' : 'movie_id'], item.id);
   assert.equal(file[owner], item.id);
   assert.equal(file.id, record.id);
-  assert.equal(file.path, join(item.destination, item.name));
+  assert.equal(file.path, join(item.fileFolder, item.name));
   assert.equal(record.path, file.path);
   assert.equal(file.size, item.bytes.length);
   assert.equal(record.size, file.size);

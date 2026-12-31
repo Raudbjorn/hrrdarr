@@ -360,6 +360,8 @@ async function add(item) {
     .selectOption(String(profile.id));
   await label(page, 'Monitor new title').check();
   item.destination = join(item.root, 'title');
+  // Reasoning: since #769 (#648) episodes import into the season folder by default; movies do not.
+  item.fileFolder = tv ? join(item.destination, 'Season 1') : item.destination;
   const path = label(page, 'Existing library directory');
   const save = button(page, 'Add to library');
   const lookup = '/api/v1/' + (tv ? 'tv/series' : 'movies') + '/lookup';
@@ -599,7 +601,7 @@ async function readback(item) {
     .getByRole('listitem')
     .filter({ hasText: 'File imported' })
     .filter({ hasText: 'Recorded by hrrdarr' })
-    .getByText(join(item.destination, item.name), { exact: true })
+    .getByText(join(item.fileFolder, item.name), { exact: true })
     .waitFor();
   await page.goBack();
   await receipt
@@ -612,7 +614,7 @@ async function readback(item) {
     .filter({ hasText: '1048576 stored bytes' })
     .waitFor();
   assert.equal(new URL(page.url()).hash, '#/' + (tv ? 'tv/series' : 'movies') + '/' + item.id);
-  assert.ok((await readFile(join(item.destination, item.name))).equals(item.bytes));
+  assert.ok((await readFile(join(item.fileFolder, item.name))).equals(item.bytes));
   assert.ok((await readFile(item.source)).equals(item.bytes));
   assert.equal(item.submissions, 1);
 }
