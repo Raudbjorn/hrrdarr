@@ -224,6 +224,14 @@ async fn discovery_ids_and_cleanup_consent_survive_reopening_both_mounts() -> Re
                 unsafe_edit["cleanupMode"] = json!("unmonitor");
                 write(http.post(&list), unsafe_edit, 400).await;
                 let saved = write(http.post(&list), draft, 201).await;
+                if tv {
+                    assert_eq!(saved["monitorNewItems"], "all");
+                    let mut change = saved.clone();
+                    change["monitorNewItems"] = json!("none");
+                    let detail = format!("{list}/{}", saved["id"]);
+                    let updated = write(http.put(detail), change, 202).await;
+                    assert_eq!(updated["monitorNewItems"], "none");
+                }
                 let block = if tv {
                     json!({"tvdbId":98,"title":"Show"})
                 } else {
@@ -274,6 +282,11 @@ async fn discovery_ids_and_cleanup_consent_survive_reopening_both_mounts() -> Re
                 }
                 if family == "importlist" {
                     // Compare the same two applications before and after reopening the database.
+                    if tv {
+                        assert_eq!(row["monitorNewItems"], "none");
+                    } else {
+                        assert!(row.get("monitorNewItems").is_none());
+                    }
                     let tag = row["tags"][0].as_i64().unwrap();
                     let owners = response(http, &format!("{api}/tag/detail/{tag}"), 200).await;
                     assert_eq!(owners["importListIds"], json!([row["id"]]));
