@@ -182,14 +182,11 @@ pub(crate) async fn evaluate_owned(
     .await
 }
 /// Why a file is not the video of its download, judged by its name alone.
-fn video_refusal(basename: &str) -> Option<&'static str> {
+fn video_refusal(basename: &str, tv: bool) -> Option<&'static str> {
     let Some((stem, extension)) = basename.rsplit_once('.') else {
         return Some("unsupported_file_type");
     };
-    if !matches!(
-        extension.to_ascii_lowercase().as_str(),
-        "mkv" | "mp4" | "avi" | "m4v" | "ts" | "m2ts" | "strm"
-    ) {
+    if !scan_extension_supported(extension, tv) {
         return Some("unsupported_file_type");
     }
     stem.split(|c: char| !c.is_alphanumeric())
@@ -205,7 +202,7 @@ pub(crate) fn described_by_release<'a>(
 ) -> Option<usize> {
     let videos = files
         .filter(|(_, name, _)| {
-            video_refusal(name.rsplit(['/', '\\']).next().unwrap_or("")).is_none()
+            video_refusal(name.rsplit(['/', '\\']).next().unwrap_or(""), tv).is_none()
         })
         .collect::<Vec<_>>();
     if tv && videos.len() > 1 {
@@ -232,11 +229,11 @@ async fn evaluate_bound(
         return Ok(rejected("invalid_filename"));
     }
     let basename = filename.rsplit(['/', '\\']).next().unwrap_or("");
-    if let Some(reason) = video_refusal(basename) {
+    let tv = matches!(target, MediaTarget::Episode(_));
+    if let Some(reason) = video_refusal(basename, tv) {
         return Ok(rejected(reason));
     }
     let stem = basename.rsplit_once('.').map_or(basename, |(stem, _)| stem);
-    let tv = matches!(target, MediaTarget::Episode(_));
     let release = receipt.as_ref().filter(|_| described).and_then(|receipt| {
         Some((
             receipt.title.clone(),
@@ -2186,14 +2183,11 @@ fn scan_runtime(members: &[ScanMember], series_runtime: Option<i64>) -> super::R
     Ok(Some(if total == 0 { 45 } else { total }))
 }
 pub(crate) fn scan_extension_supported(extension: &str, tv: bool) -> bool {
-    match extension.to_ascii_lowercase().as_str() {
-        "webm" | "m4v" | "3gp" | "nsv" | "ty" | "strm" | "rm" | "rmvb" | "m3u" | "ifo" | "mov"
-        | "qt" | "divx" | "xvid" | "bivx" | "nrg" | "pva" | "wmv" | "asf" | "asx" | "ogm"
-        | "ogv" | "m2v" | "avi" | "bin" | "dat" | "dvr-ms" | "mpg" | "mpeg" | "mp4" | "avc"
-        | "vp3" | "svq3" | "nuv" | "viv" | "dv" | "fli" | "flv" | "wpl" | "img" | "iso" | "vob"
-        | "mkv" | "ts" | "wtv" | "m2ts" => true,
-        "mk3d" => !tv,
-        _ => false,
+    use crate::media_files::VideoFormat;
+    match crate::media_files::video_extension(extension) {
+        Some(VideoFormat::Common) => true,
+        Some(VideoFormat::MovieOnly) => !tv,
+        None => false,
     }
 }
 fn scan_path_excluded(file: ScanFileInput<'_>, tv: bool) -> bool {
@@ -3180,6 +3174,17 @@ mod scan_tests {
             ScanFileDecision::Rejected { .. }
         ));
     }
+    #[test]
+    fn release_selection_counts_new_formats_but_excludes_samples_and_movie_only_files() {
+        let files = [
+            (0, "episode.WMV", 5),
+            (1, "clip.sample.mov", 20),
+            (2, "film.mk3d", 10),
+        ];
+        assert_eq!(described_by_release(files.into_iter(), true), Some(0));
+        assert_eq!(described_by_release(files.into_iter(), false), Some(2));
+    }
+
     #[tokio::test]
     async fn scan_format_breadth_and_sample_titles_retain_measured_policy() {
         let (_s, _db, c) = fixture().await;
