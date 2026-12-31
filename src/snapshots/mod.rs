@@ -9,6 +9,7 @@ mod credits;
 mod custom_formats;
 mod delay_profiles;
 mod history;
+mod import_lists;
 mod import_policy;
 mod naming;
 mod profiles;
@@ -310,6 +311,7 @@ async fn import_inner(
     let delay_plan = delay_profiles::read(&source, app, &mut plan.unsupported)?;
     let tag_plan = tags::read(&source, app, &mut plan.unsupported)?;
     let autotag_plan = autotagging::read(&source, app, &mut plan.unsupported)?;
+    let lists = import_lists::read(&source, app, &mut plan.unsupported)?;
     let profile_plan = profiles::read(&source, app, &mut plan.unsupported).await?;
     let blocklist_plan = blocklist::read(&source, app, &mut plan.unsupported)?;
     let history_plan = history::read(&source, app, &mut plan.unsupported)?;
@@ -331,13 +333,13 @@ async fn import_inner(
         missing_file_records: plan.missing,
         unsupported: plan.unsupported,
         provider_conflicts: Vec::new(),
-        policy: "Core library, supported Radarr collections/exclusions and tags/assignments, supported custom formats, whole profiles and assignments, supported revision/delay/release-profile/CDH/import-policy settings, and supported source History and managed Blocklist facts only. Unsupported records/fields including credentials are retained privately and remain inactive. No source clients, jobs or sessions are resumed. Supported CDH settings may reconcile existing enabled native scopes. Media existence, permissions, mounts and path mappings are unverified; no media was accessed. Upload must be an exported consistent backup, not a live database copy.",
+        policy: "Core library, supported Radarr collections/exclusions and tags/assignments, supported custom formats, whole profiles and assignments, disabled credential-free import lists and cached items, supported revision/delay/release-profile/CDH/import-policy settings, and supported source History and managed Blocklist facts only. Unsupported records/fields including credentials are retained privately and remain inactive. No source clients, jobs or sessions are resumed. Supported CDH settings may reconcile existing enabled native scopes. Media existence, permissions, mounts and path mappings are unverified; no media was accessed. Upload must be an exported consistent backup, not a live database copy.",
     };
     if let Some(options) = provider_options {
         report.policy = if options.allow_unmapped {
-            "Supported Radarr collections/exclusions, tags/assignments, custom formats and whole profiles/assignments, supported revision/delay/release-profile/CDH/import-policy settings, source History/Blocklist facts and provider configurations are reconstructed. A source provider binds to the one existing configuration that exactly matches it, unchanged whatever its enabled or test state; otherwise it is created disabled and untested. Unresolved source providers stay unmapped, are listed in provider_conflicts and do not block the rest of the import; indexers bound to them are not reconstructed. Credentials require the configured encryption key. Unsupported fields and all raw source rows remain private archives. No source clients, jobs or sessions are resumed. Supported CDH settings may reconcile existing enabled native scopes. No network or media access occurs."
+            "Supported Radarr collections/exclusions, tags/assignments, custom formats and whole profiles/assignments, disabled credential-free import lists and cached items, supported revision/delay/release-profile/CDH/import-policy settings, source History/Blocklist facts and provider configurations are reconstructed. A source provider binds to the one existing configuration that exactly matches it, unchanged whatever its enabled or test state; otherwise it is created disabled and untested. Unresolved source providers stay unmapped, are listed in provider_conflicts and do not block the rest of the import; indexers bound to them are not reconstructed. Credentials require the configured encryption key. Unsupported fields and all raw source rows remain private archives. No source clients, jobs or sessions are resumed. Supported CDH settings may reconcile existing enabled native scopes. No network or media access occurs."
         } else {
-            "Supported Radarr collections/exclusions, tags/assignments, custom formats and whole profiles/assignments, supported revision/delay/release-profile/CDH/import-policy settings, source History/Blocklist facts and provider configurations are reconstructed. A source provider binds to the one existing configuration that exactly matches it, unchanged whatever its enabled or test state; otherwise it is created disabled and untested. Any unresolved source provider is a blocking conflict listed in provider_conflicts. Credentials require the configured encryption key. Unsupported fields and all raw source rows remain private archives. No source clients, jobs or sessions are resumed. Supported CDH settings may reconcile existing enabled native scopes. No network or media access occurs."
+            "Supported Radarr collections/exclusions, tags/assignments, custom formats and whole profiles/assignments, disabled credential-free import lists and cached items, supported revision/delay/release-profile/CDH/import-policy settings, source History/Blocklist facts and provider configurations are reconstructed. A source provider binds to the one existing configuration that exactly matches it, unchanged whatever its enabled or test state; otherwise it is created disabled and untested. Any unresolved source provider is a blocking conflict listed in provider_conflicts. Credentials require the configured encryption key. Unsupported fields and all raw source rows remain private archives. No source clients, jobs or sessions are resumed. Supported CDH settings may reconcile existing enabled native scopes. No network or media access occurs."
         };
     }
     let conn = db.connect().await?;
@@ -358,6 +360,7 @@ async fn import_inner(
         .await?;
         profiles::finish(&tx, prepared, &mut report).await?;
         tags::write(&tx, &tag_plan, &mut report).await?;
+        import_lists::write(&tx, lists, &mut report).await?;
         autotagging::write(&tx, &autotag_plan, &mut report).await?;
         credits::write(&tx, &credits_plan, &mut report).await?;
         let collections_changed = collections::write(&tx, &collection_plan, &mut report).await?;
