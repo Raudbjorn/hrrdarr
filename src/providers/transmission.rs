@@ -1001,7 +1001,7 @@ fn validate_identity(
     identity: &SubmissionIdentity,
     settings: &ProviderSettings,
 ) -> Result<(MediaDomain, String)> {
-    let domain = target_domain(identity.target())?;
+    let domain = identity.validate_target_shape()?;
     scope(settings, domain)?;
     let [hash] = identity.hashes() else {
         return Err(QbitError::InvalidRequest);
@@ -1011,7 +1011,7 @@ fn validate_identity(
             && s.bytes()
                 .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
     };
-    if identity.version() != 1 || !hex(hash, 40) || !hex(identity.payload_sha256(), 64) {
+    if !hex(hash, 40) || !hex(identity.payload_sha256(), 64) {
         return Err(QbitError::InvalidRequest);
     }
     if !identity.fits(&settings_fingerprint(settings)?) {

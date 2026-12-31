@@ -5473,3 +5473,307 @@ async fn readiness_schema_0255_constraints_and_expanded_families() -> Result<(),
     );
     Ok(())
 }
+
+/// Migration 0284 preserves multi-episode operation history across series deletion, adds the
+/// durable `library_removals` journal, admits v2 multi-episode submission identities while
+/// keeping v1 intact, and persists search fan-out cursor columns and staging tables.
+#[tokio::test]
+async fn durability_closure_0284_preserves_operation_episodes_and_enforces_contracts()
+-> Result<(), Error> {
+    let sandbox = Sandbox::new();
+    let db = Database::open_local(sandbox.db()).await?;
+    let c = db.connect().await?;
+    assert_eq!(
+        scalar(&c, "SELECT max(version) FROM schema_migrations").await,
+        hrrdarr::db::latest_schema_version() as i64
+    );
+
+    // 1. operation_episodes: live-target & same-series enforced on insert, preserved after series delete.
+    c.execute_batch(
+        "INSERT INTO series(id,tvdb_id,title,path) VALUES(1,101,'Harbor','/tv/Harbor'),(2,102,'Other','/tv/Other');
+         INSERT INTO seasons(series_id,number) VALUES(1,1),(2,1);
+         INSERT INTO episode_files(id,series_id,path) VALUES(10,1,'/tv/Harbor/S01E01E02.mkv');
+         INSERT INTO episodes(id,series_id,season,number,title,episode_file_id) VALUES(1,1,1,1,'One',10),(2,1,1,2,'Two',10),(3,2,1,1,'Other',NULL);
+         INSERT INTO operations VALUES('op-pack','episode',1,NULL,'/dl/pack.mkv','copy','/tv/Harbor/S01E01E02.mkv','completed','');
+         INSERT INTO operation_episodes(operation_id,episode_id) VALUES('op-pack',1),('op-pack',2);",
+    )
+    .await?;
+    for bad in [
+        "INSERT INTO operation_episodes(operation_id,episode_id) VALUES('op-pack',3)",
+        "INSERT INTO operation_episodes(operation_id,episode_id) VALUES('op-pack',999)",
+    ] {
+        assert!(c.execute(bad, ()).await.is_err(), "accepted {bad}");
+    }
+    // Remove series 1 (matching removal order): operation_episodes rows MUST survive!
+    c.execute_batch(
+        "DELETE FROM episodes WHERE series_id=1;
+         DELETE FROM seasons WHERE series_id=1;
+         DELETE FROM episode_files WHERE series_id=1;
+         DELETE FROM series WHERE id=1;",
+    )
+    .await?;
+    assert_eq!(
+        scalar(
+            &c,
+            "SELECT count(*) FROM operation_episodes WHERE operation_id='op-pack'"
+        )
+        .await,
+        2,
+        "deleting a series must NOT cascade-delete operation_episodes"
+    );
+    assert!(
+        c.query("PRAGMA foreign_key_check", ())
+            .await?
+            .next()
+            .await?
+            .is_none(),
+        "PRAGMA foreign_key_check must stay clean after deleting series with retained operation_episodes"
+    );
+
+    // 2. library_removals: immutable intent, strict state transitions, active-owner uniqueness, retained rows.
+    let removal_id = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    let batch_id = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+    c.execute(
+        "INSERT INTO library_removals(id,batch_id,media_type,owner_id,external_id,owner_incarnation,owner_title,owner_year,owner_path,owner_dir_identity_json,recycle_bin_revision,recycle_bin_path,requested_mode,file_deletion_mode,add_import_exclusion,snapshot_json,state,created_at,updated_at)
+         VALUES(?1,?2,'tv',2,102,1,'Other',2024,'/tv/Other',NULL,1,NULL,'delete_files','permanent',0,'{\"file_ids\":[],\"tag_ids\":[]}','admitted',10,10)",
+        params![removal_id, batch_id],
+    )
+    .await?;
+    // Second active removal for the same owner is rejected.
+    assert!(
+        c.execute(
+            "INSERT INTO library_removals(id,batch_id,media_type,owner_id,external_id,owner_incarnation,owner_title,owner_year,owner_path,owner_dir_identity_json,recycle_bin_revision,recycle_bin_path,requested_mode,file_deletion_mode,add_import_exclusion,snapshot_json,state,created_at,updated_at)
+             VALUES('cccccccc-cccc-4ccc-8ccc-cccccccccccc',?1,'tv',2,102,1,'Other',2024,'/tv/Other',NULL,1,NULL,'keep_files',NULL,0,'{\"file_ids\":[],\"tag_ids\":[]}','admitted',10,10)",
+            params![batch_id],
+        )
+        .await
+        .is_err()
+    );
+    // Intent is immutable and deletion is refused.
+    for bad in [
+        format!("UPDATE library_removals SET owner_path='/tv/Tampered' WHERE id='{removal_id}'"),
+        format!(
+            "UPDATE library_removals SET state='deleting_files',completed_at=11,updated_at=11 WHERE id='{removal_id}'"
+        ),
+        format!("DELETE FROM library_removals WHERE id='{removal_id}'"),
+    ] {
+        assert!(c.execute(&bad, ()).await.is_err(), "accepted {bad}");
+    }
+    // Valid lifecycle: admitted -> deleting_files -> committing -> completed (cannot revert to cancelled after deleting_files).
+    c.execute(
+        "UPDATE library_removals SET state='deleting_files',updated_at=11 WHERE id=?",
+        params![removal_id],
+    )
+    .await?;
+    assert!(
+        c.execute(
+            "UPDATE library_removals SET state='cancelled',completed_at=12,updated_at=12 WHERE id=?",
+            params![removal_id],
+        )
+        .await
+        .is_err(),
+        "cannot cancel once file deletion began"
+    );
+    c.execute(
+        "UPDATE library_removals SET state='committing',updated_at=12 WHERE id=?",
+        params![removal_id],
+    )
+    .await?;
+    c.execute(
+        "UPDATE library_removals SET state='completed',updated_at=13,completed_at=13 WHERE id=?",
+        params![removal_id],
+    )
+    .await?;
+    assert!(
+        c.execute(
+            "UPDATE library_removals SET state='failed',error_code='late',updated_at=14 WHERE id=?",
+            params![removal_id],
+        )
+        .await
+        .is_err(),
+        "terminal library_removals row must be immutable"
+    );
+
+    // 3. rss_candidates triggers: accept v2 multi-episode & v1 single/movie, reject invalid v2.
+    let fp = "a".repeat(64);
+    let hash = "1".repeat(40);
+    let idx = "11111111-1111-4111-8111-111111111111";
+    let cli = "22222222-2222-4222-8222-222222222222";
+    let rss_cmd = "33333333-3333-4333-8333-333333333333";
+    c.execute_batch(&format!(
+        "INSERT INTO series(id,tvdb_id,title,path) VALUES(5,505,'PackShow','/tv/PackShow');
+         INSERT INTO seasons(series_id,number) VALUES(5,1);
+         INSERT INTO episodes(id,series_id,season,number,title) VALUES(51,5,1,1,'E1'),(52,5,1,2,'E2');
+         INSERT INTO providers(id,implementation,name,enabled,priority,revision,settings_version,endpoint) VALUES
+           ('{idx}','torznab','Idx',1,1,1,1,'http://127.0.0.1:1'),
+           ('{cli}','qbittorrent','Qbit',1,1,1,1,'http://127.0.0.1:2');
+         INSERT INTO rss_commands(id,name,media_type,indexer_id,indexer_revision,client_id,client_revision,next_attempt_at,created_at)
+           VALUES('{rss_cmd}','rss_sync','tv','{idx}',1,'{cli}',1,1,1);
+         INSERT INTO rss_candidates(id,command_id,media_type,indexer_id,indexer_revision,client_id,client_revision,fingerprint,title,private_payload,series_id,status,decision_reasons_json,created_at,updated_at)
+           VALUES('dddddddd-dddd-4ddd-8ddd-dddddddddddd','{rss_cmd}','tv','{idx}',1,'{cli}',1,'{fp}','PackShow.S01E01E02',zeroblob(32),5,'pending','[]',1,1);
+         INSERT INTO rss_candidate_episodes(candidate_id,series_id,episode_id) VALUES
+           ('dddddddd-dddd-4ddd-8ddd-dddddddddddd',5,51),
+           ('dddddddd-dddd-4ddd-8ddd-dddddddddddd',5,52);"
+    ))
+    .await?;
+    for bad_identity in [
+        // Unsorted episode_ids
+        format!(
+            r#"{{"version":2,"target":{{"media_type":"episode","id":52}},"series_id":5,"episode_ids":[52,51],"hashes":["{hash}"],"settings_fingerprint":"{fp}","payload_sha256":"{fp}"}}"#
+        ),
+        // Duplicate episode_ids
+        format!(
+            r#"{{"version":2,"target":{{"media_type":"episode","id":51}},"series_id":5,"episode_ids":[51,51],"hashes":["{hash}"],"settings_fingerprint":"{fp}","payload_sha256":"{fp}"}}"#
+        ),
+        // < 2 episode_ids
+        format!(
+            r#"{{"version":2,"target":{{"media_type":"episode","id":51}},"series_id":5,"episode_ids":[51],"hashes":["{hash}"],"settings_fingerprint":"{fp}","payload_sha256":"{fp}"}}"#
+        ),
+        // Wrong series_id
+        format!(
+            r#"{{"version":2,"target":{{"media_type":"episode","id":51}},"series_id":2,"episode_ids":[51,52],"hashes":["{hash}"],"settings_fingerprint":"{fp}","payload_sha256":"{fp}"}}"#
+        ),
+        // Anchor does not match episode_ids[0]
+        format!(
+            r#"{{"version":2,"target":{{"media_type":"episode","id":52}},"series_id":5,"episode_ids":[51,52],"hashes":["{hash}"],"settings_fingerprint":"{fp}","payload_sha256":"{fp}"}}"#
+        ),
+        // v1 with unexpected series_id key
+        format!(
+            r#"{{"version":1,"target":{{"media_type":"episode","id":51}},"series_id":5,"hashes":["{hash}"],"settings_fingerprint":"{fp}","payload_sha256":"{fp}"}}"#
+        ),
+    ] {
+        assert!(
+            c.execute(
+                "UPDATE rss_candidates SET status='prepared',submission_identity_json=?1,updated_at=2 WHERE id='dddddddd-dddd-4ddd-8ddd-dddddddddddd'",
+                params![bad_identity],
+            )
+            .await
+            .is_err(),
+            "accepted invalid submission identity"
+        );
+    }
+    let valid_v2 = format!(
+        r#"{{"version":2,"target":{{"media_type":"episode","id":51}},"series_id":5,"episode_ids":[51,52],"hashes":["{hash}"],"settings_fingerprint":"{fp}","payload_sha256":"{fp}"}}"#
+    );
+    c.execute(
+        "UPDATE rss_candidates SET status='prepared',submission_identity_json=?1,updated_at=2 WHERE id='dddddddd-dddd-4ddd-8ddd-dddddddddddd'",
+        params![valid_v2],
+    )
+    .await?;
+
+    // 4. Search cursor columns default to 0 and staging cascades when search command is deleted.
+    let cmd_id = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
+    c.execute_batch(&format!(
+        "INSERT INTO search_commands(id,name,media_type,mode,indexer_id,indexer_revision,requested_episode_id,captured_target_json,next_attempt_at,created_at)
+         VALUES('{cmd_id}','episode_search','tv','interactive','{idx}',1,51,'{{\"series_id\":5}}',1,1);
+         INSERT INTO search_command_indexers(command_id,position,indexer_id,indexer_revision)
+         VALUES('{cmd_id}',0,'{idx}',1);
+         INSERT INTO search_fetch_cursors(command_id,indexer_id,query_phase,cursor_query_index,cursor_offset,pages_fetched,cursor_done)
+         VALUES('{cmd_id}','{idx}',0,1,100,2,0);
+         INSERT INTO search_fetch_pages(command_id,indexer_id,indexer_revision,query_phase,page_ordinal,item_ordinal,sealed_payload)
+         VALUES('{cmd_id}','{idx}',1,0,0,0,zeroblob(32));"
+    ))
+    .await?;
+    assert_eq!(
+        scalar(
+            &c,
+            &format!(
+                "SELECT count(*) FROM search_command_indexers WHERE command_id='{cmd_id}' AND cursor_query_index=0 AND cursor_offset=0 AND cursor_done=0"
+            )
+        )
+        .await,
+        1
+    );
+    c.execute(
+        "UPDATE search_commands SET status='cancelled',completed_at=2 WHERE id=?",
+        params![cmd_id],
+    )
+    .await?;
+    c.execute("DELETE FROM search_commands WHERE id=?", params![cmd_id])
+        .await?;
+    assert_eq!(
+        scalar(&c, "SELECT count(*) FROM search_fetch_cursors").await,
+        0
+    );
+    assert_eq!(
+        scalar(&c, "SELECT count(*) FROM search_fetch_pages").await,
+        0
+    );
+
+    // 5. Rollback safety: applying 0284 inside a rolled-back transaction leaves pre-0284 schema intact.
+    let migrations = include_str!("../../migrations/0284_durability_closure.sql");
+    // Open a clean DB, undo 0284, verify 0284 rolls back cleanly and succeeds on replay.
+    let pre_sandbox = Sandbox::new();
+    {
+        let pre = Database::open_local(pre_sandbox.db()).await?;
+        let pc = pre.connect().await?;
+        pc.execute_batch(
+            "INSERT INTO series(id,tvdb_id,title,path) VALUES(1,101,'Harbor','/tv/Harbor');
+             INSERT INTO seasons(series_id,number) VALUES(1,1);
+             INSERT INTO episodes(id,series_id,season,number,title) VALUES(1,1,1,1,'E1');
+             INSERT INTO operations VALUES('op-pre','episode',1,NULL,'/dl/x.mkv','copy','/tv/Harbor/x.mkv','completed','');
+             INSERT INTO operation_episodes(operation_id,episode_id) VALUES('op-pre',1);",
+        )
+        .await?;
+        // Manually revert to 0283 schema inside pc.
+        let trans_src = include_str!("../../migrations/0261_search_movie_grabs.sql");
+        let trans_start = trans_src
+            .find("DROP TRIGGER rss_candidate_transition;")
+            .unwrap();
+        let ident_src = include_str!("../../migrations/0148_client_identity_facts.sql");
+        let ident_start = ident_src.find("DROP TRIGGER rss_identity_closed;").unwrap();
+        pc.execute_batch(&format!(
+            "DROP TABLE search_fetch_pages;
+             DROP TABLE search_fetch_cursors;
+             ALTER TABLE search_command_indexers DROP COLUMN cursor_query_index;
+             ALTER TABLE search_command_indexers DROP COLUMN cursor_offset;
+             ALTER TABLE search_command_indexers DROP COLUMN cursor_done;
+             DROP TABLE library_removals;
+             {}
+             {}
+             PRAGMA legacy_alter_table=ON;
+             CREATE TABLE operation_episodes_prev (
+              operation_id TEXT NOT NULL REFERENCES operations(id) ON DELETE RESTRICT,
+              episode_id INTEGER NOT NULL REFERENCES episodes(id) ON DELETE CASCADE,
+              PRIMARY KEY(operation_id,episode_id)
+             ) STRICT, WITHOUT ROWID;
+             INSERT INTO operation_episodes_prev SELECT * FROM operation_episodes;
+             ALTER TABLE operation_episodes RENAME TO operation_episodes_next;
+             ALTER TABLE operation_episodes_prev RENAME TO operation_episodes;
+             DROP TABLE operation_episodes_next;
+             PRAGMA legacy_alter_table=OFF;
+             CREATE INDEX operation_episodes_episode ON operation_episodes(episode_id,operation_id);
+             DELETE FROM schema_migrations WHERE name='durability_closure';",
+            &trans_src[trans_start..],
+            &ident_src[ident_start..],
+        ))
+        .await?;
+        let tx = pc.transaction().await?;
+        tx.execute_batch(migrations).await?;
+        tx.rollback().await?;
+        assert_eq!(
+            scalar(
+                &pc,
+                "SELECT count(*) FROM sqlite_schema WHERE type='table' AND name='library_removals'"
+            )
+            .await,
+            0,
+            "rolled-back 0284 must not leave library_removals behind"
+        );
+        assert_eq!(
+            scalar(&pc, "SELECT count(*) FROM operation_episodes").await,
+            1
+        );
+    }
+    let upgraded = Database::open_local(pre_sandbox.db()).await?;
+    let uc = upgraded.connect().await?;
+    assert_eq!(
+        scalar(&uc, "SELECT max(version) FROM schema_migrations").await,
+        hrrdarr::db::latest_schema_version() as i64
+    );
+    assert_eq!(
+        scalar(&uc, "SELECT count(*) FROM operation_episodes").await,
+        1
+    );
+    Ok(())
+}

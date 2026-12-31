@@ -3589,3 +3589,395 @@ async fn overridden_grab_revalidates_tags_and_target_identity_before_dispatch() 
         "neither invalidated override may submit"
     );
 }
+
+/// 4.3: Persisted resumable `(cursor_query_index, cursor_offset)` search fan-out cursor:
+/// - Part A (single-indexer multi-page retry): transient 503 on page 2 retries from offset=1
+///   without re-requesting page 1 (offset=0), and publishes releases from both pages.
+/// - Part B (multi-indexer multi-page crash & DB reopen restart): IdxA finishes [0, 1] and
+///   IdxB finishes [0] before crashing on IdxB's [1]. After DB reopen + new worker startup,
+///   IdxA receives ZERO requests, IdxB requests ONLY [1] (never re-requesting [0]), all 4
+///   offers are published, `search_command_indexers.cursor_done=1`, and staging rows clear.
+#[tokio::test]
+async fn interrupted_multi_page_and_multi_indexer_search_resumes_from_persisted_cursor() {
+    #[derive(Default)]
+    struct CursorPeer {
+        a_offsets: Mutex<Vec<u32>>,
+        b_offsets: Mutex<Vec<u32>>,
+        b_fail_page2_once: AtomicU8,
+        b_pause_page2: AtomicU8,
+        b_page2_hit: tokio::sync::Notify,
+        b_page2_release: tokio::sync::Notify,
+    }
+
+    async fn cursor_peer(
+        State(s): State<Arc<CursorPeer>>,
+        OriginalUri(uri): OriginalUri,
+    ) -> Response {
+        let q: std::collections::HashMap<_, _> =
+            url::form_urlencoded::parse(uri.query().unwrap_or("").as_bytes())
+                .into_owned()
+                .collect();
+        let path = uri.path();
+        if path.ends_with("webapiVersion") {
+            return "2.8.4".into_response();
+        }
+        if path.ends_with("preferences") {
+            return axum::Json(json!({"queueing_enabled":true,"dht":true,"save_path":"/remote","max_ratio_enabled":false,"max_ratio":-1,"max_seeding_time_enabled":false,"max_seeding_time":-1,"max_ratio_act":0})).into_response();
+        }
+        if path.ends_with("categories") {
+            return axum::Json(
+                json!({"tv":{"savePath":"/remote/tv"},"movies":{"savePath":"/remote/movies"}}),
+            )
+            .into_response();
+        }
+        if q.get("t").is_some_and(|v| v == "caps") {
+            return r#"<caps><limits max="100" default="100"/><searching><search available="yes" supportedParams="q"/><tv-search available="yes" supportedParams="q,tvdbid,season,ep"/><movie-search available="yes" supportedParams="q,tmdbid"/></searching><categories><category id="5000"><subcat id="5030"/></category><category id="2000"><subcat id="2030"/></category></categories></caps>"#.into_response();
+        }
+        let is_a = path.starts_with("/idx-a");
+        let offset = q
+            .get("offset")
+            .and_then(|v| v.parse::<u32>().ok())
+            .unwrap_or(0);
+        if is_a {
+            s.a_offsets.lock().unwrap().push(offset);
+        } else {
+            s.b_offsets.lock().unwrap().push(offset);
+            if offset == 1 {
+                if s.b_fail_page2_once.swap(0, Ordering::SeqCst) == 1 {
+                    return StatusCode::SERVICE_UNAVAILABLE.into_response();
+                }
+                if s.b_pause_page2.load(Ordering::SeqCst) == 1 {
+                    s.b_page2_hit.notify_one();
+                    s.b_page2_release.notified().await;
+                }
+            }
+        }
+        let (tag, quality) = match (is_a, offset) {
+            (true, 0) => ("a", "720p.WEB-DL"),
+            (true, 1) => ("b", "1080p.WEB-DL"),
+            (false, 0) => ("c", "720p.Bluray"),
+            (false, 1) => ("d", "1080p.Bluray"),
+            _ => {
+                return format!(
+                    r#"<rss xmlns:torznab="http://torznab.com/schemas/2015/feed"><channel><torznab:response offset="{offset}" total="2"/></channel></rss>"#
+                )
+                .into_response();
+            }
+        };
+        let hash = tag.repeat(40);
+        let title = format!("Harbor.2020.{quality}-GRP{}", tag.to_uppercase());
+        format!(
+            r#"<rss xmlns:torznab="http://torznab.com/schemas/2015/feed"><channel>
+                <torznab:response offset="{offset}" total="2"/>
+                <item>
+                    <title>{title}</title>
+                    <guid>PRIVATE_RSS_GUID-{hash}</guid>
+                    <pubDate>Mon, 01 Jan 2024 12:00:00 +0000</pubDate>
+                    <link>magnet:?xt=urn:btih:{hash}</link>
+                    <torznab:attr name="category" value="2030"/>
+                    <torznab:attr name="size" value="1073741824"/>
+                </item>
+            </channel></rss>"#
+        )
+        .into_response()
+    }
+
+    let scratch = Scratch(
+        std::env::temp_dir().join(format!("hrrdarr-search-cursor-{}", uuid::Uuid::new_v4())),
+    );
+    std::fs::create_dir(&scratch.0).unwrap();
+    let db_path = scratch.0.join("db");
+    let peer = Arc::new(CursorPeer::default());
+    let (origin, _remote_srv) = serve(
+        axum::Router::new()
+            .fallback(cursor_peer)
+            .with_state(peer.clone()),
+    )
+    .await;
+
+    // Seed DB and create two Torznab indexers + qBittorrent download client.
+    let db = Arc::new(Database::open_local(&db_path).await.unwrap());
+    seed(&db).await;
+    db.connect()
+        .await
+        .unwrap()
+        .execute(
+            "UPDATE movie_metadata SET digital_release='2020-01-01 00:00:00' WHERE id=1",
+            (),
+        )
+        .await
+        .unwrap();
+    let (base, api_srv, client) = app(db.clone()).await;
+
+    let add_indexer = |name: &str, suffix: &str, priority: i64| {
+        let base = base.clone();
+        let name = name.to_owned();
+        let endpoint = format!("{origin}{suffix}");
+        async move {
+            let (code, v) = request(
+                &base,
+                "POST",
+                "/api/v1/providers",
+                json!({
+                    "name": name,
+                    "enabled": true,
+                    "priority": priority,
+                    "settings": {
+                        "implementation": "torznab",
+                        "endpoint": endpoint,
+                        "tv": {"categories": [5030], "anime_categories": []},
+                        "movies": {"categories": [2030]}
+                    }
+                }),
+            )
+            .await;
+            assert_eq!(code, 201, "{v}");
+            v
+        }
+    };
+    let idx_a = add_indexer("CursorIdxA", "/idx-a", 1).await;
+    let idx_b = add_indexer("CursorIdxB", "/idx-b", 2).await;
+    let (code, dl) = request(
+        &base,
+        "POST",
+        "/api/v1/providers",
+        json!({
+            "name": "CursorQbit",
+            "enabled": true,
+            "priority": 1,
+            "settings": {
+                "implementation": "qbittorrent",
+                "endpoint": origin,
+                "tv": {"category": "tv", "imported_category": null, "recent_priority": 0, "older_priority": 0},
+                "movies": {"category": "movies", "imported_category": null, "recent_priority": 0, "older_priority": 0}
+            }
+        }),
+    )
+    .await;
+    assert_eq!(code, 201, "{dl}");
+
+    // --- Part A: Single-indexer multi-page transient failure retry ---
+    peer.b_fail_page2_once.store(1, Ordering::SeqCst);
+    let (code, cmd_single) = request(
+        &base,
+        "POST",
+        "/api/v1/search/commands",
+        json!({
+            "request_id": uuid::Uuid::new_v4(),
+            "target": {"media_type": "movie", "id": 1},
+            "mode": "interactive",
+            "priority": "normal",
+            "indexer_id": idx_b["id"],
+            "indexer_revision": idx_b["revision"],
+            "client_id": dl["id"],
+            "client_revision": dl["revision"]
+        }),
+    )
+    .await;
+    assert_eq!(code, 202, "{cmd_single}");
+    let single_id = cmd_single["id"].as_str().unwrap().to_owned();
+    let driver = capacity_driver(&db, client.clone()).await;
+    assert!(driver.step().await.unwrap());
+    let after_first_try = command_row(&base, &cmd_single["id"]).await;
+    assert_eq!(after_first_try["status"], "retry_wait", "{after_first_try}");
+    assert_eq!(*peer.b_offsets.lock().unwrap(), vec![0, 1]);
+    // Verify cursor persisted at offset=1 with page 0 staged.
+    assert_eq!(
+        capacity_value(
+            &db,
+            &format!(
+                "SELECT cursor_offset FROM search_fetch_cursors WHERE command_id='{single_id}' AND query_phase=0"
+            )
+        )
+        .await,
+        1
+    );
+    assert_eq!(
+        capacity_value(
+            &db,
+            &format!("SELECT count(*) FROM search_fetch_pages WHERE command_id='{single_id}'")
+        )
+        .await,
+        1
+    );
+    // Clear any transient indexer backoff and wait for the natural 5s retry_wait window to become due.
+    db.connect()
+        .await
+        .unwrap()
+        .execute("DELETE FROM indexer_status", ())
+        .await
+        .unwrap();
+    peer.b_offsets.lock().unwrap().clear();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    let finished_single = loop {
+        let _ = driver.step().await.unwrap();
+        let row = command_row(&base, &cmd_single["id"]).await;
+        if row["status"] == "succeeded" {
+            break row;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for single-indexer retry to succeed: {row}"
+        );
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    };
+    assert_eq!(finished_single["status"], "succeeded", "{finished_single}");
+    // Retry MUST NOT re-request offset=0 — only offset=1 is fetched!
+    assert_eq!(
+        *peer.b_offsets.lock().unwrap(),
+        vec![1],
+        "single-indexer retry must resume at offset=1 and never re-request offset=0"
+    );
+    let single_offers = offers(&base, &cmd_single["id"]).await;
+    assert_eq!(
+        single_offers.len(),
+        2,
+        "releases from both page 0 (staged) and page 1 (resumed) must be published"
+    );
+    assert_eq!(
+        capacity_value(
+            &db,
+            &format!("SELECT count(*) FROM search_fetch_pages WHERE command_id='{single_id}'")
+        )
+        .await,
+        0,
+        "staging rows must clear after publish"
+    );
+    drop(driver);
+
+    // --- Part B: Multi-indexer multi-page crash & DB reopen restart ---
+    peer.a_offsets.lock().unwrap().clear();
+    peer.b_offsets.lock().unwrap().clear();
+    peer.b_pause_page2.store(1, Ordering::SeqCst);
+    let (code, cmd_multi) = request(
+        &base,
+        "POST",
+        "/api/v1/search/commands",
+        json!({
+            "request_id": uuid::Uuid::new_v4(),
+            "target": {"media_type": "movie", "id": 1},
+            "mode": "interactive",
+            "priority": "high",
+            "indexers": [
+                {"indexer_id": idx_a["id"], "indexer_revision": idx_a["revision"]},
+                {"indexer_id": idx_b["id"], "indexer_revision": idx_b["revision"]}
+            ],
+            "client_selection": {"kind": "default"}
+        }),
+    )
+    .await;
+    assert_eq!(code, 202, "{cmd_multi}");
+    let multi_id = cmd_multi["id"].as_str().unwrap().to_owned();
+    let idx_a_id = idx_a["id"].as_str().unwrap().to_owned();
+    let idx_b_id = idx_b["id"].as_str().unwrap().to_owned();
+
+    // Start first worker step in background; pause while IdxB is in-flight on offset=1.
+    let driver1 = capacity_driver(&db, client.clone()).await;
+    let step_task = tokio::spawn(async move {
+        let _ = driver1.step().await;
+    });
+    tokio::time::timeout(Duration::from_secs(10), peer.b_page2_hit.notified())
+        .await
+        .expect("IdxB must reach offset=1");
+    // Wait until IdxA has also persisted cursor_done=1 and IdxB has persisted cursor_offset=1.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let a_done = capacity_value(
+            &db,
+            &format!(
+                "SELECT cursor_done FROM search_command_indexers WHERE command_id='{multi_id}' AND indexer_id='{idx_a_id}'"
+            ),
+        )
+        .await;
+        let b_off = capacity_value(
+            &db,
+            &format!(
+                "SELECT cursor_offset FROM search_command_indexers WHERE command_id='{multi_id}' AND indexer_id='{idx_b_id}'"
+            ),
+        )
+        .await;
+        if a_done == 1 && b_off == 1 {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for IdxA cursor_done=1 ({a_done}) and IdxB cursor_offset=1 ({b_off})"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert_eq!(
+        capacity_value(
+            &db,
+            &format!("SELECT count(*) FROM search_fetch_pages WHERE command_id='{multi_id}'")
+        )
+        .await,
+        3,
+        "2 staged pages from IdxA + 1 staged page from IdxB before crash"
+    );
+
+    // Simulate hard process crash mid-fetch: abort worker task, release peer, stop server & drop DB!
+    step_task.abort();
+    let _ = step_task.await;
+    peer.b_pause_page2.store(0, Ordering::SeqCst);
+    peer.b_page2_release.notify_waiters();
+    api_srv.stop().await;
+    drop(client);
+    drop(db);
+
+    // Clear recorded offsets before restart to observe STRICTLY post-restart traffic!
+    peer.a_offsets.lock().unwrap().clear();
+    peer.b_offsets.lock().unwrap().clear();
+
+    // Reopen DB and start a fresh app + worker (simulating full daemon restart!).
+    // Worker startup calls `search::recover` which moves `running` -> `retry_wait` due immediately.
+    let db2 = Arc::new(Database::open_local(&db_path).await.unwrap());
+    let (base2, api_srv2, client2) = app(db2.clone()).await;
+    let driver2 = capacity_driver(&db2, client2).await;
+    assert!(driver2.step().await.unwrap());
+
+    let finished_multi = command_row(&base2, &cmd_multi["id"]).await;
+    assert_eq!(finished_multi["status"], "succeeded", "{finished_multi}");
+
+    // CRITICAL ASSERTIONS:
+    // 1. IdxA was already completed (`cursor_done=1`) -> ZERO requests sent to IdxA after restart!
+    assert!(
+        peer.a_offsets.lock().unwrap().is_empty(),
+        "completed indexer IdxA must NOT be re-queried after restart: {:?}",
+        *peer.a_offsets.lock().unwrap()
+    );
+    // 2. IdxB had already fetched offset=0 -> ONLY offset=1 is requested after restart!
+    assert_eq!(
+        *peer.b_offsets.lock().unwrap(),
+        vec![1],
+        "partially fetched indexer IdxB must resume at offset=1 and never re-request offset=0"
+    );
+    // 3. All 4 offers (2 from IdxA + 2 from IdxB) are published!
+    let multi_offers = offers(&base2, &cmd_multi["id"]).await;
+    assert_eq!(
+        multi_offers.len(),
+        4,
+        "all 4 offers across both indexers and both pages must be published: {multi_offers:?}"
+    );
+    // 4. Both search_command_indexers rows show cursor_done=1 and staging rows are cleared!
+    assert_eq!(
+        capacity_value(
+            &db2,
+            &format!(
+                "SELECT count(*) FROM search_command_indexers WHERE command_id='{multi_id}' AND cursor_done=1"
+            )
+        )
+        .await,
+        2
+    );
+    assert_eq!(
+        capacity_value(
+            &db2,
+            &format!("SELECT count(*) FROM search_fetch_pages WHERE command_id='{multi_id}'")
+        )
+        .await,
+        0
+    );
+
+    drop(driver2);
+    api_srv2.stop().await;
+}

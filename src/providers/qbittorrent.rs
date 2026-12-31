@@ -2878,11 +2878,17 @@ impl PreparedDownload {
     }
 }
 /// Safe journal data: excludes URLs, torrent contents and credentials. This is not a durable journal.
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SubmissionIdentity {
     version: u8,
     target: MediaTarget,
+    /// Present and required on `version: 2` multi-episode packs; absent on `version: 1`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    series_id: Option<i64>,
+    /// Strictly ascending, unique positive episode IDs (>= 2) on `version: 2`; absent on `version: 1`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    episode_ids: Option<Vec<i64>>,
     hashes: Vec<String>,
     settings_fingerprint: String,
     payload_sha256: String,
@@ -2896,6 +2902,26 @@ pub struct SubmissionIdentity {
     /// The user said that the download is theirs, so later edits of the client no longer matter.
     #[serde(skip)]
     adopted: bool,
+}
+impl Clone for SubmissionIdentity {
+    fn clone(&self) -> Self {
+        let target = match self.target {
+            MediaTarget::Episode(id) => MediaTarget::Episode(id),
+            MediaTarget::Movie(id) => MediaTarget::Movie(id),
+        };
+        Self {
+            version: self.version,
+            target,
+            series_id: self.series_id,
+            episode_ids: self.episode_ids.clone(),
+            hashes: self.hashes.clone(),
+            settings_fingerprint: self.settings_fingerprint.clone(),
+            payload_sha256: self.payload_sha256.clone(),
+            freebox_first: self.freebox_first,
+            freebox_stop_ratio: self.freebox_stop_ratio,
+            adopted: self.adopted,
+        }
+    }
 }
 impl SubmissionIdentity {
     /// Look the download up with the current settings of the client.
@@ -2921,6 +2947,12 @@ impl SubmissionIdentity {
     pub fn target(&self) -> &MediaTarget {
         &self.target
     }
+    pub fn series_id(&self) -> Option<i64> {
+        self.series_id
+    }
+    pub fn episode_ids(&self) -> Option<&[i64]> {
+        self.episode_ids.as_deref()
+    }
     pub fn hashes(&self) -> &[String] {
         &self.hashes
     }
@@ -2930,8 +2962,92 @@ impl SubmissionIdentity {
     pub(crate) fn settings_fingerprint(&self) -> &str {
         &self.settings_fingerprint
     }
-    pub(crate) fn version(&self) -> u8 {
+    pub fn version(&self) -> u8 {
         self.version
+    }
+    /// Promotes a prepared single-episode v1 identity into a `version: 2` multi-episode pack
+    /// identity keeping the exact immutable hash/settings/payload claims.
+    pub fn with_multi_episode(&self, series_id: i64, episode_ids: &[i64]) -> Result<Self> {
+        if !(1..=9_007_199_254_740_991).contains(&series_id)
+            || episode_ids.len() < 2
+            || episode_ids.len() > 10_000
+            || episode_ids
+                .iter()
+                .any(|id| !(1..=9_007_199_254_740_991).contains(id))
+            || !episode_ids.windows(2).all(|w| w[0] < w[1])
+            || self.target != MediaTarget::Episode(episode_ids[0])
+        {
+            return Err(QbitError::InvalidRequest);
+        }
+        let mut promoted = self.clone();
+        promoted.version = 2;
+        promoted.series_id = Some(series_id);
+        promoted.episode_ids = Some(episode_ids.to_vec());
+        promoted.validate_target_shape()?;
+        Ok(promoted)
+    }
+    /// Validates `version` (`1` single-target or `2` multi-episode pack) and target invariants.
+    pub fn validate_target_shape(&self) -> Result<MediaDomain> {
+        let domain = target_domain(&self.target)?;
+        match self.version {
+            1 => {
+                if self.series_id.is_some() || self.episode_ids.is_some() {
+                    return Err(QbitError::InvalidRequest);
+                }
+                Ok(domain)
+            }
+            2 => {
+                let MediaTarget::Episode(anchor) = self.target else {
+                    return Err(QbitError::InvalidRequest);
+                };
+                let Some(series_id) = self.series_id else {
+                    return Err(QbitError::InvalidRequest);
+                };
+                let Some(episode_ids) = &self.episode_ids else {
+                    return Err(QbitError::InvalidRequest);
+                };
+                if !(1..=9_007_199_254_740_991).contains(&series_id)
+                    || episode_ids.len() < 2
+                    || episode_ids.len() > 10_000
+                    || episode_ids
+                        .iter()
+                        .any(|id| !(1..=9_007_199_254_740_991).contains(id))
+                    || !episode_ids.windows(2).all(|w| w[0] < w[1])
+                    || episode_ids[0] != anchor
+                {
+                    return Err(QbitError::InvalidRequest);
+                }
+                Ok(MediaDomain::Tv)
+            }
+            _ => Err(QbitError::InvalidRequest),
+        }
+    }
+    /// Validates that this identity matches the authoritative candidate target membership.
+    pub fn matches_target(
+        &self,
+        series_id: Option<i64>,
+        episode_ids: &BTreeSet<i64>,
+        movie_id: Option<i64>,
+    ) -> bool {
+        if self.validate_target_shape().is_err() {
+            return false;
+        }
+        match self.version {
+            1 => match (series_id, movie_id, &self.target) {
+                (Some(_), None, MediaTarget::Episode(id)) => episode_ids.contains(id),
+                (None, Some(movie), MediaTarget::Movie(id)) => movie == *id,
+                _ => false,
+            },
+            2 => match (series_id, movie_id, self.series_id, &self.episode_ids) {
+                (Some(expected_series), None, Some(actual_series), Some(actual_episodes)) => {
+                    expected_series == actual_series
+                        && actual_episodes.len() == episode_ids.len()
+                        && actual_episodes.iter().eq(episode_ids.iter())
+                }
+                _ => false,
+            },
+            _ => false,
+        }
     }
     /// Shared journal shape for client protocols whose identity is a caller-derived token.
     pub(crate) fn tokenized(
@@ -2943,6 +3059,8 @@ impl SubmissionIdentity {
         Self {
             version: 1,
             target,
+            series_id: None,
+            episode_ids: None,
             hashes: vec![token],
             settings_fingerprint,
             payload_sha256,
@@ -2952,10 +3070,9 @@ impl SubmissionIdentity {
         }
     }
     fn validate(&self, settings: &ProviderSettings) -> Result<MediaDomain> {
-        let domain = target_domain(&self.target)?;
+        let domain = self.validate_target_shape()?;
         scope(settings, domain)?;
-        if self.version != 1
-            || self.hashes.is_empty()
+        if self.hashes.is_empty()
             || self.hashes.len() > 2
             || self.hashes.iter().any(|h| hash(h).as_ref() != Ok(h))
             || self.hashes.iter().filter(|h| h.len() == 40).count() > 1
@@ -3084,6 +3201,8 @@ pub async fn prepare(
     let identity = SubmissionIdentity {
         version: 1,
         target,
+        series_id: None,
+        episode_ids: None,
         hashes: identities,
         settings_fingerprint: settings_fingerprint(settings)?,
         payload_sha256: digest_hex(&ring::digest::SHA256, payload),

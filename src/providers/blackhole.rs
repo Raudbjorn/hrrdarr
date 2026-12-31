@@ -550,7 +550,10 @@ fn token(identity: &SubmissionIdentity) -> Result<&str> {
     let [id] = identity.hashes() else {
         return Err(Error::InvalidRequest);
     };
-    if identity.version() != 1 || id.len() != 64 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
+    if identity.validate_target_shape().is_err()
+        || id.len() != 64
+        || !id.bytes().all(|b| b.is_ascii_hexdigit())
+    {
         return Err(Error::InvalidRequest);
     }
     Ok(id)

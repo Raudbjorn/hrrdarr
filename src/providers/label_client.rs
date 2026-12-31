@@ -615,13 +615,12 @@ fn validate_identity(
     identity: &SubmissionIdentity,
     settings: &ProviderSettings,
 ) -> Result<(MediaDomain, String)> {
-    let domain = target_domain(identity.target())?;
+    let domain = identity.validate_target_shape()?;
     scope(settings, domain)?;
     let [hash] = identity.hashes() else {
         return Err(QbitError::InvalidRequest);
     };
-    if identity.version() != 1
-        || !valid_hash(hash)
+    if !valid_hash(hash)
         || identity.payload_sha256().len() != 64
         || !identity
             .payload_sha256()

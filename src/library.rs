@@ -11,7 +11,7 @@ mod episode_order;
 mod folder;
 pub mod moves;
 pub mod refresh;
-mod removal;
+pub(crate) mod removal;
 mod season_revision;
 mod sort_title;
 use crate::db::Database;

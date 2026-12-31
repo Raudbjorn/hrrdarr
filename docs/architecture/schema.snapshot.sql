@@ -1204,6 +1204,35 @@ CREATE TABLE library_refresh_schedules(
     CHECK((run_id IS NULL AND upper_id IS NULL AND cursor_id=0 AND command_id IS NULL)
        OR (run_id IS NOT NULL AND upper_id IS NOT NULL AND cursor_id<=upper_id AND started_at IS NOT NULL))
 ) STRICT;
+CREATE TABLE library_removals (
+ id TEXT PRIMARY KEY NOT NULL CHECK(typeof(id)='text' AND length(id)=36 AND substr(id,9,1)='-' AND substr(id,14,1)='-' AND substr(id,19,1)='-' AND substr(id,24,1)='-' AND length(replace(id,'-',''))=32 AND replace(id,'-','') NOT GLOB '*[^0-9a-f]*'),
+ batch_id TEXT NOT NULL CHECK(typeof(batch_id)='text' AND length(batch_id)=36 AND substr(batch_id,9,1)='-' AND substr(batch_id,14,1)='-' AND substr(batch_id,19,1)='-' AND substr(batch_id,24,1)='-' AND length(replace(batch_id,'-',''))=32 AND replace(batch_id,'-','') NOT GLOB '*[^0-9a-f]*'),
+ media_type TEXT NOT NULL CHECK(media_type IN ('tv','movies')),
+ owner_id INTEGER NOT NULL CHECK(typeof(owner_id)='integer' AND owner_id BETWEEN 1 AND 9007199254740991),
+ external_id INTEGER CHECK(external_id IS NULL OR (typeof(external_id)='integer' AND external_id BETWEEN 1 AND 9007199254740991)),
+ owner_incarnation INTEGER NOT NULL CHECK(typeof(owner_incarnation)='integer' AND owner_incarnation BETWEEN 1 AND 9007199254740991),
+ owner_title TEXT NOT NULL CHECK(typeof(owner_title)='text' AND length(CAST(owner_title AS BLOB)) BETWEEN 1 AND 4096 AND instr(owner_title,char(0))=0),
+ owner_year INTEGER CHECK(owner_year IS NULL OR (typeof(owner_year)='integer' AND owner_year BETWEEN 1 AND 9999)),
+ owner_path TEXT NOT NULL CHECK(typeof(owner_path)='text' AND length(CAST(owner_path AS BLOB)) BETWEEN 2 AND 4096 AND substr(owner_path,1,1)='/' AND instr(owner_path,char(0))=0),
+ owner_dir_identity_json TEXT CHECK(owner_dir_identity_json IS NULL OR (typeof(owner_dir_identity_json)='text' AND length(CAST(owner_dir_identity_json AS BLOB))<=4096 AND json_valid(owner_dir_identity_json) AND json_type(owner_dir_identity_json)='object')),
+ recycle_bin_revision INTEGER NOT NULL CHECK(typeof(recycle_bin_revision)='integer' AND recycle_bin_revision BETWEEN 1 AND 9007199254740991),
+ recycle_bin_path TEXT CHECK(recycle_bin_path IS NULL OR (typeof(recycle_bin_path)='text' AND length(CAST(recycle_bin_path AS BLOB)) BETWEEN 2 AND 4096 AND substr(recycle_bin_path,1,1)='/' AND substr(recycle_bin_path,-1)!='/' AND instr(recycle_bin_path,char(0))=0)),
+ requested_mode TEXT NOT NULL CHECK(requested_mode IN ('keep_files','delete_files')),
+ file_deletion_mode TEXT CHECK(file_deletion_mode IS NULL OR file_deletion_mode IN ('recycle','permanent')),
+ add_import_exclusion INTEGER NOT NULL DEFAULT 0 CHECK(typeof(add_import_exclusion)='integer' AND add_import_exclusion IN (0,1)),
+ snapshot_json TEXT NOT NULL CHECK(typeof(snapshot_json)='text' AND length(CAST(snapshot_json AS BLOB))<=262144 AND json_valid(snapshot_json) AND json_type(snapshot_json)='object' AND json_type(snapshot_json,'$.file_ids')='array' AND json_type(snapshot_json,'$.tag_ids')='array'),
+ state TEXT NOT NULL DEFAULT 'admitted' CHECK(state IN ('admitted','deleting_files','committing','completed','failed','cancelled')),
+ error_code TEXT CHECK(error_code IS NULL OR (typeof(error_code)='text' AND length(error_code) BETWEEN 1 AND 64 AND error_code NOT GLOB '*[^a-z0-9_]*')),
+ error_message TEXT CHECK(error_message IS NULL OR (typeof(error_message)='text' AND length(CAST(error_message AS BLOB)) BETWEEN 1 AND 1024 AND instr(error_message,char(0))=0)),
+ created_at INTEGER NOT NULL CHECK(typeof(created_at)='integer' AND created_at BETWEEN 0 AND 9007199254740991),
+ updated_at INTEGER NOT NULL CHECK(typeof(updated_at)='integer' AND updated_at BETWEEN created_at AND 9007199254740991),
+ completed_at INTEGER CHECK(completed_at IS NULL OR (typeof(completed_at)='integer' AND completed_at BETWEEN created_at AND 9007199254740991)),
+ CHECK((requested_mode='keep_files' AND file_deletion_mode IS NULL) OR (requested_mode='delete_files' AND file_deletion_mode IS NOT NULL)),
+ CHECK(add_import_exclusion=0 OR external_id IS NOT NULL),
+ CHECK((state IN ('admitted','deleting_files','committing') AND completed_at IS NULL) OR (state IN ('completed','failed','cancelled') AND completed_at IS NOT NULL)),
+ CHECK(state!='failed' OR error_code IS NOT NULL),
+ CHECK(state!='completed' OR (error_code IS NULL AND error_message IS NULL))
+) STRICT;
 CREATE TABLE library_settings (
     id INTEGER PRIMARY KEY,
     media_type TEXT NOT NULL CHECK(media_type IN ('tv','movies')),
@@ -1706,9 +1735,9 @@ CREATE TABLE notifications (
  created_at INTEGER NOT NULL CHECK(typeof(created_at)='integer' AND created_at BETWEEN 0 AND 9007199254740991),
  updated_at INTEGER NOT NULL CHECK(typeof(updated_at)='integer' AND updated_at BETWEEN 0 AND 9007199254740991)
 );
-CREATE TABLE operation_episodes (
+CREATE TABLE "operation_episodes" (
  operation_id TEXT NOT NULL REFERENCES operations(id) ON DELETE RESTRICT,
- episode_id INTEGER NOT NULL REFERENCES episodes(id) ON DELETE CASCADE,
+ episode_id INTEGER NOT NULL CHECK(typeof(episode_id)='integer' AND episode_id BETWEEN 1 AND 9007199254740991),
  PRIMARY KEY(operation_id,episode_id)
 ) STRICT, WITHOUT ROWID;
 CREATE TABLE operations (
@@ -2424,7 +2453,10 @@ CREATE TABLE search_command_indexers (
  command_id TEXT NOT NULL REFERENCES search_commands(id) ON DELETE CASCADE,
  position INTEGER NOT NULL CHECK(position BETWEEN 0 AND 127),
  indexer_id TEXT NOT NULL CHECK(length(indexer_id)=36),
- indexer_revision INTEGER NOT NULL CHECK(indexer_revision BETWEEN 1 AND 9007199254740991),
+ indexer_revision INTEGER NOT NULL CHECK(indexer_revision BETWEEN 1 AND 9007199254740991), cursor_query_index INTEGER NOT NULL DEFAULT 0
+ CHECK(typeof(cursor_query_index)='integer' AND cursor_query_index BETWEEN 0 AND 1024), cursor_offset INTEGER NOT NULL DEFAULT 0
+ CHECK(typeof(cursor_offset)='integer' AND cursor_offset BETWEEN 0 AND 9007199254740991), cursor_done INTEGER NOT NULL DEFAULT 0
+ CHECK(typeof(cursor_done)='integer' AND cursor_done IN (0,1)),
  PRIMARY KEY(command_id,position),
  UNIQUE(command_id,indexer_id)
 ) STRICT, WITHOUT ROWID;
@@ -2463,6 +2495,26 @@ CREATE TABLE search_commands (
  CHECK((client_id IS NULL)=(client_revision IS NULL)),
  CHECK((selection_kind='default' AND client_id IS NULL) OR (selection_kind!='default' AND client_id IS NOT NULL))
 );
+CREATE TABLE search_fetch_cursors (
+ command_id TEXT NOT NULL REFERENCES search_commands(id) ON DELETE CASCADE,
+ indexer_id TEXT NOT NULL CHECK(length(indexer_id)=36),
+ query_phase INTEGER NOT NULL DEFAULT 0 CHECK(query_phase IN (0,1)),
+ cursor_query_index INTEGER NOT NULL DEFAULT 0 CHECK(cursor_query_index BETWEEN 0 AND 1024),
+ cursor_offset INTEGER NOT NULL DEFAULT 0 CHECK(cursor_offset BETWEEN 0 AND 9007199254740991),
+ pages_fetched INTEGER NOT NULL DEFAULT 0 CHECK(pages_fetched BETWEEN 0 AND 100),
+ cursor_done INTEGER NOT NULL DEFAULT 0 CHECK(cursor_done IN (0,1)),
+ PRIMARY KEY(command_id,indexer_id,query_phase)
+) STRICT, WITHOUT ROWID;
+CREATE TABLE search_fetch_pages (
+ command_id TEXT NOT NULL REFERENCES search_commands(id) ON DELETE CASCADE,
+ indexer_id TEXT NOT NULL CHECK(length(indexer_id)=36),
+ indexer_revision INTEGER NOT NULL CHECK(indexer_revision BETWEEN 1 AND 9007199254740991),
+ query_phase INTEGER NOT NULL DEFAULT 0 CHECK(query_phase IN (0,1)),
+ page_ordinal INTEGER NOT NULL CHECK(page_ordinal BETWEEN 0 AND 99),
+ item_ordinal INTEGER NOT NULL CHECK(item_ordinal BETWEEN 0 AND 999),
+ sealed_payload BLOB NOT NULL CHECK(length(sealed_payload) BETWEEN 29 AND 131072),
+ PRIMARY KEY(command_id,indexer_id,query_phase,page_ordinal,item_ordinal)
+) STRICT, WITHOUT ROWID;
 CREATE TABLE search_movie_grabs (
  result_id TEXT PRIMARY KEY NOT NULL REFERENCES search_results(id) ON DELETE CASCADE,
  captured_target_json TEXT NOT NULL CHECK(json_valid(captured_target_json) AND json_extract(captured_target_json,'$.media_type') IS 'movies'),
@@ -2966,6 +3018,9 @@ CREATE INDEX indexer_status_health_due ON indexer_status(next_health_at) WHERE n
 CREATE UNIQUE INDEX library_moves_active_owner ON library_moves(media_type,owner_id) WHERE phase IN ('queued','moving','attention');
 CREATE UNIQUE INDEX library_moves_active_path ON library_moves(new_path) WHERE phase IN ('queued','moving','attention');
 CREATE INDEX library_moves_due ON library_moves(phase,created_at,batch_id,owner_id);
+CREATE INDEX library_removals_active_due ON library_removals(state,created_at,id) WHERE state IN ('admitted','deleting_files','committing');
+CREATE UNIQUE INDEX library_removals_active_owner ON library_removals(media_type,owner_id) WHERE state IN ('admitted','deleting_files','committing');
+CREATE INDEX library_removals_owner_history ON library_removals(media_type,owner_id,created_at,id);
 CREATE INDEX list_cleanup_effects_pending ON list_cleanup_effects(media_type,generation,owner_id)
   WHERE result IN ('admitted','running');
 CREATE INDEX list_cleanup_runs_domain ON list_cleanup_runs(media_type,epoch,generation,list_id);
@@ -4185,6 +4240,17 @@ BEGIN
         skipped=skipped+(NEW.status='cancelled')
     WHERE command_id=NEW.id;
 END;
+CREATE TRIGGER library_removals_immutable BEFORE UPDATE ON library_removals
+BEGIN
+ SELECT CASE WHEN NEW.id IS NOT OLD.id OR NEW.batch_id IS NOT OLD.batch_id OR NEW.media_type IS NOT OLD.media_type OR NEW.owner_id IS NOT OLD.owner_id OR NEW.external_id IS NOT OLD.external_id OR NEW.owner_incarnation IS NOT OLD.owner_incarnation OR NEW.owner_title IS NOT OLD.owner_title OR NEW.owner_year IS NOT OLD.owner_year OR NEW.owner_path IS NOT OLD.owner_path OR NEW.owner_dir_identity_json IS NOT OLD.owner_dir_identity_json OR NEW.recycle_bin_revision IS NOT OLD.recycle_bin_revision OR NEW.recycle_bin_path IS NOT OLD.recycle_bin_path OR NEW.requested_mode IS NOT OLD.requested_mode OR NEW.file_deletion_mode IS NOT OLD.file_deletion_mode OR NEW.add_import_exclusion IS NOT OLD.add_import_exclusion OR NEW.snapshot_json IS NOT OLD.snapshot_json OR NEW.created_at IS NOT OLD.created_at THEN RAISE(ABORT,'library removal intent is immutable') END;
+ SELECT CASE WHEN NOT (
+  (OLD.state='admitted' AND NEW.state IN ('admitted','deleting_files','committing','completed','failed','cancelled'))
+  OR (OLD.state='deleting_files' AND NEW.state IN ('deleting_files','committing','completed','failed'))
+  OR (OLD.state='committing' AND NEW.state IN ('committing','completed','failed'))
+ ) THEN RAISE(ABORT,'invalid library removal transition') END;
+END;
+CREATE TRIGGER library_removals_retained BEFORE DELETE ON library_removals
+BEGIN SELECT RAISE(ABORT,'library removal journal must be retained'); END;
 CREATE TRIGGER list_cleanup_bin AFTER UPDATE OF path ON recycle_bin_settings
 WHEN OLD.path IS NOT NEW.path
 BEGIN
@@ -4884,6 +4950,9 @@ WHEN NOT EXISTS(
  WHERE o.id=NEW.operation_id AND o.media_type='episode' AND member.series_id=anchor.series_id
 )
 BEGIN SELECT RAISE(ABORT,'operation episode must belong to the operation series'); END;
+CREATE TRIGGER operation_episodes_live_target BEFORE INSERT ON operation_episodes
+WHEN NOT EXISTS(SELECT 1 FROM episodes t WHERE t.id=NEW.episode_id)
+BEGIN SELECT RAISE(ABORT,'operation_episodes needs an existing title'); END;
 CREATE TRIGGER operations_live_target BEFORE INSERT ON operations
  WHEN (NEW.episode_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM episodes t WHERE t.id=NEW.episode_id))
   OR (NEW.movie_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM movies t WHERE t.id=NEW.movie_id))
@@ -5773,7 +5842,27 @@ CREATE TRIGGER rss_candidate_transition BEFORE UPDATE ON rss_candidates BEGIN
      SELECT 1 FROM search_results o JOIN search_commands c ON c.id=o.command_id
      WHERE o.id=NEW.search_result_id AND c.media_type='movies' AND (coalesce((SELECT json_extract(g.captured_target_json,'$.movie_id') FROM search_movie_grabs g WHERE g.result_id=o.id),c.requested_movie_id)=NEW.movie_id OR (NEW.override_json IS NOT NULL AND c.mode='interactive'))
  ) THEN RAISE(ABORT,'movie differs from requested search target') END;
- SELECT CASE WHEN NEW.status='prepared' AND (json_extract(NEW.submission_identity_json,'$.version') IS NOT 1 OR json_extract(NEW.submission_identity_json,'$.target.media_type') IS NOT CASE WHEN NEW.media_type='tv' THEN 'episode' ELSE 'movie' END OR (CASE WHEN NEW.media_type='tv' THEN NOT EXISTS(SELECT 1 FROM rss_candidate_episodes e WHERE e.candidate_id=NEW.id AND e.episode_id=json_extract(NEW.submission_identity_json,'$.target.id')) ELSE json_extract(NEW.submission_identity_json,'$.target.id') IS NOT NEW.movie_id END) OR json_type(NEW.submission_identity_json,'$.hashes') IS NOT 'array' OR json_array_length(NEW.submission_identity_json,'$.hashes') NOT BETWEEN 1 AND 2 OR EXISTS(SELECT 1 FROM json_each(NEW.submission_identity_json,'$.hashes') WHERE type!='text' OR length(value) NOT IN (40,64) OR value GLOB '*[^0-9a-f]*') OR (SELECT count(DISTINCT value) FROM json_each(NEW.submission_identity_json,'$.hashes'))!=json_array_length(NEW.submission_identity_json,'$.hashes')) THEN RAISE(ABORT,'invalid submission identity') END;
+ SELECT CASE WHEN NEW.status='prepared' AND (
+   json_extract(NEW.submission_identity_json,'$.version') NOT IN (1,2)
+   OR (json_extract(NEW.submission_identity_json,'$.version')=1 AND (
+     json_extract(NEW.submission_identity_json,'$.target.media_type') IS NOT CASE WHEN NEW.media_type='tv' THEN 'episode' ELSE 'movie' END
+     OR (CASE WHEN NEW.media_type='tv' THEN NOT EXISTS(SELECT 1 FROM rss_candidate_episodes e WHERE e.candidate_id=NEW.id AND e.episode_id=json_extract(NEW.submission_identity_json,'$.target.id')) ELSE json_extract(NEW.submission_identity_json,'$.target.id') IS NOT NEW.movie_id END)
+   ))
+   OR (json_extract(NEW.submission_identity_json,'$.version')=2 AND (
+     NEW.media_type IS NOT 'tv'
+     OR json_extract(NEW.submission_identity_json,'$.series_id') IS NOT NEW.series_id
+     OR json_extract(NEW.submission_identity_json,'$.target.media_type') IS NOT 'episode'
+     OR json_type(NEW.submission_identity_json,'$.episode_ids') IS NOT 'array'
+     OR json_array_length(NEW.submission_identity_json,'$.episode_ids')<2
+     OR json_extract(NEW.submission_identity_json,'$.target.id') IS NOT json_extract(NEW.submission_identity_json,'$.episode_ids[0]')
+     OR (SELECT count(*) FROM rss_candidate_episodes e WHERE e.candidate_id=NEW.id)!=json_array_length(NEW.submission_identity_json,'$.episode_ids')
+     OR EXISTS(SELECT 1 FROM json_each(NEW.submission_identity_json,'$.episode_ids') j WHERE NOT EXISTS(SELECT 1 FROM rss_candidate_episodes e WHERE e.candidate_id=NEW.id AND e.series_id=NEW.series_id AND e.episode_id=j.value))
+   ))
+   OR json_type(NEW.submission_identity_json,'$.hashes') IS NOT 'array'
+   OR json_array_length(NEW.submission_identity_json,'$.hashes') NOT BETWEEN 1 AND 2
+   OR EXISTS(SELECT 1 FROM json_each(NEW.submission_identity_json,'$.hashes') WHERE type!='text' OR length(value) NOT IN (40,64) OR value GLOB '*[^0-9a-f]*')
+   OR (SELECT count(DISTINCT value) FROM json_each(NEW.submission_identity_json,'$.hashes'))!=json_array_length(NEW.submission_identity_json,'$.hashes')
+ ) THEN RAISE(ABORT,'invalid submission identity') END;
  SELECT CASE WHEN NEW.status='submitting' AND EXISTS(SELECT 1 FROM json_each(NEW.submission_identity_json,'$.hashes') j WHERE NOT EXISTS(SELECT 1 FROM rss_hash_claims h WHERE h.client_id=NEW.client_id AND h.hash=j.value AND h.candidate_id=NEW.id)) THEN RAISE(ABORT,'dispatch requires complete hash ownership') END;
 END;
 CREATE TRIGGER rss_candidates_live_target BEFORE INSERT ON rss_candidates
@@ -5865,9 +5954,24 @@ WHEN NOT EXISTS(SELECT 1 FROM rss_candidates c JOIN rss_client_attempts a ON a.c
 BEGIN SELECT RAISE(ABORT,'uncertain or observed hash ownership must be retained'); END;
 CREATE TRIGGER rss_identity_closed BEFORE UPDATE OF status,submission_identity_json ON rss_candidates
 WHEN NEW.status='prepared' AND (
- (SELECT count(*) FROM json_each(NEW.submission_identity_json)) NOT BETWEEN 5 AND 7
- OR EXISTS(SELECT 1 FROM json_each(NEW.submission_identity_json) WHERE key NOT IN ('version','target','hashes','settings_fingerprint','payload_sha256','freebox_first','freebox_stop_ratio'))
- OR json_type(NEW.submission_identity_json,'$.version') IS NOT 'integer'
+ json_type(NEW.submission_identity_json,'$.version') IS NOT 'integer'
+ OR json_extract(NEW.submission_identity_json,'$.version') NOT IN (1,2)
+ OR (json_extract(NEW.submission_identity_json,'$.version')=1 AND (
+   (SELECT count(*) FROM json_each(NEW.submission_identity_json)) NOT BETWEEN 5 AND 7
+   OR EXISTS(SELECT 1 FROM json_each(NEW.submission_identity_json) WHERE key NOT IN ('version','target','hashes','settings_fingerprint','payload_sha256','freebox_first','freebox_stop_ratio'))
+ ))
+ OR (json_extract(NEW.submission_identity_json,'$.version')=2 AND (
+   (SELECT count(*) FROM json_each(NEW.submission_identity_json)) NOT BETWEEN 7 AND 9
+   OR EXISTS(SELECT 1 FROM json_each(NEW.submission_identity_json) WHERE key NOT IN ('version','target','series_id','episode_ids','hashes','settings_fingerprint','payload_sha256','freebox_first','freebox_stop_ratio'))
+   OR json_type(NEW.submission_identity_json,'$.series_id') IS NOT 'integer'
+   OR json_extract(NEW.submission_identity_json,'$.series_id') NOT BETWEEN 1 AND 9007199254740991
+   OR json_type(NEW.submission_identity_json,'$.episode_ids') IS NOT 'array'
+   OR json_array_length(NEW.submission_identity_json,'$.episode_ids')<2
+   OR EXISTS(SELECT 1 FROM json_each(NEW.submission_identity_json,'$.episode_ids') WHERE type!='integer' OR value NOT BETWEEN 1 AND 9007199254740991)
+   OR EXISTS(SELECT 1 FROM json_each(NEW.submission_identity_json,'$.episode_ids') a JOIN json_each(NEW.submission_identity_json,'$.episode_ids') b ON b.key=a.key+1 WHERE a.value>=b.value)
+   OR json_extract(NEW.submission_identity_json,'$.target.media_type') IS NOT 'episode'
+   OR json_extract(NEW.submission_identity_json,'$.target.id') IS NOT json_extract(NEW.submission_identity_json,'$.episode_ids[0]')
+ ))
  OR json_type(NEW.submission_identity_json,'$.target') IS NOT 'object'
  OR (SELECT count(*) FROM json_each(NEW.submission_identity_json,'$.target'))!=2
  OR EXISTS(SELECT 1 FROM json_each(NEW.submission_identity_json,'$.target') WHERE key NOT IN ('media_type','id'))
