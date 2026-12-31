@@ -3,7 +3,7 @@ use super::*;
 use crate::{
     commands::{
         compat::{self, Admission, State},
-        downloaded_scan::ScanMode,
+        downloaded_scan::{ScanMode, ScanTracked},
     },
     diagnostics::releases::Checker,
     providers::RefreshClient,
@@ -156,6 +156,37 @@ pub(super) async fn start(
     Some(admit(app, action, body, &mut fields, client, checker).await)
 }
 
+// V3 names a remote download, not a configured provider. Only a current receipt can
+// supply the provider half of the native identity. Unknown jobs are ordinary imports.
+async fn scan_tracking(c: &Connection, media: &str, id: &str) -> Result<Option<ScanTracked>> {
+    let nzbget = id.parse::<i64>().ok()
+        .filter(|n| (1..=crate::providers::nzbget::MAX_NZB_ID).contains(n))
+        .map(crate::providers::nzbget::remote_id);
+    let mut rows = c.query(
+        "SELECT r.client_id,r.observed_hash,r.media_type FROM tracked_downloads r
+         JOIN providers p ON p.id=r.client_id AND p.enabled=1 AND p.revision=r.tracking_revision
+         JOIN provider_scopes s ON s.provider_id=p.id AND s.media_type=r.media_type
+         WHERE r.status='observed' AND (r.observed_hash=?1
+            OR (p.implementation='sabnzbd' AND r.observed_hash=?2)
+            OR (p.implementation='nzbget' AND r.observed_hash=?3))
+         AND EXISTS(SELECT 1 FROM rss_hash_claims h WHERE h.candidate_id=r.id AND h.client_id=r.client_id)
+         ORDER BY r.media_type=?4 DESC LIMIT 2",
+        params![id.to_ascii_lowercase(), crate::providers::sabnzbd::remote_id(id), nzbget, media],
+    ).await?;
+    let Some(row) = rows.next().await? else {
+        return Ok(None);
+    };
+    if row.get::<String>(2)? != media
+        || rows.next().await?.map(|r| r.get::<String>(2)).transpose()?.as_deref() == Some(media)
+    {
+        return Err(refuse("downloadClientId", "Name one download in this application"));
+    }
+    Ok(Some(ScanTracked {
+        provider_id: row.get::<String>(0)?.parse().map_err(|_| unavailable())?,
+        remote_id: row.get(1)?,
+    }))
+}
+
 async fn admit(
     app: &Application,
     action: Action,
@@ -177,6 +208,7 @@ async fn admit(
     let mut files = None;
     let mut path = String::new();
     let mut mode = ScanMode::Auto;
+    let mut download = None;
     match action {
         Action::Titles => titles = required_ids(fields, ids)?,
         Action::Wanted(_) => {
@@ -215,6 +247,17 @@ async fn admit(
             files = Some(required_ids(fields, "files")?);
         }
         Action::Scan => {
+            if body["name"] != "ManualImport" {
+                download = match fields.remove("downloadClientId") {
+                    None | Some(Value::Null) => None,
+                    Some(Value::String(id))
+                        if (1..=128).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_graphic()) =>
+                    {
+                        Some(id)
+                    }
+                    _ => return Err(refuse("downloadClientId", "Name a remote download")),
+                };
+            }
             if fields.get("path").is_none() {
                 if let Some(folder) = fields.remove("folder") {
                     fields.insert("path".into(), folder);
@@ -286,7 +329,11 @@ async fn admit(
             } else {
                 crate::commands::CommandPriority::Normal
             };
-            compat::scan(&tx, app.domain, path, mode, priority).await
+            let tracked = match download {
+                Some(id) => scan_tracking(&tx, app.media(), &id).await?,
+                None => None,
+            };
+            compat::scan(&tx, app.domain, path, mode, priority, tracked).await
         }
         Action::Collections => compat::collections(&tx).await,
         Action::Backup => compat::backup(&tx).await,
