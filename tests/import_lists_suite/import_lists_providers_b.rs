@@ -847,7 +847,7 @@ async fn mal_follows_paging_next_by_offset_and_resolves_titles_end_to_end() {
         assert!(!r.target.contains("mal-client") && r.header("authorization").is_none());
     }
 
-    // End to end: MAL ids are not TVDB ids, so the shows are found by exact title.
+    // The catalog has no mappings for these MAL ids, so exact titles still work.
     h.meta.show(301, "Cowboy Bebop", Some(1998));
     h.meta.show(302, "No Season", Some(2001));
     h.meta.show(303, "Trigun", Some(1998));
@@ -1010,6 +1010,69 @@ fn anilist_doc(lists: Value) -> Value {
 }
 
 #[tokio::test]
+async fn anime_ids_precede_titles_and_ambiguous_mappings_never_fall_back() {
+    for provider in ["anilist", "mal"] {
+        let h = Harness::new().await;
+        let titles = ["Alternate", "Unknown mapping", "Ambiguous", "No id"];
+        let ids = [Some(11), Some(22), Some(33), None];
+        let secrets = if provider == "anilist" {
+            let entries: Vec<_> = titles
+                .iter()
+                .zip(ids)
+                .map(|(title, id)| {
+                    let mut entry = anilist_entry(title, Value::Null, json!(2022), "TV");
+                    entry["media"]["id"] = json!(id);
+                    entry
+                })
+                .collect();
+            h.feed.json("/", anilist_doc(json!([{"entries": entries}])));
+            json!({})
+        } else {
+            let data: Vec<_> = titles
+                .iter()
+                .zip(ids)
+                .map(|(title, id)| json!({"node": {"id": id, "title": title}}))
+                .collect();
+            h.feed.json(
+                &mal_target("alice", 0, Some("watching")),
+                json!({"data": data}),
+            );
+            json!({"client_id": "mal-client"})
+        };
+        // The fake TV catalog searches by substring, including the provider-qualified term.
+        h.meta
+            .show(501, &format!("Original {provider}:11"), Some(1999));
+        h.meta.show(502, &format!("First {provider}:33"), None);
+        h.meta.show(503, &format!("Second {provider}:33"), None);
+        for (id, title) in (601..).zip(titles) {
+            h.meta.show(id, title, Some(2022));
+        }
+        let id = h
+            .create(draft(
+                &h,
+                provider,
+                "tv",
+                json!({"username": "alice"}),
+                secrets,
+            ))
+            .await;
+        let run = h.sync(&id).await;
+        assert_eq!(run["added"], 3, "{provider}: {run}");
+        assert_eq!(run["unresolved"], 1, "{provider}: {run}");
+        assert_eq!(
+            h.count("SELECT count(*) FROM series WHERE tvdb_id IN (501,602,604)")
+                .await,
+            3
+        );
+        assert_eq!(h.meta.seen(&format!("tv-search:{provider}:22")), 1);
+        assert_eq!(h.meta.seen("tv-search:Alternate"), 0);
+        assert_eq!(h.meta.seen("tv-search:Ambiguous"), 0);
+        assert_eq!(h.meta.seen("tv-search:Unknown mapping"), 1);
+        assert_eq!(h.meta.seen("tv-search:No id"), 1);
+    }
+}
+
+#[tokio::test]
 async fn anilist_posts_a_graphql_query_prefers_english_titles_and_dedupes_lists() {
     let h = Harness::new().await;
     h.feed.json(
@@ -1060,6 +1123,7 @@ async fn anilist_posts_a_graphql_query_prefers_english_titles_and_dedupes_lists(
     );
     assert!(
         query.contains("$status: MediaListStatus")
+            && query.contains("media { id ")
             && query.contains("title { romaji english }")
             && query.contains("startDate { year }"),
         "{query}"

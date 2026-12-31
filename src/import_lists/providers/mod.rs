@@ -368,6 +368,7 @@ pub fn finish(media: MediaDomain, items: Vec<ListItem>) -> Fetched {
             return Err(FetchError::InvalidResponse);
         }
         let usable = item.tvdb_id.is_some()
+            || item.anime_id.is_some()
             || item.tmdb_id.is_some()
             || item.imdb_id.is_some()
             || !item.title.is_empty();
@@ -377,6 +378,7 @@ pub fn finish(media: MediaDomain, items: Vec<ListItem>) -> Fetched {
         let mut item = item;
         if item.title.is_empty() {
             item.title = untitled(item.tvdb_id, item.tmdb_id, item.imdb_id.as_deref())
+                .or_else(|| item.anime_id.map(|_| item_key(media, &item)))
                 .unwrap_or_else(|| format!("untitled {}", out.len() + 1));
         }
         if !seen.insert(item_key(media, &item)) {
@@ -409,6 +411,7 @@ pub fn item_key(media: MediaDomain, item: &ListItem) -> String {
     };
     primary
         .or_else(|| item.imdb_id.as_ref().map(|id| format!("imdb:{id}")))
+        .or_else(|| item.anime_id.map(|(source, id)| format!("{source}:{id}")))
         .or_else(|| match media {
             MediaDomain::Tv => item.tmdb_id.map(|id| format!("tmdb-tv:{id}")),
             MediaDomain::Movies => None,

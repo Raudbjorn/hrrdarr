@@ -380,6 +380,8 @@ pub struct ExclusionBulkDelete {
 /// One item as a provider reports it, before resolution to a library identity.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ListItem {
+    /// Catalog namespace and source id, retained in the snapshot key.
+    pub anime_id: Option<(&'static str, i64)>,
     pub tvdb_id: Option<i64>,
     pub tmdb_id: Option<i64>,
     pub imdb_id: Option<String>,

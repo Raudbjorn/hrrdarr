@@ -85,6 +85,7 @@ fn parse_row(media: MediaDomain, row: &Value) -> Result<Option<ListItem>, FetchE
         imdb_id: imdb,
         title: title_of(object.get("title")),
         year: year_of(object.get("year"))?,
+        ..Default::default()
     }))
 }
 

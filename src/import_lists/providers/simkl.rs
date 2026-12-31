@@ -145,6 +145,7 @@ pub fn parse_catalog(media: MediaDomain, anime: bool, document: &Value) -> Fetch
             imdb_id: imdb_of(id("imdb"))?,
             title: title_of(media_object.get("title")),
             year: year_of(media_object.get("year"))?,
+            ..Default::default()
         });
     }
     finish(media, items)

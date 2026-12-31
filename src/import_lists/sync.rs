@@ -816,11 +816,29 @@ impl Engine {
                     .await
                     .map_err(unavailable)?
             }
-            MediaDomain::Tv => self
-                .metadata
-                .lookup_tv_configured(&self.store.db, &item.title)
-                .await
-                .map_err(unavailable)?,
+            MediaDomain::Tv => {
+                // Anime snapshot keys are also catalog terms. Only a miss permits title fallback.
+                if item.key.starts_with("anilist:") || item.key.starts_with("mal:") {
+                    let mapped = self
+                        .metadata
+                        .lookup_tv_configured(&self.store.db, &item.key)
+                        .await
+                        .map_err(unavailable)?;
+                    if let Some(first) = mapped.first() {
+                        return Ok(mapped
+                            .iter()
+                            .all(|r| r.external_id == first.external_id)
+                            .then_some(first.external_id));
+                    }
+                    if item.title == item.key {
+                        return Ok(None);
+                    }
+                }
+                self.metadata
+                    .lookup_tv_configured(&self.store.db, &item.title)
+                    .await
+                    .map_err(unavailable)?
+            }
         };
         let wanted = normalize(&item.title);
         let mut matches: Vec<&crate::metadata::LookupResult> = results

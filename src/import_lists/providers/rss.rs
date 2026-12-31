@@ -332,6 +332,7 @@ pub fn parse(media: MediaDomain, input: &str) -> Fetched {
             imdb_id: imdb,
             title: name,
             year,
+            ..Default::default()
         });
     }
     finish(media, items)
@@ -428,6 +429,7 @@ fn parse_plex(media: MediaDomain, input: &str) -> Fetched {
             imdb_id: None,
             title,
             year: None,
+            ..Default::default()
         };
         let numeric = || {
             raw.parse::<i32>()

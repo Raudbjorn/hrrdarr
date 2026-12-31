@@ -480,6 +480,7 @@ fn item(v: &Value, tv: bool) -> Result<ListItem, FetchError> {
         imdb_id: None,
         title,
         year,
+        ..Default::default()
     })
 }
 fn credits(list: &ListRuntime, doc: &Value, id: i64, limit: usize) -> Fetched {

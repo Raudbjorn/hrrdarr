@@ -446,6 +446,7 @@ pub fn parse_page(document: &Value) -> Result<(Vec<ListItem>, Option<i64>, usize
             imdb_id: None,
             title: title_of(entry.get("title")),
             year: year_from_date(entry.get("release_date"))?,
+            ..Default::default()
         });
     }
     Ok((items, total_pages, entries.len()))
