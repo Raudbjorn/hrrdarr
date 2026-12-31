@@ -1068,10 +1068,20 @@ async fn persist_snapshot(
         }
     }
     tx.execute("DELETE FROM import_list_outages WHERE list_id=? AND EXISTS(SELECT 1 FROM import_lists WHERE id=? AND revision=?)",params![list_id.clone(),list_id.clone(),list.revision]).await?;
+    // Mark skipped rows before any metadata lookup, including in preview-only lists.
+    let unresolved = if list.implementation == "radarr_custom" {
+        tx.execute(
+            "UPDATE import_list_items SET state='unresolved',error_code='missing_tmdb_id' WHERE list_id=? AND tmdb_id IS NULL",
+            [list_id],
+        )
+        .await?
+    } else {
+        0
+    };
     // A recorded snapshot is persisted progress: the interruption budget is restored with it.
     tx.execute(
-        "UPDATE import_list_runs SET fetched_at=?,items_fetched=?,existing=?,excluded=?,interruptions=0 WHERE id=?",
-        params![t, i64::try_from(keyed.len()).unwrap_or(0), present, excluded, run_id],
+        "UPDATE import_list_runs SET fetched_at=?,items_fetched=?,existing=?,excluded=?,unresolved=?,interruptions=0 WHERE id=?",
+        params![t, i64::try_from(keyed.len()).unwrap_or(0), present, excluded, unresolved, run_id],
     )
     .await?;
     tx.commit().await?;
