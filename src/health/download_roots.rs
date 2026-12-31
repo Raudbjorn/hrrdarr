@@ -34,7 +34,7 @@ pub(super) async fn evaluate(
     db: &Database,
     client: &RefreshClient,
     domain: MediaDomain,
-) -> Result<Option<DetectorIssue>, &'static str> {
+) -> Result<Option<DetectorIssue<String>>, &'static str> {
     if !client.matches_database(db) {
         return Err("check_failed");
     }
@@ -66,7 +66,7 @@ pub(super) async fn evaluate(
     // `INSPECTABLE_CLIENTS` is a closed list of literals, so interpolating it is injection-free.
     let clients = INSPECTABLE_CLIENTS.map(|c| format!("'{c}'")).join(",");
     let query = format!(
-        "SELECT p.id,p.revision,p.implementation FROM providers p JOIN provider_scopes s ON s.provider_id=p.id WHERE p.enabled=1 AND s.media_type=?1 AND {} AND p.implementation IN ({clients}) ORDER BY p.id LIMIT 257",
+        "SELECT p.id,p.revision,p.implementation,p.name FROM providers p JOIN provider_scopes s ON s.provider_id=p.id WHERE p.enabled=1 AND s.media_type=?1 AND {} AND p.implementation IN ({clients}) ORDER BY p.id LIMIT 257",
         super::detectors::UNBLOCKED
     );
     let mut rows = tx
@@ -84,14 +84,15 @@ pub(super) async fn evaluate(
             row.get::<String>(0).map_err(|_| "storage_error")?,
             row.get::<i64>(1).map_err(|_| "storage_error")?,
             row.get::<String>(2).map_err(|_| "storage_error")?,
+            row.get::<String>(3).map_err(|_| "storage_error")?,
         ));
     }
     drop(rows);
     tx.commit().await.map_err(|_| "storage_error")?;
     drop(c);
-    let mut conflict = false;
+    let mut conflict = None;
     let mut failed = None;
-    for (id, revision, implementation) in providers {
+    for (id, revision, implementation, name) in providers {
         if !INSPECTABLE_CLIENTS.contains(&implementation.as_str()) {
             failed.get_or_insert("check_failed");
             continue;
@@ -108,11 +109,11 @@ pub(super) async fn evaluate(
             });
         match outputs {
             Ok(outputs) => {
-                if outputs
+                if let Some(root) = roots
                     .iter()
-                    .any(|output| roots.iter().any(|root| contains(root, output)))
+                    .find(|root| outputs.iter().any(|output| contains(root, output)))
                 {
-                    conflict = true;
+                    conflict = Some((name, root));
                     break;
                 }
             }
@@ -121,12 +122,14 @@ pub(super) async fn evaluate(
             }
         }
     }
-    if !conflict && let Some(code) = failed {
+    if conflict.is_none()
+        && let Some(code) = failed
+    {
         return Err(code);
     }
-    Ok(conflict.then_some(DetectorIssue {
+    Ok(conflict.map(|(name, root)| DetectorIssue {
         reason: "download_client_root_folder",
-        message: "A download client writes into a configured library root. Configure a separate download directory before importing media.",
+        message: format!("Download client {} writes into configured library root {}. Configure a separate download directory before importing media.", super::library_roots::display(&name, 128), super::library_roots::display(root, super::library_roots::PATH_BYTES)),
         wiki_url: match domain { MediaDomain::Tv => "https://wiki.servarr.com/sonarr/system#downloads-in-root-folder", MediaDomain::Movies => "https://wiki.servarr.com/radarr/system#downloads-in-root-folder" },
         compatibility_type: "DownloadClientRootFolderCheck",
     }))

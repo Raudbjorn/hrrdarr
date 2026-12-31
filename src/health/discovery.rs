@@ -1,4 +1,4 @@
-//! Local discovery checks. Only aggregate counts and static recovery advice leave this module.
+//! Local discovery checks report display names, never credentials or endpoints.
 use super::{HealthIdentity, HealthIssue, HealthScope, HealthSeverity, library_roots};
 use crate::{db::Database, import_lists::model::MAX_LISTS, providers::RefreshClient};
 use libsql::{Connection, TransactionBehavior};
@@ -6,44 +6,53 @@ use tokio::sync::Semaphore;
 
 static PROBES: Semaphore = Semaphore::const_new(2);
 
-async fn roots(c: &Connection, media: &str) -> Result<usize, &'static str> {
-    // Registry capacity is 64. NULL is one distinct unconfigured group, including disabled lists.
-    let mut rows = c.query("SELECT DISTINCT r.path FROM import_lists l LEFT JOIN root_folders r ON r.id=l.root_folder_id AND r.media_type=l.media_type WHERE l.media_type=? LIMIT ?", libsql::params![media, MAX_LISTS + 1]).await.map_err(|_| "storage_error")?;
-    let mut paths = Vec::new();
-    let mut invalid = 0;
+async fn roots(c: &Connection, media: &str) -> Result<Vec<String>, &'static str> {
+    // NULL is one unconfigured group, including disabled lists.
+    let mut rows = c.query("SELECT r.path,group_concat(l.name, ', ' ORDER BY l.name) FROM import_lists l LEFT JOIN root_folders r ON r.id=l.root_folder_id AND r.media_type=l.media_type WHERE l.media_type=? GROUP BY r.path ORDER BY r.path LIMIT ?", libsql::params![media, MAX_LISTS + 1]).await.map_err(|_| "storage_error")?;
+    let mut groups = Vec::new();
     while let Some(row) = rows.next().await.map_err(|_| "storage_error")? {
-        if paths.len() + invalid >= MAX_LISTS as usize {
+        if groups.len() >= MAX_LISTS as usize {
             return Err("check_failed");
         }
         let path = row.get::<Option<String>>(0).map_err(|_| "storage_error")?;
-        match path.as_deref().and_then(crate::library::normalized_path) {
-            Some(path) => paths.push(path),
-            None => invalid += 1,
-        }
+        let names = row.get::<String>(1).map_err(|_| "storage_error")?;
+        groups.push((path, names));
     }
     drop(rows);
-    if paths.is_empty() {
-        return Ok(invalid);
+    if groups.is_empty() {
+        return Ok(Vec::new());
     }
     let (results, stop) = library_roots::run_bounded(
         &PROBES,
-        paths,
+        groups,
         library_roots::Limits::DEFAULT.budget,
-        |path| library_roots::classify(path),
+        |(path, names)| {
+            if path
+                .as_deref()
+                .and_then(crate::library::normalized_path)
+                .is_some_and(|path| {
+                    library_roots::classify(&path) == library_roots::RootState::Present
+                })
+            {
+                return None;
+            }
+            let path = path.as_deref().unwrap_or("unconfigured");
+            Some(format!(
+                "{} ({names})",
+                library_roots::display(path, library_roots::PATH_BYTES)
+            ))
+        },
     )
     .await?;
     if stop != library_roots::Stop::Complete {
         return Err("check_timeout");
     }
-    Ok(invalid
-        + results
-            .into_iter()
-            .filter(|s| *s != library_roots::RootState::Present)
-            .count())
+    Ok(results.into_iter().flatten().collect())
 }
 
-async fn discord(c: &Connection, client: &RefreshClient) -> Result<bool, &'static str> {
-    let mut rows=c.query("SELECT n.id FROM notifications n JOIN notification_scopes s ON n.id=s.notification_id WHERE n.enabled=1 AND n.implementation='slack' AND s.media_type='movies' AND (s.on_grab OR s.on_import OR s.on_rename OR s.on_add OR s.on_delete OR s.on_file_delete OR s.on_health_issue OR s.on_health_restored OR s.on_application_update OR s.on_manual_interaction)",()).await.map_err(|_|"storage_error")?;
+async fn discord(c: &Connection, client: &RefreshClient) -> Result<Vec<String>, &'static str> {
+    let mut names = Vec::new();
+    let mut rows=c.query("SELECT n.id,n.name FROM notifications n JOIN notification_scopes s ON n.id=s.notification_id WHERE n.enabled=1 AND n.implementation='slack' AND s.media_type='movies' AND (s.on_grab OR s.on_import OR s.on_rename OR s.on_add OR s.on_delete OR s.on_file_delete OR s.on_health_issue OR s.on_health_restored OR s.on_application_update OR s.on_manual_interaction) ORDER BY n.name",()).await.map_err(|_|"storage_error")?;
     let store = client.notification_store();
     while let Some(row) = rows.next().await.map_err(|_| "storage_error")? {
         let id = row.get::<String>(0).map_err(|_| "storage_error")?;
@@ -58,18 +67,19 @@ async fn discord(c: &Connection, client: &RefreshClient) -> Result<bool, &'stati
             .ok_or("check_failed")?
             .contains("discord")
         {
-            return Ok(true);
+            names.push(row.get::<String>(1).map_err(|_| "storage_error")?);
         }
     }
-    Ok(false)
+    Ok(names)
 }
 
 // PTP is movie-only. A legacy entry can have no scope or be disabled. Inspect
 // the saved account, independent of command admission and remote availability.
-async fn outdated_ptp(c: &Connection, client: &RefreshClient) -> Result<bool, &'static str> {
+async fn outdated_ptp(c: &Connection, client: &RefreshClient) -> Result<Vec<String>, &'static str> {
+    let mut names = Vec::new();
     const MAX_ACCOUNTS: i64 = 512;
     let key = client.credential_key();
-    let mut rows=c.query("SELECT id,credentials FROM providers WHERE implementation='passthepopcorn' ORDER BY credentials IS NOT NULL,id LIMIT ?",[MAX_ACCOUNTS+1]).await.map_err(|_|"storage_error")?;
+    let mut rows=c.query("SELECT id,credentials,name FROM providers WHERE implementation='passthepopcorn' ORDER BY credentials IS NOT NULL,id LIMIT ?",[MAX_ACCOUNTS+1]).await.map_err(|_|"storage_error")?;
     let mut checked = 0;
     let mut unknown = false;
     while let Some(row) = rows.next().await.map_err(|_| "storage_error")? {
@@ -78,23 +88,24 @@ async fn outdated_ptp(c: &Connection, client: &RefreshClient) -> Result<bool, &'
             return Err("check_failed");
         }
         let Some(envelope) = row.get::<Option<Vec<u8>>>(1).map_err(|_| "storage_error")? else {
-            return Ok(true);
+            names.push(row.get::<String>(2).map_err(|_| "storage_error")?);
+            continue;
         };
         let id = row.get::<String>(0).map_err(|_| "storage_error")?;
         match key
             .as_ref()
             .and_then(|key| key.ptp_user_missing(&id, &envelope).ok())
         {
-            Some(true) => return Ok(true),
+            Some(true) => names.push(row.get::<String>(2).map_err(|_| "storage_error")?),
             Some(false) => (),
             None => unknown = true,
         }
     }
     // Locked settings cannot establish either a blank or a current account.
-    if unknown {
+    if unknown && names.is_empty() {
         Err("check_failed")
     } else {
-        Ok(false)
+        Ok(names)
     }
 }
 
@@ -246,10 +257,20 @@ pub(super) async fn evaluate(
     let c = db.connect().await.map_err(|_| "storage_error")?;
     let (severity, compatibility, reason, message, anchor) = match id.check_key.as_str() {
         "ptp_old_settings" if media == "movies" && client.matches_database(db) => {
-            if !outdated_ptp(&c, client).await? {
+            let names = outdated_ptp(&c, client).await?;
+            if names.is_empty() {
                 return Ok(None);
             }
-            (HealthSeverity::Warning,"PTPOldSettingsCheck","ptp_old_settings","A saved PassThePopcorn indexer has no API user. Review its API user and key, including disabled entries.".to_owned(),"passthepopcorn-settings-out-of-date")
+            (
+                HealthSeverity::Warning,
+                "PTPOldSettingsCheck",
+                "ptp_old_settings",
+                format!(
+                    "PassThePopcorn indexers with no API user: {}. Review API users and keys, including disabled entries.",
+                    names.join(", ")
+                ),
+                "passthepopcorn-settings-out-of-date",
+            )
         }
         "season_folder_naming" if media == "tv" => {
             let missing = c.query("SELECT EXISTS(SELECT 1 FROM library_settings WHERE media_type='tv' AND season_folder=1)
@@ -268,7 +289,8 @@ pub(super) async fn evaluate(
             (HealthSeverity::Error,"NamingConfigCheck","movie_folder_naming","The movie folder format uses file-dependent tokens. Use movie title and release year for folders and keep file details in the file format.".to_owned(),"movie-folder-format")
         }
         "import_list_root" => {
-            let count = roots(&c, media).await?;
+            let missing = roots(&c, media).await?;
+            let count = missing.len();
             if count == 0 {
                 return Ok(None);
             }
@@ -282,21 +304,30 @@ pub(super) async fn evaluate(
                 "ImportListRootFolderCheck",
                 "import_list_root_missing",
                 format!(
-                    "{count} import list root {noun} unconfigured or inaccessible. Select an existing root for each list and verify mount access."
+                    "{count} import list root {noun} unconfigured or inaccessible: {}. Select an existing root for each list and verify mount access.",
+                    missing.join("; ")
                 ),
                 "missing-root-folder",
             )
         }
         "jackett_all" => {
             // hrrdarr stores the complete Torznab endpoint, including the API path.
-            let row=c.query("SELECT EXISTS(SELECT 1 FROM providers p JOIN provider_scopes s ON p.id=s.provider_id
+            let row=c.query("SELECT group_concat(p.name, ', ' ORDER BY p.name) FROM providers p JOIN provider_scopes s ON p.id=s.provider_id
                 WHERE p.enabled=1 AND p.implementation='torznab' AND s.media_type=?
                 AND (s.enable_rss OR s.enable_automatic_search OR s.enable_interactive_search)
-                AND (instr(lower(p.endpoint),'/torznab/all/api') OR instr(lower(p.endpoint),'/api/v2.0/indexers/all/results/torznab')))",[media]).await.map_err(|_|"storage_error")?.next().await.map_err(|_|"storage_error")?.ok_or("check_failed")?;
-            if row.get::<i64>(0).map_err(|_| "storage_error")? == 0 {
+                AND (instr(lower(p.endpoint),'/torznab/all/api') OR instr(lower(p.endpoint),'/api/v2.0/indexers/all/results/torznab'))",[media]).await.map_err(|_|"storage_error")?.next().await.map_err(|_|"storage_error")?.ok_or("check_failed")?;
+            let Some(names) = row.get::<Option<String>>(0).map_err(|_| "storage_error")? else {
                 return Ok(None);
-            }
-            (HealthSeverity::Warning,"IndexerJackettAllCheck","jackett_all","Configure each Jackett tracker as a separate Torznab indexer instead of using the aggregate endpoint.".to_owned(),"jackett-all-endpoint-used")
+            };
+            (
+                HealthSeverity::Warning,
+                "IndexerJackettAllCheck",
+                "jackett_all",
+                format!(
+                    "Jackett aggregate indexers: {names}. Configure each Jackett tracker as a separate Torznab indexer instead of using the aggregate endpoint."
+                ),
+                "jackett-all-endpoint-used",
+            )
         }
         "slack_url" if media == "movies" && client.matches_database(db) => {
             let tx = c
@@ -305,10 +336,19 @@ pub(super) async fn evaluate(
                 .map_err(|_| "storage_error")?;
             let found = discord(&tx, client).await?;
             tx.commit().await.map_err(|_| "storage_error")?;
-            if !found {
+            if found.is_empty() {
                 return Ok(None);
             }
-            (HealthSeverity::Warning,"SlackUrlCheck","slack_discord_url","A Slack notification uses a Discord webhook. Configure a Discord notification for that destination.".to_owned(),"discord-notifications")
+            (
+                HealthSeverity::Warning,
+                "SlackUrlCheck",
+                "slack_discord_url",
+                format!(
+                    "Slack notifications using Discord webhooks: {}. Configure Discord notifications for these destinations.",
+                    found.join(", ")
+                ),
+                "discord-notifications",
+            )
         }
         _ => return Err("check_failed"),
     };
@@ -316,7 +356,7 @@ pub(super) async fn evaluate(
         identity: id.clone(),
         severity,
         reason: reason.into(),
-        message,
+        message: library_roots::display(&message, 4093),
         wiki_url: format!("https://wiki.servarr.com/{app}/system#{anchor}"),
         compatibility_type: compatibility.into(),
     }))
@@ -335,7 +375,7 @@ pub(super) async fn status(
     };
     let (sql, label, compatibility, reason, anchor) = match id.check_key.as_str() {
         "notification_status" => (
-            "SELECT count(*),count(o.notification_id) FROM notifications n JOIN notification_scopes s ON n.id=s.notification_id LEFT JOIN notification_outages o ON o.notification_id=n.id AND o.media_type=s.media_type AND o.disabled_until>? WHERE n.enabled=1 AND s.media_type=? AND (s.on_grab OR s.on_import OR s.on_import_complete OR s.on_rename OR s.on_add OR s.on_delete OR s.on_file_delete OR s.on_health_issue OR s.on_health_restored OR s.on_application_update OR s.on_manual_interaction)",
+            "SELECT count(*),count(o.notification_id),group_concat(n.name, ', ' ORDER BY n.name) FILTER (WHERE o.notification_id IS NOT NULL) FROM notifications n JOIN notification_scopes s ON n.id=s.notification_id LEFT JOIN notification_outages o ON o.notification_id=n.id AND o.media_type=s.media_type AND o.disabled_until>? WHERE n.enabled=1 AND s.media_type=? AND (s.on_grab OR s.on_import OR s.on_import_complete OR s.on_rename OR s.on_add OR s.on_delete OR s.on_file_delete OR s.on_health_issue OR s.on_health_restored OR s.on_application_update OR s.on_manual_interaction)",
             "notification destinations",
             "NotificationStatusCheck",
             "notifications_unavailable",
@@ -343,7 +383,7 @@ pub(super) async fn status(
         ),
         "import_list_status" => (
             // TV lists require automatic add. Movies include membership-only lists.
-            "SELECT count(*),count(o.list_id) FROM import_lists l LEFT JOIN import_list_outages o
+            "SELECT count(*),count(o.list_id),group_concat(l.name, ', ' ORDER BY l.name) FILTER (WHERE o.list_id IS NOT NULL) FROM import_lists l LEFT JOIN import_list_outages o
              ON o.list_id=l.id AND o.media_type=l.media_type AND o.disabled_until>?
              WHERE l.enabled=1 AND l.media_type=? AND (l.media_type='movies' OR l.enable_automatic_add=1)",
             "import lists",
@@ -366,6 +406,7 @@ pub(super) async fn status(
     if unavailable == 0 {
         return Ok(None);
     }
+    let names = row.get::<String>(2).map_err(|_| "storage_error")?;
     Ok(Some(HealthIssue {
         identity: id.clone(),
         severity: if unavailable == total {
@@ -375,7 +416,8 @@ pub(super) async fn status(
         },
         reason: reason.into(),
         message: format!(
-            "{unavailable} of {total} enabled {label} are temporarily unavailable after repeated failures. Check connectivity and provider settings."
+            "{unavailable} of {total} enabled {label} are temporarily unavailable after repeated failures: {}. Check connectivity and provider settings.",
+            library_roots::display(&names, 3800)
         ),
         wiki_url: format!("https://wiki.servarr.com/{app}/system#{anchor}"),
         compatibility_type: compatibility.into(),
@@ -385,6 +427,24 @@ pub(super) async fn status(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn missing_roots_identify_their_lists_and_unconfigured_entries() {
+        let db = libsql::Builder::new_local(":memory:")
+            .build()
+            .await
+            .unwrap();
+        let c = db.connect().unwrap();
+        c.execute_batch("CREATE TABLE root_folders(id,media_type,path);
+            CREATE TABLE import_lists(root_folder_id,media_type,name);
+            INSERT INTO root_folders VALUES(1,'tv','/missing/676'),(2,'tv','/');
+            INSERT INTO import_lists VALUES(1,'tv','Anime'),(1,'tv','Drama'),(NULL,'tv','News'),(2,'tv','Healthy'),(1,'movies','Other');").await.unwrap();
+        let missing = roots(&c, "tv").await.unwrap();
+        assert_eq!(
+            missing,
+            ["unconfigured (News)", "/missing/676 (Anime, Drama)"]
+        );
+    }
+
     #[test]
     fn movie_folder_only_flags_known_file_dependent_tokens() {
         for token in [

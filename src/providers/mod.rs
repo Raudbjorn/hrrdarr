@@ -201,21 +201,21 @@ impl RefreshClient {
         revision: i64,
         domain: MediaDomain,
         sorting: bool,
-    ) -> std::result::Result<bool, AutomationError> {
+    ) -> std::result::Result<Option<&'static str>, AutomationError> {
         let (_, status, _) = self
             .inspect_client_status_snapshot(provider_id, revision, domain)
             .await?;
         use qbittorrent::ClientStatusSnapshot;
         let (removes, sorts) = match status {
-            ClientStatusSnapshot::Status(s) => (s.removes_completed_downloads, s.sorting_applies),
+            ClientStatusSnapshot::Status(s) => (s.removes_completed_downloads, s.sorting_mode),
             ClientStatusSnapshot::OutputMissing(s) | ClientStatusSnapshot::OutputInvalid(s) => {
-                (s.removes_completed_downloads, s.sorting_applies)
+                (s.removes_completed_downloads, s.sorting_mode)
             }
         };
         if sorting {
-            sorts.ok_or_else(|| RefreshError::new("status_unavailable", false))
+            sorts.map_err(|_| RefreshError::new("status_unavailable", false))
         } else {
-            Ok(removes)
+            Ok(removes.then_some("automatic removal"))
         }
     }
 }
@@ -575,7 +575,7 @@ pub(crate) struct OwnedDownloadDetails {
 pub(crate) enum PathOutput {
     Local(String),
     Missing,
-    Invalid,
+    Invalid(Option<String>),
 }
 pub(crate) struct PathOutputFacts {
     pub locality: qbittorrent::EndpointLocality,
@@ -706,7 +706,9 @@ impl RefreshClient {
             .await?;
         let (locality, output) = match status {
             ClientStatusSnapshot::OutputMissing(status) => (status.locality, PathOutput::Missing),
-            ClientStatusSnapshot::OutputInvalid(status) => (status.locality, PathOutput::Invalid),
+            ClientStatusSnapshot::OutputInvalid(status) => {
+                (status.locality, PathOutput::Invalid(None))
+            }
             ClientStatusSnapshot::Status(status) => (
                 status.locality,
                 self.resolve_download_root(&provider, status.remote_root, domain, deadline)
@@ -753,8 +755,10 @@ impl RefreshClient {
             )
             .await
             .map_err(|_| RefreshError::new("download_root_mapping_failed", false))?;
-            let output = local_download_root(&resolution.output)
-                .map_or(PathOutput::Invalid, PathOutput::Local);
+            let output = local_download_root(&resolution.output).map_or_else(
+                || PathOutput::Invalid(Some(resolution.output)),
+                PathOutput::Local,
+            );
             current_revision(&self.0.db, provider)
                 .await
                 .map_err(refresh_error)?;

@@ -24,11 +24,10 @@ pub(super) async fn evaluate_status(
     let row = c.query(
         // Both age ranges include the six-hour instant. A live RSS-only feed
         // contributes to the denominator even when it has no backoff record.
-        "SELECT count(*),count(CASE WHEN b.disabled_until>?2 AND
-          (CASE WHEN ?4 THEN ?2-b.initial_failure_at>=?3 ELSE ?2-b.initial_failure_at<=?3 END)
-          THEN 1 END)
+        "SELECT count(*),count(b.provider_id),group_concat(p.name, ', ' ORDER BY p.name) FILTER (WHERE b.provider_id IS NOT NULL)
          FROM providers p JOIN provider_scopes s ON s.provider_id=p.id
          LEFT JOIN indexer_status b ON b.provider_id=p.id AND b.media_type=s.media_type AND b.config_revision=p.revision
+           AND b.disabled_until>?2 AND (CASE WHEN ?4 THEN ?2-b.initial_failure_at>=?3 ELSE ?2-b.initial_failure_at<=?3 END)
          WHERE p.enabled=1 AND p.implementation IN (SELECT implementation FROM provider_implementations WHERE kind='indexer')
            AND s.media_type=?1 AND (s.enable_rss=1 OR s.enable_automatic_search=1 OR s.enable_interactive_search=1)",
         params![media,timestamp,PERSISTENT_FAILURE_SECONDS,persistent],
@@ -41,11 +40,13 @@ pub(super) async fn evaluate_status(
     if unavailable == 0 {
         return Ok(None);
     }
+    let names = row.get::<String>(2).map_err(|_| "storage_error")?;
+    let names = super::library_roots::display(&names, 3800);
     let (reason, message, compatibility, anchor) = if persistent {
         (
             "indexers_persistent_failures",
             format!(
-                "{unavailable} of {total} enabled indexers are unavailable after failures lasting at least six hours. Check the connection and credentials, then Test the provider."
+                "{unavailable} of {total} enabled indexers are unavailable after failures lasting at least six hours: {names}. Check the connection and credentials, then Test the provider."
             ),
             "IndexerLongTermStatusCheck",
             "indexers-are-unavailable-due-to-failures",
@@ -54,7 +55,7 @@ pub(super) async fn evaluate_status(
         (
             "indexers_temporary_backoff",
             format!(
-                "{unavailable} of {total} enabled indexers are temporarily unavailable after recent failures. They become available when the retry delay expires or a provider Test succeeds."
+                "{unavailable} of {total} enabled indexers are temporarily unavailable after recent failures: {names}. They become available when the retry delay expires or a provider Test succeeds."
             ),
             "IndexerStatusCheck",
             "indexers-are-unavailable-due-to-failures",

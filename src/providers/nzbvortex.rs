@@ -414,7 +414,7 @@ pub(crate) async fn client_status_snapshot(
     api.queue().await?;
     match groups.get(&configured.category.to_lowercase()) {
         Some(GroupRoot::Valid(remote_root)) => Ok(ClientStatusSnapshot::Status(ClientStatus {
-            sorting_applies: Some(false),
+            sorting_mode: Ok(None),
             domain,
             remote_root: remote_root.clone(),
             root_source: RootSource::Category,

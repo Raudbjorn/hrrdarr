@@ -9,10 +9,10 @@ use libsql::{Connection, TransactionBehavior, params};
 use serde_json::Value;
 use std::{io::Read, path::Path, time::Duration};
 
-const JOURNAL_QUERY: &str = "SELECT substr(CAST(j.operation_id AS BLOB),1,37),substr(CAST(j.path_failure_code AS BLOB),1,65),substr(CAST(j.error_code AS BLOB),1,65),substr(CAST(j.plan_json AS BLOB),1,16385),substr(CAST(i.provenance_json AS BLOB),1,16385),substr(CAST(j.phase AS BLOB),1,17),EXISTS(SELECT 1 FROM scan_import_facts f WHERE f.operation_id=j.operation_id),EXISTS(SELECT 1 FROM scan_import_facts f JOIN downloaded_scan_children c ON c.id=f.child_id AND c.command_id=f.command_id AND c.operation_id=f.operation_id JOIN downloaded_scan_commands p ON p.id=f.command_id WHERE f.operation_id=j.operation_id AND p.media_type=CASE o.media_type WHEN 'episode' THEN 'tv' WHEN 'movie' THEN 'movies' END AND i.operation_id IS NULL) FROM import_journal j JOIN operations o ON o.id=j.operation_id LEFT JOIN rss_candidate_imports i ON i.operation_id=j.operation_id WHERE j.phase!='complete' AND (j.path_failure_code IS NOT NULL OR j.error_code IS NOT NULL OR j.phase!='preview') AND o.media_type=? AND (i.candidate_id IS NULL OR EXISTS(SELECT 1 FROM tracked_downloads r JOIN providers p ON p.id=r.client_id JOIN provider_scopes s ON s.provider_id=p.id AND s.media_type=r.media_type WHERE r.id=i.candidate_id AND p.enabled=1 AND p.revision=r.tracking_revision AND ((o.media_type='movie' AND r.media_type='movies' AND r.movie_id=o.movie_id) OR (o.media_type='episode' AND r.media_type='tv' AND EXISTS(SELECT 1 FROM rss_candidate_episodes e JOIN episodes ep ON ep.id=e.episode_id WHERE e.candidate_id=r.id AND e.episode_id=o.episode_id AND ep.series_id=r.series_id))))) ORDER BY j.operation_id LIMIT 1025";
+const JOURNAL_QUERY: &str = "SELECT substr(CAST(j.operation_id AS BLOB),1,37),substr(CAST(j.path_failure_code AS BLOB),1,65),substr(CAST(j.error_code AS BLOB),1,65),substr(CAST(j.plan_json AS BLOB),1,16385),substr(CAST(i.provenance_json AS BLOB),1,16385),substr(CAST(j.phase AS BLOB),1,17),EXISTS(SELECT 1 FROM scan_import_facts f WHERE f.operation_id=j.operation_id),EXISTS(SELECT 1 FROM scan_import_facts f JOIN downloaded_scan_children c ON c.id=f.child_id AND c.command_id=f.command_id AND c.operation_id=f.operation_id JOIN downloaded_scan_commands p ON p.id=f.command_id WHERE f.operation_id=j.operation_id AND p.media_type=CASE o.media_type WHEN 'episode' THEN 'tv' WHEN 'movie' THEN 'movies' END AND i.operation_id IS NULL),(SELECT p.name FROM rss_candidates r JOIN providers p ON p.id=r.client_id WHERE r.id=i.candidate_id) FROM import_journal j JOIN operations o ON o.id=j.operation_id LEFT JOIN rss_candidate_imports i ON i.operation_id=j.operation_id WHERE j.phase!='complete' AND (j.path_failure_code IS NOT NULL OR j.error_code IS NOT NULL OR j.phase!='preview') AND o.media_type=? AND (i.candidate_id IS NULL OR EXISTS(SELECT 1 FROM tracked_downloads r JOIN providers p ON p.id=r.client_id JOIN provider_scopes s ON s.provider_id=p.id AND s.media_type=r.media_type WHERE r.id=i.candidate_id AND p.enabled=1 AND p.revision=r.tracking_revision AND ((o.media_type='movie' AND r.media_type='movies' AND r.movie_id=o.movie_id) OR (o.media_type='episode' AND r.media_type='tv' AND EXISTS(SELECT 1 FROM rss_candidate_episodes e JOIN episodes ep ON ep.id=e.episode_id WHERE e.candidate_id=r.id AND e.episode_id=o.episode_id AND ep.series_id=r.series_id))))) ORDER BY j.operation_id LIMIT 1025";
 // Start with the ordered partial index of unresolved receipts. Otherwise the
 // failed-release media index can drive a scan and sort of all historical candidates.
-const RECEIPT_QUERY: &str = "SELECT substr(CAST(d.reasons_json AS BLOB),1,8193),substr(CAST(d.error_code AS BLOB),1,65),d.total_preflight_attempts,substr(CAST(d.status AS BLOB),1,17) FROM download_processing d INDEXED BY download_processing_path_unresolved CROSS JOIN tracked_downloads r ON r.id=d.candidate_id JOIN providers p ON p.id=r.client_id JOIN provider_scopes s ON s.provider_id=p.id AND s.media_type=r.media_type WHERE d.status NOT IN ('imported','cancelled') AND r.media_type=? AND p.enabled=1 AND p.revision=r.tracking_revision AND NOT EXISTS(SELECT 1 FROM download_failures f WHERE f.candidate_id=d.candidate_id) AND NOT EXISTS(SELECT 1 FROM rss_candidate_imports i JOIN import_journal j ON j.operation_id=i.operation_id WHERE i.candidate_id=d.candidate_id AND (j.phase!='preview' OR j.path_failure_code IS NOT NULL OR j.error_code IS NOT NULL)) ORDER BY d.candidate_id LIMIT 1025";
+const RECEIPT_QUERY: &str = "SELECT substr(CAST(d.reasons_json AS BLOB),1,8193),substr(CAST(d.error_code AS BLOB),1,65),d.total_preflight_attempts,substr(CAST(d.status AS BLOB),1,17),p.name FROM download_processing d INDEXED BY download_processing_path_unresolved CROSS JOIN tracked_downloads r ON r.id=d.candidate_id JOIN providers p ON p.id=r.client_id JOIN provider_scopes s ON s.provider_id=p.id AND s.media_type=r.media_type WHERE d.status NOT IN ('imported','cancelled') AND r.media_type=? AND p.enabled=1 AND p.revision=r.tracking_revision AND NOT EXISTS(SELECT 1 FROM download_failures f WHERE f.candidate_id=d.candidate_id) AND NOT EXISTS(SELECT 1 FROM rss_candidate_imports i JOIN import_journal j ON j.operation_id=i.operation_id WHERE i.candidate_id=d.candidate_id AND (j.phase!='preview' OR j.path_failure_code IS NOT NULL OR j.error_code IS NOT NULL)) ORDER BY d.candidate_id LIMIT 1025";
 
 /// Downloaded-scan source cleanup: only running parents can hold a pending removal intent, so
 /// the 1024-command pool bounds this read (status-prefixed `downloaded_scan_ready` index).
@@ -267,7 +267,7 @@ fn receipt_reasons(raw: &str) -> Result<(bool, Option<Finding>)> {
     }
     Ok((marked, finding))
 }
-fn valid_plan(raw: &str) -> Result<()> {
+fn valid_plan(raw: &str) -> Result<crate::import::Plan> {
     let plan: crate::import::Plan = serde_json::from_str(raw).map_err(|_| "check_failed")?;
     if !(1..=super::MAX_INTEGER).contains(&plan.owner_id) {
         return Err("check_failed");
@@ -293,7 +293,7 @@ fn valid_plan(raw: &str) -> Result<()> {
     if !Path::new(&plan.destination).starts_with(&plan.root) || plan.source == plan.destination {
         return Err("check_failed");
     }
-    Ok(())
+    Ok(plan)
 }
 
 /// A scan could not import into a title's folder. It is checked again before it is reported.
@@ -312,7 +312,8 @@ struct Evidence {
     finding: Option<Finding>,
     refusals: Vec<Refusal>,
     unknown: Option<&'static str>,
-    providers: Vec<(String, i64, String)>,
+    providers: Vec<(String, i64, String, String)>,
+    detail: String,
 }
 impl Evidence {
     /// Drop refusals whose folder can be used again and return the titles of the reported one,
@@ -396,9 +397,10 @@ async fn snapshot(c: &Connection, domain: MediaDomain) -> Result<Option<Evidence
         unknown: None,
         refusals: Vec::new(),
         providers: Vec::new(),
+        detail: String::new(),
     };
     let query = format!(
-        "SELECT substr(CAST(p.id AS BLOB),1,37),p.revision,substr(CAST(p.implementation AS BLOB),1,65)
+        "SELECT substr(CAST(p.id AS BLOB),1,37),p.revision,substr(CAST(p.implementation AS BLOB),1,65),p.name
          FROM providers p JOIN provider_scopes s ON s.provider_id=p.id
          WHERE p.enabled=1 AND s.media_type=?1 AND {}
          AND p.implementation IN (SELECT implementation FROM provider_implementations WHERE kind='download_client')
@@ -425,7 +427,12 @@ async fn snapshot(c: &Connection, domain: MediaDomain) -> Result<Option<Evidence
             if !(1..=super::MAX_INTEGER).contains(&revision) {
                 return Err("check_failed");
             }
-            Ok((id, revision, implementation))
+            Ok((
+                id,
+                revision,
+                implementation,
+                row.get::<String>(3).map_err(|_| "storage_error")?,
+            ))
         })();
         match value {
             Ok(provider) => evidence.providers.push(provider),
@@ -450,7 +457,7 @@ async fn snapshot(c: &Connection, domain: MediaDomain) -> Result<Option<Evidence
             uuid::Uuid::parse_str(&id).map_err(|_| "check_failed")?;
             let code = text(&row, 1, 64)?;
             let error = text(&row, 2, 64)?;
-            valid_plan(&text(&row, 3, PLAN_BYTES)?.ok_or("check_failed")?)?;
+            let plan = valid_plan(&text(&row, 3, PLAN_BYTES)?.ok_or("check_failed")?)?;
             if let Some(raw) = text(&row, 4, PLAN_BYTES)? {
                 let value = json(&raw)?;
                 let positive =
@@ -492,7 +499,29 @@ async fn snapshot(c: &Connection, domain: MediaDomain) -> Result<Option<Evidence
                         Err("check_failed")
                     }
                 }
-                Some(code) => path_code(code, false).map(Some),
+                Some(code) => {
+                    let finding = path_code(code, false)?;
+                    if evidence.finding.is_none() {
+                        let path = match code.split('_').next() {
+                            Some("source") => &plan.source,
+                            Some("root") => &plan.root,
+                            _ => &plan.destination,
+                        };
+                        if let Some(name) =
+                            row.get::<Option<String>>(8).map_err(|_| "storage_error")?
+                        {
+                            evidence.detail = format!(
+                                " Download client: {}.",
+                                super::library_roots::display(&name, 128)
+                            );
+                        }
+                        evidence.detail.push_str(&format!(
+                            " Affected: {}.",
+                            super::library_roots::display(path, 3600)
+                        ));
+                    }
+                    Ok(Some(finding))
+                }
             }
         })();
         evidence.record(result);
@@ -519,7 +548,15 @@ async fn snapshot(c: &Connection, domain: MediaDomain) -> Result<Option<Evidence
             let raw = text(&row, 0, REASON_BYTES)?.ok_or("check_failed")?;
             let error = text(&row, 1, 64)?;
             let status = text(&row, 3, 16)?.ok_or("check_failed")?;
-            receipt_finding(attempt, &status, &raw, error.as_deref())
+            let finding = receipt_finding(attempt, &status, &raw, error.as_deref())?;
+            if finding.is_some() && evidence.finding.is_none() {
+                let name = row.get::<String>(4).map_err(|_| "storage_error")?;
+                evidence.detail = format!(
+                    " Download client: {}.",
+                    super::library_roots::display(&name, 128)
+                );
+            }
+            Ok(finding)
         })();
         evidence.record(result);
     }
@@ -763,15 +800,24 @@ fn docker() -> Docker {
     }
 }
 pub(crate) async fn accessible_output(path: String) -> bool {
-    matches!(observe(Some(path)).await, Ok((Access::Accessible, _)))
+    matches!(
+        observe(Some(path), true).await,
+        Ok((Access::Accessible, _, _))
+    )
 }
-async fn observe(path: Option<String>) -> Result<(Access, Docker)> {
+async fn observe(path: Option<String>, local: bool) -> Result<(Access, Docker, Option<String>)> {
     let permit = crate::root_folders::OBSERVERS
         .try_acquire()
         .map_err(|_| "check_failed")?;
     let job = tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        (path.as_deref().map_or(Access::Invalid, directory), docker())
+        (
+            path.as_deref()
+                .filter(|_| local)
+                .map_or(Access::Invalid, directory),
+            docker(),
+            path,
+        )
     });
     tokio::time::timeout(OBSERVATION_BUDGET, job)
         .await
@@ -833,7 +879,7 @@ pub(super) async fn evaluate(
     };
     drop(c);
     let (titles, folders) = evidence.settle_refusals().await;
-    for (id, revision, implementation) in std::mem::take(&mut evidence.providers) {
+    for (id, revision, implementation, name) in std::mem::take(&mut evidence.providers) {
         // An unrelated stalled client must not erase an already-established import failure.
         if evidence.finding.is_some() {
             break;
@@ -875,18 +921,33 @@ pub(super) async fn evaluate(
                 continue;
             }
         };
-        let path = match facts.output {
-            PathOutput::Local(path) => Some(path),
+        let name = super::library_roots::display(&name, 128);
+        let (local, path) = match facts.output {
+            PathOutput::Local(path) => (true, Some(path)),
             PathOutput::Missing => {
+                evidence.detail = format!(" Download client: {name}.");
                 evidence.record(Ok(Some(Finding { reason:"path_output_missing",message:"A download client did not report a usable output directory. Check its scoped category and default output settings.",anchor:"bad-download-client-settings" })));
                 continue;
             }
-            PathOutput::Invalid => None,
+            PathOutput::Invalid(path) => (false, path),
         };
-        let result = match observe(path).await {
-            Ok((access, docker)) => output(access, facts.locality, docker),
-            Err(code) => Err(code),
+        let (access, docker, path) = match observe(path, local).await {
+            Ok(observation) => observation,
+            Err(code) => {
+                evidence.record(Err(code));
+                continue;
+            }
         };
+        let result = output(access, facts.locality, docker);
+        if let Ok(Some(_)) = result {
+            evidence.detail = format!(" Download client: {name}.");
+            if let Some(path) = path {
+                evidence.detail.push_str(&format!(
+                    " Output: {}.",
+                    super::library_roots::display(&path, 3600)
+                ));
+            }
+        }
         evidence.record(result);
     }
     if let Some(finding) = evidence.finding {
@@ -899,7 +960,7 @@ pub(super) async fn evaluate(
             identity: identity.clone(),
             severity: HealthSeverity::Error,
             reason: finding.reason.into(),
-            message: finding.message.to_owned() + &affected(&titles, folders),
+            message: finding.message.to_owned() + &evidence.detail + &affected(&titles, folders),
             wiki_url: format!(
                 "https://wiki.servarr.com/{product}/system#{}",
                 if folders {

@@ -2011,6 +2011,7 @@ async fn indexer_backoff_health_distinguishes_recent_persistent_and_expired_both
         assert_eq!(issue.severity, HealthSeverity::Error);
         assert_eq!(issue.reason, "indexers_temporary_backoff");
         assert!(issue.message.contains("Test succeeds"));
+        assert!(issue.message.contains("Backoff fixture"));
         assert!(
             indexers::evaluate_status(&db, &persistent, 21699)
                 .await
@@ -2039,6 +2040,7 @@ async fn indexer_backoff_health_distinguishes_recent_persistent_and_expired_both
             .unwrap();
         assert_eq!(issue.severity, HealthSeverity::Error);
         assert_eq!(issue.reason, "indexers_persistent_failures");
+        assert!(issue.message.contains("Backoff fixture"));
         assert_eq!(issue.compatibility_type, "IndexerLongTermStatusCheck");
         assert!(
             indexers::evaluate_status(&db, &persistent, 30000)
@@ -2376,6 +2378,7 @@ async fn client_backoff_health_counts_domains_enabled_clients_and_exact_expiry()
             .unwrap();
         assert_eq!(issue.severity, HealthSeverity::Warning);
         assert!(!issue.message.contains("example.invalid"));
+        assert!(issue.message.contains("Communication fixture"));
         assert_eq!(issue.compatibility_type, "DownloadClientStatusCheck");
         assert!(
             client_backoff::evaluate(&c, &client_backoff_identity(scope), 300)
@@ -3171,6 +3174,7 @@ async fn discovery_scopes_group_missing_roots_and_recover_without_disclosing_set
             .unwrap();
         assert_eq!(warning.severity, HealthSeverity::Warning);
         assert!(!warning.message.contains("example.invalid"));
+        assert!(warning.message.contains("Backoff fixture"));
         c.execute(
             "UPDATE providers SET endpoint='http://example.invalid/all',revision=revision+1",
             (),
@@ -3234,6 +3238,8 @@ async fn discovery_scopes_group_missing_roots_and_recover_without_disclosing_set
             .unwrap();
         assert_eq!(issue.severity, HealthSeverity::Error);
         assert!(issue.message.starts_with("1 import list root location is"));
+        assert!(issue.message.contains(root.to_str().unwrap()));
+        assert!(issue.message.contains("list-0, list-1"));
         std::fs::create_dir(root).unwrap();
         assert!(
             discovery::evaluate(&db, &client, &check)
@@ -3259,6 +3265,7 @@ async fn discovery_scopes_group_missing_roots_and_recover_without_disclosing_set
         .unwrap();
     assert_eq!(warning.reason, "slack_discord_url");
     assert!(!warning.message.contains("private-path"));
+    assert!(warning.message.contains("fixture"));
     input.revision = Some(target.revision);
     input.secrets.insert(
         "webhook_url".to_owned(),
@@ -3344,14 +3351,11 @@ async fn outage_status_distinguishes_retry_partial_total_and_expiry_per_domain()
             .unwrap();
             if n == 1 {
                 for key in [&check, &notify] {
-                    assert_eq!(
-                        discovery::status(&c, key, 100)
-                            .await
-                            .unwrap()
-                            .unwrap()
-                            .severity,
-                        HealthSeverity::Warning
-                    );
+                    let issue = discovery::status(&c, key, 100).await.unwrap().unwrap();
+                    assert_eq!(issue.severity, HealthSeverity::Warning);
+                    let prefix = if key == &check { "list" } else { media };
+                    assert!(issue.message.contains(&format!("{prefix}-0")));
+                    assert!(!issue.message.contains(&format!("{prefix}-1")));
                 }
             }
             fail_or_retry(&c, &run, &id, 1, FetchError::Timeout)
@@ -3557,7 +3561,8 @@ async fn movie_settings_health_tracks_disabled_accounts_and_legacy_folder_tokens
         .unwrap()
         .unwrap();
     assert_eq!(issue.severity, HealthSeverity::Warning);
-    assert!(!issue.message.contains("private-fixture"));
+    assert!(issue.message.contains("private-fixture"));
+    assert!(!issue.message.contains("example.invalid"));
     c.execute(
         "UPDATE providers SET credentials=zeroblob(48),revision=revision+1 WHERE id=?",
         [id.as_str()],
