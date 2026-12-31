@@ -5607,6 +5607,10 @@ async fn durability_closure_0284_preserves_operation_episodes_and_enforces_contr
          INSERT INTO providers(id,implementation,name,enabled,priority,revision,settings_version,endpoint) VALUES
            ('{idx}','torznab','Idx',1,1,1,1,'http://127.0.0.1:1'),
            ('{cli}','qbittorrent','Qbit',1,1,1,1,'http://127.0.0.1:2');
+         INSERT OR IGNORE INTO provider_scopes(provider_id,implementation,media_type,categories,anime_categories,anime_standard_format_search,remove_year) VALUES
+           ('{idx}','torznab','tv','[5000]','[]',0,NULL),('{idx}','torznab','movies','[2000]','[]',NULL,0);
+         INSERT OR IGNORE INTO provider_scopes(provider_id,implementation,media_type,category,recent_priority,older_priority,initial_state,content_layout,sequential_order,first_last_first,add_tags) VALUES
+           ('{cli}','qbittorrent','tv','tv',0,0,'started','default',0,0,0),('{cli}','qbittorrent','movies','movies',0,0,'started','default',0,0,0);
          INSERT INTO rss_commands(id,name,media_type,indexer_id,indexer_revision,client_id,client_revision,next_attempt_at,created_at)
            VALUES('{rss_cmd}','rss_sync','tv','{idx}',1,'{cli}',1,1,1);
          INSERT INTO rss_candidates(id,command_id,media_type,indexer_id,indexer_revision,client_id,client_revision,fingerprint,title,private_payload,series_id,status,decision_reasons_json,created_at,updated_at)
@@ -5664,8 +5668,8 @@ async fn durability_closure_0284_preserves_operation_episodes_and_enforces_contr
     // 4. Search cursor columns default to 0 and staging cascades when search command is deleted.
     let cmd_id = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
     c.execute_batch(&format!(
-        "INSERT INTO search_commands(id,name,media_type,mode,indexer_id,indexer_revision,requested_episode_id,captured_target_json,next_attempt_at,created_at)
-         VALUES('{cmd_id}','episode_search','tv','interactive','{idx}',1,51,'{{\"series_id\":5}}',1,1);
+        "INSERT INTO search_commands(id,client_id,client_revision,media_type,mode,indexer_id,indexer_revision,requested_episode_id,captured_target_json,next_attempt_at,created_at)
+         VALUES('{cmd_id}','{cli}',1,'tv','interactive','{idx}',1,51,'{{\"series_id\":5,\"episode_id\":51,\"media_type\":\"tv\"}}',1,1);
          INSERT INTO search_command_indexers(command_id,position,indexer_id,indexer_revision)
          VALUES('{cmd_id}',0,'{idx}',1);
          INSERT INTO search_fetch_cursors(command_id,indexer_id,query_phase,cursor_query_index,cursor_offset,pages_fetched,cursor_done)
@@ -5684,6 +5688,7 @@ async fn durability_closure_0284_preserves_operation_episodes_and_enforces_contr
         .await,
         1
     );
+    // Active commands retain their pages until the command reaches a terminal state.
     c.execute(
         "UPDATE search_commands SET status='cancelled',completed_at=2 WHERE id=?",
         params![cmd_id],
@@ -5702,11 +5707,40 @@ async fn durability_closure_0284_preserves_operation_episodes_and_enforces_contr
 
     // 5. Rollback safety: applying 0284 inside a rolled-back transaction leaves pre-0284 schema intact.
     let migrations = include_str!("../../migrations/0284_durability_closure.sql");
-    // Open a clean DB, undo 0284, verify 0284 rolls back cleanly and succeeds on replay.
+    // Replay the recorded prefix so later migrations cannot change the rollback fixture.
     let pre_sandbox = Sandbox::new();
     {
-        let pre = Database::open_local(pre_sandbox.db()).await?;
-        let pc = pre.connect().await?;
+        let pre = libsql::Builder::new_local(pre_sandbox.db()).build().await?;
+        let pc = pre.connect()?;
+        // Match the migration runner's isolated table rebuilds.
+        pc.execute_batch("PRAGMA foreign_keys=OFF;CREATE TABLE schema_migrations(version INTEGER PRIMARY KEY,name TEXT NOT NULL,checksum TEXT NOT NULL,sql TEXT NOT NULL,applied_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);").await?;
+        let mut prefix = c.query("SELECT version,name,checksum,sql FROM schema_migrations WHERE version < (SELECT version FROM schema_migrations WHERE name='durability_closure') ORDER BY version", ()).await?;
+        let setup = pc.transaction().await?;
+        while let Some(row) = prefix.next().await? {
+            let sql = row.get::<String>(3)?;
+            setup.execute_batch(&sql).await?;
+            setup
+                .execute(
+                    "INSERT INTO schema_migrations(version,name,checksum,sql) VALUES(?,?,?,?)",
+                    params![
+                        row.get::<i64>(0)?,
+                        row.get::<String>(1)?,
+                        row.get::<String>(2)?,
+                        sql
+                    ],
+                )
+                .await?;
+        }
+        assert!(
+            setup
+                .query("PRAGMA foreign_key_check", ())
+                .await?
+                .next()
+                .await?
+                .is_none()
+        );
+        setup.commit().await?;
+        pc.execute("PRAGMA foreign_keys=ON", ()).await?;
         pc.execute_batch(
             "INSERT INTO series(id,tvdb_id,title,path) VALUES(1,101,'Harbor','/tv/Harbor');
              INSERT INTO seasons(series_id,number) VALUES(1,1);
@@ -5714,39 +5748,6 @@ async fn durability_closure_0284_preserves_operation_episodes_and_enforces_contr
              INSERT INTO operations VALUES('op-pre','episode',1,NULL,'/dl/x.mkv','copy','/tv/Harbor/x.mkv','completed','');
              INSERT INTO operation_episodes(operation_id,episode_id) VALUES('op-pre',1);",
         )
-        .await?;
-        // Manually revert to 0283 schema inside pc.
-        let trans_src = include_str!("../../migrations/0261_search_movie_grabs.sql");
-        let trans_start = trans_src
-            .find("DROP TRIGGER rss_candidate_transition;")
-            .unwrap();
-        let ident_src = include_str!("../../migrations/0148_client_identity_facts.sql");
-        let ident_start = ident_src.find("DROP TRIGGER rss_identity_closed;").unwrap();
-        pc.execute_batch(&format!(
-            "DROP TABLE search_fetch_pages;
-             DROP TABLE search_fetch_cursors;
-             ALTER TABLE search_command_indexers DROP COLUMN cursor_query_index;
-             ALTER TABLE search_command_indexers DROP COLUMN cursor_offset;
-             ALTER TABLE search_command_indexers DROP COLUMN cursor_done;
-             DROP TABLE library_removals;
-             {}
-             {}
-             PRAGMA legacy_alter_table=ON;
-             CREATE TABLE operation_episodes_prev (
-              operation_id TEXT NOT NULL REFERENCES operations(id) ON DELETE RESTRICT,
-              episode_id INTEGER NOT NULL REFERENCES episodes(id) ON DELETE CASCADE,
-              PRIMARY KEY(operation_id,episode_id)
-             ) STRICT, WITHOUT ROWID;
-             INSERT INTO operation_episodes_prev SELECT * FROM operation_episodes;
-             ALTER TABLE operation_episodes RENAME TO operation_episodes_next;
-             ALTER TABLE operation_episodes_prev RENAME TO operation_episodes;
-             DROP TABLE operation_episodes_next;
-             PRAGMA legacy_alter_table=OFF;
-             CREATE INDEX operation_episodes_episode ON operation_episodes(episode_id,operation_id);
-             DELETE FROM schema_migrations WHERE name='durability_closure';",
-            &trans_src[trans_start..],
-            &ident_src[ident_start..],
-        ))
         .await?;
         let tx = pc.transaction().await?;
         tx.execute_batch(migrations).await?;

@@ -153,7 +153,11 @@ async fn seed_providers(c: &Connection) -> (&'static str, &'static str) {
     c.execute_batch(&format!(
         "INSERT OR IGNORE INTO providers(id,implementation,name,enabled,priority,revision,settings_version,endpoint) VALUES
            ('{idx}','torznab','Idx',1,1,1,1,'http://127.0.0.1:1'),
-           ('{cli}','qbittorrent','Qbit',1,1,1,1,'http://127.0.0.1:2');"
+           ('{cli}','qbittorrent','Qbit',1,1,1,1,'http://127.0.0.1:2');
+         INSERT OR IGNORE INTO provider_scopes(provider_id,implementation,media_type,categories,anime_categories,anime_standard_format_search,remove_year) VALUES
+           ('{idx}','torznab','tv','[5000]','[]',0,NULL),('{idx}','torznab','movies','[2000]','[]',NULL,0);
+         INSERT OR IGNORE INTO provider_scopes(provider_id,implementation,media_type,category,recent_priority,older_priority,initial_state,content_layout,sequential_order,first_last_first,add_tags) VALUES
+           ('{cli}','qbittorrent','tv','tv',0,0,'started','default',0,0,0),('{cli}','qbittorrent','movies','movies',0,0,'started','default',0,0,0);"
     ))
     .await
     .unwrap();
@@ -283,18 +287,19 @@ async fn seed_history_and_receipts_for_tv(
     let fp = "a".repeat(64);
     let hash = "1".repeat(40);
     let cand_id = Uuid::new_v4().to_string();
-    let op_id = format!("op-tv-{series_id}");
+    let op_id = format!("00000000-0000-4000-8000-{series_id:012}");
     c.execute_batch(&format!(
         "INSERT INTO operations(id,media_type,episode_id,movie_id,source,mode,destination,status,message)
            VALUES('{op_id}','episode',{},NULL,'/dl/pack.mkv','copy','{}','completed','');
          INSERT INTO import_journal(operation_id,plan_json,stage_json,phase)
-           VALUES('{op_id}','{{}}','{{}}','complete');
+           VALUES('{op_id}','{{}}','{{}}','staging');
          INSERT INTO operation_episodes(operation_id,episode_id)
            VALUES('{op_id}',{}),('{op_id}',{});
          INSERT INTO import_history(operation_id,media_type,episode_id,movie_id,episode_file_id,movie_file_id,source,destination,size,sha256)
            VALUES('{op_id}','episode',{},NULL,{},NULL,'/dl/pack.mkv','{}',42,printf('%064d',1));
          INSERT INTO import_history_episodes(operation_id,episode_id,episode_file_id)
-           VALUES('{op_id}',{},{}),('{op_id}',{},{});",
+           VALUES('{op_id}',{},{}),('{op_id}',{},{});
+         UPDATE import_journal SET phase='complete' WHERE operation_id='{op_id}';",
         ep_ids.0,
         file_path.display(),
         ep_ids.0,
@@ -324,9 +329,9 @@ async fn seed_history_and_receipts_for_tv(
     )
     .await;
     c.execute(
-        "INSERT INTO download_failures(candidate_id,media_type,client_id,hash,reason,detail,failed_at)
-         VALUES(?1,'tv',?2,?3,'client_error','corrupt archive',15)",
-        params![cand_id.as_str(), cli, hash.as_str()],
+        "INSERT INTO download_failures(candidate_id,manual,blocklisted,replacement,failed_at)
+         VALUES(?1,1,1,'disabled',15)",
+        params![cand_id.as_str()],
     )
     .await
     .unwrap();
@@ -342,14 +347,15 @@ async fn seed_history_and_receipts_for_movie(
     let fp = "b".repeat(64);
     let hash = "2".repeat(40);
     let cand_id = Uuid::new_v4().to_string();
-    let op_id = format!("op-movie-{movie_id}");
+    let op_id = format!("00000000-0000-4000-8001-{movie_id:012}");
     c.execute_batch(&format!(
         "INSERT INTO operations(id,media_type,episode_id,movie_id,source,mode,destination,status,message)
            VALUES('{op_id}','movie',NULL,{movie_id},'/dl/film.mkv','copy','{}','completed','');
          INSERT INTO import_journal(operation_id,plan_json,stage_json,phase)
-           VALUES('{op_id}','{{}}','{{}}','complete');
+           VALUES('{op_id}','{{}}','{{}}','staging');
          INSERT INTO import_history(operation_id,media_type,episode_id,movie_id,episode_file_id,movie_file_id,source,destination,size,sha256)
-           VALUES('{op_id}','movie',NULL,{movie_id},NULL,{file_id},'/dl/film.mkv','{}',99,printf('%064d',2));",
+           VALUES('{op_id}','movie',NULL,{movie_id},NULL,{file_id},'/dl/film.mkv','{}',99,printf('%064d',2));
+         UPDATE import_journal SET phase='complete' WHERE operation_id='{op_id}';",
         file_path.display(),
         file_path.display(),
     ))
@@ -370,9 +376,9 @@ async fn seed_history_and_receipts_for_movie(
     )
     .await;
     c.execute(
-        "INSERT INTO download_failures(candidate_id,media_type,client_id,hash,reason,detail,failed_at)
-         VALUES(?1,'movies',?2,?3,'client_error','corrupt archive',15)",
-        params![cand_id.as_str(), cli, hash.as_str()],
+        "INSERT INTO download_failures(candidate_id,manual,blocklisted,replacement,failed_at)
+         VALUES(?1,1,1,'disabled',15)",
+        params![cand_id.as_str()],
     )
     .await
     .unwrap();
@@ -544,7 +550,7 @@ async fn crash_between_file_retirement_and_commit_recovers_cleanly_on_worker_sta
              INSERT INTO seasons(series_id,number) VALUES(1,1);
              INSERT INTO episode_files(id,series_id,path) VALUES(101,1,'{}'),(102,1,'{}');
              INSERT INTO episodes(id,series_id,season,number,title,episode_file_id)
-               VALUES(11,1,1,1,'E1',101),(12,1,1,2,'E2',102);
+               VALUES(11,1,1,1,'E1',101),(12,1,1,2,'E2',101);
              INSERT INTO movie_metadata(id,tmdb_id,title,year) VALUES(1,8080,'CrashedFilm',2024);
              INSERT INTO movies(id,metadata_id,path) VALUES(1,1,'{}');
              INSERT INTO movie_files(id,movie_id,path) VALUES(201,1,'{}');",
@@ -560,6 +566,10 @@ async fn crash_between_file_retirement_and_commit_recovers_cleanly_on_worker_sta
         .await
         .unwrap();
         seed_history_and_receipts_for_tv(&c, 1, (11, 12), 101, &ep1).await;
+        // The original pack covered both episodes before episode 2 was upgraded.
+        c.execute("UPDATE episodes SET episode_file_id=102 WHERE id=12", ())
+            .await
+            .unwrap();
         seed_history_and_receipts_for_movie(&c, 1, 201, &film).await;
 
         let tv_inc = scalar(
@@ -707,7 +717,7 @@ async fn crash_between_file_retirement_and_commit_recovers_cleanly_on_worker_sta
             .unwrap()
             .is_none()
     );
-    drop(runtime);
+    drop((runtime, c, _routes, db));
 
     // Restart a SECOND time: verify duplicate replay idempotence (zero extra notifications/exclusions).
     let db2 = Arc::new(Database::open_local(scratch.db_path()).await.unwrap());
@@ -832,7 +842,7 @@ async fn readd_same_external_id_across_restart_never_reuses_retired_id_and_keeps
     assert_eq!(
         scalar(
             &c,
-            "SELECT count(*) FROM operation_episodes WHERE operation_id='op-tv-1'"
+            "SELECT count(*) FROM operation_episodes WHERE operation_id='00000000-0000-4000-8000-000000000001'"
         )
         .await,
         2
@@ -934,8 +944,8 @@ async fn active_series_file_delete_and_prereservation_downloaded_scan_refuse_rem
     c.execute_batch(&format!(
         "UPDATE series_file_delete_commands SET status='running',attempts=1,started_at=101 WHERE id='{sfd_id}';
          UPDATE series_file_delete_commands SET status='succeeded',completed_at=102 WHERE id='{sfd_id}';
-         INSERT INTO downloaded_scan_commands(id,media_type,mode,source_path,candidate_id,inventory_revision,priority,status,attempts,next_attempt_at,created_at)
-           VALUES('{scan_tv_id}','tv','auto','/dl/ActiveShow','{cand_id}',0,0,'queued',0,100,100);"
+         INSERT INTO downloaded_scan_commands(id,media_type,requested_mode,source_path,requested_provider_id,requested_remote_id,ready_order_at,next_attempt_at,created_at)
+           VALUES('{scan_tv_id}','tv','auto','/dl/ActiveShow','{cli}','{hash}',100,100,100);"
     ))
     .await
     .unwrap();
@@ -956,10 +966,9 @@ async fn active_series_file_delete_and_prereservation_downloaded_scan_refuse_rem
     // 4b. Pre-reservation untracked downloaded_scan_commands (inventory_revision=0) in movies refuses movie removal,
     //     while settling the TV scan allows TV removal (domain isolation preserved!).
     c.execute_batch(&format!(
-        "UPDATE downloaded_scan_commands SET status='running',attempts=1,started_at=101 WHERE id='{scan_tv_id}';
-         UPDATE downloaded_scan_commands SET status='succeeded',completed_at=102 WHERE id='{scan_tv_id}';
-         INSERT INTO downloaded_scan_commands(id,media_type,mode,source_path,inventory_revision,priority,status,attempts,next_attempt_at,created_at)
-           VALUES('{scan_mv_id}','movies','auto','/dl/unknown-movies',0,0,'queued',0,100,100);"
+        "UPDATE downloaded_scan_commands SET status='cancelled',cancel_requested=1,completed_at=102 WHERE id='{scan_tv_id}';
+         INSERT INTO downloaded_scan_commands(id,media_type,requested_mode,source_path,ready_order_at,next_attempt_at,created_at)
+           VALUES('{scan_mv_id}','movies','auto','/dl/unknown-movies',100,100,100);"
     ))
     .await
     .unwrap();
@@ -983,8 +992,7 @@ async fn active_series_file_delete_and_prereservation_downloaded_scan_refuse_rem
 
     // Once movies scan finishes, movie removal succeeds too.
     c.execute_batch(&format!(
-        "UPDATE downloaded_scan_commands SET status='running',attempts=1,started_at=101 WHERE id='{scan_mv_id}';
-         UPDATE downloaded_scan_commands SET status='succeeded',completed_at=102 WHERE id='{scan_mv_id}';"
+        "UPDATE downloaded_scan_commands SET status='cancelled',cancel_requested=1,completed_at=102 WHERE id='{scan_mv_id}';"
     ))
     .await
     .unwrap();
