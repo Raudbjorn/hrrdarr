@@ -1361,6 +1361,16 @@ export const completeImportListAuthorization = (state: string, code: string) =>
 import type { BackupFile, BackupDetail, BackupSettings, BackupSettingsUpdate, BackupCommand, PendingRestore, RestoreStatus } from './api.generated';
 import { validBackupId, BACKUP_PAGE_SIZE, MAX_UPLOAD_BYTES } from './backup-view.ts';
 const UPLOAD_TIMEOUT_MS = 10 * 60_000;
+import type { SnapshotApplication, SnapshotReport } from './api.generated';
+export function previewSnapshot(application: SnapshotApplication, file: Blob, providers: boolean): Promise<Result<SnapshotReport>> {
+  if (!file.size || file.size > 256 * 1024 * 1024) {
+    return Promise.resolve({ ok: false, error: 'Choose a non-empty SQLite backup of at most 256 MiB.' });
+  }
+  const query = new URLSearchParams({ application, dry_run: 'true', import_providers: String(providers) });
+  return send<SnapshotReport>(`/api/v1/migrations?${query}`, {
+    method: 'POST', headers: { 'content-type': 'application/octet-stream' }, body: file,
+  }, 'POST', true, UPLOAD_TIMEOUT_MS);
+}
 const invalidBackup = <T>(): Result<T> => ({ ok: false, error: 'Backup id must be 32 lowercase hexadecimal characters.' });
 export const listBackups = (offset = 0, limit = BACKUP_PAGE_SIZE) => Number.isSafeInteger(offset) && offset >= 0 && Number.isInteger(limit) && limit >= 1 && limit <= 100
   ? request<ApiPage<BackupFile>>(`/api/v1/system/backups?${new URLSearchParams({ limit: String(limit), offset: String(offset) })}`, undefined, undefined, true)
