@@ -382,7 +382,7 @@ pub(super) async fn prowlarr(client: &reqwest::Client, base: &str, api: &str, tv
                     "apiKey" => json!("fixture-value"),
                     "categories" => json!([if tv { 5030 } else { 2000 }]),
                     "minimumSeeders" => json!(2),
-                    "multiLanguages" => json!([2, 1]),
+                    "multiLanguages" => json!(["2", "1"]),
                     "failDownloads" => json!([0, 1]),
                     "rejectBlocklistedTorrentHashesWhileGrabbing"
                     | "rejectTorrentFilesWithBlockedExtensionsWhileGrabbing" => json!(true),
@@ -448,6 +448,8 @@ pub(super) async fn prowlarr(client: &reqwest::Client, base: &str, api: &str, tv
         ("seedCriteria.seedRatio", json!(0)),
         ("seedCriteria.seedTime", json!(1.5)),
         ("multiLanguages", json!([999])),
+        ("multiLanguages", json!(["2", 2])),
+        ("multiLanguages", json!(["invalid"])),
         ("failDownloads", json!([3])),
     ] {
         let mut bad = build(id, json!(null), json!(null));

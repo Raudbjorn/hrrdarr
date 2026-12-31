@@ -2205,7 +2205,12 @@ pub(crate) async fn raw_search(
     if let Some(ids) = languages.filter(|ids| !ids.is_empty()) {
         let choices = crate::languages::language_choices(plan.media_type);
         for item in &mut page.items {
-            apply_multi_languages(&mut item.metadata, ids, &choices);
+            apply_multi_languages(
+                &mut item.metadata,
+                ids,
+                &choices,
+                matches!(plan.media_type, MediaDomain::Tv),
+            );
         }
     }
     Ok(RawIndexerPage {
@@ -2228,17 +2233,21 @@ pub(crate) fn apply_multi_languages(
     metadata: &mut ReleaseMetadata,
     ids: &[u32],
     choices: &[(i32, &str)],
+    tv: bool,
 ) {
-    let multi = metadata.title.as_deref().is_some_and(|title| {
-        title
-            .split(|c: char| !c.is_alphanumeric())
-            .any(|word| word.eq_ignore_ascii_case("multi"))
-    });
+    let Some(title) = metadata.title.as_deref() else {
+        return;
+    };
+    let Ok(parsed) = crate::search::parser::parse(title, tv) else {
+        return;
+    };
+    let (explicit, multi) = crate::custom_formats::title_languages(title, &parsed, tv);
     if !multi {
         return;
     }
-    for &id in ids {
-        if let Some(&(_, name)) = choices.iter().find(|(value, _)| *value == id as i32)
+    // Indexer evidence takes precedence during scoring. Keep named tracks ahead of defaults.
+    for id in explicit.into_iter().chain(ids.iter().map(|&id| id as i32)) {
+        if let Some(&(_, name)) = choices.iter().find(|(value, _)| *value == id)
             && metadata.languages.len() < 64
             && !metadata
                 .languages
@@ -2253,7 +2262,7 @@ pub(crate) fn apply_multi_languages(
 #[test]
 fn znab_policy_multi_is_a_token_and_augments_reported_languages() {
     let mut metadata = ReleaseMetadata {
-        title: Some("Example.Multiverse.1080p".into()),
+        title: Some("Multi.Example.2025.Multiverse.1080p".into()),
         size_bytes: None,
         published_at: String::new(),
         categories: vec![],
@@ -2263,11 +2272,14 @@ fn znab_policy_multi_is_a_token_and_augments_reported_languages() {
         languages: vec!["French".into()],
     };
     let choices = crate::languages::language_choices(MediaDomain::Movies);
-    apply_multi_languages(&mut metadata, &[1, 2], &choices);
+    apply_multi_languages(&mut metadata, &[1, 2], &choices, false);
     assert_eq!(metadata.languages, ["French"]);
-    metadata.title = Some("Example.MULTI.1080p".into());
-    apply_multi_languages(&mut metadata, &[1, 2], &choices);
-    assert_eq!(metadata.languages, ["French", "English"]);
+    for marker in ["MULTi", "Dual.Audio"] {
+        metadata.title = Some(format!("Example.2025.PL.{marker}.1080p"));
+        metadata.languages.truncate(1);
+        apply_multi_languages(&mut metadata, &[1, 2], &choices, false);
+        assert_eq!(metadata.languages, ["French", "Polish", "English"]);
+    }
 }
 
 const MIN_REDACTED_COOKIE_VALUE: usize = 8;
