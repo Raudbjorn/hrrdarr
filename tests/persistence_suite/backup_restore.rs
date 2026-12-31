@@ -2005,6 +2005,9 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
             "history_actions" => "DROP TRIGGER history_rename; DROP TRIGGER history_ignore_insert;
                 DROP TRIGGER history_ignore_update; DROP TABLE history_actions;",
             "media_management" => "ALTER TABLE import_policies DROP COLUMN media_management_json;",
+            "manual_import_receipts" => "DROP TRIGGER manual_receipt_after_complete;
+                DROP VIEW manual_import_complete_coverage;
+                DROP TABLE manual_import_receipts;",
             "blocklist_release" => "ALTER TABLE rss_candidates DROP COLUMN release_quality_id;
                 ALTER TABLE rss_candidates DROP COLUMN release_published_at;",
             "imported_hash_handover" => {

@@ -465,7 +465,7 @@ async fn full_history_converts_populated_state_without_touching_the_source() -> 
     );
     // Conversion must not invent a grab, a measured release size or a replaced download.
     assert_eq!(
-        c.query("SELECT count(*) FROM rss_candidates WHERE id=? AND series_id=1 AND status='pending' AND queue_grab_requested=0 AND size_bytes IS NULL AND queue_upgrades_json='[]'", [candidate])
+        c.query("SELECT count(*) FROM rss_candidates WHERE id=? AND series_id=1 AND status='pending' AND queue_grab_requested=0 AND size_bytes IS NULL AND queue_upgrades_json='[]' AND release_quality_id IS NULL AND release_published_at IS NULL", [candidate])
             .await?.next().await?.unwrap().get::<i64>(0)?,
         1
     );

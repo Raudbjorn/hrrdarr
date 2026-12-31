@@ -443,7 +443,7 @@ async function grab(item, indexer, client) {
     step('recover ' + item.category + ' selection after losing its acknowledgement');
     await loseAcknowledgement(
       panel,
-      panel.getByRole('button', { name: /^Download .*1080p/ }),
+      panel.getByRole('button', { name: `Download ${item.name.slice(0, -4)}`, exact: true }),
       '**/api/v1/search/results/*/grab',
     );
   }
