@@ -1352,6 +1352,7 @@ impl OpenFolders {
             eta_seconds: settled.then_some(0),
             ratio: 0.0,
             seeding_seconds: None,
+            cleanup_ready: false,
             completed: settled,
         };
         Ok(DownloadDetails {

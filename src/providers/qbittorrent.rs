@@ -149,6 +149,10 @@ pub struct DownloadItem {
     pub ratio: f64,
     pub seeding_seconds: Option<u64>,
     pub completed: bool,
+    /// Only a live client observation can attest that seeding has finished.
+    #[serde(skip)]
+    #[ts(skip)]
+    pub(crate) cleanup_ready: bool,
 }
 /// Bound each client's failure text independently of the listing budget.
 const MESSAGE_BYTES: usize = 200;
@@ -1236,6 +1240,7 @@ impl<'a, 'b> Session<'a, 'b> {
             upload_bytes_per_second: number(value, "upspeed")?,
             eta_seconds: eta,
             ratio: fraction(value, "ratio", 1_000_000.0)?,
+            cleanup_ready: false,
             seeding_seconds: value
                 .get("seeding_time")
                 .map(|_| number(value, "seeding_time"))
@@ -1388,7 +1393,7 @@ async fn query_page(
     let preferences = if raw.iter().any(|value| {
         matches!(
             value.get("state").and_then(Value::as_str),
-            Some("metaDL" | "forcedMetaDL")
+            Some("metaDL" | "forcedMetaDL" | "pausedUP" | "stoppedUP")
         )
     }) {
         Some(
@@ -1408,6 +1413,21 @@ async fn query_page(
         let mut item = session.item(&value, request.domain)?;
         if let Some(preferences) = &preferences {
             apply_metadata_preferences(&mut item, preferences)?;
+            if item.completed && observed_paused(&text(&value, "state", 64)?) {
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_err(|_| QbitError::InvalidResponse)?
+                    .as_secs();
+                item.cleanup_ready = seed_policy(
+                    session.version,
+                    &value,
+                    &serde_json::json!({}),
+                    preferences,
+                    true,
+                    now,
+                )
+                .is_ok_and(|policy| policy.ready == Some(true));
+            }
         }
         if !hashes.insert(item.hash.clone()) {
             return Err(QbitError::InvalidResponse);

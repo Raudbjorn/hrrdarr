@@ -122,8 +122,9 @@ fn sabnzbd(s: &Remote, q: &HashMap<String, String>) -> Response {
             axum::Json(json!({"queue":{"status":"Downloading","paused":false,"noofslots":slots.len(),"slots":slots}})).into_response()
         }
         "history" if q.get("name").is_some_and(|v| v == "delete") => {
-            assert_eq!(q["del_files"], "0");
-            assert_eq!(q["archive"], "1");
+            let failed = s.history.lock().unwrap().iter().find(|job| job["nzo_id"] == q["value"]).unwrap()["status"] == "Failed";
+            assert_eq!(q["del_files"], if failed { "1" } else { "0" });
+            assert_eq!(q["archive"], if failed { "0" } else { "1" });
             s.removals.lock().unwrap().push(q["value"].clone());
             s.history.lock().unwrap().retain(|slot| slot["nzo_id"] != q["value"]);
             axum::Json(json!({"status":true})).into_response()

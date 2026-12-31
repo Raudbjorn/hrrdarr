@@ -203,6 +203,7 @@ async fn jobs_inner(
             eta_seconds: None,
             ratio: 0.0,
             seeding_seconds: None,
+            cleanup_ready: true,
             completed,
         };
         // The path contains this submission's own token.

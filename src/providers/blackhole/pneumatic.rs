@@ -92,6 +92,7 @@ impl OpenFolders {
                 eta_seconds: Some(0),
                 ratio: 0.0,
                 seeding_seconds: None,
+                cleanup_ready: false,
                 completed: true,
             },
             save_path: self.paths.watch.clone(),

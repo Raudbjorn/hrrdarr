@@ -1260,6 +1260,7 @@ mod tests {
             eta_seconds: None,
             ratio: 0.0,
             seeding_seconds: None,
+            cleanup_ready: false,
             completed: false,
         };
         let mut item = failed();

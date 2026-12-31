@@ -277,7 +277,9 @@ async fn remote(
             .map(|mut item| {
                 if s.completed.load(Ordering::SeqCst) == 1 {
                     let tv = item["category"] == "tv" || item["category"] == "tv-done";
-                    item["state"] = json!("uploading");
+                    if item["state"] != "stoppedUP" {
+                        item["state"] = json!("uploading");
+                    }
                     item["progress"] = json!(1.0);
                     item["amount_left"] = json!(0);
                     item["size"] = json!(1048576);

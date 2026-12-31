@@ -580,6 +580,7 @@ fn queue_item(
         eta_seconds: eta,
         ratio: 0.0,
         seeding_seconds: None,
+        cleanup_ready: true,
         completed: false,
     };
     Ok((nzo, raw_name, category, item))
@@ -679,6 +680,7 @@ fn history_item(api: &Api<'_, '_>, slot: &Value, domain: MediaDomain) -> Result<
         eta_seconds: if completed { Some(0) } else { None },
         ratio: 0.0,
         seeding_seconds: None,
+        cleanup_ready: true,
         completed,
     };
     Ok(HistorySlot {
