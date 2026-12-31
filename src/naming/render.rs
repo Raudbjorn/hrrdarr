@@ -2231,6 +2231,33 @@ mod tests {
         }
     }
 
+    #[test]
+    fn movie_range_tokens_use_probed_dolby_vision() {
+        let template = parse(
+            TemplateField::StandardMovie,
+            "{Movie Title}{[MediaInfo VideoDynamicRange]}{[MediaInfo VideoDynamicRangeType]}",
+        )
+        .unwrap();
+        let mut movie = movie_facts();
+        let probe = crate::media_files::probe::parse(
+            br#"{"streams":[{"codec_type":"video","side_data_list":[{
+                "side_data_type":"DOVI configuration record","rpu_present_flag":1,
+                "dv_bl_signal_compatibility_id":1}]}]}"#,
+        )
+        .unwrap();
+        movie.release.media =
+            MediaNamingFacts::read(&probe.normalized_info("movies").unwrap()).unwrap();
+        assert_eq!(
+            render(
+                &template,
+                RenderFacts::Movie(&movie),
+                &cfg(true, ColonPolicy::Dash)
+            )
+            .as_deref(),
+            Ok("The Wandering Harbor[HDR][DV HDR10]")
+        );
+    }
+
     /// The naming schemes of the TRaSH guides, as people paste them (#361).
     #[test]
     fn community_schemes_render_with_and_without_media_facts() {
