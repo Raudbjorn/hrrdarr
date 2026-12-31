@@ -633,8 +633,8 @@ fn parsed_facts(
 ) -> Evidence {
     parsed(title, release, tv, size)
 }
-/// A movie release that names no language is in the movie's own, as Radarr assumes. Library files
-/// get the same treatment, so a release and the file it would replace are scored alike.
+/// Movie scoring also treats empty and Unknown-only lists as unnamed. TV callers only
+/// infer a language for releases with no language evidence.
 pub(crate) fn assume_original(languages: &mut Option<Vec<i32>>, original: Option<i64>) {
     const UNKNOWN: i32 = 0;
     let unnamed = languages
