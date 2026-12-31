@@ -142,13 +142,21 @@ See [episode API](episode-api.md) for date, numbering, cover-field and replay ru
 
 ## Optional provider reconstruction
 
-`import_providers=true` explicitly reconstructs supported indexer and download-client
+`import_providers=true` explicitly reconstructs supported notification, indexer and download-client
 configuration while importing the same supported Sonarr/Radarr snapshot versions.
 The default is `false`, which preserves the previous archival-only behavior and
 requires no provider key. `dry_run` still defaults to `true`.
 `allow_unmapped_providers=true` (default `false`, valid only with `import_providers=true`,
 otherwise HTTP 400) lets the rest of the import commit while unresolved source
 providers stay unmapped; see reconciliation below.
+
+Notifications use the native settings schema and credential key. Each supported
+connection is created disabled, with only the source domain's events and remapped
+tags. The importer never sends a test. It suffixes colliding names and leaves an
+existing connection untouched on replay of the same backup. A different backup has
+a different identity. Unsupported fields are reported without setting values;
+unmapped tag restrictions, unsupported implementations (including scripts) and
+invalid configurations stay archived rather than becoming active connections.
 
 Newly created providers are always **disabled and untested**. A source provider that
 binds to an existing exact match leaves that provider unchanged, including its enabled

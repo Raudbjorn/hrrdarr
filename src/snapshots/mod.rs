@@ -10,6 +10,7 @@ mod custom_formats;
 mod delay_profiles;
 mod history;
 mod import_policy;
+mod notifications;
 mod profiles;
 mod providers;
 mod readers;
@@ -333,9 +334,9 @@ async fn import_inner(
     };
     if let Some(options) = provider_options {
         report.policy = if options.allow_unmapped {
-            "Supported Radarr collections/exclusions, tags/assignments, custom formats and whole profiles/assignments, supported revision/delay/release-profile/CDH/import-policy settings, source History/Blocklist facts and provider configurations are reconstructed. A source provider binds to the one existing configuration that exactly matches it, unchanged whatever its enabled or test state; otherwise it is created disabled and untested. Unresolved source providers stay unmapped, are listed in provider_conflicts and do not block the rest of the import; indexers bound to them are not reconstructed. Credentials require the configured encryption key. Unsupported fields and all raw source rows remain private archives. No source clients, jobs or sessions are resumed. Supported CDH settings may reconcile existing enabled native scopes. No network or media access occurs."
+            "Supported Radarr collections/exclusions, tags/assignments, custom formats and whole profiles/assignments, supported revision/delay/release-profile/CDH/import-policy settings, source History/Blocklist facts and provider configurations are reconstructed. Supported notifications are created disabled, never sent, and left unchanged on replay. A source indexer or client binds to the one existing configuration that exactly matches it, unchanged whatever its enabled or test state; otherwise it is created disabled and untested. Unresolved source providers stay unmapped, are listed in provider_conflicts and do not block the rest of the import; indexers bound to them are not reconstructed. Credentials require the configured encryption key. Unsupported fields and all raw source rows remain private archives. No source clients, jobs or sessions are resumed. Supported CDH settings may reconcile existing enabled native scopes. No network or media access occurs."
         } else {
-            "Supported Radarr collections/exclusions, tags/assignments, custom formats and whole profiles/assignments, supported revision/delay/release-profile/CDH/import-policy settings, source History/Blocklist facts and provider configurations are reconstructed. A source provider binds to the one existing configuration that exactly matches it, unchanged whatever its enabled or test state; otherwise it is created disabled and untested. Any unresolved source provider is a blocking conflict listed in provider_conflicts. Credentials require the configured encryption key. Unsupported fields and all raw source rows remain private archives. No source clients, jobs or sessions are resumed. Supported CDH settings may reconcile existing enabled native scopes. No network or media access occurs."
+            "Supported Radarr collections/exclusions, tags/assignments, custom formats and whole profiles/assignments, supported revision/delay/release-profile/CDH/import-policy settings, source History/Blocklist facts and provider configurations are reconstructed. Supported notifications are created disabled, never sent, and left unchanged on replay. A source indexer or client binds to the one existing configuration that exactly matches it, unchanged whatever its enabled or test state; otherwise it is created disabled and untested. Any unresolved source provider is a blocking conflict listed in provider_conflicts. Credentials require the configured encryption key. Unsupported fields and all raw source rows remain private archives. No source clients, jobs or sessions are resumed. Supported CDH settings may reconcile existing enabled native scopes. No network or media access occurs."
         };
     }
     let conn = db.connect().await?;
@@ -382,6 +383,7 @@ async fn import_inner(
         blocklist::write(&tx, &blocklist_plan, &mut report).await?;
         if let Some(options) = provider_options {
             providers::write(&tx, &provider_plan, options, &mut report).await?;
+            notifications::write(&tx, &source, options.key, &mut report).await?;
         }
         release_profiles::write(&tx, release_profile_plan.as_ref(), &mut report).await?;
         completed_download_handling::write(&tx, cdh_plan, &mut report).await
