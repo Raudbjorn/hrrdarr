@@ -375,13 +375,14 @@ pub(crate) async fn scan(
     path: String,
     mode: downloaded_scan::ScanMode,
     priority: CommandPriority,
+    tracked: Option<downloaded_scan::ScanTracked>,
 ) -> Result<Admission> {
     let input = downloaded_scan::DownloadedScanInput {
         id: Uuid::new_v4(),
         path,
         mode,
         priority,
-        tracked: None,
+        tracked,
         supersedes_command_id: None,
     };
     let id = input.id;

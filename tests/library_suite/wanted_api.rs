@@ -2639,13 +2639,13 @@ async fn v3_commands_start_the_native_operation_they_name() {
 }
 
 /// A receipt that holds `target` in the state a finished submission leaves, like a real grab.
-async fn hold(
+async fn submitting(
     c: &libsql::Connection,
     media: &str,
     target: i64,
     indexer: &Value,
     client: &Value,
-) -> String {
+) -> (String, String) {
     let id = uuid::Uuid::new_v4().to_string();
     let command = format!(
         "00000000-0000-4000-8000-00000000000{}",
@@ -2699,12 +2699,86 @@ async fn hold(
            'target',json_object('media_type','{kind}','id',{target}),'hashes',json_array('{hash}'),
            'settings_fingerprint',printf('%064x',1),'payload_sha256',fingerprint) WHERE id='{id}';
          INSERT INTO rss_hash_claims(client_id,hash,candidate_id) SELECT client_id,'{hash}',id FROM rss_candidates WHERE id='{id}';
-         UPDATE rss_candidates SET status='submitting',private_payload=NULL WHERE id='{id}';
-         UPDATE rss_candidates SET status='needs_attention',error_code='presence_unconfirmed' WHERE id='{id}';"
+         UPDATE rss_candidates SET status='submitting',private_payload=NULL WHERE id='{id}';"
     ))
     .await
     .unwrap();
+    (id, hash)
+}
+
+async fn hold(
+    c: &libsql::Connection,
+    media: &str,
+    target: i64,
+    indexer: &Value,
+    client: &Value,
+) -> String {
+    let (id, _) = submitting(c, media, target, indexer, client).await;
+    c.execute(
+        "UPDATE rss_candidates SET status='needs_attention',error_code='presence_unconfirmed' WHERE id=?",
+        [id.clone()],
+    )
+    .await
+    .unwrap();
     id
+}
+
+#[tokio::test]
+async fn v3_downloaded_scans_bind_only_the_named_domains_receipt() {
+    use hrrdarr::{api::MediaDomain, v3};
+    let app = app().await;
+    seed(&app).await;
+    let (indexer, client) = providers(&app).await;
+    let c = app.db.connect().await.unwrap();
+    let (wire, _server) = serve(
+        axum::Router::new()
+            .nest("/sonarr", v3::router(app.db.clone(), MediaDomain::Tv))
+            .nest("/radarr", v3::router(app.db.clone(), MediaDomain::Movies)),
+    )
+    .await;
+    for (media, mount, name, other, wrong) in [
+        ("tv", "sonarr", "DownloadedEpisodesScan", "radarr", "DownloadedMoviesScan"),
+        ("movies", "radarr", "DownloadedMoviesScan", "sonarr", "DownloadedEpisodesScan"),
+    ] {
+        let (id, hash) = submitting(&c, media, 1, &indexer, &client).await;
+        c.execute(
+            "UPDATE rss_candidates SET status='observed',observed_hash=? WHERE id=?",
+            libsql::params![hash.clone(), id],
+        )
+        .await
+        .unwrap();
+        let route = format!("/{mount}/api/v3/command");
+        for (case, download) in [
+            ("known", Some(hash.to_ascii_uppercase())),
+            ("missing", None),
+            ("unknown", Some("f".repeat(40))),
+        ] {
+            let path = format!("/done/{media}/{case}");
+            let mut body = json!({"name":name,"path":path});
+            if let Some(download) = download {
+                body["downloadClientId"] = json!(download);
+            }
+            let (status, row) = request(&wire, "POST", &route, Some(body.clone())).await;
+            assert_eq!(status, 201, "{row}");
+            assert_eq!(row["body"], body);
+            assert_eq!(get(&wire, &format!("{route}/{}", row["id"])).await, row);
+            let saved = c.query(
+                "SELECT requested_provider_id,requested_remote_id FROM downloaded_scan_commands WHERE source_path=?",
+                [path],
+            ).await.unwrap().next().await.unwrap().unwrap();
+            let known = case == "known";
+            assert_eq!(saved.get::<Option<String>>(0).unwrap(), known.then(|| client["id"].as_str().unwrap().to_owned()));
+            assert_eq!(saved.get::<Option<String>>(1).unwrap(), known.then(|| hash.clone()));
+        }
+        for (mount, body) in [
+            (other, json!({"name":wrong,"path":"/done/rejected","downloadClientId":hash})),
+            (mount, json!({"name":name,"path":"/done/rejected","downloadClientId":42})),
+        ] {
+            let route = format!("/{mount}/api/v3/command");
+            let (status, row) = request(&wire, "POST", &route, Some(body)).await;
+            assert_eq!(status, 400, "{row}");
+        }
+    }
 }
 
 // #380: a title that a download holds cannot take another release. The lists name that download,
