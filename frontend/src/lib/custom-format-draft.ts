@@ -1,6 +1,6 @@
 import type { CustomFormatInput, CustomFormatSchema } from './api.generated';
 import type { Result } from './api';
-const MAX_JSON_BYTES = 73728;
+const MAX_JSON_BYTES = 2 * 1024 * 1024;
 const object = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
 const keys = (value: Record<string, unknown>, expected: string[]) => Object.keys(value).length === expected.length && expected.every(key => Object.hasOwn(value, key));
 const name = (value: unknown, condition = false) => typeof value === 'string' && value.trim().length > 0 && [...value].length <= 100 && !(condition ? /\u0000/ : /[\u0000-\u001f\u007f]/).test(value);
@@ -8,7 +8,7 @@ const name = (value: unknown, condition = false) => typeof value === 'string' &&
 // Server-side regex and policy validation still run on Save, before persistence.
 export function parseCustomFormatDraft(text: string, schema: CustomFormatSchema): Result<CustomFormatInput> {
   const invalid = (error: string): Result<CustomFormatInput> => ({ok:false,error});
-  if (new TextEncoder().encode(text).length > MAX_JSON_BYTES) return invalid('JSON exceeds 72 KiB.');
+  if (new TextEncoder().encode(text).length > MAX_JSON_BYTES) return invalid('JSON exceeds 2 MiB.');
   let value: unknown;
   try { value = JSON.parse(text); } catch { return invalid('Invalid JSON.'); }
   if (!object(value) || !keys(value,['name','include_when_renaming','specifications']) || !name(value.name) || typeof value.include_when_renaming !== 'boolean' || !Array.isArray(value.specifications) || value.specifications.length < 1 || value.specifications.length > schema.max_specifications) return invalid(`Expected a native format name, renaming flag and 1–${schema.max_specifications} conditions.`);
@@ -59,7 +59,7 @@ function fieldsObject(fields: unknown): unknown {
 // Native editor examples are not interchange defaults. No partially converted graph escapes.
 export function parseCommunityCustomFormat(text: string, schema: CustomFormatSchema): Result<CustomFormatInput> {
   const invalid = (error: string): Result<CustomFormatInput> => ({ok:false,error});
-  if (new TextEncoder().encode(text).length > MAX_JSON_BYTES) return invalid('JSON exceeds 72 KiB.');
+  if (new TextEncoder().encode(text).length > MAX_JSON_BYTES) return invalid('JSON exceeds 2 MiB.');
   let document: unknown;
   try { document=JSON.parse(text); } catch { return invalid('Invalid JSON.'); }
   if (!object(document)) return invalid('Invalid community format document.');
@@ -108,6 +108,6 @@ export function exportCommunityCustomFormat(draft: CustomFormatInput, schema: Cu
     specifications.push({name:specification.name,implementation,negate:specification.negate,required:specification.required,fields});
   }
   const text=JSON.stringify({name:checked.data.name,includeCustomFormatWhenRenaming:checked.data.include_when_renaming,specifications},null,2);
-  if(new TextEncoder().encode(text).length>MAX_JSON_BYTES) return {ok:false,error:'Export exceeds the 72 KiB interchange limit.'};
+  if(new TextEncoder().encode(text).length>MAX_JSON_BYTES) return {ok:false,error:'Export exceeds the 2 MiB interchange limit.'};
   return {ok:true,data:text};
 }

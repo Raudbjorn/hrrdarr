@@ -162,45 +162,117 @@ impl Spec {
     }
 }
 
-fn field(name: &str, value: Value, kind: &str, order: usize) -> Value {
-    json!({"name":name,"label":name,"value":value,"type":kind,"order":order,"advanced":false})
+fn field(name: &str, value: Value, kind: &str, order: usize, label: &str) -> Value {
+    json!({"name":name,"label":label,"value":value,"type":kind,"order":order,"advanced":false})
 }
-fn specification(spec: &Specification, choices: Option<&[native::Choice]>) -> Value {
-    let single = |v: i32| vec![field("value", json!(v), "select", 1)];
-    let pattern = |v: &str| vec![field("value", json!(v), "textbox", 1)];
-    let (label, mut fields) = match &spec.condition {
-        C::ReleaseTitle { pattern: v } => ("ReleaseTitle", pattern(v)),
-        C::ReleaseGroup { pattern: v } => ("ReleaseGroup", pattern(v)),
-        C::Edition { pattern: v } => ("Edition", pattern(v)),
+
+/// The reference's presentation of one condition kind: its implementation, the
+/// name it shows and the labels of its fields.
+fn presentation(
+    condition: &C,
+) -> (
+    &'static str,
+    &'static str,
+    &'static str,
+    Option<&'static str>,
+) {
+    match condition {
+        C::ReleaseTitle { .. } => (
+            "ReleaseTitleSpecification",
+            "Release Title",
+            "Regular Expression",
+            None,
+        ),
+        C::ReleaseGroup { .. } => (
+            "ReleaseGroupSpecification",
+            "Release Group",
+            "Regular Expression",
+            None,
+        ),
+        C::Edition { .. } => (
+            "EditionSpecification",
+            "Edition",
+            "Regular Expression",
+            None,
+        ),
+        C::Language { .. } => (
+            "LanguageSpecification",
+            "Language",
+            "Language",
+            Some("Except Language"),
+        ),
+        C::Size { .. } => (
+            "SizeSpecification",
+            "Size",
+            "Minimum Size",
+            Some("Maximum Size"),
+        ),
+        C::Year { .. } => (
+            "YearSpecification",
+            "Year",
+            "Minimum Year",
+            Some("Maximum Year"),
+        ),
+        C::Source { .. } => ("SourceSpecification", "Source", "Source", None),
+        C::Resolution { .. } => ("ResolutionSpecification", "Resolution", "Resolution", None),
+        C::QualityModifier { .. } => (
+            "QualityModifierSpecification",
+            "Quality Modifier",
+            "Quality Modifier",
+            None,
+        ),
+        C::IndexerFlag { .. } => ("IndexerFlagSpecification", "Indexer Flag", "Flag", None),
+        C::ReleaseType { .. } => (
+            "ReleaseTypeSpecification",
+            "Release Type",
+            "Release Type",
+            None,
+        ),
+    }
+}
+
+/// The reference's documentation link for the conditions of this application.
+fn info_link(app: &Application) -> &'static str {
+    if app.is_tv() {
+        "https://wiki.servarr.com/sonarr/settings#custom-formats-2"
+    } else {
+        "https://wiki.servarr.com/radarr/settings#custom-formats-2"
+    }
+}
+fn specification(spec: &Specification, choices: Option<&[native::Choice]>, link: &str) -> Value {
+    let (implementation, implementation_name, label, extra) = presentation(&spec.condition);
+    let single = |v: i32| vec![field("value", json!(v), "select", 0, label)];
+    let pattern = |v: &str| vec![field("value", json!(v), "textbox", 0, label)];
+    let mut fields = match &spec.condition {
+        C::ReleaseTitle { pattern: v } => pattern(v),
+        C::ReleaseGroup { pattern: v } => pattern(v),
+        C::Edition { pattern: v } => pattern(v),
         C::Language {
             value,
             except_language,
-        } => (
-            "Language",
-            vec![
-                field("value", json!(value), "select", 1),
-                field("exceptLanguage", json!(except_language), "checkbox", 2),
-            ],
-        ),
-        C::Size { min_gib, max_gib } => (
-            "Size",
-            vec![
-                field("min", json!(min_gib), "number", 0),
-                field("max", json!(max_gib), "number", 1),
-            ],
-        ),
-        C::Year { min, max } => (
-            "Year",
-            vec![
-                field("min", json!(min), "number", 1),
-                field("max", json!(max), "number", 2),
-            ],
-        ),
-        C::Source { value } => ("Source", single(*value)),
-        C::Resolution { value } => ("Resolution", single(*value)),
-        C::QualityModifier { value } => ("QualityModifier", single(*value)),
-        C::IndexerFlag { value } => ("IndexerFlag", single(*value)),
-        C::ReleaseType { value } => ("ReleaseType", single(*value)),
+        } => vec![
+            field("value", json!(value), "select", 0, label),
+            field(
+                "exceptLanguage",
+                json!(except_language),
+                "checkbox",
+                1,
+                extra.unwrap_or(label),
+            ),
+        ],
+        C::Size { min_gib, max_gib } => vec![
+            field("min", json!(min_gib), "number", 0, label),
+            field("max", json!(max_gib), "number", 1, extra.unwrap_or(label)),
+        ],
+        C::Year { min, max } => vec![
+            field("min", json!(min), "number", 0, label),
+            field("max", json!(max), "number", 1, extra.unwrap_or(label)),
+        ],
+        C::Source { value } => single(*value),
+        C::Resolution { value } => single(*value),
+        C::QualityModifier { value } => single(*value),
+        C::IndexerFlag { value } => single(*value),
+        C::ReleaseType { value } => single(*value),
     };
     if let Some(values) = choices {
         fields[0]["selectOptions"] = Value::Array(
@@ -211,21 +283,21 @@ fn specification(spec: &Specification, choices: Option<&[native::Choice]>) -> Va
                 .collect(),
         );
     }
-    if label == "Size" {
+    if implementation == "SizeSpecification" {
         for f in &mut fields {
             f["isFloat"] = json!(true);
             f["unit"] = json!("GB");
         }
     }
-    json!({"implementation":format!("{label}Specification"),"implementationName":label,
+    json!({"implementation":implementation,"implementationName":implementation_name,"infoLink":link,
         "name":spec.name,"required":spec.required,"negate":spec.negate,"fields":fields})
 }
-fn output(format: native::Format) -> Result<Value> {
+fn output(format: native::Format, link: &str) -> Result<Value> {
     let def = format.definition;
     let specs = def
         .specifications
         .iter()
-        .map(|spec| specification(spec, None))
+        .map(|spec| specification(spec, None, link))
         .collect::<Vec<_>>();
     Ok(
         json!({"id":wire_id(format.id)?,"name":def.name,"includeCustomFormatWhenRenaming":def.include_when_renaming,"specifications":specs}),
@@ -234,7 +306,8 @@ fn output(format: native::Format) -> Result<Value> {
 
 pub(super) async fn schema(State(app): State<Application>) -> Result {
     let media = app.media().to_owned();
-    let Json(schema) = native::schema(State(app.db), Extension(media))
+    let link = info_link(&app);
+    let Json(schema) = native::schema(State(app.db.clone()), Extension(media))
         .await
         .map_err(Failure::native)?;
     let mut result = Vec::new();
@@ -248,6 +321,7 @@ pub(super) async fn schema(State(app): State<Application>) -> Result {
                 condition,
             },
             schema.choices.get(key).map(Vec::as_slice),
+            link,
         );
         let presets = schema
             .presets
@@ -255,7 +329,7 @@ pub(super) async fn schema(State(app): State<Application>) -> Result {
             .into_iter()
             .flatten()
             .map(|p| {
-                let mut preset = specification(&p.specification, None);
+                let mut preset = specification(&p.specification, None, link);
                 preset["name"] = json!(p.label);
                 preset
             })
@@ -277,13 +351,17 @@ pub(super) async fn read(State(app): State<Application>, path: Option<Path<Strin
     let all = native::catalog(&*app.db.connect().await?, app.domain)
         .await
         .map_err(Failure::native)?;
+    let link = info_link(&app);
     if let Some(id) = selected {
         return Ok(Json(output(
             all.into_iter().find(|v| v.id == id).ok_or_else(missing)?,
+            link,
         )?));
     }
     Ok(Json(Value::Array(
-        all.into_iter().map(output).collect::<Result<Vec<_>>>()?,
+        all.into_iter()
+            .map(|format| output(format, link))
+            .collect::<Result<Vec<_>>>()?,
     )))
 }
 pub(super) async fn save(
@@ -324,7 +402,7 @@ pub(super) async fn save(
         } else {
             StatusCode::CREATED
         },
-        Json(output(saved)?),
+        Json(output(saved, info_link(&app))?),
     ))
 }
 async fn change(app: &Application, body: Batch, delete: bool) -> Result<Vec<native::Format>> {
@@ -354,7 +432,7 @@ pub(super) async fn update_many(
         Json(Value::Array(
             changed
                 .into_iter()
-                .map(output)
+                .map(|format| output(format, info_link(&app)))
                 .collect::<Result<Vec<_>>>()?,
         )),
     ))

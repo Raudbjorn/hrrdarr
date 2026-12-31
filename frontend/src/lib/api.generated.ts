@@ -132,7 +132,7 @@ export type BlocklistScope = "title" | "title_from_indexer" | "release";
 
 export type BlocklistSnapshotIdentity = { application: SnapshotApplication, fingerprint: string, source_id: number, };
 
-export type BlocklistSort = "date" | "source_title";
+export type BlocklistSort = "date" | "source_title" | "quality" | "languages" | "size_bytes" | "published_at";
 
 export type BlocklistSortDirection = "asc" | "desc";
 
@@ -643,6 +643,8 @@ export type EpisodeQuery = { series_id?: number, season?: number, descending?: b
 
 export type EpisodeSeriesProjection = { runtime: number | null, id: number, tvdb_id: number | null, title: string, year: number | null, path: string, poster: string | null, monitored: boolean, };
 
+export type EpisodeTitleRequired = "always" | "bulk_season_releases" | "never";
+
 export type EvaluatedRelease = { metadata: ReleaseMetadata, decision: ReleaseDecision, };
 
 export type EventPage = { items: Array<SystemEvent>, total: number, offset: number, limit: number, through: number, };
@@ -1054,9 +1056,9 @@ chown_group: string | null,
 /**
  * Optional file mtime rewriting target (`none`, air date for TV, cinemas/release for movies).
  */
-file_date: ImportFileDate, unmonitor_deleted_files: boolean, };
+file_date: ImportFileDate, unmonitor_deleted_files: boolean, media_management: MediaManagement, };
 
-export type ImportPolicyFullUpdate = { revision: number, skip_free_space_check_when_importing: boolean, minimum_free_space_mib: number, download_client_working_folders: string, use_hardlinks: boolean, import_extra_files: boolean, extra_file_extensions: string, set_permissions_linux?: boolean, chmod_folder?: string, chown_group?: string | null, file_date?: ImportFileDate, unmonitor_deleted_files?: boolean, };
+export type ImportPolicyFullUpdate = { revision: number, skip_free_space_check_when_importing: boolean, minimum_free_space_mib: number, download_client_working_folders: string, use_hardlinks: boolean, import_extra_files: boolean, extra_file_extensions: string, set_permissions_linux?: boolean, chmod_folder?: string, chown_group?: string | null, file_date?: ImportFileDate, unmonitor_deleted_files?: boolean, media_management?: MediaManagement, };
 
 export type ImportPolicyUpdate = { revision: number, skip_free_space_check_when_importing: boolean, minimum_free_space_mib: number, download_client_working_folders: string, use_hardlinks: boolean, import_extra_files: boolean, extra_file_extensions: string, };
 
@@ -1259,6 +1261,10 @@ export type MediaInfo = { schema_revision: number | null, container_format: stri
 export type MediaInfoAudioStream = { language: string | null, format: string | null, codec_id: string | null, profile: string | null, bitrate: number | null, channels: number | null, channel_positions: string | null, };
 
 export type MediaInfoSubtitleStream = { language: string | null, format: string | null, forced: boolean | null, hearing_impaired: boolean | null, };
+
+export type MediaManagement = { create_empty_folders: boolean, delete_empty_folders: boolean, rescan_after_refresh: RescanAfterRefresh, enable_media_info: boolean, use_script_import: boolean, script_import_path: string, scope: MediaManagementScope, };
+
+export type MediaManagementScope = { "media_type": "tv", episode_title_required: EpisodeTitleRequired, skip_free_space_check_when_grabbing: boolean, user_rejected_extensions: string, season_pack_upgrade: SeasonPackUpgrade, season_pack_upgrade_threshold: number, } | { "media_type": "movies", auto_rename_folders: boolean, };
 
 export type MediaTarget = { "media_type": "episode", "id": number } | { "media_type": "movie", "id": number };
 
@@ -1923,6 +1929,8 @@ export type RenameStatus = "change" | "unavailable" | "blocked";
 
 export type RenameTarget = { media_type: MediaDomain, series_ids: Array<number>, movie_ids: Array<number>, file_ids: Array<number>, };
 
+export type RescanAfterRefresh = "always" | "after_manual" | "never";
+
 export type RescanBatch = { commands: Array<RescanCommand>, busy_target_ids: Array<number>, };
 
 export type RescanCommand = { id: string, media_type: MediaDomain, series_id: number | null, movie_id: number | null, priority: CommandPriority, status: RescanStatus, attempts: number, next_attempt_at: number, created_at: number, started_at: number | null, completed_at: number | null, error_code: string | null, skip_reason: string | null, files_adopted: number | null, files_removed: number | null,
@@ -2076,6 +2084,8 @@ export type SearchGrabInput = { target?: ReleaseTarget, quality_id?: number, lan
 export type SearchMode = "automatic" | "interactive";
 
 export type SearchResult = { id: string, command_id: string, indexer_id?: string, indexer_name?: string, metadata: ReleaseMetadata, decision: ReleaseDecision, expires_at: number, selected_candidate_id: string | null, };
+
+export type SeasonPackUpgrade = "all" | "threshold" | "any";
 
 export type SelectionKind = "legacy_fixed" | "default" | "explicit";
 

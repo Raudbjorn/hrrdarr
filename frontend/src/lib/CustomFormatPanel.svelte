@@ -160,7 +160,7 @@
     <details><summary>Import or export JSON</summary>
       <label>JSON format<select aria-label="JSON format" bind:value={jsonFormat} disabled={busy || uncertain}><option value="native">Native</option><option value="community">Sonarr / Radarr community</option></select></label>
       <label>Custom format JSON<textarea aria-label="Custom format JSON" rows="8" bind:value={jsonText} disabled={busy || uncertain}></textarea></label>
-      <p>Choose the document format and library domain explicitly. Up to 72 KiB; unknown community conditions or options reject the entire document. Applying checks structure and creates a new draft; Save validates patterns before writing.</p>
+      <p>Choose the document format and library domain explicitly. Up to 2 MiB; unknown community conditions or options reject the entire document. Applying checks structure and creates a new draft; Save validates patterns before writing.</p>
       <button disabled={busy || uncertain} onclick={applyJson}>Apply JSON to new draft</button>
       <button disabled={busy || uncertain || !draft} onclick={exportJson}>Export draft as JSON</button>
     </details>
