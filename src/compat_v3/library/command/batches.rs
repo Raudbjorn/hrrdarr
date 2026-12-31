@@ -178,7 +178,10 @@ async fn scan_tracking(c: &Connection, media: &str, id: &str) -> Result<Option<S
     let Some(row) = rows.next().await? else {
         return Ok(None);
     };
-    if row.get::<String>(2)? != media
+    let provider_id = row.get::<String>(0)?;
+    let remote_id = row.get::<String>(1)?;
+    let row_media = row.get::<String>(2)?;
+    if row_media != media
         || rows
             .next()
             .await?
@@ -193,8 +196,8 @@ async fn scan_tracking(c: &Connection, media: &str, id: &str) -> Result<Option<S
         ));
     }
     Ok(Some(ScanTracked {
-        provider_id: row.get::<String>(0)?.parse().map_err(|_| unavailable())?,
-        remote_id: row.get(1)?,
+        provider_id: provider_id.parse().map_err(|_| unavailable())?,
+        remote_id,
     }))
 }
 

@@ -3094,6 +3094,16 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
                 );
                 &previous_ownership
             }
+            // 0283_manual_import_receipts.sql adds the manual receipt table, index, view and triggers.
+            "manual_import_receipts" => {
+                "DROP TRIGGER manual_receipt_after_complete;
+                 DROP VIEW manual_import_complete_coverage;
+                 DROP TRIGGER manual_import_receipt_retained;
+                 DROP TRIGGER manual_import_receipt_immutable;
+                 DROP TRIGGER manual_import_receipt_admit;
+                 DROP INDEX manual_import_receipts_operation;
+                 DROP TABLE manual_import_receipts;"
+            }
             other => panic!(
                 "latest migration {other:?} has no undo SQL in this fixture; add the statements \
                  that remove the objects it creates"

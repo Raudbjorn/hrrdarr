@@ -350,7 +350,8 @@ async fn upgrade_witness(
             "language_id BETWEEN -2 AND 57",
         );
     }
-    // 0256 raises only the condition limit of a custom format. Its rename quotes the table name.
+    // 0256 raises the condition limit and 0280_custom_format_size.sql raises the stored byte
+    // limit of a custom format. Their renames quote the table name.
     for object in result
         .iter_mut()
         .flatten()
@@ -360,6 +361,10 @@ async fn upgrade_witness(
             .replace(
                 r#"CREATE TABLE \"custom_formats\" ("#,
                 "CREATE TABLE custom_formats (",
+            )
+            .replace(
+                "length(CAST(specifications_json AS BLOB))<=1048576",
+                "length(CAST(specifications_json AS BLOB))<=65536",
             )
             .replace("BETWEEN 1 AND 512)", "BETWEEN 1 AND 64)");
     }
