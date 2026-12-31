@@ -8,19 +8,7 @@ pub(crate) async fn capture(c: &Connection, operation: &str) -> Result<(), libsq
     // Non-scan TV imports (direct, manual, tracked single-file) have no scan settlement
     // boundary, so emit their grouped TV import_complete event in the same transaction
     // even when subscribers listen only to `on_import_complete` (not per-file `on_import`).
-    let is_scan = c
-        .query(
-            "SELECT EXISTS(SELECT 1 FROM scan_import_facts WHERE operation_id=?1)
-                 OR EXISTS(SELECT 1 FROM downloaded_scan_children WHERE operation_id=?1)",
-            [operation],
-        )
-        .await?
-        .next()
-        .await?
-        .is_some_and(|r| r.get::<i64>(0).unwrap_or(0) != 0);
-    if !is_scan {
-        super::completion::record_tv_import_complete(c, &[operation]).await?;
-    }
+    super::completion::record_tv_import_complete(c, &[operation]).await?;
     Ok(())
 }
 
@@ -235,6 +223,8 @@ mod tests {
              INSERT INTO series(id,tvdb_id,title,year,path) VALUES(1,901,'Direct Show',2024,'/tv/Direct Show');
              INSERT INTO seasons(series_id,number) VALUES(1,1);
              INSERT INTO episode_files(id,series_id,path) VALUES(1,1,'/tv/Direct Show/S01E01.mkv');
+             INSERT INTO file_metadata(media_type,episode_file_id,size,date_added,quality_id)
+               VALUES('tv',1,42,'2025-01-01T00:00:00Z',7);
              INSERT INTO episodes(id,series_id,season,number,title,episode_file_id) VALUES(1,1,1,1,'Ep1',1);
              INSERT INTO operations VALUES('op-direct','episode',1,NULL,'/dl/ep1.mkv','copy','/tv/Direct Show/S01E01.mkv','preview','');
              INSERT INTO import_journal(operation_id,plan_json,phase,stage_json) VALUES('op-direct','{}','staging','{}');
@@ -245,20 +235,56 @@ mod tests {
         .unwrap();
         // Trigger inserted no per-file import row (on_import = 0), so capture must still emit import_complete_v1.
         capture(&c, "op-direct").await.unwrap();
-        let row = c
+        c.execute_batch(
+            "INSERT INTO notification_scopes(notification_id,media_type,on_import)
+               VALUES('11111111-1111-1111-1111-111111111111','movies',1);
+             INSERT INTO movie_metadata(id,tmdb_id,title,year) VALUES(2,4202,'Sea Glass',2025);
+             INSERT INTO movies(id,metadata_id,path) VALUES(2,2,'/movies/Sea Glass');
+             INSERT INTO movie_files(id,movie_id,path) VALUES(2,2,'/movies/Sea Glass/film.mkv');
+             INSERT INTO operations VALUES('film','movie',NULL,2,'/dl/film.mkv','copy','/movies/Sea Glass/film.mkv','preview','');
+             INSERT INTO import_journal(operation_id,plan_json,phase,stage_json) VALUES('film','{}','staging','{}');
+             INSERT INTO import_history(operation_id,media_type,movie_id,movie_file_id,source,destination,size,sha256)
+               VALUES('film','movie',2,2,'/dl/film.mkv','/movies/Sea Glass/film.mkv',100,'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa');",
+        )
+        .await
+        .unwrap();
+        capture(&c, "film").await.unwrap();
+        drop(c);
+        drop(db);
+        let db = Database::open_local(dir.join("db")).await.unwrap();
+        let c = db.connect().await.unwrap();
+        capture(&c, "op-direct").await.unwrap();
+        let mut rows = c
             .query(
-                "SELECT json_extract(payload_json,'$.subtype'),json_extract(payload_json,'$.episode_count')
-                 FROM notification_events WHERE kind='import' AND scope='tv'",
+                &format!("SELECT sequence,{},scope,payload_json FROM notification_events e WHERE kind='import' ORDER BY sequence", completion::EVENT_KIND_SQL),
                 (),
             )
             .await
-            .unwrap()
-            .next()
-            .await
-            .unwrap()
-            .expect("import_complete_v1 emitted");
-        assert_eq!(row.get::<String>(0).unwrap(), "import_complete_v1");
-        assert_eq!(row.get::<i64>(1).unwrap(), 1);
+            .unwrap();
+        let tv = rows.next().await.unwrap().unwrap();
+        assert_eq!(tv.get::<String>(1).unwrap(), "import_complete");
+        let msg = build(
+            &c,
+            &EventRow {
+                sequence: tv.get(0).unwrap(),
+                kind: EventKind::ImportComplete,
+                scope: Scope::Domain(MediaDomain::Tv),
+                subject_id: Some(1),
+                payload: serde_json::from_str(&tv.get::<String>(3).unwrap()).unwrap(),
+                tag_ids: None,
+            },
+            MediaDomain::Tv,
+        )
+        .await
+        .unwrap();
+        assert_eq!(msg.json["series"]["title"], "Direct Show");
+        assert_eq!(msg.json["episodes"][0]["title"], "Ep1");
+        assert_eq!(msg.json["episodeFiles"][0]["quality"], "Bluray-1080p");
+        assert_eq!(msg.json["sourcePath"], "/dl/ep1.mkv");
+        let movie = rows.next().await.unwrap().unwrap();
+        assert_eq!(movie.get::<String>(1).unwrap(), "import");
+        assert_eq!(movie.get::<String>(2).unwrap(), "movies");
+        assert!(rows.next().await.unwrap().is_none(), "duplicate completion");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
