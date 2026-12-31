@@ -1,9 +1,9 @@
-//! One opt-in TVDB identity per schedule. A read has no side effects until its
-//! complete mapping and outcome can be published in the same transaction.
+//! The library sweep covers TVDB identities without a dedicated refresh schedule.
+//! Both paths recheck identity and revision after the network reads.
 use super::*;
 use crate::metadata::{
     MetadataClient, MetadataError,
-    scene::{Mapping, Number, SceneAlias, replace_aliases},
+    scene::{Mapping, Number, replace_aliases},
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -123,9 +123,63 @@ async fn update(
 }
 
 pub(super) struct Claim {
-    revision: Uuid,
+    revision: String,
     series: i64,
     tvdb: i64,
+    dedicated: bool,
+}
+
+pub(super) async fn scheduled(db: &Database, client: &MetadataClient) {
+    let mut tick = tokio::time::interval(std::time::Duration::from_secs(INTERVAL_SECONDS as u64));
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    loop {
+        tick.tick().await;
+        if let Err(e) = sweep(db, client).await {
+            eprintln!("event=scene_sweep_error code={}", e.1);
+        }
+    }
+}
+
+async fn sweep(db: &Database, client: &MetadataClient) -> Result<()> {
+    // Keyset walk to a fixed high-water mark; never keep a reader open over HTTP.
+    let end: i64 = connection(db)
+        .await?
+        .query("SELECT coalesce(max(id),0) FROM series", ())
+        .await?
+        .next()
+        .await?
+        .ok_or_else(bad)?
+        .get(0)?;
+    let mut after = 0;
+    loop {
+        let mut page = Vec::new();
+        {
+            let c = connection(db).await?;
+            let mut rows = c.query(
+                "SELECT s.id,s.tvdb_id,r.revision FROM series s JOIN scene_refresh_schedules r ON r.series_id=s.id
+                 WHERE s.id>? AND s.id<=? AND s.tvdb_id BETWEEN 1 AND 2147483647
+                 AND r.tvdb_id IS NULL ORDER BY s.id LIMIT 64",
+                params![after,end],
+            ).await?;
+            while let Some(row) = rows.next().await? {
+                after = row.get::<i64>(0)?;
+                page.push(Claim {
+                    revision: row.get(2)?,
+                    series: after,
+                    tvdb: row.get(1)?,
+                    dedicated: false,
+                });
+            }
+        }
+        if page.is_empty() {
+            return Ok(());
+        }
+        for job in page {
+            if let Err(e) = run(db, client, job).await {
+                eprintln!("event=scene_series_error code={}", e.1);
+            }
+        }
+    }
 }
 
 pub(super) async fn claim(c: &Connection, revision: Uuid, timestamp: i64) -> Result<Claim> {
@@ -146,9 +200,10 @@ pub(super) async fn claim(c: &Connection, revision: Uuid, timestamp: i64) -> Res
             params![Uuid::new_v4().to_string(),task,timestamp]).await?;
     }
     Ok(Claim {
-        revision,
+        revision: revision.to_string(),
         series: row.get(0)?,
         tvdb: row.get(1)?,
+        dedicated: true,
     })
 }
 
@@ -165,9 +220,13 @@ pub(super) async fn recover(c: &Connection, timestamp: i64, code: &str) -> Resul
 
 type Coordinate = (u16, u16);
 
-fn index(
-    rows: Vec<Mapping>,
-) -> std::result::Result<BTreeMap<Coordinate, (Number, Number)>, &'static str> {
+struct Catalog {
+    numbers: BTreeMap<Coordinate, (Number, Number)>,
+    scenes: BTreeSet<(i64, i64)>,
+    absolutes: BTreeSet<u32>,
+}
+
+fn index(rows: Vec<Mapping>) -> std::result::Result<Catalog, &'static str> {
     if rows.is_empty() || rows.len() > MAX_EPISODES {
         return Err("unresolved");
     }
@@ -181,7 +240,7 @@ fn index(
         if scene.episode == 0 || tvdb.episode == 0 || scene.absolute == Some(0) {
             return Err("unresolved");
         }
-        if !scenes.insert((scene.season, scene.episode))
+        if !scenes.insert((i64::from(scene.season), i64::from(scene.episode)))
             || scene.absolute.is_some_and(|v| !absolutes.insert(v))
             || catalog
                 .insert((tvdb.season, tvdb.episode), (tvdb, scene))
@@ -190,14 +249,14 @@ fn index(
             return Err("ambiguous");
         }
     }
-    Ok(catalog)
+    Ok(Catalog {
+        numbers: catalog,
+        scenes,
+        absolutes,
+    })
 }
 
-async fn publish(
-    c: &Connection,
-    series: i64,
-    mut catalog: BTreeMap<Coordinate, (Number, Number)>,
-) -> Result<(&'static str, i64)> {
+async fn publish(c: &Connection, series: i64, mut catalog: Catalog) -> Result<(&'static str, i64)> {
     let mut episodes = c
         .query(
             "SELECT id,season,number,absolute_episode_number,scene_absolute_episode_number,
@@ -206,8 +265,9 @@ async fn publish(
             [series],
         )
         .await?;
-    let mapped = catalog.len() as i64;
-    let mut updates = Vec::with_capacity(catalog.len());
+    let mapped = catalog.numbers.len() as i64;
+    let mut updates = Vec::with_capacity(catalog.numbers.len());
+    let mut visited = 0;
     while let Some(row) = episodes.next().await? {
         let (Ok(season), Ok(episode)) = (
             u16::try_from(row.get::<i64>(1)?),
@@ -215,7 +275,24 @@ async fn publish(
         ) else {
             return Ok(("unresolved", 0));
         };
-        let Some((tvdb, scene)) = catalog.remove(&(season, episode)) else {
+        // A provider may not know the latest episodes yet. Only accept a
+        // contiguous prefix; never clear an unmapped suffix or bridge a gap.
+        visited += 1;
+        if visited > MAX_EPISODES {
+            return Ok(("unresolved", 0));
+        }
+        if catalog.numbers.is_empty() {
+            let pair = row.get::<Option<i64>>(5)?.zip(row.get::<Option<i64>>(6)?);
+            if pair.is_some_and(|p| catalog.scenes.contains(&p))
+                || row
+                    .get::<Option<u32>>(4)?
+                    .is_some_and(|n| catalog.absolutes.contains(&n))
+            {
+                return Ok(("ambiguous", 0));
+            }
+            continue;
+        }
+        let Some((tvdb, scene)) = catalog.numbers.remove(&(season, episode)) else {
             return Ok(("unresolved", 0));
         };
         if let (Some(a), Some(b)) = (tvdb.absolute, row.get::<Option<i64>>(3)?)
@@ -242,7 +319,7 @@ async fn publish(
         ));
     }
     drop(episodes);
-    if !catalog.is_empty() {
+    if !catalog.numbers.is_empty() {
         return Ok(("unresolved", 0));
     }
     if updates.is_empty() {
@@ -266,35 +343,28 @@ async fn publish(
 
 pub(super) async fn run(db: &Database, client: &MetadataClient, job: Claim) -> Result<()> {
     let mut delay = INTERVAL_SECONDS;
-    let mut mappings_not_found = false;
     let indexed = match client.scene_mappings(job.tvdb).await {
         Ok(rows) => index(rows),
         Err(MetadataError::RateLimited(retry)) => {
             delay = delay.max(i64::from(retry.unwrap_or(0)).min(MAX_RETRY_SECONDS));
             Err("rate_limited")
         }
-        Err(MetadataError::NotFound) => {
-            mappings_not_found = true;
-            Err("unresolved")
-        }
+        Err(MetadataError::NotFound) => Err("not_found"),
         Err(MetadataError::InvalidInput) => Err("unresolved"),
         Err(MetadataError::InvalidResponse) => Err("invalid_response"),
         Err(_) => Err("unavailable"),
     };
-    let aliases: Option<Vec<SceneAlias>> = if indexed.is_ok() || mappings_not_found {
+    let aliases = if matches!(indexed, Err("rate_limited")) {
+        None
+    } else {
         match client.scene_aliases(job.tvdb).await {
             Ok(list) => Some(list),
-            Err(MetadataError::NotFound) => None,
             Err(MetadataError::RateLimited(retry)) => {
-                if mappings_not_found {
-                    delay = delay.max(i64::from(retry.unwrap_or(0)).min(MAX_RETRY_SECONDS));
-                }
+                delay = delay.max(i64::from(retry.unwrap_or(0)).min(MAX_RETRY_SECONDS));
                 None
             }
             Err(_) => None,
         }
-    } else {
-        None
     };
     let c = connection(db).await?;
     let tx = c
@@ -305,10 +375,11 @@ pub(super) async fn run(db: &Database, client: &MetadataClient, job: Claim) -> R
         let current = tx
             .query(
                 "SELECT 1 FROM scene_refresh_schedules r JOIN series s ON s.id=r.series_id
-             JOIN library_settings l ON l.series_id=s.id
-             WHERE r.revision=? AND r.running=1 AND r.series_id=? AND r.tvdb_id=?
-               AND s.tvdb_id=r.tvdb_id AND l.use_scene_numbering=1",
-                params![job.revision.to_string(), job.series, job.tvdb],
+             LEFT JOIN library_settings l ON l.series_id=s.id
+             WHERE r.revision=? AND r.series_id=? AND s.tvdb_id=? AND r.running=?
+               AND ((r.running=1 AND r.tvdb_id=s.tvdb_id AND l.use_scene_numbering=1)
+                 OR (r.running=0 AND r.tvdb_id IS NULL))",
+                params![job.revision.as_str(), job.series, job.tvdb, job.dedicated],
             )
             .await?
             .next()
@@ -316,39 +387,25 @@ pub(super) async fn run(db: &Database, client: &MetadataClient, job: Claim) -> R
         if current.is_none() {
             return Ok(());
         }
+        if let Some(list) = &aliases {
+            replace_aliases(&tx, job.series, "xem", list).await?;
+        }
         let (code, mapped) = match indexed {
-            Ok(catalog) => {
-                let (code, mapped) = publish(&tx, job.series, catalog).await?;
-                if code == "succeeded"
-                    && let Some(list) = &aliases
-                {
-                    replace_aliases(&tx, job.series, "xem", list).await?;
-                }
-                (code, mapped)
-            }
-            Err("unresolved") if mappings_not_found => {
-                if let Some(list) = aliases.as_ref().filter(|l| !l.is_empty()) {
-                    replace_aliases(&tx, job.series, "xem", list).await?;
-                    ("succeeded", 0)
-                } else {
-                    ("unresolved", 0)
-                }
-            }
+            Ok(catalog) => publish(&tx, job.series, catalog).await?,
+            Err("not_found") if aliases.is_some_and(|list| !list.is_empty()) => ("succeeded", 0),
+            Err("not_found") => ("unresolved", 0),
             Err(code) => (code, 0),
         };
+        if !job.dedicated {
+            return Ok(());
+        }
         let completed = now()?;
         let changed = tx
             .execute(
                 "UPDATE scene_refresh_schedules
              SET running=0,completed_at=?,next_run_at=?,outcome=?,mapped=?
              WHERE revision=? AND running=1",
-                params![
-                    completed,
-                    completed + delay,
-                    code,
-                    mapped,
-                    job.revision.to_string()
-                ],
+                params![completed, completed + delay, code, mapped, job.revision],
             )
             .await?;
         if changed != 1 {
@@ -398,6 +455,84 @@ mod tests {
             }))
             .into_response(),
         }
+    }
+
+    #[tokio::test]
+    async fn library_sweep_loads_prefixes_and_searchable_names_without_opt_in() {
+        let dir = std::env::temp_dir().join(format!("hrrdarr-sweep-{}", Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        let db = Database::open_local(dir.join("db")).await.unwrap();
+        let c = db.connect().await.unwrap();
+        c.execute_batch(
+            "INSERT INTO series(id,tvdb_id,title,path) VALUES(1,100,'First','/first'),(2,101,'Harbor','/harbor'),(3,102,'Last','/last');
+             INSERT INTO library_settings(media_type,series_id,series_type,use_scene_numbering) VALUES('tv',2,'standard',0);
+             INSERT INTO seasons(series_id,number) VALUES(1,1),(2,1);
+             INSERT INTO episodes(id,series_id,season,number,title) VALUES(1,1,1,1,'First'),(2,2,1,1,'Pilot'),(3,2,1,2,'Next');",
+        ).await.unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}/", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let app = Router::new()
+                .route("/map/all", get(|state: State<Arc<MockState>>, uri: axum::http::Uri| async move {
+                    if uri.query().unwrap().ends_with("id=102") {
+                        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+                    }
+                    mock_map_all(state).await
+                }))
+                .route(
+                    "/map/allNames",
+                    get(|uri: axum::http::Uri| async move {
+                        if uri.query().unwrap().ends_with("id=100") {
+                            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+                        }
+                        Json(json!({"result":"success","data":{"101":[{"Harbor Scene Name":-1}],"102":["Last Alternate"]}}))
+                            .into_response()
+                    }),
+                )
+                .with_state(Arc::new(MockState {
+                    mode: AtomicUsize::new(0),
+                }));
+            axum::serve(listener, app).await.unwrap();
+        });
+        let client = MetadataClient::with_origins(&origin, &origin).unwrap();
+        sweep(&db, &client).await.unwrap();
+        server.abort();
+        let row = c
+            .query(
+                "SELECT count(*) FROM episodes WHERE scene_episode_number=5 AND number=1",
+                (),
+            )
+            .await
+            .unwrap()
+            .next()
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(row.get::<i64>(0).unwrap(), 2);
+        assert_eq!(
+            crate::metadata::scene::series_search_aliases(&c, 3, "Last", None, 16)
+                .await
+                .unwrap(),
+            ["Last Alternate"]
+        );
+        let (request, _) =
+            crate::search::target_request(&c, &crate::db::MediaTarget::Episode(2), 0, 0, 100)
+                .await
+                .unwrap();
+        assert!(
+            matches!(request, crate::providers::indexer::IndexerSearch::Tv { aliases, .. } if aliases == ["Harbor Scene Name"])
+        );
+        let parsed = crate::parse::Titles::load(&db, true)
+            .await
+            .unwrap()
+            .tv("Harbor.Scene.Name.S01E01.1080p.WEB-DL".into())
+            .await
+            .unwrap();
+        assert_eq!(parsed.series.unwrap().id, 2);
+        assert_eq!(parsed.episodes[0].id, 2);
+        drop(c);
+        drop(db);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[tokio::test]

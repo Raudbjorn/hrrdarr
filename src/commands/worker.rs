@@ -92,38 +92,44 @@ pub async fn start_with_metadata(
         // serialized with this loop's claims. Errors are logged inside and never propagate.
         let housekeeping_policy = housekeeping::Policy::default();
         let mut recover_maintenance = false;
-        let mut renames = rename::FollowUp::default();
-        loop {
-            tokio::select! {
-                biased;
-                _=&mut stopping=>break,
-                _=tick.tick()=>{}
-            }
-            if let Ok(timestamp) = now() {
-                let result = if recover_maintenance {
-                    Box::pin(housekeeping::startup(&db, timestamp)).await
-                } else {
-                    Box::pin(housekeeping::worker_tick(
-                        &db,
-                        &housekeeping_policy,
-                        timestamp,
-                    ))
-                    .await
-                };
-                recover_maintenance = result.is_err();
-                if let Err(e) = result {
-                    eprintln!("event=housekeeping_error code={}", e.1);
+        let commands = async {
+            let mut renames = rename::FollowUp::default();
+            loop {
+                tokio::select! {
+                    biased;
+                    _=&mut stopping=>break,
+                    _=tick.tick()=>{}
                 }
+                if let Ok(timestamp) = now() {
+                    let result = if recover_maintenance {
+                        Box::pin(housekeeping::startup(&db, timestamp)).await
+                    } else {
+                        Box::pin(housekeeping::worker_tick(
+                            &db,
+                            &housekeeping_policy,
+                            timestamp,
+                        ))
+                        .await
+                    };
+                    recover_maintenance = result.is_err();
+                    if let Err(e) = result {
+                        eprintln!("event=housekeeping_error code={}", e.1);
+                    }
+                }
+                // Failures are logged and recovered inside; the next tick retries.
+                let _ = Box::pin(iteration(
+                    &db,
+                    &client,
+                    &metadata,
+                    artwork.as_deref(),
+                    &mut renames,
+                ))
+                .await;
             }
-            // Failures are logged and recovered inside; the next tick retries.
-            let _ = Box::pin(iteration(
-                &db,
-                &client,
-                &metadata,
-                artwork.as_deref(),
-                &mut renames,
-            ))
-            .await;
+        };
+        tokio::select! {
+            _ = commands => {},
+            _ = Box::pin(scene_refresh::scheduled(&db, &metadata)) => {},
         }
     });
     Ok(Runtime {
