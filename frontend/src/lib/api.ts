@@ -637,6 +637,9 @@ export const deleteCommand = (id: string) => validOperation(id) ? request<void>(
 export const listRefreshSchedules = () => request<RefreshSchedule[]>('/api/v1/download-refresh/schedules', undefined, undefined, true);
 export const saveRefreshSchedule = (input: RefreshScheduleInput) => validOperation(input.target.provider_id) && validId(input.provider_revision) && (input.revision === null || validId(input.revision)) ? request<RefreshSchedule>('/api/v1/download-refresh/schedules', input, 'PUT', true) : invalidProvider<RefreshSchedule>();
 export const deleteRefreshSchedule = (input: RefreshScheduleDelete) => validOperation(input.target.provider_id) && validId(input.revision) ? request<void>('/api/v1/download-refresh/schedules', input, 'DELETE', true) : invalidProvider<void>();
+export const getWorkspaceCounts = () =>
+  request<import('./api.generated').WorkspaceCounts>('/api/v1/workspace-counts', undefined, undefined, true);
+
 export function getQueueSnapshot(target:RefreshTarget, offset=0, filter: Pick<import('./api.generated').QueueQuery, 'q'|'sort'|'descending'> = {}) {
   if(!validOperation(target.provider_id))return invalidProvider<QueueSnapshot>();
   const params=new URLSearchParams({provider_id:target.provider_id,media_type:target.media_type,limit:'25',offset:String(offset)});

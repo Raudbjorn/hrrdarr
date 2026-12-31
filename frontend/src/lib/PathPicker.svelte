@@ -30,7 +30,7 @@
 </script>
 
 <button type="button" {disabled} onclick={()=>browse(path)}>{label}</button>
-<dialog bind:this={dialog} aria-label={label} onclose={()=>{if(!dialog.open){++generation;listing=null;}}}>
+<dialog bind:this={dialog} aria-label={files?tr('Choose a server file'):tr('Choose a server folder')} onclose={()=>{if(!dialog.open){++generation;listing=null;}}}>
   <header>
     <h3>{label}</h3>
     <button type="button" onclick={()=>dialog.close()}>{tr("Cancel")}</button>

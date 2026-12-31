@@ -253,6 +253,7 @@ try {
     if(p==='/api/v1/importlist')return send({items:[{...saved,name:'Demo feed',implementation:'rss',media_type:'tv',monitor:'all',interval_minutes:60,enable_automatic_add:false,search_on_add:false,quality_profile_id:null,root_folder_id:null,tag_ids:[],minimum_availability:null,series_type:null,season_folder:null,last_sync_at:null,last_success_at:null,last_error:null}]});
     if(p===`/api/v1/importlist/${INDEXER_ID}/test`&&m==='POST')return send({ok:true,item_count:8});
     if(p==='/api/v1/providers/testall' && m==='POST')return send({items:[{provider_id:INDEXER_ID,revision:1,outcome:{status:'success',tested_at:1}}]});
+    if(p==='/api/v1/workspace-counts')return send({downloads:6,health_issues:2});
     if(p==='/api/v1/filesystem'){
       const path=url.searchParams.get('path');
       const files=url.searchParams.get('include_files')==='true';
@@ -607,6 +608,8 @@ try {
   assert.equal(await workspaceLink(page, 'TV').getAttribute('aria-current'), 'page');
   assert.equal(await workspaceLink(page, 'Movies').getAttribute('aria-current'), null);
 
+  await workspaceLink(page,'Queue').getByText('6',{exact:true}).waitFor();
+  await workspaceLink(page,'Health').getByText('2',{exact:true}).waitFor();
   const episodes = page.getByRole('region',{name:'Episode list'});
   await episodes.getByRole('progressbar',{name:'Season 1'}).waitFor();
   const openPilot = episodes.getByRole('button',{name:'Details for Pilot'});
@@ -681,7 +684,7 @@ try {
   const manual = page.getByRole('region', { name: 'Manual import', exact: true });
   // Choose through the server listing and verify the same source reaches the import draft.
   await manual.getByRole('button',{name:'Browse source files'}).click();
-  const picker=page.getByRole('dialog',{name:'Browse source files'});
+  const picker=page.getByRole('dialog',{name:'Choose a server file'});
   await picker.getByRole('button',{name:'incoming/'}).click();
   await picker.getByRole('button',{name:'deep.mkv'}).click();
   assert.equal(await manual.getByLabel('Source file',{exact:true}).inputValue(),'/incoming/deep.mkv');

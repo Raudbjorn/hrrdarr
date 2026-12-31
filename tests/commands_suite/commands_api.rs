@@ -320,6 +320,11 @@ async fn queue_filters_and_sorts_the_complete_snapshot_before_paging() {
             "/api/v1/queue?provider_id={}&media_type={media}&limit=1",
             provider["id"].as_str().unwrap()
         );
+        // Each refreshed scope contributes all three rows, regardless of the queue's page size.
+        let (code, counts) = request(&base, "GET", "/api/v1/workspace-counts", Value::Null).await;
+        assert_eq!(code, 200, "{counts}");
+        assert_eq!(counts["downloads"], if media == "tv" { 3 } else { 6 });
+        assert_eq!(counts["health_issues"], 0);
         for (query, hash) in [
             ("q=mAtCh&sort=name&descending=true&offset=1", 3),
             ("q=match&sort=name", 1),

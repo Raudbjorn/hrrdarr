@@ -72,7 +72,7 @@ try {
     if(pathname.endsWith('/queue')){
       const n=queueOffsets.push(offset);
       if(n===3) await queueGate;
-      const download={hash:'a'.repeat(40),domain:'tv',name:'Download '+n,status:'downloading',progress:0.5,category:'tv'};
+      const download={hash:'a'.repeat(40),domain:'tv',name:'Download '+n,status:'downloading',progress:0.5,category:'tv',size_bytes:1024,remaining_bytes:512,eta_seconds:3600};
       const observation={download,association:null,receipt_id:null,client_actions:[],last_control:null,
         processing:null,failed:false,can_mark_failed:false};
       return route.fulfill({json:{target:{provider_id:clientId,media_type:'tv'},provider_revision:1,
@@ -106,6 +106,9 @@ try {
   }
   // Align with formatSeconds(...) in frontend/src/lib/instant.ts (medium date & time style).
   const times=await page.evaluate(()=>[3601,1].map(n=>new Intl.DateTimeFormat(undefined,{dateStyle:'medium',timeStyle:'medium'}).format(new Date(n*1000))));
+  assert.equal(await page.getByRole('progressbar',{name:'Download 1'}).getAttribute('value'),'0.5');
+  // ETA is relative to the client observation, even when the snapshot is stale.
+  await page.getByText('ETA '+times[0],{exact:true}).waitFor();
   for(const text of [...times,'authentication and protocol settings','earlier observation']) assert.ok((await warning.innerText()).includes(text));
   await button('Next observations').click();
   await page.getByText('Download 2').waitFor();

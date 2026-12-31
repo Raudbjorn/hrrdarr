@@ -13,7 +13,7 @@
   async function reconcile(item: UnresolvedWriteRecord) {
     if (busyKey === item.key) return;
     if (item.routeHash && location.hash !== item.routeHash) {
-      onnavigate(item.routeHash);
+      if(onnavigate(item.routeHash)===false)return;
     }
     if (!item.onReconcile) return;
     busyKey = item.key;
@@ -41,7 +41,7 @@
         <li data-unresolved-key={item.key} data-request-id={item.requestId}>
           <div class="entry-details">
             <span class="entry-summary">{tr(item.summary)}</span>
-            <span class="entry-uuid">{tr("Request ID:")} <code>{item.requestId}</code></span>
+            <span class="entry-uuid">{item.key.startsWith('import:') && item.key.endsWith(item.requestId)?tr('Operation ID:'):item.key.startsWith('search:')?tr('Search ID:'):tr('Local reference:')} <code>{item.requestId}</code></span>
           </div>
           <div class="entry-actions">
             {#if item.onReconcile || item.routeHash}
