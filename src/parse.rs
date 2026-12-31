@@ -132,6 +132,7 @@ pub struct TvParseResult {
     pub parsed: Option<ParsedRelease>,
     pub series: Option<MatchedSeries>,
     pub episodes: Vec<MatchedEpisode>,
+    pub languages: Vec<String>,
     pub custom_formats: Vec<MatchedCustomFormat>,
     pub custom_format_score: i64,
 }
@@ -146,6 +147,7 @@ pub struct MovieParseResult {
     pub title: String,
     pub parsed: Option<ParsedRelease>,
     pub movie: Option<MatchedMovie>,
+    pub languages: Vec<String>,
     pub custom_formats: Vec<MatchedCustomFormat>,
     pub custom_format_score: i64,
 }
@@ -652,6 +654,7 @@ impl Titles {
             .await?;
         Ok(TvParseResult {
             title,
+            languages: parsed.languages.clone(),
             parsed: Some(parsed),
             series,
             episodes,
@@ -679,6 +682,7 @@ impl Titles {
             .await?;
         Ok(MovieParseResult {
             title,
+            languages: parsed.languages.clone(),
             parsed: Some(parsed),
             movie,
             custom_formats,
@@ -698,15 +702,16 @@ impl Titles {
         }
     }
 
-    pub(crate) fn movie(&self, title: String) -> MovieParseResult {
-        let parsed = parser::parse(&title, false).ok();
-        let movie = parsed.as_ref().and_then(|parsed| self.match_movie(parsed));
-        MovieParseResult {
-            title,
-            parsed,
-            movie,
-            custom_formats: Vec::new(),
-            custom_format_score: 0,
+    pub(crate) async fn movie(
+        &self,
+        title: String,
+    ) -> std::result::Result<MovieParseResult, Response> {
+        match parser::parse(&title, false) {
+            Ok(parsed) => self
+                .parse_movie_context(title.clone(), &title, None, parsed)
+                .await
+                .map_err(IntoResponse::into_response),
+            Err(_) => Ok(MovieParseResult::unparsed(title)),
         }
     }
 }
@@ -717,6 +722,7 @@ impl TvParseResult {
             parsed: None,
             series: None,
             episodes: Vec::new(),
+            languages: Vec::new(),
             custom_formats: Vec::new(),
             custom_format_score: 0,
         }
@@ -728,6 +734,7 @@ impl MovieParseResult {
             title,
             parsed: None,
             movie: None,
+            languages: Vec::new(),
             custom_formats: Vec::new(),
             custom_format_score: 0,
         }

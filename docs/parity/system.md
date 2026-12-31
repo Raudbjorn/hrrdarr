@@ -249,7 +249,7 @@ Routes below are relative to `/api/v1/`. Substitute `tv` or `movies` for `{domai
 | api.019 | Cached posters and covers | 5 | Verified | Verified | `tv/series/{id}/artwork/{filename}`, `movies/{id}/artwork/{filename}`, `artwork/{kind}/{id}/{cover}` | [#122][i122] |
 | api.020 | Metadata writer settings | 5 | Verified | Verified | `metadata-consumers`, `tests/metadata_consumers.rs` | [#126][i126] |
 | api.021 | Notification settings and routing | 5 | Verified | Verified | `notifications` | [#125][i125] |
-| api.022 | Release parsing and matching | 3 | Verified | Verified | `{domain}/parse` | [#113][i113] |
+| api.022 | Release parsing, aliases, languages and custom-format scoring | 3 | Verified | Verified | `{domain}/parse` | [#113][i113] |
 | api.023 | Quality profiles | 3 | Verified | Verified | `{domain}/quality-profiles` | [#113][i113] |
 | api.024 | Quality definitions and reset | 0 | Verified | Verified | `{domain}/quality-definitions` | [#113][i113] |
 | api.025 | Queue and removal actions | 2 | Verified | Verified | `queue` | [#115][i115] |

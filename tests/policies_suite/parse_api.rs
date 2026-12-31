@@ -459,7 +459,18 @@ async fn both_routes_evaluate_custom_formats_and_profile_scores_over_real_http()
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let app = parse::router(db.clone()).merge(hrrdarr::custom_formats::router(db.clone()));
+    c.execute_batch(
+        "INSERT INTO series_scene_aliases(series_id,alias,normalized_alias,scene_season,source)
+            VALUES(1,'Port','port',-1,'xem');
+         INSERT INTO movie_alternative_titles(metadata_id,title) VALUES(1,'Port');",
+    )
+    .await
+    .unwrap();
+    use hrrdarr::{api::MediaDomain, v3};
+    let app = parse::router(db.clone())
+        .merge(hrrdarr::custom_formats::router(db.clone()))
+        .nest("/sonarr", v3::router(db.clone(), MediaDomain::Tv))
+        .nest("/radarr", v3::router(db.clone(), MediaDomain::Movies));
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let client = reqwest::Client::builder()
         .no_proxy()
@@ -511,14 +522,35 @@ async fn both_routes_evaluate_custom_formats_and_profile_scores_over_real_http()
     }
 
     // Matched TV release receives its library profile's CF score.
-    let (status, tv_body) = get(
-        &client,
-        addr,
-        "/api/v1/tv/parse",
-        "Harbor.S01E02.1080p.WEB-DL.x265-GRP",
-    )
-    .await;
+    let tv = "Port.S01E02.French.1080p.WEB-DL.x265-GRP";
+    let movie = "Port.1982.Criterion.Collection.French.2160p.UHD.BluRay.x265.TrueHD.Atmos-GRP";
+    for (route, title, key, format, score) in [
+        ("/sonarr/api/v3/parse", tv, "series", "HEVC Codec", 75),
+        (
+            "/radarr/api/v3/parse",
+            movie,
+            "movie",
+            "Criterion Edition",
+            120,
+        ),
+    ] {
+        let (status, body) = get(&client, addr, route, title).await;
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(body[key]["title"], "Harbor", "{body}");
+        assert_eq!(
+            body["languages"],
+            serde_json::json!([{"id":2,"name":"French"}])
+        );
+        assert_eq!(body["customFormats"][0]["name"], format);
+        assert_eq!(body["customFormatScore"], score);
+        let (_, missing) = get(&client, addr, route, &title.replace("Port", "Unknown")).await;
+        assert!(missing.get(key).is_none());
+        assert_eq!(missing["customFormatScore"], 0);
+    }
+    let (status, tv_body) = get(&client, addr, "/api/v1/tv/parse", tv).await;
     assert_eq!(status, 200, "{tv_body}");
+    assert_eq!(tv_body["series"]["title"], "Harbor");
+    assert_eq!(tv_body["languages"], serde_json::json!(["French"]));
     assert_eq!(tv_body["custom_format_score"], 75, "{tv_body}");
     assert_eq!(tv_body["custom_formats"][0]["name"], "HEVC Codec");
     assert_eq!(tv_body["custom_formats"][0]["score"], 75);
@@ -538,14 +570,10 @@ async fn both_routes_evaluate_custom_formats_and_profile_scores_over_real_http()
     assert_eq!(unmatched_tv["custom_formats"][0]["score"], 0);
 
     // Matched Movie release receives its edition CF score.
-    let (status, mv_body) = get(
-        &client,
-        addr,
-        "/api/v1/movies/parse",
-        "Harbor.1982.Criterion.Collection.2160p.UHD.BluRay.x265.TrueHD.Atmos-GRP",
-    )
-    .await;
+    let (status, mv_body) = get(&client, addr, "/api/v1/movies/parse", movie).await;
     assert_eq!(status, 200, "{mv_body}");
+    assert_eq!(mv_body["languages"], serde_json::json!(["French"]));
+    assert_eq!(mv_body["movie"]["title"], "Harbor");
     assert_eq!(mv_body["movie"]["id"], 1, "{mv_body}");
     assert_eq!(mv_body["custom_format_score"], 120, "{mv_body}");
     assert_eq!(mv_body["custom_formats"][0]["name"], "Criterion Edition");

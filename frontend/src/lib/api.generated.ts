@@ -1386,7 +1386,7 @@ tag_ids: Array<number>, };
 
 export type MovieNotificationTriggers = { on_grab: boolean, on_import: boolean, on_upgrade: boolean, on_rename: boolean, on_movie_added: boolean, on_movie_delete: boolean, on_movie_file_delete: boolean, on_movie_file_delete_for_upgrade: boolean, on_health_issue: boolean, include_health_warnings: boolean, on_health_restored: boolean, on_application_update: boolean, on_manual_interaction_required: boolean, };
 
-export type MovieParseResult = { title: string, parsed: ParsedRelease | null, movie: MatchedMovie | null, custom_formats: Array<MatchedCustomFormat>, custom_format_score: number, };
+export type MovieParseResult = { title: string, parsed: ParsedRelease | null, movie: MatchedMovie | null, languages: Array<string>, custom_formats: Array<MatchedCustomFormat>, custom_format_score: number, };
 
 export type MovieRating = {
 /**
@@ -2219,7 +2219,7 @@ export type TvNotificationTriggers = { on_grab: boolean, on_import: boolean, on_
 
 export type TvNumbering = { "kind": "episode", season: number, episode: number, } | { "kind": "season", season: number, } | { "kind": "daily", date: string, } | { "kind": "daily_season", year: number, } | { "kind": "special", episode_title: string, } | { "kind": "anime", absolute_episode: number, season?: number | null, episode?: number | null, } | { "kind": "anime_season", season: number, season_aliases?: Array<string>, };
 
-export type TvParseResult = { title: string, parsed: ParsedRelease | null, series: MatchedSeries | null, episodes: Array<MatchedEpisode>, custom_formats: Array<MatchedCustomFormat>, custom_format_score: number, };
+export type TvParseResult = { title: string, parsed: ParsedRelease | null, series: MatchedSeries | null, episodes: Array<MatchedEpisode>, languages: Array<string>, custom_formats: Array<MatchedCustomFormat>, custom_format_score: number, };
 
 export type TvReleaseProfileInput = { name: string | null, enabled: boolean, required: Array<string>, ignored: Array<string>, tag_ids: Array<number>, indexers: Array<ReleaseProfileIndexer>, excluded_tag_ids: Array<number>, air_date_restriction: boolean, air_date_grace_period_days: number, allow_season_pack_without_all_episodes_aired: boolean, };
 
