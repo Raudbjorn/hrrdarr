@@ -266,6 +266,8 @@
         <div class="actions">
           {#if result.decision.disposition==='accept'}
             <button disabled={grabDisabled} onclick={()=>act('grab',result.id,result.command)}>{tr("Download")} {result.metadata.title??'release'}</button>
+          {:else}
+            <button disabled={grabDisabled} onclick={()=>act('grab',result.id,result.command,{should_override:true})}>{tr("Download anyway")} {result.metadata.title??'release'}</button>
           {/if}
           {#if !result.selected_candidate_id}
             <button type="button" disabled={grabDisabled} aria-expanded={overrideResultId===result.id} onclick={()=>{overrideResultId=overrideResultId===result.id?null:result.id;}}>
@@ -275,7 +277,7 @@
         </div>
         {#if overrideResultId===result.id && !grabDisabled}
           <GrabOverrideForm {domain} defaultTarget={target} matchedTarget={result.decision.target} disabled={grabDisabled}
-            onsubmit={overrideInput=>act('grab',result.id,result.command,overrideInput)}
+            onsubmit={overrideInput=>act('grab',result.id,result.command,result.decision.disposition==='accept'?overrideInput:{...overrideInput,should_override:true})}
             oncancel={()=>{overrideResultId=null;}} />
         {/if}
       {/if}

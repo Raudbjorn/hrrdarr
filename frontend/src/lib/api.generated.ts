@@ -2079,7 +2079,11 @@ export type SearchCommandQuery = { target_type?: string, target_id?: number, sta
 
 export type SearchEngine = "raw" | "sphinx";
 
-export type SearchGrabInput = { target?: ReleaseTarget, quality_id?: number, languages?: Array<number>, };
+export type SearchGrabInput = { target?: ReleaseTarget, quality_id?: number, languages?: Array<number>,
+/**
+ * Explicitly waive policy rejection for this interactive grab.
+ */
+should_override?: boolean, };
 
 export type SearchMode = "automatic" | "interactive";
 
