@@ -168,13 +168,22 @@ async fn remote_failure_after_engine_preflight_never_logs_upstream_secrets() {
 }
 
 #[test]
+fn invalid_provider_key_fails_before_database_open() {
+    let (status, output) = run(&[
+        ("HRRDARR_PROVIDER_KEY", "sentinel-invalid-provider-key"),
+        ("HRRDARR_DATABASE_PATH", "sentinel-missing-directory/db"),
+    ]);
+    assert!(!status.success());
+    let event: Value = serde_json::from_str(output.trim()).unwrap();
+    assert_eq!(event["event"], "process_failed");
+    assert_eq!(event["phase"], "provider_key");
+    assert!(event["error_class"].is_string());
+    assert!(!output.contains("sentinel"));
+}
+
+#[test]
 fn invalid_environment_values_have_safe_phase_diagnostics() {
     for (key, value, phase) in [
-        (
-            "HRRDARR_PROVIDER_KEY",
-            "sentinel-invalid-provider-key",
-            "provider_key",
-        ),
         // HostConfig now validates bind/list together before opening the database.
         // Assert that intentional preflight phase; failure and secret checks stay strict.
         (

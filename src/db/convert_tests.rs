@@ -463,9 +463,9 @@ async fn full_history_converts_populated_state_without_touching_the_source() -> 
         count(&c, "SELECT count(*) FROM series WHERE id=1 AND episode_order='aired' AND dvd_mapping IS NULL AND actors_json IS NULL").await?,
         1
     );
-    // Conversion must not invent a grab, a measured release size or a replaced download.
+    // Historical candidates have neither the release quality nor publication time added in 0279.
     assert_eq!(
-        c.query("SELECT count(*) FROM rss_candidates WHERE id=? AND series_id=1 AND status='pending' AND queue_grab_requested=0 AND size_bytes IS NULL AND queue_upgrades_json='[]'", [candidate])
+        c.query("SELECT count(*) FROM rss_candidates WHERE id=? AND series_id=1 AND status='pending' AND queue_grab_requested=0 AND size_bytes IS NULL AND queue_upgrades_json='[]' AND release_quality_id IS NULL AND release_published_at IS NULL", [candidate])
             .await?.next().await?.unwrap().get::<i64>(0)?,
         1
     );
