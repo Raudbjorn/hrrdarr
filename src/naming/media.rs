@@ -90,7 +90,11 @@ impl MediaToken {
             Self::AudioLanguagesAll(filter) => filter.write(&facts.audio_languages),
             Self::SubtitleLanguages(filter) => filter.write(&facts.subtitle_languages),
             Self::Simple => simple(),
-            Self::Full(filter) => joined([simple(), filter.write(facts.foreign_audio())]),
+            Self::Full(filter) => joined([
+                simple(),
+                filter.write(facts.foreign_audio()),
+                filter.write(&facts.subtitle_languages),
+            ]),
             Self::ThreeD => (if has_word(release, "3d") { "3D" } else { "" }).into(),
         }
     }

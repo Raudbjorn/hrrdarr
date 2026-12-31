@@ -66,9 +66,10 @@ impl TemplateField {
                 | Token::QualityFull
                 | Token::QualityProper
                 | Token::QualityReal
-                | Token::ReleaseGroup
+                | Token::ReleaseGroup(_)
                 | Token::ReleaseHash
                 | Token::OriginalTitle
+                | Token::OriginalFilename
                 | Token::Media(_)
                 | Token::CustomFormats { .. }
         );
@@ -289,9 +290,10 @@ enum Token {
     QualityFull,
     QualityProper,
     QualityReal,
-    ReleaseGroup,
+    ReleaseGroup(String),
     ReleaseHash,
     OriginalTitle,
+    OriginalFilename,
     MovieTitle(TitleForm, Option<String>),
     MovieOriginal(TitleForm),
     MovieCollection(TitleForm),
@@ -363,11 +365,10 @@ const NAMES: &[(&str, Token)] = &[
     ("Quality Title", Token::QualityTitle),
     ("Quality Proper", Token::QualityProper),
     ("Quality Real", Token::QualityReal),
-    ("Release Group", Token::ReleaseGroup),
+    ("Release Group", Token::ReleaseGroup(String::new())),
     ("Release Hash", Token::ReleaseHash),
     ("Original Title", Token::OriginalTitle),
-    // Only the release name outlives an import, so both names mean the same.
-    ("Original Filename", Token::OriginalTitle),
+    ("Original Filename", Token::OriginalFilename),
     ("MediaInfo Simple", Token::Media(MediaToken::Simple)),
     (
         "MediaInfo Full",
@@ -446,8 +447,9 @@ impl Token {
                 | Token::MovieCollection(_)
                 | Token::EpisodeTitle { .. }
                 | Token::EditionTags
-                | Token::ReleaseGroup
+                | Token::ReleaseGroup(_)
                 | Token::OriginalTitle
+                | Token::OriginalFilename
         )
     }
     /// Whether the value can hold repeated separators on purpose.
@@ -462,9 +464,10 @@ impl Token {
                 | Token::Media(_)
                 | Token::QualityProper
                 | Token::QualityReal
-                | Token::ReleaseGroup
+                | Token::ReleaseGroup(_)
                 | Token::ReleaseHash
                 | Token::OriginalTitle
+                | Token::OriginalFilename
                 | Token::SeriesYear
                 | Token::TvdbId
                 | Token::TvMazeId
@@ -644,6 +647,15 @@ fn parse_token(text: &str) -> Result<(Token, Style), TemplateError> {
                 }
                 // `{[MediaInfo AudioLanguages]}` brings the bracket that the list has by default.
                 filter.plain = style.prefix.ends_with('[') && name != "mediainfofull";
+            } else if let Token::ReleaseGroup(default) = &mut token
+                && let Some(group) = modifier
+                && group.starts_with(|c: char| c.is_ascii_alphabetic())
+                && group.len() <= 64
+                && group
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+            {
+                *default = group.to_owned();
             } else if let Token::MovieTitle(_, language) = &mut token
                 && let Some(code) = modifier
                 && code.starts_with(|c: char| c.is_ascii_alphabetic())
@@ -1123,6 +1135,7 @@ pub struct ItemNamingFacts {
 #[derive(Debug, Clone, Default)]
 pub struct ReleaseNamingFacts {
     pub group: Option<String>,
+    pub(crate) filename: Option<String>,
     /// The release name, or the name the file had when no release is known.
     pub title: Option<String>,
     /// What the file contains, as far as it was measured.
@@ -1150,9 +1163,18 @@ impl ReleaseNamingFacts {
         Self {
             group,
             title: title.map(stem),
+            filename: None,
             media: media.unwrap_or_default(),
             tvmaze_id: None,
         }
+    }
+    pub(crate) fn with_filename(mut self, path: &str) -> Self {
+        let name = path.rsplit(['/', '\\']).next().unwrap_or_default();
+        self.filename = std::path::Path::new(name)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .map(str::to_owned);
+        self
     }
     pub(crate) fn with_tvmaze_id(mut self, tvmaze_id: Option<i64>) -> Self {
         self.tvmaze_id = tvmaze_id;
@@ -1447,7 +1469,14 @@ fn token_value(token: &Token, facts: RenderFacts<'_>) -> String {
             quality_proper(revision, anime)
         }
         (Token::QualityReal, _) => quality_real(facts.revision().0).to_owned(),
-        (Token::ReleaseGroup, _) => facts.release().group.clone().unwrap_or_default(),
+        (Token::ReleaseGroup(default), _) => facts
+            .release()
+            .group
+            .as_ref()
+            .filter(|g| !g.is_empty())
+            .unwrap_or(default)
+            .clone(),
+        (Token::OriginalFilename, _) => facts.release().filename.clone().unwrap_or_default(),
         (Token::OriginalTitle, _) => facts.release().title.clone().unwrap_or_default(),
         (Token::Media(media), _) => {
             media.value(&facts.release().media, facts.release().title.as_deref())
@@ -2475,6 +2504,37 @@ mod tests {
     }
 
     #[test]
+    fn filename_and_release_identity_are_independent() {
+        let mut movie = movie_facts();
+        movie.release = ReleaseNamingFacts::new(Some("Scene.Title".into()), None, None)
+            .with_filename(r"C:\saved\file.part.mkv");
+        let template = parse(
+            TemplateField::StandardMovie,
+            "{Original Title} {Original Filename}{-Release Group:Default}",
+        )
+        .unwrap();
+        assert_eq!(
+            render(
+                &template,
+                RenderFacts::Movie(&movie),
+                &cfg(true, ColonPolicy::Dash)
+            )
+            .unwrap(),
+            "Scene.Title file.part-Default"
+        );
+        movie.release.group = Some("D-Z0N3".into());
+        assert_eq!(
+            render(
+                &template,
+                RenderFacts::Movie(&movie),
+                &cfg(true, ColonPolicy::Dash)
+            )
+            .unwrap(),
+            "Scene.Title file.part-D-Z0N3"
+        );
+    }
+
+    #[test]
     fn media_tokens_keep_one_bracket_and_check_their_filter() {
         use TemplateField::*;
         let mut movie = movie_facts();
@@ -2485,8 +2545,9 @@ mod tests {
             ("{[MediaInfo AudioLanguages]}", "[EN+DE]"),
             ("{MediaInfo SubtitleLanguages:-DE}x", "x"),
             ("{MediaInfo AudioLanguages:EN+}", "[EN+--]"),
-            ("{MediaInfo Full}", "h264 DTS [EN+DE]"),
-            ("{MediaInfo Full:DE}", "h264 DTS [DE]"),
+            // Full includes a separate subtitle list even when its language is also in audio.
+            ("{MediaInfo Full}", "h264 DTS [EN+DE] [DE]"),
+            ("{MediaInfo Full:DE}", "h264 DTS [DE] [DE]"),
             ("{MediaInfo.Simple}", "h264.DTS"),
             ("{MediaInfo VideoBitDepth}bit", "10bit"),
         ] {

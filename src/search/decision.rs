@@ -139,6 +139,60 @@ async fn in_library_category(
     Ok(false)
 }
 
+fn unsupported_download(title: &str, bytes: Option<u64>) -> Option<&'static str> {
+    const SAMPLE_LIMIT_BYTES: u64 = 70 * 1024 * 1024;
+    let title = title.to_ascii_lowercase();
+    if bytes.is_some_and(|n| n < SAMPLE_LIMIT_BYTES) && title.contains("sample") {
+        return Some("sample_release");
+    }
+    let words = title
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .collect::<Vec<_>>();
+    let disc = words.iter().any(|w| {
+        matches!(
+            *w,
+            "bdmv" | "bd25" | "bd50" | "bd66" | "bd100" | "dvd5" | "dvd9"
+        ) || w.split_once('x').is_some_and(|(count, kind)| {
+            matches!(kind, "dvd5" | "dvd9")
+                && !count.is_empty()
+                && count.bytes().all(|c| c.is_ascii_digit())
+        })
+    });
+    let bluray = words.contains(&"bluray") || words.windows(2).any(|w| w == ["blu", "ray"]);
+    let whole = words.contains(&"full")
+        || words
+            .windows(2)
+            .any(|w| matches!(w[0], "disc" | "disk") && w[1].bytes().all(|c| c.is_ascii_digit()));
+    (disc || (bluray && whole && !words.contains(&"remux"))).then_some("raw_disk")
+}
+
+#[test]
+fn samples_and_disc_images_are_distinct_from_encodes() {
+    assert_eq!(
+        unsupported_download("Harbor.S01E01.Sample", Some(69 << 20)),
+        Some("sample_release")
+    );
+    assert_eq!(
+        unsupported_download("Sample.2008.1080p", Some(70 << 20)),
+        None
+    );
+    for title in [
+        "Harbor.S02.Disc.1.Blu-Ray",
+        "Harbor.2008.FULL.BLURAY",
+        "Harbor.S01.3xDVD9",
+    ] {
+        assert_eq!(unsupported_download(title, None), Some("raw_disk"));
+    }
+    for title in [
+        "Harbor.S01.DVDRip",
+        "Harbor.2008.BluRay.REMUX",
+        "Harbor.2008.1080p.BluRay",
+    ] {
+        assert_eq!(unsupported_download(title, None), None);
+    }
+}
+
 /// Evaluates current library facts, never supplied numeric targets or client categories alone.
 /// One release with its own evidence. Servers use `evaluate_with_evidence` under a database's
 /// operation permit; matcher CPU admission applies to both.
@@ -221,6 +275,9 @@ pub(crate) async fn evaluate_with_pending(
     }
     let tv = matches!(media, MediaDomain::Tv);
     let title = release.metadata.title.as_deref().unwrap_or("");
+    if let Some(reason) = unsupported_download(title, release.metadata.size_bytes) {
+        return Ok(ReleaseDecision::reject(reason));
+    }
     let mut parsed = match parser::parse(title, tv) {
         Ok(v) => v,
         Err(code) => return Ok(ReleaseDecision::reject(code)),
@@ -879,6 +936,9 @@ pub(crate) async fn evaluate_with_override(
     }
     let tv = matches!(media, MediaDomain::Tv);
     let title = release.metadata.title.as_deref().unwrap_or("");
+    if let Some(reason) = unsupported_download(title, release.metadata.size_bytes) {
+        return Ok(ReleaseDecision::reject(reason));
+    }
     let overridden_quality_name = match spec.quality_id {
         Some(qid) => {
             let Some(row) = c

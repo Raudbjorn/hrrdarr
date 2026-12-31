@@ -262,7 +262,7 @@ async fn capture(c: &Connection, ids: &[i64]) -> Result<Snapshot> {
     }
     let mut files = vec![];
     for &movie in ids {
-        let mut rows=c.query("SELECT m.id,m.path,d.title,d.year,d.original_language,f.id,f.path,f.edition,fm.quality_id,fm.revision_json,fm.original_release_title,q.title,fm.release_group,d.tmdb_id,d.imdb_id,CASE WHEN ?2 THEN fm.media_info_json END FROM movies m JOIN movie_metadata d ON d.id=m.metadata_id LEFT JOIN movie_files f ON f.movie_id=m.id LEFT JOIN file_metadata fm ON fm.movie_file_id=f.id AND fm.media_type='movies' LEFT JOIN quality_definitions q ON q.media_type='movies' AND q.quality_id=fm.quality_id WHERE m.id=?1 ORDER BY f.id",libsql::params![movie,settings.media()]).await?;
+        let mut rows=c.query("SELECT m.id,m.path,d.title,d.year,d.original_language,f.id,f.path,f.edition,fm.quality_id,fm.revision_json,fm.original_release_title,q.title,fm.release_group,d.tmdb_id,d.imdb_id,CASE WHEN ?2 THEN fm.media_info_json END,fm.original_file_path FROM movies m JOIN movie_metadata d ON d.id=m.metadata_id LEFT JOIN movie_files f ON f.movie_id=m.id LEFT JOIN file_metadata fm ON fm.movie_file_id=f.id AND fm.media_type='movies' LEFT JOIN quality_definitions q ON q.media_type='movies' AND q.quality_id=fm.quality_id WHERE m.id=?1 ORDER BY f.id",libsql::params![movie,settings.media()]).await?;
         let mut found = false;
         while let Some(row) = rows.next().await? {
             found = true;
@@ -344,7 +344,12 @@ fn read_file(row: &Row, movie: i64, id: i64, settings: &Settings) -> Result<File
     let info = row.get::<Option<String>>(15)?;
     let media = info.as_deref().and_then(MediaNamingFacts::read);
     let unreadable = info.is_some() && media.is_none();
-    let release = ReleaseNamingFacts::new(original.clone(), row.get(12)?, media);
+    let release = ReleaseNamingFacts::new(original.clone(), row.get(12)?, media).with_filename(
+        row.get::<Option<String>>(16)?
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&path),
+    );
     let title = if settings
         .template
         .as_ref()
