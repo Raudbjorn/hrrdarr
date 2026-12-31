@@ -49,20 +49,24 @@ pub(super) async fn host(
     }
     let Json(mut values) = body.map_err(Failure::json)?;
     unchanged(&mut values, "id", 1i32)?;
-    unchanged(&mut values, "instanceName", "hrrdarr".to_owned())?;
-    unchanged(&mut values, "urlBase", app.prefix())?;
-    unchanged(&mut values, "authenticationMethod", "external".to_owned())?;
+    let reference = values.contains_key("instanceName")
+        && values.contains_key("backupInterval")
+        && values.contains_key("backupRetention");
+    for key in reference_fields(Section::Host, &app).keys() {
+        values.remove(key);
+    }
     if !values.contains_key("backupInterval") && !values.contains_key("backupRetention") {
         return Err(invalid());
     }
-    let revision = values
-        .remove("backupRevision")
-        .and_then(|v| v.as_i64())
-        .filter(|r| *r > 0)
-        .ok_or_else(invalid)?;
     let old = crate::backup::read_settings(&*app.db.connect().await?)
         .await
         .map_err(native_error)?;
+    // Stock resources lack the native revision. Sparse edits must still supply it.
+    let revision = match values.remove("backupRevision") {
+        None if reference => old.revision,
+        Some(value) => value.as_i64().filter(|r| *r > 0).ok_or_else(invalid)?,
+        None => return Err(invalid()),
+    };
     if old.revision != revision {
         return Err(Failure::conflict(
             "The backup settings changed since they were read; reload and try again",
@@ -100,7 +104,7 @@ pub(super) async fn update(
     Path(raw): Path<String>,
     query: RawQuery,
     body: std::result::Result<Json<Fields>, JsonRejection>,
-) -> Result {
+) -> Result<(StatusCode, Json<Value>)> {
     no_arguments(query)?;
     if parse_id(&raw)? != 1 {
         return Err(missing());
@@ -113,9 +117,18 @@ pub(super) async fn update(
     match section {
         Section::Naming => {
             save_naming(&app, values).await?;
-            return naming::settings(State(app), None, RawQuery(None)).await;
+            let saved = naming::settings(State(app), None, RawQuery(None)).await?;
+            return Ok((StatusCode::OK, saved));
         }
         _ => {
+            for key in reference_fields(section, &app).keys() {
+                values.remove(key);
+            }
+            if values.is_empty() {
+                let current =
+                    settings(State(app), Extension(section), None, RawQuery(None)).await?;
+                return Ok((StatusCode::ACCEPTED, current));
+            }
             let c = app.db.connect().await?;
             let tx = c
                 .transaction_with_behavior(libsql::TransactionBehavior::Immediate)
@@ -130,7 +143,12 @@ pub(super) async fn update(
             tx.commit().await?;
         }
     }
-    settings(State(app), Extension(section), None, RawQuery(None)).await
+    let status = match section {
+        Section::Usability | Section::Downloads | Section::Media => StatusCode::ACCEPTED,
+        _ => StatusCode::OK,
+    };
+    let saved = settings(State(app), Extension(section), None, RawQuery(None)).await?;
+    Ok((status, saved))
 }
 
 fn valid_chmod_folder(mode: &str) -> bool {

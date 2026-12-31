@@ -275,7 +275,7 @@ async fn mediamanagement_permissions_file_date_and_file_scene_name_contracts() -
                 "fileDate": valid_dates[0],
                 (key): true
             }),
-            200,
+            202, // Both media management controllers return Accepted.
         )
         .await;
         assert_eq!(saved["setPermissionsLinux"], true);
@@ -304,14 +304,15 @@ async fn mediamanagement_permissions_file_date_and_file_scene_name_contracts() -
                 "chownGroup": "1000",
                 "fileDate": valid_dates[1]
             }),
-            200,
+            202, // Sparse media management saves also return Accepted.
         )
         .await;
         assert_eq!(numeric_gid["chmodFolder"], "750");
         assert_eq!(numeric_gid["chownGroup"], "1000");
         assert_eq!(numeric_gid["fileDate"], valid_dates[1]);
 
-        let cleared_group = write(client.put(&put), json!({"chownGroup": ""}), 200).await;
+        // Clearing a group is another accepted media management edit.
+        let cleared_group = write(client.put(&put), json!({"chownGroup": ""}), 202).await;
         assert_eq!(cleared_group["chownGroup"], "");
 
         // Cross-domain fileDate, non-octal/symbolic chmodFolder, and unsafe chownGroup are rejected with 400.

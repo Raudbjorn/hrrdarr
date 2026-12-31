@@ -142,13 +142,15 @@ mount before issuing a write. The following routes are relative to
 | `POST system/backup/restore/{id}` | HTTP 200 with `{"restartRequired":true}` after successful staging. |
 | `POST system/backup/restore/upload` | The same staging response for a validated upload. |
 
-For a schedule edit, send the current `backupRevision` and at least one of
-`backupInterval` (1 to 7 days) and `backupRetention` (1 to 90 days). A stale
+For a partial schedule edit, send the current `backupRevision` and at least one
+of `backupInterval` (1 to 7 days) and `backupRetention` (1 to 90 days). A stale
 revision returns 409 even when the other mount or native settings made the
-change. Read the policy again before retrying. The response omits the folder
-and credentials. Neither mount can change the folder, listener, identity or
-authentication settings. The operator requirement applies to schedule changes
-because shortening retention affects backups of both libraries.
+change. Read the policy again before retrying. Full Sonarr and Radarr resources
+without `backupRevision` use the revision current at save time, so they cannot
+detect changes since the client last read the schedule. The folder and credentials
+are blank in responses and ignored on input. Neither mount can change the folder,
+listener, identity or authentication settings. Both kinds of edit require operator
+confirmation because shortening retention affects backups of both libraries.
 
 When administrator sign-in is enabled, an archive holds the administrator's password hash, so
 the native API does not let a native key alone download an archive or create, stage, upload,
