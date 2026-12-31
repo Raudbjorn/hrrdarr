@@ -189,6 +189,7 @@ pub enum Build {
     /// Executes a local program (no shell) with the event environment.
     Script,
     Email,
+    Kodi,
     /// Fixed local executable with event-derived argument boundaries.
     Synology,
     /// Plex needs a section lookup before it can refresh, so it has its own flow.

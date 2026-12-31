@@ -151,7 +151,22 @@ fn supported(m: &Message) -> bool {
         )
     )
 }
-fn kodi_receipt(
+async fn kodi_query(transport: &Transport, request: Outgoing) -> Result<Value, SendError> {
+    let response = transport.send_limited(&request, 128 * 1024).await?;
+    let mut body: Value =
+        serde_json::from_slice(&response.body).map_err(|_| SendError::Rejected)?;
+    let Body::Json(rpc) = request.body else {
+        return Err(SendError::InvalidRequest);
+    };
+    if body["jsonrpc"] != "2.0" || body["id"] != rpc["id"] || body.get("error").is_some() {
+        return Err(SendError::Rejected);
+    }
+    body.get_mut("result")
+        .map(Value::take)
+        .ok_or(SendError::Rejected)
+}
+
+pub(crate) fn kodi_receipt(
     _: &Config,
     _: &Message,
     request: &Outgoing,
@@ -171,7 +186,11 @@ fn kodi_receipt(
         && body["result"] == expected;
     accepted.then_some(()).ok_or("invalid_receipt")
 }
-fn kodi(c: &Config, m: &Message) -> Result<Vec<Outgoing>, &'static str> {
+pub(crate) async fn kodi(
+    transport: &Transport,
+    c: &Config<'_>,
+    m: &Message,
+) -> Result<Vec<Outgoing>, SendError> {
     if !supported(m) {
         return Ok(vec![]);
     }
@@ -198,18 +217,81 @@ fn kodi(c: &Config, m: &Message) -> Result<Vec<Outgoing>, &'static str> {
     if m.kind == EventKind::Test && out.is_empty() {
         out.push(rpc("JSONRPC.Ping", json!({}), 4));
     }
-    if changes_library(m.kind) {
-        if c.bool("update_library") {
-            out.push(rpc("VideoLibrary.Scan", json!({}), 2));
+    let clean = c.bool("clean_library")
+        && (matches!(
+            m.kind,
+            EventKind::Delete | EventKind::FileDelete | EventKind::Add
+        ) || (m.kind == EventKind::Import && m.json["isUpgrade"] == true));
+    let scan = c.bool("update_library");
+    if !changes_library(m.kind) || !(scan || clean) {
+        return Ok(out);
+    }
+    if !c.bool("always_update") {
+        let players = kodi_query(transport, rpc("Player.GetActivePlayers", json!({}), 5)).await?;
+        for player in players.as_array().ok_or(SendError::Rejected)? {
+            if player["type"].as_str().ok_or(SendError::Rejected)? == "video" {
+                return Ok(out);
+            }
         }
-        if c.bool("clean_library")
-            && (matches!(
-                m.kind,
-                EventKind::Delete | EventKind::FileDelete | EventKind::Add
-            ) || (m.kind == EventKind::Import && m.json["isUpgrade"] == true))
+    }
+    if scan {
+        let (owner, method, key, provider, id, path) = match m.domain {
+            MediaDomain::Tv => (
+                &m.json["series"],
+                "VideoLibrary.GetTVShows",
+                "tvshows",
+                "tvdb",
+                "tvdbId",
+                "path",
+            ),
+            MediaDomain::Movies => (
+                &m.json["movie"],
+                "VideoLibrary.GetMovies",
+                "movies",
+                "tmdb",
+                "tmdbId",
+                "folderPath",
+            ),
+        };
+        // Kodi may mount the library elsewhere. Never select a namesake or scan the whole library.
+        let mut directory = owner[path]
+            .as_str()
+            .or_else(|| {
+                m.paths
+                    .first()
+                    .filter(|_| m.kind == EventKind::Add)
+                    .map(String::as_str)
+            })
+            .unwrap_or_default()
+            .to_owned();
+        if let (Some(external), Some(title)) = (owner[id].as_i64(), owner["title"].as_str()) {
+            let result=kodi_query(transport,rpc(method,json!({"properties":["file","uniqueid"],"filter":{"field":"title","operator":"is","value":title}}),6)).await?;
+            let external = external.to_string();
+            if let Some(file) = result[key]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|row| row["uniqueid"][provider] == external)
+                .and_then(|row| row["file"].as_str())
+            {
+                directory = match m.domain {
+                    MediaDomain::Tv => file,
+                    MediaDomain::Movies => file
+                        .rfind(['/', '\\'])
+                        .map(|i| &file[..=i])
+                        .unwrap_or_default(),
+                }
+                .to_owned();
+            }
+        }
+        if !directory.trim_matches(['/', '\\', ' ']).is_empty()
+            && !directory.chars().any(char::is_control)
         {
-            out.push(rpc("VideoLibrary.Clean", json!({}), 3));
+            out.push(rpc("VideoLibrary.Scan", json!({"directory":directory}), 2));
         }
+    }
+    if clean {
+        out.push(rpc("VideoLibrary.Clean", json!({}), 3));
     }
     Ok(out)
 }
@@ -434,12 +516,17 @@ pub fn implementations() -> Vec<Implementation> {
                     Field::text("username", "Username"),
                     Field::secret("password", "Password"),
                     Field::number("display_time", "Notification seconds", 1, 60).default_int(5),
+                    Field::boolean(
+                        "always_update",
+                        "Always update during video playback",
+                        false,
+                    ),
                     Field::boolean("notify", "Show GUI notification", true),
                     Field::boolean("update_library", "Update library", true),
                     Field::boolean("clean_library", "Clean library on delete", false),
                 ]
             },
-            build: Build::CheckedHttp(kodi, kodi_receipt),
+            build: Build::Kodi,
         },
         Implementation {
             name: "media_browser",
