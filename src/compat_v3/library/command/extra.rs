@@ -40,7 +40,8 @@ pub(super) fn known(
     name: &str,
 ) -> Option<(&'static str, &'static str, ExtraAction)> {
     use ExtraAction::*;
-    const SHARED: [(&str, &str, ExtraAction); 8] = [
+    const SHARED: [(&str, &str, ExtraAction); 9] = [
+        ("ClearLog", "Clear Log", DeleteLogFiles),
         ("DeleteLogFiles", "Delete Log Files", DeleteLogFiles),
         (
             "DeleteUpdateLogFiles",
@@ -97,6 +98,7 @@ pub(super) fn label(name: &str) -> Option<&'static str> {
         "SeasonSearch" => Some("Season Search"),
         "SeriesSearch" => Some("Series Search"),
         "ClearBlocklist" => Some("Clear Blocklist"),
+        "ClearLog" => Some("Clear Log"),
         "DeleteLogFiles" => Some("Delete Log Files"),
         "DeleteUpdateLogFiles" => Some("Delete Update Log Files"),
         "CleanUpRecycleBin" => Some("Clean Up Recycle Bin"),
