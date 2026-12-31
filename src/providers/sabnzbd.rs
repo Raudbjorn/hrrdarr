@@ -922,7 +922,7 @@ pub async fn test_connection(
         if optional_text(category, "dir", 4096)?.ends_with('*') {
             return Err(problem(SabnzbdProblem::JobFoldersDisabled));
         }
-        if sorting_applies(misc, config, &configured.category, true)? {
+        if sorting_mode(misc, config, &configured.category, true)?.is_some() {
             return Err(problem(SabnzbdProblem::SortingEnabled));
         }
         // Authentication must also authorize scoped job reads.
@@ -986,30 +986,30 @@ fn listed_category(value: Option<&Value>, category: &str) -> Result<bool> {
     };
     Ok(names.is_empty() || names.iter().any(|name| same_category(name, category)))
 }
-fn sorting_applies(
+fn sorting_mode(
     misc: &Value,
     config: &Value,
     category: &str,
     include_sorters: bool,
-) -> Result<bool> {
-    for (enabled, categories) in [
-        ("enable_tv_sorting", "tv_categories"),
-        ("enable_movie_sorting", "movie_categories"),
-        ("enable_date_sorting", "date_categories"),
+) -> Result<Option<&'static str>> {
+    for (enabled, categories, mode) in [
+        ("enable_tv_sorting", "tv_categories", "TV"),
+        ("enable_movie_sorting", "movie_categories", "movie"),
+        ("enable_date_sorting", "date_categories", "date"),
     ] {
         if flag(misc, enabled)? && listed_category(misc.get(categories), category)? {
-            return Ok(true);
+            return Ok(Some(mode));
         }
     }
     if include_sorters && let Some(sorters) = config.get("sorters") {
         let sorters = sorters.as_array().ok_or(QbitError::InvalidResponse)?;
         for sorter in sorters {
             if flag(sorter, "is_active")? && listed_category(sorter.get("sort_cats"), category)? {
-                return Ok(true);
+                return Ok(Some("custom"));
             }
         }
     }
-    Ok(false)
+    Ok(None)
 }
 /// History retention that can remove completed jobs within two weeks.
 fn removes_completed_downloads(misc: &Value) -> Result<bool> {
@@ -1490,13 +1490,13 @@ pub(crate) async fn client_status_snapshot(
     };
     // Both pinned status implementations use the wildcard category as fallback.
     // Only Sonarr also checks modern sorters. Native provider Test remains stricter.
-    partial.sorting_applies = sorting_applies(
+    partial.sorting_mode = sorting_mode(
         misc,
         config,
         &configured.category,
         domain == MediaDomain::Tv,
     )
-    .ok();
+    .map_err(|_| ());
     let complete = optional_text(misc, "complete_dir", 4096)?.to_owned();
     if complete.is_empty() {
         return Ok(ClientStatusSnapshot::OutputMissing(partial));
@@ -1529,7 +1529,7 @@ pub(crate) async fn client_status_snapshot(
         return Ok(ClientStatusSnapshot::OutputInvalid(partial));
     };
     Ok(ClientStatusSnapshot::Status(ClientStatus {
-        sorting_applies: partial.sorting_applies,
+        sorting_mode: partial.sorting_mode,
         domain,
         remote_root,
         root_source: if dir.trim().is_empty() {

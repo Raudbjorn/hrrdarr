@@ -210,7 +210,9 @@ async fn both_domains_report_source_loss_and_recover_only_after_actual_import() 
         .await;
         let issue = recheck(&client, &base, domain).await;
         assert_eq!(issue["issue"]["reason"], "path_source_removed", "{issue}");
-        assert!(!issue.to_string().contains(path.to_str().unwrap()));
+        let message = issue["issue"]["message"].as_str().unwrap();
+        assert!(message.contains(source.to_str().unwrap()));
+        assert!(!message.contains(destination.to_str().unwrap()));
         assert!(!destination.exists());
         std::fs::rename(&hidden, &source_directory).unwrap();
         // Restored accessibility alone cannot clear the recorded failed import.
@@ -238,7 +240,7 @@ async fn both_domains_report_source_loss_and_recover_only_after_actual_import() 
     runtime.shutdown().await;
 }
 #[tokio::test]
-async fn client_outputs_mapping_and_cdh_are_observed_without_private_paths() {
+async fn client_outputs_name_the_affected_client_and_path_only() {
     let path = std::env::temp_dir().join(format!("hrrdarr-path-output-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir(&path).unwrap();
     let _scratch = Scratch(path.clone());
@@ -289,12 +291,20 @@ async fn client_outputs_mapping_and_cdh_are_observed_without_private_paths() {
         let result = recheck(&client, &base, domain).await;
         assert!(result["issue"].is_object(), "{result}");
         assert_ne!(result["issue"]["reason"], "path_output_permission_denied");
-        assert!(!result.to_string().contains("PRIVATE_DOWNLOAD_OUTPUT"));
+        let message = result["issue"]["message"].as_str().unwrap();
+        assert!(message.contains("Client"));
+        assert!(message.contains(output.join("missing").to_str().unwrap()));
+        assert!(!message.contains(&endpoint));
     }
     *state.lock().unwrap() = json!("Z:\\remote-downloads");
     for domain in ["tv", "movies"] {
         let result = recheck(&client, &base, domain).await;
-        assert!(result["issue"].is_object());
+        assert!(
+            result["issue"]["message"]
+                .as_str()
+                .unwrap()
+                .contains(r"Z:\remote-downloads")
+        );
         call(&client,&base,"POST",&format!("/api/v1/{domain}/remote-path-mappings"),Some(json!({"host":"127.0.0.1","remote_path":"Z:\\remote-downloads","local_path":output})),201).await;
         assert!(recheck(&client, &base, domain).await["issue"].is_null());
     }

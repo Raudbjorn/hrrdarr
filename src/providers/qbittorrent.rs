@@ -1708,7 +1708,7 @@ pub struct ClientStatus {
     pub root_source: RootSource,
     pub locality: EndpointLocality,
     pub removes_completed_downloads: bool,
-    pub(crate) sorting_applies: Option<bool>,
+    pub(crate) sorting_mode: std::result::Result<Option<&'static str>, ()>,
 }
 /// A client can report retention and sorting even when its path is unusable.
 /// Expose these settings without inventing an output path for import callers.
@@ -1716,14 +1716,14 @@ pub struct ClientStatus {
 pub(crate) struct StatusWithoutOutput {
     pub locality: EndpointLocality,
     pub removes_completed_downloads: bool,
-    pub sorting_applies: Option<bool>,
+    pub sorting_mode: std::result::Result<Option<&'static str>, ()>,
 }
 impl StatusWithoutOutput {
     pub fn new(locality: EndpointLocality, removes_completed_downloads: bool) -> Self {
         Self {
             locality,
             removes_completed_downloads,
-            sorting_applies: Some(false),
+            sorting_mode: Ok(None),
         }
     }
 }
@@ -1886,7 +1886,7 @@ fn status_from_preferences(
         return Ok(ClientStatusSnapshot::OutputInvalid(partial));
     };
     Ok(ClientStatusSnapshot::Status(ClientStatus {
-        sorting_applies: Some(false),
+        sorting_mode: Ok(None),
         domain,
         remote_root,
         root_source,
@@ -4060,7 +4060,7 @@ mod tests {
                     ClientStatusSnapshot::OutputMissing(StatusWithoutOutput {
                         locality: EndpointLocality::Unknown,
                         removes_completed_downloads: false,
-                        sorting_applies: Some(false)
+                        sorting_mode: Ok(None)
                     })
                 ));
                 assert!(matches!(

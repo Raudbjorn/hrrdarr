@@ -33,20 +33,20 @@ pub(super) async fn client_setting(
         "download_client_automatic_removal" => (
             false,
             "DownloadClientRemovesCompletedDownloadsCheck",
-            "A download client automatically removes completed items. Keep completed items available until import finishes.",
+            "Keep completed items available until import finishes.",
             "download-client-removes-completed-downloads",
         ),
         "download_client_sorting" => (
             true,
             "DownloadClientSortingCheck",
-            "A download client automatically sorts downloads in this category. Disable sorting so imports can find completed files.",
+            "Disable sorting so imports can find completed files.",
             "download-folder-and-library-folder-not-different-folders",
         ),
         _ => return Err("check_failed"),
     };
     let c = db.connect().await.map_err(|_| "storage_error")?;
     let query = format!(
-        "SELECT p.id,p.revision FROM providers p JOIN provider_scopes s ON s.provider_id=p.id
+        "SELECT p.id,p.revision,p.name FROM providers p JOIN provider_scopes s ON s.provider_id=p.id
          WHERE p.enabled=1 AND s.media_type=?1 AND {UNBLOCKED}
          AND p.implementation IN (SELECT implementation FROM provider_implementations WHERE kind='download_client')
          ORDER BY p.id LIMIT ?3"
@@ -67,23 +67,33 @@ pub(super) async fn client_setting(
         providers.push((
             row.get::<String>(0).map_err(|_| "storage_error")?,
             row.get::<i64>(1).map_err(|_| "storage_error")?,
+            row.get::<String>(2).map_err(|_| "storage_error")?,
         ));
     }
     drop(rows);
     drop(c);
     let mut failed = None;
-    for (id, revision) in providers {
+    for (id, revision, name) in providers {
         match client
             .inspect_client_setting(&id, revision, domain, sorting)
             .await
         {
-            Ok(false) => (),
-            Ok(true) => {
+            Ok(None) => (),
+            Ok(Some(mode)) => {
+                let name = super::library_roots::display(&name, 128);
                 return Ok(Some(HealthIssue {
                     identity: identity.clone(),
                     severity: HealthSeverity::Warning,
                     reason: identity.check_key.clone(),
-                    message: message.to_owned(),
+                    message: if sorting {
+                        format!(
+                            "Download client {name} uses {mode} sorting in this category. {message}"
+                        )
+                    } else {
+                        format!(
+                            "Download client {name} automatically removes completed items. {message}"
+                        )
+                    },
                     wiki_url: format!("https://wiki.servarr.com/{app}/system#{anchor}"),
                     compatibility_type: compatibility.into(),
                 }));
@@ -114,9 +124,9 @@ pub struct ClientObservation {
     pub locality: EndpointLocality,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct DetectorIssue {
+pub struct DetectorIssue<M = &'static str> {
     pub reason: &'static str,
-    pub message: &'static str,
+    pub message: M,
     pub wiki_url: &'static str,
     pub compatibility_type: &'static str,
 }

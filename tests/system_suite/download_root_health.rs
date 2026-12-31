@@ -438,9 +438,31 @@ impl Fixture {
     }
     fn redacted(&self, value: &Value) {
         let text = value.to_string();
-        for private in [SECRET, PRIVATE, SAB_KEY] {
+        for private in [SECRET, SAB_KEY] {
             assert!(!text.contains(private), "health must redact {private}");
         }
+        // A root conflict or failed output must name its own path, never an unrelated message.
+        fn check_paths(value: &Value) {
+            match value {
+                Value::Array(items) => items.iter().for_each(check_paths),
+                Value::Object(fields) => {
+                    for (key, field) in fields {
+                        if key == "message"
+                            && matches!(
+                                value["compatibility_type"].as_str(),
+                                Some("DownloadClientRootFolderCheck" | "RemotePathMappingCheck")
+                            )
+                        {
+                            continue;
+                        }
+                        check_paths(field);
+                    }
+                }
+                Value::String(text) => assert!(!text.contains(PRIVATE), "unrelated path: {text}"),
+                _ => {}
+            }
+        }
+        check_paths(value);
     }
     async fn root(&self, scope: &str, path: &str) -> Value {
         assert!(Path::new(path).starts_with(&self.scratch.0));
@@ -593,7 +615,14 @@ async fn shared_client_unused_roots_boundaries_and_default_category_paths() {
     ] {
         f.peer
             .outputs("/safe-default", Some(&tv_output), Some(&movie_output));
-        f.evaluate(tv_warn, movie_warn).await;
+        let report = f.evaluate(tv_warn, movie_warn).await;
+        for (scope, output) in [("tv", &tv_output), ("movies", &movie_output)] {
+            if let Some(issue) = issue(&report, scope) {
+                let message = issue["message"].as_str().unwrap();
+                assert!(message.contains("Root health fixture"));
+                assert!(message.contains(if output.starts_with(&tv) { &tv } else { &movie }));
+            }
+        }
     }
     // Absent and empty category both use existing qBittorrent default fallback.
     f.peer.outputs(&tv, None, Some(""));
@@ -1051,6 +1080,21 @@ async fn client_settings_are_scoped_and_read_once_per_attempt_with_fresh_recover
         "all status checks share one observation per domain"
     );
 
+    for key in [AUTO, SORT] {
+        let finding = by_key(&first, "issues", "tv", key).unwrap();
+        assert!(
+            finding["message"]
+                .as_str()
+                .unwrap()
+                .contains("Scoped SAB client")
+        );
+    }
+    assert!(
+        by_key(&first, "issues", "tv", SORT).unwrap()["message"]
+            .as_str()
+            .unwrap()
+            .contains("custom sorting")
+    );
     let mut legacy = config.clone();
     legacy["misc"]["history_retention_number"] = json!(14);
     legacy["misc"]["enable_movie_sorting"] = json!(1);
@@ -1058,6 +1102,12 @@ async fn client_settings_are_scoped_and_read_once_per_attempt_with_fresh_recover
     legacy["sorters"] = json!([]);
     *f.peer.sab_config.lock().unwrap() = legacy;
     let second = f.evaluate(false, false).await;
+    assert!(
+        by_key(&second, "issues", "movies", SORT).unwrap()["message"]
+            .as_str()
+            .unwrap()
+            .contains("movie sorting")
+    );
     for scope in ["tv", "movies"] {
         assert_issue(&second, scope, AUTO, None);
         assert_issue(

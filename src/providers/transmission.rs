@@ -1360,7 +1360,7 @@ pub(crate) async fn client_status_snapshot(
         ));
     }
     Ok(ClientStatusSnapshot::Status(ClientStatus {
-        sorting_applies: Some(false),
+        sorting_mode: Ok(None),
         domain,
         remote_root,
         root_source: RootSource::Category,

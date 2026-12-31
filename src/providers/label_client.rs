@@ -859,7 +859,7 @@ pub(crate) async fn client_status_snapshot_with<W: Wire>(
         ));
     }
     Ok(ClientStatusSnapshot::Status(ClientStatus {
-        sorting_applies: Some(false),
+        sorting_mode: Ok(None),
         domain,
         remote_root: info.default_dir.trim_end_matches(['/', '\\']).to_owned(),
         root_source: RootSource::Default,
