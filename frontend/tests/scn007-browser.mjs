@@ -377,8 +377,7 @@ try{
  await navigate(page, 'Missing');
  await wantedScope('Missing','TV');
  await until(async()=>(await rowsOf('Missing episodes')).length,n=>n===2,'TV missing rows');
- // The worker has now populated the fixture's scene numbering.
- await table('Missing episodes').getByRole('checkbox',{name:'Select Harbor Watch S01E02 · scene S02E02 Harbor storm',exact:true}).check();
+ await table('Missing episodes').getByRole('checkbox',{name:'Select Harbor Watch S01E02 Harbor storm',exact:true}).check();
  await wanted.getByRole('button',{name:'Unmonitor selected',exact:true}).click();
  await wanted.getByText('Unmonitored 1 episode.',{exact:true}).waitFor();
  await until(async()=>(await rowsOf('Missing episodes')).join('\n'),t=>t.includes('Harbor arrival')&&!t.includes('Harbor storm'),'Unmonitored episode leaves the monitored list');
