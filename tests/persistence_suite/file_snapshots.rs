@@ -448,6 +448,7 @@ async fn schema5_file_metadata_activation_is_private_atomic_and_idempotent() -> 
         );
     }
     for (index, media_json) in [
+        serde_json::json!({"schemaRevision":16,"subtitleStreams":[{"forced":1}]}),
         serde_json::json!({"audioLanguages":[null]}),
         serde_json::json!({"audioChannels":-1}),
         serde_json::json!({"audioStreamCount":1.5}),
@@ -477,5 +478,48 @@ async fn schema5_file_metadata_activation_is_private_atomic_and_idempotent() -> 
             0
         );
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn radarr_243_retains_streams_without_publishing_private_titles() -> Result<(), Error> {
+    let _guard = crate::IMPORT_LOCK.lock().await;
+    let s = Sandbox::new();
+    let sql = format!(
+        r#"{MOVIES}
+        UPDATE VersionInfo SET Version=243;
+        UPDATE MovieFiles SET MediaInfo='{{
+            "schemaRevision":16,"videoHdrFormat":2,
+            "audioStreams":[{{"format":"aac","language":"eng","channels":2}},{{"language":"isl","channels":6}}],
+            "subtitleStreams":[{{"title":"SENTINEL_MEDIA_PRIVATE"}},{{"language":"isl","forced":true,"hearingImpaired":false}}]
+        }}';"#
+    );
+    let bytes = source(&s, "radarr.db", &sql).await;
+    let db = Database::open_local(s.0.join("destination.db")).await?;
+    let report = snapshots::import(&db, Application::Radarr, bytes, false).await?;
+    assert!(report.applied && report.conflicts == 0, "{report:?}");
+    let raw: String = db
+        .connect()
+        .await?
+        .query(
+            "SELECT media_info_json FROM file_metadata WHERE media_type='movies'",
+            (),
+        )
+        .await?
+        .next()
+        .await?
+        .unwrap()
+        .get(0)?;
+    assert!(!raw.contains("SENTINEL_MEDIA_PRIVATE"));
+    let value: serde_json::Value = serde_json::from_str(&raw).unwrap();
+    assert_eq!(value["schema_revision"], 16);
+    assert_eq!(value["video_dynamic_range_type"], "HDR10");
+    assert_eq!(value["audio_channel_count"], 2);
+    assert_eq!(value["audio_streams"][1]["channels"], 6);
+    assert_eq!(value["audio_languages"], "eng/isl");
+    assert_eq!(value["subtitles"], "isl");
+    assert!(value["subtitle_streams"][0]["language"].is_null());
+    assert_eq!(value["subtitle_streams"][1]["forced"], true);
+    assert_eq!(value["subtitle_streams"][1]["hearing_impaired"], false);
     Ok(())
 }

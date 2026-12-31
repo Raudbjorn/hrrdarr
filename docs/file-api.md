@@ -114,21 +114,21 @@ to undocumented routes/methods. Success is synchronous 200, not a queued command
 
 The source `MediaInfo` embedded-document contracts come from each pinned
 `MediaInfoModel`, audio/subtitle models, `EmbeddedDocumentConverter`,
-`STJTimeSpanConverter`, `HdrFormat`, and `MediaInfoResource`. Sonarr 233 uses
-`audioStreams`/`subtitleStreams`; Radarr 206/242 uses flattened audio facts and
-`audioLanguages`/`subtitles` string arrays. TV primary audio is the first stream.
-Source schema revision 14 is current in both pins. Older or absent media-info
-revisions permit only these recognized fields; full historical format equivalence
-is not claimed. Future revisions above 14 remain archived/reported with public
-media info null.
+`STJTimeSpanConverter`, `HdrFormat`, and `MediaInfoResource`. Sonarr and Radarr 243 use
+`audioStreams`/`subtitleStreams`, with the first audio stream providing the primary
+facts. Earlier Radarr snapshots use flattened audio facts and `audioLanguages`/
+`subtitles` string arrays. The reader recognizes migrated arrays even when the
+original probe revision is unchanged. Revisions above Sonarr 14 or Radarr 16
+remain archived and reported with public media info null.
 
 `media_info` exposes nullable resource fields `audio_bitrate`, `audio_channels`,
 `audio_codec`, `audio_languages`, `audio_stream_count`, `video_bit_depth`,
 `video_bitrate`, `video_codec`, `video_fps`, `video_dynamic_range`,
 `video_dynamic_range_type`, `resolution`, `run_time`, `scan_type`, and `subtitles`.
 Missing facts stay null; factual zero and known empty arrays remain distinguishable.
-Language strings join known entries with `/`. TV language projection remains null
-if any stream's language is unknown; typed stream facts preserve that uncertainty.
+Language strings join entries with `/`. Audio and TV subtitle summaries remain
+null when a track has no known language. Movie subtitles show the known subset,
+or null if all tracks are unknown. Individual streams retain missing languages.
 
 Bitrates are bits/second. FPS is rounded to three decimals using half-even rounding.
 Resolution requires both dimensions. `audio_channels` uses a positive numeric
@@ -146,7 +146,7 @@ native duration convention, not Sonarr's day-wrapping V3 display format.
 Additional native facts are `schema_revision`, `container_format`, `width`,
 `height`, `runtime_ticks`, raw `video_format`/`video_codec_id`/`video_profile`,
 raw primary `audio_format`/`audio_codec_id`/`audio_profile`, `audio_channel_count`,
-`audio_channel_positions`, and TV typed `audio_streams`/`subtitle_streams`.
+`audio_channel_positions`, and typed `audio_streams`/`subtitle_streams` for both domains.
 **Formatted `audio_codec` and `video_codec` remain null**: raw IDs are not playback
 codec labels, and scene-dependent formatter/parser behavior is not implemented.
 These facts are read-only through this API; metadata patches preserve them.

@@ -33,49 +33,16 @@ impl ProbedMedia {
             () => return None,
         })
     }
-    /// Existing stored DTO validation is authoritative. TV retains individual audio
-    /// and subtitle facts; the existing movie DTO exposes first-audio/all-language
-    /// summaries and cannot retain individual subtitle dispositions.
     pub fn normalized_info(&self, media: &str) -> Result<String> {
         if !matches!(media, "tv" | "movies") {
             return Err("probe_media_invalid");
         }
         let mut result = self.common.clone();
-        if media == "tv" {
-            result.insert("audioStreams".into(), Value::Array(self.audio.clone()));
-            result.insert(
-                "subtitleStreams".into(),
-                Value::Array(self.subtitles.clone()),
-            );
-        } else {
-            result.insert("audioStreamCount".into(), self.audio_stream_count.into());
-            if let Some(first) = self.audio.first().and_then(Value::as_object) {
-                for (from, to) in [
-                    ("format", "audioFormat"),
-                    ("codecId", "audioCodecID"),
-                    ("profile", "audioProfile"),
-                    ("bitrate", "audioBitrate"),
-                    ("channels", "audioChannels"),
-                    ("channelPositions", "audioChannelPositions"),
-                ] {
-                    if let Some(value) = first.get(from) {
-                        result.insert(to.into(), value.clone());
-                    }
-                }
-            }
-            for (key, streams) in [
-                ("audioLanguages", &self.audio),
-                ("subtitles", &self.subtitles),
-            ] {
-                // One unknown language makes the combined language projection
-                // unknown, rather than silently dropping that stream.
-                let languages: Option<Vec<Value>> =
-                    streams.iter().map(|s| s.get("language").cloned()).collect();
-                if let Some(languages) = languages {
-                    result.insert(key.into(), Value::Array(languages));
-                }
-            }
-        }
+        result.insert("audioStreams".into(), Value::Array(self.audio.clone()));
+        result.insert(
+            "subtitleStreams".into(),
+            Value::Array(self.subtitles.clone()),
+        );
         let raw = serde_json::to_string(&result).map_err(|_| "probe_normalization_invalid")?;
         if raw.len() > MAX_NORMALIZED_BYTES {
             return Err("probe_normalization_limit");
@@ -137,13 +104,17 @@ fn pixel_depth(format: &str) -> Option<i64> {
     depth.parse().ok().filter(|depth| (8..=16).contains(depth))
 }
 // Use symbolic names: the TV and movie catalogs assign different numeric IDs.
-fn hdr_format(stream: &Map<String, Value>, depth: Option<i64>) -> Result<Option<&'static str>> {
+fn hdr_format(
+    stream: &Map<String, Value>,
+    depth: Option<i64>,
+    frame: Option<&Value>,
+) -> Result<Option<&'static str>> {
     let transfer = measured_text(stream, "color_transfer")?;
     let primaries = measured_text(stream, "color_primaries")?;
     let mut mastering = false;
     let mut hdr10_plus = false;
     let mut dolby = None;
-    if let Some(data) = present(stream, "side_data_list") {
+    for data in present(stream, "side_data_list").into_iter().chain(frame) {
         for entry in data.as_array().ok_or("probe_side_data_invalid")? {
             let entry = object(entry)?;
             match measured_text(entry, "side_data_type")? {
@@ -152,7 +123,9 @@ fn hdr_format(stream: &Map<String, Value>, depth: Option<i64>) -> Result<Option<
                 {
                     dolby = Some(integer(entry, "dv_bl_signal_compatibility_id", 15)?);
                 }
-                Some("Mastering display metadata") => mastering = true,
+                Some("Mastering display metadata" | "Content light level metadata") => {
+                    mastering = true
+                }
                 Some("HDR Dynamic Metadata SMPTE2094-40 (HDR10+)") => hdr10_plus = true,
                 _ => {}
             }
@@ -351,7 +324,7 @@ fn validate_tree(value: &Value, depth: usize, nodes: &mut usize) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn parse(raw: &[u8]) -> Result<ProbedMedia> {
+fn document(raw: &[u8]) -> Result<Value> {
     if raw.len() > MAX_RAW_BYTES {
         return Err("probe_output_limit");
     }
@@ -361,6 +334,20 @@ pub(crate) fn parse(raw: &[u8]) -> Result<ProbedMedia> {
     if present(root, "error").is_some() {
         return Err("probe_reported_error");
     }
+    Ok(value)
+}
+
+#[cfg(test)]
+pub(crate) fn parse(raw: &[u8]) -> Result<ProbedMedia> {
+    parse_with_frame(raw, |_| Ok(None))
+}
+
+pub(crate) fn parse_with_frame(
+    raw: &[u8],
+    read_frame: impl Fn(i64) -> Result<Option<Vec<u8>>>,
+) -> Result<ProbedMedia> {
+    let value = document(raw)?;
+    let root = object(&value)?;
     // Absence is a failed inventory, never a fabricated zero-audio measurement.
     let streams = root
         .get("streams")
@@ -447,11 +434,19 @@ pub(crate) fn parse(raw: &[u8]) -> Result<ProbedMedia> {
                     _ => None,
                 };
                 put_text(&mut common, "scanType", scan_type);
-                put_text(
-                    &mut common,
-                    "videoHdrFormat",
-                    hdr_format(stream, bit_depth)?,
-                );
+                let mut hdr = hdr_format(stream, bit_depth, None)?;
+                // HEVC mastering and dynamic metadata may only appear after decoding.
+                if matches!(hdr, Some("pq10" | "hdr10" | "dolbyVisionHdr10"))
+                    && let Some(index) = integer(stream, "index", i32::MAX.into())?
+                    && let Some(raw) = read_frame(index)?
+                {
+                    let frames = document(&raw)?;
+                    let frame = &frames["frames"][0];
+                    if frame["stream_index"].as_i64() == Some(index) {
+                        hdr = hdr_format(stream, bit_depth, frame.get("side_data_list"))?;
+                    }
+                }
+                put_text(&mut common, "videoHdrFormat", hdr);
             }
             "audio" => {
                 let mut item = Map::new();
@@ -617,13 +612,30 @@ mod tests {
             assert_eq!(v["video_dynamic_range"], "HDR");
             assert_eq!(v["video_dynamic_range_type"], "PQ");
             assert_eq!(v["subtitles"], "eng");
+            // Both domains retain the full stream inventory now that Radarr supports it.
+            assert_eq!(v["subtitle_streams"][0]["forced"], true);
+            assert_eq!(v["subtitle_streams"][0]["hearing_impaired"], false);
+            assert_eq!(v["audio_streams"][1]["format"], "aac");
         }
-        let tv = info(&p, "tv");
-        assert_eq!(tv["subtitle_streams"][0]["forced"], true);
-        assert_eq!(tv["subtitle_streams"][0]["hearing_impaired"], false);
-        assert_eq!(tv["audio_streams"][1]["format"], "aac");
-        assert!(info(&p, "movies")["subtitle_streams"].is_null());
         assert!(p.normalized_info("movie").is_err());
+    }
+    #[test]
+    fn hdr_frame_metadata_must_match_primary_video() {
+        let raw = br#"{"streams":[{"index":0,"codec_type":"video","disposition":{"attached_pic":1}},{"index":2,"codec_type":"video","color_primaries":"bt2020","color_transfer":"smpte2084","pix_fmt":"yuv420p10le"}]}"#;
+        for (index, kind, expected) in [
+            (2, "Content light level metadata", "HDR10"),
+            (2, "Mastering display metadata", "HDR10"),
+            (2, "HDR Dynamic Metadata SMPTE2094-40 (HDR10+)", "HDR10Plus"),
+            (0, "Mastering display metadata", "PQ"),
+        ] {
+            let p = parse_with_frame(raw, |selected| {
+                assert_eq!(selected, 2);
+                Ok(Some(serde_json::to_vec(&json!({"frames":[{"stream_index":index,"side_data_list":[{"side_data_type":kind}]}]})).unwrap()))
+            }).unwrap();
+            for media in ["tv", "movies"] {
+                assert_eq!(info(&p, media)["video_dynamic_range_type"], expected);
+            }
+        }
     }
     #[test]
     fn dynamic_range_requires_primary_video_evidence() {
