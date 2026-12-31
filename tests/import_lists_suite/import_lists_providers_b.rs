@@ -931,14 +931,14 @@ async fn mal_status_filter_username_encoding_and_empty_pages() {
         h.feed.requests().is_empty(),
         "nothing is sent for an invalid user name"
     );
-    // An entry without a title or with a null id is not an identity; the fetch still succeeds.
+    // A MAL id is an identity even without a title. Keep title-only entries too, but not empty ones.
     h.feed.json(
         &mal_target("bob", 0, Some("watching")),
-        json!({"data": [{"node": {"id": 5}}, {"node": {"id": null, "title": "Kept"}}]}),
+        json!({"data": [{"node": {"id": 5}}, {"node": {"id": null, "title": "Kept"}}, {"node": {}}]}),
     );
     assert_eq!(
         probe(&h, "mal", "tv", json!({"username": "bob"}), secrets).await["item_count"],
-        1
+        2
     );
 }
 
