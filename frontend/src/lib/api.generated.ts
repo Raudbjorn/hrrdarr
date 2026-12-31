@@ -104,7 +104,7 @@ export type BlocklistClearName = "clear_blocklist";
 
 export type BlocklistClearTarget = { media_type: MediaDomain, };
 
-export type BlocklistEntry = { id: BlocklistIdentity, origin: BlocklistOrigin, target: BlocklistTarget, occurred_at: string, published_at: string | null, source_title: string, protocol: BlocklistProtocol | null, size_bytes: number | null, quality: FileQuality | null, languages: Array<number> | null,
+export type BlocklistEntry = { id: BlocklistIdentity, origin: BlocklistOrigin, target: BlocklistTarget, occurred_at: string, published_at: string | null, source_title: string, protocol: BlocklistProtocol | null, size_bytes: number | null, quality: FileQuality | null, languages: Array<number> | null, library_title: string, episode_titles: Array<string>, language_names: Array<string>, custom_formats: Array<string> | null,
 /**
  * Only for downloads that failed here.
  */

@@ -148,6 +148,10 @@ pub struct BlocklistEntry {
     pub size_bytes: Option<i64>,
     pub quality: Option<crate::media_files::FileQuality>,
     pub languages: Option<Vec<i64>>,
+    pub library_title: String,
+    pub episode_titles: Vec<String>,
+    pub language_names: Vec<&'static str>,
+    pub custom_formats: Option<Vec<String>>,
     /// Only for downloads that failed here.
     pub failure: Option<BlocklistFailure>,
 }
@@ -315,11 +319,12 @@ const SOURCE: &str = "(SELECT application,fingerprint,source_id,media_type,serie
 
 async fn failure(c: &Connection, row: libsql::Row) -> Result<BlocklistEntry> {
     let receipt = row.get::<String>(1)?;
+    let mut episode_titles = vec![];
     let target = match row.get::<String>(3)?.as_str() {
         "tv" => {
             let mut episodes = c
                 .query(
-                    "SELECT episode_id FROM rss_candidate_episodes WHERE candidate_id=? ORDER BY episode_id LIMIT 10001",
+                    "SELECT episode_id,e.title FROM rss_candidate_episodes r JOIN episodes e ON e.id=r.episode_id WHERE candidate_id=? ORDER BY episode_id LIMIT 10001",
                     [receipt.as_str()],
                 )
                 .await?;
@@ -328,7 +333,8 @@ async fn failure(c: &Connection, row: libsql::Row) -> Result<BlocklistEntry> {
                 if episode_ids.len() == 10000 {
                     return Err(limit());
                 }
-                episode_ids.push(positive(row.get(0)?)?)
+                episode_ids.push(positive(row.get(0)?)?);
+                episode_titles.push(row.get(1)?);
             }
             BlocklistTarget::Tv {
                 series_id: positive(row.get(4)?)?,
@@ -356,6 +362,10 @@ async fn failure(c: &Connection, row: libsql::Row) -> Result<BlocklistEntry> {
         size_bytes: None,
         quality: None,
         languages: None,
+        library_title: String::new(),
+        episode_titles,
+        language_names: vec![],
+        custom_formats: None,
         failure: Some(BlocklistFailure {
             manual: row.get::<i64>(14)? == 1,
             scope: match row.get::<i64>(15)? {
@@ -381,16 +391,18 @@ async fn entry(c: &Connection, row: libsql::Row) -> Result<BlocklistEntry> {
         source_id: row.get(2)?,
     };
     id.validate().map_err(|_| storage())?;
+    let mut episode_titles = vec![];
     let target = match row.get::<String>(3)?.as_str() {
         "tv" => {
             let series_id = positive(row.get(4)?)?;
-            let mut episodes=c.query("SELECT episode_id FROM blocklist_episodes WHERE application=? AND fingerprint=? AND source_id=? ORDER BY episode_id LIMIT 10001",params![application(app),id.fingerprint.clone(),id.source_id]).await?;
+            let mut episodes=c.query("SELECT episode_id,e.title FROM blocklist_episodes b JOIN episodes e ON e.id=b.episode_id WHERE application=? AND fingerprint=? AND source_id=? ORDER BY episode_id LIMIT 10001",params![application(app),id.fingerprint.clone(),id.source_id]).await?;
             let mut episode_ids = vec![];
             while let Some(row) = episodes.next().await? {
                 if episode_ids.len() == 10000 {
                     return Err(limit());
                 }
-                episode_ids.push(positive(row.get(0)?)?)
+                episode_ids.push(positive(row.get(0)?)?);
+                episode_titles.push(row.get(1)?);
             }
             BlocklistTarget::Tv {
                 series_id,
@@ -433,9 +445,126 @@ async fn entry(c: &Connection, row: libsql::Row) -> Result<BlocklistEntry> {
             .get::<Option<String>>(13)?
             .map(|s| serde_json::from_str(&s).map_err(|_| storage()))
             .transpose()?,
+        library_title: String::new(),
+        episode_titles,
+        language_names: vec![],
+        custom_formats: None,
         failure: None,
     })
 }
+async fn describe(
+    c: &Connection,
+    item: &mut BlocklistEntry,
+    saved: Option<String>,
+    catalogs: &mut [Option<Vec<crate::custom_formats::Format>>; 2],
+) -> Result<()> {
+    use crate::{custom_formats as formats, search::parser};
+    let (media, id, sql) = match item.target {
+        BlocklistTarget::Tv { series_id, .. } => (
+            MediaDomain::Tv,
+            series_id,
+            "SELECT title,original_language FROM series WHERE id=?",
+        ),
+        BlocklistTarget::Movies { movie_id } => (
+            MediaDomain::Movies,
+            movie_id,
+            "SELECT d.title,d.original_language FROM movies m JOIN movie_metadata d ON d.id=m.metadata_id WHERE m.id=?",
+        ),
+    };
+    let row = c
+        .query(sql, [id])
+        .await?
+        .next()
+        .await?
+        .ok_or_else(storage)?;
+    item.library_title = row.get(0)?;
+    let original = row.get(1)?;
+    let tv = matches!(media, MediaDomain::Tv);
+    let catalog = &mut catalogs[usize::from(tv)];
+    if catalog.is_none() {
+        *catalog = Some(formats::catalog(c, media).await.map_err(|_| storage())?);
+    }
+    let formats = catalog.as_deref().unwrap_or_default();
+    let saved = saved
+        .as_deref()
+        .map(serde_json::from_str::<formats::Evidence>)
+        .transpose()
+        .map_err(|_| storage())?;
+    let parsed = if saved.is_none() && (!formats.is_empty() || item.languages.is_none()) {
+        parser::parse(&item.source_title, tv).ok()
+    } else {
+        None
+    };
+    let mut facts = saved.or_else(|| {
+        parsed
+            .as_ref()
+            .map(|p| formats::parsed(&item.source_title, p, tv, item.size_bytes.map(|n| n as u64)))
+    });
+    // A snapshot may have no parseable numbering/year while still carrying title,
+    // language, quality and size evidence for the matcher.
+    if facts.is_none() && !formats.is_empty() {
+        facts = Some(formats::Evidence {
+            version: 1,
+            revision: None,
+            title: item.source_title.clone(),
+            filename: None,
+            languages: None,
+            release_group: parser::release_group(&item.source_title, tv).map(str::to_owned),
+            indexer_flags: None,
+            release_type: None,
+            size: item.size_bytes.and_then(|n| n.try_into().ok()),
+            year: None,
+            edition: None,
+            source: 0,
+            resolution: 0,
+            modifier: 0,
+        });
+    }
+    if let Some(ids) = &item.languages {
+        if let Some(facts) = &mut facts {
+            facts.languages = Some(ids.iter().map(|&id| id as i32).collect());
+        }
+    } else if let Some(ids) = facts.as_ref().and_then(|f| f.languages.as_ref()) {
+        item.languages = Some(ids.iter().copied().map(i64::from).collect());
+    }
+    if let Some(ids) = &item.languages {
+        let choices = crate::languages::language_choices(media);
+        item.language_names = ids
+            .iter()
+            .map(|&id| {
+                choices
+                    .iter()
+                    .find(|(i, _)| i64::from(*i) == id)
+                    .map_or("Unknown", |(_, name)| *name)
+            })
+            .collect();
+    }
+    if formats.is_empty() {
+        item.custom_formats = Some(vec![]);
+    } else if let Some(mut facts) = facts {
+        if let Some(quality) = &item.quality {
+            if let Some(q) = c.query("SELECT source,resolution,modifier FROM quality_definitions WHERE media_type=? AND quality_id=?",params![crate::search::domain(media),quality.quality_id]).await?.next().await? {
+                (facts.source,facts.resolution,facts.modifier) = formats::structured_quality(&q.get::<String>(0)?,q.get(1)?,q.get::<Option<String>>(2)?.as_deref(),tv).map_err(|_| storage())?;
+            }
+        } else if let Some(p) = parsed {
+            formats::populate_quality(c, &mut facts, p.quality_name.as_deref(), tv)
+                .await
+                .map_err(|_| storage())?;
+        }
+        // Missing or unsupported evidence must not prevent inspecting or removing a release.
+        if let Ok(score) = formats::score(formats, media, facts, original, vec![], false).await {
+            item.custom_formats = Some(
+                formats
+                    .iter()
+                    .filter(|f| score.format_ids.contains(&f.id))
+                    .map(|f| f.definition.name.clone())
+                    .collect(),
+            );
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn page_sql(
     predicate: &str,
     sort: &BlocklistSort,
@@ -464,9 +593,9 @@ pub(crate) fn page_sql(
     let page = format!("ORDER BY sort_key {direction},application,fingerprint,source_id DESC");
     format!(
         "WITH selected AS (SELECT application,fingerprint,source_id,{column} AS sort_key,occurred_at,protocol FROM {SOURCE} b {predicate} {page} LIMIT ? OFFSET ?)
-         SELECT e.application AS application,e.fingerprint AS fingerprint,e.source_id AS source_id,e.media_type,e.series_id,e.movie_id,e.occurred_at,e.published_at,e.source_title,e.protocol,e.size,e.quality_id,e.quality_revision_json,e.languages_json,NULL,NULL,NULL,s.sort_key AS sort_key
+         SELECT e.application AS application,e.fingerprint AS fingerprint,e.source_id AS source_id,e.media_type,e.series_id,e.movie_id,e.occurred_at,e.published_at,e.source_title,e.protocol,e.size,e.quality_id,e.quality_revision_json,e.languages_json,NULL,NULL,NULL,s.sort_key AS sort_key,NULL AS facts
          FROM selected s CROSS JOIN blocklist_entries e ON e.application=s.application AND e.fingerprint=s.fingerprint AND e.source_id=s.source_id
-         UNION ALL SELECT s.application,s.fingerprint,s.source_id,r.media_type,r.series_id,r.movie_id,s.occurred_at,NULL,r.title,s.protocol,NULL,NULL,NULL,NULL,f.manual,f.blocklisted*(1+(f.policy_revision IS NOT NULL)),(SELECT name FROM providers WHERE id=r.indexer_id),s.sort_key
+         UNION ALL SELECT s.application,s.fingerprint,s.source_id,r.media_type,r.series_id,r.movie_id,s.occurred_at,NULL,r.title,s.protocol,NULL,NULL,NULL,NULL,f.manual,f.blocklisted*(1+(f.policy_revision IS NOT NULL)),(SELECT name FROM providers WHERE id=r.indexer_id),s.sort_key,r.comparison_facts_json
          FROM selected s CROSS JOIN download_failures f ON f.candidate_id=s.fingerprint CROSS JOIN rss_candidates r ON r.id=f.candidate_id WHERE s.application='native'
          {page}"
     )
@@ -533,9 +662,12 @@ async fn read(
             .await?;
         let mut items = vec![];
         let mut bytes = 0;
+        let mut catalogs = [None, None];
         // Decode while the source cursor is positioned on this row: libSQL Rows share statement state.
         while let Some(row) = rows.next().await? {
-            let item = entry(&tx, row).await?;
+            let saved = row.get(18)?;
+            let mut item = entry(&tx, row).await?;
+            describe(&tx, &mut item, saved, &mut catalogs).await?;
             bytes += serde_json::to_vec(&item).map_err(|_| storage())?.len();
             if bytes > max_bytes {
                 return Err(limit());

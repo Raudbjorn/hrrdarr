@@ -22,6 +22,7 @@ const state = {
     {
       id: { receipt_id: tvReceiptId },
       target: { media_type: 'tv', series_id: 10, episode_ids: [101] },
+      library_title: 'Harbor', episode_titles: ['The Lighthouse'], language_names: ['English'], custom_formats: ['WEB-DL'],
       source_title: 'Harbor.S01E01.1080p.WEB-DL-BAD',
       protocol: 'torrent',
       occurred_at: '2026-12-20T12:00:00Z',
@@ -35,6 +36,7 @@ const state = {
       id: { receipt_id: mvReceiptId },
       target: { media_type: 'movies', movie_id: 20 },
       source_title: 'Arrival.2016.2160p.REMUX-BAD',
+      library_title: 'Arrival', episode_titles: [], language_names: ['English'], custom_formats: ['Remux'],
       protocol: 'usenet',
       occurred_at: '2026-12-21T14:00:00Z',
       published_at: '2026-12-20T14:00:00Z',
@@ -139,7 +141,11 @@ const clientProvider = {
 
 await withMockApp('activity-backup', () => launchChromium(), ({ route, req, url, pathname, method }) => {
   if (pathname === '/api/v1/config/ui') return fulfillJson(route, defaultUiConfig());
-  if (pathname === '/api/v1/tv/series' || pathname === '/api/v1/movies') return fulfillJson(route, emptyPage());
+  if (pathname === '/api/v1/tv/series' || pathname === '/api/v1/movies') {
+    if (url.searchParams.get('limit') !== '100') return fulfillJson(route, emptyPage());
+    const item = pathname.endsWith('/series') ? { id: 10, title: 'Harbor' } : { id: 20, title: 'Arrival', year: 2016 };
+    return fulfillJson(route, { ...emptyPage(), items: [item], total: 1 });
+  }
 
   // Blocklist (ui.002)
   if (pathname === '/api/v1/blocklist' && method === 'GET') {
@@ -269,10 +275,28 @@ await withMockApp('activity-backup', () => launchChromium(), ({ route, req, url,
   await page.goto(`${origin}/#/activity/blocklist`);
   await page.getByText('Harbor.S01E01.1080p.WEB-DL-BAD').waitFor();
   await page.getByText('Arrival.2016.2160p.REMUX-BAD').waitFor();
+  const table = page.getByRole('table');
+  await table.getByRole('link', { name: 'Harbor', exact: true }).waitFor();
+  await table.getByRole('link', { name: 'Arrival', exact: true }).waitFor();
+  await table.getByText('Remux', { exact: true }).waitFor();
+  assert.equal(await table.getByRole('link', { name: 'Arrival' }).getAttribute('href'), '#/movies/20');
+  await page.getByLabel('Blocklist media').selectOption('movies');
+  const selector = page.getByRole('listbox',{name:'Library titles', exact: true });
+  await selector.selectOption({ label: 'Arrival (2016)' });
+  await page.getByLabel('Blocklist media').selectOption('tv');
+  await selector.selectOption({ label: 'Harbor' });
+  const filtered = page.waitForRequest(request => request.url().includes('/api/v1/blocklist?') && request.url().includes('series_ids='));
+  await page.getByRole('button', { name: 'Apply blocklist filters' }).click();
+  const params = new URL((await filtered).url()).searchParams;
+  assert.equal(params.get('series_ids'), '10');
+  assert.equal(params.has('movie_ids'), false);
   await page.getByRole('button', { name: 'Harbor.S01E01.1080p.WEB-DL-BAD', exact: true }).click();
   const detail = page.getByRole('region', { name: 'Blocklist entry detail', exact: true });
   await detail.getByText('Marked as failed').waitFor();
   await detail.getByText('Torznab One').waitFor();
+  for (const text of ['The Lighthouse', 'English', 'WEB-DL']) {
+    await detail.getByText(text, { exact: true }).waitFor();
+  }
   await detail.getByRole('button', { name: 'Remove this entry', exact: true }).click();
   await page.getByRole('button', { name: 'Confirm blocklist removal', exact: true }).click();
   await page.getByText('Blocklist entries removed.').waitFor();
