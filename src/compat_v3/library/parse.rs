@@ -49,12 +49,18 @@ impl Diagnostics {
     }
     pub(super) async fn title(&self, app: &Application, title: String) -> Result<Value> {
         let mut result = json!({"title":title});
+        let (languages, formats, score);
         if app.is_tv() {
             let matched = self
                 .titles
                 .tv(title.clone())
                 .await
                 .map_err(Failure::native)?;
+            (languages, formats, score) = (
+                matched.languages,
+                matched.custom_formats,
+                matched.custom_format_score,
+            );
             if let Some(parsed) = matched.parsed {
                 let mut info = json!({"releaseTitle":title,"seriesTitle":parsed.title});
                 if let Some(group) = parser::release_group(&title, true) {
@@ -77,7 +83,16 @@ impl Diagnostics {
                 result["episodes"] = json!(episodes);
             }
         } else {
-            let matched = self.titles.movie(title.clone());
+            let matched = self
+                .titles
+                .movie(title.clone())
+                .await
+                .map_err(Failure::native)?;
+            (languages, formats, score) = (
+                matched.languages,
+                matched.custom_formats,
+                matched.custom_format_score,
+            );
             if let Some(parsed) = matched.parsed {
                 let mut info = json!({"releaseTitle":title,"movieTitle":parsed.title,"movieTitles":[parsed.title],"primaryMovieTitle":parsed.title,"year":parsed.year,"edition":parsed.edition});
                 if let Some(group) = parser::release_group(&title, false) {
@@ -91,6 +106,18 @@ impl Diagnostics {
                     json!({"id":wire_id(movie.id)?,"title":movie.title,"year":movie.year});
             }
         }
+        let mut resources = Vec::with_capacity(languages.len());
+        for name in languages {
+            let id = crate::languages::language_id(app.domain, &name).ok_or_else(unavailable)?;
+            resources.push(json!({"id":id,"name":name}));
+        }
+        result["languages"] = Value::Array(resources);
+        let mut matched_formats = Vec::with_capacity(formats.len());
+        for format in formats {
+            matched_formats.push(json!({"id":wire_id(format.id)?,"name":format.name}));
+        }
+        result["customFormats"] = Value::Array(matched_formats);
+        result["customFormatScore"] = json!(score);
         Ok(result)
     }
 }
