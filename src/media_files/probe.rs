@@ -136,6 +136,48 @@ fn pixel_depth(format: &str) -> Option<i64> {
     }
     depth.parse().ok().filter(|depth| (8..=16).contains(depth))
 }
+// Use symbolic names: the TV and movie catalogs assign different numeric IDs.
+fn hdr_format(stream: &Map<String, Value>, depth: Option<i64>) -> Result<Option<&'static str>> {
+    let transfer = measured_text(stream, "color_transfer")?;
+    let primaries = measured_text(stream, "color_primaries")?;
+    let mut mastering = false;
+    let mut hdr10_plus = false;
+    let mut dolby = None;
+    if let Some(data) = present(stream, "side_data_list") {
+        for entry in data.as_array().ok_or("probe_side_data_invalid")? {
+            let entry = object(entry)?;
+            match measured_text(entry, "side_data_type")? {
+                Some("DOVI configuration record")
+                    if integer(entry, "rpu_present_flag", 1)? == Some(1) =>
+                {
+                    dolby = Some(integer(entry, "dv_bl_signal_compatibility_id", 15)?);
+                }
+                Some("Mastering display metadata") => mastering = true,
+                Some("HDR Dynamic Metadata SMPTE2094-40 (HDR10+)") => hdr10_plus = true,
+                _ => {}
+            }
+        }
+    }
+    if let Some(compatibility) = dolby {
+        return Ok(Some(match compatibility {
+            Some(1 | 6) if hdr10_plus => "dolbyVisionHdr10Plus",
+            Some(1 | 6) => "dolbyVisionHdr10",
+            Some(2) => "dolbyVisionSdr",
+            Some(4) => "dolbyVisionHlg",
+            _ => "dolbyVision",
+        }));
+    }
+    Ok(match transfer {
+        Some("bt709" | "smpte170m" | "bt470bg") => Some("none"),
+        _ if depth < Some(10) || primaries != Some("bt2020") => None,
+        Some("arib-std-b67") => Some("hlg10"),
+        Some("smpte2084") if hdr10_plus => Some("hdr10Plus"),
+        Some("smpte2084") if mastering => Some("hdr10"),
+        Some("smpte2084") => Some("pq10"),
+        _ => None,
+    })
+}
+
 fn integer(value: &Map<String, Value>, name: &str, max: i64) -> Result<Option<i64>> {
     let Some(raw) = present(value, name) else {
         return Ok(None);
@@ -309,74 +351,6 @@ fn validate_tree(value: &Value, depth: usize, nodes: &mut usize) -> Result<()> {
     Ok(())
 }
 
-/// Probes HDR dynamic range format from ffprobe's color transfer, color primaries, and
-/// video stream side data (`DOVI configuration record`, HDR10+ SMPTE 2094-40, mastering display /
-/// content light level metadata). Returns a `media_info::normalize` `videoHdrFormat` enum name,
-/// or `None` for SDR / unknown streams.
-fn hdr_format(stream: &Map<String, Value>) -> Result<Option<&'static str>> {
-    let transfer = measured_text(stream, "color_transfer")?;
-    let primaries = measured_text(stream, "color_primaries")?;
-    let mut has_dovi = false;
-    let mut dovi_bl_compat: Option<i64> = None;
-    let mut has_hdr10_plus = false;
-    let mut has_mastering_or_cll = false;
-    if let Some(side_data) = present(stream, "side_data_list") {
-        let list = side_data.as_array().ok_or("probe_side_data_invalid")?;
-        for entry in list {
-            let entry = object(entry)?;
-            let kind = measured_text(entry, "side_data_type")?.unwrap_or_default();
-            let lower = kind.to_ascii_lowercase();
-            if lower.contains("dovi") || lower.contains("dolby vision") {
-                has_dovi = true;
-                if let Some(compat) = integer(entry, "dv_bl_signal_compatibility_id", 15)? {
-                    dovi_bl_compat = Some(compat);
-                }
-            } else if lower.contains("hdr10+")
-                || lower.contains("hdr10plus")
-                || lower.contains("2094-40")
-            {
-                has_hdr10_plus = true;
-            } else if lower.contains("mastering display") || lower.contains("content light level") {
-                has_mastering_or_cll = true;
-            }
-        }
-    }
-    let is_pq = transfer == Some("smpte2084");
-    let is_hlg = transfer == Some("arib-std-b67");
-    let is_bt2020 = primaries == Some("bt2020");
-    let format = if has_dovi {
-        match dovi_bl_compat {
-            Some(0) => "dolbyVision",
-            Some(1 | 6) => {
-                if has_hdr10_plus {
-                    "dolbyVisionHdr10Plus"
-                } else {
-                    "dolbyVisionHdr10"
-                }
-            }
-            Some(2) => "dolbyVisionSdr",
-            Some(4) => "dolbyVisionHlg",
-            _ if is_hlg => "dolbyVisionHlg",
-            _ if is_pq && has_hdr10_plus => "dolbyVisionHdr10Plus",
-            _ if is_pq && (is_bt2020 || has_mastering_or_cll) => "dolbyVisionHdr10",
-            _ => "dolbyVision",
-        }
-    } else if is_pq {
-        if has_hdr10_plus {
-            "hdr10Plus"
-        } else if is_bt2020 || has_mastering_or_cll {
-            "hdr10"
-        } else {
-            "pq10"
-        }
-    } else if is_hlg {
-        "hlg10"
-    } else {
-        return Ok(None);
-    };
-    Ok(Some(format))
-}
-
 pub(crate) fn parse(raw: &[u8]) -> Result<ProbedMedia> {
     if raw.len() > MAX_RAW_BYTES {
         return Err("probe_output_limit");
@@ -473,7 +447,11 @@ pub(crate) fn parse(raw: &[u8]) -> Result<ProbedMedia> {
                     _ => None,
                 };
                 put_text(&mut common, "scanType", scan_type);
-                put_text(&mut common, "videoHdrFormat", hdr_format(stream)?);
+                put_text(
+                    &mut common,
+                    "videoHdrFormat",
+                    hdr_format(stream, bit_depth)?,
+                );
             }
             "audio" => {
                 let mut item = Map::new();
@@ -635,10 +613,9 @@ mod tests {
             assert_eq!(v["audio_bitrate"], 640000);
             assert_eq!(v["resolution"], "3840x2160");
             assert_eq!(v["run_time"], "25:02:03");
-            // Reasoning: fnd.019 now probes HDR dynamic range from ffprobe color_transfer
-            // (`smpte2084`) + color_primaries (`bt2020`) into HDR10.
+            // PQ without mastering metadata does not establish HDR10.
             assert_eq!(v["video_dynamic_range"], "HDR");
-            assert_eq!(v["video_dynamic_range_type"], "HDR10");
+            assert_eq!(v["video_dynamic_range_type"], "PQ");
             assert_eq!(v["subtitles"], "eng");
         }
         let tv = info(&p, "tv");
@@ -647,6 +624,49 @@ mod tests {
         assert_eq!(tv["audio_streams"][1]["format"], "aac");
         assert!(info(&p, "movies")["subtitle_streams"].is_null());
         assert!(p.normalized_info("movie").is_err());
+    }
+    #[test]
+    fn dynamic_range_requires_primary_video_evidence() {
+        for (transfer, side_data, expected) in [
+            ("unknown", json!([]), None),
+            ("bt709", json!([]), Some("")),
+            ("arib-std-b67", json!([]), Some("HLG")),
+            (
+                "smpte2084",
+                json!([{"side_data_type":"Mastering display metadata"}]),
+                Some("HDR10"),
+            ),
+            (
+                "smpte2084",
+                json!([{"side_data_type":"HDR Dynamic Metadata SMPTE2094-40 (HDR10+)"}]),
+                Some("HDR10Plus"),
+            ),
+            (
+                "unknown",
+                json!([{"side_data_type":"DOVI configuration record","rpu_present_flag":0}]),
+                None,
+            ),
+            (
+                "unknown",
+                json!([{"side_data_type":"DOVI configuration record","rpu_present_flag":1}]),
+                Some("DV"),
+            ),
+        ] {
+            let p = probe(json!({"streams":[
+                {"codec_type":"video","disposition":{"attached_pic":1},"color_transfer":"bt709"},
+                {"codec_type":"video","pix_fmt":"yuv420p10le","color_primaries":"bt2020",
+                 "color_transfer":transfer,"side_data_list":side_data},
+                {"codec_type":"video","color_transfer":"bt709"}
+            ]}));
+            for media in ["tv", "movies"] {
+                let v = info(&p, media);
+                assert_eq!(v["video_dynamic_range_type"].as_str(), expected);
+                assert_eq!(
+                    v["video_dynamic_range"].as_str(),
+                    expected.map(|kind| if kind.is_empty() { "" } else { "HDR" })
+                );
+            }
+        }
     }
     #[test]
     fn absent_languages_and_attached_pictures_do_not_invent_facts() {
@@ -780,58 +800,58 @@ mod tests {
     fn hdr_probing_maps_pq_hdr10_hdr10plus_hlg_and_dolby_vision_profiles() {
         let cases: &[(&str, Value, Option<(&str, &str)>)] = &[
             (
-                "sdr_bt709",
-                json!({"codec_type":"video","color_transfer":"bt709","color_primaries":"bt709"}),
+                "unknown_transfer",
+                json!({"codec_type":"video","color_transfer":"unknown","color_primaries":"bt709"}),
                 None,
             ),
             (
                 "pq_only",
                 json!({"codec_type":"video","color_transfer":"smpte2084"}),
-                Some(("HDR", "PQ")),
+                None,
             ),
             (
                 "hdr10_bt2020",
                 json!({"codec_type":"video","color_transfer":"smpte2084","color_primaries":"bt2020"}),
-                Some(("HDR", "HDR10")),
+                None,
             ),
             (
                 "hdr10_mastering",
-                json!({"codec_type":"video","color_transfer":"smpte2084","side_data_list":[{"side_data_type":"Mastering display metadata"}]}),
+                json!({"codec_type":"video","pix_fmt":"yuv420p10le","color_primaries":"bt2020","color_transfer":"smpte2084","side_data_list":[{"side_data_type":"Mastering display metadata"}]}),
                 Some(("HDR", "HDR10")),
             ),
             (
                 "hdr10_plus",
-                json!({"codec_type":"video","color_transfer":"smpte2084","color_primaries":"bt2020","side_data_list":[{"side_data_type":"HDR Dynamic Metadata SMPTE2094-40 (HDR10+)"}]}),
+                json!({"codec_type":"video","color_transfer":"smpte2084","pix_fmt":"yuv420p10le","color_primaries":"bt2020","side_data_list":[{"side_data_type":"HDR Dynamic Metadata SMPTE2094-40 (HDR10+)"}]}),
                 Some(("HDR", "HDR10Plus")),
             ),
             (
                 "hlg",
-                json!({"codec_type":"video","color_transfer":"arib-std-b67","color_primaries":"bt2020"}),
+                json!({"codec_type":"video","pix_fmt":"yuv420p10le","color_transfer":"arib-std-b67","color_primaries":"bt2020"}),
                 Some(("HDR", "HLG")),
             ),
             (
                 "dovi_profile5",
-                json!({"codec_type":"video","color_transfer":"smpte2084","side_data_list":[{"side_data_type":"DOVI configuration record","dv_profile":5,"dv_bl_signal_compatibility_id":0}]}),
+                json!({"codec_type":"video","color_transfer":"smpte2084","side_data_list":[{"side_data_type":"DOVI configuration record","rpu_present_flag":1,"dv_profile":5,"dv_bl_signal_compatibility_id":0}]}),
                 Some(("HDR", "DV")),
             ),
             (
                 "dovi_hdr10",
-                json!({"codec_type":"video","color_transfer":"smpte2084","color_primaries":"bt2020","side_data_list":[{"side_data_type":"DOVI configuration record","dv_profile":8,"dv_bl_signal_compatibility_id":1}]}),
+                json!({"codec_type":"video","color_transfer":"smpte2084","color_primaries":"bt2020","side_data_list":[{"side_data_type":"DOVI configuration record","rpu_present_flag":1,"dv_profile":8,"dv_bl_signal_compatibility_id":1}]}),
                 Some(("HDR", "DV HDR10")),
             ),
             (
                 "dovi_hdr10plus",
-                json!({"codec_type":"video","color_transfer":"smpte2084","color_primaries":"bt2020","side_data_list":[{"side_data_type":"DOVI configuration record","dv_profile":8,"dv_bl_signal_compatibility_id":1},{"side_data_type":"HDR Dynamic Metadata SMPTE2094-40 (HDR10+)"}]}),
+                json!({"codec_type":"video","color_transfer":"smpte2084","color_primaries":"bt2020","side_data_list":[{"side_data_type":"DOVI configuration record","rpu_present_flag":1,"dv_profile":8,"dv_bl_signal_compatibility_id":1},{"side_data_type":"HDR Dynamic Metadata SMPTE2094-40 (HDR10+)"}]}),
                 Some(("HDR", "DV HDR10Plus")),
             ),
             (
                 "dovi_sdr",
-                json!({"codec_type":"video","side_data_list":[{"side_data_type":"DOVI configuration record","dv_profile":8,"dv_bl_signal_compatibility_id":2}]}),
+                json!({"codec_type":"video","side_data_list":[{"side_data_type":"DOVI configuration record","rpu_present_flag":1,"dv_profile":8,"dv_bl_signal_compatibility_id":2}]}),
                 Some(("HDR", "DV SDR")),
             ),
             (
                 "dovi_hlg",
-                json!({"codec_type":"video","color_transfer":"arib-std-b67","side_data_list":[{"side_data_type":"DOVI configuration record","dv_profile":8,"dv_bl_signal_compatibility_id":4}]}),
+                json!({"codec_type":"video","color_transfer":"arib-std-b67","side_data_list":[{"side_data_type":"DOVI configuration record","rpu_present_flag":1,"dv_profile":8,"dv_bl_signal_compatibility_id":4}]}),
                 Some(("HDR", "DV HLG")),
             ),
         ];

@@ -244,9 +244,10 @@ a German translation. Series do not support `{TmdbId}` or `{TvMazeId}`.
 `MediaInfo` tokens describe the file itself. An import measures the file with `ffprobe` before it is
 named, and stores the result, so a later rename gives the same name. Without a measurement the
 tokens are empty: `ffprobe` is missing, the file cannot be read, or the file was imported before its
-media information was stored. The import still completes. `ffprobe` measurements do not say whether a
-video is HDR, so `{MediaInfo VideoDynamicRange}` and `{MediaInfo VideoDynamicRangeType}` only have a
-value for files whose media information came with an imported Sonarr or Radarr library.
+media information was stored. The import still completes. The first non-cover video stream can
+identify Dolby Vision from its configuration record, or PQ and HLG from the transfer function,
+BT.2020 primaries and at least 10 bits per sample. PQ without mastering or HDR10+ metadata is
+named `PQ`, not `HDR10`. Both dynamic range tokens are empty for SDR or insufficient evidence.
 
 When an import checks custom formats against the name the file will get, that name does not have the
 `MediaInfo` values yet. A later rename checks the file's current name, which does. A format that looks
