@@ -85,6 +85,7 @@ pub(super) async fn store(conn: &Connection, id: &str, settings: &ProviderSettin
         let mut imported = label.and_then(|s| s.imported_category.as_deref());
         let mut inactive = false;
         let mut upload = false;
+        let mut station_directory = None;
         match settings {
             Qbittorrent { tv, movies, .. } => {
                 inactive = (if tv_domain { tv } else { movies })
@@ -95,6 +96,11 @@ pub(super) async fn store(conn: &Connection, id: &str, settings: &ProviderSettin
                 imported = (if tv_domain { tv } else { movies })
                     .as_ref()
                     .and_then(|s| s.imported_category.as_deref())
+            }
+            UsenetDownloadStation { tv, movies, .. } => {
+                station_directory = (if tv_domain { tv } else { movies })
+                    .as_ref()
+                    .and_then(|s| s.directory.as_deref());
             }
             Sabnzbd { tv, movies, .. } => {
                 upload = (if tv_domain { tv } else { movies })
@@ -119,11 +125,12 @@ pub(super) async fn store(conn: &Connection, id: &str, settings: &ProviderSettin
             && state.is_none()
             && !inactive
             && !upload
+            && station_directory.is_none()
         {
             continue;
         }
-        conn.execute("INSERT INTO download_scope_options(provider_id,media_type,implementation,imported_category,directory,completed_directory,seed_ratio_percent,utorrent_initial_state,use_inactive_seeding_time,upload_nzb) VALUES(?,?,?,?,?,?,?,?,?,?)",
-            params![id, if tv_domain { "tv" } else { "movies" }, settings.implementation(),imported,directory,completed,ratio.map(i64::from),state,i64::from(inactive),i64::from(upload)]).await?;
+        conn.execute("INSERT INTO download_scope_options(provider_id,media_type,implementation,imported_category,directory,completed_directory,seed_ratio_percent,utorrent_initial_state,use_inactive_seeding_time,upload_nzb,station_directory) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+            params![id, if tv_domain { "tv" } else { "movies" }, settings.implementation(),imported,directory,completed,ratio.map(i64::from),state,i64::from(inactive),i64::from(upload),station_directory]).await?;
     }
     Ok(())
 }

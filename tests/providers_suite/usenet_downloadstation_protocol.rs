@@ -78,6 +78,21 @@ async fn scoped_nzb_identity_never_adopts_moved_or_duplicate_tasks() {
     let creds = Some(&credentials);
     let client = HttpClient::new().unwrap();
     let op = client.operation(provider).unwrap();
+    let mut custom = config(&endpoint, "movies");
+    let ProviderSettings::UsenetDownloadStation { tv, movies, .. } = &mut custom else {
+        unreachable!()
+    };
+    tv.as_mut().unwrap().directory = Some("/remote/Movies".into());
+    movies.as_mut().unwrap().directory = Some("remote/movies/subfolder".into());
+    assert!(prepare(&custom).is_err());
+    let ProviderSettings::UsenetDownloadStation { movies, .. } = &mut custom else {
+        unreachable!()
+    };
+    movies.as_mut().unwrap().directory = None;
+    assert!(matches!(
+        dsm::refresh_pages(&op, &custom, creds, MediaDomain::Tv).await,
+        Err(QbitError::ScopeConflict)
+    ));
     let Reconciliation::Observed { hash } = dsm::reconcile(&op, &settings, creds, identity)
         .await
         .unwrap()
@@ -372,7 +387,15 @@ async fn delete_data_removes_owned_nzb_and_private_folder_in_both_domains() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let endpoint = format!("http://{}", listener.local_addr().unwrap());
     let provider = Uuid::new_v4();
-    let settings = config(&endpoint, "movies");
+    let mut settings = config(&endpoint, "movies");
+    let ProviderSettings::UsenetDownloadStation {
+        movies: Some(movies),
+        ..
+    } = &mut settings
+    else {
+        unreachable!()
+    };
+    movies.directory = Some("/remote/custom/movies".into());
 
     let torrent_hash = "9".repeat(40);
     let sibling_torrent = json!({
@@ -523,7 +546,7 @@ async fn delete_data_removes_owned_nzb_and_private_folder_in_both_domains() {
     // Exercise submit, output resolution, and delete-data across BOTH TV and Movie domains.
     for (tv, domain, folder, delete_code) in [
         (true, MediaDomain::Tv, "tv", 0),
-        (false, MediaDomain::Movies, "movies", 408),
+        (false, MediaDomain::Movies, "custom/movies", 408),
     ] {
         let make_target = || {
             if tv {

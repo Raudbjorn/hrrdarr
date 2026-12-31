@@ -95,6 +95,34 @@ pub(crate) struct DownloadStationWire<'o, 'a> {
     observed: Option<(String, String)>,
 }
 impl<'o, 'a> DownloadStationWire<'o, 'a> {
+    pub(crate) async fn create_task_folder(&mut self, parent: String, hash: &str) -> Result<()> {
+        if !valid_hash(hash)
+            || !parent
+                .strip_prefix('/')
+                .is_some_and(|p| p.split('/').all(safe_segment))
+        {
+            return Err(QbitError::InvalidRequest);
+        }
+        let expected = format!("{parent}/{hash}");
+        let data = self
+            .call_mapped(
+                ENTRY_PATH,
+                FOLDER_API,
+                FOLDER_API_VERSION,
+                "create",
+                &[
+                    ("folder_path", parent),
+                    ("name", hash.to_owned()),
+                    ("force_parent", "true".to_owned()),
+                ],
+                folder_error,
+            )
+            .await?;
+        if data["folders"][0]["path"].as_str() != Some(expected.as_str()) {
+            return Err(QbitError::InvalidResponse);
+        }
+        Ok(())
+    }
     pub(crate) fn new(
         operation: &'o HttpOperation<'a>,
         endpoint: &str,
@@ -426,17 +454,16 @@ impl<'o, 'a> DownloadStationWire<'o, 'a> {
         }
         Ok(())
     }
-    /// Remove the private per-submission folder `/<root>/<category>/<token>` via File Station.
-    /// Never addresses a shared category root or default destination.
-    pub(crate) async fn delete_destination(&self, category: &str, token: &str) -> Result<()> {
-        if !safe_segment(category)
-            || !crate::providers::sabnzbd::hex_token(token)
-            || self.root.is_empty()
-            || !self.root.split('/').all(safe_segment)
+    /// Remove only the private per-submission folder below the validated scope.
+    pub(crate) async fn delete_destination(&self, parent: &str, token: &str) -> Result<()> {
+        if !crate::providers::sabnzbd::hex_token(token)
+            || !parent
+                .strip_prefix('/')
+                .is_some_and(|path| path.split('/').all(safe_segment))
         {
             return Err(QbitError::InvalidRequest);
         }
-        let target = format!("/{}/{category}/{token}", self.root);
+        let target = format!("{parent}/{token}");
         match self
             .call_mapped(
                 ENTRY_PATH,
@@ -723,36 +750,11 @@ impl Wire for DownloadStationWire<'_, '_> {
     /// can name it. `force_parent` makes an existing folder a success, so repeating this after
     /// an ambiguous attempt is harmless and never touches a sibling folder.
     async fn prepare_destination(&mut self, label: &str, hash: &str) -> Result<()> {
-        if !safe_segment(label) || !valid_hash(hash) || !self.root.split('/').all(safe_segment) {
+        if !safe_segment(label) {
             return Err(QbitError::InvalidRequest);
         }
-        let parent = format!("/{}/{label}", self.root);
-        let data = self
-            .call_mapped(
-                ENTRY_PATH,
-                FOLDER_API,
-                FOLDER_API_VERSION,
-                "create",
-                &[
-                    ("folder_path", parent.clone()),
-                    ("name", hash.to_owned()),
-                    ("force_parent", "true".to_owned()),
-                ],
-                folder_error,
-            )
-            .await?;
-        // The reply must describe the folder that was asked for, never another location.
-        let expected = format!("{parent}/{hash}");
-        let created = data
-            .get("folders")
-            .and_then(Value::as_array)
-            .and_then(|folders| folders.first())
-            .and_then(|folder| folder.get("path"))
-            .and_then(Value::as_str);
-        if created != Some(expected.as_str()) {
-            return Err(QbitError::InvalidResponse);
-        }
-        Ok(())
+        self.create_task_folder(format!("/{}/{label}", self.root), hash)
+            .await
     }
     async fn add(&mut self, request: &AddRequest<'_>) -> Result<AddReply> {
         let destination = format!("{}/{}/{}", self.root, request.label, request.hash);

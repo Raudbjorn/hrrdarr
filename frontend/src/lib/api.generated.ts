@@ -2263,7 +2263,7 @@ export type UpdateStatus = { version: string, operator_managed: boolean, install
 
 export type UsenetPriority = "default" | "paused" | "low" | "normal" | "high" | "force";
 
-export type UsenetScope = { upload_nzb?: boolean, category: string, recent_priority?: UsenetPriority, older_priority?: UsenetPriority, tags?: Array<number>, };
+export type UsenetScope = { directory?: string, upload_nzb?: boolean, category: string, recent_priority?: UsenetPriority, older_priority?: UsenetPriority, tags?: Array<number>, };
 
 export type VersionObservation = { version: string, observed_at: number, };
 

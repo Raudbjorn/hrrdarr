@@ -274,6 +274,7 @@ fn settings(endpoint: String) -> ProviderSettings {
         tv: Some(UsenetScope {
             category: "tv".into(),
             upload_nzb: false,
+            directory: None,
             recent_priority: UsenetPriority::High,
             older_priority: UsenetPriority::Low,
             tags: None,
@@ -281,6 +282,7 @@ fn settings(endpoint: String) -> ProviderSettings {
         movies: Some(UsenetScope {
             category: "movies".into(),
             upload_nzb: false,
+            directory: None,
             recent_priority: UsenetPriority::Force,
             older_priority: UsenetPriority::Default,
             tags: None,

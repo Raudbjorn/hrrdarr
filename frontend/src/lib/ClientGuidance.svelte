@@ -12,7 +12,7 @@
 {:else if kind==='vuze'}
   <p>Vuze uses directory ownership only. Choose separate category subfolders or non-overlapping absolute directories for TV and movies.</p>
 {:else if kind==='usenetdownloadstation'}
-  <p>Choose distinct lowercase subfolders for TV and movies. Use letters, digits, dots, underscores and hyphens. Download Station creates a folder for each NZB under the default destination.</p>
+  <p>Choose distinct lowercase categories. Leave each directory blank to use its category under the DSM default destination, or enter a separate shared folder path such as /downloads/tv. Download Station creates a folder for each NZB there.</p>
 {:else if kind==='nzbvortex'}
   <p>Use distinct NZBVortex groups for TV and movies. The usual group names are TV Shows and Movies.</p>
 {:else if kind==='qbittorrent'}

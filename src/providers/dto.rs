@@ -228,6 +228,22 @@ impl ProviderSettings {
                         })
                         .map_err(|_| bad_tags())?;
                     }
+                    if let Some(path) = &s.directory
+                        && (!matches!(self, Self::UsenetDownloadStation { .. })
+                            || path.len() > 1024
+                            || !path
+                                .strip_prefix('/')
+                                .unwrap_or(path)
+                                .split('/')
+                                .all(|part| {
+                                    part.trim() == part
+                                        && label_client::downloadstation::safe_segment(part)
+                                }))
+                    {
+                        return Err(invalid(
+                            "Directory: enter a shared folder path without empty or relative segments",
+                        ));
+                    }
                     let is_tv = tv.as_ref().is_some_and(|tv| std::ptr::eq(tv, s));
                     let folder_client = matches!(
                         self,
@@ -253,6 +269,13 @@ impl ProviderSettings {
                             "Priority: this client cannot set one; keep the default",
                         ));
                     }
+                }
+                if let (Some(a), Some(b)) = (
+                    tv.as_ref().and_then(|s| s.directory.as_deref()),
+                    movies.as_ref().and_then(|s| s.directory.as_deref()),
+                ) && super::usenet_downloadstation::overlap(a, b)
+                {
+                    return Err(invalid("Directory: TV and movie folders must not overlap"));
                 }
                 if let (Some(tv), Some(movies)) = (tv, movies)
                     && tv.category.to_lowercase() == movies.category.to_lowercase()
