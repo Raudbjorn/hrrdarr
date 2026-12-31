@@ -1,6 +1,5 @@
 //! Native `config/naming` API: domain-scoped naming singletons plus a live preview
-//! endpoint. Persists to the `naming_settings` table (migration 0029). Not wired
-//! into any automated import path yet; see docs/naming-api.md.
+//! endpoint. Persists to the `naming_settings` table (migration 0029).
 pub(crate) mod destination;
 pub(crate) mod media;
 pub mod movie_preview;
@@ -590,7 +589,7 @@ fn to_tv_resource(row: Row) -> Result<TvNamingConfig> {
         multi_episode_style: row.multi_episode_style,
     })
 }
-fn validate_tv(input: &TvNamingUpdate) -> Result<()> {
+pub(crate) fn validate_tv(input: &TvNamingUpdate) -> Result<()> {
     revision_in_range(input.revision)?;
     validate_common(
         input.colon_replacement,
@@ -653,7 +652,7 @@ fn to_movie_resource(row: Row) -> Result<MovieNamingConfig> {
         movie_folder_format: row.movie_folder_format,
     })
 }
-fn validate_movies(input: &MovieNamingUpdate) -> Result<()> {
+pub(crate) fn validate_movies(input: &MovieNamingUpdate) -> Result<()> {
     revision_in_range(input.revision)?;
     validate_common(
         input.colon_replacement,
@@ -815,7 +814,11 @@ pub fn router(db: Arc<Database>) -> Router {
 
 async fn get_tv(State(ctx): State<Context>) -> Result<Json<TvNamingConfig>> {
     let conn = ctx.db.connect().await?;
-    Ok(Json(to_tv_resource(fetch(&conn, "tv").await?)?))
+    current_tv(&conn).await.map(Json)
+}
+
+pub(crate) async fn current_tv(conn: &Connection) -> Result<TvNamingConfig> {
+    to_tv_resource(fetch(conn, "tv").await?)
 }
 async fn put_tv(
     State(ctx): State<Context>,
@@ -830,32 +833,37 @@ async fn put_tv(
         .transaction_with_behavior(libsql::TransactionBehavior::Immediate)
         .await?;
     let outcome = async {
-        let changed = tx
+        save_tv(&tx, input).await?;
+        to_tv_resource(fetch(&tx, "tv").await?)
+    }
+    .await;
+    finish(tx, outcome).await.map(Json)
+}
+
+pub(crate) async fn save_tv(conn: &Connection, input: TvNamingUpdate) -> Result<()> {
+    let changed = conn
             .execute(
                 "UPDATE naming_settings SET rename_enabled=?,replace_illegal_characters=?,colon_replacement=?,custom_colon_replacement=?,standard_episode_format=?,daily_episode_format=?,anime_episode_format=?,series_folder_format=?,season_folder_format=?,specials_folder_format=?,multi_episode_style=?,revision=revision+1 WHERE domain='tv' AND revision=?",
                 params![
                     i64::from(input.rename_enabled),
                     i64::from(input.replace_illegal_characters),
                     colon_to_db(input.colon_replacement),
-                    input.custom_colon_replacement.clone(),
-                    input.standard_episode_format.clone(),
-                    input.daily_episode_format.clone(),
-                    input.anime_episode_format.clone(),
-                    input.series_folder_format.clone(),
-                    input.season_folder_format.clone(),
-                    input.specials_folder_format.clone(),
+                    input.custom_colon_replacement,
+                    input.standard_episode_format,
+                    input.daily_episode_format,
+                    input.anime_episode_format,
+                    input.series_folder_format,
+                    input.season_folder_format,
+                    input.specials_folder_format,
                     input.multi_episode_style,
                     input.revision
                 ],
             )
             .await?;
-        if changed != 1 {
-            return Err(conflict());
-        }
-        to_tv_resource(fetch(&tx, "tv").await?)
+    if changed != 1 {
+        return Err(conflict());
     }
-    .await;
-    finish(tx, outcome).await.map(Json)
+    Ok(())
 }
 async fn examples_tv(
     State(ctx): State<Context>,
@@ -1172,7 +1180,11 @@ async fn title_folder(
 }
 async fn get_movies(State(ctx): State<Context>) -> Result<Json<MovieNamingConfig>> {
     let conn = ctx.db.connect().await?;
-    Ok(Json(to_movie_resource(fetch(&conn, "movies").await?)?))
+    current_movies(&conn).await.map(Json)
+}
+
+pub(crate) async fn current_movies(conn: &Connection) -> Result<MovieNamingConfig> {
+    to_movie_resource(fetch(conn, "movies").await?)
 }
 async fn put_movies(
     State(ctx): State<Context>,
@@ -1187,27 +1199,32 @@ async fn put_movies(
         .transaction_with_behavior(libsql::TransactionBehavior::Immediate)
         .await?;
     let outcome = async {
-        let changed = tx
+        save_movies(&tx, input).await?;
+        to_movie_resource(fetch(&tx, "movies").await?)
+    }
+    .await;
+    finish(tx, outcome).await.map(Json)
+}
+
+pub(crate) async fn save_movies(conn: &Connection, input: MovieNamingUpdate) -> Result<()> {
+    let changed = conn
             .execute(
                 "UPDATE naming_settings SET rename_enabled=?,replace_illegal_characters=?,colon_replacement=?,custom_colon_replacement=?,standard_movie_format=?,movie_folder_format=?,revision=revision+1 WHERE domain='movies' AND revision=?",
                 params![
                     i64::from(input.rename_enabled),
                     i64::from(input.replace_illegal_characters),
                     colon_to_db(input.colon_replacement),
-                    input.custom_colon_replacement.clone(),
-                    input.standard_movie_format.clone(),
-                    input.movie_folder_format.clone(),
+                    input.custom_colon_replacement,
+                    input.standard_movie_format,
+                    input.movie_folder_format,
                     input.revision
                 ],
             )
             .await?;
-        if changed != 1 {
-            return Err(conflict());
-        }
-        to_movie_resource(fetch(&tx, "movies").await?)
+    if changed != 1 {
+        return Err(conflict());
     }
-    .await;
-    finish(tx, outcome).await.map(Json)
+    Ok(())
 }
 async fn examples_movies(
     State(ctx): State<Context>,
