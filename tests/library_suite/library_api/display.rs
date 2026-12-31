@@ -101,9 +101,10 @@ async fn display_choices_follow_the_domain_and_survive_old_editors_and_reopen() 
         let route = format!("{base}/config/ui/1");
         let value = request(addr, "GET", &route, "").await.1;
         assert_eq!(value["uiLanguage"], id);
+        // Both pinned ConfigControllers return Accepted for a full UI resource.
         assert_eq!(
             request(addr, "PUT", &route, &value.to_string()).await.0,
-            200
+            202
         );
     }
     assert_eq!(

@@ -87,6 +87,7 @@ async fn access(tv: bool) -> Result<(), Error> {
         let item = response(&client, &route, 200).await;
         assert_eq!(item["id"], 1);
         assert_eq!(response(&client, &format!("{route}/1"), 200).await, item);
+        config::round_trip(&client, &route, section, tv, &item).await;
         response(&client, &format!("{route}?media_type=tv"), 400).await;
         // A client read must never grant list cleanup or relax host restrictions.
         if matches!(section, "host" | "importlist") {
@@ -129,7 +130,8 @@ async fn access(tv: bool) -> Result<(), Error> {
                     "sslCertPassword",
                     "backupFolder",
                 ] {
-                    assert!(item.get(secret).is_none());
+                    // Reference host keys are present, but never disclose local values.
+                    assert_eq!(item[secret], "");
                 }
             }
             _ => unreachable!(),
@@ -594,7 +596,9 @@ async fn settings_writes(
             .as_object_mut()
             .unwrap()
             .extend(patch.as_object().unwrap().clone());
-        let result = put(client, &url, patch, 200).await;
+        // Both reference controllers return Accepted for download and media edits.
+        let status = if section == "naming" { 200 } else { 202 };
+        let result = put(client, &url, patch, status).await;
         assert_eq!(result, expected);
         assert_eq!(response(client, &url, 200).await, expected);
         put(client, &url, json!({"id":2,"apiKey":"hidden"}), 400).await;
@@ -602,7 +606,8 @@ async fn settings_writes(
     let media = format!("{api}/config/mediamanagement/1");
     let extensions = json!({"userRejectedExtensions":"iso,foo"});
     if tv {
-        put(client, &media, extensions, 200).await;
+        // Media management saves return Accepted even for sparse edits.
+        put(client, &media, extensions, 202).await;
         assert_eq!(
             response(client, &media, 200).await["userRejectedExtensions"],
             "iso,foo"
@@ -612,7 +617,8 @@ async fn settings_writes(
     }
     let ui = format!("{api}/config/ui/1");
     assert_eq!(
-        put(client, &ui, json!({"enableColorImpairedMode":true}), 200).await["enableColorImpairedMode"],
+        // UI saves also use the reference Accepted response.
+        put(client, &ui, json!({"enableColorImpairedMode":true}), 202).await["enableColorImpairedMode"],
         true
     );
     assert_eq!(
@@ -786,7 +792,8 @@ async fn radarr_settings_drive_native_calendar_and_movie_add() -> Result<(), Err
             .body(input.to_string())
             .send()
             .await?;
-        assert_eq!(reply.status(), 200);
+        // Only the UI resource here switched to Accepted.
+        assert_eq!(reply.status(), if section == "ui" { 202 } else { 200 });
         // Cover both revision zero and an already persisted native layout.
         let current = response(&client, &native, 200).await;
         assert_eq!(current["revision"], stale["revision"].as_i64().unwrap() + 1);

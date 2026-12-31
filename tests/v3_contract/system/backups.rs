@@ -128,21 +128,19 @@ async fn exercise(index: usize) -> Result<(), Error> {
     let sibling = format!("{origin}/{}/api/v3/config/host/1", apps[1 - index]);
     let mut stale = response(peer, &sibling, 200).await;
     assert_eq!(draft["backupRevision"], before["revision"]);
-    assert!(draft.get("folder").is_none() && draft.get("apiKey").is_none());
+    // Host resource keys must exist without disclosing credentials or local paths.
+    assert!(draft.get("folder").is_none());
+    assert_eq!(draft["apiKey"], "");
     draft["backupInterval"] = json!(3);
     draft["backupRetention"] = json!(19);
-    for field in [
-        "bindAddress",
-        "apiKey",
-        "password",
-        "backupFolder",
-        "listSyncLevel",
-    ] {
-        let mut bad = draft.clone();
-        bad[field] = json!("protected-value");
-        let reply = write(confirmed(client.put(&host)), bad, 400).await;
-        assert!(!reply.to_string().contains("protected-value"));
+    // Reference-only host fields are ignored, but a foreign field still rejects the edit.
+    for field in ["bindAddress", "apiKey", "password", "backupFolder"] {
+        draft[field] = json!("protected-value");
     }
+    let mut bad = draft.clone();
+    bad["listSyncLevel"] = json!("protected-value");
+    let reply = write(confirmed(client.put(&host)), bad, 400).await;
+    assert!(!reply.to_string().contains("protected-value"));
     write(
         confirmed(client.put(&host)),
         json!({"backupInterval":3}),
@@ -174,6 +172,7 @@ async fn exercise(index: usize) -> Result<(), Error> {
         host.strip_prefix(&origin).unwrap()
     );
     let saved: Value = serde_json::from_str(&reply.text().await?)?;
+    assert!(!saved.to_string().contains("protected-value"));
     assert_eq!(response(client, &host, 200).await, saved);
     let after = response(&admin, &policy, 200).await;
     assert_eq!(after["interval_days"], 3);
@@ -196,6 +195,15 @@ async fn exercise(index: usize) -> Result<(), Error> {
     assert_eq!(sparse["interval_days"], 3);
     assert_eq!(sparse["retention_days"], 20);
     assert_eq!(sparse["next_backup_at"], after["next_backup_at"]);
+    // Stock clients have no hrrdarr backupRevision extension.
+    let mut reference = response(client, &host, 200).await;
+    reference.as_object_mut().unwrap().remove("backupRevision");
+    reference["authenticationMethod"] = json!("forms");
+    reference["instanceName"] = json!("reference");
+    reference["urlBase"] = json!("");
+    let result = write(confirmed(client.put(&host)), reference, 202).await;
+    assert_eq!(result["instanceName"], "hrrdarr");
+    assert_eq!(result["authenticationMethod"], "external");
     let failed = |url: String| confirmed(client.post(url)).send();
     assert_eq!(
         failed(format!("{base}/restore/{}", ids[1 - index]))

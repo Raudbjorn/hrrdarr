@@ -278,9 +278,107 @@ async fn list_settings(c: &libsql::Connection, app: &Application) -> Result<(Str
     Ok((row.get(0)?, wire_id(row.get(1)?)?, row.get::<i64>(2)? != 0))
 }
 
+// The GET projection is also the PUT allowlist for fields without a native setter.
+// Host credentials and private filesystem paths must never come from the installation.
+fn reference_fields(section: Section, app: &Application) -> serde_json::Map<String, Value> {
+    let tv = app.is_tv();
+    let fields = match section {
+        Section::Host => {
+            let mut fields = json!({
+                "instanceName":"hrrdarr","urlBase":app.prefix(),"authenticationMethod":"external",
+                "port":0,"sslPort":0,"enableSsl":false,"launchBrowser":false,
+                "authenticationRequired":"enabled","analyticsEnabled":false,
+                "logLevel":"info","logSizeLimit":1,
+                "updateAutomatically":false,"updateMechanism":"external",
+                "proxyEnabled":false,"proxyType":"http","proxyPort":0,"proxyBypassLocalAddresses":false,
+                "certificateValidation":"enabled","trustCgnatIpAddresses":false
+            });
+            for key in [
+                "bindAddress",
+                "allowedHosts",
+                "username",
+                "password",
+                "passwordConfirmation",
+                "apiKey",
+                "oidcAuthority",
+                "oidcClientId",
+                "oidcClientSecret",
+                "oidcUserIdentifier",
+                "oidcScopes",
+                "consoleLogLevel",
+                "branch",
+                "sslCertPath",
+                "sslKeyPath",
+                "sslCertPassword",
+                "trustedNetworks",
+                "applicationUrl",
+                "updateScriptPath",
+                "proxyHostname",
+                "proxyUsername",
+                "proxyPassword",
+                "proxyBypassFilter",
+                "backupFolder",
+            ] {
+                fields[key] = json!("");
+            }
+            fields
+        }
+        Section::Usability => {
+            let mut fields = json!({
+                "firstDayOfWeek":0,"calendarWeekColumnHeader":"ddd M/D",
+                "shortDateFormat":"MMM D YYYY","longDateFormat":"dddd, MMMM D YYYY",
+                "timeFormat":"h(:mm)a","showRelativeDates":true,"theme":"auto"
+            });
+            if tv {
+                fields["timeZone"] = json!("");
+            } else {
+                fields["movieRuntimeFormat"] = json!("hoursMinutes");
+                fields["movieInfoLanguage"] = json!(1);
+            }
+            fields
+        }
+        Section::Downloads => {
+            let mut fields = json!({
+                "autoRedownloadFailed":true,"autoRedownloadFailedFromInteractiveSearch":true
+            });
+            if !tv {
+                fields["checkForFinishedDownloadInterval"] = json!(1);
+            }
+            fields
+        }
+        Section::Media => {
+            let mut fields = json!({
+                "deleteEmptyFolders":false,"rescanAfterRefresh":"always",
+                "useScriptImport":false,"scriptImportPath":"","enableMediaInfo":true
+            });
+            if tv {
+                fields["createEmptySeriesFolders"] = json!(false);
+                fields["episodeTitleRequired"] = json!("always");
+                fields["skipFreeSpaceCheckWhenGrabbing"] = json!(false);
+                fields["seasonPackUpgrade"] = json!("all");
+                fields["seasonPackUpgradeThreshold"] = json!(100);
+            } else {
+                fields["createEmptyMovieFolders"] = json!(false);
+                fields["autoRenameFolders"] = json!(false);
+                fields["pathsDefaultStatic"] = json!(false);
+            }
+            fields
+        }
+        _ => return serde_json::Map::new(),
+    };
+    let Value::Object(fields) = fields else {
+        unreachable!()
+    };
+    fields
+}
+
 fn host_view(app: &Application, revision: i64, interval: i64, retention: i64) -> Value {
-    json!({"id":1,"instanceName":"hrrdarr","urlBase":app.prefix(),"authenticationMethod":"external",
-        "backupRevision":revision,"backupInterval":interval,"backupRetention":retention})
+    let mut host = Value::Object(reference_fields(Section::Host, app));
+    host["id"] = json!(1);
+    host["backupRevision"] = json!(revision);
+    host["backupInterval"] = json!(interval);
+    host["backupRetention"] = json!(retention);
+    host
 }
 
 fn file_date_to_wire(tv: bool, stored: &str) -> &'static str {
@@ -335,7 +433,7 @@ async fn settings(
     }
     let c = app.db.connect().await?;
     let tx = c.transaction().await?;
-    let item = match section {
+    let mut item = match section {
         Section::Naming => return Err(invalid()),
         Section::Host => {
             // Restrict the projection to host information already exposed by
@@ -459,6 +557,14 @@ async fn settings(
         }
     };
     tx.commit().await?;
+    if matches!(
+        section,
+        Section::Downloads | Section::Media | Section::Usability
+    ) {
+        item.as_object_mut()
+            .ok_or_else(unavailable)?
+            .extend(reference_fields(section, &app));
+    }
     Ok(Json(item))
 }
 
