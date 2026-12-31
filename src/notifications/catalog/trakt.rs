@@ -8,7 +8,7 @@ use super::{
     Message, Outgoing,
 };
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 const MAX_EPISODES: usize = 1000;
 
@@ -60,22 +60,109 @@ enum Receipt {
     },
 }
 
+/// Trakt's media_type is the source medium, not the movies/shows envelope.
+fn collected(mut item: Value, file: &Value) -> Value {
+    let info = &file["mediaInfo"];
+    let quality = file["quality"].as_str().unwrap_or_default();
+    let medium = match quality.split('-').next() {
+        Some("WEBDL" | "WEBRip") => Some("digital"),
+        Some("Bluray" | "Remux" | "BR") => Some("bluray"),
+        Some("DVD") => Some("dvd"),
+        _ => None,
+    };
+    let height = info["resolution"]
+        .as_str()
+        .and_then(|s| s.split_once('x'))
+        .map(|(_, h)| h)
+        .or_else(|| quality.split_once('-')?.1.split_once('p').map(|(h, _)| h));
+    let interlaced = info["scanType"] == "Interlaced";
+    let resolution = match height {
+        Some("2160") => Some("uhd_4k"),
+        Some("1080") => Some(if interlaced { "hd_1080i" } else { "hd_1080p" }),
+        Some("720") => Some("hd_720p"),
+        Some("576") => Some(if interlaced { "sd_576i" } else { "sd_576p" }),
+        Some("480") => Some(if interlaced { "sd_480i" } else { "sd_480p" }),
+        _ => None,
+    };
+    let hdr = match info["videoDynamicRangeType"].as_str() {
+        Some("DV" | "DV SDR") => Some("dolby_vision"),
+        Some("HDR10" | "DV HDR10") => Some("hdr10"),
+        Some("HDR10Plus" | "DV HDR10Plus") => Some("hdr10_plus"),
+        Some("HLG" | "DV HLG") => Some("hlg"),
+        _ => None,
+    };
+    let codec = info["audioCodec"]
+        .as_str()
+        .or_else(|| info["audioFormat"].as_str());
+    let audio = match codec.map(str::to_ascii_lowercase).as_deref() {
+        Some("ac3" | "ac-3") => Some("dolby_digital"),
+        Some("eac3" | "e-ac-3") => Some("dolby_digital_plus"),
+        Some("truehd") => Some("dolby_truehd"),
+        Some("eac3 atmos") => Some("dolby_digital_plus_atmos"),
+        Some("truehd atmos") => Some("dolby_atmos"),
+        Some("dts" | "dts-es") => Some("dts"),
+        Some("dts-hd ma") => Some("dts_ma"),
+        Some("dts-hd hra") => Some("dts_hr"),
+        Some("dts-x") => Some("dts_x"),
+        Some("mp3") => Some("mp3"),
+        Some("mp2") => Some("mp2"),
+        Some("vorbis") => Some("ogg"),
+        Some("wma") => Some("wma"),
+        Some("aac") => Some("aac"),
+        Some("pcm") => Some("lpcm"),
+        Some("flac") => Some("flac"),
+        Some("opus") => Some("ogg_opus"),
+        _ => None,
+    };
+    for (key, value) in [
+        ("media_type", medium),
+        ("resolution", resolution),
+        ("hdr", hdr),
+        ("audio", audio),
+        ("collected_at", file["dateAdded"].as_str()),
+    ] {
+        if let Some(value) = value {
+            item[key] = json!(value);
+        }
+    }
+    if let Some(channels) = info["audioChannels"].as_f64().filter(|n| *n > 0.0) {
+        item["audio_channels"] = json!(format!("{channels:.1}"));
+    }
+    item
+}
+
 /// Seasons of exactly the listed episodes, and how many there are. An empty or ambiguous list is
 /// refused: a show without seasons would address the whole show.
-fn seasons(episodes: &Value) -> Result<(Vec<Value>, u64), &'static str> {
+fn seasons(episodes: &Value, files: &Value) -> Result<(Vec<Value>, u64), &'static str> {
     let episodes = episodes
         .as_array()
         .filter(|v| (1..=MAX_EPISODES).contains(&v.len()))
         .ok_or("trakt_missing_episodes")?;
-    let mut groups = BTreeMap::<u64, BTreeSet<u64>>::new();
+    let by_id: BTreeMap<_, _> = files["episodeFiles"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|file| Some((file["id"].as_u64()?, file)))
+        .collect();
+    let mut groups = BTreeMap::<u64, BTreeMap<u64, Value>>::new();
     for episode in episodes {
         let season = episode["seasonNumber"]
             .as_u64()
             .ok_or("trakt_missing_identity")?;
-        if !groups
+        let number = positive(&episode["episodeNumber"])?;
+        let file = episode["episodeFileId"]
+            .as_u64()
+            .and_then(|id| by_id.get(&id).copied())
+            .unwrap_or(&files["episodeFile"]);
+        let mut entry = json!({"number":number});
+        if file.is_object() {
+            entry = collected(entry, file);
+        }
+        if groups
             .entry(season)
             .or_default()
-            .insert(positive(&episode["episodeNumber"])?)
+            .insert(number, entry)
+            .is_some()
         {
             return Err("trakt_duplicate_episode");
         }
@@ -83,10 +170,7 @@ fn seasons(episodes: &Value) -> Result<(Vec<Value>, u64), &'static str> {
     let seasons = groups
         .into_iter()
         .map(|(season, numbers)| {
-            let entries = numbers
-                .into_iter()
-                .map(|n| json!({"number":n}))
-                .collect::<Vec<_>>();
+            let entries = numbers.into_values().collect::<Vec<_>>();
             json!({"number":season,"episodes":entries})
         })
         .collect();
@@ -114,9 +198,12 @@ fn plan(m: &Message) -> Result<Option<(Outgoing, Receipt)>, &'static str> {
         ),
         (_, EventKind::FileDelete) if upgrade => return Ok(None),
         (MediaDomain::Movies, EventKind::Import) => {
-            let movie = json!({"movies":[{"ids":{"tmdb":positive(&m.json["movie"]["tmdbId"])?}}]});
+            let movie = collected(
+                json!({"ids":{"tmdb":positive(&m.json["movie"]["tmdbId"])?}}),
+                &m.json["movieFile"],
+            );
             (
-                Outgoing::post_json(COLLECT, movie),
+                Outgoing::post_json(COLLECT, json!({"movies":[movie]})),
                 Receipt::Collected {
                     kind: "movies",
                     count: Some(1),
@@ -135,7 +222,7 @@ fn plan(m: &Message) -> Result<Option<(Outgoing, Receipt)>, &'static str> {
         }
         (MediaDomain::Tv, EventKind::Import | EventKind::ImportComplete) => {
             let ids = json!({"tvdb":positive(&m.json["series"]["tvdbId"])?});
-            let (seasons, count) = seasons(&m.json["episodes"])?;
+            let (seasons, count) = seasons(&m.json["episodes"], &m.json)?;
             (
                 Outgoing::post_json(COLLECT, json!({"shows":[{"ids":ids,"seasons":seasons}]})),
                 Receipt::Collected {
@@ -156,7 +243,7 @@ fn plan(m: &Message) -> Result<Option<(Outgoing, Receipt)>, &'static str> {
                 return Ok(None);
             }
             let ids = json!({"tvdb":positive(&m.json["series"]["tvdbId"])?});
-            let (seasons, count) = seasons(&Value::Array(lost))?;
+            let (seasons, count) = seasons(&Value::Array(lost), &Value::Null)?;
             (
                 Outgoing::post_json(REMOVE, json!({"shows":[{"ids":ids,"seasons":seasons}]})),
                 Receipt::Removed {
@@ -315,6 +402,49 @@ mod tests {
         };
         (request.url, body)
     }
+    #[test]
+    fn trakt_collects_4k_hdr_movie_and_1080p_episode_with_file_facts() {
+        let mut m = test_message(MediaDomain::Movies);
+        m.kind = EventKind::Import;
+        m.json = json!({"movie":{"tmdbId":201},"movieFile":{
+            "quality":"Bluray-2160p","dateAdded":"2026-01-02T03:04:05Z",
+            "mediaInfo":{"resolution":"3840x2160","videoDynamicRangeType":"HDR10",
+                         "audioFormat":"truehd","audioChannels":7.1}
+        }});
+        assert_eq!(
+            request(&m).1,
+            json!({"movies":[{"ids":{"tmdb":201},
+                "media_type":"bluray","resolution":"uhd_4k","hdr":"hdr10",
+                "audio":"dolby_truehd","audio_channels":"7.1","collected_at":"2026-01-02T03:04:05Z"
+            }]})
+        );
+
+        let mut tv = test_message(MediaDomain::Tv);
+        tv.kind = EventKind::Import;
+        tv.json = json!({"series":{"tvdbId":7},"episodes":[{"seasonNumber":1,"episodeNumber":2}],
+            "episodeFile":{"quality":"WEBDL-1080p","mediaInfo":{"resolution":"1920x1080",
+                "audioFormat":"aac","audioChannels":2.0,"videoDynamicRangeType":"SDR"}}});
+        let episode = json!({"number":2,"media_type":"digital","resolution":"hd_1080p",
+                             "audio":"aac","audio_channels":"2.0"});
+        assert_eq!(
+            request(&tv).1["shows"][0]["seasons"][0]["episodes"][0],
+            episode
+        );
+
+        tv.kind = EventKind::ImportComplete;
+        tv.json["episodes"] = json!([
+            {"seasonNumber":1,"episodeNumber":2,"episodeFileId":4},
+            {"seasonNumber":1,"episodeNumber":1,"episodeFileId":5}
+        ]);
+        tv.json["episodeFiles"] = json!([tv.json["episodeFile"],{"id":5,"quality":"DVD"}]);
+        tv.json["episodeFiles"][0]["id"] = json!(4);
+        tv.json["episodeFile"] = Value::Null;
+        assert_eq!(
+            request(&tv).1["shows"][0]["seasons"][0]["episodes"],
+            json!([{"number":1,"media_type":"dvd"},episode])
+        );
+    }
+
     fn receipt(m: &Message, body: Value) -> bool {
         let settings = BTreeMap::new();
         let secrets = BTreeMap::new();

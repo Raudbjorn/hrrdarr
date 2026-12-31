@@ -33,7 +33,7 @@ async fn enrich_import_event(c: &Connection, operation: &str) -> Result<(), libs
            'releaseGroup',m.release_group,'sceneName',coalesce(r.title,m.original_release_title),
            'indexerFlags',m.indexer_flags,'downloadClient',p.name,'downloadClientType',p.implementation,
            'downloadId',r.observed_hash,'imdbId',s.imdb_id,'tmdbId',s.tmdb_id,'type',l.series_type),
-           m.media_info_json
+           m.media_info_json,strftime('%Y-%m-%dT%H:%M:%SZ',h.imported_at)
          FROM import_history h
          JOIN file_metadata m ON m.media_type=?2 AND (m.episode_file_id=h.episode_file_id OR m.movie_file_id=h.movie_file_id)
          LEFT JOIN quality_definitions q ON q.media_type=m.media_type AND q.quality_id=m.quality_id
@@ -51,24 +51,8 @@ async fn enrich_import_event(c: &Connection, operation: &str) -> Result<(), libs
         .map_err(|_| libsql::Error::InvalidColumnType)?;
     let mut facts: Value = serde_json::from_str(&row.get::<String>(0)?)
         .map_err(|_| libsql::Error::InvalidColumnType)?;
-    if let Some(raw) = row.get::<Option<String>>(1)?
-        && let Ok(info) = serde_json::from_str::<Value>(&raw)
-    {
-        for (key, wire) in [
-            ("video_codec", "videoCodec"),
-            ("audio_codec", "audioCodec"),
-            ("audio_channels", "audioChannels"),
-            ("resolution", "resolution"),
-            ("video_bit_depth", "videoBitDepth"),
-            ("audio_languages", "audioLanguages"),
-            ("subtitles", "subtitles"),
-            ("run_time", "runTime"),
-        ] {
-            if info[key].is_string() || info[key].is_number() {
-                facts["mediaInfo"][wire] = info[key].clone();
-            }
-        }
-    }
+    facts["dateAdded"] = json!(row.get::<Option<String>>(2)?);
+    facts["mediaInfo"] = media_info(row.get(1)?);
     payload["facts"] = facts;
     // Optional detail must never push a valid import over the 16 KiB outbox limit.
     if payload.to_string().len() > EVENT_BYTES {
@@ -115,6 +99,31 @@ async fn enrich_import_event(c: &Connection, operation: &str) -> Result<(), libs
     Ok(())
 }
 
+pub(super) fn media_info(raw: Option<String>) -> Value {
+    let Some(info) = raw.and_then(|raw| serde_json::from_str::<Value>(&raw).ok()) else {
+        return Value::Null;
+    };
+    let mut result = Value::Null;
+    for (key, wire) in [
+        ("video_codec", "videoCodec"),
+        ("audio_codec", "audioCodec"),
+        ("audio_format", "audioFormat"),
+        ("audio_channels", "audioChannels"),
+        ("resolution", "resolution"),
+        ("scan_type", "scanType"),
+        ("video_dynamic_range_type", "videoDynamicRangeType"),
+        ("video_bit_depth", "videoBitDepth"),
+        ("audio_languages", "audioLanguages"),
+        ("subtitles", "subtitles"),
+        ("run_time", "runTime"),
+    ] {
+        if info[key].is_string() || info[key].is_number() {
+            result[wire] = info[key].clone();
+        }
+    }
+    result
+}
+
 pub(super) fn enrich(
     body: &mut Value,
     env: &mut Vec<(String, String)>,
@@ -149,6 +158,9 @@ pub(super) fn enrich(
                     .unwrap_or_else(|| value.to_string()),
             ));
         }
+    }
+    if facts["dateAdded"].is_string() {
+        body[file]["dateAdded"] = facts["dateAdded"].clone();
     }
     if let Some(info) = facts["mediaInfo"].as_object() {
         body[file]["mediaInfo"] = facts["mediaInfo"].clone();
