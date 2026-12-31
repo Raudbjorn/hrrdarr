@@ -546,7 +546,11 @@
         {#each impl.fields as f (f.name)}
           {#if f.secret}
             <label>{f.label}{f.required?' *':''}
-              <input type="password" autocomplete="new-password" placeholder={editing?.secrets_configured.includes(f.name)?'Configured (leave blank to keep)':''} bind:value={draft.secrets[f.name]}/>
+              {#if f.name==='headers'}
+                <textarea rows="3" autocomplete="off" spellcheck="false" placeholder={editing?.secrets_configured.includes(f.name)?'Configured (leave blank to keep)':'X-Api-Key: value'} bind:value={draft.secrets[f.name]}></textarea>
+              {:else}
+                <input type="password" autocomplete="new-password" placeholder={editing?.secrets_configured.includes(f.name)?'Configured (leave blank to keep)':''} bind:value={draft.secrets[f.name]}/>
+              {/if}
             </label>
             {#if editing?.secrets_configured.includes(f.name)&&!f.required}<label class="inline"><input type="checkbox" checked={draft.cleared.includes(f.name)} onchange={()=>draft!.cleared=draft!.cleared.includes(f.name)?draft!.cleared.filter(c=>c!==f.name):[...draft!.cleared,f.name]}/> Clear {f.label}</label>{/if}
           {:else if f.kind==='boolean'}

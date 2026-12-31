@@ -39,6 +39,17 @@ test('blank drafts start in a supported domain with defaults',()=>{
   const m=blankDraft(pushsafer);assert.equal(m.tv.on,false);assert.equal(m.movies.on,true);
 });
 
+test('custom headers preserve lines without allowing controls in other secrets',()=>{
+  const impl={...gotify,implementation:'ntfy',fields:[field({name:'headers',secret:true}),field({name:'access_token',secret:true})]};
+  const d=blankDraft(impl);
+  d.secrets.headers='X-Tenant: test\nX-Key: secret';
+  assert.deepEqual(buildInput(d,impl).data.secrets,{headers:d.secrets.headers});
+  d.secrets.access_token='token\nextra';
+  assert.equal(buildInput(d,impl).ok,false);
+  d.secrets={headers:'X-Key: secret\rInjected: no'};
+  assert.equal(buildInput(d,impl).ok,false);
+});
+
 test('buildInput validates like the server and keeps secrets write-only',()=>{
   const d=blankDraft(gotify);
   assert.equal(buildInput(d,gotify).ok,false,'required url and secret');
