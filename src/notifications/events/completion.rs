@@ -70,8 +70,15 @@ pub async fn record_tv_import_complete(
             "SELECT e.series_id,e.season,e.id,h.episode_file_id,h.operation_id,h.source
              FROM import_history h
              JOIN json_each(?1) op ON op.value=h.operation_id
-             JOIN episodes e ON e.id=h.episode_id OR EXISTS(SELECT 1 FROM import_history_episodes he WHERE he.operation_id=h.operation_id AND he.episode_id=e.id)
+             JOIN episodes e ON e.id IN (SELECT h.episode_id UNION SELECT episode_id FROM import_history_episodes WHERE operation_id=h.operation_id)
              WHERE h.media_type='episode'
+               AND NOT EXISTS(SELECT 1 FROM scan_import_facts WHERE operation_id=h.operation_id)
+               AND NOT EXISTS(SELECT 1 FROM downloaded_scan_children WHERE operation_id=h.operation_id)
+               AND NOT EXISTS(
+                   SELECT 1 FROM notification_events n, json_each(n.payload_json,'$.operation_ids') prior
+                   WHERE n.kind='import' AND n.scope='tv' AND n.subject_id=e.series_id
+                     AND json_extract(n.payload_json,'$.subtype')='import_complete_v1'
+                     AND json_extract(n.payload_json,'$.season')=e.season AND prior.value=h.operation_id)
              ORDER BY e.series_id,e.season,h.operation_id,e.number,e.id",
             [encoded_ops],
         )
@@ -166,9 +173,12 @@ pub(super) async fn render(c: &Connection, event: &EventRow) -> Result<Message, 
         c.query(
             "SELECT e.id,e.season,e.number,e.title,e.air_date,h.episode_file_id,h.destination,h.source,h.size,?4,
                     (SELECT q.name FROM file_metadata fm JOIN quality_definitions q ON q.media_type=fm.media_type AND q.quality_id=fm.quality_id WHERE fm.episode_file_id=h.episode_file_id),
-                    NULL, NULL, NULL
+                    client.name, client.implementation, r.observed_hash
              FROM import_history h
              JOIN json_each(?1) op ON op.value=h.operation_id
+             LEFT JOIN rss_candidate_imports a ON a.operation_id=h.operation_id
+             LEFT JOIN rss_candidates r ON r.id=a.candidate_id AND r.media_type='tv'
+             LEFT JOIN providers client ON client.id=r.client_id
              JOIN episodes e ON e.series_id=?2 AND e.season=?3
                AND (h.episode_id=e.id OR EXISTS(SELECT 1 FROM import_history_episodes he WHERE he.operation_id=h.operation_id AND he.episode_id=e.id))
              WHERE h.media_type='episode'
