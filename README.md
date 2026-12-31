@@ -7,6 +7,11 @@ movies modelled as separate domains rather than movies-as-episodes.
 
 Stack: Rust (Axum, tokio), libSQL (embedded or Turso), Svelte 5 + Vite frontend.
 
+> **Status: work in progress, not usable as a Sonarr/Radarr replacement.**
+> The [December ledger](docs/parity-ledger.md#december-scope-override) tracks native TV and movie
+> workflows and the separate Sonarr and Radarr V3 client contracts. See
+> [tracker #101](https://github.com/Raudbjorn/hrrdarr/issues/101) for open work and release checks.
+
 The [December parity ledger](docs/parity-ledger.md#december-scope-override) tracks all native TV
 and movie workflows and the separate `/sonarr/api/v3` and `/radarr/api/v3` client contracts.
 See [What is and is not claimed](#what-is-and-is-not-claimed) for verification boundaries.
