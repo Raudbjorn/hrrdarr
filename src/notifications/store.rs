@@ -377,12 +377,25 @@ impl Store {
     pub async fn create(&self, input: &NotificationInput) -> Result<Notification> {
         let v = validate(input, &BTreeSet::new())?;
         let id = Uuid::new_v4().to_string();
-        let sealed = self.seal(&id, &v, &BTreeMap::new())?;
         let c = self.db.connect().await?;
         let tx = c
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .await?;
-        let count: i64 = scalar(&tx, "SELECT count(*) FROM notifications", ()).await?;
+        Self::insert(&tx, self.key.as_deref(), &id, &v).await?;
+        tx.commit().await?;
+        read_inner(&c, self.key.as_deref(), &id)
+            .await?
+            .ok_or_else(ApiError::not_found)
+    }
+
+    pub(crate) async fn insert(
+        tx: &Connection,
+        key: Option<&CredentialKey>,
+        id: &str,
+        v: &Validated,
+    ) -> Result<()> {
+        let sealed = Self::seal(key, id, v, &BTreeMap::new())?;
+        let count: i64 = scalar(tx, "SELECT count(*) FROM notifications", ()).await?;
         if count >= MAX_NOTIFICATIONS as i64 {
             return Err(ApiError::new(
                 StatusCode::CONFLICT,
@@ -391,7 +404,7 @@ impl Store {
             ));
         }
         let taken: i64 = scalar(
-            &tx,
+            tx,
             "SELECT count(*) FROM notifications WHERE lower(name)=lower(?)",
             [v.name.clone()],
         )
@@ -403,7 +416,7 @@ impl Store {
         tx.execute(
             "INSERT INTO notifications(id,name,implementation,enabled,revision,settings_json,secret_names,credentials,created_at,updated_at) VALUES(?,?,?,?,1,?,?,?,?,?)",
             params![
-                id.clone(),
+                id,
                 v.name.clone(),
                 v.implementation,
                 i64::from(v.enabled),
@@ -415,15 +428,12 @@ impl Store {
             ],
         )
         .await?;
-        crate::health::notification_changed(&tx, &id, v.tv.is_some(), v.movies.is_some()).await?;
-        write_scopes(&tx, &id, &v).await?;
+        crate::health::notification_changed(tx, id, v.tv.is_some(), v.movies.is_some()).await?;
+        write_scopes(tx, id, v).await?;
         if v.implementation == "slack" && v.movies.is_some() {
-            crate::health::movie_slack_changed(&tx).await?;
+            crate::health::movie_slack_changed(tx).await?;
         }
-        tx.commit().await?;
-        read_inner(&c, self.key.as_deref(), &id)
-            .await?
-            .ok_or_else(ApiError::not_found)
+        Ok(())
     }
 
     pub async fn update(&self, id: &str, input: &NotificationInput) -> Result<Notification> {
@@ -487,7 +497,7 @@ impl Store {
         let (names, new_blob): (Vec<String>, Option<Vec<u8>>) = if v.secret_changes.is_empty() {
             (stored.into_iter().collect(), blob)
         } else {
-            let sealed = self.seal(&id, &v, &existing.unwrap_or_default())?;
+            let sealed = Self::seal(self.key.as_deref(), &id, &v, &existing.unwrap_or_default())?;
             (sealed.names, sealed.blob)
         };
         let taken: i64 = scalar(
@@ -617,7 +627,12 @@ impl Store {
         }))
     }
 
-    fn seal(&self, id: &str, v: &Validated, existing: &BTreeMap<String, String>) -> Result<Sealed> {
+    fn seal(
+        key: Option<&CredentialKey>,
+        id: &str,
+        v: &Validated,
+        existing: &BTreeMap<String, String>,
+    ) -> Result<Sealed> {
         let mut merged = existing.clone();
         for (name, change) in &v.secret_changes {
             match change {
@@ -637,7 +652,7 @@ impl Store {
         if merged.is_empty() {
             return Ok(Sealed { names, blob: None });
         }
-        let key = self.key.as_ref().ok_or_else(ApiError::key_unavailable)?;
+        let key = key.ok_or_else(ApiError::key_unavailable)?;
         let plain = serde_json::to_vec(&merged)
             .map_err(|_| ApiError::invalid("Secrets cannot be encoded"))?;
         let blob = key
