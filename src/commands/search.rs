@@ -3049,6 +3049,7 @@ async fn publish_fetched(
                 let preference = crate::search::revision::release_preference(
                     &tx,
                     src.media_type,
+                    src.indexer_id,
                     &release,
                     &decision,
                 )

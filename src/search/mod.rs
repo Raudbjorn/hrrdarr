@@ -470,7 +470,8 @@ async fn search(
             deny_held(&c, &mut decision).await?;
             if decision.disposition == Disposition::Accept {
                 let preference =
-                    revision::release_preference(&c, media, &release, &decision).await?;
+                    revision::release_preference(&c, media, input.provider_id, &release, &decision)
+                        .await?;
                 decision.preference = Some((preference, String::new()));
             }
             items.push(EvaluatedRelease {
