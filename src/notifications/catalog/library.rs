@@ -123,13 +123,14 @@ fn join_mapped(to: &str, rest: &str) -> String {
     format!("{to_base}/{tail}")
 }
 
-fn remap_path(c: &Config<'_>, path: &str) -> String {
-    let (Some(from), Some(to)) = (c.opt("map_from"), c.opt("map_to")) else {
-        return path.to_owned();
-    };
-    match strip_map_prefix(path, from) {
-        Some(rest) => join_mapped(to, rest),
-        None => path.to_owned(),
+fn remap_path(c: &Config<'_>, path: &str) -> Result<String, SendError> {
+    match (c.opt("map_from"), c.opt("map_to")) {
+        (None, None) => Ok(path.to_owned()),
+        (Some(from), Some(to)) => strip_map_prefix(path, from)
+            .filter(|rest| !rest.split(['/', '\\']).any(|s| matches!(s, "." | "..")))
+            .map(|rest| join_mapped(to, rest))
+            .ok_or(SendError::UnmappedPath),
+        _ => Err(SendError::InvalidRequest),
     }
 }
 
@@ -256,8 +257,11 @@ fn media_browser(c: &Config, m: &Message) -> Result<Vec<Outgoing>, &'static str>
             let updates: Vec<Value> = m
                 .paths
                 .iter()
-                .map(|p| json!({"Path":remap_path(c, p),"UpdateType":update}))
-                .collect();
+                .map(|p| {
+                    let path = remap_path(c, p).map_err(SendError::code)?;
+                    Ok(json!({"Path":path,"UpdateType":update}))
+                })
+                .collect::<Result<_, &'static str>>()?;
             out.push(authed(Outgoing::post_json(
                 join_path(c.text("url"), "Library/Media/Updated"),
                 json!({"Updates":updates}),
@@ -340,6 +344,11 @@ pub async fn plex_requests(
     let Some(token) = c.opt("auth_token").map(str::to_owned) else {
         return Err(SendError::InvalidRequest);
     };
+    let paths = m
+        .paths
+        .iter()
+        .map(|path| remap_path(c, path))
+        .collect::<Result<Vec<_>, _>>()?;
     let listing = transport
         .send_limited(
             &Outgoing::get(join_path(&base, "library/sections"))
@@ -377,8 +386,7 @@ pub async fn plex_requests(
             requests.insert(refresh);
             continue;
         }
-        for raw_path in &m.paths {
-            let path = remap_path(c, raw_path);
+        for path in &paths {
             let dir = if matches!(
                 m.kind,
                 EventKind::Import
@@ -386,13 +394,13 @@ pub async fn plex_requests(
                     | EventKind::FileDelete
                     | EventKind::Rename
             ) {
-                parent(&path)
+                parent(path)
             } else {
                 path.as_str()
             };
             let inside = locations
                 .iter()
-                .any(|root| plex_location_contains(root, dir, &path));
+                .any(|root| plex_location_contains(root, dir, path));
             if inside {
                 let mut url = url::Url::parse(&refresh).map_err(|_| SendError::InvalidRequest)?;
                 url.query_pairs_mut().append_pair("path", dir);
@@ -446,7 +454,7 @@ pub fn implementations() -> Vec<Implementation> {
                     Field::boolean("update_library", "Update library", true),
                     Field::boolean("notify", "Send admin notification", false),
                     Field::text("map_from", "Map paths from").help(
-                        "Optional local library prefix to rewrite before notifying Emby/Jellyfin.",
+                        "Optional local library prefix. Emby/Jellyfin updates outside it are refused.",
                     ),
                     Field::text("map_to", "Map paths to")
                         .help("Optional remote prefix as seen by Emby/Jellyfin."),
@@ -468,7 +476,7 @@ pub fn implementations() -> Vec<Implementation> {
                     ),
                     Field::boolean("update_library", "Update library", true),
                     Field::text("map_from", "Map paths from")
-                        .help("Optional local library prefix to rewrite before matching Plex sections."),
+                        .help("Optional local library prefix. Plex updates outside it are refused."),
                     Field::text("map_to", "Map paths to")
                         .help("Optional remote prefix as seen by Plex."),
                 ]
@@ -535,13 +543,6 @@ mod tests {
                 "d:\\media\\Movies\\Film.mkv",
                 "/srv/media/Movies/Film.mkv",
             ),
-            // Non-matching sibling prefix stays untouched.
-            (
-                "/media",
-                "/mnt/nas",
-                "/media_other/Film.mkv",
-                "/media_other/Film.mkv",
-            ),
         ] {
             let settings = map_config(from, to);
             assert!(validate_path_map(&settings).is_ok(), "{from} -> {to}");
@@ -550,10 +551,37 @@ mod tests {
                 secrets: &secrets,
             };
             assert_eq!(
-                remap_path(&cfg, input),
+                remap_path(&cfg, input).unwrap(),
                 expected,
                 "{from} -> {to} on {input}"
             );
+        }
+    }
+
+    #[test]
+    fn media_browser_requires_all_paths_to_match_only_when_configured() {
+        let secrets = BTreeMap::new();
+        let mut msg = crate::notifications::events::test_message(MediaDomain::Tv);
+        msg.kind = EventKind::Import;
+        msg.paths = vec!["/media/Show/episode.mkv".into()];
+        for (mut settings, expected) in [
+            (BTreeMap::new(), "/media/Show/episode.mkv"),
+            (map_config("/media", "/remote"), "/remote/Show/episode.mkv"),
+        ] {
+            settings.insert("update_library".into(), SettingValue::Bool(true));
+            let cfg = Config {
+                settings: &settings,
+                secrets: &secrets,
+            };
+            let requests = media_browser(&cfg, &msg).unwrap();
+            let Body::Json(body) = &requests[0].body else {
+                panic!("expected a JSON update");
+            };
+            assert_eq!(body["Updates"][0]["Path"], expected);
+            if cfg.opt("map_from").is_some() {
+                msg.paths.push("/media_other/episode.mkv".into());
+                assert_eq!(media_browser(&cfg, &msg).err(), Some("unmapped_path"));
+            }
         }
     }
 
@@ -645,6 +673,15 @@ mod tests {
                 .ends_with("/library/sections/7/refresh?path=D%3A%5CMedia%5CMovies%5CHarbor"),
             "{}",
             requests[0].url
+        );
+        msg.paths.push("C:\\Other\\Movies\\Film\\Film.mkv".into());
+        assert_eq!(
+            plex_requests(&transport, &cfg, &msg)
+                .await
+                .err()
+                .unwrap()
+                .code(),
+            "unmapped_path"
         );
         server.abort();
     }

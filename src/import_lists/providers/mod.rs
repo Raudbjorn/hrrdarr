@@ -104,6 +104,8 @@ impl From<SendError> for FetchError {
             SendError::Server => Self::Server,
             SendError::Redirect => Self::Redirect,
             SendError::TooLarge => Self::ResourceLimit,
+            // A list provider never maps a path; the notification transports do.
+            SendError::UnmappedPath => Self::InvalidSettings,
         }
     }
 }
