@@ -1390,8 +1390,9 @@ async fn sabnzbd_failed_twice_across_restarts_blocklists_both_and_enforces_negat
             Value::Null,
         )
         .await;
+        // Queue controls live on the row, but the client state belongs to its download.
         assert_eq!(
-            queue_page["items"][0]["status"],
+            queue_page["items"][0]["download"]["status"],
             if non_terminal == "Paused" {
                 "paused"
             } else {
@@ -1402,7 +1403,7 @@ async fn sabnzbd_failed_twice_across_restarts_blocklists_both_and_enforces_negat
     }
     *state.hold_queue_status.lock().unwrap() = None;
 
-    // DiskFull warning check: SABnzbd history status=Failed with "Insufficient disk space"
+    // DiskFull warning check: SABnzbd history status=Failed with "Unpacking failed, write error or disk is full?"
     // maps to DownloadStatus::Warning/DiskFull (non-terminal) and must NOT trigger failure/retry.
     let mut saved_tv_slot = {
         let mut q = state.queue.lock().unwrap();
@@ -1413,7 +1414,7 @@ async fn sabnzbd_failed_twice_across_restarts_blocklists_both_and_enforces_negat
     let tv_nzo = saved_tv_slot["nzo_id"].as_str().unwrap().to_owned();
     let tv_name = saved_tv_slot["filename"].as_str().unwrap().to_owned();
     state.history.lock().unwrap().push(json!({
-        "fail_message": "Insufficient disk space",
+        "fail_message": "Unpacking failed, write error or disk is full?",
         "loaded": false,
         "size": "1 MB",
         "category": "tv",
@@ -1459,7 +1460,7 @@ async fn sabnzbd_failed_twice_across_restarts_blocklists_both_and_enforces_negat
     )
     .await;
     assert_eq!(
-        disk_full_queue["items"][0]["status"], "warning",
+        disk_full_queue["items"][0]["download"]["status"], "warning",
         "{disk_full_queue}"
     );
     state.history.lock().unwrap().clear();
@@ -1547,9 +1548,10 @@ async fn sabnzbd_failed_twice_across_restarts_blocklists_both_and_enforces_negat
     drop(inst);
     state.stage.store(2, Ordering::SeqCst);
     let inst = open_instance(&db_path, &origin, &key).await;
+    // Exhaustion is a terminal no_eligible_release, not a fourth successful grab.
     step_until(
         &inst,
-        "SELECT count(*) FROM search_commands WHERE status='succeeded'",
+        "SELECT count(*) FROM search_commands WHERE status='succeeded' OR (media_type='movies' AND status='failed' AND error_code='no_eligible_release')",
         4,
     )
     .await;
@@ -1559,6 +1561,7 @@ async fn sabnzbd_failed_twice_across_restarts_blocklists_both_and_enforces_negat
         5,
     )
     .await;
+    assert_eq!(count(&inst.db, "SELECT count(*) FROM search_commands WHERE media_type='movies' AND status='failed' AND error_code='no_eligible_release'").await, 1);
     // Let TV ALT2 complete and import; movies refresh sees only its two already-recorded failures.
     for media in ["tv", "movies"] {
         refresh_domain(&inst, &sab, media).await;
@@ -1624,11 +1627,11 @@ async fn sabnzbd_failed_twice_across_restarts_blocklists_both_and_enforces_negat
         );
     }
     // Imported TV file exists on disk; movies library remains empty.
+    // The default TV layout puts episodes under the season directory.
     assert!(
-        std::fs::read_dir(&tv_root)
-            .unwrap()
-            .filter_map(Result::ok)
-            .any(|e| e.file_name().to_string_lossy().contains("ALT2"))
+        tv_root
+            .join("Season 1/Harbor.S01E01.1080p.WEB-DL.ALT2.mkv")
+            .is_file()
     );
     assert_eq!(std::fs::read_dir(&mv_root).unwrap().count(), 0);
 
