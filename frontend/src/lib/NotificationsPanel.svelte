@@ -555,6 +555,17 @@
             {#if editing?.secrets_configured.includes(f.name)&&!f.required}<label class="inline"><input type="checkbox" checked={draft.cleared.includes(f.name)} onchange={()=>draft!.cleared=draft!.cleared.includes(f.name)?draft!.cleared.filter(c=>c!==f.name):[...draft!.cleared,f.name]}/> Clear {f.label}</label>{/if}
           {:else if f.kind==='boolean'}
             <label class="inline"><input type="checkbox" checked={draft.settings[f.name]===true} onchange={e=>draft!.settings[f.name]=e.currentTarget.checked}/> {f.label}</label>
+          {:else if f.kind==='text' && f.options.length}
+            {@const selected = String(draft.settings[f.name] ?? '').split(',').map(s => s.trim()).filter(Boolean)}
+            <fieldset class="embed-fields">
+              <legend>{f.label}</legend>
+              {#each f.options as option (option)}
+                <label class="inline"><input type="checkbox" checked={selected.includes(option)}
+                  onchange={e => draft!.settings[f.name] = (e.currentTarget.checked ? [...selected, option] : selected.filter(v => v !== option)).join(',')}/>
+                  {option.replaceAll('_', ' ')}
+                </label>
+              {/each}
+            </fieldset>
           {:else if f.kind==='select'}
             <label>{f.label}<select bind:value={draft.settings[f.name]}>{#each f.options as o (o)}<option value={o}>{o}</option>{/each}</select></label>
           {:else if f.kind==='number'}
@@ -609,5 +620,6 @@
   {/if}
 </section>
 <style>
+  .embed-fields{grid-template-columns:repeat(auto-fit,minmax(min(100%,10rem),1fr))}
   section{margin-top:1.5rem}fieldset{display:grid;gap:.6rem;margin-top:1rem;border:1px solid #cbd5de;padding:1rem;min-width:0}label{display:grid;gap:.2rem}label.inline{display:flex;gap:.4rem;align-items:center}input[type=text],input[type=password],input[type=number],select{max-width:40rem;box-sizing:border-box}[role=alert]{border-left:3px solid #a12637;padding-left:.75rem;color:var(--danger, #a12637)}button{min-height:2.5rem}.notification-list li{margin:.4rem 0}.notification-list span{color:var(--muted, #5b6e7c);margin:0 .4rem}.actions{display:flex;gap:.6rem}.sub{border-left:3px solid #cbd5de;padding-left:.75rem;margin:.5rem 0}.code-row{display:flex;gap:.6rem;align-items:center}.user-code{font-size:1.4rem;letter-spacing:.1em}
 </style>

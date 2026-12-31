@@ -857,6 +857,18 @@ impl Dispatcher {
         let mut message = events::build(c, &event, domain)
             .await
             .map_err(|_| storage())?;
+        let implementation = rt.notification.implementation.as_str();
+        if implementation == "discord"
+            || (matches!(implementation, "telegram" | "gotify" | "pushcut")
+                && matches!(
+                    rt.notification.settings.get("include_tvmaze"),
+                    Some(super::model::SettingValue::Bool(true))
+                ))
+        {
+            events::enrich_push(c, &event, &mut message, implementation == "discord")
+                .await
+                .map_err(|_| storage())?;
+        }
         if rt.notification.implementation == "synology_indexer"
             && domain == MediaDomain::Tv
             && event.kind == EventKind::Add

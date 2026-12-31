@@ -19,6 +19,7 @@ use std::{
 };
 
 mod parity_breadth;
+mod rich_messages;
 mod plex_oauth;
 
 /// Fields of a read notification that only the server sets, so a client strips them before it
@@ -1095,7 +1096,7 @@ async fn provider_protocols_against_fake_server() {
             json!({}),
             Box::new(|c| {
                 assert_eq!(c.target, "/notify/cfg%20key");
-                assert_eq!(c.json()["type"], "success");
+                assert_eq!(c.json()["type"], "info");
             }),
         ),
         (
@@ -1975,8 +1976,8 @@ async fn notification_text_uses_event_quality_dates_and_removal_outcome() {
         .collect();
     for expected in [
         "Show - 2025-01-02 - Pilot [WEBDL-1080p Proper]",
-        "Film (2020) [WEBDL-1080p Proper] https://www.imdb.com/title/tt1234567/",
-        "Film (2020) [WEBDL-1080p] https://www.imdb.com/title/tt1234567/",
+        "Film (2020) \\[WEBDL-1080p Proper]\n\n[TMDb](https://www.themoviedb.org/movie/201)",
+        "Film (2020) \\[WEBDL-1080p]\n\n[TMDb](https://www.themoviedb.org/movie/201)",
         "Gone - Series removed and all files were deleted",
         "Kept - Movie removed, files were not deleted",
     ] {

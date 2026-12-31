@@ -95,6 +95,15 @@ fn validate_setting(field: &Field, value: &SettingValue) -> Result<()> {
                 return Err(bad("must not have leading or trailing whitespace"));
             }
             match field.kind {
+                Text if !field.options.is_empty() => {
+                    let mut seen = BTreeSet::new();
+                    for item in text.split(',').map(str::trim) {
+                        if !field.options.contains(&item) || !seen.insert(item) {
+                            return Err(bad("must contain distinct permitted options"));
+                        }
+                    }
+                    Ok(())
+                }
                 Select if !field.options.contains(&text.as_str()) => {
                     Err(bad("is not one of the permitted options"))
                 }
