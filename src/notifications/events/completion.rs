@@ -140,7 +140,9 @@ pub(super) async fn render(c: &Connection, event: &EventRow) -> Result<Message, 
         c.query(
             "SELECT e.id,e.season,e.number,e.title,e.air_date,h.episode_file_id,h.destination,h.source,h.size,p.source_path,
                     (SELECT q.name FROM file_metadata fm JOIN quality_definitions q ON q.media_type=fm.media_type AND q.quality_id=fm.quality_id WHERE fm.episode_file_id=h.episode_file_id),
-                    client.name, client.implementation, r.observed_hash
+                    client.name, client.implementation, r.observed_hash,
+                    (SELECT media_info_json FROM file_metadata WHERE episode_file_id=h.episode_file_id),
+                    strftime('%Y-%m-%dT%H:%M:%SZ',h.imported_at)
              FROM downloaded_scan_child_episodes m
              JOIN downloaded_scan_children x ON x.id=m.child_id AND x.command_id=m.command_id AND x.series_id=m.series_id
              JOIN downloaded_scan_commands p ON p.id=x.command_id
@@ -166,7 +168,9 @@ pub(super) async fn render(c: &Connection, event: &EventRow) -> Result<Message, 
         c.query(
             "SELECT e.id,e.season,e.number,e.title,e.air_date,h.episode_file_id,h.destination,h.source,h.size,?4,
                     (SELECT q.name FROM file_metadata fm JOIN quality_definitions q ON q.media_type=fm.media_type AND q.quality_id=fm.quality_id WHERE fm.episode_file_id=h.episode_file_id),
-                    NULL, NULL, NULL
+                    NULL, NULL, NULL,
+                    (SELECT media_info_json FROM file_metadata WHERE episode_file_id=h.episode_file_id),
+                    strftime('%Y-%m-%dT%H:%M:%SZ',h.imported_at)
              FROM import_history h
              JOIN json_each(?1) op ON op.value=h.operation_id
              JOIN episodes e ON e.series_id=?2 AND e.season=?3
@@ -180,6 +184,7 @@ pub(super) async fn render(c: &Connection, event: &EventRow) -> Result<Message, 
         return Err(BuildError::Storage);
     };
     let mut eps = Vec::new();
+    let mut episode_files = Vec::new();
     let mut seen_eps = std::collections::BTreeSet::new();
     let mut ids = std::collections::BTreeSet::new();
     let mut files = Vec::new();
@@ -192,6 +197,7 @@ pub(super) async fn render(c: &Connection, event: &EventRow) -> Result<Message, 
     while let Some(r) = rows.next().await? {
         let ep_id: i64 = r.get(0)?;
         if !dedupe_episodes || seen_eps.insert(ep_id) {
+            episode_files.push(r.get::<i64>(5)?);
             eps.push(Episode {
                 id: ep_id,
                 season: r.get(1)?,
@@ -209,7 +215,8 @@ pub(super) async fn render(c: &Connection, event: &EventRow) -> Result<Message, 
         if ids.insert(file) {
             let path: String = r.get(6)?;
             let quality: Option<String> = r.get(10)?;
-            files.push(json!({"id":file,"path":&path,"relativePath":relative(&path,&v.path),"sourcePath":r.get::<String>(7)?,"size":r.get::<i64>(8)?,"quality":quality.clone().or_else(|| quality_from_path(&path, true))}));
+            files.push(json!({"id":file,"path":&path,"relativePath":relative(&path,&v.path),"sourcePath":r.get::<String>(7)?,"size":r.get::<i64>(8)?,"quality":quality.or_else(|| quality_from_path(&path, true)),
+                "mediaInfo":super::import::media_info(r.get(14)?),"dateAdded":r.get::<Option<String>>(15)?}));
             paths.push(path);
             source = r.get(9)?;
             if client_name.is_none() {
@@ -282,6 +289,9 @@ pub(super) async fn render(c: &Connection, event: &EventRow) -> Result<Message, 
             let mut json = json!({"eventType":"Download","instanceName":INSTANCE_NAME,"applicationUrl":"","mediaType":"tv",
                 "series":series_json(&v,true),"episodes":episodes_json(&eps),"episodeFiles":files,"sourcePath":source,
                 "downloadClient":client_name,"downloadClientType":client_type,"downloadId":download_id});
+            for (index, file) in episode_files.into_iter().enumerate() {
+                json["episodes"][index]["episodeFileId"] = json!(file);
+            }
             let url = application_url(c).await;
             stamp_url(&mut json, &mut env, &url);
             json
@@ -313,6 +323,8 @@ mod tests {
              INSERT INTO series(id,tvdb_id,title,year,path) VALUES(1,902,'Bay Watch',2024,'/tv/Bay Watch');
              INSERT INTO seasons(series_id,number) VALUES(1,1);
              INSERT INTO episode_files(id,series_id,path) VALUES(10,1,'/tv/Bay Watch/S01E01E02.mkv');
+             INSERT INTO file_metadata(media_type,episode_file_id,media_info_json)
+               VALUES('tv',10,'{\"resolution\":\"3840x2160\",\"video_dynamic_range_type\":\"HDR10\",\"audio_format\":\"eac3\",\"audio_channels\":5.1}');
              INSERT INTO episodes(id,series_id,season,number,title,episode_file_id) VALUES
                (1,1,1,1,'First',10),(2,1,1,2,'Second',10);
              INSERT INTO operations VALUES
@@ -367,6 +379,13 @@ mod tests {
         .expect("overlapping ops on one file must render cleanly");
         assert_eq!(msg.json["episodes"].as_array().unwrap().len(), 2);
         assert_eq!(msg.json["episodeFiles"].as_array().unwrap().len(), 1);
+        for episode in msg.json["episodes"].as_array().unwrap() {
+            assert_eq!(episode["episodeFileId"], 10);
+        }
+        assert_eq!(
+            msg.json["episodeFiles"][0]["mediaInfo"],
+            json!({"resolution":"3840x2160","videoDynamicRangeType":"HDR10","audioFormat":"eac3","audioChannels":5.1})
+        );
         assert_eq!(msg.text, "Bay Watch - 2 episode(s) imported in 1 file(s)");
         let _ = std::fs::remove_dir_all(&dir);
     }
