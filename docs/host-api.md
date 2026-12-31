@@ -193,10 +193,26 @@ and restart before reconnecting the proxy.
 | `allowed_hosts` | `HRRDARR_ALLOWED_HOSTS` | The host list above, shared by all applications. |
 | `trusted_networks` | `HRRDARR_TRUSTED_NETWORKS` | The trusted proxy sources above. |
 | `url_base` | `HRRDARR_URL_BASE` | Empty for the root. Otherwise up to 128 bytes, with slash-prefixed segments of ASCII letters, digits, hyphens and underscores. |
-| `proxy` | `HRRDARR_PROXY` | Empty to disable. The health probe accepts an HTTP or HTTPS proxy origin without credentials, path, query or fragment and requires `HRRDARR_HEALTH_URL`. Provider transports keep their own settings. |
+| `proxy` | `HRRDARR_PROXY` | Empty to disable. Set an `http`, `https`, `socks4`, `socks4a`, `socks5` or `socks5h` origin without embedded credentials, path, query or fragment. Requires `HRRDARR_HEALTH_URL`. SOCKS defaults to port 1080. |
 | `tls` | `HRRDARR_TLS` | `off` by default. `proxy` requires both a host list and trusted proxy sources. Only an effective HTTPS request from the trusted forwarding chain is accepted. The listener itself speaks HTTP. |
 | `log_level` | `HRRDARR_LOG_LEVEL` | Request logging defaults to `off`. Choose `error` for 5xx, `warn` for 4xx and 5xx, or `info` for every dispatched response. Logs contain only the event name and status code. |
 | `update_channel` | `HRRDARR_UPDATE_CHANNEL` | `stable` by default, or `preview`. The operator configures the [signed source and public key](system-diagnostics.md#signed-local-release-checks) separately. |
+
+After restart, indexers, download clients, metadata, lists, artwork, notifications
+and OIDC use this proxy. Failed connections do not retry directly. Trust the proxy
+with plaintext HTTP traffic and destination names. HTTP proxies, SOCKS4a and
+SOCKS5h resolve destinations remotely: enforce destination restrictions there,
+including blocking private addresses for untrusted signed download URLs. Use
+SOCKS5 for local target resolution. Keep certificate validation enabled.
+
+For HTTP Basic or SOCKS5 login, set `HRRDARR_PROXY_USERNAME` and
+`HRRDARR_PROXY_PASSWORD` together (1–255 bytes each, no control characters
+or colon in the username) **and pin the origin with `HRRDARR_PROXY`**. This
+prevents a stored address change from redirecting login credentials. Use an
+HTTPS proxy or a protected network. Login fields are never returned by the API.
+`HRRDARR_PROXY_BYPASS` accepts comma-separated domain suffixes (including
+subdomains), IP literals and CIDR networks, for example `localhost,127.0.0.0/8,::1`.
+IP rules match literal targets, not DNS results. The health ping ignores bypass rules.
 
 `GET /api/v1/config/host/preferences` returns `revision`, `stored`, `active`,
 `effective`, `sources` and `restart_required`. PUT to the same path accepts

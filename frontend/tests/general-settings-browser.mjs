@@ -123,11 +123,11 @@ try {
     await a.group('Request log level').locator('dd').filter({ hasText: /^warn$/ }).waitFor();
     assert.equal(await a.choice('Request log level').inputValue(), 'warn');
 
-    phase = 'reject a health proxy without a configured probe';
-    await a.text('Health proxy').fill('http://127.0.0.1:8118');
+    phase = 'reject an outbound proxy without a configured probe';
+    await a.text('Outbound proxy').fill('http://127.0.0.1:8118');
     await a.submit(400);
     await a.host.getByRole('alert').filter({ hasText: 'server rejected' }).waitFor();
-    await a.text('Health proxy').fill('');
+    await a.text('Outbound proxy').fill('');
 
     phase = 'confirm connection changes and recover a lost successful reply';
     await a.text('URL base').fill(base);

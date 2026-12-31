@@ -32,7 +32,6 @@ pub(super) struct Config {
     client_id: ClientId,
     secret: ClientSecret,
     subject: String,
-    http: reqwest::Client,
 }
 
 pub(super) struct Provider {
@@ -101,12 +100,6 @@ impl Config {
         {
             return Err(INVALID);
         }
-        let http = reqwest::Client::builder()
-            .https_only(true)
-            .redirect(reqwest::redirect::Policy::none())
-            .timeout(Duration::from_secs(10))
-            .build()
-            .map_err(|_| INVALID)?;
         Ok(Some(Self {
             url_base: String::new(),
             issuer,
@@ -114,7 +107,6 @@ impl Config {
             client_id: ClientId::new(id),
             secret: ClientSecret::new(secret),
             subject,
-            http,
         }))
     }
 }
@@ -128,11 +120,9 @@ impl Provider {
     }
 
     async fn discover(&self) -> Result<CoreProviderMetadata, Response> {
-        CoreProviderMetadata::discover_async(self.config.issuer.clone(), &|req| {
-            Self::send(self.config.http.clone(), req)
-        })
-        .await
-        .map_err(|_| unavailable())
+        CoreProviderMetadata::discover_async(self.config.issuer.clone(), &Self::send)
+            .await
+            .map_err(|_| unavailable())
     }
 
     pub(super) async fn healthy(&self) -> bool {
@@ -146,7 +136,19 @@ impl Provider {
         self.pending.lock().await.clear();
     }
 
-    async fn send(http: reqwest::Client, request: HttpRequest) -> io::Result<HttpResponse> {
+    async fn send(request: HttpRequest) -> io::Result<HttpResponse> {
+        // OIDC configuration is parsed before stored host preferences are loaded.
+        static HTTP: std::sync::LazyLock<Result<reqwest::Client, reqwest::Error>> =
+            std::sync::LazyLock::new(|| {
+                crate::proxy::builder()
+                    .https_only(true)
+                    .redirect(reqwest::redirect::Policy::none())
+                    .timeout(Duration::from_secs(10))
+                    .build()
+            });
+        let http = HTTP
+            .as_ref()
+            .map_err(|_| io::Error::other("invalid_oidc_configuration"))?;
         let (parts, body) = request.into_parts();
         let url = Url::parse(&parts.uri.to_string()).map_err(io::Error::other)?;
         if !secure(&url) {
@@ -428,11 +430,7 @@ async fn complete(
         .clone()
         .try_acquire_owned()
         .map_err(|_| limited())?;
-    let (issued_for, proof, keep) = provider
-        .exchange(flow, input.code, |req| {
-            Provider::send(provider.config.http.clone(), req)
-        })
-        .await?;
+    let (issued_for, proof, keep) = provider.exchange(flow, input.code, Provider::send).await?;
     let generation = auth.0.credentials.read().await;
     if *generation != issued_for {
         return Err(denied());

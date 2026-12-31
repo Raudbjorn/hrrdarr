@@ -20,6 +20,7 @@ pub mod api_contract;
 pub mod import;
 
 pub mod providers;
+mod proxy;
 
 pub mod root_folders;
 

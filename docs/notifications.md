@@ -164,7 +164,7 @@ Same rules as provider transport: http(s) only, no URL credentials or fragments,
 followed, no ambient proxy, 3 s connect / 10 s request timeout, bounded bodies, identity encoding.
 Additionally, targets in link-local (incl. cloud metadata `169.254.0.0/16`, `fe80::/10`,
 `fd00:ec2::/32`), unspecified, multicast and broadcast ranges are refused, both for literal hosts at
-write time and for every resolved address at connect time (DNS rebinding). Loopback and private
+write time and for every locally resolved address at connect time (DNS rebinding). Enforce the same rules on [remote-resolving proxies](host-api.md#general-settings). Loopback and private
 ranges stay reachable because LAN targets (Gotify, ntfy, Kodi) are the normal case.
 
 ## Implementations

@@ -61,21 +61,10 @@ fn endpoint(value: &str) -> Result<Url, &'static str> {
 }
 
 pub(crate) fn proxy_url(raw: &str, has_probe: bool) -> Result<Url, &'static str> {
-    let url = endpoint(raw)?;
-    let authority = raw
-        .split_once("://")
-        .map(|(_, rest)| rest.strip_suffix('/').unwrap_or(rest));
-    if !has_probe
-        || url.path() != "/"
-        || authority.is_none_or(|host| {
-            host.is_empty()
-                || host.contains(['/', '@', '\\'])
-                || host.chars().any(char::is_whitespace)
-        })
-    {
+    if !has_probe {
         return Err(INVALID);
     }
-    Ok(url)
+    crate::proxy::origin(raw).map_err(|_| INVALID)
 }
 
 impl Settings {
@@ -331,7 +320,7 @@ async fn ping(url: &Url, proxy: Option<&Url>) -> Result<(u16, Option<i64>), ()> 
         .no_proxy()
         .timeout(Duration::from_secs(4));
     if let Some(proxy) = proxy {
-        client = client.proxy(reqwest::Proxy::all(proxy.as_str()).map_err(|_| ())?);
+        client = client.proxy(crate::proxy::probe(proxy).map_err(|_| ())?);
     }
     let response = client
         .build()
