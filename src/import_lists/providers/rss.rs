@@ -97,28 +97,98 @@ pub fn validate(
     }
 }
 
-fn depth_ok(input: &str) -> bool {
-    let (mut depth, mut max) = (0usize, 0usize);
-    let bytes = input.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'<' {
-            match bytes.get(i + 1) {
-                Some(b'/') => depth = depth.saturating_sub(1),
-                Some(b'?') | Some(b'!') => {}
-                _ => {
-                    // A self-closing tag does not nest.
-                    let end = input[i..].find('>').map_or(bytes.len(), |n| i + n);
-                    if !input[i..end].ends_with('/') {
-                        depth += 1;
-                        max = max.max(depth);
-                    }
-                }
-            }
-        }
-        i += 1;
+// Skip the declaration without resolving external resources or defining custom entities.
+fn doctype_len(input: &str) -> Option<usize> {
+    let mut rest = input.strip_prefix("<!DOCTYPE")?;
+    if !rest.starts_with(char::is_whitespace)
+        || !rest
+            .trim_start()
+            .starts_with(|c: char| c.is_alphabetic() || matches!(c, '_' | ':'))
+    {
+        return None;
     }
-    max <= MAX_DEPTH
+    let mut subset = false;
+    while let Some(i) = rest.find(['\'', '"', '[', ']', '<', '>']) {
+        rest = &rest[i..];
+        let ch = rest.as_bytes()[0];
+        rest = &rest[1..];
+        match ch {
+            b'\'' | b'"' => rest = rest.split_once(char::from(ch))?.1,
+            b'[' if !subset => subset = true,
+            b']' if subset => subset = false,
+            b'<' if subset && rest.starts_with("!--") => rest = rest.split_once("-->")?.1,
+            b'<' | b'>' if subset => {}
+            b'>' => return Some(input.len() - rest.len()),
+            _ => return None,
+        }
+    }
+    None
+}
+
+fn feed_xml(input: &str) -> Result<std::borrow::Cow<'_, str>, FetchError> {
+    use std::borrow::Cow;
+    use std::fmt::Write;
+
+    if input.len() > MAX_BODY_BYTES {
+        return Err(FetchError::InvalidResponse);
+    }
+    let mut output = String::new();
+    let mut copied = 0;
+    let mut pos = 0;
+    let mut prolog = true;
+    while let Some(offset) = input[pos..].find(['<', '&']) {
+        let start = pos + offset;
+        let rest = &input[start..];
+        let end = if rest.starts_with("<!--") {
+            Some("-->")
+        } else if rest.starts_with("<?") {
+            Some("?>")
+        } else if rest.starts_with("<![CDATA[") {
+            Some("]]>")
+        } else {
+            None
+        };
+        if let Some(end) = end {
+            pos = start + rest.find(end).ok_or(FetchError::InvalidResponse)? + end.len();
+            continue;
+        }
+        if prolog && rest.starts_with("<!DOCTYPE") {
+            pos = start + doctype_len(rest).ok_or(FetchError::InvalidResponse)?;
+            output.push_str(&input[copied..start]);
+            copied = pos;
+            prolog = false;
+            continue;
+        }
+        pos = start + 1;
+        if rest.starts_with('<') {
+            prolog = false;
+            continue;
+        }
+        // Only convert named HTML references. XML escapes and invalid references
+        // stay with the XML parser; numeric escapes cannot introduce markup.
+        let name = &rest[1..];
+        let len = name.bytes().take_while(u8::is_ascii_alphanumeric).count();
+        if !name[len..].starts_with(';')
+            || matches!(&name[..len], "amp" | "lt" | "gt" | "quot" | "apos")
+        {
+            continue;
+        }
+        if let Ok(index) = html_escape::NAMED_ENTITIES
+            .binary_search_by_key(&&name.as_bytes()[..len], |&(key, _)| key)
+        {
+            output.push_str(&input[copied..start]);
+            for ch in html_escape::NAMED_ENTITIES[index].1.chars() {
+                write!(output, "&#{};", ch as u32).unwrap();
+            }
+            pos = start + len + 2;
+            copied = pos;
+        }
+    }
+    if copied == 0 {
+        return Ok(Cow::Borrowed(input));
+    }
+    output.push_str(&input[copied..]);
+    Ok(Cow::Owned(output))
 }
 
 fn child_text<'a>(node: Node<'a, 'a>, name: &str) -> Option<String> {
@@ -198,19 +268,26 @@ fn name_and_year(media: MediaDomain, raw: &str) -> (String, Option<i64>) {
 }
 
 fn document(input: &str) -> Result<Document<'_>, FetchError> {
-    if input.len() > MAX_BODY_BYTES || !depth_ok(input) {
-        return Err(FetchError::InvalidResponse);
-    }
     let options = roxmltree::ParsingOptions {
         allow_dtd: false,
         nodes_limit: 200_000,
         ..roxmltree::ParsingOptions::default()
     };
-    Document::parse_with_options(input, options).map_err(|_| FetchError::InvalidResponse)
+    let doc =
+        Document::parse_with_options(input, options).map_err(|_| FetchError::InvalidResponse)?;
+    if doc
+        .descendants()
+        .filter(Node::is_element)
+        .any(|node| node.ancestors().nth(MAX_DEPTH + 1).is_some())
+    {
+        return Err(FetchError::InvalidResponse);
+    }
+    Ok(doc)
 }
 
 pub fn parse(media: MediaDomain, input: &str) -> Fetched {
-    let doc = document(input)?;
+    let xml = feed_xml(input)?;
+    let doc = document(&xml)?;
     let root = doc.root_element();
     let entries: Vec<Node<'_, '_>> = match root.tag_name().name() {
         "rss" | "RDF" => doc
@@ -301,7 +378,8 @@ pub async fn fetch_plex(transport: &Transport, list: &ListRuntime) -> Fetched {
 }
 
 fn parse_plex(media: MediaDomain, input: &str) -> Fetched {
-    let doc = document(input)?;
+    let xml = feed_xml(input)?;
+    let doc = document(&xml)?;
     let root = doc.root_element();
     if !root.has_tag_name("rss") {
         return Err(FetchError::InvalidResponse);
@@ -377,4 +455,53 @@ fn parse_plex(media: MediaDomain, input: &str) -> Fetched {
         }
     }
     Ok(items)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cdata_html_does_not_add_xml_depth() {
+        let mut feed = String::from("<rss><channel>");
+        for i in 0..32 {
+            feed.push_str(&format!(
+                "<item><title>Film {i}</title><description><![CDATA[<br>tt10000{i:02}]]></description></item>"
+            ));
+        }
+        feed.push_str("</channel></rss>");
+        let items = parse(MediaDomain::Movies, &feed).unwrap();
+        assert_eq!(items.len(), 32);
+        assert_eq!(items[31].imdb_id.as_deref(), Some("tt1000031"));
+    }
+
+    #[test]
+    fn html_entities_preserve_xml_escaping_and_cdata() {
+        let feed =
+            "<rss><item><title>One&nbsp;&amp; Two &copy; <![CDATA[&copy;]]></title></item></rss>";
+        let items = parse(MediaDomain::Movies, feed).unwrap();
+        assert_eq!(items[0].title, "One & Two © &copy;");
+    }
+
+    #[test]
+    fn ignores_doctype_without_expanding_custom_entities() {
+        let feed = "<!DOCTYPE rss [<!ENTITY label 'not a title'>]><rss><item><title>Film</title></item></rss>";
+        assert_eq!(parse(MediaDomain::Movies, feed).unwrap()[0].title, "Film");
+        assert!(parse(MediaDomain::Movies, &feed.replace("Film", "&label;")).is_err());
+    }
+
+    #[test]
+    fn malformed_feed_is_still_rejected() {
+        for feed in [
+            "<rss><item><title>One&nbsp;Two</item></rss>",
+            "<rss><item><title>One & Two</title></item></rss>",
+            "<rss><!DOCTYPE rss></rss>",
+            "<!DOCTYPE rss<rss/>",
+        ] {
+            assert!(matches!(
+                parse(MediaDomain::Movies, feed),
+                Err(FetchError::InvalidResponse)
+            ));
+        }
+    }
 }
