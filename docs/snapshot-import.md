@@ -27,8 +27,7 @@ was created. The operator must supply a consistent export.
 
 - Sonarr schemas **233-241**: `Series`, serialized `Seasons`, `Episodes`, `EpisodeFiles`.
   Migrations 234-241 add `Series.PendingPath`, import-list/pending-release/OIDC tables and
-  a `Series` index; none changes the columns read here. Added columns and tables are
-  archived and reported unsupported, never applied.
+  a `Series` index. Unhandled columns and tables are archived and reported unsupported.
 - Radarr schema **206**: inline metadata in `Movies`, plus `MovieFiles`.
 - Radarr schemas **242-243**: `MovieMetadata`, `Movies.MovieMetadataId`, `MovieFiles`.
   Migration 243 reshapes `MovieFiles.MediaInfo` JSON (multiple streams); the media-info
@@ -49,6 +48,21 @@ POSIX file paths without traversal are accepted. Windows path conversion and rem
 path mappings are not guessed. File ID zero/null means no association; positive IDs
 resolve through file records and their correct owner, never into path strings.
 
+## Import lists
+
+Supported `ImportLists` are created **disabled**. Review the settings and cached
+membership before enabling a list. Import does not fetch, add or search for titles.
+Sonarr custom and AniList lists and Radarr custom, RSS, IMDb and StevenLu lists use
+native validation. Tags and profiles are remapped within the source application;
+the root must resolve by normalized path in the same media domain. Sonarr
+`ImportListItems` and Radarr `ImportListMovies` (via `MovieMetadataId`) populate
+the cache. Replaying the same backup leaves later edits and sync results alone.
+
+Unknown settings are reported by field name, not value. Unsupported implementations,
+lists requiring credentials or missing mapped references, and unsupported fields
+remain in the private archive. A different list with the same name in the target
+domain is a conflict, not permission to overwrite it.
+
 ## Reconciliation and retention
 
 HTTP 200 returns `application`, `fingerprint` (SHA-256 of upload), `schema_version`,
@@ -64,6 +78,13 @@ no existing library is cleared or overwritten. Reruns validate stored mappings a
 conflict if local records were edited or deleted. Numeric source IDs are scoped by
 application, upload fingerprint and destination entity; destination IDs are allocated
 independently. Uploading a different backup reconciles by domain identities/paths.
+
+A complete, supported `NamingConfig` replaces untouched naming defaults for its
+domain, including the rename switch. This does not rename existing files. An
+identical configuration is a duplicate and leaves the revision unchanged. A
+different saved configuration blocks the import rather than losing local edits.
+Unknown columns, invalid formats and unsupported options leave the entire naming
+configuration archived and reported under `unsupported`, without applying part of it.
 
 `missing_file_records` counts references to absent *source database file records*.
 Such references become absent associations and the original raw data remains retained.

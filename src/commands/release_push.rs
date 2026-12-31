@@ -244,6 +244,9 @@ pub(crate) async fn submit(
     let mut release =
         release.into_release(source.media_type, protocol, &config.get::<String>(0)?)?;
     let languages: Vec<u32> = serde_json::from_str(&config.get::<String>(1)?).map_err(|_| bad())?;
+    // A live libsql row pins the read snapshot. A concurrent push can commit
+    // during evaluation, so release it before acquiring the writer for replay.
+    drop(config);
     if !languages.is_empty() {
         indexer::apply_multi_languages(
             &mut release.metadata,

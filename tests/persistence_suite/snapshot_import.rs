@@ -9,6 +9,7 @@ use super::IMPORT_LOCK;
 
 mod credits_autotagging;
 mod notifications;
+mod naming;
 
 struct Sandbox(PathBuf);
 impl Sandbox {

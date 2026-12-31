@@ -431,6 +431,7 @@ pub struct Store {
     pub db: Arc<Database>,
     pub key: Option<Arc<CredentialKey>>,
 }
+#[derive(Default)]
 struct Sealed {
     names: Vec<String>,
     blob: Option<Vec<u8>>,
@@ -481,6 +482,21 @@ impl Store {
         let uuid = Uuid::new_v4();
         let id = uuid.to_string();
         let sealed = self.seal(&id, &v, &BTreeMap::new())?;
+        Self::insert_in(tx, &id, v, sealed).await?;
+        Ok(uuid)
+    }
+
+    /// Snapshot lists are disabled and never carry credentials from the archive.
+    pub(crate) async fn insert_snapshot(tx: &Connection, id: &str, v: Validated) -> Result<()> {
+        if v.enabled || !v.secret_changes.is_empty() {
+            return Err(ApiError::invalid(
+                "Snapshot must be disabled and credential-free",
+            ));
+        }
+        Self::insert_in(tx, id, v, Sealed::default()).await
+    }
+
+    async fn insert_in(tx: &Connection, id: &str, v: Validated, sealed: Sealed) -> Result<()> {
         let count = scalar(tx, "SELECT count(*) FROM import_lists", ()).await?;
         if count >= MAX_LISTS {
             return Err(ApiError::conflict(
@@ -502,7 +518,7 @@ impl Store {
         tx.execute(
             "INSERT INTO import_lists(id,media_type,name,implementation,enabled,enable_automatic_add,search_on_add,monitor,monitor_new_items,quality_profile_id,root_folder_id,minimum_availability,series_type,season_folder,interval_minutes,revision,settings_json,secret_names,credentials,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,1,?,?,?,?,?)",
             params![
-                id.clone(),
+                id,
                 domain_name(v.media),
                 v.name.clone(),
                 v.implementation,
@@ -510,6 +526,7 @@ impl Store {
                 i64::from(v.enable_automatic_add),
                 i64::from(v.search_on_add),
                 v.monitor.text(),
+                v.monitor_new_items.clone(),
                 v.quality_profile_id,
                 v.root_folder_id,
                 v.minimum_availability.clone(),
@@ -524,9 +541,9 @@ impl Store {
             ],
         )
         .await?;
-        write_tags(tx, &id, &v).await?;
+        write_tags(tx, id, &v).await?;
         crate::health::import_list_changed(tx, v.media).await?;
-        Ok(uuid)
+        Ok(())
     }
 
     pub async fn update(&self, id: &str, input: &ImportListInput) -> Result<ImportList> {
@@ -616,6 +633,7 @@ impl Store {
                 i64::from(v.enable_automatic_add),
                 i64::from(v.search_on_add),
                 v.monitor.text(),
+                v.monitor_new_items.clone(),
                 v.quality_profile_id,
                 v.root_folder_id,
                 v.minimum_availability.clone(),

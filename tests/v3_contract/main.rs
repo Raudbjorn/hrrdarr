@@ -78,7 +78,7 @@ fn sonarr_operation_inventory() {
         "TV",
         "SONARR_V3_OPENAPI",
         226,
-        "b0e68a1998b512741fdb168e84baa1489ba42f1a5e0a009a3495286ba0ff27b1",
+        "75aab47f79dfb94980df908dbf2433645bf1671b196be591626e3ebeeb438b12",
     );
 }
 
