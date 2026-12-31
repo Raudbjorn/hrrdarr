@@ -290,8 +290,9 @@ pub(super) async fn covered_by_group_pack(c: &Connection, command: &SearchComman
     .is_some())
 }
 
-/// True when this automatic TV command belongs to a `tv_search_groups` season with >= 2
-/// member episodes and no sibling in that season has dispatched yet.
+/// True when this automatic TV command belongs to a multi-episode library season and no sibling
+/// in that season has dispatched yet. Season/series searches query the whole season so a pack
+/// remains discoverable when only one member is currently wanted.
 pub(super) async fn should_fetch_season_pack(
     c: &Connection,
     command: &SearchCommand,
@@ -305,9 +306,9 @@ pub(super) async fn should_fetch_season_pack(
     let Some(row) = c
         .query(
             "SELECT
-                (SELECT count(*) FROM tv_search_members sib
-                 JOIN episodes se ON se.id=sib.episode_id
-                 WHERE sib.group_id=cur.group_id AND se.season=ce.season),
+                (SELECT count(*) FROM episodes season_episodes
+                 WHERE season_episodes.series_id=ce.series_id
+                   AND season_episodes.season=ce.season),
                 EXISTS(SELECT 1 FROM tv_search_members sib
                  JOIN episodes se ON se.id=sib.episode_id
                  JOIN search_commands sc ON sc.id=sib.command_id
