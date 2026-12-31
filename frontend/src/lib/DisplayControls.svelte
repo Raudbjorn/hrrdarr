@@ -80,17 +80,10 @@
   </div>
   <p>{tr("Language and theme follow the current library. Calendar uses the selected zone for air times. Movie releases always keep their release date.")}</p>
   <fieldset>
-<<<<<<< HEAD
-    <legend>Visible library columns</legend>
+    <legend>{tr("Visible library columns")}</legend>
     {#each columnKeys(domain) as key}
       <label><input type="checkbox" checked={display.columns.includes(key)}
-        onchange={e=>update({columns:columnKeys(domain).filter(c=>c===key?e.currentTarget.checked:display.columns.includes(c))})}/>{columns[key]}</label>
-=======
-    <legend>{tr("Visible library columns")}</legend>
-    {#each columnKeys as key}
-      <label><input type="checkbox" checked={display.columns.includes(key)}
-        onchange={e=>update({columns:columnKeys.filter(c=>c===key?e.currentTarget.checked:display.columns.includes(c))})}/>{tr(columns[key])}</label>
->>>>>>> origin/ui/696
+        onchange={e=>update({columns:columnKeys(domain).filter(c=>c===key?e.currentTarget.checked:display.columns.includes(c))})}/>{tr(columns[key])}</label>
     {/each}
   </fieldset>
   <fieldset>

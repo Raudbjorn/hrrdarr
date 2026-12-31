@@ -916,6 +916,5 @@ pub(super) const MIGRATIONS: &[(&str, &str)] = &[
     (
         "client_cleanup",
         include_str!("../../migrations/0282_client_cleanup.sql"),
-Done. 
     ),
 ];

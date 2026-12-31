@@ -13,13 +13,9 @@
   import EpisodePreset from './EpisodePreset.svelte';
   import {hashFor,libraryHash} from './routes';
 
-<<<<<<< HEAD
-  let {domain,columns=defaultColumns,page,savedFilter,onfilter,loading,locked:parentLocked,presetLocked,ontags,onmove,onremove,onfilewrite,onfileschanged,selected,onload,onmonitor,onrefresh,refreshingTitles,query=$bindable(),sort=$bindable(),descending=$bindable(),layout=$bindable(),filters}:{
-=======
   const tr = useTranslation();
 
-  let {domain,columns=columnKeys,page,savedFilter,onfilter,loading,locked:parentLocked,presetLocked,ontags,onmove,onremove,onfilewrite,onfileschanged,selected,onload,onmonitor,onrefresh,refreshingTitles,query=$bindable(),sort=$bindable(),descending=$bindable(),layout=$bindable(),filters}:{
->>>>>>> origin/ui/696
+  let {domain,columns=defaultColumns,page,savedFilter,onfilter,loading,locked:parentLocked,presetLocked,ontags,onmove,onremove,onfilewrite,onfileschanged,selected,onload,onmonitor,onrefresh,refreshingTitles,query=$bindable(),sort=$bindable(),descending=$bindable(),layout=$bindable(),filters}:{
     onfilewrite:(busy:boolean)=>void;
     onfileschanged:(event:{domain:MediaDomain;owners:number[]})=>void;
     columns?:LibrarySort[];domain:MediaDomain;page:LibraryPage|null;loading:boolean;locked:boolean;presetLocked:boolean;selected:number|undefined;
@@ -194,19 +190,11 @@
       <a href={hashFor('ui')}>{tr("Manage saved filters")}</a>
     </div>
     <div class="row">
-<<<<<<< HEAD
-      <label>Sort by<select bind:value={sort} onchange={()=>queueMicrotask(()=>load())}>{#each sortKeys(domain) as key}<option value={key}>{labels[key]}</option>{/each}</select></label>
-      <button aria-pressed={descending} onclick={()=>{descending=!descending;load();}}>Descending</button>
-      <div class="actions" role="group" aria-label="Library view">
-        <button aria-pressed={layout==='table'} onclick={()=>layout='table'}>Table</button>
-        <button aria-pressed={layout==='posters'} onclick={()=>layout='posters'}>Posters</button>
-=======
-      <label>{tr("Sort by")}<select bind:value={sort} onchange={()=>queueMicrotask(()=>load())}><option value="title">{tr("Title")}</option><option value="year">{tr("Year")}</option><option value="added">{tr("Date added")}</option></select></label>
+      <label>{tr("Sort by")}<select bind:value={sort} onchange={()=>queueMicrotask(()=>load())}>{#each sortKeys(domain) as key}<option value={key}>{tr(labels[key])}</option>{/each}</select></label>
       <button aria-pressed={descending} onclick={()=>{descending=!descending;load();}}>{tr("Descending")}</button>
       <div class="actions" role="group" aria-label={tr("Library view")}>
         <button aria-pressed={layout==='table'} onclick={()=>layout='table'}>{tr("Table")}</button>
         <button aria-pressed={layout==='posters'} onclick={()=>layout='posters'}>{tr("Posters")}</button>
->>>>>>> origin/ui/696
       </div>
     </div>
     <p class="muted" aria-live="polite">{page.total} {query||savedFilter?'matches':'in library'}</p>
@@ -266,19 +254,12 @@
       <span class="facts" id={`facts-${domain}-${item.id}`}>{#if columns.includes('files')}{item.statistics.file_count} {item.statistics.file_count===1?'file':'files'}{/if}{#if columns.includes('monitoring')}<small>{item.monitored?tr('Monitored'):tr('Unmonitored')}</small>{/if}</span>
     {/snippet}
     {#if layout==='table'}
-<<<<<<< HEAD
       <div class="table-scroll">
-      <table aria-label={collection} style:min-width={extra.length?`${28+extra.length*10}rem`:undefined}>
-        <thead><tr><th scope="col">Select</th><th scope="col">Title</th>
-          {#if showDetails}<th scope="col" class="extra">{columns.includes('profile')?(columns.includes('size')?'Profile and size':'Profile'):'Size'}</th>{/if}
-          {#if showFacts}<th scope="col">{columns.includes('files')?'Files':'Monitoring'}</th>{/if}
-          {#each extra as key}<th scope="col">{labels[key]}</th>{/each}</tr></thead>
-=======
-      <table aria-label={collection}>
+      <table aria-label={tr(collection)} style:min-width={extra.length?`${28+extra.length*10}rem`:undefined}>
         <thead><tr><th scope="col">{tr("Select")}</th><th scope="col">{tr("Title")}</th>
           {#if showDetails}<th scope="col" class="extra">{columns.includes('profile')?(columns.includes('size')?tr('Profile and size'):tr('Profile')):tr('Size')}</th>{/if}
-          {#if showFacts}<th scope="col">{columns.includes('files')?tr('Files'):tr('Monitoring')}</th>{/if}</tr></thead>
->>>>>>> origin/ui/696
+          {#if showFacts}<th scope="col">{columns.includes('files')?tr('Files'):tr('Monitoring')}</th>{/if}
+          {#each extra as key}<th scope="col">{tr(labels[key])}</th>{/each}</tr></thead>
         <tbody>
           {#each page.items as item (item.id)}
             <tr>

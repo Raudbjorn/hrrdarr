@@ -159,23 +159,13 @@
         <button onclick={() => manage('delete')}>{tr("Delete selected formats")}</button>
       </fieldset>
     {/if}
-<<<<<<< HEAD
-    <button disabled={busy || uncertain || formats.length >= schema.max_formats} onclick={() => edit()}>New custom format</button>
-    <details><summary>Import or export JSON</summary>
-      <label>JSON format<select aria-label="JSON format" bind:value={jsonFormat} disabled={busy || uncertain}><option value="native">Native</option><option value="community">Sonarr / Radarr community</option></select></label>
-      <label>Custom format JSON<textarea aria-label="Custom format JSON" rows="8" bind:value={jsonText} disabled={busy || uncertain}></textarea></label>
-      <p>Choose the document format and library domain explicitly. Up to 2 MiB; unknown community conditions or options reject the entire document. Applying checks structure and creates a new draft; Save validates patterns before writing.</p>
-      <button disabled={busy || uncertain} onclick={applyJson}>Apply JSON to new draft</button>
-      <button disabled={busy || uncertain || !draft} onclick={exportJson}>Export draft as JSON</button>
-=======
     <button disabled={busy || uncertain || formats.length >= schema.max_formats} onclick={() => edit()}>{tr("New custom format")}</button>
     <details><summary>{tr("Import or export JSON")}</summary>
       <label>{tr("JSON format")}<select aria-label={tr("JSON format")} bind:value={jsonFormat} disabled={busy || uncertain}><option value="native">{tr("Native")}</option><option value="community">{tr("Sonarr / Radarr community")}</option></select></label>
       <label>{tr("Custom format JSON")}<textarea aria-label={tr("Custom format JSON")} rows="8" bind:value={jsonText} disabled={busy || uncertain}></textarea></label>
-      <p>{tr("Choose the document format and library domain explicitly. Up to 72 KiB; unknown community conditions or options reject the entire document. Applying checks structure and creates a new draft; Save validates patterns before writing.")}</p>
+      <p>{tr("Choose the document format and library domain explicitly. Up to 2 MiB; unknown community conditions or options reject the entire document. Applying checks structure and creates a new draft; Save validates patterns before writing.")}</p>
       <button disabled={busy || uncertain} onclick={applyJson}>{tr("Apply JSON to new draft")}</button>
       <button disabled={busy || uncertain || !draft} onclick={exportJson}>{tr("Export draft as JSON")}</button>
->>>>>>> origin/ui/696
     </details>
     {#if draft}
       <form onsubmit={(event) => { event.preventDefault(); void save(); }}>

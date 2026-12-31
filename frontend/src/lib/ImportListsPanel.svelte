@@ -838,16 +838,11 @@
             <select aria-label={tr("Monitor")} bind:value={draft.monitor}>{#each monitorOptions(draft.media) as o (o.value)}<option value={o.value}>{o.label}</option>{/each}</select>
           </label>
           {#if domainFields(draft.media).seriesType}
-<<<<<<< HEAD
-            <label>Monitor new seasons
-              <select aria-label="Monitor new seasons" bind:value={draft.monitorNewItems}><option value="all">All</option><option value="none">None</option></select>
+            <label>{tr("Monitor new seasons")}
+              <select aria-label={tr("Monitor new seasons")} bind:value={draft.monitorNewItems}><option value="all">{tr("All")}</option><option value="none">{tr("None")}</option></select>
             </label>
-            <label>Series type
-              <select aria-label="Series type" bind:value={draft.seriesType}>{#each SERIES_TYPES as o (o.value)}<option value={o.value}>{o.label}</option>{/each}</select>
-=======
             <label>{tr("Series type")}
               <select aria-label={tr("Series type")} bind:value={draft.seriesType}>{#each SERIES_TYPES as o (o.value)}<option value={o.value}>{o.label}</option>{/each}</select>
->>>>>>> origin/ui/696
             </label>
           {/if}
           {#if domainFields(draft.media).seasonFolder}

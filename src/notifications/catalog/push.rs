@@ -109,19 +109,6 @@ fn ntfy(c: &Config, m: &Message) -> Result<Vec<Outgoing>, &'static str> {
     Ok(out)
 }
 
-fn gotify(c: &Config, m: &Message) -> Result<Vec<Outgoing>, &'static str> {
-    let body = json!({
-        "title": clip(&m.title, 250),
-        "message": clip(&m.text, 3500),
-        "priority": c.int("priority").unwrap_or(5),
-        "extras": {"client::display": {"contentType": "text/plain"}},
-    });
-    Ok(vec![
-        Outgoing::post_json(join_path(c.text("server_url"), "message"), body)
-            .header("X-Gotify-Key", c.text("app_token")),
-    ])
-}
-
 // Pushover E2EE: base64(IV || AES-CBC(gzip(text)) || HMAC-SHA256(IV || ciphertext)).
 fn pushover_encrypt(text: &str, key: &[u8; 32]) -> Result<String, &'static str> {
     use aws_lc_rs::cipher::{AES_256, PaddedBlockEncryptingKey, UnboundCipherKey};
