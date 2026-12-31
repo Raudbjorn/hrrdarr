@@ -188,6 +188,19 @@ async fn run() -> Result<(), ProcessFailure> {
         env::var_os(hrrdarr::notifications::script::ALLOWED_SCRIPT_PATHS_ENV).is_some();
     let script_allowlist = hrrdarr::notifications::script::allowlist_from_env()
         .map_err(|e| ProcessFailure::at("script_configuration", e))?;
+    let provider_key = match env::var("HRRDARR_PROVIDER_KEY") {
+        Ok(value) => Some(Arc::new(
+            hrrdarr::providers::CredentialKey::from_hex(&value)
+                .map_err(|e| ProcessFailure::at("provider_key", e))?,
+        )),
+        Err(env::VarError::NotPresent) => None,
+        Err(_) => {
+            return Err(ProcessFailure::at(
+                "provider_key",
+                "invalid environment value",
+            ));
+        }
+    };
     let db = if let (Ok(url), Ok(token)) =
         (env::var("TURSO_DATABASE_URL"), env::var("TURSO_AUTH_TOKEN"))
     {
@@ -248,19 +261,6 @@ async fn run() -> Result<(), ProcessFailure> {
         // Failure is logged by the engine and does not block startup.
         let _ = hrrdarr::backup::publish_update(&db, snapshot).await;
     }
-    let provider_key = match env::var("HRRDARR_PROVIDER_KEY") {
-        Ok(value) => Some(Arc::new(
-            hrrdarr::providers::CredentialKey::from_hex(&value)
-                .map_err(|e| ProcessFailure::at("provider_key", e))?,
-        )),
-        Err(env::VarError::NotPresent) => None,
-        Err(_) => {
-            return Err(ProcessFailure::at(
-                "provider_key",
-                "invalid environment value",
-            ));
-        }
-    };
     let state = Arc::new(AppState {
         db,
         provider_key,
