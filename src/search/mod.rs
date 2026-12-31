@@ -111,7 +111,8 @@ pub(crate) const HOLDS_TARGET_SQL: &str = "c.status IN ('prepared','submitting',
          AND NOT EXISTS(SELECT 1 FROM download_failures f WHERE f.candidate_id=c.id)
          AND NOT EXISTS(SELECT 1 FROM rss_candidate_imports i JOIN import_journal j ON j.operation_id=i.operation_id
              JOIN import_history h ON h.operation_id=j.operation_id WHERE i.candidate_id=c.id AND j.phase='complete')
-         AND NOT EXISTS(SELECT 1 FROM downloaded_scan_complete_coverage v WHERE v.candidate_id=c.id)";
+         AND NOT EXISTS(SELECT 1 FROM downloaded_scan_complete_coverage v WHERE v.candidate_id=c.id)
+         AND NOT EXISTS(SELECT 1 FROM manual_import_complete_coverage v WHERE v.candidate_id=c.id)";
 /// The receipt other than `except` that holds any part of `target`.
 pub(crate) async fn target_holder(
     c: &libsql::Connection,
