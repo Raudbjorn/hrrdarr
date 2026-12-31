@@ -1120,12 +1120,14 @@ name = "hrrdarr"
 version = "0.1.0"
 dependencies = [
  "argon2",
+ "aws-lc-rs",
  "axum",
  "base64 0.22.1",
  "chrono",
  "fancy-regex",
  "flate2",
  "futures-util",
+ "hex",
  "html-escape",
  "hyper 0.14.32",
  "icu_normalizer",

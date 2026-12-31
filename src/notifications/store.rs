@@ -276,6 +276,24 @@ pub fn validate(input: &NotificationInput, stored_secrets: &BTreeSet<String>) ->
             )));
         }
     }
+    if implementation.name == "pushover"
+        && let Some(Some(key)) = secret_changes.get("encryption_key")
+        && (key.len() != 64 || !key.bytes().all(|b| b.is_ascii_hexdigit()))
+    {
+        return Err(ApiError::invalid(
+            "Pushover encryption key must contain 64 hexadecimal characters",
+        ));
+    }
+    if implementation.name == "pushsafer"
+        && let Some(SettingValue::Text(color)) = settings.get("icon_color")
+        && !color.strip_prefix('#').is_some_and(|hex| {
+            matches!(hex.len(), 3 | 6) && hex.bytes().all(|b| b.is_ascii_hexdigit())
+        })
+    {
+        return Err(ApiError::invalid(
+            "Pushsafer icon color must be #RGB or #RRGGBB",
+        ));
+    }
     if implementation.name == "email" {
         let password = secret_changes
             .get("password")
