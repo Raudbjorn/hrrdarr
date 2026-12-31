@@ -11,8 +11,8 @@
 //! No scheduler, automatic mutation retry or local filesystem access happens here: callers own
 //! durable intent, path mapping and imports. Remote paths stay private protocol facts.
 use super::{
-    ClientRetryKind, Credentials, ProviderSettings, TorrentPlacement, TorrentQueuePriority,
-    TransmissionScope,
+    ClientRetryKind, Credentials, MAX_REFRESH_BYTES, ProviderSettings, TorrentPlacement,
+    TorrentQueuePriority, TransmissionScope,
     http::{HttpError, HttpOperation, HttpRequestBody},
     qbittorrent::{
         self, AddOutcome, AddSource, ClientStatus, ClientStatusSnapshot, Control,
@@ -43,7 +43,6 @@ const CLIENT_RPC_VERSION: u64 = 17;
 const MAX_SESSION_ROTATIONS: usize = 8;
 const MAX_LISTED_TORRENTS: usize = 8192;
 const MAX_DOMAIN_ITEMS: usize = 1000;
-const MAX_REFRESH_BYTES: usize = 1024 * 1024;
 const MAX_FILES: usize = 4096;
 const MAX_LABELS: usize = 256;
 const MAX_ETA_SECONDS: i64 = 365 * 24 * 60 * 60;

@@ -5,7 +5,7 @@
 //! automatic mutation retry or local filesystem access happens here: callers own durable intent,
 //! path mapping and imports.
 use super::{
-    ClientRetryKind, Credentials, NzbgetScope, ProviderSettings,
+    ClientRetryKind, Credentials, MAX_REFRESH_BYTES, NzbgetScope, ProviderSettings,
     http::{HttpError, HttpOperation, HttpRequestBody, basic_auth},
     qbittorrent::{
         AddOutcome, ClientStatus, ClientStatusSnapshot, Control, DownloadDiagnostic, DownloadItem,
@@ -33,7 +33,6 @@ const MAX_GROUPS: usize = 4096;
 const MAX_HISTORY: usize = 8192;
 const MAX_CONFIG_ITEMS: usize = 8192;
 const MAX_CATEGORIES: usize = 99;
-const MAX_REFRESH_BYTES: usize = 1024 * 1024;
 const TOKEN_MARKER: &str = ".hrrdarr-";
 const TOKEN_HEX: usize = 40;
 const MAX_JOB_TITLE_BYTES: usize = 180;

@@ -3003,7 +3003,7 @@ pub async fn reconcile(
         },
     )
 }
-/// Fetches a release URL into `.torrent` bytes (no redirects; bounded transport) and derives the
+/// Resolves a release URL into metainfo or a magnet and derives the
 /// info-hash identities of a magnet or metainfo payload. Shared by every torrent client.
 pub(crate) async fn resolve_source(
     operation: &HttpOperation<'_>,
@@ -3014,25 +3014,8 @@ pub(crate) async fn resolve_source(
             if value.len() > 16384 || value.chars().any(char::is_control) {
                 return Err(QbitError::InvalidRequest);
             }
-            let mut url = url::Url::parse(&value).map_err(|_| QbitError::InvalidRequest)?;
-            if !matches!(url.scheme(), "http" | "https")
-                || url.host_str().is_none()
-                || !url.username().is_empty()
-                || url.password().is_some()
-                || url.fragment().is_some()
-            {
-                return Err(QbitError::InvalidRequest);
-            }
-            let query = url
-                .query_pairs()
-                .map(|(k, v)| (k.into_owned(), v.into_owned()))
-                .collect::<Vec<_>>();
-            url.set_query(None);
-            let bytes = operation.get(url.as_str(), &query).await?;
-            AddSource::Torrent {
-                filename: "download.torrent".into(),
-                bytes,
-            }
+            let url = url::Url::parse(&value).map_err(|_| QbitError::InvalidRequest)?;
+            operation.get_torrent(&url, &[]).await?
         }
         source => source,
     };
@@ -3831,7 +3814,8 @@ mod tests {
                             if categories.fetch_add(1, Ordering::SeqCst) == 0 {
                                 "{}".into_response()
                             } else {
-                                vec![b'x'; super::super::http::MAX_BODY_BYTES + 1].into_response()
+                                vec![b'x'; super::super::http::MAX_RESPONSE_BYTES + 1]
+                                    .into_response()
                             }
                         }
                         "/api/v2/torrents/createCategory" => {

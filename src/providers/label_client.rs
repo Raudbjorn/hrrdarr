@@ -10,7 +10,8 @@
 //!
 //! No scheduler, automatic mutation retry or local filesystem access happens here.
 use super::{
-    ClientRetryKind, Credentials, ProviderSettings, TorrentLabelScope, TorrentQueuePriority,
+    ClientRetryKind, Credentials, MAX_REFRESH_BYTES, ProviderSettings, TorrentLabelScope,
+    TorrentQueuePriority,
     download::DownloadDetails,
     http::{HttpError, HttpOperation},
     qbittorrent::{
@@ -37,7 +38,6 @@ type Result<T> = std::result::Result<T, LabelError>;
 pub(crate) const MAX_LISTED_TORRENTS: usize = 8192;
 pub(crate) const MAX_FILES: usize = 4096;
 const MAX_DOMAIN_ITEMS: usize = 1000;
-const MAX_REFRESH_BYTES: usize = 1024 * 1024;
 const MAX_ETA_SECONDS: u64 = 365 * 24 * 60 * 60;
 const MAX_RATIO: f64 = 1_000_000.0;
 

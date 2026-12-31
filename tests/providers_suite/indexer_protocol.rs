@@ -300,7 +300,9 @@ fn xml_namespaces_metadata_paging_and_invalid_inputs() {
         Err(IndexerError::Unsupported)
     ));
     assert!(indexer::parse_capabilities(&CAPS.replace("max=\"100\"", "max=\"0\"")).is_err());
-    assert!(indexer::parse_capabilities(&" ".repeat(1024 * 1024 + 1)).is_err());
+    // Test the XML byte ceiling using a document that would otherwise parse.
+    let padding = " ".repeat(hrrdarr::providers::http::MAX_RESPONSE_BYTES);
+    assert!(indexer::parse_capabilities(&format!("{CAPS}{padding}")).is_err());
     let empty = r#"<rss xmlns:n="http://www.newznab.com/DTD/2010/feeds/attributes/"><channel><n:response offset="100" total="10"/></channel></rss>"#;
     assert!(
         indexer::parse_page(empty, 100, 100, false, MediaDomain::Movies)

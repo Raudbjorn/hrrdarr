@@ -4,7 +4,7 @@
 //! follows the public SABnzbd API reference. No scheduler, automatic mutation retry or local
 //! filesystem access happens here: callers own durable intent, path mapping and imports.
 use super::{
-    ClientRetryKind, Credentials, ProviderSettings, UsenetScope,
+    ClientRetryKind, Credentials, MAX_REFRESH_BYTES, ProviderSettings, UsenetScope,
     http::{HttpError, HttpOperation, HttpRequestBody},
     qbittorrent::{
         AddOutcome, ClientStatus, ClientStatusSnapshot, Control, DownloadDiagnostic, DownloadItem,
@@ -79,7 +79,6 @@ pub(super) async fn fetch_nzb_url(op: &HttpOperation<'_>, url: &str) -> Result<V
 /// Queue/history pages are bounded. A full queue page cannot establish absence.
 const PAGE_SLOTS: usize = 500;
 const LOOKUP_SLOTS: usize = 50;
-const MAX_REFRESH_BYTES: usize = 1024 * 1024;
 const MIN_MAJOR_VERSION: u32 = 3;
 pub(super) const TOKEN_MARKER: &str = ".hrrdarr-";
 pub(super) const TOKEN_HEX: usize = 40;
