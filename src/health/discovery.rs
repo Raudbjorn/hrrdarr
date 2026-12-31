@@ -429,21 +429,36 @@ mod tests {
     use super::*;
     #[tokio::test]
     async fn missing_roots_identify_their_lists_and_unconfigured_entries() {
+        struct Dir(std::path::PathBuf);
+        impl Drop for Dir {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let healthy = std::env::temp_dir().join(format!("health-root-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&healthy).unwrap();
+        let healthy = Dir(std::fs::canonicalize(&healthy).unwrap());
         let db = libsql::Builder::new_local(":memory:")
             .build()
             .await
             .unwrap();
         let c = db.connect().unwrap();
-        c.execute_batch("CREATE TABLE root_folders(id,media_type,path);
-            CREATE TABLE import_lists(root_folder_id,media_type,name);
-            INSERT INTO root_folders VALUES(1,'tv','/missing/676');
-            INSERT INTO import_lists VALUES(1,'tv','Anime'),(1,'tv','Drama'),(NULL,'tv','News'),(2,'tv','Healthy'),(1,'movies','Other');").await.unwrap();
-        c.execute(
-            "INSERT INTO root_folders VALUES(2,'tv',?)",
-            [std::env::temp_dir().to_str().unwrap()],
+        c.execute_batch(
+            "CREATE TABLE root_folders(id,media_type,path);
+            CREATE TABLE import_lists(root_folder_id,media_type,name);",
         )
         .await
         .unwrap();
+        // Use a real non-root directory: normalized_path and 0014_root_folders reject "/".
+        c.execute(
+            "INSERT INTO root_folders VALUES(1,'tv','/missing/676'),(2,'tv',?)",
+            [healthy.0.to_str().unwrap()],
+        )
+        .await
+        .unwrap();
+        c.execute_batch("INSERT INTO import_lists VALUES(1,'tv','Anime'),(1,'tv','Drama'),(NULL,'tv','News'),(2,'tv','Healthy'),(1,'movies','Other');")
+            .await
+            .unwrap();
         let missing = roots(&c, "tv").await.unwrap();
         assert_eq!(
             missing,

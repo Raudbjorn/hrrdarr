@@ -370,6 +370,7 @@ async fn health_restart_cancels_old_grace_and_expires_even_if_all_checks_fail() 
         read(&c, first.id).await.unwrap().status,
         CommandStatus::Running
     ));
+    assert_eq!(read(&c, first.id).await.unwrap().attempts, 1);
     let epoch = init(&c, 1010).await;
     assert!(matches!(
         read(&c, first.id).await.unwrap().status,

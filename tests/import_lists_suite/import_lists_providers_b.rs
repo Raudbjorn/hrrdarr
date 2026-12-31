@@ -931,10 +931,11 @@ async fn mal_status_filter_username_encoding_and_empty_pages() {
         h.feed.requests().is_empty(),
         "nothing is sent for an invalid user name"
     );
-    // A MAL ID or a title alone is usable (#862). Only the empty node is skipped.
+    // PR #862 resolves MAL entries by catalog id (`mal:5`) as well as title; only an entry with
+    // neither an id nor a title lacks an identity and is skipped, while the fetch still succeeds.
     h.feed.json(
         &mal_target("bob", 0, Some("watching")),
-        json!({"data": [{"node": {"id": 5}}, {"node": {"id": null, "title": "Kept"}}, {"node": {}}]}),
+        json!({"data": [{"node": {"id": null}}, {"node": {"id": 5}}, {"node": {"id": null, "title": "Kept"}}]}),
     );
     assert_eq!(
         probe(&h, "mal", "tv", json!({"username": "bob"}), secrets).await["item_count"],

@@ -590,6 +590,71 @@ pub(super) struct Selection {
     #[serde(flatten)]
     other: std::collections::BTreeMap<String, Value>,
 }
+fn tv_override_spec(body: &Selection) -> Result<Option<crate::search::InteractiveGrabOverride>> {
+    if body.should_override != Some(true) {
+        return Ok(None);
+    }
+    let series_id = match body.other.get("seriesId") {
+        None | Some(Value::Null) => None,
+        Some(v) => Some(v.as_i64().ok_or_else(bad)?),
+    };
+    let episode_ids = match body.other.get("episodeIds") {
+        None | Some(Value::Null) => None,
+        Some(v) => Some(
+            v.as_array()
+                .ok_or_else(bad)?
+                .iter()
+                .map(|item| item.as_i64().ok_or_else(bad))
+                .collect::<Result<Vec<_>>>()?,
+        ),
+    };
+    let target = match (series_id, episode_ids) {
+        (Some(series_id), Some(episode_ids)) => Some(crate::search::ReleaseTarget::Tv {
+            series_id,
+            episode_ids,
+        }),
+        (None, None) => None,
+        _ => return Err(bad()),
+    };
+    let quality_id = match body.other.get("quality") {
+        None | Some(Value::Null) => None,
+        Some(quality) => {
+            let inner = quality
+                .as_object()
+                .and_then(|o| o.get("quality"))
+                .and_then(Value::as_object)
+                .ok_or_else(bad)?;
+            match inner.get("id") {
+                None | Some(Value::Null) => None,
+                Some(v) => Some(v.as_i64().ok_or_else(bad)?),
+            }
+        }
+    };
+    let languages = match body.other.get("languages") {
+        None | Some(Value::Null) => None,
+        Some(v) => {
+            let list = v
+                .as_array()
+                .ok_or_else(bad)?
+                .iter()
+                .map(|item| {
+                    item.get("id")
+                        .and_then(Value::as_i64)
+                        .and_then(|id| i32::try_from(id).ok())
+                        .ok_or_else(bad)
+                })
+                .collect::<Result<Vec<_>>>()?;
+            (!list.is_empty()).then_some(list)
+        }
+    };
+    Ok(Some(crate::search::InteractiveGrabOverride {
+        target,
+        quality_id,
+        languages,
+        should_override: Some(true),
+    }))
+}
+
 pub(super) async fn grab(
     State(app): State<Application>,
     client: Option<Extension<RefreshClient>>,
@@ -738,45 +803,8 @@ pub(super) async fn grab(
     } else {
         None
     };
-    let override_spec = if app.is_tv() && body.should_override == Some(true) {
-        let series_id = body
-            .other
-            .get("seriesId")
-            .and_then(Value::as_i64)
-            .ok_or_else(bad)?;
-        let episode_ids = body
-            .other
-            .get("episodeIds")
-            .and_then(Value::as_array)
-            .ok_or_else(bad)?
-            .iter()
-            .map(|v| v.as_i64().ok_or_else(bad))
-            .collect::<Result<Vec<_>>>()?;
-        let quality = body.other.get("quality").ok_or_else(bad)?;
-        let quality_id = quality["quality"]["id"].as_i64().ok_or_else(bad)?;
-        let languages = body
-            .other
-            .get("languages")
-            .and_then(Value::as_array)
-            .ok_or_else(bad)?
-            .iter()
-            .map(|item| {
-                item["id"]
-                    .as_i64()
-                    .and_then(|v| i32::try_from(v).ok())
-                    .ok_or_else(bad)
-            })
-            .collect::<Result<Vec<_>>>()?;
-        Some(crate::search::InteractiveGrabOverride {
-            target: Some(crate::search::ReleaseTarget::Tv {
-                series_id,
-                episode_ids,
-            }),
-            quality_id: Some(quality_id),
-            // A listed release with no language evidence has no language override.
-            languages: (!languages.is_empty()).then_some(languages),
-            should_override: Some(true),
-        })
+    let override_spec = if app.is_tv() {
+        tv_override_spec(&body)?
     } else {
         None
     };

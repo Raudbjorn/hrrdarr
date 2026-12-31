@@ -125,23 +125,6 @@ fn doctype_len(input: &str) -> Option<usize> {
     None
 }
 
-// A quoted attribute can contain `/>` without closing the element.
-fn self_closing(mut tag: &str) -> Result<bool, FetchError> {
-    while let Some(i) = tag.find(['\'', '"', '>', '<']) {
-        match tag.as_bytes()[i] {
-            b'>' => return Ok(tag[..i].ends_with('/')),
-            b'<' => break,
-            quote => {
-                tag = tag[i + 1..]
-                    .split_once(char::from(quote))
-                    .ok_or(FetchError::InvalidResponse)?
-                    .1;
-            }
-        }
-    }
-    Err(FetchError::InvalidResponse)
-}
-
 fn feed_xml(input: &str) -> Result<std::borrow::Cow<'_, str>, FetchError> {
     use std::borrow::Cow;
     use std::fmt::Write;
@@ -153,7 +136,6 @@ fn feed_xml(input: &str) -> Result<std::borrow::Cow<'_, str>, FetchError> {
     let mut copied = 0;
     let mut pos = 0;
     let mut prolog = true;
-    let mut depth = 0usize;
     while let Some(offset) = input[pos..].find(['<', '&']) {
         let start = pos + offset;
         let rest = &input[start..];
@@ -180,14 +162,6 @@ fn feed_xml(input: &str) -> Result<std::borrow::Cow<'_, str>, FetchError> {
         pos = start + 1;
         if rest.starts_with('<') {
             prolog = false;
-            // Bound nesting before roxmltree descends into the document.
-            if rest.starts_with("</") {
-                depth = depth.checked_sub(1).ok_or(FetchError::InvalidResponse)?;
-            } else if depth == MAX_DEPTH {
-                return Err(FetchError::InvalidResponse);
-            } else if !self_closing(&rest[1..])? {
-                depth += 1;
-            }
             continue;
         }
         // Only convert named HTML references. XML escapes and invalid references
@@ -293,13 +267,83 @@ fn name_and_year(media: MediaDomain, raw: &str) -> (String, Option<i64>) {
     (clean_title(trimmed), None)
 }
 
+/// Enforce `MAX_DEPTH` iteratively before `roxmltree`, whose element parser recurses per nested tag
+/// and overflows a 2 MiB debug thread stack on deeply nested feeds.
+fn check_xml_depth(input: &str) -> Result<(), FetchError> {
+    let bytes = input.as_bytes();
+    let mut i = 0;
+    let mut depth = 0usize;
+    while let Some(offset) = input[i..].find('<') {
+        i += offset;
+        let rest = &input[i..];
+        if let Some(after) = rest.strip_prefix("<!--") {
+            let end = after.find("-->").ok_or(FetchError::InvalidResponse)?;
+            i += 4 + end + 3;
+        } else if let Some(after) = rest.strip_prefix("<![CDATA[") {
+            let end = after.find("]]>").ok_or(FetchError::InvalidResponse)?;
+            i += 9 + end + 3;
+        } else if let Some(after) = rest.strip_prefix("<?") {
+            let end = after.find("?>").ok_or(FetchError::InvalidResponse)?;
+            i += 2 + end + 2;
+        } else if rest.starts_with("<!") {
+            // Valid prolog DOCTYPEs were stripped by `feed_xml`; `allow_dtd: false` refuses the rest.
+            return Err(FetchError::InvalidResponse);
+        } else if let Some(after) = rest.strip_prefix("</") {
+            let end = after.find('>').ok_or(FetchError::InvalidResponse)?;
+            depth = depth.checked_sub(1).ok_or(FetchError::InvalidResponse)?;
+            i += 2 + end + 1;
+        } else {
+            let mut j = i + 1;
+            let mut quote = None;
+            let close = loop {
+                if j >= bytes.len() {
+                    return Err(FetchError::InvalidResponse);
+                }
+                let b = bytes[j];
+                if let Some(q) = quote {
+                    if b == q {
+                        quote = None;
+                    }
+                } else if b == b'"' || b == b'\'' {
+                    quote = Some(b);
+                } else if b == b'<' {
+                    return Err(FetchError::InvalidResponse);
+                } else if b == b'>' {
+                    break j;
+                }
+                j += 1;
+            };
+            let self_closing = close > i + 1 && bytes[close - 1] == b'/';
+            let next_depth = depth + 1;
+            if next_depth > MAX_DEPTH {
+                return Err(FetchError::InvalidResponse);
+            }
+            if !self_closing {
+                depth = next_depth;
+            }
+            i = close + 1;
+        }
+    }
+    Ok(())
+}
+
 fn document(input: &str) -> Result<Document<'_>, FetchError> {
+    check_xml_depth(input)?;
     let options = roxmltree::ParsingOptions {
         allow_dtd: false,
         nodes_limit: 200_000,
         ..roxmltree::ParsingOptions::default()
     };
-    Document::parse_with_options(input, options).map_err(|_| FetchError::InvalidResponse)
+    let doc =
+        Document::parse_with_options(input, options).map_err(|_| FetchError::InvalidResponse)?;
+    if doc
+        .descendants()
+        .filter(Node::is_element)
+        .any(|node| node.ancestors().nth(MAX_DEPTH + 1).is_some())
+    {
+        return Err(FetchError::InvalidResponse);
+    }
+    Ok(doc)
 }
 
 pub fn parse(media: MediaDomain, input: &str) -> Fetched {
@@ -484,8 +528,10 @@ mod tests {
     fn quoted_tag_end_does_not_change_feed_depth() {
         let siblings = r#"<a value=">" />"#.repeat(MAX_DEPTH);
         let nested = r#"<a value="/>">"#.repeat(MAX_DEPTH);
-        assert!(feed_xml(&format!("<rss>{siblings}</rss>")).is_ok());
-        assert!(feed_xml(&format!("<rss>{nested}{}</rss>", "</a>".repeat(MAX_DEPTH))).is_err());
+        assert!(check_xml_depth(&format!("<rss>{siblings}</rss>")).is_ok());
+        assert!(
+            check_xml_depth(&format!("<rss>{nested}{}</rss>", "</a>".repeat(MAX_DEPTH))).is_err()
+        );
     }
 
     #[test]
@@ -527,6 +573,35 @@ mod tests {
         ] {
             assert!(matches!(
                 parse(MediaDomain::Movies, feed),
+                Err(FetchError::InvalidResponse)
+            ));
+        }
+    }
+
+    #[test]
+    fn nesting_depth_limit_is_enforced_iteratively() {
+        // Exact depth 24 (<rss> + 21 <a> + <item> + <title>/<leaf/>), with quoted `>` in attributes.
+        let ok = format!(
+            "<?xml version=\"1.0\"?><!-- <a><b><c> --><rss attr=\"1>2/3\">{}{}{}</rss>",
+            "<a>".repeat(MAX_DEPTH - 3),
+            "<item><title>Film</title><leaf a='>'/></item>",
+            "</a>".repeat(MAX_DEPTH - 3),
+        );
+        assert_eq!(parse(MediaDomain::Movies, &ok).unwrap()[0].title, "Film");
+        // Depth 25 (including self-closing leaf) and deep nesting must fail without stack overflow.
+        let leaf_too_deep = format!(
+            "<rss>{}<leaf/>{}</rss>",
+            "<a>".repeat(MAX_DEPTH - 1),
+            "</a>".repeat(MAX_DEPTH - 1),
+        );
+        assert!(matches!(
+            parse(MediaDomain::Movies, &leaf_too_deep),
+            Err(FetchError::InvalidResponse)
+        ));
+        for extra in [MAX_DEPTH, 200, 2000] {
+            let deep = format!("<rss>{}{}</rss>", "<a>".repeat(extra), "</a>".repeat(extra));
+            assert!(matches!(
+                parse(MediaDomain::Movies, &deep),
                 Err(FetchError::InvalidResponse)
             ));
         }

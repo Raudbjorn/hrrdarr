@@ -248,6 +248,10 @@ async fn source_blocklist_pages_and_atomic_removals_survive_reopen_and_reupload(
         page(&base, "?sort=source_title&sort_direction=asc").await["items"][0]["source_title"],
         "Alpha release"
     );
+    assert_eq!(
+        page(&base, "?sort=quality&sort_direction=asc").await["total"],
+        6
+    );
     let mut paged = vec![];
     for offset in 0..6 {
         paged.push(page(&base, &format!("?limit=1&offset={offset}")).await["items"][0].clone())
@@ -261,7 +265,8 @@ async fn source_blocklist_pages_and_atomic_removals_survive_reopen_and_reupload(
         "?media_type=movies&movie_ids=0",
         "?protocols=torrent,torrent",
         "?protocols=999",
-        "?sort=unknown",
+        // PR #855 added BlocklistSort::Quality; keep rejecting unknown sort keys.
+        "?sort=invalid",
         "?limit=101",
         // V3 clients page deeper than the former 10,000 row bound (#334).
         "?offset=100001",

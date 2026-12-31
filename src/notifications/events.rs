@@ -650,8 +650,15 @@ async fn file_episodes(c: &Connection, payload: &Value) -> Result<Option<Vec<Val
     while let Some(r) = rows.next().await? {
         let title = r.get::<Option<String>>(3)?.unwrap_or_default();
         let has_file = r.get::<Option<i64>>(5)? == Some(1);
-        out.push(json!({"id":r.get::<i64>(0)?,"seasonNumber":r.get::<i64>(1)?,"episodeNumber":r.get::<i64>(2)?,
-            "title":title,"airDate":r.get::<Option<String>>(4)?,"hasFile":has_file,"airDateUtc":r.get::<Option<String>>(6)?,"overview":r.get::<Option<String>>(7)?}));
+        let mut episode = json!({"id":r.get::<i64>(0)?,"seasonNumber":r.get::<i64>(1)?,"episodeNumber":r.get::<i64>(2)?,
+            "title":title,"airDate":r.get::<Option<String>>(4)?,"hasFile":has_file});
+        if let Some(utc) = r.get::<Option<String>>(6)? {
+            episode["airDateUtc"] = json!(utc);
+        }
+        if let Some(overview) = r.get::<Option<String>>(7)? {
+            episode["overview"] = json!(overview);
+        }
+        out.push(episode);
     }
     Ok(Some(out))
 }

@@ -2061,9 +2061,6 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
             "history_actions" => "DROP TRIGGER history_rename; DROP TRIGGER history_ignore_insert;
                 DROP TRIGGER history_ignore_update; DROP TABLE history_actions;",
             "media_management" => "ALTER TABLE import_policies DROP COLUMN media_management_json;",
-            "manual_import_receipts" => "DROP TRIGGER manual_receipt_after_complete;
-                DROP VIEW manual_import_complete_coverage;
-                DROP TABLE manual_import_receipts;",
             "blocklist_release" => "ALTER TABLE rss_candidates DROP COLUMN release_quality_id;
                 ALTER TABLE rss_candidates DROP COLUMN release_published_at;",
             "imported_hash_handover" => {
@@ -3152,6 +3149,16 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
                     &triggers[from..to]
                 );
                 &previous_ownership
+            }
+            // 0283_manual_import_receipts.sql adds the manual receipt table, index, view and triggers.
+            "manual_import_receipts" => {
+                "DROP TRIGGER manual_receipt_after_complete;
+                 DROP VIEW manual_import_complete_coverage;
+                 DROP TRIGGER manual_import_receipt_retained;
+                 DROP TRIGGER manual_import_receipt_immutable;
+                 DROP TRIGGER manual_import_receipt_admit;
+                 DROP INDEX manual_import_receipts_operation;
+                 DROP TABLE manual_import_receipts;"
             }
             other => panic!(
                 "latest migration {other:?} has no undo SQL in this fixture; add the statements \
