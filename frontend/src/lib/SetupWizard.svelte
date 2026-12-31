@@ -1,10 +1,13 @@
 <script lang="ts">
+  import { useTranslation } from './i18n';
   import { onMount, tick } from 'svelte';
   import { createProvider, createRootFolder, getProviderSchema, getQualityProfile, getRootFolder, getUiSettings, listDirectories, listProviders, listQualityProfiles, listRootFolders, listRssSchedules, saveRssSchedule, saveUiSettings, testProviderDraft, type Result } from './api';
   import type { FilesystemContents, MediaDomain, Provider, ProviderInput, ProviderPreset, RssSchedule, UiSettings } from './api.generated';
   import { hashFor, libraryHash } from './routes';
   import { checksReleases, isDownloadClient, isIndexer, missingForDownloads } from './provider-draft';
   import { CLIENTS, DOMAINS, RSS_INTERVAL_SECONDS, chooseProfile, clientDraft, clientSpec, connectionProblem, domainLabel, folderProblem, freeName, indexerDraft, isRecommended, testSummary, withDefaults, type ClientKind, type ProfileChoice, type Draft, type IndexerKind } from './setup-draft';
+
+  const tr = useTranslation();
 
   interface Props {
     onsaved: (settings: UiSettings) => void;
@@ -249,125 +252,125 @@
 
 <section class="wizard" aria-labelledby="setup-title">
   <h1 id="setup-title" tabindex="-1" bind:this={heading}>
-    {#if step === 0}Where is your media?{:else if step === 1}What quality do you want?{:else if step === 2}Connect a download client{:else if step === 3}Add an indexer{:else}You’re set up{/if}
+    {#if step === 0}{tr("Where is your media?")}{:else if step === 1}{tr("What quality do you want?")}{:else if step === 2}{tr("Connect a download client")}{:else if step === 3}{tr("Add an indexer")}{:else}{tr("You’re set up")}{/if}
   </h1>
-  <ol class="steps" aria-label="Setup progress">
+  <ol class="steps" aria-label={tr("Setup progress")}>
     {#each STEPS as label, index (label)}<li aria-current={index === step ? 'step' : undefined} class:done={index < step}>{label}</li>{/each}
   </ol>
 
-  {#if busy}<p role="status">{busy}</p>{:else if notice}<p role="status" class="ok">{notice}</p>{/if}
-  {#if error}<p role="alert">{error}</p>{/if}
+  {#if busy}<p role="status">{busy}</p>{:else if notice}<p role="status" class="ok">{tr(notice)}</p>{/if}
+  {#if error}<p role="alert">{tr(error)}</p>{/if}
   {#if !ready}
-    {#if error}<button type="button" onclick={load}>Try again</button>{/if}
+    {#if error}<button type="button" onclick={load}>{tr("Try again")}</button>{/if}
   {:else if step === 0}
     <form onsubmit={event => { event.preventDefault(); void saveFolders(); }}>
-      <p>Finished downloads are copied into these folders, one subfolder per title. Leave one blank if you don’t need it.</p>
+      <p>{tr("Finished downloads are copied into these folders, one subfolder per title. Leave one blank if you don’t need it.")}</p>
       {#each DOMAINS as domain (domain)}
         <div class="field">
-          <label for={`setup-${domain}`}>{domainLabel(domain)} folder</label>
+          <label for={`setup-${domain}`}>{domainLabel(domain)} {tr("folder")}</label>
           <div class="row">
             <input id={`setup-${domain}`} bind:value={folders[domain]} maxlength="4096" spellcheck="false" autocapitalize="none" disabled={!!busy} oninput={() => folderErrors[domain] = ''}
               placeholder={domain === 'tv' ? '/path/to/TV' : '/path/to/Movies'} aria-invalid={!!folderErrors[domain]} aria-describedby={folderErrors[domain] ? `setup-${domain}-error` : undefined} />
-            <button type="button" disabled={!!busy} aria-expanded={browsing === domain} aria-label={`Browse for the ${domainLabel(domain)} folder`}
-              onclick={() => browsing === domain ? (browsing = null) : browse(domain, folders[domain])}>Browse</button>
+            <button type="button" disabled={!!busy} aria-expanded={browsing === domain} aria-label={tr('Browse for the {0} folder', { 0: domainLabel(domain) })}
+              onclick={() => browsing === domain ? (browsing = null) : browse(domain, folders[domain])}>{tr("Browse")}</button>
           </div>
           {#if folderErrors[domain]}<p id={`setup-${domain}-error`} role="alert">{folderErrors[domain]}</p>{/if}
           {#if browsing === domain && listing}
             <div class="browser">
               <p><code>{listing.path}</code></p>
               <ul>
-                {#if listing.parent}<li><button type="button" onclick={() => browse(domain, listing!.parent!)}>↑ Up</button></li>{/if}
+                {#if listing.parent}<li><button type="button" onclick={() => browse(domain, listing!.parent!)}>{tr("↑ Up")}</button></li>{/if}
                 {#each listing.directories as entry (entry.path)}<li><button type="button" onclick={() => browse(domain, entry.path)}>{entry.name}</button></li>{/each}
               </ul>
-              <button type="button" class="primary" disabled={opening} onclick={() => useFolder(domain)}>Use this folder</button>
+              <button type="button" class="primary" disabled={opening} onclick={() => useFolder(domain)}>{tr("Use this folder")}</button>
             </div>
           {/if}
         </div>
       {/each}
-      <div class="actions"><button class="primary" disabled={!!busy}>Continue</button></div>
+      <div class="actions"><button class="primary" disabled={!!busy}>{tr("Continue")}</button></div>
     </form>
   {:else if step === 1}
     <form onsubmit={event => { event.preventDefault(); void saveQuality(); }}>
-      <p>New titles start with this profile. hrrdarr takes the best release it allows and upgrades later if a better one appears.</p>
+      <p>{tr("New titles start with this profile. hrrdarr takes the best release it allows and upgrades later if a better one appears.")}</p>
       {#each active as domain (domain)}
-        <label>{domainLabel(domain)} quality
+        <label>{domainLabel(domain)} {tr("quality")}
           <select bind:value={profile[domain]} disabled={!!busy}>
             {#each profiles[domain] as item (item.id)}<option value={item.id}>{item.name}{isRecommended(item) ? ' (recommended)' : ''}</option>{/each}
           </select>
         </label>
       {/each}
-      <div class="actions"><button type="button" disabled={!!busy} onclick={() => go(0)}>Back</button><button class="primary" disabled={!!busy}>Continue</button></div>
+      <div class="actions"><button type="button" disabled={!!busy} onclick={() => go(0)}>{tr("Back")}</button><button class="primary" disabled={!!busy}>{tr("Continue")}</button></div>
     </form>
   {:else if step === 2}
-    {#if clients.length}<p class="ok">Connected: {clients.map(item => item.name).join(', ')}</p>{/if}
+    {#if clients.length}<p class="ok">{tr("Connected:")} {clients.map(item => item.name).join(', ')}</p>{/if}
     <details class="plain" open={!clients.length}>
-      <summary>{clients.length ? 'Add another client' : 'Client details'}</summary>
+      <summary>{clients.length ? tr('Add another client') : tr('Client details')}</summary>
       <form onsubmit={event => { event.preventDefault(); void addClient(); }}>
-        <label>Client
+        <label>{tr("Client")}
           <select bind:value={clientKind} disabled={!!busy} onchange={event => { clientAddress = clientSpec(event.currentTarget.value as ClientKind).endpoint; error = ''; }}>
             {#each CLIENTS as item (item.kind)}<option value={item.kind}>{item.label} ({item.transfer === 'torrent' ? 'torrents' : 'Usenet'})</option>{/each}
           </select>
         </label>
-        <label>Address<input bind:value={clientAddress} maxlength="2048" spellcheck="false" autocapitalize="none" disabled={!!busy} /></label>
+        <label>{tr("Address")}<input bind:value={clientAddress} maxlength="2048" spellcheck="false" autocapitalize="none" disabled={!!busy} /></label>
         {#if spec.login === 'api-key'}
-          <label>API key<input type="password" autocomplete="off" bind:value={clientKey} disabled={!!busy} /></label>
+          <label>{tr("API key")}<input type="password" autocomplete="off" bind:value={clientKey} disabled={!!busy} /></label>
         {:else}
-          <label>Username<input autocomplete="off" autocapitalize="none" spellcheck="false" bind:value={username} disabled={!!busy} /></label>
-          <label>Password<input type="password" autocomplete="off" bind:value={password} disabled={!!busy} /></label>
+          <label>{tr("Username")}<input autocomplete="off" autocapitalize="none" spellcheck="false" bind:value={username} disabled={!!busy} /></label>
+          <label>{tr("Password")}<input type="password" autocomplete="off" bind:value={password} disabled={!!busy} /></label>
         {/if}
         <p class="hint">{spec.note}</p>
-        <div class="actions"><button class:primary={!clients.length} disabled={!!busy}>Test and save</button></div>
+        <div class="actions"><button class:primary={!clients.length} disabled={!!busy}>{tr("Test and save")}</button></div>
       </form>
     </details>
-    <p class="hint">Using something else, or a client on another machine? <a href={hashFor('providers')}>Providers</a> has every supported client and path mappings.</p>
-    <div class="actions"><button type="button" disabled={!!busy} onclick={() => go(1)}>Back</button><button type="button" class:primary={!!clients.length} disabled={!!busy} onclick={() => go(3)}>{clients.length ? 'Continue' : 'Do this later'}</button></div>
+    <p class="hint">{tr("Using something else, or a client on another machine?")} <a href={hashFor('providers')}>{tr("Providers")}</a> {tr("has every supported client and path mappings.")}</p>
+    <div class="actions"><button type="button" disabled={!!busy} onclick={() => go(1)}>{tr("Back")}</button><button type="button" class:primary={!!clients.length} disabled={!!busy} onclick={() => go(3)}>{clients.length ? tr('Continue') : tr('Do this later')}</button></div>
   {:else if step === 3}
-    {#if indexers.length}<p class="ok">Added: {indexers.map(item => item.name).join(', ')}</p>{/if}
+    {#if indexers.length}<p class="ok">{tr("Added:")} {indexers.map(item => item.name).join(', ')}</p>{/if}
     <details class="plain" open={!indexers.length}>
-      <summary>{indexers.length ? 'Add another indexer' : 'Indexer details'}</summary>
+      <summary>{indexers.length ? tr('Add another indexer') : tr('Indexer details')}</summary>
       <form onsubmit={event => { event.preventDefault(); void addIndexer(); }}>
-        <label>Type
+        <label>{tr("Type")}
           <select bind:value={indexerKind} disabled={!!busy} onchange={() => { preset = indexerAddress = indexerName = error = ''; }}>
-            <option value="torznab">Torznab: torrents, via Prowlarr or Jackett</option>
-            <option value="newznab">Newznab: Usenet</option>
+            <option value="torznab">{tr("Torznab: torrents, via Prowlarr or Jackett")}</option>
+            <option value="newznab">{tr("Newznab: Usenet")}</option>
           </select>
         </label>
         {#if indexerKind === 'newznab' && presets.length}
-          <label>Site<select bind:value={preset} disabled={!!busy} onchange={applyPreset}><option value="">Other</option>{#each presets as item (item.key)}<option value={item.key}>{item.name}</option>{/each}</select></label>
+          <label>{tr("Site")}<select bind:value={preset} disabled={!!busy} onchange={applyPreset}><option value="">{tr("Other")}</option>{#each presets as item (item.key)}<option value={item.key}>{item.name}</option>{/each}</select></label>
         {/if}
-        <label>Name<input bind:value={indexerName} maxlength="120" disabled={!!busy} placeholder={indexerKind === 'torznab' ? 'Torznab' : 'Newznab'} /></label>
-        <label>Feed address<input bind:value={indexerAddress} maxlength="2048" spellcheck="false" autocapitalize="none" disabled={!!busy}
+        <label>{tr("Name")}<input bind:value={indexerName} maxlength="120" disabled={!!busy} placeholder={indexerKind === 'torznab' ? 'Torznab' : 'Newznab'} /></label>
+        <label>{tr("Feed address")}<input bind:value={indexerAddress} maxlength="2048" spellcheck="false" autocapitalize="none" disabled={!!busy}
           placeholder={indexerKind === 'torznab' ? 'http://127.0.0.1:9696/1/api' : 'https://indexer.example/api'} /></label>
-        <label>API key<input type="password" autocomplete="off" bind:value={indexerKey} disabled={!!busy} /></label>
-        {#if indexerKind === 'torznab'}<p class="hint">In Prowlarr, open the indexer and copy its Torznab URL. In Jackett, use “Copy Torznab Feed”. The API key is shown in each app’s settings.</p>{/if}
-        <div class="actions"><button class:primary={!indexers.length} disabled={!!busy}>Test and save</button></div>
+        <label>{tr("API key")}<input type="password" autocomplete="off" bind:value={indexerKey} disabled={!!busy} /></label>
+        {#if indexerKind === 'torznab'}<p class="hint">{tr("In Prowlarr, open the indexer and copy its Torznab URL. In Jackett, use “Copy Torznab Feed”. The API key is shown in each app’s settings.")}</p>{/if}
+        <div class="actions"><button class:primary={!indexers.length} disabled={!!busy}>{tr("Test and save")}</button></div>
       </form>
     </details>
     <p class="hint">hrrdarr checks each indexer for new releases every 15 minutes.</p>
-    <div class="actions"><button type="button" disabled={!!busy} onclick={() => go(2)}>Back</button><button type="button" class:primary={!!indexers.length} disabled={!!busy} onclick={finish}>{indexers.length ? 'Continue' : 'Do this later'}</button></div>
+    <div class="actions"><button type="button" disabled={!!busy} onclick={() => go(2)}>{tr("Back")}</button><button type="button" class:primary={!!indexers.length} disabled={!!busy} onclick={finish}>{indexers.length ? tr('Continue') : tr('Do this later')}</button></div>
   {:else}
     <dl>
-      {#each active as domain (domain)}<dt>{domainLabel(domain)}</dt><dd>{folders[domain]} · {profiles[domain].find(item => item.id === profile[domain])?.name ?? 'No quality profile'}</dd>{/each}
-      <dt>Download client</dt><dd>{clients.map(item => item.name).join(', ') || 'None yet'}</dd>
-      <dt>Indexer</dt><dd>{indexers.map(item => item.name).join(', ') || 'None yet'}</dd>
+      {#each active as domain (domain)}<dt>{domainLabel(domain)}</dt><dd>{folders[domain]} · {profiles[domain].find(item => item.id === profile[domain])?.name ?? tr('No quality profile')}</dd>{/each}
+      <dt>{tr("Download client")}</dt><dd>{clients.map(item => item.name).join(', ') || tr('None yet')}</dd>
+      <dt>{tr("Indexer")}</dt><dd>{indexers.map(item => item.name).join(', ') || tr('None yet')}</dd>
     </dl>
     {#if !schedules}
-      <p>You can add titles now.</p>
+      <p>{tr("You can add titles now.")}</p>
     {:else if missing}
-      <p>You can add titles now. Downloads start once you have {missing}.</p>
+      <p>{tr("You can add titles now. Downloads start once you have")} {missing}.</p>
     {:else if unchecked.length}
-      <p>You can add titles now, but nothing checks for new {unchecked.map(domainLabel).join(' and ')} releases yet. Turn on a schedule under <a href={hashFor('rss')}>RSS</a>.</p>
+      <p>{tr("You can add titles now, but nothing checks for new")} {unchecked.map(domainLabel).join(' and ')} {tr("releases yet. Turn on a schedule under")} <a href={hashFor('rss')}>{tr("RSS")}</a>.</p>
     {:else}
-      <p>Add a title and hrrdarr will download new releases as they appear.</p>
+      <p>{tr("Add a title and hrrdarr will download new releases as they appear.")}</p>
     {/if}
     <div class="actions">
-      {#each active as domain, index (domain)}<button type="button" class:primary={index === 0} onclick={() => onclose(`#/add/${domain}`)}>{domain === 'tv' ? 'Add a series' : 'Add a movie'}</button>{/each}
-      <button type="button" onclick={() => onclose(hashFor('import-existing'))}>Import titles I already have</button>
-      <button type="button" onclick={() => onclose(libraryHash(active[0] ?? 'tv'))}>Go to library</button>
+      {#each active as domain, index (domain)}<button type="button" class:primary={index === 0} onclick={() => onclose(`#/add/${domain}`)}>{domain === 'tv' ? tr('Add a series') : tr('Add a movie')}</button>{/each}
+      <button type="button" onclick={() => onclose(hashFor('import-existing'))}>{tr("Import titles I already have")}</button>
+      <button type="button" onclick={() => onclose(libraryHash(active[0] ?? 'tv'))}>{tr("Go to library")}</button>
     </div>
   {/if}
 
-  {#if ready && step < 4}<p class="skip-setup"><button type="button" class="link" disabled={!!busy} onclick={skip}>Skip setup</button> You can run it again from Settings.</p>{/if}
+  {#if ready && step < 4}<p class="skip-setup"><button type="button" class="link" disabled={!!busy} onclick={skip}>{tr("Skip setup")}</button> {tr("You can run it again from Settings.")}</p>{/if}
 </section>
 
 <style>

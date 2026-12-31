@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { useTranslation } from './i18n';
   import { formatInstant, formatSeconds } from './instant';
   import { onMount } from 'svelte';
   import SearchGrabPanel from './SearchGrabPanel.svelte';
@@ -10,6 +11,8 @@
   import { eligibleInteractiveIndexer, isIndexer } from './provider-draft';
   import { releaseReason } from './release-reasons';
   import { hashFor, receiptHash } from './routes';
+
+  const tr = useTranslation();
   let {target,label,onsettings,season}: {target:MediaTarget;label:string;onsettings:(domain:MediaDomain)=>void;season?:number} = $props();
   const domain = $derived(target.media_type === 'episode' ? 'tv' : 'movies');
   let providers: ApiPage<Provider> | null = $state(null), chosen: Provider | null = $state(null);
@@ -96,55 +99,55 @@
   {@const decision=item.decision}
   {@const release=item.metadata}
   <strong>{release.title??'Untitled release'}</strong>
-  <p class="facts">{indexer} · {decision.parsed?.quality_name??(decision.quality_id===null?'Quality unknown':`Quality ${decision.quality_id}`)}
-    {#if decision.custom_formats} · Score {decision.custom_formats.score}
+  <p class="facts">{indexer} · {decision.parsed?.quality_name??(decision.quality_id===null?tr('Quality unknown'):`Quality ${decision.quality_id}`)}
+    {#if decision.custom_formats} {tr("· Score")} {decision.custom_formats.score}
       {#each decision.custom_formats.format_ids as id}<span class="format">{formats.get(id)??`Format #${id}`}</span>{/each}{/if}
     · {age(release.published_at)}{#if release.size_bytes!==null} · {formatBytes(release.size_bytes)}{/if}
-    {#if release.seeders!==null} · {release.seeders} seeders{/if}{#if release.leechers!==null} · {release.leechers} leechers{/if}{#if release.peers!==null} · {release.peers} peers{/if}
+    {#if release.seeders!==null} · {release.seeders} seeders{/if}{#if release.leechers!==null} · {release.leechers} {tr("leechers")}{/if}{#if release.peers!==null} · {release.peers} {tr("peers")}{/if}
   </p>
   {#if decision.reasons.length}
-    <p>{decision.disposition==='reject'?'Rejected':decision.disposition==='delay'?'Delayed':'Eligible'}: {decision.reasons.map(releaseReason).join('; ')}.</p>
-    <details><summary>Decision codes · {decision.disposition}: {decision.reasons.join(', ')}</summary>
-      <p>Indexer categories: {release.categories.join(', ')||'Not supplied'}. Quality ID: {decision.quality_id??'Unknown'}.</p>
+    <p>{decision.disposition==='reject'?tr('Rejected'):decision.disposition==='delay'?tr('Delayed'):tr('Eligible')}: {decision.reasons.map(releaseReason).join('; ')}.</p>
+    <details><summary>{tr("Decision codes ·")} {decision.disposition}: {decision.reasons.join(', ')}</summary>
+      <p>Indexer categories: {release.categories.join(', ')||tr('Not supplied')}{tr(". Quality ID:")} {decision.quality_id??tr('Unknown')}.</p>
     </details>
-  {:else}<p>{decision.disposition==='accept'?'Eligible for this target.':decision.disposition==='reject'?'Rejected.':'Delayed.'}</p>{/if}
-  {#if decision.held_by}<p>Held by <a href={receiptHash(decision.held_by.receipt_id)}>{decision.held_by.title}</a>.</p>{/if}
-  {#if decision.not_before}<p>Eligible after {formatSeconds(decision.not_before)}</p>{/if}
+  {:else}<p>{decision.disposition==='accept'?tr('Eligible for this target.'):decision.disposition==='reject'?tr('Rejected.'):tr('Delayed.')}</p>{/if}
+  {#if decision.held_by}<p>{tr("Held by")} <a href={receiptHash(decision.held_by.receipt_id)}>{decision.held_by.title}</a>.</p>{/if}
+  {#if decision.not_before}<p>{tr("Eligible after")} {formatSeconds(decision.not_before)}</p>{/if}
 {/snippet}
-<section aria-label="Release search" class="release-search">
-  <h2>Release search</h2>
+<section aria-label={tr("Release search")} class="release-search">
+  <h2>{tr("Release search")}</h2>
   <p>Direct searches for {label} bypass background availability and delay rules.</p>
-  {#if formatError}<p role="alert">Format names unavailable. {formatError}</p>{/if}
+  {#if formatError}<p role="alert">{tr("Format names unavailable.")} {formatError}</p>{/if}
   {#if season===undefined}
-  <h3>Review only</h3>
+  <h3>{tr("Review only")}</h3>
   <p>Use Find releases to review matches without sending anything to a download client. To choose a download, use Search and download below.</p>
-  <label>Search indexer<select value={all?'all':chosen?.id??''} disabled={busy||loading} onchange={(event)=>choose(event.currentTarget.value)}>
-    <option value="">Choose an indexer</option><option value="all">All indexers</option>
-    {#if chosen&&!available.some(p=>p.id===chosen!.id)}<option value={chosen.id}>{chosen.name} · revision {chosen.revision}</option>{/if}
-    {#each available as provider (provider.id)}<option value={provider.id}>{provider.name} · revision {provider.revision}</option>{/each}
+  <label>{tr("Search indexer")}<select value={all?'all':chosen?.id??''} disabled={busy||loading} onchange={(event)=>choose(event.currentTarget.value)}>
+    <option value="">{tr("Choose an indexer")}</option><option value="all">{tr("All indexers")}</option>
+    {#if chosen&&!available.some(p=>p.id===chosen!.id)}<option value={chosen.id}>{chosen.name} {tr("· revision")} {chosen.revision}</option>{/if}
+    {#each available as provider (provider.id)}<option value={provider.id}>{provider.name} {tr("· revision")} {provider.revision}</option>{/each}
   </select></label>
-  {#if loading}<p role="status">Loading indexers…</p>
+  {#if loading}<p role="status">{tr("Loading indexers…")}</p>
   {:else if providers&&!available.length&&!chosen}
-    <p>{!providers.total?'No providers configured.':!indexers.length?'No indexers on this page.':!indexers.some(p=>p.enabled)?'Indexers on this page are disabled.':!indexers.some(p=>p.enabled&&p.settings[domain])?`No enabled indexer on this page covers ${domain}.`:'Interactive search is disabled for these indexers.'} <a href={hashFor('providers')}>Manage providers</a></p>
+    <p>{!providers.total?tr('No providers configured.'):!indexers.length?tr('No indexers on this page.'):!indexers.some(p=>p.enabled)?tr('Indexers on this page are disabled.'):!indexers.some(p=>p.enabled&&p.settings[domain])?`No enabled indexer on this page covers ${domain}.`:tr('Interactive search is disabled for these indexers.')} <a href={hashFor('providers')}>{tr("Manage providers")}</a></p>
   {/if}
   <div class="actions">
     {#if providers && providers.total>providers.limit}
-      <button disabled={loading||busy||providers.offset===0} onclick={()=>loadProviders(Math.max(0,providers!.offset-providers!.limit))}>Previous search providers</button>
-      <button disabled={loading||busy||providers.offset+providers.limit>=providers.total} onclick={()=>loadProviders(providers!.offset+providers!.limit)}>Next search providers</button>
+      <button disabled={loading||busy||providers.offset===0} onclick={()=>loadProviders(Math.max(0,providers!.offset-providers!.limit))}>{tr("Previous search providers")}</button>
+      <button disabled={loading||busy||providers.offset+providers.limit>=providers.total} onclick={()=>loadProviders(providers!.offset+providers!.limit)}>{tr("Next search providers")}</button>
     {/if}
-    <button disabled={loading||busy} onclick={()=>loadProviders(providers?.offset??0,true)}>Reload search providers</button>
+    <button disabled={loading||busy} onclick={()=>loadProviders(providers?.offset??0,true)}>{tr("Reload search providers")}</button>
   </div>
-  <button disabled={(!chosen&&!all)||busy||loading} onclick={()=>search()}>Find releases</button>
-  {#if busy}<p role="status">Searching releases…</p>{/if}{#if error}<p role="alert" class="error">{error}</p>{/if}
+  <button disabled={(!chosen&&!all)||busy||loading} onclick={()=>search()}>{tr("Find releases")}</button>
+  {#if busy}<p role="status">{tr("Searching releases…")}</p>{/if}{#if error}<p role="alert" class="error">{tr(error)}</p>{/if}
   {#if result}
-    <p role="status">{result.length?`${result.length} releases on this page.`:'No matching releases on this page.'}</p>
+    <p role="status">{result.length?`${result.length} releases on this page.`:tr('No matching releases on this page.')}</p>
     <RankedReleases items={result}>{#snippet children(item)}
       {@render releaseSummary(item,item.indexer)}
-      <p>Matched {matched(item.decision.target)}</p>
+      <p>{tr("Matched")} {matched(item.decision.target)}</p>
     {/snippet}</RankedReleases>
-    {#if next.length}<button disabled={busy||loading} onclick={()=>search(true)}>Next release results</button>{/if}
+    {#if next.length}<button disabled={busy||loading} onclick={()=>search(true)}>{tr("Next release results")}</button>{/if}
   {/if}
-  <button onclick={()=>onsettings(domain)}>Open background delay settings</button>
+  <button onclick={()=>onsettings(domain)}>{tr("Open background delay settings")}</button>
   {/if}
   <SearchGrabPanel {target} {season} {releaseSummary}/>
 </section>

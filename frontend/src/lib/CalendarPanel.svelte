@@ -1,5 +1,8 @@
 <script lang="ts">
+  import { useTranslation } from './i18n';
   import { onEscape } from './confirmation';
+
+  const tr = useTranslation();
   // Polling reads calendar data only. Release search always requires an explicit action.
   import { onMount, tick } from 'svelte';
   import type { LibraryPreferences, Tag, CalendarPage, MediaDomain, MovieCalendarEntry, MovieReleaseType, TvCalendarEntry } from './api.generated';
@@ -234,86 +237,86 @@
   {@const queued = activity?.queued_ids?.includes(item.targetId)}
   {@const searching = activity?.active_search_ids?.includes(item.targetId)}
   <li class:enhanced={colorImpairedDomains.includes(item.domain)} class={`entry ${item.domain} ${item.releaseType ? `type-${item.releaseType}` : ''} status-${item.status}`}>
-    <span class="when">{item.time ?? 'All day'}</span>
+    <span class="when">{item.time ?? tr('All day')}</span>
     <span class="name">{#if link}<a href={libraryHash(item.domain,item.libraryId)}>{item.title}</a>{:else}{item.title}{/if}</span>
     <span class="detail">{item.detail}{#if item.marker} · <strong>{item.marker}</strong>{/if}</span>
     <span class="status"><span aria-hidden="true">{statusMark[item.status]}</span> <span class:sr-only={compact && !colorImpairedDomains.includes(item.domain)}>{item.statusLabel}</span></span>
     {#if queued || searching}
-      <a class="queue" href={hashFor('activity')}>{queued?'In download queue':'Search in progress'}</a>
+      <a class="queue" href={hashFor('activity')}>{queued?tr('In download queue'):tr('Search in progress')}</a>
     {/if}
     {#if link}
-      <button class="search" type="button" aria-label={`Search releases for ${item.title} · ${item.detail}`}
-        onclick={e=>openSearch(item.key,e.currentTarget)}>Search releases</button>
+      <button class="search" type="button" aria-label={tr('Search releases for {0} · {1}', { 0: item.title, 1: item.detail })}
+        onclick={e=>openSearch(item.key,e.currentTarget)}>{tr("Search releases")}</button>
     {/if}
   </li>
 {/snippet}
 
 <section class="calendar" aria-labelledby="calendar-heading" {@attach onEscape(closeDay)}>
-  <h1 id="calendar-heading">Calendar</h1>
+  <h1 id="calendar-heading">{tr("Calendar")}</h1>
   {#if (showsTv && tvClock?.fallback) || (showsMovies && movieClock?.fallback)}
-    <p role="alert">This browser does not recognize a saved time zone. Calendar uses UTC for that library. You can change the zone in UI settings.</p>
+    <p role="alert">{tr("This browser does not recognize a saved time zone. Calendar uses UTC for that library. You can change the zone in UI settings.")}</p>
   {/if}
   <div class="toolbar">
-    <div role="group" aria-label="Calendar navigation">
-      <button disabled={loading} onclick={() => go(-1)}>Previous {unit}</button>
-      <button disabled={loading} onclick={goToday}>Today</button>
-      <button disabled={loading} onclick={() => go(1)}>Next {unit}</button>
+    <div role="group" aria-label={tr("Calendar navigation")}>
+      <button disabled={loading} onclick={() => go(-1)}>{tr(unit === 'week' ? 'Previous week' : 'Previous month')}</button>
+      <button disabled={loading} onclick={goToday}>{tr("Today")}</button>
+      <button disabled={loading} onclick={() => go(1)}>{tr(unit === 'week' ? 'Next week' : 'Next month')}</button>
     </div>
     <h2 id="calendar-range" aria-live="polite">{title}</h2>
-    <nav aria-label="Calendar view"><button aria-pressed={mode === 'month'} onclick={() => changeView('month')}>Month</button><button aria-pressed={mode === 'week'} onclick={() => changeView('week')}>Week</button><button aria-pressed={mode === 'agenda'} onclick={() => changeView('agenda')}>Agenda</button></nav>
-    <nav aria-label="Calendar media"><button aria-pressed={scope === 'tv'} onclick={() => changeScope('tv')}>TV</button><button aria-pressed={scope === 'movies'} onclick={() => changeScope('movies')}>Movies</button><button aria-pressed={scope === 'both'} onclick={() => changeScope('both')}>Both</button></nav>
+    <nav aria-label={tr("Calendar view")}><button aria-pressed={mode === 'month'} onclick={() => changeView('month')}>{tr("Month")}</button><button aria-pressed={mode === 'week'} onclick={() => changeView('week')}>{tr("Week")}</button><button aria-pressed={mode === 'agenda'} onclick={() => changeView('agenda')}>{tr("Agenda")}</button></nav>
+    <nav aria-label={tr("Calendar media")}><button aria-pressed={scope === 'tv'} onclick={() => changeScope('tv')}>{tr("TV")}</button><button aria-pressed={scope === 'movies'} onclick={() => changeScope('movies')}>{tr("Movies")}</button><button aria-pressed={scope === 'both'} onclick={() => changeScope('both')}>{tr("Both")}</button></nav>
   </div>
 
-  <form class="filters" aria-label="Calendar filters" onsubmit={(event) => event.preventDefault()}>
-    <label class="calendar-search">Search visible titles<input type="search" maxlength="120" bind:value={search} /></label>
+  <form class="filters" aria-label={tr("Calendar filters")} onsubmit={(event) => event.preventDefault()}>
+    <label class="calendar-search">{tr("Search visible titles")}<input type="search" maxlength="120" bind:value={search} /></label>
     <label class="check"><input type="checkbox"
       checked={scope === 'movies' ? options.moviesUnmonitored : options.unmonitored}
       indeterminate={scope === 'both' && options.unmonitored !== options.moviesUnmonitored}
-      onchange={e=>setOption({...(showsTv ? {unmonitored:e.currentTarget.checked}:{}), ...(showsMovies ? {moviesUnmonitored:e.currentTarget.checked}:{})})}/> Include unmonitored</label>
+      onchange={e=>setOption({...(showsTv ? {unmonitored:e.currentTarget.checked}:{}), ...(showsMovies ? {moviesUnmonitored:e.currentTarget.checked}:{})})}/> {tr("Include unmonitored")}</label>
     {#if showsTv}
-      <label class="check"><input type="checkbox" checked={options.premieresOnly} onchange={e=>setOption({premieresOnly:e.currentTarget.checked})}/> Season premieres only</label>
-      <label class="check"><input type="checkbox" checked={options.allDay} onchange={e=>setOption({allDay:e.currentTarget.checked})}/> All-day TV feed (UTC)</label>
+      <label class="check"><input type="checkbox" checked={options.premieresOnly} onchange={e=>setOption({premieresOnly:e.currentTarget.checked})}/> {tr("Season premieres only")}</label>
+      <label class="check"><input type="checkbox" checked={options.allDay} onchange={e=>setOption({allDay:e.currentTarget.checked})}/> {tr("All-day TV feed (UTC)")}</label>
     {/if}
-    {#if showsTv}<label class="check"><input type="checkbox" checked={options.specials} onchange={(e) => setOption({ specials: e.currentTarget.checked })} /> Include specials</label>{/if}
+    {#if showsTv}<label class="check"><input type="checkbox" checked={options.specials} onchange={(e) => setOption({ specials: e.currentTarget.checked })} /> {tr("Include specials")}</label>{/if}
     {#if showsMovies}
-      <fieldset><legend>Movie release types</legend>
-        {#each RELEASE_TYPES as type (type)}<label class="check"><input type="checkbox" checked={options.releaseTypes.includes(type)} onchange={(e) => toggleRelease(type, e.currentTarget.checked)} /> <span class={`swatch type-${type}`} aria-hidden="true"></span>{RELEASE_LABELS[type]}</label>{/each}
+      <fieldset><legend>{tr("Movie release types")}</legend>
+        {#each RELEASE_TYPES as type (type)}<label class="check"><input type="checkbox" checked={options.releaseTypes.includes(type)} onchange={(e) => toggleRelease(type, e.currentTarget.checked)} /> <span class={`swatch type-${type}`} aria-hidden="true"></span>{tr(RELEASE_LABELS[type])}</label>{/each}
       </fieldset>
     {/if}
     {#each domains as domain}
       {#if scope === 'both' || scope === domain}
         <details ontoggle={e=>{if(e.currentTarget.open && !choices[domain])void readTags(domain);}}>
-          <summary>{DOMAIN_NAMES[domain]} tags ({options.tags[domain].length || 'all'})</summary>
-          {#if readingTags[domain]}<p role="status">Loading tags…</p>
-          {:else if tagErrors[domain]}<p role="alert">{tagErrors[domain]}</p><button type="button" onclick={()=>readTags(domain)}>Retry tags</button>
+          <summary>{DOMAIN_NAMES[domain]} {tr("tags (")}{options.tags[domain].length || 'all'})</summary>
+          {#if readingTags[domain]}<p role="status">{tr("Loading tags…")}</p>
+          {:else if tagErrors[domain]}<p role="alert">{tagErrors[domain]}</p><button type="button" onclick={()=>readTags(domain)}>{tr("Retry tags")}</button>
           {:else if choices[domain]?.length}
-            <fieldset><legend>Match any {DOMAIN_NAMES[domain]} tag (up to 64)</legend>
+            <fieldset><legend>{tr("Match any")} {DOMAIN_NAMES[domain]} {tr("tag (up to 64)")}</legend>
             {#each choices[domain] ?? [] as tag (tag.id)}
               {@const checked = options.tags[domain].includes(tag.id)}
               <label class="check"><input type="checkbox" {checked} disabled={!checked && options.tags[domain].length>=64} onchange={e=>toggleTag(domain,tag.id,e.currentTarget.checked)} />{tag.label}</label>
             {/each}
             </fieldset>
-          {:else}<p>No tags configured.</p>{/if}
+          {:else}<p>{tr("No tags configured.")}</p>{/if}
         </details>
       {/if}
     {/each}
-    <button type="button" disabled={loading} onclick={() => load()}>Refresh calendar</button>
+    <button type="button" disabled={loading} onclick={() => load()}>{tr("Refresh calendar")}</button>
   </form>
 
   <details class="preferences">
-    <summary>Calendar preferences</summary>
-    <p>Remember the view, media, monitoring, specials, premieres, TV feed and release types in this browser. Dates, title searches and tags reset on the next visit.</p>
-    <div class="actions"><button onclick={()=>saveDefaults()}>Save calendar options</button>
-      <button onclick={()=>saveDefaults(true)}>Remove saved options</button></div>
+    <summary>{tr("Calendar preferences")}</summary>
+    <p>{tr("Remember the view, media, monitoring, specials, premieres, TV feed and release types in this browser. Dates, title searches and tags reset on the next visit.")}</p>
+    <div class="actions"><button onclick={()=>saveDefaults()}>{tr("Save calendar options")}</button>
+      <button onclick={()=>saveDefaults(true)}>{tr("Remove saved options")}</button></div>
     {#if preferenceNotice}<p role="status">{preferenceNotice}</p>{/if}
   </details>
   {#if preferenceError}<p role="alert">{preferenceError}</p>{/if}
 
   <section class="legend" aria-labelledby="calendar-legend-heading">
-    <h2 id="calendar-legend-heading">Legend</h2>
+    <h2 id="calendar-legend-heading">{tr("Legend")}</h2>
     <ul>
       <li><span class="swatch tv" aria-hidden="true"></span>TV episode ({tvDisplay && tvDisplay.time_zone!=='local' ? tvDisplay.time_zone : 'local air time'})</li>
-      {#each RELEASE_TYPES as type (type)}<li><span class={`swatch type-${type}`} aria-hidden="true"></span>Movie: {RELEASE_LABELS[type]} (all day)</li>{/each}
+      {#each RELEASE_TYPES as type (type)}<li><span class={`swatch type-${type}`} aria-hidden="true"></span>{tr("Movie:")} {tr(RELEASE_LABELS[type])} {tr("(all day)")}</li>{/each}
       {#each Object.entries(STATUS_LABELS) as [status, label] (status)}<li><span class="mark" aria-hidden="true">{statusMark[status as CalendarStatus]}</span>{label}</li>{/each}
     </ul>
   </section>
@@ -327,25 +330,25 @@
       {/key}
     </section>
   {/if}
-  {#if loading}<p role="status">Loading calendar…</p>{/if}
+  {#if loading}<p role="status">{tr("Loading calendar…")}</p>{/if}
   {#each errors as message (message)}<p role="alert" class="error">{message}</p>{/each}
-  {#if errors.length}<button disabled={loading} onclick={() => load()}>Retry loading calendar</button>{/if}
-  {#if noReleaseTypes}<p role="note">Choose at least one movie release type to show movies.</p>{/if}
+  {#if errors.length}<button disabled={loading} onclick={() => load()}>{tr("Retry loading calendar")}</button>{/if}
+  {#if noReleaseTypes}<p role="note">{tr("Choose at least one movie release type to show movies.")}</p>{/if}
   {#each notes as note (note)}<p role="note">{note}</p>{/each}
-  {#if loadedOnce && !loading && !errors.length && visibleCount === 0}<p class="empty" role="status">Nothing scheduled in {title} for these filters.</p>{/if}
+  {#if loadedOnce && !loading && !errors.length && visibleCount === 0}<p class="empty" role="status">{tr("Nothing scheduled in")} {title} {tr("for these filters.")}</p>{/if}
 
   {#if mode === 'agenda'}
-    <section class="agenda" aria-label="Agenda" aria-busy={loading}>
+    <section class="agenda" aria-label={tr("Agenda")} aria-busy={loading}>
       {#each [...groups.entries()] as [date, dayItems] (date)}
         <section aria-labelledby={`agenda-${date}`}>
           <h3 id={`agenda-${date}`}>{label(date)}{date === today && !relative ? ' (today)' : ''}</h3>
-          <ul aria-label={`Entries for ${label(date)}`}>{#each dayItems as item (item.key)}{@render entry(item, false, true)}{/each}</ul>
+          <ul aria-label={tr('Entries for {date}', { date: label(date) })}>{#each dayItems as item (item.key)}{@render entry(item, false, true)}{/each}</ul>
         </section>
       {/each}
     </section>
   {:else}
     <!-- svelte-ignore a11y_no_noninteractive_tabindex (The scroll region needs keyboard access independently of the grid's day navigation.) -->
-    <div class="grid-scroll" role="region" aria-label="Calendar grid" tabindex="0">
+    <div class="grid-scroll" role="region" aria-label={tr("Calendar grid")} tabindex="0">
       <table role="grid" aria-labelledby="calendar-range" aria-describedby="calendar-keys" aria-busy={loading} bind:this={grid}>
         <thead><tr>
           {#each clock?.weekdays ?? WEEKDAYS as name, column (name)}
@@ -363,7 +366,7 @@
                     onclick={() => selectDay(date)} onkeydown={(event) => dayKey(event, date)} onfocus={() => { focusDate = date; }}>{Number(date.slice(8))}{#if dayItems.length}<span class="day-count" aria-hidden="true">{dayItems.length}</span>{/if}</button>
                   {#if dayItems.length}
                     <ul>{#each (mode === 'month' ? dayItems.slice(0, MONTH_CELL_ENTRIES) : dayItems) as item (item.key)}{@render entry(item, mode === 'month')}{/each}</ul>
-                    {#if mode === 'month' && dayItems.length > MONTH_CELL_ENTRIES}<p class="more">+{dayItems.length - MONTH_CELL_ENTRIES} more</p>{/if}
+                    {#if mode === 'month' && dayItems.length > MONTH_CELL_ENTRIES}<p class="more">+{dayItems.length - MONTH_CELL_ENTRIES} {tr("more")}</p>{/if}
                   {/if}
                 </td>
               {/each}
@@ -372,36 +375,36 @@
         </tbody>
       </table>
     </div>
-    <p id="calendar-keys" class="muted">Use the arrow keys to move between days, Home/End for the week, Page Up/Down for months, Enter to show a day's details, and Escape to close them.</p>
+    <p id="calendar-keys" class="muted">{tr("Use the arrow keys to move between days, Home/End for the week, Page Up/Down for months, Enter to show a day's details, and Escape to close them.")}</p>
   {/if}
 
   {#if selectedDate && mode !== 'agenda'}
     {@const dayItems = groups.get(selectedDate) ?? []}
     <section class="details" aria-labelledby="calendar-day-heading">
       <h2 id="calendar-day-heading">{label(selectedDate)}</h2>
-      {#if dayItems.length}<ul aria-label={`Entries for ${label(selectedDate)}`}>{#each dayItems as item (item.key)}{@render entry(item, false, true)}{/each}</ul>
-      {:else}<p>Nothing scheduled on this day.</p>{/if}
-      <button type="button" onclick={closeDay}>Close day details</button>
+      {#if dayItems.length}<ul aria-label={tr('Entries for {date}', { date: label(selectedDate) })}>{#each dayItems as item (item.key)}{@render entry(item, false, true)}{/each}</ul>
+      {:else}<p>{tr("Nothing scheduled on this day.")}</p>{/if}
+      <button type="button" onclick={closeDay}>{tr("Close day details")}</button>
     </section>
   {/if}
 
   <section class="feeds" aria-labelledby="calendar-feeds-heading">
     <h2 id="calendar-feeds-heading">iCalendar feeds</h2>
     {#if installedFiles()}
-      <p class="muted">Download a snapshot from 7 days back to 28 days ahead (UTC). All filters except the title search apply. To keep a calendar app up to date, subscribe with an application key instead.</p>
+      <p class="muted">{tr("Download a snapshot from 7 days back to 28 days ahead (UTC). All filters except the title search apply. To keep a calendar app up to date, subscribe with an application key instead.")}</p>
     {:else}
-      <p class="muted">Subscriptions follow the filters except the visible title search, cover 7 days back to 28 days ahead (UTC dates), and are reachable only where this page is. No credentials are added to the link.</p>
+      <p class="muted">{tr("Subscriptions follow the filters except the visible title search, cover 7 days back to 28 days ahead (UTC dates), and are reachable only where this page is. No credentials are added to the link.")}</p>
     {/if}
     {#each feeds as feed (feed.domain)}
       <div class="feed">
         {#if installedFiles() && feed.path}
-          <button type="button" disabled={downloading} onclick={() => exportCalendar(feed.path!, feed.domain)}>Download {DOMAIN_NAMES[feed.domain]} calendar</button>
+          <button type="button" disabled={downloading} onclick={() => exportCalendar(feed.path!, feed.domain)}>{tr("Download")} {DOMAIN_NAMES[feed.domain]} {tr("calendar")}</button>
           <CalendarSubscribe domain={feed.domain} {options} />
         {:else if feed.url}
-          <label>{DOMAIN_NAMES[feed.domain]} feed link<input readonly value={feed.url} onfocus={(e) => e.currentTarget.select()} /></label>
-          <button type="button" onclick={() => copy(feed.url!, feed.domain)}>Copy {DOMAIN_NAMES[feed.domain]} feed link</button>
-          {#if feed.webcal}<a href={feed.webcal}>Subscribe to {DOMAIN_NAMES[feed.domain]} feed</a>{/if}
-        {:else}<p>{DOMAIN_NAMES[feed.domain]} feed needs at least one release type.</p>{/if}
+          <label>{tr('{domain} feed link', { domain: tr(DOMAIN_NAMES[feed.domain]) })}<input readonly value={feed.url} onfocus={(e) => e.currentTarget.select()} /></label>
+          <button type="button" onclick={() => copy(feed.url!, feed.domain)}>{tr("Copy")} {tr('{domain} feed link', { domain: tr(DOMAIN_NAMES[feed.domain]) })}</button>
+          {#if feed.webcal}<a href={feed.webcal}>{tr("Subscribe to")} {DOMAIN_NAMES[feed.domain]} {tr("feed")}</a>{/if}
+        {:else}<p>{DOMAIN_NAMES[feed.domain]} {tr("feed needs at least one release type.")}</p>{/if}
       </div>
     {/each}
     {#if copyNotice}<p role="status">{copyNotice}</p>{/if}{#if copyError}<p role="alert" class="error">{copyError}</p>{/if}

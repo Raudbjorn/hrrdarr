@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { useTranslation } from './i18n';
   import { onMount } from 'svelte';
   import type { ApiPage, MediaDomain, RootFolder, RootUsage } from './api.generated';
   import { createRootFolder, deleteRootFolder, listRootFolders, rootUsage } from './api';
@@ -6,6 +7,8 @@
   import { confirmation } from './confirmation';
   import { confirmNewRoot, removalEffects } from './root-usage';
   import { uncertainFailure } from './write-readback';
+
+  const tr = useTranslation();
 
   const domains: { key: MediaDomain; label: string; placeholder: string }[] = [
     { key: 'tv', label: 'TV', placeholder: '/library/tv' },
@@ -99,38 +102,38 @@
   });
 </script>
 
-<h2>Root folders</h2>
-<p>New titles get their own folder inside a root folder.</p>
+<h2>{tr("Root folders")}</h2>
+<p>{tr("New titles get their own folder inside a root folder.")}</p>
 {#each domains as { key, label, placeholder } (key)}
   {@const section = sections[key]}
-  <section aria-label={`${label} root folders`} aria-busy={section.loading || section.saving}>
-    <h3>{label} root folders</h3>
+  <section aria-label={tr('{0} root folders', { 0: label })} aria-busy={section.loading || section.saving}>
+    <h3>{label} {tr("root folders")}</h3>
     {#if section.error}<p role="alert">{section.error}</p>{/if}
     {#if section.notice}<p role="status">{section.notice}</p>{/if}
-    {#if section.loading && !section.page}<p role="status">Reading root folders…</p>{/if}
+    {#if section.loading && !section.page}<p role="status">{tr("Reading root folders…")}</p>{/if}
     {#if section.page}
-      {#if !section.page.total}<p>No root folders yet.</p>{/if}
+      {#if !section.page.total}<p>{tr("No root folders yet.")}</p>{/if}
       <ul>
         {#each section.page.items as root (root.id)}
           <li>
             <strong>{root.path}</strong>
             <dl>
-              <div><dt>Status</dt><dd class:problem={root.accessible === false || root.writable === false}>{describe(root)}</dd></div>
-              <div><dt>Free space</dt><dd>{size(root.free_space)} of {size(root.total_space)}</dd></div>
-              <div><dt>Unmapped folders</dt><dd>{root.unmapped_folders?.length ?? 'Unknown'}</dd></div>
+              <div><dt>{tr("Status")}</dt><dd class:problem={root.accessible === false || root.writable === false}>{describe(root)}</dd></div>
+              <div><dt>{tr("Free space")}</dt><dd>{size(root.free_space)} of {size(root.total_space)}</dd></div>
+              <div><dt>{tr("Unmapped folders")}</dt><dd>{root.unmapped_folders?.length ?? tr('Unknown')}</dd></div>
             </dl>
-            <button type="button" disabled={section.saving || section.loading} aria-label={`Remove ${root.path}`} onclick={() => ask(key, root)}>Remove</button>
+            <button type="button" disabled={section.saving || section.loading} aria-label={tr('Remove {0}', { 0: root.path })} onclick={() => ask(key, root)}>{tr("Remove")}</button>
             {#if section.removal?.root.id === root.id}
               {@const removal = section.removal}
-              <div class="confirm" role="group" aria-label={`Confirm removing ${root.path}`} {@attach confirmation(() => { if (!section.saving) section.removal = null; })}>
-                <p>Remove this root folder from hrrdarr? Files and library titles are not touched.</p>
+              <div class="confirm" role="group" aria-label={tr('Confirm removing {0}', { 0: root.path })} {@attach confirmation(() => { if (!section.saving) section.removal = null; })}>
+                <p>{tr("Remove this root folder from hrrdarr? Files and library titles are not touched.")}</p>
                 {#if removal.usage}
                   {#each removalEffects(removal.usage) as effect}<p>{effect}</p>{/each}
-                {:else if removal.error}<p role="alert">Could not check what uses this folder: {removal.error}</p>
-                {:else}<p role="status">Checking what uses this folder…</p>{/if}
+                {:else if removal.error}<p role="alert">{tr("Could not check what uses this folder:")} {removal.error}</p>
+                {:else}<p role="status">{tr("Checking what uses this folder…")}</p>{/if}
                 <div class="actions">
-                  <button type="button" disabled={section.saving} onclick={() => section.removal = null}>Keep root folder</button>
-                  <button type="button" disabled={section.saving || !removal.usage && !removal.error} onclick={() => remove(key)}>Remove root folder</button>
+                  <button type="button" disabled={section.saving} onclick={() => section.removal = null}>{tr("Keep root folder")}</button>
+                  <button type="button" disabled={section.saving || !removal.usage && !removal.error} onclick={() => remove(key)}>{tr("Remove root folder")}</button>
                 </div>
               </div>
             {/if}
@@ -139,16 +142,16 @@
       </ul>
       {#if section.page.total > section.page.limit}
         {@const { offset, limit, total } = section.page}
-        <nav class="actions" aria-label={`${label} root folder pages`}>
-          <button type="button" disabled={section.loading || !offset} onclick={() => load(key, Math.max(0, offset - limit))}>Previous</button>
-          <button type="button" disabled={section.loading || offset + limit >= total} onclick={() => load(key, offset + limit)}>Next</button>
+        <nav class="actions" aria-label={tr('{0} root folder pages', { 0: label })}>
+          <button type="button" disabled={section.loading || !offset} onclick={() => load(key, Math.max(0, offset - limit))}>{tr("Previous")}</button>
+          <button type="button" disabled={section.loading || offset + limit >= total} onclick={() => load(key, offset + limit)}>{tr("Next")}</button>
         </nav>
       {/if}
     {/if}
     <form class="actions" onsubmit={event => { event.preventDefault(); void add(key); }}>
-      <label>Add a {label === 'TV' ? 'TV' : 'movie'} root folder<input bind:value={section.path} required maxlength="4096" {placeholder} autocomplete="off" spellcheck="false" disabled={section.saving} /></label>
-      <button disabled={section.saving || section.loading}>{section.saving && !section.removal ? 'Checking folder…' : 'Add root folder'}</button>
-      <button type="button" disabled={section.saving || section.loading} onclick={() => load(key)}>Check again</button>
+      <label>{tr("Add a")} {label === 'TV' ? tr('TV') : 'movie'} {tr("root folder")}<input bind:value={section.path} required maxlength="4096" {placeholder} autocomplete="off" spellcheck="false" disabled={section.saving} /></label>
+      <button disabled={section.saving || section.loading}>{section.saving && !section.removal ? tr('Checking folder…') : tr('Add root folder')}</button>
+      <button type="button" disabled={section.saving || section.loading} onclick={() => load(key)}>{tr("Check again")}</button>
     </form>
   </section>
 {/each}

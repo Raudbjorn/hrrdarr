@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { useTranslation } from './i18n';
   import { confirmation } from './confirmation';
   import { formatInstant } from './instant';
   import {onMount} from 'svelte';
@@ -9,6 +10,8 @@
   import SavedViews from './SavedViews.svelte';
   import type {Episode,HistoryOrigin,HistoryQuery,LibraryItem,MediaDomain,SourceHistoryEventType} from './api.generated';
   import {buildHistoryQuery,describeHistoryFailure,describeHistoryPage,emptyHistoryForm,formatCustomFormatScore,savedHistoryView,NATIVE_EVENT_LABELS,ORIGIN_LABELS,SOURCE_EVENT_LABELS,type HistoryForm,HISTORY_DEFAULT_LIMIT,HISTORY_MAX_OFFSET,HISTORY_NOTES,type HistoryErrorView,type HistoryEventView,type HistoryMarkFailed,type HistoryPageView} from './history-view';
+
+  const tr = useTranslation();
   let form=$state(emptyHistoryForm()),formErrors=$state<string[]>([]);
   let applied=$state<HistoryQuery|null>(null),page=$state<HistoryPageView|null>(null),failure=$state<HistoryErrorView|null>(null),loading=$state(false);
   let alive=true,epoch=0,attempted:HistoryQuery={limit:HISTORY_DEFAULT_LIMIT,offset:0};
@@ -153,70 +156,70 @@
   function restore(saved:HistoryForm){forgetTitle();form=saved;apply();}
   onMount(()=>{void run({limit:HISTORY_DEFAULT_LIMIT,offset:0});const forget=onReconnect(()=>{if(!loading)void run(applied??attempted);});return()=>{forget();alive=false;++epoch;};});
 </script>
-<section class="history" aria-label="History" aria-busy={loading}>
-  <p>What was grabbed, imported, deleted or failed, together with the events from imported Sonarr and Radarr backups.</p>
-  {#if loading}<p role="status">Loading history…</p>{/if}
+<section class="history" aria-label={tr("History")} aria-busy={loading}>
+  <p>{tr("What was grabbed, imported, deleted or failed, together with the events from imported Sonarr and Radarr backups.")}</p>
+  {#if loading}<p role="status">{tr("Loading history…")}</p>{/if}
   {#if failure}
     <div role="alert">
       <h2>{failure.title}</h2>
       <p>{failure.advice}</p>
-      <p>Error code: <code>{failure.code}</code>{#if failure.status!==null} (HTTP {failure.status}){/if}. {failure.message}</p>
-      <button type="button" disabled={loading} onclick={retry}>Retry</button>
+      <p>{tr("Error code:")} <code>{failure.code}</code>{#if failure.status!==null} (HTTP {failure.status}){/if}. {failure.message}</p>
+      <button type="button" disabled={loading} onclick={retry}>{tr("Retry")}</button>
     </div>
   {/if}
   {#if page}
-    <p role="status">{page.events.length || page.total===0 ? page.rangeLabel : 'No events on this page. Try the previous page.'}{#if failure} (previous results, may be out of date){/if}</p>
+    <p role="status">{page.events.length || page.total===0 ? page.rangeLabel : tr('No events on this page. Try the previous page.')}{#if failure} {tr("(previous results, may be out of date)")}{/if}</p>
   {/if}
   <details>
-    <summary>How to read history</summary>
+    <summary>{tr("How to read history")}</summary>
     <ul>{#each HISTORY_NOTES as note (note)}<li>{note}</li>{/each}</ul>
   </details>
-  <form onsubmit={apply} aria-label="History filters">
-    <label>Library
-      <select aria-label="Library" bind:value={form.mediaType} onchange={chooseMedia}><option value="">TV and movies</option><option value="tv">TV</option><option value="movies">Movies</option></select>
+  <form onsubmit={apply} aria-label={tr("History filters")}>
+    <label>{tr("Library")}
+      <select aria-label={tr("Library")} bind:value={form.mediaType} onchange={chooseMedia}><option value="">{tr("TV and movies")}</option><option value="tv">{tr("TV")}</option><option value="movies">{tr("Movies")}</option></select>
     </label>
-    <label>Event<select aria-label="Event" value={shownEvent} onchange={event=>chooseEvent(event.currentTarget.value)}>
-      <option value="">All events</option>
+    <label>{tr("Event")}<select aria-label={tr("Event")} value={shownEvent} onchange={event=>chooseEvent(event.currentTarget.value)}>
+      <option value="">{tr("All events")}</option>
       {#each Object.entries(NATIVE_EVENT_LABELS) as [key,label] (key)}<option value={key}>{label}</option>{/each}
       <optgroup label="From Sonarr and Radarr backups">
         <option value="source_snapshot">{ORIGIN_LABELS.source_snapshot}</option>
-        {#each Object.entries(SOURCE_EVENT_LABELS) as [key,label] (key)}<option value={'source:'+key}>{label} (backup)</option>{/each}
+        {#each Object.entries(SOURCE_EVENT_LABELS) as [key,label] (key)}<option value={'source:'+key}>{label} {tr("(backup)")}</option>{/each}
       </optgroup>
     </select></label>
     {#if form.origin==='source_snapshot' && form.mediaType}
-      <label>Recorded quality<select aria-label="Recorded quality" bind:value={form.qualityId}><option value="">Any</option>{#each qualities as choice (choice.value)}<option value={String(choice.value)}>{choice.label}</option>{/each}</select></label>
-      <label>Recorded language<select aria-label="Recorded language" bind:value={form.languageId}><option value="">Any</option>{#each recordedLanguages as choice (choice.value)}<option value={String(choice.value)}>{choice.label}</option>{/each}</select></label>
+      <label>{tr("Recorded quality")}<select aria-label={tr("Recorded quality")} bind:value={form.qualityId}><option value="">Any</option>{#each qualities as choice (choice.value)}<option value={String(choice.value)}>{choice.label}</option>{/each}</select></label>
+      <label>{tr("Recorded language")}<select aria-label={tr("Recorded language")} bind:value={form.languageId}><option value="">Any</option>{#each recordedLanguages as choice (choice.value)}<option value={String(choice.value)}>{choice.label}</option>{/each}</select></label>
     {/if}
     <TitlePicker {domains} chosen={title} onpick={chooseTitle} />
     {#if form.seriesId}
-      <label>Season<select aria-label="Season" bind:value={form.season} onchange={()=>{form.episodeId='';}}><option value="">All seasons</option>{#each seasons as season (season)}<option value={String(season)}>{season===0?'Specials':`Season ${season}`}</option>{/each}</select></label>
-      {#if form.season!==''}<label>Episode<select aria-label="Episode" bind:value={form.episodeId}><option value="">All episodes</option>{#each episodes as episode (episode.id)}<option value={String(episode.id)}>{episodeCode(episode.season,episode.number)} {episode.title??''}</option>{/each}</select></label>{/if}
+      <label>{tr("Season")}<select aria-label={tr("Season")} bind:value={form.season} onchange={()=>{form.episodeId='';}}><option value="">{tr("All seasons")}</option>{#each seasons as season (season)}<option value={String(season)}>{season===0?tr('Specials'):`Season ${season}`}</option>{/each}</select></label>
+      {#if form.season!==''}<label>{tr("Episode")}<select aria-label={tr("Episode")} bind:value={form.episodeId}><option value="">{tr("All episodes")}</option>{#each episodes as episode (episode.id)}<option value={String(episode.id)}>{episodeCode(episode.season,episode.number)} {episode.title??''}</option>{/each}</select></label>{/if}
     {/if}
-    <label>From<input type="date" bind:value={form.from} max={form.to||undefined} /></label>
+    <label>{tr("From")}<input type="date" bind:value={form.from} max={form.to||undefined} /></label>
     <label>To<input type="date" bind:value={form.to} min={form.from||undefined} /></label>
-    <label>Order<select aria-label="Order" bind:value={form.order}>
-      <option value="newest">Newest first</option><option value="oldest">Oldest first</option>
+    <label>{tr("Order")}<select aria-label={tr("Order")} bind:value={form.order}>
+      <option value="newest">{tr("Newest first")}</option><option value="oldest">{tr("Oldest first")}</option>
     </select></label>
-    <label>Events per page<select aria-label="Events per page" bind:value={form.limit}>
+    <label>{tr("Events per page")}<select aria-label={tr("Events per page")} bind:value={form.limit}>
       <option value="">{HISTORY_DEFAULT_LIMIT}</option>{#each PAGE_SIZES.filter(size=>size!==HISTORY_DEFAULT_LIMIT) as size (size)}<option value={String(size)}>{size}</option>{/each}
     </select></label>
     {#if choiceError}<p role="alert">{choiceError}</p>{/if}
-    {#if formErrors.length}<div role="alert"><p>Fix these filters before applying:</p><ul>{#each formErrors as message (message)}<li>{message}</li>{/each}</ul></div>{/if}
-    <button type="submit" disabled={loading}>Apply filters</button>
-    <button type="button" disabled={loading} onclick={reset}>Reset</button>
+    {#if formErrors.length}<div role="alert"><p>{tr("Fix these filters before applying:")}</p><ul>{#each formErrors as message (message)}<li>{message}</li>{/each}</ul></div>{/if}
+    <button type="submit" disabled={loading}>{tr("Apply filters")}</button>
+    <button type="button" disabled={loading} onclick={reset}>{tr("Reset")}</button>
   </form>
   <SavedViews label="History" scope={`history.${form.mediaType||'all'}`} disabled={loading}
     current={()=>form} decode={raw=>savedHistoryView(raw,form.mediaType)} apply={restore} {reset}/>
   {#if page}
     {#if page.events.length}
       <fieldset disabled={loading}>
-        <legend>Filter this history page</legend>
-        <label>Event type<select aria-label="Event type" bind:value={eventType}><option value="">All events</option>
+        <legend>{tr("Filter this history page")}</legend>
+        <label>{tr("Event type")}<select aria-label={tr("Event type")} bind:value={eventType}><option value="">{tr("All events")}</option>
           {#each types as type}<option value={type}>{type}</option>{/each}
         </select></label>
-        <label>Recorded quality contains<input type="search" maxlength="80" bind:value={quality} /></label>
-        <label>Recorded languages contain<input type="search" maxlength="80" bind:value={languages} /></label>
-        <button onclick={clearPageFilters}>Clear page filters</button>
+        <label>{tr("Recorded quality contains")}<input type="search" maxlength="80" bind:value={quality} /></label>
+        <label>{tr("Recorded languages contain")}<input type="search" maxlength="80" bind:value={languages} /></label>
+        <button onclick={clearPageFilters}>{tr("Clear page filters")}</button>
       </fieldset>
       <p role="status">{visible.length} of {events.length} events on this page match.</p>
       {#if markNotice}<p role="status">{markNotice}</p>{/if}
@@ -224,24 +227,24 @@
       {#if markCandidate}
         <div class="confirm" role="alertdialog" aria-labelledby="history-mark-failed-title" aria-describedby="history-mark-failed-detail" tabindex="-1"
           {@attach confirmation(()=>{if(!marking)markCandidate=null;},markCandidate.opener)}>
-          <h3 id="history-mark-failed-title">Mark {markCandidate.ctx.title} as failed?</h3>
-          <p id="history-mark-failed-detail">This blocklists the release and prevents import of the whole download, including other episodes in the pack. This cannot be undone. Client job and files remain in place.</p>
+          <h3 id="history-mark-failed-title">{tr("Mark")} {markCandidate.ctx.title} {tr("as failed?")}</h3>
+          <p id="history-mark-failed-detail">{tr("This blocklists the release and prevents import of the whole download, including other episodes in the pack. This cannot be undone. Client job and files remain in place.")}</p>
           <div class="actions">
-            <button type="button" class="danger" disabled={marking} onclick={()=>confirmMarkFailed(false)}>Confirm mark as failed</button>
-            <button type="button" class="danger" disabled={marking} onclick={()=>confirmMarkFailed(true)}>Mark as failed and search again</button>
-            <button type="button" disabled={marking} onclick={()=>{markCandidate=null;}}>Cancel</button>
+            <button type="button" class="danger" disabled={marking} onclick={()=>confirmMarkFailed(false)}>{tr("Confirm mark as failed")}</button>
+            <button type="button" class="danger" disabled={marking} onclick={()=>confirmMarkFailed(true)}>{tr("Mark as failed and search again")}</button>
+            <button type="button" disabled={marking} onclick={()=>{markCandidate=null;}}>{tr("Cancel")}</button>
           </div>
         </div>
       {/if}
       <div class="table-scroll">
-        <table class="history-summary" aria-label="History summary">
+        <table class="history-summary" aria-label={tr("History summary")}>
           <thead>
             <tr>
-              <th scope="col">Event</th>
-              <th scope="col">Target</th>
-              <th scope="col">Custom format score</th>
-              <th scope="col">Time</th>
-              <th scope="col">Actions</th>
+              <th scope="col">{tr("Event")}</th>
+              <th scope="col">{tr("Target")}</th>
+              <th scope="col">{tr("Custom format score")}</th>
+              <th scope="col">{tr("Time")}</th>
+              <th scope="col">{tr("Actions")}</th>
             </tr>
           </thead>
           <tbody>
@@ -262,7 +265,7 @@
                 <td><time datetime={event.time}>{formatInstant(event.time)}</time></td>
                 <td>
                   {#if event.markFailed && event.markFailed.command_id}
-                    <button type="button" class="danger" disabled={loading||marking||!!markCandidate} onclick={e=>requestMarkFailed(event,e.currentTarget)}>Mark as failed</button>
+                    <button type="button" class="danger" disabled={loading||marking||!!markCandidate} onclick={e=>requestMarkFailed(event,e.currentTarget)}>{tr("Mark as failed")}</button>
                   {:else}
                     —
                   {/if}
@@ -272,34 +275,34 @@
           </tbody>
         </table>
       </div>
-      <ol class="history-list" aria-label="History events">
+      <ol class="history-list" aria-label={tr("History events")}>
         {#each visible as event (event.key)}
           <li>
             <h2>{event.eventLabel}: {event.target} <small>({event.domain})</small></h2>
-            <dl class="release" aria-label="Release details">
+            <dl class="release" aria-label={tr("Release details")}>
               {#each event.columns as item (item.label)}
                 <div><dt>{item.label}</dt><dd>{#if item.recorded}{item.value}{:else}<em>{item.value}</em>{/if}</dd></div>
               {/each}
             </dl>
             <p>{event.originLabel}</p>
             <p>{event.timeLabel}: <time datetime={event.time}>{formatInstant(event.time)}</time></p>
-            <p>Custom format score: {#if event.customFormatScore!==null}<code>{formatCustomFormatScore(event.customFormatScore)}</code>{#if event.customFormats.length}{' '}({event.customFormats.join(', ')}){/if}{:else}<em>{formatCustomFormatScore(null)}</em>{/if}</p>
-            {#if event.sourceEventType!==null}<p>Original source event type: <code>{event.sourceEventType}</code>{#if event.sourceCodeNote} — {event.sourceCodeNote}{/if}</p>{/if}
-            {#each event.warnings as warning (warning)}<p role="alert">{warning}</p>{/each}
+            <p>{tr("Custom format score:")} {#if event.customFormatScore!==null}<code>{formatCustomFormatScore(event.customFormatScore)}</code>{#if event.customFormats.length}{' '}({event.customFormats.join(', ')}){/if}{:else}<em>{formatCustomFormatScore(null)}</em>{/if}</p>
+            {#if event.sourceEventType!==null}<p>{tr("Original source event type:")} <code>{event.sourceEventType}</code>{#if event.sourceCodeNote} — {event.sourceCodeNote}{/if}</p>{/if}
+            {#each event.warnings as warning (warning)}<p role="alert">{tr(warning)}</p>{/each}
             <dl>{#each event.facts as item (item.label)}<dt>{item.label}</dt><dd>{#if item.recorded}<code>{item.value}</code>{:else}<em>{item.value}</em>{/if}</dd>{/each}</dl>
           </li>
         {/each}
       </ol>
     {/if}
     {#if page.prevOffset!==null || page.nextOffset!==null}
-    <nav aria-label="History pages">
-      <button type="button" disabled={loading||page.prevOffset===null} onclick={()=>go(page?.prevOffset??null)}>Previous page</button>
-      <button type="button" disabled={loading||page.nextOffset===null} onclick={()=>go(page?.nextOffset??null)}>Next page</button>
+    <nav aria-label={tr("History pages")}>
+      <button type="button" disabled={loading||page.prevOffset===null} onclick={()=>go(page?.prevOffset??null)}>{tr("Previous page")}</button>
+      <button type="button" disabled={loading||page.nextOffset===null} onclick={()=>go(page?.nextOffset??null)}>{tr("Next page")}</button>
     </nav>
     {/if}
-    {#if page.beyondOffsetCap}<p>There are more than {HISTORY_MAX_OFFSET} events. Choose a title or dates to reach the rest.</p>{/if}
+    {#if page.beyondOffsetCap}<p>{tr("There are more than")} {HISTORY_MAX_OFFSET} {tr("events. Choose a title or dates to reach the rest.")}</p>{/if}
   {:else if !loading && !failure}
-    <p role="status">History has not been loaded.</p>
+    <p role="status">{tr("History has not been loaded.")}</p>
   {/if}
 </section>
 

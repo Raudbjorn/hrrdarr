@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { useTranslation } from './i18n';
   import { formatSeconds } from './instant';
   import {onMount} from 'svelte';
   import { onReconnect } from './connection';
@@ -7,6 +8,8 @@
   import {hashFor,libraryHash} from './routes';
   import {eventReason} from './release-reasons';
   import UpdateChecks from './UpdateChecks.svelte';
+
+  const tr = useTranslation();
 
   let {view,onrss}:{view:'events'|'logs'|'update-logs'|'updates';onrss:(domain:MediaDomain)=>void}=$props();
   const stream=$derived(view==='update-logs'?'update':'application');
@@ -81,80 +84,80 @@
     {#if view==='events'}
       <form role="search" onsubmit={(event)=>{event.preventDefault();applySearch(draft);}}>
         <label>Search events<input type="search" bind:value={draft} maxlength="128" disabled={busy}
-          placeholder="Title, message, source or level" aria-describedby="event-search-help" /></label>
-        <button type="submit" disabled={busy}>Find events</button>
+          placeholder={tr("Title, message, source or level")} aria-describedby="event-search-help" /></label>
+        <button type="submit" disabled={busy}>{tr("Find events")}</button>
         {#if search||draft}
-          <button type="button" disabled={busy} onclick={()=>applySearch('')}>Reset search</button>
+          <button type="button" disabled={busy} onclick={()=>applySearch('')}>{tr("Reset search")}</button>
         {/if}
       </form>
-      <label>Scope<select disabled={busy} bind:value={scope} onchange={()=>queueMicrotask(()=>refresh())}>
-        <option value="">All scopes</option><option value="tv">TV</option><option value="movies">Movies</option><option value="system">System</option>
+      <label>{tr("Scope")}<select disabled={busy} bind:value={scope} onchange={()=>queueMicrotask(()=>refresh())}>
+        <option value="">{tr("All scopes")}</option><option value="tv">{tr("TV")}</option><option value="movies">{tr("Movies")}</option><option value="system">{tr("System")}</option>
       </select></label>
-      <label>Level<select disabled={busy} bind:value={level} onchange={()=>queueMicrotask(()=>refresh())}>
-        <option value="">All levels</option><option value="info">Info</option><option value="warn">Warning</option><option value="error">Error</option>
+      <label>{tr("Level")}<select disabled={busy} bind:value={level} onchange={()=>queueMicrotask(()=>refresh())}>
+        <option value="">{tr("All levels")}</option><option value="info">Info</option><option value="warn">{tr("Warning")}</option><option value="error">{tr("Error")}</option>
       </select></label>
-      <button disabled={busy} aria-pressed={ascending} onclick={()=>{ascending=!ascending;void refresh();}}>Oldest first</button>
+      <button disabled={busy} aria-pressed={ascending} onclick={()=>{ascending=!ascending;void refresh();}}>{tr("Oldest first")}</button>
     {/if}
     {#if view!=='updates'}
-      <button disabled={busy} onclick={()=>{message='';void refresh();}}>Refresh {heading.toLowerCase()}</button>
+      <button disabled={busy} onclick={()=>{message='';void refresh();}}>{tr("Refresh")} {heading.toLowerCase()}</button>
     {/if}
     {#if page?.through && !filtered}
-      <button disabled={busy} onclick={clear}>Clear all events</button>
+      <button disabled={busy} onclick={clear}>{tr("Clear all events")}</button>
     {:else if log?.through}
-      <button disabled={busy} onclick={clear}>Clear {stream} log</button>
+      <button disabled={busy} onclick={clear}>{tr("Clear")} {stream} log</button>
     {/if}
   </div>
-  {#if loading}<p role="status">Loading {heading.toLowerCase()}…</p>{/if}
-  {#if saving}<p role="status">Clearing {heading.toLowerCase()}…</p>{/if}
-  {#if error}<p role="alert">{error}</p>{/if}
+  {#if loading}<p role="status">{tr("Loading")} {heading.toLowerCase()}…</p>{/if}
+  {#if saving}<p role="status">{tr("Clearing")} {heading.toLowerCase()}…</p>{/if}
+  {#if error}<p role="alert">{tr(error)}</p>{/if}
   {#if message}<p role="status">{message}</p>{/if}
   {#if view==='events'}
-    <p id="event-search-help">Search up to 4,096 recent events by title, message, source, scope or level. Open an event for details.</p>
-    {#if filtered}<p>Reset the search and filters to clear all events.</p>{/if}
+    <p id="event-search-help">{tr("Search up to 4,096 recent events by title, message, source, scope or level. Open an event for details.")}</p>
+    {#if filtered}<p>{tr("Reset the search and filters to clear all events.")}</p>{/if}
     {#if page}
-      {#if !page.total}<p>No matching events.</p>{:else}
+      {#if !page.total}<p>{tr("No matching events.")}</p>{:else}
         <p role="status">{page.total} {page.total===1?'event':'events'}{search?' matching your search':''}</p>
         {#each page.items as event (event.id)}
           <details>
             <summary><time datetime={new Date(event.recorded_at*1000).toISOString()}>{stamp(event.recorded_at)}</time> · {event.level} · {event.scope} · {event.message}{event.subject?` · ${event.subject}`:''}</summary>
-            {#if event.error_code}<p>Reason: {eventReason(event.error_code)}. <code>{event.error_code}</code></p>{/if}
-            {#if event.library_id&&event.scope!=='system'}<p><a href={libraryHash(event.scope==='tv'?'tv':'movies',event.library_id)}>Open {event.subject??'the title'}</a></p>
-            {:else if event.source==='rss'}<p><a href={hashFor('rss')} onclick={()=>onrss(event.scope==='movies'?'movies':'tv')}>Open RSS</a></p>
-            {:else if event.source==='download'}<p><a href={hashFor('activity')}>Open Activity</a></p>
-            {:else if event.source==='list'}<p><a href={hashFor('import-lists')}>Open Import lists</a></p>{/if}
-            {#if event.command_id}<p>Command <code>{event.command_id}</code></p>{/if}
-            <p>Event #{event.id} · Source {event.source} · {new Date(event.recorded_at*1000).toISOString()}</p>
+            {#if event.error_code}<p>{tr("Reason:")} {eventReason(event.error_code)}. <code>{event.error_code}</code></p>{/if}
+            {#if event.library_id&&event.scope!=='system'}<p><a href={libraryHash(event.scope==='tv'?'tv':'movies',event.library_id)}>{tr("Open")} {event.subject??'the title'}</a></p>
+            {:else if event.source==='rss'}<p><a href={hashFor('rss')} onclick={()=>onrss(event.scope==='movies'?'movies':'tv')}>{tr("Open RSS")}</a></p>
+            {:else if event.source==='download'}<p><a href={hashFor('activity')}>{tr("Open Activity")}</a></p>
+            {:else if event.source==='list'}<p><a href={hashFor('import-lists')}>{tr("Open Import lists")}</a></p>{/if}
+            {#if event.command_id}<p>{tr("Command")} <code>{event.command_id}</code></p>{/if}
+            <p>{tr("Event #")}{event.id} {tr("· Source")} {event.source} · {new Date(event.recorded_at*1000).toISOString()}</p>
           </details>
         {/each}
       {/if}
       {#if page.offset||page.total>page.limit}
-        <button disabled={busy||!page.offset} onclick={()=>refresh(Math.max(0,page!.offset-page!.limit))}>Previous events</button>
-        <button disabled={busy||page.offset+page.limit>=page.total} onclick={()=>refresh(page!.offset+page!.limit)}>Next events</button>
+        <button disabled={busy||!page.offset} onclick={()=>refresh(Math.max(0,page!.offset-page!.limit))}>{tr("Previous events")}</button>
+        <button disabled={busy||page.offset+page.limit>=page.total} onclick={()=>refresh(page!.offset+page!.limit)}>{tr("Next events")}</button>
       {/if}
     {/if}
   {:else if view==='updates'}
     <UpdateChecks />
   {:else}
     {#if stream==='update'}
-      <p>Review version changes here and installation outcomes under Updates. External package manager logs are unavailable.</p>
+      <p>{tr("Review version changes here and installation outcomes under Updates. External package manager logs are unavailable.")}</p>
       <div class="controls">
-        <a href={hashFor('updates')}>View recent release checks</a>
-        <a href={hashFor('logs')}>View application logs</a>
+        <a href={hashFor('updates')}>{tr("View recent release checks")}</a>
+        <a href={hashFor('logs')}>{tr("View application logs")}</a>
       </div>
     {:else}
-      <p>Structured startup, health and command records. Exports omit raw requests, paths and provider messages.</p>
-      <a href={hashFor('update-logs')}>View update logs</a>
+      <p>{tr("Structured startup, health and command records. Exports omit raw requests, paths and provider messages.")}</p>
+      <a href={hashFor('update-logs')}>{tr("View update logs")}</a>
     {/if}
     {#if log}
       {#if log.records}
         <h2>{log.filename}</h2>
-        <p>{log.records} records{log.last_write!==null?' · Last written '+stamp(log.last_write):''}</p>
+        <p>{log.records} {tr("records")}{log.last_write!==null?' · Last written '+stamp(log.last_write):''}</p>
         <div class="controls">
-          <button disabled={busy} onclick={open}>Read log</button>
-          <button disabled={busy} onclick={download}>Download log</button>
+          <button disabled={busy} onclick={open}>{tr("Read log")}</button>
+          <button disabled={busy} onclick={download}>{tr("Download log")}</button>
         </div>
         {#if content}<pre>{content}</pre>{/if}
-      {:else}<p>No {stream} log records.</p>{/if}
+      {:else}<p>No {stream} {tr("log records.")}</p>{/if}
     {/if}
   {/if}
 </section>

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { useTranslation } from './i18n';
   import type { ApiPage, Direction, Mapping, MappingInput, MediaDomain, Resolution } from './api.generated';
   import {
     createMapping,
@@ -10,6 +11,8 @@
     updateMapping,
     type SettingsWriteState,
   } from './api';
+
+  const tr = useTranslation();
 
   let { locked, onwrite }: { locked: boolean; onwrite: (state: SettingsWriteState) => void } = $props();
   let domain = $state<MediaDomain>('tv');
@@ -169,49 +172,49 @@
 <svelte:window onbeforeunload={event=>{if(dirty||writing||uncertain){event.preventDefault();event.returnValue='';}}} />
 
 <details id="remote-path-mappings" class="surface" ontoggle={event=>{if(event.currentTarget.open&&!rows&&!busy)void read();}}>
-  <summary>Remote path mappings{uncertain?' · Check pending change':dirty?' · Unsaved changes':''}</summary>
-  <section aria-label="Remote path mappings">
+  <summary>{tr("Remote path mappings")}{uncertain?' · Check pending change':dirty?' · Unsaved changes':''}</summary>
+  <section aria-label={tr("Remote path mappings")}>
     <p>Map the download client's directory to the folder hrrdarr can read. Loopback clients can use readable local paths directly. Other hosts require a mapping. Saving a mapping retries the imports that were blocked for lack of one. Each mapping applies to all clients on that host in the selected library.</p>
-    {#if error}<p role="alert">{error}</p>{/if}
-    {#if notice}<p role="status">{notice}</p>{/if}
-    {#if busy}<p role="status">Checking mappings…</p>{/if}
+    {#if error}<p role="alert">{tr(error)}</p>{/if}
+    {#if notice}<p role="status">{tr(notice)}</p>{/if}
+    {#if busy}<p role="status">{tr("Checking mappings…")}</p>{/if}
     {#if uncertain}
       <p role="alert">Mapping outcome unknown. Check the saved settings before another change.</p>
-      <button disabled={busy} onclick={check}>Check mapping outcome</button>
+      <button disabled={busy} onclick={check}>{tr("Check mapping outcome")}</button>
     {/if}
     <fieldset disabled={disabled}>
       <legend>Mapping library</legend>
       <div class="actions">
-        <button aria-pressed={domain==='tv'} onclick={()=>switchDomain('tv')}>TV mappings</button>
-        <button aria-pressed={domain==='movies'} onclick={()=>switchDomain('movies')}>Movie mappings</button>
-        <button onclick={()=>read(rows?.offset)}>Refresh mappings</button>
+        <button aria-pressed={domain==='tv'} onclick={()=>switchDomain('tv')}>{tr("TV mappings")}</button>
+        <button aria-pressed={domain==='movies'} onclick={()=>switchDomain('movies')}>{tr("Movie mappings")}</button>
+        <button onclick={()=>read(rows?.offset)}>{tr("Refresh mappings")}</button>
       </div>
       {#if rows}
-        {#if !rows.total}<p>No saved mappings for {domain==='tv'?'TV':'movies'}.</p>{/if}
+        {#if !rows.total}<p>{tr("No saved mappings for")} {domain==='tv'?tr('TV'):'movies'}.</p>{/if}
         {#each rows.items as row (row.id)}
-          <p><button onclick={()=>{if(discard())fill(row);}}>Edit mapping {row.id}</button> {row.host} · {row.remote_path} → {row.local_path} · Revision {row.revision}</p>
+          <p><button onclick={()=>{if(discard())fill(row);}}>{tr("Edit mapping")} {row.id}</button> {row.host} · {row.remote_path} → {row.local_path} {tr("· Revision")} {row.revision}</p>
         {/each}
         {#if rows.offset || rows.total>rows.limit}
-          <button disabled={!rows.offset} onclick={()=>read(Math.max(0,rows!.offset-rows!.limit))}>Previous mappings</button>
-          <button disabled={rows.offset+rows.limit>=rows.total} onclick={()=>read(rows!.offset+rows!.limit)}>Next mappings</button>
+          <button disabled={!rows.offset} onclick={()=>read(Math.max(0,rows!.offset-rows!.limit))}>{tr("Previous mappings")}</button>
+          <button disabled={rows.offset+rows.limit>=rows.total} onclick={()=>read(rows!.offset+rows!.limit)}>{tr("Next mappings")}</button>
         {/if}
         <form onsubmit={event=>{event.preventDefault();void change();}}>
           <h3>{selected?`Edit ${library} mapping ${selected.id} · Revision ${selected.revision}`:`New ${library} mapping`}</h3>
-          <label>Client host<input required placeholder="downloads.example" bind:value={host} oninput={()=>preview=null}/></label>
-          <label>Remote directory<input required placeholder="/downloads" bind:value={remote}/></label>
-          <label>Local directory<input required placeholder="/mnt/downloads" bind:value={local}/></label>
+          <label>{tr("Client host")}<input required placeholder={tr("downloads.example")} bind:value={host} oninput={()=>preview=null}/></label>
+          <label>{tr("Remote directory")}<input required placeholder="/downloads" bind:value={remote}/></label>
+          <label>{tr("Local directory")}<input required placeholder="/mnt/downloads" bind:value={local}/></label>
           <div class="actions">
-            <button class="primary" disabled={!dirty}>Save mapping</button>
-            <button type="button" onclick={()=>{if(discard())fill(null);}}>New mapping</button>
-            {#if selected}<button type="button" disabled={dirty} onclick={()=>change(true)}>Remove mapping</button>{/if}
+            <button class="primary" disabled={!dirty}>{tr("Save mapping")}</button>
+            <button type="button" onclick={()=>{if(discard())fill(null);}}>{tr("New mapping")}</button>
+            {#if selected}<button type="button" disabled={dirty} onclick={()=>change(true)}>{tr("Remove mapping")}</button>{/if}
           </div>
         </form>
-        <h3>Test saved mappings</h3>
-        <p>Uses the client host above and saved settings. This checks path translation only.</p>
-        <label>Translation direction<select bind:value={direction} onchange={()=>preview=null}><option value="remote_to_local">Remote to local</option><option value="local_to_remote">Local to remote</option></select></label>
-        <label>Test path<input bind:value={testPath} oninput={()=>preview=null}/></label>
-        <button disabled={!host||!testPath} onclick={resolve}>Preview translation</button>
-        {#if preview}<p role="status">{preview.mapping_id?'Mapping '+preview.mapping_id+' · '+preview.output:'No saved mapping matches this path.'}</p>{/if}
+        <h3>{tr("Test saved mappings")}</h3>
+        <p>{tr("Uses the client host above and saved settings. This checks path translation only.")}</p>
+        <label>{tr("Translation direction")}<select bind:value={direction} onchange={()=>preview=null}><option value="remote_to_local">{tr("Remote to local")}</option><option value="local_to_remote">Local to remote</option></select></label>
+        <label>{tr("Test path")}<input bind:value={testPath} oninput={()=>preview=null}/></label>
+        <button disabled={!host||!testPath} onclick={resolve}>{tr("Preview translation")}</button>
+        {#if preview}<p role="status">{preview.mapping_id?'Mapping '+preview.mapping_id+' · '+preview.output:tr('No saved mapping matches this path.')}</p>{/if}
       {/if}
     </fieldset>
   </section>

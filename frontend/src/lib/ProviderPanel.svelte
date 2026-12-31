@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { useTranslation } from './i18n';
   import { formatSeconds } from './instant';
   import { onMount } from 'svelte';
   import RemotePathMappings from './RemotePathMappings.svelte';
@@ -14,6 +15,8 @@
   import type {SettingsWriteState} from './api';
   import {getHealth, listTags, readDownloadHandling, listProviders, getProvider, getProviderSchema, createProvider, updateProvider, deleteProvider, waitingDownloads, testProvider, testProviderDraft} from './api';
   import {hashFor} from './routes';
+
+  const tr = useTranslation();
   let {relatedWrite='idle',tagVersions={tv:0,movies:0},onwrite=()=>{},onchange=()=>{}}:{relatedWrite?:SettingsWriteState;tagVersions?:Record<MediaDomain,number>;onwrite?:(state:SettingsWriteState)=>void;onchange?:()=>void}=$props();
   let mappingWrite=$state<SettingsWriteState>('idle'),optionsWrite=$state<SettingsWriteState>('idle'),batchWrite=$state<SettingsWriteState>('idle');
   $effect(()=>onwrite(busy?'busy':uncertain?'uncertain':batchWrite!=='idle'?batchWrite:mappingWrite!=='idle'?mappingWrite:optionsWrite));
@@ -522,21 +525,21 @@
   {@const eligible=clients.filter(client=>eligibleDownloadClient(client,domain,implementation))}
   {@const bound=clients.find(client=>client.id===options.download_client_id)}
   {@const protocol=protocolOf(implementation)}
-  <label>{label} bound download client
+  <label>{label} {tr("bound download client")}
     <select bind:value={options.download_client_id} onchange={()=>bindingError=''}>
-      <option value={null}>Any enabled {label} client</option>
+      <option value={null}>{tr("Any enabled")} {label} {tr("client")}</option>
       {#if options.download_client_id&&!eligible.some(client=>client.id===options.download_client_id)}
-        <option value={options.download_client_id}>Saved client {bound?.name??options.download_client_id} ({!bound?'unavailable':!bound.enabled?'disabled':!bound.settings[domain]?'wrong scope':'protocol mismatch'})</option>
+        <option value={options.download_client_id}>{tr("Saved client")} {bound?.name??options.download_client_id} ({!bound?'unavailable':!bound.enabled?'disabled':!bound.settings[domain]?'wrong scope':'protocol mismatch'})</option>
       {/if}
-      {#each eligible as client(client.id)}<option value={client.id}>{client.name} · revision {client.revision}</option>{/each}
+      {#each eligible as client(client.id)}<option value={client.id}>{client.name} {tr("· revision")} {client.revision}</option>{/each}
     </select>
   </label>
   {#if bound&&eligible.some(client=>client.id===bound.id)}
     <p>{scopeSummary(bound,domain)}</p>
   {:else if options.download_client_id}
-    <p>Default downloads need this saved client. Choose a compatible {protocol} client or clear the binding.</p>
+    <p>{tr("Default downloads need this saved client. Choose a compatible")} {protocol} {tr("client or clear the binding.")}</p>
   {:else if !eligible.length&&!loading&&!listError}
-    <p>{#if !clients.length}No download clients in the loaded providers.{:else if !clients.some(client=>client.settings[domain])}No client has a {label} scope.{:else if !clients.some(client=>client.settings[domain]&&client.enabled)}All {label} clients are disabled.{:else}No enabled {label} client matches the {protocol} protocol.{/if}{#if page&&page.total>page.limit} Browse other provider pages for more choices.{/if}</p>
+    <p>{#if !clients.length}{tr("No download clients in the loaded providers.")}{:else if !clients.some(client=>client.settings[domain])}{tr("No client has a")} {label} {tr("scope.")}{:else if !clients.some(client=>client.settings[domain]&&client.enabled)}{tr("All")} {label} {tr("clients are disabled.")}{:else}{tr("No enabled")} {label} {tr("client matches the")} {protocol} {tr("protocol.")}{/if}{#if page&&page.total>page.limit} Browse other provider pages for more choices.{/if}</p>
   {/if}
 {/snippet}
 
@@ -545,220 +548,220 @@
   {@const hasQueueOptions=isTransmission||(isLabel&&implementation!=='rqbit'&&implementation!=='tribler')}
   {@const noPriority=implementation==='downloadstation'||implementation==='flood'}
   {#if isTransmission}
-    <label>{label} placement
+    <label>{label} {tr("placement")}
       <select bind:value={placement[domain]}>
-        <option value="category">{implementation==='vuze'?'Category subfolder':'Category subfolder and label'}</option>
-        <option value="directory">Download directory</option>
+        <option value="category">{implementation==='vuze'?tr('Category subfolder'):tr('Category subfolder and label')}</option>
+        <option value="directory">{tr("Download directory")}</option>
       </select>
     </label>
   {/if}
   {#if implementation==='usenetdownloadstation'}
-    {#if domain==='tv'}<label>TV download directory<input bind:value={tvDirectory} maxlength="1024" placeholder="/downloads/tv" /></label>
-    {:else}<label>Movie download directory<input bind:value={movieDirectory} maxlength="1024" placeholder="/downloads/movies" /></label>{/if}
+    {#if domain==='tv'}<label>{tr("TV download directory")}<input bind:value={tvDirectory} maxlength="1024" placeholder="/downloads/tv" /></label>
+    {:else}<label>{tr("Movie download directory")}<input bind:value={movieDirectory} maxlength="1024" placeholder="/downloads/movies" /></label>{/if}
   {/if}
   {#if isTransmission&&placement[domain]==='directory'}
-    {#if domain==='tv'}<label>TV download directory<input bind:value={tvDirectory} required maxlength="1024" placeholder="/downloads/tv" /></label>
-    {:else}<label>Movie download directory<input bind:value={movieDirectory} required maxlength="1024" placeholder="/downloads/movies" /></label>{/if}
+    {#if domain==='tv'}<label>{tr("TV download directory")}<input bind:value={tvDirectory} required maxlength="1024" placeholder="/downloads/tv" /></label>
+    {:else}<label>{tr("Movie download directory")}<input bind:value={movieDirectory} required maxlength="1024" placeholder="/downloads/movies" /></label>{/if}
   {:else if (implementation!=='tribler'||!triblerDirectory)&&(implementation!=='freebox'||!freeboxDirectory)}
-    {#if domain==='tv'}<label>TV download category<input bind:value={tvCategory} required maxlength="64" /></label>
-    {:else}<label>Movie download category<input bind:value={movieCategory} required maxlength="64" /></label>{/if}
+    {#if domain==='tv'}<label>{tr("TV download category")}<input bind:value={tvCategory} required maxlength="64" /></label>
+    {:else}<label>{tr("Movie download category")}<input bind:value={movieCategory} required maxlength="64" /></label>{/if}
     {#if implementation==='transmission'}
-      <label>{label} imported category<input bind:value={txImported[domain]} maxlength="64" placeholder="Optional, Transmission 4.0+" /></label>
+      <label>{label} {tr("imported category")}<input bind:value={txImported[domain]} maxlength="64" placeholder={tr("Optional, Transmission 4.0+")} /></label>
     {/if}
   {/if}
   {#if implementation==='qbittorrent'}
-    <label>{label} imported category<input bind:value={qbit[domain].imported_category} maxlength="64" placeholder="Optional" /></label>
+    <label>{label} {tr("imported category")}<input bind:value={qbit[domain].imported_category} maxlength="64" placeholder={tr("Optional")} /></label>
     <div class="paired">
-      <label>{label} recent priority<select bind:value={qbit[domain].recent_priority}><option value={0}>Normal</option><option value={1}>First</option></select></label>
-      <label>{label} older priority<select bind:value={qbit[domain].older_priority}><option value={0}>Normal</option><option value={1}>First</option></select></label>
-      <label>{label} initial state<select bind:value={qbit[domain].initial_state}><option value="started">Started</option><option value="stopped">Stopped</option><option value="forced">Forced</option></select></label>
-      <label>{label} content layout<select bind:value={qbit[domain].content_layout}><option value="default">Client default</option><option value="original">Original</option><option value="subfolder">Subfolder</option></select></label>
+      <label>{label} {tr("recent priority")}<select bind:value={qbit[domain].recent_priority}><option value={0}>{tr("Normal")}</option><option value={1}>{tr("First")}</option></select></label>
+      <label>{label} {tr("older priority")}<select bind:value={qbit[domain].older_priority}><option value={0}>{tr("Normal")}</option><option value={1}>{tr("First")}</option></select></label>
+      <label>{label} {tr("initial state")}<select bind:value={qbit[domain].initial_state}><option value="started">{tr("Started")}</option><option value="stopped">{tr("Stopped")}</option><option value="forced">{tr("Forced")}</option></select></label>
+      <label>{label} {tr("content layout")}<select bind:value={qbit[domain].content_layout}><option value="default">{tr("Client default")}</option><option value="original">{tr("Original")}</option><option value="subfolder">{tr("Subfolder")}</option></select></label>
     </div>
-    <label class="check"><input type="checkbox" bind:checked={qbit[domain].sequential_order}/>{label} download sequentially</label>
-    <label class="check"><input type="checkbox" bind:checked={qbit[domain].first_last_first}/>{label} prioritize first and last pieces</label>
+    <label class="check"><input type="checkbox" bind:checked={qbit[domain].sequential_order}/>{label} {tr("download sequentially")}</label>
+    <label class="check"><input type="checkbox" bind:checked={qbit[domain].first_last_first}/>{label} {tr("prioritize first and last pieces")}</label>
     {#if domain==='tv'}
-      <label class="check"><input type="checkbox" bind:checked={qbit.tv.add_tags}/>TV add series tags</label>
-      <label class="check"><input type="checkbox" bind:checked={qbit.tv.use_inactive_seeding_time}/>TV use inactive seeding time</label>
+      <label class="check"><input type="checkbox" bind:checked={qbit.tv.add_tags}/>{tr("TV add series tags")}</label>
+      <label class="check"><input type="checkbox" bind:checked={qbit.tv.use_inactive_seeding_time}/>{tr("TV use inactive seeding time")}</label>
     {/if}
   {:else if hasQueueOptions}
     {#if implementation==='deluge'||implementation==='rtorrent'||implementation==='utorrent'||implementation==='flood'}
-      <label>{label} imported {implementation==='flood'?'tag':'label'}<input bind:value={labelOptions[domain].imported} maxlength="64" placeholder="Optional"/></label>
+      <label>{label} {tr("imported")} {implementation==='flood'?'tag':'label'}<input bind:value={labelOptions[domain].imported} maxlength="64" placeholder={tr("Optional")}/></label>
     {/if}
     {#if implementation==='deluge'||implementation==='rtorrent'}
-      <label>{label} download directory<input bind:value={labelOptions[domain].directory} maxlength="1024" placeholder="Client default"/></label>
+      <label>{label} {tr("download directory")}<input bind:value={labelOptions[domain].directory} maxlength="1024" placeholder={tr("Client default")}/></label>
     {/if}
     {#if implementation==='deluge'||implementation==='utorrent'}
-      <label>{label} completed directory<input bind:value={labelOptions[domain].completed} maxlength="1024" placeholder="Optional absolute path"/></label>
-      <p>{implementation==='deluge'?'Deluge moves files here on completion.':'Expected location only. Set an imported label first. uTorrent must already move files here.'}</p>
+      <label>{label} {tr("completed directory")}<input bind:value={labelOptions[domain].completed} maxlength="1024" placeholder={tr("Optional absolute path")}/></label>
+      <p>{implementation==='deluge'?tr('Deluge moves files here on completion.'):tr('Expected location only. Set an imported label first. uTorrent must already move files here.')}</p>
     {/if}
     {#if implementation==='deluge'}
-      <label>{label} seed ratio (%)<input type="number" min="1" max="100000" step="1" bind:value={labelOptions[domain].ratio} placeholder="Client default"/></label>
+      <label>{label} {tr("seed ratio (%)")}<input type="number" min="1" max="100000" step="1" bind:value={labelOptions[domain].ratio} placeholder={tr("Client default")}/></label>
     {/if}
     {#if !noPriority}
       <div class="paired">
-        <label>{label} recent priority<select bind:value={torrentPriority[domain].recent}>{#each queuePriorities as option(option.value)}<option value={option.value}>{option.label}</option>{/each}</select></label>
-        <label>{label} older priority<select bind:value={torrentPriority[domain].older}>{#each queuePriorities as option(option.value)}<option value={option.value}>{option.label}</option>{/each}</select></label>
+        <label>{label} {tr("recent priority")}<select bind:value={torrentPriority[domain].recent}>{#each queuePriorities as option(option.value)}<option value={option.value}>{option.label}</option>{/each}</select></label>
+        <label>{label} {tr("older priority")}<select bind:value={torrentPriority[domain].older}>{#each queuePriorities as option(option.value)}<option value={option.value}>{option.label}</option>{/each}</select></label>
       </div>
     {:else if torrentPriority[domain].recent==='first'||torrentPriority[domain].older==='first'}
-      <p role="alert">The saved {label} priority asks this client to queue downloads first. That option is unsupported.</p>
-      <button type="button" onclick={()=>{torrentPriority[domain]={recent:'last',older:'last'};changed();}}>Use {label} client queue order</button>
+      <p role="alert">{tr("The saved")} {label} {tr("priority asks this client to queue downloads first. That option is unsupported.")}</p>
+      <button type="button" onclick={()=>{torrentPriority[domain]={recent:'last',older:'last'};changed();}}>{tr("Use")} {label} {tr("client queue order")}</button>
     {/if}
     {#if implementation==='utorrent'}
-      <label>{label} initial state<select bind:value={labelOptions[domain].initial}>
-        <option value="started">Started</option><option value="stopped">Stopped</option>
-        <option value="forced">Forced</option><option value="paused">Paused</option>
+      <label>{label} {tr("initial state")}<select bind:value={labelOptions[domain].initial}>
+        <option value="started">{tr("Started")}</option><option value="stopped">{tr("Stopped")}</option>
+        <option value="forced">{tr("Forced")}</option><option value="paused">{tr("Paused")}</option>
       </select></label>
     {:else if implementation==='flood'&&domain==='tv'}
-      <label class="check"><input type="checkbox" checked={!addPaused.tv} onchange={event=>addPaused.tv=!event.currentTarget.checked}/>TV start on add</label>
+      <label class="check"><input type="checkbox" checked={!addPaused.tv} onchange={event=>addPaused.tv=!event.currentTarget.checked}/>{tr("TV start on add")}</label>
     {:else}
-      <label class="check"><input type="checkbox" bind:checked={addPaused[domain]} />{label} add paused</label>
+      <label class="check"><input type="checkbox" bind:checked={addPaused[domain]} />{label} {tr("add paused")}</label>
     {/if}
   {:else if isNzbget}
     <div class="paired">
-      <label>{label} recent priority<select bind:value={nzbgetPriority[domain].recent}>{#each nzbgetPriorities as option(option.value)}<option value={option.value}>{option.label}</option>{/each}</select></label>
-      <label>{label} older priority<select bind:value={nzbgetPriority[domain].older}>{#each nzbgetPriorities as option(option.value)}<option value={option.value}>{option.label}</option>{/each}</select></label>
+      <label>{label} {tr("recent priority")}<select bind:value={nzbgetPriority[domain].recent}>{#each nzbgetPriorities as option(option.value)}<option value={option.value}>{option.label}</option>{/each}</select></label>
+      <label>{label} {tr("older priority")}<select bind:value={nzbgetPriority[domain].older}>{#each nzbgetPriorities as option(option.value)}<option value={option.value}>{option.label}</option>{/each}</select></label>
     </div>
-    <label class="check"><input type="checkbox" bind:checked={addPaused[domain]} />{label} add paused</label>
+    <label class="check"><input type="checkbox" bind:checked={addPaused[domain]} />{label} {tr("add paused")}</label>
   {:else if implementation==='sabnzbd'||implementation==='nzbvortex'}
     {@const priorities=usenetPriorities.filter(p=>implementation!=='nzbvortex'||['low','normal','high','default'].includes(p.value))}
     <div class="paired">
-      <label>{label} recent priority<select bind:value={usenetPriority[domain].recent}>{#each priorities as option(option.value)}<option value={option.value}>{option.label}</option>{/each}</select></label>
-      <label>{label} older priority<select bind:value={usenetPriority[domain].older}>{#each priorities as option(option.value)}<option value={option.value}>{option.label}</option>{/each}</select></label>
+      <label>{label} {tr("recent priority")}<select bind:value={usenetPriority[domain].recent}>{#each priorities as option(option.value)}<option value={option.value}>{option.label}</option>{/each}</select></label>
+      <label>{label} {tr("older priority")}<select bind:value={usenetPriority[domain].older}>{#each priorities as option(option.value)}<option value={option.value}>{option.label}</option>{/each}</select></label>
     </div>
   {/if}
   {#if isNzbget||implementation==='sabnzbd'}
-    <label class="check"><input type="checkbox" bind:checked={uploadNzb[domain]}/>{label} upload NZB file</label>
+    <label class="check"><input type="checkbox" bind:checked={uploadNzb[domain]}/>{label} {tr("upload NZB file")}</label>
   {/if}
   <label>{label} client eligibility tags
     <select multiple disabled={tagLoading||tagsStale||!tagLoaded} bind:value={() => domain==='tv'?tvTags:movieTags, (values:number[])=>{if(domain==='tv')tvTags=values;else movieTags=values;}}>
       {#each clientTags[domain] as tag(tag.id)}<option value={tag.id}>{tag.label}</option>{/each}
-      {#each (domain==='tv'?tvTags:movieTags).filter(id=>!clientTags[domain].some(tag=>tag.id===id)) as id(id)}<option value={id}>Unavailable tag {id}</option>{/each}
+      {#each (domain==='tv'?tvTags:movieTags).filter(id=>!clientTags[domain].some(tag=>tag.id===id)) as id(id)}<option value={id}>{tr("Unavailable tag")} {id}</option>{/each}
     </select>
   </label>
 {/snippet}
 
 <section aria-labelledby="providers-heading">
   {#if uncertain&&pendingCreation}<p role="alert">Creation outcome unknown. Browse saved providers and explicitly adopt a matching configuration. Matching records are shown separately by ID; none is assumed to be this request’s result. A new creation will not be sent while unresolved.</p>{/if}
-  {#if relatedWrite!=='idle'}<p role="alert">Related download settings or tags have a pending or unknown write. Resolve it before changing providers.</p>{/if}
-  <div class="heading"><div><h1 id="providers-heading">Providers</h1><p>Configure indexers and download clients for TV, movies or both.</p></div><button class="primary" disabled={locked || loading || !templates.length} onclick={() => {if(!discard())return;++selectionVersion; implementation = templates.find(t=>t.implementation==='torznab')?.implementation??templates[0].implementation; fill(null);}}>New provider</button></div>
-  {#if schemaError}<p class="error" role="alert">Provider types unavailable: {schemaError}</p><button disabled={schemaLoading||busy} onclick={loadSchema}>Retry provider types</button>{/if}
-  {#if error}<p class="error" role="alert">{error}</p>{/if}{#if notice}<p role="status">{notice}</p>{/if}
+  {#if relatedWrite!=='idle'}<p role="alert">{tr("Related download settings or tags have a pending or unknown write. Resolve it before changing providers.")}</p>{/if}
+  <div class="heading"><div><h1 id="providers-heading">{tr("Providers")}</h1><p>{tr("Configure indexers and download clients for TV, movies or both.")}</p></div><button class="primary" disabled={locked || loading || !templates.length} onclick={() => {if(!discard())return;++selectionVersion; implementation = templates.find(t=>t.implementation==='torznab')?.implementation??templates[0].implementation; fill(null);}}>{tr("New provider")}</button></div>
+  {#if schemaError}<p class="error" role="alert">{tr("Provider types unavailable:")} {schemaError}</p><button disabled={schemaLoading||busy} onclick={loadSchema}>{tr("Retry provider types")}</button>{/if}
+  {#if error}<p class="error" role="alert">{tr(error)}</p>{/if}{#if notice}<p role="status">{tr(notice)}</p>{/if}
   <IndexerOptionsPanel locked={providerLocked||mappingWrite!=='idle'} onwrite={state=>optionsWrite=state}/>
   <RemotePathMappings locked={providerLocked||optionsWrite!=='idle'} onwrite={state=>mappingWrite=state}/>
   <ClientBatchActions items={page?.items??[]} {tagVersions} onwrite={state=>batchWrite=state} onrefresh={refreshAfterBatch}
     locked={busy||loading||uncertain||dirty||conflict||confirmingDelete||relatedWrite!=='idle'||mappingWrite!=='idle'||optionsWrite!=='idle'}/>
   <div class="providers-workspace">
-    <aside aria-label="Saved providers">
-      <button disabled={loading||busy||batchWrite!=='idle'} onclick={() => load(page?.offset??0,true)}>Refresh providers</button>
-      {#if loading}<p role="status">Loading providers…</p>{/if}
-      {#if listError}<p role="alert" class="error">{listError}</p><button disabled={loading||busy} onclick={()=>load(requestedOffset,true)}>Retry providers</button>{/if}
+    <aside aria-label={tr("Saved providers")}>
+      <button disabled={loading||busy||batchWrite!=='idle'} onclick={() => load(page?.offset??0,true)}>{tr("Refresh providers")}</button>
+      {#if loading}<p role="status">{tr("Loading providers…")}</p>{/if}
+      {#if listError}<p role="alert" class="error">{listError}</p><button disabled={loading||busy} onclick={()=>load(requestedOffset,true)}>{tr("Retry providers")}</button>{/if}
       {#if page}
-        <p>{page.total} configured</p>
+        <p>{page.total} {tr("configured")}</p>
         <ul>
           {#each page.items as provider (provider.id)}
             <li><button disabled={clientListLocked} aria-current={selected?.id === provider.id ? 'true' : undefined} onclick={() => select(provider.id)}>
               <strong>{provider.name}</strong>
               {#if uncertain&&pendingCreation}<small>ID {provider.id}{matchesPendingProvider(provider,pendingCreation)?' — matches pending configuration':''}</small>{/if}
-              <span>{provider.settings.implementation} / {provider.settings.tv ? 'TV' : ''}{provider.settings.tv && provider.settings.movies ? ' + ' : ''}{provider.settings.movies ? 'Movies' : ''}</span>
-              <span>{provider.enabled ? 'Enabled' : 'Disabled'} · {provider.test_status.replaceAll('_',' ')} · revision {provider.revision}</span>
+              <span>{provider.settings.implementation} / {provider.settings.tv ? tr('TV') : ''}{provider.settings.tv && provider.settings.movies ? ' + ' : ''}{provider.settings.movies ? tr('Movies') : ''}</span>
+              <span>{provider.enabled ? tr('Enabled') : tr('Disabled')} · {provider.test_status.replaceAll('_',' ')} {tr("· revision")} {provider.revision}</span>
             </button></li>
-          {:else}<li>No providers yet. Add an indexer or download client to begin.</li>{/each}
+          {:else}<li>{tr("No providers yet. Add an indexer or download client to begin.")}</li>{/each}
         </ul>
         {#if page.total>page.limit}
           <div class="pagination">
-            <button disabled={busy||loading||batchWrite!=='idle'||page.offset===0} onclick={()=>load(Math.max(0,page!.offset-page!.limit))}>Previous providers</button>
-            <button disabled={busy||loading||batchWrite!=='idle'||page.offset+page.limit>=page.total} onclick={()=>load(page!.offset+page!.limit)}>Next providers</button>
+            <button disabled={busy||loading||batchWrite!=='idle'||page.offset===0} onclick={()=>load(Math.max(0,page!.offset-page!.limit))}>{tr("Previous providers")}</button>
+            <button disabled={busy||loading||batchWrite!=='idle'||page.offset+page.limit>=page.total} onclick={()=>load(page!.offset+page!.limit)}>{tr("Next providers")}</button>
           </div>
         {/if}
       {/if}
     </aside>
-    <article aria-label="Provider editor">
-      {#if busy}<p role="status">Working on provider…</p>{/if}
+    <article aria-label={tr("Provider editor")}>
+      {#if busy}<p role="status">{tr("Working on provider…")}</p>{/if}
       {#if editing}
-        <h2>{selected ? selected.name : 'New provider'}</h2>
+        <h2>{selected ? selected.name : tr('New provider')}</h2>
         {#if selected}
-          <p>Saved status: {selected.enabled?'Enabled':'Disabled'}.</p>
-          <p>Saved revision {selected.revision}. Credentials: {selected.has_credentials ? 'stored (write-only)' : 'none stored'}.</p>
-          <p>Saved test: {selected.test_status.replaceAll('_',' ')}{selected.last_test ? ` at ${formatSeconds(selected.last_test.tested_at)} (revision ${selected.last_test.revision})` : ''}{selected.last_test?.error_code ? `: ${selected.last_test.error_code}` : ''}.</p>
-          <dl aria-label="Saved eligibility">
-            <dt>TV</dt><dd>{scopeSummary(selected,'tv')}</dd>
-            <dt>Movies</dt><dd>{scopeSummary(selected,'movies')}</dd>
+          <p>{tr("Saved status:")} {selected.enabled?tr('Enabled'):tr('Disabled')}.</p>
+          <p>{tr("Saved revision")} {selected.revision}. Credentials: {selected.has_credentials ? 'stored (write-only)' : 'none stored'}.</p>
+          <p>{tr("Saved test:")} {selected.test_status.replaceAll('_',' ')}{selected.last_test ? ` at ${formatSeconds(selected.last_test.tested_at)} (revision ${selected.last_test.revision})` : ''}{selected.last_test?.error_code ? `: ${selected.last_test.error_code}` : ''}.</p>
+          <dl aria-label={tr("Saved eligibility")}>
+            <dt>{tr("TV")}</dt><dd>{scopeSummary(selected,'tv')}</dd>
+            <dt>{tr("Movies")}</dt><dd>{scopeSummary(selected,'movies')}</dd>
           </dl>
           <div class="actions">
-            <button disabled={clientListLocked} onclick={()=>select(selected!.id)}>Reload saved provider</button>
+            <button disabled={clientListLocked} onclick={()=>select(selected!.id)}>{tr("Reload saved provider")}</button>
             {#if selected.enabled&&implementation!=='torrentrss'}
-              <button disabled={checkingBackoff||busy||conflict} onclick={checkBackoff}>Check domain backoff</button>
+              <button disabled={checkingBackoff||busy||conflict} onclick={checkBackoff}>{tr("Check domain backoff")}</button>
             {/if}
           </div>
-          {#if checkingBackoff}<p role="status">Reading health checks…</p>{/if}
+          {#if checkingBackoff}<p role="status">{tr("Reading health checks…")}</p>{/if}
           {#if backoff.length}
-            <div role="status"><p>Last <a href={hashFor('health')}>Health</a> checks for all {isClient?'clients':'indexers'} in each domain:</p>
+            <div role="status"><p>{tr("Last")} <a href={hashFor('health')}>{tr("Health")}</a> {tr("checks for all")} {isClient?'clients':'indexers'} {tr("in each domain:")}</p>
               {#each backoff as summary(summary)}<p>{summary}</p>{/each}
             </div>
           {/if}
-        {:else}<p>New provider: disabled until saved and enabled.</p>{/if}
+        {:else}<p>{tr("New provider: disabled until saved and enabled.")}</p>{/if}
         {#if selected&&!template}
-          <p>{schemaLoading?'Loading provider type…':'No editor available for this saved type.'}</p>
+          <p>{schemaLoading?tr('Loading provider type…'):tr('No editor available for this saved type.')}</p>
         {:else}
         <!-- Clear stale observations on input, before blur can move Save between pointerdown and click. -->
         <form onsubmit={submit} oninput={changed} onchange={changed}>
-          <fieldset disabled={locked || loading || conflict}><legend>Connection</legend>
-            <label>Provider type<select value={implementation} disabled={!!selected} onchange={event=>{implementation=event.currentTarget.value as ProviderImplementation;changeImplementation();}}>
+          <fieldset disabled={locked || loading || conflict}><legend>{tr("Connection")}</legend>
+            <label>{tr("Provider type")}<select value={implementation} disabled={!!selected} onchange={event=>{implementation=event.currentTarget.value as ProviderImplementation;changeImplementation();}}>
               {#each templates as item(item.implementation)}
                 <option value={item.implementation}>{isTrackerImplementation(item.implementation)?TRACKERS[item.implementation].label:labels[item.implementation]}</option>
               {/each}
             </select></label>
-            <label>Name<input bind:value={name} required maxlength="128" /></label>{#if isBlackhole}
-              <label>{implementation==='pneumatic'?'NZB folder':'Handoff folder'}<input bind:value={endpoint} required maxlength="2048" placeholder="/downloads/requests" /></label>
-              <label>{implementation==='pneumatic'?'Kodi STRM folder':'Watch folder'}<input bind:value={watchFolder} required maxlength="2048" placeholder="/downloads/complete" /></label>
-              {#if implementation==='torrentblackhole'}<label class="check"><input type="checkbox" bind:checked={saveMagnets}/>Save magnet links as .magnet files</label>{/if}
-              {#if implementation==='pneumatic'}<p>Each category uses its own subfolder in both folders. Saving creates the missing ones; both folders must already exist. Kodi and Pneumatic must see the same absolute NZB paths. Each accepted release creates a paired NZB and STRM file.</p>{:else}<p>Each category uses its own subfolder, for example {(endpoint||'/downloads/requests').replace(/\/+$/,'')}/tv. Saving creates the missing ones; both folders must already exist. Use the same service account for both applications. Keep category folders and downloaded files writable only by their owner. The client reads completed files without deleting them.</p>{/if}
-            {:else if isTransmission}<label>Host<input bind:value={txHost} required maxlength="253" autocomplete="off" placeholder="transmission.example" /></label><label>Port<input type="number" bind:value={txPort} required min="1" max="65535" step="1" /></label><label class="check"><input type="checkbox" bind:checked={txSsl} />Use SSL</label><label>URL base<input bind:value={txUrlBase} maxlength="512" placeholder="/transmission" /></label><p>{txEndpoint ? `RPC URL: ${transmissionRpcUrl(txEndpoint)}` : 'Enter a host, port and URL base to form the RPC URL.'}</p>{:else}<label>Endpoint<input type="url" bind:value={endpoint} required maxlength="2048" placeholder={tracker ? tracker.hint : implementation === 'sabnzbd' ? 'http://sabnzbd.example:8080/sabnzbd' : implementation === 'nzbget' ? 'http://nzbget.example:6789' : implementation === 'deluge' ? 'http://deluge.example:8112' : implementation === 'rtorrent' ? 'http://rtorrent.example/RPC2' : implementation === 'utorrent' ? 'http://utorrent.example:8080/gui' : implementation === 'aria2' ? 'http://aria2.example:6800/jsonrpc' : implementation === 'flood' ? 'http://flood.example:3000' : (implementation === 'downloadstation' || implementation === 'usenetdownloadstation') ? 'https://nas.example:5001' : implementation==='tribler'?'http://tribler.example:20100':implementation==='hadouken'?'http://hadouken.example:7070':implementation==='rqbit'?'http://rqbit.example:3030' : implementation === 'qbittorrent' ? 'http://qbittorrent.example:8080' : 'https://indexer.example/api'} /></label>{/if}
+            <label>{tr("Name")}<input bind:value={name} required maxlength="128" /></label>{#if isBlackhole}
+              <label>{implementation==='pneumatic'?tr('NZB folder'):tr('Handoff folder')}<input bind:value={endpoint} required maxlength="2048" placeholder="/downloads/requests" /></label>
+              <label>{implementation==='pneumatic'?tr('Kodi STRM folder'):tr('Watch folder')}<input bind:value={watchFolder} required maxlength="2048" placeholder="/downloads/complete" /></label>
+              {#if implementation==='torrentblackhole'}<label class="check"><input type="checkbox" bind:checked={saveMagnets}/>{tr("Save magnet links as .magnet files")}</label>{/if}
+              {#if implementation==='pneumatic'}<p>{tr("Each category uses its own subfolder in both folders. Saving creates the missing ones; both folders must already exist. Kodi and Pneumatic must see the same absolute NZB paths. Each accepted release creates a paired NZB and STRM file.")}</p>{:else}<p>{tr("Each category uses its own subfolder, for example")} {(endpoint||'/downloads/requests').replace(/\/+$/,'')}/tv. Saving creates the missing ones; both folders must already exist. Use the same service account for both applications. Keep category folders and downloaded files writable only by their owner. The client reads completed files without deleting them.</p>{/if}
+            {:else if isTransmission}<label>{tr("Host")}<input bind:value={txHost} required maxlength="253" autocomplete="off" placeholder={tr("transmission.example")} /></label><label>{tr("Port")}<input type="number" bind:value={txPort} required min="1" max="65535" step="1" /></label><label class="check"><input type="checkbox" bind:checked={txSsl} />{tr("Use SSL")}</label><label>{tr("URL base")}<input bind:value={txUrlBase} maxlength="512" placeholder="/transmission" /></label><p>{txEndpoint ? `RPC URL: ${transmissionRpcUrl(txEndpoint)}` : tr('Enter a host, port and URL base to form the RPC URL.')}</p>{:else}<label>{tr("Endpoint")}<input type="url" bind:value={endpoint} required maxlength="2048" placeholder={tracker ? tracker.hint : implementation === 'sabnzbd' ? 'http://sabnzbd.example:8080/sabnzbd' : implementation === 'nzbget' ? 'http://nzbget.example:6789' : implementation === 'deluge' ? 'http://deluge.example:8112' : implementation === 'rtorrent' ? 'http://rtorrent.example/RPC2' : implementation === 'utorrent' ? 'http://utorrent.example:8080/gui' : implementation === 'aria2' ? 'http://aria2.example:6800/jsonrpc' : implementation === 'flood' ? 'http://flood.example:3000' : (implementation === 'downloadstation' || implementation === 'usenetdownloadstation') ? 'https://nas.example:5001' : implementation==='tribler'?'http://tribler.example:20100':implementation==='hadouken'?'http://hadouken.example:7070':implementation==='rqbit'?'http://rqbit.example:3030' : implementation === 'qbittorrent' ? 'http://qbittorrent.example:8080' : 'https://indexer.example/api'} /></label>{/if}
             {#if implementation==='freebox'}
-              <p>Use the full HTTPS API root and an authorized Freebox app ID and token with download access. Each category is a folder under the default download directory. Use lowercase letters and hyphens, optionally starting with a dot.</p>
-              <label>Freebox destination directory<input bind:value={freeboxDirectory} maxlength="1024" placeholder="/disk/series" /></label>
-              <p>Leave blank for category folders. An explicit destination replaces the category and is limited to one scope. Pausing and queue priority apply immediately after adding a task.</p>
+              <p>{tr("Use the full HTTPS API root and an authorized Freebox app ID and token with download access. Each category is a folder under the default download directory. Use lowercase letters and hyphens, optionally starting with a dot.")}</p>
+              <label>{tr("Freebox destination directory")}<input bind:value={freeboxDirectory} maxlength="1024" placeholder="/disk/series" /></label>
+              <p>{tr("Leave blank for category folders. An explicit destination replaces the category and is limited to one scope. Pausing and queue priority apply immediately after adding a task.")}</p>
             {/if}
-            {#if implementation==='rqbit'}<label>Download root<input bind:value={rqRoot} required maxlength="1024" placeholder="/downloads" /></label><p>Use the absolute path on the RQBit host. Each torrent goes into a separate folder under its category.</p>{/if}
-            {#if implementation === 'nzbvortex'}<p>Use the HTTPS base URL, for example https://vortex.example:4321. API level 2.3 or later is required.</p>{/if}
-            {#if implementation==='tribler'}<p>Tribler accepts TV magnets only. Use the base URL without /api and provide an API key. Choose a dedicated directory or leave it empty to use a category subfolder under the default download directory.</p>
-            <label>TV directory override<input bind:value={triblerDirectory} maxlength="1024" placeholder="/downloads/series" /></label>
-            <label>Anonymity hops<input type="number" min="0" max="2147483647" step="1" required bind:value={triblerHops} /></label>
-            <label class="check"><input type="checkbox" bind:checked={triblerSafe} />Safe seeding</label>{/if}
-            {#if implementation === 'sabnzbd'}<p>Include any URL base (for example /sabnzbd); the API path is added automatically.</p>{/if}{#if isNzbget}<p>Include any URL base; the JSON-RPC path /jsonrpc is added automatically.</p>{/if}{#if implementation === 'deluge'}<p>Use the Deluge Web UI address; the JSON-RPC path /json is added automatically. The Label plugin must be enabled.</p>{/if}{#if implementation === 'rtorrent'}<p>Use the full XML-RPC URL of the web server in front of rTorrent (for example /RPC2); nothing is appended.</p>{/if}{#if implementation === 'hadouken'}<p>Use the base URL of Hadouken 5.1 or later, without /api. A username and password are required.</p>{/if}{#if implementation === 'downloadstation'}<p>Use the DSM address (for example https://nas.example:5001); the /webapi paths are added automatically. Each torrent downloads into the folder default/label/info-hash of Download Station's default destination.</p>{/if}{#if implementation === 'flood'}<p>Use the Flood base address (and URL base, if any); the /api paths are added automatically. Flood must be connected to its torrent client.</p>{/if}{#if implementation === 'aria2'}<p>Use the full aria2 JSON-RPC URL (for example /jsonrpc); nothing is appended. Each label becomes a subfolder of aria2's download directory.</p>{/if}{#if implementation === 'utorrent'}<p>Use the uTorrent Web UI address including /gui; the token and session cookie are handled automatically.</p>{/if}{#if tracker}<p>{tracker.note}</p>{/if}<p>Use an endpoint without credentials. Saving does not contact it; Test saved provider contacts every configured scope.</p>
-            <label>Priority<input type="number" bind:value={priority} min="1" max="100" step="1" required /></label>
+            {#if implementation==='rqbit'}<label>{tr("Download root")}<input bind:value={rqRoot} required maxlength="1024" placeholder="/downloads" /></label><p>Use the absolute path on the RQBit host. Each torrent goes into a separate folder under its category.</p>{/if}
+            {#if implementation === 'nzbvortex'}<p>{tr("Use the HTTPS base URL, for example https://vortex.example:4321. API level 2.3 or later is required.")}</p>{/if}
+            {#if implementation==='tribler'}<p>{tr("Tribler accepts TV magnets only. Use the base URL without /api and provide an API key. Choose a dedicated directory or leave it empty to use a category subfolder under the default download directory.")}</p>
+            <label>{tr("TV directory override")}<input bind:value={triblerDirectory} maxlength="1024" placeholder="/downloads/series" /></label>
+            <label>{tr("Anonymity hops")}<input type="number" min="0" max="2147483647" step="1" required bind:value={triblerHops} /></label>
+            <label class="check"><input type="checkbox" bind:checked={triblerSafe} />{tr("Safe seeding")}</label>{/if}
+            {#if implementation === 'sabnzbd'}<p>Include any URL base (for example /sabnzbd); the API path is added automatically.</p>{/if}{#if isNzbget}<p>{tr("Include any URL base; the JSON-RPC path /jsonrpc is added automatically.")}</p>{/if}{#if implementation === 'deluge'}<p>{tr("Use the Deluge Web UI address; the JSON-RPC path /json is added automatically. The Label plugin must be enabled.")}</p>{/if}{#if implementation === 'rtorrent'}<p>{tr("Use the full XML-RPC URL of the web server in front of rTorrent (for example /RPC2); nothing is appended.")}</p>{/if}{#if implementation === 'hadouken'}<p>{tr("Use the base URL of Hadouken 5.1 or later, without /api. A username and password are required.")}</p>{/if}{#if implementation === 'downloadstation'}<p>{tr("Use the DSM address (for example https://nas.example:5001); the /webapi paths are added automatically. Each torrent downloads into the folder default/label/info-hash of Download Station's default destination.")}</p>{/if}{#if implementation === 'flood'}<p>Use the Flood base address (and URL base, if any); the /api paths are added automatically. Flood must be connected to its torrent client.</p>{/if}{#if implementation === 'aria2'}<p>{tr("Use the full aria2 JSON-RPC URL (for example /jsonrpc); nothing is appended. Each label becomes a subfolder of aria2's download directory.")}</p>{/if}{#if implementation === 'utorrent'}<p>{tr("Use the uTorrent Web UI address including /gui; the token and session cookie are handled automatically.")}</p>{/if}{#if tracker}<p>{tracker.note}</p>{/if}<p>{tr("Use an endpoint without credentials. Saving does not contact it; Test saved provider contacts every configured scope.")}</p>
+            <label>{tr("Priority")}<input type="number" bind:value={priority} min="1" max="100" step="1" required /></label>
           </fieldset>
           <fieldset disabled={locked || loading || conflict}><legend>Media scopes</legend>
             {#if bindingError}<p class="error" role="alert">{bindingError}</p>{/if}
-            <label class="check"><input type="checkbox" bind:checked={tv} disabled={implementation==='tribler'||(!!tracker&&!tracker.tv)} />TV scope</label>
+            <label class="check"><input type="checkbox" bind:checked={tv} disabled={implementation==='tribler'||(!!tracker&&!tracker.tv)} />{tr("TV scope")}</label>
             {#if tv}{#if tracker}<TrackerScopeFields label="TV" info={tracker} bind:draft={trk.tv} />
             {:else if isClient}{@render clientFields('tv')}
             {:else}
-              <label>TV categories<input bind:value={tvCategories} placeholder="5000" /></label>
-              <label>Anime categories<input bind:value={animeCategories} placeholder="5070" /></label>
+              <label>{tr("TV categories")}<input bind:value={tvCategories} placeholder="5000" /></label>
+              <label>{tr("Anime categories")}<input bind:value={animeCategories} placeholder="5070" /></label>
               <label class="check"><input type="checkbox" bind:checked={tvOptions.enable_rss} />TV RSS</label>
-              {#if tvOptions.enable_rss}<p>hrrdarr reads the feed once a download client can take its releases, every 15 minutes unless you change that under <a href={hashFor('rss')}>System → RSS</a>.</p>{/if}
-              <label class="check"><input type="checkbox" bind:checked={tvOptions.enable_automatic_search} />TV automatic search</label>
-              <label class="check"><input type="checkbox" bind:checked={tvOptions.enable_interactive_search} />TV interactive search</label>
-              <label class="check"><input type="checkbox" bind:checked={standardAnime} />TV search anime by season and episode</label>
-              {#if implementation==='torznab'}<label>TV minimum seeders<input type="number" min="0" max="1000000" step="1" bind:value={tvOptions.minimum_seeders} placeholder="none" /></label>{/if}
+              {#if tvOptions.enable_rss}<p>hrrdarr reads the feed once a download client can take its releases, every 15 minutes unless you change that under <a href={hashFor('rss')}>{tr("System → RSS")}</a>.</p>{/if}
+              <label class="check"><input type="checkbox" bind:checked={tvOptions.enable_automatic_search} />{tr("TV automatic search")}</label>
+              <label class="check"><input type="checkbox" bind:checked={tvOptions.enable_interactive_search} />{tr("TV interactive search")}</label>
+              <label class="check"><input type="checkbox" bind:checked={standardAnime} />{tr("TV search anime by season and episode")}</label>
+              {#if implementation==='torznab'}<label>{tr("TV minimum seeders")}<input type="number" min="0" max="1000000" step="1" bind:value={tvOptions.minimum_seeders} placeholder={tr("none")} /></label>{/if}
               {@render binding('tv',tvOptions)}{/if}{/if}
-            <label class="check movie-scope"><input type="checkbox" bind:checked={movies} disabled={implementation==='tribler'||(!!tracker&&!tracker.movies)} />Movie scope</label>
+            <label class="check movie-scope"><input type="checkbox" bind:checked={movies} disabled={implementation==='tribler'||(!!tracker&&!tracker.movies)} />{tr("Movie scope")}</label>
             {#if movies}{#if tracker}<TrackerScopeFields label="Movie" info={tracker} bind:draft={trk.movies} />
             {:else if isClient}{@render clientFields('movies')}
             {:else}
-              <label>Movie categories<input bind:value={movieCategories} required placeholder="2000" /></label>
-              <label class="check"><input type="checkbox" bind:checked={movieOptions.enable_rss} />Movie RSS</label>
-              {#if movieOptions.enable_rss}<p>hrrdarr reads the feed once a download client can take its releases, every 30 minutes unless you change that under <a href={hashFor('rss')}>System → RSS</a>.</p>{/if}
-              <label class="check"><input type="checkbox" bind:checked={movieOptions.enable_automatic_search} />Movie automatic search</label>
-              <label class="check"><input type="checkbox" bind:checked={movieOptions.enable_interactive_search} />Movie interactive search</label>
-              <label class="check"><input type="checkbox" bind:checked={removeYear} />Remove the year from movie title searches</label>
-              {#if implementation==='torznab'}<label>Movie minimum seeders<input type="number" min="0" max="1000000" step="1" bind:value={movieOptions.minimum_seeders} placeholder="none" /></label>{/if}
+              <label>{tr("Movie categories")}<input bind:value={movieCategories} required placeholder="2000" /></label>
+              <label class="check"><input type="checkbox" bind:checked={movieOptions.enable_rss} />{tr("Movie RSS")}</label>
+              {#if movieOptions.enable_rss}<p>hrrdarr reads the feed once a download client can take its releases, every 30 minutes unless you change that under <a href={hashFor('rss')}>{tr("System → RSS")}</a>.</p>{/if}
+              <label class="check"><input type="checkbox" bind:checked={movieOptions.enable_automatic_search} />{tr("Movie automatic search")}</label>
+              <label class="check"><input type="checkbox" bind:checked={movieOptions.enable_interactive_search} />{tr("Movie interactive search")}</label>
+              <label class="check"><input type="checkbox" bind:checked={removeYear} />{tr("Remove the year from movie title searches")}</label>
+              {#if implementation==='torznab'}<label>{tr("Movie minimum seeders")}<input type="number" min="0" max="1000000" step="1" bind:value={movieOptions.minimum_seeders} placeholder={tr("none")} /></label>{/if}
               {@render binding('movies',movieOptions)}{/if}{/if}
             {#if movies&&!isClient&&protocolOf(implementation)==='torrent'}
               <fieldset>
-                <legend>Movie required flags</legend>
-                <p>A release needs at least one selected flag. Leave all unchecked to accept any flags.</p>
+                <legend>{tr("Movie required flags")}</legend>
+                <p>{tr("A release needs at least one selected flag. Leave all unchecked to accept any flags.")}</p>
                 <div class="flag-options">
                   {#each MOVIE_FLAGS as [value,label] (value)}
                     <label class="check"><input type="checkbox" {value} bind:group={movieFlags} />{label}</label>
@@ -767,60 +770,60 @@
               </fieldset>
             {/if}
             {#if isClient}
-              <button type="button" disabled={locked||tagLoading} onclick={loadClientTags}>Reload client tag choices</button>
-              {#if tagLoading}<p role="status">Loading client tags…</p>{/if}
+              <button type="button" disabled={locked||tagLoading} onclick={loadClientTags}>{tr("Reload client tag choices")}</button>
+              {#if tagLoading}<p role="status">{tr("Loading client tags…")}</p>{/if}
               {#if tagError}<p role="alert">{tagError}</p>{/if}
-              {#if tagsStale&&tagLoaded}<p role="alert">Tag choices changed. Reload and review client tags.</p>{/if}
-              <p>Default selection prefers clients whose eligibility tags match the series or movie. Untagged clients are used when no tagged client matches. Eligibility tags do not label remote downloads.</p>
+              {#if tagsStale&&tagLoaded}<p role="alert">{tr("Tag choices changed. Reload and review client tags.")}</p>{/if}
+              <p>{tr("Default selection prefers clients whose eligibility tags match the series or movie. Untagged clients are used when no tagged client matches. Eligibility tags do not label remote downloads.")}</p>
               <ClientGuidance kind={implementation} />
             {:else if tracker}
-              <p>Each media scope keeps its own RSS and search policy. Search flags default on only for trackers that have a search API.</p>
+              <p>{tr("Each media scope keeps its own RSS and search policy. Search flags default on only for trackers that have a search API.")}</p>
             {:else}
-              <p>Enter the numeric category IDs advertised by your indexer, separated by commas. Use provider-list pages to browse client choices. A saved client binding is preserved even when unavailable; default selection requires that client to be eligible for this scope; an explicit client choice overrides the preference. Other search options are preserved.</p>
+              <p>{tr("Enter the numeric category IDs advertised by your indexer, separated by commas. Use provider-list pages to browse client choices. A saved client binding is preserved even when unavailable; default selection requires that client to be eligible for this scope; an explicit client choice overrides the preference. Other search options are preserved.")}</p>
             {/if}
-            <p>Disabling a scope removes its saved settings.</p>
+            <p>{tr("Disabling a scope removes its saved settings.")}</p>
           </fieldset>
           {#if !isBlackhole}<fieldset disabled={locked || loading || conflict}><legend>Credentials</legend>
-            <label>Credential action<select bind:value={credentialAction} onchange={clearSecrets}><option value="preserve">{selected ? 'Preserve stored credentials' : 'No credentials'}</option><option value="replace">Replace entire credential bundle</option><option value="clear">Clear entire credential bundle</option></select></label>
-            {#if credentialAction !== 'replace' && !selected?.has_credentials && requiresCredentials(implementation)}<p role="note">This client cannot be used without credentials.</p>{/if}
-            {#if credentialAction !== 'preserve' && selected}<p class="credential-warning">{credentialAction === 'clear' ? 'Clearing removes' : 'Replacing discards'} the entire saved credential bundle, including any private TV/movie parameters not shown here.</p>{/if}
+            <label>{tr("Credential action")}<select bind:value={credentialAction} onchange={clearSecrets}><option value="preserve">{selected ? tr('Preserve stored credentials') : tr('No credentials')}</option><option value="replace">{tr("Replace entire credential bundle")}</option><option value="clear">{tr("Clear entire credential bundle")}</option></select></label>
+            {#if credentialAction !== 'replace' && !selected?.has_credentials && requiresCredentials(implementation)}<p role="note">{tr("This client cannot be used without credentials.")}</p>{/if}
+            {#if credentialAction !== 'preserve' && selected}<p class="credential-warning">{credentialAction === 'clear' ? tr('Clearing removes') : tr('Replacing discards')} {tr("the entire saved credential bundle, including any private TV/movie parameters not shown here.")}</p>{/if}
             {#if credentialAction==='replace'&&tracker}
               <TrackerSecretFields info={tracker} bind:secrets={trkSecrets} {tv} {movies}/>
             {:else if credentialAction==='replace'}
-              {#if implementation==='transmission'||implementation==='vuze'}<p>{labels[implementation]} uses its RPC username and password (HTTP basic authentication).</p>{/if}
-              {#if implementation==='deluge'}<p>Deluge asks only for its Web UI password; there is no username.</p>{/if}
-              {#if implementation==='rtorrent'}<p>rTorrent itself has no authentication; use the HTTP basic username and password of the web server in front of it, or no credentials if it requires none.</p>{/if}
-              {#if implementation==='downloadstation'||implementation==='usenetdownloadstation'}<p>Download Station uses a DSM account with permission for the Download Station application; accounts that require a second factor cannot be used. Both values are required.</p>{/if}
-              {#if implementation==='flood'}<p>Flood uses its user name and password; leave credentials unset only if Flood runs with authentication disabled.</p>{/if}
-              {#if implementation==='aria2'}<p>Aria2 uses its RPC secret (--rpc-secret) as an API key; leave credentials unset if no secret is configured.</p>{/if}
-              {#if implementation==='utorrent'}<p>uTorrent uses its Web UI user name and password (HTTP basic authentication); both are required.</p>{/if}
-              {#if isNzbget}<p>NZBGet uses its ControlUsername and ControlPassword (HTTP basic authentication). Leave credentials unset only if NZBGet requires none.</p>{/if}
+              {#if implementation==='transmission'||implementation==='vuze'}<p>{labels[implementation]} {tr("uses its RPC username and password (HTTP basic authentication).")}</p>{/if}
+              {#if implementation==='deluge'}<p>{tr("Deluge asks only for its Web UI password; there is no username.")}</p>{/if}
+              {#if implementation==='rtorrent'}<p>{tr("rTorrent itself has no authentication; use the HTTP basic username and password of the web server in front of it, or no credentials if it requires none.")}</p>{/if}
+              {#if implementation==='downloadstation'||implementation==='usenetdownloadstation'}<p>{tr("Download Station uses a DSM account with permission for the Download Station application; accounts that require a second factor cannot be used. Both values are required.")}</p>{/if}
+              {#if implementation==='flood'}<p>{tr("Flood uses its user name and password; leave credentials unset only if Flood runs with authentication disabled.")}</p>{/if}
+              {#if implementation==='aria2'}<p>{tr("Aria2 uses its RPC secret (--rpc-secret) as an API key; leave credentials unset if no secret is configured.")}</p>{/if}
+              {#if implementation==='utorrent'}<p>{tr("uTorrent uses its Web UI user name and password (HTTP basic authentication); both are required.")}</p>{/if}
+              {#if isNzbget}<p>{tr("NZBGet uses its ControlUsername and ControlPassword (HTTP basic authentication). Leave credentials unset only if NZBGet requires none.")}</p>{/if}
               {#if implementation==='qbittorrent'||implementation==='sabnzbd'}
-                <label>Credential type<select bind:value={credentialKind} onchange={clearSecrets}><option value="username_password">Username and password</option><option value="api_key">API key</option></select></label>
+                <label>{tr("Credential type")}<select bind:value={credentialKind} onchange={clearSecrets}><option value="username_password">{tr("Username and password")}</option><option value="api_key">{tr("API key")}</option></select></label>
               {/if}
               {#if credentialKind==='username_password'}
-                <label>{implementation==='freebox'?'App ID':'Username'}<input bind:value={username} autocomplete="off" required maxlength="4096" /></label>
-                <label>{implementation==='freebox'?'App token':'Password'}<input type="password" bind:value={password} autocomplete="new-password" required maxlength="4096" /></label>
-              {:else}<label>{implementation==='deluge'?'Web UI password':'API key'}<input type="password" bind:value={apiKey} autocomplete="new-password" required maxlength="4096" /></label>{/if}
+                <label>{implementation==='freebox'?tr('App ID'):tr('Username')}<input bind:value={username} autocomplete="off" required maxlength="4096" /></label>
+                <label>{implementation==='freebox'?tr('App token'):tr('Password')}<input type="password" bind:value={password} autocomplete="new-password" required maxlength="4096" /></label>
+              {:else}<label>{implementation==='deluge'?'Web UI password':tr('API key')}<input type="password" bind:value={apiKey} autocomplete="new-password" required maxlength="4096" /></label>{/if}
             {/if}
           </fieldset>{/if}
-          <p>Test draft checks the connection for each selected scope. It does not save settings or change the saved test result.</p>
+          <p>{tr("Test draft checks the connection for each selected scope. It does not save settings or change the saved test result.")}</p>
           <div class="actions">
-            <button value="draft" disabled={cannotSubmit||selected?.test_supported===false}>Test draft</button>
-            <button value="disable" class:primary={!selected?.enabled} disabled={cannotSubmit||(!dirty&&!selected?.enabled)}>Save disabled</button>
-            <button value="enable" class:primary={selected?.enabled} disabled={cannotSubmit||(!dirty&&selected?.enabled)}>Save and enable</button>
+            <button value="draft" disabled={cannotSubmit||selected?.test_supported===false}>{tr("Test draft")}</button>
+            <button value="disable" class:primary={!selected?.enabled} disabled={cannotSubmit||(!dirty&&!selected?.enabled)}>{tr("Save disabled")}</button>
+            <button value="enable" class:primary={selected?.enabled} disabled={cannotSubmit||(!dirty&&selected?.enabled)}>{tr("Save and enable")}</button>
           </div>
         </form>
         {/if}
         {#if selected}
           <div class="actions">
-            <button disabled={locked || loading || dirty || conflict || !selected.test_supported} onclick={test}>Test saved provider</button>
-            <button disabled={locked || loading || conflict} onclick={askDelete}>Delete provider</button>
+            <button disabled={locked || loading || dirty || conflict || !selected.test_supported} onclick={test}>{tr("Test saved provider")}</button>
+            <button disabled={locked || loading || conflict} onclick={askDelete}>{tr("Delete provider")}</button>
           </div>
-          {#if dirty}<p>Save or reload changes to test the saved revision.</p>{/if}
+          {#if dirty}<p>{tr("Save or reload changes to test the saved revision.")}</p>{/if}
           {#if reportsFailures(selected)}
             <h3>Failed downloads</h3>
-            <p>{protocolOf(selected.settings.implementation) === 'torrent' ? 'When you mark a download failed in Activity,' : 'When a download fails,'} hrrdarr blocks its title and searches the same indexer for another release, unless you turn that off here. The failed release is always excluded, and its episode or movie is free for other releases either way.</p>
+            <p>{protocolOf(selected.settings.implementation) === 'torrent' ? tr('When you mark a download failed in Activity,') : tr('When a download fails,')} hrrdarr blocks its title and searches the same indexer for another release, unless you turn that off here. The failed release is always excluded, and its episode or movie is free for other releases either way.</p>
             {#key selected.id + ':' + selected.revision}
               {#each domains as media}
                 {#if selected.settings[media]}
@@ -830,45 +833,45 @@
             {/key}
           {/if}
         {/if}
-        {#if confirmingDelete}<div class="delete-confirm"><p>Delete configuration for {selected?.name}? This removes both saved scopes and credentials. It does not delete media or remote downloads.</p>{#if waitingToDelete}<p>{waitingToDelete===1?'1 download is':`${waitingToDelete} downloads are`} waiting in this client. hrrdarr will not import {waitingToDelete===1?'it':'them'}, and can download {waitingToDelete===1?'its title':'the titles'} again.</p>{/if}<button disabled={locked||loading||conflict} onclick={remove}>Confirm delete configuration</button><button disabled={busy} onclick={() => confirmingDelete = false}>Cancel delete</button></div>{/if}
+        {#if confirmingDelete}<div class="delete-confirm"><p>{tr("Delete configuration for")} {selected?.name}{tr("? This removes both saved scopes and credentials. It does not delete media or remote downloads.")}</p>{#if waitingToDelete}<p>{waitingToDelete===1?'1 download is':`${waitingToDelete} downloads are`} {tr("waiting in this client. hrrdarr will not import")} {waitingToDelete===1?'it':'them'}, and can download {waitingToDelete===1?'its title':'the titles'} {tr("again.")}</p>{/if}<button disabled={locked||loading||conflict} onclick={remove}>{tr("Confirm delete configuration")}</button><button disabled={busy} onclick={() => confirmingDelete = false}>{tr("Cancel delete")}</button></div>{/if}
         {#if testResult}
           {@const result=testResult.result}
-          <div role="status"><h3>Connection test result</h3>
-            <p>{'source' in testResult?(testResult.source?`Tested draft based on revision ${testResult.source.revision}`:'Tested new draft'):`Tested revision ${testResult.revision}`}: {result.domains.map(domain => typeof domain === 'string' ? domain : `${domain.media_type} (${domain.parsed} items, ${domain.rejected} rejected${domain.below_minimum_seeders ? `, ${domain.below_minimum_seeders} below minimum seeders` : ''})`).join(', ')}.</p>
+          <div role="status"><h3>{tr("Connection test result")}</h3>
+            <p>{'source' in testResult?(testResult.source?`Tested draft based on revision ${testResult.source.revision}`:tr('Tested new draft')):`Tested revision ${testResult.revision}`}: {result.domains.map(domain => typeof domain === 'string' ? domain : `${domain.media_type} (${domain.parsed} items, ${domain.rejected} rejected${domain.below_minimum_seeders ? `, ${domain.below_minimum_seeders} below minimum seeders` : ''})`).join(', ')}.</p>
             {#each testResult.unresolved_folders as [domain, path]}
-              <p role="alert">{domain==='tv'?'TV':'Movies'}: {path ? `Cannot access the completed folder ${path}.` : 'The client did not report a usable completed folder.'}
-                Imports can block until the folder is accessible. <button type="button" onclick={showMappings}>Open remote path mappings</button></p>
+              <p role="alert">{domain==='tv'?tr('TV'):tr('Movies')}: {path ? `Cannot access the completed folder ${path}.` : tr('The client did not report a usable completed folder.')}
+                {tr("Imports can block until the folder is accessible.")} <button type="button" onclick={showMappings}>{tr("Open remote path mappings")}</button></p>
             {/each}
-            {#if 'grace_seconds' in result}{#if implementation==='pneumatic'}<p>Both NZB and STRM category folders are accessible.</p>{:else}<p>Category folders are accessible. Watch folders are read-only. Output grace period is {result.grace_seconds} seconds.</p>{/if}
-            {:else if 'nzbvortex_version' in result}<p>NZBVortex {result.nzbvortex_version}, API {result.api_level}. The configured groups are available.</p>
+            {#if 'grace_seconds' in result}{#if implementation==='pneumatic'}<p>{tr("Both NZB and STRM category folders are accessible.")}</p>{:else}<p>{tr("Category folders are accessible. Watch folders are read-only. Output grace period is")} {result.grace_seconds} {tr("seconds.")}</p>{/if}
+            {:else if 'nzbvortex_version' in result}<p>NZBVortex {result.nzbvortex_version}, API {result.api_level}{tr(". The configured groups are available.")}</p>
             {:else if 'sabnzbd_version' in result}
-              <p>SABnzbd {result.sabnzbd_version}. Configured categories exist with job folders and no sorting.</p>
+              <p>SABnzbd {result.sabnzbd_version}{tr(". Configured categories exist with job folders and no sorting.")}</p>
               {#each result.warnings as warning(warning)}<p role="alert">{warning === 'develop_version' ? 'This is a development build of SABnzbd; its version cannot be compared.' : 'SABnzbd removes completed downloads from history; completed jobs may disappear before import.'}</p>{/each}
             {:else if 'nzbget_version' in result}
-              <p>NZBGet {result.nzbget_version}. Configured categories exist and job lists are readable.</p>
+              <p>NZBGet {result.nzbget_version}{tr(". Configured categories exist and job lists are readable.")}</p>
               {#each result.warnings as warning(warning)}<p role="alert">{warning === 'testing_version' ? 'This is a testing build of NZBGet; its version cannot be compared.' : 'NZBGet keeps history for under two days; completed jobs may disappear before import.'}</p>{/each}
             {:else if 'transmission_version' in result}
               <p>{implementation === 'vuze' ? labels.vuze : labels.transmission} {result.transmission_version}; RPC {result.rpc_version}. {result.labels_supported ? 'Labels identify each domain’s category torrents.' : 'This version has no labels; category torrents are recognised by their download folder.'}</p>
-              {#each result.warnings as warning(warning)}<p role="alert">{warning === 'labels_unsupported' ? 'This client uses subfolders to isolate categories because labels are unavailable.' : 'A scope moves new torrents to the top of the queue, but the Transmission download queue is disabled.'}</p>{/each}
+              {#each result.warnings as warning(warning)}<p role="alert">{warning === 'labels_unsupported' ? tr('This client uses subfolders to isolate categories because labels are unavailable.') : 'A scope moves new torrents to the top of the queue, but the Transmission download queue is disabled.'}</p>{/each}
             {:else if 'client_version' in result}
               {#if implementation==='usenetdownloadstation'}
-                <p>Download Station {result.client_version}. NZB task lists are readable for each configured category.</p>
+                <p>{tr("Download Station")} {result.client_version}{tr(". NZB task lists are readable for each configured category.")}</p>
               {:else if implementation==='rqbit'||implementation==='tribler'||implementation==='freebox'}
                 <p>{labels[implementation]} {result.client_version}. Torrent lists are readable for each configured category folder.</p>
               {:else if isClientImplementation(implementation)}
-                <p>{labels[implementation]} {result.client_version}. {implementation==='deluge'?'The Label plugin is enabled and torrent lists are readable for each configured label.':'Torrent lists are readable for each configured label.'}</p>
+                <p>{labels[implementation]} {result.client_version}. {implementation==='deluge'?tr('The Label plugin is enabled and torrent lists are readable for each configured label.'):'Torrent lists are readable for each configured label.'}</p>
               {/if}
             {:else if 'missing_categories' in result}
-              <p>qBittorrent {result.application_version}; API {result.api_version}. Queueing {result.queueing_enabled ? 'enabled' : 'disabled'}.</p>
-              <p>{result.missing_categories.length ? `Missing categories: ${result.missing_categories.join(', ')}. These were not created by this test.` : 'Configured categories exist.'}</p>
+              <p>{tr("qBittorrent")} {result.application_version}; API {result.api_version}. Queueing {result.queueing_enabled ? 'enabled' : 'disabled'}.</p>
+              <p>{result.missing_categories.length ? `Missing categories: ${result.missing_categories.join(', ')}. These were not created by this test.` : tr('Configured categories exist.')}</p>
             {:else if 'capabilities' in result}
-              <p>Indexer capabilities and scoped feed probes passed.</p>
-              <p>Advertised categories: {result.capabilities.categories.map(category=>category.id).join(', ')||'none'}.</p>
-            {:else}<p>Feed fetched and parsed for every configured scope.</p>{/if}
-            <p>This is a connection observation, not proof that downloads or imports work.</p>
+              <p>{tr("Indexer capabilities and scoped feed probes passed.")}</p>
+              <p>{tr("Advertised categories:")} {result.capabilities.categories.map(category=>category.id).join(', ')||'none'}.</p>
+            {:else}<p>{tr("Feed fetched and parsed for every configured scope.")}</p>{/if}
+            <p>{tr("This is a connection observation, not proof that downloads or imports work.")}</p>
           </div>
         {/if}
-      {:else}<h2>Select a provider</h2><p>Choose a saved configuration to review its scopes and test results, or add a new provider.</p>{/if}
+      {:else}<h2>{tr("Select a provider")}</h2><p>{tr("Choose a saved configuration to review its scopes and test results, or add a new provider.")}</p>{/if}
     </article>
   </div>
 </section>

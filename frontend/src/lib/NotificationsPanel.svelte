@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { useTranslation } from './i18n';
   import { formatSeconds } from './instant';
   import {onMount} from 'svelte';
   import type {Notification,NotificationImplementation,NotificationDelivery,NotificationAuthorization,MediaDomain} from './api.generated';
@@ -7,6 +8,8 @@
   import {sessionActive,authorizationPollDelay,secondsLeft,formatCountdown,MAX_AUTH_POLLS} from './import-list-draft';
   import {readback,uncertainFailure,type PendingWrite} from './write-readback';
   import {createTagSections,validDeliveries,validNotifications} from './settings-reads';
+
+  const tr = useTranslation();
 
   // The tag catalog version comes from Settings -> Tags: a tag created there must reach the
   // scope choices here without a page reload.
@@ -401,158 +404,158 @@
     return()=>{alive=false;document.removeEventListener('visibilitychange',onVisibility);};
   });
 </script>
-<section aria-label="Notifications" aria-busy={loading||inFlight}>
+<section aria-label={tr("Notifications")} aria-busy={loading||inFlight}>
   <h2>Connect (notifications)</h2>
-  <p>Notifications and media-server updates are sent from the durable event outbox, with retries. Secrets are write-only: they are stored encrypted and never shown again.</p>
-  {#if loading}<p role="status">Loading notifications…</p>{/if}
-  {#if error}<p role="alert">{error}</p>{/if}
-  {#if notice}<p role="status">{notice}</p>{/if}
-  {#if staleEdit}<p role="alert">This draft is out of date. Copy any edits you want to keep, then choose Cancel to return to the saved notifications.</p>{/if}
+  <p>{tr("Notifications and media-server updates are sent from the durable event outbox, with retries. Secrets are write-only: they are stored encrypted and never shown again.")}</p>
+  {#if loading}<p role="status">{tr("Loading notifications…")}</p>{/if}
+  {#if error}<p role="alert">{tr(error)}</p>{/if}
+  {#if notice}<p role="status">{tr(notice)}</p>{/if}
+  {#if staleEdit}<p role="alert">{tr("This draft is out of date. Copy any edits you want to keep, then choose Cancel to return to the saved notifications.")}</p>{/if}
   {#if pending}
     <div role="alert">
-      <p>{write==='conflict'?'The notification changed elsewhere. Reload to get the current revision.':'Write outcome unknown. Reload before another write.'}{draft?' Your draft is kept.':''}</p>
-      <button type="button" disabled={loading||inFlight} onclick={()=>void load(pending)}>Reload notifications</button>
+      <p>{write==='conflict'?tr('The notification changed elsewhere. Reload to get the current revision.'):tr('Write outcome unknown. Reload before another write.')}{draft?' Your draft is kept.':''}</p>
+      <button type="button" disabled={loading||inFlight} onclick={()=>void load(pending)}>{tr("Reload notifications")}</button>
     </div>
   {/if}
   {#if !draft}
-    <ul class="notification-list" aria-label="Configured notifications">
+    <ul class="notification-list" aria-label={tr("Configured notifications")}>
       {#each items as n (n.id)}
         <li>
-          <input type="checkbox" aria-label={`Select notification ${n.name}`} checked={selectedIds.includes(n.id)} disabled={writeLocked} onchange={()=>toggleSelect(n.id)} />
+          <input type="checkbox" aria-label={tr('Select notification {0}', { 0: n.name })} checked={selectedIds.includes(n.id)} disabled={writeLocked} onchange={()=>toggleSelect(n.id)} />
           <strong>{n.name}</strong> <span>{schema.find(s=>s.implementation===n.implementation)?.label??n.implementation}</span>
-          <span>{n.enabled?'Enabled':'Disabled'}</span> <span>{summary(n)}</span>
-          <button disabled={writeLocked} onclick={()=>startEdit(n)} aria-label={`Edit ${n.name}`}>Edit</button>
-          <button disabled={writeLocked} onclick={()=>testSaved(n)} aria-label={`Test ${n.name}`}>Test</button>
-          {#if authSupported(n)}<button type="button" aria-expanded={authFor===n.id} onclick={()=>toggleAuth(n)} aria-label={`Authorization ${n.name}`}>Authorization</button>{/if}
-          <button disabled={writeLocked} onclick={()=>remove(n)} aria-label={`Delete ${n.name}`}>Delete</button>
+          <span>{n.enabled?tr('Enabled'):tr('Disabled')}</span> <span>{summary(n)}</span>
+          <button disabled={writeLocked} onclick={()=>startEdit(n)} aria-label={tr('Edit {0}', { 0: n.name })}>{tr("Edit")}</button>
+          <button disabled={writeLocked} onclick={()=>testSaved(n)} aria-label={tr('Test {0}', { 0: n.name })}>{tr("Test")}</button>
+          {#if authSupported(n)}<button type="button" aria-expanded={authFor===n.id} onclick={()=>toggleAuth(n)} aria-label={tr('Authorization {0}', { 0: n.name })}>{tr("Authorization")}</button>{/if}
+          <button disabled={writeLocked} onclick={()=>remove(n)} aria-label={tr('Delete {0}', { 0: n.name })}>{tr("Delete")}</button>
           {#if n.script_warning}<p role="alert">{n.name}: {scriptWarning(n)}</p>{/if}
           {#if n.held_count!=null}
-            <p>Held deliveries: {n.held_count}{#if n.oldest_held_at!=null} (oldest {formatSeconds(n.oldest_held_at)}){/if}</p>
+            <p>{tr("Held deliveries:")} {n.held_count}{#if n.oldest_held_at!=null} {tr("(oldest")} {formatSeconds(n.oldest_held_at)}){/if}</p>
           {/if}
-          {#if n.authorization==='reconnect_required'}<p role="alert">{n.name}: the {notificationGrantLabel(n.implementation)} connection must be renewed; deliveries fail until it is connected again.</p>{/if}
+          {#if n.authorization==='reconnect_required'}<p role="alert">{n.name}: the {notificationGrantLabel(n.implementation)} {tr("connection must be renewed; deliveries fail until it is connected again.")}</p>{/if}
           {#if authFor===n.id}
-            <div role="group" aria-label={`Authorization for ${n.name}`} class="sub" aria-busy={authBusy}>
-              {#if authError}<p role="alert" aria-label="Authorization error">{authError}</p>{/if}
-              {#if !auth&&!authError}<p role="status">Loading authorization…</p>{/if}
+            <div role="group" aria-label={tr('Authorization for {0}', { 0: n.name })} class="sub" aria-busy={authBusy}>
+              {#if authError}<p role="alert" aria-label={tr("Authorization error")}>{authError}</p>{/if}
+              {#if !auth&&!authError}<p role="status">{tr("Loading authorization…")}</p>{/if}
               {#if auth}
-                <p role="status" aria-label={`Authorization status ${n.name}`}>{describeNotificationAuthorization(auth,authLabel(n.id))}</p>
+                <p role="status" aria-label={tr('Authorization status {0}', { 0: n.name })}>{describeNotificationAuthorization(auth,authLabel(n.id))}</p>
                 {#if auth.session&&sessionActive(auth)&&auth.method==='redirect'}
                   <div class="device">
-                    <p>{#if linkable(auth.session.verification_url)}<a href={auth.session.verification_url} target="_blank" rel="noopener noreferrer">Approve access on X (opens a new tab)</a>{/if}. X then sends you to the callback URL saved on this notification. If that is this app, it completes the authorization there; otherwise paste the full address you were sent to:</p>
+                    <p>{#if linkable(auth.session.verification_url)}<a href={auth.session.verification_url} target="_blank" rel="noopener noreferrer">{tr("Approve access on X (opens a new tab)")}</a>{/if}{tr(". X then sends you to the callback URL saved on this notification. If that is this app, it completes the authorization there; otherwise paste the full address you were sent to:")}</p>
                     <form class="code-row" onsubmit={e=>{e.preventDefault();void completeAuth(n.id,authAnswer);}}>
-                      <label>Address after approval<input type="url" autocomplete="off" spellcheck="false" maxlength="4096" bind:value={authAnswer} aria-describedby={`auth-expiry-${n.id}`}/></label>
-                      <button type="submit" disabled={authBusy||!authAnswer.trim()}>Complete authorization</button>
+                      <label>{tr("Address after approval")}<input type="url" autocomplete="off" spellcheck="false" maxlength="4096" bind:value={authAnswer} aria-describedby={`auth-expiry-${n.id}`}/></label>
+                      <button type="submit" disabled={authBusy||!authAnswer.trim()}>{tr("Complete authorization")}</button>
                     </form>
-                    <p id={`auth-expiry-${n.id}`}>This authorization can be completed for <span class="countdown">{formatCountdown(authRemaining)}</span>, once. X accepts its code for 30 seconds after approval.</p>
+                    <p id={`auth-expiry-${n.id}`}>This authorization can be completed for <span class="countdown">{formatCountdown(authRemaining)}</span>{tr(", once. X accepts its code for 30 seconds after approval.")}</p>
                   </div>
                 {:else if auth.session&&sessionActive(auth)&&n.implementation==='plex'}
                   {#if auth.session.verification_url.startsWith('https://app.plex.tv/auth#?')}
                     <div class="device">
-                      <p><a href={auth.session.verification_url} target="_blank" rel="noopener noreferrer">Sign in on Plex.tv (opens a new tab)</a>, then return here. Only approve if you trust the server at {n.settings.url}.</p>
-                      <p>The link expires in <span class="countdown">{formatCountdown(authRemaining)}</span>. Approval is checked every {auth.session.interval_seconds} s.</p>
+                      <p><a href={auth.session.verification_url} target="_blank" rel="noopener noreferrer">{tr("Sign in on Plex.tv (opens a new tab)")}</a>{tr(", then return here. Only approve if you trust the server at")} {n.settings.url}.</p>
+                      <p>{tr("The link expires in")} <span class="countdown">{formatCountdown(authRemaining)}</span>{tr(". Approval is checked every")} {auth.session.interval_seconds} s.</p>
                     </div>
                   {:else}
-                    <p role="alert">Invalid Plex.tv sign-in link. Cancel and reconnect.</p>
+                    <p role="alert">{tr("Invalid Plex.tv sign-in link. Cancel and reconnect.")}</p>
                   {/if}
                 {:else if auth.session&&sessionActive(auth)}
                   <div class="device">
-                    <p>Open {#if linkable(auth.session.verification_url)}<a href={auth.session.verification_url} target="_blank" rel="noopener noreferrer">{auth.session.verification_url}</a>{:else}{auth.session.verification_url}{/if} on any device, sign in to Trakt and enter this code:</p>
-                    <p class="code-row"><code class="user-code" aria-label="Trakt user code">{auth.session.user_code}</code>
-                      <button type="button" onclick={()=>copyCode(auth!.session!.user_code)}>Copy code</button></p>
-                    <p>The code expires in <span class="countdown">{formatCountdown(authRemaining)}</span>. Approval is checked every {auth.session.interval_seconds} s.</p>
+                    <p>{tr("Open")} {#if linkable(auth.session.verification_url)}<a href={auth.session.verification_url} target="_blank" rel="noopener noreferrer">{auth.session.verification_url}</a>{:else}{auth.session.verification_url}{/if} {tr("on any device, sign in to Trakt and enter this code:")}</p>
+                    <p class="code-row"><code class="user-code" aria-label={tr("Trakt user code")}>{auth.session.user_code}</code>
+                      <button type="button" onclick={()=>copyCode(auth!.session!.user_code)}>{tr("Copy code")}</button></p>
+                    <p>{tr("The code expires in")} <span class="countdown">{formatCountdown(authRemaining)}</span>{tr(". Approval is checked every")} {auth.session.interval_seconds} s.</p>
                   </div>
                 {/if}
-                {#if auth.session&&describeNotificationSession(auth,authLabel(n.id))}<p role="status" aria-label={`Authorization progress ${n.name}`}>{describeNotificationSession(auth,authLabel(n.id))}</p>{/if}
+                {#if auth.session&&describeNotificationSession(auth,authLabel(n.id))}<p role="status" aria-label={tr('Authorization progress {0}', { 0: n.name })}>{describeNotificationSession(auth,authLabel(n.id))}</p>{/if}
                 <div class="actions">
                   {#if sessionActive(auth)}
-                    {#if auth.method!=='redirect'}<button type="button" disabled={authBusy} onclick={()=>checkAuth(n.id)}>Check approval now</button>{/if}
-                    <button type="button" disabled={authBusy} onclick={()=>cancelAuth(n.id)}>Cancel authorization</button>
+                    {#if auth.method!=='redirect'}<button type="button" disabled={authBusy} onclick={()=>checkAuth(n.id)}>{tr("Check approval now")}</button>{/if}
+                    <button type="button" disabled={authBusy} onclick={()=>cancelAuth(n.id)}>{tr("Cancel authorization")}</button>
                   {:else}
                     <button type="button" disabled={authBusy} onclick={()=>startAuth(n)}>{auth.state==='none'?`Connect with ${authLabel(n.id)}`:`Reconnect with ${authLabel(n.id)}`}</button>
                   {/if}
-                  {#if auth.state!=='none'}<button type="button" disabled={authBusy} onclick={()=>disconnectAuth(n)}>Disconnect</button>{/if}
+                  {#if auth.state!=='none'}<button type="button" disabled={authBusy} onclick={()=>disconnectAuth(n)}>{tr("Disconnect")}</button>{/if}
                 </div>
-                {#if authNotice}<p role="status" aria-label="Authorization notice">{authNotice}</p>{/if}
+                {#if authNotice}<p role="status" aria-label={tr("Authorization notice")}>{authNotice}</p>{/if}
               {/if}
             </div>
           {/if}
         </li>
       {:else}
-        {#if !loading}<li>No notifications are configured.</li>{/if}
+        {#if !loading}<li>{tr("No notifications are configured.")}</li>{/if}
       {/each}
     </ul>
     {#if selectedNotifications.length}
       <fieldset disabled={writeLocked} aria-label="Bulk edit notifications">
-        <legend>Bulk edit ({selectedNotifications.length} selected)</legend>
-        <label>Enabled state
-          <select aria-label="Bulk enabled state" bind:value={bulkEnabled}>
-            <option value="">Keep current</option>
-            <option value="true">Enable selected</option>
-            <option value="false">Disable selected</option>
+        <legend>{tr("Bulk edit (")}{selectedNotifications.length} selected)</legend>
+        <label>{tr("Enabled state")}
+          <select aria-label={tr("Bulk enabled state")} bind:value={bulkEnabled}>
+            <option value="">{tr("Keep current")}</option>
+            <option value="true">{tr("Enable selected")}</option>
+            <option value="false">{tr("Disable selected")}</option>
           </select>
         </label>
-        <label>Tag domain
-          <select aria-label="Bulk tag domain" bind:value={bulkTagDomain} onchange={()=>{bulkTagIds=[];}}>
-            <option value="">Do not change tags</option>
-            <option value="tv">TV scope tags</option>
+        <label>{tr("Tag domain")}
+          <select aria-label={tr("Bulk tag domain")} bind:value={bulkTagDomain} onchange={()=>{bulkTagIds=[];}}>
+            <option value="">{tr("Do not change tags")}</option>
+            <option value="tv">{tr("TV scope tags")}</option>
             <option value="movies">Movies scope tags</option>
           </select>
         </label>
         {#if bulkTagDomain}
-          <label>Tag action
-            <select aria-label="Bulk tag action" bind:value={bulkTagMode}>
-              <option value="add">Add tags</option>
-              <option value="remove">Remove tags</option>
-              <option value="replace">Replace tags</option>
+          <label>{tr("Tag action")}
+            <select aria-label={tr("Bulk tag action")} bind:value={bulkTagMode}>
+              <option value="add">{tr("Add tags")}</option>
+              <option value="remove">{tr("Remove tags")}</option>
+              <option value="replace">{tr("Replace tags")}</option>
             </select>
           </label>
-          <div role="group" aria-label={`Bulk ${bulkTagDomain} tags`}>
+          <div role="group" aria-label={tr('Bulk {0} tags', { 0: bulkTagDomain })}>
             {#each tagSections[bulkTagDomain].items as t (t.id)}
               <label class="inline"><input type="checkbox" checked={bulkTagIds.includes(t.id)} onchange={()=>toggleBulkTag(t.id)} /> {t.label}</label>
             {/each}
           </div>
         {/if}
         <div class="actions">
-          <button type="button" class="primary" disabled={!bulkReady} onclick={applyBulk}>Apply to selected notifications</button>
-          <button type="button" onclick={()=>{selectedIds=[];bulkEnabled='';bulkTagDomain='';bulkTagIds=[];}}>Clear selection</button>
+          <button type="button" class="primary" disabled={!bulkReady} onclick={applyBulk}>{tr("Apply to selected notifications")}</button>
+          <button type="button" onclick={()=>{selectedIds=[];bulkEnabled='';bulkTagDomain='';bulkTagIds=[];}}>{tr("Clear selection")}</button>
         </div>
       </fieldset>
     {/if}
-    <label>Add notification
-      <select disabled={writeLocked} onchange={e=>{if(e.currentTarget.value)startAdd(e.currentTarget.value);}} aria-label="Add notification">
-        <option value="">Choose an implementation…</option>
+    <label>{tr("Add notification")}
+      <select disabled={writeLocked} onchange={e=>{if(e.currentTarget.value)startAdd(e.currentTarget.value);}} aria-label={tr("Add notification")}>
+        <option value="">{tr("Choose an implementation…")}</option>
         {#each schema as s (s.implementation)}<option value={s.implementation}>{s.label}</option>{/each}
       </select>
     </label>
-    <section aria-label="Recent deliveries">
-      <h3>Recent deliveries</h3>
+    <section aria-label={tr("Recent deliveries")}>
+      <h3>{tr("Recent deliveries")}</h3>
       {#if deliveries.error}
         <div role="alert">
           <p>{deliveries.error}{deliveries.loaded?' Showing deliveries loaded earlier.':''}</p>
-          <button type="button" disabled={deliveries.loading} onclick={()=>void loadDeliveries()}>Retry recent deliveries</button>
+          <button type="button" disabled={deliveries.loading} onclick={()=>void loadDeliveries()}>{tr("Retry recent deliveries")}</button>
         </div>
       {/if}
       {#if deliveries.loaded}
-        <ul>{#each deliveries.items as d (d.id)}<li>{describeDelivery(d)}</li>{:else}{#if !deliveries.error}<li>No deliveries yet.</li>{/if}{/each}</ul>
-      {:else if deliveries.loading}<p role="status">Loading recent deliveries…</p>{/if}
+        <ul>{#each deliveries.items as d (d.id)}<li>{describeDelivery(d)}</li>{:else}{#if !deliveries.error}<li>{tr("No deliveries yet.")}</li>{/if}{/each}</ul>
+      {:else if deliveries.loading}<p role="status">{tr("Loading recent deliveries…")}</p>{/if}
     </section>
   {:else if impl}
     <form onsubmit={e=>{e.preventDefault();void save();}} aria-label={editing?`Edit ${editing.name}`:`Add ${impl.label}`}>
       <fieldset disabled={writeLocked}>
-        <legend>{editing?'Edit':'Add'} {impl.label}</legend>
+        <legend>{editing?tr('Edit'):tr('Add')} {impl.label}</legend>
         <p>{impl.description}</p>
-        <label>Name<input bind:value={draft.name} autocomplete="off" required/></label>
-        <label class="inline"><input type="checkbox" bind:checked={draft.enabled}/> Enabled</label>
+        <label>{tr("Name")}<input bind:value={draft.name} autocomplete="off" required/></label>
+        <label class="inline"><input type="checkbox" bind:checked={draft.enabled}/> {tr("Enabled")}</label>
         {#each impl.fields as f (f.name)}
           {#if f.secret}
             <label>{f.label}{f.required?' *':''}
               {#if f.name==='headers'}
-                <textarea rows="3" autocomplete="off" spellcheck="false" placeholder={editing?.secrets_configured.includes(f.name)?'Configured (leave blank to keep)':'X-Api-Key: value'} bind:value={draft.secrets[f.name]}></textarea>
+                <textarea rows="3" autocomplete="off" spellcheck="false" placeholder={editing?.secrets_configured.includes(f.name)?tr('Configured (leave blank to keep)'):tr('X-Api-Key: value')} bind:value={draft.secrets[f.name]}></textarea>
               {:else}
-                <input type="password" autocomplete="new-password" placeholder={editing?.secrets_configured.includes(f.name)?'Configured (leave blank to keep)':''} bind:value={draft.secrets[f.name]}/>
+                <input type="password" autocomplete="new-password" placeholder={editing?.secrets_configured.includes(f.name)?tr('Configured (leave blank to keep)'):''} bind:value={draft.secrets[f.name]}/>
               {/if}
             </label>
-            {#if editing?.secrets_configured.includes(f.name)&&!f.required}<label class="inline"><input type="checkbox" checked={draft.cleared.includes(f.name)} onchange={()=>draft!.cleared=draft!.cleared.includes(f.name)?draft!.cleared.filter(c=>c!==f.name):[...draft!.cleared,f.name]}/> Clear {f.label}</label>{/if}
+            {#if editing?.secrets_configured.includes(f.name)&&!f.required}<label class="inline"><input type="checkbox" checked={draft.cleared.includes(f.name)} onchange={()=>draft!.cleared=draft!.cleared.includes(f.name)?draft!.cleared.filter(c=>c!==f.name):[...draft!.cleared,f.name]}/> {tr("Clear")} {f.label}</label>{/if}
           {:else if f.kind==='boolean'}
             <label class="inline"><input type="checkbox" checked={draft.settings[f.name]===true} onchange={e=>draft!.settings[f.name]=e.currentTarget.checked}/> {f.label}</label>
           {:else if f.kind==='select'}
@@ -564,7 +567,7 @@
           {/if}
           {#if f.help}<small>{f.help}</small>{/if}
           {#if impl.implementation==='twitter'&&f.name==='redirect_uri'&&draft.settings.redirect_uri!==suggestedRedirect()}
-            <button type="button" onclick={()=>{if(draft)draft.settings.redirect_uri=suggestedRedirect();}}>Use {suggestedRedirect()}</button>
+            <button type="button" onclick={()=>{if(draft)draft.settings.redirect_uri=suggestedRedirect();}}>{tr("Use")} {suggestedRedirect()}</button>
           {/if}
         {/each}
         {#each SCOPE_DEFS as {key,label,defs} (key)}
@@ -572,38 +575,38 @@
             {@const scope=key==='tv'?draft.tv:draft.movies}
             {@const tagSection=tagSections[key as MediaDomain]}
             {@const missing=tagSection.missingIds(scope.tagIds)}
-            <fieldset class="scope" aria-label={`${label} scope`}>
+            <fieldset class="scope" aria-label={tr('{0} scope', { 0: label })}>
               <legend><label class="inline"><input type="checkbox" bind:checked={scope.on}/> {label}</label></legend>
               {#if scope.on}
                 {#each supportedTriggers(defs,key==='tv'?impl.tv_events:impl.movie_events) as def (def.key)}
                   <label class="inline"><input type="checkbox" checked={(scope.triggers as Record<string,boolean>)[def.key]===true} onchange={e=>(scope.triggers as Record<string,boolean>)[def.key]=e.currentTarget.checked}/> {def.label}</label>
                 {/each}
-                <div role="group" aria-label={`${label} tags`}>
-                  <small>Tags (none means all {key==='tv'?'series':'movies'})</small>
+                <div role="group" aria-label={tr('{0} tags', { 0: label })}>
+                  <small>{tr("Tags (none means all")} {key==='tv'?'series':'movies'})</small>
                   {#if tagSection.error}
                     <div role="alert">
                       <p>{tagSection.error}{tagSection.loaded?' Showing the tags loaded earlier.':''}</p>
-                      <button type="button" disabled={tagSection.loading} onclick={()=>void tagSection.load()}>Retry {key==='tv'?'TV':'movie'} tags</button>
+                      <button type="button" disabled={tagSection.loading} onclick={()=>void tagSection.load()}>{tr("Retry")} {key==='tv'?tr('TV'):'movie'} {tr("tags")}</button>
                     </div>
                   {/if}
-                  {#if missing.length}<p>{missing.length} selected tag{missing.length===1?' is':'s are'} kept unchanged. IDs: {missing.join(', ')}.</p>{/if}
+                  {#if missing.length}<p>{missing.length} {tr("selected tag")}{missing.length===1?' is':'s are'} {tr("kept unchanged. IDs:")} {missing.join(', ')}.</p>{/if}
                   {#if tagSection.loaded}
                     {#each tagSection.items as t (t.id)}
                       <label class="inline"><input type="checkbox" checked={scope.tagIds.includes(t.id)} onchange={()=>scope.tagIds=toggleTag(scope.tagIds,t.id)}/> {t.label}</label>
-                    {:else}{#if !tagSection.error}<small>No {label} tags exist.</small>{/if}{/each}
-                  {:else if tagSection.loading}<small role="status">Loading {label} tags…</small>{/if}
+                    {:else}{#if !tagSection.error}<small>No {label} {tr("tags exist.")}</small>{/if}{/each}
+                  {:else if tagSection.loading}<small role="status">{tr("Loading")} {label} {tr("tags…")}</small>{/if}
                 </div>
               {/if}
             </fieldset>
           {/if}
         {/each}
         <div class="actions">
-          <button type="submit" disabled={draftBlocked}>Save</button>
-          <button type="button" disabled={draftBlocked} onclick={runTest}>Test</button>
-          <button type="button" onclick={cancel}>Cancel</button>
+          <button type="submit" disabled={draftBlocked}>{tr("Save")}</button>
+          <button type="button" disabled={draftBlocked} onclick={runTest}>{tr("Test")}</button>
+          <button type="button" onclick={cancel}>{tr("Cancel")}</button>
         </div>
-        {#if testing}<p role="status">Sending test…</p>{/if}
-        {#if testNote}<p role="status" aria-label="Test result">{testNote}</p>{/if}
+        {#if testing}<p role="status">{tr("Sending test…")}</p>{/if}
+        {#if testNote}<p role="status" aria-label={tr("Test result")}>{testNote}</p>{/if}
       </fieldset>
     </form>
   {/if}

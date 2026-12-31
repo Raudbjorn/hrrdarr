@@ -1,9 +1,12 @@
 <script lang="ts">
+  import { useTranslation } from './i18n';
   import { formatSeconds } from './instant';
   import { onMount } from 'svelte';
   import { downloadFailures, failurePolicy, recoverDownloadFailure } from './api';
   import { targetLabel } from './target-label';
   import type { ApiPage, DownloadFailure, DownloadFailurePolicy, MediaDomain, Provider } from './api.generated';
+
+  const tr = useTranslation();
 
   let { provider, media, locked, onbusy }: {
     provider: Provider;
@@ -84,39 +87,39 @@
 </script>
 
 <fieldset>
-  <legend>{media === 'tv' ? 'TV' : 'Movie'} failures</legend>
+  <legend>{media === 'tv' ? tr('TV') : tr('Movie')} {tr("failures")}</legend>
   {#if reading}<p role="status">Reading failure settings and history...</p>{/if}
-  {#if writing}<p role="status">Saving failure settings...</p>{/if}
-  {#if error}<p role="alert">{error}</p>{/if}
-  {#if notice}<p role="status">{notice}</p>{/if}
+  {#if writing}<p role="status">{tr("Saving failure settings...")}</p>{/if}
+  {#if error}<p role="alert">{tr(error)}</p>{/if}
+  {#if notice}<p role="status">{tr(notice)}</p>{/if}
   <div class="actions">
     {#if policy}
       {#each actions as key}
         <button type="button" aria-pressed={policy[key]} disabled={locked || reading || writing || policy.provider_revision !== provider.revision} onclick={() => toggle(key)}>
-          {key === 'retry' ? 'Automatic replacement' : 'Blocklist title'} {policy[key] ? 'on' : 'off'}
+          {key === 'retry' ? tr('Automatic replacement') : tr('Blocklist title')} {policy[key] ? 'on' : 'off'}
         </button>
       {/each}
     {/if}
-    <button type="button" disabled={reading || writing} onclick={() => read()}>Reload failure settings</button>
+    <button type="button" disabled={reading || writing} onclick={() => read()}>{tr("Reload failure settings")}</button>
   </div>
   {#if page}
-    {#if !page.total}<p>No confirmed failures recorded.</p>
+    {#if !page.total}<p>{tr("No confirmed failures recorded.")}</p>
     {:else}
       <ul>
         {#each page.items as item (item.receipt_id)}
-          <li>{formatSeconds(item.failed_at)} &middot; {item.imported ? 'Imported outside the queue' : item.vanished ? 'No longer in the client' : item.manual ? 'Marked manually' : 'Client failure'} &middot; {item.title} ({targetLabel(item.target, item.target_name)})
-            &middot; {item.allowed ? 'Allowed again' : item.blocklisted ? 'Title blocked' : 'Only this release blocked'} &middot; Replacement {item.replacement}
+          <li>{formatSeconds(item.failed_at)} &middot; {item.imported ? tr('Imported outside the queue') : item.vanished ? tr('No longer in the client') : item.manual ? tr('Marked manually') : tr('Client failure')} &middot; {item.title} ({targetLabel(item.target, item.target_name)})
+            &middot; {item.allowed ? tr('Allowed again') : item.blocklisted ? tr('Title blocked') : tr('Only this release blocked')} {tr("· Replacement")} {item.replacement}
             {#if item.command_id}<code>{item.command_id}</code>{/if}
             {#if item.recovery_action && item.recovery_at !== null}
-              <small>Manual {item.recovery_action} on {formatSeconds(item.recovery_at)}</small>
+              <small>{tr("Manual")} {item.recovery_action} on {formatSeconds(item.recovery_at)}</small>
             {:else if item.replacement === 'disabled' || item.replacement === 'skipped'}
               {#if item.provider_revision !== provider.revision}
-                <small>Client settings have changed. This receipt belongs to an earlier revision.</small>
+                <small>{tr("Client settings have changed. This receipt belongs to an earlier revision.")}</small>
               {:else if !item.snapshot_command_id}
-                <small>Refresh the client queue to verify the original job.</small>
+                <small>{tr("Refresh the client queue to verify the original job.")}</small>
               {:else}
                 <div class="actions">
-                  <button type="button" disabled={locked || reading || writing || policy?.provider_revision !== provider.revision} onclick={() => recover(item)}>Search for replacement</button>
+                  <button type="button" disabled={locked || reading || writing || policy?.provider_revision !== provider.revision} onclick={() => recover(item)}>{tr("Search for replacement")}</button>
                 </div>
               {/if}
             {/if}
@@ -124,8 +127,8 @@
         {/each}
       </ul>
       {#if page.total > page.limit}
-        <button type="button" disabled={reading || writing || !page.offset} onclick={() => read(page!.offset - page!.limit)}>Previous failures</button>
-        <button type="button" disabled={reading || writing || page.offset + page.limit >= page.total || page.offset + page.limit > 10000} onclick={() => read(page!.offset + page!.limit)}>Next failures</button>
+        <button type="button" disabled={reading || writing || !page.offset} onclick={() => read(page!.offset - page!.limit)}>{tr("Previous failures")}</button>
+        <button type="button" disabled={reading || writing || page.offset + page.limit >= page.total || page.offset + page.limit > 10000} onclick={() => read(page!.offset + page!.limit)}>{tr("Next failures")}</button>
       {/if}
     {/if}
   {/if}

@@ -1,7 +1,10 @@
 <script lang="ts">
+  import { useTranslation } from './i18n';
   import { onDestroy, untrack } from 'svelte';
   import { listLibrary } from './api';
   import type { LibraryItem, MediaDomain } from './api.generated';
+
+  const tr = useTranslation();
 
   const RESULTS = 8, TYPING_PAUSE_MS = 250;
   let { domains, chosen, onpick }: {
@@ -37,12 +40,12 @@
 </script>
 
 {#if chosen}
-  <p>Title: <strong>{chosen}</strong> <button type="button" onclick={() => pick(null)}>Clear title</button></p>
+  <p>{tr("Title:")} <strong>{chosen}</strong> <button type="button" onclick={() => pick(null)}>{tr("Clear title")}</button></p>
 {:else}
   <div class="picker">
-    <label>Title<input type="search" maxlength="200" autocomplete="off" placeholder="Search your library" bind:value={term} oninput={type} /></label>
+    <label>{tr("Title")}<input type="search" maxlength="200" autocomplete="off" placeholder={tr("Search your library")} bind:value={term} oninput={type} /></label>
     {#if results.length}
-      <ul aria-label="Matching titles">
+      <ul aria-label={tr("Matching titles")}>
         {#each results as item (`${item.media_type}:${item.id}`)}
           <li><button type="button" onclick={() => pick(item)}>{item.title}{item.year === null ? '' : ` (${item.year})`}{domains.length > 1 ? (item.media_type === 'tv' ? ' · TV' : ' · Movie') : ''}</button></li>
         {/each}

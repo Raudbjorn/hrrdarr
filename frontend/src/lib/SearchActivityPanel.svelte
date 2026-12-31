@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { useTranslation } from './i18n';
+  const tr = useTranslation();
   // Activity: every durable search command (Wanted bulk/search-all, library detail searches),
   // newest first, polled while Activity is visible. Read-only; cancellation and results stay
   // in the per-target search panel.
@@ -46,29 +48,29 @@
 </script>
 
 <section class="surface" aria-labelledby="search-activity-heading" aria-busy={loading}>
-  <h2 id="search-activity-heading">Search commands</h2>
-  <p>Searches from Wanted and the library, newest first. A successful search does not confirm a download. Open a receipt to check submission and import progress.</p>
+  <h2 id="search-activity-heading">{tr("Search commands")}</h2>
+  <p>{tr("Searches from Wanted and the library, newest first. A successful search does not confirm a download. Open a receipt to check submission and import progress.")}</p>
   <div class="controls">
-    <label>Search status<select value={status} onchange={(event) => filter(event.currentTarget.value as '' | CommandStatus)}><option value="">All statuses</option>{#each SEARCH_STATUSES as value (value)}<option value={value}>{STATUS_TEXT[value]}</option>{/each}</select></label>
-    <button type="button" disabled={loading} onclick={() => read()}>Refresh search commands</button>
+    <label>{tr("Search status")}<select value={status} onchange={(event) => filter(event.currentTarget.value as '' | CommandStatus)}><option value="">{tr("All statuses")}</option>{#each SEARCH_STATUSES as value (value)}<option value={value}>{STATUS_TEXT[value]}</option>{/each}</select></label>
+    <button type="button" disabled={loading} onclick={() => read()}>{tr("Refresh search commands")}</button>
   </div>
-  {#if loading && !page}<p role="status">Loading search commands…</p>{/if}
-  {#if error}<p class="error" role="alert">Search commands could not be loaded: {error}{page ? ' Showing the last successful read.' : ''}</p><button type="button" disabled={loading} onclick={() => read()}>Retry loading search commands</button>{/if}
+  {#if loading && !page}<p role="status">{tr("Loading search commands…")}</p>{/if}
+  {#if error}<p class="error" role="alert">{tr("Search commands could not be loaded:")} {tr(error)}{page ? ' Showing the last successful read.' : ''}</p><button type="button" disabled={loading} onclick={() => read()}>{tr("Retry loading search commands")}</button>{/if}
   <p aria-live="polite">{summary}</p>
   {#if page}
     <!-- svelte-ignore a11y_no_noninteractive_tabindex (The wide table needs independent keyboard scrolling.) -->
-    <div class="scroll" role="region" aria-label="Search results and receipts" tabindex="0"><table aria-label="Search command history"><thead><tr><th scope="col">Target</th><th scope="col">Status</th><th scope="col">Attempts / outcome</th><th scope="col">Releases fetched</th><th scope="col">Created</th><th scope="col">Command</th></tr></thead>
+    <div class="scroll" role="region" aria-label={tr("Search results and receipts")} tabindex="0"><table aria-label={tr("Search command history")}><thead><tr><th scope="col">{tr("Target")}</th><th scope="col">{tr("Status")}</th><th scope="col">{tr("Attempts / outcome")}</th><th scope="col">{tr("Releases fetched")}</th><th scope="col">{tr("Created")}</th><th scope="col">{tr("Command")}</th></tr></thead>
       <tbody>{#each page.items as command (command.id)}<tr data-status={command.status}>
-        <th scope="row">{targetLabel(command.target, command.target_name)}<small>{command.source.media_type === 'tv' ? 'TV' : 'Movies'} · {command.mode} search on {providerLabel(command.indexer_name, 'indexer')}</small></th>
+        <th scope="row">{targetLabel(command.target, command.target_name)}<small>{command.source.media_type === 'tv' ? tr('TV') : tr('Movies')} · {command.mode} {tr("search on")} {providerLabel(command.indexer_name, 'indexer')}</small></th>
         <td>{STATUS_TEXT[command.status]}</td>
         <td>{command.attempts} / {outcomeLabel(command)}
-          {#if command.selected_candidate_id}<br /><a href={receiptHash(command.selected_candidate_id)}>View receipt</a>{/if}
+          {#if command.selected_candidate_id}<br /><a href={receiptHash(command.selected_candidate_id)}>{tr("View receipt")}</a>{/if}
         </td>
         <td>{command.fetched}{command.fetch_complete ? '' : ' (incomplete)'}</td>
-        <td>{date(command.created_at)}<small>Started {date(command.started_at)}; completed {date(command.completed_at)}</small></td>
+        <td>{date(command.created_at)}<small>{tr("Started")} {date(command.started_at)}{tr("; completed")} {date(command.completed_at)}</small></td>
         <td><small>{command.id}</small></td></tr>
-      {:else}<tr><td colspan="6">{status ? `No ${STATUS_TEXT[status].toLowerCase()} search commands.` : 'No search commands yet. Searches started from Wanted or library detail appear here.'}</td></tr>{/each}</tbody></table></div>
-    {#if page.total > SEARCH_ACTIVITY_PAGE_SIZE}<div class="actions"><button type="button" disabled={loading || offset === 0} onclick={() => move(offset - SEARCH_ACTIVITY_PAGE_SIZE)}>Previous search commands</button><button type="button" disabled={loading || offset + SEARCH_ACTIVITY_PAGE_SIZE >= page.total} onclick={() => move(offset + SEARCH_ACTIVITY_PAGE_SIZE)}>Next search commands</button></div>{/if}
+      {:else}<tr><td colspan="6">{status ? `No ${STATUS_TEXT[status].toLowerCase()} search commands.` : tr('No search commands yet. Searches started from Wanted or library detail appear here.')}</td></tr>{/each}</tbody></table></div>
+    {#if page.total > SEARCH_ACTIVITY_PAGE_SIZE}<div class="actions"><button type="button" disabled={loading || offset === 0} onclick={() => move(offset - SEARCH_ACTIVITY_PAGE_SIZE)}>{tr("Previous search commands")}</button><button type="button" disabled={loading || offset + SEARCH_ACTIVITY_PAGE_SIZE >= page.total} onclick={() => move(offset + SEARCH_ACTIVITY_PAGE_SIZE)}>{tr("Next search commands")}</button></div>{/if}
   {/if}
 </section>
 

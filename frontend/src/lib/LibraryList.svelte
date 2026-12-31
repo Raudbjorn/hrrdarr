@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { useTranslation } from './i18n';
   import type {EpisodeMonitoringPreset, LibraryItem, LibraryLayout, LibraryPage, LibrarySavedFilter, LibraryPatch, LibraryUpdate, MediaDomain} from './api.generated';
   import {fileBlob, installedFiles, listLibrary} from './api';
   import {completeSelection} from './saved-views';
@@ -10,6 +11,8 @@
   import LibraryFilters from '../features/library/LibraryFilters.svelte';
   import EpisodePreset from './EpisodePreset.svelte';
   import {hashFor,libraryHash} from './routes';
+
+  const tr = useTranslation();
 
   let {domain,columns=columnKeys,page,savedFilter,onfilter,loading,locked:parentLocked,presetLocked,ontags,onmove,onremove,onfilewrite,onfileschanged,selected,onload,onmonitor,onrefresh,refreshingTitles,query=$bindable(),sort=$bindable(),descending=$bindable(),layout=$bindable(),filters}:{
     onfilewrite:(busy:boolean)=>void;
@@ -50,7 +53,7 @@
   let checked=$state<number[]>([]);
   let selectedMap=$state<Record<number,LibraryItem>>({});
   let search=$state('');
-  const collection=$derived(domain==='tv'?'Series':'Movies');
+  const collection=$derived(tr(domain==='tv'?'Series':'Movies'));
   // The editor accepts up to 200 titles in one atomic write. Capture them in
   // one server read with the same revision, title term and order as the visible page.
   const editorLimit=200;
@@ -157,67 +160,67 @@
 </script>
 
 <aside aria-label="Library collection" aria-busy={loading}>
-  <div class="row"><h2>{collection}</h2><button disabled={loading} onclick={()=>{load(page?.offset??0);reloaded=true;}}>Refresh library</button></div>
-  {#if reloaded && !loading}<p role="status">Refresh library only reloads the list. To look for files on disk, open a title and scan its folder.</p>{/if}
+  <div class="row"><h2>{collection}</h2><button disabled={loading} onclick={()=>{load(page?.offset??0);reloaded=true;}}>{tr("Refresh library")}</button></div>
+  {#if reloaded && !loading}<p role="status">{tr("Refresh library only reloads the list. To look for files on disk, open a title and scan its folder.")}</p>{/if}
   <LibraryFilters {domain} active={savedFilter} disabled={loading||locked}
     onapply={next=>{clearSelection();onfilter(next);}} />
-  {#if loading}<p role="status">Loading library…</p>{/if}
+  {#if loading}<p role="status">{tr("Loading library…")}</p>{/if}
   {#if page && (page.total || query || savedFilter)}
     <form class="row" role="search" onsubmit={e=>{e.preventDefault();query=search.trim();load();}}>
-      <label>Filter titles<input type="search" maxlength="120" bind:value={search} /></label>
-      <button disabled={loading}>Filter</button>
-      {#if query}<button type="button" onclick={()=>{query=search='';load();}}>Clear filter</button>{/if}
+      <label>{tr("Filter titles")}<input type="search" maxlength="120" bind:value={search} /></label>
+      <button disabled={loading}>{tr("Filter")}</button>
+      {#if query}<button type="button" onclick={()=>{query=search='';load();}}>{tr("Clear filter")}</button>{/if}
     </form>
     <div class="row">
       {#if filters.length}
-        <label>Saved title filter<select value={filters.includes(query)?query:''} disabled={loading}
+        <label>{tr("Saved title filter")}<select value={filters.includes(query)?query:''} disabled={loading}
           onchange={event=>{query=search=event.currentTarget.value;load();}}>
-          <option value="">All titles</option>
+          <option value="">{tr("All titles")}</option>
           {#each filters as saved}<option value={saved}>{saved}</option>{/each}
         </select></label>
       {/if}
-      <a href={hashFor('ui')}>Manage saved filters</a>
+      <a href={hashFor('ui')}>{tr("Manage saved filters")}</a>
     </div>
     <div class="row">
-      <label>Sort by<select bind:value={sort} onchange={()=>queueMicrotask(()=>load())}><option value="title">Title</option><option value="year">Year</option><option value="added">Date added</option></select></label>
-      <button aria-pressed={descending} onclick={()=>{descending=!descending;load();}}>Descending</button>
-      <div class="actions" role="group" aria-label="Library view">
-        <button aria-pressed={layout==='table'} onclick={()=>layout='table'}>Table</button>
-        <button aria-pressed={layout==='posters'} onclick={()=>layout='posters'}>Posters</button>
+      <label>{tr("Sort by")}<select bind:value={sort} onchange={()=>queueMicrotask(()=>load())}><option value="title">{tr("Title")}</option><option value="year">{tr("Year")}</option><option value="added">{tr("Date added")}</option></select></label>
+      <button aria-pressed={descending} onclick={()=>{descending=!descending;load();}}>{tr("Descending")}</button>
+      <div class="actions" role="group" aria-label={tr("Library view")}>
+        <button aria-pressed={layout==='table'} onclick={()=>layout='table'}>{tr("Table")}</button>
+        <button aria-pressed={layout==='posters'} onclick={()=>layout='posters'}>{tr("Posters")}</button>
       </div>
     </div>
     <p class="muted" aria-live="polite">{page.total} {query||savedFilter?'matches':'in library'}</p>
     {#if page.items.length}
-      <button disabled={locked||loading||page.items.length>editorLimit} onclick={selectPage}>Select titles on this page</button>
+      <button disabled={locked||loading||page.items.length>editorLimit} onclick={selectPage}>{tr("Select titles on this page")}</button>
       {#if page.total>page.items.length && page.total<=editorLimit}
-        <button disabled={locked||loading} onclick={selectMatches}>Select all {page.total} matches</button>
+        <button disabled={locked||loading} onclick={selectMatches}>{tr("Select all")} {page.total} {tr("matches")}</button>
       {:else if page.total>editorLimit}
-        <p>Bulk edits accept up to {editorLimit} titles. Narrow the results or select individual titles.</p>
+        <p>{tr("Bulk edits accept up to")} {editorLimit} {tr("titles. Narrow the results or select individual titles.")}</p>
       {/if}
-      {#if choosing}<p role="status">Checking all matches…</p>{/if}
+      {#if choosing}<p role="status">{tr("Checking all matches…")}</p>{/if}
       {#if selectionError}<p role="alert">{selectionError}</p>{/if}
     {/if}
     {#if ids.length}
       {@const selectedItems = owners.filter(item=>ids.includes(item.id))}
-      <div class="actions" role="group" aria-label="Selected titles">
+      <div class="actions" role="group" aria-label={tr("Selected titles")}>
         <strong>{ids.length} selected{captured?' across all pages':otherPageCount?` (${otherPageCount} on other pages)`:''}</strong>
         <button disabled={locked||loading||ids.length>editorLimit} onclick={()=>onmove(ids,owners)}>Move selected folders</button>
         {#key `${domain}:${ids.join(',')}`}
           <LibraryFileActions {domain} items={selectedItems} disabled={locked||loading||presetLocked||refreshingTitles}
             onwrite={onfilewrite} onchanged={onfileschanged}/>
         {/key}
-        <button disabled={locked||loading||presetLocked||refreshingTitles} onclick={()=>onremove(selectedItems)}>Remove selected from library</button>
-        <button disabled={locked||loading||refreshingTitles} onclick={()=>{void onrefresh(ids,owners);clearSelection();}}>Refresh selected metadata</button>
-        <button disabled={locked} onclick={()=>monitor({monitored:true})}>Monitor selected</button>
-        <button disabled={locked} onclick={()=>monitor({monitored:false})}>Unmonitor selected</button>
+        <button disabled={locked||loading||presetLocked||refreshingTitles} onclick={()=>onremove(selectedItems)}>{tr("Remove selected from library")}</button>
+        <button disabled={locked||loading||refreshingTitles} onclick={()=>{void onrefresh(ids,owners);clearSelection();}}>{tr("Refresh selected metadata")}</button>
+        <button disabled={locked} onclick={()=>monitor({monitored:true})}>{tr("Monitor selected")}</button>
+        <button disabled={locked} onclick={()=>monitor({monitored:false})}>{tr("Unmonitor selected")}</button>
         {#if domain==='tv'}
           <EpisodePreset bind:value={preset} disabled={locked} />
-          <button disabled={locked||presetLocked||!preset} onclick={()=>preset&&monitor({episode_monitor:preset})}>Apply episode monitoring</button>
-          {#if presetLocked}<p>Finish editing or loading the current title before applying a preset.</p>{/if}
+          <button disabled={locked||presetLocked||!preset} onclick={()=>preset&&monitor({episode_monitor:preset})}>{tr("Apply episode monitoring")}</button>
+          {#if presetLocked}<p>{tr("Finish editing or loading the current title before applying a preset.")}</p>{/if}
         {/if}
-        <button disabled={locked||loading||ids.length>25} onclick={()=>ontags(ids,owners)}>Edit tags for selection</button>
-        {#if ids.length>25}<p>Choose at most 25 titles for a tag edit.</p>{/if}
-        <button disabled={locked} onclick={clearSelection}>Clear selection</button>
+        <button disabled={locked||loading||ids.length>25} onclick={()=>ontags(ids,owners)}>{tr("Edit tags for selection")}</button>
+        {#if ids.length>25}<p>{tr("Choose at most 25 titles for a tag edit.")}</p>{/if}
+        <button disabled={locked} onclick={clearSelection}>{tr("Clear selection")}</button>
         {#key ids.join(',')}
           {#if domain==='tv' && ids.length<=25}
             <SelectedSeasons owners={owners.filter(item=>ids.includes(item.id))}
@@ -228,25 +231,25 @@
       </div>
     {/if}
     {#snippet checkbox(item:LibraryItem)}
-      <input type="checkbox" disabled={locked||(!checked.includes(item.id)&&ids.length>=editorLimit)} value={item.id} checked={checked.includes(item.id)} onchange={()=>toggle(item)} aria-label={`Select ${item.translated_title ?? item.title}`} />
+      <input type="checkbox" disabled={locked||(!checked.includes(item.id)&&ids.length>=editorLimit)} value={item.id} checked={checked.includes(item.id)} onchange={()=>toggle(item)} aria-label={tr('Select {0}', { 0: item.translated_title ?? item.title })} />
     {/snippet}
     {#snippet title(item:LibraryItem)}
-      <span class="name" id={`title-${domain}-${item.id}`}>{item.translated_title ?? item.title}{#if columns.includes('year')}<small>{item.year??'Year unknown'}</small>{/if}</span>
+      <span class="name" id={`title-${domain}-${item.id}`}>{item.translated_title ?? item.title}{#if columns.includes('year')}<small>{item.year??tr('Year unknown')}</small>{/if}</span>
     {/snippet}
     {#snippet details(item:LibraryItem)}
       <span class="metadata">
-        {#if columns.includes('profile')}<span>{item.settings.profile_name ?? 'No profile'}</span>{/if}
-        {#if columns.includes('size')}<small>{item.statistics.size_on_disk===null?'Size unknown':formatBytes(item.statistics.size_on_disk)}</small>{/if}
+        {#if columns.includes('profile')}<span>{item.settings.profile_name ?? tr('No profile')}</span>{/if}
+        {#if columns.includes('size')}<small>{item.statistics.size_on_disk===null?tr('Size unknown'):formatBytes(item.statistics.size_on_disk)}</small>{/if}
       </span>
     {/snippet}
     {#snippet facts(item:LibraryItem)}
-      <span class="facts" id={`facts-${domain}-${item.id}`}>{#if columns.includes('files')}{item.statistics.file_count} {item.statistics.file_count===1?'file':'files'}{/if}{#if columns.includes('monitoring')}<small>{item.monitored?'Monitored':'Unmonitored'}</small>{/if}</span>
+      <span class="facts" id={`facts-${domain}-${item.id}`}>{#if columns.includes('files')}{item.statistics.file_count} {item.statistics.file_count===1?'file':'files'}{/if}{#if columns.includes('monitoring')}<small>{item.monitored?tr('Monitored'):tr('Unmonitored')}</small>{/if}</span>
     {/snippet}
     {#if layout==='table'}
       <table aria-label={collection}>
-        <thead><tr><th scope="col">Select</th><th scope="col">Title</th>
-          {#if showDetails}<th scope="col" class="extra">{columns.includes('profile')?(columns.includes('size')?'Profile and size':'Profile'):'Size'}</th>{/if}
-          {#if showFacts}<th scope="col">{columns.includes('files')?'Files':'Monitoring'}</th>{/if}</tr></thead>
+        <thead><tr><th scope="col">{tr("Select")}</th><th scope="col">{tr("Title")}</th>
+          {#if showDetails}<th scope="col" class="extra">{columns.includes('profile')?(columns.includes('size')?tr('Profile and size'):tr('Profile')):tr('Size')}</th>{/if}
+          {#if showFacts}<th scope="col">{columns.includes('files')?tr('Files'):tr('Monitoring')}</th>{/if}</tr></thead>
         <tbody>
           {#each page.items as item (item.id)}
             <tr>
@@ -280,19 +283,19 @@
       </ul>
     {/if}
     {#if page.total>page.limit}
-      <div class="row"><button disabled={loading||!page.offset} onclick={()=>load(Math.max(0,page!.offset-page!.limit),true)}>Previous library page</button>
-      <button disabled={loading||page.offset+page.limit>=page.total} onclick={()=>load(page!.offset+page!.limit,true)}>Next library page</button></div>
+      <div class="row"><button disabled={loading||!page.offset} onclick={()=>load(Math.max(0,page!.offset-page!.limit),true)}>{tr("Previous library page")}</button>
+      <button disabled={loading||page.offset+page.limit>=page.total} onclick={()=>load(page!.offset+page!.limit,true)}>{tr("Next library page")}</button></div>
     {/if}
   {:else if page && !loading}
     <div class="empty">
-      <h3>No {domain==='tv'?'series':'movies'} yet</h3>
-      <p>Search the catalog for a title, or match folders you already have.</p>
-      <div class="actions"><a href={`#/add/${domain}`}>{domain==='tv'?'Find a series':'Find a movie'}</a><a href={hashFor('import-existing')}>Import existing folders</a></div>
-      <h3>Before the first download</h3>
+      <h3>{tr(domain === 'tv' ? 'No series yet' : 'No movies yet')}</h3>
+      <p>{tr("Search the catalog for a title, or match folders you already have.")}</p>
+      <div class="actions"><a href={`#/add/${domain}`}>{domain==='tv'?tr('Find a series'):tr('Find a movie')}</a><a href={hashFor('import-existing')}>{tr("Import existing folders")}</a></div>
+      <h3>{tr("Before the first download")}</h3>
       <ol>
-        <li>Choose a {domain==='tv'?'TV':'movie'} root when adding a title.</li>
-        <li>Assign a <a href={hashFor('profiles')}>quality profile</a> that accepts the releases you want.</li>
-        <li>Test and enable a matching <a href={hashFor('providers')}>client and indexer</a> with the right category.</li>
+        <li>{tr("Choose a")} {domain==='tv'?tr('TV'):'movie'} {tr("root when adding a title.")}</li>
+        <li>{tr("Assign a")} <a href={hashFor('profiles')}>{tr("quality profile")}</a> {tr("that accepts the releases you want.")}</li>
+        <li>{tr("Test and enable a matching")} <a href={hashFor('providers')}>{tr("client and indexer")}</a> {tr("with the right category.")}</li>
       </ol>
     </div>
   {/if}

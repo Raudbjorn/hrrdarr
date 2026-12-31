@@ -1,9 +1,12 @@
 <script lang="ts">
+  import { useTranslation } from './i18n';
   import { formatSeconds } from './instant';
   import { onMount } from 'svelte';
   import { canManageProcess, installRelease, releaseChecks, updateStatus } from './api';
   import type { ReleaseChecks, ReleaseCheckResult, ReleaseInstallation, UpdateStatus } from './api.generated';
   import { hashFor } from './routes';
+
+  const tr = useTranslation();
 
   const pollIntervalMs = 1000;
   const reconnectIntervalMs = 3000;
@@ -132,33 +135,33 @@
   });
 </script>
 
-<button disabled={busy} onclick={() => load()}>Refresh updates</button>
-{#if error}<p role="alert">{error}</p>{/if}
+<button disabled={busy} onclick={() => load()}>{tr("Refresh updates")}</button>
+{#if error}<p role="alert">{tr(error)}</p>{/if}
 {#if status}
-  <h2>Running hrrdarr {status.version}</h2>
+  <h2>{tr("Running hrrdarr")} {status.version}</h2>
 {:else if !error}
-  <p role="status">Loading release checks…</p>
+  <p role="status">{tr("Loading release checks…")}</p>
 {/if}
 {#if report}
-  <h2>Signed release checks</h2>
+  <h2>{tr("Signed release checks")}</h2>
   {#if report.unsupported}
     <p>{report.unsupported}</p>
   {:else}
-    <p>Channel {report.channel} · {report.target} · Checks run at startup and every six hours. Installation requires confirmation.</p>
-    <button disabled={busy || report.checking || !!waiting} onclick={() => load(true)}>Check for updates</button>
+    <p>Channel {report.channel} · {report.target} {tr("· Checks run at startup and every six hours. Installation requires confirmation.")}</p>
+    <button disabled={busy || report.checking || !!waiting} onclick={() => load(true)}>{tr("Check for updates")}</button>
     <p role="status">
-      {#if checking || report.checking}Checking the signed manifest and both artifacts…
+      {#if checking || report.checking}{tr("Checking the signed manifest and both artifacts…")}
       {:else if newest}{describe(newest.result)}
-      {:else}Waiting for the first check.{/if}
+      {:else}{tr("Waiting for the first check.")}{/if}
     </p>
     {#if report.history.length}
       <details>
-        <summary>Recent checks since startup ({report.history.length})</summary>
+        <summary>{tr("Recent checks since startup (")}{report.history.length})</summary>
         <ol>
           {#each report.history as check}
             <li>
               <time datetime={new Date(check.checked_at * 1000).toISOString()}>{stamp(check.checked_at)}</time>
-              · {check.manual ? 'Manual' : 'Scheduled'} · {describe(check.result)}
+              · {check.manual ? tr('Manual') : tr('Scheduled')} · {describe(check.result)}
             </li>
           {/each}
         </ol>
@@ -166,34 +169,34 @@
     {/if}
   {/if}
 
-  <h2>Installation</h2>
+  <h2>{tr("Installation")}</h2>
   {#if waiting}
     <p role="status">
-      {#if unconfirmed}No confirmation received for {waiting}. Checking installation status.
-      {:else}Installation of {waiting} is pending.{/if}
-      {#if reconnecting}Reconnecting to hrrdarr after a service interruption.
+      {#if unconfirmed}{tr("No confirmation received for")} {waiting}{tr(". Checking installation status.")}
+      {:else}{tr("Installation of")} {waiting} {tr("is pending.")}{/if}
+      {#if reconnecting}{tr("Reconnecting to hrrdarr after a service interruption.")}
       {:else if last?.state === 'pending'}{last.message}
-      {:else}Waiting for the service to report progress.{/if}
+      {:else}{tr("Waiting for the service to report progress.")}{/if}
     </p>
   {:else}
     {#if last}
       <p role={last.state === 'failed' ? 'alert' : 'status'}>{outcome(last)} {last.message}</p>
     {/if}
     {#if unavailable !== null}
-      <p role="status">Updates are managed by the operator. In-app installation is unavailable. {report.unsupported ? '' : unavailable ?? ''}</p>
+      <p role="status">{tr("Updates are managed by the operator. In-app installation is unavailable.")} {report.unsupported ? '' : unavailable ?? ''}</p>
     {:else if !canManageProcess()}
-      <p>Sign in as an administrator to install updates.</p>
+      <p>{tr("Sign in as an administrator to install updates.")}</p>
     {:else if eligible}
-      <button disabled={busy} onclick={install}>Install hrrdarr {candidate}</button>
+      <button disabled={busy} onclick={install}>{tr("Install hrrdarr")} {candidate}</button>
     {:else if needsCheck && !error}
-      <p>Check for updates again before retrying installation.</p>
+      <p>{tr("Check for updates again before retrying installation.")}</p>
     {:else if !last && !error}
-      <p>No verified update is ready to install.</p>
+      <p>{tr("No verified update is ready to install.")}</p>
     {/if}
   {/if}
   {#if report.installations?.length}
     <details>
-      <summary>Installation history ({report.installations.length})</summary>
+      <summary>{tr("Installation history (")}{report.installations.length})</summary>
       <ol>
         {#each report.installations as entry}
           <li>{stamp(entry.at)} · {outcome(entry)} {entry.message}</li>
@@ -202,11 +205,11 @@
     </details>
   {/if}
 {/if}
-<a href={hashFor('update-logs')}>View update logs</a>
+<a href={hashFor('update-logs')}>{tr("View update logs")}</a>
 {#if status}
-  <h2>Observed at startup</h2>
-  <p>These timestamps show when each version started.</p>
+  <h2>{tr("Observed at startup")}</h2>
+  <p>{tr("These timestamps show when each version started.")}</p>
   {#if status.observations.length}
     <ul>{#each status.observations as item}<li>{stamp(item.observed_at)} · hrrdarr {item.version}</li>{/each}</ul>
-  {:else}<p>No recorded startup versions.</p>{/if}
+  {:else}<p>{tr("No recorded startup versions.")}</p>{/if}
 {/if}

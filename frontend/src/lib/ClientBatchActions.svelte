@@ -1,7 +1,10 @@
 <script lang="ts">
+  import { useTranslation } from './i18n';
   import type {MediaDomain,Provider,ProviderBatchItem,ProviderChanges,ProviderSelectionItem,Tag,TagAssignmentMode} from './api.generated';
   import {deleteProviders,getProvider,listTags,testAllProviders,updateProviders,type SettingsWriteState} from './api';
   import {isDownloadClient} from './provider-draft';
+
+  const tr = useTranslation();
 
   let {items,locked,tagVersions,onwrite,onrefresh}:{
     items:Provider[];locked:boolean;tagVersions:Record<MediaDomain,number>;
@@ -97,28 +100,28 @@
 
 <svelte:window onbeforeunload={event=>{if(write!=='idle'){event.preventDefault();event.returnValue='';}}}/>
 <details class="surface">
-  <summary>Download client actions{write==='uncertain'?' · Check pending change':''}</summary>
-  <section aria-label="Download client actions">
+  <summary>{tr("Download client actions")}{write==='uncertain'?' · Check pending change':''}</summary>
+  <section aria-label={tr("Download client actions")}>
     <div class="actions">
-      <label>Client library
+      <label>{tr("Client library")}
         <select disabled={busy} value={domain} onchange={event=>{domain=event.currentTarget.value as MediaDomain;clear();if(tagging)void loadTags();}}>
-          <option value="tv">TV</option><option value="movies">Movies</option>
+          <option value="tv">{tr("TV")}</option><option value="movies">{tr("Movies")}</option>
         </select>
       </label>
-      <button disabled={busy} onclick={testAll}>Test all enabled clients</button>
+      <button disabled={busy} onclick={testAll}>{tr("Test all enabled clients")}</button>
     </div>
-    <p>Tests contact up to 32 enabled clients across all pages. A shared client checks both configured scopes.</p>
-    {#if locked}<p>Finish the current provider edit or settings change first.</p>{/if}
-    {#if notice}<p role="status">{notice}</p>{/if}
-    {#if error}<p role="alert">{error}</p>{/if}
-    {#if write==='uncertain'}<button disabled={locked} onclick={checkSaved}>Check saved clients</button>{/if}
+    <p>{tr("Tests contact up to 32 enabled clients across all pages. A shared client checks both configured scopes.")}</p>
+    {#if locked}<p>{tr("Finish the current provider edit or settings change first.")}</p>{/if}
+    {#if notice}<p role="status">{tr(notice)}</p>{/if}
+    {#if error}<p role="alert">{tr(error)}</p>{/if}
+    {#if write==='uncertain'}<button disabled={locked} onclick={checkSaved}>{tr("Check saved clients")}</button>{/if}
     {#if tests.length}
-      <ul aria-label="Client test results">
+      <ul aria-label={tr("Client test results")}>
         {#each tests as item(item.provider_id)}
-          <li>{clients.find(p=>p.id===item.provider_id)?.name??item.provider_id} · revision {item.revision}: {item.outcome.status}
+          <li>{clients.find(p=>p.id===item.provider_id)?.name??item.provider_id} {tr("· revision")} {item.revision}: {item.outcome.status}
             {#if item.outcome.status==='failure'} · {item.outcome.message}
-            {:else if item.outcome.status==='changed'} · Reload this client before testing again.
-            {:else if item.outcome.status==='timeout'} · Check the saved observation before testing again.{/if}
+            {:else if item.outcome.status==='changed'} {tr("· Reload this client before testing again.")}
+            {:else if item.outcome.status==='timeout'} {tr("· Check the saved observation before testing again.")}{/if}
           </li>
         {/each}
       </ul>
@@ -126,34 +129,34 @@
     {#if report.length}<ul>{#each report as line}<li>{line}</li>{/each}</ul>{/if}
     <form onsubmit={apply} oninput={()=>confirming=false} onchange={()=>confirming=false}>
       <fieldset disabled={busy}>
-        <legend>Change clients on this page</legend>
-        <label>Bulk action
+        <legend>{tr("Change clients on this page")}</legend>
+        <label>{tr("Bulk action")}
           <select value={action} onchange={event=>{action=event.currentTarget.value as Action;clear();if(tagging)void loadTags();}}>
-            <option value="priority">Set priority</option><option value="enable">Enable</option><option value="disable">Disable</option>
-            <option value="add">Add eligibility tags</option><option value="remove">Remove eligibility tags</option>
-            <option value="replace">Replace eligibility tags</option><option value="delete">Delete configurations</option>
+            <option value="priority">{tr("Set priority")}</option><option value="enable">{tr("Enable")}</option><option value="disable">{tr("Disable")}</option>
+            <option value="add">{tr("Add eligibility tags")}</option><option value="remove">{tr("Remove eligibility tags")}</option>
+            <option value="replace">{tr("Replace eligibility tags")}</option><option value="delete">{tr("Delete configurations")}</option>
           </select>
         </label>
         {#if action==='priority'}
-          <label>New client priority<input required type="number" min="1" max="100" step="1" bind:value={priority}/></label>
+          <label>{tr("New client priority")}<input required type="number" min="1" max="100" step="1" bind:value={priority}/></label>
         {:else if tagging}
-          <label>Eligibility tags<select multiple bind:value={tagIds} disabled={staleTags||!!tagError}>
+          <label>{tr("Eligibility tags")}<select multiple bind:value={tagIds} disabled={staleTags||!!tagError}>
             {#each tags as tag(tag.id)}<option value={tag.id}>{tag.label}</option>{/each}
           </select></label>
-          {#if loadingTags}<p role="status">Loading eligibility tags…</p>
-          {:else if tagError||staleTags}<p role="alert">{tagError||'Tag choices have changed.'}</p><button type="button" onclick={loadTags}>Reload eligibility tags</button>
-          {:else if !tags.length}<p>No tags in this library. Create one in Tags.</p>{/if}
-          <p>Only the selected library’s tags change. {action==='replace'?'An empty selection clears all eligibility tags for this library.':''}</p>
+          {#if loadingTags}<p role="status">{tr("Loading eligibility tags…")}</p>
+          {:else if tagError||staleTags}<p role="alert">{tagError||tr('Tag choices have changed.')}</p><button type="button" onclick={loadTags}>{tr("Reload eligibility tags")}</button>
+          {:else if !tags.length}<p>{tr("No tags in this library. Create one in Tags.")}</p>{/if}
+          <p>{tr("Only the selected library’s tags change.")} {action==='replace'?tr('An empty selection clears all eligibility tags for this library.'):''}</p>
         {/if}
-        {#if !tagging&&clients.some(shared)}<p>Shared clients are unavailable for this action because it would affect both libraries. Edit them individually or choose a tag action.</p>{/if}
+        {#if !tagging&&clients.some(shared)}<p>{tr("Shared clients are unavailable for this action because it would affect both libraries. Edit them individually or choose a tag action.")}</p>{/if}
         {#each clients as client(key(client))}
-          <label class="check"><input type="checkbox" value={key(client)} bind:group={selected} disabled={!tagging&&shared(client)}/>Select {client.name} · revision {client.revision}{shared(client)?' · shared':''}</label>
-        {:else}<p>No clients for this library on the current page.</p>{/each}
-        {#if stale}<p role="alert">A selected client changed or left this page. Clear the selection and choose again.</p><button type="button" onclick={clear}>Clear selection</button>{/if}
+          <label class="check"><input type="checkbox" value={key(client)} bind:group={selected} disabled={!tagging&&shared(client)}/>{tr("Select")} {client.name} {tr("· revision")} {client.revision}{shared(client)?' · shared':''}</label>
+        {:else}<p>{tr("No clients for this library on the current page.")}</p>{/each}
+        {#if stale}<p role="alert">{tr("A selected client changed or left this page. Clear the selection and choose again.")}</p><button type="button" onclick={clear}>{tr("Clear selection")}</button>{/if}
         {#if confirming}
-          <p role="alert">{action==='delete'?'Delete these client configurations and their credentials? Downloads and files will stay in place.':'Replace every eligibility tag for the selected clients in this library?'} {chosen.map(p=>p.name).join(', ')}</p>
-          <div class="actions"><button disabled={cannotApply}>{action==='delete'?'Confirm delete configurations':'Confirm tag replacement'}</button><button type="button" onclick={()=>confirming=false}>Cancel</button></div>
-        {:else}<button disabled={cannotApply}>Apply to selected clients</button>{/if}
+          <p role="alert">{action==='delete'?tr('Delete these client configurations and their credentials? Downloads and files will stay in place.'):tr('Replace every eligibility tag for the selected clients in this library?')} {chosen.map(p=>p.name).join(', ')}</p>
+          <div class="actions"><button disabled={cannotApply}>{action==='delete'?tr('Confirm delete configurations'):tr('Confirm tag replacement')}</button><button type="button" onclick={()=>confirming=false}>{tr("Cancel")}</button></div>
+        {:else}<button disabled={cannotApply}>{tr("Apply to selected clients")}</button>{/if}
       </fieldset>
     </form>
   </section>

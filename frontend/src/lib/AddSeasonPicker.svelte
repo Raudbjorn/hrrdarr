@@ -1,7 +1,10 @@
 <script lang="ts">
+  import { useTranslation } from './i18n';
   import { onMount } from 'svelte';
   import type { LibrarySeasonInput } from './api.generated';
   import { lookupSeriesDetail } from './api';
+
+  const tr = useTranslation();
 
   let {
     tvdbId,
@@ -75,31 +78,31 @@
 </script>
 
 {#if loading}
-  <p role="status">Loading seasons…</p>
+  <p role="status">{tr("Loading seasons…")}</p>
 {:else if available.length}
   <fieldset class="season-picker" {disabled}>
-    <legend>Monitor individual seasons</legend>
+    <legend>{tr("Monitor individual seasons")}</legend>
     <p>{customized
       ? 'Individual season choices apply on add (episode preset is cleared).'
-      : 'Check or uncheck seasons directly, or choose an episode monitoring preset above. Regular seasons start monitored and specials start unmonitored.'}</p>
+      : tr('Check or uncheck seasons directly, or choose an episode monitoring preset above. Regular seasons start monitored and specials start unmonitored.')}</p>
     <div class="actions">
-      <button type="button" onclick={() => setAll(true)}>Monitor all seasons</button>
-      <button type="button" onclick={() => setAll(false)}>Unmonitor all seasons</button>
+      <button type="button" onclick={() => setAll(true)}>{tr("Monitor all seasons")}</button>
+      <button type="button" onclick={() => setAll(false)}>{tr("Unmonitor all seasons")}</button>
       {#if customized}
-        <button type="button" onclick={resetToPreset}>Use episode preset instead</button>
+        <button type="button" onclick={resetToPreset}>{tr("Use episode preset instead")}</button>
       {/if}
     </div>
     <div class="season-list">
       {#each available as number (number)}
         <label>
           <input type="checkbox" checked={!!checked[number]} onchange={e => toggle(number, e.currentTarget.checked)} />
-          {number === 0 ? 'Specials' : `Season ${number}`}
+          {number === 0 ? tr('Specials') : `Season ${number}`}
         </label>
       {/each}
     </div>
   </fieldset>
 {:else if loadError}
-  <p class="muted">Individual seasons could not be loaded ({loadError}). You can still add using an episode monitoring preset.</p>
+  <p class="muted">{tr("Individual seasons could not be loaded (")}{tr(loadError)}{tr("). You can still add using an episode monitoring preset.")}</p>
 {/if}
 
 <style>

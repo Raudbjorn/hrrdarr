@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { useTranslation } from './i18n';
   import { formatSeconds } from './instant';
   import { onMount, untrack } from 'svelte';
   import type { ApiPage, CommandPriority, DownloadedScanCommand, MediaDomain, Provider, ScanChild, ScanChildResumeInput, ScanCleanupResumeInput, ScanDisposition, ScanMode } from './api.generated';
@@ -12,6 +13,8 @@
   } from './downloaded-scan-state';
   import type { PendingScan } from './downloaded-scan-state';
   import { receiptHash, scanHash } from './routes';
+
+  const tr = useTranslation();
 
   let { domain, active = true, relatedWrite = 'idle', request = null, onwrite, oncomplete }: {
     domain: MediaDomain; active?: boolean; relatedWrite?: SettingsWriteState;
@@ -349,56 +352,56 @@
 </script>
 
 <section class="scan-panel" aria-labelledby="scan-heading" aria-busy={checking || busy}>
-  <h2 id="scan-heading">Scan downloaded files</h2>
-  <p>Scan one file or folder on the server for {scope === 'tv' ? 'episodes of series' : 'movies'} already in the library, then import accepted files one at a time. Nothing is scanned until you choose Scan and import.</p>
+  <h2 id="scan-heading">{tr("Scan downloaded files")}</h2>
+  <p>{tr("Scan one file or folder on the server for")} {scope === 'tv' ? 'episodes of series' : 'movies'} {tr("already in the library, then import accepted files one at a time. Nothing is scanned until you choose Scan and import.")}</p>
   {#if domainChanged}
-    <div class="notice" role="status"><p>The library type changed to {label(domain)}. This scan form still targets {label(scope)}.</p>
-      <div class="actions"><button type="button" disabled={busy} onclick={() => keptDomain = domain}>Keep {label(scope)} scan form</button><button type="button" disabled={busy} onclick={discardAndSwitch}>Use {label(domain)} scans</button></div></div>
+    <div class="notice" role="status"><p>{tr("The library type changed to")} {label(domain)}{tr(". This scan form still targets")} {label(scope)}.</p>
+      <div class="actions"><button type="button" disabled={busy} onclick={() => keptDomain = domain}>{tr("Keep")} {label(scope)} {tr("scan form")}</button><button type="button" disabled={busy} onclick={discardAndSwitch}>{tr("Use")} {label(domain)} {tr("scans")}</button></div></div>
   {/if}
   <form onsubmit={(event) => { event.preventDefault(); void submit(); }}>
-    <h3>New {label(scope)} scan</h3>
-    <label>Downloaded file or folder<input aria-label="Downloaded file or folder" bind:value={path} required maxlength="4096" autocomplete="off" spellcheck="false" placeholder="/downloads/Release.Name" disabled={busy} aria-describedby="scan-path-help" /></label>
-    <p id="scan-path-help" class="muted">An absolute server path: one release, or a folder of releases such as a completed-downloads folder. A path that does not exist finishes without importing anything.</p>
-    <label>Scan transfer mode<select aria-label="Scan transfer mode" bind:value={mode} disabled={busy} aria-describedby="scan-mode-help">
-      <option value="copy">Copy (keep the downloaded file)</option>
-      <option value="move">Move (remove the downloaded file after import)</option>
-      <option value="auto">Auto (may move files)</option>
+    <h3>{tr("New")} {label(scope)} {tr("scan")}</h3>
+    <label>{tr("Downloaded file or folder")}<input aria-label={tr("Downloaded file or folder")} bind:value={path} required maxlength="4096" autocomplete="off" spellcheck="false" placeholder="/downloads/Release.Name" disabled={busy} aria-describedby="scan-path-help" /></label>
+    <p id="scan-path-help" class="muted">{tr("An absolute server path: one release, or a folder of releases such as a completed-downloads folder. A path that does not exist finishes without importing anything.")}</p>
+    <label>{tr("Scan transfer mode")}<select aria-label={tr("Scan transfer mode")} bind:value={mode} disabled={busy} aria-describedby="scan-mode-help">
+      <option value="copy">{tr("Copy (keep the downloaded file)")}</option>
+      <option value="move">{tr("Move (remove the downloaded file after import)")}</option>
+      <option value="auto">{tr("Auto (may move files)")}</option>
     </select></label>
-    <p id="scan-mode-help" class={mode === 'copy' || (mode === 'auto' && providerId) ? 'muted' : 'warning'}>{mode === 'auto' ? providerId ? 'Auto copies tracked downloads: the download client may still need its files.' : 'Auto moves files for downloads that are not tracked by a download client, so the downloaded files are removed from this folder after import.' : mode === 'move' ? 'Move removes each imported file from the download folder. Folders and unimported files are left in place.' : 'Copy leaves every downloaded file in place.'}</p>
-    <label>Scan priority<select aria-label="Scan priority" bind:value={priority} disabled={busy}><option value="normal">Normal</option><option value="high">High</option></select></label>
+    <p id="scan-mode-help" class={mode === 'copy' || (mode === 'auto' && providerId) ? 'muted' : 'warning'}>{mode === 'auto' ? providerId ? tr('Auto copies tracked downloads: the download client may still need its files.') : tr('Auto moves files for downloads that are not tracked by a download client, so the downloaded files are removed from this folder after import.') : mode === 'move' ? tr('Move removes each imported file from the download folder. Folders and unimported files are left in place.') : tr('Copy leaves every downloaded file in place.')}</p>
+    <label>{tr("Scan priority")}<select aria-label={tr("Scan priority")} bind:value={priority} disabled={busy}><option value="normal">{tr("Normal")}</option><option value="high">{tr("High")}</option></select></label>
     <fieldset class="tracked" disabled={busy}>
-      <legend>Tracked download (optional)</legend>
-      <p class="muted" id="scan-tracked-help">Name the download client and download ID when this folder is a client's completed download. Its files are then matched to that download and its processing record is updated when the scan finishes.</p>
-      <label>Scan tracked client<select aria-label="Scan tracked client" bind:value={providerId} aria-describedby="scan-tracked-help" onchange={() => { remoteId = ''; }}>
-        <option value="">Not tracked</option>
+      <legend>{tr("Tracked download (optional)")}</legend>
+      <p class="muted" id="scan-tracked-help">{tr("Name the download client and download ID when this folder is a client's completed download. Its files are then matched to that download and its processing record is updated when the scan finishes.")}</p>
+      <label>{tr("Scan tracked client")}<select aria-label={tr("Scan tracked client")} bind:value={providerId} aria-describedby="scan-tracked-help" onchange={() => { remoteId = ''; }}>
+        <option value="">{tr("Not tracked")}</option>
         {#each clients as client (client.id)}<option value={client.id}>{client.name}{client.enabled ? '' : ' (disabled)'}</option>{/each}
       </select></label>
-      <label>Download ID<input aria-label="Download ID" bind:value={remoteId} disabled={!providerId} maxlength={implementation==='sabnzbd'?128:64} autocomplete="off" spellcheck="false" placeholder={idHint} /></label>
-      {#if implementation==='sabnzbd'||implementation==='nzbget'}<p class="muted">{idHint}. A saved scan’s hexadecimal ID also works.</p>{/if}
-      {#if providersError}<p role="alert" class="error">{providersError}</p>{:else if providersPartial}<p class="muted">Only the first {providers.length} configured providers are listed.</p>{:else if !clients.length}<p class="muted">No download client is configured for {label(scope)}.</p>{/if}
+      <label>{tr("Download ID")}<input aria-label={tr("Download ID")} bind:value={remoteId} disabled={!providerId} maxlength={implementation==='sabnzbd'?128:64} autocomplete="off" spellcheck="false" placeholder={idHint} /></label>
+      {#if implementation==='sabnzbd'||implementation==='nzbget'}<p class="muted">{idHint}{tr(". A saved scan’s hexadecimal ID also works.")}</p>{/if}
+      {#if providersError}<p role="alert" class="error">{providersError}</p>{:else if providersPartial}<p class="muted">{tr("Only the first")} {providers.length} {tr("configured providers are listed.")}</p>{:else if !clients.length}<p class="muted">{tr("No download client is configured for")} {label(scope)}.</p>{/if}
     </fieldset>
-    <button class="primary" disabled={blocked || pending.length >= SCAN_PENDING_LIMIT}>Scan and import</button>
-    {#if relatedWrite !== 'idle'}<p role="status">Another library write must finish before a new scan can start. Status checks continue.</p>{/if}
+    <button class="primary" disabled={blocked || pending.length >= SCAN_PENDING_LIMIT}>{tr("Scan and import")}</button>
+    {#if relatedWrite !== 'idle'}<p role="status">{tr("Another library write must finish before a new scan can start. Status checks continue.")}</p>{/if}
   </form>
-  {#if notice}<p role="status">{notice}</p>{/if}
-  {#if error}<p role="alert" class="error">{error}</p>{/if}
+  {#if notice}<p role="status">{tr(notice)}</p>{/if}
+  {#if error}<p role="alert" class="error">{tr(error)}</p>{/if}
   {#if storageError}<p role="alert" class="error">{storageError}</p>{/if}
 
   {#if pending.length}
     <div class="pending">
-      <h3>Scan requests awaiting confirmation</h3>
-      <p>These requests were saved before sending, but the server's answer was not received. Checking reads the same request ID; nothing is re-sent automatically.</p>
+      <h3>{tr("Scan requests awaiting confirmation")}</h3>
+      <p>{tr("These requests were saved before sending, but the server's answer was not received. Checking reads the same request ID; nothing is re-sent automatically.")}</p>
       <ul>
         {#each pending as entry (entry.input.id)}
           {@const view = pendingViews[entry.input.id]}
-          <li><article aria-label={`Unconfirmed scan ${entry.input.path}`}>
-            <dl><dt>Path</dt><dd>{entry.input.path}</dd><dt>Library type</dt><dd>{label(entry.domain)}</dd><dt>Mode</dt><dd>{entry.input.mode} · {entry.input.priority} priority</dd>{#if entry.input.tracked}<dt>Tracked download</dt><dd>{providerName(entry.input.tracked.provider_id)} · <code>{entry.input.tracked.remote_id}</code></dd>{/if}{#if entry.input.supersedes_command_id}<dt>Continues scan</dt><dd><code>{entry.input.supersedes_command_id}</code></dd>{/if}<dt>Request ID</dt><dd><code>{entry.input.id}</code></dd></dl>
-            {#if view?.state === 'checking'}<p role="status">Checking this request…</p>{:else if view?.message}<p role="status">{view.message}</p>{/if}
+          <li><article aria-label={tr('Unconfirmed scan {0}', { 0: entry.input.path })}>
+            <dl><dt>{tr("Path")}</dt><dd>{entry.input.path}</dd><dt>{tr("Library type")}</dt><dd>{label(entry.domain)}</dd><dt>{tr("Mode")}</dt><dd>{entry.input.mode} · {entry.input.priority} {tr("priority")}</dd>{#if entry.input.tracked}<dt>{tr("Tracked download")}</dt><dd>{providerName(entry.input.tracked.provider_id)} · <code>{entry.input.tracked.remote_id}</code></dd>{/if}{#if entry.input.supersedes_command_id}<dt>{tr("Continues scan")}</dt><dd><code>{entry.input.supersedes_command_id}</code></dd>{/if}<dt>{tr("Request ID")}</dt><dd><code>{entry.input.id}</code></dd></dl>
+            {#if view?.state === 'checking'}<p role="status">{tr("Checking this request…")}</p>{:else if view?.message}<p role="status">{view.message}</p>{/if}
             <div class="actions">
-              <button type="button" disabled={busy || view?.state === 'checking'} onclick={() => checkPending(entry)}>Check outcome</button>
+              <button type="button" disabled={busy || view?.state === 'checking'} onclick={() => checkPending(entry)}>{tr("Check outcome")}</button>
               {#if view?.state === 'absent'}
-                <button type="button" disabled={blocked} onclick={() => admit(entry, true)}>Send the same request again</button>
-                <button type="button" disabled={busy} onclick={() => discardPending(entry)}>Forget request</button>
+                <button type="button" disabled={blocked} onclick={() => admit(entry, true)}>{tr("Send the same request again")}</button>
+                <button type="button" disabled={busy} onclick={() => discardPending(entry)}>{tr("Forget request")}</button>
               {/if}
             </div>
           </article></li>
@@ -407,10 +410,10 @@
     </div>
   {/if}
 
-  <div class="section-heading"><h3>Recent {label(scope)} scans</h3><button type="button" disabled={checking} onclick={() => { invalidate(); void refresh(); }}>Refresh scans</button></div>
+  <div class="section-heading"><h3>{tr("Recent")} {label(scope)} {tr("scans")}</h3><button type="button" disabled={checking} onclick={() => { invalidate(); void refresh(); }}>{tr("Refresh scans")}</button></div>
   {#if liveStatus}<p role="status" class="live">{liveStatus}</p>{/if}
-  {#if checking && !page}<p role="status">Loading scans…</p>{/if}
-  {#if readError}<p role="alert" class="error">{readError} Retrying automatically with backoff.</p>{/if}
+  {#if checking && !page}<p role="status">{tr("Loading scans…")}</p>{/if}
+  {#if readError}<p role="alert" class="error">{readError} {tr("Retrying automatically with backoff.")}</p>{/if}
   {#if page}
     {#if page.items.length}
       <ol class="parents">
@@ -421,79 +424,79 @@
           </button></li>
         {/each}
       </ol>
-    {:else}<p class="empty">No {label(scope)} scans yet.</p>{/if}
+    {:else}<p class="empty">No {label(scope)} {tr("scans yet.")}</p>{/if}
     {#if page.total > page.limit}
-      <div class="pagination"><button type="button" disabled={checking || parentOffset === 0} onclick={() => changeParentPage(parentOffset - SCAN_PARENT_PAGE)}>Previous scans</button><span>{page.offset + 1}–{Math.min(page.offset + page.limit, page.total)} of {page.total}</span><button type="button" disabled={checking || page.offset + page.limit >= page.total} onclick={() => changeParentPage(parentOffset + SCAN_PARENT_PAGE)}>Next scans</button></div>
+      <div class="pagination"><button type="button" disabled={checking || parentOffset === 0} onclick={() => changeParentPage(parentOffset - SCAN_PARENT_PAGE)}>{tr("Previous scans")}</button><span>{page.offset + 1}–{Math.min(page.offset + page.limit, page.total)} of {page.total}</span><button type="button" disabled={checking || page.offset + page.limit >= page.total} onclick={() => changeParentPage(parentOffset + SCAN_PARENT_PAGE)}>{tr("Next scans")}</button></div>
     {/if}
   {/if}
 
   {#if selected}
     {@const parent = selected}
-    <article class="detail" aria-label="Scan detail">
-      <h3>Scan of {parent.path}</h3>
+    <article class="detail" aria-label={tr("Scan detail")}>
+      <h3>{tr("Scan of")} {parent.path}</h3>
       <dl>
-        <dt>Status</dt><dd>{parent.status === 'succeeded' ? 'Scan finished' : `${parent.status} · ${scanPhaseText(parent.phase)}`}</dd>
-        <dt>Summary</dt><dd>{describeScan(parent)}</dd>
-        <dt>Mode</dt><dd>{parent.mode} · {parent.priority} priority</dd>
-        <dt>Entries</dt><dd>{parent.counts.entries} found · {parent.counts.ready} ready · {parent.counts.importing} importing · {parent.counts.imported} imported · {parent.counts.already_imported} already imported · {parent.counts.rejected} rejected · {parent.counts.failed} failed · {parent.counts.cancelled} cancelled</dd>
-        {#if parent.source}<dt>Source</dt><dd>{parent.source === 'missing' ? 'Path not found' : 'Found'}</dd>{/if}
-        {#if parent.tracked}<dt>Tracked download</dt><dd>{providerName(parent.tracked.provider_id)} · <code>{parent.tracked.remote_id}</code>{parent.tracking === 'unknown_fallback' ? ' (not known to that client; files were identified normally)' : ''}</dd>{/if}
-        {#if describeCoverage(parent.coverage)}<dt>Tracked coverage</dt><dd>{describeCoverage(parent.coverage)}</dd>{/if}
-        {#if parent.supersedes_command_id}<dt>Continues scan</dt><dd><a href={scanHash(parent.media_type, parent.supersedes_command_id)}>Open earlier scan</a></dd>{/if}
-        {#if parent.successor_command_id}<dt>Continued by</dt><dd><a href={scanHash(parent.media_type, parent.successor_command_id)}>Open later scan</a></dd>{/if}
-        <dt>Source cleanup</dt><dd>{describeCleanup(parent.cleanup)}</dd>
-        {#if parent.error_code}<dt>Error</dt><dd><code>{parent.error_code}</code></dd>{/if}
-        {#if parent.held_by}<dt>Held by</dt><dd><a href={receiptHash(parent.held_by.receipt_id)}>{parent.held_by.title}</a></dd>{/if}
-        <dt>Attempts</dt><dd>{parent.attempts} of 3</dd>
-        <dt>Created</dt><dd>{when(parent.created_at)}</dd>
-        {#if parent.completed_at}<dt>Finished</dt><dd>{when(parent.completed_at)}</dd>{/if}
-        <dt>Command ID</dt><dd><code>{parent.id}</code></dd>
+        <dt>{tr("Status")}</dt><dd>{parent.status === 'succeeded' ? tr('Scan finished') : `${parent.status} · ${scanPhaseText(parent.phase)}`}</dd>
+        <dt>{tr("Summary")}</dt><dd>{describeScan(parent)}</dd>
+        <dt>{tr("Mode")}</dt><dd>{parent.mode} · {parent.priority} {tr("priority")}</dd>
+        <dt>{tr("Entries")}</dt><dd>{parent.counts.entries} {tr("found ·")} {parent.counts.ready} {tr("ready ·")} {parent.counts.importing} {tr("importing ·")} {parent.counts.imported} {tr("imported ·")} {parent.counts.already_imported} {tr("already imported ·")} {parent.counts.rejected} {tr("rejected ·")} {parent.counts.failed} {tr("failed ·")} {parent.counts.cancelled} {tr("cancelled")}</dd>
+        {#if parent.source}<dt>{tr("Source")}</dt><dd>{parent.source === 'missing' ? tr('Path not found') : tr('Found')}</dd>{/if}
+        {#if parent.tracked}<dt>{tr("Tracked download")}</dt><dd>{providerName(parent.tracked.provider_id)} · <code>{parent.tracked.remote_id}</code>{parent.tracking === 'unknown_fallback' ? ' (not known to that client; files were identified normally)' : ''}</dd>{/if}
+        {#if describeCoverage(parent.coverage)}<dt>{tr("Tracked coverage")}</dt><dd>{describeCoverage(parent.coverage)}</dd>{/if}
+        {#if parent.supersedes_command_id}<dt>{tr("Continues scan")}</dt><dd><a href={scanHash(parent.media_type, parent.supersedes_command_id)}>{tr("Open earlier scan")}</a></dd>{/if}
+        {#if parent.successor_command_id}<dt>{tr("Continued by")}</dt><dd><a href={scanHash(parent.media_type, parent.successor_command_id)}>{tr("Open later scan")}</a></dd>{/if}
+        <dt>{tr("Source cleanup")}</dt><dd>{describeCleanup(parent.cleanup)}</dd>
+        {#if parent.error_code}<dt>{tr("Error")}</dt><dd><code>{parent.error_code}</code></dd>{/if}
+        {#if parent.held_by}<dt>{tr("Held by")}</dt><dd><a href={receiptHash(parent.held_by.receipt_id)}>{parent.held_by.title}</a></dd>{/if}
+        <dt>{tr("Attempts")}</dt><dd>{parent.attempts} {tr("of 3")}</dd>
+        <dt>{tr("Created")}</dt><dd>{when(parent.created_at)}</dd>
+        {#if parent.completed_at}<dt>{tr("Finished")}</dt><dd>{when(parent.completed_at)}</dd>{/if}
+        <dt>{tr("Command ID")}</dt><dd><code>{parent.id}</code></dd>
       </dl>
-      {#if parent.cancel_requested && !isTerminalScan(parent.status)}<p role="status">Cancellation requested. {parent.counts.recovery_required ? 'A file that changed the library must be recovered explicitly before the scan can finish.' : 'The scan stops after the current file.'}</p>{/if}
-      {#if parent.phase === 'recovery_required' && parent.cleanup.recovery_required}<p role="alert">Removing emptied source folders was interrupted after it started. Nothing is retried automatically; check the folder, then resume the cleanup explicitly. Only folders that are empty are ever removed.</p>
+      {#if parent.cancel_requested && !isTerminalScan(parent.status)}<p role="status">{tr("Cancellation requested.")} {parent.counts.recovery_required ? tr('A file that changed the library must be recovered explicitly before the scan can finish.') : tr('The scan stops after the current file.')}</p>{/if}
+      {#if parent.phase === 'recovery_required' && parent.cleanup.recovery_required}<p role="alert">{tr("Removing emptied source folders was interrupted after it started. Nothing is retried automatically; check the folder, then resume the cleanup explicitly. Only folders that are empty are ever removed.")}</p>
         {@const cleanupBody = cleanupResumeRequest(parent)}
         <div class="actions">
-          {#if cleanupBody}<button type="button" class="primary" disabled={blocked || !fresh} onclick={() => resumeCleanup(parent)}>Resume source-folder cleanup</button>{/if}
-          {#if lostCleanup && lostCleanup.id === parent.id}<button type="button" disabled={blocked} onclick={() => lostCleanup && resumeCleanup(parent, lostCleanup.body)}>Repeat identical cleanup request</button>{/if}
+          {#if cleanupBody}<button type="button" class="primary" disabled={blocked || !fresh} onclick={() => resumeCleanup(parent)}>{tr("Resume source-folder cleanup")}</button>{/if}
+          {#if lostCleanup && lostCleanup.id === parent.id}<button type="button" disabled={blocked} onclick={() => lostCleanup && resumeCleanup(parent, lostCleanup.body)}>{tr("Repeat identical cleanup request")}</button>{/if}
         </div>
-      {:else if parent.phase === 'recovery_required'}<p role="alert">An import was interrupted after it started changing files. Review the failed entry and resume it explicitly; nothing retries automatically.</p>{/if}
+      {:else if parent.phase === 'recovery_required'}<p role="alert">{tr("An import was interrupted after it started changing files. Review the failed entry and resume it explicitly; nothing retries automatically.")}</p>{/if}
       {#if parent.successor_allowed && parent.tracked && isTerminalScan(parent.status)}
-        <div class="notice" role="status"><p>This tracked download is still missing {parent.coverage.missing} of {parent.coverage.expected} files and stays blocked. After the missing files are in place, a new scan can import only what remains. This scan stays unchanged.</p>
-          <div class="actions"><button type="button" class="primary" disabled={blocked || !fresh} onclick={() => scanRemaining(parent)}>Scan remaining files</button></div></div>
+        <div class="notice" role="status"><p>{tr("This tracked download is still missing")} {parent.coverage.missing} of {parent.coverage.expected} {tr("files and stays blocked. After the missing files are in place, a new scan can import only what remains. This scan stays unchanged.")}</p>
+          <div class="actions"><button type="button" class="primary" disabled={blocked || !fresh} onclick={() => scanRemaining(parent)}>{tr("Scan remaining files")}</button></div></div>
       {/if}
       {#if canCancelScan(parent)}
-        <div class="actions"><button type="button" disabled={blocked || !fresh} onclick={cancel}>Stop scan after current file</button></div>
-        <p class="muted">Stopping is safe to repeat. A file that is already importing finishes; files not yet started are skipped and imported files stay imported.</p>
+        <div class="actions"><button type="button" disabled={blocked || !fresh} onclick={cancel}>{tr("Stop scan after current file")}</button></div>
+        <p class="muted">{tr("Stopping is safe to repeat. A file that is already importing finishes; files not yet started are skipped and imported files stay imported.")}</p>
       {/if}
-      {#if !fresh && !isTerminalScan(parent.status)}<p class="muted">Actions unlock after the next successful status read.</p>{/if}
+      {#if !fresh && !isTerminalScan(parent.status)}<p class="muted">{tr("Actions unlock after the next successful status read.")}</p>{/if}
 
-      <div class="section-heading"><h4>Entries</h4>
-        <label class="filter">Show scan entries<select aria-label="Show scan entries" value={childFilter} disabled={checking} onchange={(event) => changeFilter(event.currentTarget.value as ScanDisposition | '')}><option value="">All</option>{#each DISPOSITIONS as value (value)}<option value={value}>{value.replace('_', ' ')}</option>{/each}</select></label>
+      <div class="section-heading"><h4>{tr("Entries")}</h4>
+        <label class="filter">{tr("Show scan entries")}<select aria-label={tr("Show scan entries")} value={childFilter} disabled={checking} onchange={(event) => changeFilter(event.currentTarget.value as ScanDisposition | '')}><option value="">{tr("All")}</option>{#each DISPOSITIONS as value (value)}<option value={value}>{value.replace('_', ' ')}</option>{/each}</select></label>
       </div>
-      {#if !children}<p role="status">Loading entries…</p>
-      {:else if !children.items.length}<p class="empty">{childFilter ? 'No entries with this result.' : parent.source === 'missing' ? 'The path was not found, so there are no entries.' : parent.inventory_revision === 0 ? isTerminalScan(parent.status) ? 'No entries were discovered.' : 'Entries appear once discovery is complete.' : 'This scan found no entries.'}</p>
+      {#if !children}<p role="status">{tr("Loading entries…")}</p>
+      {:else if !children.items.length}<p class="empty">{childFilter ? tr('No entries with this result.') : parent.source === 'missing' ? tr('The path was not found, so there are no entries.') : parent.inventory_revision === 0 ? isTerminalScan(parent.status) ? tr('No entries were discovered.') : tr('Entries appear once discovery is complete.') : tr('This scan found no entries.')}</p>
       {:else}
         <ol class="children" start={children.offset + 1}>
           {#each children.items as child (child.id)}
             {@const body = resumeRequest(parent, child)}{@const lost = lostResumes[child.id]}
-            <li><article aria-label={`Entry ${child.relative_path}`}>
+            <li><article aria-label={tr('Entry {0}', { 0: child.relative_path })}>
               <h5 class="path">{child.relative_path}{child.kind !== 'file' ? ` (${child.kind})` : ''}</h5>
               <dl>
-                <dt>Result</dt><dd>{child.disposition.replace('_', ' ')}{child.error_code ? ` · ${child.error_code}` : ''}</dd>
-                {#if child.reasons.length}<dt>Reasons</dt><dd>{#each child.reasons as reason, index (index)}{scanReasonText(reason)}{index < child.reasons.length - 1 ? '; ' : ''}{/each}</dd>{/if}
-                {#if child.destination}<dt>Destination</dt><dd>{child.destination}{child.resolved_mode ? ` (${child.resolved_mode})` : ''}</dd>{/if}
-                {#if child.member_count > 1}<dt>Episodes</dt><dd>{child.member_count}</dd>{/if}
-                {#if child.operation_phase}<dt>Import phase</dt><dd>{child.operation_phase}{child.path_failure_code ? ` · ${child.path_failure_code}` : ''}</dd>{/if}
-                {#if child.recovery_required}<dt>Recovery</dt><dd>Required{child.resume_requested ? ' · requested' : ''}</dd>{/if}
+                <dt>{tr("Result")}</dt><dd>{child.disposition.replace('_', ' ')}{child.error_code ? ` · ${child.error_code}` : ''}</dd>
+                {#if child.reasons.length}<dt>{tr("Reasons")}</dt><dd>{#each child.reasons as reason, index (index)}{scanReasonText(reason)}{index < child.reasons.length - 1 ? '; ' : ''}{/each}</dd>{/if}
+                {#if child.destination}<dt>{tr("Destination")}</dt><dd>{child.destination}{child.resolved_mode ? ` (${child.resolved_mode})` : ''}</dd>{/if}
+                {#if child.member_count > 1}<dt>{tr("Episodes")}</dt><dd>{child.member_count}</dd>{/if}
+                {#if child.operation_phase}<dt>{tr("Import phase")}</dt><dd>{child.operation_phase}{child.path_failure_code ? ` · ${child.path_failure_code}` : ''}</dd>{/if}
+                {#if child.recovery_required}<dt>Recovery</dt><dd>{tr("Required")}{child.resume_requested ? ' · requested' : ''}</dd>{/if}
               </dl>
-              {#if body}<button type="button" class="primary" disabled={blocked || !fresh} onclick={() => resume(parent, child)}>Resume import of {child.relative_path}</button>{/if}
-              {#if lost}<button type="button" disabled={blocked} onclick={() => resume(parent, child, lost)}>Repeat identical recovery request</button>{/if}
-              {#if child.resume_requested}<p role="status">Recovery requested; the worker continues this same import.</p>{/if}
+              {#if body}<button type="button" class="primary" disabled={blocked || !fresh} onclick={() => resume(parent, child)}>{tr("Resume import of")} {child.relative_path}</button>{/if}
+              {#if lost}<button type="button" disabled={blocked} onclick={() => resume(parent, child, lost)}>{tr("Repeat identical recovery request")}</button>{/if}
+              {#if child.resume_requested}<p role="status">{tr("Recovery requested; the worker continues this same import.")}</p>{/if}
             </article></li>
           {/each}
         </ol>
         {#if children.total > children.limit}
-          <div class="pagination"><button type="button" disabled={checking || childOffset === 0} onclick={() => changeChildPage(childOffset - SCAN_CHILD_PAGE)}>Previous entries</button><span>{children.offset + 1}–{Math.min(children.offset + children.limit, children.total)} of {children.total}</span><button type="button" disabled={checking || children.offset + children.limit >= children.total} onclick={() => changeChildPage(childOffset + SCAN_CHILD_PAGE)}>Next entries</button></div>
+          <div class="pagination"><button type="button" disabled={checking || childOffset === 0} onclick={() => changeChildPage(childOffset - SCAN_CHILD_PAGE)}>{tr("Previous entries")}</button><span>{children.offset + 1}–{Math.min(children.offset + children.limit, children.total)} of {children.total}</span><button type="button" disabled={checking || children.offset + children.limit >= children.total} onclick={() => changeChildPage(childOffset + SCAN_CHILD_PAGE)}>{tr("Next entries")}</button></div>
         {/if}
       {/if}
     </article>

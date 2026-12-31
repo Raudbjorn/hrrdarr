@@ -1,9 +1,12 @@
 <script lang="ts">
+  import { useTranslation } from './i18n';
   import { confirmUnload } from './confirmation';
   import { onMount } from 'svelte';
   import { canManageProcess, getHostPreferences, saveHostPreferences } from './api';
   import type { HostPreferences, HostValues } from './api.generated';
   import { HOST_FIELDS, hostFields, hostWriteError, sameHostValues } from './general-settings';
+
+  const tr = useTranslation();
 
   const { bound, activeHosts }: { bound: string; activeHosts: string[] } = $props();
   const connectivity = ['bind', 'allowed_hosts', 'trusted_networks', 'url_base', 'tls'] as const;
@@ -93,12 +96,12 @@
 </script>
 <svelte:window onbeforeunload={event => confirmUnload(event, !!dirty)} />
 
-<section aria-label="Host preferences" aria-busy={!!busy}>
-  <h2>Host preferences</h2>
-  <p>The listener is bound to <code>{bound}</code>. Environment values override saved choices. Leave a field empty to use its default when no override is set.</p>
+<section aria-label={tr("Host preferences")} aria-busy={!!busy}>
+  <h2>{tr("Host preferences")}</h2>
+  <p>{tr("The listener is bound to")} <code>{bound}</code>{tr(". Environment values override saved choices. Leave a field empty to use its default when no override is set.")}</p>
   {#if saved && draft}
-    <p>Revision {saved.revision} · <strong>{saved.restart_required ? 'Restart required' : 'No restart required'}</strong></p>
-    <p>Saving does not restart the service. The values below describe the last saved settings and the current environment.</p>
+    <p>{tr("Revision")} {saved.revision} · <strong>{saved.restart_required ? tr('Restart required') : tr('No restart required')}</strong></p>
+    <p>{tr("Saving does not restart the service. The values below describe the last saved settings and the current environment.")}</p>
     <form onsubmit={event => { event.preventDefault(); void save(); }} autocomplete="off"
       oninput={() => { notice = error = ''; }}>
       {#each hostFields as key}
@@ -108,7 +111,7 @@
             <label for={'host-' + key}>{field.label}</label>
             {#if field.options}
               <select id={'host-' + key} aria-describedby={'hint-' + key} disabled={!!busy || blocked} bind:value={draft[key]}>
-                <option value="">Use default</option>
+                <option value="">{tr("Use default")}</option>
                 {#each field.options as value}<option value={value}>{value}</option>{/each}
               </select>
             {:else}
@@ -118,21 +121,21 @@
             <small id={'hint-' + key} class="muted">{field.hint}</small>
           </div>
           <dl>
-            <dt>Running now</dt><dd>{display(key, saved.active[key], true)}</dd>
-            <dt>After restart</dt><dd>{display(key, saved.effective[key])}</dd>
-            <dt>Source</dt><dd>{sources[saved.sources[key]]}
+            <dt>{tr("Running now")}</dt><dd>{display(key, saved.active[key], true)}</dd>
+            <dt>{tr("After restart")}</dt><dd>{display(key, saved.effective[key])}</dd>
+            <dt>{tr("Source")}</dt><dd>{sources[saved.sources[key]]}
               {#if saved.sources[key] === 'environment'}<code>HRRDARR_{key.toUpperCase()}</code>{/if}
             </dd>
           </dl>
         </div>
       {/each}
       {#if validation}<p role="alert">{validation}</p>{/if}
-      <button class="primary" disabled={!dirty || !!busy || blocked || !!validation}>Save host settings</button>
+      <button class="primary" disabled={!dirty || !!busy || blocked || !!validation}>{tr("Save host settings")}</button>
     </form>
   {/if}
-  {#if error}<p role="alert" class="error">{error}</p>{/if}
-  {#if busy || notice}<p role="status">{busy || notice}</p>{/if}
-  <button type="button" disabled={!!busy} onclick={load}>Reload host settings</button>
+  {#if error}<p role="alert" class="error">{tr(error)}</p>{/if}
+  {#if busy || notice}<p role="status">{busy || tr(notice)}</p>{/if}
+  <button type="button" disabled={!!busy} onclick={load}>{tr("Reload host settings")}</button>
 </section>
 
 <style>

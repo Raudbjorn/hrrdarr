@@ -1,9 +1,12 @@
 <script lang="ts">
+  import { useTranslation } from './i18n';
   import { confirmUnload } from './confirmation';
   import { onMount } from 'svelte';
   import { parseCustomFormatDraft, parseCommunityCustomFormat, exportCommunityCustomFormat, exportNativeCustomFormat } from './custom-format-draft';
   import type { CustomFormat, CustomFormatInput, CustomFormatSchema, CustomFormatSpecification, MediaDomain } from './api.generated';
   import { listCustomFormats, getCustomFormatSchema, createCustomFormat, updateCustomFormat, deleteCustomFormat } from './api';
+
+  const tr = useTranslation();
   let domain: MediaDomain = $state('tv');
   let formats: CustomFormat[] = $state([]), schema: CustomFormatSchema | null = $state(null);
   let savedRevision=$state("");
@@ -131,77 +134,77 @@
 <svelte:window onbeforeunload={event => confirmUnload(event, dirty || busy || uncertain)} />
 
 <section aria-labelledby="custom-formats-heading">
-  <h1 id="custom-formats-heading">Custom formats</h1>
-  <nav aria-label="Custom format media type"><button disabled={busy} aria-pressed={domain === 'tv'} onclick={() => changeDomain('tv')}>TV</button><button disabled={busy} aria-pressed={domain === 'movies'} onclick={() => changeDomain('movies')}>Movies</button></nav>
-  <p>Build matching conditions, then assign scores in a quality profile. Every condition kind needs a match, and all required conditions must match. Optional conditions of the same kind provide alternatives.</p>
-  {#if error}<p role="alert">{error}</p>{/if}
-  {#if uncertain}<p>The outcome is uncertain. Reload before making more changes.</p>{/if}
-  {#if notice}<p role="status">{notice}</p>{/if}
-  <button disabled={busy} onclick={() => { notice = ''; void load(); }}>Reload custom formats</button>
-  {#if loading}<p role="status">Loading custom formats…</p>{:else if schema}
-    {#if formats.length === 0}<p>No custom formats in this library.</p>{/if}
+  <h1 id="custom-formats-heading">{tr("Custom formats")}</h1>
+  <nav aria-label={tr("Custom format media type")}><button disabled={busy} aria-pressed={domain === 'tv'} onclick={() => changeDomain('tv')}>{tr("TV")}</button><button disabled={busy} aria-pressed={domain === 'movies'} onclick={() => changeDomain('movies')}>{tr("Movies")}</button></nav>
+  <p>{tr("Build matching conditions, then assign scores in a quality profile. Every condition kind needs a match, and all required conditions must match. Optional conditions of the same kind provide alternatives.")}</p>
+  {#if error}<p role="alert">{tr(error)}</p>{/if}
+  {#if uncertain}<p>{tr("The outcome is uncertain. Reload before making more changes.")}</p>{/if}
+  {#if notice}<p role="status">{tr(notice)}</p>{/if}
+  <button disabled={busy} onclick={() => { notice = ''; void load(); }}>{tr("Reload custom formats")}</button>
+  {#if loading}<p role="status">{tr("Loading custom formats…")}</p>{:else if schema}
+    {#if formats.length === 0}<p>{tr("No custom formats in this library.")}</p>{/if}
     <ul>{#each formats as format (format.id)}
       <li>
-        <input type="checkbox" aria-label={`Select ${format.name}`} value={format.id} bind:group={checked} disabled={busy || uncertain} />
+        <input type="checkbox" aria-label={tr('Select {0}', { 0: format.name })} value={format.id} bind:group={checked} disabled={busy || uncertain} />
         <button disabled={busy || uncertain} aria-pressed={selected === format.id} onclick={() => edit(format)}>{format.name}</button>
         <span>{format.specifications.length} {format.specifications.length === 1 ? 'condition' : 'conditions'}{format.include_when_renaming ? ' · Included when renaming' : ''}</span>
       </li>
     {/each}</ul>
     {#if checked.length}
       <fieldset disabled={busy || uncertain || dirty}>
-        <legend>Manage selected formats ({checked.length})</legend>
-        {#if dirty}<p>Save or reload your draft and clear unsaved JSON before managing formats.</p>{/if}
-        <button onclick={() => manage('include')}>Include selected when renaming</button>
-        <button onclick={() => manage('exclude')}>Exclude selected when renaming</button>
-        <button onclick={() => manage('delete')}>Delete selected formats</button>
+        <legend>{tr("Manage selected formats (")}{checked.length})</legend>
+        {#if dirty}<p>{tr("Save or reload your draft and clear unsaved JSON before managing formats.")}</p>{/if}
+        <button onclick={() => manage('include')}>{tr("Include selected when renaming")}</button>
+        <button onclick={() => manage('exclude')}>{tr("Exclude selected when renaming")}</button>
+        <button onclick={() => manage('delete')}>{tr("Delete selected formats")}</button>
       </fieldset>
     {/if}
-    <button disabled={busy || uncertain || formats.length >= schema.max_formats} onclick={() => edit()}>New custom format</button>
-    <details><summary>Import or export JSON</summary>
-      <label>JSON format<select aria-label="JSON format" bind:value={jsonFormat} disabled={busy || uncertain}><option value="native">Native</option><option value="community">Sonarr / Radarr community</option></select></label>
-      <label>Custom format JSON<textarea aria-label="Custom format JSON" rows="8" bind:value={jsonText} disabled={busy || uncertain}></textarea></label>
-      <p>Choose the document format and library domain explicitly. Up to 72 KiB; unknown community conditions or options reject the entire document. Applying checks structure and creates a new draft; Save validates patterns before writing.</p>
-      <button disabled={busy || uncertain} onclick={applyJson}>Apply JSON to new draft</button>
-      <button disabled={busy || uncertain || !draft} onclick={exportJson}>Export draft as JSON</button>
+    <button disabled={busy || uncertain || formats.length >= schema.max_formats} onclick={() => edit()}>{tr("New custom format")}</button>
+    <details><summary>{tr("Import or export JSON")}</summary>
+      <label>{tr("JSON format")}<select aria-label={tr("JSON format")} bind:value={jsonFormat} disabled={busy || uncertain}><option value="native">{tr("Native")}</option><option value="community">{tr("Sonarr / Radarr community")}</option></select></label>
+      <label>{tr("Custom format JSON")}<textarea aria-label={tr("Custom format JSON")} rows="8" bind:value={jsonText} disabled={busy || uncertain}></textarea></label>
+      <p>{tr("Choose the document format and library domain explicitly. Up to 72 KiB; unknown community conditions or options reject the entire document. Applying checks structure and creates a new draft; Save validates patterns before writing.")}</p>
+      <button disabled={busy || uncertain} onclick={applyJson}>{tr("Apply JSON to new draft")}</button>
+      <button disabled={busy || uncertain || !draft} onclick={exportJson}>{tr("Export draft as JSON")}</button>
     </details>
     {#if draft}
       <form onsubmit={(event) => { event.preventDefault(); void save(); }}>
         <fieldset disabled={busy || uncertain}>
-          <legend>{selected === null ? 'New custom format' : 'Edit custom format'}</legend>
-          <button type="button" onclick={cloneFormat}>Clone format</button>
-          <label>Format name<input required bind:value={draft.name} /></label>
-          <label><input type="checkbox" bind:checked={draft.include_when_renaming} /> Include when renaming</label>
-          <p>Names support up to 100 characters. Renaming also requires a naming template that uses custom formats.</p>
-          <label>Condition kind<select aria-label="Condition kind" bind:value={kind}>{#each schema.conditions as condition}<option value={condition.kind}>{label(condition.kind)}</option>{/each}</select></label>
-          <button type="button" disabled={draft.specifications.length >= schema.max_specifications} onclick={() => add()}>Add condition</button>
-          <label>Condition preset<select aria-label="Condition preset" value="" disabled={draft.specifications.length >= schema.max_specifications} onchange={(event) => { const preset = schema?.presets[kind]?.[Number(event.currentTarget.value)]; if (event.currentTarget.value !== '' && preset) add(preset.specification); event.currentTarget.value = ''; }}><option value="">Choose a preset to copy</option>{#each schema.presets[kind] ?? [] as preset, index}<option value={index}>{preset.label}</option>{/each}</select></label>
-          {#if kind === 'release_title'}<p>Preferred Words is a starting example: replace “SPARKS” and “Framestor” with your own terms.</p>{/if}
+          <legend>{selected === null ? tr('New custom format') : tr('Edit custom format')}</legend>
+          <button type="button" onclick={cloneFormat}>{tr("Clone format")}</button>
+          <label>{tr("Format name")}<input required bind:value={draft.name} /></label>
+          <label><input type="checkbox" bind:checked={draft.include_when_renaming} /> {tr("Include when renaming")}</label>
+          <p>{tr("Names support up to 100 characters. Renaming also requires a naming template that uses custom formats.")}</p>
+          <label>{tr("Condition kind")}<select aria-label={tr("Condition kind")} bind:value={kind}>{#each schema.conditions as condition}<option value={condition.kind}>{label(condition.kind)}</option>{/each}</select></label>
+          <button type="button" disabled={draft.specifications.length >= schema.max_specifications} onclick={() => add()}>{tr("Add condition")}</button>
+          <label>{tr("Condition preset")}<select aria-label={tr("Condition preset")} value="" disabled={draft.specifications.length >= schema.max_specifications} onchange={(event) => { const preset = schema?.presets[kind]?.[Number(event.currentTarget.value)]; if (event.currentTarget.value !== '' && preset) add(preset.specification); event.currentTarget.value = ''; }}><option value="">{tr("Choose a preset to copy")}</option>{#each schema.presets[kind] ?? [] as preset, index}<option value={index}>{preset.label}</option>{/each}</select></label>
+          {#if kind === 'release_title'}<p>{tr("Preferred Words is a starting example: replace “SPARKS” and “Framestor” with your own terms.")}</p>{/if}
           {#each draft.specifications as specification, index}
             <fieldset class="condition">
-              <legend>Condition {index + 1}: {label(specification.condition.kind)}</legend>
-              <label>Condition name<input required bind:value={specification.name} /></label>
-              <label><input type="checkbox" bind:checked={specification.negate} /> Negate</label>
-              <label><input type="checkbox" bind:checked={specification.required} /> Required</label>
+              <legend>{tr("Condition")} {index + 1}: {label(specification.condition.kind)}</legend>
+              <label>{tr("Condition name")}<input required bind:value={specification.name} /></label>
+              <label><input type="checkbox" bind:checked={specification.negate} /> {tr("Negate")}</label>
+              <label><input type="checkbox" bind:checked={specification.required} /> {tr("Required")}</label>
               {#if 'pattern' in specification.condition}
-                <label>Pattern<input required bind:value={specification.condition.pattern} /></label>
+                <label>{tr("Pattern")}<input required bind:value={specification.condition.pattern} /></label>
               {:else if specification.condition.kind === 'size'}
-                <label>Minimum GiB<input type="number" min="0" step="any" required bind:value={specification.condition.min_gib} /></label>
-                <label>Maximum GiB<input type="number" min="0" step="any" required bind:value={specification.condition.max_gib} /></label>
+                <label>{tr("Minimum GiB")}<input type="number" min="0" step="any" required bind:value={specification.condition.min_gib} /></label>
+                <label>{tr("Maximum GiB")}<input type="number" min="0" step="any" required bind:value={specification.condition.max_gib} /></label>
               {:else if specification.condition.kind === 'year'}
-                <label>Minimum year<input type="number" step="1" required bind:value={specification.condition.min} /></label>
-                <label>Maximum year<input type="number" step="1" required bind:value={specification.condition.max} /></label>
+                <label>{tr("Minimum year")}<input type="number" step="1" required bind:value={specification.condition.min} /></label>
+                <label>{tr("Maximum year")}<input type="number" step="1" required bind:value={specification.condition.max} /></label>
               {:else}
-                <label>Value<select bind:value={specification.condition.value}>{#each schema.choices[specification.condition.kind] ?? [] as choice}<option value={choice.value}>{choice.label}</option>{/each}</select></label>
-                {#if specification.condition.kind === 'language'}<label><input type="checkbox" bind:checked={specification.condition.except_language} /> Except language</label>{/if}
+                <label>{tr("Value")}<select bind:value={specification.condition.value}>{#each schema.choices[specification.condition.kind] ?? [] as choice}<option value={choice.value}>{choice.label}</option>{/each}</select></label>
+                {#if specification.condition.kind === 'language'}<label><input type="checkbox" bind:checked={specification.condition.except_language} /> {tr("Except language")}</label>{/if}
               {/if}
-              <button type="button" disabled={draft.specifications.length >= schema.max_specifications} onclick={() => draft?.specifications.splice(index + 1, 0, copy(specification))}>Clone condition</button>
-              <button type="button" onclick={() => draft?.specifications.splice(index, 1)}>Remove condition</button>
+              <button type="button" disabled={draft.specifications.length >= schema.max_specifications} onclick={() => draft?.specifications.splice(index + 1, 0, copy(specification))}>{tr("Clone condition")}</button>
+              <button type="button" onclick={() => draft?.specifications.splice(index, 1)}>{tr("Remove condition")}</button>
             </fieldset>
           {/each}
-          <p>{draft.specifications.length} / {schema.max_specifications} conditions. Patterns are case insensitive and checked when saving.</p>
-          <button disabled={draft.specifications.length === 0}>Save custom format</button>
-          {#if selected !== null}<button type="button" onclick={() => confirming = true}>Delete custom format</button>{/if}
-          {#if confirming}<p>Delete this format and its profile scores? This does not delete media.</p><button type="button" onclick={() => void remove()}>Confirm delete custom format</button><button type="button" onclick={() => confirming = false}>Cancel deletion</button>{/if}
+          <p>{draft.specifications.length} / {schema.max_specifications} {tr("conditions. Patterns are case insensitive and checked when saving.")}</p>
+          <button disabled={draft.specifications.length === 0}>{tr("Save custom format")}</button>
+          {#if selected !== null}<button type="button" onclick={() => confirming = true}>{tr("Delete custom format")}</button>{/if}
+          {#if confirming}<p>{tr("Delete this format and its profile scores? This does not delete media.")}</p><button type="button" onclick={() => void remove()}>{tr("Confirm delete custom format")}</button><button type="button" onclick={() => confirming = false}>{tr("Cancel deletion")}</button>{/if}
         </fieldset>
       </form>
     {/if}

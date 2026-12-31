@@ -1,10 +1,13 @@
 <script lang="ts">
+  import { useTranslation } from './i18n';
   import { formatSeconds } from './instant';
   import { onMount } from 'svelte';
   import { onReconnect } from './connection';
   import type { ApiPage, MediaDomain, RssCandidate } from './api.generated';
   import QueueFacts from './QueueFacts.svelte';
   import { grabPending, pendingQueue, removePending } from './api';
+
+  const tr = useTranslation();
 
   let { domain, term }: { domain: MediaDomain; term: string } = $props();
   const label = $derived(domain === 'tv' ? 'TV' : 'Movie');
@@ -58,14 +61,14 @@
   onMount(() => { void refresh(); return onReconnect(() => { if (!error) void refresh(page?.offset); }); });
 </script>
 
-<section aria-label={`${label} pending releases`}>
+<section aria-label={tr('{0} pending releases', { 0: label })}>
   <header>
-    <h3>{label} pending releases</h3>
-    <button disabled={busy} onclick={() => refresh()}>Refresh pending releases</button>
+    <h3>{label} {tr("pending releases")}</h3>
+    <button disabled={busy} onclick={() => refresh()}>{tr("Refresh pending releases")}</button>
   </header>
-  {#if busy}<p role="status">Checking releases…</p>{/if}
-  {#if error}<p role="alert">{error}</p>{/if}
-  {#if notice}<p role="status">{notice}</p>{/if}
+  {#if busy}<p role="status">{tr("Checking releases…")}</p>{/if}
+  {#if error}<p role="alert">{tr(error)}</p>{/if}
+  {#if notice}<p role="status">{tr(notice)}</p>{/if}
   {#if page}
     {#if visible.length}
       <ul>
@@ -73,29 +76,29 @@
           <li>
             {#if eligible(row)}
               <label><input type="checkbox" disabled={busy} value={row.id} bind:group={selected} />{row.title}</label>
-              <button disabled={busy} onclick={() => act([row], 'grab')}>Grab now</button>
-              <button disabled={busy} onclick={() => act([row], 'remove')}>Remove</button>
-              <button disabled={busy} onclick={() => act([row], 'block')}>Remove and blocklist</button>
+              <button disabled={busy} onclick={() => act([row], 'grab')}>{tr("Grab now")}</button>
+              <button disabled={busy} onclick={() => act([row], 'remove')}>{tr("Remove")}</button>
+              <button disabled={busy} onclick={() => act([row], 'block')}>{tr("Remove and blocklist")}</button>
             {:else}
               <strong>{row.title}</strong>
-              {row.queue_grab_requested ? 'Grab requested' : 'Awaiting worker review'}
+              {row.queue_grab_requested ? tr('Grab requested') : tr('Awaiting worker review')}
             {/if}
             <QueueFacts {domain} title={row.title} />
             <small>{row.error_code ?? row.reasons.join(', ')}
-              {#if row.not_before}Next check {formatSeconds(row.not_before)}{/if}
+              {#if row.not_before}{tr("Next check")} {formatSeconds(row.not_before)}{/if}
             </small>
           </li>
         {/each}
       </ul>
       {#if visible.some(eligible)}
-        <button disabled={busy || !chosen.length} onclick={() => act(chosen, 'grab')}>Grab selected ({chosen.length})</button>
-        <button disabled={busy || !chosen.length} onclick={() => act(chosen, 'remove')}>Remove selected</button>
-        <button disabled={busy || !chosen.length} onclick={() => act(chosen, 'block')}>Remove and blocklist selected</button>
+        <button disabled={busy || !chosen.length} onclick={() => act(chosen, 'grab')}>{tr("Grab selected (")}{chosen.length})</button>
+        <button disabled={busy || !chosen.length} onclick={() => act(chosen, 'remove')}>{tr("Remove selected")}</button>
+        <button disabled={busy || !chosen.length} onclick={() => act(chosen, 'block')}>{tr("Remove and blocklist selected")}</button>
       {/if}
-    {:else}<p>{page.total ? 'No matching pending releases on this page.' : 'No pending releases.'}</p>{/if}
+    {:else}<p>{page.total ? tr('No matching pending releases on this page.') : tr('No pending releases.')}</p>{/if}
     {#if page.offset || page.total > page.limit}
-      <button disabled={busy || !page.offset} onclick={() => refresh(Math.max(0, page!.offset - page!.limit))}>Previous releases</button>
-      <button disabled={busy || page.offset + page.limit >= page.total} onclick={() => refresh(page!.offset + page!.limit)}>Next releases</button>
+      <button disabled={busy || !page.offset} onclick={() => refresh(Math.max(0, page!.offset - page!.limit))}>{tr("Previous releases")}</button>
+      <button disabled={busy || page.offset + page.limit >= page.total} onclick={() => refresh(page!.offset + page!.limit)}>{tr("Next releases")}</button>
     {/if}
   {/if}
 </section>

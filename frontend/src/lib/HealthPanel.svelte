@@ -1,10 +1,13 @@
 <script lang="ts">
+  import { useTranslation } from './i18n';
   import { formatSeconds } from './instant';
   import {onMount,untrack,tick} from 'svelte';
   import {getHealth,getHealthOverview,getHealthRequestObservation,healthRequestProgress,listHealthCommands,getHealthCommand,createHealthCommand,cancelHealthCommand,getHealthTransitions} from './api';
   import type {HealthRequestObservation} from './api';
   import {distinctTransitions,watchHealthEvents,type HealthStreamStatus} from './health-stream.ts';
   import type {ApiPage,HealthSnapshot,HealthCommand,HealthAdmission,HealthTransitions,HealthScope,HealthIdentity,CommandStatus,MediaDomain} from './api.generated';
+
+  const tr = useTranslation();
   let {active=true,onsettings=()=>{}}:{active?:boolean;onsettings?:(domain:MediaDomain)=>void}=$props();
   let scope=$state<HealthScope>('all'),offset=$state(0),historyOffset=$state(0),status=$state<CommandStatus|''>('');
   let snapshot=$state<HealthSnapshot|null>(null),history=$state<ApiPage<HealthCommand>|null>(null),detail=$state<HealthCommand|null>(null),detailId=$state('');
@@ -159,95 +162,95 @@
 </script>
 
 <section aria-labelledby="health-heading" aria-busy={reading||mutating}>
-  <h1 id="health-heading">Health</h1>
-  <p>Cached results cover registered checks only. Refresh reads results without running checks.</p>
+  <h1 id="health-heading">{tr("Health")}</h1>
+  <p>{tr("Cached results cover registered checks only. Refresh reads results without running checks.")}</p>
   {#if streamStatus==='stale'}
     <div role="alert">
-      <p>Live health updates have been disconnected for over three minutes. Results may be stale. Polling and reconnect attempts continue.</p>
-      <button onclick={()=>window.location.reload()}>Reload page</button>
+      <p>{tr("Live health updates have been disconnected for over three minutes. Results may be stale. Polling and reconnect attempts continue.")}</p>
+      <button onclick={()=>window.location.reload()}>{tr("Reload page")}</button>
     </div>
   {:else}
-    <p role="status" aria-label="Health connection">{streamStatus==='live'?'Live health updates connected.':streamStatus==='retrying'?'Live health updates interrupted. Polling every five seconds while reconnecting.':'Connecting to live health updates…'}</p>
+    <p role="status" aria-label={tr("Health connection")}>{streamStatus==='live'?tr('Live health updates connected.'):streamStatus==='retrying'?tr('Live health updates interrupted. Polling every five seconds while reconnecting.'):tr('Connecting to live health updates…')}</p>
   {/if}
-  <div class="controls"><label>Health scope<select value={scope} onchange={event=>changeScope(event.currentTarget.value as HealthScope)} disabled={mutating}><option value="all">All registered scopes</option><option value="tv">TV</option><option value="movies">Movies</option><option value="system">System</option></select></label><button disabled={reading||mutating} onclick={()=>void refresh()}>Refresh health</button><button disabled={reading||mutating||!!unknown||requests.length>=8} onclick={admit}>Run {scope} health checks</button></div>
+  <div class="controls"><label>{tr("Health scope")}<select value={scope} onchange={event=>changeScope(event.currentTarget.value as HealthScope)} disabled={mutating}><option value="all">{tr("All registered scopes")}</option><option value="tv">{tr("TV")}</option><option value="movies">{tr("Movies")}</option><option value="system">{tr("System")}</option></select></label><button disabled={reading||mutating} onclick={()=>void refresh()}>{tr("Refresh health")}</button><button disabled={reading||mutating||!!unknown||requests.length>=8} onclick={admit}>{tr("Run")} {scope} {tr("health checks")}</button></div>
   <label class="issue-filter"><input type="checkbox" checked={issuesOnly} disabled={mutating}
     onchange={event=>{issuesOnly=event.currentTarget.checked;checkPage(0);}} />
     Show issues and failed checks across all pages</label>
-  {#if mutating}<p role="status">Submitting health request…</p>{/if}
-  {#if notice}<p role="status">{notice}</p>{/if}
+  {#if mutating}<p role="status">{tr("Submitting health request…")}</p>{/if}
+  {#if notice}<p role="status">{tr(notice)}</p>{/if}
   {#if mutationError}<p role="alert">{mutationError}</p>{/if}
-  {#if unknown}<div role="alert"><p>Outcome unknown; inspect recorded work before requesting again. No automatic mutation retry is performed.</p>{#if unknown==='admission'}<p>The lost response had no confirmed generation tokens; later snapshots cannot identify that request.</p>{/if}<button disabled={reading||mutating} onclick={()=>void refresh()}>Inspect recorded work</button><button disabled={reading||mutating} onclick={()=>{unknown=null;unknownId='';notice='A further manual request will be new work, not a retry of the unknown request.';}}>I reviewed recorded work; allow a new request</button></div>{/if}
-  {#if requests.length}<section aria-label="Manual health requests"><h2>Manual requests</h2><p>Tracking survives workspace navigation, but ends when this page is reloaded. Requested checks are read across pages; these observations are not an atomic system snapshot. Batch success alone does not establish that a later request was covered.</p>{#each requests as request (request.number)}<article><h3>Request {request.number}: {scopeNames[request.admission.requested_scope]}</h3><p>{tokenStatus(request)}</p><ul>{#each request.admission.selection as token (identity(token.identity))}<li>{identity(token.identity)}: requested generation {token.generation}</li>{/each}</ul><button onclick={()=>requests=requests.filter(item=>item.number!==request.number)}>Dismiss request {request.number} tracking</button></article>{/each}<p>Dismissing tracking does not cancel any work.</p></section>{/if}
-  {#if snapshotError}<p role="alert">Health read failed: {snapshotError}. Retained observations may be stale.</p>{/if}
-  {#if !snapshot}<p>{reading?'Reading health…':'No health snapshot loaded.'}</p>{:else}
-    <section aria-label="Registered check coverage">
-      <h2 bind:this={coverageHeading} tabindex="-1">{displayedIssuesOnly ? (scope==='all' ? 'Issues and failed checks' : scopeNames[scope]+' issues and failed checks') : scopeNames[scope]}</h2>
-      <p>{snapshot.summary.current} of {snapshot.summary.total} checks current.
-        {snapshot.summary.failed} failed to run, {snapshot.summary.stale} stale, {snapshot.summary.never_run} never evaluated.</p>
-    {#if snapshot.summary.total===0}<p>No registered checks in this scope.</p>{:else if !snapshotError&&snapshot.summary.current===snapshot.summary.total&&snapshot.summary.failed===0&&snapshot.summary.non_ok===0}<p>No current issues in registered checks.</p>{/if}
+  {#if unknown}<div role="alert"><p>{tr("Outcome unknown; inspect recorded work before requesting again. No automatic mutation retry is performed.")}</p>{#if unknown==='admission'}<p>{tr("The lost response had no confirmed generation tokens; later snapshots cannot identify that request.")}</p>{/if}<button disabled={reading||mutating} onclick={()=>void refresh()}>{tr("Inspect recorded work")}</button><button disabled={reading||mutating} onclick={()=>{unknown=null;unknownId='';notice='A further manual request will be new work, not a retry of the unknown request.';}}>{tr("I reviewed recorded work; allow a new request")}</button></div>{/if}
+  {#if requests.length}<section aria-label="Manual health requests"><h2>{tr("Manual requests")}</h2><p>{tr("Tracking survives workspace navigation, but ends when this page is reloaded. Requested checks are read across pages; these observations are not an atomic system snapshot. Batch success alone does not establish that a later request was covered.")}</p>{#each requests as request (request.number)}<article><h3>{tr("Request")} {request.number}: {scopeNames[request.admission.requested_scope]}</h3><p>{tokenStatus(request)}</p><ul>{#each request.admission.selection as token (identity(token.identity))}<li>{identity(token.identity)}{tr(": requested generation")} {token.generation}</li>{/each}</ul><button onclick={()=>requests=requests.filter(item=>item.number!==request.number)}>{tr("Dismiss request")} {request.number} tracking</button></article>{/each}<p>{tr("Dismissing tracking does not cancel any work.")}</p></section>{/if}
+  {#if snapshotError}<p role="alert">{tr("Health read failed:")} {snapshotError}{tr(". Retained observations may be stale.")}</p>{/if}
+  {#if !snapshot}<p>{reading?tr('Reading health…'):'No health snapshot loaded.'}</p>{:else}
+    <section aria-label={tr("Registered check coverage")}>
+      <h2 bind:this={coverageHeading} tabindex="-1">{displayedIssuesOnly ? (scope==='all' ? tr('Issues and failed checks') : scopeNames[scope]+' issues and failed checks') : scopeNames[scope]}</h2>
+      <p>{snapshot.summary.current} of {snapshot.summary.total} {tr("checks current.")}
+        {snapshot.summary.failed} {tr("failed to run,")} {snapshot.summary.stale} {tr("stale,")} {snapshot.summary.never_run} {tr("never evaluated.")}</p>
+    {#if snapshot.summary.total===0}<p>{tr("No registered checks in this scope.")}</p>{:else if !snapshotError&&snapshot.summary.current===snapshot.summary.total&&snapshot.summary.failed===0&&snapshot.summary.non_ok===0}<p>{tr("No current issues in registered checks.")}</p>{/if}
     {#if displayedIssuesOnly}
       <p>{snapshot.issues.length} cached issues across this scope.
-        {#if snapshot.total>16}Pages are read separately and can change during refresh.{/if}</p>
+        {#if snapshot.total>16}{tr("Pages are read separately and can change during refresh.")}{/if}</p>
     {:else if snapshot.summary.non_ok}
-      <p class="more">{snapshot.issues.length} of {snapshot.summary.non_ok} cached issues on this page.
-        {#if snapshot.summary.non_ok>snapshot.issues.length}Check other pages or narrow the health scope.{/if}
+      <p class="more">{snapshot.issues.length} of {snapshot.summary.non_ok} {tr("cached issues on this page.")}
+        {#if snapshot.summary.non_ok>snapshot.issues.length}{tr("Check other pages or narrow the health scope.")}{/if}
       </p>
     {/if}
     {#if !displayedIssuesOnly && (snapshot.total>16 || snapshot.offset>0)}
       {@const pageOffset=snapshot.offset}
       {#key pageOffset}
-        <nav aria-label="Check pages" class="controls">
-          <button disabled={mutating||issuesOnly||pageOffset===0} onclick={()=>checkPage(Math.max(0,pageOffset-16))}>Previous checks</button>
-          <button disabled={mutating||issuesOnly||pageOffset+16>=snapshot.total||pageOffset>=127} onclick={()=>checkPage(Math.min(127,pageOffset+16))}>Next checks</button>
-          <span>Page {Math.floor(pageOffset/16)+1} of {Math.ceil(snapshot.total/16)}</span>
+        <nav aria-label={tr("Check pages")} class="controls">
+          <button disabled={mutating||issuesOnly||pageOffset===0} onclick={()=>checkPage(Math.max(0,pageOffset-16))}>{tr("Previous checks")}</button>
+          <button disabled={mutating||issuesOnly||pageOffset+16>=snapshot.total||pageOffset>=127} onclick={()=>checkPage(Math.min(127,pageOffset+16))}>{tr("Next checks")}</button>
+          <span>{tr("Page")} {Math.floor(pageOffset/16)+1} of {Math.ceil(snapshot.total/16)}</span>
         </nav>
       {/key}
     {/if}
-    {#if snapshot.lifecycle.schedule_error}<p role="alert">Scheduler error: {snapshot.lifecycle.schedule_error}</p>{/if}
+    {#if snapshot.lifecycle.schedule_error}<p role="alert">{tr("Scheduler error:")} {snapshot.lifecycle.schedule_error}</p>{/if}
     <div class="checks">
       {#each orderedChecks as check (identity(check.identity))}
         {@const issue=issueFor(check.identity)}
         <article aria-label={checkName(check.identity)} class:problem={priority(check)<=2} class:critical={priority(check)===0 || issue?.severity==='error'}>
           <h3>{checkName(check.identity)} — {check.evaluation.replaceAll('_',' ')}</h3>
-          {#if check.last_error}<p role="alert">Evaluation error: {check.last_error}. Any previous observation is retained.</p>{/if}
+          {#if check.last_error}<p role="alert">{tr("Evaluation error:")} {check.last_error}{tr(". Any previous observation is retained.")}</p>{/if}
           {#if issue}
             <p>{issue.severity}: {issue.message}</p>
-            {#if issue.reason==="season_folder_naming"}<a href="#/settings/naming">Open Naming</a>
-            {:else if safeLink(issue.wiki_url)}<a href={safeLink(issue.wiki_url)} target="_blank" rel="noopener noreferrer">Check help</a>{/if}
+            {#if issue.reason==="season_folder_naming"}<a href="#/settings/naming">{tr("Open Naming")}</a>
+            {:else if safeLink(issue.wiki_url)}<a href={safeLink(issue.wiki_url)} target="_blank" rel="noopener noreferrer">{tr("Check help")}</a>{/if}
           {:else}
-            <p class="quiet">No cached issue.</p>
+            <p class="quiet">{tr("No cached issue.")}</p>
           {/if}
           {#if check.identity.check_key==='completed_download_handling'&&(check.identity.scope==='tv'||check.identity.scope==='movies')}
-            <button onclick={()=>onsettings(check.identity.scope as MediaDomain)}>Open {check.identity.scope} completed-download settings</button>
+            <button onclick={()=>onsettings(check.identity.scope as MediaDomain)}>{tr("Open")} {check.identity.scope} {tr("completed-download settings")}</button>
           {/if}
           <details>
-            <summary>Diagnostics</summary>
-            <p>Check <code>{identity(check.identity)}</code></p>
-            {#if issue}<p>Reason <code>{issue.reason}</code></p>{/if}
-            <p>{check.checked_at===null?'Never evaluated':`Checked ${date(check.checked_at)}; observed generation ${check.observed_generation}, epoch ${check.observed_epoch}`}</p>
-            <p>Current generation {check.generation}; pending reason bits {check.pending_reasons}; due {date(check.due_at)}. Startup: {check.startup?'yes':'no'}; scheduled: {check.scheduled?'yes':'no'}.</p>
+            <summary>{tr("Diagnostics")}</summary>
+            <p>{tr("Check")} <code>{identity(check.identity)}</code></p>
+            {#if issue}<p>{tr("Reason")} <code>{issue.reason}</code></p>{/if}
+            <p>{check.checked_at===null?tr('Never evaluated'):`Checked ${date(check.checked_at)}; observed generation ${check.observed_generation}, epoch ${check.observed_epoch}`}</p>
+            <p>{tr("Current generation")} {check.generation}{tr("; pending reason bits")} {check.pending_reasons}; due {date(check.due_at)}{tr(". Startup:")} {check.startup?'yes':'no'}{tr("; scheduled:")} {check.scheduled?'yes':'no'}.</p>
           </details>
         </article>
       {:else}
         {#if !displayedIssuesOnly}
-          <p>No checks on this page. Scoped summary above covers all registered checks.</p>
+          <p>{tr("No checks on this page. Scoped summary above covers all registered checks.")}</p>
         {:else if snapshot.summary.total && snapshot.summary.current!==snapshot.summary.total}
-          <p>No cached issues or failed checks to display. Clear the filter to review checks awaiting evaluation.</p>
+          <p>{tr("No cached issues or failed checks to display. Clear the filter to review checks awaiting evaluation.")}</p>
         {/if}
       {/each}
     </div>
-    <details><summary>Registry diagnostics</summary>
-      <p>Registered identities: {snapshot.coverage.identities.map(identity).join(', ')||'None'}</p><p>Pending generations: {snapshot.pending_keys.map(token=>`${identity(token.identity)}=${token.generation}`).join(', ')||'None recorded'}</p>
+    <details><summary>{tr("Registry diagnostics")}</summary>
+      <p>{tr("Registered identities:")} {snapshot.coverage.identities.map(identity).join(', ')||tr('None')}</p><p>{tr("Pending generations:")} {snapshot.pending_keys.map(token=>`${identity(token.identity)}=${token.generation}`).join(', ')||tr('None recorded')}</p>
     </details>
     </section>
-    <details><summary>Lifecycle diagnostics</summary>
-    <section aria-label="Health lifecycle"><h2>Lifecycle</h2><dl><dt>Epoch</dt><dd>{snapshot.lifecycle.epoch}</dd><dt>Started</dt><dd>{date(snapshot.lifecycle.started_at)}</dd><dt>Grace phase</dt><dd>{snapshot.lifecycle.grace_phase}</dd><dt>Grace recheck due</dt><dd>{date(snapshot.lifecycle.grace_due_at)}</dd><dt>Next scheduled checks</dt><dd>{date(snapshot.lifecycle.next_scheduled_at)}</dd><dt>Last successful batch completion</dt><dd>{date(snapshot.lifecycle.last_batch_completed_at)} — selected work only, not all checks.</dd></dl><p>Grace expires only after its successful recheck, not merely when the due time passes.</p></section>
+    <details><summary>{tr("Lifecycle diagnostics")}</summary>
+    <section aria-label={tr("Health lifecycle")}><h2>{tr("Lifecycle")}</h2><dl><dt>Epoch</dt><dd>{snapshot.lifecycle.epoch}</dd><dt>{tr("Started")}</dt><dd>{date(snapshot.lifecycle.started_at)}</dd><dt>{tr("Grace phase")}</dt><dd>{snapshot.lifecycle.grace_phase}</dd><dt>{tr("Grace recheck due")}</dt><dd>{date(snapshot.lifecycle.grace_due_at)}</dd><dt>{tr("Next scheduled checks")}</dt><dd>{date(snapshot.lifecycle.next_scheduled_at)}</dd><dt>{tr("Last successful batch completion")}</dt><dd>{date(snapshot.lifecycle.last_batch_completed_at)} {tr("— selected work only, not all checks.")}</dd></dl><p>{tr("Grace expires only after its successful recheck, not merely when the due time passes.")}</p></section>
     </details>
-    <section aria-label="Global active health batch"><h2>Global active batch</h2>{#if snapshot.active_command}{@const batch=snapshot.active_command}<p>{batch.id}: {batch.status}. This batch is global, independent of the selected scope.</p><ul>{#each batch.members as member (identity(member.identity))}<li>{identity(member.identity)} — admitted {member.admitted_generation}, captured {member.captured_generation??'not yet'}</li>{/each}</ul><button disabled={mutating} onclick={()=>inspect(batch)}>Inspect active batch</button><button disabled={reading||mutating||!!unknown} onclick={()=>cancel(batch)}>Cancel entire active batch</button>{:else}<p>No active health batch recorded.</p>{/if}</section>
+    <section aria-label={tr("Global active health batch")}><h2>{tr("Global active batch")}</h2>{#if snapshot.active_command}{@const batch=snapshot.active_command}<p>{batch.id}: {batch.status}{tr(". This batch is global, independent of the selected scope.")}</p><ul>{#each batch.members as member (identity(member.identity))}<li>{identity(member.identity)} — admitted {member.admitted_generation}{tr(", captured")} {member.captured_generation??'not yet'}</li>{/each}</ul><button disabled={mutating} onclick={()=>inspect(batch)}>{tr("Inspect active batch")}</button><button disabled={reading||mutating||!!unknown} onclick={()=>cancel(batch)}>{tr("Cancel entire active batch")}</button>{:else}<p>{tr("No active health batch recorded.")}</p>{/if}</section>
   {/if}
-  <section aria-label="Health command history"><h2>Retained command history</h2><p>Membership filtered by {scope}. New work and retention can shift pages.</p><label>Health command status<select value={status} disabled={mutating} onchange={event=>{status=event.currentTarget.value as CommandStatus|'';historyOffset=0;history=null;changed();}}><option value="">All statuses</option>{#each ['queued','running','retry_wait','succeeded','failed','cancelled'] as state}<option value={state}>{state}</option>{/each}</select></label>{#if historyError}<p role="alert">History read failed: {historyError}. Retained history shown.</p>{/if}{#if history}<p>{history.total} matching retained batches.</p><ul>{#each history.items as command (command.id)}<li><button disabled={mutating} onclick={()=>inspect(command)}>Inspect batch {command.id}</button> {command.status} — {command.members.map(member=>identity(member.identity)).join(', ')}</li>{:else}<li>No batches on this page.</li>{/each}</ul><div class="controls"><button disabled={mutating||historyOffset===0} onclick={()=>{historyOffset=Math.max(0,historyOffset-20);history=null;changed();}}>Previous batches</button><button disabled={mutating||historyOffset+20>=history.total||historyOffset>=128} onclick={()=>{historyOffset=Math.min(128,historyOffset+20);history=null;changed();}}>Next batches</button><button disabled={mutating||historyOffset===0} onclick={()=>{historyOffset=0;history=null;changed();}}>Newest batches</button></div>{/if}</section>
-  {#if detailId}<section aria-label="Health batch detail"><h2>Batch {detailId}</h2>{#if detailError}<p role="alert">{detailError} Retained detail may be stale.</p>{/if}{#if detail}<p>{detail.status}; priority {detail.priority}; attempts {detail.attempts}; error {detail.error_code??'none recorded'}.</p><p>Created {date(detail.created_at)}; started {date(detail.started_at)}; completed {date(detail.completed_at)}; next attempt {terminal(detail)?'none':date(detail.next_attempt_at)}; epoch {detail.epoch}; grace work {detail.is_grace?'yes':'no'}.</p><ul>{#each detail.members as member (identity(member.identity))}<li>{identity(member.identity)}: admitted generation {member.admitted_generation}; captured {member.captured_generation??'not yet'}; captured reasons {member.captured_reasons??'not yet'}; due {date(member.captured_due_at)}</li>{/each}</ul>{#if !terminal(detail)}<button disabled={reading||mutating||!!unknown||!!detailError} onclick={()=>cancel(detail!)}>Cancel entire inspected batch</button>{/if}{/if}</section>{/if}
-  <section aria-label="Health diagnostic transitions"><h2>Diagnostic transitions — all scopes</h2><p>Bounded retained issue/restored events, not delivered notifications or a complete audit trail. Restored events describe the previous issue.</p>{#if gap}<p role="alert">Retention gap observed: earlier transitions are unavailable.</p>{/if}{#if transitionError}<p role="alert">Transition read failed: {transitionError}. Retained events shown.</p>{/if}{#if transitions}<p>Oldest retained: {transitions.oldest_retained_sequence??'none'}; latest: {transitions.latest_sequence??'none'}; showing after {cursor}.</p><ul>{#each transitions.items as event (event.event_id)}<li>#{event.sequence}: {event.kind} — {identity(event.issue.identity)}, {event.issue.severity}: {event.issue.message}; {date(event.created_at)}; {event.in_grace?'in grace':'outside grace'}. Batch {event.command_id}.</li>{:else}<li>No transitions on this page.</li>{/each}</ul><div class="controls"><button disabled={mutating||cursor===0} onclick={()=>{cursor=0;transitions=null;changed();}}>Oldest retained events</button><button disabled={mutating||transitions.latest_sequence===null||transitions.next_cursor>=transitions.latest_sequence} onclick={()=>{cursor=transitions!.next_cursor;transitions=null;changed();}}>Newer events</button></div>{/if}</section>
+  <section aria-label="Health command history"><h2>Retained command history</h2><p>{tr("Membership filtered by")} {scope}{tr(". New work and retention can shift pages.")}</p><label>{tr("Health command status")}<select value={status} disabled={mutating} onchange={event=>{status=event.currentTarget.value as CommandStatus|'';historyOffset=0;history=null;changed();}}><option value="">{tr("All statuses")}</option>{#each ['queued','running','retry_wait','succeeded','failed','cancelled'] as state}<option value={state}>{state}</option>{/each}</select></label>{#if historyError}<p role="alert">{tr("History read failed:")} {historyError}. Retained history shown.</p>{/if}{#if history}<p>{history.total} {tr("matching retained batches.")}</p><ul>{#each history.items as command (command.id)}<li><button disabled={mutating} onclick={()=>inspect(command)}>{tr("Inspect batch")} {command.id}</button> {command.status} — {command.members.map(member=>identity(member.identity)).join(', ')}</li>{:else}<li>{tr("No batches on this page.")}</li>{/each}</ul><div class="controls"><button disabled={mutating||historyOffset===0} onclick={()=>{historyOffset=Math.max(0,historyOffset-20);history=null;changed();}}>{tr("Previous batches")}</button><button disabled={mutating||historyOffset+20>=history.total||historyOffset>=128} onclick={()=>{historyOffset=Math.min(128,historyOffset+20);history=null;changed();}}>{tr("Next batches")}</button><button disabled={mutating||historyOffset===0} onclick={()=>{historyOffset=0;history=null;changed();}}>{tr("Newest batches")}</button></div>{/if}</section>
+  {#if detailId}<section aria-label={tr("Health batch detail")}><h2>{tr("Batch")} {detailId}</h2>{#if detailError}<p role="alert">{detailError} {tr("Retained detail may be stale.")}</p>{/if}{#if detail}<p>{detail.status}{tr("; priority")} {detail.priority}{tr("; attempts")} {detail.attempts}{tr("; error")} {detail.error_code??'none recorded'}.</p><p>{tr("Created")} {date(detail.created_at)}{tr("; started")} {date(detail.started_at)}{tr("; completed")} {date(detail.completed_at)}{tr("; next attempt")} {terminal(detail)?'none':date(detail.next_attempt_at)}; epoch {detail.epoch}{tr("; grace work")} {detail.is_grace?'yes':'no'}.</p><ul>{#each detail.members as member (identity(member.identity))}<li>{identity(member.identity)}{tr(": admitted generation")} {member.admitted_generation}{tr("; captured")} {member.captured_generation??'not yet'}{tr("; captured reasons")} {member.captured_reasons??'not yet'}; due {date(member.captured_due_at)}</li>{/each}</ul>{#if !terminal(detail)}<button disabled={reading||mutating||!!unknown||!!detailError} onclick={()=>cancel(detail!)}>{tr("Cancel entire inspected batch")}</button>{/if}{/if}</section>{/if}
+  <section aria-label={tr("Health diagnostic transitions")}><h2>{tr("Diagnostic transitions — all scopes")}</h2><p>{tr("Bounded retained issue/restored events, not delivered notifications or a complete audit trail. Restored events describe the previous issue.")}</p>{#if gap}<p role="alert">{tr("Retention gap observed: earlier transitions are unavailable.")}</p>{/if}{#if transitionError}<p role="alert">{tr("Transition read failed:")} {transitionError}{tr(". Retained events shown.")}</p>{/if}{#if transitions}<p>{tr("Oldest retained:")} {transitions.oldest_retained_sequence??'none'}{tr("; latest:")} {transitions.latest_sequence??'none'}{tr("; showing after")} {cursor}.</p><ul>{#each transitions.items as event (event.event_id)}<li>#{event.sequence}: {event.kind} — {identity(event.issue.identity)}, {event.issue.severity}: {event.issue.message}; {date(event.created_at)}; {event.in_grace?'in grace':'outside grace'}{tr(". Batch")} {event.command_id}.</li>{:else}<li>{tr("No transitions on this page.")}</li>{/each}</ul><div class="controls"><button disabled={mutating||cursor===0} onclick={()=>{cursor=0;transitions=null;changed();}}>{tr("Oldest retained events")}</button><button disabled={mutating||transitions.latest_sequence===null||transitions.next_cursor>=transitions.latest_sequence} onclick={()=>{cursor=transitions!.next_cursor;transitions=null;changed();}}>{tr("Newer events")}</button></div>{/if}</section>
 </section>
 <style>
   .issue-filter{margin-top:.5rem}

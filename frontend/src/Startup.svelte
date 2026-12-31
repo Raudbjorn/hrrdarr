@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { provideLanguage } from './lib/i18n';
+  const tr = provideLanguage(() => typeof navigator !== 'undefined' && navigator.language.split('-')[0] === 'is' ? 'is' : 'en');
   import { onMount, tick } from 'svelte';
   import App from './App.svelte';
   import { authStatus, enableInstalledSession, forgetSessionProof, getUiSettings, pendingProof, rememberPendingProof, sessionProofKey, sharedProof, shareSessionProof, resetOwner, setupOwner, signIn, signInBasic, signOut, startOidc } from './lib/api';
@@ -212,62 +214,62 @@
 
 <svelte:head>
   {#if installed && stage !== 'ready'}
-    <title>{stage === 'reset' ? 'Reset administrator' : stage === 'setup' ? 'Set up administrator' : 'Sign in'} · hrrdarr</title>
+    <title>{stage === 'reset' ? tr('Reset administrator') : stage === 'setup' ? tr('Set up administrator') : tr('Sign in')} · hrrdarr</title>
   {/if}
 </svelte:head>
 
 <div class="connection" role="status">
-  {#if away}<p>Can’t reach hrrdarr. Retrying… {#if stage === 'ready'}Information on this page may be out of date.{/if}</p>{/if}
+  {#if away}<p>{tr("Can’t reach hrrdarr. Retrying…")} {#if stage === 'ready'}{tr("Information on this page may be out of date.")}{/if}</p>{/if}
 </div>
 
 {#if stage === 'ready' && initialSettings}
   <App {initialSettings} account={installed ? { username, renamed: name => { username = name; }, logout: () => void logout(), logoutEverywhere: () => void logout(true) } : undefined} />
 {:else if stage === 'loading'}
-  <p role="status">Loading library preferences…</p>
-  <button type="button" onclick={skipPreferences}>Continue with defaults</button>
+  <p role="status">{tr("Loading library preferences…")}</p>
+  <button type="button" onclick={skipPreferences}>{tr("Continue with defaults")}</button>
 {:else}
   <main class="access">
     <section aria-labelledby="access-title">
       <div class="wordmark">hrrdarr</div>
       {#if stage === 'checking' || stage === 'leaving'}
-        <h1 id="access-title" role="status">{stage === 'checking' ? 'Checking access…' : 'Signing out…'}</h1>
+        <h1 id="access-title" role="status">{stage === 'checking' ? tr('Checking access…') : tr('Signing out…')}</h1>
       {:else if stage === 'unavailable'}
-        <h1 id="access-title">Check access</h1>
+        <h1 id="access-title">{tr("Check access")}</h1>
         <p role="alert">{message}</p>
-        <button type="button" onclick={check}>Check status</button>
+        <button type="button" onclick={check}>{tr("Check status")}</button>
       {:else}
         {@const reset = stage === 'reset'}
         {@const setup = stage === 'setup' || reset}
-        <h1 id="access-title">{reset ? 'Reset administrator' : setup ? 'Set up administrator' : 'Sign in'}</h1>
+        <h1 id="access-title">{reset ? tr('Reset administrator') : setup ? tr('Set up administrator') : tr('Sign in')}</h1>
         <form onsubmit={submit}>
           {#if reset}
-            <p id="reset-help">Connect directly on the server. Use the one-time token in the database’s <code>.reset</code> file within 15 minutes. Completing recovery signs out every session and revokes all application API keys.</p>
-            <label>Reset token<input bind:this={resetField} required type="password" autocomplete="off" aria-describedby="reset-help" disabled={busy} bind:value={setupToken} /></label>
+            <p id="reset-help">{tr("Connect directly on the server. Use the one-time token in the database’s")} <code>.reset</code> {tr("file within 15 minutes. Completing recovery signs out every session and revokes all application API keys.")}</p>
+            <label>{tr("Reset token")}<input bind:this={resetField} required type="password" autocomplete="off" aria-describedby="reset-help" disabled={busy} bind:value={setupToken} /></label>
           {:else if setup}
-            <p id="setup-help">Connect directly to hrrdarr on the server using localhost. Open the owner-only setup file beside your database. For <code>library.db</code>, use <code>library.db.setup</code>.</p>
-            <label>Setup token<input required type="password" autocomplete="off" aria-describedby="setup-help" disabled={busy} bind:value={setupToken} /></label>
+            <p id="setup-help">{tr("Connect directly to hrrdarr on the server using localhost. Open the owner-only setup file beside your database. For")} <code>library.db</code>{tr(", use")} <code>library.db.setup</code>.</p>
+            <label>{tr("Setup token")}<input required type="password" autocomplete="off" aria-describedby="setup-help" disabled={busy} bind:value={setupToken} /></label>
           {/if}
-          <label>{setup ? 'Administrator username' : 'Username'}<input bind:this={usernameField} required autocomplete="username" autocapitalize="none" spellcheck={false} disabled={busy} bind:value={username} /></label>
-          <label>{setup ? 'New password' : 'Password'}
+          <label>{setup ? 'Administrator username' : tr('Username')}<input bind:this={usernameField} required autocomplete="username" autocapitalize="none" spellcheck={false} disabled={busy} bind:value={username} /></label>
+          <label>{setup ? tr('New password') : tr('Password')}
             <input type="password" required autocomplete={setup ? 'new-password' : 'current-password'} aria-describedby={setup ? 'password-help' : undefined} disabled={busy} bind:value={password} />
           </label>
           {#if !setup && basic}
-            <label class="basic"><input type="checkbox" disabled={busy} bind:checked={useBasic} /> Use HTTP Basic for sign-in</label>
+            <label class="basic"><input type="checkbox" disabled={busy} bind:checked={useBasic} /> {tr("Use HTTP Basic for sign-in")}</label>
           {/if}
           {#if !setup}
-            <label class="basic"><input type="checkbox" aria-describedby="keep-help" disabled={busy} bind:checked={keep} /> Keep me signed in</label>
-            <small id="keep-help">For up to 30 days without use, also after a restart. Leave it off on a shared device.</small>
+            <label class="basic"><input type="checkbox" aria-describedby="keep-help" disabled={busy} bind:checked={keep} /> {tr("Keep me signed in")}</label>
+            <small id="keep-help">{tr("For up to 30 days without use, also after a restart. Leave it off on a shared device.")}</small>
           {/if}
-          {#if setup}<small id="password-help">Use 12 to 256 bytes. Some characters use more than one byte.</small>{/if}
+          {#if setup}<small id="password-help">{tr("Use 12 to 256 bytes. Some characters use more than one byte.")}</small>{/if}
           {#if message}<p role="alert">{message}</p>{/if}
-          <button type="submit" class="primary" disabled={busy}>{busy ? 'Please wait…' : reset ? 'Reset account and revoke keys' : setup ? 'Create administrator' : 'Sign in'}</button>
+          <button type="submit" class="primary" disabled={busy}>{busy ? tr('Please wait…') : reset ? tr('Reset account and revoke keys') : setup ? tr('Create administrator') : tr('Sign in')}</button>
           {#if reset || !setup}
-            <button type="button" disabled={busy} onclick={switchAccessForm}>{reset ? 'Back to sign in' : 'Use a recovery token'}</button>
+            <button type="button" disabled={busy} onclick={switchAccessForm}>{reset ? tr('Back to sign in') : tr('Use a recovery token')}</button>
           {/if}
-          {#if setup && message && !busy}<button type="button" onclick={check}>Check account status</button>{/if}
+          {#if setup && message && !busy}<button type="button" onclick={check}>{tr("Check account status")}</button>{/if}
         </form>
         {#if !setup && oidc}
-          <button type="button" onclick={externalSignIn} disabled={busy}>Sign in with OpenID Connect</button>
+          <button type="button" onclick={externalSignIn} disabled={busy}>{tr("Sign in with OpenID Connect")}</button>
         {/if}
       {/if}
     </section>

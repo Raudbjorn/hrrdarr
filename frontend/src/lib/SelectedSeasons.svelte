@@ -1,7 +1,10 @@
 <script lang="ts">
+  import { useTranslation } from './i18n';
   import type { LibraryItem, LibraryUpdate } from './api.generated';
   import { selectedSeriesSeasons } from './api';
   import type { SeasonChoices } from './SeasonEditor.svelte';
+
+  const tr = useTranslation();
 
   let { owners, disabled, apply }: {
     owners: LibraryItem[];
@@ -55,36 +58,36 @@
 </script>
 
 <details>
-  <summary>Edit seasons for selection</summary>
+  <summary>{tr("Edit seasons for selection")}</summary>
   <fieldset disabled={disabled || pending}>
-    <legend>Selected series seasons</legend>
-    <p>Changing a season updates all its episodes. Other seasons keep individual choices. Series monitoring stays as shown.</p>
-    {#if pending}<p role="status">Loading seasons…</p>{/if}
-    {#if error}<p role="alert">{error}</p>{/if}
+    <legend>{tr("Selected series seasons")}</legend>
+    <p>{tr("Changing a season updates all its episodes. Other seasons keep individual choices. Series monitoring stays as shown.")}</p>
+    {#if pending}<p role="status">{tr("Loading seasons…")}</p>{/if}
+    {#if error}<p role="alert">{tr(error)}</p>{/if}
     {#if !series.length}
-      <button onclick={load}>Load seasons</button>
+      <button onclick={load}>{tr("Load seasons")}</button>
     {:else}
-      <p>Reloading or changing the selection clears these choices.</p>
-      <button onclick={load}>Reload seasons</button>
+      <p>{tr("Reloading or changing the selection clears these choices.")}</p>
+      <button onclick={load}>{tr("Reload seasons")}</button>
       {#each series as item (item.id)}
         <fieldset disabled={!!error}>
           <legend>{item.title} · #{item.id}</legend>
           <small>{item.monitored ? 'Series monitored' : 'Series unmonitored'}</small>
           {#each item.seasons ?? [] as season (season.number)}
-            <label>{season.number === 0 ? 'Specials' : 'Season ' + season.number}
+            <label>{season.number === 0 ? tr('Specials') : 'Season ' + season.number}
               <select value={choices[item.id][season.number] ?? ''}
                 onchange={event => choices[item.id][season.number] = event.currentTarget.value as SeasonChoices[number]}>
-                <option value="">Keep {season.monitored ? 'monitored' : 'unmonitored'}</option>
-                <option value="monitor">Monitor</option>
-                <option value="unmonitor">Unmonitor</option>
+                <option value="">{tr("Keep")} {season.monitored ? 'monitored' : 'unmonitored'}</option>
+                <option value="monitor">{tr("Monitor")}</option>
+                <option value="unmonitor">{tr("Unmonitor")}</option>
               </select>
             </label>
           {:else}
-            <p>No seasons available.</p>
+            <p>{tr("No seasons available.")}</p>
           {/each}
         </fieldset>
       {/each}
-      <button class="primary" disabled={!ready} onclick={save}>Save selected seasons</button>
+      <button class="primary" disabled={!ready} onclick={save}>{tr("Save selected seasons")}</button>
     {/if}
   </fieldset>
 </details>

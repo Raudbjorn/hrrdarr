@@ -1,9 +1,12 @@
 <script lang="ts">
+  import { useTranslation } from './i18n';
   import { onDestroy, tick } from 'svelte';
   import type { FolderRenamePreview, RenameCommand, RenameCommandDetail, TvRenamePreview } from './api.generated';
   import { getFolderRenamePreview, getTvRenamePreview } from './api';
   import { hashFor } from './routes';
   import { renameFailures, cancelRename, changeIds, isTerminal, reasonText, runRename, summarize, selectedChangeIds } from './rename-state';
+
+  const tr = useTranslation();
   let { seriesId, onrenamed }: { seriesId: number; onrenamed?: () => void } = $props();
   let loading = $state(false), opened = $state(false), error = $state('');
   let result: TvRenamePreview | null = $state(null);
@@ -61,55 +64,55 @@
   onDestroy(() => { alive = false; ++generation; });
 </script>
 
-<section aria-label="Series rename" aria-busy={loading || running}>
-  <h2>Rename files</h2>
-  <button bind:this={previewButton} type="button" disabled={loading || running} onclick={() => void load()}>{opened ? 'Reload rename preview' : 'Preview renames'}</button>
-  {#if opened}<button type="button" disabled={running} onclick={close}>Close rename preview</button>{/if}
-  <p class="muted">Renaming moves files on disk together with their subtitle and NFO files. Destination collisions are checked when you preview and again when the rename runs.</p>
+<section aria-label={tr("Series rename")} aria-busy={loading || running}>
+  <h2>{tr("Rename files")}</h2>
+  <button bind:this={previewButton} type="button" disabled={loading || running} onclick={() => void load()}>{opened ? tr('Reload rename preview') : tr('Preview renames')}</button>
+  {#if opened}<button type="button" disabled={running} onclick={close}>{tr("Close rename preview")}</button>{/if}
+  <p class="muted">{tr("Renaming moves files on disk together with their subtitle and NFO files. Destination collisions are checked when you preview and again when the rename runs.")}</p>
   {#if loading}
-    <p role="status">Loading rename preview…</p>
+    <p role="status">{tr("Loading rename preview…")}</p>
   {:else if error}
-    <p class="error" role="alert">{error}</p>
+    <p class="error" role="alert">{tr(error)}</p>
   {:else if result}
-    <p>Naming revision {result.naming_revision}. Paths are relative to this series’ folder.</p>
-    {#if !result.rename_enabled}<p>Renaming is disabled in naming settings. Names are only cleaned up; season folders still follow the series settings.</p>{/if}
-    <p>{result.files_considered} files considered; {result.unchanged_count} unchanged; {result.unavailable_count} unavailable; {result.blocked_count} blocked.</p>
-    {#if result.files_considered === 0}<p>No episode files to preview.</p>
-    {:else if result.items.length === 0}<p>No filename changes.</p>{/if}
+    <p>{tr("Naming revision")} {result.naming_revision}{tr(". Paths are relative to this series’ folder.")}</p>
+    {#if !result.rename_enabled}<p>{tr("Renaming is disabled in naming settings. Names are only cleaned up; season folders still follow the series settings.")}</p>{/if}
+    <p>{result.files_considered} {tr("files considered;")} {result.unchanged_count} {tr("unchanged;")} {result.unavailable_count} {tr("unavailable;")} {result.blocked_count} {tr("blocked.")}</p>
+    {#if result.files_considered === 0}<p>{tr("No episode files to preview.")}</p>
+    {:else if result.items.length === 0}<p>{tr("No filename changes.")}</p>{/if}
     {#if result.items.length}
       <ul>
         {#each result.items as item (item.episode_file_id)}
           <li>
             {#if item.status === 'change'}
-              <label><input type="checkbox" checked={selected.has(item.episode_file_id)} disabled={running} onchange={() => toggle(item.episode_file_id)} /> File {item.episode_file_id} · Season {item.season_number ?? '?'} · Episode {item.episode_numbers.join(', ')}</label>
+              <label><input type="checkbox" checked={selected.has(item.episode_file_id)} disabled={running} onchange={() => toggle(item.episode_file_id)} /> {tr("File")} {item.episode_file_id} {tr("· Season")} {item.season_number ?? '?'} {tr("· Episode")} {item.episode_numbers.join(', ')}</label>
             {:else}
-              <p>File {item.episode_file_id} · {item.status === 'blocked' ? 'Blocked' : 'Unavailable'}</p>
+              <p>{tr("File")} {item.episode_file_id} · {item.status === 'blocked' ? tr('Blocked') : tr('Unavailable')}</p>
             {/if}
-            <dl><dt>Existing path</dt><dd>{item.existing_path ?? 'Unavailable'}</dd><dt>Proposed path</dt><dd>{item.new_path ?? 'Unavailable'}</dd></dl>
-            {#each item.reasons as reason}<p class="reason">{reasonText[reason]}{#if reason === 'episode_format_missing'} <a href={hashFor('naming')}>Open Naming settings</a>{/if}</p>{/each}
+            <dl><dt>{tr("Existing path")}</dt><dd>{item.existing_path ?? tr('Unavailable')}</dd><dt>{tr("Proposed path")}</dt><dd>{item.new_path ?? tr('Unavailable')}</dd></dl>
+            {#each item.reasons as reason}<p class="reason">{reasonText[reason]}{#if reason === 'episode_format_missing'} <a href={hashFor('naming')}>{tr("Open Naming settings")}</a>{/if}</p>{/each}
           </li>
         {/each}
       </ul>
       <div class="actions">
-        <button type="button" disabled={running || picked.length === 0 || picked.length > 200} onclick={() => void execute('rename_files', picked)}>Rename selected ({picked.length})</button>
-        <button type="button" disabled={running || changeIds(rows).length === 0} onclick={() => void execute('rename_series', [])}>Rename all</button>
+        <button type="button" disabled={running || picked.length === 0 || picked.length > 200} onclick={() => void execute('rename_files', picked)}>{tr("Rename selected (")}{picked.length})</button>
+        <button type="button" disabled={running || changeIds(rows).length === 0} onclick={() => void execute('rename_series', [])}>{tr("Rename all")}</button>
       </div>
     {/if}
     {#if folder}
-      <h3>Series folder</h3>
+      <h3>{tr("Series folder")}</h3>
       {#each folder.items as f (f.series_id)}
-        <dl><dt>Existing folder</dt><dd>{f.existing_path}</dd><dt>Proposed folder</dt><dd>{f.new_path ?? 'Unavailable'}</dd></dl>
+        <dl><dt>{tr("Existing folder")}</dt><dd>{f.existing_path}</dd><dt>{tr("Proposed folder")}</dt><dd>{f.new_path ?? tr('Unavailable')}</dd></dl>
         {#each f.reasons as reason}<p class="reason">{reasonText[reason]}</p>{/each}
-        {#if f.status === 'change'}<button type="button" disabled={running} onclick={() => void execute('rename_series_folder', [])}>Rename series folder</button>{/if}
+        {#if f.status === 'change'}<button type="button" disabled={running} onclick={() => void execute('rename_series_folder', [])}>{tr("Rename series folder")}</button>{/if}
       {:else}
-        <p>The series folder already matches its naming format.</p>
+        <p>{tr("The series folder already matches its naming format.")}</p>
       {/each}
     {/if}
   {/if}
   {#if command}
     <p role="status">{summarize(command as RenameCommandDetail)}</p>
-    {#if running && !isTerminal(command)}<button type="button" onclick={() => void cancel()}>Cancel rename</button>{/if}
-    {#each renameFailures(command) as item}<p class="reason">Not renamed: {item.old_path}{item.error_code ? ` (${item.error_code})` : ''}</p>{/each}
+    {#if running && !isTerminal(command)}<button type="button" onclick={() => void cancel()}>{tr("Cancel rename")}</button>{/if}
+    {#each renameFailures(command) as item}<p class="reason">{tr("Not renamed:")} {item.old_path}{item.error_code ? ` (${item.error_code})` : ''}</p>{/each}
   {/if}
   {#if runError}<p class="error" role="alert">{runError}</p>{/if}
 </section>

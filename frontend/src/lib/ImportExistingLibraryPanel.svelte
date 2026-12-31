@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { useTranslation } from './i18n';
   import { onMount, tick } from 'svelte';
   import { hashFor, importRootHash, libraryHash, type Route } from './routes';
   import { confirmNewRoot, freeSpace } from './root-usage';
@@ -10,6 +11,8 @@
   import { rescanText } from './rescan-state';
   import { certainMatch, folderIdentity } from './folder-match';
   import { listRootFolders, getRootFolder, createRootFolder, lookupLibrary, addLibrary, findLibraryByExternalId, createRescanCommand, getRescanCommand, ROOT_FOLDER_PAGE_SIZE } from './api';
+
+  const tr = useTranslation();
 
   type ImportRoot = Extract<Route, { kind: 'import-root' }>;
   let { initial, onroute, preferredProfiles = {} }: { initial: ImportRoot | null; onroute: (hash: string) => boolean; preferredProfiles?: Partial<Record<MediaDomain, number>> } = $props();
@@ -498,35 +501,35 @@
 <section aria-labelledby="import-existing-heading" class="import-existing">
   <div class="heading">
     <div>
-      <h1 id="import-existing-heading">Import existing library</h1>
-      <p>Point hrrdarr at a root folder that already contains series or movie folders on disk, match each one to a catalogue title, and add it. Adding creates the library entry only; a rescan then associates the folder's existing files.</p>
+      <h1 id="import-existing-heading">{tr("Import existing library")}</h1>
+      <p>{tr("Point hrrdarr at a root folder that already contains series or movie folders on disk, match each one to a catalogue title, and add it. Adding creates the library entry only; a rescan then associates the folder's existing files.")}</p>
     </div>
-    <nav aria-label="Import domain"><button aria-pressed={domain === 'tv'} disabled={switchingLocked} onclick={() => changeDomain('tv')}>TV</button><button aria-pressed={domain === 'movies'} disabled={switchingLocked} onclick={() => changeDomain('movies')}>Movies</button></nav>
-    {#if addingRoot}<p role="status">Finish adding the root folder before switching between TV and movies.</p>{/if}
+    <nav aria-label={tr("Import domain")}><button aria-pressed={domain === 'tv'} disabled={switchingLocked} onclick={() => changeDomain('tv')}>{tr("TV")}</button><button aria-pressed={domain === 'movies'} disabled={switchingLocked} onclick={() => changeDomain('movies')}>{tr("Movies")}</button></nav>
+    {#if addingRoot}<p role="status">{tr("Finish adding the root folder before switching between TV and movies.")}</p>{/if}
   </div>
 
-  <ol class="steps" aria-label="Import steps">
-    <li aria-current={step === 'roots' ? 'step' : undefined}>1. Root folder</li>
-    <li aria-current={step === 'folders' ? 'step' : undefined}>2. Match folders</li>
+  <ol class="steps" aria-label={tr("Import steps")}>
+    <li aria-current={step === 'roots' ? 'step' : undefined}>{tr("1. Root folder")}</li>
+    <li aria-current={step === 'folders' ? 'step' : undefined}>{tr("2. Match folders")}</li>
     <li aria-current={step === 'summary' ? 'step' : undefined}>3. Review</li>
-    <li aria-current={step === 'progress' ? 'step' : undefined}>4. Import</li>
+    <li aria-current={step === 'progress' ? 'step' : undefined}>{tr("4. Import")}</li>
   </ol>
 
   {#if step === 'opening'}
-    {#if foldersLoading}<p role="status">Loading root folder…</p>{/if}
+    {#if foldersLoading}<p role="status">{tr("Loading root folder…")}</p>{/if}
     {#if foldersError}
       <p role="alert">{foldersError}</p>
-      <button onclick={() => void readLinkedRoot(rootId!)}>Retry loading root folder</button>
+      <button onclick={() => void readLinkedRoot(rootId!)}>{tr("Retry loading root folder")}</button>
     {/if}
-    <button onclick={() => onroute(hashFor('import-existing'))}>Back to root folders</button>
+    <button onclick={() => onroute(hashFor('import-existing'))}>{tr("Back to root folders")}</button>
   {/if}
   {#if step === 'roots'}
     <div class="step-body">
-      {#if rootsLoading}<p role="status">Loading root folders…</p>{/if}
-      {#if rootsError}<p role="alert" class="error">{rootsError}</p><button bind:this={rootRetry} disabled={rootLocked} onclick={(event) => void loadRoots(rootsRequested, event.currentTarget)}>Retry loading root folders</button>{/if}
+      {#if rootsLoading}<p role="status">{tr("Loading root folders…")}</p>{/if}
+      {#if rootsError}<p role="alert" class="error">{rootsError}</p><button bind:this={rootRetry} disabled={rootLocked} onclick={(event) => void loadRoots(rootsRequested, event.currentTarget)}>{tr("Retry loading root folders")}</button>{/if}
       {#if rootsLoaded && !rootsError}
-        {#if rootsTotal === 0}<p>No root folders registered for {domain === 'tv' ? 'TV' : 'movies'} yet. Add one below.</p>{/if}
-        <ul bind:this={rootList} tabindex="-1" class="collection" aria-label="Root folders">
+        {#if rootsTotal === 0}<p>{tr("No root folders registered for")} {domain === 'tv' ? tr('TV') : 'movies'} {tr("yet. Add one below.")}</p>{/if}
+        <ul bind:this={rootList} tabindex="-1" class="collection" aria-label={tr("Root folders")}>
           {#each roots as root (root.id)}
             <li>
               <button aria-label={root.path} aria-describedby={`import-root-${root.id}`} aria-pressed={selectedRoot?.id === root.id} disabled={batchRunning || rootLocked || root.unmapped_folders === null} onclick={() => chooseRoot(root)}>
@@ -538,43 +541,43 @@
         {#if rootsTotal > ROOT_FOLDER_PAGE_SIZE || rootsOffset > 0}
           {@const currentPage = Math.floor(rootsOffset / ROOT_FOLDER_PAGE_SIZE) + 1}
           {@const totalPages = Math.max(1, Math.ceil(rootsTotal / ROOT_FOLDER_PAGE_SIZE))}
-          <nav bind:this={rootPager} class="actions" aria-label="Root folder pages">
-            <button type="button" disabled={rootLocked || rootsOffset === 0} onclick={(event) => void loadRoots(Math.max(0, rootsOffset - ROOT_FOLDER_PAGE_SIZE), event.currentTarget)}>Previous root folders</button>
-            <span aria-live="polite">Page {currentPage} of {totalPages} ({rootsTotal} root folder{rootsTotal === 1 ? '' : 's'})</span>
-            <button type="button" disabled={rootLocked || rootsOffset + roots.length >= rootsTotal} onclick={(event) => void loadRoots(rootsOffset + ROOT_FOLDER_PAGE_SIZE, event.currentTarget)}>Next root folders</button>
+          <nav bind:this={rootPager} class="actions" aria-label={tr("Root folder pages")}>
+            <button type="button" disabled={rootLocked || rootsOffset === 0} onclick={(event) => void loadRoots(Math.max(0, rootsOffset - ROOT_FOLDER_PAGE_SIZE), event.currentTarget)}>{tr("Previous root folders")}</button>
+            <span aria-live="polite">{tr("Page")} {currentPage} of {totalPages} ({rootsTotal} {tr("root folder")}{rootsTotal === 1 ? '' : 's'})</span>
+            <button type="button" disabled={rootLocked || rootsOffset + roots.length >= rootsTotal} onclick={(event) => void loadRoots(rootsOffset + ROOT_FOLDER_PAGE_SIZE, event.currentTarget)}>{tr("Next root folders")}</button>
           </nav>
         {/if}
       {/if}
       {#if rootNotice}<p role="status">{rootNotice}</p>{/if}
       {#if addedRoot && !roots.some(root => root.id === addedRoot!.id && root.unmapped_folders !== null)}
-        <button disabled={batchRunning || rootLocked || addedRoot.unmapped_folders === null} onclick={() => chooseRoot(addedRoot!)}>Select {addedRoot.path}</button>
+        <button disabled={batchRunning || rootLocked || addedRoot.unmapped_folders === null} onclick={() => chooseRoot(addedRoot!)}>{tr("Select")} {addedRoot.path}</button>
       {/if}
       {#if rootUncertain}
-        <p role="alert">Root folder save unconfirmed. Check the saved roots before continuing.</p>
-        <button type="button" disabled={rootsLoading} onclick={checkNewRoot}>Check saved roots</button>
+        <p role="alert">{tr("Root folder save unconfirmed. Check the saved roots before continuing.")}</p>
+        <button type="button" disabled={rootsLoading} onclick={checkNewRoot}>{tr("Check saved roots")}</button>
       {/if}
       <form onsubmit={(event) => { event.preventDefault(); void submitNewRoot(); }}>
-        <label>Add a root folder<input bind:value={newRootPath} disabled={rootLocked} oninput={()=>rootNotice=''} required maxlength="4096" placeholder={domain === 'tv' ? '/library/tv' : '/library/movies'} /></label>
+        <label>{tr("Add a root folder")}<input bind:value={newRootPath} disabled={rootLocked} oninput={()=>rootNotice=''} required maxlength="4096" placeholder={domain === 'tv' ? '/library/tv' : '/library/movies'} /></label>
         {#if addRootError}<p role="alert" class="error">{addRootError}</p>{/if}
-        <button class="primary" disabled={rootLocked}>{addingRoot ? 'Checking folder…' : 'Add root folder'}</button>
+        <button class="primary" disabled={rootLocked}>{addingRoot ? tr('Checking folder…') : tr('Add root folder')}</button>
       </form>
     </div>
   {/if}
 
   {#if step === 'folders' && selectedRoot}
     <div class="step-body">
-      <div class="section-heading"><h2>{selectedRoot.path}</h2><button disabled={foldersLoading || matching} onclick={refreshFolders}>{foldersLoading ? 'Refreshing…' : 'Refresh folder list'}</button></div>
+      <div class="section-heading"><h2>{selectedRoot.path}</h2><button disabled={foldersLoading || matching} onclick={refreshFolders}>{foldersLoading ? tr('Refreshing…') : tr('Refresh folder list')}</button></div>
       {#if foldersError}<p role="alert" class="error">{foldersError}</p>{/if}
       {#if rows.length === 0}
-        <p>No unmapped folders under this root. Every folder here already belongs to your library.</p>
+        <p>{tr("No unmapped folders under this root. Every folder here already belongs to your library.")}</p>
       {:else}
         <div class="matching">
           {#if matching}
-            <p role="status">Matching folders by name: {matchDone} of {matchTotal}</p>
-            <button onclick={stopMatching}>Stop matching</button>
+            <p role="status">{tr("Matching folders by name:")} {matchDone} of {matchTotal}</p>
+            <button onclick={stopMatching}>{tr("Stop matching")}</button>
           {:else}
-            <p role="status">{matchNotice} {importable.length} of {rows.length} folder(s) selected. Check each match before importing.</p>
-            {#if unmatched > 0}<button onclick={() => void matchByName()}>Match {unmatched} remaining folder(s)</button>{/if}
+            <p role="status">{matchNotice} {importable.length} of {rows.length} {tr("folder(s) selected. Check each match before importing.")}</p>
+            {#if unmatched > 0}<button onclick={() => void matchByName()}>{tr("Match")} {unmatched} {tr("remaining folder(s)")}</button>{/if}
           {/if}
         </div>
         <ul class="rows">
@@ -582,20 +585,20 @@
             <li class="row">
               <div class="row-head">
                 <label class="check"><input type="checkbox" checked={row.included} disabled={!row.choice} onchange={() => toggleIncluded(row)} />{row.folder.relative_path}</label>
-                {#if row.skipped}<span class="skip-tag">Skipped</span>{/if}
+                {#if row.skipped}<span class="skip-tag">{tr("Skipped")}</span>{/if}
               </div>
               {#if row.skipped}
-                <button onclick={() => toggleSkip(row)}>Undo skip for {row.folder.name}</button>
+                <button onclick={() => toggleSkip(row)}>{tr("Undo skip for")} {row.folder.name}</button>
               {:else if row.choice}
-                <p>Matched: <strong>{row.choice.title}</strong> {row.choice.year ?? ''} <small>{domain === 'tv' ? 'TVDB' : 'TMDB'} {row.choice.external_id}</small>{#if row.matchedByName} <small>Matched by folder name</small>{/if}</p>
-                <button onclick={() => changeMatch(row)}>Change match for {row.folder.name}</button>
+                <p>{tr("Matched:")} <strong>{row.choice.title}</strong> {row.choice.year ?? ''} <small>{domain === 'tv' ? 'TVDB' : 'TMDB'} {row.choice.external_id}</small>{#if row.matchedByName} <small>{tr("Matched by folder name")}</small>{/if}</p>
+                <button onclick={() => changeMatch(row)}>{tr("Change match for")} {row.folder.name}</button>
               {:else}
                 <form onsubmit={(event) => { event.preventDefault(); void searchFolder(row); }}>
-                  <label>Search catalogue for {'"'}{row.folder.name}{'"'}<input bind:value={row.term} oninput={() => editTerm(row)} maxlength="256" /></label>
+                  <label>{tr("Search catalogue for")} {'"'}{row.folder.name}{'"'}<input bind:value={row.term} oninput={() => editTerm(row)} maxlength="256" /></label>
                   <button disabled={row.searching}>{row.searching ? 'Searching…' : `Search for ${row.folder.name}`}</button>
                 </form>
                 {#if row.searchError}<p role="alert" class="error">{row.searchError}</p>{/if}
-                {#if row.searched && !row.searching && row.results.length === 0 && !row.searchError}<p>No matches. Try a different title or catalogue ID, or skip this folder.</p>{/if}
+                {#if row.searched && !row.searching && row.results.length === 0 && !row.searchError}<p>{tr("No matches. Try a different title or catalogue ID, or skip this folder.")}</p>{/if}
                 {#if row.results.length > 0}
                   <ul class="lookup-results">
                     {#each row.results as result (`${result.media_type}:${result.external_id}`)}
@@ -603,38 +606,38 @@
                     {/each}
                   </ul>
                 {/if}
-                <button onclick={() => toggleSkip(row)}>Skip {row.folder.name}, no match</button>
+                <button onclick={() => toggleSkip(row)}>{tr("Skip")} {row.folder.name}{tr(", no match")}</button>
               {/if}
             </li>
           {/each}
         </ul>
       {/if}
       <div class="actions">
-        <button disabled={switchingLocked} onclick={() => onroute(hashFor('import-existing'))}>Back to root folders</button>
-        <button class="primary" disabled={matching || foldersLoading || pending.length === 0} onclick={() => step = 'summary'}>Review {pending.length} selected folder(s)</button>
+        <button disabled={switchingLocked} onclick={() => onroute(hashFor('import-existing'))}>{tr("Back to root folders")}</button>
+        <button class="primary" disabled={matching || foldersLoading || pending.length === 0} onclick={() => step = 'summary'}>{tr("Review")} {pending.length} {tr("selected folder(s)")}</button>
       </div>
     </div>
   {/if}
 
   {#if step === 'summary'}
     <div class="step-body">
-      <h2>Review before importing</h2>
+      <h2>{tr("Review before importing")}</h2>
       {#if pending.length === 0}
-        <p>No folders are matched and included yet.</p>
+        <p>{tr("No folders are matched and included yet.")}</p>
       {:else}
-        <p>{pending.length} folder(s) will be created in {domain === 'tv' ? 'TV' : 'movie'} library and immediately rescanned for existing files.</p>
+        <p>{pending.length} {tr("folder(s) will be created in")} {domain === 'tv' ? tr('TV') : 'movie'} {tr("library and immediately rescanned for existing files.")}</p>
         {#key domain}<ImportReview {domain} rows={pending} duplicates={duplicateRowKeys} preferred={preferredProfiles[domain]} onchange={changeSettings} />{/key}
       {/if}
       <div class="actions">
-        <button onclick={() => step = 'folders'}>Back to folder matching</button>
-        <button class="primary" disabled={pending.length === 0 || pending.some(row => row.settings.profile === undefined)} onclick={runImport}>Start import</button>
+        <button onclick={() => step = 'folders'}>{tr("Back to folder matching")}</button>
+        <button class="primary" disabled={pending.length === 0 || pending.some(row => row.settings.profile === undefined)} onclick={runImport}>{tr("Start import")}</button>
       </div>
     </div>
   {/if}
 
   {#if step === 'progress'}
     <div class="step-body">
-      <div class="section-heading"><h2>Import progress</h2><button disabled={foldersLoading || matching} onclick={refreshFolders}>{foldersLoading ? 'Refreshing…' : 'Refresh root folder observation'}</button></div>
+      <div class="section-heading"><h2>{tr("Import progress")}</h2><button disabled={foldersLoading || matching} onclick={refreshFolders}>{foldersLoading ? tr('Refreshing…') : tr('Refresh root folder observation')}</button></div>
       {#if foldersError}<p role="alert" class="error">{foldersError}</p>{/if}
       <ul class="rows">
         {#each importable as row (row.key)}
@@ -642,20 +645,20 @@
             <p><strong>{row.folder.path}</strong> → {row.choice!.title} {row.choice!.year ?? ''}</p>
             <p role="status">{phaseLabel(row)}</p>
             {#if row.phase === 'create_failed' || row.phase === 'create_uncertain'}<p role="alert" class="error">{row.createError}</p>{/if}
-            {#if row.phase === 'idle' || row.phase === 'create_failed'}<button disabled={batchRunning} onclick={() => void runSingle(() => createAndRescan(row.key))}>Retry create for {row.folder.name}</button>{/if}
-            {#if row.phase === 'create_uncertain'}<button disabled={batchRunning} onclick={() => void runSingle(() => reconcileUncertain(row))}>Check whether {row.folder.name} was created</button>{/if}
+            {#if row.phase === 'idle' || row.phase === 'create_failed'}<button disabled={batchRunning} onclick={() => void runSingle(() => createAndRescan(row.key))}>{tr("Retry create for")} {row.folder.name}</button>{/if}
+            {#if row.phase === 'create_uncertain'}<button disabled={batchRunning} onclick={() => void runSingle(() => reconcileUncertain(row))}>{tr("Check whether")} {row.folder.name} {tr("was created")}</button>{/if}
             {#if row.phase === 'rescan_failed'}
               <p role="alert" class="error">{row.rescanError || `Rescan ${row.rescanStatus ?? 'did not complete'}${row.rescanDetail?.skip_reason ? `: ${row.rescanDetail.skip_reason}` : ''}${row.rescanDetail?.error_code ? ` (${row.rescanDetail.error_code})` : ''}`}</p>
-              <button disabled={batchRunning} onclick={() => void runSingle(() => retryRescan(row))}>Retry file scan for {row.folder.name}</button>
+              <button disabled={batchRunning} onclick={() => void runSingle(() => retryRescan(row))}>{tr("Retry file scan for")} {row.folder.name}</button>
             {/if}
             {#if row.phase === 'succeeded'}
 {#if row.rescanDetail}<p>{rescanText(row.rescanDetail)}</p><UnmatchedFiles command={row.rescanDetail} />{/if}
-              <a href={libraryHash(domain, row.libraryItemId!)}>Open {row.choice!.title}</a>
+              <a href={libraryHash(domain, row.libraryItemId!)}>{tr("Open")} {row.choice!.title}</a>
             {/if}
           </li>
         {/each}
       </ul>
-      <div class="actions"><button disabled={batchRunning} onclick={() => { step = 'folders'; }}>Back to folder matching</button></div>
+      <div class="actions"><button disabled={batchRunning} onclick={() => { step = 'folders'; }}>{tr("Back to folder matching")}</button></div>
     </div>
   {/if}
 </section>

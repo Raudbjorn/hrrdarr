@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { useTranslation } from './i18n';
+  const tr = useTranslation();
   // Bulk edit and delete of the selected import lists (api.014). The server applies the change to every
   // selected list at the revision shown, or to none, so a failure never leaves a partial batch.
   import type {ImportList,ImportListMonitor,ImportListTagMode,MinimumAvailability,SeriesType} from './api.generated';
@@ -84,76 +86,76 @@
 </script>
 
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-<section aria-label="Bulk edit import lists" {onkeydown}>
+<section aria-label={tr("Bulk edit import lists")} {onkeydown}>
   <fieldset disabled={busy}>
-    <legend>Edit {lists.length} selected import {lists.length===1?'list':'lists'} ({domains.map(d=>DOMAIN_LABELS[d]).join(' and ')})</legend>
-    <p class="meta">Leave a setting on “Keep” to leave each list's own value. Names, sources and credentials stay per list.</p>
+    <legend>{tr("Edit")} {lists.length} {tr("selected import")} {lists.length===1?'list':'lists'} ({domains.map(d=>DOMAIN_LABELS[d]).join(' and ')})</legend>
+    <p class="meta">{tr("Leave a setting on “Keep” to leave each list's own value. Names, sources and credentials stay per list.")}</p>
     {#each toggles as t (t.key)}
       <label>{t.label}
         <select aria-label={t.label} value={form[t.key]} onchange={e=>setToggle(t.key,e.currentTarget.value)}>
-          <option value="">Keep</option><option value="on">On</option><option value="off">Off</option>
+          <option value="">{tr("Keep")}</option><option value="on">On</option><option value="off">{tr("Off")}</option>
         </select>
       </label>
     {/each}
-    <label>Monitor
-      <select aria-label="Monitor" bind:value={form.monitor}>
-        <option value="">Keep</option>
+    <label>{tr("Monitor")}
+      <select aria-label={tr("Monitor")} bind:value={form.monitor}>
+        <option value="">{tr("Keep")}</option>
         {#each monitors as m (m.value)}<option value={m.value}>{m.label}</option>{/each}
       </select>
     </label>
     {#if single==='tv'}
-      <label>Series type
-        <select aria-label="Series type" value={form.seriesType} onchange={e=>{form.seriesType=e.currentTarget.value as ''|SeriesType;}}>
-          <option value="">Keep</option>{#each SERIES_TYPES as s (s.value)}<option value={s.value}>{s.label}</option>{/each}
+      <label>{tr("Series type")}
+        <select aria-label={tr("Series type")} value={form.seriesType} onchange={e=>{form.seriesType=e.currentTarget.value as ''|SeriesType;}}>
+          <option value="">{tr("Keep")}</option>{#each SERIES_TYPES as s (s.value)}<option value={s.value}>{s.label}</option>{/each}
         </select>
       </label>
-      <label>Season folders
-        <select aria-label="Season folders" value={form.seasonFolder} onchange={e=>setToggle('seasonFolder',e.currentTarget.value)}>
-          <option value="">Keep</option><option value="on">On</option><option value="off">Off</option>
+      <label>{tr("Season folders")}
+        <select aria-label={tr("Season folders")} value={form.seasonFolder} onchange={e=>setToggle('seasonFolder',e.currentTarget.value)}>
+          <option value="">{tr("Keep")}</option><option value="on">On</option><option value="off">{tr("Off")}</option>
         </select>
       </label>
     {:else if single==='movies'}
-      <label>Minimum availability
-        <select aria-label="Minimum availability" value={form.minimumAvailability} onchange={e=>{form.minimumAvailability=e.currentTarget.value as ''|MinimumAvailability;}}>
-          <option value="">Keep</option>{#each AVAILABILITIES as a (a.value)}<option value={a.value}>{a.label}</option>{/each}
+      <label>{tr("Minimum availability")}
+        <select aria-label={tr("Minimum availability")} value={form.minimumAvailability} onchange={e=>{form.minimumAvailability=e.currentTarget.value as ''|MinimumAvailability;}}>
+          <option value="">{tr("Keep")}</option>{#each AVAILABILITIES as a (a.value)}<option value={a.value}>{a.label}</option>{/each}
         </select>
       </label>
     {/if}
     {#if single}
-      <label>Quality profile
-        <select aria-label="Quality profile" bind:value={form.qualityProfileId}>
-          <option value="">Keep</option>{#each profiles as p (p.id)}<option value={String(p.id)}>{p.name}</option>{/each}
+      <label>{tr("Quality profile")}
+        <select aria-label={tr("Quality profile")} bind:value={form.qualityProfileId}>
+          <option value="">{tr("Keep")}</option>{#each profiles as p (p.id)}<option value={String(p.id)}>{p.name}</option>{/each}
         </select>
       </label>
-      <label>Root folder
-        <select aria-label="Root folder" bind:value={form.rootFolderId}>
-          <option value="">Keep</option>{#each roots as r (r.id)}<option value={String(r.id)}>{r.path}</option>{/each}
+      <label>{tr("Root folder")}
+        <select aria-label={tr("Root folder")} bind:value={form.rootFolderId}>
+          <option value="">{tr("Keep")}</option>{#each roots as r (r.id)}<option value={String(r.id)}>{r.path}</option>{/each}
         </select>
       </label>
-      <label>Tags
-        <select aria-label="Tag change" value={form.tagMode} onchange={e=>{form.tagMode=e.currentTarget.value as ''|ImportListTagMode;}}>
-          <option value="">Keep</option><option value="add">Add these tags</option><option value="remove">Remove these tags</option><option value="replace">Replace with these tags</option>
+      <label>{tr("Tags")}
+        <select aria-label={tr("Tag change")} value={form.tagMode} onchange={e=>{form.tagMode=e.currentTarget.value as ''|ImportListTagMode;}}>
+          <option value="">{tr("Keep")}</option><option value="add">{tr("Add these tags")}</option><option value="remove">{tr("Remove these tags")}</option><option value="replace">{tr("Replace with these tags")}</option>
         </select>
       </label>
       {#if form.tagMode}
-        {#if tags.length===0}<p class="meta">No {single==='tv'?'TV':'movie'} tags exist yet.</p>{/if}
+        {#if tags.length===0}<p class="meta">No {single==='tv'?tr('TV'):'movie'} {tr("tags exist yet.")}</p>{/if}
         {#each tags as t (t.id)}
           <label class="inline"><input type="checkbox" checked={form.tagIds.includes(t.id)} onchange={e=>toggleTag(t.id,e.currentTarget.checked)}/>{t.label}</label>
         {/each}
       {/if}
     {:else}
-      <p class="meta">Quality profile, root folder and tags belong to one media type. Select only TV or only movie lists to change them.</p>
+      <p class="meta">{tr("Quality profile, root folder and tags belong to one media type. Select only TV or only movie lists to change them.")}</p>
     {/if}
-    <label>Interval (minutes)
-      <input type="number" inputmode="numeric" aria-label="Interval minutes" placeholder="Keep" min={Math.max(...lists.map(minimumFor))} max="43200" value={form.intervalMinutes} oninput={e=>{form.intervalMinutes=e.currentTarget.value;}}/>
+    <label>{tr("Interval (minutes)")}
+      <input type="number" inputmode="numeric" aria-label={tr("Interval minutes")} placeholder={tr("Keep")} min={Math.max(...lists.map(minimumFor))} max="43200" value={form.intervalMinutes} oninput={e=>{form.intervalMinutes=e.currentTarget.value;}}/>
     </label>
     <div class="actions">
-      <button type="button" onclick={apply}>{busy?'Applying…':'Apply to selected'}</button>
-      <button type="button" onclick={remove}>Delete selected</button>
-      <button type="button" onclick={oncancel}>Cancel</button>
+      <button type="button" onclick={apply}>{busy?tr('Applying…'):tr('Apply to selected')}</button>
+      <button type="button" onclick={remove}>{tr("Delete selected")}</button>
+      <button type="button" onclick={oncancel}>{tr("Cancel")}</button>
     </div>
   </fieldset>
-  {#if error}<p role="alert">{error}</p>{/if}
+  {#if error}<p role="alert">{tr(error)}</p>{/if}
   <p aria-live="polite" class="meta">{status}</p>
 </section>
 

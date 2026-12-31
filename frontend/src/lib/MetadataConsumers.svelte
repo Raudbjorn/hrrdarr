@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { useTranslation } from './i18n';
   import { onMount } from 'svelte';
   import type {
     ApiPage,
@@ -27,6 +28,8 @@
     writeConsumer,
   } from './api';
   import { uncertainFailure } from './write-readback';
+
+  const tr = useTranslation();
 
   let domain = $state<MediaDomain>('tv');
   let saved = $state<ConsumerSetting | null>(null);
@@ -455,62 +458,62 @@
 
 <svelte:window onbeforeunload={event=>{if(dirty||pending||writing){event.preventDefault();event.returnValue='';}}} />
 
-<h1>Metadata</h1>
-<section class="surface" aria-label="Metadata files">
-  <p>An enabled writer keeps its metadata files current after each import and metadata refresh. Enabling one writes nothing by itself, and a file you created or edited is never replaced. You can also preview and write one file now.</p>
+<h1>{tr("Metadata")}</h1>
+<section class="surface" aria-label={tr("Metadata files")}>
+  <p>{tr("An enabled writer keeps its metadata files current after each import and metadata refresh. Enabling one writes nothing by itself, and a file you created or edited is never replaced. You can also preview and write one file now.")}</p>
   <div class="actions">
-    <button disabled={locked} aria-pressed={tv} onclick={()=>load('tv')}>TV</button>
-    <button disabled={locked} aria-pressed={!tv} onclick={()=>load('movies')}>Movies</button>
-    <button disabled={locked} onclick={()=>load()}>Reload metadata settings</button>
+    <button disabled={locked} aria-pressed={tv} onclick={()=>load('tv')}>{tr("TV")}</button>
+    <button disabled={locked} aria-pressed={!tv} onclick={()=>load('movies')}>{tr("Movies")}</button>
+    <button disabled={locked} onclick={()=>load()}>{tr("Reload metadata settings")}</button>
   </div>
   {#if busy}<p role="status">{busy}</p>{/if}
   {#if message}<p role="status">{message}</p>{/if}
   {#if error}
-    <p role="alert">{error}</p>
-    {#if previewCode}<details><summary>Technical details</summary><code>{previewCode}</code></details>{/if}
+    <p role="alert">{tr(error)}</p>
+    {#if previewCode}<details><summary>{tr("Technical details")}</summary><code>{previewCode}</code></details>{/if}
   {/if}
   {#if pending}
-    <p role="alert">The {pending} write is unconfirmed. Check its outcome before another change.</p>
-    <button disabled={!!busy} onclick={check}>Check metadata outcome</button>
+    <p role="alert">The {pending} {tr("write is unconfirmed. Check its outcome before another change.")}</p>
+    <button disabled={!!busy} onclick={check}>{tr("Check metadata outcome")}</button>
   {/if}
   {#if saved}
-    <div class="actions" role="group" aria-label="Metadata writer">
+    <div class="actions" role="group" aria-label={tr("Metadata writer")}>
       {#each writers as key (key)}
         <button disabled={locked} aria-pressed={key===writer} onclick={()=>load(domain,0,0,key)}>{labels[key]}</button>
       {/each}
     </div>
     {#if jobs}
-      <section aria-label="Automatic writes">
-        <h2>Automatic writes</h2>
-        <p role="status">{jobs.pending} {jobs.pending===1?'title':'titles'} queued{jobs.failed.length?` · ${jobs.failed.length} failed`:''}</p>
+      <section aria-label={tr("Automatic writes")}>
+        <h2>{tr("Automatic writes")}</h2>
+        <p role="status">{jobs.pending} {jobs.pending===1?'title':'titles'} {tr("queued")}{jobs.failed.length?` · ${jobs.failed.length} failed`:''}</p>
         {#if jobs.failed.length}
           <ul>
             {#each jobs.failed as row (row.owner_id)}
               <li>
                 <strong>{row.title||`#${row.owner_id}`}</strong>: {failures[row.error]??row.error}
                 {#if row.path}<code>{row.path}</code>{/if}
-                <button disabled={locked} onclick={()=>retry(row.owner_id)}>Retry {row.title||`#${row.owner_id}`}</button>
+                <button disabled={locked} onclick={()=>retry(row.owner_id)}>{tr("Retry")} {row.title||`#${row.owner_id}`}</button>
               </li>
             {/each}
           </ul>
-          <button disabled={locked} onclick={()=>retry()}>Retry all failed writes</button>
+          <button disabled={locked} onclick={()=>retry()}>{tr("Retry all failed writes")}</button>
         {/if}
       </section>
     {/if}
-    <h2>{labels[writer]} for {tv?'TV':'movies'}</h2>
-    <p>Revision {saved.revision}{dirty?' · Unsaved changes':''}</p>
+    <h2>{labels[writer]} for {tv?tr('TV'):'movies'}</h2>
+    <p>{tr("Revision")} {saved.revision}{dirty?' · Unsaved changes':''}</p>
     <fieldset disabled={locked}>
-      <legend>Writer settings</legend>
-      <label><input type="checkbox" bind:checked={enabled} onchange={changed}/> Enable writer</label>
-      {#if writer==='plex'}<label><input type="checkbox" bind:checked={episodes} onchange={changed}/> Include episode mappings</label>{/if}
+      <legend>{tr("Writer settings")}</legend>
+      <label><input type="checkbox" bind:checked={enabled} onchange={changed}/> {tr("Enable writer")}</label>
+      {#if writer==='plex'}<label><input type="checkbox" bind:checked={episodes} onchange={changed}/> {tr("Include episode mappings")}</label>{/if}
       {#if documentOptionKeys(saved.options).length}
         <fieldset class="option-group" disabled={locked}>
-          <legend>Metadata documents and options</legend>
+          <legend>{tr("Metadata documents and options")}</legend>
           {#each documentOptionKeys(saved.options) as key (key)}
             {#if key === 'certification_country'}
               <label>{optionLabels[key]}
                 <select bind:value={options.certification_country} onchange={changed}>
-                  <option value="global">Use library setting</option>
+                  <option value="global">{tr("Use library setting")}</option>
                   {#each Object.entries(certificationCountries) as [code, name]}<option value={code}>{name}</option>{/each}
                 </select>
               </label>
@@ -528,70 +531,70 @@
       {/if}
       {#if artworkOptionKeys(saved.options).length}
         <fieldset class="option-group" disabled={locked}>
-          <legend>Artwork and images</legend>
+          <legend>{tr("Artwork and images")}</legend>
           {#each artworkOptionKeys(saved.options) as key (key)}
             <label><input type="checkbox" checked={options[key]} onchange={event=>{options={...options,[key]:event.currentTarget.checked};changed();}}/> {optionLabels[key]}</label>
           {/each}
           {#if artworkOptionKeys(saved.options).length > 1}
             <div class="actions">
-              <button type="button" onclick={()=>setAllArtwork(true)}>Enable all artwork</button>
-              <button type="button" onclick={()=>setAllArtwork(false)}>Disable all artwork</button>
+              <button type="button" onclick={()=>setAllArtwork(true)}>{tr("Enable all artwork")}</button>
+              <button type="button" onclick={()=>setAllArtwork(false)}>{tr("Disable all artwork")}</button>
             </div>
           {/if}
         </fieldset>
       {/if}
-      <button disabled={!dirty} onclick={save}>Save metadata settings</button>
+      <button disabled={!dirty} onclick={save}>{tr("Save metadata settings")}</button>
     </fieldset>
     {#if saved.enabled&&titles&&roots}
       <fieldset disabled={locked||dirty}>
-        <legend>Export one file</legend>
-        {#if !titles.items.length}<p>No titles on this page. Add a title to the library or reload.</p>{/if}
-        <label>Library title<select value={titleId} onchange={event=>selectTitle(Number(event.currentTarget.value))}>
-          <option value={0}>Select a title</option>
+        <legend>{tr("Export one file")}</legend>
+        {#if !titles.items.length}<p>{tr("No titles on this page. Add a title to the library or reload.")}</p>{/if}
+        <label>{tr("Library title")}<select value={titleId} onchange={event=>selectTitle(Number(event.currentTarget.value))}>
+          <option value={0}>{tr("Select a title")}</option>
           {#each titles.items as entry (entry.id)}<option value={entry.id}>{entry.title}{entry.year?' ('+entry.year+')':''} · #{entry.id}</option>{/each}
         </select></label>
         {#if titles.offset||titles.total>titles.limit}
           <div class="actions">
-            <button disabled={!titles.offset} onclick={()=>load(domain,Math.max(0,titles!.offset-titles!.limit),roots!.offset)}>Previous titles</button>
-            <button disabled={titles.offset+titles.limit>=titles.total} onclick={()=>load(domain,titles!.offset+titles!.limit,roots!.offset)}>Next titles</button>
+            <button disabled={!titles.offset} onclick={()=>load(domain,Math.max(0,titles!.offset-titles!.limit),roots!.offset)}>{tr("Previous titles")}</button>
+            <button disabled={titles.offset+titles.limit>=titles.total} onclick={()=>load(domain,titles!.offset+titles!.limit,roots!.offset)}>{tr("Next titles")}</button>
           </div>
         {/if}
-        {#if title}<p>Destination folder <code>{title.path}</code></p>{/if}
+        {#if title}<p>{tr("Destination folder")} <code>{title.path}</code></p>{/if}
         {#if episodeChoice&&title}
-          <label>Export episode<select bind:value={episodeId} onchange={changed}>
-            <option value={0}>{episodeRequired?'Select an episode with a file':'Series metadata'}</option>
+          <label>{tr("Export episode")}<select bind:value={episodeId} onchange={changed}>
+            <option value={0}>{episodeRequired?tr('Select an episode with a file'):tr('Series metadata')}</option>
             {#each episodePage?.items??[] as entry (entry.id)}
               <option disabled={!entry.has_file} value={entry.id}>S{entry.season} E{entry.number} · {entry.title}{entry.has_file?'':' · No file'}</option>
             {/each}
           </select></label>
           {#if episodePage&&(episodePage.offset||episodePage.total>episodePage.limit)}
             <div class="actions">
-              <button disabled={!episodePage.offset} onclick={()=>selectTitle(titleId,Math.max(0,episodePage!.offset-episodePage!.limit))}>Previous episodes</button>
-              <button disabled={episodePage.offset+episodePage.limit>=episodePage.total} onclick={()=>selectTitle(titleId,episodePage!.offset+episodePage!.limit)}>Next episodes</button>
+              <button disabled={!episodePage.offset} onclick={()=>selectTitle(titleId,Math.max(0,episodePage!.offset-episodePage!.limit))}>{tr("Previous episodes")}</button>
+              <button disabled={episodePage.offset+episodePage.limit>=episodePage.total} onclick={()=>selectTitle(titleId,episodePage!.offset+episodePage!.limit)}>{tr("Next episodes")}</button>
             </div>
           {/if}
-          <p>Episode exports require a file associated with one episode. WDTV and Roksbox may use the same output name.</p>
+          <p>{tr("Episode exports require a file associated with one episode. WDTV and Roksbox may use the same output name.")}</p>
         {:else if !tv&&writer==='kodi'}
-          <label><input type="checkbox" bind:checked={movieFilename} onchange={changed}/> Use movie filename for the NFO</label>
+          <label><input type="checkbox" bind:checked={movieFilename} onchange={changed}/> {tr("Use movie filename for the NFO")}</label>
         {/if}
-        {#if !roots.items.length}<p>No root folders on this page. Configure a library root or reload.</p>{/if}
-        <label>Parent library root<select bind:value={rootId} onchange={changed}>
-          <option value={0}>Select the direct parent folder</option>
+        {#if !roots.items.length}<p>{tr("No root folders on this page. Configure a library root or reload.")}</p>{/if}
+        <label>{tr("Parent library root")}<select bind:value={rootId} onchange={changed}>
+          <option value={0}>{tr("Select the direct parent folder")}</option>
           {#each roots.items as folder (folder.id)}<option value={folder.id}>{folder.path}</option>{/each}
         </select></label>
         {#if roots.offset||roots.total>roots.limit}
           <div class="actions">
-            <button disabled={!roots.offset} onclick={()=>load(domain,titles!.offset,Math.max(0,roots!.offset-roots!.limit))}>Previous roots</button>
-            <button disabled={roots.offset+roots.limit>=roots.total} onclick={()=>load(domain,titles!.offset,roots!.offset+roots!.limit)}>Next roots</button>
+            <button disabled={!roots.offset} onclick={()=>load(domain,titles!.offset,Math.max(0,roots!.offset-roots!.limit))}>{tr("Previous roots")}</button>
+            <button disabled={roots.offset+roots.limit>=roots.total} onclick={()=>load(domain,titles!.offset,roots!.offset+roots!.limit)}>{tr("Next roots")}</button>
           </div>
         {/if}
         {#if previewProblem}<p role="status">{previewProblem}</p>{/if}
-        <button disabled={!title||!root||needsEpisode||!!previewProblem} onclick={preview}>Preview metadata file</button>
+        <button disabled={!title||!root||needsEpisode||!!previewProblem} onclick={preview}>{tr("Preview metadata file")}</button>
         {#if reviewed}
           <h3>{reviewed.preview.file_name}</h3>
           <pre>{reviewed.preview.content}</pre>
-          {#if reviewed.preview.unchanged}<p role="status">Matching file already present.</p>
-          {:else}<button class="primary" onclick={write}>Create metadata file</button>{/if}
+          {#if reviewed.preview.unchanged}<p role="status">{tr("Matching file already present.")}</p>
+          {:else}<button class="primary" onclick={write}>{tr("Create metadata file")}</button>{/if}
         {/if}
       </fieldset>
     {/if}

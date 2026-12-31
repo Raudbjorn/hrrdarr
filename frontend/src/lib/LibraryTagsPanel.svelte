@@ -1,9 +1,12 @@
 <script lang="ts">
+  import { useTranslation } from './i18n';
   import { onDestroy, untrack } from 'svelte';
   import type { MediaDomain, LibraryItem, Tag, TagAssignmentMode } from './api.generated';
   import type { SettingsWriteState } from './api';
   import { listTags, assignLibraryTags, getLibrary } from './api';
   import { assignmentError, unknownTagWrite } from './tag-draft';
+
+  const tr = useTranslation();
   let { domain, items, selected, catalogVersion, relatedWrite, onwrite, onsaved }: {domain:MediaDomain;items:LibraryItem[];selected:LibraryItem|null;catalogVersion:number;relatedWrite:SettingsWriteState;onwrite:(scope:MediaDomain,state:SettingsWriteState)=>void;onsaved:(items:LibraryItem[])=>void}=$props();
   let catalog=$state<Tag[]>([]), targets=$state<number[]>([]), ids=$state<number[]>([]), mode=$state<TagAssignmentMode>('add'), loading=$state(false), busy=$state(false), uncertain=$state(false), loaded=$state(false), error=$state(''), notice=$state(''), readback=$state<LibraryItem[]>([]);
   let scope=$state<MediaDomain>('tv'), version=$state(-1), epoch=0;
@@ -73,22 +76,22 @@
   const assignments=$derived(choices.filter(item=>item.media_type===domain && Array.isArray(item.tag_ids) && (!targets.length || targets.includes(item.id))));
   const labels=(item:LibraryItem)=>item.tag_ids.map(id=>catalog.find(tag=>tag.id===id)?.label??`Unknown tag ${id}`).join(', ')||'No tags';
 </script>
-<section bind:this={panel} tabindex="-1" aria-label="Library tags">
-  <h2>Library tags</h2><p>Choose up to 25 titles or use a selection from the library, then add, remove or replace their tags. Other library settings are preserved.</p>
-  {#if error}<p role="alert">{error}</p>{/if}{#if notice}<p role="status">{notice}</p>{/if}
+<section bind:this={panel} tabindex="-1" aria-label={tr("Library tags")}>
+  <h2>{tr("Library tags")}</h2><p>{tr("Choose up to 25 titles or use a selection from the library, then add, remove or replace their tags. Other library settings are preserved.")}</p>
+  {#if error}<p role="alert">{tr(error)}</p>{/if}{#if notice}<p role="status">{tr(notice)}</p>{/if}
   {#if uncertain}<p role="alert">Assignment outcome unknown. Reload tags and assignments before another write.</p>{/if}
-  {#if stale}<p role="alert">Tag catalog changed. Reload tags and review your selection before applying.</p>{/if}
-  {#if relatedWrite!=='idle'}<p role="status">Finish or reconcile the tag settings write before assigning tags.</p>{/if}
-  <button disabled={busy||loading||relatedWrite!=='idle'} onclick={reload}>Reload tags and assignments</button>
-  {#if loading}<p role="status">Loading tags and assignments…</p>{/if}{#if busy}<p role="status">Saving tag assignments…</p>{/if}
-  <fieldset disabled={blocked}><legend>Library owners</legend>
-    {#if selected}<button type="button" onclick={()=>{targets=[selected!.id];readback=[selected!];}}>Use selected library item</button>{/if}
+  {#if stale}<p role="alert">{tr("Tag catalog changed. Reload tags and review your selection before applying.")}</p>{/if}
+  {#if relatedWrite!=='idle'}<p role="status">{tr("Finish or reconcile the tag settings write before assigning tags.")}</p>{/if}
+  <button disabled={busy||loading||relatedWrite!=='idle'} onclick={reload}>{tr("Reload tags and assignments")}</button>
+  {#if loading}<p role="status">{tr("Loading tags and assignments…")}</p>{/if}{#if busy}<p role="status">{tr("Saving tag assignments…")}</p>{/if}
+  <fieldset disabled={blocked}><legend>{tr("Library owners")}</legend>
+    {#if selected}<button type="button" onclick={()=>{targets=[selected!.id];readback=[selected!];}}>{tr("Use selected library item")}</button>{/if}
     {#each choices as item(item.id)}<label><input type="checkbox" disabled={targets.length>=25&&!targets.includes(item.id)} value={item.id} bind:group={targets} />{item.title} ({item.id})</label>{/each}
-    <p>{targets.length} selected</p><button type="button" onclick={()=>{targets=[];readback=[];}}>Clear owner selection</button>
+    <p>{targets.length} selected</p><button type="button" onclick={()=>{targets=[];readback=[];}}>{tr("Clear owner selection")}</button>
   </fieldset>
-  <form onsubmit={event=>{event.preventDefault();void save();}}><fieldset disabled={blocked||!loaded}><legend>Tag assignment</legend><label>Tag action<select bind:value={mode}><option value="add">Add tags</option><option value="remove">Remove tags</option><option value="replace">Replace all tags</option></select></label>
-    {#each catalog as tag(tag.id)}<label><input type="checkbox" value={tag.id} bind:group={ids} />{tag.label}</label>{:else}{#if loaded && !loading && !error && !stale}<p>No tags. Create tags in Tags settings.</p>{/if}{/each}
-    {#if mode==='replace'&&!ids.length}<p>Applying this empty selection intentionally removes all tags from the selected owners.</p>{/if}
-    <button disabled={!targets.length}>Apply tags</button></fieldset></form>
-  {#if loaded && assignments.length}<section aria-label="Current tag assignments"><h3>Current assignments</h3><ul>{#each assignments as item(item.id)}<li>{item.title}: {labels(item)}</li>{/each}</ul></section>{/if}
+  <form onsubmit={event=>{event.preventDefault();void save();}}><fieldset disabled={blocked||!loaded}><legend>{tr("Tag assignment")}</legend><label>{tr("Tag action")}<select bind:value={mode}><option value="add">{tr("Add tags")}</option><option value="remove">{tr("Remove tags")}</option><option value="replace">{tr("Replace all tags")}</option></select></label>
+    {#each catalog as tag(tag.id)}<label><input type="checkbox" value={tag.id} bind:group={ids} />{tag.label}</label>{:else}{#if loaded && !loading && !error && !stale}<p>{tr("No tags. Create tags in Tags settings.")}</p>{/if}{/each}
+    {#if mode==='replace'&&!ids.length}<p>{tr("Applying this empty selection intentionally removes all tags from the selected owners.")}</p>{/if}
+    <button disabled={!targets.length}>{tr("Apply tags")}</button></fieldset></form>
+  {#if loaded && assignments.length}<section aria-label={tr("Current tag assignments")}><h3>{tr("Current assignments")}</h3><ul>{#each assignments as item(item.id)}<li>{item.title}: {labels(item)}</li>{/each}</ul></section>{/if}
 </section>

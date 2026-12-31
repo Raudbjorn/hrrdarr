@@ -1,8 +1,11 @@
 <script lang="ts">
+  import { useTranslation } from './i18n';
   import {onDestroy,tick} from 'svelte';
   import {getFolderRenamePreview,listMoves,listRootFolders,previewMove,readMove,submitMove,validUuid} from './api';
   import type {ApiPage,LibraryItem,MediaDomain,MoveBatch,RootFolder} from './api.generated';
   import {formatBytes} from './backup-view';
+
+  const tr = useTranslation();
 
   let {domain,active,locked,onwrite,oncomplete}:{
     domain:MediaDomain;active:boolean;locked:boolean;
@@ -150,94 +153,94 @@
 
 <details bind:this={panel} ontoggle={toggle}>
   <summary>Folder moves and receipts</summary>
-  <section aria-label="Library folder moves" aria-busy={busy}>
-    <h2 tabindex="-1" bind:this={heading}>Move {label}</h2>
+  <section aria-label={tr("Library folder moves")} aria-busy={busy}>
+    <h2 tabindex="-1" bind:this={heading}>{tr("Move")} {label}</h2>
     {#if !owners.length}
-      <p>Choose Move folder on a title, or select up to 200 titles across library pages and choose Move selected folders.</p>
+      <p>{tr("Choose Move folder on a title, or select up to 200 titles across library pages and choose Move selected folders.")}</p>
     {:else}
-      <p>Selected {label}: {owners.map(item=>item.title).join(', ')}</p>
+      <p>{tr("Selected")} {label}: {owners.map(item=>item.title).join(', ')}</p>
       <fieldset disabled={busy||locked||loadingRoots}>
-        <legend>Destination</legend>
-        {#if loadingRoots}<p role="status">Loading root folders…</p>
+        <legend>{tr("Destination")}</legend>
+        {#if loadingRoots}<p role="status">{tr("Loading root folders…")}</p>
         {:else if rootError}<p role="alert">{rootError}</p>
         {:else if roots?.items.length}
-          <label>Destination root
+          <label>{tr("Destination root")}
             <select bind:value={root} onchange={reset}>
-              <option value={null}>Choose a folder</option>
+              <option value={null}>{tr("Choose a folder")}</option>
               {#each roots.items as folder (folder.id)}
                 <option value={folder.id} disabled={folder.media_type!==domain||folder.accessible===false||folder.writable===false}>{folder.path}</option>
               {/each}
             </select>
           </label>
           {#if roots.total>roots.limit}
-            <button disabled={!roots.offset} onclick={()=>loadRoots(Math.max(0,roots!.offset-roots!.limit))}>Previous roots</button>
-            <button disabled={roots.offset+roots.limit>=roots.total} onclick={()=>loadRoots(roots!.offset+roots!.limit)}>Next roots</button>
+            <button disabled={!roots.offset} onclick={()=>loadRoots(Math.max(0,roots!.offset-roots!.limit))}>{tr("Previous roots")}</button>
+            <button disabled={roots.offset+roots.limit>=roots.total} onclick={()=>loadRoots(roots!.offset+roots!.limit)}>{tr("Next roots")}</button>
           {/if}
-        {:else}<p>No destination roots. Add a writable root for {label} in Media Management.</p>{/if}
-        <button onclick={()=>loadRoots()}>Reload roots</button>
+        {:else}<p>{tr("No destination roots. Add a writable root for")} {label} {tr("in Media Management.")}</p>{/if}
+        <button onclick={()=>loadRoots()}>{tr("Reload roots")}</button>
         <label><input type="checkbox" checked={naming} onchange={event=>{
           naming=event.currentTarget.checked;
           folderName=naming?suggestion:owners[0].path.split('/').at(-1)??'';
           reset();
-        }} /> Use configured folder naming</label>
+        }} /> {tr("Use configured folder naming")}</label>
         {#if owners.length===1}
-          <label>Destination folder name
+          <label>{tr("Destination folder name")}
             <input bind:value={folderName} oninput={()=>{naming=false;reset();}} />
           </label>
         {/if}
-        <button disabled={root===null||(owners.length===1&&!folderName.trim())} onclick={plan}>Preview move</button>
+        <button disabled={root===null||(owners.length===1&&!folderName.trim())} onclick={plan}>{tr("Preview move")}</button>
       </fieldset>
-      {#if locked && !busy}<p>Finish pending edits before moving folders.</p>{/if}
+      {#if locked && !busy}<p>{tr("Finish pending edits before moving folders.")}</p>{/if}
     {/if}
-    {#if busy}<p role="status">Checking folder move…</p>{/if}
-    {#if error}<p role="alert">{error}</p>{/if}
+    {#if busy}<p role="status">{tr("Checking folder move…")}</p>{/if}
+    {#if error}<p role="alert">{tr(error)}</p>{/if}
     {#if receipt}
-      <p>Move receipt <code>{receipt}</code></p>
-      <button disabled={busy} onclick={()=>observe(receipt)}>Refresh receipt</button>
+      <p>{tr("Move receipt")} <code>{receipt}</code></p>
+      <button disabled={busy} onclick={()=>observe(receipt)}>{tr("Refresh receipt")}</button>
     {/if}
     {#if batch}
-      <h3>{preview?'Move preview':'Folder status'}</h3>
+      <h3>{preview?tr('Move preview'):tr('Folder status')}</h3>
       <ul aria-live="polite">
         {#each batch.items as item (item.owner_id)}
-          <li><strong>#{item.owner_id} · {item.phase}</strong> · {item.file_count} files · {formatBytes(item.bytes)}
-            <div>From <code>{item.source||'Unavailable'}</code></div>
+          <li><strong>#{item.owner_id} · {item.phase}</strong> · {item.file_count} {tr("files ·")} {formatBytes(item.bytes)}
+            <div>{tr("From")} <code>{item.source||'Unavailable'}</code></div>
             <div>To <code>{item.destination||'Unavailable'}</code></div>
-            {#if item.recovery}<p>Cross-device copy. The destination needs free space for the copy. After publication the original remains at <code>{item.recovery}</code>.</p>{/if}
+            {#if item.recovery}<p>{tr("Cross-device copy. The destination needs free space for the copy. After publication the original remains at")} <code>{item.recovery}</code>.</p>{/if}
             {#if item.error_code}<strong>{item.error_code==='already_in_folder'
-              ? (domain==='tv'?'The series is already in this folder.':'The movie is already in this folder.')
+              ? (domain==='tv'?tr('The series is already in this folder.'):tr('The movie is already in this folder.'))
               : item.error_code==='source_destination_or_activity_conflict'
-                ? 'Check both folder paths, existing files and active file operations.'
+                ? tr('Check both folder paths, existing files and active file operations.')
                 : item.error_code}</strong>{/if}
           </li>
         {/each}
       </ul>
       {#if preview}
         {#if ready}
-          <p>This preview expires in 15 minutes. Each folder moves independently once queued.</p>
-          <label><input type="checkbox" bind:checked={consent} disabled={busy||locked} /> I confirm all source and destination paths shown above.</label>
-          <button disabled={busy||locked||!consent} onclick={()=>observe(batch!.id,'submit')}>Confirm folder move</button>
-        {:else}<p role="alert">No folders queued. Resolve the blocked paths, collisions or active file operations, then preview again.</p>{/if}
+          <p>{tr("This preview expires in 15 minutes. Each folder moves independently once queued.")}</p>
+          <label><input type="checkbox" bind:checked={consent} disabled={busy||locked} /> {tr("I confirm all source and destination paths shown above.")}</label>
+          <button disabled={busy||locked||!consent} onclick={()=>observe(batch!.id,'submit')}>{tr("Confirm folder move")}</button>
+        {:else}<p role="alert">{tr("No folders queued. Resolve the blocked paths, collisions or active file operations, then preview again.")}</p>{/if}
       {:else}
-        {#if batch.items.some(i=>i.phase==='preview')}<p role="status">This preview has not been queued. Generate a new preview before confirming.</p>{/if}
-        {#if pending}<p role="status">Watching this receipt. Moving folders cannot be cancelled.</p>{/if}
-        {#if queued}<button disabled={busy||locked||!!error} onclick={()=>observe(receipt,'cancel')}>Cancel queued folders</button>{/if}
+        {#if batch.items.some(i=>i.phase==='preview')}<p role="status">{tr("This preview has not been queued. Generate a new preview before confirming.")}</p>{/if}
+        {#if pending}<p role="status">{tr("Watching this receipt. Moving folders cannot be cancelled.")}</p>{/if}
+        {#if queued}<button disabled={busy||locked||!!error} onclick={()=>observe(receipt,'cancel')}>{tr("Cancel queued folders")}</button>{/if}
         {#if attention}
-          <p role="alert">Check the source, destination and any recovery location. Preserve existing copies and resolve the conflict before retrying.</p>
-          <button disabled={busy||locked||!!error} onclick={()=>observe(receipt,'retry')}>Retry folders needing attention</button>
+          <p role="alert">{tr("Check the source, destination and any recovery location. Preserve existing copies and resolve the conflict before retrying.")}</p>
+          <button disabled={busy||locked||!!error} onclick={()=>observe(receipt,'retry')}>{tr("Retry folders needing attention")}</button>
         {/if}
       {/if}
     {/if}
-    <h3>Recent move receipts</h3>
+    <h3>{tr("Recent move receipts")}</h3>
     {#if historyError}<p role="alert">{historyError}</p>{/if}
     {#if history.length}
-      <label>Move batch
+      <label>{tr("Move batch")}
         <select bind:value={selectedReceipt} disabled={busy||loadingHistory}>
           {#each history as id (id)}<option value={id}>{id}</option>{/each}
         </select>
       </label>
-      <button disabled={busy||loadingHistory||!selectedReceipt} onclick={()=>observe(selectedReceipt)}>Open receipt</button>
-    {:else if !loadingHistory && !historyError}<p>No recorded moves for {label}.</p>{/if}
-    <button disabled={busy||loadingHistory} onclick={reloadHistory}>Reload move history</button>
+      <button disabled={busy||loadingHistory||!selectedReceipt} onclick={()=>observe(selectedReceipt)}>{tr("Open receipt")}</button>
+    {:else if !loadingHistory && !historyError}<p>{tr("No recorded moves for")} {label}.</p>{/if}
+    <button disabled={busy||loadingHistory} onclick={reloadHistory}>{tr("Reload move history")}</button>
   </section>
 </details>
 

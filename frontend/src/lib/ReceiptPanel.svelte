@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { useTranslation } from './i18n';
   import { getDownloadProcessing, getDownloadedScanCommand, getHistory, getRssCandidate, listDownloadedScanChildren, listDownloadedScanMembers, processDownloads, resolveUncertain } from './api';
   import type { Result } from './api';
   import type { ApiPage, DownloadedScanCommand, DownloadProcessing, NativeHistoryEvent, ReleaseTarget, RssCandidate, ScanChild, ScanChildMember, UncertainAction } from './api.generated';
@@ -13,6 +14,8 @@
   import { hashFor, libraryHash, receiptHash, scanHash } from './routes';
   import { providerLabel, targetLabel } from './target-label';
   import { episodeCode } from './wanted-view';
+
+  const tr = useTranslation();
 
   let { id }: { id: string } = $props();
   let receipt = $state<RssCandidate | null>(null), processing = $state<DownloadProcessing | null>(null);
@@ -151,67 +154,67 @@
   });
 </script>
 
-<section class="receipt" aria-label="Download receipt">
+<section class="receipt" aria-label={tr("Download receipt")}>
   <div class="actions">
-    <a href={hashFor('activity')}>Back to Queue</a>
-    <button type="button" disabled={loading} onclick={() => refresh++}>{error ? 'Retry reading receipt' : 'Refresh receipt'}</button>
+    <a href={hashFor('activity')}>{tr("Back to Queue")}</a>
+    <button type="button" disabled={loading} onclick={() => refresh++}>{error ? tr('Retry reading receipt') : tr('Refresh receipt')}</button>
   </div>
-  {#if loading && !receipt}<p role="status">Loading receipt…</p>{/if}
-  {#if error}<p role="alert" class="error">{error}{receipt ? ' Showing the last available details.' : ''}</p>{/if}
+  {#if loading && !receipt}<p role="status">{tr("Loading receipt…")}</p>{/if}
+  {#if error}<p role="alert" class="error">{tr(error)}{receipt ? ' Showing the last available details.' : ''}</p>{/if}
   {#if retryError}<p role="alert" class="error">{retryError}</p>{/if}
   {#if receipt}
     <h2>{receipt.title || 'Untitled release'}</h2>
     <div role="status">
       {#if processing}
-        {#if processing.imported_elsewhere}<strong>Imported.</strong> Its file reached the library through Manual import or a folder scan.
-        {:else if canResumeProcessing(processing)}<strong>{processing.error_code === 'import_failed' ? 'Import failed.' : 'Import needs attention.'}</strong> Review the existing operation in Queue before resuming it.
-        {:else if processing.status === 'blocked' && scan && scan.coverage.covered > 0 && scan.coverage.missing > 0}<strong>Partly imported.</strong> Some episodes are still missing. See the episodes below.
-        {:else if processing.status === 'blocked'}<strong>Import blocked.</strong> Correct the reason below, then retry the import.
-        {:else if processing.status === 'cancelled'}<strong>Import cancelled.</strong> This did not cancel the download.
-        {:else if processing.status === 'imported'}<strong>Imported.</strong> The import is recorded in the library.
-        {:else if processing.status === 'checking'}Checking the completed download for import.
+        {#if processing.imported_elsewhere}<strong>{tr("Imported.")}</strong> {tr("Its file reached the library through Manual import or a folder scan.")}
+        {:else if canResumeProcessing(processing)}<strong>{processing.error_code === 'import_failed' ? 'Import failed.' : tr('Import needs attention.')}</strong> {tr("Review the existing operation in Queue before resuming it.")}
+        {:else if processing.status === 'blocked' && scan && scan.coverage.covered > 0 && scan.coverage.missing > 0}<strong>{tr("Partly imported.")}</strong> {tr("Some episodes are still missing. See the episodes below.")}
+        {:else if processing.status === 'blocked'}<strong>{tr("Import blocked.")}</strong> {tr("Correct the reason below, then retry the import.")}
+        {:else if processing.status === 'cancelled'}<strong>{tr("Import cancelled.")}</strong> {tr("This did not cancel the download.")}
+        {:else if processing.status === 'imported'}<strong>{tr("Imported.")}</strong> {tr("The import is recorded in the library.")}
+        {:else if processing.status === 'checking'}{tr("Checking the completed download for import.")}
         {:else if processing.status === 'queued'}Import queued. Next check after {date(processing.next_attempt_at)}.
-        {:else if processing.resume_requested}Waiting to resume the recorded import.
-        {:else}Importing the completed download.{/if}
-      {:else if receipt.status === 'pending' && receipt.error_code === 'download_client_unavailable'}Pending. Waiting for an eligible download client.
+        {:else if processing.resume_requested}{tr("Waiting to resume the recorded import.")}
+        {:else}{tr("Importing the completed download.")}{/if}
+      {:else if receipt.status === 'pending' && receipt.error_code === 'download_client_unavailable'}{tr("Pending. Waiting for an eligible download client.")}
       {:else if receipt.status === 'pending'}Pending selection checks. No submission confirmed.
-      {:else if receipt.status === 'prepared'}Ready to submit to the download client.
-      {:else if receipt.status === 'submitting'}Submitting to the download client. The result is not confirmed.
-      {:else if receipt.status === 'reconciling'}Submission uncertain. Checking the client before any further action.
+      {:else if receipt.status === 'prepared'}{tr("Ready to submit to the download client.")}
+      {:else if receipt.status === 'submitting'}{tr("Submitting to the download client. The result is not confirmed.")}
+      {:else if receipt.status === 'reconciling'}{tr("Submission uncertain. Checking the client before any further action.")}
       {:else if receipt.status === 'needs_attention'}hrrdarr does not know whether the client accepted this download.
-      {:else if receipt.status === 'observed'}Observed in the download client. No import confirmed.
-      {:else if receipt.status === 'rejected'}Release rejected. No download confirmed.
-      {:else if receipt.status === 'cancelled'}Selection cancelled.
-      {:else}Receipt status: {receipt.status}.{/if}
+      {:else if receipt.status === 'observed'}{tr("Observed in the download client. No import confirmed.")}
+      {:else if receipt.status === 'rejected'}{tr("Release rejected. No download confirmed.")}
+      {:else if receipt.status === 'cancelled'}{tr("Selection cancelled.")}
+      {:else}{tr("Receipt status:")} {receipt.status}.{/if}
     </div>
     {#if diagnostic}<p role="alert">{diagnostic}</p>{/if}
-    {#if processing?.scan_reserved}<p>A downloaded-folder scan owns this receipt. Continue through the scan, not a new download.</p>{/if}
+    {#if processing?.scan_reserved}<p>{tr("A downloaded-folder scan owns this receipt. Continue through the scan, not a new download.")}</p>{/if}
     {#if reasons.length}
-      <p>Reason: {importReasons(reasons).join('. ')}.</p>
-      <details><summary>Diagnostic codes</summary><code>{reasons.join(', ')}</code></details>
+      <p>{tr("Reason:")} {importReasons(reasons).join('. ')}.</p>
+      <details><summary>{tr("Diagnostic codes")}</summary><code>{reasons.join(', ')}</code></details>
     {/if}
-    {#if processing?.reasons.includes('original_name_kept_no_format')}<p>Renaming is on, but no format is set, so the file kept its original name. Set one in <a href={hashFor('naming')}>Naming settings</a>, then rename the title’s files.</p>{/if}
+    {#if processing?.reasons.includes('original_name_kept_no_format')}<p>{tr("Renaming is on, but no format is set, so the file kept its original name. Set one in")} <a href={hashFor('naming')}>{tr("Naming settings")}</a>{tr(", then rename the title’s files.")}</p>{/if}
     {#each (processing?.reasons ?? []).filter(reason => reason === 'download_without_folder' || reason === 'download_partly_selected') as reason}<p>{scanReasonText(reason)}.</p>{/each}
-    {#if receipt.held_by}<p>Another download already covers this target: <a href={receiptHash(receipt.held_by.receipt_id)}>{receipt.held_by.title}</a>. It is released when that download is imported or fails.</p>{/if}
+    {#if receipt.held_by}<p>{tr("Another download already covers this target:")} <a href={receiptHash(receipt.held_by.receipt_id)}>{receipt.held_by.title}</a>{tr(". It is released when that download is imported or fails.")}</p>{/if}
     {#if receipt.status === 'needs_attention'}
       {#if receipt.listed}{@const { download, observed_at } = receipt.listed}
-        <p>{providerLabel(receipt.client_name, 'client')} listed this download at {date(observed_at)} as <strong>{download.name}</strong>{download.category ? ` in ${download.category}` : ''}: {statusLabel(download)}.{#if jobReason(download)} {jobReason(download)}.{/if}</p>
+        <p>{providerLabel(receipt.client_name, 'client')} {tr("listed this download at")} {date(observed_at)} as <strong>{download.name}</strong>{download.category ? ` in ${download.category}` : ''}: {statusLabel(download)}.{#if jobReason(download)} {jobReason(download)}.{/if}</p>
       {/if}
-      <p>If the client lists it, choose <strong>It is in the client</strong> and it is imported when it is done. Otherwise release the title, so that it can be downloaded again. Releasing does not change anything in the client.</p>
+      <p>{tr("If the client lists it, choose")} <strong>{tr("It is in the client")}</strong> {tr("and it is imported when it is done. Otherwise release the title, so that it can be downloaded again. Releasing does not change anything in the client.")}</p>
       <div class="actions">
-        <button type="button" disabled={retrying || loading} onclick={() => settle('adopt')}>It is in the client</button>
-        <button type="button" disabled={retrying || loading} onclick={() => settle('release')}>Release the title</button>
+        <button type="button" disabled={retrying || loading} onclick={() => settle('adopt')}>{tr("It is in the client")}</button>
+        <button type="button" disabled={retrying || loading} onclick={() => settle('release')}>{tr("Release the title")}</button>
       </div>
     {/if}
-    {#if processing?.error_code === 'path_mapping_missing'}<p>The client path needs a mapping. Open <a href={hashFor('providers')}>Remote path mappings in Providers</a>. Saving the mapping retries this import.</p>{/if}
-    {#each (processing?.reasons ?? []).filter(reason => reason === 'minimum_free_space' || reason === 'working_folder') as reason}<p>{scanReasonText(reason)}. See Import policy in <a href={hashFor('media-management')}>Media management</a>.</p>{/each}
-    {#if retryable}{@const row = retryable}<button type="button" disabled={retrying || loading} onclick={() => retry(row)}>Retry import</button>
-      {#if refusedByProfile(row.reasons.concat(row.error_code ?? []))}<button type="button" disabled={retrying || loading} onclick={() => retry(row, true)}>Import anyway</button>{/if}
-      <p>To remove or block this download instead, use its row in <a href={hashFor('activity')}>Queue</a>.</p>{/if}
-    {#if processing?.import_anyway}<p>You chose to import this file although the profile refused it.</p>{/if}
+    {#if processing?.error_code === 'path_mapping_missing'}<p>The client path needs a mapping. Open <a href={hashFor('providers')}>{tr("Remote path mappings in Providers")}</a>{tr(". Saving the mapping retries this import.")}</p>{/if}
+    {#each (processing?.reasons ?? []).filter(reason => reason === 'minimum_free_space' || reason === 'working_folder') as reason}<p>{scanReasonText(reason)}{tr(". See Import policy in")} <a href={hashFor('media-management')}>{tr("Media management")}</a>.</p>{/each}
+    {#if retryable}{@const row = retryable}<button type="button" disabled={retrying || loading} onclick={() => retry(row)}>{tr("Retry import")}</button>
+      {#if refusedByProfile(row.reasons.concat(row.error_code ?? []))}<button type="button" disabled={retrying || loading} onclick={() => retry(row, true)}>{tr("Import anyway")}</button>{/if}
+      <p>{tr("To remove or block this download instead, use its row in")} <a href={hashFor('activity')}>{tr("Queue")}</a>.</p>{/if}
+    {#if processing?.import_anyway}<p>{tr("You chose to import this file although the profile refused it.")}</p>{/if}
     {#if episodes.length}
-      <section aria-label="Episodes in this download">
-        <h3>Episodes in this download</h3>
+      <section aria-label={tr("Episodes in this download")}>
+        <h3>{tr("Episodes in this download")}</h3>
         <ul>
           {#each episodes as { episode, state, reason } (`${episode.season}/${episode.number}`)}
             <li><strong>{state}</strong> · {episodeCode(episode.season, episode.number)}{episode.title ? ` “${episode.title}”` : ''}{#if reason}<small>{reason}</small>{/if}</li>
@@ -221,8 +224,8 @@
     {/if}
     {#if scan}
       {@const coverage = describeCoverage(scan.coverage)}
-      <section aria-label="Files in this download">
-        <h3>Files in this download</h3>
+      <section aria-label={tr("Files in this download")}>
+        <h3>{tr("Files in this download")}</h3>
         {#if coverage}<p>{coverage}</p>{/if}
         <ul>
           {#each scanFiles.slice(0, SCAN_FILES) as file (file.id)}
@@ -230,39 +233,39 @@
             <li><strong>{scanFileState(file)}</strong> · {file.relative_path || file.source_path.split('/').pop()}{#if reason}<small>{reason}</small>{/if}</li>
           {/each}
         </ul>
-        {#if scanFiles.length > SCAN_FILES || !allFiles}<p>Only the first {Math.min(SCAN_FILES, scanFiles.length)} files are listed here.</p>{/if}
-        <p><a href={scanHash(scan.media_type, scan.id)}>Open the scan</a>{#if scan.completed_at !== null && scan.coverage.missing > 0} to import what is missing once its files are in place{/if}.</p>
+        {#if scanFiles.length > SCAN_FILES || !allFiles}<p>{tr("Only the first")} {Math.min(SCAN_FILES, scanFiles.length)} {tr("files are listed here.")}</p>{/if}
+        <p><a href={scanHash(scan.media_type, scan.id)}>Open the scan</a>{#if scan.completed_at !== null && scan.coverage.missing > 0} {tr("to import what is missing once its files are in place")}{/if}.</p>
       </section>
     {/if}
-    {#if receipt.not_before}<p>Next decision after {date(receipt.not_before)}.</p>{/if}
+    {#if receipt.not_before}<p>{tr("Next decision after")} {date(receipt.not_before)}.</p>{/if}
     {#if target}
       <p>{targetLabel(target, receipt.target_name)}</p>
       {#if imported}
-        <p>Import history: {imported.file.media_type === 'tv' ? 'Episode' : 'Movie'} file {imported.file.id} · {imported.destination.split('/').pop()} · {formatBytes(imported.size_bytes)} · {formatInstant(imported.imported_at)}</p>
+        <p>{tr("Import history:")} {imported.file.media_type === 'tv' ? tr('Episode') : tr('Movie')} {tr("file")} {imported.file.id} · {imported.destination.split('/').pop()} · {formatBytes(imported.size_bytes)} · {formatInstant(imported.imported_at)}</p>
       {:else if processing?.status === 'imported' && processing.operation_id && !loading && !error}
-        <p>No matching event in the latest {HISTORY_DEFAULT_LIMIT} entries for this target. Check History for the operation below.</p>
+        <p>{tr("No matching event in the latest")} {HISTORY_DEFAULT_LIMIT} {tr("entries for this target. Check History for the operation below.")}</p>
       {/if}
       <div class="actions">
-        <a href={libraryHash(target.media_type, target.media_type === 'tv' ? target.series_id : target.movie_id)}>{target.media_type === 'tv' ? 'View series files' : 'View movie files'}</a>
-        <a href={hashFor('history')}>View History</a>
+        <a href={libraryHash(target.media_type, target.media_type === 'tv' ? target.series_id : target.movie_id)}>{target.media_type === 'tv' ? tr('View series files') : tr('View movie files')}</a>
+        <a href={hashFor('history')}>{tr("View History")}</a>
       </div>
     {/if}
     <dl>
       <dt>Submission</dt><dd>{receipt.status}</dd>
       {#if processing}
-        <dt>Processing</dt><dd>{processing.status}</dd>
-        {#if processing.operation_id}<dt>Import</dt><dd>{processing.operation_id}: {processing.import_phase ?? 'Awaiting status'}</dd>{/if}
-        {#if processing.scan_command_id}<dt>Scan</dt><dd>{processing.scan_command_id}</dd>{/if}
+        <dt>{tr("Processing")}</dt><dd>{processing.status}</dd>
+        {#if processing.operation_id}<dt>{tr("Import")}</dt><dd>{processing.operation_id}: {processing.import_phase ?? tr('Awaiting status')}</dd>{/if}
+        {#if processing.scan_command_id}<dt>{tr("Scan")}</dt><dd>{processing.scan_command_id}</dd>{/if}
       {/if}
-      <dt>Updated</dt><dd>{date(processing?.updated_at ?? receipt.updated_at)}</dd>
-      <dt>Receipt</dt><dd>{receipt.id}</dd>
-      {#if receipt.origin.kind === 'search'}<dt>Search</dt><dd>{receipt.origin.mode} · {receipt.origin.command_id}</dd>{:else}<dt>Source</dt><dd>RSS</dd>{/if}
-      <dt>Indexer</dt><dd>{providerLabel(receipt.indexer_name, 'indexer')}<small>{receipt.source.indexer_id} · revision {receipt.source.indexer_revision}</small></dd>
-      {#if receipt.source.client_id}<dt>Client</dt><dd>{providerLabel(receipt.client_name, 'client')}<small>{receipt.source.client_id} · revision {receipt.source.client_revision}</small></dd>{/if}
+      <dt>{tr("Updated")}</dt><dd>{date(processing?.updated_at ?? receipt.updated_at)}</dd>
+      <dt>{tr("Receipt")}</dt><dd>{receipt.id}</dd>
+      {#if receipt.origin.kind === 'search'}<dt>{tr("Search")}</dt><dd>{receipt.origin.mode} · {receipt.origin.command_id}</dd>{:else}<dt>{tr("Source")}</dt><dd>{tr("RSS")}</dd>{/if}
+      <dt>{tr("Indexer")}</dt><dd>{providerLabel(receipt.indexer_name, 'indexer')}<small>{receipt.source.indexer_id} {tr("· revision")} {receipt.source.indexer_revision}</small></dd>
+      {#if receipt.source.client_id}<dt>{tr("Client")}</dt><dd>{providerLabel(receipt.client_name, 'client')}<small>{receipt.source.client_id} {tr("· revision")} {receipt.source.client_revision}</small></dd>{/if}
     </dl>
     {#if receipt.client_attempts.length}
-      <details><summary>Download client attempts</summary>
-        <ol>{#each receipt.client_attempts as attempt (attempt.ordinal)}<li>{clientAttemptLabel(attempt.state)} · {providerLabel(attempt.client_name, 'client')}{attempt.error_code ? ` · ${attempt.error_code}` : ''}<small>{attempt.client_id} · revision {attempt.client_revision}</small></li>{/each}</ol>
+      <details><summary>{tr("Download client attempts")}</summary>
+        <ol>{#each receipt.client_attempts as attempt (attempt.ordinal)}<li>{clientAttemptLabel(attempt.state)} · {providerLabel(attempt.client_name, 'client')}{attempt.error_code ? ` · ${attempt.error_code}` : ''}<small>{attempt.client_id} {tr("· revision")} {attempt.client_revision}</small></li>{/each}</ol>
       </details>
     {/if}
   {/if}

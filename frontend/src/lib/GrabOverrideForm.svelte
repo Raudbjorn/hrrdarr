@@ -1,7 +1,10 @@
 <script lang="ts">
+  import { useTranslation } from './i18n';
   import { onMount, untrack } from 'svelte';
   import type { CustomFormatChoice, MediaDomain, MediaTarget, QualityDefinition, ReleaseTarget } from './api.generated';
   import { listLanguages, listQualityDefinitions, type SearchGrabInput } from './api';
+
+  const tr = useTranslation();
 
   let {
     domain,
@@ -106,31 +109,31 @@
   });
 </script>
 
-<form class="override-form" aria-label="Override match and grab" onsubmit={submit}>
-  <h4>Override match</h4>
-  <p>Override the matched target, quality or languages before sending this release to the download client. Leave a field unset to keep the parsed match.</p>
-  {#if loading}<p role="status">Loading quality and language choices…</p>{/if}
-  {#if loadError}<p role="alert">Some override choices could not be loaded: {loadError}</p>{/if}
+<form class="override-form" aria-label={tr("Override match and grab")} onsubmit={submit}>
+  <h4>{tr("Override match")}</h4>
+  <p>{tr("Override the matched target, quality or languages before sending this release to the download client. Leave a field unset to keep the parsed match.")}</p>
+  {#if loading}<p role="status">{tr("Loading quality and language choices…")}</p>{/if}
+  {#if loadError}<p role="alert">{tr("Some override choices could not be loaded:")} {tr(loadError)}</p>{/if}
   {#if formError}<p role="alert">{formError}</p>{/if}
 
   <fieldset {disabled}>
-    <legend>Match override options</legend>
+    <legend>{tr("Match override options")}</legend>
     <label class="check">
       <input type="checkbox" bind:checked={overrideTarget} />
-      Override target ({domain === 'tv' ? 'series and episodes' : 'movie'})
+      {tr("Override target (")}{domain === 'tv' ? 'series and episodes' : 'movie'})
     </label>
     {#if overrideTarget}
       {#if domain === 'movies'}
-        <label>Override movie ID <input inputmode="numeric" bind:value={movieId} required /></label>
+        <label>{tr("Override movie ID")} <input inputmode="numeric" bind:value={movieId} required /></label>
       {:else}
-        <label>Override series ID <input inputmode="numeric" bind:value={seriesId} required /></label>
-        <label>Override episode IDs <input bind:value={episodeIds} placeholder="e.g. 12 or 12, 13" required /></label>
+        <label>{tr("Override series ID")} <input inputmode="numeric" bind:value={seriesId} required /></label>
+        <label>{tr("Override episode IDs")} <input bind:value={episodeIds} placeholder={tr("e.g. 12 or 12, 13")} required /></label>
       {/if}
     {/if}
 
-    <label>Override quality
+    <label>{tr("Override quality")}
       <select bind:value={qualityId}>
-        <option value="">Keep parsed quality</option>
+        <option value="">{tr("Keep parsed quality")}</option>
         {#each qualities as def (def.quality.id)}
           <option value={String(def.quality.id)}>{def.title}</option>
         {/each}
@@ -139,7 +142,7 @@
 
     {#if languages.length}
       <fieldset class="lang-choices">
-        <legend>Override languages (leave unchecked to keep parsed)</legend>
+        <legend>{tr("Override languages (leave unchecked to keep parsed)")}</legend>
         {#each languages as lang (lang.value)}
           <label class="check">
             <input type="checkbox" value={lang.value} bind:group={selectedLanguages} />
@@ -150,8 +153,8 @@
     {/if}
 
     <div class="actions">
-      <button type="submit" class="primary">Download with overrides</button>
-      <button type="button" onclick={oncancel}>Cancel override</button>
+      <button type="submit" class="primary">{tr("Download with overrides")}</button>
+      <button type="button" onclick={oncancel}>{tr("Cancel override")}</button>
     </div>
   </fieldset>
 </form>

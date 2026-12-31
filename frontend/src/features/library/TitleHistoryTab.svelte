@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { useTranslation } from '../../lib/i18n';
   import { onMount } from 'svelte';
   import { confirmation } from '../../lib/confirmation';
   import { formatInstant } from '../../lib/instant';
@@ -13,6 +14,8 @@
     type HistoryMarkFailed,
     type HistoryPageView,
   } from '../../lib/history-view';
+
+  const tr = useTranslation();
 
   let { domain, id, title }: { domain: MediaDomain; id: number; title: string } = $props();
   const LIMIT = 25;
@@ -110,28 +113,28 @@
   });
 </script>
 
-<section class="title-history" aria-label={`History for ${title}`} aria-busy={loading}>
+<section class="title-history" aria-label={tr('History for {0}', { 0: title })} aria-busy={loading}>
   <div class="bar">
     <h2>History for {title}</h2>
-    <button type="button" disabled={loading || marking} onclick={() => load(offset)}>Reload title history</button>
+    <button type="button" disabled={loading || marking} onclick={() => load(offset)}>{tr("Reload title history")}</button>
   </div>
-  {#if loading}<p role="status">Loading title history…</p>{/if}
+  {#if loading}<p role="status">{tr("Loading title history…")}</p>{/if}
   {#if markNotice}<p role="status">{markNotice}</p>{/if}
   {#if markError}<p role="alert" class="error">{markError}</p>{/if}
   {#if failure}
     <div role="alert" class="error">
       <p>{failure.title}: {failure.message}</p>
-      <button type="button" disabled={loading} onclick={() => load(offset)}>Retry</button>
+      <button type="button" disabled={loading} onclick={() => load(offset)}>{tr("Retry")}</button>
     </div>
   {/if}
   {#if pendingFail}
     <div class="confirm" role="alertdialog" aria-labelledby="title-mark-failed-heading" tabindex="-1"
       {@attach confirmation(() => { if (!marking) pendingFail = null; }, pendingFail.opener)}>
-      <h3 id="title-mark-failed-heading">Mark {pendingFail.ctx.title} as failed?</h3>
-      <p>This prevents import from this receipt and cannot be undone. {pendingFail.summary}</p>
+      <h3 id="title-mark-failed-heading">{tr("Mark")} {pendingFail.ctx.title} {tr("as failed?")}</h3>
+      <p>{tr("This prevents import from this receipt and cannot be undone.")} {pendingFail.summary}</p>
       <div class="actions">
-        <button type="button" class="danger" disabled={marking} onclick={confirmMarkFailed}>Confirm mark as failed</button>
-        <button type="button" disabled={marking} onclick={() => { pendingFail = null; }}>Cancel</button>
+        <button type="button" class="danger" disabled={marking} onclick={confirmMarkFailed}>{tr("Confirm mark as failed")}</button>
+        <button type="button" disabled={marking} onclick={() => { pendingFail = null; }}>{tr("Cancel")}</button>
       </div>
     </div>
   {/if}
@@ -142,11 +145,11 @@
         <table>
           <thead>
             <tr>
-              <th scope="col">Event</th>
-              <th scope="col">Target</th>
-              <th scope="col">Custom format score</th>
+              <th scope="col">{tr("Event")}</th>
+              <th scope="col">{tr("Target")}</th>
+              <th scope="col">{tr("Custom format score")}</th>
               <th scope="col">Date</th>
-              <th scope="col">Actions</th>
+              <th scope="col">{tr("Actions")}</th>
             </tr>
           </thead>
           <tbody>
@@ -165,7 +168,7 @@
                 <td><time datetime={event.time}>{formatInstant(event.time)}</time></td>
                 <td>
                   {#if event.markFailed && event.markFailed.command_id}
-                    <button type="button" class="danger" disabled={loading || marking || !!pendingFail} onclick={e => requestMarkFailed(event, e.currentTarget)}>Mark as failed</button>
+                    <button type="button" class="danger" disabled={loading || marking || !!pendingFail} onclick={e => requestMarkFailed(event, e.currentTarget)}>{tr("Mark as failed")}</button>
                   {:else}
                     —
                   {/if}
@@ -176,13 +179,13 @@
         </table>
       </div>
       {#if page.prevOffset !== null || page.nextOffset !== null}
-        <nav class="actions" aria-label="Title history pages">
+        <nav class="actions" aria-label={tr("Title history pages")}>
           <button type="button" disabled={loading || page.prevOffset === null} onclick={() => { if (page?.prevOffset != null) void load(page.prevOffset); }}>Previous history page</button>
-          <button type="button" disabled={loading || page.nextOffset === null} onclick={() => { if (page?.nextOffset != null) void load(page.nextOffset); }}>Next history page</button>
+          <button type="button" disabled={loading || page.nextOffset === null} onclick={() => { if (page?.nextOffset != null) void load(page.nextOffset); }}>{tr("Next history page")}</button>
         </nav>
       {/if}
     {:else}
-      <p>No history events recorded for {title}.</p>
+      <p>{tr("No history events recorded for")} {title}.</p>
     {/if}
   {/if}
 </section>

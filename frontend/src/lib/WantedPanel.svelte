@@ -1,5 +1,8 @@
 <script lang="ts">
+  import { useTranslation } from './i18n';
   import { confirmation } from './confirmation';
+
+  const tr = useTranslation();
   // Wanted lists: read-only pages from the native Wanted API plus explicit search admission.
   // Nothing here retries a write automatically; an uncertain search is resent only as the SAME
   // request after the user asks, which the server reads back instead of admitting twice.
@@ -234,146 +237,146 @@
   onMount(() => { alive = true; void loadProviders(); return () => { alive = false; ++readVersion; }; });
 </script>
 
-{#snippet heldBy(item: Item)}{#if item.held_by}<small class="held">Held by <a href={receiptHash(item.held_by.receipt_id)}>{item.held_by.title}</a></small>{/if}{/snippet}
+{#snippet heldBy(item: Item)}{#if item.held_by}<small class="held">{tr("Held by")} <a href={receiptHash(item.held_by.receipt_id)}>{item.held_by.title}</a></small>{/if}{/snippet}
 
 <section class="wanted" aria-labelledby="wanted-heading">
-  <h1 id="wanted-heading">Wanted</h1>
+  <h1 id="wanted-heading">{tr("Wanted")}</h1>
   <div class="bar">
-    <nav aria-label="Wanted lists"><button aria-pressed={kind === 'missing'} disabled={busy} onclick={() => onkind('missing')}>Missing</button><button aria-pressed={kind === 'cutoff'} disabled={busy} onclick={() => onkind('cutoff')}>Cutoff unmet</button></nav>
-    <nav aria-label="Wanted media type"><button aria-pressed={domain === 'tv'} disabled={busy || uncertain || pending !== null} onclick={() => changeDomain('tv')}>TV</button><button aria-pressed={domain === 'movies'} disabled={busy || uncertain || pending !== null} onclick={() => changeDomain('movies')}>Movies</button></nav>
+    <nav aria-label={tr("Wanted lists")}><button aria-pressed={kind === 'missing'} disabled={busy} onclick={() => onkind('missing')}>{tr("Missing")}</button><button aria-pressed={kind === 'cutoff'} disabled={busy} onclick={() => onkind('cutoff')}>Cutoff unmet</button></nav>
+    <nav aria-label={tr("Wanted media type")}><button aria-pressed={domain === 'tv'} disabled={busy || uncertain || pending !== null} onclick={() => changeDomain('tv')}>{tr("TV")}</button><button aria-pressed={domain === 'movies'} disabled={busy || uncertain || pending !== null} onclick={() => changeDomain('movies')}>{tr("Movies")}</button></nav>
   </div>
   <p class="muted">{kind === 'missing'
-    ? domain === 'tv' ? 'Episodes without an associated file whose air time plus series runtime has passed. Specials are included.' : 'Library movies with a known year and no associated file, including movies not yet available.'
+    ? domain === 'tv' ? 'Episodes without an associated file whose air time plus series runtime has passed. Specials are included.' : tr('Library movies with a known year and no associated file, including movies not yet available.')
     : `${domain === 'tv' ? 'Episodes (excluding specials)' : 'Movies'} whose current file quality is below the profile cutoff. Custom format scores do not affect this list.`}</p>
 
-  <form class="filters" aria-label="Wanted filters" onsubmit={(event) => event.preventDefault()}>
-    <label>Monitoring<select aria-label="Monitoring filter" value={options.monitored} disabled={busy} onchange={(e) => update({ monitored: e.currentTarget.value as WantedOptions['monitored'] })}><option value="monitored">Monitored</option><option value="unmonitored">Unmonitored</option><option value="all">All</option></select></label>
-    <label>Sort by<select aria-label="Sort by" value={options.sort} disabled={busy} onchange={(e) => update({ sort: e.currentTarget.value as WantedOptions['sort'] })}>{#each sortChoices(domain, kind) as choice (choice.value)}<option value={choice.value}>{choice.label}</option>{/each}</select></label>
-    <label>Direction<select aria-label="Sort direction" value={options.direction} disabled={busy} onchange={(e) => update({ direction: e.currentTarget.value as WantedOptions['direction'] })}><option value="asc">Ascending</option><option value="desc">Descending</option></select></label>
-    {#if domain === 'movies' && kind === 'missing'}<label>Availability<select aria-label="Availability filter" value={options.availability} disabled={busy} onchange={(e) => update({ availability: e.currentTarget.value as WantedOptions['availability'] })}><option value="all">All</option><option value="available">Available</option><option value="unavailable">Not yet available</option></select></label>{/if}
-    <label>Page size<select aria-label="Page size" value={String(options.limit)} disabled={busy} onchange={(e) => update({ limit: Number(e.currentTarget.value) })}>{#each WANTED_PAGE_SIZES as size (size)}<option value={String(size)}>{size}</option>{/each}</select></label>
-    <button type="button" disabled={busy} onclick={() => load()}>Reload list</button>
+  <form class="filters" aria-label={tr("Wanted filters")} onsubmit={(event) => event.preventDefault()}>
+    <label>{tr("Monitoring")}<select aria-label={tr("Monitoring filter")} value={options.monitored} disabled={busy} onchange={(e) => update({ monitored: e.currentTarget.value as WantedOptions['monitored'] })}><option value="monitored">{tr("Monitored")}</option><option value="unmonitored">{tr("Unmonitored")}</option><option value="all">{tr("All")}</option></select></label>
+    <label>{tr("Sort by")}<select aria-label={tr("Sort by")} value={options.sort} disabled={busy} onchange={(e) => update({ sort: e.currentTarget.value as WantedOptions['sort'] })}>{#each sortChoices(domain, kind) as choice (choice.value)}<option value={choice.value}>{choice.label}</option>{/each}</select></label>
+    <label>Direction<select aria-label={tr("Sort direction")} value={options.direction} disabled={busy} onchange={(e) => update({ direction: e.currentTarget.value as WantedOptions['direction'] })}><option value="asc">{tr("Ascending")}</option><option value="desc">{tr("Descending")}</option></select></label>
+    {#if domain === 'movies' && kind === 'missing'}<label>{tr("Availability")}<select aria-label={tr("Availability filter")} value={options.availability} disabled={busy} onchange={(e) => update({ availability: e.currentTarget.value as WantedOptions['availability'] })}><option value="all">{tr("All")}</option><option value="available">{tr("Available")}</option><option value="unavailable">{tr("Not yet available")}</option></select></label>{/if}
+    <label>{tr("Page size")}<select aria-label={tr("Page size")} value={String(options.limit)} disabled={busy} onchange={(e) => update({ limit: Number(e.currentTarget.value) })}>{#each WANTED_PAGE_SIZES as size (size)}<option value={String(size)}>{size}</option>{/each}</select></label>
+    <button type="button" disabled={busy} onclick={() => load()}>{tr("Reload list")}</button>
   </form>
 
   <SavedViews label="Wanted" scope={`wanted.${domain}.${kind}`} legacyKey={`hrrdarr.wanted.v1.${domain}.${kind}`}
     disabled={busy || uncertain || !!pending} current={()=>options}
     decode={value=>savedWantedOptions(JSON.stringify(value)??'',domain,kind)}
     apply={saved=>update(saved)} reset={()=>update(defaultOptions(domain))}/>
-  {#if loading}<p role="status">Loading {listName.toLowerCase()}…</p>{/if}
-  {#if loadError}<p role="alert" class="error">{loadError}</p><button disabled={busy} onclick={() => load()}>Retry loading list</button>{/if}
-  {#if diagnostics.length}<p role="note">Not listed because a required fact is unknown: {diagnostics.map(([count, label]) => `${count} with ${label}`).join('; ')}.</p>{/if}
+  {#if loading}<p role="status">{tr("Loading")} {listName.toLowerCase()}…</p>{/if}
+  {#if loadError}<p role="alert" class="error">{tr(loadError)}</p><button disabled={busy} onclick={() => load()}>{tr("Retry loading list")}</button>{/if}
+  {#if diagnostics.length}<p role="note">{tr("Not listed because a required fact is unknown:")} {diagnostics.map(([count, label]) => `${count} with ${label}`).join('; ')}.</p>{/if}
 
   {#if page}
     <p class="muted" aria-live="polite">{page.total === 0 ? `No ${listName.toLowerCase()} for this filter.` : `Showing ${page.offset + 1}–${Math.min(page.offset + page.items.length, page.total)} of ${page.total} ${listName.toLowerCase()}.`} {selection.size} selected {captured ? 'across all pages' : 'on this page'}.</p>
     <!-- svelte-ignore a11y_no_noninteractive_tabindex (Keyboard users must be able to scroll across columns.) -->
-    <div class="table-scroll" role="region" aria-label={`${listName} results`} tabindex="0"><table aria-label={listName} aria-busy={loading}>
+    <div class="table-scroll" role="region" aria-label={tr('{0} results', { 0: listName })} tabindex="0"><table aria-label={listName} aria-busy={loading}>
       <thead><tr>
-        <th scope="col"><label><input type="checkbox" aria-label="Select all on this page" checked={allVisibleSelected} indeterminate={visibleIds.some(id=>selection.has(id)) && !allVisibleSelected} disabled={busy || !currentResults || !visibleIds.length} onchange={toggleAll} /><span class="narrow">Select all on this page</span></label></th>
-        {#if domain === 'tv'}<th scope="col">Series</th><th scope="col">Episode</th><th scope="col">Title</th><th scope="col">Air date</th>
-        {:else}<th scope="col">Title</th><th scope="col">Year</th><th scope="col">Releases</th>{#if kind === 'missing'}<th scope="col">Availability</th>{/if}{/if}
-        <th scope="col">Last searched</th><th scope="col">Monitoring</th>{#if kind === 'cutoff'}<th scope="col">Current quality</th>{/if}<th scope="col">Interactive search</th>
+        <th scope="col"><label><input type="checkbox" aria-label={tr("Select all on this page")} checked={allVisibleSelected} indeterminate={visibleIds.some(id=>selection.has(id)) && !allVisibleSelected} disabled={busy || !currentResults || !visibleIds.length} onchange={toggleAll} /><span class="narrow">{tr("Select all on this page")}</span></label></th>
+        {#if domain === 'tv'}<th scope="col">{tr("Series")}</th><th scope="col">{tr("Episode")}</th><th scope="col">{tr("Title")}</th><th scope="col">{tr("Air date")}</th>
+        {:else}<th scope="col">{tr("Title")}</th><th scope="col">{tr("Year")}</th><th scope="col">{tr("Releases")}</th>{#if kind === 'missing'}<th scope="col">{tr("Availability")}</th>{/if}{/if}
+        <th scope="col">{tr("Last searched")}</th><th scope="col">{tr("Monitoring")}</th>{#if kind === 'cutoff'}<th scope="col">{tr("Current quality")}</th>{/if}<th scope="col">{tr("Interactive search")}</th>
       </tr></thead>
       <tbody>
         {#each page.items as item (`${item.target.media_type}:${item.target.id}`)}
           <tr>
-            <td><label><input type="checkbox" aria-label={`Select ${rowName(item)}`} checked={selection.has(item.target.id)} disabled={busy||!currentResults} onchange={() => toggle(item.target.id)} /><span class="narrow">Select</span></label></td>
+            <td><label><input type="checkbox" aria-label={tr('Select {0}', { 0: rowName(item) })} checked={selection.has(item.target.id)} disabled={busy||!currentResults} onchange={() => toggle(item.target.id)} /><span class="narrow">{tr("Select")}</span></label></td>
             {#if tv(item)}
               <td data-label="Series">{item.series_title}</td><td data-label="Episode">{episodeLabel(item)}</td><td data-label="Title">{item.title}{@render heldBy(item)}</td><td data-label="Air date">{formatDate(item.air_date_utc)}</td>
             {:else if movie(item)}
-              <td data-label="Title">{item.title}{@render heldBy(item)}</td><td data-label="Year">{item.year ?? 'Unknown'}</td><td data-label="Releases"><small>Cinemas {formatDate(item.in_cinemas)} · Digital {formatDate(item.digital_release)} · Physical {formatDate(item.physical_release)}</small></td>{#if kind === 'missing'}<td data-label="Availability">{availabilityLabel(item)}</td>{/if}
+              <td data-label="Title">{item.title}{@render heldBy(item)}</td><td data-label="Year">{item.year ?? tr('Unknown')}</td><td data-label="Releases"><small>Cinemas {formatDate(item.in_cinemas)} {tr("· Digital")} {formatDate(item.digital_release)} {tr("· Physical")} {formatDate(item.physical_release)}</small></td>{#if kind === 'missing'}<td data-label="Availability">{availabilityLabel(item)}</td>{/if}
             {/if}
             <td data-label="Last searched">{#if item.last_search_time}<time datetime={item.last_search_time}>{lastSearchLabel(item)}</time>{:else}{lastSearchLabel(item)}{/if}</td>
-            <td data-label="Monitoring">{monitoredLabel(item)}</td>{#if kind === 'cutoff'}<td data-label="Current quality">{cutoffLabel(item)}{#if item.file}<small class="path">File {item.file.id}</small>{/if}</td>{/if}
-            <td data-label="Interactive search"><button type="button" disabled={busy} aria-pressed={interactiveTarget?.target.media_type === item.target.media_type && interactiveTarget?.target.id === item.target.id} onclick={() => { interactiveTarget = { target: item.target, label: rowName(item) }; }}>Interactive search for {rowName(item)}</button></td>
+            <td data-label="Monitoring">{monitoredLabel(item)}</td>{#if kind === 'cutoff'}<td data-label="Current quality">{cutoffLabel(item)}{#if item.file}<small class="path">{tr("File")} {item.file.id}</small>{/if}</td>{/if}
+            <td data-label="Interactive search"><button type="button" disabled={busy} aria-pressed={interactiveTarget?.target.media_type === item.target.media_type && interactiveTarget?.target.id === item.target.id} onclick={() => { interactiveTarget = { target: item.target, label: rowName(item) }; }}>{tr("Interactive search for")} {rowName(item)}</button></td>
           </tr>
         {:else}
-          <tr><td colspan={domain === 'tv' && kind === 'cutoff' ? 9 : 8}>{loading ? 'Loading…' : `Nothing ${kind === 'missing' ? 'missing' : 'below cutoff'} here.`}</td></tr>
+          <tr><td colspan={domain === 'tv' && kind === 'cutoff' ? 9 : 8}>{loading ? tr('Loading…') : `Nothing ${kind === 'missing' ? 'missing' : 'below cutoff'} here.`}</td></tr>
         {/each}
       </tbody>
     </table></div>
     {#if page.total > page.limit}
       <div class="pagination">
-        <button disabled={busy || page.offset === 0} onclick={() => update({ offset: Math.max(0, options.offset - options.limit) }, true)}>Previous Wanted page</button>
-        <button disabled={busy || page.offset + page.limit >= page.total} onclick={() => update({ offset: options.offset + options.limit }, true)}>Next Wanted page</button>
+        <button disabled={busy || page.offset === 0} onclick={() => update({ offset: Math.max(0, options.offset - options.limit) }, true)}>{tr("Previous Wanted page")}</button>
+        <button disabled={busy || page.offset + page.limit >= page.total} onclick={() => update({ offset: options.offset + options.limit }, true)}>{tr("Next Wanted page")}</button>
       </div>
     {/if}
     <div class="actions" aria-label="Selection actions" role="group">
       {#if page.total>page.limit}
         {#if page.total<=monitorLimit}
-          <button disabled={busy||!currentResults} onclick={selectMatches}>Select all {page.total} matches</button>
+          <button disabled={busy||!currentResults} onclick={selectMatches}>{tr("Select all")} {page.total} {tr("matches")}</button>
         {:else}
-          <p>Monitoring accepts up to {monitorLimit} items at once. Narrow this list or select a page.</p>
+          <p>{tr("Monitoring accepts up to")} {monitorLimit} {tr("items at once. Narrow this list or select a page.")}</p>
         {/if}
       {/if}
-      {#if choosing}<p role="status">Checking all matches…</p>{/if}
-      {#if captured}<button disabled={busy} onclick={clearSelection}>Clear selection</button>{/if}
-      <button disabled={busy || !currentResults || !selection.size} onclick={() => setMonitored(true)}>Monitor selected</button>
-      <button disabled={busy || !currentResults || !selection.size} onclick={() => setMonitored(false)}>Unmonitor selected</button>
+      {#if choosing}<p role="status">{tr("Checking all matches…")}</p>{/if}
+      {#if captured}<button disabled={busy} onclick={clearSelection}>{tr("Clear selection")}</button>{/if}
+      <button disabled={busy || !currentResults || !selection.size} onclick={() => setMonitored(true)}>{tr("Monitor selected")}</button>
+      <button disabled={busy || !currentResults || !selection.size} onclick={() => setMonitored(false)}>{tr("Unmonitor selected")}</button>
     </div>
-    {#if monitoring}<p role="status">Saving monitoring…</p>{/if}{#if monitorNotice}<p role="status">{monitorNotice}</p>{/if}{#if monitorError}<p role="alert" class="error">{monitorError}</p>{/if}
+    {#if monitoring}<p role="status">{tr("Saving monitoring…")}</p>{/if}{#if monitorNotice}<p role="status">{monitorNotice}</p>{/if}{#if monitorError}<p role="alert" class="error">{monitorError}</p>{/if}
   {/if}
 
   {#if interactiveTarget}
     <div class="interactive-panel">
-      <button type="button" onclick={() => { interactiveTarget = null; }}>Close interactive search</button>
+      <button type="button" onclick={() => { interactiveTarget = null; }}>{tr("Close interactive search")}</button>
       {#key `${interactiveTarget.target.media_type}:${interactiveTarget.target.id}`}
         <ReleaseSearchPanel target={interactiveTarget.target} label={interactiveTarget.label} {onsettings} />
       {/key}
     </div>
   {/if}
 
-  <section class="search" aria-label="Wanted search">
-    <h2>Search</h2>
-    <p>Searches run as automatic user searches: the best accepted release is downloaded. User searches bypass background availability and delay rules. Last searched updates once the indexer has been queried, even when it answers with an error; RSS sync and grabs do not change it.{domain === 'tv' ? ' Each episode is searched individually; season packs are not grouped yet.' : ''}</p>
-    {#if providerLoading}<p role="status">Loading providers…</p>{/if}{#if providerError}<p role="alert" class="error">{providerError}</p>{/if}
+  <section class="search" aria-label={tr("Wanted search")}>
+    <h2>{tr("Search")}</h2>
+    <p>{tr("Searches run as automatic user searches: the best accepted release is downloaded. User searches bypass background availability and delay rules. Last searched updates once the indexer has been queried, even when it answers with an error; RSS sync and grabs do not change it.")}{domain === 'tv' ? ' Each episode is searched individually; season packs are not grouped yet.' : ''}</p>
+    {#if providerLoading}<p role="status">{tr("Loading providers…")}</p>{/if}{#if providerError}<p role="alert" class="error">{providerError}</p>{/if}
     <fieldset disabled={searching || uncertain || pending !== null}>
-      <legend>Search providers</legend>
-      {#if domain === 'tv'}<p>Select one episode to search its season or series across this list. Group searches include only monitored episodes in monitored seasons after airing ends.</p>{/if}
-      <label>Wanted search indexer<select bind:value={indexerId} onchange={() => { clientId = ''; }}><option value="">Choose an indexer</option>{#each indexers as provider (provider.id)}<option value={provider.id}>{provider.name}</option>{/each}</select></label>
-      <label>Wanted download client<select bind:value={clientId}><option value="">Default — choose from eligible clients</option>{#each clients as provider (provider.id)}<option value={provider.id}>{provider.name}</option>{/each}</select></label>
+      <legend>{tr("Search providers")}</legend>
+      {#if domain === 'tv'}<p>{tr("Select one episode to search its season or series across this list. Group searches include only monitored episodes in monitored seasons after airing ends.")}</p>{/if}
+      <label>Wanted search indexer<select bind:value={indexerId} onchange={() => { clientId = ''; }}><option value="">{tr("Choose an indexer")}</option>{#each indexers as provider (provider.id)}<option value={provider.id}>{provider.name}</option>{/each}</select></label>
+      <label>{tr("Wanted download client")}<select bind:value={clientId}><option value="">{tr("Default — choose from eligible clients")}</option>{#each clients as provider (provider.id)}<option value={provider.id}>{provider.name}</option>{/each}</select></label>
       <div class="actions">
         {#if providers && (providerOffset > 0 || providers.total > providers.limit)}
-          <button type="button" disabled={providerLoading || providerOffset === 0} onclick={() => loadProviders(Math.max(0, providerOffset - 25))}>Previous providers</button>
-          <button type="button" disabled={providerLoading || providerOffset + providers.limit >= providers.total} onclick={() => loadProviders(providerOffset + 25)}>Next providers</button>
+          <button type="button" disabled={providerLoading || providerOffset === 0} onclick={() => loadProviders(Math.max(0, providerOffset - 25))}>{tr("Previous providers")}</button>
+          <button type="button" disabled={providerLoading || providerOffset + providers.limit >= providers.total} onclick={() => loadProviders(providerOffset + 25)}>{tr("Next providers")}</button>
         {/if}
-        <button type="button" disabled={providerLoading} onclick={() => { indexerId = ''; clientId = ''; knownProviders = []; void loadProviders(); }}>Reload providers</button>
+        <button type="button" disabled={providerLoading} onclick={() => { indexerId = ''; clientId = ''; knownProviders = []; void loadProviders(); }}>{tr("Reload providers")}</button>
       </div>
       <div class="actions">
         {#if groupItem}
-          <button disabled={!searchReady || busy} onclick={() => searchGroup('season')}>Search season {groupItem.season}</button>
-          <button disabled={!searchReady || busy} onclick={() => searchGroup('series')}>Search series</button>
+          <button disabled={!searchReady || busy} onclick={() => searchGroup('season')}>{tr("Search season")} {groupItem.season}</button>
+          <button disabled={!searchReady || busy} onclick={() => searchGroup('series')}>{tr("Search series")}</button>
         {/if}
-        <button disabled={!searchReady || !selection.size} onclick={searchSelected}>Search selected ({selection.size})</button>
+        <button disabled={!searchReady || !selection.size} onclick={searchSelected}>{tr("Search selected (")}{selection.size})</button>
         <button disabled={!searchReady || !page || page.total === 0} onclick={() => { confirmAll = true; }}>Search all</button>
       </div>
     </fieldset>
     {#if confirmAll && page}
       <div role="alertdialog" aria-labelledby="wanted-confirm-title" aria-describedby="wanted-confirm-body" class="confirm" tabindex="-1" {@attach confirmation(() => { confirmAll = false; })}>
         <h3 id="wanted-confirm-title">Search all {listName.toLowerCase()}?</h3>
-        <p id="wanted-confirm-body">Search across this list ({page.total} now), up to {MAX_WANTED_SEARCH_TARGETS} per batch as queue space allows. Never-searched targets come first, then the oldest searches. Active searches and titles that a download already covers are skipped. Run Search all again after this batch finishes to reach deferred targets.</p>
-        <button class="primary" disabled={!searchReady} onclick={searchAll}>Confirm search all</button><button onclick={() => { confirmAll = false; }}>Cancel search all</button>
+        <p id="wanted-confirm-body">{tr("Search across this list (")}{page.total} {tr("now), up to")} {MAX_WANTED_SEARCH_TARGETS} {tr("per batch as queue space allows. Never-searched targets come first, then the oldest searches. Active searches and titles that a download already covers are skipped. Run Search all again after this batch finishes to reach deferred targets.")}</p>
+        <button class="primary" disabled={!searchReady} onclick={searchAll}>{tr("Confirm search all")}</button><button onclick={() => { confirmAll = false; }}>{tr("Cancel search all")}</button>
       </div>
     {/if}
-    {#if searching}<p role="status">Submitting search request…</p>{/if}
+    {#if searching}<p role="status">{tr("Submitting search request…")}</p>{/if}
     {#if searchError}<p role="alert" class="error">{searchError}</p>{/if}
-    {#if uncertain && pending}<p role="alert">The search request may have been admitted. Resending the same request reads back its original result instead of searching twice. It stays bound to {pending.domain === 'tv' ? 'TV' : 'movies'}.</p><button onclick={() => submit(pending!.domain, pending!.body)}>Retry same search request</button><button onclick={() => { discarded = pending; pending = null; uncertain = false; searchError = ''; }}>Discard pending request</button>{/if}
+    {#if uncertain && pending}<p role="alert">The search request may have been admitted. Resending the same request reads back its original result instead of searching twice. It stays bound to {pending.domain === 'tv' ? tr('TV') : 'movies'}.</p><button onclick={() => submit(pending!.domain, pending!.body)}>{tr("Retry same search request")}</button><button onclick={() => { discarded = pending; pending = null; uncertain = false; searchError = ''; }}>Discard pending request</button>{/if}
     {#if receipt}
-      <div role="status" class="receipt"><p>{receiptSummary(receipt)}</p><p class="muted">Request {receipt.request_id}</p></div>
+      <div role="status" class="receipt"><p>{receiptSummary(receipt)}</p><p class="muted">{tr("Request")} {receipt.request_id}</p></div>
       {#if receipt.commands.length}
-        <button disabled={statusLoading} onclick={readStatuses}>Check search status</button>
-        {#if statusLoading}<p role="status">Reading search status…</p>{/if}{#if statusError}<p role="alert" class="error">{statusError}</p>{/if}
-        {#if statuses.length}<p>Status of {statuses.length}{receipt.commands.length > statuses.length ? ` of ${receipt.commands.length}` : ''} searches: {Object.entries(statusCounts).map(([status, count]) => `${count} ${status}`).join(', ')}. Inspect Activity for downloads.</p>{/if}
-        <ul aria-label="Queued searches">
+        <button disabled={statusLoading} onclick={readStatuses}>{tr("Check search status")}</button>
+        {#if statusLoading}<p role="status">{tr("Reading search status…")}</p>{/if}{#if statusError}<p role="alert" class="error">{statusError}</p>{/if}
+        {#if statuses.length}<p>{tr("Status of")} {statuses.length}{receipt.commands.length > statuses.length ? ` of ${receipt.commands.length}` : ''} {tr("searches:")} {Object.entries(statusCounts).map(([status, count]) => `${count} ${status}`).join(', ')}{tr(". Inspect Activity for downloads.")}</p>{/if}
+        <ul aria-label={tr("Queued searches")}>
           {#each receipt.commands.slice(statusOffset, statusOffset + statusPageSize) as command (command.command_id)}
             {@const member = statuses.find(row => row.id === command.command_id)}
-            <li>{command.target.media_type} {command.target.id}: {member ? member.status ?? 'history unavailable' : 'status unavailable'}{member?.error_code ? ` (${member.error_code})` : ''}{#if member?.candidate_status} &middot; Download {member.candidate_status}{/if}</li>
+            <li>{command.target.media_type} {command.target.id}: {member ? member.status ?? 'history unavailable' : 'status unavailable'}{member?.error_code ? ` (${member.error_code})` : ''}{#if member?.candidate_status} {tr("· Download")} {member.candidate_status}{/if}</li>
           {/each}
         </ul>
         {#if receipt.commands.length > statusPageSize}
-          <nav aria-label="Search progress pages">
-            <button disabled={!statusOffset} onclick={() => statusOffset -= statusPageSize}>Previous searches</button>
+          <nav aria-label={tr("Search progress pages")}>
+            <button disabled={!statusOffset} onclick={() => statusOffset -= statusPageSize}>{tr("Previous searches")}</button>
             <span>{statusOffset + 1}–{Math.min(statusOffset + statusPageSize, receipt.commands.length)} of {receipt.commands.length}</span>
-            <button disabled={statusOffset + statusPageSize >= receipt.commands.length} onclick={() => statusOffset += statusPageSize}>Next searches</button>
+            <button disabled={statusOffset + statusPageSize >= receipt.commands.length} onclick={() => statusOffset += statusPageSize}>{tr("Next searches")}</button>
           </nav>
         {/if}
       {/if}

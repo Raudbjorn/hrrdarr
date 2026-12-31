@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { useTranslation } from './i18n';
+  const tr = useTranslation();
   // One line that answers "do I have this movie, and in what quality?" before any other section.
   import { listMediaFiles, listQualityDefinitions } from './api';
 
@@ -16,6 +18,6 @@
 </script>
 
 <p class="file-status" data-fact="file-status">
-  {#if names === null}<strong>No file yet</strong>
-  {:else}<strong>In library</strong>{#await names then text}{#if text}{' · ' + text}{/if}{/await}{/if}
+  {#if names === null}<strong>{tr("No file yet")}</strong>
+  {:else}<strong>{tr("In library")}</strong>{#await names then text}{#if text}{' · ' + text}{/if}{/await}{/if}
 </p>

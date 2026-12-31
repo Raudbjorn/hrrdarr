@@ -1,6 +1,9 @@
 <script lang="ts">
+  import { useTranslation } from './i18n';
   import type { MediaDomain } from './api.generated';
   import { listExtraFiles } from './api';
+
+  const tr = useTranslation();
 
   let { domain, ownerId, fileId }: { domain: MediaDomain; ownerId: number; fileId: number } = $props();
   let open = $state(false);
@@ -9,32 +12,32 @@
 </script>
 
 <details bind:open>
-  <summary aria-label={`Extra files for file ${fileId}`}>Extra files</summary>
+  <summary aria-label={tr('Extra files for file {0}', { 0: fileId })}>{tr("Extra files")}</summary>
   {#if open}
     {#key revision}
       {#await listExtraFiles(domain, ownerId, fileId)}
-        <p role="status">Checking for companion files…</p>
+        <p role="status">{tr("Checking for companion files…")}</p>
       {:then result}
         {#if !result.ok}
           <p role="alert">{result.error}</p>
         {:else if !result.data.items.length}
-          <p role="status">No matching companion files found.</p>
+          <p role="status">{tr("No matching companion files found.")}</p>
         {:else}
           <ul>
             {#each result.data.items as item (item.relative_path)}
               <li>
                 <strong>{labels[item.kind]}</strong>
                 {#if item.language_tags.length} · {item.language_tags.join(', ')}{/if}
-                {#if item.size !== null} · {item.size.toLocaleString()} bytes{/if}
+                {#if item.size !== null} · {item.size.toLocaleString()} {tr("bytes")}{/if}
                 <span>{item.relative_path}</span>
               </li>
             {/each}
           </ul>
         {/if}
-        <button type="button" onclick={() => revision++}>{result.ok ? 'Refresh extra files' : 'Try again'}</button>
+        <button type="button" onclick={() => revision++}>{result.ok ? tr('Refresh extra files') : tr('Try again')}</button>
       {:catch}
-        <p role="alert">Could not load companion files.</p>
-        <button type="button" onclick={() => revision++}>Try again</button>
+        <p role="alert">{tr("Could not load companion files.")}</p>
+        <button type="button" onclick={() => revision++}>{tr("Try again")}</button>
       {/await}
     {/key}
   {/if}

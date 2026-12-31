@@ -1,9 +1,12 @@
 <script lang="ts">
+  import { useTranslation } from './i18n';
   import {onDestroy} from 'svelte';
   import {queueSeriesFileDeletion} from './api';
   import type {LibraryItem, MediaDomain} from './api.generated';
   import {deleteSelection, prepareDeletion, selectionRename} from './library-files';
   import {runRename, summarize} from './rename-state';
+
+  const tr = useTranslation();
 
   let {domain, items, disabled, onwrite, onchanged}: {
     domain: MediaDomain; items: LibraryItem[]; disabled: boolean;
@@ -69,29 +72,29 @@
   }
 </script>
 
-<button disabled={blocked || ids.length > 50} onclick={() => review('rename')}>Rename files</button>
-{#if ids.length > 50}<p>Select up to 50 titles to rename files.</p>{/if}
-<button disabled={blocked} onclick={() => review('delete')}>Delete files</button>
+<button disabled={blocked || ids.length > 50} onclick={() => review('rename')}>{tr("Rename files")}</button>
+{#if ids.length > 50}<p>{tr("Select up to 50 titles to rename files.")}</p>{/if}
+<button disabled={blocked} onclick={() => review('delete')}>{tr("Delete files")}</button>
 {#if domain === 'tv'}
-  <button disabled={blocked} onclick={() => review('queue')}>Queue deletion of all series files</button>
+  <button disabled={blocked} onclick={() => review('queue')}>{tr("Queue deletion of all series files")}</button>
 {/if}
 {#if !writing && status}<p role="status">{status}</p>{/if}
-{#if error}<p role="alert">{error}</p>{/if}
+{#if error}<p role="alert">{tr(error)}</p>{/if}
 <dialog bind:this={dialog} aria-labelledby="library-files-heading" oncancel={event => {if (writing) event.preventDefault();}} onclose={() => ++generation}>
-  <h2 id="library-files-heading">{action === 'queue' ? 'Delete all episode files for the selected series?' : action === 'delete' ? 'Delete files' : 'Rename files'}</h2>
-  <p>{items.length} selected {domain === 'tv' ? 'series' : items.length === 1 ? 'movie' : 'movies'} will stay in the library. Monitoring will not change.</p>
+  <h2 id="library-files-heading">{action === 'queue' ? tr('Delete all episode files for the selected series?') : action === 'delete' ? tr('Delete files') : tr('Rename files')}</h2>
+  <p>{items.length} selected {domain === 'tv' ? 'series' : items.length === 1 ? 'movie' : 'movies'} {tr("will stay in the library. Monitoring will not change.")}</p>
   <ul>{#each items as item (item.id)}<li>{item.title} {item.year ?? ''} — {item.path}</li>{/each}</ul>
   {#if writing}<p role="status">{status}</p>
-  {:else if preparing}<p role="status">Checking files and recycle bin settings…</p>
+  {:else if preparing}<p role="status">{tr("Checking files and recycle bin settings…")}</p>
   {:else if deletion?.ok}
     <p>{deletion.data.plan.detail}</p>
     {#if action === 'queue'}
-      <p>Episode files now: {deletion.data.fileIds.length}. The command deletes all episode files present when it runs, including new imports. Files are permanently deleted if no recycle bin is configured then.</p>
+      <p>{tr("Episode files now:")} {deletion.data.fileIds.length}{tr(". The command deletes all episode files present when it runs, including new imports. Files are permanently deleted if no recycle bin is configured then.")}</p>
     {/if}
   {:else if deletion}<p role="alert">{deletion.error}</p>
-  {:else}<p>Rename all eligible files using the current naming settings? Folders will not be renamed.</p>{/if}
-  <button disabled={writing} onclick={() => dialog.close()}>Cancel</button>
+  {:else}<p>{tr("Rename all eligible files using the current naming settings? Folders will not be renamed.")}</p>{/if}
+  <button disabled={writing} onclick={() => dialog.close()}>{tr("Cancel")}</button>
   {#if action === 'rename' || deletion?.ok}
-    <button disabled={blocked || writing} onclick={confirm}>{action === 'queue' ? 'Queue deletion and keep series' : deletion?.ok ? deletion.data.plan.confirm : 'Confirm rename'}</button>
+    <button disabled={blocked || writing} onclick={confirm}>{action === 'queue' ? tr('Queue deletion and keep series') : deletion?.ok ? deletion.data.plan.confirm : tr('Confirm rename')}</button>
   {/if}
 </dialog>
