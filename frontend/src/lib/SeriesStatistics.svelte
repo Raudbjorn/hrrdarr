@@ -3,6 +3,7 @@
   import { getLibrary, listEpisodes, listSeriesStatistics } from './api';
   import type { LibrarySavedFilter, LibraryStatistics } from './api.generated';
   import { formatBytes } from './backup-view';
+  import { formatPageRange } from './pagination';
 
   const tr = useTranslation();
 
@@ -46,7 +47,7 @@
   {#if offset > 0 || total > limit}
     <nav aria-label={tr('{0} pages', { 0: label })}>
       <button type="button" disabled={offset===0} onclick={() => load(Math.max(0, offset-limit))}>{tr("Previous")} {label}</button>
-      <span>{offset+1}–{Math.min(offset+limit,total)} of {total}</span>
+      <span>{formatPageRange(offset, limit, total)}</span>
       <button type="button" disabled={offset+limit>=total} onclick={() => load(offset+limit)}>{tr("Next")} {label}</button>
     </nav>
   {/if}

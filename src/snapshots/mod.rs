@@ -1,5 +1,5 @@
 //! Import self-contained SQLite backup uploads; never open a source path or touch media.
-//! Supported source contracts: Sonarr 233-241; Radarr 206 (inline metadata), 242-243 (split).
+//! Supported source contracts: Sonarr 212-241; Radarr 206 (inline metadata), 207-243 (split).
 //! Raw records (including credentials) are retained privately, never activated or returned.
 mod autotagging;
 mod blocklist;

@@ -827,3 +827,165 @@ async fn interactive_grab_overrides_persist_across_restart_and_validate_strictly
     }
     assert_eq!(*peer.adds.lock().unwrap(), vec![tv_hash, mv_hash]);
 }
+
+#[tokio::test]
+async fn interactive_grab_override_allows_single_season_multi_episode_and_rejects_cross_season() {
+    let scratch = Scratch(std::env::temp_dir().join(format!(
+        "hrrdarr-grab-override-seasons-{}",
+        uuid::Uuid::new_v4()
+    )));
+    std::fs::create_dir(&scratch.0).unwrap();
+    let db_path = scratch.0.join("db");
+    let db = Arc::new(Database::open_local(&db_path).await.unwrap());
+    seed(&db).await;
+    // Series 2 has Season 1 (episodes 2, 3) and Season 2 (episode 4). Disallow 720p (id=5).
+    db.connect()
+        .await
+        .unwrap()
+        .execute_batch(
+            "UPDATE quality_profile_items SET allowed=0 WHERE quality_id=5;
+             INSERT INTO series(id,tvdb_id,title,path) VALUES(2,102,'Beacon','/owned-fictional-beacon');
+             INSERT INTO seasons(series_id,number) VALUES(2,1),(2,2);
+             INSERT INTO episodes(id,series_id,season,number,title,runtime,air_date_utc) VALUES
+               (2,2,1,1,'Beacon S1E1',45,'2020-01-01 00:00:00'),
+               (3,2,1,2,'Beacon S1E2',45,'2020-01-08 00:00:00'),
+               (4,2,2,1,'Beacon S2E1',45,'2021-01-01 00:00:00');
+             INSERT INTO library_settings(media_type,series_id,quality_profile_id,series_type,use_scene_numbering)
+               VALUES('tv',2,1,'standard',0);",
+        )
+        .await
+        .unwrap();
+
+    let peer = Arc::new(MultiPeer::default());
+    let (remote_base, _remote) = serve(
+        axum::Router::new()
+            .fallback(multi_peer)
+            .with_state(peer.clone()),
+    )
+    .await;
+    let tv_hash = "d".repeat(40);
+    *peer.idx_a_offers.lock().unwrap() = vec![MockOffer {
+        title: "Unknown.Show.S01E01.720p.WEB-DL".into(),
+        hash: tv_hash.clone(),
+        category: 5030,
+    }];
+
+    let (base, api, client) = app(db.clone()).await;
+    let idx = add_torznab(&base, "IdxA", &format!("{remote_base}/idx-a"), 1).await;
+    let _qbit = add_qbit(&base, &format!("{remote_base}/qbit")).await;
+    let driver = capacity_driver(&db, client).await;
+
+    let (code, cmd) = request(
+        &base,
+        "POST",
+        "/api/v1/search/commands",
+        json!({
+            "request_id": uuid::Uuid::new_v4(),
+            "mode": "interactive",
+            "target": {"media_type": "episode", "id": 1},
+            "indexer_id": idx["id"],
+            "indexer_revision": idx["revision"],
+            "client_selection": {"kind": "default"},
+            "priority": "high"
+        }),
+    )
+    .await;
+    assert_eq!(code, 202, "{cmd}");
+    step_until_idle(&db, &driver, 4).await;
+    let items = offers(&base, &cmd["id"]).await;
+    assert_eq!(items.len(), 1, "{items:?}");
+    let grab_url = format!(
+        "/api/v1/search/results/{}/grab",
+        items[0]["id"].as_str().unwrap()
+    );
+
+    // Cross-season episode_ids must be rejected cleanly with 422 and create no candidate row.
+    for cross in [json!([2, 4]), json!([4, 2]), json!([2, 3, 4])] {
+        let (code, err) = request(
+            &base,
+            "POST",
+            &grab_url,
+            json!({
+                "target": {"media_type": "tv", "series_id": 2, "episode_ids": cross},
+                "quality_id": 3,
+                "languages": [1]
+            }),
+        )
+        .await;
+        assert_eq!(code, 422, "cross-season {cross}: {err}");
+        assert_eq!(
+            err["error"]["code"], "search_override_multiple_seasons",
+            "{err}"
+        );
+    }
+    assert_eq!(
+        capacity_value(&db, "SELECT count(*) FROM rss_candidates").await,
+        0
+    );
+
+    // Single-season multi-episode override (unsorted input) succeeds and canonicalizes to [2, 3].
+    let (code, candidate) = request(
+        &base,
+        "POST",
+        &grab_url,
+        json!({
+            "target": {"media_type": "tv", "series_id": 2, "episode_ids": [3, 2]},
+            "quality_id": 3,
+            "languages": [1]
+        }),
+    )
+    .await;
+    assert_eq!(code, 202, "{candidate}");
+    assert_eq!(
+        candidate["target"],
+        json!({"media_type": "tv", "series_id": 2, "episode_ids": [2, 3]})
+    );
+    let cid = candidate["id"].as_str().unwrap().to_owned();
+
+    // Canonical replay with sorted order returns 202 with the same candidate ID.
+    let (code, replay) = request(
+        &base,
+        "POST",
+        &grab_url,
+        json!({
+            "target": {"media_type": "tv", "series_id": 2, "episode_ids": [2, 3]},
+            "quality_id": 3,
+            "languages": [1]
+        }),
+    )
+    .await;
+    assert_eq!(code, 202, "{replay}");
+    assert_eq!(replay["id"], candidate["id"]);
+
+    // Restart DB/worker and verify the single-season multi-episode override dispatches cleanly.
+    api.stop().await;
+    drop(driver);
+    drop(db);
+    let reopened = Arc::new(Database::open_local(&db_path).await.unwrap());
+    let (base2, _api2, client2) = app(reopened.clone()).await;
+    let driver2 = capacity_driver(&reopened, client2).await;
+    step_until_idle(&reopened, &driver2, 16).await;
+
+    let (code, detail) = request(
+        &base2,
+        "GET",
+        &format!("/api/v1/rss/candidates/{cid}"),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(code, 200, "{detail}");
+    assert_eq!(detail["status"], "observed", "{detail}");
+    assert_eq!(
+        detail["target"],
+        json!({"media_type": "tv", "series_id": 2, "episode_ids": [2, 3]})
+    );
+    assert_eq!(
+        capacity_value(
+            &reopened,
+            &format!("SELECT count(*) FROM rss_candidate_episodes WHERE candidate_id='{cid}'")
+        )
+        .await,
+        2
+    );
+    assert_eq!(*peer.adds.lock().unwrap(), vec![tv_hash]);
+}

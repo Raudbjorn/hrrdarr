@@ -227,6 +227,8 @@ async fn acquire(db: &Arc<Database>, client: &RefreshClient) -> Result<Owner> {
     crate::recycle_bin::deletion::startup(db)
         .await
         .map_err(|e| Error(e.0, e.1))?;
+    // Interrupted durable owner removals finish after any pending file deletion settles.
+    crate::library::removal::startup(db).await?;
     // Interrupted rename groups are rolled forward or back from their journal.
     rename::startup(db).await?;
     housekeeping::startup(db, now()?).await?;
@@ -463,6 +465,12 @@ async fn step(
                 "event=file_delete_recovery_failed state=follow_up code={}",
                 error.code()
             ),
+        }
+        // Any durable owner removal interrupted by a crash or transient hold resumes here.
+        match Box::pin(crate::library::removal::recover_due(db)).await {
+            Ok(true) => return Ok(true),
+            Ok(false) => {}
+            Err(error) => eprintln!("event=library_removal_recovery_failed code={}", error.1),
         }
         // A list-cleanup removal admitted by a sync, or interrupted by a restart, runs here,
         // after file-deletion recovery and before new commands.

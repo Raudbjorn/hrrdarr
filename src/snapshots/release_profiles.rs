@@ -70,7 +70,7 @@ pub(super) async fn read(
     u: &mut Vec<Unsupported>,
 ) -> Result<Option<Plan>> {
     let tv = matches!(app, Application::Sonarr);
-    let legacy = !tv && source.version == 206;
+    let legacy = !tv && source.version < 229;
     let table = if legacy {
         "Restrictions"
     } else {
@@ -86,19 +86,22 @@ pub(super) async fn read(
     let allowed = if legacy {
         vec!["Id", "Required", "Ignored", "Preferred", "Tags"]
     } else if tv {
-        vec![
-            "Id",
-            "Name",
-            "Enabled",
-            "Required",
-            "Ignored",
-            "IndexerIds",
-            "Tags",
-            "ExcludedTags",
-            "AirDateRestriction",
-            "AirDateGracePeriod",
-            "AllowSeasonPackWithoutAllEpisodesAired",
-        ]
+        let mut columns = vec!["Id", "Name", "Enabled", "Required", "Ignored", "Tags"];
+        columns.push(if source.version < 224 {
+            "IndexerId"
+        } else {
+            "IndexerIds"
+        });
+        if source.version >= 221 {
+            columns.push("ExcludedTags");
+        }
+        if source.version >= 226 {
+            columns.extend(["AirDateRestriction", "AirDateGracePeriod"]);
+        }
+        if source.version >= 232 {
+            columns.push("AllowSeasonPackWithoutAllEpisodesAired");
+        }
+        columns
     } else {
         vec![
             "Id",
@@ -165,7 +168,7 @@ pub(super) async fn read(
         };
         let indexer_ids = if legacy {
             vec![]
-        } else if tv {
+        } else if tv && source.version >= 224 {
             ids(row, "IndexerIds")?
         } else {
             let id = integer(row, "IndexerId")?;
@@ -187,12 +190,22 @@ pub(super) async fn read(
             indexers: vec![],
             tv: if tv {
                 Some(TvPolicy {
-                    excluded_tag_ids: ids(row, "ExcludedTags")?,
-                    air_date_restriction: boolean(row, "AirDateRestriction")? == 1,
-                    grace_days: i32::try_from(integer(row, "AirDateGracePeriod")?)
-                        .map_err(|_| ImportError("release profile grace out of range"))?,
-                    allow_unaired_pack: boolean(row, "AllowSeasonPackWithoutAllEpisodesAired")?
-                        == 1,
+                    // Only apply migration defaults to backups from before each column existed.
+                    excluded_tag_ids: if source.version < 221 {
+                        vec![]
+                    } else {
+                        ids(row, "ExcludedTags")?
+                    },
+                    air_date_restriction: source.version >= 226
+                        && boolean(row, "AirDateRestriction")? == 1,
+                    grace_days: if source.version < 226 {
+                        0
+                    } else {
+                        i32::try_from(integer(row, "AirDateGracePeriod")?)
+                            .map_err(|_| ImportError("release profile grace out of range"))?
+                    },
+                    allow_unaired_pack: source.version >= 232
+                        && boolean(row, "AllowSeasonPackWithoutAllEpisodesAired")? == 1,
                 })
             } else {
                 None

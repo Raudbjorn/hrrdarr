@@ -2056,7 +2056,7 @@ async fn cancel(
     let id = uuid(id)?;
     let c = connection(&s.db).await?;
     let tx = s.db.begin_write(&c).await?;
-    let outcome=async{let command=read(&tx,id).await?;if !matches!(command.status,CommandStatus::Queued|CommandStatus::Running|CommandStatus::RetryWait){return Err(conflict())}tx.execute("UPDATE search_commands SET status='cancelled',completed_at=?,error_code=NULL WHERE id=?",params![now()?,id.to_string()]).await?;bounded(read(&tx,id).await?)}.await;
+    let outcome=async{let command=read(&tx,id).await?;if !matches!(command.status,CommandStatus::Queued|CommandStatus::Running|CommandStatus::RetryWait){return Err(conflict())}tx.execute("UPDATE search_commands SET status='cancelled',completed_at=?,error_code=NULL WHERE id=?",params![now()?,id.to_string()]).await?;tx.execute("DELETE FROM search_fetch_pages WHERE command_id=?",[id.to_string()]).await?;bounded(read(&tx,id).await?)}.await;
     finish(tx, outcome).await
 }
 async fn delete(
@@ -2706,20 +2706,292 @@ struct SourceFetch {
     error: Option<Error>,
 }
 
+struct PersistedCursor {
+    query_index: u32,
+    offset: u32,
+    pages_fetched: u32,
+    done: bool,
+}
+
+fn fetch_page_envelope(
+    command_id: Uuid,
+    source: rss::RssTarget,
+    query_phase: u8,
+    page_ordinal: u32,
+    item_ordinal: u32,
+) -> String {
+    format!(
+        "search-fetch-page/{}/{}/{}/{}/{}/{}/{}",
+        command_id,
+        source.indexer_id,
+        source.indexer_revision,
+        domain(source.media_type),
+        query_phase,
+        page_ordinal,
+        item_ordinal
+    )
+}
+
+async fn load_fetch_state(
+    c: &Connection,
+    client: &RefreshClient,
+    command_id: Uuid,
+    src: rss::RssTarget,
+    query_phase: u8,
+    releases: &mut Vec<FetchedRelease>,
+    bytes_total: &mut usize,
+) -> Result<PersistedCursor> {
+    let cursor = if let Some(row) = c
+        .query(
+            "SELECT cursor_query_index,cursor_offset,pages_fetched,cursor_done
+             FROM search_fetch_cursors
+             WHERE command_id=?1 AND indexer_id=?2 AND query_phase=?3",
+            params![
+                command_id.to_string(),
+                src.indexer_id.to_string(),
+                i64::from(query_phase)
+            ],
+        )
+        .await?
+        .next()
+        .await?
+    {
+        PersistedCursor {
+            query_index: u32::try_from(row.get::<i64>(0)?).map_err(|_| bad())?,
+            offset: u32::try_from(row.get::<i64>(1)?).map_err(|_| bad())?,
+            pages_fetched: u32::try_from(row.get::<i64>(2)?).map_err(|_| bad())?,
+            done: row.get::<i64>(3)? == 1,
+        }
+    } else if query_phase == 0
+        && let Some(row) = c
+            .query(
+                "SELECT cursor_query_index,cursor_offset,cursor_done
+                 FROM search_command_indexers
+                 WHERE command_id=?1 AND indexer_id=?2",
+                params![command_id.to_string(), src.indexer_id.to_string()],
+            )
+            .await?
+            .next()
+            .await?
+    {
+        let query_index = u32::try_from(row.get::<i64>(0)?).map_err(|_| bad())?;
+        let offset = u32::try_from(row.get::<i64>(1)?).map_err(|_| bad())?;
+        let done = row.get::<i64>(2)? == 1;
+        PersistedCursor {
+            query_index,
+            offset,
+            pages_fetched: u32::from(query_index > 0 || offset > 0 || done),
+            done,
+        }
+    } else {
+        PersistedCursor {
+            query_index: 0,
+            offset: 0,
+            pages_fetched: 0,
+            done: false,
+        }
+    };
+    let mut rows = c
+        .query(
+            "SELECT page_ordinal,item_ordinal,sealed_payload
+             FROM search_fetch_pages
+             WHERE command_id=?1 AND indexer_id=?2 AND query_phase=?3
+             ORDER BY page_ordinal,item_ordinal",
+            params![
+                command_id.to_string(),
+                src.indexer_id.to_string(),
+                i64::from(query_phase)
+            ],
+        )
+        .await?;
+    while let Some(row) = rows.next().await? {
+        let page_ordinal = u32::try_from(row.get::<i64>(0)?).map_err(|_| bad())?;
+        let item_ordinal = u32::try_from(row.get::<i64>(1)?).map_err(|_| bad())?;
+        let sealed: Vec<u8> = row.get(2)?;
+        let encoded = client
+            .open_release(
+                &fetch_page_envelope(command_id, src, query_phase, page_ordinal, item_ordinal),
+                &sealed,
+            )
+            .map_err(|e| Error(StatusCode::SERVICE_UNAVAILABLE, e.code))?;
+        if releases.len() >= 1000 {
+            return Err(Error(StatusCode::BAD_GATEWAY, "search_limit"));
+        }
+        *bytes_total += encoded.len();
+        if *bytes_total > 4 * 1024 * 1024 {
+            return Err(Error(StatusCode::PAYLOAD_TOO_LARGE, "search_limit"));
+        }
+        releases.push(FetchedRelease {
+            source: src,
+            encoded,
+        });
+    }
+    Ok(cursor)
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn persist_fetch_page(
+    db: &Database,
+    c: &Connection,
+    client: &RefreshClient,
+    command_id: Uuid,
+    src: rss::RssTarget,
+    query_phase: u8,
+    page_ordinal: u32,
+    page_items: &[Vec<u8>],
+    next_query_index: u32,
+    next_offset: u32,
+    done: bool,
+) -> Result<()> {
+    let mut sealed_items = Vec::with_capacity(page_items.len());
+    for (item_ordinal, encoded) in page_items.iter().enumerate() {
+        let sealed = client
+            .seal_release(
+                &fetch_page_envelope(
+                    command_id,
+                    src,
+                    query_phase,
+                    page_ordinal,
+                    item_ordinal as u32,
+                ),
+                encoded,
+            )
+            .map_err(|e| Error(StatusCode::SERVICE_UNAVAILABLE, e.code))?;
+        sealed_items.push((item_ordinal as i64, sealed));
+    }
+    let tx = db.begin_write(c).await?;
+    let outcome = async {
+        let running = tx
+            .query(
+                "SELECT 1 FROM search_commands WHERE id=? AND status='running'",
+                [command_id.to_string()],
+            )
+            .await?
+            .next()
+            .await?
+            .is_some();
+        if !running {
+            return Ok(());
+        }
+        for (item_ordinal, sealed) in sealed_items {
+            tx.execute(
+                "INSERT OR REPLACE INTO search_fetch_pages(
+                    command_id,indexer_id,indexer_revision,query_phase,page_ordinal,item_ordinal,sealed_payload
+                 ) VALUES(?1,?2,?3,?4,?5,?6,?7)",
+                params![
+                    command_id.to_string(),
+                    src.indexer_id.to_string(),
+                    src.indexer_revision,
+                    i64::from(query_phase),
+                    i64::from(page_ordinal),
+                    item_ordinal,
+                    sealed
+                ],
+            )
+            .await?;
+        }
+        tx.execute(
+            "INSERT INTO search_fetch_cursors(
+                command_id,indexer_id,query_phase,cursor_query_index,cursor_offset,pages_fetched,cursor_done
+             ) VALUES(?1,?2,?3,?4,?5,?6,?7)
+             ON CONFLICT(command_id,indexer_id,query_phase) DO UPDATE SET
+                cursor_query_index=excluded.cursor_query_index,
+                cursor_offset=excluded.cursor_offset,
+                pages_fetched=excluded.pages_fetched,
+                cursor_done=excluded.cursor_done",
+            params![
+                command_id.to_string(),
+                src.indexer_id.to_string(),
+                i64::from(query_phase),
+                i64::from(next_query_index),
+                i64::from(next_offset),
+                i64::from(page_ordinal + 1),
+                i64::from(done)
+            ],
+        )
+        .await?;
+        if query_phase == 0 {
+            tx.execute(
+                "UPDATE search_command_indexers
+                 SET cursor_query_index=?3,cursor_offset=?4,cursor_done=?5
+                 WHERE command_id=?1 AND indexer_id=?2",
+                params![
+                    command_id.to_string(),
+                    src.indexer_id.to_string(),
+                    i64::from(next_query_index),
+                    i64::from(next_offset),
+                    i64::from(done)
+                ],
+            )
+            .await?;
+        }
+        Ok(())
+    }
+    .await;
+    finish(tx, outcome).await
+}
+
+async fn primary_cursor_done(c: &Connection, command_id: Uuid, indexer_id: Uuid) -> Result<bool> {
+    if let Some(row) = c
+        .query(
+            "SELECT cursor_done FROM search_fetch_cursors
+             WHERE command_id=?1 AND indexer_id=?2 AND query_phase=0",
+            params![command_id.to_string(), indexer_id.to_string()],
+        )
+        .await?
+        .next()
+        .await?
+    {
+        return Ok(row.get::<i64>(0)? == 1);
+    }
+    if let Some(row) = c
+        .query(
+            "SELECT cursor_done FROM search_command_indexers
+             WHERE command_id=?1 AND indexer_id=?2",
+            params![command_id.to_string(), indexer_id.to_string()],
+        )
+        .await?
+        .next()
+        .await?
+    {
+        return Ok(row.get::<i64>(0)? == 1);
+    }
+    Ok(false)
+}
+
+#[allow(clippy::too_many_arguments)]
 async fn fetch_request_pages(
+    db: &Database,
     c: &Connection,
     client: &RefreshClient,
     command: &SearchCommand,
     src: rss::RssTarget,
     season_pack: bool,
+    query_phase: u8,
     issued: &std::sync::atomic::AtomicBool,
     progress: &worker::FetchProgress,
     releases: &mut Vec<FetchedRelease>,
     bytes_total: &mut usize,
 ) -> Result<()> {
-    let mut query_index = 0;
-    let mut offset = 0;
-    for page_number in 0..worker::MAX_FETCH_PAGES {
+    let cursor = load_fetch_state(
+        c,
+        client,
+        command.id,
+        src,
+        query_phase,
+        releases,
+        bytes_total,
+    )
+    .await?;
+    if cursor.pages_fetched > 0 || cursor.done {
+        issued.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+    if cursor.done {
+        return Ok(());
+    }
+    let mut query_index = cursor.query_index;
+    let mut offset = cursor.offset;
+    for page_number in cursor.pages_fetched..worker::MAX_FETCH_PAGES {
         let mut request = if season_pack {
             let MediaTarget::Episode(ep_id) = command.target else {
                 return Ok(());
@@ -2778,6 +3050,7 @@ async fn fetch_request_pages(
         if releases.len() + page.items.len() > 1000 {
             return Err(Error(StatusCode::BAD_GATEWAY, "search_limit"));
         }
+        let mut page_encoded = Vec::with_capacity(page.items.len());
         for release in page.items {
             let encoded = indexer::encode_private(release)
                 .map_err(|_| Error(StatusCode::BAD_GATEWAY, "invalid_release"))?;
@@ -2785,12 +3058,29 @@ async fn fetch_request_pages(
             if *bytes_total > 4 * 1024 * 1024 {
                 return Err(Error(StatusCode::PAYLOAD_TOO_LARGE, "search_limit"));
             }
-            releases.push(FetchedRelease {
-                source: src,
-                encoded,
-            });
+            page_encoded.push(encoded);
         }
         let Some(next) = page.next_query else {
+            persist_fetch_page(
+                db,
+                c,
+                client,
+                command.id,
+                src,
+                query_phase,
+                page_number,
+                &page_encoded,
+                query_index,
+                offset,
+                true,
+            )
+            .await?;
+            for encoded in page_encoded {
+                releases.push(FetchedRelease {
+                    source: src,
+                    encoded,
+                });
+            }
             return Ok(());
         };
         if page_number + 1 == worker::MAX_FETCH_PAGES
@@ -2798,6 +3088,26 @@ async fn fetch_request_pages(
             || (next.query_index == query_index && next.offset <= offset)
         {
             return Err(Error(StatusCode::BAD_GATEWAY, "search_limit"));
+        }
+        persist_fetch_page(
+            db,
+            c,
+            client,
+            command.id,
+            src,
+            query_phase,
+            page_number,
+            &page_encoded,
+            next.query_index,
+            next.offset,
+            false,
+        )
+        .await?;
+        for encoded in page_encoded {
+            releases.push(FetchedRelease {
+                source: src,
+                encoded,
+            });
         }
         if page.next_window_paced {
             progress.paced_window();
@@ -2830,11 +3140,13 @@ async fn fetch(
             // Best-effort season-pack fetch; if the indexer does not support season queries,
             // fall through to the single-episode query without aborting the command.
             let _ = Box::pin(fetch_request_pages(
+                db,
                 &c,
                 client,
                 command,
                 src,
                 true,
+                1,
                 issued,
                 &progress,
                 &mut releases,
@@ -2843,11 +3155,13 @@ async fn fetch(
             .await;
         }
         Box::pin(fetch_request_pages(
+            db,
             &c,
             client,
             command,
             src,
             command.season.is_some(),
+            0,
             issued,
             &progress,
             &mut releases,
@@ -2872,20 +3186,22 @@ async fn fetch(
         {
             continue;
         }
-        if c.query(
-            "SELECT 1 FROM indexer_status WHERE provider_id=?1 AND media_type=?4
-             AND config_revision=?2 AND disabled_until>?3",
-            params![
-                src.indexer_id.to_string(),
-                src.indexer_revision,
-                timestamp,
-                domain(src.media_type)
-            ],
-        )
-        .await?
-        .next()
-        .await?
-        .is_some()
+        let already_done = primary_cursor_done(&c, command.id, src.indexer_id).await?;
+        if !already_done
+            && c.query(
+                "SELECT 1 FROM indexer_status WHERE provider_id=?1 AND media_type=?4
+                 AND config_revision=?2 AND disabled_until>?3",
+                params![
+                    src.indexer_id.to_string(),
+                    src.indexer_revision,
+                    timestamp,
+                    domain(src.media_type)
+                ],
+            )
+            .await?
+            .next()
+            .await?
+            .is_some()
         {
             backoff = true;
             last_error = Some(Error(StatusCode::BAD_GATEWAY, "provider_unavailable"));
@@ -2912,11 +3228,13 @@ async fn fetch(
             let mut bytes_total = 0usize;
             if want_season_pack {
                 let _ = Box::pin(fetch_request_pages(
+                    db,
                     &c,
                     client,
                     command,
                     src,
                     true,
+                    1,
                     issued,
                     &progress,
                     &mut releases,
@@ -2925,11 +3243,13 @@ async fn fetch(
                 .await;
             }
             let result = Box::pin(fetch_request_pages(
+                db,
                 &c,
                 client,
                 command,
                 src,
                 command.season.is_some(),
+                0,
                 issued,
                 &progress,
                 &mut releases,
@@ -3260,6 +3580,11 @@ async fn publish_fetched(
             params![count, command.id.to_string()],
         )
         .await?;
+        tx.execute(
+            "DELETE FROM search_fetch_pages WHERE command_id=?",
+            [command.id.to_string()],
+        )
+        .await?;
         if command.mode == SearchMode::Automatic {
             if let Some((_, _, id, src)) = best {
                 Box::pin(select(
@@ -3353,6 +3678,11 @@ pub(super) async fn run(
                     params![timestamp, command.id.to_string()],
                 )
                 .await?;
+                tx.execute(
+                    "DELETE FROM search_fetch_pages WHERE command_id=?",
+                    [command.id.to_string()],
+                )
+                .await?;
                 Ok(())
             }
             .await;
@@ -3435,6 +3765,13 @@ async fn settle_failure(db: &Database, command: &SearchCommand, code: &str) -> R
     let c = connection(db).await?;
     let timestamp = now()?;
     c.execute("UPDATE search_commands SET status=?,next_attempt_at=MAX(next_attempt_at,?),completed_at=?,error_code=? WHERE id=? AND status='running'",params![if retry{"retry_wait"}else{"failed"},timestamp+(1i64<<command.attempts),if retry{None}else{Some(timestamp)},code,command.id.to_string()]).await?;
+    if !retry {
+        c.execute(
+            "DELETE FROM search_fetch_pages WHERE command_id=?",
+            [command.id.to_string()],
+        )
+        .await?;
+    }
     Ok(())
 }
 

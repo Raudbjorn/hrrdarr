@@ -97,9 +97,20 @@ fn flag(row: &Record, name: &str, default: bool) -> Result<bool> {
     Ok(boolean(row, name)? == 1)
 }
 
-fn definition(row: &Record, tv: bool, unsupported: &mut Vec<Unsupported>) -> Result<Pending> {
+fn definition(
+    row: &Record,
+    tv: bool,
+    version: i64,
+    unsupported: &mut Vec<Unsupported>,
+) -> Result<Pending> {
     let (implementation, settings) = settings(row, unsupported).ok_or(INVALID)?;
+    let profile = if !tv && version < 230 {
+        "ProfileId"
+    } else {
+        "QualityProfileId"
+    };
     let monitor = match (tv, row.get(if tv { "ShouldMonitor" } else { "Monitor" })) {
+        (false, None) if version < 208 && !flag(row, "ShouldMonitor", true)? => Monitor::None,
         (_, None) | (true, Some(Value::Integer(1))) | (false, Some(Value::Integer(0))) => {
             Monitor::All
         }
@@ -177,8 +188,8 @@ fn definition(row: &Record, tv: bool, unsupported: &mut Vec<Unsupported>) -> Res
         } else {
             None
         },
-        quality_profile_id: if row.contains_key("QualityProfileId") {
-            optional_id(row, "QualityProfileId")?
+        quality_profile_id: if row.contains_key(profile) {
+            optional_id(row, profile)?
         } else {
             None
         },
@@ -254,6 +265,9 @@ pub(super) fn read(
     for entry in u.iter_mut() {
         if entry.table == LISTS {
             entry.columns.retain(|c| {
+                if !tv && source.version < 230 && c == "ProfileId" {
+                    return false;
+                }
                 !matches!(
                     c.as_str(),
                     "Id" | "Name"
@@ -289,7 +303,7 @@ pub(super) fn read(
     }
     u.retain(|entry| !entry.columns.is_empty());
     for row in &table.rows {
-        match definition(row, tv, u) {
+        match definition(row, tv, source.version, u) {
             Ok(list) => {
                 if lists.insert(positive(row, "Id")?, list).is_some() {
                     return Err(INVALID);

@@ -63,7 +63,7 @@ An authentication failure before `torrent-add` is a definite non-submission. Any
 
 ## Refresh and completed handoff
 
-- Refresh is two bounded reads per domain: list every torrent's `id`, `hashString`, `downloadDir` (and `labels`), at most 8192 torrents and 1 MiB; then read 24 state fields (plus `labels`) only for this domain's hashes, at most 1000. A torrent that moves between the two reads is reported by whichever domain owns it at the second read.
+- Refresh is two bounded reads per domain: list every torrent's `id`, `hashString`, `downloadDir` (and `labels`), at most 8192 torrents and 8 MiB; then read 24 state fields (plus `labels`) only for this domain's hashes, at most 1000. A torrent that moves between the two reads is reported by whichever domain owns it at the second read.
 - Status mapping:
   - Metadata incomplete or size 0: `queued` with diagnostic `metadata` (`paused` when stopped).
   - Any nonzero error code or nonblank `errorString` takes precedence over completion and metadata: `warning` / `error`, not a permanent failure. `errorString` is never projected. An unresolved warning cannot trigger import or relabelling.

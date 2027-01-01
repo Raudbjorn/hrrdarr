@@ -178,6 +178,11 @@ async fn scan_tracking(c: &Connection, media: &str, id: &str) -> Result<Option<S
     let Some(row) = rows.next().await? else {
         return Ok(None);
     };
+    // Advancing the libSQL cursor invalidates the current row.
+    let tracked = ScanTracked {
+        provider_id: row.get::<String>(0)?.parse().map_err(|_| unavailable())?,
+        remote_id: row.get(1)?,
+    };
     if row.get::<String>(2)? != media
         || rows
             .next()
@@ -192,10 +197,7 @@ async fn scan_tracking(c: &Connection, media: &str, id: &str) -> Result<Option<S
             "Name one download in this application",
         ));
     }
-    Ok(Some(ScanTracked {
-        provider_id: row.get::<String>(0)?.parse().map_err(|_| unavailable())?,
-        remote_id: row.get(1)?,
-    }))
+    Ok(Some(tracked))
 }
 
 async fn admit(
@@ -545,6 +547,12 @@ pub(super) async fn read(c: &Connection, app: &Application, id: Option<i32>) -> 
             .and_then(|map| map.remove(rescan::BATCH_MEMBERS_KEY))
         {
             rescan::load_batch_states(c, app, &rescan_members, &mut members).await?;
+        }
+        if let Some(diagnostic_member) = body
+            .as_object_mut()
+            .and_then(|map| map.remove(extra::DIAGNOSTIC_MEMBER_KEY))
+        {
+            extra::load_diagnostic_state(c, &diagnostic_member, &mut members).await?;
         }
         out.push(Batch {
             id: wire_id(wire)?,

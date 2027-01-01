@@ -262,7 +262,7 @@ async fn remote(
         let endpoint = s.endpoint.lock().unwrap().clone();
         return match s.feed_mode.load(Ordering::SeqCst) {
             OVERSIZED => {
-                let filler = "x".repeat(2 * 1024 * 1024);
+                let filler = "x".repeat(providers::http::MAX_RESPONSE_BYTES + 1);
                 format!("<rss><channel><title>{filler}</title></channel></rss>").into_response()
             }
             DTD => r#"<?xml version="1.0"?><!DOCTYPE rss [<!ENTITY a "aaaaaaaaaa"><!ENTITY b "&a;&a;&a;&a;&a;&a;&a;&a;">]><rss><channel><title>&b;</title></channel></rss>"#.into_response(),

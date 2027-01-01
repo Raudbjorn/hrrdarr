@@ -1,6 +1,6 @@
 //! Read-only measurement; invoke from a bounded blocking worker, never an async executor.
 use super::{Result, scan_fs::Inventory};
-use crate::media_files::probe::{ProbedMedia, parse};
+use crate::media_files::probe::{ProbedMedia, parse_with_frame};
 use rustix::{
     fs::{OFlags, fcntl_getfl, fcntl_setfl},
     process::{Resource, Rlimit, getrlimit, setrlimit},
@@ -39,8 +39,7 @@ pub(crate) enum Observation {
 /// Manual transfers already hold the file-operation permit and a verified descriptor.
 pub(super) fn manual(file: &File, domain: &str) -> Option<String> {
     let deadline = Instant::now() + MAX_WALL_TIME;
-    run(&mut command(), file, deadline, &AtomicBool::new(false))
-        .and_then(|raw| parse(&raw))
+    measure(file, deadline, &AtomicBool::new(false))
         .and_then(|media| media.normalized_info(domain))
         .ok()
 }
@@ -83,7 +82,35 @@ pub(crate) fn measure(
     deadline: Instant,
     cancel: &AtomicBool,
 ) -> std::result::Result<ProbedMedia, &'static str> {
-    run(&mut command(), file, deadline, cancel).and_then(|raw| parse(&raw))
+    measure_with(&mut command(), file, deadline, cancel)
+}
+
+fn measure_with(
+    command: &mut Command,
+    file: &File,
+    deadline: Instant,
+    cancel: &AtomicBool,
+) -> std::result::Result<ProbedMedia, &'static str> {
+    let deadline = deadline.min(Instant::now() + MAX_WALL_TIME);
+    let raw = run(command, file, deadline, cancel)?;
+    parse_with_frame(&raw, |index| {
+        let mut frame = probe_command();
+        frame.args([
+            "-select_streams",
+            &index.to_string(),
+            "-read_intervals",
+            "%+#1",
+            "-show_entries",
+            "frame=stream_index:frame_side_data=side_data_type",
+            "-i",
+            "/proc/self/fd/0",
+        ]);
+        match run(&mut frame, file, deadline, cancel) {
+            // An unavailable decoder must not invalidate an otherwise complete inventory.
+            Err("probe_failed") => Ok(None),
+            result => result.map(Some),
+        }
+    })
 }
 
 fn observe_with(
@@ -98,9 +125,7 @@ fn observe_with(
         return Ok(Observation::Unavailable(reason));
     }
     let held = inventory.open_file(index)?;
-    let measured = run(command, &held, deadline, cancel)
-        .map_err(persisted_reason)
-        .and_then(|raw| parse(&raw));
+    let measured = measure_with(command, &held, deadline, cancel).map_err(persisted_reason);
     // A probe failure cannot hide a replaced path or modified inode.
     inventory.verify_open_file(index, &held)?;
     // Descriptor syscalls cannot be interrupted, but late observations are never published.
@@ -161,20 +186,44 @@ fn capability_with(command: &mut Command, deadline: Instant, cancel: &AtomicBool
     }
 }
 
-fn command() -> Command {
+fn probe_command() -> Command {
     let mut command = Command::new("ffprobe");
     command.args([
-        "-v", "error", "-max_alloc", "67108864",
-        "-probesize", "5000000", "-analyzeduration", "5000000",
-        "-max_probe_packets", "2500", "-threads", "1",
-        "-protocol_whitelist", "file", "-format_whitelist", FORMATS,
-        "-enable_drefs", "0", "-use_absolute_path", "0",
-        "-show_entries",
-        "format=format_name,duration:stream=codec_type,codec_name,codec_tag_string,profile,width,height,bit_rate,bits_per_raw_sample,pix_fmt,avg_frame_rate,r_frame_rate,channels,channel_layout,field_order,color_transfer,color_primaries,color_space:stream_tags=language:stream_disposition=attached_pic,forced,hearing_impaired:stream_side_data",
-        "-of", "json", "-i", "/proc/self/fd/0",
+        "-v",
+        "error",
+        "-max_alloc",
+        "67108864",
+        "-probesize",
+        "32000000",
+        "-analyzeduration",
+        "5000000",
+        "-max_probe_packets",
+        "2500",
+        "-threads",
+        "1",
+        "-protocol_whitelist",
+        "file",
+        "-format_whitelist",
+        FORMATS,
+        "-enable_drefs",
+        "0",
+        "-use_absolute_path",
+        "0",
+        "-of",
+        "json",
     ]);
     // Do not let ffprobe's environment-driven report feature write private media facts.
     command.env_remove("FFREPORT");
+    command
+}
+
+fn command() -> Command {
+    let mut command = probe_command();
+    command.args([
+        "-show_entries",
+        "format=format_name,duration:stream=index,codec_type,codec_name,codec_tag_string,profile,width,height,bit_rate,bits_per_raw_sample,pix_fmt,avg_frame_rate,r_frame_rate,channels,channel_layout,field_order,color_transfer,color_primaries,color_space:stream_tags=language:stream_disposition=attached_pic,forced,hearing_impaired:stream_side_data",
+        "-i", "/proc/self/fd/0",
+    ]);
     command
 }
 

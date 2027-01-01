@@ -480,24 +480,56 @@ fn title_tokens(value: &str, tv: bool) -> Vec<&str> {
         _ => value,
     })
 }
-/// The group that published a release: the word after the last hyphen, or a leading tag.
+/// Prefer a compound group after a technical token, then the last suffix or leading tag.
 pub(crate) fn release_group(value: &str, tv: bool) -> Option<&str> {
+    let valid = |group: &str| {
+        !group.is_empty()
+            && group.len() <= 64
+            && group.bytes().any(|c| c.is_ascii_alphabetic())
+            && group.split(['.', '-']).all(|part| {
+                !part.is_empty()
+                    && part.bytes().all(|c| c.is_ascii_alphanumeric())
+                    && !matches!(part.to_ascii_lowercase().as_str(), "dl" | "ray")
+                    && !quality::is_technical(&part.to_ascii_lowercase())
+            })
+    };
+    for (index, _) in value
+        .match_indices('-')
+        .filter(|(i, _)| value.len() - i <= 65)
+    {
+        let group = &value[index + 1..];
+        let before = value[..index]
+            .rsplit(['.', ' ', '_'])
+            .next()
+            .unwrap_or_default();
+        if quality::is_technical(&before.to_ascii_lowercase()) && valid(group) {
+            return Some(group);
+        }
+    }
     value
         .rsplit_once('-')
         .map(|(_, s)| s)
-        .filter(|s| {
-            !s.is_empty()
-                && s.len() <= 64
-                && s.chars().all(|c| c.is_ascii_alphanumeric())
-                && !matches!(s.to_ascii_lowercase().as_str(), "dl" | "ray")
-                && !s.chars().all(|c| c.is_ascii_digit())
-                && !quality::is_technical(&s.to_ascii_lowercase())
-        })
+        .filter(|s| valid(s))
         .or_else(|| {
             leading_group(value)
                 .filter(|(group, _)| tv && group.len() <= 64)
                 .map(|(group, _)| group)
         })
+}
+#[test]
+fn compound_scene_groups_keep_their_separators() {
+    for tv in [true, false] {
+        assert_eq!(
+            release_group("Harbor.WEB-DL.x265-D-Z0N3", tv),
+            Some("D-Z0N3")
+        );
+        assert_eq!(
+            release_group("Harbor.1080p.BluRay-YTS.MX", tv),
+            Some("YTS.MX")
+        );
+        assert_eq!(release_group("Harbor.WEB-DL-GRP", tv), Some("GRP"));
+        assert_eq!(release_group("Harbor.Blu-Ray.1080p", tv), None);
+    }
 }
 /// The CRC-32 that fansub names carry as their last bracketed tag, e.g. `[ABCD1234]`.
 pub(crate) fn release_hash(value: &str) -> Option<&str> {

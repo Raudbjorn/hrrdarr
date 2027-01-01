@@ -49,11 +49,17 @@
   import SetupWizard from './lib/SetupWizard.svelte';
   import NotFound from './lib/NotFound.svelte';
   import { targetLabel as namedTarget } from './lib/target-label';
-  import { parseHash, hashFor, importRootHash, libraryHash, matchesTitleSlug, permalinkHash, SETTINGS_INDEX_HASH, SETTINGS_SECTIONS, type Route, type ViewId } from './lib/routes';
+  import { parseHash, hashFor, importRootHash, libraryHash, permalinkHash, SETTINGS_INDEX_HASH, SETTINGS_SECTIONS, type Route, type ViewId } from './lib/routes';
+  import { findConflictingLibraryItem, findLibraryItemBySlug } from './lib/library-lookup';
+  import { formatPageRange } from './lib/pagination';
+  import { unresolvedWrites } from './lib/unresolved-writes';
+  import UnresolvedWriteBanner from './lib/UnresolvedWriteBanner.svelte';
   import type { CollectionMovie, MovieCollection, QualityProfilePage, Episode, LibraryItem, LibraryPage, LibraryPatch, LibraryUpdate, LookupResult, MediaDomain, MediaTarget, SeriesType, MinimumAvailability } from './lib/api.generated';
   import type { SettingsWriteState } from './lib/api';
   import { listQualityProfiles, listLibrary, getLibrary, lookupLibrary, addLibrary, updateLibrary, EPISODE_PAGE_SIZE, listEpisodes, monitorEpisode, monitorEpisodes } from './lib/api';
   import RssPanel from './lib/RssPanel.svelte';
+  import TitlePicker from './lib/TitlePicker.svelte';
+  import EpisodeDialog from './lib/EpisodeDialog.svelte';
   import ReleaseSearchPanel from './lib/ReleaseSearchPanel.svelte';
   import ImportPanel from './lib/ImportPanel.svelte';
   import DownloadedScanPanel from './lib/DownloadedScanPanel.svelte';
@@ -139,20 +145,38 @@
     if (next !== 'settings-index' && next !== 'not-found') {
       visited[next] = true;
     }
+    if(next!=='library')episodeDialog=null;
     view = next;
   }
-  function scrollable(node: HTMLElement) {
-    const observer = new ResizeObserver(() => {
-      node.tabIndex = node.scrollWidth > node.clientWidth ? 0 : -1;
-    });
-    observer.observe(node);
-    if (node.firstElementChild) observer.observe(node.firstElementChild);
-    return {destroy:()=>observer.disconnect()};
-  }
+  import { scrollable } from './lib/scrollable';
   async function focusHeading() {
     await tick();
     const heading = [...content.querySelectorAll('h1')].find(el=>!el.closest('[hidden]'));
     if (heading) { heading.tabIndex=-1; heading.focus(); }
+  }
+  let quickDialog: HTMLDialogElement;
+  let singleKeys = $state(true);
+  let quickMode = $state<'search'|'help'|null>(null);
+  async function openQuick(mode:'search'|'help'){
+    quickMode=mode;
+    await tick();
+    quickDialog.showModal();
+    quickDialog.querySelector('input')?.focus();
+  }
+  function shortcut(event:KeyboardEvent) {
+    if(event.defaultPrevented||event.repeat||event.isComposing||event.altKey||document.querySelector('dialog[open], [role="alertdialog"]'))return;
+    const element=event.target;
+    if(!(element instanceof HTMLElement))return;
+    if(event.ctrlKey||event.metaKey){
+      if(event.key.toLowerCase()!=='s'||event.shiftKey)return;
+      const save=element.closest('form')?.querySelector<HTMLButtonElement>('button[aria-keyshortcuts="Control+s Meta+s"]');
+      if(save){event.preventDefault();save.click();}
+      return;
+    }
+    if(!singleKeys||element.isContentEditable||element.closest('input,select,textarea,[role="textbox"]'))return;
+    if(event.key!=='?'&&event.key!=='s')return;
+    event.preventDefault();
+    void openQuick(event.key==='?'?'help':'search');
   }
   function transition(hash: string): boolean {
     const parsed = parseHash(hash);
@@ -268,6 +292,90 @@
   async function reconcileCreation(){if(!choice||saving)return;++importReadEpoch;saving=true;const result=await findLibraryByExternalId(domain,choice.external_id);saving=false;if(!result.ok){error=result.error;return;}creationUncertain=false;if(result.data.items.length){adding=false;choice=null;await load();transition(libraryHash(domain,result.data.items[0].id));notice='Existing library item loaded. Review its tags before changing them.';}else notice='No matching library item found. Review the retained creation draft before retrying.';}
   let qualityCatalogVersions = $state({tv:0,movies:0});
   let profileWrites = $state<Record<MediaDomain,SettingsWriteState>>({tv:'idle',movies:'idle'}), qualityWrites = $state<Record<MediaDomain,SettingsWriteState>>({tv:'idle',movies:'idle'});
+  $effect(() => {
+    const scope = domain;
+    unresolvedWrites.sync(creationUncertain, {
+      key: 'library:create',
+      kind: 'library',
+      summary: `Add ${scope === 'tv' ? 'series' : 'movie'} outcome unknown.`,
+      routeHash: `#/add/${scope}`,
+      onReconcile: () => { void transition(`#/add/${scope}`); void reconcileCreation(); },
+    });
+    unresolvedWrites.sync(providerWrite === 'uncertain', {
+      key: 'settings:providers',
+      kind: 'settings',
+      summary: 'Provider or indexer settings write outcome unknown.',
+      routeHash: hashFor('providers'),
+    });
+    unresolvedWrites.sync(activityWrite === 'uncertain', {
+      key: 'settings:activity',
+      kind: 'settings',
+      summary: 'Activity or download-handling write outcome unknown.',
+      routeHash: hashFor('activity'),
+    });
+    unresolvedWrites.sync(fileWrite === 'uncertain', {
+      key: 'library:files',
+      kind: 'library',
+      summary: 'Media file write outcome unknown.',
+      routeHash: fileTarget ? libraryHash(fileTarget.domain, fileTarget.id) : libraryHash(scope),
+    });
+    unresolvedWrites.sync(manualWrite === 'uncertain', {
+      key: 'import:manual',
+      kind: 'import',
+      summary: 'Manual import write outcome unknown.',
+      routeHash: hashFor('library'),
+      onReconcile: () => { manualOpen = true; },
+    });
+    unresolvedWrites.sync(scanWrite === 'uncertain', {
+      key: 'import:scan',
+      kind: 'import',
+      summary: 'Downloaded scan write outcome unknown.',
+      routeHash: hashFor('library'),
+      onReconcile: () => { scanOpen = true; },
+    });
+    for (const media of ['tv', 'movies'] as const) {
+      const label = media === 'tv' ? 'TV' : 'Movie';
+      unresolvedWrites.sync(tagWrites[media] === 'uncertain', {
+        key: `settings:tags:${media}`,
+        kind: 'settings',
+        summary: `${label} tag write outcome unknown.`,
+        routeHash: hashFor('tags'),
+      });
+      unresolvedWrites.sync(assignmentWrites[media] === 'uncertain', {
+        key: `library:tag-assignment:${media}`,
+        kind: 'library',
+        summary: `${label} library tag assignment outcome unknown.`,
+        routeHash: libraryHash(media),
+        onReconcile: () => { tagsOpen = true; },
+      });
+      unresolvedWrites.sync(delayWrites[media] === 'uncertain', {
+        key: `settings:delay-profiles:${media}`,
+        kind: 'settings',
+        summary: `${label} delay profile write outcome unknown.`,
+        routeHash: hashFor('profiles'),
+        onReconcile: () => { openDelay(media); },
+      });
+      unresolvedWrites.sync(releaseWrites[media] === 'uncertain', {
+        key: `settings:release-profiles:${media}`,
+        kind: 'settings',
+        summary: `${label} release profile write outcome unknown.`,
+        routeHash: hashFor('profiles'),
+        onReconcile: () => { openRelease(media); },
+      });
+      unresolvedWrites.sync(profileWrites[media] === 'uncertain', {
+        key: `settings:quality-profiles:${media}`,
+        kind: 'settings',
+        summary: `${label} quality profile write outcome unknown.`,
+        routeHash: hashFor('profiles'),
+      });
+      unresolvedWrites.sync(qualityWrites[media] === 'uncertain', {
+        key: `settings:quality-definitions:${media}`,
+        kind: 'settings',
+        summary: `${label} quality definitions write outcome unknown.`,
+        routeHash: hashFor('qualities'),
+      });
+    }
+  });
   let domain: MediaDomain = $state(untrack(() => preferences?.default_domain ?? 'tv')), page: LibraryPage | null = $state(null), selected: LibraryItem | null = $state(null);
   const display = $derived(preferences?.[domain].display);
   const tr = provideLanguage(() => display?.language);
@@ -360,6 +468,9 @@
   }
   let episodeDescending = $state(false);
   let episodes: Episode[] = $state([]), episodeTotal = $state(0), episodeOffset = $state(0), episodeId: number | null = $state(null);
+  let episodeDialog = $state<{id:number; mode?:'automatic'} | null>(null);
+  const currentEpisode = $derived(episodes.find(row=>row.id===episodeDialog?.id));
+  const episodeSeasons = $derived([...new Set(episodes.map(row=>row.season))]);
   let loading = $state(false), detailLoading = $state(false), saving = $state(false), error = $state(''), notice = $state('');
   let filePanel = $state<ReturnType<typeof MediaFilesPanel>>();
   let filePollVersion = $state(0);
@@ -569,32 +680,27 @@
     detailLoading = true;
     error = '';
     selected = null;
-    const fromPage = page && domain === scope ? page.items.find(item => item.media_type === scope && matchesTitleSlug(item, slug)) : undefined;
-    if (fromPage) {
-      detailLoading = false;
-      await select(fromPage.id);
-      return;
-    }
-    const queryTerm = slug.replaceAll('-', ' ');
-    const first = await listLibrary(scope, 0, { q: queryTerm, limit: 100 });
-    if (!alive || version !== detailVersion) return;
-    let match = first.ok ? first.data.items.find(item => matchesTitleSlug(item, slug)) : undefined;
-    if (!match) {
-      const broader = await listLibrary(scope, 0, { limit: 200 });
-      if (!alive || version !== detailVersion) return;
-      match = broader.ok ? broader.data.items.find(item => matchesTitleSlug(item, slug)) : undefined;
-      if (!match && !first.ok && !broader.ok) error = first.error;
-    }
+    const cached = page && domain === scope ? page.items : [];
+    const lookup = await findLibraryItemBySlug(
+      scope,
+      slug,
+      listLibrary,
+      () => alive && version === detailVersion,
+      cached,
+    );
+    if (lookup.aborted || !alive || version !== detailVersion) return;
     detailLoading = false;
-    if (match) {
-      await select(match.id);
-    } else if (!error) {
+    if (lookup.match) {
+      await select(lookup.match.id);
+    } else if (lookup.error) {
+      error = lookup.error;
+    } else {
       error = `No ${scope === 'tv' ? 'series' : 'movie'} matched slug "${slug}".`;
     }
   }
   async function select(id: number, offset = 0, descending = episodeDescending) {
     if(libraryLocked || !admitFileOwner(domain,id))return;
-    selectedEpisodes=[];selectionOwner={domain,id};searchTarget = null; const version = ++detailVersion, scope = domain; detailLoading = true; error = ''; episodeId = null; selected = null; episodes = [];
+    episodeDialog=null;selectedEpisodes=[];selectionOwner={domain,id};searchTarget = null; const version = ++detailVersion, scope = domain; detailLoading = true; error = ''; episodeId = null; selected = null; episodes = [];
     pendingDetailFlag=undefined;
     const result = await getLibrary(scope, id);
     if (!alive || version !== detailVersion) return;
@@ -690,9 +796,14 @@
       creationUncertain=unknownTagWrite(result);error = result.error;
       if(result.status===409) {
         const requested=path;
-        const match=await listLibrary(scope,0,{path:requested});
-        if(alive && version===searchVersion && requested===path && scope===domain && match.ok)
-          conflictingItem=match.data.items.find(item=>item.media_type===scope && item.path===requested.replace(/\/{2,}/g,'/').replace(/\/$/,''))??null;
+        const found=await findConflictingLibraryItem(
+          scope,
+          requested,
+          listLibrary,
+          () => alive && version===searchVersion && requested===path && scope===domain,
+        );
+        if(alive && version===searchVersion && requested===path && scope===domain)
+          conflictingItem=found;
       }
     }
   }
@@ -837,17 +948,36 @@
 </script>
 
 <svelte:head><title>{tr(title)} · hrrdarr</title></svelte:head>
-<svelte:window onclick={follow} />
+<svelte:window onclick={follow} onkeydown={shortcut} />
 <a class="skip" href="#library" onclick={(event)=>{event.preventDefault();content.focus();}}>{tr("Skip to content")}</a>
 <header class="masthead">
   <a href="#/" class="brand">hrrdarr</a><span>{tr("Media library")}</span>
+  <button aria-keyshortcuts="s" onclick={()=>openQuick('search')}>{tr('Quick search')}</button>
+  <button aria-label={tr('Keyboard shortcuts')} aria-keyshortcuts="?" onclick={()=>openQuick('help')}>?</button>
   {#if account}
     <div class="account"><span>{account.username}</span><button type="button" onclick={account.logout}>{tr("Sign out")}</button></div>
   {/if}
 </header>
+<dialog bind:this={quickDialog} aria-label={quickMode==='search'?tr('Quick search'):tr('Keyboard shortcuts')} onclose={()=>{if(!quickDialog.open)quickMode=null;}}>
+  {#if quickMode==='search'}
+    <h2>{tr('Search series and movies')}</h2>
+    <TitlePicker domains={['tv','movies']} chosen="" onpick={item=>{
+      if(item && transition(libraryHash(item.media_type,item.id)))quickDialog.close();
+    }}/>
+  {:else if quickMode==='help'}
+    <h2>{tr('Keyboard shortcuts')}</h2>
+    <label><input type="checkbox" bind:checked={singleKeys}/>Enable single-key shortcuts</label>
+    <p><kbd>s</kbd> {tr('Search series and movies')}</p>
+    <p><kbd>?</kbd> {tr('Keyboard shortcuts')}</p>
+    <p><kbd>Ctrl / Cmd + S</kbd> {tr('Save while editing library settings')}</p>
+    <p><kbd>Esc</kbd> {tr('Close this dialog')}</p>
+  {/if}
+  <button onclick={()=>quickDialog.close()}>{tr('Close')}</button>
+</dialog>
 <div class="shell">
 <WorkspaceNav {route} {domain} {importHref} />
 <main id="library" tabindex="-1" bind:this={content}>
+  <UnresolvedWriteBanner onnavigate={transition} />
   {#if route.kind==='receipt'}
     <h1>{tr("Download receipt")}</h1>
     {#key route.id}<ReceiptPanel id={route.id} />{/key}
@@ -932,7 +1062,7 @@
             <CreateTags initialIds={memberPolicy?.tag_ids} {domain} catalogVersion={tagVersions[domain]} disabled={libraryLocked||tagWrites[domain]!=='idle'} onchange={(ids,ready)=>{creationIds=ids;creationReady=ready;}} />
           {/key}
           <button class="primary" disabled={libraryLocked||!creationReady||tagWrites[domain]!=='idle'}>{tr("Add to library")}</button>
-          {#if conflictingItem}<a href={libraryHash(conflictingItem.media_type,conflictingItem.id)}>{tr("Open existing")} {conflictingItem.title}</a>{/if}
+          {#if conflictingItem}<a href={libraryHash(conflictingItem.media_type,conflictingItem.id)}>{tr("Open existing")} {conflictingItem.title}{#if conflictingItem.media_type !== domain}{' '}({conflictingItem.media_type === 'tv' ? tr('TV') : tr('Movies')}){/if}</a>{/if}
         </form>
       {/if}
     {#if creationUncertain}<p role="alert">{tr("Add outcome unknown. Check for the created item before retrying.")}</p><button disabled={saving || manualWrite!=='idle' || fileWrite!=='idle' || assignmentWrites[domain]!=='idle'} onclick={reconcileCreation}>{tr("Check creation outcome")}</button>{/if}
@@ -1022,7 +1152,7 @@
           {#if profilesLoading}<p role="status">{tr("Loading quality profiles…")}</p>{/if}
           {#if profilesError}<p role="alert" class="error">{profilesError}</p><button type="button" onclick={() => loadProfiles()}>{tr("Retry quality profiles")}</button>{/if}
           {#if profiles}<div class="actions"><button type="button" disabled={profilesLoading || profiles.offset === 0} onclick={() => loadProfiles(Math.max(0, profiles!.offset - 50))}>{tr("Previous profiles")}</button><button type="button" disabled={profilesLoading || profiles.offset + profiles.limit >= profiles.total} onclick={() => loadProfiles(profiles!.offset + profiles!.limit)}>{tr("Next profiles")}</button></div>{/if}
-          <button disabled={libraryLocked || profilesLoading}>{tr("Save settings")}</button>
+          <button aria-keyshortcuts="Control+s Meta+s" disabled={libraryLocked || profilesLoading}>{tr("Save settings")}</button>
           </fieldset></form></details>
         {#if domain === 'movies'}
           {#if fileWrite==='idle'}
@@ -1044,7 +1174,7 @@
             {@const last = Math.floor((episodeTotal - 1) / EPISODE_PAGE_SIZE) * EPISODE_PAGE_SIZE}
             <div class="pagination" role="group" aria-label={tr("Episode navigation")}>
               <button disabled={locked} aria-pressed={episodeDescending} onclick={() => select(selected!.id, 0, !episodeDescending)}>{tr("Highest season and episode first")}</button>
-              <span aria-live="polite">{tr("Episodes")} {episodeOffset + 1}–{episodeOffset + episodes.length} of {episodeTotal}</span>
+              <span aria-live="polite">{tr("Episodes")} {formatPageRange(episodeOffset, episodes.length, episodeTotal)}</span>
               {#if last > 0}
                 <button disabled={locked || !episodeOffset} onclick={() => select(selected!.id)}>{tr("First episodes")}</button>
                 <button disabled={locked || !episodeOffset} onclick={() => select(selected!.id, episodeOffset - EPISODE_PAGE_SIZE)}>{tr("Previous episodes")}</button>
@@ -1064,22 +1194,39 @@
               {/if}
             </div>
           {/if}
-          <div class="table-scroll" role="region" aria-label={tr("Episode list")} use:scrollable>
+          {#if currentEpisode && view==='library'}
+            <EpisodeDialog episode={currentEpisode} series={selected.title} initialSearch={episodeDialog?.mode} onclose={()=>episodeDialog=null} onsettings={openDelay} />
+          {/if}
+          <div role="region" aria-label={tr("Episode list")}>
+          {#each episodeSeasons as season (season)}
+            {@const stats=selected.seasons?.find(item=>item.number===season)?.statistics}
+            {@const total=stats?.total_episode_count}
+            {@const files=stats?.episode_file_count}
+            {@const heading=season===0?tr('Specials'):`Season ${season}`}
+            <details open>
+              <summary>{heading}
+                {#if total && files!=null}
+                  <progress aria-label={heading} value={files} max={total}></progress> {files} / {total}
+                {/if}
+              </summary>
+            <div class="table-scroll" role="region" aria-label={heading} use:scrollable>
             <table>
               <thead><tr><th scope="col">{tr("Episode")}</th><th scope="col">{tr("Air date")}</th><th scope="col">{tr("Monitoring")}</th><th scope="col">{tr("File / import")}</th></tr></thead>
               <tbody>
-                {#each episodes as episode (episode.id)}
+                {#each episodes.filter(row=>row.season===season) as episode (episode.id)}
                   {@const air = episodeAirDate(episode.air_date_utc, episode.air_date, clock)}
                   <tr>
                     <td>
                       <input type="checkbox" aria-label={tr('Select S{0} E{1} {2}', { 0: episode.season, 1: episode.number, 2: episode.title })} bind:group={selectedEpisodes} value={episode.id} disabled={libraryLocked}/>
-                      <strong>S{episode.season} E{episode.number}</strong><br />{episode.title}
+                      <strong>S{episode.season} E{episode.number}</strong><br />
+                      <button aria-label={`Details for ${episode.title}`} onclick={()=>{searchTarget=null;episodeDialog={id:episode.id};}}>{episode.title}</button>
                       {#if episode.overview}<details><summary>{tr("Overview")}</summary>{episode.overview}</details>{/if}
                     </td>
                     <td>{air?.label ?? tr('Unknown')}{#if air?.future}<br /><strong>{tr("Not aired yet")}</strong>{/if}</td>
                     <td><button disabled={libraryLocked} aria-pressed={episode.monitored} onclick={() => monitor(episode)}>{episode.monitored ? tr('Unmonitor') : tr('Monitor')} {episode.title}</button></td>
                     <td>
                       <button onclick={() => searchTarget = {media_type:'episode',id:episode.id}}>{tr("Search releases for")} {episode.title}</button>
+                      <button onclick={()=>{searchTarget=null;episodeDialog={id:episode.id,mode:'automatic'};}}>Search and download best match for {episode.title}</button>
                       {#if episode.has_file}
                         <p>{episode.quality_name || tr('Quality unknown')}</p>
                         {#if episode.file_path}
@@ -1095,9 +1242,12 @@
                       {/if}
                     </td>
                   </tr>
-                {:else}<tr><td colspan="4">{tr("No episodes in this catalogue.")}</td></tr>{/each}
+                {/each}
               </tbody>
             </table>
+            </div>
+            </details>
+          {:else}<p>{tr("No episodes in this catalogue.")}</p>{/each}
           </div>
           {@render releaseSearch()}
         {/if}
@@ -1155,6 +1305,8 @@
   .shell :global(input),.shell :global(select),.shell :global(textarea){max-width:100%;min-width:0}
   .shell :global(h1){width:fit-content;max-width:100%}
   .shell :global(h1:focus){outline-offset:4px}
+  dialog{width:min(32rem,90vw);border:1px solid #cbd5de;border-radius:.5rem;color:inherit}
+  dialog::backdrop{background:#10233588}
   .toolbar,nav,.masthead{flex-wrap:wrap}
   .account{display:flex;align-items:center;gap:.8rem;margin-left:auto;min-width:0}
   .account span{overflow-wrap:anywhere}

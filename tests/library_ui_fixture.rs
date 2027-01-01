@@ -1719,17 +1719,26 @@ async fn library_ui_fixture() {
             .route("/fixture-metadata-mode", post(metadata_mode))
             .route(
                 "/map/all",
-                get(|State(mode): State<Arc<AtomicU8>>| async move {
-                    let number = if mode.load(Ordering::SeqCst) == 1 {
-                        1
-                    } else {
-                        2
-                    };
-                    Json(json!({"result":"success","data":[
-                        {"tvdb":{"season":1,"episode":1},"scene":{"season":2,"episode":1}},
-                        {"tvdb":{"season":1,"episode":2},"scene":{"season":2,"episode":number}}
-                    ]}))
-                }),
+                get(
+                    |State(mode): State<Arc<AtomicU8>>,
+                     Query(query): Query<HashMap<String, String>>| async move {
+                        // Only tvdb 101 (Fixture series) carries scene mappings; other fixture
+                        // shows (such as scn007's Harbor Watch, tvdb 118) must stay unmapped
+                        // when commands::start_with_metadata runs the background scene sweep.
+                        if query.get("id").map(String::as_str) != Some("101") {
+                            return Json(json!({"result":"failure","message":"no show found"}));
+                        }
+                        let number = if mode.load(Ordering::SeqCst) == 1 {
+                            1
+                        } else {
+                            2
+                        };
+                        Json(json!({"result":"success","data":[
+                            {"tvdb":{"season":1,"episode":1},"scene":{"season":2,"episode":1}},
+                            {"tvdb":{"season":1,"episode":2},"scene":{"season":2,"episode":number}}
+                        ]}))
+                    },
+                ),
             )
             .route("/shows/en/{id}", get(tv_detail))
             .route("/shows/fr/{id}", get(translated_calendar_show))

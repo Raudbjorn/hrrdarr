@@ -125,7 +125,9 @@ async fn season_admission_and_partial_indexer_results() {
     broken_server.stop().await;
 }
 
-#[tokio::test]
+// The two simultaneous grabs and the command worker contend for SQLite's writer.
+// A blocking busy wait must not park the only thread that can finish the transaction.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn interactive_offer_and_replay_are_scoped_to_the_requested_library() {
     let scratch =
         Scratch(std::env::temp_dir().join(format!("hrrdarr-wire-search-{}", uuid::Uuid::new_v4())));

@@ -52,19 +52,20 @@ INSERT INTO Series VALUES(7,777,'TV',2020,'/tv/TV',1,'[{"seasonNumber":1,"monito
 CREATE TABLE Episodes(Id INTEGER,SeriesId INTEGER,SeasonNumber INTEGER,EpisodeNumber INTEGER,Title TEXT,Monitored INTEGER,EpisodeFileId INTEGER);
 INSERT INTO Episodes VALUES(1,7,1,1,'Pilot',1,11);
 CREATE TABLE EpisodeFiles(Id INTEGER,SeriesId INTEGER,RelativePath TEXT,Quality TEXT,Languages TEXT,Size INTEGER,DateAdded TEXT,SeasonNumber INTEGER,ReleaseGroup TEXT,IndexerFlags INTEGER,ReleaseType INTEGER,SceneName TEXT,MediaInfo TEXT);
-INSERT INTO EpisodeFiles VALUES(11,7,'pilot.mkv','{"quality":7,"revision":{"version":2,"real":1,"isRepack":true,"secret":"SENTINEL_FILE_SECRET"},"secret":"SENTINEL_FILE_SECRET"}','[1,null]',1234,'2024-02-29 12:30:00',1,'GROUP',4,1,'SENTINEL_FILE_SECRET','{"schemaRevision":14,"videoBitDepth":10,"videoBitrate":12000000,"videoFps":23.97649,"width":1920,"height":1080,"runTime":"1.01:02:03.1234567","videoHdrFormat":1,"scanType":"Progressive","videoFormat":"HEVC","videoCodecID":"V_MPEGH/ISO/HEVC","rawStreamData":"SENTINEL_MEDIA_PRIVATE","audioStreams":[{"language":"eng","format":"E-AC-3","codecId":"A_EAC3","bitrate":640000,"channels":6,"channelPositions":"3/2/0.1","apiKey":"SENTINEL_MEDIA_PRIVATE"},{"language":"isl","bitrate":128000,"channels":2}],"subtitleStreams":[{"language":"eng","format":"UTF-8","forced":false,"hearingImpaired":true,"title":"SENTINEL_MEDIA_PRIVATE"}]}');
+INSERT INTO EpisodeFiles VALUES(11,7,'pilot.mkv','{"quality":7,"revision":{"version":2,"real":1,"isRepack":true,"secret":"SENTINEL_FILE_SECRET"},"secret":"SENTINEL_FILE_SECRET"}','[1,null]',1234,'2024-02-29 12:30:00',1,'GROUP',4,1,'Pilot.S01E01-GRP','{"schemaRevision":14,"videoBitDepth":10,"videoBitrate":12000000,"videoFps":23.97649,"width":1920,"height":1080,"runTime":"1.01:02:03.1234567","videoHdrFormat":1,"scanType":"Progressive","videoFormat":"HEVC","videoCodecID":"V_MPEGH/ISO/HEVC","rawStreamData":"SENTINEL_MEDIA_PRIVATE","audioStreams":[{"language":"eng","format":"E-AC-3","codecId":"A_EAC3","bitrate":640000,"channels":6,"channelPositions":"3/2/0.1","apiKey":"SENTINEL_MEDIA_PRIVATE"},{"language":"isl","bitrate":128000,"channels":2}],"subtitleStreams":[{"language":"eng","format":"UTF-8","forced":false,"hearingImpaired":true,"title":"SENTINEL_MEDIA_PRIVATE"}]}');
 "#;
 const MOVIES: &str = r#"
 CREATE TABLE VersionInfo(Version INTEGER);INSERT INTO VersionInfo VALUES(242);
 CREATE TABLE MovieMetadata(Id INTEGER,TmdbId INTEGER,ImdbId TEXT,Title TEXT,Year INTEGER);INSERT INTO MovieMetadata VALUES(101,1001,'tt1001','Film',2024);
 CREATE TABLE Movies(Id INTEGER,MovieMetadataId INTEGER,Path TEXT,Monitored INTEGER,MovieFileId INTEGER);INSERT INTO Movies VALUES(1,101,'/movies/Film',1,11);
-CREATE TABLE MovieFiles(Id INTEGER,MovieId INTEGER,RelativePath TEXT,Edition TEXT,Quality TEXT,Languages TEXT,Size INTEGER,DateAdded TEXT,OriginalFilePath TEXT,ReleaseGroup TEXT,IndexerFlags INTEGER,MediaInfo TEXT);
-INSERT INTO MovieFiles VALUES(11,1,'film.mkv','Extended','{"quality":31,"revision":{"version":1,"real":0,"isRepack":false}}','[1,57]',5678,'2024-02-29T12:30:00+02:00','/download/film.mkv','MOVIE',4095,'{"schemaRevision":14,"width":3840,"height":2160,"runTime":"02:03:04.0000001","videoFps":24,"videoHdrFormat":1,"audioBitrate":0,"audioChannels":8,"audioChannelPositions":"3/4/0.1","audioStreamCount":2,"audioLanguages":["eng","fra"],"subtitles":["fra"],"audioFormat":"DTS","audioCodecID":"A_DTS","rawFrameData":"SENTINEL_MEDIA_PRIVATE"}');
+CREATE TABLE MovieFiles(Id INTEGER,MovieId INTEGER,RelativePath TEXT,Edition TEXT,Quality TEXT,Languages TEXT,Size INTEGER,DateAdded TEXT,OriginalFilePath TEXT,ReleaseGroup TEXT,IndexerFlags INTEGER,SceneName TEXT,MediaInfo TEXT);
+INSERT INTO MovieFiles VALUES(11,1,'film.mkv','Extended','{"quality":31,"revision":{"version":1,"real":0,"isRepack":false}}','[1,57]',5678,'2024-02-29T12:30:00+02:00','/download/film.mkv','MOVIE',4095,'Film.2024-GRP','{"schemaRevision":14,"width":3840,"height":2160,"runTime":"02:03:04.0000001","videoFps":24,"videoHdrFormat":1,"audioBitrate":0,"audioChannels":8,"audioChannelPositions":"3/4/0.1","audioStreamCount":2,"audioLanguages":["eng","fra"],"subtitles":["fra"],"audioFormat":"DTS","audioCodecID":"A_DTS","rawFrameData":"SENTINEL_MEDIA_PRIVATE"}');
 "#;
 #[tokio::test]
 async fn schema5_file_metadata_activation_is_private_atomic_and_idempotent() -> Result<(), Error> {
     let _snapshot_import_guard = crate::IMPORT_LOCK.lock().await;
     let s = Sandbox::new();
+    // Scene names are public file metadata. The private sentinels stay inside unmapped fields.
     let tv = source(&s, "sonarr.db", TV).await;
     let movies = source(&s, "radarr.db", MOVIES).await;
     let path = s.0.join("library.db");
@@ -287,6 +288,31 @@ async fn schema5_file_metadata_activation_is_private_atomic_and_idempotent() -> 
             assert_eq!(info["audio_streams"][0]["channels"], 6);
         }
     }
+    assert_eq!(scalar(&c, "SELECT count(*) FROM file_metadata WHERE scene_name=original_release_title AND scene_name=CASE media_type WHEN 'tv' THEN 'Pilot.S01E01-GRP' ELSE 'Film.2024-GRP' END").await, 2);
+    // A subsequent edit to a scene name must survive re-import of the snapshot.
+    c.execute(
+        "UPDATE file_metadata SET scene_name='Local' WHERE media_type='movies'",
+        (),
+    )
+    .await?;
+    assert!(
+        !snapshots::import(&db, Application::Radarr, movies.clone(), false)
+            .await?
+            .applied
+    );
+    assert_eq!(
+        scalar(
+            &c,
+            "SELECT count(*) FROM file_metadata WHERE scene_name='Local'"
+        )
+        .await,
+        1
+    );
+    c.execute(
+        "UPDATE file_metadata SET scene_name=original_release_title WHERE media_type='movies'",
+        (),
+    )
+    .await?;
     // Media facts use strict replay equality as well, including a deliberate local clear.
     let media_before = c
         .query(
@@ -448,6 +474,7 @@ async fn schema5_file_metadata_activation_is_private_atomic_and_idempotent() -> 
         );
     }
     for (index, media_json) in [
+        serde_json::json!({"schemaRevision":16,"subtitleStreams":[{"forced":1}]}),
         serde_json::json!({"audioLanguages":[null]}),
         serde_json::json!({"audioChannels":-1}),
         serde_json::json!({"audioStreamCount":1.5}),
@@ -477,5 +504,76 @@ async fn schema5_file_metadata_activation_is_private_atomic_and_idempotent() -> 
             0
         );
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn radarr_243_retains_streams_without_publishing_private_titles() -> Result<(), Error> {
+    let _guard = crate::IMPORT_LOCK.lock().await;
+    let s = Sandbox::new();
+    let sql = format!(
+        r#"{MOVIES}
+        UPDATE VersionInfo SET Version=243;
+        UPDATE MovieFiles SET MediaInfo='{{
+            "schemaRevision":16,"videoHdrFormat":2,
+            "audioStreams":[{{"format":"aac","language":"eng","channels":2}},{{"language":"isl","channels":6}}],
+            "subtitleStreams":[{{"title":"SENTINEL_MEDIA_PRIVATE"}},{{"language":"isl","forced":true,"hearingImpaired":false}}]
+        }}';"#
+    );
+    let bytes = source(&s, "radarr.db", &sql).await;
+    let db = Database::open_local(s.0.join("destination.db")).await?;
+    let report = snapshots::import(&db, Application::Radarr, bytes, false).await?;
+    assert!(report.applied && report.conflicts == 0, "{report:?}");
+    let raw: String = db
+        .connect()
+        .await?
+        .query(
+            "SELECT media_info_json FROM file_metadata WHERE media_type='movies'",
+            (),
+        )
+        .await?
+        .next()
+        .await?
+        .unwrap()
+        .get(0)?;
+    assert!(!raw.contains("SENTINEL_MEDIA_PRIVATE"));
+    let value: serde_json::Value = serde_json::from_str(&raw).unwrap();
+    assert_eq!(value["schema_revision"], 16);
+    assert_eq!(value["video_dynamic_range_type"], "HDR10");
+    assert_eq!(value["audio_channel_count"], 2);
+    assert_eq!(value["audio_streams"][1]["channels"], 6);
+    assert_eq!(value["audio_languages"], "eng/isl");
+    assert_eq!(value["subtitles"], "isl");
+    assert!(value["subtitle_streams"][0]["language"].is_null());
+    assert_eq!(value["subtitle_streams"][1]["forced"], true);
+    assert_eq!(value["subtitle_streams"][1]["hearing_impaired"], false);
+    Ok(())
+}
+
+#[tokio::test]
+async fn sonarr_212_preserves_flat_media_and_legacy_release_policy() -> Result<(), Error> {
+    let _guard = crate::IMPORT_LOCK.lock().await;
+    let s = Sandbox::new();
+    let sql = format!(
+        r#"{TV}
+        UPDATE VersionInfo SET Version=212;
+        UPDATE EpisodeFiles SET MediaInfo='{{"schemaRevision":12,"audioLanguages":["isl"],"audioFormat":"aac","subtitles":["eng"],"videoHdrFormat":1}}';
+        CREATE TABLE ReleaseProfiles(Id INTEGER,Name TEXT,Enabled INTEGER,Required TEXT,Ignored TEXT,IndexerId INTEGER,Tags TEXT);
+        INSERT INTO ReleaseProfiles VALUES(7,'Imported',1,'["WEB"]','[]',0,'[]');
+    "#
+    );
+    let bytes = source(&s, "legacy.db", &sql).await;
+    let db = Database::open_local(s.0.join("target.db")).await?;
+    let c = db.connect().await?;
+    let result = snapshots::import(&db, Application::Sonarr, bytes, false).await?;
+    assert!(result.applied && result.conflicts == 0, "{result:?}");
+    assert_eq!(scalar(&c, "SELECT count(*) FROM file_metadata WHERE media_type='tv' AND json_extract(media_info_json,'$.audio_languages')='isl' AND json_extract(media_info_json,'$.subtitles')='eng' AND json_extract(media_info_json,'$.video_dynamic_range_type')='HDR'").await, 1);
+    assert_eq!(scalar(&c,"SELECT count(*) FROM release_profiles WHERE media_type='tv' AND enabled=1 AND air_date_restriction=0 AND air_date_grace_period_days=0 AND allow_season_pack_without_all_episodes_aired=0").await, 1);
+    let invalid = source(&s, "bad.db", &sql.replace("Version=212", "Version=211")).await;
+    assert!(
+        snapshots::import(&db, Application::Sonarr, invalid, false)
+            .await
+            .is_err()
+    );
     Ok(())
 }

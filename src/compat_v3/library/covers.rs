@@ -308,3 +308,16 @@ async fn local(
     )
         .into_response())
 }
+
+/// Catalog identities are TMDb identifiers, independent of numeric library IDs.
+pub(in crate::v3) async fn catalog(
+    service: axum::Extension<Arc<crate::artwork::Service>>,
+    path: Path<(String, String, String)>,
+    query: RawQuery,
+    headers: axum::http::HeaderMap,
+) -> Response {
+    if !matches!(path.0.0.as_str(), "collection" | "movie" | "person") {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    crate::artwork::read(State(service.0), path, query, headers).await
+}

@@ -270,6 +270,8 @@ fn application_for(path: &str) -> Option<KeyApplication> {
             .and_then(|p| p.strip_prefix(app.name()))
             && (matches!(rest, "/api" | "/api/v3")
                 || rest.starts_with("/api/v3/")
+                || rest.starts_with("/MediaCover/")
+                || matches!(rest, "/signalr/messages" | "/signalr/messages/negotiate")
                 || crate::v3::calendar_paths(domain).contains(&rest))
         {
             return Some(app);
@@ -278,13 +280,16 @@ fn application_for(path: &str) -> Option<KeyApplication> {
     None
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct KeyRevision(pub i64);
+
 pub(super) async fn authorize(
     db: &Database,
     path: &str,
     headers: &HeaderMap,
-) -> Result<bool, Response> {
+) -> Result<Option<KeyRevision>, Response> {
     let Some(application) = application_for(path) else {
-        return Ok(false);
+        return Ok(None);
     };
     let authorization = !matches!(application, KeyApplication::Native) && !key_present(headers);
     let mut keys = headers
@@ -295,7 +300,7 @@ pub(super) async fn authorize(
         })
         .iter();
     let Some(key) = keys.next().and_then(|v| v.to_str().ok()) else {
-        return Ok(false);
+        return Ok(None);
     };
     let key = match key.split_once(' ') {
         Some((scheme, value)) if authorization && scheme.eq_ignore_ascii_case("bearer") => value,
@@ -305,16 +310,18 @@ pub(super) async fn authorize(
         || key.len() != 2 * KEY_BYTES
         || !key.bytes().all(|b| b.is_ascii_hexdigit())
     {
-        return Ok(false);
+        return Ok(None);
     }
     let supplied = application.digest(key);
     let stored = tokio::time::timeout(DB_TIMEOUT, async {
         let c=db.connect().await?;
-        let sql="SELECT key_digest FROM application_credentials
+        let sql="SELECT key_digest,revision FROM application_credentials
              WHERE application=? AND key_digest IS NOT NULL
              AND EXISTS(SELECT 1 FROM administrator WHERE singleton=1 AND password_hash IS NOT NULL)";
         let mut rows=c.query(sql,[application.name()]).await?;
-        rows.next().await?.map(|r|r.get::<String>(0)).transpose()
+        rows.next().await?.map(|r|Ok::<_,libsql::Error>((r.get::<String>(0)?,r.get::<i64>(1)?))).transpose()
     }).await.map_err(|_|unavailable())?.map_err(|_|unavailable())?;
-    Ok(stored.is_some_and(|expected| bool::from(expected.as_bytes().ct_eq(supplied.as_bytes()))))
+    Ok(stored.and_then(|(expected, revision)| {
+        bool::from(expected.as_bytes().ct_eq(supplied.as_bytes())).then_some(KeyRevision(revision))
+    }))
 }

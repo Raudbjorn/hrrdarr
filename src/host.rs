@@ -15,6 +15,7 @@ pub mod auth;
 pub(crate) mod credentials;
 mod forwarding;
 pub mod preferences;
+mod request_log;
 pub use forwarding::EffectiveRequestContext;
 use forwarding::{TrustedNetworks, format_authority};
 use serde::Serialize;
@@ -205,7 +206,7 @@ impl HostConfig {
     /// Apply last, after every application route, to cover fallback and mutation routes too.
     /// `bound` must be the actual listener.local_addr(), including its assigned ephemeral port.
     pub fn apply(self, app: Router, bound: SocketAddr) -> Router {
-        self.layers(app, bound, None)
+        self.layers(app, bound, None, None)
     }
 
     pub async fn apply_with_identity(
@@ -246,10 +247,23 @@ impl HostConfig {
             std::sync::atomic::Ordering::Relaxed,
         );
         let app = app.route("/ping", get(crate::v3::instance_ping).with_state(db));
-        Ok(self.layers(app, bound, auth))
+        let disk = if self.choices.active.log_level != "off"
+            && let Some(dir) = environment_value("HRRDARR_LOG_DIR")?
+        {
+            Some(tokio::task::spawn_blocking(move || request_log::start(dir.into())).await??)
+        } else {
+            None
+        };
+        Ok(self.layers(app, bound, auth, disk))
     }
 
-    fn layers(mut self, app: Router, bound: SocketAddr, auth: Option<auth::Auth>) -> Router {
+    fn layers(
+        mut self,
+        app: Router,
+        bound: SocketAddr,
+        auth: Option<auth::Auth>,
+        disk: Option<std::sync::mpsc::SyncSender<String>>,
+    ) -> Router {
         self.installed_ui |= auth.is_some();
         let local_default = self.installed_ui && self.allowed_hosts.is_empty();
         if local_default {
@@ -305,7 +319,8 @@ impl HostConfig {
             }),
             enforce_authority,
         ));
-        preferences::mount(app, self.choices.active).layer(middleware::from_fn(browser_policy))
+        preferences::mount(app, self.choices.active, disk)
+            .layer(middleware::from_fn(browser_policy))
     }
 }
 

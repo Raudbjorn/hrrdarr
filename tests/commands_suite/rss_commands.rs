@@ -474,11 +474,12 @@ async fn rss_grabs_both_domains_and_replay_does_not_duplicate_submissions() {
     for media in ["tv", "movies"] {
         c.execute("INSERT INTO download_client_status(provider_id,media_type,config_revision,escalation_level,initial_failure_at,last_failure_at,disabled_until,next_health_at) VALUES(?,?,?,3,?,?,?,?)",libsql::params![download["id"].as_str().unwrap(),media,download["revision"].as_i64().unwrap(),timestamp-600,timestamp-10,timestamp+900,timestamp+900]).await.unwrap();
     }
-    // 0272 advances even distant polls after a grab. Disable automatic refresh so only
-    // fresh sends can decrement the backoff history under test.
+    // 0272 advances even distant polls after a grab; suppressing the schedule keeps
+    // completed_download_handling::startup from re-enabling it so only fresh sends
+    // can decrement the backoff history under test.
     assert_eq!(
         c.execute(
-            "UPDATE download_refresh_schedules SET enabled=0 WHERE provider_id=?",
+            "UPDATE download_refresh_schedules SET enabled=0,intent='suppressed',requested_enabled=NULL WHERE provider_id=?",
             [download["id"].as_str().unwrap()]
         )
         .await
@@ -5159,6 +5160,255 @@ async fn a_pushed_pack_owns_every_episode_it_covers() {
     let (status, refused) = request(&case.base, "POST", path, push(SECOND, "c", json!([2]))).await;
     assert_eq!(status, 409, "{refused}");
     assert_eq!(refused["error"]["code"], "target_conflict", "{refused}");
+}
+
+/// 4.3: Multi-episode packs emit version 2 `SubmissionIdentity` with ordered unique `episode_ids`
+/// and `series_id`, while single-episode TV and movie grabs stay version 1; v2 multi-episode
+/// reconciliation after a submission timeout succeeds cleanly.
+#[tokio::test]
+async fn multi_episode_pack_emits_v2_submission_identity_while_single_and_movie_stay_v1() {
+    // 1. Multi-episode pack emits v2 with series_id=1, episode_ids=[1, 2], target=Episode(1).
+    let pack = pack_case(&[(PACK, 'a', 10)]).await;
+    let feed = pack.run("tv").await;
+    assert_eq!(feed["status"], "succeeded", "{feed}");
+    for _ in 0..6 {
+        if scalar(
+            &pack.c,
+            "SELECT count(*) FROM rss_candidates WHERE status='observed'",
+        )
+        .await
+            == 1
+        {
+            break;
+        }
+        pack.driver.step().await.unwrap();
+    }
+    let raw_v2: String = pack
+        .c
+        .query(
+            "SELECT submission_identity_json FROM rss_candidates WHERE status='observed' LIMIT 1",
+            (),
+        )
+        .await
+        .unwrap()
+        .next()
+        .await
+        .unwrap()
+        .unwrap()
+        .get(0)
+        .unwrap();
+    let v2: Value = serde_json::from_str(&raw_v2).unwrap();
+    assert_eq!(v2["version"], 2, "{v2}");
+    assert_eq!(v2["series_id"], 1, "{v2}");
+    assert_eq!(v2["episode_ids"], json!([1, 2]), "{v2}");
+    assert_eq!(
+        v2["target"],
+        json!({"media_type": "episode", "id": 1}),
+        "{v2}"
+    );
+    let decoded_v2: hrrdarr::providers::qbittorrent::SubmissionIdentity =
+        serde_json::from_str(&raw_v2).unwrap();
+    assert_eq!(decoded_v2.version(), 2);
+    assert_eq!(decoded_v2.series_id(), Some(1));
+    assert_eq!(decoded_v2.episode_ids(), Some(&[1, 2][..]));
+    assert_eq!(
+        decoded_v2.validate_target_shape().unwrap(),
+        hrrdarr::api::MediaDomain::Tv
+    );
+    assert!(decoded_v2.matches_target(Some(1), &[1, 2].into_iter().collect(), None));
+
+    // 2. Single-episode TV and Movie grabs retain version 1 without series_id/episode_ids.
+    let single = pack_case(&[(FIRST, 'b', 10)]).await;
+    let tv_feed = single.run("tv").await;
+    assert_eq!(tv_feed["status"], "succeeded", "{tv_feed}");
+    for _ in 0..6 {
+        if scalar(
+            &single.c,
+            "SELECT count(*) FROM rss_candidates WHERE media_type='tv' AND status='observed'",
+        )
+        .await
+            == 1
+        {
+            break;
+        }
+        single.driver.step().await.unwrap();
+    }
+    let tv_v1: Value = serde_json::from_str(
+        &single
+            .c
+            .query(
+                "SELECT submission_identity_json FROM rss_candidates WHERE media_type='tv' AND status='observed' LIMIT 1",
+                (),
+            )
+            .await
+            .unwrap()
+            .next()
+            .await
+            .unwrap()
+            .unwrap()
+            .get::<String>(0)
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(tv_v1["version"], 1, "{tv_v1}");
+    assert!(tv_v1.get("series_id").is_none(), "{tv_v1}");
+    assert!(tv_v1.get("episode_ids").is_none(), "{tv_v1}");
+    assert_eq!(tv_v1["target"], json!({"media_type": "episode", "id": 1}));
+
+    // Movie grab stays version 1.
+    *single.remote.feed_override.lock().unwrap() = None;
+    single.remote.extra_feed.lock().unwrap().clear();
+    let mv_feed = single.run("movies").await;
+    assert_eq!(mv_feed["status"], "succeeded", "{mv_feed}");
+    for _ in 0..6 {
+        if scalar(
+            &single.c,
+            "SELECT count(*) FROM rss_candidates WHERE media_type='movies' AND status='observed'",
+        )
+        .await
+            == 1
+        {
+            break;
+        }
+        single.driver.step().await.unwrap();
+    }
+    let mv_v1: Value = serde_json::from_str(
+        &single
+            .c
+            .query(
+                "SELECT submission_identity_json FROM rss_candidates WHERE media_type='movies' AND status='observed' LIMIT 1",
+                (),
+            )
+            .await
+            .unwrap()
+            .next()
+            .await
+            .unwrap()
+            .unwrap()
+            .get::<String>(0)
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(mv_v1["version"], 1, "{mv_v1}");
+    assert!(mv_v1.get("series_id").is_none(), "{mv_v1}");
+    assert!(mv_v1.get("episode_ids").is_none(), "{mv_v1}");
+    assert_eq!(mv_v1["target"], json!({"media_type": "movie", "id": 1}));
+}
+
+/// 4.3: Unit/contract coverage for v2 multi-episode `SubmissionIdentity`:
+/// valid v2 encode/decode/matching, rejection of invalid v2 payloads (unsorted, duplicate,
+/// <2 IDs, non-positive IDs, cross-series, anchor mismatch, movie v2), and backward-compatible
+/// decode/validation of published v1 receipts.
+#[test]
+fn submission_identity_v2_validation_rejects_invalid_and_keeps_v1_compatible() {
+    use hrrdarr::{api::MediaDomain, db::MediaTarget, providers::qbittorrent::SubmissionIdentity};
+
+    let fp = "a".repeat(64);
+    let hash = "1".repeat(40);
+
+    // Valid v1 episode & movie receipts decode & match backward-compatibly.
+    let v1_ep_json = json!({
+        "version": 1,
+        "target": {"media_type": "episode", "id": 10},
+        "hashes": [hash],
+        "settings_fingerprint": fp,
+        "payload_sha256": fp
+    })
+    .to_string();
+    let v1_ep: SubmissionIdentity = serde_json::from_str(&v1_ep_json).unwrap();
+    assert_eq!(v1_ep.version(), 1);
+    assert_eq!(v1_ep.validate_target_shape().unwrap(), MediaDomain::Tv);
+    let set = |ids: &[i64]| {
+        ids.iter()
+            .copied()
+            .collect::<std::collections::BTreeSet<_>>()
+    };
+    assert!(v1_ep.matches_target(Some(5), &set(&[10]), None));
+    // Published pre-0284 v1 multi-episode receipts remain backward-compatible!
+    assert!(v1_ep.matches_target(Some(5), &set(&[10, 11]), None));
+    assert!(!v1_ep.matches_target(Some(5), &set(&[11, 12]), None));
+
+    let v1_mv_json = json!({
+        "version": 1,
+        "target": {"media_type": "movie", "id": 7},
+        "hashes": [hash],
+        "settings_fingerprint": fp,
+        "payload_sha256": fp
+    })
+    .to_string();
+    let v1_mv: SubmissionIdentity = serde_json::from_str(&v1_mv_json).unwrap();
+    assert_eq!(v1_mv.version(), 1);
+    assert_eq!(v1_mv.validate_target_shape().unwrap(), MediaDomain::Movies);
+    assert!(v1_mv.matches_target(None, &set(&[]), Some(7)));
+    assert!(!v1_mv.matches_target(None, &set(&[]), Some(8)));
+
+    // Valid v2 constructed from v1 base via with_multi_episode preserves hashes/fingerprints & sorts/validates.
+    let v2 = v1_ep.with_multi_episode(5, &[10, 11, 12]).unwrap();
+    assert_eq!(v2.version(), 2);
+    assert_eq!(v2.target(), &MediaTarget::Episode(10));
+    assert_eq!(v2.series_id(), Some(5));
+    assert_eq!(v2.episode_ids(), Some(&[10, 11, 12][..]));
+    assert_eq!(v2.hashes(), v1_ep.hashes());
+    assert_eq!(v2.payload_sha256(), v1_ep.payload_sha256());
+    let v2_val: Value = serde_json::to_value(&v2).unwrap();
+    let v1_val: Value = serde_json::to_value(&v1_ep).unwrap();
+    assert_eq!(
+        v2_val["settings_fingerprint"],
+        v1_val["settings_fingerprint"]
+    );
+    let roundtrip: SubmissionIdentity =
+        serde_json::from_str(&serde_json::to_string(&v2).unwrap()).unwrap();
+    assert_eq!(roundtrip, v2);
+    assert_eq!(roundtrip.validate_target_shape().unwrap(), MediaDomain::Tv);
+    assert!(roundtrip.matches_target(Some(5), &set(&[10, 11, 12]), None));
+    // Cross-series or episode-set mismatch rejected.
+    assert!(!roundtrip.matches_target(Some(6), &set(&[10, 11, 12]), None));
+    assert!(!roundtrip.matches_target(Some(5), &set(&[10, 11]), None));
+
+    // Constructor rejects invalid inputs: <2 IDs, non-positive series/episodes, unsorted, duplicate, movie target.
+    for bad in [
+        v1_ep.with_multi_episode(5, &[]),
+        v1_ep.with_multi_episode(5, &[10]),
+        v1_ep.with_multi_episode(0, &[10, 11]),
+        v1_ep.with_multi_episode(-1, &[10, 11]),
+        v1_ep.with_multi_episode(5, &[0, 10]),
+        v1_ep.with_multi_episode(5, &[-5, 10]),
+        v1_ep.with_multi_episode(5, &[11, 10]),
+        v1_ep.with_multi_episode(5, &[10, 10]),
+        v1_mv.with_multi_episode(5, &[10, 11]),
+    ] {
+        assert!(bad.is_err(), "expected with_multi_episode error");
+    }
+
+    // Deserialized invalid v2 / malformed v1 JSON payloads rejected by validate_target_shape().
+    for bad_json in [
+        // v2 unsorted
+        json!({"version":2,"target":{"media_type":"episode","id":11},"series_id":5,"episode_ids":[11,10],"hashes":[hash],"settings_fingerprint":fp,"payload_sha256":fp}),
+        // v2 duplicates
+        json!({"version":2,"target":{"media_type":"episode","id":10},"series_id":5,"episode_ids":[10,10],"hashes":[hash],"settings_fingerprint":fp,"payload_sha256":fp}),
+        // v2 <2 episodes
+        json!({"version":2,"target":{"media_type":"episode","id":10},"series_id":5,"episode_ids":[10],"hashes":[hash],"settings_fingerprint":fp,"payload_sha256":fp}),
+        // v2 non-positive episode id
+        json!({"version":2,"target":{"media_type":"episode","id":0},"series_id":5,"episode_ids":[0,10],"hashes":[hash],"settings_fingerprint":fp,"payload_sha256":fp}),
+        // v2 non-positive series id
+        json!({"version":2,"target":{"media_type":"episode","id":10},"series_id":0,"episode_ids":[10,11],"hashes":[hash],"settings_fingerprint":fp,"payload_sha256":fp}),
+        // v2 missing series_id / episode_ids
+        json!({"version":2,"target":{"media_type":"episode","id":10},"hashes":[hash],"settings_fingerprint":fp,"payload_sha256":fp}),
+        // v2 anchor mismatch
+        json!({"version":2,"target":{"media_type":"episode","id":11},"series_id":5,"episode_ids":[10,11],"hashes":[hash],"settings_fingerprint":fp,"payload_sha256":fp}),
+        // v2 movie target forbidden
+        json!({"version":2,"target":{"media_type":"movie","id":10},"series_id":5,"episode_ids":[10,11],"hashes":[hash],"settings_fingerprint":fp,"payload_sha256":fp}),
+        // v1 with unexpected series_id
+        json!({"version":1,"target":{"media_type":"episode","id":10},"series_id":5,"hashes":[hash],"settings_fingerprint":fp,"payload_sha256":fp}),
+        // unsupported version 3
+        json!({"version":3,"target":{"media_type":"episode","id":10},"series_id":5,"episode_ids":[10,11],"hashes":[hash],"settings_fingerprint":fp,"payload_sha256":fp}),
+    ] {
+        let parsed: SubmissionIdentity = serde_json::from_value(bad_json.clone()).unwrap();
+        assert!(
+            parsed.validate_target_shape().is_err(),
+            "validate_target_shape accepted invalid payload: {bad_json}"
+        );
+    }
 }
 
 #[path = "rss_usenet_pack_tests.rs"]

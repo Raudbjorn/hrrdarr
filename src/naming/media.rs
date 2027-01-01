@@ -90,7 +90,11 @@ impl MediaToken {
             Self::AudioLanguagesAll(filter) => filter.write(&facts.audio_languages),
             Self::SubtitleLanguages(filter) => filter.write(&facts.subtitle_languages),
             Self::Simple => simple(),
-            Self::Full(filter) => joined([simple(), filter.write(facts.foreign_audio())]),
+            Self::Full(filter) => joined([
+                simple(),
+                filter.write(facts.foreign_audio()),
+                filter.write(&facts.subtitle_languages),
+            ]),
             Self::ThreeD => (if has_word(release, "3d") { "3D" } else { "" }).into(),
         }
     }
@@ -177,7 +181,7 @@ impl MediaNamingFacts {
     pub(crate) fn read(raw: &str) -> Option<Self> {
         let stored: Stored = serde_json::from_str(raw).ok()?;
         // A stream without a language makes the joined list unknown, but the others still count.
-        // Movies omit `audio_streams` in stored media info and preserve partial known tracks in
+        // Legacy movie probes omit `audio_streams` in stored media info and preserve partial known tracks in
         // `known_audio_languages`; check that fallback whenever `audio_languages` is absent.
         let languages = |joined: Option<String>,
                          partial: Option<Vec<String>>,
@@ -506,7 +510,7 @@ mod tests {
             "audio_streams": [{"language": null}, {"language": "jpn"}],
         }));
         assert_eq!(tv.audio_languages, ["JA"]);
-        // Movies omit audio_streams and retain partial track languages in known_audio_languages.
+        // Legacy movie probes omit audio_streams and retain partial track languages in known_audio_languages.
         let movie = facts(serde_json::json!({
             "audio_languages": null,
             "known_audio_languages": ["eng"],

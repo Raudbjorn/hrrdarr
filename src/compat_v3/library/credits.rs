@@ -20,7 +20,7 @@ pub(super) async fn read(
         (None, None)
     };
     query.finish()?;
-    let base = app.db.url_base.get().cloned().unwrap_or_default();
+    let base = app.prefix();
     let credits = crate::credits::read_for_client(
         app.db,
         id.map(i64::from),
@@ -37,7 +37,12 @@ pub(super) async fn read(
             .images
             .into_iter()
             .map(|image| {
-                let url = credit.headshot.as_ref().map(|path| format!("{base}{path}"));
+                let url = credit.headshot.as_ref().map(|_| {
+                    format!(
+                        "{base}/MediaCover/person/{}/headshot",
+                        credit.person_tmdb_id
+                    )
+                });
                 json!({"coverType":image.cover_type,"remoteUrl":image.url,"url":url})
             })
             .collect::<Vec<_>>();

@@ -203,7 +203,7 @@ pub(super) fn read(
     {
         return Err(INVALID);
     }
-    let meta_table = if source.version == 242 {
+    let meta_table = if source.version >= 207 {
         source.tables.get("MovieMetadata")
     } else {
         source.tables.get("Movies")

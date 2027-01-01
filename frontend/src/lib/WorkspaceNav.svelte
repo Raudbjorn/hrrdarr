@@ -1,8 +1,9 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { useTranslation } from './i18n';
-  import type { MediaDomain } from './api.generated';
-  import { hashFor, libraryHash, SETTINGS_INDEX_HASH, SETTINGS_SECTIONS, type Route } from './routes';
+  import { getWorkspaceCounts } from './api';
+  import type { MediaDomain, WorkspaceCounts } from './api.generated';
+  import { activeNavHref, hashFor, libraryHash, SETTINGS_INDEX_HASH, SETTINGS_SECTIONS, type Route } from './routes';
 
   let { route, domain, importHref }: { route: Route; domain: MediaDomain; importHref: string } = $props();
   // A keyboard user can activate a link before the queued toggle event.
@@ -10,6 +11,24 @@
   const translate = useTranslation();
   let disclosure: HTMLDetailsElement;
   let compact = $state(false);
+  let counts = $state<WorkspaceCounts|null>(null);
+  const COUNT_INTERVAL_MS = 60_000;
+  onMount(() => {
+    let alive=true, reading=false, timer:ReturnType<typeof setTimeout>;
+    async function refresh() {
+      clearTimeout(timer);
+      if(document.hidden||reading)return;
+      reading=true;
+      const result=await getWorkspaceCounts();
+      if(!alive)return;
+      reading=false;
+      counts=result.ok?result.data:null;
+      if(!document.hidden)timer=setTimeout(refresh,COUNT_INTERVAL_MS);
+    }
+    void refresh();
+    document.addEventListener('visibilitychange',refresh);
+    return ()=>{alive=false;clearTimeout(timer);document.removeEventListener('visibilitychange',refresh);};
+  });
   onMount(() => {
     const breakpoint = matchMedia('(max-width: 800px)');
     const resize = () => { compact = breakpoint.matches; disclosure.open = !compact; };
@@ -17,21 +36,14 @@
     breakpoint.addEventListener('change', resize);
     return () => breakpoint.removeEventListener('change', resize);
   });
-  const current = $derived.by(() => {
-    switch (route.kind) {
-      case 'view': return hashFor(route.view);
-      case 'settings-index': return SETTINGS_INDEX_HASH;
-      case 'add': return `#/add/${route.domain}`;
-      case 'collection': case 'detail': case 'scan': return libraryHash(route.domain);
-      case 'import-root': return importHref;
-      case 'receipt': return hashFor('activity');
-      default: return '';
-    }
-  });
+  const current = $derived(activeNavHref(route, importHref));
 </script>
 
-{#snippet link(label: string, href: string)}
-  <a {href} aria-current={href === current ? 'page' : undefined} onclick={() => { if (compact) disclosure.open = false; }}>{translate(label)}</a>
+{#snippet link(label: string, href: string, count?:number)}
+  {@const badge=count && Number.isSafeInteger(count) && count>0?`workspace-${label}`:undefined}
+  <a {href} aria-label={translate(label)} aria-describedby={badge} aria-current={href === current ? 'page' : undefined} onclick={() => { if (compact) disclosure.open = false; }}>{translate(label)}
+    {#if badge}<span class="badge" id={badge}>{count}</span>{/if}
+  </a>
 {/snippet}
 
 <nav aria-label={translate('Workspace')}>
@@ -58,7 +70,7 @@
       </div>
       <div class="section">
         <strong>{translate('Activity')}</strong>
-        {@render link('Queue', hashFor('activity'))}
+        {@render link('Queue', hashFor('activity'),counts?.downloads)}
         {@render link('History', hashFor('history'))}
         {@render link('Blocklist', hashFor('blocklist'))}
       </div>
@@ -71,7 +83,7 @@
       <div class="section">
         <strong>{translate('System')}</strong>
         {@render link('Status', hashFor('status'))}
-        {@render link('Health', hashFor('health'))}
+        {@render link('Health', hashFor('health'),counts?.health_issues)}
         {@render link('Tasks', hashFor('tasks'))}
         {@render link('Events', hashFor('events'))}
         {@render link('Application logs', hashFor('logs'))}
@@ -93,6 +105,7 @@
   strong, a:first-child { color:var(--ink, #233747); font-weight:700; }
   a { color:var(--muted, #425768); text-decoration:none; border-radius:4px; }
   a:not(:first-child) { padding-inline-start:1.35rem; }
+  .badge { float:right;padding:0 .45rem;border-radius:1rem;background:#194a8e;color:white;font-size:.85em;font-variant-numeric:tabular-nums }
   a:hover { background:#eff4f9; color:#183e76; text-decoration:underline; }
   a[aria-current] { background:#dfebfa; box-shadow:inset 3px 0 #245ba8; color:#143f79; font-weight:650; }
   @media(max-width:800px) {

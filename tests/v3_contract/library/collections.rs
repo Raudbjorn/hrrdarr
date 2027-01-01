@@ -82,7 +82,8 @@ async fn collections_use_native_policy_and_exclude_movies_before_adoption() -> R
     assert_eq!(saga["images"][0]["coverType"], "poster");
     assert_eq!(
         saga["images"][0]["url"],
-        "/api/v1/artwork/collection/555/poster"
+        // Catalog artwork must work with the same Radarr credential as its parent.
+        "/radarr/MediaCover/collection/555/poster"
     );
     let film = &saga["movies"][0];
     assert_eq!(film["images"][0]["coverType"], "fanart");

@@ -24,8 +24,8 @@ verification evidence and boundaries.
 - Separate TV (series, season, episode, episode file) and movie (movie, metadata,
   movie file, collection, credits) schemas with typed media targets, so a movie and an
   episode with the same numeric ID never collide. Ordered, checksummed migrations
-  (234 registered in `MIGRATIONS` in [src/db/migrations.rs](src/db/migrations.rs), out of
-  235 top-level `.sql` files under `migrations/` including legacy-only
+  (236 registered in `MIGRATIONS` in [src/db/migrations.rs](src/db/migrations.rs), out of
+  237 top-level `.sql` files under `migrations/` including legacy-only
   `0083_pr31_main_alignment.sql`).
 - Sonarr and Radarr snapshot importers (separate readers, namespaced source IDs,
   dry-run reconciliation, idempotent replay, including provider configs, movie credits
@@ -174,6 +174,24 @@ bound address and localhost on the listener port. A wildcard bind does not allow
 Host headers. Keep the listener private, use a trusted HTTPS proxy for remote sign-in,
 and keep browser writes same-origin. See [host configuration](docs/host-api.md).
 
+#### Linux container and portable bundle
+
+Build the image with `docker build -t hrrdarr:local .`. On Linux, run the initial
+setup on the host loopback interface so the service can verify the local peer.
+
+```sh
+docker volume create hrrdarr-data
+docker run --name hrrdarr --network host --mount source=hrrdarr-data,target=/data hrrdarr:local
+```
+
+The container runs as UID/GID 10001. Provide media mounts with appropriate
+permissions, and supply the provider key through a protected environment file
+when configuring providers. Save the key separately from database backups.
+For a portable Linux build without a running container, use
+`docker build --target bundle --output type=local,dest=./target/bundle .`.
+Keep the executable and its adjacent `web/` together. Install ffprobe and CA
+certificates on the target host.
+
 #### Create the local administrator
 
 1. Start the installed application with an embedded database in a private, writable
@@ -299,13 +317,15 @@ ignored research files.
 | Check (job name) | Commands | Time bound |
 | --- | --- | --- |
 | Rust format, locked build and whitespace | `cargo fmt --check`, `tools/check_migrations.py`, `tools/agent-specs/sync.py --check`, `python3 -B -m unittest discover -s tests -p test_verify_release.py`, `dump-schema` snapshot check, `tools/check_file_sizes.py`, `cargo check --locked --all-targets`, `cargo clippy --locked --all-targets -- -D clippy::correctness`, single `rustls`/`rustls-webpki` lockfile check, `git diff --check` | 30 min |
-| Rust tests | Four parallel groups with `npm ci` and `ffprobe`: `cargo test --locked` for library, binaries and doctests on one runner, integration targets on three others | 120 min per group, 5 min for the final check |
+| Rust tests | Parallel groups with `npm ci` and `ffprobe`. One runs library, binary and doc tests. The others run integration tests | 120 min per group, 5 min for the final check |
 | Frontend check, test and build | `npm ci`, `npm run check` (generated API contract drift and `svelte-check`), `npm test`, `npm run build` | 30 min |
 | Release browser journeys | [Installed sessions, automation, smoke and four UI fixtures](docs/release-verification.md#browser-checks-in-ci) with locked Playwright and managed Chromium | 90 min |
 
-CI sorts the integration test names from `cargo metadata` and assigns every third target to
-each integration runner. The groups run independently so one failure does not cancel the
-others. Require the single **Rust tests** check, which waits for all four groups to pass.
+CI discovers integration targets with `cargo metadata`. It distributes sorted test names
+round-robin across six runners for commands, three for providers and two for system tests.
+Four small targets share a runner. Each remaining target gets its own runner, including
+new targets. Require the single **Rust tests** check, which waits for the test plan and
+every group. A failure in one group does not cancel the others.
 
 CI checks whitespace against the PR merge's first parent, the previous `main` tip on a push,
 or the last commit's parent on manual dispatch. If a push's previous tip is unavailable

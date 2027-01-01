@@ -405,18 +405,25 @@ pub(super) async fn validate_grab_override(
                     return Err(bad());
                 }
                 let body = serde_json::to_string(episode_ids).map_err(|_| bad())?;
-                let found: i64 = c
+                let row = c
                     .query(
-                        "SELECT count(*) FROM episodes WHERE series_id=?1 AND id IN (SELECT value FROM json_each(?2))",
+                        "SELECT count(*), count(DISTINCT season) FROM episodes WHERE series_id=?1 AND id IN (SELECT value FROM json_each(?2))",
                         params![*series_id, body],
                     )
                     .await?
                     .next()
                     .await?
-                    .ok_or_else(bad)?
-                    .get(0)?;
+                    .ok_or_else(bad)?;
+                let found: i64 = row.get(0)?;
+                let seasons: i64 = row.get(1)?;
                 if found != episode_ids.len() as i64 {
                     return Err(Error(StatusCode::NOT_FOUND, "search_target_not_found"));
+                }
+                if seasons != 1 {
+                    return Err(Error(
+                        StatusCode::UNPROCESSABLE_ENTITY,
+                        "search_override_multiple_seasons",
+                    ));
                 }
             }
             (MediaDomain::Movies, ReleaseTarget::Movies { movie_id }) => {

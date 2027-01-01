@@ -348,6 +348,7 @@ fn example_episode_facts() -> render::EpisodeNamingFacts {
         },
         release: render::ReleaseNamingFacts {
             group: Some("HRBR".into()),
+            filename: Some("Harbor.Sample".into()),
             title: Some("Halcyon.Vale.S03E07.The.Long.Dark.1080p.WEB-DL.H.264-HRBR".into()),
             media: media::MediaNamingFacts::example(),
             tvmaze_id: Some(67890),
@@ -414,6 +415,7 @@ fn example_movie_facts() -> render::MovieNamingFacts {
         },
         release: render::ReleaseNamingFacts {
             group: Some("HRBR".into()),
+            filename: Some("Harbor.Sample".into()),
             title: Some("The.Wandering.Harbor.2023.3D.1080p.BluRay.x264-HRBR".into()),
             media: media::MediaNamingFacts::example(),
             tvmaze_id: None,

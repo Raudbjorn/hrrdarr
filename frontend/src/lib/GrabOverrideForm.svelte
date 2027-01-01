@@ -1,8 +1,9 @@
 <script lang="ts">
   import { useTranslation } from './i18n';
   import { onMount, untrack } from 'svelte';
-  import type { CustomFormatChoice, MediaDomain, MediaTarget, QualityDefinition, ReleaseTarget } from './api.generated';
-  import { listLanguages, listQualityDefinitions, type SearchGrabInput } from './api';
+  import type { CustomFormatChoice, LibraryItem, MediaDomain, MediaTarget, QualityDefinition, ReleaseTarget } from './api.generated';
+  import TitlePicker from './TitlePicker.svelte';
+  import { getLibrary, listSeasonEpisodes, listLanguages, listQualityDefinitions, type SearchGrabInput } from './api';
 
   const tr = useTranslation();
 
@@ -29,6 +30,18 @@
   let formError = $state('');
 
   let overrideTarget = $state(false);
+  let enterIds = $state(false);
+  let picked = $state<LibraryItem|null>(null);
+  let season = $state<number|null>(null);
+  let selectedEpisodes = $state<number[]>([]);
+  const series = $derived(picked?.media_type==='tv' ? getLibrary('tv',picked.id) : null);
+  const episodes = $derived(picked && season!==null ? listSeasonEpisodes(picked.id,season) : null);
+  function pick(item:LibraryItem|null) {
+    picked=item;
+    season=null;
+    selectedEpisodes=[];
+    formError='';
+  }
   let movieId = $state(untrack(() => defaultTarget.media_type === 'movie' ? String(defaultTarget.id) : ''));
   let seriesId = $state(untrack(() => matchedTarget?.media_type === 'tv' ? String(matchedTarget.series_id) : ''));
   let episodeIds = $state(untrack(() =>
@@ -54,7 +67,15 @@
     const input: SearchGrabInput = {};
 
     if (overrideTarget) {
-      if (domain === 'movies') {
+      if (!enterIds) {
+        if(!picked || picked.media_type!==domain || (domain==='tv' && !selectedEpisodes.length)){
+          formError=domain==='tv'?'Choose a series and its episodes.':'Choose a movie.';
+          return;
+        }
+        input.target=domain==='tv'
+          ? {media_type:'tv',series_id:picked.id,episode_ids:selectedEpisodes}
+          : {media_type:'movies',movie_id:picked.id};
+      } else if (domain === 'movies') {
         const parsedMovie = positiveInt(movieId);
         if (parsedMovie === null) {
           formError = 'Enter a positive movie ID for the target override.';
@@ -123,7 +144,39 @@
       {tr("Override target (")}{domain === 'tv' ? 'series and episodes' : 'movie'})
     </label>
     {#if overrideTarget}
-      {#if domain === 'movies'}
+      <label class="check"><input type="checkbox" bind:checked={enterIds} />{tr('Enter IDs manually')}</label>
+      {#if !enterIds}
+        <TitlePicker domains={[domain]} chosen={picked?.title??''} onpick={pick} />
+        {#if series}
+          {#await series}
+            <p role="status">{tr('Loading seasons…')}</p>
+          {:then result}
+            {#if !result.ok}<p role="alert">{result.error}</p>
+            {:else if !result.data.seasons?.length}<p>{tr('No seasons available.')}</p>
+            {:else}
+              <label>{tr('Season')}
+                <select bind:value={season} onchange={()=>selectedEpisodes=[]}>
+                  <option value={null}>{tr('Choose a season')}</option>
+                  {#each result.data.seasons as row}<option value={row.number}>{row.number===0?tr('Specials'):row.number}</option>{/each}
+                </select>
+              </label>
+            {/if}
+          {/await}
+        {/if}
+        {#if episodes}
+          {#await episodes}
+            <p role="status">{tr('Loading episodes…')}</p>
+          {:then result}
+            {#if !result.ok}<p role="alert">{result.error}</p>
+            {:else}
+              {#each result.data.items.filter(row=>row.series_id===picked?.id && row.season===season) as row (row.id)}
+                <label class="check"><input type="checkbox" bind:group={selectedEpisodes} value={row.id}/>E{row.number} {row.title}</label>
+              {:else}<p>{tr('No episodes in this season.')}</p>{/each}
+              {#if result.data.total>result.data.items.length}<p>{tr('Use manual IDs for episodes outside this page.')}</p>{/if}
+            {/if}
+          {/await}
+        {/if}
+      {:else if domain === 'movies'}
         <label>{tr("Override movie ID")} <input inputmode="numeric" bind:value={movieId} required /></label>
       {:else}
         <label>{tr("Override series ID")} <input inputmode="numeric" bind:value={seriesId} required /></label>

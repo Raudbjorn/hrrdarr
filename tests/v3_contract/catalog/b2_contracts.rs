@@ -29,6 +29,9 @@ async fn localization_serves_english_and_icelandic_and_scopes_detail_route() -> 
         let lang = response(&client, &format!("{api}/localization/language"), 200).await;
         assert_eq!(lang, json!({"identifier":"en"}));
         let strings = response(&client, &format!("{api}/localization"), 200).await;
+        // File browsing and bulk operations share the native dictionary on both mounts.
+        assert_eq!(strings["strings"]["Path"], "Path");
+        assert_eq!(strings["strings"]["ApplyTags"], "Apply tags");
         assert_eq!(strings["strings"]["Series"], "Series");
         assert_eq!(strings["strings"]["Movies"], "Movies");
         assert_eq!(strings["strings"]["DownloadClients"], "Download clients");
@@ -91,6 +94,7 @@ async fn localization_serves_english_and_icelandic_and_scopes_detail_route() -> 
         json!({"identifier":"is"})
     );
     let is_strings = response(&client, &format!("{base}/sonarr/api/v3/localization"), 200).await;
+    assert_eq!(is_strings["strings"]["Path"], "Slóð");
     assert_ne!(is_strings["strings"]["Settings"], "Settings");
     assert_eq!(
         response(

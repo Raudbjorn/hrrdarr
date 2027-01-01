@@ -208,6 +208,18 @@ async fn v3_answers_browser_dashboards_and_anonymous_health_checks() {
     }
     for (app, version) in [("sonarr", "4.0.16.0"), ("radarr", "6.0.4.0")] {
         let key = server.issue(&admin, app, 0).await;
+        // A missing cover reaches the handler only with the matching application key.
+        for mount in ["sonarr", "radarr"] {
+            let cover = format!("/{mount}/MediaCover/1/poster.jpg");
+            assert_eq!(server.get(&cover).send().await.unwrap().status(), 401);
+            let reply = server
+                .get(&cover)
+                .header("x-api-key", &key)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(reply.status(), if mount == app { 404 } else { 401 });
+        }
         let status = format!("/{app}/api/v3/system/status");
         let command = format!("{}/{app}/api/v3/command", server.origin);
         let preflight = server
@@ -997,5 +1009,83 @@ async fn basic_sign_in_exchanges_one_header_for_a_scoped_session() {
                 .status(),
             401
         );
+    }
+}
+
+#[tokio::test]
+async fn signalr_hubs_follow_commits_and_revoke_scoped_access() {
+    use futures_util::{SinkExt, StreamExt};
+    use tokio_tungstenite::{connect_async, tungstenite::Message};
+    let root = Scratch(std::env::temp_dir().join(format!("hrrdarr-hubs-{}", uuid::Uuid::new_v4())));
+    std::fs::create_dir(&root.0).unwrap();
+    let path = root.0.join("library.db");
+    let server = Fixture::start(&path).await;
+    let admin = server.admin(Some(&path)).await;
+    for (app, other, entity) in [
+        ("sonarr", "radarr", "series"),
+        ("radarr", "sonarr", "movie"),
+    ] {
+        let key = server.issue(&admin, app, 0).await;
+        let negotiate = |mount: &str| {
+            server
+                .client
+                .post(format!(
+                    "{}/{mount}/signalr/messages/negotiate?negotiateVersion=1",
+                    server.origin
+                ))
+                .header("x-api-key", &key)
+        };
+        assert_eq!(negotiate(other).send().await.unwrap().status(), 401);
+        let result = value(negotiate(app).send().await.unwrap()).await;
+        assert_eq!(result["negotiateVersion"], 1);
+        let uri = format!(
+            "{}/{app}/signalr/messages?id={}&access_token={key}",
+            server.origin.replace("http:", "ws:"),
+            result["connectionToken"].as_str().unwrap()
+        );
+        let (mut socket, _) = connect_async(uri).await.unwrap();
+        socket
+            .send(Message::text("{\"protocol\":\"json\",\"version\":1}\x1e"))
+            .await
+            .unwrap();
+        assert_eq!(
+            socket.next().await.unwrap().unwrap().into_text().unwrap(),
+            "{}\x1e"
+        );
+        let version = socket.next().await.unwrap().unwrap().into_text().unwrap();
+        assert!(version.contains("\"name\":\"version\""));
+        // SignalR clients may coalesce heartbeats and vary JSON whitespace.
+        socket
+            .send(Message::Text("{ \"type\": 6 }\x1e{\"type\":6}\x1e".into()))
+            .await
+            .unwrap();
+        let c = server.db.connect().await.unwrap();
+        c.execute_batch("BEGIN;INSERT INTO series(id,title,path) VALUES(90,'Rollback','/tv/Rollback');ROLLBACK;").await.unwrap();
+        let id = if app == "sonarr" { 1 } else { 2 };
+        c.execute_batch(&format!(
+            "BEGIN; INSERT INTO series(id,title,path) VALUES({id},'Show','/tv/Show{id}');
+            INSERT INTO movie_metadata(id,title,tmdb_id,year) VALUES({id},'Film',{id},2020);
+            INSERT INTO movies(id,metadata_id,path) VALUES({id},{id},'/movies/Film{id}');COMMIT;"
+        ))
+        .await
+        .unwrap();
+        let msg = tokio::time::timeout(Duration::from_secs(8), socket.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap()
+            .into_text()
+            .unwrap();
+        let frame: Value = serde_json::from_str(msg.strip_suffix('\x1e').unwrap()).unwrap();
+        assert_eq!(frame["target"], "receiveMessage");
+        assert_eq!(frame["arguments"][0]["name"], entity);
+        assert_eq!(frame["arguments"][0]["body"]["resource"]["id"], id);
+        server.issue(&admin, app, 1).await;
+        assert!(matches!(
+            tokio::time::timeout(Duration::from_secs(5), socket.next())
+                .await
+                .unwrap(),
+            Some(Ok(Message::Close(_))) | None
+        ));
     }
 }

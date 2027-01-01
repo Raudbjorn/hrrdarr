@@ -1860,7 +1860,9 @@ async fn scan_receipt(c: &Connection, authority: &ScanAuthority) -> super::Resul
             .map_err(|_| SearchError("release_authority_changed"))?;
     let identity_value: serde_json::Value = serde_json::from_str(&identity_raw)
         .map_err(|_| SearchError("release_authority_changed"))?;
-    if identity_value.get("version").and_then(|v| v.as_u64()) != Some(1)
+    if identity.validate_target_shape().is_err()
+        || identity_value.get("version").and_then(|v| v.as_u64())
+            != Some(u64::from(identity.version()))
         // A torrent is tracked by a hash that was submitted. A Usenet client names its own job,
         // which the receipt observed; only the submitted token is claimed.
         || (protocol == crate::providers::Protocol::Torrent
@@ -1901,11 +1903,11 @@ async fn scan_receipt(c: &Connection, authority: &ScanAuthority) -> super::Resul
             return Err(SearchError("release_target_missing"));
         }
     }
-    if !match (owner, identity.target()) {
-        (ScanOwner::Tv { .. }, MediaTarget::Episode(id)) => episodes.contains(id),
-        (ScanOwner::Movies { movie_id }, MediaTarget::Movie(id)) => movie_id == *id,
-        _ => false,
-    } {
+    let target_matches = match owner {
+        ScanOwner::Tv { series_id } => identity.matches_target(Some(series_id), &episodes, None),
+        ScanOwner::Movies { movie_id } => identity.matches_target(None, &episodes, Some(movie_id)),
+    };
+    if !target_matches {
         return Err(SearchError("release_target_invalid"));
     }
     let claimed = match protocol {

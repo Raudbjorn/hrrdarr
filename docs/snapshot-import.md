@@ -25,17 +25,26 @@ was created. The operator must supply a consistent export.
 
 ## Supported contracts
 
-- Sonarr schemas **233-241**: `Series`, serialized `Seasons`, `Episodes`, `EpisodeFiles`.
-  Migrations 234-241 add `Series.PendingPath`, import-list/pending-release/OIDC tables and
-  a `Series` index. Unhandled columns and tables are archived and reported unsupported.
+- Sonarr schemas **212-241**: `Series`, serialized `Seasons`, `Episodes`, `EpisodeFiles`.
+  Version 212 adds the minimum upgrade score. Release profile columns follow
+  migrations 221 (excluded tags), 224 (multiple indexers), 226 (air date policy)
+  and 232 (unaired packs). Earlier backups use the defaults from those migrations.
+  Version 225 introduces multiple media streams. Migrations 234-241 add
+  `Series.PendingPath`, import-list/pending-release/OIDC tables and a `Series`
+  index. Unhandled columns and tables are archived and reported unsupported.
 - Radarr schema **206**: inline metadata in `Movies`, plus `MovieFiles`.
-- Radarr schemas **242-243**: `MovieMetadata`, `Movies.MovieMetadataId`, `MovieFiles`.
-  Migration 243 reshapes `MovieFiles.MediaInfo` JSON (multiple streams); the media-info
-  normalizer reports what it cannot represent instead of failing the import.
+- Radarr schemas **207-243** use `MovieMetadata`, `Movies.MovieMetadataId` and
+  `MovieFiles`. Credits reference metadata IDs. Version 207 embeds collection
+  facts on the metadata row. Version 208 introduces the collections table and
+  replaces the list monitoring flag with a policy. Version 229 replaces legacy
+  restrictions with release profiles. Version 243 adds multiple streams to
+  `MovieFiles.MediaInfo` (see [media info](file-api.md#media-info-facts-and-projections)).
 
-These are exact `VersionInfo` versions, with required columns validated separately.
-Other versions are rejected, even if their fields look similar. The layout boundary
-is Radarr migration 207; the split reader follows the explicit metadata foreign key.
+The reader checks the `VersionInfo` range, required columns and foreign references.
+Some numbers within these ranges have no migration in the pinned trees, including
+Radarr 213. The reader requires the same layout as the surrounding migrations
+in such cases. It rejects versions outside the ranges even if the fields look
+similar. The split reader always follows the explicit metadata foreign key.
 The pinned releases write Sonarr 241 (`5c6c271fdabaf3f6dda17511672f1f2ad7596ec5`) and
 Radarr 243 (`6aaf5d3880c5a8bf090c00e437ac3b313c8f2425`). Tests use independent synthetic
 fixtures; this is not runtime equivalence testing against either application.
@@ -334,12 +343,12 @@ History mutation endpoints and complete ancillary snapshot parity remain unverif
 ## Quality profile reconstruction
 
 Whole representable quality profiles and their library assignments are reconstructed
-in the same snapshot transaction. Sonarr 233 reads `QualityProfiles` and
-`Series.QualityProfileId`; Radarr 206 reads `Profiles` and `Movies.ProfileId`, while
-242 reads `QualityProfiles` and `Movies.QualityProfileId`. Radarr migration 230
-renamed these fields. Version 206 predates `MinUpgradeFormatScore`; its value is
-normalized to 1 using the explicit default introduced by migration 239. Sonarr 233
-and Radarr 242 require their stored value. No other policy defaults are invented.
+in the same snapshot transaction. Sonarr 212-241 reads `QualityProfiles` and
+`Series.QualityProfileId`. Radarr 206-229 uses `Profiles` and `ProfileId` on movies
+and import lists. Versions 230-243 use `QualityProfiles` and `QualityProfileId`.
+For Radarr versions before 239, a missing `MinUpgradeFormatScore` takes the
+default of 1 introduced by migration 239. Later snapshots and Sonarr require the
+stored value.
 
 Eligible profiles must have fully representable names, ordered quality/group items,
 allowed flags, TV size overrides, upgrade/cutoff/score policy and movie language.
@@ -390,7 +399,7 @@ Uploads allow at most 256 profile rows and each profile at most 64 total group/q
 nodes; oversized row counts fail explicitly and unsupported graphs stay archived.
 Quality catalog membership is loaded once per import domain for adapter validation.
 
-Evidence: `tests/profile_snapshots.rs` covers synthetic Sonarr 233/Radarr 206/242
+Evidence: `tests/persistence_suite/profile_snapshots.rs` covers synthetic Sonarr 233/Radarr 206/242
 activation, both-domain policy readback, unsupported/privacy cases, replay, local
 edits and late-write rollback. `src/db/snapshot_profile_tests.rs` constructs actual
 schema-19 archives through the prior core writer, checks migration rollback, performs
