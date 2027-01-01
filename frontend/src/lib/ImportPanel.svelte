@@ -1,4 +1,5 @@
 <script lang="ts">
+  import PathPicker from './PathPicker.svelte';
   import { useTranslation } from './i18n';
   import { formatSeconds } from './instant';
   import ImportFolder from './ImportFolder.svelte';
@@ -16,6 +17,8 @@
     validateManualImportAdmission, markAdmissionUncertain, markExecutionUncertain, recordKnownCommand, markCancelUncertain, resolveCancelUncertain,
   } from './manual-import-state';
   import type { ManualImportEntry, ManualImportOwner } from './manual-import-state';
+  import { hashFor } from './routes';
+  import { unresolvedWrites } from './unresolved-writes';
 
   const tr = useTranslation();
 
@@ -80,8 +83,39 @@
   let mounted = false, generation = 0, failures = 0, commandCursor = 0;
   let timer: ReturnType<typeof setTimeout>|undefined, lastStored: string|null = null;
   const completed = new Set<string>();
+  const bannerKeys = new Set<string>();
 
   $effect(() => { onwrite?.(busy ? 'busy' : 'idle'); });
+  $effect(() => {
+    const activeKeys = new Set<string>();
+    for (const entry of entries) {
+      const op = observations[entry.operationId]?.operation;
+      const unresolved = op?.status !== 'complete' && (entry.admissionUncertain || entry.executionUncertain || entry.cancelUncertainIds.length > 0);
+      if (!unresolved) continue;
+      const key = `import:${entry.operationId}`;
+      activeKeys.add(key);
+      bannerKeys.add(key);
+      const action = entry.executionUncertain
+        ? 'Manual import execution outcome unknown'
+        : entry.admissionUncertain
+          ? 'Manual import queue admission outcome unknown'
+          : 'Manual import cancellation outcome unknown';
+      unresolvedWrites.record({
+        key,
+        requestId: entry.operationId,
+        kind: 'import',
+        summary: `${action} (${entry.label}).`,
+        routeHash: hashFor('library'),
+        onReconcile: () => { onrestore?.(); if (mounted) void check(); },
+      });
+    }
+    for (const key of [...bannerKeys]) {
+      if (!activeKeys.has(key)) {
+        unresolvedWrites.resolve(key);
+        bannerKeys.delete(key);
+      }
+    }
+  });
   $effect(() => { ondirty?.(draftDirty); });
   $effect(() => {
     if (ready && target && !busy && (!draftTarget || (!source && !destination && incomingKey!==draftKey))) captureTarget();
@@ -480,6 +514,7 @@
   <form onsubmit={(event)=>{event.preventDefault();void preview();}}>
     <h3>{tr("Prepare an import")}</h3><p>{draftTarget?`Selected target: ${draftLabel} (${draftTarget.media_type} ${draftTarget.id})`:tr('Select a movie or an episode to import.')}</p>
     <label>{tr("Source file")}<textarea bind:this={sourceField} bind:value={source} required maxlength="4096" rows="2" disabled={busy}></textarea></label>
+    <PathPicker label={tr('Browse source files')} path={source} files disabled={busy} choose={value=>{source=value;}} />
     <label>{tr("Destination file")}<textarea bind:value={destination} required maxlength="4096" rows="2" disabled={busy}></textarea></label>
     <label>{tr("Transfer mode")}<select bind:value={mode} disabled={busy}><option value="copy">{tr("Copy (keep source)")}</option><option value="move">{tr("Move (retire source after import)")}</option><option value="hardlink">{tr("Hardlink (same filesystem)")}</option></select></label>
     {#if draftTarget?.media_type === 'episode' && otherEpisodes.length}

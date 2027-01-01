@@ -60,6 +60,8 @@ jobs:
         run: python3 tools/check_migrations.py
       - name: Generated agent outputs
         run: python3 tools/agent-specs/sync.py --check
+      - name: Release verification runner and parity ledger
+        run: python3 -B -m unittest discover -s tests -p test_verify_release.py
       - name: Schema snapshot
         run: cargo run --locked --quiet --bin dump-schema | cmp - docs/architecture/schema.snapshot.sql
       - name: New-file size budget

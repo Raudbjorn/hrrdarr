@@ -5,7 +5,9 @@ use crate::{autotagging as native, custom_filters};
 use axum::{
     Extension,
     extract::{Path, State, rejection::JsonRejection},
+    http::{HeaderMap, header::IF_MATCH},
 };
+use libsql::TransactionBehavior;
 use serde::Deserialize;
 use serde_json::Map;
 
@@ -40,6 +42,8 @@ fn saved_status(created: bool) -> StatusCode {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct Rule {
     id: Option<i32>,
+    #[serde(default)]
+    revision: Option<String>,
     name: String,
     #[serde(default)]
     remove_tags_automatically: bool,
@@ -137,25 +141,41 @@ fn output(rule: native::Rule) -> Result<Value> {
         json!({"id":wire_id(rule.id)?,"name":rule.name,"tags":tags,"removeTagsAutomatically":rule.remove_tags_automatically,"specifications":specs}),
     )
 }
-pub(super) async fn tags(State(app): State<Application>, path: Option<Path<String>>) -> Result {
+pub(super) async fn tags(
+    State(app): State<Application>,
+    path: Option<Path<String>>,
+) -> Result<(HeaderMap, Json<Value>)> {
     let id = checked_id(path, None)?;
     let rows = native::load_rules(&*app.db.connect().await?, app.domain, id.map(i64::from))
         .await
         .map_err(error)?;
-    if id.is_some() {
-        return Ok(Json(output(rows.into_iter().next().ok_or_else(missing)?)?));
+    if let Some(key) = id {
+        let rule = rows.into_iter().next().ok_or_else(missing)?;
+        let headers = catalog::etag_header(&app, "autotagging", key, &rule.revision)?;
+        return Ok((headers, Json(output(rule)?)));
     }
-    Ok(Json(Value::Array(
-        rows.into_iter().map(output).collect::<Result<Vec<_>>>()?,
-    )))
+    Ok((
+        HeaderMap::new(),
+        Json(Value::Array(
+            rows.into_iter().map(output).collect::<Result<Vec<_>>>()?,
+        )),
+    ))
 }
 pub(super) async fn save_tags(
     State(app): State<Application>,
     path: Option<Path<String>>,
+    headers: HeaderMap,
     body: std::result::Result<Json<Rule>, JsonRejection>,
-) -> Result<(StatusCode, Json<Value>)> {
+) -> Result<(StatusCode, HeaderMap, Json<Value>)> {
     let Json(rule) = body.map_err(Failure::json)?;
     let id = checked_id(path, rule.id)?;
+    if id.is_none() {
+        catalog::reject_if_match_on_create(&headers)?;
+        if rule.revision.is_some() {
+            return Err(invalid());
+        }
+    }
+    let supplied_revision = rule.revision;
     let schema = native::schema(app.domain);
     let input = native::Input {
         name: rule.name,
@@ -170,22 +190,46 @@ pub(super) async fn save_tags(
     let domain = Extension(app.media().to_owned());
     let status = saved_status(id.is_none());
     let Json(saved) = if let Some(id) = id {
-        native::replace_rule(&app.db, app.domain, i64::from(id), input, None)
+        let current =
+            native::load_rules(&*app.db.connect().await?, app.domain, Some(i64::from(id)))
+                .await
+                .map_err(error)?
+                .into_iter()
+                .next()
+                .ok_or_else(missing)?;
+        let expected_etag = catalog::entity_etag(&app, "autotagging", id, &current.revision)?;
+        catalog::check_if_match(&headers, &expected_etag)?;
+        let expected = supplied_revision.unwrap_or(current.revision);
+        native::replace_rule(&app.db, app.domain, i64::from(id), input, Some(&expected))
             .await
             .map_err(error)?
     } else {
-        native::create(State(app.db), domain, Ok(Json(input)))
+        native::create(State(app.db.clone()), domain, Ok(Json(input)))
             .await
             .map_err(error)?
             .1
     };
-    Ok((status, Json(output(saved)?)))
+    let out_headers =
+        catalog::etag_header(&app, "autotagging", wire_id(saved.id)?, &saved.revision)?;
+    Ok((status, out_headers, Json(output(saved)?)))
 }
 pub(super) async fn delete_tags(
     State(app): State<Application>,
     Path(raw): Path<String>,
+    headers: HeaderMap,
 ) -> Result<StatusCode> {
     let id = positive(&raw)?;
+    if headers.contains_key(IF_MATCH) {
+        let current =
+            native::load_rules(&*app.db.connect().await?, app.domain, Some(i64::from(id)))
+                .await
+                .map_err(error)?
+                .into_iter()
+                .next()
+                .ok_or_else(missing)?;
+        let expected_etag = catalog::entity_etag(&app, "autotagging", id, &current.revision)?;
+        catalog::check_if_match(&headers, &expected_etag)?;
+    }
     let domain = Extension(app.media().to_owned());
     native::remove(State(app.db), domain, Path(id.to_string()))
         .await
@@ -193,34 +237,126 @@ pub(super) async fn delete_tags(
     Ok(StatusCode::OK)
 }
 
-pub(super) async fn filters(State(app): State<Application>, path: Option<Path<String>>) -> Result {
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct FilterInput {
+    id: Option<i32>,
+    #[serde(default)]
+    revision: Option<String>,
+    #[serde(rename = "type")]
+    view: String,
+    label: String,
+    filters: Vec<Map<String, Value>>,
+}
+
+fn filter_revision(filter: &custom_filters::Filter) -> Result<String> {
+    let bytes =
+        serde_json::to_vec(filter).map_err(|_| Failure::new(StatusCode::INTERNAL_SERVER_ERROR))?;
+    Ok(crate::api::sha256_hex(&bytes))
+}
+
+pub(super) async fn filters(
+    State(app): State<Application>,
+    path: Option<Path<String>>,
+) -> Result<(HeaderMap, Json<Value>)> {
     let id = checked_id(path, None)?;
     let mut rows = custom_filters::read(&app.db, app.domain, id)
         .await
         .map_err(error)?;
-    if id.is_some() {
-        return Ok(Json(json!(rows.pop().ok_or_else(missing)?)));
+    if let Some(key) = id {
+        let filter = rows.pop().ok_or_else(missing)?;
+        let rev = filter_revision(&filter)?;
+        let headers = catalog::etag_header(&app, "customfilter", key, &rev)?;
+        return Ok((headers, Json(json!(filter))));
     }
-    Ok(Json(json!(rows)))
+    Ok((HeaderMap::new(), Json(json!(rows))))
 }
 pub(super) async fn save_filter(
     State(app): State<Application>,
     path: Option<Path<String>>,
-    body: std::result::Result<Json<custom_filters::Filter>, JsonRejection>,
-) -> Result<(StatusCode, Json<custom_filters::Filter>)> {
-    let Json(filter) = body.map_err(Failure::json)?;
-    let id = checked_id(path, filter.id)?;
-    let saved = custom_filters::save(&app.db, app.domain, id, filter)
-        .await
-        .map_err(error)?;
-    Ok((saved_status(id.is_none()), Json(saved)))
+    headers: HeaderMap,
+    body: std::result::Result<Json<FilterInput>, JsonRejection>,
+) -> Result<(StatusCode, HeaderMap, Json<custom_filters::Filter>)> {
+    let Json(input) = body.map_err(Failure::json)?;
+    let id = checked_id(path, input.id)?;
+    if id.is_none() {
+        catalog::reject_if_match_on_create(&headers)?;
+        if input.revision.is_some() {
+            return Err(invalid());
+        }
+    }
+    let supplied_revision = input.revision;
+    let filter = custom_filters::Filter {
+        id: input.id,
+        view: input.view,
+        label: input.label,
+        filters: input.filters,
+    };
+    let saved = if let Some(key) = id {
+        let c = app.db.connect().await?;
+        let tx = c
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .await?;
+        let current = custom_filters::read_on(&tx, app.domain, Some(key))
+            .await
+            .map_err(error)?
+            .pop()
+            .ok_or_else(missing)?;
+        let current_rev = filter_revision(&current)?;
+        let expected_etag = catalog::entity_etag(&app, "customfilter", key, &current_rev)?;
+        catalog::check_if_match(&headers, &expected_etag)?;
+        if supplied_revision
+            .as_deref()
+            .is_some_and(|rev| rev != current_rev)
+        {
+            return Err(Failure::conflict(
+                "The custom filter changed since it was read; reload it and try again",
+            ));
+        }
+        let saved = custom_filters::save_on(&tx, app.domain, Some(key), filter)
+            .await
+            .map_err(error)?;
+        tx.commit().await?;
+        saved
+    } else {
+        custom_filters::save(&app.db, app.domain, None, filter)
+            .await
+            .map_err(error)?
+    };
+    let saved_id = saved
+        .id
+        .ok_or(Failure::new(StatusCode::INTERNAL_SERVER_ERROR))?;
+    let out_headers =
+        catalog::etag_header(&app, "customfilter", saved_id, &filter_revision(&saved)?)?;
+    Ok((saved_status(id.is_none()), out_headers, Json(saved)))
 }
 pub(super) async fn delete_filter(
     State(app): State<Application>,
     Path(raw): Path<String>,
+    headers: HeaderMap,
 ) -> Result<StatusCode> {
-    custom_filters::remove(&app.db, app.domain, positive(&raw)?)
-        .await
-        .map_err(error)?;
+    let id = positive(&raw)?;
+    if headers.contains_key(IF_MATCH) {
+        let c = app.db.connect().await?;
+        let tx = c
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .await?;
+        let current = custom_filters::read_on(&tx, app.domain, Some(id))
+            .await
+            .map_err(error)?
+            .pop()
+            .ok_or_else(missing)?;
+        let current_rev = filter_revision(&current)?;
+        let expected_etag = catalog::entity_etag(&app, "customfilter", id, &current_rev)?;
+        catalog::check_if_match(&headers, &expected_etag)?;
+        custom_filters::remove_on(&tx, app.domain, id)
+            .await
+            .map_err(error)?;
+        tx.commit().await?;
+    } else {
+        custom_filters::remove(&app.db, app.domain, id)
+            .await
+            .map_err(error)?;
+    }
     Ok(StatusCode::OK)
 }

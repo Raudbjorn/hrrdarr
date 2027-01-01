@@ -98,7 +98,11 @@ async fn fixture(State(state): State<Arc<Upstream>>, OriginalUri(uri): OriginalU
     if mode == 2 {
         return (
             StatusCode::FOUND,
-            [("location", format!("/unexpected?apikey={SECRET}"))],
+            // Use a foreign origin because a same-origin GET can now follow a redirect.
+            [(
+                "location",
+                format!("https://other.invalid/unexpected?apikey={SECRET}"),
+            )],
             "",
         )
             .into_response();

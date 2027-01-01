@@ -77,7 +77,8 @@ async fn peer(State(p): State<Peer>, OriginalUri(uri): OriginalUri) -> Response 
                 p.entered.notify_one();
                 p.release.notified().await;
             }
-            if mode == 12 { tokio::time::sleep(Duration::from_secs(6)).await; }
+            // Stay beyond the provider read timeout even when the timeout budget changes.
+            if mode == 12 { std::future::pending::<()>().await; }
             match mode {
                 1 | 6 => (StatusCode::BAD_GATEWAY, "private-response-sentinel").into_response(),
                 2 => StatusCode::FORBIDDEN.into_response(),
@@ -102,7 +103,7 @@ async fn peer(State(p): State<Peer>, OriginalUri(uri): OriginalUri) -> Response 
                         axum::Json(json!(items)).into_response()
                     }
                 }
-                11 => vec![b'x'; providers::http::MAX_BODY_BYTES+1].into_response(),
+                11 => vec![b'x'; providers::http::MAX_RESPONSE_BYTES+1].into_response(),
                 13 => StatusCode::NOT_FOUND.into_response(),
                 _ => axum::Json(json!([])).into_response(),
             }

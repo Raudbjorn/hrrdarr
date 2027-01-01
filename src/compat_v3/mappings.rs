@@ -5,6 +5,7 @@ use crate::remote_paths as native;
 use axum::{
     Extension,
     extract::{Path, Query, State, rejection::JsonRejection},
+    http::{HeaderMap, header::IF_MATCH},
 };
 use serde::Deserialize;
 
@@ -12,6 +13,8 @@ use serde::Deserialize;
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct Input {
     id: Option<i32>,
+    #[serde(default)]
+    revision: Option<i64>,
     host: String,
     remote_path: String,
     local_path: String,
@@ -36,23 +39,55 @@ async fn current(app: &Application, raw: &str) -> Result<native::Mapping> {
         .await
         .map_err(error)
 }
-pub(super) async fn read(State(app): State<Application>, path: Option<Path<String>>) -> Result {
+pub(super) async fn read(
+    State(app): State<Application>,
+    path: Option<Path<String>>,
+) -> Result<(HeaderMap, Json<Value>)> {
     if let Some(Path(raw)) = path {
-        return Ok(Json(output(current(&app, &raw).await?)?));
+        let row = current(&app, &raw).await?;
+        let headers = catalog::etag_header(
+            &app,
+            "remotepathmapping",
+            wire_id(row.id)?,
+            &row.revision.to_string(),
+        )?;
+        return Ok((headers, Json(output(row)?)));
     }
     let rows = native::all(&app.db, app.domain).await.map_err(error)?;
-    Ok(Json(Value::Array(
-        rows.into_iter().map(output).collect::<Result<Vec<_>>>()?,
-    )))
+    Ok((
+        HeaderMap::new(),
+        Json(Value::Array(
+            rows.into_iter().map(output).collect::<Result<Vec<_>>>()?,
+        )),
+    ))
 }
 pub(super) async fn save(
     State(app): State<Application>,
     path: Option<Path<String>>,
+    headers: HeaderMap,
     body: std::result::Result<Json<Input>, JsonRejection>,
-) -> Result<(StatusCode, Json<Value>)> {
+) -> Result<(StatusCode, HeaderMap, Json<Value>)> {
     let Json(input) = body.map_err(Failure::json)?;
+    if path.is_none() {
+        catalog::reject_if_match_on_create(&headers)?;
+        if input.revision.is_some() {
+            return Err(invalid());
+        }
+    }
     let previous = if let Some(Path(raw)) = path {
         let old = current(&app, &raw).await?;
+        let expected_etag = catalog::entity_etag(
+            &app,
+            "remotepathmapping",
+            wire_id(old.id)?,
+            &old.revision.to_string(),
+        )?;
+        catalog::check_if_match(&headers, &expected_etag)?;
+        if input.revision.is_some_and(|rev| rev != old.revision) {
+            return Err(Failure::conflict(
+                "The remote path mapping changed since it was read; reload it and try again",
+            ));
+        }
         Some((old.id, old.revision))
     } else {
         None
@@ -71,6 +106,12 @@ pub(super) async fn save(
     let saved = native::write(&app.db, app.domain, value, previous, i64::from(i32::MAX))
         .await
         .map_err(error)?;
+    let out_headers = catalog::etag_header(
+        &app,
+        "remotepathmapping",
+        wire_id(saved.id)?,
+        &saved.revision.to_string(),
+    )?;
     let status = if previous.is_none() {
         StatusCode::CREATED
     } else if app.is_tv() {
@@ -78,13 +119,23 @@ pub(super) async fn save(
     } else {
         StatusCode::OK
     };
-    Ok((status, Json(output(saved)?)))
+    Ok((status, out_headers, Json(output(saved)?)))
 }
 pub(super) async fn remove(
     State(app): State<Application>,
     Path(raw): Path<String>,
+    headers: HeaderMap,
 ) -> Result<StatusCode> {
     let old = current(&app, &raw).await?;
+    if headers.contains_key(IF_MATCH) {
+        let expected_etag = catalog::entity_etag(
+            &app,
+            "remotepathmapping",
+            wire_id(old.id)?,
+            &old.revision.to_string(),
+        )?;
+        catalog::check_if_match(&headers, &expected_etag)?;
+    }
     native::delete(
         State(app.db),
         Extension(app.domain),

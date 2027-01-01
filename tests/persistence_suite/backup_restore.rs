@@ -1997,7 +1997,63 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
         let previous_event_subjects;
         let previous_readiness;
         let previous_rqbit;
+        let previous_durability;
+        let live_triggers;
         let undo = match name.as_str() {
+            "live_changes" => {
+                // Most 0285 triggers belong to existing tables and survive dropping live_changes.
+                live_triggers = include_str!("../../migrations/0285_live_changes.sql")
+                    .lines()
+                    .filter_map(|line| line.strip_prefix("CREATE TRIGGER "))
+                    .map(|sql| format!("DROP TRIGGER {};", sql.split_whitespace().next().unwrap()))
+                    .collect::<String>() + "DROP TABLE live_changes;";
+                &live_triggers
+            }
+            "durability_closure" => {
+                let trans_src = include_str!("../../migrations/0261_search_movie_grabs.sql");
+                let trans_start = trans_src
+                    .find("DROP TRIGGER rss_candidate_transition;")
+                    .unwrap();
+                let ident_src = include_str!("../../migrations/0148_client_identity_facts.sql");
+                let ident_start = ident_src
+                    .find("DROP TRIGGER rss_identity_closed;")
+                    .unwrap();
+                let readiness_src = include_str!("../../migrations/0258_readiness_schema.sql");
+                let op_start = readiness_src.find("CREATE TABLE operation_episodes (").unwrap();
+                let op_end = op_start
+                    + readiness_src[op_start..]
+                        .find("\n-- Allow multi-episode")
+                        .unwrap();
+                let op_restore = readiness_src[op_start..op_end].replace(
+                    "CREATE TABLE operation_episodes (",
+                    "CREATE TABLE operation_episodes_prev (",
+                );
+                let (op_table_def, op_rest) = op_restore
+                    .split_once("\nCREATE INDEX operation_episodes_episode")
+                    .unwrap();
+                previous_durability = format!(
+                    "DROP TABLE search_fetch_pages;
+                     DROP TABLE search_fetch_cursors;
+                     ALTER TABLE search_command_indexers DROP COLUMN cursor_query_index;
+                     ALTER TABLE search_command_indexers DROP COLUMN cursor_offset;
+                     ALTER TABLE search_command_indexers DROP COLUMN cursor_done;
+                     DROP TABLE library_removals;
+                     {trans_trigger}
+                     {ident_trigger}
+                     PRAGMA legacy_alter_table=ON;
+                     {op_table_def}
+                     INSERT INTO operation_episodes_prev(operation_id,episode_id)
+                      SELECT operation_id,episode_id FROM operation_episodes;
+                     ALTER TABLE operation_episodes RENAME TO operation_episodes_next;
+                     ALTER TABLE operation_episodes_prev RENAME TO operation_episodes;
+                     DROP TABLE operation_episodes_next;
+                     PRAGMA legacy_alter_table=OFF;
+                     CREATE INDEX operation_episodes_episode{op_rest}",
+                    trans_trigger = &trans_src[trans_start..],
+                    ident_trigger = &ident_src[ident_start..],
+                );
+                previous_durability.as_str()
+            }
             // 0276 only appends this preference; restore the exact 0275 table.
             "unmonitor_deleted_files" => {
                 "ALTER TABLE import_policies DROP COLUMN unmonitor_deleted_files;"

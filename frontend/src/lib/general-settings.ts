@@ -121,7 +121,7 @@ export const HOST_FIELDS: Record<HostField, Field> = {
   url_base: { label: 'URL base', max: 128, hint: 'A path such as /media. After restart, open the app at that path and update client URLs.' },
   tls: { label: 'TLS', max: 16, options: ['off', 'proxy'], hint: 'Proxy mode requires HTTPS from a trusted reverse proxy. The application does not serve TLS itself.' },
   certificate_validation: { label: 'Provider certificate validation', max: 24, options: ['enabled', 'disabled-local', 'disabled-everywhere'], hint: 'Keep enabled unless a download client or indexer uses a self-signed certificate. Disabled-local skips checks for localhost and private, loopback or link-local IP addresses. Use an IP address for local indexer downloads. Disabled-everywhere skips checks for all provider requests. Disabling checks lets attackers impersonate providers and steal credentials.' },
-  log_level: { label: 'Request log level', max: 16, options: ['off', 'error', 'warn', 'info'], hint: 'Controls redacted HTTP request logs.' },
+  log_level: { label: 'Request log level', max: 16, options: ['off', 'error', 'warn', 'info', 'debug', 'trace'], hint: 'Controls redacted HTTP request logs.' },
   update_channel: { label: 'Update channel', max: 16, options: ['stable', 'preview'], hint: 'Selects the release channel for update checks. Saving does not install an update.' },
 };
 export const hostFields = Object.keys(HOST_FIELDS) as HostField[];

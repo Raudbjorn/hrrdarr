@@ -61,16 +61,24 @@ try {
     await page.getByText('Find releases',{exact:true}).click();
     await page.getByText('Repack/Proper').waitFor();
     assert.deepEqual(reviewed,providers.slice(0,2).map(p=>p.id));
-    assert.deepEqual(await page.locator('li strong').allTextContents(),['Repack','Original']);
+    // Read the title column so the ordering check still covers every release in the new table.
+    assert.deepEqual(await page.locator('tbody td:first-child strong').allTextContents(),['Repack','Original']);
     await page.getByLabel('Sort releases by').selectOption('Title');
-    assert.deepEqual(await page.locator('li strong').allTextContents(),['Original','Repack']);
+    assert.deepEqual(await page.locator('tbody td:first-child strong').allTextContents(),['Original','Repack']);
     const panel=page.getByRole('region',{name:'Search and download'});
     await panel.getByLabel('Download search indexer').selectOption('all');
     assert.ok(await panel.getByText('Search and download best match',{exact:true}).isDisabled());
     await panel.getByText('Search to choose a download',{exact:true}).click();
     await panel.getByText('Repack/Proper').waitFor();
     assert.equal(commands.size,2);
-    assert.deepEqual(await panel.locator('li strong').allTextContents(),['Repack','Original']);
+    assert.deepEqual(await panel.locator('tbody td:first-child strong').allTextContents(),['Repack','Original']);
+    await panel.getByRole('columnheader',{name:'Score'}).getByRole('button').click();
+    await panel.getByRole('columnheader',{name:/Score/}).getByRole('button').click();
+    assert.deepEqual(await panel.locator('tbody td:first-child strong').allTextContents(),['Original','Repack']);
+    await panel.getByLabel('Filter releases').fill('rePACK');
+    assert.deepEqual(await panel.locator('tbody td:first-child strong').allTextContents(),['Repack']);
+    await panel.getByLabel('Decision',{exact:true}).selectOption('reject');
+    await panel.getByText('No releases match these filters.').waitFor();
     await page.close();
   }
 }finally{await browser?.close();await server.close();}

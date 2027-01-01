@@ -4,7 +4,9 @@
   import { onMount } from 'svelte';
   import { parseCustomFormatDraft, parseCommunityCustomFormat, exportCommunityCustomFormat, exportNativeCustomFormat } from './custom-format-draft';
   import type { CustomFormat, CustomFormatInput, CustomFormatSchema, CustomFormatSpecification, MediaDomain } from './api.generated';
-  import { listCustomFormats, getCustomFormatSchema, createCustomFormat, updateCustomFormat, deleteCustomFormat } from './api';
+  import { listCustomFormats, getCustomFormatSchema, createCustomFormat, updateCustomFormat, deleteCustomFormat, bulkUpdateCustomFormats, bulkDeleteCustomFormats } from './api';
+  import { hashFor } from './routes';
+  import { unresolvedWrites } from './unresolved-writes';
 
   const tr = useTranslation();
   let domain: MediaDomain = $state('tv');
@@ -18,6 +20,17 @@
   let jsonFormat = $state<'native' | 'community'>('native');
   let error = $state(''), notice = $state(''), kind = $state('release_title');
   let alive = true, generation = 0;
+  $effect(() => {
+    const scope = domain;
+    const isUncertain = uncertain;
+    unresolvedWrites.sync(isUncertain, {
+      key: 'settings:custom-formats',
+      kind: 'settings',
+      summary: `Custom format write outcome unknown (${scope === 'tv' ? 'TV' : 'Movies'}).`,
+      routeHash: hashFor('custom-formats'),
+      onReconcile: () => { if (alive) void load(); },
+    });
+  });
   const label = (kind: string) => kind.replaceAll('_', ' ');
   const copy = <T,>(value: T): T => JSON.parse(JSON.stringify(value));
   async function load() {
@@ -83,39 +96,28 @@
   async function manage(action: 'include' | 'exclude' | 'delete') {
     if (busy || uncertain || !checked.length || dirty) return;
     const targets = formats.filter(f => checked.includes(f.id));
+    if (!targets.length) return;
     if (action === 'delete' && !window.confirm(`Delete ${targets.length} selected custom formats and their profile scores? This does not delete media.`)) return;
-    busy = true; error = '';
-    let completed = 0;
-    let failure = '';
-    for (const { id, name, specifications, revision, include_when_renaming } of targets) {
-      notice = `Processing custom format ${completed + 1} of ${targets.length}: ${name}`;
-      if (action === 'delete' || include_when_renaming !== (action === 'include')) {
-        const result = action === 'delete'
-          ? await deleteCustomFormat(domain, id)
-          : await updateCustomFormat(domain, id, { name, specifications, revision, include_when_renaming: action === 'include' });
-        if (!alive) return;
-        if (!result.ok) {
-          failure = `Stopped at ${name} after ${completed} of ${targets.length} completed. ${result.error}`;
-          if (result.status === undefined || result.status >= 500) {
-            uncertain = true; error = failure; notice = ''; busy = false;
-            return;
-          }
-          break;
-        }
-      }
-      completed++;
+    const ids = targets.map(f => f.id);
+    const scope = domain, version = generation;
+    busy = true; error = ''; notice = '';
+    const result = action === 'delete'
+      ? await bulkDeleteCustomFormats(scope, ids)
+      : await bulkUpdateCustomFormats(scope, { ids, include_when_renaming: action === 'include' });
+    if (!alive || version !== generation) return;
+    if (!result.ok) {
+      busy = false;
+      error = result.error;
+      uncertain = result.status === undefined || result.status >= 500;
+      return;
     }
-    notice = '';
     const refreshed = await load();
     if (!alive) return;
     busy = false;
-    if (failure) error = [failure, error].filter(Boolean).join(' ');
-    else {
-      const count = `${completed} custom format${completed === 1 ? '' : 's'}`;
-      notice = action === 'delete' ? `Deleted ${count}.` : action === 'include'
-        ? `Included ${count} when renaming.` : `Excluded ${count} from renaming.`;
-      if (!refreshed) notice += ' Refresh failed. Reload to continue.';
-    }
+    const count = `${targets.length} custom format${targets.length === 1 ? '' : 's'}`;
+    notice = action === 'delete' ? `Deleted ${count}.` : action === 'include'
+      ? `Included ${count} when renaming.` : `Excluded ${count} from renaming.`;
+    if (!refreshed) notice += ' Refresh failed. Reload to continue.';
   }
   async function remove() {
     if (selected === null || busy || !confirming || uncertain) return;

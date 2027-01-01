@@ -99,6 +99,8 @@ test('validate all values including stored choices shadowed by environment overr
   assert.equal(check({certificate_validation:'disabled-local'}), '');
   assert.equal(check({certificate_validation:'disabled-everywhere'}), '');
   assert.ok(check({certificate_validation:'disabled'}));
+  // Debug and trace are valid redacted request logging levels.
+  for(const log_level of ['debug','trace']) assert.equal(check({log_level}), '');
   assert.equal(check({allowed_hosts:'   ', trusted_networks:' ', log_level:'warn'}), '');
   assert.match(check({tls:'proxy',allowed_hosts:'  ',trusted_networks:'::1'}),/allowed hosts/);
   assert.match(check({tls:'proxy',allowed_hosts:'host.test',trusted_networks:'  '}),/trusted networks/);
@@ -113,7 +115,7 @@ test('validate all values including stored choices shadowed by environment overr
     {trusted_networks:'10.0.0.0/33'},{trusted_networks:'::1/129'},{trusted_networks:'127.0.0.1,'},
     {url_base:'//host'},{url_base:'/app/../'},{url_base:'/app/'},{url_base:'/'+'a'.repeat(128)},
     {proxy:'https://user@example.org/'},{proxy:'http://proxy.test/path'},{proxy:'https://proxy.test/?q=x'},
-    {tls:'proxy'},{tls:'on'},{log_level:'debug'},{update_channel:'daily'},
+    {tls:'proxy'},{tls:'on'},{log_level:'verbose'},{update_channel:'daily'},
   ]) assert.ok(check(fields));
   // A refused list names the first bad entry and what to change; only a long list mentions the limit.
   for (const [change, message] of [

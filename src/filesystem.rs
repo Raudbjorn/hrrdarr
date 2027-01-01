@@ -263,6 +263,43 @@ pub(crate) async fn media_files(
     let p = path(&q.path)?;
     bounded(worker(move |deadline| scan_media(p, q.media_type, Limits::new(deadline))).await?)
 }
+/// Recheck only the selected files, without walking siblings in a shared download directory.
+pub(crate) async fn selected_media(
+    paths: Vec<String>,
+    domain: MediaDomain,
+) -> Result<Vec<FilesystemMediaFile>> {
+    worker(move |deadline| {
+        let mut files = Vec::new();
+        let mut limits = Limits::new(deadline);
+        for full in paths {
+            limits.visit()?;
+            let p = path(&full)?;
+            let name = p
+                .file_name()
+                .and_then(|v| v.to_str())
+                .filter(|n| recognized(n, domain))
+                .ok_or_else(bad)?;
+            let parent = filesystem_directory(p.parent().ok_or_else(bad)?).map_err(io)?;
+            let stat =
+                fs::statat(&parent, name, AtFlags::SYMLINK_NOFOLLOW).map_err(|e| match e {
+                    rustix::io::Errno::NOENT => Error(StatusCode::NOT_FOUND, "file_not_found"),
+                    other => io(other),
+                })?;
+            if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile {
+                return Err(bad());
+            }
+            files.push(FilesystemMediaFile {
+                name: name.into(),
+                relative_path: name.into(),
+                path: full,
+                size_bytes: u64::try_from(stat.st_size).map_err(|_| unavailable())?,
+            });
+        }
+        Ok(files)
+    })
+    .await
+}
+
 /// Media files for a caller that bounds the count itself instead of sending this response.
 pub(crate) async fn media_listing(
     folder: &str,

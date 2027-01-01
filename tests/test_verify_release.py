@@ -70,7 +70,10 @@ class ReportTests(unittest.TestCase):
                 for number in entry["ledger_lines"]:
                     self.assertTrue(lines[number - 1].startswith(f"| {key} |"))
         # Preserve the whole citation so equal filenames from different trees stay distinct.
-        citation = "tests/import_api.rs::initial_import_http_both_domains_modes_and_preservation"
+        # Reasoning: fnd.001 was updated from the stale flat path tests/import_api.rs to the
+        # real integration suite path tests/system_suite/import_api.rs; verify_release.py still
+        # resolves the test name via Path(path).name ("import_api") while preserving the full key.
+        citation = "tests/system_suite/import_api.rs::initial_import_http_both_domains_modes_and_preservation"
         self.assertEqual(evidence["TV"]["fnd.001"]["cited_tests"][citation], "ok")
         self.assertNotIn("fnd.001", evidence["Movie"])
         self.assertIn("unmatched", evidence["TV"]["fnd.002"]["cited_tests"].values())

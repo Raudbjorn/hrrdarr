@@ -4128,3 +4128,404 @@ async fn cdh_master_and_receipt_revision_http() {
         }
     }
 }
+
+/// 4.3: Tracked downloaded-scan & completed-download receipt validation (`scan_receipt`):
+/// - Accepts version 2 multi-episode pack receipts emitted by RSS and imports all member episodes.
+/// - Remains backward-compatible with legacy version 1 multi-episode receipts.
+/// - Rejects invalid/tampered version 2 receipts (cross-series / mismatched episode_ids) cleanly.
+#[tokio::test]
+async fn downloaded_scan_accepts_v2_and_legacy_v1_multi_episode_receipts_and_rejects_tampered_v2() {
+    let ctx = naming_ctx(false, "standard", Some("Harbor.S01E01E02.1080p.WEB-DL")).await;
+    let c = ctx.db.connect().await.unwrap();
+    c.execute_batch(
+        "INSERT INTO episodes(id,series_id,season,number,title,runtime,air_date_utc)
+         VALUES(2,1,1,2,'Second',45,'2020-01-08 00:00:00');",
+    )
+    .await
+    .unwrap();
+
+    // 1. Real RSS grab of double-episode release emits version 2 SubmissionIdentity.
+    let receipt = naming_grab_and_complete(&ctx).await;
+    let receipt_id = receipt.as_str().unwrap();
+    let stored_identity: String = c
+        .query(
+            "SELECT submission_identity_json FROM rss_candidates WHERE id=?",
+            [receipt_id],
+        )
+        .await
+        .unwrap()
+        .next()
+        .await
+        .unwrap()
+        .unwrap()
+        .get(0)
+        .unwrap();
+    let parsed_identity: Value = serde_json::from_str(&stored_identity).unwrap();
+    assert_eq!(parsed_identity["version"], 2, "{parsed_identity}");
+    assert_eq!(parsed_identity["series_id"], 1, "{parsed_identity}");
+    assert_eq!(
+        parsed_identity["episode_ids"],
+        json!([1, 2]),
+        "{parsed_identity}"
+    );
+
+    // Tracked downloaded-scan accepts the v2 receipt and imports BOTH episodes!
+    let mut media_bytes = Vec::new();
+    media_bytes.extend_from_slice(b"RIFF");
+    media_bytes.extend_from_slice(&16036u32.to_le_bytes());
+    media_bytes.extend_from_slice(b"WAVEfmt ");
+    media_bytes.extend_from_slice(&16u32.to_le_bytes());
+    media_bytes.extend_from_slice(&1u16.to_le_bytes());
+    media_bytes.extend_from_slice(&1u16.to_le_bytes());
+    media_bytes.extend_from_slice(&8000u32.to_le_bytes());
+    media_bytes.extend_from_slice(&16000u32.to_le_bytes());
+    media_bytes.extend_from_slice(&2u16.to_le_bytes());
+    media_bytes.extend_from_slice(&16u16.to_le_bytes());
+    media_bytes.extend_from_slice(b"data");
+    media_bytes.extend_from_slice(&16000u32.to_le_bytes());
+    media_bytes.resize(20140, 1);
+
+    let scan_v2_dir = ctx.scratch.0.join("scan-v2/Harbor.S01E01E02.1080p.WEB-DL");
+    std::fs::create_dir_all(&scan_v2_dir).unwrap();
+    std::fs::write(
+        scan_v2_dir.join("Harbor.S01E01E02.1080p.WEB-DL.flv"),
+        &media_bytes,
+    )
+    .unwrap();
+
+    let scan_v2 = uuid::Uuid::new_v4();
+    let (code, body) = request(
+        &ctx.base,
+        "POST",
+        "/api/v1/tv/downloaded-scan-commands",
+        json!({
+            "id": scan_v2,
+            "path": scan_v2_dir,
+            "mode": "copy",
+            "priority": "normal",
+            "tracked": {
+                "provider_id": ctx.download["id"],
+                "remote_id": TV
+            }
+        }),
+    )
+    .await;
+    assert_eq!(code, 202, "{body}");
+    let settled_v2 = wait_status(
+        &ctx.base,
+        &format!("/api/v1/tv/downloaded-scan-commands/{scan_v2}"),
+        "succeeded",
+    )
+    .await;
+    assert_eq!(settled_v2["phase"], "settled", "{settled_v2}");
+    let (_, v2_children) = request(
+        &ctx.base,
+        "GET",
+        &format!("/api/v1/tv/downloaded-scan-commands/{scan_v2}/children?limit=10"),
+        Value::Null,
+    )
+    .await;
+    let linked: i64 = c
+        .query(
+            "SELECT count(*) FROM episodes WHERE id IN (1,2) AND episode_file_id IS NOT NULL",
+            (),
+        )
+        .await
+        .unwrap()
+        .next()
+        .await
+        .unwrap()
+        .unwrap()
+        .get(0)
+        .unwrap();
+    assert_eq!(
+        linked, 2,
+        "v2 multi-episode pack must link both episodes; settled={settled_v2} children={v2_children}"
+    );
+    ctx.shutdown().await;
+
+    // 2. Legacy v1 multi-episode receipt (pre-0284 format) remains backward-compatible with scan_receipt!
+    let ctx_v1 = naming_ctx(false, "standard", Some("Harbor.S01E01E02.1080p.WEB-DL")).await;
+    let c1 = ctx_v1.db.connect().await.unwrap();
+    c1.execute_batch(
+        "INSERT INTO episodes(id,series_id,season,number,title,runtime,air_date_utc)
+         VALUES(2,1,1,2,'Second',45,'2020-01-08 00:00:00');",
+    )
+    .await
+    .unwrap();
+    let fp = "a".repeat(64);
+    let legacy_hash = "5".repeat(40);
+    let legacy_cmd = uuid::Uuid::new_v4().to_string();
+    let legacy_cand = uuid::Uuid::new_v4().to_string();
+    let legacy_v1_identity = json!({
+        "version": 1,
+        "target": {"media_type": "episode", "id": 1},
+        "hashes": [legacy_hash],
+        "settings_fingerprint": fp,
+        "payload_sha256": fp
+    })
+    .to_string();
+    c1.execute(
+        "INSERT INTO rss_commands(id,name,media_type,indexer_id,indexer_revision,client_id,client_revision,next_attempt_at,created_at)
+         VALUES(?1,'rss_sync','tv',?2,?3,?4,?5,10,10)",
+        libsql::params![
+            legacy_cmd.as_str(),
+            ctx_v1.indexer["id"].as_str().unwrap(),
+            ctx_v1.indexer["revision"].as_i64().unwrap(),
+            ctx_v1.download["id"].as_str().unwrap(),
+            ctx_v1.download["revision"].as_i64().unwrap(),
+        ],
+    )
+    .await
+    .unwrap();
+    c1.execute(
+        "INSERT INTO rss_candidates(id,command_id,media_type,indexer_id,indexer_revision,client_id,client_revision,fingerprint,title,private_payload,series_id,status,decision_reasons_json,created_at,updated_at)
+         VALUES(?1,?2,'tv',?3,?4,?5,?6,?7,'Harbor.S01E01E02.1080p.WEB-DL',zeroblob(32),1,'pending','[]',10,10)",
+        libsql::params![
+            legacy_cand.as_str(),
+            legacy_cmd.as_str(),
+            ctx_v1.indexer["id"].as_str().unwrap(),
+            ctx_v1.indexer["revision"].as_i64().unwrap(),
+            ctx_v1.download["id"].as_str().unwrap(),
+            ctx_v1.download["revision"].as_i64().unwrap(),
+            fp.as_str(),
+        ],
+    )
+    .await
+    .unwrap();
+    c1.execute_batch(&format!(
+        "INSERT INTO rss_candidate_episodes(candidate_id,series_id,episode_id)
+         VALUES('{legacy_cand}',1,1),('{legacy_cand}',1,2);"
+    ))
+    .await
+    .unwrap();
+    c1.execute(
+        "UPDATE rss_candidates SET status='prepared',submission_identity_json=?1,updated_at=11 WHERE id=?2",
+        libsql::params![legacy_v1_identity.as_str(), legacy_cand.as_str()],
+    )
+    .await
+    .unwrap();
+    c1.execute(
+        "INSERT INTO rss_hash_claims(client_id,hash,candidate_id) VALUES(?1,?2,?3)",
+        libsql::params![
+            ctx_v1.download["id"].as_str().unwrap(),
+            legacy_hash.as_str(),
+            legacy_cand.as_str()
+        ],
+    )
+    .await
+    .unwrap();
+    c1.execute(
+        "UPDATE rss_candidates SET status='submitting',private_payload=NULL,updated_at=12 WHERE id=?1",
+        libsql::params![legacy_cand.as_str()],
+    )
+    .await
+    .unwrap();
+    c1.execute(
+        "UPDATE rss_candidates SET status='observed',observed_hash=?1,updated_at=13 WHERE id=?2",
+        libsql::params![legacy_hash.as_str(), legacy_cand.as_str()],
+    )
+    .await
+    .unwrap();
+    let scan_v1_dir = ctx_v1
+        .scratch
+        .0
+        .join("scan-v1/Harbor.S01E01E02.1080p.WEB-DL");
+    std::fs::create_dir_all(&scan_v1_dir).unwrap();
+    std::fs::write(
+        scan_v1_dir.join("Harbor.S01E01E02.1080p.WEB-DL.flv"),
+        &media_bytes,
+    )
+    .unwrap();
+    let scan_v1 = uuid::Uuid::new_v4();
+    let (code, body) = request(
+        &ctx_v1.base,
+        "POST",
+        "/api/v1/tv/downloaded-scan-commands",
+        json!({
+            "id": scan_v1,
+            "path": scan_v1_dir,
+            "mode": "copy",
+            "priority": "normal",
+            "tracked": {
+                "provider_id": ctx_v1.download["id"],
+                "remote_id": legacy_hash
+            }
+        }),
+    )
+    .await;
+    assert_eq!(code, 202, "{body}");
+    let settled_v1 = wait_status(
+        &ctx_v1.base,
+        &format!("/api/v1/tv/downloaded-scan-commands/{scan_v1}"),
+        "succeeded",
+    )
+    .await;
+    assert_eq!(settled_v1["phase"], "settled", "{settled_v1}");
+    let (_, v1_children) = request(
+        &ctx_v1.base,
+        "GET",
+        &format!("/api/v1/tv/downloaded-scan-commands/{scan_v1}/children?limit=10"),
+        Value::Null,
+    )
+    .await;
+    let linked_v1: i64 = c1
+        .query(
+            "SELECT count(*) FROM episodes WHERE id IN (1,2) AND episode_file_id IS NOT NULL",
+            (),
+        )
+        .await
+        .unwrap()
+        .next()
+        .await
+        .unwrap()
+        .unwrap()
+        .get(0)
+        .unwrap();
+    assert_eq!(
+        linked_v1, 2,
+        "legacy v1 multi-episode receipt must remain compatible; settled={settled_v1} children={v1_children}"
+    );
+
+    // 3. Tampered v2 receipt (cross-series / mismatched episode_ids) is rejected by BOTH DB trigger AND scan_receipt!
+    let bad_hash = "6".repeat(40);
+    let bad_cmd = uuid::Uuid::new_v4().to_string();
+    let bad_cand = uuid::Uuid::new_v4().to_string();
+    let valid_v2_identity = json!({
+        "version": 2,
+        "target": {"media_type": "episode", "id": 1},
+        "series_id": 1,
+        "episode_ids": [1, 2],
+        "hashes": [bad_hash],
+        "settings_fingerprint": fp,
+        "payload_sha256": fp
+    })
+    .to_string();
+    let bad_v2_identity = json!({
+        "version": 2,
+        "target": {"media_type": "episode", "id": 1},
+        "series_id": 999,
+        "episode_ids": [1, 2],
+        "hashes": [bad_hash],
+        "settings_fingerprint": fp,
+        "payload_sha256": fp
+    })
+    .to_string();
+    c1.execute(
+        "INSERT INTO rss_commands(id,name,media_type,indexer_id,indexer_revision,client_id,client_revision,next_attempt_at,created_at)
+         VALUES(?1,'rss_sync','tv',?2,?3,?4,?5,10,10)",
+        libsql::params![
+            bad_cmd.as_str(),
+            ctx_v1.indexer["id"].as_str().unwrap(),
+            ctx_v1.indexer["revision"].as_i64().unwrap(),
+            ctx_v1.download["id"].as_str().unwrap(),
+            ctx_v1.download["revision"].as_i64().unwrap(),
+        ],
+    )
+    .await
+    .unwrap();
+    c1.execute(
+        "INSERT INTO rss_candidates(id,command_id,media_type,indexer_id,indexer_revision,client_id,client_revision,fingerprint,title,private_payload,series_id,status,decision_reasons_json,created_at,updated_at)
+         VALUES(?1,?2,'tv',?3,?4,?5,?6,?7,'Harbor.S01E01E02.1080p.WEB-DL',zeroblob(32),1,'pending','[]',10,10)",
+        libsql::params![
+            bad_cand.as_str(),
+            bad_cmd.as_str(),
+            ctx_v1.indexer["id"].as_str().unwrap(),
+            ctx_v1.indexer["revision"].as_i64().unwrap(),
+            ctx_v1.download["id"].as_str().unwrap(),
+            ctx_v1.download["revision"].as_i64().unwrap(),
+            "b".repeat(64),
+        ],
+    )
+    .await
+    .unwrap();
+    c1.execute_batch(&format!(
+        "INSERT INTO rss_candidate_episodes(candidate_id,series_id,episode_id)
+         VALUES('{bad_cand}',1,1),('{bad_cand}',1,2);"
+    ))
+    .await
+    .unwrap();
+    // First prove the DB trigger rejects the cross-series v2 identity.
+    assert!(
+        c1.execute(
+            "UPDATE rss_candidates SET status='prepared',submission_identity_json=?1,updated_at=11 WHERE id=?2",
+            libsql::params![bad_v2_identity.as_str(), bad_cand.as_str()],
+        )
+        .await
+        .is_err(),
+        "DB trigger must reject cross-series v2 identity"
+    );
+    // Admit legitimately, then simulate an out-of-band DB corruption to prove scan_receipt also rejects it!
+    c1.execute(
+        "UPDATE rss_candidates SET status='prepared',submission_identity_json=?1,updated_at=11 WHERE id=?2",
+        libsql::params![valid_v2_identity.as_str(), bad_cand.as_str()],
+    )
+    .await
+    .unwrap();
+    c1.execute(
+        "INSERT INTO rss_hash_claims(client_id,hash,candidate_id) VALUES(?1,?2,?3)",
+        libsql::params![
+            ctx_v1.download["id"].as_str().unwrap(),
+            bad_hash.as_str(),
+            bad_cand.as_str()
+        ],
+    )
+    .await
+    .unwrap();
+    c1.execute(
+        "UPDATE rss_candidates SET status='submitting',private_payload=NULL,updated_at=12 WHERE id=?1",
+        libsql::params![bad_cand.as_str()],
+    )
+    .await
+    .unwrap();
+    c1.execute(
+        "UPDATE rss_candidates SET status='observed',observed_hash=?1,updated_at=13 WHERE id=?2",
+        libsql::params![bad_hash.as_str(), bad_cand.as_str()],
+    )
+    .await
+    .unwrap();
+    c1.execute_batch("DROP TRIGGER rss_candidate_transition; DROP TRIGGER rss_identity_closed;")
+        .await
+        .unwrap();
+    c1.execute(
+        "UPDATE rss_candidates SET submission_identity_json=?1 WHERE id=?2",
+        libsql::params![bad_v2_identity.as_str(), bad_cand.as_str()],
+    )
+    .await
+    .unwrap();
+    // The v1 source would short-circuit as already_imported before receipt validation.
+    let bad_source = ctx_v1.scratch.0.join("Harbor.S01E01E02.1080p.WEB-DL.flv");
+    media_bytes.push(1);
+    std::fs::write(&bad_source, media_bytes).unwrap();
+    let scan_bad = uuid::Uuid::new_v4();
+    let (code, body) = request(
+        &ctx_v1.base,
+        "POST",
+        "/api/v1/tv/downloaded-scan-commands",
+        json!({
+            "id": scan_bad,
+            "path": bad_source,
+            "mode": "copy",
+            "priority": "normal",
+            "tracked": {
+                "provider_id": ctx_v1.download["id"],
+                "remote_id": bad_hash
+            }
+        }),
+    )
+    .await;
+    assert_eq!(code, 202, "{body}");
+    let failed_bad = wait_status(
+        &ctx_v1.base,
+        &format!("/api/v1/tv/downloaded-scan-commands/{scan_bad}"),
+        "failed",
+    )
+    .await;
+    assert_eq!(
+        // The command maps receipt-level evaluator refusals to one public error.
+        failed_bad["error_code"],
+        "scan_tracked_receipt_unavailable",
+        "tampered v2 receipt must be rejected by scan_receipt: {failed_bad}"
+    );
+    ctx_v1.shutdown().await;
+}

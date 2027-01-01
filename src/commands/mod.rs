@@ -524,6 +524,7 @@ pub fn router(db: Arc<Database>) -> Router {
             get(schedules).put(schedule).delete(delete_schedule),
         )
         .route("/api/v1/queue", get(queue))
+        .route("/api/v1/workspace-counts", get(workspace_counts))
         .route(
             "/api/v1/queue/remove",
             post(client_control::remove_external),
@@ -763,6 +764,37 @@ fn queue_status(item: &crate::providers::qbittorrent::DownloadItem) -> &'static 
         Stalled => "stalled",
         Unknown => "unknown",
     }
+}
+
+#[derive(Serialize, ts_rs::TS)]
+pub struct WorkspaceCounts {
+    pub downloads: i64,
+    pub health_issues: i64,
+}
+
+async fn workspace_counts(State(db): State<Arc<Database>>) -> Result<Json<WorkspaceCounts>> {
+    // Count native queue observations once per enabled scope, independent of paging and filters.
+    let c = connection(&db).await?;
+    let row = c
+        .query(
+            "SELECT coalesce(sum(json_array_length(s.items_json)), 0),
+                    (SELECT count(*) FROM health_checks WHERE severity > 0)
+             FROM download_refresh_snapshots s
+             JOIN providers p ON p.id=s.provider_id AND p.revision=s.provider_revision
+             WHERE p.enabled=1",
+            (),
+        )
+        .await?
+        .next()
+        .await?
+        .ok_or(Error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "command_storage_error",
+        ))?;
+    bounded(WorkspaceCounts {
+        downloads: row.get(0)?,
+        health_issues: row.get(1)?,
+    })
 }
 
 async fn queue(

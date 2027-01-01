@@ -9,7 +9,7 @@ mod feed;
 mod tracker;
 pub use feed::{FeedDomainTest, FeedTest};
 
-const XML_BYTES: usize = 1024 * 1024;
+const XML_BYTES: usize = super::http::MAX_RESPONSE_BYTES;
 const MAX_ITEMS: u32 = 500;
 /// One RSS request covers a whole generic feed document, so it is fetched once per capture.
 pub(crate) const FEED_PAGE_LIMIT: u32 = feed::FEED_MAX_ITEMS as u32;

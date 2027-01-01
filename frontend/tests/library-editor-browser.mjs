@@ -75,7 +75,8 @@ try {
   for(const text of ['Harbor story','45 min','Drama','continuing','First aired','Next airing']) await facts.getByText(text,{exact:true}).waitFor();
   assert.match(await facts.getByRole('link',{name:'IMDb'}).getAttribute('href'),/tt1234567/);
   assert.match(await facts.getByRole('link',{name:'TVDB'}).getAttribute('href'),/97101/);
-  const table=detail.getByRole('region',{name:'Episode list'});
+  // Each season has its own Air date header. The pilot and file assertions belong to Season 1.
+  const table=detail.getByRole('region',{name:'Episode list'}).getByRole('region',{name:'Season 1',exact:true});
   await table.getByRole('columnheader',{name:'Air date'}).waitFor();
   const pilotRow=table.getByRole('row').filter({hasText:'Calendar pilot'});
   await pilotRow.getByText('Not aired yet').waitFor();

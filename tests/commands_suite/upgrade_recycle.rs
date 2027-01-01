@@ -2,6 +2,8 @@
 //! downloaded-folder scan producer, both domains in one database. Series 1 and movie 1 share a
 //! numeric ID and each domain's original is file ID 1. Temporary directories, databases and
 //! 127.0.0.1:0 listeners only; no live service is contacted.
+#[path = "../common/real_disk.rs"]
+mod real_disk;
 use hrrdarr::{commands, db::Database, metadata::MetadataClient, providers};
 use serde_json::{Value, json};
 use std::{
@@ -68,6 +70,9 @@ impl Harness {
     async fn new() -> Self {
         let path = std::env::temp_dir().join(format!("hrrdarr-upgrade-recycle-{}", Uuid::new_v4()));
         std::fs::create_dir(&path).unwrap();
+        Self::new_in(path).await
+    }
+    async fn new_in(path: PathBuf) -> Self {
         let db = Arc::new(Database::open_local(path.join("db")).await.unwrap());
         db.connect()
             .await
@@ -75,6 +80,21 @@ impl Harness {
             .execute_batch(SEED)
             .await
             .unwrap();
+        Self::serve(db, Scratch(path)).await
+    }
+    async fn reopen(mut self) -> Self {
+        self.stop_worker().await;
+        self._server.0.abort();
+        let _ = (&mut self._server.0).await;
+        drop(self.db);
+        let db = Arc::new(
+            Database::open_local(self.scratch.0.join("db"))
+                .await
+                .unwrap(),
+        );
+        Self::serve(db, self.scratch).await
+    }
+    async fn serve(db: Arc<Database>, scratch: Scratch) -> Self {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         let app = commands::router(db.clone())
@@ -87,7 +107,7 @@ impl Harness {
         Self {
             db,
             base,
-            scratch: Scratch(path),
+            scratch,
             _server: server,
             worker: None,
         }
@@ -694,4 +714,332 @@ async fn upgrades_remove_the_replaced_files_metadata_documents_in_both_domains()
         0
     );
     h.stop_worker().await;
+}
+
+/// Real-disk (verified non-tmpfs) sibling for upgrade retirement:
+/// 1) Crash after moving the replaced TV original into the recycle bin (before DB completion) ->
+///    reopen DB & restart worker -> content-verified recovery finishes once without duplicating.
+/// 2) Tamper with the quarantined Movie original in place (same size, same mtime) before recycle
+///    admission -> reopen DB & restart worker -> content digest verification catches tampering
+///    (`recycle_source_changed`) and refuses to move tampered bytes into the recycle bin.
+#[tokio::test]
+async fn real_disk_upgrade_recycle_verifies_content_and_recovers_across_restart() {
+    let disk = real_disk::RealDiskScratch::new("hrrdarr-upgrade-real");
+    assert_ne!(
+        disk.fs_type(),
+        real_disk::TMPFS_MAGIC,
+        "real-disk upgrade-recycle test must not run on tmpfs"
+    );
+    eprintln!(
+        "real-disk upgrade-recycle fs_type=0x{:x} dev={}",
+        disk.fs_type(),
+        disk.dev()
+    );
+    let root = disk.path().join("work");
+    std::fs::create_dir(&root).unwrap();
+    let mut h = Harness::new_in(root).await;
+
+    let tv_root = h.dir("lib/tv");
+    let movie_root = h.dir("lib/movie");
+    let old_tv = tv_root.join("Season 1/Harbor.S01E01-E02.720p.HDTV.mkv");
+    let old_movie = movie_root.join("Harbor.2020.720p.HDTV.mkv");
+    write(&old_tv, &payload(50));
+    write(&old_movie, &payload(51));
+    let old_tv_ino = std::fs::metadata(&old_tv).unwrap().ino();
+    {
+        let c = h.db.connect().await.unwrap();
+        c.execute(
+            "UPDATE series SET path=? WHERE id=1",
+            [tv_root.to_str().unwrap()],
+        )
+        .await
+        .unwrap();
+        c.execute(
+            "UPDATE movies SET path=? WHERE id=1",
+            [movie_root.to_str().unwrap()],
+        )
+        .await
+        .unwrap();
+        c.execute(
+            "INSERT INTO episode_files(id,series_id,path)VALUES(1,1,?)",
+            [old_tv.to_str().unwrap()],
+        )
+        .await
+        .unwrap();
+        c.execute(
+            "INSERT INTO file_metadata(media_type,episode_file_id,quality_id,revision_json)VALUES('tv',1,3,?)",
+            [REVISION],
+        )
+        .await
+        .unwrap();
+        c.execute_batch("UPDATE episodes SET episode_file_id=1 WHERE id IN (1,2);")
+            .await
+            .unwrap();
+        c.execute(
+            "INSERT INTO movie_files(id,movie_id,path)VALUES(1,1,?)",
+            [old_movie.to_str().unwrap()],
+        )
+        .await
+        .unwrap();
+        c.execute(
+            "INSERT INTO file_metadata(media_type,movie_file_id,quality_id,revision_json)VALUES('movies',1,3,?)",
+            [REVISION],
+        )
+        .await
+        .unwrap();
+    }
+
+    let bin = h.dir("bin");
+    for domain in ["tv", "movies"] {
+        let (code, current) = h
+            .call("GET", &format!("/api/v1/{domain}/recycle-bin"), Value::Null)
+            .await;
+        assert_eq!(code, 200, "{current}");
+        let (code, saved) = h
+            .call(
+                "PUT",
+                &format!("/api/v1/{domain}/recycle-bin"),
+                json!({"revision": current["revision"], "path": bin, "cleanup_days": 7}),
+            )
+            .await;
+        assert_eq!(code, 200, "{saved}");
+    }
+
+    // 1) TV crash/resume: abort right as `upgrade_recycles` attempts to commit `phase='complete'`
+    //    after the physical rename into `bin` has already happened on real disk.
+    h.sql(
+        "CREATE TRIGGER crash_tv_recycle_complete
+         BEFORE UPDATE OF phase ON upgrade_recycles
+         WHEN NEW.media_type='tv' AND NEW.phase='complete'
+         BEGIN SELECT RAISE(ABORT,'simulated crash after real-disk recycle rename'); END;",
+    )
+    .await;
+    let tv_source = h
+        .dir("tv-source/Harbor.S01E01-E02.1080p.WEB-DL")
+        .join("Harbor.S01E01-E02.1080p.WEB-DL.flv");
+    write(&tv_source, &payload(60));
+    let tv_id = Uuid::new_v4();
+    let (code, body) = h
+        .call(
+            "POST",
+            "/api/v1/tv/downloaded-scan-commands",
+            json!({"id": tv_id, "path": tv_source.parent().unwrap(), "mode": "copy", "priority": "normal"}),
+        )
+        .await;
+    assert_eq!(code, 202, "{body}");
+    h.start_worker().await;
+
+    let recycled_tv = bin.join("tv/Season 1/Harbor.S01E01-E02.720p.HDTV.mkv");
+    // Wait until the physical rename landed in `bin` and the scan hit the simulated DB crash.
+    let interrupted = h
+        .wait(
+            &format!("/api/v1/tv/downloaded-scan-commands/{tv_id}"),
+            |v| v["phase"] == "settled" || v["counts"]["failed"].as_i64().unwrap_or(0) > 0,
+        )
+        .await;
+    assert!(
+        recycled_tv.exists(),
+        "original must already be in bin before crash: {interrupted}"
+    );
+    assert_eq!(
+        h.count(
+            "SELECT count(*) FROM upgrade_recycles WHERE media_type='tv' AND phase='admitted'",
+            vec![]
+        )
+        .await,
+        1
+    );
+    assert_eq!(
+        h.count(
+            "SELECT count(*) FROM upgrade_recycle_history WHERE media_type='episode'",
+            vec![]
+        )
+        .await,
+        0
+    );
+
+    // Drop the crash trigger, reopen DB, explicitly resume the interrupted child, and restart worker.
+    h.stop_worker().await;
+    h.sql("DROP TRIGGER crash_tv_recycle_complete;").await;
+    h = h.reopen().await;
+    let (code, children) = h
+        .call(
+            "GET",
+            &format!("/api/v1/tv/downloaded-scan-commands/{tv_id}/children"),
+            Value::Null,
+        )
+        .await;
+    assert_eq!(code, 200, "{children}");
+    let tv_child = &children["items"][0];
+    assert_eq!(tv_child["disposition"], "failed", "{tv_child}");
+    let (code, resumed) = h
+        .call(
+            "POST",
+            &format!(
+                "/api/v1/tv/downloaded-scan-commands/{tv_id}/children/{}/resume",
+                tv_child["id"].as_str().unwrap()
+            ),
+            json!({
+                "operation_id": tv_child["operation_id"],
+                "inventory_revision": 1,
+                "expected_resume_generation": tv_child["resume_generation"]
+            }),
+        )
+        .await;
+    assert_eq!(code, 200, "{resumed}");
+    h.start_worker().await;
+    let tv_done = h
+        .wait(
+            &format!("/api/v1/tv/downloaded-scan-commands/{tv_id}"),
+            |v| v["phase"] == "settled" && v["counts"]["imported"] == 1,
+        )
+        .await;
+    assert_eq!(tv_done["status"], "succeeded", "{tv_done}");
+    assert_eq!(std::fs::read(&recycled_tv).unwrap(), payload(50));
+    assert_eq!(std::fs::metadata(&recycled_tv).unwrap().ino(), old_tv_ino);
+    assert_eq!(
+        std::fs::read(tv_root.join("Harbor.S01E01-E02.1080p.WEB-DL.flv")).unwrap(),
+        payload(60)
+    );
+    assert_eq!(
+        h.count(
+            "SELECT count(*) FROM upgrade_recycles WHERE media_type='tv' AND phase='complete'",
+            vec![]
+        )
+        .await,
+        1
+    );
+    assert_eq!(
+        h.count(
+            "SELECT count(*) FROM upgrade_recycle_history WHERE media_type='episode'",
+            vec![]
+        )
+        .await,
+        2
+    );
+    h.stop_worker().await;
+
+    // 2) Movie content verification before retirement: pause right before `upgrade_recycles`
+    //    admission, tamper with the quarantined original in place (identical size & mtime),
+    //    reopen DB + restart worker, and verify SHA-256 verification blocks retirement.
+    h.sql(
+        "CREATE TRIGGER pause_movie_recycle_admit
+         BEFORE INSERT ON upgrade_recycles
+         WHEN NEW.media_type='movies'
+         BEGIN SELECT RAISE(ABORT,'pause before movie recycle admission'); END;",
+    )
+    .await;
+    let movie_source = h
+        .dir("movie-source/Harbor.2020.1080p.WEB-DL")
+        .join("Harbor.2020.1080p.WEB-DL.flv");
+    write(&movie_source, &payload(61));
+    let movie_id = Uuid::new_v4();
+    let (code, body) = h
+        .call(
+            "POST",
+            "/api/v1/movies/downloaded-scan-commands",
+            json!({"id": movie_id, "path": movie_source.parent().unwrap(), "mode": "copy", "priority": "normal"}),
+        )
+        .await;
+    assert_eq!(code, 202, "{body}");
+    h.start_worker().await;
+    let _movie_paused = h
+        .wait(
+            &format!("/api/v1/movies/downloaded-scan-commands/{movie_id}"),
+            |v| v["phase"] == "settled" || v["counts"]["failed"].as_i64().unwrap_or(0) > 0,
+        )
+        .await;
+    h.stop_worker().await;
+    h.sql("DROP TRIGGER pause_movie_recycle_admit;").await;
+
+    // Locate the quarantined original inside `.hrrdarr-replaced-*` and tamper with its bytes
+    // while keeping identical file size and mtime.
+    let quarantined = std::fs::read_dir(&movie_root)
+        .unwrap()
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .find(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with(".hrrdarr-replaced-"))
+        })
+        .expect("quarantined recovery directory must exist")
+        .join("original");
+    let before_meta = std::fs::metadata(&quarantined).unwrap();
+    let tampered = payload(99);
+    assert_eq!(tampered.len() as u64, before_meta.len());
+    std::fs::write(&quarantined, &tampered).unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(&quarantined)
+        .unwrap()
+        .set_modified(before_meta.modified().unwrap())
+        .unwrap();
+    let after_meta = std::fs::metadata(&quarantined).unwrap();
+    assert_eq!(
+        (after_meta.len(), after_meta.modified().unwrap()),
+        (before_meta.len(), before_meta.modified().unwrap())
+    );
+
+    h = h.reopen().await;
+    let (code, mv_children) = h
+        .call(
+            "GET",
+            &format!("/api/v1/movies/downloaded-scan-commands/{movie_id}/children"),
+            Value::Null,
+        )
+        .await;
+    assert_eq!(code, 200, "{mv_children}");
+    let mv_child = &mv_children["items"][0];
+    assert_eq!(mv_child["disposition"], "failed", "{mv_child}");
+    let (code, resumed) = h
+        .call(
+            "POST",
+            &format!(
+                "/api/v1/movies/downloaded-scan-commands/{movie_id}/children/{}/resume",
+                mv_child["id"].as_str().unwrap()
+            ),
+            json!({
+                "operation_id": mv_child["operation_id"],
+                "inventory_revision": 1,
+                "expected_resume_generation": mv_child["resume_generation"]
+            }),
+        )
+        .await;
+    assert_eq!(code, 200, "{resumed}");
+    h.start_worker().await;
+    let mv_children_after = h
+        .wait(
+            &format!("/api/v1/movies/downloaded-scan-commands/{movie_id}/children"),
+            |v| {
+                let item = &v["items"][0];
+                item["resume_generation"].as_i64().unwrap_or(0) >= 1
+                    && item["resume_requested"] == false
+                    && item["disposition"] == "failed"
+            },
+        )
+        .await;
+    h.stop_worker().await;
+    let child_after = &mv_children_after["items"][0];
+    assert_eq!(
+        child_after["error_code"], "recycle_source_changed",
+        "tampered quarantined original must fail content verification: {child_after}"
+    );
+    assert!(
+        !bin.join("movie/Harbor.2020.720p.HDTV.mkv").exists(),
+        "tampered original must NEVER be moved into the recycle bin"
+    );
+    assert_eq!(
+        h.count(
+            "SELECT count(*) FROM upgrade_recycles WHERE media_type='movies' AND phase='complete'",
+            vec![]
+        )
+        .await,
+        0
+    );
+    assert_eq!(
+        std::fs::read(movie_root.join("Harbor.2020.1080p.WEB-DL.flv")).unwrap(),
+        payload(61),
+        "new replacement movie remains intact on real disk"
+    );
 }

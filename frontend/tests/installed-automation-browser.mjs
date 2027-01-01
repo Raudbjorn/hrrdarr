@@ -445,7 +445,7 @@ async function grab(item, indexer, client) {
     // exclude that override button so Playwright clicks only the accepted offer.
     await loseAcknowledgement(
       panel,
-      panel.getByRole('button', { name: /^Download (?!anyway ).*1080p/ }),
+      panel.getByRole('button', { name: `Download ${item.name.slice(0, -4)}`, exact: true }),
       '**/api/v1/search/results/*/grab',
     );
   }

@@ -10,7 +10,7 @@ Requirements: `src/NzbDrone.Core/Download/Clients/Nzbget/` at the [December Sona
 
 `ProviderSettings::Nzbget { endpoint, tv, movies }` configures both domains independently.
 
-- `upload_nzb` is off by default. Enable it for a domain to have hrrdarr fetch and validate each NZB and upload its bytes, rather than give the indexer URL to NZBGet. The NZB must be UTF-8 XML with a file and a nonempty segment, at most 1 MiB. Redirects and invalid documents stop the grab before submission; there is no fallback to URL forwarding.
+- `upload_nzb` is off by default. Enable it for a domain to have hrrdarr fetch and validate each NZB and upload its bytes, rather than give the indexer URL to NZBGet. The NZB must be UTF-8 XML with a file and a nonempty segment, at most 1 MiB. Foreign redirects and invalid documents stop the grab before submission; there is no fallback to URL forwarding.
 
 - `endpoint` is the NZBGet base URL, including any URL base, for example `http://nzbget.example:6789`. The client appends `/jsonrpc`.
 - Each scope (`NzbgetScope`) has `category` (1-64 characters, trimmed, no control characters, `,`, `*`, `/`, `\`, `{` or `}`), `recent_priority` and `older_priority` (`very_low`, `low`, `normal`, `high`, `very_high`, `force`, sent as NZBGet's -100, -50, 0, 50, 100, 900), `add_paused` and optional eligibility `tags`. "Recent" uses the same thresholds as SABnzbd.
@@ -20,7 +20,7 @@ Requirements: `src/NzbDrone.Core/Download/Clients/Nzbget/` at the [December Sona
 
 ## Calls and errors
 
-Each call is `{"jsonrpc":"2.0","method","params","id"}`; a response `id`, when present, must echo the request's. An `error` object is `Rejected` without reflecting its text. HTTP 401/403 is `authentication` (502 from the API), 404 and 5xx are transport failures. Responses are bounded to 1 MiB; NZBGet has no paging, so a queue over 4096 jobs or a history over 8192 entries (or 1 MiB) fails closed rather than truncating.
+Each call is `{"jsonrpc":"2.0","method","params","id"}`; a response `id`, when present, must echo the request's. An `error` object is `Rejected` without reflecting its text. HTTP 401/403 is `authentication` (502 from the API), 404 and 5xx are transport failures. Responses are bounded to 8 MiB; NZBGet has no paging, so a queue over 4096 jobs or a history over 8192 entries (or 8 MiB) fails closed rather than truncating.
 
 ## Test
 
@@ -80,5 +80,5 @@ Migration 0064 registers `nzbget | download_client | usenet` and replaces the sc
 
 - Live NZBGet compatibility was not exercised. Every observation comes from owned mocks written from the API reference on 127.0.0.1; no installed or default-port (6789) NZBGet was contacted.
 - URL submission requires a stable NZBID and marker. A still-fetching URL with no matching marker cannot confirm a receipt. Versions before 12 are refused.
-- Large histories (over about 1 MiB or 8192 entries) fail refresh closed; there is no paging in NZBGet.
+- Large histories (over 8 MiB or 8192 entries) fail refresh closed; there is no paging in NZBGet.
 - Failed-download replacement searches are separate from NZBGet's `HistoryRedownload` command.

@@ -197,8 +197,14 @@ and restart before reconnecting the proxy.
 | `url_base` | `HRRDARR_URL_BASE` | Empty for the root. Otherwise up to 128 bytes, with slash-prefixed segments of ASCII letters, digits, hyphens and underscores. |
 | `proxy` | `HRRDARR_PROXY` | Empty to disable. Set an `http`, `https`, `socks4`, `socks4a`, `socks5` or `socks5h` origin without embedded credentials, path, query or fragment. Requires `HRRDARR_HEALTH_URL`. SOCKS defaults to port 1080. |
 | `tls` | `HRRDARR_TLS` | `off` by default. `proxy` requires both a host list and trusted proxy sources. Only an effective HTTPS request from the trusted forwarding chain is accepted. The listener itself speaks HTTP. |
-| `log_level` | `HRRDARR_LOG_LEVEL` | Request logging defaults to `off`. Choose `error` for 5xx, `warn` for 4xx and 5xx, or `info` for every dispatched response. Logs contain only the event name and status code. |
+| `log_level` | `HRRDARR_LOG_LEVEL` | Request logging defaults to `off`. Choose `error` for 5xx, `warn` for 4xx and 5xx, or `info` for every dispatched response. Use `debug` to add scope and elapsed microseconds or `trace` to add a generated request ID. No query, path, header or body is logged. |
 | `update_channel` | `HRRDARR_UPDATE_CHANNEL` | `stable` by default, or `preview`. The operator configures the [signed source and public key](system-diagnostics.md#signed-local-release-checks) separately. |
+
+For an optional disk copy, set `HRRDARR_LOG_DIR` to an existing absolute directory
+owned by the service user with mode `0700` and enable request logging. The writer
+keeps `requests.log` and one previous generation, rotating at 10 MiB. Disk writes
+are best effort. If the 1,024-entry buffer fills or the disk fails, stderr still
+receives the redacted events. This log is separate from the system event API.
 
 After restart, indexers, download clients, metadata, lists, artwork, notifications
 and OIDC use this proxy. Failed connections do not retry directly. Trust the proxy
@@ -406,9 +412,10 @@ The native forwarded-header contract is deliberately strict:
 1. Each supported header has at most one field occurrence. Comma-separated lists
    have at most 16 entries; the combined three field values have at most 8,192
    bytes. Duplicate fields, controls, empty entries and malformed values fail.
-2. `X-Forwarded-For` is required if either host or proto is supplied. Optional host
-   and proto lists must have exactly the same number of entries as the for list.
-   Proxies must append corresponding entries, not a single unaligned host/proto.
+2. `X-Forwarded-For` is required if either host or proto is supplied. Each optional
+   host or proto header can contain one value set by the trusted proxy for the
+   whole request or one value per address. Proxies using a single value must
+   overwrite any incoming value. Partial lists are rejected.
 3. For entries accept plain IPv4/IPv6, bracketed IPv6, or socket endpoints; ports
    are discarded for effective client identity. Each entry is at most 64 bytes,
    and zone identifiers are unsupported. Host entries use the existing bounded
@@ -474,7 +481,7 @@ Official framework defaults include IPv6 loopback `::1` and IPv4 loopback
 and [ASP.NET Core10 options](https://github.com/dotnet/aspnetcore/blob/v10.0.0/src/Middleware/HttpOverrides/src/ForwardedHeadersOptions.cs)
 with its [default network list](https://github.com/dotnet/aspnetcore/blob/v10.0.0/src/Middleware/HttpOverrides/src/DualIPNetworkList.cs).
 The native implementation instead has explicit-only trust, a 16-entry bound,
-strict aligned optional lists and typed effective attributes. These are deliberate
+aligned optional lists or a single proxy-wide value and typed effective attributes. These are deliberate
 native restrictions, not a claim of complete upstream runtime equivalence. Source
 was used to establish requirements only; no upstream implementation was ported.
 

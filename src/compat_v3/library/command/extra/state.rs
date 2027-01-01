@@ -123,6 +123,35 @@ pub(in crate::v3::library::command) async fn append_states(
     Ok(())
 }
 
+/// Project a V3 `Test` command's backing `diagnostic_commands` row.
+pub(in crate::v3::library::command) async fn load_diagnostic_state(
+    c: &Connection,
+    raw: &Value,
+    out: &mut Vec<Option<State>>,
+) -> Result<()> {
+    let Some(id) = raw.get(0).and_then(Value::as_str) else {
+        return Ok(());
+    };
+    let state = match c
+        .query(
+            "SELECT status,started_at,completed_at FROM diagnostic_commands WHERE id=?",
+            [id],
+        )
+        .await?
+        .next()
+        .await?
+    {
+        Some(row) => Some(State {
+            status: CommandStatus::parse(&row.get::<String>(0)?).map_err(failure)?,
+            started_at: row.get(1)?,
+            completed_at: row.get(2)?,
+        }),
+        None => None,
+    };
+    out.push(state);
+    Ok(())
+}
+
 /// Cancel owned members of the 10 expanded command families inside an active transaction.
 pub(in crate::v3::library::command) async fn cancel(
     tx: &Connection,
@@ -250,6 +279,30 @@ pub(in crate::v3::library::command) async fn cancel(
                 }
             }
             _ => {}
+        }
+    }
+    if let Some(row) = tx
+        .query(
+            "SELECT body_json FROM v3_command_batches WHERE wire_id=? AND media_type=?",
+            params![wire, app.media()],
+        )
+        .await?
+        .next()
+        .await?
+    {
+        let body: Value =
+            serde_json::from_str(&row.get::<String>(0)?).map_err(|_| unavailable())?;
+        drop(row);
+        if let Some(entry) = body.get(DIAGNOSTIC_MEMBER_KEY)
+            && entry.get(1).and_then(Value::as_i64) == Some(1)
+            && let Some(id) = entry.get(0).and_then(Value::as_str)
+        {
+            tx.execute(
+                "UPDATE diagnostic_commands SET status='cancelled',completed_at=?
+                 WHERE id=? AND name='diagnostic' AND completed_at IS NULL",
+                params![at, id],
+            )
+            .await?;
         }
     }
     Ok(())

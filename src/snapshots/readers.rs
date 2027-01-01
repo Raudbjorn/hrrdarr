@@ -105,12 +105,10 @@ fn series_runtime(row: &Record) -> Result<Field> {
 }
 
 pub(super) fn sonarr(source: &Source) -> Result<Plan> {
-    // Migrations 234-241 add Series.PendingPath, import-list/pending-release/OIDC tables
-    // and a Series index; none changes the columns read here. New columns and tables are
-    // archived and reported unsupported, never applied.
-    if !(233..=241).contains(&source.version) {
+    // 212 introduces the minimum upgrade score required by the TV profile reader.
+    if !(212..=241).contains(&source.version) {
         return Err(ImportError(
-            "unsupported Sonarr schema version; supported: 233-241",
+            "unsupported Sonarr schema version; supported: 212-241",
         ));
     }
     const SERIES: &[&str] = &[
@@ -302,11 +300,11 @@ pub(super) fn radarr(source: &Source) -> Result<Plan> {
     // Migration 243 reshapes MovieFiles.MediaInfo JSON (multiple streams); the normalizer
     // reports what it cannot represent instead of failing the import.
     let modern = match source.version {
-        242 | 243 => true,
+        207..=243 => true,
         206 => false,
         _ => {
             return Err(ImportError(
-                "unsupported Radarr schema version; supported: 206, 242 and 243",
+                "unsupported Radarr schema version; supported: 206 through 243",
             ));
         }
     };
@@ -585,6 +583,7 @@ const FILE_METADATA: &[(&str, &str)] = &[
     ("DateAdded", "date_added"),
     ("SeasonNumber", "season_number"),
     ("OriginalFilePath", "original_file_path"),
+    ("SceneName", "scene_name"),
     ("ReleaseGroup", "release_group"),
     ("IndexerFlags", "indexer_flags"),
     ("ReleaseType", "release_type"),
@@ -615,6 +614,21 @@ fn add_file_metadata(plan: &mut Plan, row: &Record, media: &'static str, id: i64
     let mut unsupported = vec![];
     for (source, destination) in FILE_METADATA {
         let raw = row.get(*source).unwrap_or(&Value::Null);
+        if *source == "SceneName" {
+            match raw {
+                Value::Null => (),
+                Value::Text(name) if name.trim().is_empty() => (),
+                Value::Text(name) => {
+                    let value =
+                        crate::media_files::scene_name(&json!(name)).map_err(ImportError)?;
+                    // Match native edits so naming and format scoring use the same release.
+                    fields.push((destination, Field::Value(value.clone())));
+                    fields.push(("original_release_title", Field::Value(value)));
+                }
+                _ => return Err(ImportError("invalid source scene name")),
+            }
+            continue;
+        }
         if *source == "Quality" {
             if matches!(raw, Value::Null) {
                 continue;

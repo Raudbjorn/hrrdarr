@@ -1436,7 +1436,8 @@ async fn movie_discovery_scopes_snapshots_and_commits_only_current_batches() -> 
     assert_eq!(movie["popularity"], 0.0);
     assert_eq!(movie["inCinemas"], "2020-01-01T00:00:00Z");
     assert_eq!(movie["collection"]["tmdbId"], 88);
-    assert_eq!(movie["remotePoster"], "/api/v1/artwork/movie/10/poster");
+    // Radarr discovery clients fetch covers with their own V3 credentials.
+    assert_eq!(movie["remotePoster"], "/radarr/MediaCover/movie/10/poster");
     assert_eq!(movie["images"][0]["url"], movie["remotePoster"]);
     assert!(!movie.to_string().contains("private.invalid"));
     let (status, last) = request(addr, "GET", &format!("{feed}?limit=1&offset=1000"), "").await;

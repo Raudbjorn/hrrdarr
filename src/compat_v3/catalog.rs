@@ -22,14 +22,25 @@ pub(super) fn entity_etag(
         .map_err(|_| Failure::new(StatusCode::SERVICE_UNAVAILABLE))
 }
 
-fn reject_if_match_on_create(headers: &HeaderMap) -> Result<()> {
+pub(super) fn etag_header(
+    app: &Application,
+    kind: &str,
+    id: i32,
+    version: &str,
+) -> Result<HeaderMap> {
+    let mut headers = HeaderMap::new();
+    headers.insert(ETAG, entity_etag(app, kind, id, version)?);
+    Ok(headers)
+}
+
+pub(super) fn reject_if_match_on_create(headers: &HeaderMap) -> Result<()> {
     if headers.contains_key(IF_MATCH) {
         return Err(Failure::new(StatusCode::PRECONDITION_FAILED));
     }
     Ok(())
 }
 
-fn check_if_match(headers: &HeaderMap, expected: &HeaderValue) -> Result<()> {
+pub(super) fn check_if_match(headers: &HeaderMap, expected: &HeaderValue) -> Result<()> {
     let mut values = headers.get_all(IF_MATCH).iter();
     if let Some(value) = values.next()
         && (values.next().is_some() || (value != "*" && value != expected))
