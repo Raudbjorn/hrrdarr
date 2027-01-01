@@ -122,15 +122,30 @@ async fn backup(path: &Path, root: &Path, version: i64) -> Vec<u8> {
         // Radarr 242 stores catalog facts separately; exercise its actual split snapshot layout.
         c.execute_batch("ALTER TABLE Movies RENAME TO InlineMovies; CREATE TABLE MovieMetadata(Id INTEGER,TmdbId INTEGER,ImdbId TEXT,Title TEXT,Year INTEGER); INSERT INTO MovieMetadata SELECT Id,TmdbId,ImdbId,Title,Year FROM InlineMovies; CREATE TABLE Movies(Id INTEGER,MovieMetadataId INTEGER,Path TEXT,Monitored INTEGER,MovieFileId INTEGER); INSERT INTO Movies SELECT Id,Id,Path,Monitored,MovieFileId FROM InlineMovies; DROP TABLE InlineMovies;").await.unwrap();
     }
-    for (id, title, date, protocol) in [
-        (1, "Zeta pack", "2020-01-01T00:00:00.1000Z", 2),
+    for (id, title, date, protocol, quality) in [
+        (
+            1,
+            "Zeta pack",
+            "2020-01-01T00:00:00.1000Z",
+            2,
+            match version {
+                233 => 5,
+                206 => 3,
+                _ => 2,
+            },
+        ),
         (
             2,
             "Alpha release",
             "2019-12-31T19:00:00.2-05:00",
             if tv { 0 } else { 1 },
+            match version {
+                233 => 7,
+                206 => 6,
+                _ => 4,
+            },
         ),
-        (3, "Unsupported protocol", "2020-01-02T00:00:00Z", 99),
+        (3, "Unsupported protocol", "2020-01-02T00:00:00Z", 99, 7),
     ] {
         let sql = if tv {
             "INSERT INTO Blocklist(Id,SeriesId,EpisodeIds,Date,PublishedDate,SourceTitle,Protocol,Size,Quality,Languages,Message,Source,Indexer)VALUES(?,1,?,?,NULL,?,?,1234,?,?, 'BLOCKLIST_PRIVATE_MESSAGE','https://example.invalid/?apikey=BLOCKLIST_PRIVATE_SOURCE','BLOCKLIST_PRIVATE_INDEXER')"
@@ -147,9 +162,9 @@ async fn backup(path: &Path, root: &Path, version: i64) -> Vec<u8> {
             libsql::Value::Text(date.into()),
             libsql::Value::Text(title.into()),
             libsql::Value::Integer(protocol),
-            libsql::Value::Text(
-                r#"{"quality":7,"revision":{"version":1,"real":0,"isRepack":false}}"#.into(),
-            ),
+            libsql::Value::Text(format!(
+                r#"{{"quality":{quality},"revision":{{"version":1,"real":0,"isRepack":false}}}}"#
+            )),
             libsql::Value::Text("[1,2]".into()),
         ]);
         c.execute(sql, values).await.unwrap();
@@ -208,8 +223,10 @@ async fn source_blocklist_pages_and_atomic_removals_survive_reopen_and_reupload(
     let all = page(&base, "").await;
     assert_eq!(all["total"], 6);
     let items = all["items"].as_array().unwrap();
+    // Reasoning: distinct per-row quality IDs (2..=7) let the quality-sort assertion below
+    // verify ascending order rather than matching identical fixture values.
     assert!(items.iter().all(|v| v["origin"] == "source_snapshot"
-        && v["quality"]["quality_id"] == 7
+        && matches!(v["quality"]["quality_id"].as_i64(), Some(2..=7))
         && v["languages"] == json!([1, 2])
         && v["size_bytes"] == 1234));
     assert_eq!(items[0]["occurred_at"], "2020-01-01T00:00:00.200Z");
@@ -248,10 +265,15 @@ async fn source_blocklist_pages_and_atomic_removals_survive_reopen_and_reupload(
         page(&base, "?sort=source_title&sort_direction=asc").await["items"][0]["source_title"],
         "Alpha release"
     );
-    assert_eq!(
-        page(&base, "?sort=quality&sort_direction=asc").await["total"],
-        6
-    );
+    let by_quality = page(&base, "?sort=quality&sort_direction=asc").await;
+    assert_eq!(by_quality["total"], 6);
+    let quality_ids: Vec<i64> = by_quality["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v["quality"]["quality_id"].as_i64().unwrap())
+        .collect();
+    assert_eq!(quality_ids, vec![2, 3, 4, 5, 6, 7]);
     let mut paged = vec![];
     for offset in 0..6 {
         paged.push(page(&base, &format!("?limit=1&offset={offset}")).await["items"][0].clone())

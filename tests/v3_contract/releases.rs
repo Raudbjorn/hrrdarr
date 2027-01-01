@@ -1120,3 +1120,90 @@ async fn interactive_reuse_tracks_the_current_target_identity() {
     wire_server.stop().await;
     server.stop().await;
 }
+
+#[tokio::test]
+async fn sonarr_waiver_override_keeps_episode_mismatch_guard() {
+    for explicit_target in [false, true] {
+        let scratch = Scratch(std::env::temp_dir().join(uuid::Uuid::new_v4().to_string()));
+        std::fs::create_dir(&scratch.0).unwrap();
+        let db = Arc::new(Database::open_local(scratch.0.join("db")).await.unwrap());
+        seed(&db).await;
+        let c = db.connect().await.unwrap();
+        c.execute_batch(
+            "INSERT INTO episodes(id,series_id,season,number,title,runtime) VALUES(2,1,1,2,'Next',45);
+            UPDATE quality_profile_policies SET min_format_score=1 WHERE media_type='tv';",
+        )
+        .await
+        .unwrap();
+        let state = Arc::new(Remote::default());
+        let (peer, _remote) = serve(
+            axum::Router::new()
+                .fallback(remote)
+                .with_state(state.clone()),
+        )
+        .await;
+        let (base, _server, client) = app(db.clone()).await;
+        providers(&base, &peer).await;
+        let (wire, _wire) = mount(db.clone(), client.clone()).await;
+        let runtime = commands::start(db.clone(), client).await.unwrap();
+        let path = "/sonarr/api/v3/release";
+        let offer = listed(&wire, path, "episodeId=1").await.remove(0);
+        assert_eq!(offer["rejected"], true, "{offer}");
+        assert_eq!(offer["downloadAllowed"], false, "{offer}");
+
+        let mut body = offer.clone();
+        body["shouldOverride"] = json!(true);
+        body["quality"] = Value::Null;
+        body["languages"] = json!([]);
+        if explicit_target {
+            // Explicit TV target override (seriesId + episodeIds) bypasses the episodeId guard.
+            body["episodeId"] = json!(2);
+            body["seriesId"] = json!(1);
+            body["episodeIds"] = json!([2]);
+        } else {
+            // Waiver-only shouldOverride (no explicit seriesId/episodeIds target override) must
+            // still reject a conflicting episodeId with 409, whether fields are absent or null.
+            body.as_object_mut().unwrap().remove("seriesId");
+            body.as_object_mut().unwrap().remove("episodeIds");
+            body["episodeId"] = json!(2);
+            assert_eq!(request(&wire, "POST", path, body.clone()).await.0, 409);
+
+            let mut with_nulls = body.clone();
+            with_nulls["seriesId"] = Value::Null;
+            with_nulls["episodeIds"] = Value::Null;
+            assert_eq!(request(&wire, "POST", path, with_nulls).await.0, 409);
+            assert!(state.adds.lock().unwrap().is_empty());
+
+            // Absent episodeId succeeds for waiver-only shouldOverride.
+            body.as_object_mut().unwrap().remove("episodeId");
+        }
+        let (status, receipt) = request(&wire, "POST", path, body.clone()).await;
+        assert!(matches!(status, 200 | 202), "{receipt}");
+        let expected_ep = if explicit_target { 2 } else { 1 };
+        assert_eq!(receipt["episodeIds"], json!([expected_ep]));
+        let id = c
+            .query(
+                "SELECT selected_candidate_id FROM search_results WHERE id=?",
+                [offer["guid"].as_str().unwrap()],
+            )
+            .await
+            .unwrap()
+            .next()
+            .await
+            .unwrap()
+            .unwrap()
+            .get::<String>(0)
+            .unwrap();
+        observed(&base, &id).await;
+        if !explicit_target {
+            // Matching episodeId also succeeds for waiver-only shouldOverride.
+            body["episodeId"] = json!(1);
+        }
+        let (status, replay) = request(&wire, "POST", path, body).await;
+        assert_eq!(status, 200, "{replay}");
+        assert_eq!(replay["receiptId"], receipt["receiptId"]);
+        assert_eq!(replay["submissionStatus"], "observed");
+        assert_eq!(state.adds.lock().unwrap().len(), 1);
+        runtime.shutdown().await;
+    }
+}

@@ -724,7 +724,16 @@ pub(super) async fn grab(
         LEFT JOIN rss_candidates a ON a.id=r.selected_candidate_id AND a.selection_kind='explicit'
         WHERE r.id=? AND c.media_type=? AND c.mode='interactive' AND c.selection_kind='default'",params![body.guid.to_string(),app.media()]).await?.next().await?.ok_or_else(missing)?;
     let source = Uuid::parse_str(&row.get::<String>(0)?).map_err(|_| unavailable())?;
-    if (!body.should_override.unwrap_or(false)
+    let override_spec = if app.is_tv() {
+        tv_override_spec(&body)?
+    } else {
+        None
+    };
+    let tv_target_override = override_spec
+        .as_ref()
+        .and_then(|spec| spec.target.as_ref())
+        .is_some();
+    if (!tv_target_override
         && body.episode_id.is_some()
         && body.episode_id != row.get::<Option<i64>>(1)?)
         || !rematch && body.movie_id.is_some() && body.movie_id != row.get::<Option<i64>>(2)?
@@ -800,11 +809,6 @@ pub(super) async fn grab(
             revision,
             languages,
         })
-    } else {
-        None
-    };
-    let override_spec = if app.is_tv() {
-        tv_override_spec(&body)?
     } else {
         None
     };
