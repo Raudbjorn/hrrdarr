@@ -1099,6 +1099,7 @@ async fn reconcile(db: &Database, client: &RefreshClient, work: CandidateWork) -
     let p = work.public;
     let c = connection(db).await?;
     let mut identity = work.identity.ok_or_else(bad)?;
+    identity.validate_target_shape().map_err(|_| bad())?;
     let (client_id, mut client_revision) = p.source.resolved()?;
     // The user asked for this lookup, so the client is used as it is now.
     if let Some(row) = c
@@ -1765,6 +1766,33 @@ async fn settle_unknown(
     finish(tx, result).await
 }
 
+fn target_submission_identity(
+    identity: &qbittorrent::SubmissionIdentity,
+    target: &ReleaseTarget,
+    keep_v1: bool,
+) -> Result<qbittorrent::SubmissionIdentity> {
+    if keep_v1 {
+        identity.validate_target_shape().map_err(|_| bad())?;
+        return Ok(identity.clone());
+    }
+    match target {
+        ReleaseTarget::Tv {
+            series_id,
+            episode_ids,
+        } if episode_ids.len() >= 2 => {
+            let mut sorted = episode_ids.clone();
+            sorted.sort_unstable();
+            identity
+                .with_multi_episode(*series_id, &sorted)
+                .map_err(|_| bad())
+        }
+        _ => {
+            identity.validate_target_shape().map_err(|_| bad())?;
+            Ok(identity.clone())
+        }
+    }
+}
+
 async fn process_candidate(
     db: &Database,
     client: &RefreshClient,
@@ -1777,6 +1805,12 @@ async fn process_candidate(
     if !matches!(work.public.status.as_str(), "pending" | "prepared") {
         return Ok(());
     }
+    // Preserve an in-flight pre-0284 prepared v1 multi-episode receipt across upgrade/resume.
+    let keep_v1 = work.public.status == "prepared"
+        && work
+            .identity
+            .as_ref()
+            .is_some_and(|identity| identity.version() == 1);
     let mut p = work.public;
     let c = connection(db).await?;
     if !valid_target(&c, p.source, p.origin.operation()).await? {
@@ -1833,12 +1867,16 @@ async fn process_candidate(
         ReleaseTarget::Tv {
             series_id,
             episode_ids,
-        } => (
-            crate::db::MediaTarget::Episode(episode_ids[0]),
-            Some(*series_id),
-            None,
-            episode_ids.clone(),
-        ),
+        } => {
+            let mut sorted = episode_ids.clone();
+            sorted.sort_unstable();
+            (
+                crate::db::MediaTarget::Episode(sorted[0]),
+                Some(*series_id),
+                None,
+                sorted,
+            )
+        }
         ReleaseTarget::Movies { movie_id } => (
             crate::db::MediaTarget::Movie(*movie_id),
             None,
@@ -1937,8 +1975,13 @@ async fn process_candidate(
     {
         Ok(prepared) => prepared,
         Err(error) => {
+            let mapped_identity = error
+                .identity
+                .as_ref()
+                .map(|id| target_submission_identity(id, &target, keep_v1))
+                .transpose()?;
             if error.local_storage_failure {
-                if let Some(identity) = error.identity.as_ref()
+                if let Some(identity) = mapped_identity.as_ref()
                     && !retain_prepared_identity(
                         &c,
                         client,
@@ -1968,19 +2011,20 @@ async fn process_candidate(
                 &p,
                 selection_error(error.error.code),
                 error.client_changed,
-                error.identity.as_ref(),
+                mapped_identity.as_ref(),
                 operation,
             )
             .await;
             return finish(tx, result).await;
         }
     };
+    let persisted_identity = target_submission_identity(prepared.identity(), &target, keep_v1)?;
     if !matches!(p.source.selection_kind, SelectionKind::LegacyFixed)
         && !retain_prepared_identity(
             &c,
             client,
             &p,
-            prepared.identity(),
+            &persisted_identity,
             &decision.upgrades,
             operation,
         )
@@ -1988,7 +2032,7 @@ async fn process_candidate(
     {
         return Ok(());
     }
-    let identity = serde_json::to_string(prepared.identity()).map_err(|_| bad())?;
+    let identity = serde_json::to_string(&persisted_identity).map_err(|_| bad())?;
     let tx = c
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .await?;
@@ -2001,10 +2045,10 @@ async fn process_candidate(
         if !matches!(p.source.selection_kind,SelectionKind::LegacyFixed) {
             let selected=crate::providers::selection::ClientRef{client_id:client_id.to_string(),client_revision};
             let strict=tx.query("SELECT selection_strict FROM rss_candidates WHERE id=?",[p.id.to_string()]).await?.next().await?.ok_or_else(bad)?.get::<i64>(0)?==1;
-            if let Err(error)=client.revalidate_selection(&tx,p.source.indexer_id,prepared.identity().target(),selection_intent(p.source)?,strict,timestamp,&selected).await {
-                fail_preparation(&tx,client,&p,selection_error(error.code),selection_fallback(error.code)?,Some(prepared.identity()),operation).await?;return Ok(false)
+            if let Err(error)=client.revalidate_selection(&tx,p.source.indexer_id,persisted_identity.target(),selection_intent(p.source)?,strict,timestamp,&selected).await {
+                fail_preparation(&tx,client,&p,selection_error(error.code),selection_fallback(error.code)?,Some(&persisted_identity),operation).await?;return Ok(false)
             }
-            if tx.query("SELECT 1 FROM rss_client_attempts WHERE candidate_id=? AND identity_json IS NOT NULL AND json_extract(identity_json,'$.payload_sha256')!=?",params![p.id.to_string(),prepared.identity().payload_sha256()]).await?.next().await?.is_some() {
+            if tx.query("SELECT 1 FROM rss_client_attempts WHERE candidate_id=? AND identity_json IS NOT NULL AND json_extract(identity_json,'$.payload_sha256')!=?",params![p.id.to_string(),persisted_identity.payload_sha256()]).await?.next().await?.is_some() {
                 fail_selected(&tx,client,&p,"release_changed",false,false,false,operation).await?;return Ok(false)
             }
         }

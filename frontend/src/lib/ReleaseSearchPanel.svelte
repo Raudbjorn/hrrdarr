@@ -1,19 +1,18 @@
 <script lang="ts">
   import { useTranslation } from './i18n';
-  import { formatInstant, formatSeconds } from './instant';
+  import { formatSeconds } from './instant';
   import { onMount } from 'svelte';
   import SearchGrabPanel from './SearchGrabPanel.svelte';
-  import type { ApiPage, EvaluatedRelease, Provider, MediaTarget, ReleaseTarget, IndexerContinuation, MediaDomain } from './api.generated';
+  import type { ApiPage, EvaluatedRelease, Provider, MediaTarget, ReleaseTarget, IndexerContinuation, MediaDomain, SearchMode } from './api.generated';
   import RankedReleases from './RankedReleases.svelte';
   import {interactiveIndexers} from './interactive-indexers';
   import { listCustomFormats, listProviders, searchReleases } from './api';
-  import { formatBytes } from './backup-view';
   import { eligibleInteractiveIndexer, isIndexer } from './provider-draft';
   import { releaseReason } from './release-reasons';
   import { hashFor, receiptHash } from './routes';
 
   const tr = useTranslation();
-  let {target,label,onsettings,season}: {target:MediaTarget;label:string;onsettings:(domain:MediaDomain)=>void;season?:number} = $props();
+  let {target,label,onsettings,season,initialSearch}: {initialSearch?:SearchMode;target:MediaTarget;label:string;onsettings:(domain:MediaDomain)=>void;season?:number} = $props();
   const domain = $derived(target.media_type === 'episode' ? 'tv' : 'movies');
   let providers: ApiPage<Provider> | null = $state(null), chosen: Provider | null = $state(null);
   let result = $state<(EvaluatedRelease & {indexer:string})[]|null>(null);
@@ -39,14 +38,6 @@
       }
     }else error=response.error;
     loading=false;
-  }
-  function age(published:string) {
-    const minutes=Math.floor((Date.now()-Date.parse(published))/60000);
-    if(!Number.isFinite(minutes))return 'Publication date unknown';
-    if(minutes<0)return `Published ${formatInstant(published)}`;
-    if(minutes<60)return `${minutes} min ago`;
-    if(minutes<1440)return `${Math.floor(minutes/60)} h ago`;
-    return `${Math.floor(minutes/1440)} d ago`;
   }
   function matched(found:ReleaseTarget|null) {
     if(!found)return 'no library target';
@@ -95,16 +86,10 @@
     return()=>{alive=false;};
   });
 </script>
-{#snippet releaseSummary(item:EvaluatedRelease, indexer:string)}
+{#snippet releaseSummary(item:EvaluatedRelease)}
   {@const decision=item.decision}
   {@const release=item.metadata}
-  <strong>{release.title??'Untitled release'}</strong>
-  <p class="facts">{indexer} · {decision.parsed?.quality_name??(decision.quality_id===null?tr('Quality unknown'):`Quality ${decision.quality_id}`)}
-    {#if decision.custom_formats} {tr("· Score")} {decision.custom_formats.score}
-      {#each decision.custom_formats.format_ids as id}<span class="format">{formats.get(id)??`Format #${id}`}</span>{/each}{/if}
-    · {age(release.published_at)}{#if release.size_bytes!==null} · {formatBytes(release.size_bytes)}{/if}
-    {#if release.seeders!==null} · {release.seeders} seeders{/if}{#if release.leechers!==null} · {release.leechers} {tr("leechers")}{/if}{#if release.peers!==null} · {release.peers} {tr("peers")}{/if}
-  </p>
+  {#each decision.custom_formats?.format_ids ?? [] as id}<span class="format">{formats.get(id)??`Format #${id}`}</span>{/each}
   {#if decision.reasons.length}
     <p>{decision.disposition==='reject'?tr('Rejected'):decision.disposition==='delay'?tr('Delayed'):tr('Eligible')}: {decision.reasons.map(releaseReason).join('; ')}.</p>
     <details><summary>{tr("Decision codes ·")} {decision.disposition}: {decision.reasons.join(', ')}</summary>
@@ -142,18 +127,18 @@
   {#if result}
     <p role="status">{result.length?`${result.length} releases on this page.`:tr('No matching releases on this page.')}</p>
     <RankedReleases items={result}>{#snippet children(item)}
-      {@render releaseSummary(item,item.indexer)}
+      {@render releaseSummary(item)}
       <p>{tr("Matched")} {matched(item.decision.target)}</p>
     {/snippet}</RankedReleases>
     {#if next.length}<button disabled={busy||loading} onclick={()=>search(true)}>{tr("Next release results")}</button>{/if}
   {/if}
   <button onclick={()=>onsettings(domain)}>{tr("Open background delay settings")}</button>
   {/if}
-  <SearchGrabPanel {target} {season} {releaseSummary}/>
+  <SearchGrabPanel {initialSearch} {target} {season} {releaseSummary}/>
 </section>
 <style>
   .format{display:inline-block;margin-left:.4em;padding:0 .35em;border:1px solid currentColor;border-radius:.3em}
   .release-search{border-top:2px solid #245ba8;margin-top:1.5rem;padding-top:1rem;overflow-wrap:anywhere}
   .actions{margin:.8rem 0}
-  select,label{min-width:0;max-width:100%}summary{cursor:pointer}.facts,summary{color:var(--muted, #435c72);font-variant-numeric:tabular-nums}
+  select,label{min-width:0;max-width:100%}summary{cursor:pointer}summary{color:var(--muted, #435c72);font-variant-numeric:tabular-nums}
 </style>

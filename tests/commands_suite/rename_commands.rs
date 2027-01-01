@@ -1,5 +1,7 @@
 //! Rename planning, execution, journal recovery, events and HTTP surface (cmd.011/012, api.044).
 //! Real files in a private scratch directory, a real database and the real command worker.
+#[path = "../common/real_disk.rs"]
+mod real_disk;
 use axum::Router;
 use hrrdarr::{commands, db::Database, naming, providers, rename::events};
 use libsql::{Connection, params};
@@ -3384,6 +3386,138 @@ async fn movie_selected_file_rename_command_moves_only_selected_movie_and_sideca
     assert_eq!(rerun["items_renamed"], 0);
 
     runtime.shutdown().await;
+    api.stop().await?;
+    Ok(())
+}
+
+/// Real-disk (verified non-tmpfs) sibling of `repeated_unlink_recreate_does_not_transfer_rename_authority`.
+/// Exercises same-path/same-size/same-mtime replacement (both unlink+recreate and in-place
+/// same-inode overwrite) plus recreated-directory generation protection on a non-tmpfs mount.
+#[tokio::test]
+async fn real_disk_unlink_recreate_and_same_inode_overwrite_do_not_transfer_rename_authority() -> R
+{
+    let _lock = SERIAL.lock().await;
+    let disk = real_disk::RealDiskScratch::new("hrrdarr-rename-real");
+    assert_ne!(
+        disk.fs_type(),
+        real_disk::TMPFS_MAGIC,
+        "real-disk test must not run on tmpfs"
+    );
+    std::fs::create_dir(disk.path().join("db"))?;
+    let db = Arc::new(Database::open_local(disk.path().join("db/h")).await?);
+    let c = db.connect().await?;
+    let api = Api::start(db.clone()).await;
+
+    let show = disk.path().join("show");
+    std::fs::create_dir(&show)?;
+    let show_gen = hrrdarr::rename::DirGeneration::read(&std::fs::File::open(&show)?)?;
+    seed_series(&c, 1, "Show", show.to_str().unwrap(), Some(0)).await;
+
+    let mut reused = 0usize;
+    for n in 1..=24_i64 {
+        let old = show.join(format!("old{n}.mkv"));
+        let new = show.join(format!("new{n}.mkv"));
+        std::fs::write(&old, b"media")?;
+        seed_file(&c, n, 1, old.to_str().unwrap()).await;
+        plant_journal(
+            &c,
+            n as u32,
+            false,
+            1,
+            false,
+            Some(n),
+            (old.to_str().unwrap(), new.to_str().unwrap()),
+            &journal_identity(&old),
+            json!([]),
+        )
+        .await;
+        reused += usize::from(rewrite_preserving_mtime(&old, true)?);
+    }
+    eprintln!(
+        "real-disk rename fs_type=0x{:x} dir_gen={show_gen:?} inode_reuse={reused}/24",
+        disk.fs_type()
+    );
+
+    // Same-inode, same-size, same-mtime overwrite: SHA-256 content proof must still block rename.
+    let same_ino_old = show.join("same_ino.mkv");
+    let same_ino_new = show.join("same_ino_new.mkv");
+    std::fs::write(&same_ino_old, b"media")?;
+    seed_file(&c, 25, 1, same_ino_old.to_str().unwrap()).await;
+    plant_journal(
+        &c,
+        25,
+        false,
+        1,
+        false,
+        Some(25),
+        (
+            same_ino_old.to_str().unwrap(),
+            same_ino_new.to_str().unwrap(),
+        ),
+        &journal_identity(&same_ino_old),
+        json!([]),
+    )
+    .await;
+    assert!(
+        rewrite_preserving_mtime(&same_ino_old, false)?,
+        "in-place overwrite must preserve inode on real disk"
+    );
+
+    // Recreated parent directory with identical file bytes: DirGeneration must reject transfer.
+    let recreated = disk.path().join("recreated");
+    std::fs::create_dir(&recreated)?;
+    let before_dir_gen = hrrdarr::rename::DirGeneration::read(&std::fs::File::open(&recreated)?)?;
+    let dir_old = recreated.join("ep.mkv");
+    let dir_new = recreated.join("ep_new.mkv");
+    std::fs::write(&dir_old, b"media")?;
+    seed_series(&c, 2, "Recreated", recreated.to_str().unwrap(), Some(0)).await;
+    seed_file(&c, 26, 2, dir_old.to_str().unwrap()).await;
+    plant_journal(
+        &c,
+        26,
+        false,
+        2,
+        false,
+        Some(26),
+        (dir_old.to_str().unwrap(), dir_new.to_str().unwrap()),
+        &journal_identity(&dir_old),
+        json!([]),
+    )
+    .await;
+    std::fs::remove_file(&dir_old)?;
+    std::fs::remove_dir(&recreated)?;
+    std::fs::create_dir(&recreated)?;
+    let after_dir_gen = hrrdarr::rename::DirGeneration::read(&std::fs::File::open(&recreated)?)?;
+    assert_ne!(
+        before_dir_gen, after_dir_gen,
+        "real-disk recreated directory must have a distinct DirGeneration"
+    );
+    std::fs::write(&dir_old, b"media")?;
+
+    worker(&db, &api).await.shutdown().await;
+
+    for n in 1..=24_i64 {
+        let old = show.join(format!("old{n}.mkv"));
+        let new = show.join(format!("new{n}.mkv"));
+        assert_eq!(path_of(&c, "episode_files", n).await, old.to_str().unwrap());
+        assert_eq!(std::fs::read(&old)?, b"other");
+        assert!(!new.exists());
+    }
+    assert_eq!(
+        path_of(&c, "episode_files", 25).await,
+        same_ino_old.to_str().unwrap()
+    );
+    assert_eq!(std::fs::read(&same_ino_old)?, b"other");
+    assert!(!same_ino_new.exists());
+
+    assert_eq!(
+        path_of(&c, "episode_files", 26).await,
+        dir_old.to_str().unwrap()
+    );
+    assert_eq!(std::fs::read(&dir_old)?, b"media");
+    assert!(!dir_new.exists());
+    assert_eq!(event_total(&api).await, 0);
+
     api.stop().await?;
     Ok(())
 }

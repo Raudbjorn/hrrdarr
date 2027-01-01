@@ -173,15 +173,30 @@ async fn localization(
         "Save":"Save","Search":"Search","Series":"Series","Settings":"Settings",
         "System":"System","Tags":"Tags","Tasks":"Tasks","Title":"Title","Wanted":"Wanted"
     });
-    if language(&app).await? == "is" {
-        let labels: std::collections::BTreeMap<String, String> =
-            serde_json::from_str(include_str!("../../frontend/src/lib/is.json"))
-                .map_err(|_| unavailable())?;
-        for label in strings
-            .as_object_mut()
-            .ok_or_else(unavailable)?
-            .values_mut()
+    let icelandic = language(&app).await? == "is";
+    let labels: std::collections::BTreeMap<String, String> =
+        serde_json::from_str(include_str!("../../frontend/src/lib/is.json"))
+            .map_err(|_| unavailable())?;
+    let entries = strings.as_object_mut().ok_or_else(unavailable)?;
+    // Preserve established wire spellings when several native labels normalize to one key.
+    for label in labels.keys() {
+        if !label.starts_with(|c: char| c.is_ascii_uppercase())
+            || label.split_whitespace().count() > 5
+            || !label
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b' ')
         {
+            continue;
+        }
+        let mut key = String::new();
+        for word in label.split_whitespace() {
+            key.push((word.as_bytes()[0] as char).to_ascii_uppercase());
+            key.push_str(&word[1..]);
+        }
+        entries.entry(key).or_insert_with(|| json!(label));
+    }
+    if icelandic {
+        for label in entries.values_mut() {
             let english = label.as_str().ok_or_else(unavailable)?;
             *label = json!(labels.get(english).ok_or_else(unavailable)?);
         }
@@ -346,24 +361,8 @@ fn reference_fields(section: Section, app: &Application) -> serde_json::Map<Stri
             }
             fields
         }
-        Section::Media => {
-            let mut fields = json!({
-                "deleteEmptyFolders":false,"rescanAfterRefresh":"always",
-                "useScriptImport":false,"scriptImportPath":"","enableMediaInfo":true
-            });
-            if tv {
-                fields["createEmptySeriesFolders"] = json!(false);
-                fields["episodeTitleRequired"] = json!("always");
-                fields["skipFreeSpaceCheckWhenGrabbing"] = json!(false);
-                fields["seasonPackUpgrade"] = json!("all");
-                fields["seasonPackUpgradeThreshold"] = json!(100);
-            } else {
-                fields["createEmptyMovieFolders"] = json!(false);
-                fields["autoRenameFolders"] = json!(false);
-                fields["pathsDefaultStatic"] = json!(false);
-            }
-            fields
-        }
+        // Only synthetic fields belong here. Persisted fields also use this map as a PUT exclusion list.
+        Section::Media if !tv => json!({"pathsDefaultStatic":false}),
         _ => return serde_json::Map::new(),
     };
     let Value::Object(fields) = fields else {

@@ -38,7 +38,8 @@ async fn credit_selectors_distinguish_library_and_catalog() -> Result<(), Error>
     assert_eq!(cast[0]["personTmdbId"], 123);
     assert_eq!(
         crew[0]["images"][0]["url"],
-        "/api/v1/artwork/person/456/headshot"
+        // Catalog artwork must work with the same Radarr credential as its parent.
+        "/radarr/MediaCover/person/456/headshot"
     );
     assert_eq!(
         response(&http, &format!("{url}?movieId=3&movieMetadataId=3"), 200).await,

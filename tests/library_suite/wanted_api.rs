@@ -2737,8 +2737,20 @@ async fn v3_downloaded_scans_bind_only_the_named_domains_receipt() {
     )
     .await;
     for (media, mount, name, other, wrong) in [
-        ("tv", "sonarr", "DownloadedEpisodesScan", "radarr", "DownloadedMoviesScan"),
-        ("movies", "radarr", "DownloadedMoviesScan", "sonarr", "DownloadedEpisodesScan"),
+        (
+            "tv",
+            "sonarr",
+            "DownloadedEpisodesScan",
+            "radarr",
+            "DownloadedMoviesScan",
+        ),
+        (
+            "movies",
+            "radarr",
+            "DownloadedMoviesScan",
+            "sonarr",
+            "DownloadedEpisodesScan",
+        ),
     ] {
         let (id, hash) = submitting(&c, media, 1, &indexer, &client).await;
         c.execute(
@@ -2767,12 +2779,24 @@ async fn v3_downloaded_scans_bind_only_the_named_domains_receipt() {
                 [path],
             ).await.unwrap().next().await.unwrap().unwrap();
             let known = case == "known";
-            assert_eq!(saved.get::<Option<String>>(0).unwrap(), known.then(|| client["id"].as_str().unwrap().to_owned()));
-            assert_eq!(saved.get::<Option<String>>(1).unwrap(), known.then(|| hash.clone()));
+            assert_eq!(
+                saved.get::<Option<String>>(0).unwrap(),
+                known.then(|| client["id"].as_str().unwrap().to_owned())
+            );
+            assert_eq!(
+                saved.get::<Option<String>>(1).unwrap(),
+                known.then(|| hash.clone())
+            );
         }
         for (mount, body) in [
-            (other, json!({"name":wrong,"path":"/done/rejected","downloadClientId":hash})),
-            (mount, json!({"name":name,"path":"/done/rejected","downloadClientId":42})),
+            (
+                other,
+                json!({"name":wrong,"path":"/done/rejected","downloadClientId":hash}),
+            ),
+            (
+                mount,
+                json!({"name":name,"path":"/done/rejected","downloadClientId":42}),
+            ),
         ] {
             let route = format!("/{mount}/api/v3/command");
             let (status, row) = request(&wire, "POST", &route, Some(body)).await;

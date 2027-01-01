@@ -102,7 +102,7 @@ fn validate(values: &HostValues, stored: bool, probe: bool) -> Valid<HostConfig>
     }
     if !matches!(
         values.log_level.as_str(),
-        "" | "off" | "error" | "warn" | "info"
+        "" | "off" | "error" | "warn" | "info" | "debug" | "trace"
     ) {
         return Err("invalid_log_level");
     }
@@ -370,16 +370,24 @@ async fn save(
 }
 
 // Strip the deployment prefix once, before either application chooses its credential scope.
-pub(super) fn mount(app: Router, values: HostValues) -> Router {
+type Disk = Option<std::sync::mpsc::SyncSender<String>>;
+pub(super) fn mount(app: Router, values: HostValues, disk: Disk) -> Router {
     if values.url_base.is_empty() && values.log_level == "off" {
         return app;
     }
     Router::new()
         .fallback_service(app)
-        .layer(middleware::from_fn_with_state(Arc::new(values), dispatch))
+        .layer(middleware::from_fn_with_state(
+            (Arc::new(values), disk),
+            dispatch,
+        ))
 }
 
-async fn dispatch(State(config): State<Arc<HostValues>>, mut req: Request, next: Next) -> Response {
+async fn dispatch(
+    State((config, disk)): State<(Arc<HostValues>, Disk)>,
+    mut req: Request,
+    next: Next,
+) -> Response {
     if !config.url_base.is_empty() {
         let (mut parts, body) = req.into_parts();
         let mut uri = parts.uri.into_parts();
@@ -412,17 +420,37 @@ async fn dispatch(State(config): State<Arc<HostValues>>, mut req: Request, next:
         parts.extensions.insert(axum::extract::OriginalUri(uri));
         req = Request::from_parts(parts, body);
     }
+    let started = std::time::Instant::now();
+    let scope = match req.uri().path().split('/').nth(1) {
+        Some("sonarr") => "tv",
+        Some("radarr") => "movies",
+        Some("api") => "native",
+        _ => "other",
+    };
     let response = next.run(req).await;
     let status = response.status();
     let emit = match config.log_level.as_str() {
-        "info" => true,
+        "info" | "debug" | "trace" => true,
         "warn" => status.is_client_error() || status.is_server_error(),
         "error" => status.is_server_error(),
         _ => false,
     };
     if emit {
         // No target, user-supplied method, headers, query or body enters the log.
-        eprintln!("event=http_response status={}", status.as_u16());
+        let mut line = format!("event=http_response status={}", status.as_u16());
+        if matches!(config.log_level.as_str(), "trace" | "debug") {
+            line.push_str(&format!(
+                " scope={scope} elapsed_us={}",
+                started.elapsed().as_micros()
+            ));
+        }
+        if config.log_level == "trace" {
+            line.push_str(&format!(" request_id={}", uuid::Uuid::new_v4()));
+        }
+        eprintln!("{line}");
+        if let Some(tx) = disk {
+            let _ = tx.try_send(format!("{} {line}", chrono::Utc::now().to_rfc3339()));
+        }
     }
     response
 }

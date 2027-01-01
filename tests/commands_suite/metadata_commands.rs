@@ -83,6 +83,10 @@ async fn remote(
         Method::GET,
         "refresh must only read external services"
     );
+    // The independent scene sweep shares this origin and runs again on startup.
+    if matches!(uri.path(), "/map/all" | "/map/allNames") {
+        return StatusCode::NOT_FOUND.into_response();
+    }
     s.calls.lock().unwrap().push(uri.to_string());
     if uri.path().ends_with("webapiVersion") {
         return "2.8.3".into_response();

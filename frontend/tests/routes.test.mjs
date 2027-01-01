@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {parseHash,hashFor,libraryHash,scanHash,slugHash,permalinkHash,titleSlug,matchesTitleSlug,VIEW_IDS,VIEW_PATHS,SETTINGS_SECTIONS,UNAVAILABLE_SECTIONS,MAX_DISPLAY_LENGTH,MAX_HASH_LENGTH} from '../src/lib/routes.ts';
+import {activeNavHref,parseHash,hashFor,libraryHash,scanHash,slugHash,permalinkHash,titleSlug,matchesTitleSlug,VIEW_IDS,VIEW_PATHS,SETTINGS_SECTIONS,UNAVAILABLE_SECTIONS,MAX_DISPLAY_LENGTH,MAX_HASH_LENGTH} from '../src/lib/routes.ts';
 
 // Movie discovery is addressable independently of the current library.
 // System status is a directly addressable view, separate from health diagnostics.
@@ -152,7 +152,7 @@ test('components render path as text and link real anchors',()=>{
   const si=readFileSync(new URL('../src/lib/SettingsIndex.svelte',import.meta.url),'utf8');
   assert.doesNotMatch(nf+si,/\{@html/);
   assert.match(si,/<a href=\{hashFor\(section\.view\)\}>/);
-  assert.match(si,/aria-label="Settings sections"/);
+  assert.match(si,/(?:aria-label="Settings sections"|aria-label=\{tr\("Settings sections"\)\})/);
 });
 
 test('slug routes parse series and movie slugs while keeping reserved and invalid segments rejected',()=>{
@@ -195,4 +195,16 @@ test('permalinkHash round-trips numeric, non-ASCII, and reserved titles without 
   const noIdNonAscii={id:14,media_type:'movies',title:'日本語',year:null,tmdb_id:null};
   assert.equal(permalinkHash(noIdNonAscii),libraryHash('movies',14));
   assert.deepEqual(parseHash(permalinkHash(noIdNonAscii)),{kind:'detail',domain:'movies',id:14});
+});
+
+test('activeNavHref retains aria-current target for detail-slug routes alongside numeric detail routes',()=>{
+  assert.equal(activeNavHref(parseHash('#/series/breaking-bad')),libraryHash('tv'));
+  assert.equal(activeNavHref(parseHash('#/movies/the-matrix')),libraryHash('movies'));
+  assert.equal(activeNavHref(parseHash('#/tv/series/12')),libraryHash('tv'));
+  assert.equal(activeNavHref(parseHash('#/movies/12')),libraryHash('movies'));
+  assert.equal(activeNavHref(parseHash('#/add/tv')),'#/add/tv');
+  assert.equal(activeNavHref(parseHash('#/settings')),'#/settings');
+  assert.equal(activeNavHref(parseHash('#/activity/queue/receipts/2c4c6bd4-f9e4-4cf9-836c-4af99fe19da7')),hashFor('activity'));
+  assert.equal(activeNavHref(parseHash('#/add/import/tv/7'),'#/add/import/tv/7'),'#/add/import/tv/7');
+  assert.equal(activeNavHref(parseHash('#/does-not-exist')),'');
 });

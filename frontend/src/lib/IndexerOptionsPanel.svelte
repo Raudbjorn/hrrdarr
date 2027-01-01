@@ -1,7 +1,16 @@
 <script lang="ts">
   import { useTranslation } from './i18n';
-  import type { IndexerOptions, MediaDomain } from './api.generated';
-  import { getIndexerOptions, saveIndexerOptions, type SettingsWriteState } from './api';
+  import type { IndexerOptions, MediaDomain, RssSchedule } from './api.generated';
+  import { getIndexerOptions, saveIndexerOptions, listRssSchedules, saveRssSchedule, type SettingsWriteState } from './api';
+  import {
+    RSS_MIN_INTERVAL_MINUTES,
+    RSS_MAX_INTERVAL_MINUTES,
+    defaultRssIntervalMinutes,
+    planRssIntervalUpdates,
+    summarizeDomainRssSchedules,
+    validateRssIntervalMinutes,
+  } from './rss-options';
+  import { hashFor } from './routes';
 
   const tr = useTranslation();
 
@@ -9,21 +18,47 @@
   let domain = $state<MediaDomain>('tv'), draft = $state<IndexerOptions | null>(null);
   let loading = $state(false), dirty = $state(false), conflict = $state(false);
   let write = $state<SettingsWriteState>('idle'), error = $state(''), notice = $state('');
-  const busy = $derived(locked || loading || write === 'busy');
+  let rssSchedules = $state<RssSchedule[]>([]), rssLoaded = $state(false);
+  let rssMinutes = $state<number>(defaultRssIntervalMinutes('tv'));
+  let rssDirty = $state(false), rssConflict = $state(false);
+  let rssWrite = $state<SettingsWriteState>('idle'), rssError = $state(''), rssNotice = $state('');
+  const rssSummary = $derived(summarizeDomainRssSchedules(domain, rssSchedules));
+  const combinedWrite = $derived<SettingsWriteState>(
+    write === 'busy' || rssWrite === 'busy'
+      ? 'busy'
+      : write === 'uncertain' || rssWrite === 'uncertain'
+        ? 'uncertain'
+        : 'idle',
+  );
+  const busy = $derived(locked || loading || combinedWrite === 'busy');
   const disabled = $derived(busy || conflict || write === 'uncertain');
-  $effect(() => onwrite(write));
+  const rssDisabled = $derived(busy || rssConflict || rssWrite === 'uncertain' || rssSummary.schedules.length === 0);
+  $effect(() => onwrite(combinedWrite));
 
   async function load(next = domain) {
-    if (busy || (dirty && !window.confirm('Discard unsaved indexer options and load the saved settings?'))) return;
+    if (busy || ((dirty || rssDirty) && !window.confirm('Discard unsaved indexer options and load the saved settings?'))) return;
     if (next !== domain) {
       domain = next;
       draft = null;
       dirty = conflict = false;
+      rssDirty = rssConflict = false;
+      rssMinutes = defaultRssIntervalMinutes(domain);
     }
     loading = true;
     error = notice = '';
-    const result = await getIndexerOptions(domain);
+    rssError = rssNotice = '';
+    const [result, schedulesResult] = await Promise.all([getIndexerOptions(domain), listRssSchedules()]);
     loading = false;
+    if (schedulesResult.ok) {
+      rssSchedules = schedulesResult.data;
+      rssLoaded = true;
+      rssMinutes = summarizeDomainRssSchedules(domain, schedulesResult.data).intervalMinutes;
+      if (rssWrite === 'uncertain') rssNotice = 'Saved RSS schedules loaded. Review the interval before making another change.';
+      rssWrite = 'idle';
+      rssDirty = rssConflict = false;
+    } else {
+      rssError = `Could not load RSS sync schedules. ${schedulesResult.error}`;
+    }
     if (!result.ok) { error = `Could not load indexer options. ${result.error}`; return; }
     draft = result.data;
     if (write === 'uncertain') notice = 'Saved settings loaded. Review them before making another change.';
@@ -54,15 +89,49 @@
     dirty = false;
     notice = `${domain === 'tv' ? 'TV' : 'Movie'} indexer options saved.`;
   }
+
+  async function saveRss(event: SubmitEvent) {
+    event.preventDefault();
+    if (!rssDirty || rssDisabled) return;
+    rssError = rssNotice = '';
+    const minutes = Number(rssMinutes);
+    const problem = validateRssIntervalMinutes(minutes);
+    if (problem) {
+      rssError = problem;
+      return;
+    }
+    const updates = planRssIntervalUpdates(domain, rssSchedules, minutes);
+    if (!updates.length) return;
+    rssWrite = 'busy';
+    const updatedById = new Map<string, RssSchedule>();
+    for (const input of updates) {
+      const result = await saveRssSchedule(input);
+      if (!result.ok) {
+        if (updatedById.size > 0) {
+          rssSchedules = rssSchedules.map(item => updatedById.get(item.id) ?? item);
+        }
+        rssWrite = 'idle';
+        if (result.status === 409) rssConflict = true;
+        else if (!result.status || result.status === 408 || result.status >= 500) rssWrite = 'uncertain';
+        if (!rssConflict) rssError = result.error;
+        return;
+      }
+      updatedById.set(result.data.id, result.data);
+    }
+    rssSchedules = rssSchedules.map(item => updatedById.get(item.id) ?? item);
+    rssWrite = 'idle';
+    rssDirty = false;
+    rssNotice = `${domain === 'tv' ? 'TV' : 'Movie'} RSS sync interval saved (${minutes} minutes).`;
+  }
 </script>
 
-<svelte:window onbeforeunload={event=>{if(dirty || write !== 'idle'){event.preventDefault();event.returnValue='';}}}/>
+<svelte:window onbeforeunload={event=>{if(dirty || rssDirty || combinedWrite !== 'idle'){event.preventDefault();event.returnValue='';}}}/>
 <details class="surface" ontoggle={event=>{if(event.currentTarget.open && !draft)void load();}}>
-  <summary>{tr("Global indexer options")}{write === 'uncertain' ? ' · Check pending change' : dirty ? ' · Unsaved changes' : ''}</summary>
+  <summary>{tr("Global indexer options")}{combinedWrite === 'uncertain' ? ' · Check pending change' : (dirty || rssDirty) ? ' · Unsaved changes' : ''}</summary>
   <section aria-label={tr("Global indexer options")}>
     <div class="actions">
       <label>{tr("Indexer library")}
-        <select value={domain} disabled={busy || write === 'uncertain'} onchange={event=>{
+        <select value={domain} disabled={busy || combinedWrite === 'uncertain'} onchange={event=>{
           void load(event.currentTarget.value as MediaDomain);
           event.currentTarget.value = domain;
         }}>
@@ -71,7 +140,7 @@
       </label>
       <button disabled={busy} onclick={()=>load()}>{tr("Reload indexer options")}</button>
     </div>
-    {#if loading || write === 'busy'}<p role="status">{loading ? tr('Loading') : tr('Saving')} {tr("indexer options…")}</p>{/if}
+    {#if loading || combinedWrite === 'busy'}<p role="status">{loading ? tr('Loading') : tr('Saving')} {tr("indexer options…")}</p>{/if}
     {#if error}<p role="alert">{tr(error)}</p>{/if}
     {#if conflict}<p role="alert">{tr("These options changed elsewhere. Reload before saving again.")}</p>{/if}
     {#if write === 'uncertain'}<p role="alert">{tr("Save outcome unknown. Reload indexer options to check the saved values.")}</p>{/if}
@@ -93,6 +162,28 @@
             <p id="subtitle-tag-help">{tr("When hardcoded subtitles are blocked, allow exceptions by entering comma-separated tags such as KORSUB.")}</p>
           {/if}
           <button class="primary" disabled={!dirty}>{tr("Save indexer options")}</button>
+        </fieldset>
+      </form>
+    {/if}
+    {#if rssError}<p role="alert">{tr(rssError)}</p>{/if}
+    {#if rssConflict}<p role="alert">{tr("RSS schedules changed elsewhere. Reload indexer options before saving again.")}</p>{/if}
+    {#if rssWrite === 'uncertain'}<p role="alert">{tr("RSS sync interval save outcome unknown. Reload indexer options to check the saved schedules.")}</p>{/if}
+    {#if rssNotice}<p role="status">{tr(rssNotice)}</p>{/if}
+    {#if rssLoaded}
+      <form onsubmit={saveRss} oninput={()=>{rssDirty=true;rssNotice=rssError='';}}>
+        <fieldset disabled={rssDisabled}>
+          <legend>{domain === 'tv' ? tr('TV') : tr('Movie')} {tr("RSS sync interval")}</legend>
+          {#if rssSummary.schedules.length > 0}
+            <p>{rssSummary.schedules.length} {rssSummary.schedules.length === 1 ? tr('schedule') : tr('schedules')} ({rssSummary.enabledCount} {tr('enabled')}, {rssSummary.disabledCount} {tr('paused')}). {tr("Saving updates the interval while keeping each schedule’s enabled state unchanged.")}</p>
+            {#if rssSummary.mixed}
+              <p>{tr("Schedules currently use different intervals")} ({rssSummary.minMinutes}–{rssSummary.maxMinutes} {tr("minutes")}).</p>
+            {/if}
+          {:else}
+            <p>{tr("No saved RSS schedules for this library yet.")} {tr("Default interval:")} {defaultRssIntervalMinutes(domain)} {tr("minutes.")}</p>
+          {/if}
+          <label>{tr("RSS sync interval (minutes)")}<input type="number" required min={RSS_MIN_INTERVAL_MINUTES} max={RSS_MAX_INTERVAL_MINUTES} step="1" bind:value={rssMinutes} /></label>
+          <p>{tr("Allowed range: 10 to 1,440 minutes. For per-indexer schedules and manual runs, open")} <a href={hashFor('rss')}>{tr("System → RSS")}</a>.</p>
+          <button class="primary" disabled={!rssDirty || rssSummary.schedules.length === 0}>{tr("Save RSS sync interval")}</button>
         </fieldset>
       </form>
     {/if}

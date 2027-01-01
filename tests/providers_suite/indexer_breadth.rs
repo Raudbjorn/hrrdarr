@@ -318,7 +318,11 @@ async fn remote(
         GARBAGE => {
             return "<html><body>PRIVATE_PASSKEY please log in</body></html>".into_response();
         }
-        OVERSIZED => return "x".repeat(2 * 1024 * 1024).into_response(),
+        OVERSIZED => {
+            return "x"
+                .repeat(providers::http::MAX_RESPONSE_BYTES + 1)
+                .into_response();
+        }
         _ => {}
     }
     let empty = s.mode.load(Ordering::SeqCst) == EMPTY;

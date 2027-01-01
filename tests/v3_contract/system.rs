@@ -263,9 +263,23 @@ async fn check(tv: bool) -> Result<(), Error> {
         response(&client, &alias, 503).await;
     }
 
+    // System storage is shared but these three checks have application-specific contracts.
+    let changed=connection.execute("UPDATE health_checks SET severity=2,reason='fixture',message=check_key,wiki_url='https://example.invalid/health',observed_generation=generation,observed_epoch='11111111-1111-4111-8111-111111111111',checked_at=1 WHERE scope='system' AND check_key IN ('release_branch','sqlite_version','password_reset_token')",()).await?;
+    assert_eq!(changed, 3);
     let issues = response(&client, &format!("{api}/health"), 200).await;
     let issues = issues.as_array().unwrap();
-    assert_eq!(issues.len(), 2);
+    // Both get the common clock and domain checks. TV adds reset status, movies add branch and DB.
+    assert_eq!(issues.len(), if tv { 3 } else { 4 });
+    for (name, expected) in [
+        ("password_reset_token", tv),
+        ("release_branch", !tv),
+        ("sqlite_version", !tv),
+    ] {
+        assert_eq!(
+            issues.iter().any(|issue| issue["message"] == name),
+            expected
+        );
+    }
     let found = |name: &str| issues.iter().find(|issue| issue["source"] == name).unwrap();
     let domain_issue = found("ImportMechanismCheck");
     assert_eq!(domain_issue["message"], domain);

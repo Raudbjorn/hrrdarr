@@ -85,6 +85,11 @@ fn categories(settings: &Map<String, Json>, key: &str, required: bool) -> Result
 fn nonempty(value: Option<&str>) -> Option<String> {
     value.filter(|s| !s.is_empty()).map(str::to_owned)
 }
+pub(super) fn notification_url(settings: &Map<String, Json>) -> Result<String> {
+    let base = clients::base_url(settings, "", 0, false)?;
+    endpoint(&base, string(settings, "urlBase")?.unwrap_or_default())
+}
+
 fn endpoint(base: &str, path: &str) -> Result<String> {
     // Concatenate path components only. URL joins could replace the intended origin or base path.
     if !path.is_empty() && (!path.starts_with('/') || path.starts_with("//")) {
@@ -526,7 +531,7 @@ fn indexer(
     Ok(Some((config, credentials)))
 }
 
-fn source_tags(row: &Record) -> Result<Vec<i64>> {
+pub(super) fn source_tags(row: &Record) -> Result<Vec<i64>> {
     // Both applications added nullable tag columns without backfilling old providers.
     let raw = match row.get("Tags") {
         None | Some(Value::Null) => return Ok(vec![]),

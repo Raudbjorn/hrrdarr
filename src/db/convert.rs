@@ -376,11 +376,14 @@ async fn plan(conn: &Connection, lineage: SourceLineage) -> Result<Vec<String>, 
             // 0264 leaves the size of older releases unknown. 0267 lists the queued downloads that a
             // newer grab replaced; none before it.
             // 0258 stores interactive grab overrides only for newly grabbed interactive candidates.
+            // 0279_blocklist_release.sql records release quality and publish date only after it.
             "rss_candidates" => &[
                 "adopt_requested",
                 "override_json",
                 "queue_grab_requested",
                 "queue_upgrades_json",
+                "release_published_at",
+                "release_quality_id",
                 "size_bytes",
             ],
             // 0249 records only consent given after it.

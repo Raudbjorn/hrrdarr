@@ -1,5 +1,6 @@
 <script lang="ts">
   import { useTranslation } from './i18n';
+  import SnapshotPreview from './SnapshotPreview.svelte';
   import { onMount, tick } from 'svelte';
   import { hashFor, importRootHash, libraryHash, type Route } from './routes';
   import { confirmNewRoot, freeSpace } from './root-usage';
@@ -507,6 +508,12 @@
     <nav aria-label={tr("Import domain")}><button aria-pressed={domain === 'tv'} disabled={switchingLocked} onclick={() => changeDomain('tv')}>{tr("TV")}</button><button aria-pressed={domain === 'movies'} disabled={switchingLocked} onclick={() => changeDomain('movies')}>{tr("Movies")}</button></nav>
     {#if addingRoot}<p role="status">{tr("Finish adding the root folder before switching between TV and movies.")}</p>{/if}
   </div>
+
+  {#if step === 'roots'}
+    {#key domain}
+      <SnapshotPreview application={domain === 'tv' ? 'sonarr' : 'radarr'} />
+    {/key}
+  {/if}
 
   <ol class="steps" aria-label={tr("Import steps")}>
     <li aria-current={step === 'roots' ? 'step' : undefined}>{tr("1. Root folder")}</li>

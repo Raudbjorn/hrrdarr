@@ -54,10 +54,12 @@
 /api/v1/importlist/exclusions
 /api/v1/importlist/exclusions/bulk
 /api/v1/importlist/exclusions/{id}
+/api/v1/importlist/peer-choices
 /api/v1/importlist/schema
 /api/v1/importlist/sync
 /api/v1/importlist/test
 /api/v1/importlist/tmdb/complete
+/api/v1/importlist/tmdb/lists
 /api/v1/importlist/tmdb/request
 /api/v1/importlist/{id}
 /api/v1/importlist/{id}/authorization
@@ -346,6 +348,7 @@
 /api/v1/tv/wanted/missing
 /api/v1/tv/wanted/search
 /api/v1/tv/wanted/search/{id}
+/api/v1/workspace-counts
 /api/v1/{media}/files
 /api/v1/{media}/files/bulk
 /api/v1/{media}/files/editor

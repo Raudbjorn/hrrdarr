@@ -4,7 +4,7 @@
 //! None of these trackers publishes a Torznab capability document. Each one is implemented from its
 //! public protocol (RSS 2.0 feeds, BroadcastheNet JSON-RPC, FileList / HDBits / PassThePopcorn /
 //! TorrentPotato JSON), independently of the reference applications. A tracker answers one bounded
-//! document per request (the transport caps bodies at 1 MiB). BTN also advances remote windows via the
+//! document per request (the transport caps bodies at 8 MiB). BTN also advances remote windows via the
 //! shared `offset`/`limit` contract. Every request goes through the shared transport, so redirects,
 //! timeouts, body caps, per-provider lanes and the rate-limit cooldown apply unchanged.
 //!
@@ -127,7 +127,7 @@ async fn get(
 ) -> Result<Vec<u8>> {
     body_of(
         operation
-            .request(url, params, headers, HttpRequestBody::Empty)
+            .request(url, params, headers, HttpRequestBody::Read)
             .await?,
     )
 }
@@ -935,7 +935,10 @@ async fn fetch_rss(
         }
         let mut direct = base.clone();
         direct.set_query(Some(&query));
-        operation.get_locator(&direct, &headers).await?
+        operation
+            .locator(&direct, &headers, HttpRequestBody::Read)
+            .await?
+            .body
     } else {
         get(operation, &url, &params, &headers).await?
     };
@@ -1692,7 +1695,7 @@ async fn fetch_potato(
                 t.endpoint,
                 &params,
                 &[],
-                HttpRequestBody::Empty,
+                HttpRequestBody::Read,
                 std::time::Duration::from_secs(2),
             )
             .await?,

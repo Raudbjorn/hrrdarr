@@ -267,7 +267,8 @@ pub(crate) fn normalize(raw: &str, media: &str) -> Result<(Option<String>, bool)
     }
     let o = object(&value)?;
     let revision = integer(o, "schemaRevision", i32::MAX as i64)?;
-    if revision.is_some_and(|v| v > 14) {
+    let current_revision = if media == "movies" { 16 } else { 14 };
+    if revision.is_some_and(|v| v > current_revision) {
         return Ok((None, true));
     }
     let common = [
@@ -285,7 +286,9 @@ pub(crate) fn normalize(raw: &str, media: &str) -> Result<(Option<String>, bool)
         "videoHdrFormat",
         "scanType",
     ];
-    let audio = if media == "tv" {
+    // Sonarr 225 and Radarr 243 can reshape an older probe without changing its revision.
+    let stream_layout = o.contains_key("audioStreams") || o.contains_key("subtitleStreams");
+    let audio = if stream_layout {
         vec!["audioStreams", "subtitleStreams"]
     } else {
         vec![
@@ -331,7 +334,7 @@ pub(crate) fn normalize(raw: &str, media: &str) -> Result<(Option<String>, bool)
     info.video_dynamic_range = dynamic;
     info.video_dynamic_range_type = kind;
     unsupported |= unknown;
-    if media == "tv" {
+    if stream_layout {
         if let Some(streams) = array(o, "audioStreams")? {
             let mut mapped = vec![];
             for stream in streams {
@@ -387,11 +390,14 @@ pub(crate) fn normalize(raw: &str, media: &str) -> Result<(Option<String>, bool)
                     hearing_impaired: boolean(s, "hearingImpaired")?,
                 });
             }
-            info.subtitles = mapped
+            let known: Vec<_> = mapped
                 .iter()
-                .map(|s| s.language.as_deref())
-                .collect::<Option<Vec<_>>>()
-                .map(|v| v.join("/"));
+                .filter_map(|s| s.language.as_deref())
+                .collect();
+            // Keep the TV all-track contract. Movies can display the known subset.
+            if known.len() == mapped.len() || (media == "movies" && !known.is_empty()) {
+                info.subtitles = Some(known.join("/"));
+            }
             info.subtitle_streams = Some(mapped);
         }
     } else {
@@ -505,7 +511,13 @@ mod tests {
                 serde_json::to_value(public(raw).unwrap()).unwrap()["video_dynamic_range_type"]
                     .is_null()
             );
-            let (raw, unknown) = normalize(r#"{"schemaRevision":15,"width":1920}"#, media).unwrap();
+            // The two pins advance independently, so test the first unsupported revision of each.
+            let future = if media == "movies" { 17 } else { 15 };
+            let (raw, unknown) = normalize(
+                &json!({"schemaRevision":future,"width":1920}).to_string(),
+                media,
+            )
+            .unwrap();
             assert!(unknown);
             assert!(raw.is_none());
             assert_eq!(

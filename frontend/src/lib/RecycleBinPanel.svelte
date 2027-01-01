@@ -1,4 +1,5 @@
 <script lang="ts">
+  import PathPicker from './PathPicker.svelte';
   import { useTranslation } from './i18n';
   import {onMount} from 'svelte';
   import type {MediaDomain,RecycleBinSettings,RecycleBinCleanupCommand} from './api.generated';
@@ -88,6 +89,7 @@
     <fieldset disabled={!saved||busy||loading||uncertain||stale}>
       <legend>{domain==='tv'?tr('TV'):tr('Movie')} {tr("recycle bin")}</legend>
       <label>{tr("Recycle bin folder")}<input bind:value={draft.path} placeholder="/data/recycle" autocomplete="off" spellcheck="false" aria-describedby="recycle-path-hint"/></label>
+      <PathPicker label={tr('Browse recycle bin folders')} path={draft.path} choose={value=>{draft.path=value;dirty=true;}} />
       <p id="recycle-path-hint">{tr("An absolute folder outside every root folder and library folder (TV and movies). It must already exist, and it cannot hold hrrdarr's data, backups or a download client's folder. TV and movies may share one folder but cannot nest. A shared folder uses the longer cleanup period; 0 in either domain disables cleanup for both.")}</p>
       <label>{tr("Cleanup after (days)")}<input type="number" required min="0" max={MAX_CLEANUP_DAYS} step="1" bind:value={draft.cleanup_days} aria-describedby="recycle-days-hint"/></label>
       <p id="recycle-days-hint">{tr("Once a day, files in this folder older than this many days are permanently removed, then empty subfolders. Anything already in the folder counts, not only files hrrdarr moved there. 0 disables automatic cleanup. The first scheduled run is one day after choosing a folder.")}</p>

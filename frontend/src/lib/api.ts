@@ -420,8 +420,8 @@ export const saveSelectedSeasons = (items: LibraryUpdate[]) =>
     /^[0-9a-f]{64}$/.test(item.expected_season_revision ?? '') && item.patch.seasons?.length)
     ? request<LibraryItem[]>('/api/v1/tv/series/bulk', {items} satisfies LibraryBulk, 'PUT', true)
     : invalid<LibraryItem[]>();
-export const listDirectories = (path: string) =>
-  request<FilesystemContents>(`/api/v1/filesystem?${new URLSearchParams({path, allow_folders_without_trailing_slashes:'true'})}`, undefined, undefined, true);
+export const listDirectories = (path: string, includeFiles=false) =>
+  request<FilesystemContents>(`/api/v1/filesystem?${new URLSearchParams({path, allow_folders_without_trailing_slashes:'true',...(includeFiles?{include_files:'true'}:{})})}`, undefined, undefined, true);
 export const libraryDirectoryType = (path:string) =>
   request<FilesystemType>(`/api/v1/filesystem/type?${new URLSearchParams({path, require_directory:'true'})}`, undefined, undefined, true);
 export const getLibrary = (domain: MediaDomain, id: number) => validId(id) ? request<LibraryItem>(`${collection(domain)}/${id}`, undefined, undefined, true) : invalid<LibraryItem>();
@@ -637,6 +637,9 @@ export const deleteCommand = (id: string) => validOperation(id) ? request<void>(
 export const listRefreshSchedules = () => request<RefreshSchedule[]>('/api/v1/download-refresh/schedules', undefined, undefined, true);
 export const saveRefreshSchedule = (input: RefreshScheduleInput) => validOperation(input.target.provider_id) && validId(input.provider_revision) && (input.revision === null || validId(input.revision)) ? request<RefreshSchedule>('/api/v1/download-refresh/schedules', input, 'PUT', true) : invalidProvider<RefreshSchedule>();
 export const deleteRefreshSchedule = (input: RefreshScheduleDelete) => validOperation(input.target.provider_id) && validId(input.revision) ? request<void>('/api/v1/download-refresh/schedules', input, 'DELETE', true) : invalidProvider<void>();
+export const getWorkspaceCounts = () =>
+  request<import('./api.generated').WorkspaceCounts>('/api/v1/workspace-counts', undefined, undefined, true);
+
 export function getQueueSnapshot(target:RefreshTarget, offset=0, filter: Pick<import('./api.generated').QueueQuery, 'q'|'sort'|'descending'> = {}) {
   if(!validOperation(target.provider_id))return invalidProvider<QueueSnapshot>();
   const params=new URLSearchParams({provider_id:target.provider_id,media_type:target.media_type,limit:'25',offset:String(offset)});
@@ -822,6 +825,26 @@ export const getCustomFormatSchema = (domain: MediaDomain) => request<import('./
 export const createCustomFormat = (domain: MediaDomain, input: import('./api.generated').CustomFormatInput) => request<import('./api.generated').CustomFormat>(`/api/v1/${domain}/custom-formats`, input, 'POST', true);
 export const updateCustomFormat = (domain: MediaDomain, id: number, input: import('./api.generated').CustomFormatUpdate) => validId(id) ? request<import('./api.generated').CustomFormat>(`/api/v1/${domain}/custom-formats/${id}`, input, 'PUT', true) : invalid<import('./api.generated').CustomFormat>();
 export const deleteCustomFormat = (domain: MediaDomain, id: number) => validId(id) ? request<void>(`/api/v1/${domain}/custom-formats/${id}`, undefined, 'DELETE', true) : invalid<void>();
+const validCustomFormatIds = (ids: number[]) =>
+  Array.isArray(ids) && ids.length > 0 && ids.length <= 1024 && ids.every(validId) && new Set(ids).size === ids.length;
+export const bulkUpdateCustomFormats = (domain: MediaDomain, input: import('./api.generated').CustomFormatBulkInput) =>
+  validCustomFormatIds(input.ids) && typeof input.include_when_renaming === 'boolean'
+    ? request<import('./api.generated').CustomFormat[]>(
+        `/api/v1/${domain}/custom-formats/bulk`,
+        { ids: [...input.ids], include_when_renaming: input.include_when_renaming },
+        'PUT',
+        true,
+      )
+    : invalid<import('./api.generated').CustomFormat[]>();
+export const bulkDeleteCustomFormats = (domain: MediaDomain, ids: number[]) =>
+  validCustomFormatIds(ids)
+    ? request<void>(
+        `/api/v1/${domain}/custom-formats/bulk`,
+        { ids: [...ids] } satisfies import('./api.generated').CustomFormatBulkInput,
+        'DELETE',
+        true,
+      )
+    : invalid<void>();
 export const getQualityProfile = (domain: MediaDomain, id: number) => validId(id) ? request<QualityProfile>(`/api/v1/${domain}/quality-profiles/${id}`, undefined, undefined, true) : invalid<QualityProfile>();
 export const getQualityProfileSchema = (domain: MediaDomain) => request<QualityProfileInput>(`/api/v1/${domain}/quality-profiles/schema`, undefined, undefined, true);
 export const listQualityDefinitions = (domain: MediaDomain) => request<QualityDefinition[]>(`/api/v1/${domain}/quality-definitions`, undefined, undefined, true);
@@ -1361,6 +1384,16 @@ export const completeImportListAuthorization = (state: string, code: string) =>
 import type { BackupFile, BackupDetail, BackupSettings, BackupSettingsUpdate, BackupCommand, PendingRestore, RestoreStatus } from './api.generated';
 import { validBackupId, BACKUP_PAGE_SIZE, MAX_UPLOAD_BYTES } from './backup-view.ts';
 const UPLOAD_TIMEOUT_MS = 10 * 60_000;
+import type { SnapshotApplication, SnapshotReport } from './api.generated';
+export function previewSnapshot(application: SnapshotApplication, file: Blob, providers: boolean): Promise<Result<SnapshotReport>> {
+  if (!file.size || file.size > 256 * 1024 * 1024) {
+    return Promise.resolve({ ok: false, error: 'Choose a non-empty SQLite backup of at most 256 MiB.' });
+  }
+  const query = new URLSearchParams({ application, dry_run: 'true', import_providers: String(providers) });
+  return send<SnapshotReport>(`/api/v1/migrations?${query}`, {
+    method: 'POST', headers: { 'content-type': 'application/octet-stream' }, body: file,
+  }, 'POST', true, UPLOAD_TIMEOUT_MS);
+}
 const invalidBackup = <T>(): Result<T> => ({ ok: false, error: 'Backup id must be 32 lowercase hexadecimal characters.' });
 export const listBackups = (offset = 0, limit = BACKUP_PAGE_SIZE) => Number.isSafeInteger(offset) && offset >= 0 && Number.isInteger(limit) && limit >= 1 && limit <= 100
   ? request<ApiPage<BackupFile>>(`/api/v1/system/backups?${new URLSearchParams({ limit: String(limit), offset: String(offset) })}`, undefined, undefined, true)

@@ -46,6 +46,26 @@ async fn manual_preview_reprocesses_only_the_selected_paths_without_transferring
         assert_eq!(candidates[0][kind]["id"], 1);
         assert_eq!(candidates[0]["size"], 9);
         assert_eq!(candidates[1]["rejections"][0]["type"], "permanent");
+        // The same numeric owner ID must resolve to the folder on this mount only.
+        let (table, selector) = if kind == "movie" {
+            ("movies", "movieId")
+        } else {
+            ("series", "seriesId")
+        };
+        movies_db
+            .connect()
+            .await?
+            .execute(
+                &format!("UPDATE {table} SET path=? WHERE id=1"),
+                [folder.to_str().unwrap()],
+            )
+            .await?;
+        let owned = response(&http, &format!("{endpoint}?{selector}=1"), 200).await;
+        assert_eq!(owned, json!([candidates[0]]));
+        assert_eq!(
+            write(http.post(endpoint), candidates.clone(), 200).await,
+            candidates
+        );
         let mut missed = listing.clone();
         missed.query_pairs_mut().append_pair(
             if kind == "movie" {

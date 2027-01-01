@@ -30,6 +30,7 @@ mod providers;
 mod query;
 mod release_facts;
 mod releases;
+mod signalr;
 mod spelling;
 mod system;
 mod tag_details;
@@ -363,6 +364,12 @@ pub(crate) fn router_with_inventory(
             axum::routing::any(|| async { StatusCode::NOT_FOUND }),
         );
     }
+    if domain == MediaDomain::Movies {
+        app = app.route(
+            "/MediaCover/{kind}/{id}/{cover}",
+            get(library::covers::catalog),
+        );
+    }
     for (path, handler) in routes {
         // The reference routes also answer with a trailing slash, which Bazarr always sends.
         // Keep these real routes: the caller authenticates routes, not a fallback. They are
@@ -383,6 +390,8 @@ pub(crate) fn router_with_inventory(
         .layer(middleware::from_fn(move |request, next| {
             boundary(domain, request, next)
         }))
+        .route("/signalr/messages/negotiate", post(signalr::negotiate))
+        .route("/signalr/messages", get(signalr::connect))
         .route(ARCHIVE, axum::routing::delete(system::delete_archive))
         .route(RESTORE, post(system::restore_archive))
         .route(

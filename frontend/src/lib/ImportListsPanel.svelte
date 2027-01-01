@@ -269,6 +269,19 @@
     if(!result.ok){error=result.error;return;}
     testNote=describeTest(result.data);
   }
+  async function testAll() {
+    if(writeLocked)return;
+    testing=true;error='';notice='';
+    const enabled=lists.filter(item=>item.enabled);
+    const reports=[];
+    for(const list of enabled){
+      notice=`Testing ${reports.length+1} of ${enabled.length} · ${list.name}`;
+      const result=await testSavedImportList(list.id);
+      if(!alive)return;
+      reports.push(`${list.name}: ${result.ok?describeTest(result.data):result.error}`);
+    }
+    testing=false;notice=reports.join(' · ');
+  }
   async function testSaved(l:ImportList) {
     if(writeLocked)return;
     testing=true;error='';notice='';
@@ -589,6 +602,7 @@
   {/if}
   {#if !draft}
     <div class="toolbar">
+      <button type="button" disabled={writeLocked||!lists.some(list=>list.enabled)} onclick={testAll}>{tr('Test all enabled lists')}</button>
       <button type="button" disabled={writeLocked||lists.length===0} onclick={syncAll}>{tr("Sync all")}</button>
       <button type="button" disabled={writeLocked||selectedLists.length===0||bulkOpen} onclick={()=>{bulkOpen=true;}}>{tr("Edit selected (")}{selectedLists.length})</button>
     </div>

@@ -19,8 +19,8 @@ use std::{
 };
 
 mod parity_breadth;
-mod rich_messages;
 mod plex_oauth;
+mod rich_messages;
 
 /// Fields of a read notification that only the server sets, so a client strips them before it
 /// writes the row back. `authorization` came with the Trakt account connection (#125), the script

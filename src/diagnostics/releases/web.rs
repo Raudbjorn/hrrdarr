@@ -56,12 +56,56 @@ pub(super) fn validate_web(root: &Path) -> std::io::Result<String> {
     Ok(html)
 }
 
+fn if_none_match_matches(headers: &axum::http::HeaderMap, etag: &str) -> bool {
+    for value in headers.get_all(axum::http::header::IF_NONE_MATCH) {
+        let Ok(raw) = value.to_str() else {
+            continue;
+        };
+        let trimmed = raw.trim();
+        if trimmed == "*" {
+            return true;
+        }
+        let mut rest = trimmed;
+        while !rest.is_empty() {
+            rest = rest.trim_start();
+            let candidate = rest.strip_prefix("W/").unwrap_or(rest);
+            let Some(after_open) = candidate.strip_prefix('"') else {
+                match rest.find(',') {
+                    Some(idx) => {
+                        rest = &rest[idx + 1..];
+                        continue;
+                    }
+                    None => break,
+                }
+            };
+            let Some(close) = after_open.find('"') else {
+                break;
+            };
+            let quoted = &candidate[..close + 2];
+            if quoted == etag {
+                return true;
+            }
+            rest = after_open[close + 1..].trim_start();
+            if let Some(next) = rest.strip_prefix(',') {
+                rest = next;
+            } else {
+                break;
+            }
+        }
+    }
+    false
+}
+
 pub fn with_web_ui(app: Router, root: &Path, base: &str) -> std::io::Result<Router> {
     use axum::{
         extract::Request,
-        http::{HeaderValue, header::CACHE_CONTROL},
+        http::{
+            HeaderMap, HeaderValue,
+            header::{CACHE_CONTROL, ETAG},
+        },
         middleware::{self, Next},
     };
+    use std::sync::Arc;
     use tower_http::{compression::CompressionLayer, services::ServeDir};
 
     let html = validate_web(root)?;
@@ -73,12 +117,32 @@ pub fn with_web_ui(app: Router, root: &Path, base: &str) -> std::io::Result<Rout
         marker.push_str(&format!(r#"<meta name="hrrdarr-base" content="{base}">"#));
         html.replace("/assets/", &format!("{base}/assets/"))
     };
-    let html = if html.contains("<head>") {
+    let html: Arc<str> = if html.contains("<head>") {
         html.replacen("<head>", &format!("<head>{marker}"), 1)
     } else {
         format!("{marker}{html}")
-    };
-    let index = axum::routing::get(move || async move { axum::response::Html(html) });
+    }
+    .into();
+    let digest = ring::digest::digest(&ring::digest::SHA256, html.as_bytes());
+    let etag_str: Arc<str> = format!("\"{}\"", hex::encode(digest.as_ref())).into();
+    let etag_header =
+        HeaderValue::from_str(&etag_str).expect("hex-encoded sha256 etag is valid header value");
+    let index = axum::routing::get(move |headers: HeaderMap| {
+        let html = Arc::clone(&html);
+        let etag_str = Arc::clone(&etag_str);
+        let etag_header = etag_header.clone();
+        async move {
+            if if_none_match_matches(&headers, &etag_str) {
+                (StatusCode::NOT_MODIFIED, [(ETAG, etag_header)]).into_response()
+            } else {
+                (
+                    [(ETAG, etag_header)],
+                    axum::response::Html(html.to_string()),
+                )
+                    .into_response()
+            }
+        }
+    });
     let ui = Router::new()
         .route("/", index.clone())
         .route("/index.html", index)

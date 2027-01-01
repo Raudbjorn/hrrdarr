@@ -74,6 +74,7 @@ const TV: &[&str] = &[
     "renameEpisodes",
     "seasonFolderFormat",
     "seasonNumber",
+    "seasonType",
     "seriesFolderFormat",
     "seriesId",
     "seriesIds",

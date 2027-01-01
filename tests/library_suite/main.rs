@@ -21,6 +21,7 @@ mod movie_catalog;
 mod movie_credits;
 mod movie_discovery_sources;
 mod movie_rename_previews;
+mod owner_removal;
 mod series_runtime_schema;
 mod tags;
 mod wanted_api;

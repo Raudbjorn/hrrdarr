@@ -650,8 +650,15 @@ async fn file_episodes(c: &Connection, payload: &Value) -> Result<Option<Vec<Val
     while let Some(r) = rows.next().await? {
         let title = r.get::<Option<String>>(3)?.unwrap_or_default();
         let has_file = r.get::<Option<i64>>(5)? == Some(1);
-        out.push(json!({"id":r.get::<i64>(0)?,"seasonNumber":r.get::<i64>(1)?,"episodeNumber":r.get::<i64>(2)?,
-            "title":title,"airDate":r.get::<Option<String>>(4)?,"hasFile":has_file,"airDateUtc":r.get::<Option<String>>(6)?,"overview":r.get::<Option<String>>(7)?}));
+        let mut episode = json!({"id":r.get::<i64>(0)?,"seasonNumber":r.get::<i64>(1)?,"episodeNumber":r.get::<i64>(2)?,
+            "title":title,"airDate":r.get::<Option<String>>(4)?,"hasFile":has_file});
+        if let Some(utc) = r.get::<Option<String>>(6)? {
+            episode["airDateUtc"] = json!(utc);
+        }
+        if let Some(overview) = r.get::<Option<String>>(7)? {
+            episode["overview"] = json!(overview);
+        }
+        out.push(episode);
     }
     Ok(Some(out))
 }
@@ -770,73 +777,9 @@ fn removal_text(title: &str, kind: &str, deleted: bool) -> String {
     }
 }
 fn language_code(domain: MediaDomain, id: Option<i64>) -> &'static str {
-    match id
-        .and_then(|id| language_name(domain, id))
+    id.and_then(|id| language_name(domain, id))
+        .map(crate::languages::iso639_2)
         .unwrap_or_default()
-    {
-        "English" => "eng",
-        "French" => "fra",
-        "Spanish" => "spa",
-        "German" => "deu",
-        "Italian" => "ita",
-        "Danish" => "dan",
-        "Dutch" => "nld",
-        "Japanese" => "jpn",
-        "Icelandic" => "isl",
-        "Chinese" => "zho",
-        "Russian" => "rus",
-        "Polish" => "pol",
-        "Vietnamese" => "vie",
-        "Swedish" => "swe",
-        "Norwegian" => "nor",
-        "Finnish" => "fin",
-        "Turkish" => "tur",
-        "Portuguese" => "por",
-        "Greek" => "ell",
-        "Korean" => "kor",
-        "Hungarian" => "hun",
-        "Hebrew" => "heb",
-        "Lithuanian" => "lit",
-        "Czech" => "ces",
-        "Arabic" => "ara",
-        "Hindi" => "hin",
-        "Bulgarian" => "bul",
-        "Malayalam" => "mal",
-        "Ukrainian" => "ukr",
-        "Slovak" => "slk",
-        "Thai" => "tha",
-        "Romanian" => "ron",
-        "Latvian" => "lav",
-        "Persian" => "fas",
-        "Catalan" => "cat",
-        "Croatian" => "hrv",
-        "Serbian" => "srp",
-        "Bosnian" => "bos",
-        "Estonian" => "est",
-        "Tamil" => "tam",
-        "Indonesian" => "ind",
-        "Macedonian" => "mkd",
-        "Slovenian" => "slv",
-        "Azerbaijani" => "aze",
-        "Uzbek" => "uzb",
-        "Malay" => "msa",
-        "Urdu" => "urd",
-        "Romansh" => "roh",
-        "Georgian" => "kat",
-        "Irish" => "gle",
-        "Bengali" => "ben",
-        "Telugu" => "tel",
-        "Kannada" => "kan",
-        "Albanian" => "sqi",
-        "Afrikaans" => "afr",
-        "Marathi" => "mar",
-        "Tagalog" => "tgl",
-        "Mongolian" => "mon",
-        "Portuguese (Brazil)" => "por",
-        "Spanish (Latino)" => "spa",
-        "Flemish" => "nld",
-        _ => "",
-    }
 }
 
 fn base_env(domain: MediaDomain, event_type: &str) -> Vec<(String, String)> {

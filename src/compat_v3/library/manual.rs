@@ -8,12 +8,19 @@ use std::path::Path;
 const MAX_CANDIDATES: usize = 1000;
 const PREVIEW_BUDGET: Duration = Duration::from_secs(7);
 
-pub(super) async fn list(State(app): State<Application>, raw: RawQuery) -> Result {
+pub(super) async fn list(
+    State(app): State<Application>,
+    raw: RawQuery,
+    client: Option<axum::Extension<crate::providers::RefreshClient>>,
+) -> Result {
     let mut q = Selectors::new(raw)?;
     let folder = q.single("folder")?;
     let download = q.single("downloadId")?;
     let series_id = one_id(q.single("seriesId")?)?;
-    let season = one_id(q.single("seasonNumber")?)?;
+    let season = q
+        .single("seasonNumber")?
+        .map(|n| n.parse::<u32>().map(i64::from).map_err(|_| invalid()))
+        .transpose()?;
     let movie_id = one_id(q.single("movieId")?)?;
     let filter = match q.single("filterExistingFiles")?.as_deref() {
         None => true,
@@ -22,33 +29,167 @@ pub(super) async fn list(State(app): State<Application>, raw: RawQuery) -> Resul
         _ => return Err(invalid()),
     };
     q.finish()?;
-    let Some(folder) = folder else {
-        if download.is_some() {
-            return preview(
-                &app,
-                BTreeSet::new(),
-                filter,
-                None,
-                BTreeMap::new(),
-                Narrow::default(),
-            )
-            .await;
-        }
+    if (app.is_tv() && movie_id.is_some())
+        || (!app.is_tv() && (series_id.is_some() || season.is_some()))
+    {
         return Err(invalid());
+    }
+    let mut requested = None;
+    let folders = if let Some(folder) = folder {
+        BTreeSet::from([folder])
+    } else if let Some(id) = &download {
+        requested = Some(download_files(&app, client.as_deref(), id).await?);
+        BTreeSet::new()
+    } else {
+        let id = series_id.or(movie_id).ok_or_else(invalid)?;
+        let sql = if app.is_tv() {
+            "SELECT path FROM series WHERE id=?"
+        } else {
+            "SELECT path FROM movies WHERE id=?"
+        };
+        let row = app
+            .db
+            .connect()
+            .await?
+            .query(sql, [id])
+            .await?
+            .next()
+            .await?
+            .ok_or_else(missing)?;
+        BTreeSet::from([row.get(0)?])
     };
     preview(
         &app,
-        BTreeSet::from([folder]),
+        folders,
         filter,
-        None,
+        requested,
         BTreeMap::new(),
         Narrow {
             series_id,
             season,
             movie_id,
+            download,
         },
     )
     .await
+}
+
+// Only inspect a current, unambiguous receipt in this mount. Never enumerate a shared save directory.
+async fn download_files(
+    app: &Application,
+    client: Option<&crate::providers::RefreshClient>,
+    id: &str,
+) -> Result<BTreeMap<String, Option<i64>>> {
+    use crate::db::MediaTarget;
+    if id.is_empty() || id.len() > 512 || !app.db.permits_local_imports() {
+        return Err(invalid());
+    }
+    let hash = if matches!(id.len(), 40 | 64) && id.bytes().all(|b| b.is_ascii_hexdigit()) {
+        id.to_ascii_lowercase()
+    } else {
+        id.to_owned()
+    };
+    let (provider, revision, target, remote) = {
+        let c = app.db.connect().await?;
+        let mut rows = c.query("SELECT r.client_id,r.tracking_revision,r.movie_id,
+          (SELECT min(episode_id) FROM rss_candidate_episodes WHERE candidate_id=r.id),r.observed_hash
+          FROM tracked_downloads r JOIN providers p ON p.id=r.client_id AND p.enabled=1 AND p.revision=r.tracking_revision
+          JOIN provider_scopes s ON s.provider_id=p.id AND s.media_type=r.media_type
+          WHERE r.media_type=?1 AND r.status='observed' AND r.observed_hash IN (?2,?3)
+          AND EXISTS(SELECT 1 FROM rss_hash_claims h WHERE h.candidate_id=r.id AND h.client_id=r.client_id)
+          LIMIT 2",
+          libsql::params![app.media(),id,hash]).await?;
+        let Some(row) = rows.next().await? else {
+            return Ok(BTreeMap::new());
+        };
+        if rows.next().await?.is_some() {
+            return Err(Failure::new(StatusCode::CONFLICT));
+        }
+        let target = if app.is_tv() {
+            MediaTarget::Episode(row.get(3)?)
+        } else {
+            MediaTarget::Movie(row.get(2)?)
+        };
+        (
+            row.get::<String>(0)?,
+            row.get::<i64>(1)?,
+            target,
+            row.get::<String>(4)?,
+        )
+    };
+    let observed = client
+        .ok_or_else(unavailable)?
+        .inspect_download(&provider, revision, &target, &remote)
+        .await
+        .map_err(|_| unavailable())?;
+    let details = observed.details;
+    if details.item.domain != app.domain || details.item.hash != remote || !details.item.completed {
+        return Err(Failure::new(StatusCode::CONFLICT));
+    }
+    let c = app.db.connect().await?;
+    let root = crate::remote_paths::resolve(
+        &c,
+        app.domain,
+        crate::remote_paths::ResolveInput {
+            host: observed.host.clone(),
+            path: details.save_path.clone(),
+            direction: crate::remote_paths::Direction::RemoteToLocal,
+        },
+    )
+    .await
+    .map_err(|_| invalid())?;
+    if (observed.local_watch && root.output != details.save_path)
+        || (root.mapping_id.is_none()
+            && !crate::remote_paths::exists_unmapped(&observed.host, &root.output).await)
+    {
+        return Err(Failure::new(StatusCode::CONFLICT));
+    }
+    let mut paths = BTreeMap::new();
+    for file in details.files {
+        if file.priority == 0 || file.progress < 1.0 || !fs::recognized(&file.name, app.domain) {
+            continue;
+        }
+        let path = download_path(&root.output, &file.name)?;
+        if paths.insert(path, None).is_some() {
+            return Err(invalid());
+        }
+        if paths.len() > MAX_CANDIDATES {
+            return Err(too_many());
+        }
+    }
+    Ok(paths)
+}
+
+fn download_path(root: &str, name: &str) -> Result<String> {
+    if !root.starts_with('/')
+        || root.starts_with("//")
+        || name
+            .split(['/', '\\'])
+            .any(|part| matches!(part, "" | "." | "..") || part.contains(':'))
+    {
+        return Err(invalid());
+    }
+    Ok(format!(
+        "{}/{}",
+        root.trim_end_matches('/'),
+        name.replace('\\', "/")
+    ))
+}
+
+#[test]
+fn preview_stays_under_the_mapped_download_root() {
+    assert_eq!(
+        download_path("/downloads", "show\\episode.mkv").unwrap(),
+        "/downloads/show/episode.mkv"
+    );
+    for name in [
+        "../other.mkv",
+        "/other.mkv",
+        "C:\\other.mkv",
+        "dir\\..\\other.mkv",
+    ] {
+        assert!(download_path("/downloads", name).is_err());
+    }
 }
 
 pub(super) async fn reprocess(
@@ -66,7 +207,7 @@ pub(super) async fn reprocess(
     }
     let mut requested = BTreeMap::new();
     let mut corrections = BTreeMap::new();
-    let mut folders = BTreeSet::new();
+
     for mut row in rows {
         let id = row.remove("id").map(id_field).transpose()?;
         let path = row
@@ -95,18 +236,24 @@ pub(super) async fn reprocess(
                     .insert(key.to_owned(), value);
             }
         }
-        let parent = Path::new(&path)
-            .parent()
-            .and_then(|p| p.to_str())
-            .ok_or_else(invalid)?;
-        folders.insert(parent.to_owned());
+        // These preview facts must always be recomputed from the selected file.
+        for key in [
+            "relativePath",
+            "name",
+            "size",
+            "folderName",
+            "rejections",
+            "releaseType",
+        ] {
+            row.remove(key);
+        }
         if !row.is_empty() || requested.insert(path, id).is_some() {
             return Err(invalid());
         }
     }
     preview(
         &app,
-        folders,
+        BTreeSet::new(),
         false,
         Some(requested),
         corrections,
@@ -117,6 +264,7 @@ pub(super) async fn reprocess(
 
 #[derive(Default)]
 struct Narrow {
+    download: Option<String>,
     series_id: Option<i64>,
     season: Option<i64>,
     movie_id: Option<i64>,
@@ -151,23 +299,18 @@ async fn preview(
     }
     let job = async {
         let mut candidates = Vec::new();
-        for folder in folders {
-            let tree = fs::media_listing(&folder, app.domain)
+        if let Some(selection) = &requested {
+            candidates = fs::selected_media(selection.keys().cloned().collect(), app.domain)
                 .await
                 .map_err(Failure::native)?;
-            // Recursive scans overlap when the selection includes a parent and a child.
-            candidates.extend(tree.files.into_iter().filter(|f| {
-                requested.as_ref().is_none_or(|r| {
-                    r.contains_key(&f.path)
-                        && Path::new(&f.path).parent() == Some(Path::new(&folder))
-                })
-            }));
         }
-        if requested
-            .as_ref()
-            .is_some_and(|r| r.len() != candidates.len())
-        {
-            return Err(missing());
+        for folder in folders {
+            candidates.extend(
+                fs::media_listing(&folder, app.domain)
+                    .await
+                    .map_err(Failure::native)?
+                    .files,
+            );
         }
         if candidates.len() > MAX_CANDIDATES {
             return Err(too_many());
@@ -216,7 +359,7 @@ async fn preview(
             } else {
                 "parsedMovieInfo"
             };
-            let mut row = json!({"id":id,"path":f.path,"relativePath":f.relative_path,"name":f.name,"size":f.size_bytes,"folderName":parent,"rejections":[],"customFormats":[],"indexerFlags":0,"downloadId":null});
+            let mut row = json!({"id":id,"path":f.path,"relativePath":f.relative_path,"name":f.name,"size":f.size_bytes,"folderName":parent,"rejections":[],"customFormats":[],"indexerFlags":0,"downloadId":narrow.download});
             row["languages"] = parsed[info]["languages"].clone();
             if row["languages"].is_null() {
                 row["languages"] = json!([]);

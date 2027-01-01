@@ -230,6 +230,7 @@ pub fn render() -> String {
         crate::commands::RefreshSchedule,
         crate::commands::QueueQuery,
         crate::commands::QueueSnapshot,
+        crate::commands::WorkspaceCounts,
         crate::commands::client_control::ClientControlInput,
         crate::commands::client_control::external::ExternalRemoval,
         crate::commands::rss::grab::PendingRemoval,

@@ -36,13 +36,14 @@ pub(super) async fn preflight(c: &Connection, table: &str, bytes: &mut usize) ->
         .ok_or(INVALID)?
         .get(0)?;
     if (version == 206 && matches!(table, "Collections" | "MovieMetadata"))
-        || (matches!(version, 242 | 243) && table == "Movies")
+        || (version >= 207 && table == "Movies")
     {
         return Ok(());
     }
     let recognized: &[&str] = match table {
         "Collections" => FIELDS,
         "Movies" => &["Collection"],
+        "MovieMetadata" if version == 207 => &["Collection"],
         "MovieMetadata" => &["CollectionTmdbId", "CollectionTitle"],
         "ImportExclusions" => &["Id", "TmdbId", "MovieTitle", "MovieYear"],
         _ => return Ok(()),
@@ -248,7 +249,13 @@ pub(super) fn read(
     if !matches!(app, Application::Radarr) {
         return Ok(plan);
     }
-    if matches!(source.version, 242 | 243) {
+    // 207 split metadata before 208 split collections into their own table.
+    let embedded = if source.version == 207 {
+        "MovieMetadata"
+    } else {
+        "Movies"
+    };
+    if source.version >= 208 {
         if let Some(table) = source.tables.get("Collections") {
             if table.rows.len() > 1024 {
                 return Err(INVALID);
@@ -366,7 +373,7 @@ pub(super) fn read(
             }
             consume(u, "MovieMetadata", &["CollectionTmdbId", "CollectionTitle"]);
         }
-    } else if let Some(table) = source.tables.get("Movies") {
+    } else if let Some(table) = source.tables.get(embedded) {
         for r in &table.rows {
             let Some(raw) = optional_text(r, "Collection", 65536)? else {
                 continue;
@@ -377,7 +384,7 @@ pub(super) fn read(
             }
             let obj = value.as_object().ok_or(INVALID)?;
             let remote = obj.get("tmdbId").and_then(|v| v.as_i64()).ok_or(INVALID)?;
-            // Source206 uses zero as absent collection, not a native collection identity.
+            // Embedded collection JSON uses zero as absent collection, not a native collection identity.
             if remote == 0 {
                 continue;
             }
@@ -391,7 +398,7 @@ pub(super) fn read(
             else {
                 issue(
                     u,
-                    "Movies",
+                    embedded,
                     "Collection: missing name; association inactive",
                 );
                 plan.unresolved.insert(id(r, "Id")?);
@@ -401,7 +408,7 @@ pub(super) fn read(
                 return Err(INVALID);
             }
             if obj.keys().any(|k| !matches!(k.as_str(), "tmdbId" | "name")) {
-                issue(u, "Movies", "Collection: unknown fields retained privately");
+                issue(u, embedded, "Collection: unknown fields retained privately");
             }
             if let Some(prior) = plan.facts.get(&remote) {
                 if prior.title != title {
@@ -418,7 +425,7 @@ pub(super) fn read(
             }
             plan.members.push((remote, id(r, "Id")?));
         }
-        consume(u, "Movies", &["Collection"]);
+        consume(u, embedded, &["Collection"]);
     }
     if let Some(table) = source.tables.get("ImportExclusions") {
         plan.exclusions_listed = true;

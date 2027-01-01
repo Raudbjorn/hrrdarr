@@ -234,3 +234,20 @@ export const scanHash = (domain: MediaDomain, id: string) => `${libraryHash(doma
 export const receiptHash = (id: string) => `#/activity/queue/receipts/${id}`;
 
 export const SETTINGS_INDEX_HASH = `#${SETTINGS_INDEX_PATH}`;
+
+/** Returns the WorkspaceNav href that should carry `aria-current="page"` for `route`. */
+export function activeNavHref(route: Route, importHref: string = hashFor('import-existing')): string {
+  switch (route.kind) {
+    case 'view': return hashFor(route.view);
+    case 'settings-index': return SETTINGS_INDEX_HASH;
+    case 'add': return `#/add/${route.domain}`;
+    case 'collection':
+    case 'detail':
+    case 'detail-slug':
+    case 'scan':
+      return libraryHash(route.domain);
+    case 'import-root': return importHref;
+    case 'receipt': return hashFor('activity');
+    default: return '';
+  }
+}

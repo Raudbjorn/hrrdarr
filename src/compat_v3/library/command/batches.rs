@@ -159,7 +159,9 @@ pub(super) async fn start(
 // V3 names a remote download, not a configured provider. Only a current receipt can
 // supply the provider half of the native identity. Unknown jobs are ordinary imports.
 async fn scan_tracking(c: &Connection, media: &str, id: &str) -> Result<Option<ScanTracked>> {
-    let nzbget = id.parse::<i64>().ok()
+    let nzbget = id
+        .parse::<i64>()
+        .ok()
         .filter(|n| (1..=crate::providers::nzbget::MAX_NZB_ID).contains(n))
         .map(crate::providers::nzbget::remote_id);
     let mut rows = c.query(
@@ -176,15 +178,26 @@ async fn scan_tracking(c: &Connection, media: &str, id: &str) -> Result<Option<S
     let Some(row) = rows.next().await? else {
         return Ok(None);
     };
-    if row.get::<String>(2)? != media
-        || rows.next().await?.map(|r| r.get::<String>(2)).transpose()?.as_deref() == Some(media)
-    {
-        return Err(refuse("downloadClientId", "Name one download in this application"));
-    }
-    Ok(Some(ScanTracked {
+    // Advancing the libSQL cursor invalidates the current row.
+    let tracked = ScanTracked {
         provider_id: row.get::<String>(0)?.parse().map_err(|_| unavailable())?,
         remote_id: row.get(1)?,
-    }))
+    };
+    if row.get::<String>(2)? != media
+        || rows
+            .next()
+            .await?
+            .map(|r| r.get::<String>(2))
+            .transpose()?
+            .as_deref()
+            == Some(media)
+    {
+        return Err(refuse(
+            "downloadClientId",
+            "Name one download in this application",
+        ));
+    }
+    Ok(Some(tracked))
 }
 
 async fn admit(
@@ -251,7 +264,8 @@ async fn admit(
                 download = match fields.remove("downloadClientId") {
                     None | Some(Value::Null) => None,
                     Some(Value::String(id))
-                        if (1..=128).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_graphic()) =>
+                        if (1..=128).contains(&id.len())
+                            && id.bytes().all(|b| b.is_ascii_graphic()) =>
                     {
                         Some(id)
                     }
@@ -533,6 +547,12 @@ pub(super) async fn read(c: &Connection, app: &Application, id: Option<i32>) -> 
             .and_then(|map| map.remove(rescan::BATCH_MEMBERS_KEY))
         {
             rescan::load_batch_states(c, app, &rescan_members, &mut members).await?;
+        }
+        if let Some(diagnostic_member) = body
+            .as_object_mut()
+            .and_then(|map| map.remove(extra::DIAGNOSTIC_MEMBER_KEY))
+        {
+            extra::load_diagnostic_state(c, &diagnostic_member, &mut members).await?;
         }
         out.push(Batch {
             id: wire_id(wire)?,

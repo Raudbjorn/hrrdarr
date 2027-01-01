@@ -64,8 +64,8 @@ test('the panel offers connect, sign-in, completion and disconnect for every gra
   assert.match(panel,/auth\.method==='redirect'/);
   assert.match(panel,/auth\.method==='pin'/);
   // The redirect completion is a labelled form with a keyboard-submittable button.
-  assert.match(panel,/<label>Address after approval<input type="url"/);
-  assert.match(panel,/<button type="submit" disabled=\{authBusy\|\|!authAnswer\.trim\(\)\}>Complete authorization<\/button>/);
+  assert.match(panel,/<label>(?:\{tr\("Address after approval"\)\}|Address after approval)<input type="url"/);
+  assert.match(panel,/<button type="submit" disabled=\{authBusy\|\|!authAnswer\.trim\(\)\}>\{tr\("Complete authorization"\)\}<\/button>/);
   // An answer that landed on this app is completed once and removed from the address bar.
   assert.match(panel,/window\.history\.replaceState\(window\.history\.state,'',location\.pathname\+location\.hash\)/);
   // New-tab links never give the service a handle on this window.

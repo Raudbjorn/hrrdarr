@@ -347,8 +347,10 @@ fn undeclared_entities_oversize_and_item_cap() {
     assert!(invalid(parse(
         "<item><title>&bogus;</title><pubDate>2024-01-01T12:00:00Z</pubDate><link>https://t.example/a</link></item>"
     )));
-    // Oversized body (over the 1 MiB XML cap) and too many items.
-    let padding = "x".repeat(1024 * 1024);
+    // XML follows the larger transport cap. Keep the item ceiling independent.
+    let large = "x".repeat(crate::providers::http::MAX_BODY_BYTES + 1);
+    assert!(parse(&format!("<title>{large}</title>")).is_ok());
+    let padding = "x".repeat(crate::providers::http::MAX_RESPONSE_BYTES);
     assert!(invalid(parse(&format!(
         "<item><title>{padding}</title><pubDate>2024-01-01T12:00:00Z</pubDate><link>https://t.example/a</link></item>"
     ))));
