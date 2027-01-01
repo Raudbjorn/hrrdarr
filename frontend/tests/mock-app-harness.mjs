@@ -56,6 +56,7 @@ export async function withMockApp(prefix, launch, handleApi, run, options = {}) 
       const req = route.request();
       const url = new URL(req.url());
       const handled = await handleApi({ route, req, url, pathname: url.pathname, method: req.method() });
+      if (handled === false && url.pathname==='/api/v1/workspace-counts')return fulfillJson(route,{downloads:0,health_issues:0});
       if (handled === false) {
         console.error('[mock-app unhandled]', req.method(), url.pathname + url.search);
         return fulfillJson(route, { error: { code: 'unhandled_mock_route', message: `${req.method()} ${url.pathname}` } }, 404);

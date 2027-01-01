@@ -171,8 +171,7 @@ async fn custom_format_upgrade_rollback_domains_bounds_and_reopen() -> Result<()
         json!([]).to_string(),
         // 0256 raised the limit from 64, so the first refused count moved with it.
         serde_json::to_string(&vec![json!({}); MAX_SPECIFICATIONS + 1])?,
-        // 0280_custom_format_size.sql widened the stored JSON byte bound from 64 KiB to 1 MiB.
-        format!("[\"{}\"]", "x".repeat(MAX_SPECIFICATION_BYTES)),
+        format!("[\"{}\"]", "x".repeat(MAX_SPECIFICATION_BYTES - 3)),
     ] {
         assert!(
             c.execute("UPDATE custom_formats SET specifications_json=?", [bad])

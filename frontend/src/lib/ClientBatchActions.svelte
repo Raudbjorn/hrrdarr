@@ -40,14 +40,18 @@
     if(!result.ok){tagError=result.error;return;}
     tags=result.data;tagVersion=version;
   }
-  async function testAll(){
+  let testIndexers=$state(false);
+  async function testAll(indexers:boolean){
     if(busy)return;
-    tests=[];report=[];confirming=false;error='';notice='Testing saved clients…';write='busy';
-    const result=await testAllProviders({kind:'download_client',media_type:domain});
+    testIndexers=indexers;
+    tests=[];report=[];confirming=false;error='';notice=indexers?'Testing saved indexers…':'Testing saved clients…';write='busy';
+    const result=await testAllProviders({kind:indexers?'indexer':'download_client',media_type:domain});
     notice='';
     if(result.ok){
       tests=result.data.items;
-      notice=tests.length?'Client tests finished.':'No enabled clients for this library.';
+      notice=indexers
+        ? (tests.length?'Indexer tests finished.':'No enabled indexers for this library.')
+        : (tests.length?'Client tests finished.':'No enabled clients for this library.');
     }else error=`${result.error} Refresh saved providers to check for recorded observations.`;
     await onrefresh();write='idle';
   }
@@ -108,19 +112,20 @@
           <option value="tv">{tr("TV")}</option><option value="movies">{tr("Movies")}</option>
         </select>
       </label>
-      <button disabled={busy} onclick={testAll}>{tr("Test all enabled clients")}</button>
+      <button disabled={busy} onclick={()=>testAll(false)}>{tr("Test all enabled clients")}</button>
+      <button disabled={busy} onclick={()=>testAll(true)}>{tr("Test all enabled indexers")}</button>
     </div>
-    <p>{tr("Tests contact up to 32 enabled clients across all pages. A shared client checks both configured scopes.")}</p>
+    <p>{tr("Tests contact up to 32 enabled providers across all pages. A shared client checks both configured scopes.")}</p>
     {#if locked}<p>{tr("Finish the current provider edit or settings change first.")}</p>{/if}
     {#if notice}<p role="status">{tr(notice)}</p>{/if}
     {#if error}<p role="alert">{tr(error)}</p>{/if}
     {#if write==='uncertain'}<button disabled={locked} onclick={checkSaved}>{tr("Check saved clients")}</button>{/if}
     {#if tests.length}
-      <ul aria-label={tr("Client test results")}>
+      <ul aria-label={testIndexers?tr("Indexer test results"):tr("Client test results")}>
         {#each tests as item(item.provider_id)}
-          <li>{clients.find(p=>p.id===item.provider_id)?.name??item.provider_id} {tr("· revision")} {item.revision}: {item.outcome.status}
+          <li>{items.find(p=>p.id===item.provider_id)?.name??item.provider_id} {tr("· revision")} {item.revision}: {item.outcome.status}
             {#if item.outcome.status==='failure'} · {item.outcome.message}
-            {:else if item.outcome.status==='changed'} {tr("· Reload this client before testing again.")}
+            {:else if item.outcome.status==='changed'} {tr("· Reload this provider before testing again.")}
             {:else if item.outcome.status==='timeout'} {tr("· Check the saved observation before testing again.")}{/if}
           </li>
         {/each}

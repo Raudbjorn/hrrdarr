@@ -11,8 +11,8 @@
 //! No scheduler, automatic mutation retry or local filesystem access happens here: callers own
 //! durable intent, path mapping and imports. Remote paths stay private protocol facts.
 use super::{
-    ClientRetryKind, Credentials, ProviderSettings, TorrentPlacement, TorrentQueuePriority,
-    TransmissionScope,
+    ClientRetryKind, Credentials, MAX_REFRESH_BYTES, ProviderSettings, TorrentPlacement,
+    TorrentQueuePriority, TransmissionScope,
     http::{HttpError, HttpOperation, HttpRequestBody},
     qbittorrent::{
         self, AddOutcome, AddSource, ClientStatus, ClientStatusSnapshot, Control,
@@ -43,7 +43,6 @@ const CLIENT_RPC_VERSION: u64 = 17;
 const MAX_SESSION_ROTATIONS: usize = 8;
 const MAX_LISTED_TORRENTS: usize = 8192;
 const MAX_DOMAIN_ITEMS: usize = 1000;
-const MAX_REFRESH_BYTES: usize = 1024 * 1024;
 const MAX_FILES: usize = 4096;
 const MAX_LABELS: usize = 256;
 const MAX_ETA_SECONDS: i64 = 365 * 24 * 60 * 60;
@@ -1002,7 +1001,7 @@ fn validate_identity(
     identity: &SubmissionIdentity,
     settings: &ProviderSettings,
 ) -> Result<(MediaDomain, String)> {
-    let domain = target_domain(identity.target())?;
+    let domain = identity.validate_target_shape()?;
     scope(settings, domain)?;
     let [hash] = identity.hashes() else {
         return Err(QbitError::InvalidRequest);
@@ -1012,7 +1011,7 @@ fn validate_identity(
             && s.bytes()
                 .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
     };
-    if identity.version() != 1 || !hex(hash, 40) || !hex(identity.payload_sha256(), 64) {
+    if !hex(hash, 40) || !hex(identity.payload_sha256(), 64) {
         return Err(QbitError::InvalidRequest);
     }
     if !identity.fits(&settings_fingerprint(settings)?) {

@@ -388,6 +388,7 @@ async fn capture_tv(c: &Connection, ids: &[i64], season: Option<i64>) -> Result<
             let media = info.as_deref().and_then(MediaNamingFacts::read);
             invalid |= info.is_some() && media.is_none();
             let release = ReleaseNamingFacts::new(original.clone(), r.get(6)?, media)
+                .with_filename(&path)
                 .with_tvmaze_id(series.tvmaze_id);
             budget += path.len()
                 + info.as_ref().map_or(0, String::len)

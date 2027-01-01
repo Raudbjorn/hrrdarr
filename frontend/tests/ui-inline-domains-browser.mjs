@@ -82,7 +82,8 @@ await withMockApp('inline-domains', () => launchChromium(), ({ route, req, url, 
       total: 2, limit: 25, offset: 0,
     });
   }
-  if (pathname === '/api/v1/movies/1/facts') return fulfillJson(route, { movie_id: 1, overview: 'First contact.', runtime: 116, certification: 'PG-13', genres: ['Sci-Fi'], status: 'released', in_cinemas: '2016-11-11', digital_release: null, physical_release: null, studio: 'Paramount', ratings: [], alternative_titles: [], collection: null, artwork: [] });
+  if (pathname === '/api/v1/history') return fulfillJson(route, emptyPage(10));
+  if (pathname === '/api/v1/movies/1/facts') return fulfillJson(route, { movie_id: 1, metadata_id: 1, title:'Arrival', collections:[], tags:[], overview: 'First contact.', runtime: 116, certification: 'PG-13', genres: ['Sci-Fi'], status: 'released', in_cinemas: '2016-11-11', digital_release: null, physical_release: null, studio: 'Paramount', ratings: [], alternative_titles: [], collection: null, artwork: [] });
   if (pathname === '/api/v1/movies/credits') return fulfillJson(route, emptyPage(500));
   if (pathname === '/api/v1/tv/search/groups') return fulfillJson(route, []);
   if (pathname.includes('/metadata-refresh/commands') || pathname.includes('/rescan-commands')) return fulfillJson(route, method === 'POST' ? { commands: [] } : emptyPage());
@@ -285,11 +286,13 @@ await withMockApp('inline-domains', () => launchChromium(), ({ route, req, url, 
     await grabPanel.getByRole('button', { name: `Override match for ${releaseName}`, exact: true }).click();
     const overrideForm = grabPanel.getByRole('form', { name: 'Override match and grab', exact: true });
     await overrideForm.getByLabel(/Override target/).check();
+    // Pick library targets by title and season. The request assertions below still check exact IDs.
+    await overrideForm.getByPlaceholder('Search your library').fill(domain==='tv'?'Harbor':'Arrival');
+    await overrideForm.getByRole('button',{name:domain==='tv'?'Harbor (2024)':'Arrival (2016)'}).click();
     if (domain === 'tv') {
-      await overrideForm.getByLabel('Override series ID').fill('1');
-      await overrideForm.getByLabel('Override episode IDs').fill('101, 102');
-    } else {
-      await overrideForm.getByLabel('Override movie ID').fill('1');
+      await overrideForm.getByLabel(/^Season/).selectOption({label:'1'});
+      await overrideForm.getByLabel('E1 Pilot').check();
+      await overrideForm.getByLabel('E2 Storm').check();
     }
     await overrideForm.getByLabel('Override quality').selectOption('3');
     await overrideForm.getByLabel('English', { exact: true }).check();
@@ -297,8 +300,9 @@ await withMockApp('inline-domains', () => launchChromium(), ({ route, req, url, 
     await grabPanel.getByText(/Download selection recorded/).waitFor();
     await page.getByRole('button', { name: 'Close interactive search', exact: true }).click();
   }
-  assert.deepEqual(state.grabs[0].body, { target: { media_type: 'tv', series_id: 1, episode_ids: [101, 102] }, quality_id: 3, languages: [1] });
-  assert.deepEqual(state.grabs[1].body, { target: { media_type: 'movies', movie_id: 1 }, quality_id: 3, languages: [1] });
+  // Both offers are rejected for quality, so the grab must explicitly authorize that override.
+  assert.deepEqual(state.grabs[0].body, { should_override: true, target: { media_type: 'tv', series_id: 1, episode_ids: [101, 102] }, quality_id: 3, languages: [1] });
+  assert.deepEqual(state.grabs[1].body, { should_override: true, target: { media_type: 'movies', movie_id: 1 }, quality_id: 3, languages: [1] });
 
   // 2. ui.043 (TV & Movies): Manual import multi-episode selection + replacement confirmation
   // + ui.044 (Downloaded scan) + ui.046 (Rename preview & organize) on TV and Movies

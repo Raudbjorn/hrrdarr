@@ -83,9 +83,8 @@ async fn remote(
         Method::GET,
         "refresh must only read external services"
     );
-    // Background TheXEM scene sweeps share the loopback TV origin (src/metadata/scene.rs);
-    // ignore them here so metadata-refresh and priority assertions do not race with /map/* polls.
-    if uri.path().starts_with("/map/") {
+    // The independent scene sweep shares this origin and runs again on startup.
+    if matches!(uri.path(), "/map/all" | "/map/allNames") {
         return StatusCode::NOT_FOUND.into_response();
     }
     s.calls.lock().unwrap().push(uri.to_string());

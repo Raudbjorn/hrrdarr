@@ -10,18 +10,32 @@ pub(super) async fn search(
     client: Client,
     raw: RawQuery,
 ) -> Result {
-    let term = selector(raw, "term")?;
-    results(&app, client, &term, false).await
+    let mut query = Selectors::new(raw)?;
+    let term = query.single("term")?.ok_or_else(invalid)?;
+    let order = if app.is_tv() {
+        query.single("seasonType")?
+    } else {
+        None
+    };
+    query.finish()?;
+    results(
+        &app,
+        client,
+        &term,
+        false,
+        order.as_deref().unwrap_or("official"),
+    )
+    .await
 }
 
 pub(super) async fn tmdb(State(app): State<Application>, client: Client, raw: RawQuery) -> Result {
     let id = positive(&selector(raw, "tmdbId")?)?;
-    results(&app, client, &format!("tmdb:{id}"), true).await
+    results(&app, client, &format!("tmdb:{id}"), true, "official").await
 }
 
 pub(super) async fn imdb(State(app): State<Application>, client: Client, raw: RawQuery) -> Result {
     let id = selector(raw, "imdbId")?;
-    results(&app, client, &format!("imdb:{id}"), true).await
+    results(&app, client, &format!("imdb:{id}"), true, "official").await
 }
 
 fn selector(raw: RawQuery, key: &str) -> Result<String> {
@@ -31,10 +45,10 @@ fn selector(raw: RawQuery, key: &str) -> Result<String> {
     Ok(value)
 }
 
-async fn results(app: &Application, client: Client, term: &str, one: bool) -> Result {
+async fn results(app: &Application, client: Client, term: &str, one: bool, order: &str) -> Result {
     let axum::Extension(client) = client.ok_or_else(unavailable)?;
     let entries = if app.is_tv() {
-        client.lookup_tv_configured(&app.db, term).await
+        client.lookup_tv_order(&app.db, term, order).await
     } else {
         client.lookup_movie(term).await
     }
@@ -48,6 +62,20 @@ async fn results(app: &Application, client: Client, term: &str, one: bool) -> Re
         }
         let mut item = json!({"id":0,"title":entry.title,"year":entry.year,"imdbId":entry.imdb_id});
         item[if app.is_tv() { "tvdbId" } else { "tmdbId" }] = json!(wire_id(entry.external_id)?);
+        // Catalog entries have no library ID yet. Use only admitted provider raster sources.
+        let images: Vec<Value> = entry
+            .images
+            .iter()
+            .flatten()
+            .filter_map(|(kind, raw)| {
+                let remote = crate::artwork::raster_source(raw)?;
+                if *kind == crate::artwork::CoverType::Poster {
+                    item["remotePoster"] = json!(remote);
+                }
+                Some(json!({"coverType":kind.as_str(),"url":remote,"remoteUrl":remote}))
+            })
+            .collect();
+        item["images"] = json!(images);
         let facts = &entry.facts;
         item["runtime"] = json!(facts.runtime);
         item["overview"] = json!(facts.overview);
@@ -65,7 +93,7 @@ async fn results(app: &Application, client: Client, term: &str, one: bool) -> Re
                     .iter()
                     .map(|number| json!({"seasonNumber":number,"monitored":*number > 0}))
                     .collect::<Vec<_>>();
-                json!({"firstAired":instant(facts.first_aired.clone()),"seasons":seasons})
+                json!({"firstAired":instant(facts.first_aired.clone()),"seasons":seasons,"seasonType":order,"seasonTypes":facts.season_types})
             } else {
                 json!({"originalTitle":facts.original_title,"certification":facts.certification,
                     "inCinemas":instant(facts.in_cinemas.clone()),

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import PathPicker from './PathPicker.svelte';
   import { useTranslation } from './i18n';
   import {confirmation} from './confirmation';
   import {onMount} from 'svelte';
@@ -245,6 +246,7 @@
       <fieldset disabled={!saved||write!=='idle'||stale}>
         <legend>{tr("Backup policy")}</legend>
         <label>{tr("Backup folder")}<input bind:value={draft.folder} placeholder={saved?.effective_folder??tr('Default folder')} autocomplete="off" spellcheck="false" aria-describedby="backup-folder-hint"/></label>
+        <PathPicker label={tr('Browse backup folders')} path={draft.folder} choose={value=>{draft.folder=value;dirty=true;}} />
         <p id="backup-folder-hint">{tr("An absolute folder outside every root folder, library folder and recycle bin. Leave empty for the default")}{saved?.effective_folder&&!saved.folder?` (${saved.effective_folder})`:''}{tr(". It is created if missing and must be writable.")}</p>
         <label>{tr("Scheduled backup interval (days)")}<input type="number" required min={MIN_INTERVAL_DAYS} max={MAX_INTERVAL_DAYS} step="1" bind:value={draft.interval_days}/></label>
         <label>{tr("Keep scheduled and update backups for (days)")}<input type="number" required min={MIN_RETENTION_DAYS} max={MAX_RETENTION_DAYS} step="1" bind:value={draft.retention_days} aria-describedby="backup-retention-hint"/></label>

@@ -7,8 +7,10 @@ use crate::import_lists::{
 };
 use axum::{
     extract::{Path, RawQuery, State},
+    http::{HeaderMap, header::IF_MATCH},
     routing::{MethodRouter, delete},
 };
+use libsql::{TransactionBehavior, params};
 
 const TV: [&str; 4] = [
     "/api/v3/importlistexclusion",
@@ -84,7 +86,33 @@ fn resource(x: Exclusion) -> Result<Value> {
         json!({"id":id,"movieTitle":x.title,"movieYear":x.year.unwrap_or(0),"tmdbId":external})
     })
 }
-async fn one(State(app): State<Application>, Path(id): Path<String>, raw: RawQuery) -> Result {
+fn exclusion_revision(x: &Exclusion) -> Result<String> {
+    let bytes = serde_json::to_vec(&(x.id, x.media_type, x.external_id, &x.title, x.year))
+        .map_err(|_| Failure::new(StatusCode::INTERNAL_SERVER_ERROR))?;
+    Ok(crate::api::sha256_hex(&bytes))
+}
+fn validate_exclusion(input: &ExclusionInput) -> Result<()> {
+    if !(1..=i64::from(i32::MAX)).contains(&input.external_id) {
+        return Err(bad());
+    }
+    let title = input.title.as_str();
+    if title.is_empty()
+        || title.len() > 1024
+        || title != title.trim()
+        || title.chars().any(char::is_control)
+    {
+        return Err(bad());
+    }
+    if input.year.is_some_and(|y| !(1..=9999).contains(&y)) {
+        return Err(bad());
+    }
+    Ok(())
+}
+async fn one(
+    State(app): State<Application>,
+    Path(id): Path<String>,
+    raw: RawQuery,
+) -> Result<(HeaderMap, Json<Value>)> {
     reject(raw)?;
     let row = native::get(&app.db, positive(&id)?)
         .await
@@ -92,7 +120,13 @@ async fn one(State(app): State<Application>, Path(id): Path<String>, raw: RawQue
     if row.media_type != app.domain {
         return Err(missing());
     }
-    Ok(Json(resource(row)?))
+    let headers = catalog::etag_header(
+        &app,
+        "exclusion",
+        wire_id(row.id)?,
+        &exclusion_revision(&row)?,
+    )?;
+    Ok((headers, Json(resource(row)?)))
 }
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -181,6 +215,8 @@ async fn paged(
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Input {
     id: Option<i32>,
+    #[serde(default)]
+    revision: Option<String>,
     tvdb_id: Option<i32>,
     tmdb_id: Option<i32>,
     title: Option<String>,
@@ -188,7 +224,11 @@ struct Input {
     movie_year: Option<i32>,
 }
 impl Input {
-    fn native(self, app: &Application, id: Option<i64>) -> Result<ExclusionInput> {
+    fn native(
+        self,
+        app: &Application,
+        id: Option<i64>,
+    ) -> Result<(ExclusionInput, Option<String>)> {
         if self.id.is_some_and(|v| i64::from(v) != id.unwrap_or(0)) {
             return Err(bad());
         }
@@ -206,12 +246,15 @@ impl Input {
             }
             _ => return Err(bad()),
         };
-        Ok(ExclusionInput {
-            media_type: app.domain,
-            external_id: external.into(),
-            title,
-            year,
-        })
+        Ok((
+            ExclusionInput {
+                media_type: app.domain,
+                external_id: external.into(),
+                title,
+                year,
+            },
+            self.revision,
+        ))
     }
 }
 type Body<T> = std::result::Result<Json<T>, axum::extract::rejection::JsonRejection>;
@@ -222,33 +265,114 @@ async fn save(
     State(app): State<Application>,
     path: Option<Path<String>>,
     raw: RawQuery,
+    headers: HeaderMap,
     input: Body<Input>,
-) -> Result<(StatusCode, Json<Value>)> {
+) -> Result<(StatusCode, HeaderMap, Json<Value>)> {
     reject(raw)?;
     let id = path.map(|Path(s)| positive(&s)).transpose()?;
-    let input = body(input)?.native(&app, id)?;
-    let row = native::save_scoped(&app.db, app.domain, id, vec![input], i32::MAX.into())
-        .await
-        .map_err(Failure::native)?
-        .pop()
+    let (input, supplied_revision) = body(input)?.native(&app, id)?;
+    if id.is_none() {
+        catalog::reject_if_match_on_create(&headers)?;
+        if supplied_revision.is_some() {
+            return Err(bad());
+        }
+        let row = native::save_scoped(&app.db, app.domain, None, vec![input], i32::MAX.into())
+            .await
+            .map_err(Failure::native)?
+            .pop()
+            .ok_or_else(missing)?;
+        let out_headers = catalog::etag_header(
+            &app,
+            "exclusion",
+            wire_id(row.id)?,
+            &exclusion_revision(&row)?,
+        )?;
+        return Ok((StatusCode::CREATED, out_headers, Json(resource(row)?)));
+    }
+    let id = id.unwrap();
+    validate_exclusion(&input)?;
+    let c = app.db.connect().await?;
+    let tx = c
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .await?;
+    let current = tx
+        .query(
+            "SELECT id,media_type,external_id,title,year,created_at FROM import_list_exclusions
+             WHERE id=? AND media_type=?",
+            params![id, app.media()],
+        )
+        .await?
+        .next()
+        .await?
         .ok_or_else(missing)?;
-    let status = if id.is_some() {
-        StatusCode::ACCEPTED
-    } else {
-        StatusCode::CREATED
-    };
-    Ok((status, Json(resource(row)?)))
+    let current = native::from_row(&current).map_err(Failure::native)?;
+    let current_rev = exclusion_revision(&current)?;
+    let expected_etag =
+        catalog::entity_etag(&app, "exclusion", wire_id(current.id)?, &current_rev)?;
+    catalog::check_if_match(&headers, &expected_etag)?;
+    if supplied_revision
+        .as_deref()
+        .is_some_and(|rev| rev != current_rev)
+    {
+        return Err(Failure::conflict(
+            "The exclusion changed since it was read; reload it and try again",
+        ));
+    }
+    if current.external_id != input.external_id {
+        return Err(missing());
+    }
+    let changed = tx
+        .execute(
+            "UPDATE import_list_exclusions SET title=?,year=CASE WHEN media_type='tv' THEN year ELSE ? END
+             WHERE id=? AND media_type=? AND external_id=?",
+            params![
+                input.title.clone(),
+                input.year,
+                id,
+                app.media(),
+                input.external_id
+            ],
+        )
+        .await?;
+    if changed != 1 {
+        return Err(missing());
+    }
+    let updated = tx
+        .query(
+            "SELECT id,media_type,external_id,title,year,created_at FROM import_list_exclusions
+             WHERE id=? AND media_type=?",
+            params![id, app.media()],
+        )
+        .await?
+        .next()
+        .await?
+        .ok_or_else(missing)?;
+    let row = native::from_row(&updated).map_err(Failure::native)?;
+    tx.commit().await?;
+    let out_headers = catalog::etag_header(
+        &app,
+        "exclusion",
+        wire_id(row.id)?,
+        &exclusion_revision(&row)?,
+    )?;
+    Ok((StatusCode::ACCEPTED, out_headers, Json(resource(row)?)))
 }
 async fn add_many(
     State(app): State<Application>,
     raw: RawQuery,
+    headers: HeaderMap,
     input: Body<Vec<Input>>,
 ) -> Result {
     reject(raw)?;
-    let inputs = body(input)?
-        .into_iter()
-        .map(|v| v.native(&app, None))
-        .collect::<Result<Vec<_>>>()?;
+    catalog::reject_if_match_on_create(&headers)?;
+    let mut inputs = Vec::new();
+    for item in body(input)? {
+        let (parsed, rev) = item.native(&app, None)?;
+        if rev.is_some() {
+            return Err(bad());
+        }
+        inputs.push(parsed);
+    }
     let saved = native::save_scoped(&app.db, app.domain, None, inputs, i32::MAX.into())
         .await
         .map_err(Failure::native)?;
@@ -278,9 +402,42 @@ async fn remove(
     State(app): State<Application>,
     Path(raw): Path<String>,
     q: RawQuery,
+    headers: HeaderMap,
 ) -> Result<StatusCode> {
     reject(q)?;
-    delete_ids(&app, &[positive(&raw)?]).await
+    let id = positive(&raw)?;
+    if headers.contains_key(IF_MATCH) {
+        let c = app.db.connect().await?;
+        let tx = c
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .await?;
+        let current = tx
+            .query(
+                "SELECT id,media_type,external_id,title,year,created_at FROM import_list_exclusions
+                 WHERE id=? AND media_type=?",
+                params![id, app.media()],
+            )
+            .await?
+            .next()
+            .await?
+            .ok_or_else(missing)?;
+        let current = native::from_row(&current).map_err(Failure::native)?;
+        let expected_etag = catalog::entity_etag(
+            &app,
+            "exclusion",
+            wire_id(current.id)?,
+            &exclusion_revision(&current)?,
+        )?;
+        catalog::check_if_match(&headers, &expected_etag)?;
+        tx.execute(
+            "DELETE FROM import_list_exclusions WHERE id=? AND media_type=?",
+            params![id, app.media()],
+        )
+        .await?;
+        tx.commit().await?;
+        return Ok(StatusCode::OK);
+    }
+    delete_ids(&app, &[id]).await
 }
 async fn delete_ids(app: &Application, ids: &[i64]) -> Result<StatusCode> {
     native::delete_scoped(&app.db, ids, Some(app.domain))

@@ -12,12 +12,23 @@ pub(in crate::v3) async fn one(
     State(app): State<Application>,
     Path(raw): Path<String>,
     query: RawQuery,
+    headers: HeaderMap,
 ) -> Result {
     let mut q = Selectors::new(query)?;
     let delete_files = q.boolean("deleteFiles")?;
     let exclude = q.boolean(EXCLUSION[0])? | q.boolean(EXCLUSION[1])?;
     q.finish()?;
-    let id = i64::from(positive(&raw)?);
+    let wire = positive(&raw)?;
+    let id = i64::from(wire);
+    let _guard = title_edit_lock(app.domain, wire).lock().await;
+    if headers.contains_key(axum::http::header::IF_MATCH) {
+        let current = membership_output(&app, select("r.id", vec![id]), Some(wire))
+            .await?
+            .0;
+        let current_rev = title_revision(&app, &current)?;
+        let expected_etag = catalog::entity_etag(&app, title_kind(&app), wire, &current_rev)?;
+        catalog::check_if_match(&headers, &expected_etag)?;
+    }
     remove(&app, BTreeSet::from([id]), delete_files, exclude).await
 }
 

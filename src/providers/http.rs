@@ -27,7 +27,10 @@ const LANE_IDLE: Duration = Duration::from_secs(60);
 const MIN_REQUEST_INTERVAL: Duration = Duration::from_millis(100);
 const PTP_REQUEST_INTERVAL: Duration = Duration::from_secs(4);
 const OPERATION_TIMEOUT: Duration = Duration::from_secs(30);
-const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
+const MAX_REDIRECTS: usize = 5;
+const MAX_URL_BYTES: usize = 16 * 1024;
+pub const MAX_RESPONSE_BYTES: usize = super::MAX_REFRESH_BYTES;
 const STATUS_RESERVE: Duration = Duration::from_secs(5);
 pub const MAX_BODY_BYTES: usize = 1024 * 1024;
 const MAX_FIELD_BYTES: usize = 32 * 1024;
@@ -39,7 +42,11 @@ const MAX_SESSION_ID_BYTES: usize = 128;
 const SESSION_HEADER: &str = "x-transmission-session-id";
 // Private protocol payloads must never acquire a Debug or public serialization implementation.
 pub enum HttpRequestBody {
+    /// Client protocols can mutate state with GET. Never replay these requests.
     Empty,
+    Read,
+    Download,
+    TorrentDownload,
     /// Raw metainfo, magnet or empty action body.
     TorrentPost(Vec<u8>),
     Form(Vec<(String, String)>),
@@ -59,6 +66,7 @@ pub enum HttpRequestBody {
 }
 pub struct HttpResponse {
     pub status: u16,
+    magnet: Option<String>,
     pub body: Vec<u8>,
     pub set_cookies: Vec<String>,
     /// A bounded `X-Transmission-Session-Id` response header, when the server sent one.
@@ -197,11 +205,11 @@ impl HttpClient {
                 .referer(false)
                 .connection_verbose(false)
                 .timeout(REQUEST_TIMEOUT)
-                .connect_timeout(Duration::from_secs(3))
-                .read_timeout(Duration::from_secs(5))
+                .connect_timeout(Duration::from_secs(5))
+                .read_timeout(Duration::from_secs(10))
                 .pool_max_idle_per_host(2)
                 .pool_idle_timeout(Duration::from_secs(30))
-                .user_agent("hrrdarr/0.1")
+                .user_agent(concat!("hrrdarr/", env!("CARGO_PKG_VERSION")))
         };
         let client = builder().build().map_err(|_| HttpError::Transport)?;
         let exception = if policy == CertificateValidation::Enabled {
@@ -308,7 +316,7 @@ impl HttpClient {
             }
         }
         Ok(HttpOperation {
-            max_response_bytes: MAX_BODY_BYTES,
+            max_response_bytes: MAX_RESPONSE_BYTES,
             client: self,
             issued: None,
             revision_guard: None,
@@ -412,7 +420,7 @@ impl<'a> HttpOperation<'a> {
         query: &[(String, String)],
     ) -> Result<Vec<u8>, HttpError> {
         let response = self
-            .request(endpoint, query, &[], HttpRequestBody::Empty)
+            .request(endpoint, query, &[], HttpRequestBody::Read)
             .await?;
         if !(200..300).contains(&response.status) {
             return Err(HttpError::Transport);
@@ -438,27 +446,56 @@ impl<'a> HttpOperation<'a> {
         .await
     }
 
-    /// A previously resolved private download/feed URL. Do not decode, reorder or
-    /// re-encode its query: signatures and bare semicolon selectors depend on it.
+    /// Preserve the signed query, including bare selectors and separators.
     pub(super) async fn get_locator(
         &self,
         url: &url::Url,
         headers: &[(String, String)],
     ) -> Result<Vec<u8>, HttpError> {
+        Ok(self
+            .locator(url, headers, HttpRequestBody::Download)
+            .await?
+            .body)
+    }
+
+    pub(super) async fn get_torrent(
+        &self,
+        url: &url::Url,
+        headers: &[(String, String)],
+    ) -> Result<super::qbittorrent::AddSource, HttpError> {
+        use super::qbittorrent::AddSource;
+        let response = self
+            .locator(url, headers, HttpRequestBody::TorrentDownload)
+            .await?;
+        Ok(match response.magnet {
+            Some(magnet) => AddSource::Magnet(magnet),
+            None => AddSource::Torrent {
+                filename: "download.torrent".into(),
+                bytes: response.body,
+            },
+        })
+    }
+
+    pub(super) async fn locator(
+        &self,
+        url: &url::Url,
+        headers: &[(String, String)],
+        kind: HttpRequestBody,
+    ) -> Result<HttpResponse, HttpError> {
         let response = self
             .request_inner(
                 url.as_str(),
                 None,
                 headers,
-                HttpRequestBody::Empty,
+                kind,
                 None,
                 MIN_REQUEST_INTERVAL,
             )
             .await?;
-        if !(200..300).contains(&response.status) {
+        if response.magnet.is_none() && !(200..300).contains(&response.status) {
             return Err(HttpError::Transport);
         }
-        Ok(response.body)
+        Ok(response)
     }
 
     /// qBittorrent distinguishes initial probe 401 from 403 before authentication.
@@ -546,7 +583,7 @@ impl<'a> HttpOperation<'a> {
                     .extend_pairs(query.iter().map(|(k, v)| (k.as_str(), v.as_str())));
             }
         }
-        if url.as_str().len() > 16384 {
+        if url.as_str().len() > MAX_URL_BYTES {
             return Err(HttpError::InvalidRequest);
         }
         let mut header_map = reqwest::header::HeaderMap::new();
@@ -614,8 +651,19 @@ impl<'a> HttpOperation<'a> {
                 .header(reqwest::header::CONTENT_TYPE, "application/json")
                 .body(bytes))
         };
-        let request = match body {
-            HttpRequestBody::Empty => self.client.client.get(url),
+        let torrent = matches!(body, HttpRequestBody::TorrentDownload);
+        let download = torrent || matches!(body, HttpRequestBody::Download);
+        let follow = download || matches!(body, HttpRequestBody::Read);
+        let limit = if download {
+            self.max_response_bytes.min(MAX_BODY_BYTES)
+        } else {
+            self.max_response_bytes
+        };
+        let mut request = match body {
+            HttpRequestBody::Empty
+            | HttpRequestBody::Read
+            | HttpRequestBody::Download
+            | HttpRequestBody::TorrentDownload => self.client.client.get(url),
             HttpRequestBody::TorrentPost(bytes) => {
                 if bytes.len() > MAX_BODY_BYTES {
                     return Err(HttpError::InvalidRequest);
@@ -687,7 +735,7 @@ impl<'a> HttpOperation<'a> {
             }
         }
         .headers(header_map)
-        .header(reqwest::header::ACCEPT_ENCODING, "identity")
+        .header(reqwest::header::ACCEPT_ENCODING, "gzip, deflate")
         .build()
         .map_err(|_| HttpError::InvalidRequest)?;
         if request
@@ -705,67 +753,60 @@ impl<'a> HttpOperation<'a> {
         }
         let mut dispatched = false;
         let work = async {
-            // The lane is exclusive to this operation. Reserve from actual send
-            // time so a delayed validation cannot shorten the next interval.
-            let unavailable = HttpError::LocalUnavailable { timeout: false };
-            loop {
-                let next = self.lane.state.lock().map_err(|_| unavailable)?.next;
-                if next > Instant::now() {
-                    tokio::time::sleep_until(next).await;
+            let mut redirects = 0;
+            let mut response = loop {
+                self.reserve_dispatch(interval).await?;
+                dispatched = true;
+                if let Some(guard) = &self.revision_guard
+                    && guard.add_armed.load(Ordering::SeqCst)
+                {
+                    guard.add_sent.store(true, Ordering::SeqCst);
                 }
-                if let Some(guard) = &self.revision_guard {
-                    if guard.refused.get().is_some() {
-                        return Err(unavailable);
+                if let Some(issued) = self.issued {
+                    issued.store(true, Ordering::SeqCst);
+                }
+                let headers = follow.then(|| request.headers().clone());
+                let response = sender.execute(request).await.map_err(|error| {
+                    if let Some(evidence) = certificate_trust_failure {
+                        evidence.store(is_certificate_trust_failure(&error), Ordering::Relaxed);
                     }
-                    let indexer = guard
-                        .indexer
-                        .filter(|_| !guard.confirming.load(Ordering::SeqCst));
-                    if let Err(error) =
-                        super::check_dispatch_revision(guard.db, guard.provider, indexer).await
-                    {
-                        let _ = guard.refused.set(error);
-                        return Err(unavailable);
-                    }
-                    // Without this row a later sighting could be someone else's download, so an
-                    // add that cannot be journaled is not sent.
-                    if let Some(receipt) = guard.receipt
-                        && guard.add_armed.load(Ordering::SeqCst)
-                        && !guard.add_sent.load(Ordering::SeqCst)
-                        && let Err(error) =
-                            super::journal_add_dispatch(guard.db, guard.provider, receipt).await
-                    {
-                        let _ = guard.refused.set(error);
-                        return Err(unavailable);
-                    }
+                    classify(error)
+                })?;
+                if !response.status().is_redirection() {
+                    break response;
                 }
-                let mut state = self.lane.state.lock().map_err(|_| unavailable)?;
-                let now = Instant::now();
-                if state.next <= now {
-                    state.next = now + interval;
-                    state.used = now;
-                    break;
+                let headers = headers.ok_or(HttpError::Redirect)?;
+                if redirects == MAX_REDIRECTS
+                    || !matches!(response.status().as_u16(), 301 | 302 | 303 | 307 | 308)
+                {
+                    return Err(HttpError::Redirect);
                 }
-            }
-            dispatched = true;
-            if let Some(guard) = &self.revision_guard
-                && guard.add_armed.load(Ordering::SeqCst)
-            {
-                guard.add_sent.store(true, Ordering::SeqCst);
-            }
-            if let Some(issued) = self.issued {
-                issued.store(true, Ordering::SeqCst);
-            }
-            let mut response = sender.execute(request).await.map_err(|error| {
-                if let Some(evidence) = certificate_trust_failure {
-                    evidence.store(is_certificate_trust_failure(&error), Ordering::Relaxed);
+                let next = redirect_target(&response)?;
+                if torrent && next.scheme() == "magnet" {
+                    super::qbittorrent::magnet_hashes(next.as_str())
+                        .map_err(|_| HttpError::Redirect)?;
+                    return Ok(HttpResponse {
+                        status: response.status().as_u16(),
+                        magnet: Some(next.into()),
+                        body: Vec::new(),
+                        set_cookies: Vec::new(),
+                        session_id: None,
+                    });
                 }
-                classify(error)
-            })?;
+                restrict_locator(response.url(), &next).map_err(|_| HttpError::Redirect)?;
+                request = sender
+                    .get(next)
+                    .headers(headers)
+                    .build()
+                    .map_err(|_| HttpError::Redirect)?;
+                redirects += 1;
+            };
             let status = response.status();
             if status.as_u16() == 401 || status.as_u16() == 403 {
                 if certificate_trust_failure.is_some() {
                     return Ok(HttpResponse {
                         status: status.as_u16(),
+                        magnet: None,
                         body: Vec::new(),
                         set_cookies: Vec::new(),
                         session_id: None,
@@ -782,20 +823,21 @@ impl<'a> HttpOperation<'a> {
                         .and_then(retry_after),
                 ));
             }
-            if status.is_redirection() {
-                return Err(HttpError::Redirect);
-            }
-            if response
+            let mut encodings = response
                 .headers()
-                .get(reqwest::header::CONTENT_ENCODING)
-                .is_some_and(|v| v.as_bytes() != b"identity")
-            {
+                .get_all(reqwest::header::CONTENT_ENCODING)
+                .iter();
+            let encoding = match encodings.next().map(|v| v.as_bytes()) {
+                None => None,
+                Some(v) if v.eq_ignore_ascii_case(b"identity") => None,
+                Some(v) if v.eq_ignore_ascii_case(b"gzip") => Some(Compression::Gzip),
+                Some(v) if v.eq_ignore_ascii_case(b"deflate") => Some(Compression::Deflate),
+                _ => return Err(HttpError::InvalidResponse),
+            };
+            if encodings.next().is_some() {
                 return Err(HttpError::InvalidResponse);
             }
-            if response
-                .content_length()
-                .is_some_and(|n| n > self.max_response_bytes as u64)
-            {
+            if response.content_length().is_some_and(|n| n > limit as u64) {
                 return Err(HttpError::ResponseTooLarge);
             }
             let mut set_cookies = Vec::new();
@@ -825,13 +867,19 @@ impl<'a> HttpOperation<'a> {
             };
             let mut bytes = Vec::new();
             while let Some(chunk) = response.chunk().await.map_err(classify)? {
-                if chunk.len() > self.max_response_bytes - bytes.len() {
+                if chunk.len() > limit - bytes.len() {
                     return Err(HttpError::ResponseTooLarge);
                 }
                 bytes.extend_from_slice(&chunk);
             }
+            if let Some(encoding) = encoding {
+                bytes = tokio::task::spawn_blocking(move || decode(&bytes, encoding, limit))
+                    .await
+                    .map_err(|_| HttpError::LocalUnavailable { timeout: false })??;
+            }
             Ok(HttpResponse {
                 status: status.as_u16(),
+                magnet: None,
                 body: bytes,
                 set_cookies,
                 session_id,
@@ -847,7 +895,104 @@ impl<'a> HttpOperation<'a> {
                 }
             })?
     }
+
+    async fn reserve_dispatch(&self, interval: Duration) -> Result<(), HttpError> {
+        // The lane is exclusive to this operation. Reserve from actual send
+        // time so a delayed validation cannot shorten the next interval.
+        let unavailable = HttpError::LocalUnavailable { timeout: false };
+        loop {
+            let next = self.lane.state.lock().map_err(|_| unavailable)?.next;
+            if next > Instant::now() {
+                tokio::time::sleep_until(next).await;
+            }
+            if let Some(guard) = &self.revision_guard {
+                if guard.refused.get().is_some() {
+                    return Err(unavailable);
+                }
+                let indexer = guard
+                    .indexer
+                    .filter(|_| !guard.confirming.load(Ordering::SeqCst));
+                if let Err(error) =
+                    super::check_dispatch_revision(guard.db, guard.provider, indexer).await
+                {
+                    let _ = guard.refused.set(error);
+                    return Err(unavailable);
+                }
+                // Without this row a later sighting could be someone else's download, so an
+                // add that cannot be journaled is not sent.
+                if let Some(receipt) = guard.receipt
+                    && guard.add_armed.load(Ordering::SeqCst)
+                    && !guard.add_sent.load(Ordering::SeqCst)
+                    && let Err(error) =
+                        super::journal_add_dispatch(guard.db, guard.provider, receipt).await
+                {
+                    let _ = guard.refused.set(error);
+                    return Err(unavailable);
+                }
+            }
+            let mut state = self.lane.state.lock().map_err(|_| unavailable)?;
+            let now = Instant::now();
+            if state.next <= now {
+                state.next = now + interval;
+                state.used = now;
+                break;
+            }
+        }
+        Ok(())
+    }
 }
+
+fn redirect_target(response: &reqwest::Response) -> Result<url::Url, HttpError> {
+    let mut locations = response.headers().get_all(reqwest::header::LOCATION).iter();
+    let location = locations
+        .next()
+        .and_then(|v| v.to_str().ok())
+        .ok_or(HttpError::Redirect)?;
+    if locations.next().is_some()
+        || location.is_empty()
+        || location.len() > MAX_URL_BYTES
+        || location.trim() != location
+        || location.contains('\\')
+        || location.chars().any(char::is_control)
+    {
+        return Err(HttpError::Redirect);
+    }
+    let url = response
+        .url()
+        .join(location)
+        .map_err(|_| HttpError::Redirect)?;
+    if url.as_str().len() > MAX_URL_BYTES
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.fragment().is_some()
+    {
+        return Err(HttpError::Redirect);
+    }
+    Ok(url)
+}
+
+enum Compression {
+    Gzip,
+    Deflate,
+}
+
+fn decode(body: &[u8], encoding: Compression, limit: usize) -> Result<Vec<u8>, HttpError> {
+    use std::io::Read;
+    let mut plain = Vec::new();
+    let decoder: Box<dyn Read + '_> = match encoding {
+        Compression::Gzip => Box::new(flate2::read::MultiGzDecoder::new(body)),
+        Compression::Deflate => Box::new(flate2::read::ZlibDecoder::new(body)),
+    };
+    decoder
+        .take(limit as u64 + 1)
+        .read_to_end(&mut plain)
+        .map_err(|_| HttpError::InvalidResponse)?;
+    if plain.len() > limit {
+        return Err(HttpError::ResponseTooLarge);
+    }
+    Ok(plain)
+}
+
 fn safe_part_name(value: &str, limit: usize) -> bool {
     !value.is_empty()
         && value.len() <= limit
@@ -1286,6 +1431,115 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn redirect_scope_and_decoded_response_limits() {
+        use axum::http::StatusCode;
+        use std::io::Write;
+        const MAGNET: &str = "magnet:?xt=urn:btih:0123456789012345678901234567890123456789&tr=https%3A%2F%2Ftracker.invalid";
+        let app = Router::new()
+            .route(
+                "/magnet",
+                get(|| async { (StatusCode::FOUND, [("location", MAGNET)]) }),
+            )
+            .route(
+                "/loop",
+                get(|| async { (StatusCode::TEMPORARY_REDIRECT, [("location", "/loop")]) }),
+            )
+            .route(
+                "/external",
+                get(|| async {
+                    (
+                        StatusCode::MOVED_PERMANENTLY,
+                        [("location", "//other.invalid/download")],
+                    )
+                }),
+            )
+            .route(
+                "/bad",
+                get(|| async { (StatusCode::FOUND, [("location", "magnet:?xt=no")]) }),
+            )
+            .route(
+                "/file",
+                get(|| async {
+                    (
+                        StatusCode::PERMANENT_REDIRECT,
+                        [("location", "/gzip?token=A%2fb;raw")],
+                    )
+                }),
+            )
+            .route(
+                "/gzip",
+                get(
+                    |uri: axum::http::Uri, headers: axum::http::HeaderMap| async move {
+                        assert_eq!(uri.query(), Some("token=A%2fb;raw"));
+                        assert_eq!(headers["cookie"], "private");
+                        assert_eq!(headers["accept-encoding"], "gzip, deflate");
+                        let mut encoder =
+                            flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+                        encoder.write_all(&vec![b'a'; MAX_BODY_BYTES + 1]).unwrap();
+                        ([("content-encoding", "GZip")], encoder.finish().unwrap())
+                    },
+                ),
+            )
+            .route(
+                "/zlib",
+                get(|| async {
+                    let mut encoder =
+                        flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
+                    encoder.write_all(b"deflated").unwrap();
+                    ([("content-encoding", "deflate")], encoder.finish().unwrap())
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = url::Url::parse(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let client = HttpClient::new().unwrap();
+        let operation = client.operation(Uuid::new_v4()).unwrap();
+        let headers = [("cookie".into(), "private".into())];
+        for path in ["loop", "external", "bad"] {
+            assert!(
+                matches!(
+                    operation
+                        .get_torrent(&base.join(path).unwrap(), &headers)
+                        .await,
+                    Err(HttpError::Redirect)
+                ),
+                "{path}"
+            );
+        }
+        let magnet = base.join("magnet").unwrap();
+        assert!(
+            matches!(operation.get_torrent(&magnet,&headers).await.unwrap(),crate::providers::qbittorrent::AddSource::Magnet(value) if value == MAGNET)
+        );
+        assert_eq!(
+            operation.get_locator(&magnet, &headers).await.unwrap_err(),
+            HttpError::Redirect
+        );
+        let file = base.join("file").unwrap();
+        // The same gzip body is a valid listing but exceeds the metainfo ceiling after decoding.
+        assert_eq!(
+            operation.get_locator(&file, &headers).await.unwrap_err(),
+            HttpError::ResponseTooLarge
+        );
+        assert_eq!(
+            operation
+                .request(file.as_str(), &[], &headers, HttpRequestBody::Read)
+                .await
+                .unwrap()
+                .body
+                .len(),
+            MAX_BODY_BYTES + 1
+        );
+        assert_eq!(
+            operation
+                .get(base.join("zlib").unwrap().as_str(), &[])
+                .await
+                .unwrap(),
+            b"deflated"
+        );
+        server.abort();
+    }
+
+    #[tokio::test]
     async fn bounds_cooldowns_and_cancelled_leases_preserve_transport_safety() {
         let app = Router::new()
             .route("/ok", get(|| async { "okay" }))
@@ -1309,7 +1563,7 @@ mod tests {
             )
             .route(
                 "/large",
-                get(|| async { "x".repeat(MAX_BODY_BYTES + 1).into_response() }),
+                get(|| async { "x".repeat(MAX_RESPONSE_BYTES + 1).into_response() }),
             )
             .route(
                 "/slow",
@@ -1329,14 +1583,25 @@ mod tests {
             operation.get(&format!("{base}/ok"), &[]).await.unwrap(),
             b"okay"
         );
+        // An explicitly read-only GET may follow a same-origin Location.
         assert_eq!(
             operation
                 .get(&format!("{base}/redirect"), &[])
                 .await
-                .unwrap_err(),
-            HttpError::Redirect,
-            "Following redirects would turn this into /ok success"
+                .unwrap(),
+            b"okay"
         );
+        assert!(matches!(
+            operation
+                .request(
+                    &format!("{base}/redirect"),
+                    &[],
+                    &[],
+                    HttpRequestBody::Empty
+                )
+                .await,
+            Err(HttpError::Redirect)
+        ));
         assert_eq!(
             operation
                 .get(&format!("{base}/encoded"), &[])
@@ -1427,7 +1692,7 @@ mod tests {
                 }
                 stream.write_all(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n").await?;
                 let chunk = vec![b'x'; 65536];
-                for _ in 0..17 {
+                for _ in 0..=MAX_RESPONSE_BYTES / chunk.len() {
                     stream.write_all(b"10000\r\n").await?;
                     stream.write_all(&chunk).await?;
                     stream.write_all(b"\r\n").await?;

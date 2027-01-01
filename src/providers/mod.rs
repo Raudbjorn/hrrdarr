@@ -1112,7 +1112,7 @@ impl RefreshClient {
             .open_release(context, envelope)
             .map_err(|code| RefreshError::new(code, false))
     }
-    // Resolve private locators on the indexer's own lane. Only metainfo bytes cross into
+    // Resolve private locators on the indexer's own lane. Only metainfo or a validated magnet crosses into
     // client preparation; neither the feed query nor its secret headers are client options.
     async fn prepare_indexer_source(
         &self,
@@ -1175,8 +1175,8 @@ impl RefreshClient {
         indexer_backoff::admit(&context.db, &indexer, media)
             .await
             .map_err(lookup)?;
-        let bytes = match operation.get_locator(&url, &headers).await {
-            Ok(bytes) => {
+        *source = match operation.get_torrent(&url, &headers).await {
+            Ok(resolved) => {
                 indexer_backoff::record(
                     &context.db,
                     &indexer,
@@ -1185,7 +1185,7 @@ impl RefreshClient {
                 )
                 .await
                 .map_err(lookup)?;
-                bytes
+                resolved
             }
             Err(error) => {
                 let observation = indexer_backoff::observation(&Err::<(), _>(error.into()));
@@ -1194,10 +1194,6 @@ impl RefreshClient {
                     .map_err(lookup)?;
                 return Err(preparation_error(error.into()));
             }
-        };
-        *source = qbittorrent::AddSource::Torrent {
-            filename: "download.torrent".into(),
-            bytes,
         };
         Ok(())
     }

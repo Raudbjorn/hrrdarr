@@ -525,6 +525,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn quoted_tag_end_does_not_change_feed_depth() {
+        let siblings = r#"<a value=">" />"#.repeat(MAX_DEPTH);
+        let nested = r#"<a value="/>">"#.repeat(MAX_DEPTH);
+        assert!(check_xml_depth(&format!("<rss>{siblings}</rss>")).is_ok());
+        assert!(
+            check_xml_depth(&format!("<rss>{nested}{}</rss>", "</a>".repeat(MAX_DEPTH))).is_err()
+        );
+    }
+
+    #[test]
     fn cdata_html_does_not_add_xml_depth() {
         let mut feed = String::from("<rss><channel>");
         for i in 0..32 {

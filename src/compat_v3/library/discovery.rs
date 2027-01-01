@@ -69,7 +69,11 @@ pub(in crate::v3) async fn feed(State(app): State<Application>, raw: RawQuery) -
         let mut images = Vec::new();
         let mut poster = None;
         for cover in covers {
-            let url = format!("/api/v1/artwork/movie/{}/{cover}", movie.tmdb_id);
+            let url = format!(
+                "{}/MediaCover/movie/{}/{cover}",
+                app.prefix(),
+                movie.tmdb_id
+            );
             if cover == "poster" {
                 poster = Some(url.clone());
             }

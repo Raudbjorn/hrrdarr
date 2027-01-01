@@ -5,7 +5,9 @@ use super::*;
 use crate::commands::series_file_delete;
 use uuid::Uuid;
 
-pub(super) use state::{append_states, cancel};
+pub(super) const DIAGNOSTIC_MEMBER_KEY: &str = "__diagnosticMember";
+
+pub(super) use state::{append_states, cancel, load_diagnostic_state};
 
 pub(super) struct ExtraMember {
     pub family: &'static str,
@@ -24,11 +26,15 @@ pub(super) enum ExtraAction {
     DeleteLogFiles,
     DeleteUpdateLogFiles,
     CleanUpRecycleBin,
+    ClearExpiredCache,
     Housekeeping,
     MessagingCleanup,
     UpdateSceneMapping,
     ApplicationUpdate,
     ResetQualityDefinitions,
+    Restart,
+    Shutdown,
+    Test,
     MoveTitle,
     BulkMoveTitles,
     ManualImport,
@@ -40,7 +46,7 @@ pub(super) fn known(
     name: &str,
 ) -> Option<(&'static str, &'static str, ExtraAction)> {
     use ExtraAction::*;
-    const SHARED: [(&str, &str, ExtraAction); 9] = [
+    const SHARED: [(&str, &str, ExtraAction); 13] = [
         ("ClearLog", "Clear Log", DeleteLogFiles),
         ("DeleteLogFiles", "Delete Log Files", DeleteLogFiles),
         (
@@ -53,6 +59,11 @@ pub(super) fn known(
             "Clean Up Recycle Bin",
             CleanUpRecycleBin,
         ),
+        (
+            "ClearExpiredCache",
+            "Clear Expired Cache",
+            ClearExpiredCache,
+        ),
         ("Housekeeping", "Housekeeping", Housekeeping),
         ("MessagingCleanup", "Messaging Cleanup", MessagingCleanup),
         ("ApplicationUpdate", "Application Update", ApplicationUpdate),
@@ -61,6 +72,9 @@ pub(super) fn known(
             "Reset Quality Definitions",
             ResetQualityDefinitions,
         ),
+        ("Restart", "Restart", Restart),
+        ("Shutdown", "Shutdown", Shutdown),
+        ("Test", "Test", Test),
         ("ManualImport", "Manual Import", ManualImport),
     ];
     const TV: [(&str, &str, ExtraAction); 4] = [
@@ -102,11 +116,15 @@ pub(super) fn label(name: &str) -> Option<&'static str> {
         "DeleteLogFiles" => Some("Delete Log Files"),
         "DeleteUpdateLogFiles" => Some("Delete Update Log Files"),
         "CleanUpRecycleBin" => Some("Clean Up Recycle Bin"),
+        "ClearExpiredCache" => Some("Clear Expired Cache"),
         "Housekeeping" => Some("Housekeeping"),
         "MessagingCleanup" => Some("Messaging Cleanup"),
         "UpdateSceneMapping" => Some("Update Scene Mapping"),
         "ApplicationUpdate" => Some("Application Update"),
         "ResetQualityDefinitions" => Some("Reset Quality Definitions"),
+        "Restart" => Some("Restart"),
+        "Shutdown" => Some("Shutdown"),
+        "Test" => Some("Test"),
         "MoveSeries" => Some("Move Series"),
         "MoveMovie" => Some("Move Movie"),
         "BulkMoveSeries" => Some("Bulk Move Series"),
@@ -146,20 +164,22 @@ pub(super) async fn start(
     name: &str,
     mut fields: Fields,
     operator: Option<axum::Extension<crate::host::credentials::OperatorKeyReset>>,
+    control: Option<axum::Extension<crate::lifecycle::Control>>,
 ) -> Option<Result<axum::response::Response>> {
     let (canonical, _, action) = known(app, name)?;
     let mut body = fields.clone();
     body.insert("name".into(), json!(canonical));
-    Some(dispatch(app, canonical, action, body, &mut fields, operator).await)
+    Some(dispatch(app, canonical, action, body, &mut fields, operator, control).await)
 }
 
 async fn dispatch(
     app: &Application,
     canonical: &str,
     action: ExtraAction,
-    body: Fields,
+    mut body: Fields,
     fields: &mut Fields,
     operator: Option<axum::Extension<crate::host::credentials::OperatorKeyReset>>,
+    control: Option<axum::Extension<crate::lifecycle::Control>>,
 ) -> Result<axum::response::Response> {
     match action {
         ExtraAction::MoveTitle => return moves::start_move_one(app, body, fields).await,
@@ -167,7 +187,9 @@ async fn dispatch(
         ExtraAction::ManualImport => return moves::start_manual_import(app, body, fields).await,
         ExtraAction::DeleteLogFiles
         | ExtraAction::DeleteUpdateLogFiles
-        | ExtraAction::ApplicationUpdate => {
+        | ExtraAction::ApplicationUpdate
+        | ExtraAction::Restart
+        | ExtraAction::Shutdown => {
             require_operator(&operator, canonical)?;
         }
         _ => {}
@@ -205,18 +227,34 @@ async fn dispatch(
                 requested_version = Some(v.to_owned());
             }
         }
+        ExtraAction::Test => {
+            if let Some(value) = fields.remove("duration")
+                && !value.is_null()
+                && value.as_i64() != Some(4000)
+            {
+                return Err(refuse("duration", "Test duration is fixed at 4000 ms"));
+            }
+            body.insert("duration".into(), json!(4000));
+        }
         ExtraAction::DeleteLogFiles
         | ExtraAction::DeleteUpdateLogFiles
         | ExtraAction::CleanUpRecycleBin
+        | ExtraAction::ClearExpiredCache
         | ExtraAction::Housekeeping
         | ExtraAction::MessagingCleanup
-        | ExtraAction::UpdateSceneMapping => {}
+        | ExtraAction::UpdateSceneMapping
+        | ExtraAction::Restart
+        | ExtraAction::Shutdown => {}
         ExtraAction::MoveTitle | ExtraAction::BulkMoveTitles | ExtraAction::ManualImport => {
             unreachable!()
         }
     }
     if !fields.is_empty() {
         return Err(Failure::unknown("field", fields.keys()));
+    }
+    if matches!(action, ExtraAction::Restart | ExtraAction::Shutdown) {
+        return dispatch_lifecycle(app, matches!(action, ExtraAction::Restart), body, control)
+            .await;
     }
     if matches!(action, ExtraAction::ApplicationUpdate)
         && requested_version
@@ -238,9 +276,18 @@ async fn dispatch(
     let now = commands::now().map_err(failure)?;
     let admission = match action {
         ExtraAction::CleanUpRecycleBin => admit_recycle(&tx, app.media(), now).await?,
+        ExtraAction::ClearExpiredCache => admit_housekeeping(&tx, "clear-cache", now).await?,
         ExtraAction::Housekeeping => admit_housekeeping(&tx, "housekeeping", now).await?,
         ExtraAction::MessagingCleanup => admit_housekeeping(&tx, "trim-commands", now).await?,
         ExtraAction::UpdateSceneMapping => admit_scene(&tx, now).await?,
+        ExtraAction::Test => {
+            let (id, owned) = admit_diagnostic(&tx, now).await?;
+            body.insert(
+                DIAGNOSTIC_MEMBER_KEY.into(),
+                json!([id.to_string(), i64::from(owned)]),
+            );
+            ExtraAdmission::default()
+        }
         ExtraAction::ResetQualityDefinitions => {
             admit_quality_reset(&tx, app.media(), reset_titles, now).await?
         }
@@ -311,13 +358,100 @@ async fn dispatch(
                 "No installable update is available; updates are operator-managed".into(),
             ),
         },
-        ExtraAction::MoveTitle | ExtraAction::BulkMoveTitles | ExtraAction::ManualImport => {
+        ExtraAction::Restart
+        | ExtraAction::Shutdown
+        | ExtraAction::MoveTitle
+        | ExtraAction::BulkMoveTitles
+        | ExtraAction::ManualImport => {
             unreachable!()
         }
     };
     let response = batches::save_extra(&tx, app, body, admission).await?;
     tx.commit().await?;
     Ok(response)
+}
+
+async fn dispatch_lifecycle(
+    app: &Application,
+    restart: bool,
+    body: Fields,
+    control: Option<axum::Extension<crate::lifecycle::Control>>,
+) -> Result<axum::response::Response> {
+    let c = app.db.connect().await?;
+    let (status, Json(accepted)) = if restart {
+        crate::lifecycle::restart(control, RawQuery(None)).await
+    } else {
+        crate::lifecycle::shutdown(control, RawQuery(None)).await
+    };
+    if !status.is_success() || !accepted {
+        return Err(match status {
+            StatusCode::CONFLICT => {
+                Failure::conflict("A restart or shutdown is already in progress")
+            }
+            StatusCode::SERVICE_UNAVAILABLE => Failure::because(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "lifecycle_unavailable",
+                if restart {
+                    "Restart requires a supervised process"
+                } else {
+                    "Process control is unavailable"
+                },
+                None,
+            ),
+            other => Failure::new(other),
+        });
+    }
+    let tx = c
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .await?;
+    let response = batches::save_extra(
+        &tx,
+        app,
+        body,
+        ExtraAdmission {
+            members: vec![],
+            message: Some(if restart {
+                "Restart requested".into()
+            } else {
+                "Shutdown requested".into()
+            }),
+        },
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(response)
+}
+
+async fn admit_diagnostic(tx: &Connection, now: i64) -> Result<(Uuid, bool)> {
+    if let Some(row) = tx
+        .query(
+            "SELECT id FROM diagnostic_commands WHERE completed_at IS NULL AND name='diagnostic' LIMIT 1",
+            (),
+        )
+        .await?
+        .next()
+        .await?
+    {
+        let id = Uuid::parse_str(&row.get::<String>(0)?).map_err(|_| unavailable())?;
+        return Ok((id, false));
+    }
+    check_capacity(tx, 1).await?;
+    let id = Uuid::new_v4();
+    if tx
+        .execute(
+            "INSERT INTO diagnostic_commands(id,name,priority,created_at)
+             SELECT ?,'diagnostic',0,? WHERE NOT EXISTS
+                (SELECT 1 FROM diagnostic_commands WHERE completed_at IS NULL)",
+            params![id.to_string(), now],
+        )
+        .await?
+        != 1
+    {
+        return Err(Failure::conflict(
+            "Another diagnostic command is already active; try again once it finishes",
+        ));
+    }
+    Ok((id, true))
 }
 
 pub(super) async fn check_capacity(tx: &Connection, needed: i64) -> Result<()> {

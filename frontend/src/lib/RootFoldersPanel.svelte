@@ -1,4 +1,5 @@
 <script lang="ts">
+  import PathPicker from './PathPicker.svelte';
   import { useTranslation } from './i18n';
   import { onMount } from 'svelte';
   import type { ApiPage, MediaDomain, RootFolder, RootUsage } from './api.generated';
@@ -150,6 +151,7 @@
     {/if}
     <form class="actions" onsubmit={event => { event.preventDefault(); void add(key); }}>
       <label>{tr("Add a")} {label === 'TV' ? tr('TV') : 'movie'} {tr("root folder")}<input bind:value={section.path} required maxlength="4096" {placeholder} autocomplete="off" spellcheck="false" disabled={section.saving} /></label>
+      <PathPicker label={tr('Browse root folders')} path={section.path} disabled={section.saving||section.loading} choose={value=>{section.path=value;}} />
       <button disabled={section.saving || section.loading}>{section.saving && !section.removal ? tr('Checking folder…') : tr('Add root folder')}</button>
       <button type="button" disabled={section.saving || section.loading} onclick={() => load(key)}>{tr("Check again")}</button>
     </form>

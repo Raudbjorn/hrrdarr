@@ -60,6 +60,8 @@ jobs:
         run: python3 tools/check_migrations.py
       - name: Generated agent outputs
         run: python3 tools/agent-specs/sync.py --check
+      - name: Release verification runner and parity ledger
+        run: python3 -B -m unittest discover -s tests -p test_verify_release.py
       - name: Schema snapshot
         run: cargo run --locked --quiet --bin dump-schema | cmp - docs/architecture/schema.snapshot.sql
       - name: New-file size budget
@@ -116,14 +118,48 @@ jobs:
           git diff --check
           test -z "$(git status --porcelain)" || { git status --porcelain; exit 1; }
 
+  rust-test-plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: plan
+        shell: bash
+        run: |
+          # Use the runner's Cargo for metadata only. Every test uses the pinned toolchain.
+          matrix=$(cargo +stable metadata --locked --no-deps --format-version 1 | python3 -c '
+          import json, sys
+          targets = sorted(t["name"] for p in json.load(sys.stdin)["packages"]
+                           for t in p["targets"] if t["kind"] == ["test"])
+          # Run 53041958366 spent 51 minutes in commands and 25 in providers.
+          parts = {"commands_suite": 6, "providers_suite": 3, "system_suite": 2}
+          small = {"history_actions", "library_ui_fixture", "peer_choices", "v3_contract"}
+          groups = {"unit": []}
+          for target in targets:
+              groups.setdefault("misc" if target in small else target, []).append(target)
+          assert targets and parts.keys() <= groups.keys()
+          jobs = []
+          for group, names in groups.items():
+              count = parts.get(group, 1)
+              for i in range(count):
+                  label = group if count == 1 else f"{group}-{i+1}"
+                  jobs.append(dict(suite=label, targets=" ".join(names), index=i, count=count))
+          print(json.dumps({"include": jobs}))
+          ')
+          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+
   rust-test-shards:
+    needs: rust-test-plan
     name: Rust (${{ matrix.suite }})
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     strategy:
       fail-fast: false
-      matrix:
-        suite: [unit, integration-1, integration-2, integration-3]
+      matrix: ${{ fromJSON(needs.rust-test-plan.outputs.matrix) }}
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -175,20 +211,32 @@ jobs:
         timeout-minutes: 110
         env:
           SUITE: ${{ matrix.suite }}
-          GROUP_COUNT: ${{ strategy.job-total }}
+          TARGETS: ${{ matrix.targets }}
+          INDEX: ${{ matrix.index }}
+          COUNT: ${{ matrix.count }}
         run: |
+          targets=()
+          filters=()
           if [[ $SUITE == unit ]]; then
             targets=(--lib --bins)
           else
-            # Partition Cargo's targets, not filenames: directory and explicit tests count too.
-            names=$(cargo metadata --locked --no-deps --format-version 1 |
-              jq -er '.packages[].targets[] | select(.kind == ["test"]) | .name' | LC_ALL=C sort)
-            mapfile -t tests <<< "$names"
-            targets=()
-            for ((i=${SUITE#integration-}-1; i<${#tests[@]}; i+=GROUP_COUNT-1)); do
-              targets+=(--test "${tests[i]}")
+            for name in $TARGETS; do
+              targets+=(--test "$name")
             done
             ((${#targets[@]} > 0))
+          fi
+          if (( COUNT > 1 )); then
+            # Round-robin sorted libtest names so expensive modules span runners.
+            listing=$(cargo test --locked "${targets[@]}" -- --list --format terse)
+            names=$(sed -n 's/: test$//p' <<< "$listing" | LC_ALL=C sort)
+            # Fail closed if libtest ever changes its listing format.
+            [[ $(wc -l <<< "$listing") == $(wc -l <<< "$names") ]]
+            mapfile -t tests <<< "$names"
+            [[ -n $names && ${#tests[@]} -ge $COUNT ]]
+            filters=(--exact)
+            for ((i=INDEX; i<${#tests[@]}; i+=COUNT)); do
+              filters+=("${tests[i]}")
+            done
           fi
 
           # Replacement fixtures require distinct inodes after unlink/recreate. Keep the
@@ -196,7 +244,7 @@ jobs:
           scratch=$(mktemp -d)
           sudo mount -t tmpfs -o "size=2G,nosuid,nodev,mode=0700,uid=$(id -u),gid=$(id -g)" tmpfs "$scratch"
           trap 'sudo umount "$scratch" && rmdir "$scratch"' EXIT
-          TMPDIR="$scratch" cargo test --locked --no-fail-fast "${targets[@]}" -- --format pretty |
+          TMPDIR="$scratch" cargo test --locked --no-fail-fast "${targets[@]}" -- --format pretty "${filters[@]}" |
             tee "$RUNNER_TEMP/tests.log"
       - name: Report tests excluded from this run
         if: always()
@@ -215,13 +263,13 @@ jobs:
 
   rust-tests:
     name: Rust tests
-    needs: rust-test-shards
+    needs: [rust-test-plan, rust-test-shards]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
       - name: Require all Rust suites to pass
-        run: test "${{ needs.rust-test-shards.result }}" = success
+        run: test "${{ needs.rust-test-plan.result }}" = success && test "${{ needs.rust-test-shards.result }}" = success
 
   frontend:
     name: Frontend check, test and build

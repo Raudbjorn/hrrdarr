@@ -41,7 +41,7 @@ pub(super) async fn round_trip(
             } else {
                 "autoUnmonitorPreviouslyDownloadedMovies createEmptyMovieFolders autoRenameFolders pathsDefaultStatic"
             },
-            "useScriptImport",
+            "deleteEmptyFolders",
             json!(true),
         ),
         _ => return,
@@ -56,7 +56,27 @@ pub(super) async fn round_trip(
     let url = format!("{route}/1");
     let mut body = item.clone();
     body[ignored] = replacement;
-    assert_eq!(write(client.put(&url), body.clone(), 202).await, *item);
+    // Media policy fields are persisted, so a fresh GET must reflect edits and sparse updates.
+    if section == "mediamanagement" {
+        body["rescanAfterRefresh"] = json!("afterManual");
+        body[if tv {
+            "createEmptySeriesFolders"
+        } else {
+            "createEmptyMovieFolders"
+        }] = json!(true);
+        assert_eq!(write(client.put(&url), body.clone(), 202).await, body);
+        assert_eq!(response(client, route, 200).await, body);
+        write(
+            client.put(&url),
+            json!({"rescanAfterRefresh":"invalid"}),
+            400,
+        )
+        .await;
+        assert_eq!(response(client, route, 200).await, body);
+        assert_eq!(write(client.put(&url), item.clone(), 202).await, *item);
+    } else {
+        assert_eq!(write(client.put(&url), body.clone(), 202).await, *item);
+    }
     body["unknownSetting"] = json!(false);
     write(client.put(&url), body, 400).await;
     assert_eq!(response(client, route, 200).await, *item);

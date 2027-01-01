@@ -1,4 +1,5 @@
 <script lang="ts">
+  import PathPicker from './PathPicker.svelte';
   import { useTranslation } from './i18n';
   import type { ApiPage, Direction, Mapping, MappingInput, MediaDomain, Resolution } from './api.generated';
   import {
@@ -203,6 +204,7 @@
           <label>{tr("Client host")}<input required placeholder={tr("downloads.example")} bind:value={host} oninput={()=>preview=null}/></label>
           <label>{tr("Remote directory")}<input required placeholder="/downloads" bind:value={remote}/></label>
           <label>{tr("Local directory")}<input required placeholder="/mnt/downloads" bind:value={local}/></label>
+          <PathPicker label={tr('Browse local folders')} path={local} choose={value=>{local=value;preview=null;}} />
           <div class="actions">
             <button class="primary" disabled={!dirty}>{tr("Save mapping")}</button>
             <button type="button" onclick={()=>{if(discard())fill(null);}}>{tr("New mapping")}</button>

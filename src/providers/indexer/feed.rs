@@ -541,7 +541,7 @@ pub(super) async fn fetch(
         .map(|cookie| vec![("cookie".to_string(), cookie.to_string())])
         .unwrap_or_default();
     let response = operation
-        .request(endpoint, &parameters, &headers, HttpRequestBody::Empty)
+        .request(endpoint, &parameters, &headers, HttpRequestBody::Read)
         .await?;
     if !(200..300).contains(&response.status) {
         return Err(IndexerError::Transport(

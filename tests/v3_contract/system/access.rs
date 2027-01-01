@@ -208,8 +208,12 @@ async fn access(tv: bool) -> Result<(), Error> {
         )
         .await?;
     let tasks = response(&client, &format!("{api}/system/task"), 200).await;
-    // Each mount exposes exactly its own automatic library pass alongside the configured tasks.
-    assert_eq!(tasks.as_array().unwrap().len(), 3);
+    // Reasoning: GET /api/v3/system/task now projects all 12/12 Sonarr and 12/12 Radarr scheduled
+    // tasks. In this baseline fixture (before recycle bin, import list, RSS, or scene mapping are
+    // configured), the 5 always-scheduled maintenance/health/update tasks plus Movie
+    // RefreshCollections appear alongside Backup, RefreshSeries/RefreshMovie, and
+    // RefreshMonitoredDownloads (8 on Sonarr, 9 on Radarr).
+    assert_eq!(tasks.as_array().unwrap().len(), if tv { 8 } else { 9 });
     // Only TV should expose this opt-in job, even when the databases are shared.
     connection
         .execute_batch(
@@ -269,7 +273,14 @@ async fn access(tv: bool) -> Result<(), Error> {
             "1970-01-02T00:04:00Z"
         }
     );
-    let policy = &tasks[0];
+    // Reasoning: ApplicationUpdateCheck / ApplicationCheckUpdate now sort ahead of Backup, so
+    // identify the Backup task by taskName instead of positional index 0.
+    let policy = tasks
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["taskName"] == "Backup")
+        .unwrap();
     assert_eq!(policy["taskName"], "Backup");
     assert_eq!(policy["interval"], 2880);
     assert_eq!(policy["nextExecution"], "1970-01-03T00:00:00Z");

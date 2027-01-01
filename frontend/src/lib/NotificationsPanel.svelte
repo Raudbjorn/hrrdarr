@@ -3,7 +3,7 @@
   import { formatSeconds } from './instant';
   import {onMount} from 'svelte';
   import type {Notification,NotificationImplementation,NotificationDelivery,NotificationAuthorization,MediaDomain} from './api.generated';
-  import {listNotifications,getNotificationSchema,createNotification,updateNotification,deleteNotification,testNotificationDraft,testSavedNotification,listNotificationDeliveries,getNotificationAuthorization,startNotificationAuthorization,pollNotificationAuthorization,cancelNotificationAuthorization,disconnectNotificationAuthorization,completeNotificationAuthorization,appAddress,type SettingsWriteState} from './api';
+  import {listNotifications,getNotificationSchema,createNotification,updateNotification,deleteNotification,testNotificationDraft,testSavedNotification,testAllNotifications,listNotificationDeliveries,getNotificationAuthorization,startNotificationAuthorization,pollNotificationAuthorization,cancelNotificationAuthorization,disconnectNotificationAuthorization,completeNotificationAuthorization,appAddress,type SettingsWriteState} from './api';
   import {blankDraft,draftFromNotification,buildInput,describeDelivery,describeTest,describeNotificationAuthorization,describeNotificationSession,notificationGrantLabel,notificationRedirectAnswer,completionNotice,triggersOn,supportedTriggers,SCOPE_DEFS,type NotificationDraft} from './notification-draft';
   import {sessionActive,authorizationPollDelay,secondsLeft,formatCountdown,MAX_AUTH_POLLS} from './import-list-draft';
   import {readback,uncertainFailure,type PendingWrite} from './write-readback';
@@ -319,6 +319,15 @@
     if(!result.ok){error=result.error;return;}
     testNote=describeTest(result.data);
   }
+  async function testAll() {
+    if(writeLocked)return;
+    testing=true;error='';notice=tr('Testing enabled notifications…');
+    const result=await testAllNotifications();
+    if(!alive)return;
+    testing=false;notice='';
+    if(!result.ok){error=result.error;return;}
+    notice=result.data.items.map(item=>`${item.name}: ${describeTest(item)}`).join(' · ') || tr('No enabled notifications.');
+  }
   async function testSaved(n:Notification) {
     if(writeLocked)return;
     testing=true;error='';notice='';
@@ -418,6 +427,7 @@
     </div>
   {/if}
   {#if !draft}
+    <button disabled={writeLocked||!items.some(item=>item.enabled)} onclick={testAll}>{tr('Test all enabled notifications')}</button>
     <ul class="notification-list" aria-label={tr("Configured notifications")}>
       {#each items as n (n.id)}
         <li>

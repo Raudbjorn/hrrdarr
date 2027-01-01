@@ -431,7 +431,9 @@ pub(crate) async fn resolve_owned_destination_pin(
                     tmdb_id: row.get(10)?,
                     imdb_id: row.get(9)?,
                 },
-                release: released(evidence, media).with_tvmaze_id(row.get(11)?),
+                release: released(evidence, media)
+                    .with_filename(basename)
+                    .with_tvmaze_id(row.get(11)?),
             };
             if parsed.uses_absolute() {
                 validated_basename(root, basename)?;
@@ -495,7 +497,7 @@ pub(crate) async fn resolve_owned_destination_pin(
                     tmdb_id: row.get(2)?,
                     imdb_id: row.get(3)?,
                 },
-                release: released(evidence, media),
+                release: released(evidence, media).with_filename(basename),
             };
             finish_render(
                 TemplateField::StandardMovie,
@@ -894,7 +896,9 @@ pub(crate) async fn preview_episode_set_destination_pin(
         revision: Some(revision.clone()),
         custom_formats,
         item,
-        release: released(evidence, media).with_tvmaze_id(tvmaze_id),
+        release: released(evidence, media)
+            .with_filename(basename)
+            .with_tvmaze_id(tvmaze_id),
     };
     let stem = render::render_episode_set(&parsed, &facts, style, &config)
         .map_err(|e| set_render_failure(field, e))?;

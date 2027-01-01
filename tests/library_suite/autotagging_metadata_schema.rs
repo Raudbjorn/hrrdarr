@@ -350,8 +350,7 @@ async fn upgrade_witness(
             "language_id BETWEEN -2 AND 57",
         );
     }
-    // 0256 raises the condition limit and 0280_custom_format_size.sql raises the stored byte
-    // limit of a custom format. Their renames quote the table name.
+    // 0256 raises only the condition limit of a custom format. Its rename quotes the table name.
     for object in result
         .iter_mut()
         .flatten()
@@ -361,10 +360,6 @@ async fn upgrade_witness(
             .replace(
                 r#"CREATE TABLE \"custom_formats\" ("#,
                 "CREATE TABLE custom_formats (",
-            )
-            .replace(
-                "length(CAST(specifications_json AS BLOB))<=1048576",
-                "length(CAST(specifications_json AS BLOB))<=65536",
             )
             .replace("BETWEEN 1 AND 512)", "BETWEEN 1 AND 64)");
     }
@@ -701,6 +696,12 @@ async fn foundation_real_runner_upgrade_backup_reopen_preserves_predecessor() ->
         let (identity, _) = row.split_once("|Text(\"CREATE ").unwrap();
         *row = format!("{identity}|Text({definition:?})");
     }
+    // 0280 widens only the stored JSON byte limit.
+    let formats = upgrade_before[20]
+        .iter_mut()
+        .find(|row| row.contains("CREATE TABLE custom_formats ("))
+        .unwrap();
+    *formats = formats.replace("<=65536", "<=1048576");
     // 0255 leaves scene_name NULL on pre-existing file_metadata rows.
     for row in &mut upgrade_before[6] {
         row.push_str("|Null");
@@ -737,7 +738,7 @@ async fn foundation_real_runner_upgrade_backup_reopen_preserves_predecessor() ->
         upgrade_before
     );
     // 0141 replaces single-episode admission with pack membership, and 0148
-    // extends client identity. Check their exact replacements separately, with those of 0182 and 0188.
+    // extends client identity. 0284 replaces that trigger for v2 pack receipts.
     assert_eq!(
         scalar(
             &c,
@@ -753,7 +754,7 @@ async fn foundation_real_runner_upgrade_backup_reopen_preserves_predecessor() ->
         ),
         (
             "rss_identity_closed",
-            include_str!("../../migrations/0148_client_identity_facts.sql"),
+            include_str!("../../migrations/0284_durability_closure.sql"),
         ),
         (
             "processing_admit",

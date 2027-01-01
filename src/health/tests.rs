@@ -365,9 +365,12 @@ async fn health_restart_cancels_old_grace_and_expires_even_if_all_checks_fail() 
     tick(&c, 1000).await;
     let first = take(&c, active(&c).await.unwrap().unwrap().id, 1000).await;
     assert!(first.is_grace);
+    // Restart while the first grace check is still running: a failed grace check is terminal.
+    assert!(matches!(
+        read(&c, first.id).await.unwrap().status,
+        CommandStatus::Running
+    ));
     assert_eq!(read(&c, first.id).await.unwrap().attempts, 1);
-    // PR #849 ends grace immediately on failure instead of entering retry_wait; restart while the
-    // claimed grace batch is still running so startup cancels it and ignores its late publish.
     let epoch = init(&c, 1010).await;
     assert!(matches!(
         read(&c, first.id).await.unwrap().status,

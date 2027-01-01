@@ -14,15 +14,18 @@
   import {clientAttemptLabel,eligibleDownloadClient,indexerScope,isIndexer} from './provider-draft';
   import type { ApiPage, EvaluatedRelease, MediaTarget, Provider, SearchCommand, SearchMode, SearchResult } from './api.generated';
   import { getProvider, listProviders, listSearchCommands, getSearchCommand, deleteSearchCommand, createSearchCommand, cancelSearchCommand, listSearchResults, grabSearchResult, type SearchGrabInput } from './api';
-  import { hashFor, receiptHash } from './routes';
+  import { hashFor, libraryHash, receiptHash } from './routes';
   import { isActiveSearch as active } from './search-activity';
   import { providerLabel } from './target-label';
   import { eventReason } from './release-reasons';
+  import { unresolvedWrites } from './unresolved-writes';
 
   const tr = useTranslation();
-  let { target, season, releaseSummary }: {target:MediaTarget;season?:number;releaseSummary:Snippet<[EvaluatedRelease,string]>} = $props();
+  let { target, season, initialSearch, releaseSummary }: {initialSearch?:SearchMode;target:MediaTarget;season?:number;releaseSummary:Snippet<[EvaluatedRelease]>} = $props();
   const key=$derived(`${target.media_type}:${target.id}:${season??''}`);
+  const bannerKey=$derived(`search:${key}`);
   const domain=$derived(target.media_type==='episode'?'tv':'movies');
+  const currentRouteHash=()=>typeof location!=='undefined'&&location.hash.startsWith('#/')?location.hash:libraryHash(domain);
   let providers:ApiPage<Provider>|null=$state(null), indexer:Provider|null=$state(null), client:Provider|null=$state(null);
   let indexerId=$state(''), clientId=$state(''), providerBusy=$state(false), providerError=$state('');
   let commands:ApiPage<SearchCommand>|null=$state(null), selected:SearchCommand|null=$state(null), results:(SearchResult & {indexer:string,command:SearchCommand})[]|null=$state(null);
@@ -131,6 +134,7 @@
       uncertain=false;error='';
       if(!retryMissing){
         unresolved.delete(key);pending=null;
+        unresolvedWrites.resolve(bannerKey);
         if(selected)notice='Search status checked. Review the recorded command and download before another action.';
       }
     }
@@ -161,9 +165,19 @@
           ? 'Season packs are unavailable for this numbering. Search by episode instead.'
           : response.error+' '+(response.code??''))+' ';
         uncertain=!response.status||response.status>=500||response.code==='command_conflict';
-        if(uncertain)break;
+        if(uncertain){
+          unresolvedWrites.record({
+            key:bannerKey,
+            requestId:pending.request_id,
+            kind:'search',
+            summary:`${mode==='interactive'?'Interactive':'Automatic'} search outcome unknown (${domain==='tv'?'TV':'Movies'}).`,
+            routeHash:currentRouteHash(),
+            onReconcile:()=>{if(alive)void read(true);},
+          });
+          break;
+        }
       }
-      pending=null;unresolved.delete(key);
+      pending=null;unresolved.delete(key);unresolvedWrites.resolve(bannerKey);
     }
     saving=false;
     if(!uncertain&&batch.length)await read();
@@ -179,21 +193,56 @@
     const response=action==='grab'?await grabSearchResult(id,grabOverride):action==='delete'?await deleteSearchCommand(id):await cancelSearchCommand(id);
     write.writing=false;if(!alive)return;saving=false;
     if(response.ok){
-      unresolved.delete(key);
+      unresolved.delete(key);unresolvedWrites.resolve(bannerKey);
       if(action==='delete'){selected=null;results=null;}
       if(selected&&response.data&&'origin' in response.data){
         selected.selected_candidate_id=response.data.id;selected.selected_candidate_status=response.data.status;
       }
       notice=action==='grab'?'Download selection recorded. Check the receipt for submission and import progress.':action==='delete'?'Unused search history removed.':'Search cancellation recorded.';
       await read();
-    }else{error=`${response.error}${response.code?` (${response.code})`:''}`;uncertain=true;}
+    }else{
+      error=`${response.error}${response.code?` (${response.code})`:''}`;uncertain=true;
+      unresolvedWrites.record({
+        key:bannerKey,
+        requestId:selected.id,
+        kind:action==='grab'?'grab':'search',
+        summary:action==='grab'?'Release grab outcome unknown.':action==='delete'?'Search history removal outcome unknown.':'Search cancellation outcome unknown.',
+        routeHash:currentRouteHash(),
+        onReconcile:()=>{if(alive)void read(true);},
+      });
+    }
   }
   async function selectCommand(command:SearchCommand){if(reading||saving||uncertain||pending)return;batch=[];batchStatus=[];selected=command;results=null;await read();}
   onMount(()=>{
     alive=true;
     const write=unresolved.get(key);
-    if(write){pending=write.input;uncertain=true;}
-    void loadProviders();void read();
+    if(write){
+      pending=write.input;uncertain=true;
+      unresolvedWrites.record({
+        key:bannerKey,
+        requestId:write.id,
+        kind:write.input?'search':'grab',
+        summary:write.input?'Search request outcome unknown.':'Release action outcome unknown.',
+        routeHash:currentRouteHash(),
+        onReconcile:()=>{if(alive)void read(true);},
+      });
+    }
+    void Promise.all([loadProviders(),read()]).then(()=>{
+      if(!initialSearch||!alive||document.hidden||write||error||providerError||!providers||!commands||commands.items.some(active))return;
+      if(initialSearch==='interactive'){
+        indexerId='all';
+      }else{
+        // Never fan automatic downloads out to competing independent commands.
+        const choices=indexers.filter(provider=>indexerScope(provider,domain)?.enable_automatic_search!==false);
+        if(providers.total>providers.items.length||choices.length!==1){
+          notice='Choose one automatic search indexer to download the best match.';
+          return;
+        }
+        indexerId=choices[0].id;
+      }
+      chooseIndexer();
+      void start(initialSearch);
+    });
     const visible=()=>{clearTimeout(timer);if(!document.hidden)void read();};document.addEventListener('visibilitychange',visible);
     return()=>{alive=false;clearTimeout(timer);document.removeEventListener('visibilitychange',visible);};
   });
@@ -259,7 +308,7 @@
     {#if batch.length>1}<p role="status">{batchStatus.join(' · ')}</p>{/if}
     {#if results}
       <RankedReleases items={results}>{#snippet children(result)}
-      {@render releaseSummary(result,result.indexer)}
+      {@render releaseSummary(result)}
       {#if result.selected_candidate_id}<p>{tr("Selected for download.")}</p>{:else}<p>{tr("Offer expires")} {formatSeconds(result.expires_at)}.</p>{/if}
       {#if result.command.mode==='interactive'&&result.command.status==='succeeded'}
         {@const grabDisabled = reading||saving||uncertain||pending!==null||result.command.selected_candidate_id!==null||result.expires_at*1000<=Date.now()}

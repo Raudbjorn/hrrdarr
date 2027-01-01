@@ -89,17 +89,6 @@ fn refusal(title: &str, reason: impl Into<String>) -> Result {
     ))
 }
 
-/// Only the exact topic of a magnet is used. Trackers and web seeds come from the pusher, and
-/// this server and its download client must not contact addresses nobody configured.
-fn bare_magnet(url: &str) -> String {
-    let topics = url
-        .split_once('?')
-        .map_or("", |(_, query)| query)
-        .split('&')
-        .filter(|part| part.starts_with("xt="));
-    format!("magnet:?{}", topics.collect::<Vec<_>>().join("&"))
-}
-
 fn origin(url: &str) -> Option<url::Origin> {
     let url = url::Url::parse(url).ok()?;
     matches!(url.scheme(), "http" | "https").then(|| url.origin())
@@ -235,7 +224,7 @@ pub(in crate::v3) async fn receive(
     let magnet = body.magnet_url.clone().filter(|url| !url.is_empty());
     let download = body.download_url.clone().filter(|url| !url.is_empty());
     // A magnet needs no further request, so it wins when both are sent.
-    let mut download_url = magnet.or(download).ok_or_else(|| {
+    let download_url = magnet.or(download).ok_or_else(|| {
         Failure::because(
             StatusCode::BAD_REQUEST,
             "download_url_required",
@@ -243,9 +232,6 @@ pub(in crate::v3) async fn receive(
             Some("downloadUrl"),
         )
     })?;
-    if download_url.starts_with("magnet:") {
-        download_url = bare_magnet(&download_url);
-    }
     let digest;
     let guid = match body.guid.clone() {
         Some(guid) => {
@@ -468,15 +454,4 @@ async fn response(app: &Application, candidate: &commands::rss::RssCandidate) ->
     .pop()
     .ok_or_else(missing)?;
     Ok(Json(json!([receipt(app, indexer, candidate)?])))
-}
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn magnets_keep_only_their_topics() {
-        assert_eq!(
-            super::bare_magnet("magnet:?dn=A+B&xt=urn:btih:00&tr=http%3A%2F%2Fa&ws=http%3A%2F%2Fb"),
-            "magnet:?xt=urn:btih:00"
-        );
-    }
 }

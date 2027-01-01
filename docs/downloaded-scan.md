@@ -593,7 +593,13 @@ longer publish: publication and settlement are fenced by generation.
 
 When a selected child is imported, the file transaction checks the retained media descriptor and digest before saving the normalized media information. Known audio languages are mapped to domain IDs. When none are measured, release evidence supplies the languages.
 
-The scan runs the installed `ffprobe` as a child with CPU 10 s, wall time 10 s, 64 open files, no
+The scan probes up to 32 MB for stream detection. For PQ, HDR10 or Dolby Vision
+with HDR10 compatibility, a second pass reads the primary video's first packet
+for frame-level mastering, content light level and HDR10+ metadata. The passes
+share one open media file and one 10 s wall deadline. If the decoder is unavailable
+or no matching frame is returned, the stream classification stands.
+
+Each `ffprobe` child has a 10 s CPU limit, 64 open files, no
 core dumps, no file creation, 256 KiB of output, one thread, ffmpeg `-max_alloc` 64 MiB, a
 `file`-only protocol whitelist and a demuxer whitelist. The address-space cap (`RLIMIT_AS`) is
 **3 GiB**, not a media-memory limit: it counts every mapped shared object.

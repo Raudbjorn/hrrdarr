@@ -9,7 +9,8 @@
   import PendingReleases from './PendingReleases.svelte';
   import SavedViews from './SavedViews.svelte';
   import { importReasons, refusedByProfile } from './release-reasons';
-  import { reason, statusLabel, transfer } from './download-status';
+  import { reason, statusLabel } from './download-status';
+  import TransferProgress from './TransferProgress.svelte';
   import {savedQueueView, type QueueView} from './saved-views';
   import { failurePolicy, markQueueFailed, recoverDownloadFailure, getQueueSnapshot, listQueueClients, processDownloads } from './api';
   import type { MediaDomain, QueueObservation, QueueSnapshot, RefreshSchedule } from './api.generated';
@@ -282,7 +283,7 @@
                   value={id} checked={selected.includes(id)} onchange={event => selected = event.currentTarget.checked ? [...selected,id] : selected.filter(key => key !== id)} />{item.download.name}</label>
                 <small>{scope.media} · {item.download.category}</small>
               </th>
-                <td>{statusLabel(item.download)}{#if reason(item.download)}<small>{reason(item.download)}</small>{/if}<small>{transfer(item.download)}</small></td>
+                <td>{statusLabel(item.download)}{#if reason(item.download)}<small>{reason(item.download)}</small>{/if}<small><TransferProgress item={item.download} observedAt={snapshot.observed_at} /></small></td>
                 <td>{#if item.receipt_id && item.association && item.download.domain === snapshot.target.media_type}
                   <a href={receiptHash(item.receipt_id)}>{targetLabel(item.association, item.association_name)} · {item.failed ? 'failed' : item.processing ?? 'observed'}</a>
                   {#if item.processing === 'blocked' && !item.failed}

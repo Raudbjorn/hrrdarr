@@ -2338,3 +2338,5 @@ export type WantedSelection = { "kind": "ids", ids: Array<number>, } | { "kind":
 export type WantedSort = "air_date" | "series_title" | "title" | "year" | "in_cinemas" | "digital_release" | "physical_release" | "quality" | "last_search";
 
 export type WeekColumnHeader = "short" | "long" | "short_date" | "date";
+
+export type WorkspaceCounts = { downloads: number, health_issues: number, };

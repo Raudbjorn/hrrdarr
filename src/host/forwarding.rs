@@ -179,7 +179,7 @@ impl TrustedNetworks {
         if lists[1..]
             .iter()
             .flatten()
-            .any(|list| list.len() != addresses.len())
+            .any(|list| list.len() != 1 && list.len() != addresses.len())
         {
             return Err(invalid);
         }
@@ -215,10 +215,10 @@ impl TrustedNetworks {
             }
             context.client_ip = Some(addresses[index]);
             if let Some(hosts) = &hosts {
-                context.authority = Some(hosts[index].clone());
+                context.authority = Some(hosts[if hosts.len() == 1 { 0 } else { index }].clone());
             }
             if let Some(schemes) = &schemes {
-                context.scheme = schemes[index].into();
+                context.scheme = schemes[if schemes.len() == 1 { 0 } else { index }].into();
             }
             context.forwarded_hops += 1;
         }
