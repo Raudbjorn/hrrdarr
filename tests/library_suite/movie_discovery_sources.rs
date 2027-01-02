@@ -844,3 +844,212 @@ async fn title_sort_ignores_leading_articles() -> Result<(), Error> {
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn discovery_extended_sorts_custom_filters_and_rich_fields() -> Result<(), Error> {
+    let h = harness().await?;
+    let recent_cinema = (chrono::Utc::now() - chrono::Duration::days(30))
+        .format("%Y-%m-%dT00:00:00Z")
+        .to_string();
+    let older_cinema = "2021-03-10T00:00:00Z";
+    let older_digital = "2021-06-15T00:00:00Z";
+    let newer_cinema = (chrono::Utc::now() - chrono::Duration::days(10))
+        .format("%Y-%m-%dT00:00:00Z")
+        .to_string();
+    let newer_digital = (chrono::Utc::now() - chrono::Duration::days(2))
+        .format("%Y-%m-%dT00:00:00Z")
+        .to_string();
+    // Producer-to-query path: populate rich facts strictly through candidate refresh (no movie_metadata insert).
+    h.peer.lock().unwrap()["popular"] = json!([
+        {
+            "tmdbId": 702,
+            "title": "Beta Short",
+            "year": 2021,
+            "overview": "Second film.",
+            "runtime": 85,
+            "inCinema": older_cinema,
+            "digitalRelease": older_digital,
+            "certification": "R",
+            "studio": "Neon",
+            "genres": ["Comedy"],
+            "movieRatings": {
+                "rottenTomatoes": { "value": 40.0, "count": 50, "type": "critic" }
+            }
+        },
+        {
+            "tmdbId": 701,
+            "title": "Alpha Cinema",
+            "year": 2024,
+            "overview": "First film.",
+            "runtime": 140,
+            "inCinema": recent_cinema,
+            "certification": "PG-13",
+            "studio": "A24",
+            "genres": ["Drama", "Sci-Fi"],
+            "movieRatings": {
+                "metacritic": { "value": 40.0, "count": 10, "type": "critic" },
+                "tmdb": { "value": 8.5, "count": 500, "type": "user" }
+            }
+        },
+        {
+            "tmdbId": 703,
+            "title": "Gamma Epic",
+            "year": 2025,
+            "overview": "Third film.",
+            "runtime": 170,
+            "inCinema": newer_cinema,
+            "digitalRelease": newer_digital,
+            "certification": "PG-13",
+            "studio": "WB",
+            "genres": ["Sci-Fi"],
+            "movieRatings": {
+                "rottenTomatoes": { "value": 91.0, "count": 200, "type": "critic" }
+            }
+        },
+        {
+            "tmdbId": 704,
+            "title": "Delta Low Meta",
+            "year": 2023,
+            "overview": "Low metacritic score.",
+            "runtime": 110,
+            "inCinema": older_cinema,
+            "digitalRelease": older_digital,
+            "certification": "PG-13",
+            "studio": "Indie",
+            "genres": ["Sci-Fi"],
+            "movieRatings": {
+                "metacritic": { "value": 8.0, "count": 12, "type": "critic" }
+            }
+        }
+    ]);
+
+    let run = h.refresh_feed("succeeded").await;
+    assert_eq!(run["popular"], 4, "{run}");
+    assert_eq!(
+        h.scalar("SELECT count(*) FROM movies").await,
+        0,
+        "discovery refresh must not add library movies"
+    );
+    assert_eq!(
+        h.scalar("SELECT count(*) FROM movie_metadata WHERE tmdb_id IN (701,702,703,704)")
+            .await,
+        0,
+        "candidate metadata stays scoped to movie_discovery_candidates"
+    );
+
+    let by_pop = h
+        .get("/api/v1/movies/discover?sort=popularity&min_year=2020")
+        .await;
+    assert_eq!(H::ids(&by_pop), [702, 701, 703, 704], "{by_pop}");
+    assert_eq!(by_pop["items"][0]["studio"], "Neon");
+    assert_eq!(by_pop["items"][0]["runtime"], 85);
+
+    // Ratings normalize to 0-10: Gamma (RT 91 -> 9.1) > Alpha (TMDB 8.5 over Metacritic 40) > Beta (RT 40 -> 4.0) > Delta (Metacritic 8 -> 0.8).
+    let by_rating = h
+        .get("/api/v1/movies/discover?sort=rating&min_year=2020")
+        .await;
+    assert_eq!(H::ids(&by_rating), [703, 701, 702, 704], "{by_rating}");
+    assert_eq!(by_rating["items"][0]["rating"], 9.1);
+    assert_eq!(by_rating["items"][1]["rating"], 8.5);
+    assert_eq!(by_rating["items"][2]["rating"], 4.0);
+    assert_eq!(by_rating["items"][3]["rating"], 0.8);
+    assert_eq!(by_rating["items"][0]["overview"], "Third film.");
+    assert_eq!(by_rating["items"][0]["genres"], json!(["Sci-Fi"]));
+
+    // min_rating=7.0 excludes RT 40 (4.0) and Metacritic 8 (0.8), keeping only Gamma (9.1) and Alpha (8.5).
+    let high_rated = h
+        .get("/api/v1/movies/discover?min_rating=7.0&sort=rating")
+        .await;
+    assert_eq!(H::ids(&high_rated), [703, 701], "{high_rated}");
+
+    let by_cinemas = h
+        .get("/api/v1/movies/discover?sort=in_cinemas&min_year=2020")
+        .await;
+    assert_eq!(H::ids(&by_cinemas)[..2], [703, 701], "{by_cinemas}");
+
+    let by_runtime_asc = h
+        .get("/api/v1/movies/discover?sort=runtime&descending=false&min_year=2020")
+        .await;
+    assert_eq!(
+        H::ids(&by_runtime_asc),
+        [702, 704, 701, 703],
+        "{by_runtime_asc}"
+    );
+
+    let filtered = h
+        .get("/api/v1/movies/discover?min_rating=8.0&min_runtime=100&genre=Sci-Fi&certification=PG-13&status=in_cinemas")
+        .await;
+    assert_eq!(H::ids(&filtered), [701], "{filtered}");
+
+    // Changing certification country invalidates stale US certifications, and explicitly empty
+    // ratings (`[]`) clear previously cached scores instead of keeping stale values.
+    {
+        let c = h.db.connect().await?;
+        c.execute(
+            "UPDATE movie_certification_settings SET country='gb' WHERE id=1",
+            (),
+        )
+        .await?;
+    }
+    h.peer.lock().unwrap()["popular"] = json!([
+        {
+            "tmdbId": 701,
+            "title": "Alpha Cinema",
+            "year": 2024,
+            "certifications": [{"country": "US", "certification": "PG-13"}],
+            "genres": [],
+            "movieRatings": {}
+        }
+    ]);
+    let run2 = h.refresh_feed("succeeded").await;
+    assert_eq!(run2["popular"], 1, "{run2}");
+    let after_change = h.get("/api/v1/movies/discover?q=Alpha").await;
+    assert_eq!(H::ids(&after_change), [701], "{after_change}");
+    // An explicit empty list replaces the cached genre and removes its filter match.
+    // The API hides empty genre lists, so check the persisted replacement separately.
+    assert!(after_change["items"][0]["genres"].is_null());
+    let stored =
+        h.db.connect()
+            .await?
+            .query(
+                "SELECT genres_json FROM movie_discovery_candidates WHERE tmdb_id=701",
+                (),
+            )
+            .await?
+            .next()
+            .await?
+            .unwrap()
+            .get::<String>(0)?;
+    assert_eq!(stored, "[]");
+    assert!(H::ids(&h.get("/api/v1/movies/discover?q=Alpha&genre=Sci-Fi").await).is_empty());
+    assert!(
+        after_change["items"][0]["certification"].is_null(),
+        "stale US certification must not survive switch to GB: {after_change}"
+    );
+    assert!(
+        after_change["items"][0]["rating"].is_null(),
+        "explicitly empty ratings must clear previous score: {after_change}"
+    );
+    assert_eq!(
+        H::ids(&h.get("/api/v1/movies/discover?certification=PG-13").await),
+        Vec::<i64>::new()
+    );
+    assert_eq!(
+        H::ids(&h.get("/api/v1/movies/discover?min_rating=7.0").await),
+        Vec::<i64>::new()
+    );
+
+    assert_eq!(
+        h.call("GET", "/api/v1/movies/discover?status=bogus", None)
+            .await
+            .0,
+        400
+    );
+    assert_eq!(
+        h.call("GET", "/api/v1/movies/discover?min_rating=15", None)
+            .await
+            .0,
+        400
+    );
+    Ok(())
+}

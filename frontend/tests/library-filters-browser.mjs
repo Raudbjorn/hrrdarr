@@ -151,10 +151,16 @@ try {
     await action('Monitor selected').click();
     await page.getByText('Updated monitoring for 28 selected titles.').waitFor();
     assert.deepEqual(bulk.at(-1),{domain,ids:Array.from({length:28},(_,i)=>i+1),patch:{monitored:true}});
+    // Reasoning (#905): The 200-title UI bulk ceiling was lifted via chunked multi-page capture
+    // (200 per read) and sequential 200-title bulk editor batches. Selecting all 201 matches now
+    // succeeds across 2 read chunks and monitors them in 2 editor PUTs (200 + 1).
     oversized=true;
     await action('Refresh library').click();
-    await page.getByText(/Bulk edits accept up to 200 titles/).waitFor();
-    assert.equal(await action('Select all 201 matches').count(),0);
+    await action('Select all 201 matches').click();
+    await page.getByText('201 selected across all pages').waitFor();
+    await action('Monitor selected').click();
+    await page.getByText('Updated monitoring for 201 selected titles across 2 batches.').waitFor();
+    assert.deepEqual(bulk.slice(-2).map(entry=>entry.ids.length),[200,1]);
     oversized=false;
     await dropdown.selectOption('1');
     await page.getByRole('button',{name:'Apply list filter'}).click();
@@ -233,6 +239,8 @@ try {
     await page.getByText('List filter deleted.').waitFor();
     assert.deepEqual(writes.at(-1),{method:'DELETE',path:path+'/3',revision:'d'.repeat(64),payload:null});
   }
-  assert.equal(bulk.length,2);
+  // Reasoning (#905): Each domain now executes the 28-title bulk edit plus the 2-batch (200 + 1)
+  // oversized 201-title edit (3 editor PUTs per domain x 2 domains = 6).
+  assert.equal(bulk.length,6);
   assert.deepEqual(errors,[]);
 } finally {await browser.close();}

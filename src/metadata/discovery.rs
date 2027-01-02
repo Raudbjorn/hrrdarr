@@ -18,7 +18,7 @@ pub const MAX_RECOMMENDATIONS: usize = 200;
 const MAX_LIST_IMAGES: usize = 32;
 
 /// A movie offered by a remote discovery source.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq)]
 pub struct DiscoveryCandidate {
     pub tmdb_id: i64,
     pub title: String,
@@ -27,6 +27,18 @@ pub struct DiscoveryCandidate {
     /// Validated https provider URLs; private source facts for the artwork cache.
     pub poster_url: Option<String>,
     pub fanart_url: Option<String>,
+    pub overview: Option<String>,
+    pub runtime: Option<i64>,
+    pub in_cinemas: Option<String>,
+    pub status: Option<String>,
+    /// `None` means the provider omitted certification groups; `Some(None)` means certification
+    /// metadata was supplied for this country with no rating (clearing any stale value).
+    pub certification: Option<Option<String>>,
+    pub certification_country: String,
+    pub studio: Option<String>,
+    pub genres: Option<Vec<String>>,
+    /// `None` means ratings were omitted; `Some(vec![])` is an explicit unrated replacement.
+    pub ratings: Option<Vec<description::MovieRating>>,
 }
 impl std::fmt::Debug for DiscoveryCandidate {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -45,6 +57,30 @@ struct ListMovie {
     year: Option<i64>,
     imdb_id: Option<String>,
     images: Option<Vec<ListImage>>,
+    #[serde(default, deserialize_with = "lenient")]
+    overview: Option<String>,
+    #[serde(default, deserialize_with = "lenient")]
+    runtime: Option<i64>,
+    #[serde(default, deserialize_with = "lenient")]
+    in_cinema: Option<String>,
+    #[serde(default, deserialize_with = "lenient")]
+    digital_release: Option<String>,
+    #[serde(default, deserialize_with = "lenient")]
+    physical_release: Option<String>,
+    #[serde(default, deserialize_with = "lenient")]
+    status: Option<String>,
+    #[serde(default, deserialize_with = "lenient")]
+    certifications: Option<Vec<RegionalCertification>>,
+    #[serde(default, deserialize_with = "lenient")]
+    certification: Option<String>,
+    #[serde(default, deserialize_with = "lenient")]
+    studio: Option<String>,
+    #[serde(default, deserialize_with = "lenient")]
+    genres: Option<Vec<String>>,
+    #[serde(default, deserialize_with = "lenient_rating_map")]
+    movie_ratings: Option<BTreeMap<String, Option<collections::CollectionRating>>>,
+    #[serde(default, deserialize_with = "lenient")]
+    ratings: Option<Vec<collections::CollectionRating>>,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -93,7 +129,7 @@ pub(crate) fn validate_recommendations(own: i64, ids: &[i64]) -> Result<()> {
     Ok(())
 }
 impl ListMovie {
-    fn candidate(self) -> Result<DiscoveryCandidate> {
+    fn candidate_for(self, country: &str) -> Result<DiscoveryCandidate> {
         identity(self.tmdb_id)?;
         text(&self.title, 1024, false)?;
         let year = self.year.filter(|year| *year != 0);
@@ -118,6 +154,53 @@ impl ListMovie {
                 *slot = Some(credit_image_url(&url)?);
             }
         }
+        let overview =
+            description::blank_is_none(self.overview, description::MAX_OVERVIEW_BYTES, true)
+                .ok()
+                .flatten();
+        let runtime = self.runtime.filter(|n| (0..=10080).contains(n));
+        let in_cinemas = timestamp(self.in_cinema).ok().flatten();
+        let digital_release = timestamp(self.digital_release).ok().flatten();
+        let physical_release = timestamp(self.physical_release).ok().flatten();
+        let status =
+            if in_cinemas.is_some() || digital_release.is_some() || physical_release.is_some() {
+                derive_movie_status(
+                    in_cinemas.as_deref(),
+                    digital_release.as_deref(),
+                    physical_release.as_deref(),
+                    chrono::Utc::now(),
+                )
+                .ok()
+                .map(str::to_owned)
+            } else {
+                self.status
+                    .as_deref()
+                    .map(str::trim)
+                    .map(str::to_ascii_lowercase)
+                    .and_then(|s| match s.as_str() {
+                        "tba" | "announced" | "in_cinemas" | "released" => Some(s),
+                        "incinemas" => Some("in_cinemas".to_owned()),
+                        _ => None,
+                    })
+            };
+        let (cert_supplied, selected_cert) = match self.certifications {
+            Some(values) if values.len() <= 256 => (
+                true,
+                values
+                    .into_iter()
+                    .find(|v| v.country.eq_ignore_ascii_case(country))
+                    .and_then(|v| v.certification),
+            ),
+            None if country.eq_ignore_ascii_case("us") => {
+                let supplied = self.certification.is_some();
+                (supplied, self.certification)
+            }
+            _ => (false, None),
+        };
+        let cert = cert_supplied.then(|| certification(selected_cert).ok().flatten());
+        let studio = canonical_scalar(self.studio).ok().flatten();
+        let genres = canonical_set(self.genres).ok().flatten();
+        let ratings = description::ratings(self.movie_ratings.as_ref(), self.ratings.as_deref());
         Ok(DiscoveryCandidate {
             tmdb_id: self.tmdb_id,
             title: self.title,
@@ -125,18 +208,35 @@ impl ListMovie {
             imdb_id: imdb(self.imdb_id)?,
             poster_url,
             fanart_url,
+            overview,
+            runtime,
+            in_cinemas,
+            status,
+            certification: cert,
+            certification_country: country.to_ascii_lowercase(),
+            studio,
+            genres,
+            ratings,
         })
     }
 }
 /// Keeps the first entry for each identity (the service may repeat one) and bounds the result.
+#[cfg(test)]
 fn candidates(wire: Vec<ListMovie>, limit: usize) -> Result<Vec<DiscoveryCandidate>> {
+    candidates_for(wire, limit, "us")
+}
+fn candidates_for(
+    wire: Vec<ListMovie>,
+    limit: usize,
+    country: &str,
+) -> Result<Vec<DiscoveryCandidate>> {
     if wire.len() > MAX_WIRE_ENTRIES {
         return Err(MetadataError::InvalidResponse);
     }
     let mut seen = BTreeSet::new();
     let mut result = Vec::new();
     for movie in wire {
-        let movie = movie.candidate()?;
+        let movie = movie.candidate_for(country)?;
         if seen.insert(movie.tmdb_id) && result.len() < limit {
             result.push(movie);
         }
@@ -146,17 +246,30 @@ fn candidates(wire: Vec<ListMovie>, limit: usize) -> Result<Vec<DiscoveryCandida
 impl MetadataClient {
     /// The service's current trending movies, in its order.
     pub async fn trending_movies(&self) -> Result<Vec<DiscoveryCandidate>> {
+        self.trending_movies_for("us").await
+    }
+    pub async fn trending_movies_for(&self, country: &str) -> Result<Vec<DiscoveryCandidate>> {
         let wire: Vec<ListMovie> = self.fetch_movie("list/tmdb/trending", &[]).await?;
-        candidates(wire, MAX_DISCOVERY_LIST)
+        candidates_for(wire, MAX_DISCOVERY_LIST, country)
     }
     /// The service's current popular movies, in its order.
     pub async fn popular_movies(&self) -> Result<Vec<DiscoveryCandidate>> {
+        self.popular_movies_for("us").await
+    }
+    pub async fn popular_movies_for(&self, country: &str) -> Result<Vec<DiscoveryCandidate>> {
         let wire: Vec<ListMovie> = self.fetch_movie("list/tmdb/popular", &[]).await?;
-        candidates(wire, MAX_DISCOVERY_LIST)
+        candidates_for(wire, MAX_DISCOVERY_LIST, country)
     }
     /// Resolves distinct identities in chunks of [`MAX_BULK_CHUNK`]. Identities the service does
     /// not return are absent from the result; an identity it was not asked for is a protocol error.
     pub async fn bulk_movies(&self, ids: &[i64]) -> Result<Vec<DiscoveryCandidate>> {
+        self.bulk_movies_for(ids, "us").await
+    }
+    pub async fn bulk_movies_for(
+        &self,
+        ids: &[i64],
+        country: &str,
+    ) -> Result<Vec<DiscoveryCandidate>> {
         let distinct = ids.iter().copied().collect::<BTreeSet<_>>();
         if ids.len() > MAX_BULK_IDS || distinct.len() != ids.len() {
             return Err(MetadataError::InvalidInput);
@@ -185,7 +298,7 @@ impl MetadataClient {
                 serde_json::from_slice::<super::CamelDocument>(&response.body)
                     .and_then(|super::CamelDocument(document)| serde_json::from_value(document))
                     .map_err(|_| MetadataError::InvalidResponse)?;
-            for movie in candidates(wire, MAX_WIRE_ENTRIES)? {
+            for movie in candidates_for(wire, MAX_WIRE_ENTRIES, country)? {
                 if !chunk.contains(&movie.tmdb_id) {
                     return Err(MetadataError::InvalidResponse);
                 }
