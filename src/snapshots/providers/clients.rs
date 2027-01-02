@@ -209,42 +209,54 @@ fn credentials(
     }
 }
 
-// A single native label must represent *all* ownership and exclusion criteria. Selecting just
-// the first tag of a conjunction would also claim unrelated torrents on the same daemon.
 fn flood_scope(
     settings: &Map<String, Json>,
     tv: bool,
     used: &mut Vec<&'static str>,
 ) -> Result<Option<TorrentLabelScope>> {
     used.extend(["tags", "postImportTags", "additionalTags", "destination"]);
-    let category = match settings.get("tags") {
-        None => {
-            if tv {
-                "sonarr"
-            } else {
-                "radarr"
+    let (category, extra_tags) = match settings.get("tags") {
+        None => (if tv { "sonarr" } else { "radarr" }.to_owned(), Vec::new()),
+        Some(Json::Array(tags)) if !tags.is_empty() => {
+            let mut names = Vec::with_capacity(tags.len());
+            for tag in tags {
+                names.push(tag.as_str().ok_or(INVALID)?.to_owned());
             }
+            let first = names.remove(0);
+            (first, names)
         }
-        Some(Json::Array(tags)) if tags.len() == 1 => tags[0].as_str().ok_or(INVALID)?,
         Some(Json::Array(_) | Json::Null) => return Ok(None),
         _ => return Err(INVALID),
     };
-    let imported_category = match settings.get("postImportTags") {
-        None | Some(Json::Null) => None,
-        Some(Json::Array(tags)) => match tags.as_slice() {
-            [] => None,
-            [Json::String(tag)] => Some(tag.clone()),
-            _ => return Ok(None),
-        },
+    let (imported_category, extra_imported_tags) = match settings.get("postImportTags") {
+        None | Some(Json::Null) => (None, Vec::new()),
+        Some(Json::Array(tags)) if tags.is_empty() => (None, Vec::new()),
+        Some(Json::Array(tags)) => {
+            let mut names = Vec::with_capacity(tags.len());
+            for tag in tags {
+                names.push(tag.as_str().ok_or(INVALID)?.to_owned());
+            }
+            let first = names.remove(0);
+            (Some(first), names)
+        }
         _ => return Err(INVALID),
     };
-    if string(settings, "destination")?.is_some_and(|s| !s.is_empty())
-        || settings
-            .get("additionalTags")
-            .is_some_and(|tags| !tags.is_null() && !tags.as_array().is_some_and(Vec::is_empty))
-    {
-        return Ok(None);
-    }
+    let directory = nonempty(string(settings, "destination")?);
+    let additional_tags = match settings.get("additionalTags") {
+        None | Some(Json::Null) => Vec::new(),
+        Some(Json::Array(items)) => {
+            let mut codes = Vec::with_capacity(items.len());
+            for item in items {
+                let code = item
+                    .as_u64()
+                    .and_then(|n| u8::try_from(n).ok())
+                    .ok_or(INVALID)?;
+                codes.push(code);
+            }
+            codes
+        }
+        _ => return Err(INVALID),
+    };
     let add_paused = if tv {
         used.push("startOnAdd");
         settings.contains_key("startOnAdd") && !flag(settings, "startOnAdd")?
@@ -253,8 +265,12 @@ fn flood_scope(
         flag(settings, "addPaused")?
     };
     Ok(Some(TorrentLabelScope {
-        category: category.into(),
+        category,
         imported_category,
+        directory,
+        extra_tags,
+        extra_imported_tags,
+        additional_tags,
         add_paused,
         ..Default::default()
     }))
@@ -577,16 +593,21 @@ pub(super) fn read(
                     }
                 }
                 "downloadstation" => {
-                    // Both upstream applications call these fields tvCategory and tvDirectory.
-                    used.extend(["tvCategory", "tvDirectory"]);
-                    let Some(category) = nonempty(string(settings, "tvCategory")?) else {
+                    let (cat_key, dir_key) = if !tv
+                        && (settings.contains_key("movieCategory")
+                            || settings.contains_key("movieDirectory"))
+                    {
+                        ("movieCategory", "movieDirectory")
+                    } else {
+                        ("tvCategory", "tvDirectory")
+                    };
+                    used.extend([cat_key, dir_key]);
+                    let Some(category) = nonempty(string(settings, cat_key)?) else {
                         return Ok(None);
                     };
-                    if string(settings, "tvDirectory")?.is_some_and(|d| !d.is_empty()) {
-                        return Ok(None);
-                    }
                     TorrentLabelScope {
                         category,
+                        directory: nonempty(string(settings, dir_key)?),
                         ..Default::default()
                     }
                 }
@@ -598,19 +619,14 @@ pub(super) fn read(
                 }
                 "rtorrent" => {
                     used.extend([category, imported, directory, recent, older, "addStopped"]);
-                    // Native rTorrent uses normal (2) and high (3), not a zero-based queue enum.
-                    // Low or do-not-download cannot be safely promoted to normal on import.
                     let priority = |key| match number(settings, key, 2)? {
-                        2 => Ok(Some(TorrentQueuePriority::Last)),
-                        3 => Ok(Some(TorrentQueuePriority::First)),
-                        0 | 1 => Ok(None),
+                        0 => Ok(TorrentQueuePriority::VeryLow),
+                        1 => Ok(TorrentQueuePriority::Low),
+                        2 => Ok(TorrentQueuePriority::Last),
+                        3 => Ok(TorrentQueuePriority::First),
                         _ => Err(INVALID),
                     };
-                    let (Some(recent_priority), Some(older_priority)) =
-                        (priority(recent)?, priority(older)?)
-                    else {
-                        return Ok(None);
-                    };
+                    let (recent_priority, older_priority) = (priority(recent)?, priority(older)?);
                     TorrentLabelScope {
                         category: category_or(default_label)?,
                         imported_category: nonempty(string(settings, imported)?),

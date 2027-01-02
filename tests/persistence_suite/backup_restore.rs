@@ -2001,6 +2001,7 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
         let live_triggers;
         let signalr_triggers;
         let previous_manual_receipts;
+        let previous_download_client_parity;
         let undo = match name.as_str() {
             "signalr_broadcasters" => {
                 signalr_triggers = include_str!("../../migrations/0289_signalr_broadcasters.sql")
@@ -2014,6 +2015,63 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
             "oidc_session_sid" => {
                 "DROP TABLE oidc_logout_jti;
                  ALTER TABLE administrator_sessions DROP COLUMN oidc_sid_digest;"
+            }
+            "download_client_parity" => {
+                let freebox = include_str!("../../migrations/0133_freebox.sql");
+                let shape_start = freebox
+                    .find("DROP TRIGGER provider_scope_shape_insert;")
+                    .unwrap();
+                let shape_end = freebox
+                    .find("DROP TRIGGER provider_scope_options_insert;")
+                    .unwrap();
+                let rqbit = include_str!("../../migrations/0259_rqbit_scope_options.sql");
+                let durability = include_str!("../../migrations/0284_durability_closure.sql");
+                let identity_start = durability.find("DROP TRIGGER rss_identity_closed;").unwrap();
+                let identity_end = durability
+                    .find("-- 4. Persisted resumable cursor")
+                    .unwrap();
+                previous_download_client_parity = format!(
+                    "DROP TABLE flood_scope_tags;
+                     PRAGMA legacy_alter_table=ON;
+                     CREATE TABLE download_scope_options_prev (
+                         provider_id TEXT NOT NULL,
+                         media_type TEXT NOT NULL,
+                         implementation TEXT NOT NULL,
+                         imported_category TEXT CHECK(imported_category IS NULL OR (implementation IN ('deluge','flood','rtorrent','utorrent','transmission') AND length(imported_category) BETWEEN 1 AND 64)),
+                         directory TEXT CHECK(directory IS NULL OR (implementation IN ('deluge','rtorrent') AND length(directory) BETWEEN 1 AND 1024)),
+                         completed_directory TEXT CHECK(completed_directory IS NULL OR ((implementation='deluge' OR (implementation='utorrent' AND imported_category IS NOT NULL)) AND length(completed_directory) BETWEEN 1 AND 1024)),
+                         seed_ratio_percent INTEGER CHECK(seed_ratio_percent IS NULL OR (implementation='deluge' AND typeof(seed_ratio_percent)='integer' AND seed_ratio_percent BETWEEN 1 AND 100000)),
+                         utorrent_initial_state TEXT CHECK(utorrent_initial_state IS NULL OR (implementation='utorrent' AND utorrent_initial_state IN ('forced','paused'))),
+                         use_inactive_seeding_time INTEGER NOT NULL DEFAULT 0 CHECK(use_inactive_seeding_time=0 OR (use_inactive_seeding_time=1 AND implementation='qbittorrent' AND media_type='tv')),
+                         upload_nzb INTEGER NOT NULL DEFAULT 0 CHECK(upload_nzb=0 OR (upload_nzb=1 AND implementation IN ('sabnzbd','nzbget'))),
+                         station_directory TEXT CHECK(station_directory IS NULL OR (implementation='usenetdownloadstation' AND length(station_directory) BETWEEN 1 AND 1024)),
+                         PRIMARY KEY(provider_id,media_type),
+                         FOREIGN KEY(provider_id,media_type) REFERENCES provider_scopes(provider_id,media_type) ON DELETE CASCADE
+                     );
+                     INSERT INTO download_scope_options_prev(provider_id,media_type,implementation,imported_category,directory,completed_directory,seed_ratio_percent,utorrent_initial_state,use_inactive_seeding_time,upload_nzb,station_directory)
+                     SELECT provider_id,media_type,implementation,imported_category,directory,completed_directory,seed_ratio_percent,utorrent_initial_state,use_inactive_seeding_time,upload_nzb,station_directory FROM download_scope_options;
+                     ALTER TABLE download_scope_options RENAME TO download_scope_options_next;
+                     ALTER TABLE download_scope_options_prev RENAME TO download_scope_options;
+                     DROP TABLE download_scope_options_next;
+                     PRAGMA legacy_alter_table=OFF;
+                     CREATE TRIGGER download_options_scope BEFORE INSERT ON download_scope_options BEGIN
+                      SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM provider_scopes WHERE provider_id=NEW.provider_id AND media_type=NEW.media_type AND implementation=NEW.implementation)
+                       OR EXISTS(SELECT 1 FROM provider_scopes WHERE provider_id=NEW.provider_id AND category=NEW.imported_category COLLATE NOCASE)
+                       OR EXISTS(SELECT 1 FROM download_scope_options WHERE provider_id=NEW.provider_id AND imported_category=NEW.imported_category COLLATE NOCASE)
+                      THEN RAISE(ABORT,'conflicting download scope') END;
+                     END;
+                     CREATE TRIGGER download_options_immutable BEFORE UPDATE ON download_scope_options BEGIN
+                      SELECT RAISE(ABORT,'replace download scope options with the scope');
+                     END;
+                     ALTER TABLE blackhole_roots DROP COLUMN read_only;
+                     ALTER TABLE blackhole_roots DROP COLUMN magnet_file_extension;
+                     {rqbit}
+                     {shape}
+                     {identity}",
+                    shape = &freebox[shape_start..shape_end],
+                    identity = &durability[identity_start..identity_end],
+                );
+                &previous_download_client_parity
             }
             "manual_import_receipt_batches" => {
                 let prev = include_str!("../../migrations/0283_manual_import_receipts.sql");

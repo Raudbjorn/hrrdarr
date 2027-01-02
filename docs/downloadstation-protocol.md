@@ -19,7 +19,7 @@ Download Station rejects task creation when the destination does not exist (task
 `ProviderSettings::Downloadstation { endpoint, tv, movies }`, stored by migration file 0074 (registry row only; the scope triggers and unique label index came with 0069, and 0075 reinstalls the combined trigger set).
 
 - `endpoint` is DSM's base URL, for example `https://nas.example:5001`. Use HTTPS: credentials are sent in the login form.
-- Each scope is the shared `TorrentLabelScope`; `category` is the folder name below the default destination (1-64 of lowercase letters, digits, `.`, `_`, `-`; the complete names `.` and `..` are forbidden; TV and movie values must differ). `add_paused` pauses the task after it is created. `recent_priority`/`older_priority` are stored but not applied.
+- Each scope is the shared `TorrentLabelScope`; `category` is the folder name below the default destination (1-64 of lowercase letters, digits, `.`, `_`, `-`; the complete names `.` and `..` are forbidden; TV and movie values must differ), and an optional `directory` overrides the shared-folder parent (`tvDirectory`/`movieDirectory` on V3; non-overlapping across TV and movies). `add_paused` pauses the task after it is created. `recent_priority`/`older_priority` are stored but not applied.
 - Credentials are required and are only `{"kind":"username_password"}`; `api_key` is rejected. User name, password and the session id are redacted from projected strings. Accounts that require a second factor (OTP) cannot be used and fail as `authentication`.
 
 ## Session and Test
@@ -36,7 +36,7 @@ Torrent operations discover `SYNO.DownloadStation.Task` via `/webapi/query.cgi` 
 
 ## Submission
 
-After a lookup by info hash, `create` sends a magnet `uri` or multipart `file` and the destination. The wire waits up to 15 polls, 200 ms apart, for one matching task. If the creation reply includes a task ID it must agree before a configured pause. A failed pause or a lost create reply is an unknown outcome. Recovery finds the hash and source marker without submitting again. Finding them in scope makes the receipt `observed`, so it is imported (see [receipt recovery](rss.md)).
+After a lookup by info hash, `create` sends a magnet `uri` or multipart `file`, the destination (`<custom directory or default/label>/<info hash>`), and optional per-torrent `seeding_ratio` (integer percentage) and `seeding_interval` (minutes). The wire waits up to 15 polls, 200 ms apart, for one matching task. If the creation reply includes a task ID it must agree before a configured pause. A failed pause or a lost create reply is an unknown outcome. Recovery finds the hash and source marker without submitting again. Finding them in scope makes the receipt `observed`, so it is imported (see [receipt recovery](rss.md)).
 
 ## Destination folders
 
@@ -58,5 +58,5 @@ Activity offers pause/resume for eligible active tasks and remove-keep for an im
 
 - Live DSM compatibility was not exercised. Every observation comes from owned mocks on 127.0.0.1 over plain HTTP; no NAS was contacted. API names, parameters, `additional` shapes, status strings (DSM may report numeric statuses on newer versions, which would map to `unknown`), error codes and the destination semantics (relative to shared folders) come from the documentation, not a live run.
 - The save path reported to the importer is the shared-folder path with a leading slash (for example `/downloads/tv/<hash>`); mapping it to the host's real volume path is the job of a remote path mapping. The real volume path is not read from DSM.
-- Two-factor accounts, `SYNO.DownloadStation2.Task`, queue placement and seeding limits are not supported by this adapter. Authentication, Download Station Info and File Station use their documented fixed paths.
+- Two-factor accounts, `SYNO.DownloadStation2.Task` and queue placement are not supported by this adapter. Authentication, Download Station Info and File Station use their documented fixed paths.
 - Migration file `0074` is ordered by the registry in `src/db/mod.rs`; its filename prefix is not the schema version.

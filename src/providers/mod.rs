@@ -1310,22 +1310,6 @@ impl RefreshClient {
                 false,
             )));
         }
-        // Tribler accepts magnets only. Refuse other release input before any fetch or
-        // journal, so the terminal reason stays a rejected target and not a client failure.
-        if matches!(provider.settings, ProviderSettings::Tribler { .. })
-            && !matches!(
-                &source,
-                download::ReleaseSource::Torrent {
-                    source: qbittorrent::AddSource::Magnet(_),
-                    ..
-                }
-            )
-        {
-            return Err(PreparationError::release(RefreshError::new(
-                "unsupported_target",
-                false,
-            )));
-        }
         if let download::ReleaseSource::Torrent { options, .. } = &mut source {
             limits.apply(&provider.settings, options);
         }
@@ -1339,6 +1323,26 @@ impl RefreshClient {
             options.tags = client_options::series_tags(&context.db, *id)
                 .await
                 .map_err(PreparationError::lookup)?;
+        }
+        if let ProviderSettings::Flood { .. } = &provider.settings
+            && let Ok(domain) = qbittorrent::target_domain(&target)
+            && let Some(scope) = provider.settings.label_scope(domain)
+            && !scope.additional_tags.is_empty()
+            && let download::ReleaseSource::Torrent { options, .. } = &mut source
+        {
+            let resolved = client_options::flood_additional_tags(
+                &context.db,
+                &target,
+                &scope.additional_tags,
+                options.flood_metadata.as_ref(),
+            )
+            .await
+            .map_err(PreparationError::lookup)?;
+            for tag in resolved {
+                if !options.tags.iter().any(|t| t.eq_ignore_ascii_case(&tag)) {
+                    options.tags.push(tag);
+                }
+            }
         }
         let transport = context
             .transport
@@ -2160,9 +2164,11 @@ async fn read_configuration(
     let mut scopes=conn.query("SELECT s.media_type,s.categories,s.anime_categories,s.category,s.imported_category,s.recent_priority,s.older_priority,s.anime_standard_format_search,s.remove_year,s.initial_state,s.content_layout,s.sequential_order,s.first_last_first,s.add_tags,s.enable_rss,s.enable_automatic_search,s.enable_interactive_search,s.download_client_id,s.minimum_seeders,
         o.minimum_seeders,o.required_flags,coalesce(o.allow_zero_size,1),o.anime_categories,coalesce(o.anime_standard_format_search,0),o.codecs,o.mediums,
         x.imported_category,x.directory,x.completed_directory,x.seed_ratio_percent,x.utorrent_initial_state,coalesce(x.use_inactive_seeding_time,0),coalesce(x.upload_nzb,0),
-        s.multi_languages,s.fail_downloads,s.reject_blocklisted_hashes,s.reject_blocked_extensions,x.station_directory
+        s.multi_languages,s.fail_downloads,s.reject_blocklisted_hashes,s.reject_blocked_extensions,x.station_directory,
+        f.extra_tags,f.extra_imported_tags,f.additional_tags
         FROM provider_scopes s LEFT JOIN indexer_release_options o USING(provider_id,media_type)
-        LEFT JOIN download_scope_options x USING(provider_id,media_type) WHERE s.provider_id=?",[id]).await?;
+        LEFT JOIN download_scope_options x USING(provider_id,media_type)
+        LEFT JOIN flood_scope_tags f USING(provider_id,media_type) WHERE s.provider_id=?",[id]).await?;
     let mut tv_feed = None;
     let mut movie_feed = None;
     let tracker_kind = TrackerKind::from_name(&implementation);
@@ -2284,6 +2290,20 @@ async fn read_configuration(
                 movie_torrent = Some(item)
             }
         } else if LABEL_IMPLEMENTATIONS.contains(&implementation.as_str()) {
+            let string_list = |column| -> Result<Vec<String>> {
+                scope
+                    .get::<Option<String>>(column)?
+                    .map(|raw| serde_json::from_str(&raw).map_err(|_| corrupt()))
+                    .transpose()
+                    .map(Option::unwrap_or_default)
+            };
+            let byte_list = |column| -> Result<Vec<u8>> {
+                scope
+                    .get::<Option<String>>(column)?
+                    .map(|raw| serde_json::from_str(&raw).map_err(|_| corrupt()))
+                    .transpose()
+                    .map(Option::unwrap_or_default)
+            };
             let item = TorrentLabelScope {
                 imported_category: scope.get(26)?,
                 directory: scope.get(27)?,
@@ -2293,6 +2313,9 @@ async fn read_configuration(
                     .map(|n| u32::try_from(n).map_err(|_| corrupt()))
                     .transpose()?,
                 utorrent_initial_state: scope.get(30)?,
+                extra_tags: string_list(38)?,
+                extra_imported_tags: string_list(39)?,
+                additional_tags: byte_list(40)?,
                 category: scope.get(3)?,
                 recent_priority: TorrentQueuePriority::stored(scope.get::<i64>(5)?)?,
                 older_priority: TorrentQueuePriority::stored(scope.get::<i64>(6)?)?,
@@ -2477,12 +2500,14 @@ async fn read_configuration(
             movie_tracker,
         ),
         "torrentblackhole" | "usenetblackhole" | "pneumatic" => {
-            let root = conn.query("SELECT watch_folder,save_magnet_files FROM blackhole_roots WHERE provider_id=?",[id]).await?.next().await?.ok_or_else(corrupt)?;
+            let root = conn.query("SELECT watch_folder,save_magnet_files,magnet_file_extension,read_only FROM blackhole_roots WHERE provider_id=?",[id]).await?.next().await?.ok_or_else(corrupt)?;
             if implementation == "torrentblackhole" {
                 ProviderSettings::TorrentBlackhole {
                     handoff_folder: endpoint,
                     watch_folder: root.get(0)?,
                     save_magnet_files: stored_bool(root.get(1)?)?,
+                    magnet_file_extension: root.get(2)?,
+                    read_only: stored_bool(root.get(3)?)?,
                     tv: tv_usenet,
                     movies: movie_usenet,
                 }
@@ -2531,7 +2556,7 @@ async fn read_configuration(
             }
         }
         "rqbit" => {
-            let root = conn
+            let download_root = conn
                 .query(
                     "SELECT download_root FROM rqbit_roots WHERE provider_id=?",
                     [id],
@@ -2539,10 +2564,11 @@ async fn read_configuration(
                 .await?
                 .next()
                 .await?
-                .ok_or_else(corrupt)?;
+                .map(|row| row.get(0))
+                .transpose()?;
             ProviderSettings::Rqbit {
                 endpoint,
-                download_root: root.get(0)?,
+                download_root,
                 tv: tv_label,
                 movies: movie_label,
             }
@@ -2741,14 +2767,20 @@ async fn write_scopes(conn: &Connection, id: &str, settings: &ProviderSettings) 
             }
         }
         drop(existing);
-        let magnet = matches!(
-            settings,
+        let (magnet, magnet_ext, read_only) = match settings {
             ProviderSettings::TorrentBlackhole {
-                save_magnet_files: true,
+                save_magnet_files,
+                magnet_file_extension,
+                read_only,
                 ..
-            }
-        );
-        conn.execute("INSERT INTO blackhole_roots(provider_id,watch_folder,save_magnet_files) VALUES(?,?,?) ON CONFLICT(provider_id) DO UPDATE SET watch_folder=excluded.watch_folder,save_magnet_files=excluded.save_magnet_files", params![id,watch_folder.clone(),i64::from(magnet)]).await?;
+            } => (
+                *save_magnet_files,
+                magnet_file_extension.as_str(),
+                *read_only,
+            ),
+            _ => (false, ".magnet", true),
+        };
+        conn.execute("INSERT INTO blackhole_roots(provider_id,watch_folder,save_magnet_files,magnet_file_extension,read_only) VALUES(?,?,?,?,?) ON CONFLICT(provider_id) DO UPDATE SET watch_folder=excluded.watch_folder,save_magnet_files=excluded.save_magnet_files,magnet_file_extension=excluded.magnet_file_extension,read_only=excluded.read_only", params![id,watch_folder.clone(),i64::from(magnet),magnet_ext,i64::from(read_only)]).await?;
     }
     conn.execute("DELETE FROM freebox_settings WHERE provider_id=?", [id])
         .await?;
@@ -2772,7 +2804,11 @@ async fn write_scopes(conn: &Connection, id: &str, settings: &ProviderSettings) 
     }
     conn.execute("DELETE FROM rqbit_roots WHERE provider_id=?", [id])
         .await?;
-    if let ProviderSettings::Rqbit { download_root, .. } = settings {
+    if let ProviderSettings::Rqbit {
+        download_root: Some(download_root),
+        ..
+    } = settings
+    {
         conn.execute(
             "INSERT INTO rqbit_roots(provider_id,download_root) VALUES(?,?)",
             params![id, download_root.clone()],

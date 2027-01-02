@@ -97,7 +97,20 @@ fn check_schema(row: &Value, tv: bool) {
         }
         "TorrentDownloadStation" | "UsenetDownloadStation" => format!("host port useSsl {login} tvCategory tvDirectory"),
         "Transmission" | "Vuze" => format!("{basic} {login} {category} {imported} {directory} {priorities} addPaused"),
-        "RTorrent" => format!("{basic} {login} {category} {imported} {directory} {priorities} addStopped"),
+        "RTorrent" => {
+            let recent_field = fields
+                .iter()
+                .find(|f| f["name"] == priorities.split_once(' ').unwrap().0)
+                .unwrap();
+            let options = recent_field["selectOptions"].as_array().unwrap();
+            assert_eq!(options.len(), 4);
+            assert_eq!(options[0]["value"], 0);
+            assert_eq!(options[0]["name"], if tv { "VeryLow" } else { "DoNotDownload" });
+            assert_eq!(options[1]["value"], 1);
+            assert_eq!(options[1]["name"], "Low");
+            assert!(options.iter().all(|opt| opt.get("isDisabled").is_none()));
+            format!("{basic} {login} {category} {imported} {directory} {priorities} addStopped")
+        }
         "UTorrent" => {
             assert!(field(row, "urlBase").is_null());
             format!("{basic} {login} {category} {imported} {priorities} intialState")
@@ -105,6 +118,15 @@ fn check_schema(row: &Value, tv: bool) {
         "Deluge" => format!("{basic} password {category} {imported} {priorities} addPaused downloadDirectory completedDirectory"),
         "Hadouken" => format!("{basic} {login} category"),
         "Flood" => {
+            let additional = fields
+                .iter()
+                .find(|f| f["name"] == "additionalTags")
+                .unwrap();
+            let options = additional["selectOptions"].as_array().unwrap();
+            assert_eq!(options.len(), 7);
+            assert_eq!(options[0]["name"], if tv { "TitleSlug" } else { "Collection" });
+            assert_eq!(options[6]["name"], if tv { "Network" } else { "Studio" });
+            assert!(options.iter().all(|opt| opt.get("isDisabled").is_none()));
             let start = if tv { "startOnAdd" } else { "addPaused" };
             format!("{basic} {login} destination tags postImportTags additionalTags {start}")
         }
@@ -191,7 +213,19 @@ pub(super) async fn check(client: &reqwest::Client, base: &str, api: &str, tv: b
         ) {
             assert_eq!(field(&draft, "category"), domain);
             if key == "RQBit" {
-                write(client.post(&url), draft.clone(), 400).await;
+                // Reasoning: RQBit downloadRoot is now optional (#900); test both omitted and explicit.
+                let omitted = write(client.post(&url), draft.clone(), 201).await;
+                assert!(field(&omitted, "downloadRoot").is_null());
+                let omitted_detail = format!("{url}/{}", omitted["id"]);
+                assert_eq!(
+                    client
+                        .delete(&omitted_detail)
+                        .send()
+                        .await
+                        .unwrap()
+                        .status(),
+                    200
+                );
                 set(&mut draft, "downloadRoot", json!("/downloads"));
             }
             if tv {
@@ -232,10 +266,11 @@ pub(super) async fn check(client: &reqwest::Client, base: &str, api: &str, tv: b
                 set(&mut draft, "downloadDirectory", json!("/work"));
                 set(&mut draft, "completedDirectory", json!("/done"));
             }
-            "Transmission" => set(&mut draft, imported, json!("finished")),
+            "Transmission" | "Vuze" => set(&mut draft, imported, json!("finished")),
             "RTorrent" => {
                 set(&mut draft, directory, json!("/work"));
                 set(&mut draft, recent, json!(3));
+                set(&mut draft, older, json!(0));
                 set(&mut draft, "addStopped", json!(true));
             }
             "TriblerDownloadClient" => {
@@ -245,13 +280,31 @@ pub(super) async fn check(client: &reqwest::Client, base: &str, api: &str, tv: b
             }
             "UsenetDownloadStation" | "TorrentDownloadStation" => {
                 set(&mut draft, "tvCategory", json!(domain));
-                if key == "UsenetDownloadStation" {
-                    set(&mut draft, "tvDirectory", json!("/share/NZBs"));
-                }
+                set(
+                    &mut draft,
+                    "tvDirectory",
+                    json!(if key == "UsenetDownloadStation" {
+                        "/share/NZBs"
+                    } else {
+                        "/share/Torrents"
+                    }),
+                );
+            }
+            "Aria2" => {
+                set(&mut draft, "directory", json!("/aria2/custom"));
+            }
+            "TorrentBlackhole" => {
+                set(&mut draft, "saveMagnetFiles", json!(true));
+                set(&mut draft, "magnetFileExtension", json!(".mgn"));
+                set(&mut draft, "readOnly", json!(false));
             }
             "TorrentFreeboxDownload" => set(&mut draft, "category", json!(domain)),
             "Flood" => {
-                set(&mut draft, "postImportTags", json!(["done"]));
+                let primary = if tv { "sonarr" } else { "radarr" };
+                set(&mut draft, "destination", json!("/flood/out"));
+                set(&mut draft, "tags", json!([primary, "extra"]));
+                set(&mut draft, "postImportTags", json!(["done", "archived"]));
+                set(&mut draft, "additionalTags", json!([0, 1, 4]));
                 set(
                     &mut draft,
                     if tv { "startOnAdd" } else { "addPaused" },
@@ -267,14 +320,18 @@ pub(super) async fn check(client: &reqwest::Client, base: &str, api: &str, tv: b
         }
         let detail = format!("{url}/{}", saved["id"]);
         assert_eq!(response(client, &detail, 200).await, saved, "{key}");
+        // Reasoning: rTorrent now accepts priority 0 (VeryLow/DoNotDownload) and 1 (Low),
+        // and Flood now accepts multi-tag arrays (#900); test out-of-range priority 4 and empty tags [].
         let invalid = match key {
             "QBittorrent" => Some(("initialState", json!(3))),
             "UTorrent" => Some(("intialState", json!(4))),
-            "RTorrent" => Some((older, json!(0))),
-            "UsenetDownloadStation" => Some(("tvDirectory", json!("/share/../other"))),
+            "RTorrent" => Some((older, json!(4))),
+            "UsenetDownloadStation" | "TorrentDownloadStation" => {
+                Some(("tvDirectory", json!("/share/../other")))
+            }
             "Nzbget" => Some((recent, json!(1))),
             "NzbVortex" => Some((older, json!(2))),
-            "Flood" => Some(("tags", json!(["one", "two"]))),
+            "Flood" => Some(("tags", json!([]))),
             "TorrentBlackhole" => Some(("magnetFileExtension", json!(".exe"))),
             "RQBit" => Some(("downloadRoot", json!("/downloads/../other"))),
             "Aria2" | "Pneumatic" | "UsenetBlackhole" => Some(("category", json!("../other"))),
@@ -312,6 +369,16 @@ pub(super) async fn check(client: &reqwest::Client, base: &str, api: &str, tv: b
                 if key == "RQBit" {
                     assert_eq!(field(&saved, "downloadRoot"), "/downloads");
                 }
+                if key == "Aria2" {
+                    assert_eq!(scope["directory"], "/aria2/custom");
+                    assert_eq!(field(&saved, "directory"), "/aria2/custom");
+                }
+                if key == "TorrentBlackhole" {
+                    assert_eq!(settings["magnet_file_extension"], ".mgn");
+                    assert_eq!(settings["read_only"], false);
+                    assert_eq!(field(&saved, "magnetFileExtension"), ".mgn");
+                    assert_eq!(field(&saved, "readOnly"), false);
+                }
             }
             "QBittorrent" => {
                 assert_eq!(scope["initial_state"], "forced");
@@ -327,13 +394,18 @@ pub(super) async fn check(client: &reqwest::Client, base: &str, api: &str, tv: b
                 assert_eq!(scope["recent_priority"], "high");
                 assert_eq!(scope["older_priority"], "low");
             }
-            "Transmission" => assert_eq!(scope["imported_category"], "finished"),
+            "Transmission" | "Vuze" => assert_eq!(scope["imported_category"], "finished"),
             "UsenetDownloadStation" => {
                 assert_eq!(scope["directory"], "/share/NZBs");
                 assert_eq!(field(&saved, "tvDirectory"), "/share/NZBs");
             }
+            "TorrentDownloadStation" => {
+                assert_eq!(scope["directory"], "/share/Torrents");
+                assert_eq!(field(&saved, "tvDirectory"), "/share/Torrents");
+            }
             "RTorrent" => {
                 assert_eq!(scope["recent_priority"], "first");
+                assert_eq!(scope["older_priority"], "very_low");
                 assert_eq!(scope["add_paused"], true);
                 assert_eq!(scope["directory"], "/work");
             }
@@ -349,12 +421,62 @@ pub(super) async fn check(client: &reqwest::Client, base: &str, api: &str, tv: b
             }
             "Flood" => {
                 assert_eq!(scope["category"], if tv { "sonarr" } else { "radarr" });
+                assert_eq!(scope["extra_tags"], json!(["extra"]));
                 assert_eq!(scope["imported_category"], "done");
+                assert_eq!(scope["extra_imported_tags"], json!(["archived"]));
+                assert_eq!(scope["directory"], "/flood/out");
+                assert_eq!(scope["additional_tags"], json!([0, 1, 4]));
                 assert_eq!(scope["add_paused"], true);
+                assert_eq!(
+                    *field(&saved, "tags"),
+                    json!([if tv { "sonarr" } else { "radarr" }, "extra"])
+                );
+                assert_eq!(
+                    *field(&saved, "postImportTags"),
+                    json!(["done", "archived"])
+                );
+                assert_eq!(field(&saved, "destination"), "/flood/out");
+                assert_eq!(*field(&saved, "additionalTags"), json!([0, 1, 4]));
             }
             _ => {}
         }
         assert_eq!(client.delete(&detail).send().await.unwrap().status(), 200);
+        if key == "TorrentDownloadStation" && !tv {
+            // Movie V3 mount accepts movieDirectory as an alias and rejects sending both.
+            let mut movie_alias = row.clone();
+            movie_alias["name"] = json!("Contract TorrentDownloadStation MovieDir");
+            set(&mut movie_alias, "host", json!("127.0.0.1"));
+            set(&mut movie_alias, "port", json!(port));
+            set(
+                &mut movie_alias,
+                "username",
+                json!("fixture-sentinel-username"),
+            );
+            set(
+                &mut movie_alias,
+                "password",
+                json!("fixture-sentinel-password"),
+            );
+            set(&mut movie_alias, "tvCategory", json!("movies"));
+            movie_alias["fields"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"name": "movieDirectory", "value": "/share/Films"}));
+            let created = write(client.post(&url), movie_alias.clone(), 201).await;
+            assert_eq!(field(&created, "tvDirectory"), "/share/Films");
+            let mut both = movie_alias;
+            set(&mut both, "tvDirectory", json!("/share/Other"));
+            write(client.post(&url), both, 400).await;
+            assert_eq!(
+                client
+                    .delete(format!("{url}/{}", created["id"]))
+                    .send()
+                    .await
+                    .unwrap()
+                    .status(),
+                200
+            );
+        }
     }
     // A native reverse proxy may expose the Web UI without the V3 /gui suffix.
     let endpoint = format!("{base}/legacy-sentinel");

@@ -42,6 +42,7 @@ pub(crate) struct Aria2Wire<'o, 'a> {
     secret: Option<String>,
     request_id: u64,
     default_dir: String,
+    scopes: Vec<(String, Option<String>)>,
     added_gid: Option<String>,
     /// GID and directory from the engine's scoped lookup, not an arbitrary later scan.
     observed: Option<(String, String)>,
@@ -51,6 +52,7 @@ impl<'o, 'a> Aria2Wire<'o, 'a> {
         operation: &'o HttpOperation<'a>,
         endpoint: &str,
         credentials: Option<&Credentials>,
+        scopes: Vec<(String, Option<String>)>,
     ) -> Result<Self> {
         let secret = match credentials {
             None => None,
@@ -58,12 +60,17 @@ impl<'o, 'a> Aria2Wire<'o, 'a> {
             Some(_) => return Err(QbitError::InvalidRequest),
         };
         url::Url::parse(endpoint).map_err(|_| QbitError::InvalidRequest)?;
+        let scopes = scopes
+            .into_iter()
+            .map(|(label, dir)| (label, dir.map(|d| normalize(&d))))
+            .collect();
         Ok(Self {
             operation,
             url: endpoint.to_owned(),
             secret,
             request_id: 0,
             default_dir: String::new(),
+            scopes,
             added_gid: None,
             observed: None,
         })
@@ -142,7 +149,7 @@ impl<'o, 'a> Aria2Wire<'o, 'a> {
                 }
                 for entry in entries {
                     scan.note(method, entry);
-                    if let Some((gid, torrent)) = torrent(entry, &self.default_dir)? {
+                    if let Some((gid, torrent)) = torrent(entry, &self.default_dir, &self.scopes)? {
                         if let Some(prior) = scan.gids.get(&torrent.hash) {
                             // Repeated GID: pagination churn. Distinct GIDs: no unique owner.
                             if prior != &gid && wanted.is_none_or(|h| h == torrent.hash) {
@@ -284,7 +291,11 @@ fn normalize(path: &str) -> String {
 }
 /// One tellStatus row; downloads that are not BitTorrent, and metadata stubs that were replaced by
 /// the real download, are skipped.
-fn torrent(entry: &Value, default_dir: &str) -> Result<Option<(String, RawTorrent)>> {
+fn torrent(
+    entry: &Value,
+    default_dir: &str,
+    scopes: &[(String, Option<String>)],
+) -> Result<Option<(String, RawTorrent)>> {
     let text = |key: &str| entry.get(key).and_then(Value::as_str).unwrap_or("");
     let hash = text("infoHash").to_ascii_lowercase();
     if hash.is_empty() {
@@ -301,14 +312,26 @@ fn torrent(entry: &Value, default_dir: &str) -> Result<Option<(String, RawTorren
         return Err(QbitError::InvalidResponse);
     }
     let dir = normalize(text("dir"));
+    // Match explicit per-scope directories first; otherwise a direct subfolder of default_dir.
     // A case-variant folder on a case-sensitive host is not the configured folder.
-    let label = match dir.rsplit_once('/') {
-        Some((parent, last))
-            if parent == default_dir && !last.bytes().any(|b| b.is_ascii_uppercase()) =>
-        {
-            last.to_owned()
+    let label = if let Some((label, _)) = scopes
+        .iter()
+        .find(|(_, custom)| custom.as_deref() == Some(dir.as_str()))
+    {
+        label.clone()
+    } else {
+        match dir.rsplit_once('/') {
+            Some((parent, last))
+                if parent == default_dir
+                    && !last.bytes().any(|b| b.is_ascii_uppercase())
+                    && !scopes
+                        .iter()
+                        .any(|(cat, custom)| cat == last && custom.is_some()) =>
+            {
+                last.to_owned()
+            }
+            _ => String::new(),
         }
-        _ => String::new(),
     };
     let name = entry
         .get("bittorrent")
@@ -397,6 +420,24 @@ impl Wire for Aria2Wire<'_, '_> {
         if !super::rooted(&self.default_dir) {
             return Err(QbitError::InvalidResponse);
         }
+        let effective: Vec<String> = self
+            .scopes
+            .iter()
+            .map(|(label, custom)| {
+                custom
+                    .clone()
+                    .unwrap_or_else(|| format!("{}/{label}", self.default_dir))
+            })
+            .collect();
+        for (i, a) in effective.iter().enumerate() {
+            for b in &effective[i + 1..] {
+                if crate::providers::transmission::within(a, b)
+                    || crate::providers::transmission::within(b, a)
+                {
+                    return Err(QbitError::ScopeConflict);
+                }
+            }
+        }
         Ok(WireInfo {
             version: raw.to_owned(),
             default_dir: self.default_dir.clone(),
@@ -409,7 +450,11 @@ impl Wire for Aria2Wire<'_, '_> {
         default_dir: String,
         scope: &crate::providers::TorrentLabelScope,
     ) -> String {
-        format!("{default_dir}/{}", scope.category)
+        scope
+            .directory
+            .as_deref()
+            .map(normalize)
+            .unwrap_or_else(|| format!("{default_dir}/{}", scope.category))
     }
     async fn list(&mut self, _label: Option<&str>) -> Result<Vec<RawTorrent>> {
         self.all().await
@@ -481,9 +526,21 @@ impl Wire for Aria2Wire<'_, '_> {
         {
             return Err(QbitError::InvalidRequest);
         }
-        let mut options = json!({"dir": self.folder(request.label)});
+        let dir = request
+            .scope
+            .directory
+            .as_deref()
+            .map(normalize)
+            .unwrap_or_else(|| self.folder(request.label));
+        let mut options = json!({"dir": dir});
         if request.paused {
             options["pause"] = json!("true");
+        }
+        if let Some(ratio) = request.ratio_limit {
+            options["seed-ratio"] = json!(format!("{ratio}"));
+        }
+        if let Some(minutes) = request.seeding_minutes {
+            options["seed-time"] = json!(minutes.to_string());
         }
         let (method, mut params) = match request.source {
             AddSource::Magnet(uri) => ("aria2.addUri", vec![json!([uri]), options]),

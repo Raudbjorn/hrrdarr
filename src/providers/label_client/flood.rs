@@ -19,21 +19,28 @@ const MAX_TAGS: usize = 64;
 const VISIBLE_ATTEMPTS: u32 = 15;
 const VISIBLE_INTERVAL: Duration = Duration::from_millis(200);
 
+pub(crate) struct FloodScopeLabels {
+    pub active: String,
+    pub extra: Vec<String>,
+    pub imported: Option<String>,
+    pub extra_imported: Vec<String>,
+}
+
 pub(crate) struct FloodWire<'o, 'a> {
     operation: &'o HttpOperation<'a>,
     base: String,
     login: Option<(String, String)>,
     secrets: Vec<String>,
     cookie: Option<String>,
-    /// A post-import tag supplements, rather than replaces, its owning domain tag.
-    labels: Vec<(String, Option<String>)>,
+    /// Post-import tags supplement, rather than replace, the owning domain tags.
+    labels: Vec<FloodScopeLabels>,
 }
 impl<'o, 'a> FloodWire<'o, 'a> {
     pub(crate) fn new(
         operation: &'o HttpOperation<'a>,
         endpoint: &str,
         credentials: Option<&Credentials>,
-        labels: Vec<(String, Option<String>)>,
+        labels: Vec<FloodScopeLabels>,
     ) -> Result<Self> {
         let login = match credentials {
             None => None,
@@ -57,6 +64,23 @@ impl<'o, 'a> FloodWire<'o, 'a> {
         })
     }
 
+    fn is_reserved_tag(&self, candidate: &str) -> bool {
+        self.labels.iter().any(|scope| {
+            scope.active.eq_ignore_ascii_case(candidate)
+                || scope
+                    .imported
+                    .as_deref()
+                    .is_some_and(|tag| tag.eq_ignore_ascii_case(candidate))
+                || scope
+                    .extra
+                    .iter()
+                    .any(|tag| tag.eq_ignore_ascii_case(candidate))
+                || scope
+                    .extra_imported
+                    .iter()
+                    .any(|tag| tag.eq_ignore_ascii_case(candidate))
+        })
+    }
     fn headers(&self) -> Vec<(String, String)> {
         self.cookie
             .iter()
@@ -178,7 +202,7 @@ impl<'o, 'a> FloodWire<'o, 'a> {
     }
 }
 
-fn owner_tag<'a>(row: &'a Value, labels: &[(String, Option<String>)]) -> Result<&'a str> {
+fn owner_tag<'a>(row: &'a Value, labels: &[FloodScopeLabels]) -> Result<&'a str> {
     let tags = row["tags"].as_array().ok_or(QbitError::InvalidResponse)?;
     if tags.len() > MAX_TAGS
         || tags.iter().any(|t| {
@@ -194,22 +218,26 @@ fn owner_tag<'a>(row: &'a Value, labels: &[(String, Option<String>)]) -> Result<
             .find(|t| t.eq_ignore_ascii_case(name))
     };
     let mut owner = None;
-    for (active, imported) in labels {
-        let active = find(active);
-        let imported = imported.as_deref().and_then(find);
+    for scope in labels {
+        let active = find(&scope.active);
+        let all_extra = scope.extra.iter().all(|tag| find(tag).is_some());
+        let imported = scope.imported.as_deref().and_then(find);
+        let all_imported_extra = scope.extra_imported.iter().all(|tag| find(tag).is_some());
         if active.is_none() && imported.is_none() {
             continue;
         }
-        // Mixed domains or a detached completion marker cannot authorize either scope.
-        if owner.is_some() || active.is_none() {
+        // Mixed domains, missing required scope tags, or detached completion markers
+        // cannot authorize either scope.
+        if owner.is_some() || active.is_none() || !all_extra {
             return Ok("");
         }
-        owner = imported.or(active);
+        let marked_imported = imported.filter(|_| all_imported_extra);
+        owner = marked_imported.or(active);
     }
     Ok(owner.unwrap_or(""))
 }
 
-fn torrent(row: &Value, labels: &[(String, Option<String>)]) -> Result<RawTorrent> {
+fn torrent(row: &Value, labels: &[FloodScopeLabels]) -> Result<RawTorrent> {
     let text = |key: &str, limit: usize| -> Result<String> {
         let s = row
             .get(key)
@@ -292,14 +320,17 @@ fn torrent(row: &Value, labels: &[(String, Option<String>)]) -> Result<RawTorren
 }
 
 impl Wire for FloodWire<'_, '_> {
+    fn nested_directory(&self) -> bool {
+        true
+    }
     fn redact(&self, mut value: String) -> String {
         for secret in &self.secrets {
             value = value.replace(secret.as_str(), "[redacted]");
         }
-        if let Some(cookie) = &self.cookie {
-            if let Some((_, token)) = cookie.split_once('=') {
-                value = value.replace(token, "[redacted]");
-            }
+        if let Some(cookie) = &self.cookie
+            && let Some((_, token)) = cookie.split_once('=')
+        {
+            value = value.replace(token, "[redacted]");
         }
         value
     }
@@ -387,27 +418,46 @@ impl Wire for FloodWire<'_, '_> {
             return Err(QbitError::UnsupportedFeature);
         }
         let start = !request.paused;
-        match request.source {
-            AddSource::Magnet(uri) => {
-                self.post(
-                    "/api/torrents/add-urls",
-                    json!({"urls":[uri],"tags":[request.label],"start":start}),
-                )
-                .await?;
+        let mut tags = Vec::new();
+        for tag in std::iter::once(request.label)
+            .chain(request.scope.extra_tags.iter().map(String::as_str))
+            .chain(
+                request
+                    .tags
+                    .iter()
+                    .map(String::as_str)
+                    .filter(|tag| !self.is_reserved_tag(tag)),
+            )
+        {
+            if !tags
+                .iter()
+                .any(|existing: &String| existing.eq_ignore_ascii_case(tag))
+            {
+                if tags.len() == MAX_TAGS {
+                    return Err(QbitError::InvalidRequest);
+                }
+                tags.push(tag.to_owned());
             }
-            AddSource::Torrent { bytes, .. } => {
-                self.post(
-                    "/api/torrents/add-files",
-                    json!({
-                        "files":[crate::providers::transmission::base64(bytes)],
-                        "tags":[request.label],
-                        "start":start,
-                    }),
-                )
-                .await?;
-            }
-            AddSource::Url(_) => return Err(QbitError::InvalidRequest),
         }
+        let (path, mut body) = match request.source {
+            AddSource::Magnet(uri) => (
+                "/api/torrents/add-urls",
+                json!({"urls": [uri], "tags": tags, "start": start}),
+            ),
+            AddSource::Torrent { bytes, .. } => (
+                "/api/torrents/add-files",
+                json!({
+                    "files": [crate::providers::transmission::base64(bytes)],
+                    "tags": tags,
+                    "start": start,
+                }),
+            ),
+            AddSource::Url(_) => return Err(QbitError::InvalidRequest),
+        };
+        if let Some(dir) = &request.scope.directory {
+            body["destination"] = json!(dir);
+        }
+        self.post(path, body).await?;
         // Flood hands the torrent to its client asynchronously; wait until it is listed so the
         // engine can verify the tag and paused state.
         for _ in 0..VISIBLE_ATTEMPTS {
@@ -436,10 +486,21 @@ impl Wire for FloodWire<'_, '_> {
         let tags = row["tags"]
             .as_array_mut()
             .ok_or(QbitError::InvalidResponse)?;
-        if tags.len() == MAX_TAGS {
-            return Err(QbitError::UnsupportedFeature);
+        for extra in
+            std::iter::once(imported).chain(scope.extra_imported_tags.iter().map(String::as_str))
+        {
+            if tags
+                .iter()
+                .filter_map(Value::as_str)
+                .any(|existing| existing.eq_ignore_ascii_case(extra))
+            {
+                continue;
+            }
+            if tags.len() == MAX_TAGS {
+                return Err(QbitError::UnsupportedFeature);
+            }
+            tags.push(Value::String(extra.to_owned()));
         }
-        tags.push(Value::String(imported.to_owned()));
         let mut body = json!({"hashes":[hash.to_ascii_uppercase()]});
         body["tags"] = row["tags"].take();
         let bytes = serde_json::to_vec(&body).map_err(|_| QbitError::InvalidRequest)?;

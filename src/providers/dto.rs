@@ -3,10 +3,10 @@ use super::error::{
     bad_category, bad_endpoint, bad_label, bad_tags, invalid, no_scope, same_category,
 };
 use super::{
-    Credentials, MAX_MINIMUM_SEEDERS, ProviderSettings, Result, TorrentPlacement,
-    TorrentQueuePriority, TrackerKind, UsenetPriority, bad, blackhole, freebox, indexer,
-    indexer_options, label_client, nzbget, nzbvortex, qbittorrent, rqbit, sabnzbd, transmission,
-    valid_remote_directory, valid_selection, valid_torrent_category, valid_torrent_label,
+    Credentials, MAX_MINIMUM_SEEDERS, ProviderSettings, Result, TorrentPlacement, TrackerKind,
+    UsenetPriority, bad, blackhole, freebox, indexer, indexer_options, label_client, nzbget,
+    nzbvortex, qbittorrent, rqbit, sabnzbd, transmission, valid_remote_directory, valid_selection,
+    valid_torrent_category, valid_torrent_label,
 };
 use crate::api::{Change, MediaDomain, change};
 use serde::{Deserialize, Serialize};
@@ -364,15 +364,14 @@ impl ProviderSettings {
                                 .as_ref()
                                 .is_some_and(|d| !rqbit::valid_root(d) || s.category != "tribler")
                             || movies.is_some()
-                            || s.add_paused
-                            || s.recent_priority != TorrentQueuePriority::Last
-                            || s.older_priority != TorrentQueuePriority::Last
                             || matches!(s.category.as_str(), "." | ".."))
                     {
                         return Err(bad());
                     }
                     if let Self::Rqbit { download_root, .. } = self
-                        && !rqbit::valid_root(download_root)
+                        && download_root
+                            .as_deref()
+                            .is_some_and(|r| !rqbit::valid_root(r))
                     {
                         return Err(bad());
                     }

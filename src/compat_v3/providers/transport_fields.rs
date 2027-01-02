@@ -96,7 +96,12 @@ pub(in crate::v3) fn client_priorities(key: &str) -> &'static [(i64, &'static st
             (0, "Normal", "normal"),
             (1, "High", "high"),
         ],
-        "rtorrent" => &[(2, "Normal", "last"), (3, "High", "first")],
+        "rtorrent" => &[
+            (0, "VeryLow", "very_low"),
+            (1, "Low", "low"),
+            (2, "Normal", "last"),
+            (3, "High", "first"),
+        ],
         _ => &[(0, "Last", "last"), (1, "First", "first")],
     }
 }
@@ -166,7 +171,7 @@ fn client_fields(
         "aria2" => {
             f.push("useSsl", "Use SSL", "checkbox", &secure);
             f.push("secretToken", "Secret token", "password", &Value::Null);
-            f.push("directory", "Directory", "textbox", &Value::Null);
+            f.push("directory", "Directory", "textbox", &scope["directory"]);
             return Ok(());
         }
         "rqbit" => {
@@ -225,16 +230,31 @@ fn client_fields(
             .clone()
     };
     if key == "flood" {
-        f.push("destination", "Destination", "textbox", &Value::Null);
-        f.push("tags", "Tags", "tag", &json!([category]));
-        let imported = scope["imported_category"].as_str().map(|s| [s]);
+        f.push("destination", "Destination", "textbox", &scope["directory"]);
+        let mut tags = vec![category];
+        if let Some(extra) = scope["extra_tags"].as_array() {
+            tags.extend(extra.iter().cloned());
+        }
+        f.push("tags", "Tags", "tag", &Value::Array(tags));
+        let imported = scope["imported_category"].as_str().map(|first| {
+            let mut list = vec![json!(first)];
+            if let Some(extra) = scope["extra_imported_tags"].as_array() {
+                list.extend(extra.iter().cloned());
+            }
+            Value::Array(list)
+        });
         f.push(
             "postImportTags",
             "Post-import tags",
             "tag",
-            &json!(imported),
+            &imported.unwrap_or(Value::Null),
         );
-        f.push("additionalTags", "Additional tags", "select", &json!([]));
+        let additional = if scope["additional_tags"].is_array() {
+            scope["additional_tags"].clone()
+        } else {
+            json!([])
+        };
+        f.push("additionalTags", "Additional tags", "select", &additional);
         if tv {
             f.push(
                 "startOnAdd",
@@ -275,7 +295,7 @@ fn client_fields(
     if station || matches!(key, "transmission" | "vuze" | "rtorrent" | "tribler") {
         let directory = match key {
             "tribler" => &settings["directory"],
-            "rtorrent" | "usenetdownloadstation" => &scope["directory"],
+            "rtorrent" | "usenetdownloadstation" | "downloadstation" => &scope["directory"],
             _ => &scope["placement"]["directory"],
         };
         let name = if tv || station {
@@ -434,32 +454,23 @@ fn client_choices(tv: bool, key: &str, name: &str) -> Vec<Value> {
             "Studio",
         ],
         _ => {
-            let mut options = Vec::new();
-            if key == "rtorrent" {
-                let zero = if tv { "VeryLow" } else { "DoNotDownload" };
-                for (value, label) in [(0, zero), (1, "Low")] {
-                    options
-                        .push(json!({"name":label,"value":value,"order":value,"isDisabled":true}));
-                }
-            }
-            options.extend(
-                client_priorities(key)
-                    .iter()
-                    .map(|(value, label, _)| json!({"name":label,"value":value,"order":value})),
-            );
-            return options;
+            return client_priorities(key)
+                .iter()
+                .map(|(value, label, _)| {
+                    let name = if key == "rtorrent" && *value == 0 && !tv {
+                        "DoNotDownload"
+                    } else {
+                        *label
+                    };
+                    json!({"name": name, "value": value, "order": value})
+                })
+                .collect();
         }
     };
     choices
         .iter()
         .enumerate()
-        .map(|(value, label)| {
-            let mut option = json!({"name":label,"value":value,"order":value});
-            if name == "additionalTags" {
-                option["isDisabled"] = json!(true);
-            }
-            option
-        })
+        .map(|(value, label)| json!({"name": label, "value": value, "order": value}))
         .collect()
 }
 
@@ -878,14 +889,17 @@ pub(in crate::v3) fn fields(
                 "checkbox",
                 &settings["save_magnet_files"],
             );
+            let ext = settings["magnet_file_extension"]
+                .as_str()
+                .unwrap_or(".magnet");
             f.push(
                 "magnetFileExtension",
                 "Magnet extension",
                 "textbox",
-                &json!(".magnet"),
+                &json!(ext),
             );
-            // Native read_only describes the folder probe, not a configurable client option.
-            f.push("readOnly", "Read only", "checkbox", &json!(false));
+            let read_only = settings["read_only"].as_bool().unwrap_or(true);
+            f.push("readOnly", "Read only", "checkbox", &json!(read_only));
         }
     } else {
         client_fields(&mut f, tv, key, location.as_ref(), settings, scope)?;

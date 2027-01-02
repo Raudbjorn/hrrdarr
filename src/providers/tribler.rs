@@ -73,11 +73,19 @@ impl<'o, 'a> TriblerWire<'o, 'a> {
         })
     }
     async fn request(&self, path: &str, body: HttpRequestBody) -> Result<Value> {
+        self.request_query(path, &[], body).await
+    }
+    async fn request_query(
+        &self,
+        path: &str,
+        query: &[(String, String)],
+        body: HttpRequestBody,
+    ) -> Result<Value> {
         let response = self
             .op
             .request(
                 &format!("{}/{}", self.base, path),
-                &[],
+                query,
                 &[("X-Api-Key".into(), self.key.clone())],
                 body,
             )
@@ -91,6 +99,22 @@ impl<'o, 'a> TriblerWire<'o, 'a> {
             500..=599 => Err(HttpError::Transport.into()),
             _ => Err(QbitError::Rejected),
         }
+    }
+    async fn patch(&self, hash: &str, payload: Value) -> Result<()> {
+        let reply = self
+            .request(
+                &format!("downloads/{hash}"),
+                HttpRequestBody::JsonPatch(payload.to_string().into_bytes()),
+            )
+            .await?;
+        if reply["modified"] != true
+            || !reply["infohash"]
+                .as_str()
+                .is_some_and(|s| s.eq_ignore_ascii_case(hash))
+        {
+            return Err(QbitError::MutationUnknown);
+        }
+        Ok(())
     }
     fn torrent(&self, v: &Value) -> Result<RawTorrent> {
         let hash = text(v, "infohash")?.to_ascii_lowercase();
@@ -210,23 +234,54 @@ impl Wire for TriblerWire<'_, '_> {
         Ok(())
     }
     async fn add(&mut self, r: &AddRequest<'_>) -> Result<AddReply> {
-        let AddSource::Magnet(uri) = r.source else {
-            return Err(QbitError::UnsupportedFeature);
-        };
-        if r.first || r.paused {
-            return Err(QbitError::UnsupportedFeature);
-        }
         let destination = self
             .directory
             .clone()
             .unwrap_or_else(|| format!("{}/{}", self.root, r.label));
-        let payload = json!({"uri":uri,"destination":destination,"safe_seeding":self.safe_seeding,"anon_hops":self.hops});
-        let reply = self
-            .request(
-                "downloads",
-                HttpRequestBody::JsonPut(payload.to_string().into_bytes()),
-            )
-            .await?;
+        let reply = match r.source {
+            AddSource::Magnet(uri) => {
+                let mut payload = json!({
+                    "uri": uri,
+                    "destination": destination,
+                    "safe_seeding": self.safe_seeding,
+                    "anon_hops": self.hops,
+                });
+                if let Some(ratio) = r.ratio_limit {
+                    payload["seeding_ratio"] = json!(ratio);
+                }
+                if let Some(minutes) = r.seeding_minutes {
+                    payload["seeding_time"] = json!(minutes.saturating_mul(60));
+                }
+                self.request(
+                    "downloads",
+                    HttpRequestBody::JsonPut(payload.to_string().into_bytes()),
+                )
+                .await?
+            }
+            AddSource::Torrent { bytes, .. } => {
+                let mut query = vec![
+                    ("destination".to_owned(), destination),
+                    ("safe_seeding".to_owned(), self.safe_seeding.to_string()),
+                    ("anon_hops".to_owned(), self.hops.to_string()),
+                ];
+                if let Some(ratio) = r.ratio_limit {
+                    query.push(("seeding_ratio".to_owned(), ratio.to_string()));
+                }
+                if let Some(minutes) = r.seeding_minutes {
+                    query.push((
+                        "seeding_time".to_owned(),
+                        minutes.saturating_mul(60).to_string(),
+                    ));
+                }
+                self.request_query(
+                    "downloads",
+                    &query,
+                    HttpRequestBody::TriblerTorrentPut(bytes.clone()),
+                )
+                .await?
+            }
+            AddSource::Url(_) => return Err(QbitError::InvalidRequest),
+        };
         if reply["started"] != true
             || !reply["infohash"]
                 .as_str()
@@ -234,27 +289,79 @@ impl Wire for TriblerWire<'_, '_> {
         {
             return Err(QbitError::MutationUnknown);
         }
+        if r.paused {
+            self.patch(r.hash, json!({"state": "stop"}))
+                .await
+                .map_err(|_| QbitError::MutationUnknown)?;
+        }
+        if r.first {
+            self.patch(r.hash, json!({"queue_position": "queue_top"}))
+                .await
+                .map_err(|_| QbitError::MutationUnknown)?;
+        }
         Ok(AddReply::Added)
     }
-    async fn control(&mut self, hash: &str, action: &Control) -> Result<()> {
-        let Control::Remove { delete_files } = action else {
-            return Err(QbitError::UnsupportedFeature);
-        };
-        let reply = self
-            .request(
-                &format!("downloads/{hash}"),
-                HttpRequestBody::JsonDelete(
-                    json!({"remove_data":delete_files}).to_string().into_bytes(),
-                ),
-            )
-            .await?;
-        if reply["removed"] != true
-            || !reply["infohash"]
-                .as_str()
-                .is_some_and(|s| s.eq_ignore_ascii_case(hash))
-        {
-            return Err(QbitError::MutationUnknown);
+    async fn recover_add(
+        &mut self,
+        observed: &RawTorrent,
+        scope: &super::TorrentLabelScope,
+        first: bool,
+        _stop_ratio: Option<u32>,
+    ) -> Result<()> {
+        if scope.add_paused && observed.state != RawState::Paused {
+            self.patch(&observed.hash, json!({"state": "stop"}))
+                .await
+                .map_err(|_| QbitError::MutationUnknown)?;
+        }
+        if first {
+            self.patch(&observed.hash, json!({"queue_position": "queue_top"}))
+                .await
+                .map_err(|_| QbitError::MutationUnknown)?;
+        }
+        if scope.add_paused {
+            let after = self
+                .get(&observed.hash)
+                .await
+                .map_err(|_| QbitError::MutationUnknown)?
+                .ok_or(QbitError::MutationUnknown)?;
+            if after.state != RawState::Paused {
+                return Err(QbitError::MutationUnknown);
+            }
         }
         Ok(())
+    }
+    async fn control(&mut self, hash: &str, action: &Control) -> Result<()> {
+        match action {
+            Control::Pause => self.patch(hash, json!({"state": "stop"})).await,
+            Control::Resume => self.patch(hash, json!({"state": "resume"})).await,
+            Control::Priority { first } => {
+                self.patch(
+                    hash,
+                    json!({"queue_position": if *first { "queue_top" } else { "queue_bottom" }}),
+                )
+                .await
+            }
+            Control::Remove { delete_files } => {
+                let reply = self
+                    .request(
+                        &format!("downloads/{hash}"),
+                        HttpRequestBody::JsonDelete(
+                            json!({"remove_data": delete_files})
+                                .to_string()
+                                .into_bytes(),
+                        ),
+                    )
+                    .await?;
+                if reply["removed"] != true
+                    || !reply["infohash"]
+                        .as_str()
+                        .is_some_and(|s| s.eq_ignore_ascii_case(hash))
+                {
+                    return Err(QbitError::MutationUnknown);
+                }
+                Ok(())
+            }
+            _ => Err(QbitError::UnsupportedFeature),
+        }
     }
 }

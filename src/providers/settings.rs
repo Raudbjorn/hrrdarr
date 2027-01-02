@@ -1,8 +1,8 @@
 //! Unified `ProviderSettings` enum and implementation/scope projections.
 use super::{
     DownloadScope, FeedScope, MovieIndexerScope, NzbgetScope, Protocol, TorrentLabelScope,
-    TrackerKind, TrackerScope, TransmissionScope, TvIndexerScope, UsenetScope, required_nullable,
-    tribler,
+    TrackerKind, TrackerScope, TransmissionScope, TvIndexerScope, UsenetScope, blackhole,
+    required_nullable, tribler,
 };
 use crate::api::MediaDomain;
 use serde::{Deserialize, Serialize};
@@ -14,6 +14,12 @@ pub enum ProviderSettings {
         handoff_folder: String,
         watch_folder: String,
         save_magnet_files: bool,
+        #[serde(default = "blackhole::default_magnet_extension")]
+        #[ts(as = "Option<String>", optional)]
+        magnet_file_extension: String,
+        #[serde(default = "blackhole::default_read_only")]
+        #[ts(as = "Option<bool>", optional)]
+        read_only: bool,
         #[serde(deserialize_with = "required_nullable")]
         tv: Option<UsenetScope>,
         #[serde(deserialize_with = "required_nullable")]
@@ -274,10 +280,12 @@ pub enum ProviderSettings {
         #[serde(deserialize_with = "required_nullable")]
         movies: Option<TorrentLabelScope>,
     },
-    /// RQBit API base and a dedicated absolute output root.
+    /// RQBit API base and an optional dedicated absolute output root.
     Rqbit {
         endpoint: String,
-        download_root: String,
+        #[serde(default)]
+        #[ts(optional = nullable)]
+        download_root: Option<String>,
         #[serde(deserialize_with = "required_nullable")]
         tv: Option<TorrentLabelScope>,
         #[serde(deserialize_with = "required_nullable")]
