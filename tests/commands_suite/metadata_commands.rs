@@ -2160,6 +2160,9 @@ async fn media_management_refresh_rescan_and_empty_folders() {
             scan.get_value(1),
             scan.get_value(2)
         );
+        // A retained libSQL row keeps this observer on the previous read snapshot.
+        // Release it before checking the next scan committed by the worker connection.
+        drop(scan);
         assert!(path.is_dir());
         m.create_empty_folders = false;
         m.delete_empty_folders = true;
@@ -2186,8 +2189,28 @@ async fn media_management_refresh_rescan_and_empty_folders() {
         )
         .await
         .unwrap();
-        assert!(driver.step().await.unwrap());
-        assert_eq!(count().await, 2);
+        // The worker may first run housekeeping or pass settlement. Wait for
+        // both normal-priority scans to finish, not just a non-idle iteration.
+        let completed = || async {
+            c.query(
+                "SELECT count(*) FROM rescan_commands WHERE media_type=? AND status='succeeded'",
+                [media],
+            )
+            .await
+            .unwrap()
+            .next()
+            .await
+            .unwrap()
+            .unwrap()
+            .get::<i64>(0)
+            .unwrap()
+        };
+        for _ in 0..12 {
+            if completed().await == 2 || !driver.step().await.unwrap() {
+                break;
+            }
+        }
+        assert_eq!(completed().await, 2);
         assert!(
             c.query("SELECT 1 FROM pending_refresh_rescans", ())
                 .await
