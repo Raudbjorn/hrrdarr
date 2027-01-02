@@ -519,17 +519,14 @@ async fn unsupported_or_unacknowledged_controls_are_not_reported_as_applied() {
         .unwrap()
         .rows
         .push(row(MOVIE, "radarr", 1));
-    for options in [
-        QbitOptions {
-            ratio_limit: Some(1.5),
-            ..Default::default()
-        },
-        QbitOptions {
-            seeding_minutes: Some(60),
-            ..Default::default()
-        },
-    ] {
-        assert!(matches!(
+    // Reasoning: Hadouken now propagates per-torrent seed_ratio and seed_time on add (#900);
+    // inactive_seeding_minutes remains unsupported and is refused before submission.
+    for options in [QbitOptions {
+        ratio_limit: Some(1.5),
+        seeding_minutes: Some(60),
+        ..Default::default()
+    }] {
+        assert!(
             prepare(
                 &op(),
                 &settings,
@@ -538,10 +535,25 @@ async fn unsupported_or_unacknowledged_controls_are_not_reported_as_applied() {
                 true,
                 options
             )
-            .await,
-            Err(QbitError::UnsupportedFeature)
-        ));
+            .await
+            .is_ok()
+        );
     }
+    assert!(matches!(
+        prepare(
+            &op(),
+            &settings,
+            MediaTarget::Episode(7),
+            AddSource::Magnet(format!("magnet:?xt=urn:btih:{TV}")),
+            true,
+            QbitOptions {
+                inactive_seeding_minutes: Some(30),
+                ..Default::default()
+            }
+        )
+        .await,
+        Err(QbitError::UnsupportedFeature)
+    ));
     for action in [
         Control::ShareLimits {
             ratio: 2.0,

@@ -193,12 +193,23 @@ async fn registry_upgrade58_preserves_provider_rows_rolls_back_and_enforces_prot
             .await
             .is_err()
     );
+    // Reasoning: 0289 relaxes Tribler TV scopes (#900) to allow paused starts and
+    // first/last queue priority while keeping movies, path traversal, rTorrent-only
+    // negative priorities, and qBittorrent-only forced state forbidden.
     c.execute(insert, params![tribler.clone(), "tv"]).await?;
-    for change in [
-        "category='..'",
+    for allowed in [
         "recent_priority=1",
         "older_priority=1",
         "initial_state='stopped'",
+    ] {
+        let sql = format!("UPDATE provider_scopes SET {allowed} WHERE provider_id=?");
+        c.execute(&sql, [tribler.clone()]).await?;
+    }
+    for change in [
+        "category='..'",
+        "recent_priority=-1",
+        "older_priority=-1",
+        "initial_state='forced'",
         "media_type='movies'",
     ] {
         let sql = format!("UPDATE provider_scopes SET {change} WHERE provider_id=?");

@@ -92,6 +92,22 @@ impl<'o, 'a> TriblerWire<'o, 'a> {
             _ => Err(QbitError::Rejected),
         }
     }
+    async fn patch(&self, hash: &str, payload: Value) -> Result<()> {
+        let reply = self
+            .request(
+                &format!("downloads/{hash}"),
+                HttpRequestBody::JsonPatch(payload.to_string().into_bytes()),
+            )
+            .await?;
+        if reply["modified"] != true
+            || !reply["infohash"]
+                .as_str()
+                .is_some_and(|s| s.eq_ignore_ascii_case(hash))
+        {
+            return Err(QbitError::MutationUnknown);
+        }
+        Ok(())
+    }
     fn torrent(&self, v: &Value) -> Result<RawTorrent> {
         let hash = text(v, "infohash")?.to_ascii_lowercase();
         if !valid_hash(&hash) {
@@ -210,17 +226,30 @@ impl Wire for TriblerWire<'_, '_> {
         Ok(())
     }
     async fn add(&mut self, r: &AddRequest<'_>) -> Result<AddReply> {
-        let AddSource::Magnet(uri) = r.source else {
-            return Err(QbitError::UnsupportedFeature);
-        };
-        if r.first || r.paused {
-            return Err(QbitError::UnsupportedFeature);
-        }
         let destination = self
             .directory
             .clone()
             .unwrap_or_else(|| format!("{}/{}", self.root, r.label));
-        let payload = json!({"uri":uri,"destination":destination,"safe_seeding":self.safe_seeding,"anon_hops":self.hops});
+        let mut payload = json!({
+            "destination": destination,
+            "safe_seeding": self.safe_seeding,
+            "anon_hops": self.hops,
+        });
+        match r.source {
+            AddSource::Magnet(uri) => {
+                payload["uri"] = json!(uri);
+            }
+            AddSource::Torrent { bytes, .. } => {
+                payload["torrent"] = json!(super::transmission::base64(bytes));
+            }
+            AddSource::Url(_) => return Err(QbitError::InvalidRequest),
+        }
+        if let Some(ratio) = r.ratio_limit {
+            payload["seeding_ratio"] = json!(ratio);
+        }
+        if let Some(minutes) = r.seeding_minutes {
+            payload["seeding_time"] = json!(minutes.saturating_mul(60));
+        }
         let reply = self
             .request(
                 "downloads",
@@ -234,27 +263,50 @@ impl Wire for TriblerWire<'_, '_> {
         {
             return Err(QbitError::MutationUnknown);
         }
+        if r.first {
+            self.patch(r.hash, json!({"priority": "first"}))
+                .await
+                .map_err(|_| QbitError::MutationUnknown)?;
+        }
+        if r.paused {
+            self.patch(r.hash, json!({"state": "stop"}))
+                .await
+                .map_err(|_| QbitError::MutationUnknown)?;
+        }
         Ok(AddReply::Added)
     }
     async fn control(&mut self, hash: &str, action: &Control) -> Result<()> {
-        let Control::Remove { delete_files } = action else {
-            return Err(QbitError::UnsupportedFeature);
-        };
-        let reply = self
-            .request(
-                &format!("downloads/{hash}"),
-                HttpRequestBody::JsonDelete(
-                    json!({"remove_data":delete_files}).to_string().into_bytes(),
-                ),
-            )
-            .await?;
-        if reply["removed"] != true
-            || !reply["infohash"]
-                .as_str()
-                .is_some_and(|s| s.eq_ignore_ascii_case(hash))
-        {
-            return Err(QbitError::MutationUnknown);
+        match action {
+            Control::Pause => self.patch(hash, json!({"state": "stop"})).await,
+            Control::Resume => self.patch(hash, json!({"state": "resume"})).await,
+            Control::Priority { first } => {
+                self.patch(
+                    hash,
+                    json!({"priority": if *first { "first" } else { "last" }}),
+                )
+                .await
+            }
+            Control::Remove { delete_files } => {
+                let reply = self
+                    .request(
+                        &format!("downloads/{hash}"),
+                        HttpRequestBody::JsonDelete(
+                            json!({"remove_data": delete_files})
+                                .to_string()
+                                .into_bytes(),
+                        ),
+                    )
+                    .await?;
+                if reply["removed"] != true
+                    || !reply["infohash"]
+                        .as_str()
+                        .is_some_and(|s| s.eq_ignore_ascii_case(hash))
+                {
+                    return Err(QbitError::MutationUnknown);
+                }
+                Ok(())
+            }
+            _ => Err(QbitError::UnsupportedFeature),
         }
-        Ok(())
     }
 }

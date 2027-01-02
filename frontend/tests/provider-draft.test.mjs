@@ -154,9 +154,15 @@ test('client edits omit cleared options, reject unsupported settings and keep th
  assert.deepEqual(labelScope('deluge',draft,base),{scope:{...base,...options}});
  assert.deepEqual(labelScope('deluge',{...draft,imported:'',directory:'',completed:'',ratio:undefined},base),{scope:base});
  const blank=labelDraft();
- for(const [implementation,over] of [['flood',{directory:'/active'}],['rtorrent',{completed:'/done'}],['utorrent',{completed:'/done'}],['aria2',{imported:'done'}],['downloadstation',{imported:'done'}],['rtorrent',{ratio:200}],['flood',{imported:'UPPERCASE'}]]){
+ // Reasoning: Flood now supports a custom destination directory (#900); Hadouken still rejects directory overrides.
+ for(const [implementation,over] of [['hadouken',{directory:'/active'}],['rtorrent',{completed:'/done'}],['utorrent',{completed:'/done'}],['aria2',{imported:'done'}],['downloadstation',{imported:'done'}],['rtorrent',{ratio:200}],['flood',{imported:'UPPERCASE'}]]){
   assert.ok('problem' in labelScope(implementation,{...blank,...over},base),implementation);
  }
+ assert.equal(labelScope('flood',{...blank,directory:'/active/tv'},base).scope.directory,'/active/tv');
+ assert.equal(labelScope('aria2',{...blank,directory:'/active/tv'},base).scope.directory,'/active/tv');
+ assert.equal(labelScope('downloadstation',{...blank,directory:'downloads/tv'},base).scope.directory,'downloads/tv');
+ assert.equal(labelScope('rtorrent',blank,{...base,recent_priority:'very_low',older_priority:'low'}).scope.recent_priority,'very_low');
+ assert.ok('problem' in labelScope('deluge',blank,{...base,recent_priority:'low'}));
  for(const implementation of ['flood','downloadstation']){
   for(const key of ['recent_priority','older_priority'])assert.ok('problem' in labelScope(implementation,blank,{...base,[key]:'first'}));
  }

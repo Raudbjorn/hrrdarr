@@ -30,7 +30,7 @@ The save path is the row's root download path; when it ends with the torrent's o
 
 ## Submission
 
-Look up the hash before adding. A hash under another label or no label is a conflict. After an acknowledged `add-url` (magnet) or multipart `add-file` (part `torrent_file`), wait for visibility (up to 15 polls, 200 ms apart). Only a newly visible unlabelled torrent receives `setprops s=label`. Verify the label, apply `queuetop` if requested, then `start`, `forcestart`, `pause` or `stop`. These are separate calls, so the client can start transferring before a stop takes effect. A lost response does not authorize another add or adoption of an unlabelled torrent.
+Look up the hash before adding. A hash under another label or no label is a conflict. After an acknowledged `add-url` (magnet) or multipart `add-file` (part `torrent_file`), wait for visibility (up to 15 polls, 200 ms apart). Only a newly visible unlabelled torrent receives `setprops s=label`. Verify the label, apply per-torrent `setprops` seed limits (`seed_override=1`, `seed_ratio=<permille>`, `seed_time=<seconds>`) when requested, apply `queuetop` if requested, then `start`, `forcestart`, `pause` or `stop`. These are separate calls, so the client can start transferring before a stop takes effect. A lost response does not authorize another add or adoption of an unlabelled torrent.
 
 ## Controls
 
@@ -41,5 +41,5 @@ uTorrent controls relocation through `dir_completed_download_flag`, `dir_complet
 ## Not claimed
 
 - No installed uTorrent or BitTorrent Web UI was contacted. Owned loopback fixtures model row positions, status bits and action names.
-- The newer “uTorrent Web” (non-`/gui`) API, initiating remote moves and per-torrent seed-limit enforcement are not supported.
+- The newer “uTorrent Web” (non-`/gui`) API and initiating remote moves are not supported.
 - Migration file `0071` is ordered by the applicable history in `src/db/mod.rs`; its filename prefix is not a universal schema version.

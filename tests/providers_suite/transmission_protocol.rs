@@ -1726,10 +1726,18 @@ fn settings_reject_unsafe_or_shared_placements() {
             movies.placement
         );
     }
+    // Reasoning: Vuze now accepts imported_category for category placement (#900),
+    // while directory placement with imported_category remains rejected.
     let vuze = ProviderSettings::Vuze {
         endpoint: "http://127.0.0.1:1/transmission".into(),
         tv: Some(imported(category("tv"), "done")),
         movies: None,
     };
-    assert!(!valid(&vuze));
+    assert!(valid(&vuze));
+    let vuze_dir_imported = ProviderSettings::Vuze {
+        endpoint: "http://127.0.0.1:1/transmission".into(),
+        tv: Some(imported(directory("/remote/tv"), "done")),
+        movies: None,
+    };
+    assert!(!valid(&vuze_dir_imported));
 }

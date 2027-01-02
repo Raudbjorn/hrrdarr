@@ -89,7 +89,8 @@ fn number(value: &Value, key: &str) -> Result<u64> {
 pub(crate) struct RqbitWire<'o, 'a> {
     op: &'o HttpOperation<'a>,
     base: String,
-    root: String,
+    root: Option<String>,
+    discovered_root: Option<String>,
     credentials: Option<(String, String)>,
     // The files API is a second read. It must describe the same destination
     // as the domain-checked listing, even if the task changed in between.
@@ -100,10 +101,12 @@ impl<'o, 'a> RqbitWire<'o, 'a> {
     pub(crate) fn new(
         op: &'o HttpOperation<'a>,
         base: &str,
-        root: &str,
+        root: Option<&str>,
         credentials: Option<&Credentials>,
     ) -> Result<Self> {
-        if !valid_root(root) {
+        if let Some(root) = root
+            && !valid_root(root)
+        {
             return Err(QbitError::InvalidRequest);
         }
         let credentials = match credentials {
@@ -122,7 +125,8 @@ impl<'o, 'a> RqbitWire<'o, 'a> {
         Ok(Self {
             op,
             base: base.trim_end_matches('/').to_owned(),
-            root: root.into(),
+            root: root.map(str::to_owned),
+            discovered_root: None,
             credentials,
             selected: None,
         })
@@ -155,11 +159,22 @@ impl<'o, 'a> RqbitWire<'o, 'a> {
         serde_json::from_slice(&response.body).map_err(|_| QbitError::InvalidResponse)
     }
     fn category<'v>(&self, folder: &'v str, hash: &str) -> Option<&'v str> {
-        let (category, tail) = folder
-            .strip_prefix(&self.root)?
-            .strip_prefix('/')?
-            .split_once('/')?;
-        (tail == hash && super::valid_torrent_label(category) && !matches!(category, "." | ".."))
+        if let Some(root) = self.root.as_deref().or(self.discovered_root.as_deref()) {
+            let (category, tail) = folder
+                .strip_prefix(root)?
+                .strip_prefix('/')?
+                .split_once('/')?;
+            return (tail == hash
+                && super::valid_torrent_label(category)
+                && !matches!(category, "." | ".."))
+            .then_some(category);
+        }
+        if !valid_root(folder) {
+            return None;
+        }
+        let prefix = folder.strip_suffix(hash)?.strip_suffix('/')?;
+        let (_, category) = prefix.rsplit_once('/')?;
+        (super::valid_torrent_label(category) && !matches!(category, "." | ".."))
             .then_some(category)
     }
     fn row(v: &Value, hash: String, folder: &str, label: &str) -> Result<RawTorrent> {
@@ -293,9 +308,23 @@ impl Wire for RqbitWire<'_, '_> {
         let response = self.call("/", &[], HttpRequestBody::Empty).await?;
         let version = text(&response, "version")?;
         check_version(version)?;
+        if self.root.is_none() {
+            self.discovered_root = response
+                .get("output_folder")
+                .or_else(|| response.get("default_output_folder"))
+                .and_then(Value::as_str)
+                .map(|s| s.trim_end_matches('/'))
+                .filter(|s| valid_root(s))
+                .map(str::to_owned);
+        }
+        let default_dir = self
+            .root
+            .clone()
+            .or_else(|| self.discovered_root.clone())
+            .unwrap_or_default();
         Ok(WireInfo {
             version: version.to_owned(),
-            default_dir: self.root.clone(),
+            default_dir,
             labels_supported: true,
         })
     }
@@ -339,27 +368,47 @@ impl Wire for RqbitWire<'_, '_> {
         Ok(())
     }
     async fn add(&mut self, request: &AddRequest<'_>) -> Result<AddReply> {
-        let folder = format!("{}/{}/{}", self.root, request.label, request.hash);
         let (data, is_url) = match request.source {
             AddSource::Magnet(uri) => (uri.as_bytes().to_vec(), true),
             AddSource::Torrent { bytes, .. } => (bytes.clone(), false),
             AddSource::Url(_) => return Err(QbitError::InvalidRequest),
         };
-        let mut query = vec![
-            ("output_folder".into(), folder.clone()),
-            ("overwrite".into(), "false".into()),
-            ("is_url".into(), is_url.to_string()),
-        ];
+        let expected_folder = self
+            .root
+            .as_deref()
+            .map(|root| format!("{root}/{}/{}", request.label, request.hash));
+        let mut query = Vec::new();
+        if let Some(folder) = &expected_folder {
+            query.push(("output_folder".into(), folder.clone()));
+        } else {
+            query.push((
+                "sub_folder".into(),
+                format!("{}/{}", request.label, request.hash),
+            ));
+        }
+        query.push(("overwrite".into(), "false".into()));
+        query.push(("is_url".into(), is_url.to_string()));
         if request.paused {
             query.push(("paused".into(), "true".into()));
         }
         if request.first {
             query.push(("priority".into(), "first".into()));
         }
+        if let Some(ratio) = request.ratio_limit {
+            query.push(("seed_ratio".into(), format!("{ratio}")));
+        }
+        if let Some(minutes) = request.seeding_minutes {
+            query.push(("seed_time".into(), minutes.saturating_mul(60).to_string()));
+        }
         let result = self
             .call("/torrents", &query, HttpRequestBody::TorrentPost(data))
             .await?;
-        if hash(&result["details"])? != request.hash || text(&result, "output_folder")? != folder {
+        let observed = text(&result, "output_folder")?;
+        let folder_ok = match &expected_folder {
+            Some(expected) => observed == expected,
+            None => self.category(observed, request.hash) == Some(request.label),
+        };
+        if hash(&result["details"])? != request.hash || !folder_ok {
             return Err(QbitError::MutationUnknown);
         }
         Ok(AddReply::Added)

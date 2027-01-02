@@ -496,6 +496,22 @@ impl Wire for UtorrentWire<'_, '_> {
             if !labelled.label.eq_ignore_ascii_case(request.label) {
                 return Err(QbitError::MutationUnknown);
             }
+            if request.ratio_limit.is_some() || request.seeding_minutes.is_some() {
+                let mut props: Vec<(&str, String)> =
+                    vec![("s", "seed_override".into()), ("v", "1".into())];
+                if let Some(ratio) = request.ratio_limit {
+                    let permille = (ratio * 1000.0).round() as u64;
+                    props.push(("s", "seed_ratio".into()));
+                    props.push(("v", permille.to_string()));
+                }
+                if let Some(minutes) = request.seeding_minutes {
+                    let seconds = minutes.saturating_mul(60);
+                    props.push(("s", "seed_time".into()));
+                    props.push(("v", seconds.to_string()));
+                }
+                let refs: Vec<(&str, &str)> = props.iter().map(|(k, v)| (*k, v.as_str())).collect();
+                self.action("setprops", hash, &refs).await?;
+            }
             if request.first {
                 self.priority(hash, true).await?;
             }

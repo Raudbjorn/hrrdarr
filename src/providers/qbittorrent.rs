@@ -1930,6 +1930,14 @@ fn verify_tags(torrent: &Value, requested: &[String]) -> Result<()> {
     Ok(())
 }
 pub use super::{DownloadContentLayout as ContentLayout, DownloadInitialState as InitialState};
+#[derive(Default, Clone)]
+pub struct FloodReleaseMetadata {
+    pub quality: Option<String>,
+    pub languages: Vec<String>,
+    pub release_group: Option<String>,
+    pub year: Option<i64>,
+    pub indexer_id: uuid::Uuid,
+}
 #[derive(Default)]
 pub struct QbitOptions {
     pub tags: Vec<String>,
@@ -1940,6 +1948,7 @@ pub struct QbitOptions {
     /// limits, and are left out where it has none.
     pub preferred_ratio: Option<f64>,
     pub preferred_minutes: Option<i64>,
+    pub flood_metadata: Option<FloodReleaseMetadata>,
 }
 /// A caller must persist target + identity + intent before invoking these external mutations.
 /// Category membership proves domain, not association with a particular episode/movie.
