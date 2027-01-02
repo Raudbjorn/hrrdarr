@@ -1364,8 +1364,8 @@ mod tests {
             ["filename_target_mismatch"]
         );
         c.execute_batch("UPDATE episodes SET scene_season_number=3,scene_episode_number=8,unverified_scene_numbering=0 WHERE id=1;").await.unwrap();
-        c.execute_batch("INSERT INTO series_scene_coordinates(series_id,tvdb_season,tvdb_episode,scene_season,scene_episode,slot)
-            VALUES(1,1,1,5,7,'scene_2');").await.unwrap();
+        c.execute_batch("INSERT INTO series_scene_coordinates(episode_id,series_id,tvdb_season,tvdb_episode,scene_season,scene_episode,slot)
+            VALUES(1,1,1,1,5,7,'scene_2');").await.unwrap();
         let alternate = evaluate_fresh_release(
             &c,
             &MediaTarget::Episode(1),
@@ -3994,8 +3994,8 @@ mod scan_tests {
             ..input("Harbor.S01E07.1080p.WEB-DL.mkv")
         };
         // A scene_2 season differs from both the primary and ordinary seasons.
-        c.execute_batch("INSERT INTO series_scene_coordinates(series_id,tvdb_season,tvdb_episode,scene_season,scene_episode,slot)
-            VALUES(1,1,1,5,7,'scene_2');").await.unwrap();
+        c.execute_batch("INSERT INTO series_scene_coordinates(episode_id,series_id,tvdb_season,tvdb_episode,scene_season,scene_episode,slot)
+            VALUES(1,1,1,1,5,7,'scene_2');").await.unwrap();
         eligible(
             assess(
                 &c,

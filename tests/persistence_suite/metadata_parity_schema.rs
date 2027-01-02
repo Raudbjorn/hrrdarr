@@ -98,8 +98,8 @@ async fn fresh_metadata_parity_schema_enforces_constraints_and_cascades() -> Res
          VALUES(1,603,'Matrix','https://example.com/matrix','FVI84Dfx2-I',47.1865);
          INSERT INTO movie_alternative_titles(metadata_id,title,source_type,source_id,year)
          VALUES(1,'Matrix Alt','tmdb',99,1999);
-         INSERT INTO series_scene_coordinates(series_id,tvdb_season,tvdb_episode,tvdb_absolute,scene_season,scene_episode,scene_absolute,slot,source)
-         VALUES(1,1,1,1,2,1,10,'scene','xem'),(1,1,1,1,5,7,NULL,'scene_2','xem');
+         INSERT INTO series_scene_coordinates(episode_id,series_id,tvdb_season,tvdb_episode,tvdb_absolute,scene_season,scene_episode,scene_absolute,slot,source)
+         VALUES(1,1,1,1,1,2,1,10,'scene','xem'),(1,1,1,1,1,5,7,NULL,'scene_2','xem');
          INSERT INTO sonarr_scene_mappings(tvdb_id,title,normalized_title,search_term,season_number,scene_season_number,scene_origin,comment)
          VALUES(101,'Signal US','signalus','Signal US',1,1,'tvdb','verified');
          INSERT INTO daily_series_catalog(tvdb_id,updated_at) VALUES(101,1700000000);",
@@ -132,7 +132,7 @@ async fn fresh_metadata_parity_schema_enforces_constraints_and_cascades() -> Res
         "INSERT INTO movie_metadata(id,tmdb_id,title,popularity) VALUES(2,604,'Neg',-0.5)",
         "INSERT INTO movie_alternative_titles(metadata_id,title,source_type) VALUES(1,'Bad','BAD!')",
         "INSERT INTO movie_alternative_titles(metadata_id,title,year) VALUES(1,'BadYear',0)",
-        "INSERT INTO series_scene_coordinates(series_id,tvdb_season,tvdb_episode,scene_season,scene_episode,slot,source) VALUES(1,1,1,1,1,'scene_3','xem')",
+        "INSERT INTO series_scene_coordinates(episode_id,series_id,tvdb_season,tvdb_episode,scene_season,scene_episode,slot,source) VALUES(1,1,1,1,1,1,'scene_3','xem')",
     ] {
         assert!(
             c.execute(invalid, ()).await.is_err(),

@@ -63,7 +63,7 @@ pub(super) async fn select_season_type(c: &Connection, id: i64, season_type: &st
         return Ok(());
     }
     let target_order = if season_type == "dvd" { "dvd" } else { "aired" };
-    if has_mapping && matches!(season_type, "official" | "dvd") && current_order != target_order {
+    if has_mapping && current_order != target_order {
         select(c, id, target_order).await?;
     }
     c.execute(
@@ -74,7 +74,7 @@ pub(super) async fn select_season_type(c: &Connection, id: i64, season_type: &st
     crate::commands::metadata::invalidate_tv_season_type(c, id)
         .await
         .map_err(|_| conflict())?;
-    if !has_mapping {
+    if !has_mapping || !matches!(season_type, "official" | "dvd") {
         super::queue_refresh(c, super::Domain::Tv, id).await?;
     }
     Ok(())

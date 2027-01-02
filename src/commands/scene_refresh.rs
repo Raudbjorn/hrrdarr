@@ -273,11 +273,31 @@ async fn publish(
     series: i64,
     index: &CoordinateIndex,
 ) -> Result<(&'static str, i64)> {
-    replace_scene_coordinates(c, series, "xem", index).await?;
+    // XEM uses aired numbers even when local DVD slots have been exchanged.
+    let series_row = c
+        .query(
+            "SELECT season_type,dvd_mapping FROM series WHERE id=?",
+            [series],
+        )
+        .await?
+        .next()
+        .await?
+        .ok_or_else(bad)?;
+    let order = series_row.get::<String>(0)?;
+    let dvd = series_row
+        .get::<Option<String>>(1)?
+        .map(|raw| serde_json::from_str::<crate::metadata::DvdMapping>(&raw))
+        .transpose()
+        .map_err(|_| bad())?;
+    drop(series_row);
+    if order != "official" && dvd.is_none() {
+        return Ok(("unresolved", 0));
+    }
+    let mut accepted = std::collections::BTreeMap::new();
     let mut episodes = c
         .query(
             "SELECT id,season,number,absolute_episode_number,scene_absolute_episode_number,
-               scene_season_number,scene_episode_number,unverified_scene_numbering
+               scene_season_number,scene_episode_number,unverified_scene_numbering,tvdb_id
              FROM episodes WHERE series_id=? ORDER BY season,number LIMIT 10001",
             [series],
         )
@@ -290,10 +310,19 @@ async fn publish(
         if visited > MAX_EPISODES {
             return Ok(("unresolved", 0));
         }
-        let (Ok(season), Ok(episode)) = (
-            u16::try_from(row.get::<i64>(1)?),
-            u16::try_from(row.get::<i64>(2)?),
-        ) else {
+        let (aired_season, aired_number) = if let Some(mapping) = &dvd {
+            let Some([s, n, _, _]) = row
+                .get::<Option<i64>>(8)?
+                .and_then(|id| mapping.coordinates.get(&id))
+            else {
+                continue;
+            };
+            (*s, *n)
+        } else {
+            (row.get::<i64>(1)?, row.get::<i64>(2)?)
+        };
+        let (Ok(season), Ok(episode)) = (u16::try_from(aired_season), u16::try_from(aired_number))
+        else {
             continue;
         };
         // Per-row mapping via CoordinateIndex: partial (`scene: null`, `tvdb: null`),
@@ -307,6 +336,10 @@ async fn publish(
         {
             continue;
         }
+        accepted.insert(
+            (season, episode),
+            (row.get::<i64>(0)?, row.get::<Option<i64>>(3)?),
+        );
         let prior_scene_abs = row.get::<Option<i64>>(4)?;
         // Missing partial absolute evidence preserves any previously known scene absolute.
         let next_scene_abs = scene.absolute.map(i64::from).or(prior_scene_abs);
@@ -326,6 +359,7 @@ async fn publish(
         ));
     }
     drop(episodes);
+    replace_scene_coordinates(c, series, "xem", index, &accepted).await?;
     if mapped == 0 {
         return Ok(("unresolved", 0));
     }

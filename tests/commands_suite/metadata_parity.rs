@@ -249,8 +249,19 @@ async fn tv_refresh_passes_persisted_season_type_and_invalidates_in_flight_on_ch
     assert_eq!(cancelled_status["status"], "failed");
     assert_eq!(cancelled_status["error_code"], "target_changed");
 
-    // The editor queues the new order atomically. No second command POST is needed.
-    assert!(driver.step().await.unwrap());
+    // A rescan from the prior refresh may precede the editor's normal-priority job.
+    for _ in 0..4 {
+        assert!(driver.step().await.unwrap());
+        if mock
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|order| order == "dvd")
+        {
+            break;
+        }
+    }
     let row = c
         .query(
             "SELECT season,number,title FROM episodes WHERE tvdb_id=501",
@@ -320,8 +331,9 @@ async fn sonarr_cloud_scene_daily_and_thexem_partial_shared_scene2_refresh() {
                                 "scene": {"season": 2, "episode": 1}
                             },
                             {
-                                "tvdb": {"season": 1, "episode": 3, "absolute": 3},
-                                "scene": null
+                                "tvdb": {"season": 1, "episode": 3, "absolute": 99},
+                                "scene": {"season": 2, "episode": 3},
+                                "scene_2": {"season": 5, "episode": 8}
                             },
                             {
                                 "tvdb": null,
@@ -415,7 +427,7 @@ async fn sonarr_cloud_scene_daily_and_thexem_partial_shared_scene2_refresh() {
     assert_eq!(after["outcome"], "succeeded");
     assert_eq!(after["mapped"], 2);
 
-    // Episodes 1 & 2 share scene (2,1); episode 3 (scene: null) stays unmapped; scene_2 (5,7) is stored.
+    // Episodes 1 & 2 share scene (2,1); episode 3 (contradictory absolute) stays unmapped; scene_2 (5,7) is stored.
     let shared: i64 = c
         .query(
             "SELECT count(*) FROM episodes WHERE series_id=1 AND scene_season_number=2 AND scene_episode_number=1",
@@ -444,6 +456,21 @@ async fn sonarr_cloud_scene_daily_and_thexem_partial_shared_scene2_refresh() {
         .get(0)
         .unwrap();
     assert_eq!(scene2_rows, 1);
+
+    // Neither slot of the contradictory row may leak into automation.
+    let rejected = c
+        .query(
+            "SELECT count(*) FROM series_scene_coordinates WHERE episode_id=3",
+            (),
+        )
+        .await
+        .unwrap()
+        .next()
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(rejected.get::<i64>(0).unwrap(), 0);
+    drop(rejected);
 
     // Sonarr Cloud aliases are written to series_scene_aliases with source='sonarr'.
     let sonarr_alias_count: i64 = c
@@ -494,6 +521,36 @@ async fn sonarr_cloud_scene_daily_and_thexem_partial_shared_scene2_refresh() {
             .collect::<Vec<_>>(),
         [1, 2]
     );
+
+    // A local swap must preserve the scene_2 association with the first provider episode.
+    c.execute_batch(r#"UPDATE episodes SET tvdb_id=500+id,scene_season_number=NULL,scene_episode_number=NULL WHERE series_id=1;
+        UPDATE series SET dvd_mapping='{"coordinates":{"501":[1,1,1,2],"502":[1,2,1,1],"503":[1,3,1,3]},"extra_seasons":[]}' WHERE id=1;"#).await.unwrap();
+    let url = format!("{base}/api/v1/tv/series/1");
+    let (status, saved) = send("PUT", &url, json!({"episode_order":"dvd"})).await;
+    assert_eq!(status, 200, "{saved}");
+    let (_, swapped) = send(
+        "GET",
+        &format!("{base}/api/v1/tv/parse?title=Signal.S05E07.1080p.WEB-DL"),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(swapped["episodes"][0]["id"], 1, "{swapped}");
+    // A legacy DVD map cannot provide absolute order. A provider refresh must be queued.
+    let (status, saved) = send("PUT", &url, json!({"season_type":"absolute"})).await;
+    assert_eq!(status, 200, "{saved}");
+    let queued = c
+        .query(
+            "SELECT count(*) FROM metadata_refresh_commands WHERE series_id=1 AND status='queued'",
+            (),
+        )
+        .await
+        .unwrap()
+        .next()
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(queued.get::<i64>(0).unwrap(), 1);
+    drop(queued);
 
     // Sync Sonarr Cloud daily catalog directly and confirm new add defaults series_type='daily'.
     commands::sync_sonarr_cloud(&db, &client).await.unwrap();
@@ -669,6 +726,8 @@ async fn incremental_movie_changed_refresh_skips_unchanged_and_falls_back_cleanl
         .unwrap()
         .unwrap();
     assert_eq!(indexed.get::<i64>(0).unwrap(), 1);
+    // Release the libSQL read snapshot before the worker commits on a different connection.
+    drop(indexed);
     driver.step().await.unwrap();
     let done = c.query("SELECT last_changed_sync_at,(SELECT count(*) FROM library_refresh_changed_movies) FROM library_refresh_schedules WHERE media_type='movies'", ()).await.unwrap().next().await.unwrap().unwrap();
     assert_eq!(done.get::<i64>(0).unwrap(), 1200);
