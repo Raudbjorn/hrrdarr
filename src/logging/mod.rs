@@ -183,20 +183,27 @@ impl StructuredLogEntry {
 pub(super) struct RingState {
     entries: VecDeque<StructuredLogEntry>,
     next_id: i64,
-    events_generation: i64,
-    app_disk_generation: i64,
-    update_disk_generation: i64,
+    events_generation: u64,
+    app_disk_generation: u64,
+    update_disk_generation: u64,
 }
 
 impl RingState {
-    pub(super) fn disk_generation(&self, stream: DiskStream) -> i64 {
+    pub(super) fn disk_generation(&self, stream: DiskStream) -> u64 {
         match stream {
             DiskStream::Application => self.app_disk_generation,
             DiskStream::Update => self.update_disk_generation,
         }
     }
 
-    pub(super) fn bump_disk_generation(&mut self, stream: DiskStream) -> i64 {
+    pub(super) fn set_disk_generation(&mut self, stream: DiskStream, value: u64) {
+        match stream {
+            DiskStream::Application => self.app_disk_generation = value,
+            DiskStream::Update => self.update_disk_generation = value,
+        }
+    }
+
+    pub(super) fn bump_disk_generation(&mut self, stream: DiskStream) -> u64 {
         match stream {
             DiskStream::Application => {
                 self.app_disk_generation = self.app_disk_generation.saturating_add(1);
@@ -418,7 +425,7 @@ impl LogStore {
 
     /// Atomically snapshots the in-memory ring entries alongside their exact
     /// generation counter (`0` when the ring is currently empty).
-    pub fn entries_with_generation(&self) -> (Vec<StructuredLogEntry>, i64) {
+    pub fn entries_with_generation(&self) -> (Vec<StructuredLogEntry>, u64) {
         self.ring
             .lock()
             .map(|state| {
@@ -442,7 +449,7 @@ impl LogStore {
 
     /// Clears all in-memory entries if and only if the ring is non-empty and
     /// its generation exactly matches `expected_gen`.
-    pub fn clear_entries_if_generation(&self, expected_gen: i64) -> bool {
+    pub fn clear_entries_if_generation(&self, expected_gen: u64) -> bool {
         let Ok(mut state) = self.ring.lock() else {
             return false;
         };
@@ -483,7 +490,7 @@ impl LogStore {
         &self,
         stream: DiskStream,
         scope_filter: Option<&str>,
-    ) -> io::Result<(Vec<DiskLogFile>, i64)> {
+    ) -> io::Result<(Vec<DiskLogFile>, u64)> {
         let Some(writer) = &self.disk else {
             return Ok((Vec::new(), 0));
         };
@@ -507,7 +514,7 @@ impl LogStore {
     pub fn prune_disk_if_generation(
         &self,
         stream: DiskStream,
-        expected_gen: i64,
+        expected_gen: u64,
     ) -> io::Result<PruneOutcome> {
         let Some(writer) = &self.disk else {
             return Ok(if expected_gen == 0 {
@@ -526,7 +533,7 @@ impl LogStore {
         let Some(writer) = &self.disk else {
             return Ok(0);
         };
-        writer.prune_scoped(stream, scope_filter)
+        writer.prune_scoped(&self.ring, stream, scope_filter)
     }
 
     pub fn flush(&self) {
