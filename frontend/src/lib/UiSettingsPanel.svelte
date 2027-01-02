@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { confirmAction } from './confirm-dialog.ts';
   import { INTERFACE_LANGUAGES, useTranslation } from './i18n';
   import DisplayControls from './DisplayControls.svelte';
   import { columns, defaultDisplay, HEADER_COLORS, sortKeys } from './display';
@@ -30,7 +31,7 @@
     }
   });
 
-  function setCalendar(domain: MediaDomain, checked: boolean) {
+  function setHighContrast(domain: MediaDomain, checked: boolean) {
     if (!draft) return;
     const current = new Set(draft.color_impaired_domains);
     if (checked) current.add(domain);
@@ -96,7 +97,7 @@
   }
   async function submit(save: boolean) {
     if (busy || (save && (!draft || stale))) return;
-    if (!save && dirty && !window.confirm(tr('Discard unsaved UI settings and reload?'))) return;
+    if (!save && dirty && !await confirmAction(tr('Discard unsaved UI settings and reload?'))) return;
     saving = save;
     busy = true; error = ''; notice = '';
     const result = save && draft ? await saveUiSettings(draft) : await getUiSettings();
@@ -181,8 +182,9 @@
         />
         <label><input type="checkbox"
           checked={draft.color_impaired_domains?.includes(domain) ?? false}
-          onchange={event=>setCalendar(domain,event.currentTarget.checked)}/>
+          onchange={event=>setHighContrast(domain,event.currentTarget.checked)}/>
           {tr(domain === 'tv' ? 'Show high-contrast Calendar labels for TV' : 'Show high-contrast Calendar labels for movies')}</label>
+        <small>{tr('Also enhances progress bars, status badges, library summaries and statistics.')}</small>
         {#if domain==='movies'}
           <p class="hint">{tr("Movie certification country is configured under")} <a href={hashFor('metadata')}>{tr("Settings → Metadata")}</a>.</p>
         {/if}
@@ -197,7 +199,7 @@
       </fieldset>
     {/each}
     {#if pending.tv || pending.movies}<p>{tr("Add or clear the typed filters before saving.")}</p>{/if}
-    <button class="primary" disabled={!dirty || !!pending.tv || !!pending.movies} onclick={()=>submit(true)}>{tr("Save UI settings")}</button>
+    <button aria-keyshortcuts="Control+s Meta+s" class="primary" disabled={!dirty || !!pending.tv || !!pending.movies} onclick={()=>submit(true)}>{tr("Save UI settings")}</button>
   </fieldset>
 {/if}
 <style>

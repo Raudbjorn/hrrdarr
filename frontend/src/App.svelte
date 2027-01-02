@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { realtimeHub, refreshOn } from './lib/realtime';
+  import { confirmAction } from './lib/confirm-dialog.ts';
   import { provideLanguage } from './lib/i18n';
   import MediaFilesPanel from './lib/MediaFilesPanel.svelte';
   import MovieRenamePreviewPanel from './lib/MovieRenamePreviewPanel.svelte';
@@ -82,6 +84,9 @@
   import type { SettingsWriteState } from './lib/api';
   import { listQualityProfiles, listLibrary, getLibrary, lookupLibrary, addLibrary, updateLibrary, listEpisodes, listSeasonEpisodes, monitorEpisode, monitorEpisodes, EPISODE_MONITOR_BATCH_SIZE } from './lib/api';
   import RssPanel from './lib/RssPanel.svelte';
+  import ConfirmModal from './lib/ConfirmModal.svelte';
+  import { adjacentItem, classifyShortcut, findSaveButton, isEditableTarget } from './lib/shortcuts';
+  import { isColorImpairedFor } from './lib/color-impaired';
   import TitlePicker from './lib/TitlePicker.svelte';
   import EpisodeDialog from './lib/EpisodeDialog.svelte';
   import ReleaseSearchPanel from './lib/ReleaseSearchPanel.svelte';
@@ -200,29 +205,36 @@
   }
   let quickDialog: HTMLDialogElement;
   let singleKeys = $state(true);
-  let quickMode = $state<'search'|'help'|null>(null);
-  async function openQuick(mode:'search'|'help'){
-    quickMode=mode;
-    await tick();
-    quickDialog.showModal();
-    quickDialog.querySelector('input')?.focus();
+  let quick: TitlePicker;
+  async function quickAdd(scope: MediaDomain, query: string) {
+    if (libraryLocked || (adding && domain === scope && (choice || term) && !await confirmAction('Discard the current add form?'))) return;
+    if (!await transition('#/add/' + scope)) return;
+    term = query;
+    await search();
   }
-  function shortcut(event:KeyboardEvent) {
-    if(event.defaultPrevented||event.repeat||event.isComposing||event.altKey||document.querySelector('dialog[open], [role="alertdialog"]'))return;
-    const element=event.target;
-    if(!(element instanceof HTMLElement))return;
-    if(event.ctrlKey||event.metaKey){
-      if(event.key.toLowerCase()!=='s'||event.shiftKey)return;
-      const save=element.closest('form')?.querySelector<HTMLButtonElement>('button[aria-keyshortcuts="Control+s Meta+s"]');
-      if(save){event.preventDefault();save.click();}
+  function shortcut(event: KeyboardEvent) {
+    const action = classifyShortcut(event, {
+      singleKeys, inEditable: isEditableTarget(event.target),
+      dialogOpen: !!document.querySelector('dialog[open], [role="alertdialog"]'),
+      onDetailPage: view === 'library' && !!selectionOwner,
+    });
+    if (!action) return;
+    if (action === 'save') {
+      const {button, matched} = findSaveButton(event.target, content);
+      if (matched) event.preventDefault();
+      button?.click();
       return;
     }
-    if(!singleKeys||element.isContentEditable||element.closest('input,select,textarea,[role="textbox"]'))return;
-    if(event.key!=='?'&&event.key!=='s')return;
     event.preventDefault();
-    void openQuick(event.key==='?'?'help':'search');
+    if (action === 'help') quickDialog.showModal();
+    else if (action === 'search') quick.focus();
+    else if (action === 'scroll-top' || action === 'scroll-bottom') window.scrollTo(0, action === 'scroll-top' ? 0 : document.body.scrollHeight);
+    else if (selectionOwner && page) {
+      const item = adjacentItem(page.items, selectionOwner.id, action === 'detail-prev' ? 'prev' : 'next');
+      if (item) void transition(libraryHash(domain, item.id));
+    }
   }
-  function transition(hash: string): boolean {
+  async function transition(hash: string): Promise<boolean> {
     const parsed = parseHash(hash);
     // Returning from another workspace resumes its draft. Home within Library closes the detail.
     const next:Route = view==='library' && parsed.kind==='view' && parsed.view==='library' ? {kind:'collection',domain} : parsed;
@@ -235,10 +247,10 @@
         notice='A library change was still in progress, so this page stayed open. Try again when it has finished.';
         return false;
       }
-      if (closeAdd && (choice || term) && !window.confirm('Discard the current add form?')) return false;
-      if (changesOwner && settingsDirty && !window.confirm('Discard unsaved library settings?')) return false;
-      if (changesOwner && seasonDirty && !window.confirm('Discard unsaved season changes?')) return false;
-      if (changesOwner && !admitFileOwner(next.domain,nextId)) return false;
+      if (closeAdd && (choice || term) && !await confirmAction('Discard the current add form?')) return false;
+      if (changesOwner && settingsDirty && !await confirmAction('Discard unsaved library settings?')) return false;
+      if (changesOwner && seasonDirty && !await confirmAction('Discard unsaved season changes?')) return false;
+      if (changesOwner && !await admitFileOwner(next.domain,nextId)) return false;
       if (changesOwner) {
         settingsDirty=false; seasonChoices={}; episodeDescending=false; detailTab='overview';
         movieTab='files'; movieSearchRequest=null; movieFacts=null;
@@ -259,7 +271,7 @@
       if (next.kind==='detail' && (changesOwner || (!selected && !detailLoading))) void select(next.id);
       if (next.kind==='detail-slug') void selectBySlug(next.domain, next.slug);
     } else if (next.kind==='import-root' || (next.kind==='view' && next.view==='import-existing')) {
-      if (importPanel && !importPanel.openRoot(next.kind==='import-root' ? next : null)) return false;
+      if (importPanel && !await importPanel.openRoot(next.kind==='import-root' ? next : null)) return false;
       importHref=next.kind==='import-root' ? importRootHash(next.domain, next.id) : hashFor('import-existing');
       showView('import-existing');
     } else if (next.kind==='receipt') {
@@ -286,8 +298,8 @@
     else void focusHeading();
     return true;
   }
-  function applyHash() {
-    if (!transition(location.hash)) history.replaceState(null,'',acceptedHash || '#/');
+  async function applyHash() {
+    if (!await transition(location.hash)) history.replaceState(null,'',acceptedHash || '#/');
   }
   function follow(event: MouseEvent) {
     if (event.defaultPrevented || event.button!==0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
@@ -305,8 +317,8 @@
   let delayUsageVersion = $state({ tv: 0, movies: 0 });
   let delayRequest = $state<{ domain: MediaDomain; id?: number; nonce: number } | null>(null);
   let delayNonce = 0;
-  function openDelay(scope: MediaDomain, id?: number) {
-    if (!navigate('profiles')) return;
+  async function openDelay(scope: MediaDomain, id?: number) {
+    if (!await navigate('profiles')) return;
     profileTabVisited.delay = true;
     profileSection = 'delay';
     delayRequest = { domain: scope, id, nonce: ++delayNonce };
@@ -315,15 +327,15 @@
   let releaseUsageVersion = $state({ tv: 0, movies: 0 });
   let releaseRequest = $state<{ domain: MediaDomain; id?: number; nonce: number } | null>(null);
   let releaseNonce = 0;
-  function openRelease(scope: MediaDomain, id?: number) {
-    if (!navigate('profiles')) return;
+  async function openRelease(scope: MediaDomain, id?: number) {
+    if (!await navigate('profiles')) return;
     profileTabVisited.release = true;
     profileSection = 'release';
     releaseRequest = { domain: scope, id, nonce: ++releaseNonce };
   }
   let autoTagTarget = $state<{ domain: MediaDomain; id: number } | null>(null), collectionTarget = $state<number | null>(null);
-  function openAutoTag(scope: MediaDomain, id: number) { if (navigate('autotagging')) autoTagTarget = { domain: scope, id }; }
-  function openCollection(id: number) { if (navigate('collections')) collectionTarget = id; }
+  async function openAutoTag(scope: MediaDomain, id: number) { if (await navigate('autotagging')) autoTagTarget = { domain: scope, id }; }
+  async function openCollection(id: number) { if (await navigate('collections')) collectionTarget = id; }
   let tagVersions = $state({ tv: 0, movies: 0 });
   let tagWrites=$state<Record<MediaDomain,SettingsWriteState>>({tv:'idle',movies:'idle'}), assignmentWrites=$state<Record<MediaDomain,SettingsWriteState>>({tv:'idle',movies:'idle'});
   let creationIds=$state<number[]>([]), creationReady=$state(true), creationUncertain=$state(false);
@@ -336,7 +348,7 @@
     if(page)page={...page,items:page.items.map(merge)};
     if(selected)selected=merge(selected);
   }
-  async function reconcileCreation(){if(!choice||saving)return;++importReadEpoch;saving=true;const result=await findLibraryByExternalId(domain,choice.external_id);saving=false;if(!result.ok){error=result.error;return;}creationUncertain=false;if(result.data.items.length){adding=false;choice=null;await load();transition(libraryHash(domain,result.data.items[0].id));notice='Existing library item loaded. Review its tags before changing them.';}else notice='No matching library item found. Review the retained creation draft before retrying.';}
+  async function reconcileCreation(){if(!choice||saving)return;++importReadEpoch;saving=true;const result=await findLibraryByExternalId(domain,choice.external_id);saving=false;if(!result.ok){error=result.error;return;}creationUncertain=false;if(result.data.items.length){adding=false;choice=null;await load();await transition(libraryHash(domain,result.data.items[0].id));notice='Existing library item loaded. Review its tags before changing them.';}else notice='No matching library item found. Review the retained creation draft before retrying.';}
   let qualityCatalogVersions = $state({tv:0,movies:0});
   let profileWrites = $state<Record<MediaDomain,SettingsWriteState>>({tv:'idle',movies:'idle'}), qualityWrites = $state<Record<MediaDomain,SettingsWriteState>>({tv:'idle',movies:'idle'});
   $effect(() => {
@@ -346,7 +358,7 @@
       kind: 'library',
       summary: `Add ${scope === 'tv' ? 'series' : 'movie'} outcome unknown.`,
       routeHash: `#/add/${scope}`,
-      onReconcile: () => { void transition(`#/add/${scope}`); void reconcileCreation(); },
+      onReconcile: async () => { if (await transition(`#/add/${scope}`)) await reconcileCreation(); },
     });
     unresolvedWrites.sync(indexersWrite === 'uncertain', {
       key: 'settings:indexers',
@@ -529,9 +541,9 @@
   let moveEditor = $state<ReturnType<typeof LibraryMoves>>();
   let removal = $state<ReturnType<typeof LibraryRemoval>>();
   let removing = $state(false);
-  function removed(count:number) {
+  async function removed(count:number) {
     page=null;
-    if (selectionOwner) transition(libraryHash(domain));
+    if (selectionOwner) await transition(libraryHash(domain));
     void load();
     notice = `Removed ${count} ${count===1?'title':'titles'} from the library.`;
   }
@@ -551,8 +563,8 @@
   let selectedEpisodes = $state<number[]>([]);
   let manualOpen=$state(false), scanOpen=$state(false), tagsOpen=$state(false);
   let memberPolicy = $state<MovieCollection|null>(null), memberSearch = $state(false);
-  function addMember(policy: MovieCollection, movie: CollectionMovie) {
-    if (!movie.tmdb_id || libraryLocked || (adding && (choice || term) && !window.confirm('Discard the current add form?')) || !transition('#/add/movies')) return;
+  async function addMember(policy: MovieCollection, movie: CollectionMovie) {
+    if (!movie.tmdb_id || libraryLocked || (adding && (choice || term) && !await confirmAction('Discard the current add form?')) || !await transition('#/add/movies')) return;
     ++searchVersion; searching=false; results=[]; term=''; searched=false; error=''; notice='';
     void choose({media_type:'movies',external_id:movie.tmdb_id,title:movie.title,year:movie.year,
       imdb_id:null,overview:movie.overview,studio:null,status:movie.release_status,poster:movie.poster,library_id:null});
@@ -643,10 +655,10 @@
   const libraryLocked=$derived(removing || moveWriting || selectionFileWriting || rootLocked || saving || creationUncertain || assignmentWrites[domain]!=='idle' || fileWrite!=='idle' || manualWrite!=='idle' || scanWrite!=='idle');
   // Scan admission/control waits for other library writes; background scan effects rely on backend guards.
   const scanRelatedWrite=$derived<SettingsWriteState>(manualWrite!=='idle'?manualWrite:fileWrite!=='idle'?fileWrite:saving?'busy':creationUncertain?'uncertain':assignmentWrites[domain]);
-  function admitFileOwner(scope:MediaDomain,id:number|null):boolean {
+  async function admitFileOwner(scope:MediaDomain,id:number|null): Promise<boolean> {
     if(fileWrite!=='idle')return false;
     if(!fileTarget || (fileTarget.domain===scope && fileTarget.id===id))return true;
-    if(fileDirty && !window.confirm('Discard unsaved file metadata changes?'))return false;
+    if(fileDirty && !await confirmAction('Discard unsaved file metadata changes?'))return false;
     ++fileDiscardVersion;fileDirty=false;return true;
   }
   function filesSaved(owner:{domain:MediaDomain;id:number}) {
@@ -953,7 +965,7 @@
     }
   }
   async function select(id: number, descending = episodeDescending) {
-    if(libraryLocked || !admitFileOwner(domain,id))return;
+    if(libraryLocked || !await admitFileOwner(domain,id))return;
     const sameSeriesSameOrder = selectionOwner?.domain === domain && selectionOwner.id === id && episodeDescending === descending;
     const preservedContinuations = sameSeriesSameOrder ? new Map(continuedSeasons) : new Map<number, number>();
     const priorEpisodes = sameSeriesSameOrder ? [...episodes] : [];
@@ -1051,7 +1063,7 @@
         searchAddedId=openSearch?result.data.id:null;
         // A folder that already holds media is only connected to the title by a scan.
         scanAdded=rootId===null?'':`${scope}:${result.data.id}`;
-        transition(libraryHash(scope,result.data.id));
+        await transition(libraryHash(scope,result.data.id));
       }
       notice = rootId===null?'Added to library. Catalog only: the folder was not checked, and nothing can be imported until it exists.':'Added to library. Import folder checked.';
       if(outcome)notice+=` ${outcome}`;
@@ -1198,7 +1210,10 @@
     page=collection.data; importSeen={...importSeen,[scope]:revision};
     if(owner!==null && selected?.id===owner && item?.ok) {
       // Refresh import observations without replacing local library settings or file drafts.
-      selected={...selected,path:item.data.path,statistics:item.data.statistics,seasons:item.data.seasons ?? selected.seasons};
+      selected = settingsDirty || seasonDirty
+        ? {...selected,path:item.data.path,statistics:item.data.statistics,seasons:item.data.seasons ?? selected.seasons}
+        : item.data;
+      if (!settingsDirty && !seasonDirty) fields(item.data);
       if(rows?.ok){episodes=rows.items;episodeTotal=rows.total;if(episodeId!==null && !episodes.some(e=>e.id===episodeId))episodeId=null;}
       if(importVersions[scope]===revision)importDetailOwner=null;
     }
@@ -1222,10 +1237,12 @@
     applyHash();
     if (!loading) void load();
     void offerSetup();
+    const stopHub = account ? realtimeHub.start() : undefined;
+    const unsubscribe = refreshOn(['series', 'movie', 'episode', 'episodefile', 'moviefile'], pollLibrary);
     const poll = window.setInterval(pollLibrary, LIBRARY_POLL_MS);
     window.addEventListener('hashchange',applyHash);
     return () => {
-      window.clearInterval(poll);
+      stopHub?.(); unsubscribe(); window.clearInterval(poll);
       window.removeEventListener('hashchange',applyHash);
       alive=false; ++listVersion; ++detailVersion; ++searchVersion; ++profileVersion;
     };
@@ -1237,29 +1254,27 @@
 <a class="skip" href="#library" onclick={(event)=>{event.preventDefault();content.focus();}}>{tr("Skip to content")}</a>
 <header class="masthead" data-header-color={headerColor}>
   <a href="#/" class="brand">hrrdarr</a><span>{tr("Media library")}</span>
-  <button aria-keyshortcuts="s" onclick={()=>openQuick('search')}>{tr('Quick search')}</button>
-  <button aria-label={tr('Keyboard shortcuts')} aria-keyshortcuts="?" onclick={()=>openQuick('help')}>?</button>
+  <TitlePicker bind:this={quick} domains={['tv','movies']} chosen="" onadd={quickAdd}
+    onpick={item => { if (item) void transition(libraryHash(item.media_type,item.id)); }} />
+  <button aria-label={tr('Keyboard shortcuts')} aria-keyshortcuts="?" onclick={()=>quickDialog.showModal()}>?</button>
   {#if account}
     <div class="account"><span>{account.username}</span>{#if account.session}<button type="button" onclick={account.logout}>{tr("Sign out")}</button>{/if}</div>
   {/if}
 </header>
-<dialog bind:this={quickDialog} aria-label={quickMode==='search'?tr('Quick search'):tr('Keyboard shortcuts')} onclose={()=>{if(!quickDialog.open)quickMode=null;}}>
-  {#if quickMode==='search'}
-    <h2>{tr('Search series and movies')}</h2>
-    <TitlePicker domains={['tv','movies']} chosen="" onpick={item=>{
-      if(item && transition(libraryHash(item.media_type,item.id)))quickDialog.close();
-    }}/>
-  {:else if quickMode==='help'}
+<ConfirmModal />
+<dialog bind:this={quickDialog} aria-label={tr('Keyboard shortcuts')}>
     <h2>{tr('Keyboard shortcuts')}</h2>
     <label><input type="checkbox" bind:checked={singleKeys}/>Enable single-key shortcuts</label>
     <p><kbd>s</kbd> {tr('Search series and movies')}</p>
     <p><kbd>?</kbd> {tr('Keyboard shortcuts')}</p>
-    <p><kbd>Ctrl / Cmd + S</kbd> {tr('Save while editing library settings')}</p>
+    <p><kbd>Ctrl / Cmd + S</kbd> {tr('Save the current form')}</p>
     <p><kbd>Esc</kbd> {tr('Close this dialog')}</p>
-  {/if}
-  <button onclick={()=>quickDialog.close()}>{tr('Close')}</button>
+    <p><kbd>Ctrl / Cmd + Home / End</kbd> {tr('Top or bottom of page')}</p>
+    <p><kbd>[ / ]</kbd> {tr('Previous or next title on this page')}</p>
+    <p><kbd>Enter</kbd> {tr('Confirm action')}</p>
+  <button onclick={()=>quickDialog.close()}>>{tr('Close')}</button>
 </dialog>
-<div class="shell">
+<div class="shell" class:color-impaired={isColorImpairedFor(colorImpairedDomains, view === 'library' ? domain : undefined)}>
 <WorkspaceNav {route} {domain} {importHref} />
 <main id="library" tabindex="-1" bind:this={content}>
   <UnresolvedWriteBanner onnavigate={transition} />

@@ -1,3 +1,4 @@
+import { watchConfirms } from './playwright.mjs';
 // Owned library_ui_fixture only: real HTTP and real clicks; every claim is read back through the
 // production collections and library APIs. The fixture metadata mock serves the graph for tmdb 7000.
 import assert from 'node:assert/strict';
@@ -13,11 +14,11 @@ const context=await browser.newContext({viewport:{width:1280,height:1000}});
 const page=await context.newPage();page.setDefaultTimeout(20000);
 const errors=[];page.on('pageerror',error=>errors.push(error.message));
 let discardDraft=false;
-page.on('dialog',dialog=>{
- if(discardDraft && dialog.message()==='Discard the current add form?'){
-  discardDraft=false; void dialog.accept(); return;
+void watchConfirms(page, message => {
+ if(discardDraft && message==='Discard the current add form?'){
+  discardDraft=false; return true;
  }
- errors.push(`Unexpected dialog: ${dialog.message()}`);void dialog.dismiss();});
+ errors.push(`Unexpected dialog: ${message}`);return false;});
 async function api(method,path,data,status=200){
  const response=await page.request[method](origin+path,{...(data===undefined?{}:{data}),timeout:10000});
  assert.equal(response.status(),status,`${method} ${path}: ${await response.text()}`);return status===204?null:response.json();

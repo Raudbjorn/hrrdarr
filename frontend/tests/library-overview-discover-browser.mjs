@@ -1,3 +1,4 @@
+import { watchConfirms } from './playwright.mjs';
 // Self-contained Playwright + axe-core WCAG 2.2 AA browser test for issue #905:
 // - TV & Movie Library index: Overview view alongside Table & Posters, inline Table/Poster/Overview
 //   view options dialogs, alphabetical PageJumpBar across pages, built-in quick filter presets,
@@ -427,7 +428,7 @@ await withMockApp('iss905', () => launchChromium(), async ({ route, req, url, pa
   return false;
 }, async ({ page, origin, errors }) => {
   await page.addInitScript({ content: axe.source });
-  page.on('dialog', d => d.accept());
+  void watchConfirms(page);
 
   // 1. TV Library: Table/Posters/Overview, Options Dialog, JumpBar, Presets, IndexFooter, Toolbar, Bulk ceilings lifted
   await page.goto(`${origin}/#/tv/series`);

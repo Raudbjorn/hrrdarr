@@ -1,3 +1,4 @@
+import { answerConfirm } from './playwright.mjs';
 // Independent administrator sessions and process lifetimes share only this fixture.
 // The interrupted save reaches the real server. Drop its reply after commit.
 import assert from 'node:assert/strict';
@@ -61,10 +62,10 @@ async function open(origin, prefix = '', setup = false) {
   const text = name => host.getByRole('textbox', { name, exact: true });
   const choice = name => host.getByRole('combobox', { name, exact: true });
   const group = name => host.getByRole('group', { name, exact: true });
-  const confirm = (message, accept) => page.once('dialog', dialog => {
-    if (!dialog.message().includes(message)) failed = true;
-    return accept ? dialog.accept() : dialog.dismiss();
-  });
+  const confirm = async (message, accept) => {
+    const question = await answerConfirm(page, accept);
+    if (!question.includes(message)) failed = true;
+  };
   const submit = async status => {
     const [reply] = await Promise.all([
       page.waitForResponse(r => r.url() === origin + prefix + path && r.request().method() === 'PUT'),
@@ -116,11 +117,11 @@ try {
     await a.host.getByRole('alert').filter({ hasText: 'another session' }).waitFor();
     assert.equal(await a.choice('Request log level').inputValue(), 'error');
     assert.ok(await a.save.isDisabled());
-    a.confirm('Replace this draft', false);
     await a.reload.click();
+    await a.confirm('Replace this draft', false);
     assert.equal(await a.choice('Request log level').inputValue(), 'error');
-    a.confirm('Replace this draft', true);
     await a.reload.click();
+    await a.confirm('Replace this draft', true);
     await a.group('Request log level').locator('dd').filter({ hasText: /^warn$/ }).waitFor();
     assert.equal(await a.choice('Request log level').inputValue(), 'warn');
 
@@ -135,12 +136,12 @@ try {
     await a.text('Allowed hosts').fill('127.0.0.1,localhost');
     await a.text('Trusted networks').fill('192.0.2.0/24');
     await a.choice('Update channel').selectOption('preview');
-    a.confirm('Save connection changes', false);
     await a.save.click();
+    await a.confirm('Save connection changes', false);
     assert.equal(writes.length, 4);
     dropReply = true;
-    a.confirm('Save connection changes', true);
     await a.save.press('Enter');
+    await a.confirm('Save connection changes', true);
     await a.host.getByText(/stored host settings match your draft/).waitFor();
     await a.host.getByText('Restart required', { exact: true }).waitFor();
     assert.deepEqual(writes.map(write => write.revision), [1, 2, 2, 3, 3]);
@@ -163,8 +164,7 @@ try {
     phase = 'restore the original defaults using the prefixed settings API';
     for (const name of ['Bind address', 'Allowed hosts', 'Trusted networks', 'URL base']) await a.text(name).fill('');
     for (const name of ['Request log level', 'Update channel']) await a.choice(name).selectOption('');
-    a.confirm('Save connection changes', true);
-    await a.submit(200);
+    await Promise.all([a.confirm('Save connection changes', true), a.submit(200)]);
     await a.host.getByText('Restart required', { exact: true }).waitFor();
     assert.equal(Object.values(writes[5].stored).every(value => value === ''), true);
     await a.page.close();

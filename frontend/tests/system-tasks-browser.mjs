@@ -1,3 +1,4 @@
+import { answerConfirm } from './playwright.mjs';
 // Own the installed listener, web bundle and database. Exercise a real backup
 // before controlling task replies to reproduce races and interrupted requests.
 import assert from 'node:assert/strict';
@@ -40,10 +41,10 @@ async function exercise(page, origin) {
   const field = name => page.getByLabel(name, { exact: true });
   const tracked = page.getByRole('region', { name: 'Tracked command' });
   const details = page.getByRole('region', { name: 'Task details' });
-  const confirm = (accept, pattern) => page.once('dialog', dialog => {
-    if (!pattern.test(dialog.message())) failed = true;
-    return accept ? dialog.accept() : dialog.dismiss();
-  });
+  const confirm = async (accept, pattern) => {
+    const question = await answerConfirm(page, accept);
+    if (!pattern.test(question)) failed = true;
+  };
   phase = 'create administrator';
   await page.goto(origin + '/');
   token = (await readFile(database + '.setup', 'utf8')).trim();
@@ -61,8 +62,8 @@ async function exercise(page, origin) {
   await button('Backup').press('Enter');
   await details.getByText('Last result').waitFor();
   const response = page.waitForResponse(r => new URL(r.url()).pathname === tasks + '/backup/run');
-  confirm(true, /Run Backup/);
   await button('Run now').click();
+  await confirm(true, /Run Backup/);
   const accepted = await response;
   assert.ok(accepted.ok());
   const backup = await accepted.json();
@@ -118,17 +119,17 @@ async function exercise(page, origin) {
   await button(task.name).click();
   await details.getByText('1 day').waitFor();
   const cleanup = /permanently removes eligible files/;
-  confirm(false, cleanup);
   await button('Run now').click();
+  await confirm(false, cleanup);
   assert.equal(writes.length, 1);
-  confirm(true, cleanup);
   await button('Run now').click();
+  await confirm(true, cleanup);
   await page.getByRole('alert').filter({ hasText: 'Schedule changed.' }).waitFor();
   assert.equal(await tracked.count(), 0);
 
   phase = 'show uncertainty without replaying a dropped POST';
-  confirm(true, cleanup);
   await button('Run now').click();
+  await confirm(true, cleanup);
   await tracked.getByRole('alert').filter({ hasText: 'No command ID received' }).waitFor();
   await page.reload();
   await tracked.getByRole('alert').filter({ hasText: 'No command ID received' }).waitFor();
@@ -136,8 +137,8 @@ async function exercise(page, origin) {
   await button('Stop tracking').click();
 
   phase = 'reconnect to the accepted command after reload and sign-in';
-  confirm(true, cleanup);
   await button('Run now').click();
+  await confirm(true, cleanup);
   await tracked.getByText(/Reconnecting/).waitFor();
   await details.getByText(newer.id).waitFor();
   await details.getByText('high', { exact: true }).waitFor();
@@ -156,11 +157,11 @@ async function exercise(page, origin) {
   assert.deepEqual(writes.slice(1), Array(3).fill([path + '/run', { revision: task.revision }]));
 
   phase = 'read the exact cancellation result after disconnect';
-  confirm(false, /Cancel Clean TV recycle bin/);
   await button('Cancel run').click();
+  await confirm(false, /Cancel Clean TV recycle bin/);
   assert.equal(writes.length, 4);
-  confirm(true, /Cancel Clean TV recycle bin/);
   await button('Cancel run').press('Enter');
+  await confirm(true, /Cancel Clean TV recycle bin/);
   await tracked.getByText(/Cancellation recorded/).waitFor();
   await tracked.getByText(newer.id).waitFor();
   assert.equal(await button('Cancel run').count(), 0);

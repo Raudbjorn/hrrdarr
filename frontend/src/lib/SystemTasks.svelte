@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { refreshOn } from './realtime';
+  import { confirmAction } from './confirm-dialog.ts';
   import { useTranslation } from './i18n';
   import { formatSeconds } from './instant';
   import { onMount, tick } from 'svelte';
@@ -75,11 +77,11 @@
     timer = window.setTimeout(() => void refresh(true), commandError ? reconnectMs : pollMs);
   }
 
-  async function refresh(poll = false, offset = page?.offset ?? 0) {
+  async function refresh(poll = false, offset = page?.offset ?? 0, background = false) {
     if (busy) return;
     window.clearTimeout(timer);
     busy = true;
-    if (!poll) deadline = Date.now() + pollLimitMs;
+    if (!poll && !background) deadline = Date.now() + pollLimitMs;
     if (commandId) {
       const result = await getSystemTaskRun(tracked, commandId);
       if (!mounted) return;
@@ -125,7 +127,7 @@
 
   async function cancelQueuedCommand(id: string) {
     if (busy || !canManageProcess()) return;
-    if (!window.confirm('Cancel queued command ' + id + '?')) return;
+    if (!await confirmAction('Cancel queued command ' + id + '?')) return;
     busy = true;
     notice = '';
     const result = await cancelCommand(id);
@@ -138,7 +140,7 @@
   async function submit(row: SystemTask, cancel?: SystemTaskRun) {
     if (busy || !canManageProcess() || (cancel ? !cancel.cancellable || cancel.completed_at !== null : !row.can_run)) return;
     const question = cancel ? 'Cancel ' + row.name + ' command ' + cancel.id + '? Work already completed will be kept.' : confirmation(row);
-    if (!window.confirm(question)) return;
+    if (!await confirmAction(question)) return;
     busy = true;
     notice = '';
     window.clearTimeout(timer);
@@ -167,8 +169,9 @@
         commandId = id;
       }
     } catch { storageWarning = true; }
+    const unsubscribe = refreshOn(['system/task', 'command'], () => refresh(false, page?.offset ?? 0, true), 30_000);
     void refresh();
-    return () => { mounted = false; window.clearTimeout(timer); };
+    return () => { unsubscribe(); mounted = false; window.clearTimeout(timer); };
   });
 </script>
 

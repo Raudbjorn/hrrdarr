@@ -1,3 +1,4 @@
+import { answerConfirm } from './playwright.mjs';
 // Run with UI_URL pointing to Vite backed by your fresh owned library_ui_fixture.
 import assert from 'node:assert/strict';
 import { navigate } from './workspace.mjs';
@@ -215,11 +216,11 @@ try {
     assert.equal(updated.find(f=>f.id===saved.id).include_when_renaming,false);
     assert.equal(updated.find(f=>f.name===`Preset ${media}`).include_when_renaming,false);
     await selectBoth();
-    page.once('dialog',dialog=>dialog.dismiss());
     await panel.getByRole('button',{name:'Delete selected formats'}).click();
+    await answerConfirm(page, false);
     assert.deepEqual(await formats(),updated);
-    page.once('dialog',dialog=>dialog.accept());
     await panel.getByRole('button',{name:'Delete selected formats'}).click();
+    await answerConfirm(page);
     await panel.getByText('Deleted 2 custom formats.',{exact:true}).waitFor();
     assert.deepEqual(await formats(),updated.filter(f=>f.id!==saved.id && f.name!==`Preset ${media}`));
   }

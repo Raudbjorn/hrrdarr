@@ -215,7 +215,7 @@
       {#if builderError}<p class="error" role="alert">{builderError}</p>{/if}
       <div class="builder-actions">
         <button type="button" disabled={conditions.length >= 12} onclick={addCondition}>{tr('Add rule')}</button>
-        <button type="button" onclick={saveCustom}>{editingId ? tr('Update custom filter') : tr('Save custom filter')}</button>
+        <button aria-keyshortcuts="Control+s Meta+s" type="button" onclick={saveCustom}>{editingId ? tr('Update custom filter') : tr('Save custom filter')}</button>
         {#if editingId}
           <button type="button" onclick={resetBuilder}>{tr('Cancel edit')}</button>
         {/if}

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { refreshOn } from './realtime';
   import { useTranslation } from './i18n';
   const tr = useTranslation();
   // Activity: every durable search command (Wanted bulk/search-all, library detail searches),
@@ -42,8 +43,9 @@
   onMount(() => {
     alive = true;
     const visibility = () => { clearTimeout(timer); if (!document.hidden && active) void read(); };
+    const unsubscribe = refreshOn(['command'], visibility);
     document.addEventListener('visibilitychange', visibility);
-    return () => { alive = false; ++version; clearTimeout(timer); document.removeEventListener('visibilitychange', visibility); };
+    return () => { unsubscribe(); alive = false; ++version; clearTimeout(timer); document.removeEventListener('visibilitychange', visibility); };
   });
 </script>
 

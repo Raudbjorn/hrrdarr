@@ -1,4 +1,5 @@
 <script module lang="ts">
+  import { confirmAction } from './confirm-dialog.ts';
   import type { ClientControlAction } from './api.generated';
 
   const labels: Record<ClientControlAction, string> = {
@@ -52,14 +53,14 @@
   let external = $state(''), sending = $state(false);
   async function remove(action: ClientControlAction) {
     const {target, provider_revision, command_id} = snapshot;
-    if (disabled || sending || !command_id || !removes(action) || !window.confirm(`${effects[action]}\n\n${client} · ${item.download.name}`)) return;
+    if (disabled || sending || !command_id || !removes(action) || !await confirmAction(`${effects[action]}\n\n${client} · ${item.download.name}`)) return;
     sending = true;
     const result = await removeExternal({target, provider_revision, command_id, action, hash:item.download.hash});
     external = result.ok ? 'Removal requested. Refresh downloads to check the client.' : result.error + ' Check the client before trying again.';
     sending = false;
   }
 
-  function submit(action: ClientControlAction) {
+  async function submit(action: ClientControlAction) {
     const { target, command_id, provider_revision } = snapshot;
     const { receipt_id, association, download } = item;
     if (disabled || attempt !== undefined || pending || !owned || !valid || !actions.includes(action)
@@ -75,7 +76,7 @@
       return;
     }
     const identity = `${client} · ${targetLabel(association, item.association_name)}\n${download.name}`;
-    if (!window.confirm(`${labels[action]}? ${effects[action]}\n\n${identity}`)) return;
+    if (!await confirmAction(`${labels[action]}? ${effects[action]}\n\n${identity}`)) return;
     oncontrol(receipt_id, { target, provider_revision, command_id, action });
   }
 </script>

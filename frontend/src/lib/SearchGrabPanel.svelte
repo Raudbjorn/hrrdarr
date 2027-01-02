@@ -1,4 +1,5 @@
 <script module lang="ts">
+  import { confirmAction } from './confirm-dialog.ts';
   import { formatSeconds } from './instant';
   import type { SearchCommandInput } from './api.generated';
   // A keyed panel can unmount while a write is in flight. Keep only its readback identity
@@ -456,7 +457,7 @@
     grabOverride?: SearchGrabInput,
   ) {
     if (!owner || reading || saving || uncertain || pending) return;
-    if (action === 'delete' && !confirm('Remove this search history and its unused offers?')) return;
+    if (action === 'delete' && !await confirmAction('Remove this search history and its unused offers?')) return;
     selected = owner;
     results = null;
     overrideResultId = null;

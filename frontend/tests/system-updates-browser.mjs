@@ -1,3 +1,4 @@
+import { answerConfirm } from './playwright.mjs';
 // Use an isolated installation, disposable signing key and inert artifacts.
 // The source is a sibling of both application and data. Only the final UI
 // scenarios simulate a launcher. No artifact is executed or installed.
@@ -147,23 +148,23 @@ try {
   assert.equal(await install.count(), 0);
   await button('Check for updates').click();
   await install.waitFor();
-  const confirm = accept => page.once('dialog', dialog => {
-    if (dialog.type() !== 'confirm' || !dialog.message().includes('2.0.0')) failed = true;
-    return accept ? dialog.accept() : dialog.dismiss();
-  });
+  const confirm = async accept => {
+    const question = await answerConfirm(page, accept);
+    if (!question.includes('2.0.0')) failed = true;
+  };
   phase = 'cancel and reject a stale candidate';
-  confirm(false);
   await install.press('Enter');
+  await confirm(false);
   assert.equal(installs.length, 0);
-  confirm(true);
   await install.press('Enter');
+  await confirm(true);
   await page.getByRole('alert').filter({ hasText: 'no longer applicable' }).waitFor();
   assert.equal(await install.count(), 0);
   reject = false;
   await button('Check for updates').click();
   phase = 'wait for the launcher without replaying installation';
-  confirm(true);
   await install.click();
+  await confirm(true);
   await latest('Validating staged files.');
   assert.equal(await install.count(), 0);
   assert.ok(await button('Check for updates').isDisabled());
@@ -181,8 +182,8 @@ try {
   await button('Check for updates').click();
   await install.waitFor();
   restart = true;
-  confirm(true);
   await install.click();
+  await confirm(true);
   await latest('No confirmation received for 2.0.0.');
   await button('Sign in').waitFor();
   restart = false;

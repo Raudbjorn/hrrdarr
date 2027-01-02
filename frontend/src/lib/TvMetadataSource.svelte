@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { confirmAction } from './confirm-dialog.ts';
   import { useTranslation } from './i18n';
   import { onMount } from 'svelte';
   import { listLibrary, tvFolderPreview, tvMetadataSource } from './api';
@@ -25,8 +26,8 @@
   const dirty = $derived(!!source && language !== saved);
   const effective = $derived(language === 'inherit' ? source?.default_language : language);
 
-  function discardChanges() {
-    return !dirty || window.confirm('Discard the unsaved TV language choice?');
+  async function discardChanges() {
+    return !dirty || await confirmAction('Discard the unsaved TV language choice?');
   }
 
   function clearPreview() {
@@ -75,8 +76,8 @@
     if (save) notice = 'Language preference saved. SkyHook may return English.';
   }
 
-  function changeSeries() {
-    if (source && !discardChanges()) {
+  async function changeSeries() {
+    if (source && !await discardChanges()) {
       selected = source.series_id;
       return;
     }
@@ -84,7 +85,7 @@
   }
 
   async function search(offset = 0, query = term) {
-    if (selected !== null && !discardChanges()) return;
+    if (selected !== null && !await discardChanges()) return;
     term = query;
     clearPreview();
     busy = true;
@@ -141,9 +142,9 @@
         {#each source.languages as item (item.code)}<option value={item.code}>{item.name}</option>{/each}
       </select>
     </label>
-    <button disabled={busy || stale || !dirty} onclick={() => load(true)}>{tr("Save language")}</button>
+    <button aria-keyshortcuts="Control+s Meta+s" disabled={busy || stale || !dirty} onclick={() => load(true)}>{tr("Save language")}</button>
   {/if}
-  <button disabled={busy} onclick={() => { if (discardChanges()) void load(); }}>{tr("Reload settings")}</button>
+  <button disabled={busy} onclick={async () => { if (await discardChanges()) void load(); }}>{tr("Reload settings")}</button>
   {#if stale}<p>{tr("Reload settings before saving or previewing again.")}</p>{/if}
   {#if notice}<p role="status">{tr(notice)}</p>{/if}
   {#if source && source.series_id === selected}

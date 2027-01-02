@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { refreshOn } from './realtime';
   import { onMount, untrack } from 'svelte';
   import { SvelteMap } from 'svelte/reactivity';
   import { useTranslation } from './i18n';
@@ -245,9 +246,10 @@
       clearTimeout(timer);
       if (!document.hidden && active) void readSchedules();
     };
+    const unsubscribe = refreshOn(['queue', 'command'], visibility);
     document.addEventListener('visibilitychange', visibility);
     return () => {
-      alive = false;
+      unsubscribe(); alive = false;
       ++version;
       clearTimeout(timer);
       document.removeEventListener('visibilitychange', visibility);

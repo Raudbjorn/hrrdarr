@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { confirmAction } from './confirm-dialog.ts';
   import { useTranslation } from './i18n';
   import { confirmUnload } from './confirmation';
   import { onMount } from 'svelte';
@@ -63,9 +64,9 @@
       dirty = false; schedulePreview();
     } else error = result.error;
   }
-  function changeDomain(next: MediaDomain) {
+  async function changeDomain(next: MediaDomain) {
     if (busy || loading || domain === next) return;
-    if ((dirty || uncertain) && !window.confirm('Discard unsaved naming changes?')) return;
+    if ((dirty || uncertain) && !await confirmAction('Discard unsaved naming changes?')) return;
     dirty = false; domain = next; void load();
   }
 
@@ -238,7 +239,7 @@
           <p class="preview" id="preview-movie_folder_format">{previewLabel('movie_folder_format')}</p>
         </fieldset>
       {/if}
-      <button class="primary" disabled={busy || conflict || uncertain || !dirty}>{tr("Save naming settings")}</button>
+      <button aria-keyshortcuts="Control+s Meta+s" class="primary" disabled={busy || conflict || uncertain || !dirty}>{tr("Save naming settings")}</button>
     </form>
   {:else if !loading && !error}
     <p>{tr("No naming settings loaded.")}</p>

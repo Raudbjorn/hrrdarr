@@ -211,7 +211,7 @@
     <summary>{tr("Add a library root")}</summary>
     <label>{tr("Library root path")}<input bind:value={newRoot} oninput={()=>rootStatus=''} maxlength="4096" disabled={uncertain} placeholder="/library" /></label>
     <PathPicker label={tr('Browse library root folders')} path={newRoot} disabled={disabled||saving||uncertain} choose={value=>{newRoot=value;rootStatus='';}} />
-    <button type="button" disabled={!newRoot.trim()||uncertain||reading} onclick={saveRoot}>{tr("Save library root")}</button>
+    <button aria-keyshortcuts="Control+s Meta+s" type="button" disabled={!newRoot.trim()||uncertain||reading} onclick={saveRoot}>{tr("Save library root")}</button>
   </details>
 {/snippet}
 <fieldset disabled={disabled||saving}>

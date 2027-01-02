@@ -41,7 +41,7 @@
         </label>
       {/each}
       <button disabled={!Object.values(choices).some(Boolean)} onclick={()=>choices={}}>{tr("Reset changes")}</button>
-      <button class="primary" disabled={!changes.length} onclick={()=>save(changes)}>{tr("Save season changes (")}{changes.length})</button>
+      <button aria-keyshortcuts="Control+s Meta+s" class="primary" disabled={!changes.length} onclick={()=>save(changes)}>{tr("Save season changes (")}{changes.length})</button>
     </fieldset>
   </details>
 {/if}

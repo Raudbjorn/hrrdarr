@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { confirmAction } from './confirm-dialog.ts';
   import { useTranslation } from './i18n';
   import { getDownloadProcessing, getDownloadedScanCommand, getHistory, getRssCandidate, listDownloadedScanChildren, listDownloadedScanMembers, processDownloads, resolveUncertain } from './api';
   import type { Result } from './api';
@@ -32,7 +33,7 @@
   const retryable = $derived(processing && !processing.scan_reserved && !processing.imported_elsewhere && ['blocked', 'cancelled'].includes(processing.status) ? processing : null);
   async function retry(row: DownloadProcessing, anyway = false) {
     if (retrying) return;
-    if (anyway && !window.confirm('Import this download although the profile refuses it? It replaces an existing file, even a better one.')) return;
+    if (anyway && !await confirmAction('Import this download although the profile refuses it? It replaces an existing file, even a better one.')) return;
     retrying = true; retryError = '';
     const result = await processDownloads({ provider_id: row.provider_id, provider_revision: row.provider_revision,
       media_type: row.target.media_type, receipt_ids: [row.receipt_id], import_anyway: anyway });

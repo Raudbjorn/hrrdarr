@@ -191,7 +191,7 @@
       <label>{tr('Custom release filter name')}
         <input type="text" maxlength="64" bind:value={presetName} placeholder={tr('e.g. Freeleech 1080p')} />
       </label>
-      <button type="button" onclick={savePreset}>{tr('Save custom release filter')}</button>
+      <button aria-keyshortcuts="Control+s Meta+s" type="button" onclick={savePreset}>{tr('Save custom release filter')}</button>
       {#if selectedPreset}
         <button type="button" onclick={deletePreset}>{tr('Delete saved release filter')}</button>
       {/if}

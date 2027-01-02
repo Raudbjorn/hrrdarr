@@ -1,3 +1,4 @@
+import { answerConfirm } from './playwright.mjs';
 import assert from 'node:assert/strict';
 import {launchChromium, REQUEST_SETTLE_MS} from './playwright.mjs';
 
@@ -89,8 +90,8 @@ try {
   assert.equal(await current.isVisible(),true);
   assert.deepEqual(previews,Array.from({length:3},()=>['GET','fr','2']));
   assert.equal(writes.length,1,'Previewing an unsaved choice cannot persist it');
-  page.once('dialog',dialog=>dialog.dismiss());
   await scope.selectOption({label:'TV default'});
+  await answerConfirm(page, false);
   assert.equal(await language.inputValue(),'fr','A declined discard must retain the draft');
   await page.goto(origin+'/#/settings');
   await page.getByRole('heading',{level:1,name:'Settings',exact:true}).waitFor();
@@ -111,8 +112,8 @@ try {
   await save('inherit');
   await panel.getByText('Settings changed.').waitFor();
   assert.equal(await preview.isDisabled(),true);
-  page.once('dialog',dialog=>dialog.accept());
   await button('Reload settings').click();
+  await answerConfirm(page);
   await panel.getByText('Settings changed.').waitFor({state:'hidden'});
   await panel.getByText(/Preferred language: French/).waitFor();
   await save('inherit');

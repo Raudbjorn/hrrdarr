@@ -1,3 +1,4 @@
+import { watchConfirms } from './playwright.mjs';
 // Owned library_ui_fixture only: real HTTP, no installed services. The command worker is
 // stopped before any search is admitted, so Wanted searches stay queued and never reach a
 // provider; assertions read the durable commands back through the production API.
@@ -14,11 +15,11 @@ const browser=await launchChromium();
 const page=await browser.newPage({locale:'en-US',timezoneId:'UTC'});page.setDefaultTimeout(20000);
 const errors=[];page.on('pageerror',error=>errors.push(error.message));
 let groupConfirmation = '';
-page.on('dialog',dialog=>{
- if(groupConfirmation && dialog.type()==='confirm' && dialog.message().includes(groupConfirmation)){
-   groupConfirmation=''; void dialog.accept(); return;
+void watchConfirms(page, message => {
+ if(groupConfirmation && message.includes(groupConfirmation)){
+   groupConfirmation=''; return true;
  }
- errors.push(`Unexpected dialog: ${dialog.message()}`);void dialog.dismiss();});
+ errors.push(`Unexpected dialog: ${message}`);return false;});
 // Times follow the default preferences: the browser's zone and clock.
 const shown=(iso,time=true)=>new Intl.DateTimeFormat('en-US',{timeZone:'UTC',dateStyle:'medium',...(time?{timeStyle:'medium'}:{})}).format(new Date(iso));
 async function api(method,path,data,status=200){

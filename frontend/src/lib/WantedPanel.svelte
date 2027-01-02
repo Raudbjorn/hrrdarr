@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { refreshOn } from './realtime';
+  import { confirmAction } from './confirm-dialog.ts';
   import { useTranslation } from './i18n';
   import { confirmation } from './confirmation';
 
@@ -361,11 +363,11 @@
     void submit(domain, searchBody(crypto.randomUUID(), kind, scope, allIndexers ? null : indexer, clientSelection()));
   }
 
-  function searchGroup(scope: 'season' | 'series') {
+  async function searchGroup(scope: 'season' | 'series') {
     const row = scope === 'season' ? singleSeasonSelected : singleSeriesSelected;
     if (!row || !searchReady || busy) return;
     const label = scope === 'season' ? `${row.series_title}, season ${row.season}` : row.series_title;
-    if (!window.confirm(`Search ${listName.toLowerCase()} across ${label} on ${indexer ? indexer.name : 'all enabled indexers'}? Includes monitored, aired episodes beyond this page. Each accepted episode may start a download.`)) return;
+    if (!await confirmAction(`Search ${listName.toLowerCase()} across ${label} on ${indexer ? indexer.name : 'all enabled indexers'}? Includes monitored, aired episodes beyond this page. Each accepted episode may start a download.`)) return;
     const request = scope === 'season'
       ? { kind: 'season' as const, series_id: row.series_id, season: row.season }
       : { kind: 'series' as const, series_id: row.series_id };
@@ -445,8 +447,9 @@
 
   onMount(() => {
     alive = true;
+    const unsubscribe = refreshOn(['wanted/missing', 'wanted/cutoff', 'series', 'movie', 'episode', 'episodefile', 'moviefile'], () => { if (!busy && !loading && !pending) void load(); }, 30_000);
     void loadProviders();
-    return () => { alive = false; ++readVersion; ++episodeEpoch; };
+    return () => { unsubscribe(); alive = false; ++readVersion; ++episodeEpoch; };
   });
 </script>
 
