@@ -1211,6 +1211,9 @@ CREATE TABLE library_preferences (
     revision INTEGER NOT NULL CHECK(typeof(revision)='integer' AND revision BETWEEN 1 AND 9007199254740991),
     settings TEXT NOT NULL CHECK(typeof(settings)='text' AND length(CAST(settings AS BLOB))<=65536 AND json_valid(settings) AND json_type(settings)='object')
 );
+CREATE TABLE library_refresh_changed_movies (
+    tmdb_id INTEGER PRIMARY KEY CHECK (tmdb_id BETWEEN 1 AND 2147483647)
+) STRICT;
 CREATE TABLE library_refresh_children(
     command_id TEXT PRIMARY KEY REFERENCES metadata_refresh_commands(id) ON DELETE CASCADE
 ) STRICT;
@@ -4414,6 +4417,13 @@ WHEN NOT ((OLD.phase='preview' AND NEW.phase='queued') OR (OLD.phase='queued' AN
 BEGIN SELECT RAISE(ABORT,'invalid library move transition'); END;
 CREATE TRIGGER library_moves_immutable BEFORE UPDATE OF batch_id,media_type,owner_id,root_id,old_path,new_path,plan_json,created_at ON library_moves
 BEGIN SELECT RAISE(ABORT,'immutable library move'); END;
+CREATE TRIGGER library_refresh_movie_filter AFTER UPDATE OF changed_ids_json ON library_refresh_schedules
+WHEN NEW.media_type='movies' AND NEW.changed_ids_json IS NOT OLD.changed_ids_json
+BEGIN
+    DELETE FROM library_refresh_changed_movies;
+    INSERT INTO library_refresh_changed_movies(tmdb_id)
+        SELECT DISTINCT value FROM json_each(NEW.changed_ids_json);
+END;
 CREATE TRIGGER library_refresh_owner BEFORE UPDATE OF command_id ON library_refresh_schedules
 WHEN NEW.command_id IS NOT NULL AND NOT EXISTS(
     SELECT 1 FROM metadata_refresh_commands WHERE id=NEW.command_id AND media_type=NEW.media_type
