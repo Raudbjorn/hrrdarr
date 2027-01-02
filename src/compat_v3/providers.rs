@@ -681,7 +681,9 @@ fn notification_control(provider: &str, name: &str) -> Option<&'static str> {
         ("discord", "username" | "avatar_url")
         | ("slack", "username" | "icon" | "channel")
         | ("telegram", "chat_id")
-        | ("email", "server" | "username" | "from") => "textbox",
+        | ("email", "server" | "username" | "from")
+        | ("custom_script", "arguments") => "textbox",
+        ("custom_script", "path") => "path",
         ("telegram", "topic_id") => "number",
         ("email", "to" | "cc" | "bcc") => "tag",
         _ => return None,
@@ -1058,6 +1060,7 @@ fn list_item(
             item["enableAutomaticAdd"] = json!(list.enabled && list.enable_automatic_add);
             item["searchForMissingEpisodes"] = json!(list.search_on_add);
             item["monitorNewItems"] = json!(list.monitor_new_items);
+            item["tagExisting"] = json!(list.tag_existing.unwrap_or_default());
             item["shouldMonitor"] = json!(match list.monitor {
                 Monitor::All => "all",
                 Monitor::None => "none",

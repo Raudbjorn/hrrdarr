@@ -2197,6 +2197,7 @@ pub(crate) async fn target_ranks(
 fn blocklist_query(column: &str) -> String {
     format!(
         "SELECT 1 FROM blocklist_entries WHERE {column}=?1 AND source_title=?2
+         UNION ALL SELECT 1 FROM snapshot_history_failures WHERE {column}=?1 AND source_title=?2 AND allowed_at IS NULL
          UNION ALL SELECT 1 FROM rss_candidates r JOIN download_failures f ON f.candidate_id=r.id
          LEFT JOIN search_release_identities i ON i.candidate_id=r.id
          WHERE r.{column}=?1 AND r.media_type=?3 AND f.allowed_at IS NULL AND
@@ -2216,6 +2217,7 @@ async fn a_default_title_block_applies_only_to_its_own_indexer() {
     let c = db.connect().unwrap();
     c.execute_batch(
         "CREATE TABLE blocklist_entries(series_id,movie_id,source_title);
+         CREATE TABLE snapshot_history_failures(series_id,movie_id,source_title,allowed_at);
          CREATE TABLE rss_candidates(id,series_id,movie_id,media_type,indexer_id,fingerprint,title);
          CREATE TABLE search_release_identities(candidate_id,digest);
          CREATE TABLE download_failures(candidate_id,blocklisted,policy_revision,allowed_at);
@@ -2256,6 +2258,7 @@ async fn failed_search_release_stays_excluded_across_request_ids() {
     let c = db.connect().unwrap();
     c.execute_batch(
         "CREATE TABLE blocklist_entries(series_id,movie_id,source_title);
+         CREATE TABLE snapshot_history_failures(series_id,movie_id,source_title,allowed_at);
          CREATE TABLE rss_candidates(id,series_id,movie_id,media_type,indexer_id,fingerprint,title);
          CREATE TABLE search_release_identities(candidate_id,digest);
          CREATE TABLE download_failures(candidate_id,blocklisted,policy_revision,allowed_at);",

@@ -384,18 +384,10 @@ fn deleted(tv: bool) -> &'static str {
     }
 }
 // The unfiltered feed issues the same identities as the download-filtered
-// receipt feed, so one record keeps its public ID across both reads.
+// receipt feed, so one record keeps its public ID across both reads and
+// across download-client refresh snapshots.
 fn receipt_key(e: &history::NativeReceiptEvent) -> Result<String> {
-    ids::digest(&(
-        "receipt",
-        e.receipt_id,
-        e.client_id,
-        e.client_revision,
-        &e.target,
-        &e.hash,
-        e.command_id,
-        e.policy_revision,
-    ))
+    ids::digest(&("receipt", e.receipt_id, &e.target))
 }
 fn label(e: &Event, tv: bool) -> &'static str {
     match e {
@@ -545,7 +537,7 @@ async fn render_history_chunk(
                 (
                     ids::digest(&("failure", &receipt_key(e)?, seconds))?,
                     &e.target,
-                    json!({"date":failed,"eventType":"downloadFailed","sourceTitle":e.title,"downloadId":download_id(&e.hash),"data":{}}),
+                    json!({"date":failed,"eventType":"downloadFailed","sourceTitle":e.title,"downloadId":(!e.hash.is_empty()).then(|| download_id(&e.hash)),"data":{}}),
                 )
             }
         };

@@ -357,28 +357,46 @@ async fn exercise(index: usize) -> Result<(), Error> {
         if index == 1 {
             assert_eq!(stale(clients[i].post(&restore)).await?.status(), 412);
             assert_eq!(stale(clients[i].delete(&remove)).await?.status(), 412);
+            // Reasoning: #894 makes If-Match optional on backup delete/restore so
+            // standard V3 clients do not receive non-standard 428; stale If-Match
+            // still fails with 412 above, and expired operator credentials still fail with 403.
+            let mut expired = operator.clone();
+            expired.insert("origin", next.parse()?);
             assert_eq!(
                 clients[i]
-                    .delete(&remove)
-                    .headers(fresh.clone())
+                    .delete(format!("{base}/{}", list[0]["id"]))
+                    .headers(expired)
                     .send()
                     .await?
                     .status(),
-                428
+                403
             );
             assert_eq!(response(&clients[i], &base, 200).await, list);
+            if i == 1 {
+                assert_eq!(
+                    clients[i]
+                        .delete(&remove)
+                        .headers(fresh.clone())
+                        .send()
+                        .await?
+                        .status(),
+                    200
+                );
+                assert_eq!(response(&clients[i], &base, 200).await, json!([]));
+            }
+        } else {
+            let mut expired = operator.clone();
+            expired.insert("origin", next.parse()?);
+            assert_eq!(
+                clients[i]
+                    .delete(format!("{base}/{}", list[0]["id"]))
+                    .headers(expired)
+                    .send()
+                    .await?
+                    .status(),
+                403
+            );
         }
-        let mut expired = operator.clone();
-        expired.insert("origin", next.parse()?);
-        assert_eq!(
-            clients[i]
-                .delete(format!("{base}/{}", list[0]["id"]))
-                .headers(expired)
-                .send()
-                .await?
-                .status(),
-            403
-        );
     }
     Ok(())
 }

@@ -50,6 +50,7 @@ pub struct Validated {
     pub search_on_add: bool,
     pub monitor: Monitor,
     pub monitor_new_items: Option<String>,
+    pub tag_existing: Option<String>,
     pub quality_profile_id: Option<i64>,
     pub root_folder_id: Option<i64>,
     pub minimum_availability: Option<String>,
@@ -234,9 +235,13 @@ pub fn validate(input: &ImportListInput, stored_secrets: &BTreeSet<String>) -> R
             "Minimum availability applies to movie lists",
         ));
     }
-    if !tv && (input.series_type.is_some() || input.season_folder.is_some()) {
+    if !tv
+        && (input.series_type.is_some()
+            || input.season_folder.is_some()
+            || input.tag_existing.is_some())
+    {
         return Err(ApiError::invalid(
-            "Series type and season folder apply to TV lists",
+            "Series type, season folder and tag_existing apply to TV lists",
         ));
     }
     for id in [input.quality_profile_id, input.root_folder_id]
@@ -392,6 +397,13 @@ pub fn validate(input: &ImportListInput, stored_secrets: &BTreeSet<String>) -> R
                     .unwrap_or(&crate::library::NewItems::All),
             )
         }),
+        tag_existing: tv.then(|| {
+            input
+                .tag_existing
+                .unwrap_or(super::model::TagExisting::None)
+                .text()
+                .to_owned()
+        }),
         quality_profile_id: input.quality_profile_id,
         root_folder_id: input.root_folder_id,
         minimum_availability: if tv {
@@ -516,7 +528,7 @@ impl Store {
         check_references(tx, &v).await?;
         let t = now();
         tx.execute(
-            "INSERT INTO import_lists(id,media_type,name,implementation,enabled,enable_automatic_add,search_on_add,monitor,monitor_new_items,quality_profile_id,root_folder_id,minimum_availability,series_type,season_folder,interval_minutes,revision,settings_json,secret_names,credentials,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,1,?,?,?,?,?)",
+            "INSERT INTO import_lists(id,media_type,name,implementation,enabled,enable_automatic_add,search_on_add,monitor,monitor_new_items,tag_existing,quality_profile_id,root_folder_id,minimum_availability,series_type,season_folder,interval_minutes,revision,settings_json,secret_names,credentials,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,1,?,?,?,?,?)",
             params![
                 id,
                 domain_name(v.media),
@@ -527,6 +539,7 @@ impl Store {
                 i64::from(v.search_on_add),
                 v.monitor.text(),
                 v.monitor_new_items.clone(),
+                v.tag_existing.clone(),
                 v.quality_profile_id,
                 v.root_folder_id,
                 v.minimum_availability.clone(),
@@ -626,7 +639,7 @@ impl Store {
         }
         check_references(tx, &v).await?;
         tx.execute(
-            "UPDATE import_lists SET name=?,enabled=?,enable_automatic_add=?,search_on_add=?,monitor=?,monitor_new_items=?,quality_profile_id=?,root_folder_id=?,minimum_availability=?,series_type=?,season_folder=?,interval_minutes=?,revision=revision+1,settings_json=?,secret_names=?,credentials=?,updated_at=? WHERE id=?",
+            "UPDATE import_lists SET name=?,enabled=?,enable_automatic_add=?,search_on_add=?,monitor=?,monitor_new_items=?,tag_existing=?,quality_profile_id=?,root_folder_id=?,minimum_availability=?,series_type=?,season_folder=?,interval_minutes=?,revision=revision+1,settings_json=?,secret_names=?,credentials=?,updated_at=? WHERE id=?",
             params![
                 v.name.clone(),
                 i64::from(v.enabled),
@@ -634,6 +647,7 @@ impl Store {
                 i64::from(v.search_on_add),
                 v.monitor.text(),
                 v.monitor_new_items.clone(),
+                v.tag_existing.clone(),
                 v.quality_profile_id,
                 v.root_folder_id,
                 v.minimum_availability.clone(),
@@ -897,7 +911,7 @@ async fn write_tags(c: &Connection, id: &str, v: &Validated) -> Result<()> {
 pub async fn read(c: &Connection, id: &str) -> Result<Option<ImportList>> {
     let mut rows = c
         .query(
-            "SELECT name,implementation,media_type,enabled,enable_automatic_add,search_on_add,monitor,quality_profile_id,root_folder_id,minimum_availability,series_type,season_folder,interval_minutes,revision,settings_json,secret_names,last_sync_at,last_success_at,last_error,created_at,updated_at,monitor_new_items FROM import_lists WHERE id=?",
+            "SELECT name,implementation,media_type,enabled,enable_automatic_add,search_on_add,monitor,quality_profile_id,root_folder_id,minimum_availability,series_type,season_folder,interval_minutes,revision,settings_json,secret_names,last_sync_at,last_success_at,last_error,created_at,updated_at,monitor_new_items,tag_existing FROM import_lists WHERE id=?",
             [id.to_owned()],
         )
         .await?;
@@ -915,6 +929,9 @@ pub async fn read(c: &Connection, id: &str) -> Result<Option<ImportList>> {
         search_on_add: r.get::<i64>(5)? == 1,
         monitor: Monitor::parse(&r.get::<String>(6)?).unwrap_or_default(),
         monitor_new_items: enum_of(r.get::<Option<String>>(21)?),
+        tag_existing: r
+            .get::<Option<String>>(22)?
+            .and_then(|v| super::model::TagExisting::parse(&v)),
         quality_profile_id: r.get(7)?,
         root_folder_id: r.get(8)?,
         minimum_availability: enum_of::<Availability>(r.get::<Option<String>>(9)?),

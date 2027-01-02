@@ -1,12 +1,12 @@
-//! A mounted edit must own every scope on the native connection. Revision
-//! checks on update and delete protect against concurrent scope changes.
-use super::{edits::*, *};
+//! Mounted notification edits preserve credential bindings and isolate shared
+//! multi-domain connections so one application can adjust only its own scope.
+use super::{checks::Service, edits::*, *};
 use notify::{
     model::{FieldKind, NotificationInput},
     store::Store,
 };
 
-pub(super) async fn owned(app: &Application, store: &Store, id: i32) -> Result<Notification> {
+pub(super) async fn lookup(app: &Application, store: &Store, id: i32) -> Result<Notification> {
     let expected = hash(app, id).await?;
     for n in store.list().await.map_err(Failure::native)? {
         if ids::digest(&("notification", n.id))? != expected {
@@ -15,19 +15,35 @@ pub(super) async fn owned(app: &Application, store: &Store, id: i32) -> Result<N
         if (app.is_tv() && n.tv.is_none()) || (!app.is_tv() && n.movies.is_none()) {
             return Err(missing());
         }
-        if n.tv.is_some() && n.movies.is_some() {
-            return Err(Failure::conflict(
-                "This connection serves both series and movies; edit it in hrrdarr",
-            ));
-        }
         return Ok(n);
     }
     Err(missing())
 }
+
+pub(super) async fn owned(app: &Application, store: &Store, id: i32) -> Result<Notification> {
+    let n = lookup(app, store, id).await?;
+    if n.tv.is_some() && n.movies.is_some() {
+        return Err(Failure::conflict(
+            "This connection serves both series and movies; edit it in hrrdarr",
+        ));
+    }
+    Ok(n)
+}
+
+fn bound_fields(implementation: &str) -> &'static [&'static str] {
+    match implementation {
+        "email" => &["server", "port", "encryption", "username"],
+        "webhook" | "kodi" | "media_browser" | "plex" => &["url"],
+        "apprise" | "signal" | "gotify" | "ntfy" => &["server_url"],
+        _ => &[],
+    }
+}
+
 pub(super) fn draft(
     app: &Application,
     mut input: Resource,
     old: Option<&Notification>,
+    script_allowlist: &[String],
 ) -> Result<NotificationInput> {
     let schemas = notify::catalog::schemas();
     let schema = schemas
@@ -43,7 +59,6 @@ pub(super) fn draft(
         || input
             .config_contract
             .is_some_and(|s| template["configContract"] != s)
-        || schema.kind == ImplementationKind::Script
     {
         return Err(invalid());
     }
@@ -68,6 +83,9 @@ pub(super) fn draft(
             continue;
         }
         if field.secret {
+            if old.is_some() && (f.value.is_null() || is_masked(&f.value)) {
+                continue;
+            }
             secrets.insert(field.name.to_owned(), secret(f.value)?);
             continue;
         }
@@ -90,37 +108,51 @@ pub(super) fn draft(
             }
             _ => serde_json::from_value(f.value).map_err(Failure::value)?,
         };
-        // An omitted secret is bound to its existing destination. Reject changes
-        // to unprojected fields rather than redirecting a stored bearer or password.
-        if old.is_some()
-            && !matches!(
-                field.name,
-                "method"
-                    | "notify"
-                    | "priority"
-                    | "retry"
-                    | "expire"
-                    | "display_time"
-                    | "send_silently"
-                    | "update_library"
-            )
-            && settings.get(field.name) != Some(&value)
+        settings.insert(field.name.to_owned(), value);
+    }
+    if schema.kind == ImplementationKind::Script {
+        let path = match settings.get("path") {
+            Some(SettingValue::Text(p)) => p.as_str(),
+            _ => "",
+        };
+        if notify::script::check_allowed(path, script_allowlist).is_err() {
+            return Err(Failure::because(
+                StatusCode::BAD_REQUEST,
+                "script_not_allowed",
+                "Custom script path is not in the server allowlist",
+                Some("path"),
+            ));
+        }
+        if let Some(SettingValue::Text(args)) = settings.get("arguments")
+            && notify::script::split_arguments(args).is_err()
+        {
+            return Err(invalid());
+        }
+    }
+    if let Some(old) = old {
+        let reused_secret = old
+            .secrets_configured
+            .iter()
+            .any(|name| !secrets.contains_key(name));
+        if reused_secret
+            && bound_fields(schema.implementation)
+                .iter()
+                .any(|name| old.settings.get(*name) != settings.get(*name))
         {
             return Err(Failure::conflict(
                 "This setting is tied to the stored credentials and cannot be changed here; edit the connection in hrrdarr",
             ));
         }
-        if field.name == "clean_library" && value == SettingValue::Bool(true) {
-            return Err(invalid());
-        }
-        settings.insert(field.name.to_owned(), value);
     }
     let warnings = old.is_some_and(|n| {
-        n.tv.as_ref()
-            .is_some_and(|s| s.triggers.include_health_warnings)
-            || n.movies
+        if app.is_tv() {
+            n.tv.as_ref()
+                .is_some_and(|s| s.triggers.include_health_warnings)
+        } else {
+            n.movies
                 .as_ref()
                 .is_some_and(|s| s.triggers.include_health_warnings)
+        }
     });
     // This modifier is projected separately from on*/supportsOn* pairs.
     let warnings = match input.options.remove("includeHealthWarnings") {
@@ -173,15 +205,36 @@ pub(super) fn draft(
     if !any || !input.options.is_empty() {
         return Err(invalid());
     }
+    let name = input.name.ok_or_else(invalid)?;
+    let shared = old.is_some_and(|n| n.tv.is_some() && n.movies.is_some());
+    if let Some(old) = old.filter(|_| shared)
+        && (name != old.name || settings != old.settings || !secrets.is_empty())
+    {
+        return Err(Failure::conflict(
+            "This connection serves both series and movies; shared settings must be edited in hrrdarr",
+        ));
+    }
     let scope = json!({"tag_ids":input.tags,"triggers":triggers});
     let mut result = NotificationInput {
-        name: input.name.ok_or_else(invalid)?,
+        name,
         implementation: schema.implementation.into(),
-        enabled,
+        enabled: if shared {
+            old.is_some_and(|n| n.enabled) || enabled
+        } else {
+            enabled
+        },
         settings,
         secrets,
-        tv: None,
-        movies: None,
+        tv: if shared && !app.is_tv() {
+            old.and_then(|n| n.tv.clone())
+        } else {
+            None
+        },
+        movies: if shared && app.is_tv() {
+            old.and_then(|n| n.movies.clone())
+        } else {
+            None
+        },
         revision: old.map(|n| n.revision),
     };
     if app.is_tv() {
@@ -195,6 +248,7 @@ pub(super) fn draft(
 pub(super) async fn save(
     State(app): State<Application>,
     client: Client,
+    dispatcher: Service,
     path: Option<Path<String>>,
     query: RawQuery,
     input: Input,
@@ -206,12 +260,16 @@ pub(super) async fn save(
         db: app.db.clone(),
         key: key(&app, client)?,
     };
+    let allowlist = dispatcher
+        .as_ref()
+        .filter(|d| Arc::ptr_eq(&d.store.db, &app.db))
+        .map_or(&[][..], |d| d.script_allowlist());
     let old = if let Some(id) = id {
-        Some(owned(&app, &store, id).await?)
+        Some(lookup(&app, &store, id).await?)
     } else {
         None
     };
-    let input = draft(&app, input, old.as_ref())?;
+    let input = draft(&app, input, old.as_ref(), allowlist)?;
     let saved = match old {
         Some(n) => store.update(&n.id.to_string(), &input).await,
         None => store.create(&input).await,

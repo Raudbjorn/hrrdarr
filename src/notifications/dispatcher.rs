@@ -221,6 +221,10 @@ impl Dispatcher {
         }
     }
 
+    pub fn script_allowlist(&self) -> &[String] {
+        &self.script_allowlist
+    }
+
     /// Whether `rt` is a custom script this process may not run. Only an unlisted path holds; an
     /// invalid path still fails, as it would on any process.
     fn script_refused(&self, rt: &Runtime) -> bool {

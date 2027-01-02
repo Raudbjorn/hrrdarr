@@ -633,6 +633,12 @@ impl Engine {
             .await?;
             return Ok(());
         }
+        if list.media_type == MediaDomain::Tv
+            && list.tag_existing == Some(super::model::TagExisting::Sync)
+            && !list.tag_ids.is_empty()
+        {
+            sync_existing_tv_tags(&c, list_id, &list.tag_ids).await?;
+        }
         finish(&c, run_id, list_id, Ok(())).await
     }
 
@@ -693,7 +699,18 @@ impl Engine {
             Err(_) => return Outcome::Failed("storage_unavailable"),
         }
         match existing_library_id(&c, media, external).await {
-            Ok(Some(id)) => return Outcome::Existing(id),
+            Ok(Some(id)) => {
+                if media == MediaDomain::Tv
+                    && matches!(
+                        list.tag_existing,
+                        Some(super::model::TagExisting::Add | super::model::TagExisting::Sync)
+                    )
+                    && !list.tag_ids.is_empty()
+                {
+                    let _ = add_existing_tv_tags(&c, id, &list.tag_ids).await;
+                }
+                return Outcome::Existing(id);
+            }
             Ok(None) => {}
             Err(_) => return Outcome::Failed("storage_unavailable"),
         }
@@ -936,6 +953,29 @@ impl AddTarget {
         }
         patch
     }
+}
+
+async fn add_existing_tv_tags(c: &Connection, series_id: i64, tag_ids: &[i64]) -> Result<()> {
+    for &tag_id in tag_ids {
+        c.execute(
+            "INSERT OR IGNORE INTO series_tags(series_id,tag_id) VALUES(?,?)",
+            params![series_id, tag_id],
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+async fn sync_existing_tv_tags(c: &Connection, list_id: &str, tag_ids: &[i64]) -> Result<()> {
+    for &tag_id in tag_ids {
+        c.execute(
+            "DELETE FROM series_tags WHERE tag_id=?1
+             AND series_id NOT IN (SELECT library_id FROM import_list_items WHERE list_id=?2 AND library_id IS NOT NULL)",
+            params![tag_id, list_id],
+        )
+        .await?;
+    }
+    Ok(())
 }
 
 async fn existing_library_id(

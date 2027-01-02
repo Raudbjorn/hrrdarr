@@ -1081,7 +1081,8 @@ CREATE TABLE import_lists (
  updated_at INTEGER NOT NULL CHECK(typeof(updated_at)='integer' AND updated_at BETWEEN 0 AND 9007199254740991), scheduled_sync_at INTEGER
     CHECK(scheduled_sync_at IS NULL OR typeof(scheduled_sync_at)='integer'),
  -- TV only: monitoring for new seasons discovered after the initial add.
- monitor_new_items TEXT CHECK(monitor_new_items IS NULL OR (media_type='tv' AND monitor_new_items IN ('all','none'))),
+ monitor_new_items TEXT CHECK(monitor_new_items IS NULL OR (media_type='tv' AND monitor_new_items IN ('all','none'))), tag_existing TEXT
+ CHECK(tag_existing IS NULL OR (media_type='tv' AND tag_existing IN ('none','add','sync'))),
  UNIQUE(id,media_type)
 );
 CREATE TABLE import_policies (
@@ -2676,6 +2677,27 @@ CREATE TABLE snapshot_history_events (
     OR (application='radarr' AND source_event_type=8 AND event_type='file_renamed')
     OR (application='radarr' AND source_event_type=9 AND event_type='download_ignored'))
 );
+CREATE TABLE snapshot_history_failures (
+ id TEXT PRIMARY KEY NOT NULL CHECK(length(id)=36),
+ application TEXT NOT NULL CHECK(application IN ('sonarr','radarr')),
+ fingerprint TEXT NOT NULL,
+ source_id INTEGER NOT NULL CHECK(typeof(source_id)='integer' AND source_id BETWEEN 1 AND 9007199254740991),
+ media_type TEXT NOT NULL CHECK(media_type IN ('tv','movies')),
+ series_id INTEGER REFERENCES series(id) ON DELETE CASCADE,
+ episode_id INTEGER REFERENCES episodes(id) ON DELETE CASCADE,
+ movie_id INTEGER REFERENCES movies(id) ON DELETE CASCADE,
+ failed_at INTEGER NOT NULL CHECK(failed_at BETWEEN 0 AND 9007199254740991),
+ allowed_at INTEGER CHECK(allowed_at BETWEEN 0 AND 9007199254740991),
+ source_title TEXT NOT NULL CHECK(typeof(source_title)='text' AND length(CAST(source_title AS BLOB)) BETWEEN 1 AND 1024 AND instr(source_title,char(0))=0),
+ download_id TEXT CHECK(download_id IS NULL OR (typeof(download_id)='text' AND length(CAST(download_id AS BLOB)) BETWEEN 1 AND 256 AND download_id NOT GLOB '*[^A-Za-z0-9._:-]*')),
+ quality_id INTEGER CHECK(quality_id IS NULL OR (typeof(quality_id)='integer' AND quality_id BETWEEN 0 AND 9007199254740991)),
+ quality_revision_json TEXT CHECK(quality_revision_json IS NULL OR (quality_id IS NOT NULL AND length(CAST(quality_revision_json AS BLOB))<=512 AND json_valid(quality_revision_json) AND json_type(quality_revision_json)='object')),
+ languages_json TEXT CHECK(languages_json IS NULL OR (length(CAST(languages_json AS BLOB))<=512 AND json_valid(languages_json) AND json_type(languages_json)='array' AND json_array_length(languages_json)<=64)),
+ UNIQUE(application,fingerprint,source_id),
+ FOREIGN KEY(application,fingerprint,source_id) REFERENCES snapshot_history_events(application,fingerprint,source_id) ON DELETE RESTRICT,
+ CHECK((application='sonarr' AND media_type='tv' AND series_id IS NOT NULL AND episode_id IS NOT NULL AND movie_id IS NULL)
+    OR (application='radarr' AND media_type='movies' AND series_id IS NULL AND episode_id IS NULL AND movie_id IS NOT NULL))
+) STRICT;
 CREATE TABLE snapshot_imports (
     application TEXT NOT NULL CHECK (application IN ('sonarr', 'radarr')),
     fingerprint TEXT NOT NULL,
@@ -3151,6 +3173,9 @@ CREATE INDEX series_scene_aliases_normalized ON series_scene_aliases(normalized_
 CREATE INDEX series_scene_aliases_series ON series_scene_aliases(series_id);
 CREATE INDEX series_tags_tag ON series_tags(tag_id,series_id);
 CREATE INDEX snapshot_history_episode ON snapshot_history_events(episode_id,occurred_at DESC);
+CREATE INDEX snapshot_history_failures_movie ON snapshot_history_failures(movie_id) WHERE movie_id IS NOT NULL AND allowed_at IS NULL;
+CREATE INDEX snapshot_history_failures_order ON snapshot_history_failures(failed_at DESC,id DESC);
+CREATE INDEX snapshot_history_failures_series ON snapshot_history_failures(series_id) WHERE series_id IS NOT NULL AND allowed_at IS NULL;
 CREATE INDEX snapshot_history_movie ON snapshot_history_events(movie_id,occurred_at DESC);
 CREATE INDEX snapshot_history_order ON snapshot_history_events(occurred_at DESC,application,fingerprint,source_id DESC);
 CREATE INDEX snapshot_resource_ids ON snapshot_mappings(destination_table, destination_id);
@@ -3784,16 +3809,22 @@ CREATE TRIGGER failed_receipt_no_resume BEFORE UPDATE OF status ON download_proc
 WHEN NEW.status!='cancelled' AND EXISTS(SELECT 1 FROM download_failures WHERE candidate_id=NEW.candidate_id)
 BEGIN SELECT RAISE(ABORT,'failed receipt cannot import'); END;
 CREATE TRIGGER failed_receipt_only BEFORE INSERT ON download_failures
-WHEN NOT EXISTS (SELECT 1 FROM rss_candidates r WHERE r.id=NEW.candidate_id AND (r.status='observed' OR
-   (r.status='cancelled' AND r.attempts=0 AND r.search_result_id IS NULL AND NEW.manual=1
-    AND NEW.blocklisted=1 AND NEW.replacement='disabled' AND NEW.policy_revision IS NULL
-    AND NOT EXISTS (SELECT 1 FROM rss_client_attempts a WHERE a.candidate_id=r.id)))
- AND NOT EXISTS (SELECT 1 FROM download_processing p WHERE p.candidate_id=r.id AND p.status!='cancelled' AND NOT (p.status='blocked' AND p.scan_command_id IS NOT NULL))
- AND NOT EXISTS (SELECT 1 FROM rss_candidate_imports i WHERE i.candidate_id=r.id)
- -- A scan counts while it runs or while an import that it started has not finished.
- AND NOT EXISTS (SELECT 1 FROM downloaded_scan_commands s WHERE s.candidate_id=r.id AND (s.status NOT IN ('succeeded','failed','cancelled')
-  OR EXISTS (SELECT 1 FROM downloaded_scan_children k JOIN import_journal j ON j.operation_id=k.operation_id
-   WHERE k.command_id=s.id AND j.phase NOT IN ('preview','complete')))))
+WHEN NOT EXISTS (SELECT 1 FROM rss_candidates r WHERE r.id=NEW.candidate_id AND (
+    (r.status='observed' AND (
+        (NOT EXISTS (SELECT 1 FROM download_processing p WHERE p.candidate_id=r.id AND p.status!='cancelled' AND NOT (p.status='blocked' AND p.scan_command_id IS NOT NULL))
+         AND NOT EXISTS (SELECT 1 FROM rss_candidate_imports i WHERE i.candidate_id=r.id))
+        OR (NEW.manual=1 AND NEW.blocklisted=1 AND NEW.replacement='disabled' AND NEW.imported_operation IS NULL
+         AND NOT EXISTS (SELECT 1 FROM download_processing p WHERE p.candidate_id=r.id AND p.status IN ('queued','checking','importing')))
+    ))
+    OR (r.status='cancelled' AND r.attempts=0 AND r.search_result_id IS NULL AND NEW.manual=1
+     AND NEW.blocklisted=1 AND NEW.replacement='disabled' AND NEW.policy_revision IS NULL
+     AND NOT EXISTS (SELECT 1 FROM rss_client_attempts a WHERE a.candidate_id=r.id)
+     AND NOT EXISTS (SELECT 1 FROM download_processing p WHERE p.candidate_id=r.id AND p.status!='cancelled' AND NOT (p.status='blocked' AND p.scan_command_id IS NOT NULL))
+     AND NOT EXISTS (SELECT 1 FROM rss_candidate_imports i WHERE i.candidate_id=r.id))
+  )
+  AND NOT EXISTS (SELECT 1 FROM downloaded_scan_commands s WHERE s.candidate_id=r.id AND (s.status NOT IN ('succeeded','failed','cancelled')
+   OR EXISTS (SELECT 1 FROM downloaded_scan_children k JOIN import_journal j ON j.operation_id=k.operation_id
+    WHERE k.command_id=s.id AND j.phase NOT IN ('preview','complete')))))
 BEGIN SELECT RAISE(ABORT,'failure requires unprocessed receipt'); END;
 CREATE TRIGGER failure_search_recorded AFTER UPDATE OF command_id ON download_failures
 WHEN NEW.command_id IS NOT NULL

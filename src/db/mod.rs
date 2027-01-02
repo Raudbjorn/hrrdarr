@@ -963,6 +963,33 @@ pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
     hex(ring::digest::digest(&ring::digest::SHA256, bytes).as_ref())
 }
 
+#[cfg(test)]
+pub(crate) async fn seed_before_migration(
+    path: &Path,
+    stop_before: &str,
+) -> Result<libsql::Database, Error> {
+    let raw = libsql::Builder::new_local(path).build().await?;
+    let c = raw.connect()?;
+    c.execute("PRAGMA foreign_keys=OFF", ()).await?;
+    c.execute(HISTORY_SQL, ()).await?;
+    let version = MIGRATIONS
+        .iter()
+        .position(|(name, _)| *name == stop_before)
+        .ok_or_else(|| format!("unknown migration: {stop_before}"))?;
+    let tx = c.transaction().await?;
+    for (i, (name, sql)) in MIGRATIONS.iter().take(version).enumerate() {
+        tx.execute_batch(sql).await?;
+        tx.execute(
+            "INSERT INTO schema_migrations(version,name,checksum,sql) VALUES(?,?,?,?)",
+            params![i as i64 + 1, *name, checksum(sql), *sql],
+        )
+        .await?;
+    }
+    tx.commit().await?;
+    c.execute("PRAGMA foreign_keys=ON", ()).await?;
+    Ok(raw)
+}
+
 /// Consistent online copy of the main database (one read transaction; concurrent WAL writers
 /// continue). The target must not exist; the caller owns its private directory.
 pub(crate) async fn vacuum_into(conn: &Connection, target: &Path) -> Result<(), Error> {

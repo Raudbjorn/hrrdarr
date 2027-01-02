@@ -334,12 +334,13 @@ pub(super) async fn start_manual_import(
         }
     };
 
-    const IGNORED_PREVIEW_FIELDS: [&str; 16] = [
+    const IGNORED_PREVIEW_FIELDS: [&str; 18] = [
         "id",
         "folderName",
         "indexerFlags",
         "releaseType",
         "episodeFileId",
+        "movieFileId",
         "disableReleaseSwitching",
         "name",
         "relativePath",
@@ -351,6 +352,7 @@ pub(super) async fn start_manual_import(
         "rejections",
         "customFormats",
         "customFormatScore",
+        "qualityWeight",
     ];
 
     let mut prepared = Vec::with_capacity(files.len());

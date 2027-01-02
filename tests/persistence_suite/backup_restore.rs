@@ -2001,7 +2001,21 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
         let live_triggers;
         let signalr_triggers;
         let previous_manual_receipts;
+        let previous_v3_companion;
         let undo = match name.as_str() {
+            "v3_companion_roundtrips" => {
+                let prev = include_str!("../../migrations/0262_queue_actions.sql");
+                let start = prev.find("CREATE TRIGGER failed_receipt_only ").unwrap();
+                let end = start + prev[start..].find("END;").unwrap() + 4;
+                previous_v3_companion = format!(
+                    "DROP TABLE snapshot_history_failures;
+                     DROP TRIGGER failed_receipt_only;
+                     {}
+                     ALTER TABLE import_lists DROP COLUMN tag_existing;",
+                    &prev[start..end]
+                );
+                &previous_v3_companion
+            }
             "signalr_broadcasters" => {
                 signalr_triggers = include_str!("../../migrations/0289_signalr_broadcasters.sql")
                     .lines()

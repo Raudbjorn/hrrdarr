@@ -393,6 +393,7 @@ async fn check(tv: bool) -> Result<(), Error> {
     ));
     let received = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let observed = received.clone();
+    let observed_put = received.clone();
     let expected = manifest(tv);
     let observed_routes = Arc::new(std::sync::Mutex::new(Coverage::new()));
     let successes = observed_routes.clone();
@@ -413,10 +414,15 @@ async fn check(tv: bool) -> Result<(), Error> {
 
         .route(
             "/private-path-sentinel",
-            axum::routing::get(|| async { axum::Json(json!([])) }).post(move || async move {
-                observed.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                axum::http::StatusCode::OK
-            }),
+            axum::routing::get(|| async { axum::Json(json!([])) })
+                .post(move || async move {
+                    observed.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    axum::http::StatusCode::OK
+                })
+                .put(move || async move {
+                    observed_put.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    axum::http::StatusCode::OK
+                }),
         )
         .merge(native_routes)
         .merge(hrrdarr::metadata_consumers::router(db.clone()))
@@ -1355,8 +1361,21 @@ async fn check(tv: bool) -> Result<(), Error> {
     );
     assert_eq!(client.delete(&detail).send().await?.status(), 200);
 
-    // A shared notification cannot be replaced or deleted by one application.
-    write(client.put(format!("{route}/{id}")), hook.clone(), 409).await;
+    // Reasoning: #894 allows single-domain scope updates on shared connections
+    // while keeping shared settings/name locked (409) and delete locked (409).
+    let mut shared_rename = hook.clone();
+    shared_rename["name"] = json!("Renamed shared");
+    write(client.put(format!("{route}/{id}")), shared_rename, 409).await;
+    let mut shared_scope = hook.clone();
+    shared_scope["onDownload"] = json!(true);
+    let updated_shared = write(
+        client.put(format!("{route}/{id}")),
+        shared_scope.clone(),
+        202,
+    )
+    .await;
+    assert_eq!(updated_shared["onDownload"], true);
+    let hook = &updated_shared;
     assert_eq!(
         client
             .delete(format!("{route}/{id}"))
@@ -1373,17 +1392,18 @@ async fn check(tv: bool) -> Result<(), Error> {
     let mut created = write(client.post(format!("{route}?forceSave=true")), draft, 201).await;
     assert!(!created.to_string().contains("sentinel"));
     let detail = format!("{route}/{}", created["id"]);
-    // Report the shared row as unsupported without sending into the opposite scope.
-    let report = write(client.post(format!("{route}/testall")), json!({}), 400).await;
+    // Reasoning: #894 tests shared connections isolated to the mounted domain
+    // without sending into the opposite scope, so both enabled connections pass.
+    let report = write(client.post(format!("{route}/testall")), json!({}), 200).await;
     assert_eq!(report.as_array().unwrap().len(), 2);
     assert!(
         report
             .as_array()
             .unwrap()
             .iter()
-            .any(|r| r["id"] == created["id"] && r["isValid"] == true)
+            .all(|r| r["isValid"] == true)
     );
-    assert_eq!(received.load(std::sync::atomic::Ordering::SeqCst), 2);
+    assert_eq!(received.load(std::sync::atomic::Ordering::SeqCst), 3);
     created["onDownload"] = json!(true);
     // Also round-trip the health modifier, which has no supportsOn partner.
     created["onHealthIssue"] = json!(true);
@@ -1756,8 +1776,10 @@ async fn check(tv: bool) -> Result<(), Error> {
             field["value"] = json!("account-sentinel");
         }
     }
+    // Reasoning: #894 supports Sonarr tagExisting ('none', 'add', 'sync') on TV
+    // import lists while keeping invalid values and Radarr tagExisting rejected (400).
     let mut invalid = account.clone();
-    invalid["tagExisting"] = json!("sync");
+    invalid["tagExisting"] = json!(if tv { "invalidMode" } else { "sync" });
     write(client.post(&route), invalid, 400).await;
     if tv {
         assert_eq!(account["tagExisting"], "none");

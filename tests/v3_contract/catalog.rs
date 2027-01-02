@@ -281,14 +281,25 @@ async fn check(tv: bool) -> Result<(), Error> {
         conn.execute("INSERT INTO library_settings(media_type,series_id,quality_profile_id) VALUES('tv',1,?)",[key]).await?;
     } else {
         conn.execute("INSERT INTO library_settings(media_type,movie_id,quality_profile_id) VALUES('movies',1,?)",[key]).await?;
-        // Movie V3 cannot express these native limits. Reject replacement
-        // before touching the profile, including its existing group cutoff.
+        // Reasoning: #894 allows Radarr QualityProfile PUT without 409 while
+        // preserving untouched native per-quality size limits in storage.
         conn.execute(
             "UPDATE quality_profile_items SET min_size=2 WHERE profile_id=?",
             [key],
         )
         .await?;
-        write(client.put(&path), updated.clone(), 409).await;
+        write(client.put(&path), updated.clone(), 202).await;
+        let preserved = conn
+            .query(
+                "SELECT count(*) FROM quality_profile_items WHERE profile_id=? AND min_size=2",
+                [key],
+            )
+            .await?
+            .next()
+            .await?
+            .unwrap()
+            .get::<i64>(0)?;
+        assert!(preserved > 0);
     }
     assert_eq!(client.delete(&path).send().await?.status(), 409);
     assert_eq!(response(&client, &path, 200).await, updated);

@@ -81,6 +81,34 @@ impl Monitor {
     }
 }
 
+/// How a TV import list applies its tags to series already in the library.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, ts_rs::TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(rename = "ImportListTagExisting")]
+pub enum TagExisting {
+    #[default]
+    None,
+    Add,
+    Sync,
+}
+impl TagExisting {
+    pub fn text(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Add => "add",
+            Self::Sync => "sync",
+        }
+    }
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "none" => Some(Self::None),
+            "add" => Some(Self::Add),
+            "sync" => Some(Self::Sync),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Deserialize, ts_rs::TS)]
 #[serde(deny_unknown_fields)]
 #[ts(rename = "ImportListInput", optional_fields)]
@@ -98,6 +126,9 @@ pub struct ImportListInput {
     #[serde(default)]
     pub monitor: Monitor,
     pub monitor_new_items: Option<crate::library::NewItems>,
+    /// TV only; defaults to `none`.
+    #[serde(default)]
+    pub tag_existing: Option<TagExisting>,
     pub quality_profile_id: Option<i64>,
     pub root_folder_id: Option<i64>,
     /// Movies only.
@@ -134,6 +165,7 @@ pub struct ImportList {
     pub search_on_add: bool,
     pub monitor: Monitor,
     pub monitor_new_items: Option<crate::library::NewItems>,
+    pub tag_existing: Option<TagExisting>,
     pub quality_profile_id: Option<i64>,
     pub root_folder_id: Option<i64>,
     pub minimum_availability: Option<Availability>,
