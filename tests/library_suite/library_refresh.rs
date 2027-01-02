@@ -169,10 +169,20 @@ async fn metadata_reconciliation_preserves_local_identity_policy_and_files() -> 
     let film = refresh::capture(&c, Target::Movies { movie_id: 1 }).await?;
     assert_eq!(tv.external_id, film.external_id);
     assert_ne!(tv.target, film.target);
+    c.execute_batch(
+        r#"UPDATE episodes SET credits_json='{"credits":["Pat"]}' WHERE tvdb_id=501;
+        CREATE TEMP TABLE mutations(id INTEGER);
+        CREATE TEMP TRIGGER changed_credits AFTER UPDATE OF credits_json ON episodes
+        BEGIN INSERT INTO mutations VALUES(NEW.id); END;"#,
+    )
+    .await?;
     assert_eq!(apply(&c, &tv, Details::Series(series())).await?, 9);
     assert_eq!(apply(&c, &tv, Details::Series(series())).await?, 0);
     assert_eq!(scalar(&c,"SELECT count(*) FROM episodes WHERE tvdb_id=501 AND json_extract(credits_json,'$.director[0]')='Amy'").await,1);
     assert_eq!(scalar(&c,"SELECT count(*) FROM seasons WHERE series_id=1 AND number=1 AND banner_url LIKE '%one.jpg'").await,1);
+    // Directors-only patches preserve writers and do not re-fire update triggers on replay.
+    assert_eq!(scalar(&c, "SELECT count(*) FROM mutations").await, 1);
+    assert_eq!(scalar(&c,"SELECT count(*) FROM episodes WHERE tvdb_id=501 AND json_extract(credits_json,'$.credits[0]')='Pat'").await,1);
     // A sparse follow-up must preserve the facts used by tvshow.nfo.
     let mut sparse = series();
     sparse.actors = None;

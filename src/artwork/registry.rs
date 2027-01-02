@@ -24,7 +24,16 @@ pub(crate) async fn record_tv_sources(
         c.execute("UPDATE seasons SET banner_url=j.value FROM json_each(?1) j WHERE series_id=?2 AND number=CAST(j.key AS INTEGER)",params![serde_json::json!(detail.season_banners).to_string(),series_id]).await?;
     }
     if !detail.episode_credits.is_empty() {
-        c.execute("UPDATE episodes SET credits_json=j.value FROM json_each(?1) j WHERE series_id=?2 AND tvdb_id=CAST(j.key AS INTEGER)",params![serde_json::json!(detail.episode_credits).to_string(),series_id]).await?;
+        c.execute(
+            "UPDATE episodes SET credits_json=json_patch(coalesce(credits_json,'{}'),j.value)
+            FROM json_each(?1) j WHERE series_id=?2 AND tvdb_id=CAST(j.key AS INTEGER)
+            AND credits_json IS NOT json_patch(coalesce(credits_json,'{}'),j.value)",
+            params![
+                serde_json::json!(detail.episode_credits).to_string(),
+                series_id
+            ],
+        )
+        .await?;
     }
     if !posters.is_empty() {
         let sources = serde_json::json!(posters).to_string();

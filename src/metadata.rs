@@ -1722,13 +1722,37 @@ impl Show {
         };
         let season_posters = season_covers("poster");
         let season_banners = season_covers("banner");
-        let episode_credits = episodes.iter().filter_map(|episode| {
-            if episode.directors.is_none() && episode.writers.is_none() {return None;}
-            let names = |list:&Option<Vec<String>>| list.as_deref().unwrap_or_default().iter().take(32)
-                .filter_map(|name| description::blank_is_none(Some(name.clone()),256,false).ok().flatten()).collect::<Vec<_>>();
-            let credits = serde_json::json!({"director":names(&episode.directors),"credits":names(&episode.writers)}).to_string();
-            (credits.len()<=65536).then_some((episode.tvdb_id,credits))
-        }).collect();
+        let episode_credits = episodes
+            .iter()
+            .filter_map(|episode| {
+                if episode.directors.is_none() && episode.writers.is_none() {
+                    return None;
+                }
+                let names = |list: &Option<Vec<String>>| {
+                    list.as_deref()
+                        .unwrap_or_default()
+                        .iter()
+                        .take(32)
+                        .filter_map(|name| {
+                            description::blank_is_none(Some(name.clone()), 256, false)
+                                .ok()
+                                .flatten()
+                        })
+                        .collect::<Vec<_>>()
+                };
+                let mut patch = serde_json::Map::new();
+                for (key, list) in [
+                    ("director", &episode.directors),
+                    ("credits", &episode.writers),
+                ] {
+                    if list.is_some() {
+                        patch.insert(key.into(), serde_json::json!(names(list)));
+                    }
+                }
+                let credits = serde_json::Value::Object(patch).to_string();
+                (credits.len() <= 65536).then_some((episode.tvdb_id, credits))
+            })
+            .collect();
         let season_titles = seasons
             .iter()
             .filter_map(|s| {
@@ -2638,6 +2662,22 @@ impl MovieDetails {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn episode_credit_groups_distinguish_omitted_and_empty_lists() {
+        for (source, output) in [("directors", "director"), ("writers", "credits")] {
+            let mut wire = serde_json::json!({"tvdbId":7,"title":"Series","seasons":[{"seasonNumber":1}],"episodes":[{"tvdbId":11,"seasonNumber":1,"episodeNumber":1,"title":"First"}]});
+            wire["episodes"][0][source] = serde_json::json!([]);
+            let details = serde_json::from_value::<Show>(wire)
+                .unwrap()
+                .details()
+                .unwrap();
+            assert_eq!(
+                serde_json::from_str::<serde_json::Value>(&details.episode_credits[&11]).unwrap(),
+                serde_json::json!({(output):[]})
+            );
+        }
+    }
+
     #[test]
     fn dvd_order_requires_complete_unambiguous_provider_numbers() {
         let mut wire = serde_json::json!({

@@ -16,20 +16,22 @@ fn matches_identity(actual: roxmltree::Node<'_, '_>, expected: roxmltree::Node<'
     let mut matched = false;
     for id in actual
         .children()
-        .filter(|n| n.has_tag_name("uniqueid") || n.has_tag_name("id"))
+        .filter(|n| n.has_tag_name("uniqueid") || n.has_tag_name("id") || n.has_tag_name("IMDB"))
     {
         let Some(value) = id.text() else {
             return false;
         };
-        if let Some(other) = expected
+        let Some(other) = expected
             .children()
             .find(|e| e.tag_name() == id.tag_name() && e.attribute("type") == id.attribute("type"))
-        {
-            if Some(value.trim()) != other.text() {
-                return false;
-            }
-            matched = true;
+        else {
+            // A supplied identifier cannot be validated by title alone.
+            return false;
+        };
+        if Some(value.trim()) != other.text() {
+            return false;
         }
+        matched = true;
     }
     for tag in ["season", "episode", "season_number", "episode_number"] {
         if let Some(number) = field(expected, tag)
@@ -38,10 +40,15 @@ fn matches_identity(actual: roxmltree::Node<'_, '_>, expected: roxmltree::Node<'
             return false;
         }
     }
+    let (title, year) = if field(expected, "LocalTitle").is_some() {
+        ("LocalTitle", "ProductionYear")
+    } else {
+        ("title", "year")
+    };
     matched
-        || (field(actual, "title").is_some()
-            && field(actual, "title") == field(expected, "title")
-            && field(actual, "year").is_none_or(|v| field(expected, "year") == Some(v)))
+        || (field(actual, title).is_some()
+            && field(actual, title) == field(expected, title)
+            && field(actual, year).is_none_or(|v| field(expected, year) == Some(v)))
 }
 
 fn document(bytes: &[u8]) -> Option<String> {
@@ -118,24 +125,37 @@ pub(super) async fn recognize(
         plan.content.clone(),
         permit.clone(),
     );
+    let had_prior = prior.is_some();
     let hash = tokio::task::spawn_blocking(move || {
         let _held = held;
-        let dir = import::filesystem_directory(FsPath::new(&folder)).ok()?;
-        let bytes = existing(&dir, &leaf).ok()??;
-        if matches(&bytes, &rendered)? {
-            Some(hex(&bytes))
-        } else {
-            None
+        let dir = match import::filesystem_directory(FsPath::new(&folder)) {
+            Ok(dir) => dir,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound && !had_prior => return Ok(None),
+            Err(_) => return Err(unavailable()),
+        };
+        match existing(&dir, &leaf) {
+            Ok(Some(bytes)) if matches(&bytes, &rendered) == Some(true) => Ok(Some(hex(&bytes))),
+            Err(false) => Err(unavailable()),
+            Ok(_) | Err(true) => Ok(None),
         }
     })
     .await
-    .map_err(|_| unavailable())?;
+    .map_err(|_| unavailable())??;
     if hash.is_some() && hash == prior {
         return Ok(true);
     }
     c.execute(
-        "DELETE FROM metadata_imports WHERE path=? AND sha256=?",
-        params![path.as_str(), prior],
+        "DELETE FROM metadata_imports WHERE path=? AND sha256=? AND implementation=?
+         AND ((?='tv' AND series_id=?) OR (?='movies' AND movie_id=?))",
+        params![
+            path.as_str(),
+            prior,
+            consumer.name(),
+            consumer.media(),
+            owner,
+            consumer.media(),
+            owner
+        ],
     )
     .await?;
     if let Some(hash) = hash
@@ -144,7 +164,7 @@ pub(super) async fn recognize(
         let tv = consumer.media() == "tv";
         c.execute(
             "INSERT INTO metadata_imports(path,series_id,movie_id,implementation,sha256)
-            VALUES(?,?,?,?,?) ON CONFLICT(path) DO NOTHING",
+            VALUES(?,?,?,?,?) ON CONFLICT(path,implementation) DO NOTHING",
             params![
                 path,
                 tv.then_some(owner),
@@ -172,7 +192,24 @@ mod tests {
             ),
             Some(true)
         );
+        let browser =
+            "<Movie><LocalTitle>One</LocalTitle><ProductionYear>2000</ProductionYear></Movie>";
+        assert_eq!(matches(browser.as_bytes(), browser), Some(true));
+        assert_eq!(
+            matches(
+                browser
+                    .replace("</Movie>", "<IMDB>tt0000001</IMDB></Movie>")
+                    .as_bytes(),
+                browser
+            ),
+            Some(false)
+        );
+        assert_eq!(
+            matches(browser.replace("2000", "2001").as_bytes(), browser),
+            Some(false)
+        );
         for other in [
+            "<movie><title>One</title><id>42</id></movie>",
             "<movie><title>One</title><uniqueid type=\"tmdb\">3</uniqueid></movie>",
             "<tvshow><title>One</title></tvshow>",
             "<movie>",

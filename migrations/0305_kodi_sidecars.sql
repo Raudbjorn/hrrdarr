@@ -7,11 +7,12 @@ ALTER TABLE seasons ADD COLUMN banner_url TEXT CHECK(banner_url IS NULL OR lengt
 
 -- Imported sidecars remain externally owned. A match never authorizes deletion or replacement.
 CREATE TABLE metadata_imports (
-    path TEXT PRIMARY KEY NOT NULL CHECK(length(CAST(path AS BLOB)) BETWEEN 2 AND 4096 AND substr(path,1,1)='/'),
+    path TEXT NOT NULL CHECK(length(CAST(path AS BLOB)) BETWEEN 2 AND 4096 AND substr(path,1,1)='/'),
     series_id INTEGER REFERENCES series(id) ON DELETE CASCADE,
     movie_id INTEGER REFERENCES movies(id) ON DELETE CASCADE,
     implementation TEXT NOT NULL CHECK(implementation IN ('kodi','wdtv','roksbox','mediabrowser')),
     sha256 TEXT NOT NULL CHECK(length(sha256)=64 AND sha256 NOT GLOB '*[^0-9a-f]*'),
+    PRIMARY KEY(path,implementation),
     CHECK((series_id IS NULL) <> (movie_id IS NULL))
 ) STRICT;
 CREATE INDEX metadata_imports_series ON metadata_imports(series_id);
@@ -22,7 +23,6 @@ CREATE TRIGGER metadata_rescan AFTER UPDATE OF status ON rescan_commands
 WHEN NEW.status='succeeded' AND OLD.status='running' AND EXISTS(
     SELECT 1 FROM metadata_consumers WHERE media_type=NEW.media_type AND enabled=1)
 BEGIN
-    DELETE FROM metadata_imports WHERE series_id=NEW.series_id OR movie_id=NEW.movie_id;
     INSERT INTO metadata_write_jobs(media_type,owner_id,reason,updated_at,import_existing)
       VALUES(NEW.media_type,coalesce(NEW.series_id,NEW.movie_id),'refresh',NEW.completed_at,1)
       ON CONFLICT(media_type,owner_id) DO UPDATE SET import_existing=1,state='pending',attempts=0,

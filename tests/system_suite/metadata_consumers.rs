@@ -3241,15 +3241,19 @@ async fn tv_writer_images_use_the_first_episode_and_survive_cursor_resumption() 
         .await;
         let c = f.db.connect().await?;
         c.execute_batch("INSERT INTO seasons(series_id,number) VALUES(7,0);
-            UPDATE seasons SET banner_url='https://artworks.thetvdb.com/banners/posters/s.png' WHERE series_id=7 AND number=1;
-            INSERT INTO artwork_sources(domain,owner_id,cover_type,remote_url,observed_at) VALUES('series',99,'poster','https://artworks.thetvdb.com/banners/posters/s.png',1);
+            UPDATE seasons SET banner_url='https://artworks.thetvdb.com/banners/posters/banner.png' WHERE series_id=7 AND number=1;
+            INSERT INTO artwork_sources(domain,owner_id,cover_type,remote_url,observed_at) VALUES('series',99,'poster','https://artworks.thetvdb.com/banners/posters/series.png',1);
             INSERT INTO season_posters VALUES(7,0,'https://artworks.thetvdb.com/banners/posters/s.png'),(7,1,'https://artworks.thetvdb.com/banners/posters/s.png');
             INSERT INTO episode_stills VALUES(7,'https://artworks.thetvdb.com/banners/posters/e.png');").await?;
         let images: Images = Arc::default();
-        for name in ["s", "e"] {
+        // Distinct dimensions survive JPEG transcoding and expose wrong source selection.
+        for (name, width) in [("s", 1), ("e", 1), ("banner", 2), ("series", 3)] {
+            let mut image = std::io::Cursor::new(Vec::new());
+            image::DynamicImage::new_rgb8(width, 1)
+                .write_to(&mut image, image::ImageFormat::Png)?;
             images.lock().unwrap().insert(
                 format!("/artworks.thetvdb.com/banners/posters/{name}.png"),
-                Some(png()),
+                Some(image.into_inner()),
             );
         }
         let (service, server) = artwork_service(&f, &images).await?;
@@ -3277,12 +3281,17 @@ async fn tv_writer_images_use_the_first_episode_and_survive_cursor_resumption() 
         }
         if writer == "kodi" {
             assert!(show.join("season-specials-poster.jpg").exists());
-            for name in ["season01-banner.jpg", "season-all-poster.jpg"] {
+            for (name, width) in [("season01-banner.jpg", 2), ("season-all-poster.jpg", 3)] {
+                assert_eq!(image::open(show.join(name))?.width(), width);
                 assert_eq!(
                     image::guess_format(&fs::read(show.join(name))?)?,
                     image::ImageFormat::Jpeg
                 );
             }
+        }
+        if writer == "kodi" {
+            // An absent new banner plus a conflicting still must leave the previous banner active.
+            c.execute("UPDATE seasons SET banner_url='https://artworks.thetvdb.com/banners/posters/unavailable.png' WHERE series_id=7 AND number=1",()).await?;
         }
         fs::write(folder.join(still), b"edited")?;
         refreshed(&f, "tv", 7).await?;
@@ -3290,6 +3299,9 @@ async fn tv_writer_images_use_the_first_episode_and_survive_cursor_resumption() 
             .await
             .unwrap();
         assert_eq!(fs::read(folder.join(still))?, b"edited");
+        if writer == "kodi" {
+            assert_eq!(count(&c,"SELECT count(*) FROM metadata_files WHERE retired=0 AND path LIKE '%/season01-banner.jpg'").await,1);
+        }
         assert_eq!(
             job(&f, "tv").await.unwrap().1.as_deref(),
             Some("metadata_file_user_owned")
@@ -3346,6 +3358,21 @@ async fn rescans_recognize_matching_external_documents_without_taking_write_owne
         assert_eq!(count(&c,&format!("SELECT count(*) FROM metadata_files WHERE media_type='{domain}' AND path LIKE '%.nfo' AND media_path IS NULL")).await,0);
         assert_eq!(fs::read_to_string(&path)?, content);
     }
+    // Both domains have owner 7. Recognition survives normal jobs without
+    // authorizing a second registration outside a rescan.
     assert_eq!(count(&c, "SELECT count(*) FROM metadata_imports").await, 2);
+    assert_eq!(
+        count(
+            &c,
+            "SELECT count(*) FROM metadata_write_jobs WHERE import_existing=1"
+        )
+        .await,
+        0
+    );
+    c.execute("INSERT INTO metadata_imports(path,implementation,movie_id,sha256) SELECT path,'wdtv',movie_id,sha256 FROM metadata_imports WHERE movie_id=7",()).await?;
+    assert_eq!(
+        count(&c, "SELECT count(*) FROM metadata_imports WHERE movie_id=7").await,
+        2
+    );
     Ok(())
 }

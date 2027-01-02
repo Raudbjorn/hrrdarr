@@ -3529,6 +3529,15 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
                  ALTER TABLE series DROP COLUMN tv_rage_id;
                  ALTER TABLE series DROP COLUMN season_type;"
             }
+            // Reconstruct the pre-Kodi schema before exercising backup and remigration.
+            "kodi_sidecars" => {
+                "DROP TRIGGER metadata_rescan;
+                 ALTER TABLE metadata_write_jobs DROP COLUMN import_existing;
+                 DROP TABLE metadata_imports;
+                 ALTER TABLE seasons DROP COLUMN banner_url;
+                 ALTER TABLE episodes DROP COLUMN credits_json;
+                 ALTER TABLE movie_metadata DROP COLUMN kodi_json;"
+            }
             other => panic!(
                 "latest migration {other:?} has no undo SQL in this fixture; add the statements \
                  that remove the objects it creates"

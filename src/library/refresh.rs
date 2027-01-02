@@ -351,7 +351,21 @@ async fn description_replace(
             .transpose()?,
         description.regional_certifications_json.clone(),
         description.localized_plots_json.clone(),
-        description.kodi_json.clone(),
+        if let Some(patch) = &description.kodi_json {
+            Some(
+                c.query(
+                    "SELECT json_patch(coalesce(?1,'{}'),?2)",
+                    params![prior[6].clone(), patch.as_str()],
+                )
+                .await?
+                .next()
+                .await?
+                .ok_or(Error::Conflict)?
+                .get(0)?,
+            )
+        } else {
+            None
+        },
     ];
     let mut next = prior.clone();
     for (slot, value) in next.iter_mut().zip(supplied) {
@@ -996,6 +1010,26 @@ mod tests {
         let sparse: MovieDetails =
             serde_json::from_value(json!({"tmdb_id":1,"title":"Movie"})).unwrap();
         assert!(!movie_facts(&c, 1, &sparse, false).await.unwrap());
+        let mut extras = sparse.description.clone();
+        extras.kodi_json = Some(json!({"tagline":"Hello","top250":123}).to_string());
+        assert!(description_replace(&c, 1, &extras).await.unwrap());
+        extras.kodi_json = Some(json!({"countries":["Iceland"]}).to_string());
+        assert!(description_replace(&c, 1, &extras).await.unwrap());
+        assert!(!description_replace(&c, 1, &extras).await.unwrap());
+        let stored: String = c
+            .query("SELECT kodi_json FROM movie_metadata WHERE id=1", ())
+            .await
+            .unwrap()
+            .next()
+            .await
+            .unwrap()
+            .unwrap()
+            .get(0)
+            .unwrap();
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&stored).unwrap(),
+            json!({"tagline":"Hello","top250":123,"countries":["Iceland"]})
+        );
         for empty_prior in [false, true] {
             c.execute(
                 "UPDATE series SET genres_json=?",
