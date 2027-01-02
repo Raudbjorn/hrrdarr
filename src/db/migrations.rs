@@ -929,4 +929,8 @@ pub(super) const MIGRATIONS: &[(&str, &str)] = &[
         "live_changes",
         include_str!("../../migrations/0285_live_changes.sql"),
     ),
+    (
+        "oidc_session_sid",
+        include_str!("../../migrations/0286_oidc_session_sid.sql"),
+    ),
 ];

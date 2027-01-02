@@ -288,7 +288,7 @@ struct Session {
     name: String,
     kept: bool,
     external: bool,
-    oidc_sid: Option<String>,
+    oidc_sid_digest: Option<String>,
     created: i64,
     used: i64,
     saved: i64,
@@ -689,7 +689,10 @@ impl Auth {
     pub(super) fn requires_local_admin(&self) -> bool {
         self.0.method != AuthMethod::External
     }
-    fn is_local_bypass(&self, ctx: &EffectiveRequestContext, proxied: Forwarded) -> bool {
+    pub(super) fn env_keys(&self) -> &credentials::EnvKeys {
+        &self.0.api_keys
+    }
+    fn is_local_bypass_client(&self, ctx: &EffectiveRequestContext, proxied: Forwarded) -> bool {
         if self.0.required != AuthRequired::DisabledForLocalAddresses {
             return false;
         }
@@ -698,26 +701,40 @@ impl Auth {
         }
         ctx.client_ip.is_some_and(is_local_ip)
     }
-    fn allows_bypass(&self, ctx: &EffectiveRequestContext, proxied: Forwarded) -> bool {
-        self.0.method == AuthMethod::External || self.is_local_bypass(ctx, proxied)
-    }
-    async fn bypass_username(&self) -> String {
+    /// Returns the authenticated username when bypass applies: always `"external"` in External
+    /// mode, or the enrolled local administrator's username for verified local addresses once
+    /// local setup has completed (keeping enrollment reachable on fresh installs).
+    async fn bypass_identity(
+        &self,
+        ctx: &EffectiveRequestContext,
+        proxied: Forwarded,
+    ) -> Result<Option<String>, Response> {
         if self.0.method == AuthMethod::External {
-            return "external".into();
+            return Ok(Some("external".into()));
         }
-        if let Ok(c) = self.0.db.connect().await
-            && let Ok(mut rows) = c
-                .query(
-                    "SELECT username FROM administrator WHERE singleton=1 AND password_hash IS NOT NULL",
-                    (),
-                )
-                .await
-            && let Ok(Some(row)) = rows.next().await
-            && let Ok(name) = row.get::<String>(0)
-        {
-            return name;
+        if !self.is_local_bypass_client(ctx, proxied) {
+            return Ok(None);
         }
-        "local".into()
+        let c = self.0.db.connect().await.map_err(|_| unavailable())?;
+        let mut rows = c
+            .query(
+                "SELECT username FROM administrator WHERE singleton=1 AND password_hash IS NOT NULL",
+                (),
+            )
+            .await
+            .map_err(|_| unavailable())?;
+        let Some(row) = rows.next().await.map_err(|_| unavailable())? else {
+            return Ok(None);
+        };
+        let name: String = row.get(0).map_err(|_| unavailable())?;
+        Ok(Some(name))
+    }
+    async fn allows_bypass(
+        &self,
+        ctx: &EffectiveRequestContext,
+        proxied: Forwarded,
+    ) -> Result<bool, Response> {
+        Ok(self.bypass_identity(ctx, proxied).await?.is_some())
     }
     pub(super) fn protect(self, app: Router) -> Router {
         let routes = Router::new()
@@ -847,13 +864,23 @@ impl Auth {
     ) -> Result<Response, Response> {
         let secret = token();
         let now = unix_now();
+        let external_identity = self
+            .0
+            .oidc
+            .as_ref()
+            .filter(|_| grant.external)
+            .map(oidc::Provider::identity);
+        let sid_digest = external_identity
+            .as_deref()
+            .zip(grant.sid.as_deref())
+            .map(|(identity, sid)| oidc_sid_digest(identity, sid));
         let session = Session {
             token: sha256_hex(secret.as_bytes()),
             proof: sha256_hex(grant.proof.as_bytes()),
             name: grant.name.clone(),
             kept: grant.keep,
             external: grant.external,
-            oidc_sid: grant.sid,
+            oidc_sid_digest: sid_digest.clone(),
             created: now,
             used: now,
             saved: now,
@@ -872,10 +899,9 @@ impl Auth {
                 forget_session(&c, &token).await?;
             }
             if grant.keep {
-                let identity = self.0.oidc.as_ref().filter(|_| grant.external);
                 c.execute(
-                    "INSERT INTO administrator_sessions(token_digest,proof_digest,created_at,used_at,external_identity) VALUES(?1,?2,?3,?3,?4)",
-                    params![session.token.clone(), session.proof.clone(), now, identity.map(oidc::Provider::identity)],
+                    "INSERT INTO administrator_sessions(token_digest,proof_digest,created_at,used_at,external_identity,oidc_sid_digest) VALUES(?1,?2,?3,?3,?4,?5)",
+                    params![session.token.clone(), session.proof.clone(), now, external_identity, sid_digest],
                 )
                 .await
                 .map_err(|_| unavailable())?;
@@ -937,23 +963,26 @@ impl Auth {
                 sessions.retain(|s| !s.external);
             }
             Some(target_sid) => {
-                let matches = |s: &Session| {
-                    s.external
-                        && (s.oidc_sid.as_deref() == Some(target_sid)
-                            || (sub.is_some() && s.oidc_sid.is_none()))
-                };
-                let kept_tokens: Vec<String> = sessions
-                    .iter()
-                    .filter(|s| s.kept && matches(s))
-                    .map(|s| s.token.clone())
-                    .collect();
-                if !kept_tokens.is_empty() {
-                    let c = self.0.db.connect().await.map_err(|_| unavailable())?;
-                    for token in kept_tokens {
-                        forget_session(&c, &token).await?;
-                    }
-                }
-                sessions.retain(|s| !matches(s));
+                let target_digest = oidc_sid_digest(external_identity, target_sid);
+                let match_missing_sid = sub.is_some();
+                let c = self.0.db.connect().await.map_err(|_| unavailable())?;
+                c.execute(
+                    "DELETE FROM administrator_sessions
+                     WHERE external_identity=?1
+                     AND (oidc_sid_digest=?2 OR (?3=1 AND oidc_sid_digest IS NULL))",
+                    params![
+                        external_identity,
+                        target_digest.as_str(),
+                        i64::from(match_missing_sid),
+                    ],
+                )
+                .await
+                .map_err(|_| unavailable())?;
+                sessions.retain(|s| {
+                    !(s.external
+                        && (s.oidc_sid_digest.as_deref() == Some(target_digest.as_str())
+                            || (match_missing_sid && s.oidc_sid_digest.is_none())))
+                });
             }
         }
         Ok(())
@@ -968,7 +997,7 @@ impl Auth {
         // Recheck after body extraction and exclude account replacement through the write.
         let guard = self.0.credentials.read().await;
         if self.identify(headers).await.is_some()
-            || (self.allows_bypass(ctx, proxied) && headers.contains_key(ORIGIN))
+            || (headers.contains_key(ORIGIN) && self.allows_bypass(ctx, proxied).await?)
         {
             return Ok(guard);
         }
@@ -1025,6 +1054,10 @@ fn unix_now() -> i64 {
         .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
 }
 
+fn oidc_sid_digest(external_identity: &str, sid: &str) -> String {
+    sha256_hex(format!("hrrdarr:oidc:sid:v1:{external_identity}:{sid}").as_bytes())
+}
+
 /// The kept sessions that are still valid, oldest first. Those of an external identity that is
 /// no longer configured are ended, because removing it from the environment revokes it.
 async fn kept_sessions(
@@ -1041,7 +1074,7 @@ async fn kept_sessions(
     .await?;
     let mut rows = c
         .query(
-            "SELECT s.token_digest,s.proof_digest,a.username,s.created_at,s.used_at,s.external_identity IS NOT NULL FROM administrator_sessions s JOIN administrator a ON a.singleton=1
+            "SELECT s.token_digest,s.proof_digest,a.username,s.created_at,s.used_at,s.external_identity IS NOT NULL,s.oidc_sid_digest FROM administrator_sessions s JOIN administrator a ON a.singleton=1
              ORDER BY s.created_at DESC,s.rowid DESC LIMIT ?",
             [MAX_SESSIONS as i64],
         )
@@ -1055,7 +1088,7 @@ async fn kept_sessions(
             name: row.get(2)?,
             kept: true,
             external: row.get::<i64>(5)? != 0,
-            oidc_sid: None,
+            oidc_sid_digest: row.get(6)?,
             created: row.get(3)?,
             used,
             saved: used,
@@ -1334,7 +1367,8 @@ async fn require(
                 let (backup_write, process_control) = is_privileged_v3_op(path, safe);
                 let operator_confirmed = request.headers().contains_key(ORIGIN)
                     && (auth.identify(request.headers()).await.is_some()
-                        || (same_origin_ok && auth.allows_bypass(&ctx, proxied)));
+                        || (same_origin_ok
+                            && auth.allows_bypass(&ctx, proxied).await.unwrap_or(false)));
                 if (backup_write || process_control) && !operator_confirmed {
                     return forbidden();
                 }
@@ -1361,8 +1395,12 @@ async fn require(
     if matches!(path, "/" | "/index.html") || path.starts_with("/assets/") {
         return next.run(request).await;
     }
-    if auth.identify(request.headers()).await.is_none() && !auth.allows_bypass(&ctx, proxied) {
-        return denied();
+    if auth.identify(request.headers()).await.is_none() {
+        match auth.allows_bypass(&ctx, proxied).await {
+            Ok(true) => {}
+            Ok(false) => return denied(),
+            Err(response) => return response,
+        }
     }
     if !request.method().is_safe() && !request.headers().contains_key(ORIGIN) {
         return forbidden();
@@ -1383,13 +1421,13 @@ async fn status(
         session.oidc = auth.allows_oidc(&ctx);
         return Ok(Json(session));
     }
-    if auth.allows_bypass(&ctx, proxied) {
+    if let Some(username) = auth.bypass_identity(&ctx, proxied).await? {
         return Ok(Json(AuthStatus {
             basic: auth.allows_basic(&ctx, proxied),
             oidc: auth.allows_oidc(&ctx),
             configured: true,
             authenticated: true,
-            username: Some(auth.bypass_username().await),
+            username: Some(username),
             csrf_token: Some(auth.0.bypass_proof.clone()),
         }));
     }

@@ -24,14 +24,19 @@ database even if the next start is API-only.
   fronted by an external reverse-proxy SSO gateway. Scoped V3 API keys remain
   mandatory on `/sonarr/*` and `/radarr/*`, and cross-origin V3 writes cannot
   inherit external operator confirmation.
-- `HRRDARR_AUTH_REQUIRED=disabled_for_local_addresses` bypasses browser login for
-  requests whose verified effective client IP is loopback, RFC 1918 private,
-  RFC 4193 IPv6 ULA (`fc00::/7`), or link-local (`169.254.0.0/16`, `fe80::/10`).
-  CGNAT (`100.64.0.0/10`) and public addresses continue to require sign-in. If an
-  untrusted proxy forwards `Forwarded` or `X-Forwarded-*` headers without
-  matching `HRRDARR_TRUSTED_NETWORKS`, local bypass fails closed so remote traffic
-  behind an unconfigured loopback proxy cannot spoof a local address. Scoped V3
-  API keys remain mandatory regardless of client address.
+- `HRRDARR_AUTH_REQUIRED=disabled_for_local_addresses` keeps initial local
+  administrator enrollment reachable on fresh installations; once enrolled, it
+  bypasses browser login for requests whose verified effective client IP is
+  loopback, RFC 1918 private, RFC 4193 IPv6 ULA (`fc00::/7`), or link-local
+  (`169.254.0.0/16`, `fe80::/10`). CGNAT (`100.64.0.0/10`) and public addresses
+  continue to require sign-in. If an untrusted proxy forwards `Forwarded` or
+  `X-Forwarded-*` headers without matching `HRRDARR_TRUSTED_NETWORKS`, local
+  bypass fails closed so remote traffic behind an unconfigured loopback proxy
+  cannot spoof a local address. Scoped V3 API keys remain mandatory regardless
+  of client address. When `HRRDARR_SONARR_API_KEY` or `HRRDARR_RADARR_API_KEY`
+  is set in the deployment environment, `/api/v1/auth/keys` reports that
+  application as configured and API rotation, revocation, and V3 `ResetApiKey`
+  refuse writes with 409 `application_key_managed_by_environment`.
 
 Host allowlists and script executable allowlists do not provide user
 authentication. Its default bind address remains `127.0.0.1:8760`; port 8760

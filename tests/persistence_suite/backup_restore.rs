@@ -2000,6 +2000,7 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
         let previous_durability;
         let live_triggers;
         let undo = match name.as_str() {
+            "oidc_session_sid" => "ALTER TABLE administrator_sessions DROP COLUMN oidc_sid_digest;",
             "live_changes" => {
                 // Most 0285 triggers belong to existing tables and survive dropping live_changes.
                 live_triggers = include_str!("../../migrations/0285_live_changes.sql")

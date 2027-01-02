@@ -160,7 +160,7 @@ impl Provider {
         &self.config.subject
     }
 
-    pub(super) async fn record_jti(&self, jti: &str, expires_at: i64, now: i64) -> bool {
+    pub(super) async fn claim_jti(&self, jti: &str, expires_at: i64, now: i64) -> bool {
         let mut seen = self.seen_jti.lock().await;
         seen.retain(|(_, exp)| *exp > now);
         if seen.iter().any(|(existing, _)| existing == jti) {
@@ -171,6 +171,13 @@ impl Provider {
         }
         seen.push_back((jti.to_owned(), expires_at));
         true
+    }
+
+    pub(super) async fn release_jti(&self, jti: &str) {
+        let mut seen = self.seen_jti.lock().await;
+        if let Some(pos) = seen.iter().rposition(|(existing, _)| existing == jti) {
+            seen.remove(pos);
+        }
     }
 
     pub(super) async fn discover(&self) -> Result<CoreProviderMetadata, Response> {

@@ -278,7 +278,7 @@ pub(in crate::host::auth) async fn logout(
         return bad_logout();
     }
     if !provider
-        .record_jti(&parsed.jti, parsed.replay_until, now)
+        .claim_jti(&parsed.jti, parsed.replay_until, now)
         .await
     {
         return bad_logout();
@@ -298,6 +298,7 @@ pub(in crate::host::auth) async fn logout(
         )
         .await
     {
+        provider.release_jti(&parsed.jti).await;
         return with_no_store(response);
     }
     with_no_store(StatusCode::OK.into_response())

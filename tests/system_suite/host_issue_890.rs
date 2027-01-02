@@ -1,5 +1,8 @@
 //! Regression coverage for issue #890: API-only V3 mounts (env & DB keys),
 //! External auth, DisabledForLocalAddresses LAN bypass, and UrlBase 307 redirects.
+use super::host_tls_oidc::{
+    ChildServer, PASSWORD, RADARR_KEY, SONARR_KEY, Scratch, json_body, plain_client, start_host,
+};
 use hrrdarr::{
     db::{Database, Error},
     host::{
@@ -11,129 +14,8 @@ use reqwest::{
     Client, StatusCode,
     header::{CACHE_CONTROL, CONTENT_TYPE, COOKIE, LOCATION, ORIGIN, SET_COOKIE},
 };
-use serde_json::{Value, json};
-use std::{
-    net::SocketAddr,
-    path::{Path, PathBuf},
-    process::{Child, Command},
-    sync::Arc,
-    time::{Duration, Instant},
-};
-
-const SONARR_KEY: &str = "11111111111111111111111111111111";
-const RADARR_KEY: &str = "22222222222222222222222222222222";
-const PASSWORD: &str = "test only password";
-
-struct Scratch(PathBuf);
-impl Scratch {
-    fn new(tag: &str) -> Self {
-        let dir = std::env::temp_dir().join(format!("hrrdarr-890-{tag}-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir(&dir).unwrap();
-        Self(dir)
-    }
-}
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
-struct ChildServer {
-    child: Child,
-    log: PathBuf,
-}
-impl ChildServer {
-    fn spawn(dir: &Path, env: &[(&str, &str)]) -> Self {
-        let log = dir.join("output.log");
-        let file = std::fs::File::create(&log).unwrap();
-        let mut cmd = Command::new(env!("CARGO_BIN_EXE_hrrdarr"));
-        cmd.env_clear()
-            .env("HRRDARR_DATABASE_PATH", dir.join("db"))
-            .env("HRRDARR_BIND", "127.0.0.1:0")
-            .envs(env.iter().copied())
-            .current_dir(dir)
-            .stdout(file.try_clone().unwrap())
-            .stderr(file);
-        Self {
-            child: cmd.spawn().unwrap(),
-            log,
-        }
-    }
-    fn output(&self) -> String {
-        std::fs::read_to_string(&self.log).unwrap_or_default()
-    }
-    async fn ready(&mut self, client: &Client) -> String {
-        let deadline = Instant::now() + Duration::from_secs(20);
-        loop {
-            assert!(
-                self.child.try_wait().unwrap().is_none(),
-                "{}",
-                self.output()
-            );
-            if let Some(addr) = self
-                .output()
-                .lines()
-                .find_map(|line| line.strip_prefix("hrrdarr listening on http://"))
-            {
-                let origin = format!("http://{addr}");
-                if client.get(format!("{origin}/ping")).send().await.is_ok() {
-                    return origin;
-                }
-            }
-            assert!(Instant::now() < deadline, "timeout: {}", self.output());
-            tokio::time::sleep(Duration::from_millis(25)).await;
-        }
-    }
-    async fn rejected(&mut self) -> String {
-        let deadline = Instant::now() + Duration::from_secs(15);
-        loop {
-            if let Some(status) = self.child.try_wait().unwrap() {
-                assert!(!status.success(), "unexpected success: {}", self.output());
-                return self.output();
-            }
-            assert!(Instant::now() < deadline, "did not exit: {}", self.output());
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    }
-}
-impl Drop for ChildServer {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
-}
-
-struct Handle(tokio::task::JoinHandle<()>);
-impl Drop for Handle {
-    fn drop(&mut self) {
-        self.0.abort();
-    }
-}
-
-fn plain_client() -> Client {
-    Client::builder()
-        .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(10))
-        .build()
-        .unwrap()
-}
-
-async fn json_body(response: reqwest::Response) -> Result<Value, Error> {
-    Ok(serde_json::from_slice(&response.bytes().await?)?)
-}
-
-async fn start_host(db: Arc<Database>, config: HostConfig) -> (String, Handle) {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let bound = listener.local_addr().unwrap();
-    let app = hrrdarr::library::router(db.clone());
-    let app = config.apply_with_identity(app, bound, db).await.unwrap();
-    let task = tokio::spawn(async move {
-        let make = app.into_make_service_with_connect_info::<SocketAddr>();
-        axum::serve(listener, make).await.unwrap();
-    });
-    (format!("http://{bound}"), Handle(task))
-}
+use serde_json::json;
+use std::sync::Arc;
 
 async fn assert_v3_domain_surface(
     client: &Client,
@@ -261,7 +143,7 @@ async fn api_only_mode_mounts_sonarr_and_radarr_with_scoped_api_key_auth() {
             ("HRRDARR_RADARR_API_KEY", RADARR_KEY),
         ],
     );
-    let origin = proc.ready(&client).await;
+    let origin = proc.ready(&client, "http").await;
     assert!(proc.output().contains("mode=api_only"));
     assert!(!proc.output().contains(SONARR_KEY) && !proc.output().contains(RADARR_KEY));
 
@@ -499,7 +381,7 @@ async fn external_auth_bypasses_login_while_keeping_v3_keys_and_csrf_guards() ->
     // Real binary reads HRRDARR_AUTH_METHOD=external from environment.
     let bin_dir = Scratch::new("external-bin");
     let mut proc = ChildServer::spawn(&bin_dir.0, &[("HRRDARR_AUTH_METHOD", "external")]);
-    let bin_origin = proc.ready(&client).await;
+    let bin_origin = proc.ready(&client, "http").await;
     let bin_host = json_body(
         client
             .get(format!("{bin_origin}/api/v1/config/host"))
@@ -508,6 +390,92 @@ async fn external_auth_bypasses_login_while_keeping_v3_keys_and_csrf_guards() ->
     )
     .await?;
     assert_eq!(bin_host["authentication"], "external");
+    assert_external_pending_setup_and_env_key_management(&client).await?;
+    Ok(())
+}
+
+async fn assert_external_pending_setup_and_env_key_management(
+    client: &Client,
+) -> Result<(), Error> {
+    // Switching a pre-enrollment installed DB (with pending setup_digest) to External must allow
+    // DB-backed key rotation & authorization, while env-pinned keys report configured and reject
+    // ineffective rotate/revoke/ResetApiKey writes with 409.
+    let scratch = Scratch::new("ext-pending-env");
+    let db = Arc::new(Database::open_local(scratch.0.join("db")).await?);
+    let (_pre_origin, pre_srv) = start_host(
+        db.clone(),
+        HostConfig::from_values(None, None)?.for_installed_ui(),
+    )
+    .await;
+    drop(pre_srv);
+
+    let cfg = HostConfig::from_values(None, None)?
+        .with_auth_method(AuthMethod::External)
+        .with_api_keys(Some(SONARR_KEY), None)?;
+    let (origin, _srv) = start_host(db, cfg).await;
+
+    let keys = json_body(
+        client
+            .get(format!("{origin}/api/v1/auth/keys"))
+            .send()
+            .await?,
+    )
+    .await?;
+    let items = keys["items"].as_array().unwrap();
+    assert_eq!(
+        items.iter().find(|i| i["application"] == "sonarr").unwrap()["configured"],
+        true
+    );
+    assert_eq!(
+        items.iter().find(|i| i["application"] == "radarr").unwrap()["configured"],
+        false
+    );
+
+    for ep in ["rotate", "revoke"] {
+        let r = client
+            .post(format!("{origin}/api/v1/auth/keys/sonarr/{ep}"))
+            .header(ORIGIN, &origin)
+            .header(CONTENT_TYPE, "application/json")
+            .body(r#"{"expected_revision":0}"#)
+            .send()
+            .await?;
+        assert_eq!(r.status(), 409, "sonarr {ep}");
+        assert_eq!(
+            json_body(r).await?["error"]["code"],
+            "application_key_managed_by_environment"
+        );
+    }
+    let reset = client
+        .post(format!("{origin}/sonarr/api/v3/command"))
+        .header(ORIGIN, &origin)
+        .header("x-api-key", SONARR_KEY)
+        .header(CONTENT_TYPE, "application/json")
+        .body(r#"{"name":"ResetApiKey"}"#)
+        .send()
+        .await?;
+    assert_eq!(reset.status(), 409);
+
+    let radarr_issued = json_body(
+        client
+            .post(format!("{origin}/api/v1/auth/keys/radarr/rotate"))
+            .header(ORIGIN, &origin)
+            .header(CONTENT_TYPE, "application/json")
+            .body(r#"{"expected_revision":0}"#)
+            .send()
+            .await?
+            .error_for_status()?,
+    )
+    .await?;
+    let radarr_key = radarr_issued["key"].as_str().unwrap();
+    assert_eq!(
+        client
+            .get(format!("{origin}/radarr/api/v3/system/status"))
+            .header("x-api-key", radarr_key)
+            .send()
+            .await?
+            .status(),
+        200
+    );
     Ok(())
 }
 
@@ -527,7 +495,49 @@ async fn disabled_for_local_addresses_bypasses_lan_and_enforces_remote_and_v3() 
     let (origin, _server) = start_host(db, config).await;
     let client = plain_client();
 
-    // Direct loopback bypasses login; V3 still demands scoped API keys.
+    // Fresh install keeps local administrator enrollment reachable before bypassing login.
+    let pre = json_body(
+        client
+            .get(format!("{origin}/api/v1/auth/status"))
+            .send()
+            .await?,
+    )
+    .await?;
+    assert_eq!(pre["configured"], false);
+    assert_eq!(pre["authenticated"], false);
+    assert_eq!(
+        client
+            .get(format!("{origin}/api/v1/movies"))
+            .send()
+            .await?
+            .status(),
+        401
+    );
+
+    let setup_token = std::fs::read_to_string(db_path.with_added_extension("setup"))?;
+    let setup = client
+        .post(format!("{origin}/api/v1/auth/setup"))
+        .header(ORIGIN, &origin)
+        .header(CONTENT_TYPE, "application/json")
+        .body(
+            json!({"username":"owner","password":PASSWORD,"setup_token":setup_token.trim()})
+                .to_string(),
+        )
+        .send()
+        .await?;
+    assert_eq!(setup.status(), 200);
+
+    // After setup, direct loopback bypasses login; V3 still demands scoped API keys.
+    let post = json_body(
+        client
+            .get(format!("{origin}/api/v1/auth/status"))
+            .send()
+            .await?,
+    )
+    .await?;
+    assert_eq!(post["configured"], true);
+    assert_eq!(post["authenticated"], true);
+    assert_eq!(post["username"], "owner");
     assert_eq!(
         client
             .get(format!("{origin}/api/v1/movies"))
@@ -585,19 +595,7 @@ async fn disabled_for_local_addresses_bypasses_lan_and_enforces_remote_and_v3() 
         assert_eq!(r.status(), 401, "remote {remote_ip}");
     }
 
-    // Complete local setup, then a remote client can sign in normally with Forms.
-    let setup_token = std::fs::read_to_string(db_path.with_added_extension("setup"))?;
-    let setup = client
-        .post(format!("{origin}/api/v1/auth/setup"))
-        .header(ORIGIN, &origin)
-        .header(CONTENT_TYPE, "application/json")
-        .body(
-            json!({"username":"owner","password":PASSWORD,"setup_token":setup_token.trim()})
-                .to_string(),
-        )
-        .send()
-        .await?;
-    assert_eq!(setup.status(), 200);
+    // A remote client can sign in normally with Forms using the enrolled account.
     let login = client
         .post(format!("{origin}/api/v1/auth/login"))
         .header(ORIGIN, "https://library.example")

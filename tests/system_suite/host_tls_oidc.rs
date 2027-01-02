@@ -34,13 +34,13 @@ use std::{
 const CA_DER: &[u8] = include_bytes!("../fixtures/remote-tls/ca.cert.der");
 const LEAF_DER: &[u8] = include_bytes!("../fixtures/remote-tls/leaf.cert.der");
 const KEY_DER: &[u8] = include_bytes!("../fixtures/remote-tls/leaf.key.der");
-const SONARR_KEY: &str = "11111111111111111111111111111111";
-const RADARR_KEY: &str = "22222222222222222222222222222222";
-const PASSWORD: &str = "test only password";
+pub(super) const SONARR_KEY: &str = "11111111111111111111111111111111";
+pub(super) const RADARR_KEY: &str = "22222222222222222222222222222222";
+pub(super) const PASSWORD: &str = "test only password";
 
-struct Scratch(PathBuf);
+pub(super) struct Scratch(pub(super) PathBuf);
 impl Scratch {
-    fn new(tag: &str) -> Self {
+    pub(super) fn new(tag: &str) -> Self {
         let dir = std::env::temp_dir().join(format!("hrrdarr-890-{tag}-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir(&dir).unwrap();
         Self(dir)
@@ -52,12 +52,12 @@ impl Drop for Scratch {
     }
 }
 
-struct ChildServer {
+pub(super) struct ChildServer {
     child: Child,
     log: PathBuf,
 }
 impl ChildServer {
-    fn spawn(dir: &Path, env: &[(&str, &str)]) -> Self {
+    pub(super) fn spawn(dir: &Path, env: &[(&str, &str)]) -> Self {
         let log = dir.join("output.log");
         let file = std::fs::File::create(&log).unwrap();
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_hrrdarr"));
@@ -73,10 +73,11 @@ impl ChildServer {
             log,
         }
     }
-    fn output(&self) -> String {
+    pub(super) fn output(&self) -> String {
         std::fs::read_to_string(&self.log).unwrap_or_default()
     }
-    async fn ready(&mut self, client: &Client) -> String {
+    pub(super) async fn ready(&mut self, client: &Client, scheme: &str) -> String {
+        let prefix = format!("hrrdarr listening on {scheme}://");
         let deadline = Instant::now() + Duration::from_secs(20);
         loop {
             assert!(
@@ -87,9 +88,9 @@ impl ChildServer {
             if let Some(addr) = self
                 .output()
                 .lines()
-                .find_map(|line| line.strip_prefix("hrrdarr listening on https://"))
+                .find_map(|line| line.strip_prefix(&prefix))
             {
-                let origin = format!("https://{addr}");
+                let origin = format!("{scheme}://{addr}");
                 if client.get(format!("{origin}/ping")).send().await.is_ok() {
                     return origin;
                 }
@@ -98,7 +99,7 @@ impl ChildServer {
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
     }
-    async fn rejected(&mut self) -> String {
+    pub(super) async fn rejected(&mut self) -> String {
         let deadline = Instant::now() + Duration::from_secs(15);
         loop {
             if let Some(status) = self.child.try_wait().unwrap() {
@@ -117,7 +118,7 @@ impl Drop for ChildServer {
     }
 }
 
-struct Handle(tokio::task::JoinHandle<()>);
+pub(super) struct Handle(tokio::task::JoinHandle<()>);
 impl Drop for Handle {
     fn drop(&mut self) {
         self.0.abort();
@@ -135,7 +136,7 @@ fn der_to_pem(label: &str, der: &[u8]) -> Vec<u8> {
     out.into_bytes()
 }
 
-fn plain_client() -> Client {
+pub(super) fn plain_client() -> Client {
     Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
@@ -154,11 +155,11 @@ fn tls_client() -> Client {
         .unwrap()
 }
 
-async fn json_body(response: reqwest::Response) -> Result<Value, Error> {
+pub(super) async fn json_body(response: reqwest::Response) -> Result<Value, Error> {
     Ok(serde_json::from_slice(&response.bytes().await?)?)
 }
 
-async fn start_host(db: Arc<Database>, config: HostConfig) -> (String, Handle) {
+pub(super) async fn start_host(db: Arc<Database>, config: HostConfig) -> (String, Handle) {
     let tls = config.tls_acceptor();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let bound = listener.local_addr().unwrap();
@@ -204,7 +205,7 @@ async fn native_tls_terminates_https_advertises_capability_and_rejects_bad_confi
             ("HRRDARR_RADARR_API_KEY", RADARR_KEY),
         ],
     );
-    let origin = proc.ready(&https).await;
+    let origin = proc.ready(&https, "https").await;
     let host = json_body(
         https
             .get(format!("{origin}/api/v1/config/host"))
@@ -623,5 +624,135 @@ async fn oidc_backchannel_logout_verifies_jwt_and_revokes_matching_sessions() ->
         .await?;
     assert_eq!(r.status(), 403);
     assert_eq!(r.headers()[CACHE_CONTROL], "no-store");
+    Ok(())
+}
+
+#[tokio::test]
+async fn oidc_backchannel_logout_survives_restart_and_retries_after_db_failure() -> Result<(), Error>
+{
+    let (idp, _idp_srv) = start_oidc_idp().await;
+    let scratch = Scratch::new("backchannel-restart");
+    let db_path = scratch.0.join("db");
+    let db = Arc::new(Database::open_local(&db_path).await?);
+    let make_cfg = || {
+        HostConfig::from_values_with_trusted_networks(
+            None,
+            Some("127.0.0.1,localhost,library.test"),
+            Some("127.0.0.1/32"),
+        )
+        .unwrap()
+        .for_installed_ui()
+        .with_oidc_for_test(
+            &idp.issuer,
+            "https://library.test",
+            "hrrdarr-client",
+            "fixture-client-secret",
+            "operator-sub",
+            CA_DER.to_vec(),
+        )
+        .unwrap()
+    };
+    let client = plain_client();
+    let (origin1, srv1) = start_host(db.clone(), make_cfg()).await;
+    let setup_token = std::fs::read_to_string(db_path.with_added_extension("setup"))?;
+    let setup = client
+        .post(format!("{origin1}/api/v1/auth/setup"))
+        .header(ORIGIN, &origin1)
+        .header(CONTENT_TYPE, "application/json")
+        .body(
+            json!({"username":"owner","password":PASSWORD,"setup_token":setup_token.trim()})
+                .to_string(),
+        )
+        .send()
+        .await?;
+    assert_eq!(setup.status(), 200);
+    // Keep a local password session and two OIDC sessions across a process restart.
+    let local_login = client
+        .post(format!("{origin1}/api/v1/auth/login"))
+        .header(ORIGIN, &origin1)
+        .header(CONTENT_TYPE, "application/json")
+        .body(json!({"username":"owner","password":PASSWORD,"keep":true}).to_string())
+        .send()
+        .await?;
+    assert_eq!(local_login.status(), 200);
+    let local_cookie = local_login.headers()[SET_COOKIE]
+        .to_str()?
+        .split(';')
+        .next()
+        .unwrap()
+        .to_owned();
+    let local_csrf = json_body(local_login).await?["csrf_token"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let (oidc1_cookie, oidc1_csrf) = oidc_sign_in(&client, &origin1, &idp, "sid-one", true).await;
+    let (oidc2_cookie, oidc2_csrf) = oidc_sign_in(&client, &origin1, &idp, "sid-two", true).await;
+    drop(srv1);
+
+    // Restart against the same DB: all three kept sessions restore, with OIDC SID digests intact.
+    let (origin2, _srv2) = start_host(db.clone(), make_cfg()).await;
+    assert_session_status(&client, &origin2, &local_cookie, &local_csrf, 200).await?;
+    assert_session_status(&client, &origin2, &oidc1_cookie, &oidc1_csrf, 200).await?;
+    assert_session_status(&client, &origin2, &oidc2_cookie, &oidc2_csrf, 200).await?;
+
+    let now = chrono::Utc::now().timestamp();
+    let hdr = json!({"alg": "EdDSA", "typ": "logout+jwt", "kid": "idp-1"});
+    let event = json!({"http://schemas.openid.net/event/backchannel-logout": {}});
+    let post_logout = |token: &str| {
+        client
+            .post(format!("{origin2}/logout/backchannel"))
+            .header(HOST, "library.test")
+            .header(CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .body(format!("logout_token={token}"))
+            .send()
+    };
+
+    // Simulate a DB delete failure: endpoint returns 503 and releases jti so retry succeeds.
+    let conn = db.connect().await?;
+    conn.execute_batch(
+        "CREATE TRIGGER fail_session_delete BEFORE DELETE ON administrator_sessions
+         BEGIN SELECT RAISE(ABORT, 'simulated db outage'); END;",
+    )
+    .await?;
+    let sid1_tok = sign_jwt(
+        &idp.key,
+        hdr.clone(),
+        json!({"iss":idp.issuer,"aud":"hrrdarr-client","iat":now,"jti":"jti-retry-1","sid":"sid-one","events":event}),
+    );
+    let failed = post_logout(&sid1_tok).await?;
+    assert_eq!(failed.status(), 503);
+    assert_eq!(failed.headers()[CACHE_CONTROL], "no-store");
+    assert_session_status(&client, &origin2, &oidc1_cookie, &oidc1_csrf, 200).await?;
+
+    conn.execute_batch("DROP TRIGGER fail_session_delete;")
+        .await?;
+    // Retrying the exact same SID-only token after recovery revokes only oidc1.
+    assert_eq!(post_logout(&sid1_tok).await?.status(), 200);
+    assert_session_status(&client, &origin2, &oidc1_cookie, &oidc1_csrf, 401).await?;
+    assert_session_status(&client, &origin2, &oidc2_cookie, &oidc2_csrf, 200).await?;
+    assert_session_status(&client, &origin2, &local_cookie, &local_csrf, 200).await?;
+    // Replaying the same token after successful revocation is rejected with 400.
+    assert_eq!(post_logout(&sid1_tok).await?.status(), 400);
+
+    // Targeted sub+sid logout after restart revokes only oidc2 and preserves local.
+    let sid2_tok = sign_jwt(
+        &idp.key,
+        hdr,
+        json!({"iss":idp.issuer,"aud":"hrrdarr-client","iat":now,"jti":"jti-sub-sid-2","sub":"operator-sub","sid":"sid-two","events":event}),
+    );
+    assert_eq!(post_logout(&sid2_tok).await?.status(), 200);
+    assert_session_status(&client, &origin2, &oidc2_cookie, &oidc2_csrf, 401).await?;
+    assert_session_status(&client, &origin2, &local_cookie, &local_csrf, 200).await?;
+    let remaining: i64 = conn
+        .query(
+            "SELECT count(*) FROM administrator_sessions WHERE external_identity IS NOT NULL",
+            (),
+        )
+        .await?
+        .next()
+        .await?
+        .unwrap()
+        .get(0)?;
+    assert_eq!(remaining, 0);
     Ok(())
 }

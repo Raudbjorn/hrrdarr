@@ -106,6 +106,10 @@ impl EnvKeys {
             KeyApplication::Native => None,
         }
     }
+
+    fn has(&self, application: KeyApplication) -> bool {
+        self.digest(application).is_some()
+    }
 }
 
 #[derive(Serialize, TS)]
@@ -148,6 +152,14 @@ fn unavailable() -> Response {
     )
 }
 
+fn managed_by_environment() -> Response {
+    host_error(
+        StatusCode::CONFLICT,
+        "application_key_managed_by_environment",
+        "Application key is managed by the deployment environment",
+    )
+}
+
 async fn list(State(auth): State<Auth>) -> Result<Json<ApplicationKeyList>, Response> {
     tokio::time::timeout(DB_TIMEOUT, async {
         let c=auth.database().connect().await.map_err(|_|unavailable())?;
@@ -155,10 +167,11 @@ async fn list(State(auth): State<Auth>) -> Result<Json<ApplicationKeyList>, Resp
         let mut rows=c.query(sql,()).await.map_err(|_|unavailable())?;
         let mut items=Vec::with_capacity(3);
         while let Some(row)=rows.next().await.map_err(|_|unavailable())?{
+            let application=KeyApplication::parse(&row.get::<String>(0).map_err(|_|unavailable())?).ok_or_else(unavailable)?;
             items.push(ApplicationKeyStatus{
-                application:KeyApplication::parse(&row.get::<String>(0).map_err(|_|unavailable())?).ok_or_else(unavailable)?,
+                application,
                 revision:row.get(1).map_err(|_|unavailable())?,
-                configured:row.get::<i64>(2).map_err(|_|unavailable())?==1,
+                configured:row.get::<i64>(2).map_err(|_|unavailable())?==1 || auth.env_keys().has(application),
             });
         }
         if items.len()!=3{return Err(unavailable());}
@@ -183,14 +196,16 @@ async fn change(
         ));
     }
     let _guard = auth.key_write(ctx, proxied, headers).await?;
+    if auth.env_keys().has(application) {
+        return Err(managed_by_environment());
+    }
     let sql = if auth.requires_local_admin() {
         "UPDATE application_credentials SET revision=revision+1,key_digest=?1
          WHERE application=?2 AND revision=?3 AND (?1 IS NOT NULL OR key_digest IS NOT NULL)
          AND EXISTS(SELECT 1 FROM administrator WHERE singleton=1 AND password_hash IS NOT NULL)"
     } else {
         "UPDATE application_credentials SET revision=revision+1,key_digest=?1
-         WHERE application=?2 AND revision=?3 AND (?1 IS NOT NULL OR key_digest IS NOT NULL)
-         AND NOT EXISTS(SELECT 1 FROM administrator WHERE singleton=1 AND setup_digest IS NOT NULL)"
+         WHERE application=?2 AND revision=?3 AND (?1 IS NOT NULL OR key_digest IS NOT NULL)"
     };
     let changed = tokio::time::timeout(DB_TIMEOUT, async {
         let c = auth.database().connect().await?;
@@ -300,6 +315,9 @@ impl OperatorKeyReset {
             .auth
             .key_write(&self.ctx, self.proxied, headers)
             .await?;
+        if self.auth.env_keys().has(self.application) {
+            return Err(managed_by_environment());
+        }
         let sql = if self.auth.requires_local_admin() {
             "UPDATE application_credentials SET revision=revision+1,key_digest=?1
              WHERE application=?2 AND revision<?3
@@ -308,7 +326,6 @@ impl OperatorKeyReset {
         } else {
             "UPDATE application_credentials SET revision=revision+1,key_digest=?1
              WHERE application=?2 AND revision<?3
-             AND NOT EXISTS(SELECT 1 FROM administrator WHERE singleton=1 AND setup_digest IS NOT NULL)
              RETURNING revision"
         };
         let revision = tokio::time::timeout(DB_TIMEOUT, async {
@@ -435,8 +452,7 @@ pub(super) async fn authorize(
          AND EXISTS(SELECT 1 FROM administrator WHERE singleton=1 AND password_hash IS NOT NULL)"
     } else {
         "SELECT key_digest,revision FROM application_credentials
-         WHERE application=? AND key_digest IS NOT NULL
-         AND NOT EXISTS(SELECT 1 FROM administrator WHERE singleton=1 AND setup_digest IS NOT NULL)"
+         WHERE application=? AND key_digest IS NOT NULL"
     };
     let stored = tokio::time::timeout(DB_TIMEOUT, async {
         let c = db.connect().await?;

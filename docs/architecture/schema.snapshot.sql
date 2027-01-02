@@ -22,7 +22,7 @@ CREATE TABLE administrator_sessions (
  -- The configured external identity that signed in, or NULL for the local password. Removing or
  -- changing that identity ends the session.
  external_identity TEXT CHECK(length(external_identity)=64)
-) STRICT;
+, oidc_sid_digest TEXT CHECK(length(oidc_sid_digest)=64)) STRICT;
 CREATE TABLE application_credentials (
  application TEXT PRIMARY KEY CHECK(application IN ('native','sonarr','radarr')),
  revision INTEGER NOT NULL DEFAULT 0 CHECK(typeof(revision)='integer' AND revision BETWEEN 0 AND 9007199254740991),

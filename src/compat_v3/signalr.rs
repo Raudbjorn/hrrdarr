@@ -150,7 +150,7 @@ async fn changes(app: &Application, key: KeyRevision, cursor: i64) -> HubResult<
             let sql = if require_admin {
                 "SELECT 1 FROM application_credentials WHERE application=? AND revision=? AND key_digest IS NOT NULL AND EXISTS(SELECT 1 FROM administrator WHERE singleton=1 AND password_hash IS NOT NULL)"
             } else {
-                "SELECT 1 FROM application_credentials WHERE application=? AND revision=? AND key_digest IS NOT NULL AND NOT EXISTS(SELECT 1 FROM administrator WHERE singleton=1 AND setup_digest IS NOT NULL)"
+                "SELECT 1 FROM application_credentials WHERE application=? AND revision=? AND key_digest IS NOT NULL"
             };
             let valid = c
                 .query(
