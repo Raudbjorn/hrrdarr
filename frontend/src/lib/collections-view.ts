@@ -68,8 +68,8 @@ const COLLECTION_OPTIONS_KEY = 'hrrdarr.collections.overview-options.v1';
 
 export function loadCollectionOverviewOptions(): CollectionOverviewOptions {
   const base = defaultCollectionOverviewOptions();
-  if (typeof localStorage === 'undefined') return base;
   try {
+    if (typeof localStorage === 'undefined') return base;
     const raw = localStorage.getItem(COLLECTION_OPTIONS_KEY);
     if (!raw) return base;
     const obj = JSON.parse(raw) as Record<string, unknown>;
@@ -86,8 +86,8 @@ export function loadCollectionOverviewOptions(): CollectionOverviewOptions {
 }
 
 export function saveCollectionOverviewOptions(value: CollectionOverviewOptions): void {
-  if (typeof localStorage === 'undefined') return;
   try {
+    if (typeof localStorage === 'undefined') return;
     localStorage.setItem(COLLECTION_OPTIONS_KEY, JSON.stringify(value));
   } catch {
     // ignore storage errors
@@ -148,14 +148,18 @@ export type PolicyDraft = {
   searchOnAdd: boolean;
   tagIds: number[];
 };
-type Policy = Pick<MovieCollection, 'quality_profile_id' | 'root_folder_id' | 'minimum_availability'>;
+type Policy = Pick<MovieCollection, 'quality_profile_id' | 'root_folder_id' | 'minimum_availability'> & {
+  policy_complete?: boolean;
+};
 
 export const isAvailability = (value: unknown): value is MinimumAvailability =>
   typeof value === 'string' && (AVAILABILITIES as readonly string[]).includes(value);
 
-/** Server rule: monitoring needs quality profile, root folder and minimum availability. */
+/** Server rule: monitoring needs quality profile, root folder, minimum availability, and search_on_add. */
 export const policyComplete = (c: Policy): boolean =>
-  c.quality_profile_id !== null && c.root_folder_id !== null && c.minimum_availability !== null;
+  c.policy_complete !== undefined
+    ? c.policy_complete
+    : c.quality_profile_id !== null && c.root_folder_id !== null && c.minimum_availability !== null;
 
 export const draftOf = (c: MovieCollection): PolicyDraft => ({
   qualityProfileId: c.quality_profile_id === null ? '' : String(c.quality_profile_id),

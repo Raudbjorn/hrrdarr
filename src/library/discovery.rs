@@ -212,10 +212,36 @@ const FEED: &str = "WITH listed AS (
  f.recommendation_rank IS NOT NULL AS recommended, coalesce(f.recommended_by,0) AS recommended_by,
  f.trending_rank AS trending_rank, f.popular_rank AS popular_rank,
  CASE WHEN f.tmdb_id IS NOT NULL THEN min(coalesce(f.trending_rank,1000),coalesce(f.popular_rank,1000),coalesce(f.recommendation_rank,1000)) END AS best_rank,
- d.overview AS overview, d.runtime AS runtime, d.in_cinemas AS in_cinemas,
- d.status AS status, d.certification AS certification, d.studio AS studio,
- d.genres_json AS genres_json,
- CAST(json_extract(d.ratings_json,'$[0].value') AS REAL) AS rating,
+ coalesce(d.overview, f.overview) AS overview,
+ coalesce(d.runtime, f.runtime) AS runtime,
+ coalesce(d.in_cinemas, f.in_cinemas) AS in_cinemas,
+ coalesce(d.status, f.status) AS status,
+ coalesce(d.certification, f.certification) AS certification,
+ coalesce(d.studio, f.studio) AS studio,
+ coalesce(d.genres_json, f.genres_json) AS genres_json,
+ (
+   SELECT CASE
+     WHEN lower(json_extract(r.value, '$.source')) IN ('metacritic', 'rotten_tomatoes')
+       OR CAST(json_extract(r.value, '$.value') AS REAL) > 10.0
+       THEN round(CAST(json_extract(r.value, '$.value') AS REAL) / 10.0, 2)
+     ELSE round(CAST(json_extract(r.value, '$.value') AS REAL), 2)
+   END
+   FROM json_each(coalesce(d.ratings_json, f.ratings_json)) r
+   WHERE json_extract(r.value, '$.value') IS NOT NULL
+     AND CAST(json_extract(r.value, '$.value') AS REAL) >= 0.0
+     AND CAST(json_extract(r.value, '$.value') AS REAL) <= 100.0
+   ORDER BY
+     CASE lower(json_extract(r.value, '$.source'))
+       WHEN 'tmdb' THEN 0
+       WHEN 'imdb' THEN 1
+       WHEN 'trakt' THEN 2
+       WHEN 'rotten_tomatoes' THEN 3
+       WHEN 'metacritic' THEN 4
+       ELSE 5
+     END,
+     r.key
+   LIMIT 1
+ ) AS rating,
  CASE
    WHEN f.popular_rank IS NOT NULL THEN 100.0 - f.popular_rank
    WHEN f.trending_rank IS NOT NULL THEN 50.0 - f.trending_rank * 0.5

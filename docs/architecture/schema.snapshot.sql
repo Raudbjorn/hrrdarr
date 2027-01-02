@@ -1532,7 +1532,21 @@ CREATE TABLE movie_discovery_candidates (
  popular_rank INTEGER CHECK(popular_rank IS NULL OR (typeof(popular_rank)='integer' AND popular_rank BETWEEN 0 AND 99)),
  recommendation_rank INTEGER CHECK(recommendation_rank IS NULL OR (typeof(recommendation_rank)='integer' AND recommendation_rank BETWEEN 0 AND 99)),
  -- Library movies that recommended this one when the feed was refreshed.
- recommended_by INTEGER NOT NULL DEFAULT 0 CHECK(typeof(recommended_by)='integer' AND recommended_by>=0),
+ recommended_by INTEGER NOT NULL DEFAULT 0 CHECK(typeof(recommended_by)='integer' AND recommended_by>=0), overview TEXT
+    CHECK(overview IS NULL OR (typeof(overview)='text' AND length(CAST(overview AS BLOB)) BETWEEN 1 AND 65536 AND instr(overview,char(0))=0)), runtime INTEGER
+    CHECK(runtime IS NULL OR (typeof(runtime)='integer' AND runtime BETWEEN 0 AND 10080)), in_cinemas TEXT
+    CHECK(in_cinemas IS NULL OR length(in_cinemas) BETWEEN 19 AND 29), status TEXT
+    CHECK(status IS NULL OR status IN ('tba','announced','in_cinemas','released','deleted')), certification TEXT
+    CHECK(certification IS NULL OR (typeof(certification)='text' AND length(CAST(certification AS BLOB)) BETWEEN 1 AND 256
+    AND length(trim(certification))>0 AND instr(certification,char(0))=0
+    AND certification NOT GLOB '*['||char(1)||'-'||char(31)||char(127)||'-'||char(159)||']*')), studio TEXT
+    CHECK(studio IS NULL OR (typeof(studio)='text' AND length(CAST(studio AS BLOB)) BETWEEN 1 AND 1024
+    AND length(trim(studio,char(9,10,11,12,13,32,133,160,5760,8192,8193,8194,8195,8196,8197,8198,8199,8200,8201,8202,8232,8233,8239,8287,12288)))>0
+    AND instr(studio,char(0))=0 AND studio NOT GLOB '*['||char(1)||'-'||char(31)||char(127)||'-'||char(159)||']*')), genres_json TEXT
+    CHECK(genres_json IS NULL OR (typeof(genres_json)='text' AND length(CAST(genres_json AS BLOB))<=65536
+    AND CASE WHEN json_valid(genres_json) THEN json_type(genres_json)='array' AND json_array_length(genres_json)<=128 ELSE 0 END)), ratings_json TEXT
+    CHECK(ratings_json IS NULL OR (typeof(ratings_json)='text' AND length(CAST(ratings_json AS BLOB))<=8192
+    AND json_valid(ratings_json) AND json_type(ratings_json)='array' AND json_array_length(ratings_json)<=16)),
  CHECK(trending_rank IS NOT NULL OR popular_rank IS NOT NULL OR recommendation_rank IS NOT NULL),
  CHECK((recommendation_rank IS NULL)=(recommended_by=0))
 );

@@ -84,7 +84,9 @@
         progressText = `Removing batch ${next.activeChunk} of ${next.totalChunks} (${next.completedItems} of ${next.totalItems} ${noun})…`;
       },
       execute: async chunk => {
-        const res = await removeLibrary(domain, chunk, mode, exclude);
+        const chunkFiles = chunk.reduce((sum, item) => sum + item.statistics.file_count, 0);
+        const chunkMode: FileDeletionMode | 'keep' = mode !== 'keep' && chunkFiles === 0 ? 'keep' : mode;
+        const res = await removeLibrary(domain, chunk, chunkMode, exclude);
         return res.ok
           ? { ok: true, data: chunk.length }
           : { ok: false, error: res.error, uncertain: !res.status || res.status >= 500 };
@@ -95,7 +97,9 @@
     progressText = '';
     onwrite(false);
     if (run.failedChunks.length || run.cancelled) {
-      error = formatBulkPartialFailure('Removed', noun, run);
+      titles = [...run.remainingItems];
+      previewPage = 0;
+      error = formatBulkPartialFailure('Removed', noun, run, { selectionPreserved: false });
       if (run.succeededItems.length) onremoved(run.succeededItems.length);
       return;
     }

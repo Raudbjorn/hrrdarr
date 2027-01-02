@@ -183,6 +183,7 @@ pub struct Collection {
     pub monitored: bool,
     pub settings_revision: Option<i64>,
     pub search_on_add: bool,
+    pub policy_complete: bool,
     pub quality_profile_id: Option<i64>,
     pub root_folder_id: Option<i64>,
     pub root_folder_path: Option<String>,
@@ -370,7 +371,7 @@ async fn progress(c: &Connection, id: i64) -> Result<Progress> {
 
 fn select() -> String {
     format!(
-        "SELECT c.id,c.tmdb_id,c.title,c.overview,COALESCE(s.monitored,0),COALESCE(s.search_on_add,0),s.quality_profile_id,s.root_folder_id,r.path,s.minimum_availability,c.last_info_sync,(SELECT count(*) FROM movie_collection_members m WHERE m.collection_id=c.id),(SELECT count(*) FROM movie_collection_members m JOIN movies mv ON mv.metadata_id=m.metadata_id WHERE m.collection_id=c.id),s.settings_revision,(SELECT count(*) FROM collection_search_requests q WHERE q.collection_id=c.id AND {OUTSTANDING_SEARCH}),c.translations_json,c.graph_complete,c.refresh_failed FROM movie_collections c LEFT JOIN movie_collection_settings s ON s.collection_id=c.id LEFT JOIN root_folders r ON r.id=s.root_folder_id"
+        "SELECT c.id,c.tmdb_id,c.title,c.overview,COALESCE(s.monitored,0),COALESCE(s.search_on_add,0),s.quality_profile_id,s.root_folder_id,r.path,s.minimum_availability,c.last_info_sync,(SELECT count(*) FROM movie_collection_members m WHERE m.collection_id=c.id),(SELECT count(*) FROM movie_collection_members m JOIN movies mv ON mv.metadata_id=m.metadata_id WHERE m.collection_id=c.id),s.settings_revision,(SELECT count(*) FROM collection_search_requests q WHERE q.collection_id=c.id AND {OUTSTANDING_SEARCH}),c.translations_json,c.graph_complete,c.refresh_failed,(s.quality_profile_id IS NOT NULL AND s.root_folder_id IS NOT NULL AND s.minimum_availability IS NOT NULL AND s.search_on_add IS NOT NULL) FROM movie_collections c LEFT JOIN movie_collection_settings s ON s.collection_id=c.id LEFT JOIN root_folders r ON r.id=s.root_folder_id"
     )
 }
 
@@ -508,6 +509,7 @@ async fn decode(
         monitored: row.get::<i64>(4)? != 0,
         settings_revision: row.get(13)?,
         search_on_add: row.get::<i64>(5)? != 0,
+        policy_complete: row.get::<i64>(18)? != 0,
         quality_profile_id: row.get(6)?,
         root_folder_id: row.get(7)?,
         root_folder_path: row.get(8)?,

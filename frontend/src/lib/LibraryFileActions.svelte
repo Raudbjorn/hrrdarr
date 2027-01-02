@@ -2,7 +2,7 @@
   import { useTranslation } from './i18n';
   import { onDestroy } from 'svelte';
   import { queueSeriesFileDeletion } from './api';
-  import type { LibraryItem, MediaDomain } from './api.generated';
+  import type { LibraryItem, MediaDomain, RenameCommandDetail } from './api.generated';
   import { deleteSelection, prepareDeletion, selectionRename } from './library-files';
   import { runRename, summarize } from './rename-state';
   import {
@@ -28,6 +28,7 @@
   let preparing = $state(false), writing = $state(false), stopRequested = $state(false);
   let deletion = $state.raw<Awaited<ReturnType<typeof prepareDeletion>>>();
   let status = $state(''), error = $state('');
+  let batchNotes = $state<string[]>([]);
   let progress = $state<BulkProgress | null>(null);
   let previewPage = $state(0);
   let generation = 0;
@@ -44,6 +45,7 @@
     if (blocked || writing) return;
     const token = ++generation;
     error = status = '';
+    batchNotes = [];
     progress = null;
     stopRequested = false;
     previewPage = 0;
@@ -91,7 +93,7 @@
             },
           });
           if (run.failedChunks.length || run.cancelled) {
-            error = formatBulkPartialFailure('Deletion requested for', 'series', run);
+            error = formatBulkPartialFailure('Deletion requested for', 'series', run, { selectionPreserved: false });
             status = run.succeededItems.length
               ? `Deletion requested for ${run.succeededItems.length} of ${ids.length} series. Refresh after the commands finish.`
               : '';
@@ -109,11 +111,21 @@
         const result = await runRename(selectionRename(domain, ids), command => {
           status = `Rename ${command.status} (${command.id})`;
         }, current);
-        status = result.ok ? summarize(result.detail) : '';
-        if (!result.ok) error = result.commandId ? `${result.error} (command ${result.commandId})` : result.error;
+        if (result.ok) {
+          const text = summarize(result.detail);
+          if (result.detail.status !== 'succeeded' || result.detail.items_failed > 0 || result.detail.bounded) {
+            error = `${text} (command ${result.detail.id})`;
+            status = '';
+          } else {
+            status = text;
+          }
+        } else {
+          status = '';
+          error = result.commandId ? `${result.error} (command ${result.commandId})` : result.error;
+        }
       } else {
         const noun = domain === 'tv' ? 'series' : 'movies';
-        const run = await runChunked({
+        const run = await runChunked<number, RenameCommandDetail>({
           items: ids,
           chunkSize: LIBRARY_RENAME_CHUNK_SIZE,
           isCurrent: current,
@@ -126,18 +138,53 @@
             const res = await runRename(selectionRename(domain, chunk), command => {
               status = `Rename batch ${idx + 1} of ${totalChunks}: ${command.status} (${command.id})`;
             }, current);
-            return res.ok
-              ? { ok: true, data: summarize(res.detail) }
-              : { ok: false, error: res.commandId ? `${res.error} (command ${res.commandId})` : res.error };
+            if (!res.ok) {
+              return {
+                ok: false,
+                error: res.commandId ? `${res.error} (command ${res.commandId})` : res.error,
+                uncertain: !!res.uncertain,
+              };
+            }
+            if (res.detail.status !== 'succeeded') {
+              return {
+                ok: false,
+                error: `${summarize(res.detail)} (command ${res.detail.id})`,
+                uncertain: false,
+              };
+            }
+            return { ok: true, data: res.detail };
           },
         });
+        let totalRenamed = 0;
+        let totalUnchanged = 0;
+        let totalFailedFiles = 0;
+        const attentionNotes: string[] = [];
+        for (let idx = 0; idx < run.succeeded.length; idx++) {
+          const detail = run.succeeded[idx];
+          totalRenamed += detail.items_renamed;
+          totalUnchanged += detail.items_unchanged;
+          totalFailedFiles += detail.items_failed;
+          if (detail.items_failed > 0 || detail.bounded) {
+            attentionNotes.push(`Command ${detail.id}: ${summarize(detail)}`);
+          }
+        }
+        for (const failed of run.failedChunks) {
+          attentionNotes.push(`Batch ${failed.chunkIndex + 1}: ${failed.error}`);
+        }
+        batchNotes = attentionNotes;
         if (run.failedChunks.length || run.cancelled) {
-          error = formatBulkPartialFailure('Renamed files for', noun, run);
+          error = formatBulkPartialFailure('Renamed files for', noun, run, { selectionPreserved: false });
+          if (totalFailedFiles > 0) {
+            error += ` ${totalFailedFiles} files failed within completed batches.`;
+          }
           status = run.succeededItems.length
-            ? `Completed ${run.succeeded.length} rename ${run.succeeded.length === 1 ? 'batch' : 'batches'} (${run.succeededItems.length} of ${ids.length} ${noun}).`
+            ? `Completed ${run.succeeded.length} rename ${run.succeeded.length === 1 ? 'batch' : 'batches'} (${totalRenamed} renamed, ${totalUnchanged} unchanged, ${totalFailedFiles} failed).`
             : '';
+        } else if (totalFailedFiles > 0 || attentionNotes.length > 0) {
+          error = `Rename completed with unresolved items across ${run.succeeded.length} batches (${totalRenamed} renamed, ${totalUnchanged} unchanged, ${totalFailedFiles} failed). Review batch details below.`;
+          status = '';
         } else {
-          status = `Renamed files for ${run.succeededItems.length} ${noun} across ${run.succeeded.length} batches.`;
+          status = `Renamed files for ${run.succeededItems.length} ${noun} across ${run.succeeded.length} batches (${totalRenamed} renamed, ${totalUnchanged} unchanged).`;
         }
       }
     } finally {
@@ -157,6 +204,11 @@
 {/if}
 {#if !writing && status}<p role="status">{status}</p>{/if}
 {#if error}<p role="alert">{tr(error)}</p>{/if}
+{#if !writing && batchNotes.length}
+  <ul class="batch-notes" aria-label={tr('Rename batch details')}>
+    {#each batchNotes as note}<li>{note}</li>{/each}
+  </ul>
+{/if}
 <dialog bind:this={dialog} aria-labelledby="library-files-heading" oncancel={event => { if (writing) event.preventDefault(); }} onclose={() => ++generation}>
   <h2 id="library-files-heading">{action === 'queue' ? tr('Delete all episode files for the selected series?') : action === 'delete' ? tr('Delete files') : tr('Rename files')}</h2>
   <p>{items.length} selected {domain === 'tv' ? 'series' : items.length === 1 ? 'movie' : 'movies'} {tr("will stay in the library. Monitoring will not change.")}</p>

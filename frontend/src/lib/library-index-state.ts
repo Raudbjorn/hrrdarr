@@ -176,8 +176,8 @@ export function sanitizeViewOptions(domain: MediaDomain, raw: unknown): LibraryV
 }
 
 export function loadLibraryViewOptions(domain: MediaDomain): LibraryViewOptions {
-  if (typeof localStorage === 'undefined') return defaultLibraryViewOptions();
   try {
+    if (typeof localStorage === 'undefined') return defaultLibraryViewOptions();
     const raw = localStorage.getItem(OPTIONS_PREFIX + domain);
     return raw ? sanitizeViewOptions(domain, JSON.parse(raw)) : defaultLibraryViewOptions();
   } catch {
@@ -186,8 +186,8 @@ export function loadLibraryViewOptions(domain: MediaDomain): LibraryViewOptions 
 }
 
 export function saveLibraryViewOptions(domain: MediaDomain, value: LibraryViewOptions): void {
-  if (typeof localStorage === 'undefined') return;
   try {
+    if (typeof localStorage === 'undefined') return;
     localStorage.setItem(OPTIONS_PREFIX + domain, JSON.stringify(sanitizeViewOptions(domain, value)));
   } catch {
     // Storage unavailable (private mode or quota); keep in-memory state.
@@ -200,7 +200,7 @@ export function effectiveColumns(
   options: LibraryViewOptions,
 ): LibrarySort[] {
   if (options.columnsOverride !== null) return [...options.columnsOverride];
-  if (serverColumns && serverColumns.length) return [...serverColumns];
+  if (serverColumns !== undefined) return [...serverColumns];
   return [...defaultColumns];
 }
 

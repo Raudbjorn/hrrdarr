@@ -69,12 +69,103 @@ export function filterToQuery(f: DiscoveryCustomFilter): Partial<DiscoveryQuery>
   return q;
 }
 
+export const MAX_SAVED_DISCOVERY_FILTERS = 32;
+
+export type DiscoveryActionResult =
+  | { ok: true }
+  | { ok: false; error: string; invalidated: boolean };
+
+const VALID_STATUSES: ReadonlySet<string> = new Set(['', 'tba', 'announced', 'in_cinemas', 'released']);
+
+export function validateDiscoveryFilterDraft(draft: DiscoveryCustomFilter): string | null {
+  if (draft.minYear !== null && (!Number.isInteger(draft.minYear) || draft.minYear < 1 || draft.minYear > 9999)) {
+    return 'Minimum year must be a whole number between 1 and 9999.';
+  }
+  if (draft.maxYear !== null && (!Number.isInteger(draft.maxYear) || draft.maxYear < 1 || draft.maxYear > 9999)) {
+    return 'Maximum year must be a whole number between 1 and 9999.';
+  }
+  if (draft.minYear !== null && draft.maxYear !== null && draft.minYear > draft.maxYear) {
+    return 'Minimum year cannot exceed maximum year.';
+  }
+  if (draft.minRating !== null && (!Number.isFinite(draft.minRating) || draft.minRating < 0 || draft.minRating > 10)) {
+    return 'Minimum rating must be between 0 and 10.';
+  }
+  if (draft.minRuntime !== null && (!Number.isInteger(draft.minRuntime) || draft.minRuntime < 1 || draft.minRuntime > 10080)) {
+    return 'Minimum runtime must be a whole number between 1 and 10080 minutes.';
+  }
+  if (draft.maxRuntime !== null && (!Number.isInteger(draft.maxRuntime) || draft.maxRuntime < 1 || draft.maxRuntime > 10080)) {
+    return 'Maximum runtime must be a whole number between 1 and 10080 minutes.';
+  }
+  if (draft.minRuntime !== null && draft.maxRuntime !== null && draft.minRuntime > draft.maxRuntime) {
+    return 'Minimum runtime cannot exceed maximum runtime.';
+  }
+  if (!VALID_STATUSES.has(draft.status)) {
+    return 'Invalid release status filter.';
+  }
+  if (draft.genre.trim().length > 64) {
+    return 'Genre filter cannot exceed 64 characters.';
+  }
+  if (draft.certification.trim().length > 32) {
+    return 'Certification filter cannot exceed 32 characters.';
+  }
+  return null;
+}
+
+export function sanitizeSavedDiscoveryFilter(raw: unknown): DiscoveryCustomFilter | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const obj = raw as Record<string, unknown>;
+  if (typeof obj.id !== 'string' || !obj.id.trim() || typeof obj.name !== 'string' || !obj.name.trim()) {
+    return null;
+  }
+  const intOrNull = (v: unknown, min: number, max: number): number | null | undefined => {
+    if (v === null) return null;
+    if (typeof v === 'number' && Number.isInteger(v) && v >= min && v <= max) return v;
+    return undefined;
+  };
+  const floatOrNull = (v: unknown, min: number, max: number): number | null | undefined => {
+    if (v === null) return null;
+    if (typeof v === 'number' && Number.isFinite(v) && v >= min && v <= max) return v;
+    return undefined;
+  };
+  const minYear = intOrNull(obj.minYear, 1, 9999);
+  const maxYear = intOrNull(obj.maxYear, 1, 9999);
+  const minRating = floatOrNull(obj.minRating, 0, 10);
+  const minRuntime = intOrNull(obj.minRuntime, 1, 10080);
+  const maxRuntime = intOrNull(obj.maxRuntime, 1, 10080);
+  if (
+    minYear === undefined ||
+    maxYear === undefined ||
+    minRating === undefined ||
+    minRuntime === undefined ||
+    maxRuntime === undefined ||
+    typeof obj.status !== 'string' ||
+    !VALID_STATUSES.has(obj.status) ||
+    typeof obj.genre !== 'string' ||
+    typeof obj.certification !== 'string'
+  ) {
+    return null;
+  }
+  const candidate: DiscoveryCustomFilter = {
+    id: obj.id,
+    name: obj.name.trim(),
+    minYear,
+    maxYear,
+    minRating,
+    minRuntime,
+    maxRuntime,
+    status: obj.status as DiscoveryCustomFilter['status'],
+    genre: obj.genre,
+    certification: obj.certification,
+  };
+  return validateDiscoveryFilterDraft(candidate) === null ? candidate : null;
+}
+
 const DISCOVERY_FILTERS_KEY = 'hrrdarr.discovery.custom-filters.v1';
 const DISCOVERY_LAYOUT_KEY = 'hrrdarr.discovery.layout.v1';
 
 export function loadDiscoveryLayout(): DiscoveryLayout {
-  if (typeof localStorage === 'undefined') return 'overview';
   try {
+    if (typeof localStorage === 'undefined') return 'overview';
     const raw = localStorage.getItem(DISCOVERY_LAYOUT_KEY);
     return raw === 'table' || raw === 'posters' || raw === 'overview' ? raw : 'overview';
   } catch {
@@ -83,8 +174,8 @@ export function loadDiscoveryLayout(): DiscoveryLayout {
 }
 
 export function saveDiscoveryLayout(layout: DiscoveryLayout): void {
-  if (typeof localStorage === 'undefined') return;
   try {
+    if (typeof localStorage === 'undefined') return;
     localStorage.setItem(DISCOVERY_LAYOUT_KEY, layout);
   } catch {
     // ignore storage failures
@@ -92,24 +183,31 @@ export function saveDiscoveryLayout(layout: DiscoveryLayout): void {
 }
 
 export function loadSavedDiscoveryFilters(): DiscoveryCustomFilter[] {
-  if (typeof localStorage === 'undefined') return [];
   try {
+    if (typeof localStorage === 'undefined') return [];
     const raw = localStorage.getItem(DISCOVERY_FILTERS_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
-    return parsed
-      .filter((item): item is DiscoveryCustomFilter => !!item && typeof item.id === 'string' && typeof item.name === 'string')
-      .slice(0, 32);
+    const valid: DiscoveryCustomFilter[] = [];
+    for (const item of parsed) {
+      const clean = sanitizeSavedDiscoveryFilter(item);
+      if (clean) valid.push(clean);
+      if (valid.length >= MAX_SAVED_DISCOVERY_FILTERS) break;
+    }
+    return valid;
   } catch {
     return [];
   }
 }
 
 export function saveSavedDiscoveryFilters(filters: readonly DiscoveryCustomFilter[]): void {
-  if (typeof localStorage === 'undefined') return;
   try {
-    localStorage.setItem(DISCOVERY_FILTERS_KEY, JSON.stringify(filters.slice(0, 32)));
+    if (typeof localStorage === 'undefined') return;
+    localStorage.setItem(
+      DISCOVERY_FILTERS_KEY,
+      JSON.stringify(filters.slice(0, MAX_SAVED_DISCOVERY_FILTERS)),
+    );
   } catch {
     // ignore storage failures
   }

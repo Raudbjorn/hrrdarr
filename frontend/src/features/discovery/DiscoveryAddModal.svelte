@@ -2,6 +2,7 @@
   import { tick } from 'svelte';
   import { useTranslation } from '../../lib/i18n';
   import type {
+    ApiPage,
     DiscoveryMovie,
     MinimumAvailability,
     QualityProfileSummary,
@@ -16,24 +17,39 @@
     formatDiscoveryRating,
     posterPath,
     type AddDefaults,
+    type DiscoveryActionResult,
   } from '../../lib/discovery-view';
 
   const tr = useTranslation();
 
   let {
     roots,
+    rootsPage = null,
+    loadingRoots = false,
+    onLoadRoots,
     profiles,
+    profilesPage = null,
+    loadingProfiles = false,
+    onLoadProfiles,
     tags,
     artworkAttempt = 0,
     saving = false,
     onconfirm,
+    onrefresh,
   }: {
     roots: readonly RootFolder[];
+    rootsPage?: ApiPage<RootFolder> | null;
+    loadingRoots?: boolean;
+    onLoadRoots?: (offset: number) => void | Promise<void>;
     profiles: readonly QualityProfileSummary[];
+    profilesPage?: ApiPage<QualityProfileSummary> | null;
+    loadingProfiles?: boolean;
+    onLoadProfiles?: (offset: number) => void | Promise<void>;
     tags: readonly Tag[];
     artworkAttempt?: number;
     saving?: boolean;
-    onconfirm: (movie: DiscoveryMovie, defaults: AddDefaults) => Promise<boolean>;
+    onconfirm: (movie: DiscoveryMovie, defaults: AddDefaults) => Promise<DiscoveryActionResult>;
+    onrefresh?: () => void | Promise<void>;
   } = $props();
 
   let dialog: HTMLDialogElement;
@@ -41,27 +57,35 @@
   let opener: HTMLElement | null = null;
   let movie = $state<DiscoveryMovie | null>(null);
   let root = $state<number | null>(null);
+  let rootPathCache = $state<string | undefined>(undefined);
   let profile = $state<number | null>(null);
+  let profileNameCache = $state<string | undefined>(undefined);
   let availability = $state<MinimumAvailability>('released');
   let monitored = $state(true);
   let searchOnAdd = $state(false);
   let tagIds = $state<number[]>([]);
   let localError = $state('');
+  let invalidated = $state(false);
 
-  const directory = $derived(roots.find(r => r.id === root)?.path);
-  const profileName = $derived(profiles.find(p => p.id === profile)?.name);
-  const ready = $derived(!!movie && root !== null && profile !== null && !!directory && !saving);
+  const visibleRoot = $derived(roots.find(r => r.id === root));
+  const visibleProfile = $derived(profiles.find(p => p.id === profile));
+  const directory = $derived(visibleRoot?.path ?? rootPathCache);
+  const profileName = $derived(visibleProfile?.name ?? profileNameCache);
+  const ready = $derived(!!movie && root !== null && profile !== null && !!directory && !saving && !invalidated);
 
   export async function open(target: DiscoveryMovie, initial: AddDefaults, trigger?: HTMLElement | null) {
     opener = trigger ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null);
     movie = target;
     root = initial.root ?? roots[0]?.id ?? null;
+    rootPathCache = initial.rootPath ?? roots.find(r => r.id === root)?.path;
     profile = initial.profile ?? profiles[0]?.id ?? null;
+    profileNameCache = initial.profileName ?? profiles.find(p => p.id === profile)?.name;
     availability = initial.availability;
     monitored = initial.monitored;
     searchOnAdd = initial.search;
     tagIds = [...initial.tags];
     localError = '';
+    invalidated = false;
     dialog.showModal();
     await tick();
     heading?.focus();
@@ -71,11 +95,16 @@
     if (dialog.open) dialog.close();
   }
 
+  function closeAndRefresh() {
+    close();
+    void onrefresh?.();
+  }
+
   async function submit(event: SubmitEvent) {
     event.preventDefault();
     if (!movie || !ready) return;
     localError = '';
-    const ok = await onconfirm(movie, {
+    const res = await onconfirm(movie, {
       root,
       rootPath: directory,
       profile,
@@ -86,8 +115,12 @@
       tagLabels: new Map(tags.map(t => [t.id, t.label])),
       search: monitored && searchOnAdd,
     });
-    if (ok) close();
-    else localError = tr('Could not add movie. Review the error above and try again.');
+    if (res.ok) {
+      close();
+    } else {
+      localError = res.error;
+      invalidated = res.invalidated;
+    }
   }
 </script>
 
@@ -117,21 +150,47 @@
     </div>
 
     <form onsubmit={submit}>
-      <fieldset disabled={saving}>
+      <fieldset disabled={saving || invalidated}>
         <label>
           {tr('Root folder')}
-          <select bind:value={root} required>
+          <select
+            bind:value={root}
+            required
+            onchange={() => { rootPathCache = roots.find(r => r.id === root)?.path; }}
+          >
             <option value={null}>{tr('Choose a root')}</option>
+            {#if root !== null && !visibleRoot && rootPathCache}
+              <option value={root}>{rootPathCache}</option>
+            {/if}
             {#each roots as item (item.id)}<option value={item.id}>{item.path}</option>{/each}
           </select>
         </label>
+        {#if rootsPage && rootsPage.total > rootsPage.limit && onLoadRoots}
+          <div class="pager">
+            <button type="button" disabled={loadingRoots || !rootsPage.offset} onclick={() => onLoadRoots(Math.max(0, rootsPage.offset - rootsPage.limit))}>{tr('Previous roots')}</button>
+            <button type="button" disabled={loadingRoots || rootsPage.offset + rootsPage.limit >= rootsPage.total} onclick={() => onLoadRoots(rootsPage.offset + rootsPage.limit)}>{tr('Next roots')}</button>
+          </div>
+        {/if}
         <label>
           {tr('Quality profile')}
-          <select bind:value={profile} required>
+          <select
+            bind:value={profile}
+            required
+            onchange={() => { profileNameCache = profiles.find(p => p.id === profile)?.name; }}
+          >
             <option value={null}>{tr('Choose a profile')}</option>
+            {#if profile !== null && !visibleProfile && profileNameCache}
+              <option value={profile}>{profileNameCache}</option>
+            {/if}
             {#each profiles as item (item.id)}<option value={item.id}>{item.name}</option>{/each}
           </select>
         </label>
+        {#if profilesPage && profilesPage.total > profilesPage.limit && onLoadProfiles}
+          <div class="pager">
+            <button type="button" disabled={loadingProfiles || !profilesPage.offset} onclick={() => onLoadProfiles(Math.max(0, profilesPage.offset - profilesPage.limit))}>{tr('Previous profiles')}</button>
+            <button type="button" disabled={loadingProfiles || profilesPage.offset + profilesPage.limit >= profilesPage.total} onclick={() => onLoadProfiles(profilesPage.offset + profilesPage.limit)}>{tr('Next profiles')}</button>
+          </div>
+        {/if}
         <label>
           {tr('Minimum availability')}
           <select bind:value={availability}>
@@ -157,7 +216,11 @@
       {#if localError}<p role="alert">{localError}</p>{/if}
       <div class="dialog-actions">
         <button type="button" disabled={saving} onclick={close}>{tr('Cancel')}</button>
-        <button type="submit" class="primary" disabled={!ready}>{saving ? tr('Adding…') : tr('Add movie')}</button>
+        {#if invalidated}
+          <button type="button" class="primary" onclick={closeAndRefresh}>{tr('Close and refresh')}</button>
+        {:else}
+          <button type="submit" class="primary" disabled={!ready}>{saving ? tr('Adding…') : tr('Add movie')}</button>
+        {/if}
       </div>
     </form>
   {/if}
@@ -183,6 +246,7 @@
   .overview { margin: 0; font-size: 0.88rem; }
   form { max-width: none; margin: 0.5rem 0 0; }
   fieldset { display: grid; gap: 0.65rem; border: none; padding: 0; margin: 0; }
+  .pager { display: flex; gap: 0.5rem; flex-wrap: wrap; }
   .tag-group { display: flex; flex-wrap: wrap; gap: 0.5rem 0.9rem; border: 1px solid #cbd5de; padding: 0.6rem; border-radius: 4px; }
   .dest { margin: 0; font-size: 0.85rem; overflow-wrap: anywhere; }
   .dialog-actions { display: flex; justify-content: flex-end; gap: 0.6rem; margin-top: 1rem; }

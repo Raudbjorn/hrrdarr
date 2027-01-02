@@ -20,7 +20,7 @@
   } from '../../lib/api';
   import { indexerScope, isIndexer } from '../../lib/provider-draft';
   import { runAllRss } from '../../lib/rss-all';
-  import { LIBRARY_PAGE_CAPTURE_SIZE } from '../../lib/bulk-runner';
+  import { LIBRARY_MAX_CAPTURE_ITEMS, LIBRARY_PAGE_CAPTURE_SIZE } from '../../lib/bulk-runner';
 
   const tr = useTranslation();
 
@@ -44,18 +44,77 @@
     onupdated?: () => void;
   } = $props();
 
+  type FilterScope = {
+    domain: MediaDomain;
+    query: string;
+    preset: LibraryFilterPreset;
+    savedFilter: LibrarySavedFilter | null;
+    totalMatches: number;
+  };
+
+  type SearchPair = {
+    movieId: number;
+    indexerId: string;
+    indexerName: string;
+    indexerRevision: number;
+    requestId: string;
+    state: 'pending' | 'accepted' | 'failed' | 'uncertain';
+    error?: string;
+  };
+
+  type SearchPlan = {
+    scopeKey: string;
+    totalMovies: number;
+    pairs: SearchPair[];
+  };
+
   let alive = true;
   let busyAction = $state<'' | 'update' | 'rss' | 'search'>('');
   let stopRequested = $state(false);
   let statusText = $state('');
   let errorText = $state('');
+  let confirmedScope = $state<FilterScope | null>(null);
+  let searchPlan = $state<SearchPlan | null>(null);
   let confirmDialog: HTMLDialogElement;
   let confirmHeading = $state<HTMLHeadingElement>();
   let searchOpener: HTMLElement | null = null;
 
+  const currentScopeKey = $derived(
+    JSON.stringify([domain, query, preset, savedFilter?.id ?? null, savedFilter?.revision ?? null]),
+  );
+
+  const resumableSearchCount = $derived(
+    searchPlan && searchPlan.scopeKey === currentScopeKey
+      ? searchPlan.pairs.filter(pair => pair.state === 'pending' || pair.state === 'failed').length
+      : 0,
+  );
+
+  const uncertainSearchCount = $derived(
+    searchPlan && searchPlan.scopeKey === currentScopeKey
+      ? searchPlan.pairs.filter(pair => pair.state === 'uncertain').length
+      : 0,
+  );
+
+  $effect(() => {
+    const key = currentScopeKey;
+    if (searchPlan && searchPlan.scopeKey !== key) {
+      searchPlan = null;
+    }
+  });
+
   onDestroy(() => {
     alive = false;
   });
+
+  function snapshotScope(): FilterScope {
+    return {
+      domain,
+      query,
+      preset,
+      savedFilter: savedFilter ? { ...savedFilter } : null,
+      totalMatches,
+    };
+  }
 
   async function collectAllProviders(): Promise<{ ok: true; items: Provider[] } | { ok: false; error: string }> {
     const items: Provider[] = [];
@@ -69,46 +128,107 @@
     return { ok: true, items };
   }
 
-  async function collectLibraryIds(filtered: boolean): Promise<{ ok: true; ids: number[] } | { ok: false; error: string }> {
+  async function collectLibraryIds(
+    scope: FilterScope,
+    filtered: boolean,
+  ): Promise<{ ok: true; ids: number[]; total: number } | { ok: false; error: string }> {
     const ids: number[] = [];
     const seen = new Set<number>();
+    let expectedTotal: number | null = null;
     for (let offset = 0; alive; ) {
-      const response = await listLibrary(domain, offset, {
+      if (stopRequested) {
+        return { ok: false, error: tr('Operation stopped before queuing commands.') };
+      }
+      const response = await listLibrary(scope.domain, offset, {
         limit: LIBRARY_PAGE_CAPTURE_SIZE,
         sort: 'title',
         ...(filtered
           ? {
-              q: query || undefined,
-              preset: preset !== 'all' ? preset : undefined,
-              saved_filter: savedFilter?.id,
-              filter_revision: savedFilter?.revision,
+              q: scope.query || undefined,
+              preset: scope.preset !== 'all' ? scope.preset : undefined,
+              saved_filter: scope.savedFilter?.id,
+              filter_revision: scope.savedFilter?.revision,
             }
           : {}),
       });
       if (!response.ok) return response;
+      const pageTotal = response.data.total;
+      if (expectedTotal === null) {
+        expectedTotal = pageTotal;
+        if (expectedTotal > LIBRARY_MAX_CAPTURE_ITEMS) {
+          return {
+            ok: false,
+            error: tr(
+              'Too many matching titles ({0}) for one toolbar run (limit {1}). Narrow the filter and try again.',
+              {
+                0: expectedTotal.toLocaleString('en'),
+                1: LIBRARY_MAX_CAPTURE_ITEMS.toLocaleString('en'),
+              },
+            ),
+          };
+        }
+      } else if (pageTotal !== expectedTotal) {
+        return {
+          ok: false,
+          error: tr('The matching library changed while collecting titles. Refresh and try again.'),
+        };
+      }
+      if (response.data.offset !== offset) {
+        return {
+          ok: false,
+          error: tr('The library page offset did not match the requested range. Refresh and try again.'),
+        };
+      }
       for (const item of response.data.items) {
-        if (item.media_type === domain && !seen.has(item.id)) {
+        if (item.media_type === scope.domain && !seen.has(item.id)) {
           seen.add(item.id);
           ids.push(item.id);
         }
       }
       offset += response.data.items.length;
-      if (offset >= response.data.total || !response.data.items.length || offset >= 20_000) break;
+      if (offset >= expectedTotal) break;
+      if (!response.data.items.length) {
+        return {
+          ok: false,
+          error: tr('Could only capture {0} of {1} matching titles. Refresh and try again.', {
+            0: String(ids.length),
+            1: String(expectedTotal),
+          }),
+        };
+      }
     }
-    return { ok: true, ids };
+    if (!alive) {
+      return { ok: false, error: tr('Operation cancelled.') };
+    }
+    const serverTotal = expectedTotal ?? 0;
+    if (ids.length !== serverTotal) {
+      return {
+        ok: false,
+        error: tr('Captured {0} of {1} matching titles. Refresh and try again.', {
+          0: String(ids.length),
+          1: String(serverTotal),
+        }),
+      };
+    }
+    return { ok: true, ids, total: serverTotal };
   }
 
   async function handleUpdateAll() {
     if (disabled || busyAction) return;
+    const scope = snapshotScope();
     busyAction = 'update';
     stopRequested = false;
     statusText = tr('Starting library metadata update…');
     errorText = '';
     try {
       if (canManageProcess()) {
-        const key = domain === 'tv' ? 'metadata-tv' : 'metadata-movies';
+        const key = scope.domain === 'tv' ? 'metadata-tv' : 'metadata-movies';
         const task = await getSystemTask(key);
         if (!alive) return;
+        if (stopRequested) {
+          statusText = tr('Library metadata update stopped.');
+          return;
+        }
         if (task.ok && task.data.can_run) {
           const started = await runSystemTask(task.data);
           if (!alive) return;
@@ -124,7 +244,11 @@
         }
       }
 
-      const listed = await collectLibraryIds(false);
+      if (stopRequested) {
+        statusText = tr('Library metadata update stopped.');
+        return;
+      }
+      const listed = await collectLibraryIds(scope, false);
       if (!alive) return;
       if (!listed.ok) {
         errorText = listed.error;
@@ -132,7 +256,7 @@
         return;
       }
       if (!listed.ids.length) {
-        statusText = domain === 'tv' ? tr('No series to update.') : tr('No movies to update.');
+        statusText = scope.domain === 'tv' ? tr('No series to update.') : tr('No movies to update.');
         return;
       }
       let accepted = 0;
@@ -145,7 +269,7 @@
           1: String(listed.ids.length),
         });
         const target: MetadataRefreshTarget =
-          domain === 'tv' ? { media_type: 'tv', series_id: id } : { media_type: 'movies', movie_id: id };
+          scope.domain === 'tv' ? { media_type: 'tv', series_id: id } : { media_type: 'movies', movie_id: id };
         const res = await createMetadataCommand({ target, priority: 'normal' });
         if (!alive) return;
         if (res.ok) {
@@ -193,20 +317,102 @@
   async function openSearchFiltered(event: MouseEvent) {
     if (disabled || busyAction || domain !== 'movies' || totalMatches === 0) return;
     searchOpener = event.currentTarget instanceof HTMLElement ? event.currentTarget : null;
+    confirmedScope = snapshotScope();
     confirmDialog.showModal();
     await tick();
     confirmHeading?.focus();
   }
 
+  async function executeSearchPlan(plan: SearchPlan) {
+    let halted = false;
+    const failures: string[] = [];
+    const actionable = plan.pairs.filter(pair => pair.state === 'pending' || pair.state === 'failed');
+    for (let i = 0; i < actionable.length && !halted; i++) {
+      if (!alive || stopRequested) break;
+      const pair = actionable[i];
+      statusText = tr('Queuing search {0} of {1}…', {
+        0: String(i + 1),
+        1: String(actionable.length),
+      });
+      const res = await createSearchCommand({
+        request_id: pair.requestId,
+        mode: 'automatic',
+        target: { media_type: 'movie', id: pair.movieId },
+        indexer_id: pair.indexerId,
+        indexer_revision: pair.indexerRevision,
+        client_selection: { kind: 'default' },
+        priority: 'normal',
+      });
+      if (!alive) return;
+      if (res.ok) {
+        pair.state = 'accepted';
+        pair.error = undefined;
+      } else {
+        const uncertain = !res.status || res.status >= 500;
+        pair.state = uncertain ? 'uncertain' : 'failed';
+        pair.error = res.error;
+        failures.push(`Movie #${pair.movieId} (${pair.indexerName}): ${res.error}`);
+        if (uncertain || res.status === 429) {
+          halted = true;
+          break;
+        }
+      }
+    }
+
+    const acceptedPairs = plan.pairs.filter(p => p.state === 'accepted');
+    const acceptedMovies = new Set(acceptedPairs.map(p => p.movieId));
+    const remainingMovies = new Set(
+      plan.pairs
+        .filter(p => p.state !== 'accepted' && !acceptedMovies.has(p.movieId))
+        .map(p => p.movieId),
+    );
+    const uncertainPairs = plan.pairs.filter(p => p.state === 'uncertain');
+    const remainingPairs = plan.pairs.filter(p => p.state === 'pending' || p.state === 'failed');
+
+    if (remainingMovies.size > 0 || remainingPairs.length > 0 || uncertainPairs.length > 0) {
+      statusText = tr('Queued {0} search {1} across {2} of {3} {4} ({5} not submitted).', {
+        0: String(acceptedPairs.length),
+        1: acceptedPairs.length === 1 ? tr('command') : tr('commands'),
+        2: String(acceptedMovies.size),
+        3: String(plan.totalMovies),
+        4: plan.totalMovies === 1 ? tr('movie') : tr('movies'),
+        5: String(remainingMovies.size),
+      });
+      searchPlan = { ...plan, pairs: [...plan.pairs] };
+    } else {
+      statusText = tr('Queued {0} search {1} across {2} {3}.', {
+        0: String(acceptedPairs.length),
+        1: acceptedPairs.length === 1 ? tr('command') : tr('commands'),
+        2: String(acceptedMovies.size),
+        3: acceptedMovies.size === 1 ? tr('movie') : tr('movies'),
+      });
+      searchPlan = null;
+    }
+
+    if (uncertainPairs.length > 0) {
+      errorText = tr(
+        'Stopped because {0} had an unknown submission outcome: {1}. Check Activity before resuming remaining searches.',
+        {
+          0: `Movie #${uncertainPairs[0].movieId} (${uncertainPairs[0].indexerName})`,
+          1: uncertainPairs[0].error ?? tr('unknown error'),
+        },
+      );
+    } else if (failures.length) {
+      errorText = tr('Some searches could not be queued: {0}', { 0: failures.slice(0, 3).join('; ') });
+    }
+  }
+
   async function runSearchFiltered() {
     if (confirmDialog.open) confirmDialog.close();
-    if (disabled || busyAction || domain !== 'movies') return;
+    const scope = confirmedScope;
+    confirmedScope = null;
+    if (disabled || busyAction || !scope || scope.domain !== 'movies') return;
     busyAction = 'search';
     stopRequested = false;
     statusText = tr('Preparing search for filtered movies…');
     errorText = '';
     try {
-      const [listed, providers] = await Promise.all([collectLibraryIds(true), collectAllProviders()]);
+      const [listed, providers] = await Promise.all([collectLibraryIds(scope, true), collectAllProviders()]);
       if (!alive) return;
       if (!listed.ok) {
         errorText = listed.error;
@@ -219,8 +425,8 @@
         return;
       }
       const indexers = providers.items.filter(provider => {
-        const scope = indexerScope(provider, 'movies');
-        return provider.enabled && isIndexer(provider) && scope !== null && scope.enable_automatic_search !== false;
+        const idxScope = indexerScope(provider, 'movies');
+        return provider.enabled && isIndexer(provider) && idxScope !== null && idxScope.enable_automatic_search !== false;
       });
       if (!indexers.length) {
         errorText = tr('No enabled movie indexers support automatic search.');
@@ -231,51 +437,41 @@
         statusText = tr('No filtered movies to search.');
         return;
       }
-      let queued = 0;
-      const failures: string[] = [];
-      let halted = false;
-      for (let i = 0; i < listed.ids.length && !halted; i++) {
-        if (!alive || stopRequested) break;
-        const movieId = listed.ids[i];
-        statusText = tr('Queuing search for movie {0} of {1}…', {
-          0: String(i + 1),
-          1: String(listed.ids.length),
-        });
+      const scopeKey = JSON.stringify([
+        scope.domain,
+        scope.query,
+        scope.preset,
+        scope.savedFilter?.id ?? null,
+        scope.savedFilter?.revision ?? null,
+      ]);
+      const pairs: SearchPair[] = [];
+      for (const movieId of listed.ids) {
         for (const indexer of indexers) {
-          if (!alive || stopRequested) {
-            halted = true;
-            break;
-          }
-          const res = await createSearchCommand({
-            request_id: crypto.randomUUID(),
-            mode: 'automatic',
-            target: { media_type: 'movie', id: movieId },
-            indexer_id: indexer.id,
-            indexer_revision: indexer.revision,
-            client_selection: { kind: 'default' },
-            priority: 'normal',
+          pairs.push({
+            movieId,
+            indexerId: indexer.id,
+            indexerName: indexer.name,
+            indexerRevision: indexer.revision,
+            requestId: crypto.randomUUID(),
+            state: 'pending',
           });
-          if (!alive) return;
-          if (res.ok) {
-            queued += 1;
-          } else {
-            failures.push(`Movie #${movieId} (${indexer.name}): ${res.error}`);
-            if (!res.status || res.status >= 500 || res.status === 429) {
-              halted = true;
-              break;
-            }
-          }
         }
       }
-      statusText = tr('Queued {0} search {1} across {2} {3}.', {
-        0: String(queued),
-        1: queued === 1 ? tr('command') : tr('commands'),
-        2: String(listed.ids.length),
-        3: listed.ids.length === 1 ? tr('movie') : tr('movies'),
-      });
-      if (failures.length) {
-        errorText = tr('Some searches could not be queued: {0}', { 0: failures.slice(0, 3).join('; ') });
-      }
+      const plan: SearchPlan = { scopeKey, totalMovies: listed.ids.length, pairs };
+      searchPlan = plan;
+      await executeSearchPlan(plan);
+    } finally {
+      if (alive) busyAction = '';
+    }
+  }
+
+  async function resumeSearchFiltered() {
+    if (disabled || busyAction || !searchPlan || searchPlan.scopeKey !== currentScopeKey) return;
+    busyAction = 'search';
+    stopRequested = false;
+    errorText = '';
+    try {
+      await executeSearchPlan(searchPlan);
     } finally {
       if (alive) busyAction = '';
     }
@@ -300,6 +496,11 @@
     >
       {tr('Search Filtered')}
     </button>
+    {#if resumableSearchCount > 0 && !busyAction}
+      <button type="button" disabled={disabled || uncertainSearchCount > 0} onclick={resumeSearchFiltered}>
+        {tr('Resume remaining search ({0})', { 0: String(resumableSearchCount) })}
+      </button>
+    {/if}
   {/if}
   {#if busyAction === 'update' || busyAction === 'search'}
     <button type="button" disabled={stopRequested} onclick={() => { stopRequested = true; }}>
@@ -325,12 +526,12 @@
   </h2>
   <p>
     {tr('Queue automatic searches for all {0} filtered {1} across enabled movie indexers?', {
-      0: String(totalMatches),
-      1: totalMatches === 1 ? tr('movie') : tr('movies'),
+      0: String(confirmedScope?.totalMatches ?? totalMatches),
+      1: (confirmedScope?.totalMatches ?? totalMatches) === 1 ? tr('movie') : tr('movies'),
     })}
   </p>
   <div class="dialog-actions">
-    <button type="button" onclick={() => confirmDialog.close()}>{tr('Cancel')}</button>
+    <button type="button" onclick={() => { confirmedScope = null; confirmDialog.close(); }}>{tr('Cancel')}</button>
     <button type="button" class="primary" onclick={runSearchFiltered}>{tr('Start Search')}</button>
   </div>
 </dialog>

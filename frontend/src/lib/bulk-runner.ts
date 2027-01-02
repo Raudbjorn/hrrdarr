@@ -134,6 +134,7 @@ export function formatBulkPartialFailure(
     cancelled: boolean;
     uncertain: boolean;
   },
+  options?: { selectionPreserved?: boolean },
 ): string {
   const total = result.succeededItems.length + result.remainingItems.length;
   const parts: string[] = [];
@@ -156,7 +157,11 @@ export function formatBulkPartialFailure(
     parts.push(`Stopped after ${result.succeededItems.length} of ${total} ${nounPlural}.`);
   }
   if (result.remainingItems.length > 0) {
-    parts.push(`${result.remainingItems.length} ${nounPlural} remain selected.`);
+    if (options?.selectionPreserved === false) {
+      parts.push(`${result.remainingItems.length} ${nounPlural} were not processed.`);
+    } else {
+      parts.push(`${result.remainingItems.length} ${nounPlural} remain selected.`);
+    }
   }
   return parts.join(' ');
 }

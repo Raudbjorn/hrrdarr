@@ -2396,7 +2396,7 @@ async fn collections_support_extended_sort_and_filter_queries() -> Result<(), Er
          INSERT INTO movie_collection_members(collection_id,metadata_id) VALUES
            (1,1),(1,2),(2,3),(3,4),(3,5),(3,6);
          INSERT INTO movie_collection_settings(collection_id,monitored,quality_profile_id,root_folder_id,minimum_availability,search_on_add) VALUES
-           (1,1,1,1,'released',1),(3,0,1,1,'released',0);",
+           (1,1,1,1,'released',1),(2,0,1,1,'released',NULL),(3,0,1,1,'released',0);",
     )
     .await?;
 
@@ -2414,6 +2414,7 @@ async fn collections_support_extended_sort_and_filter_queries() -> Result<(), Er
         .await;
     assert_eq!(s, 200, "{missing}");
     assert_eq!(titles(&missing), ["Gamma Missing Three"]);
+    assert_eq!(missing["items"][0]["policy_complete"], true);
 
     let (s, complete) = h
         .call("GET", "/api/v1/movies/collections?filter=complete", None)
@@ -2423,6 +2424,8 @@ async fn collections_support_extended_sort_and_filter_queries() -> Result<(), Er
         titles(&complete),
         ["Alpha Complete", "Beta Complete Unconfigured"]
     );
+    assert_eq!(complete["items"][0]["policy_complete"], true);
+    assert_eq!(complete["items"][1]["policy_complete"], false);
 
     let (s, incomplete_policy) = h
         .call(
@@ -2433,6 +2436,7 @@ async fn collections_support_extended_sort_and_filter_queries() -> Result<(), Er
         .await;
     assert_eq!(s, 200, "{incomplete_policy}");
     assert_eq!(titles(&incomplete_policy), ["Beta Complete Unconfigured"]);
+    assert_eq!(incomplete_policy["items"][0]["policy_complete"], false);
 
     let (s, by_count_desc) = h
         .call(

@@ -186,23 +186,39 @@
     sources = { ...sources, [key]: on };
     queueMicrotask(() => load());
   }
-  async function submitBatch(action: 'add' | 'exclude', movies: DiscoveryMovie[], addDefaults: AddDefaults): Promise<boolean> {
-    if (busy || !page) return false;
+  async function submitBatch(
+    action: 'add' | 'exclude',
+    movies: DiscoveryMovie[],
+    addDefaults: AddDefaults,
+  ): Promise<{ ok: true } | { ok: false; error: string; invalidated: boolean }> {
+    if (busy || !page) {
+      return {
+        ok: false,
+        error: tr('Discovery suggestions need to be refreshed before retrying.'),
+        invalidated: !page,
+      };
+    }
     const batch = batchFor(action, movies, page.feed.revision, addDefaults);
-    if (!batch) return false;
+    if (!batch) {
+      return {
+        ok: false,
+        error: tr('Choose a root folder and quality profile before adding.'),
+        invalidated: false,
+      };
+    }
     notice = failure = '';
     added = [];
     saving = true;
     const result = await applyDiscovery(batch);
     saving = false;
     if (!result.ok) {
-      failure = result.error;
-      if (!result.status || result.status >= 500 || result.status === 409) {
-        failure += ' Refresh discovery and check the library and exclusions before trying again.';
+      const invalidated = !result.status || result.status >= 500 || result.status === 409;
+      failure = result.error + (invalidated ? ' Refresh discovery and check the library and exclusions before trying again.' : '');
+      if (invalidated) {
         page = null;
         checked = [];
       }
-      return false;
+      return { ok: false, error: failure, invalidated };
     }
     added = result.data.added;
     const count = action === 'add' ? added.length : result.data.excluded.length;
@@ -212,7 +228,7 @@
       ? `Added ${summary} to the library.${searches ? ` Queued a search for ${searches === 1 ? 'it' : 'each of them'}.` : ''}`
       : `Excluded ${summary} from import lists.`;
     await load();
-    return true;
+    return { ok: true };
   }
   async function apply(action: 'add' | 'exclude') {
     if (busy || !page || !selected.length) return;
@@ -452,17 +468,25 @@
   <DiscoveryAddModal
     bind:this={addModal}
     roots={roots?.items ?? []}
+    rootsPage={roots}
+    loadingRoots={readingRoots}
+    onLoadRoots={loadRoots}
     profiles={profiles?.items ?? []}
+    profilesPage={profiles}
+    loadingProfiles={readingProfiles}
+    onLoadProfiles={loadProfiles}
     {tags}
     {artworkAttempt}
     {saving}
     onconfirm={(movie, chosen) => submitBatch('add', [movie], chosen)}
+    onrefresh={() => load()}
   />
   <DiscoveryExcludeModal
     bind:this={excludeModal}
     {artworkAttempt}
     {saving}
     onconfirm={movie => submitBatch('exclude', [movie], defaults)}
+    onrefresh={() => load()}
   />
 </section>
 

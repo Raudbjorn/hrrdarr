@@ -1312,7 +1312,7 @@ export type MovieCollection = { id: number, tmdb_id: number | null, title: strin
 /**
  * Collection title in the movie information language, when the latest graph translated it.
  */
-translated_title: string | null, overview: string | null, monitored: boolean, settings_revision: number | null, search_on_add: boolean, quality_profile_id: number | null, root_folder_id: number | null, root_folder_path: string | null, minimum_availability: string | null, tag_ids: Array<number>, last_info_sync: string | null, graph_complete: boolean, refresh_failed: boolean, movie_count: number, library_movie_count: number, missing_movie_count: number,
+translated_title: string | null, overview: string | null, monitored: boolean, settings_revision: number | null, search_on_add: boolean, policy_complete: boolean, quality_profile_id: number | null, root_folder_id: number | null, root_folder_path: string | null, minimum_availability: string | null, tag_ids: Array<number>, last_info_sync: string | null, graph_complete: boolean, refresh_failed: boolean, movie_count: number, library_movie_count: number, missing_movie_count: number,
 /**
  * Search-on-add intents this collection committed that are still awaiting admission or whose
  * admitted searches have not finished.

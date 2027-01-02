@@ -515,13 +515,16 @@ await withMockApp('iss905', () => launchChromium(), async ({ route, req, url, pa
   await seasonsGroup.getByText(/Page 1 of 9 \(215 series\)/).waitFor();
   assert.equal(log.seasonLoads.length, 9);
 
-  // f) >200 chunked Folder Moves (215 -> 200 + 15)
+  // f) >200 coordinated wave Folder Moves (215 -> wave 1: 200, then wave 2: 15, never exceeding 400-row preview cap)
   await collection.getByRole('button', { name: 'Move selected folders', exact: true }).click();
   const moveRegion = page.getByRole('region', { name: 'Library folder moves', exact: true });
   await moveRegion.getByText(/2 batches of up to 200 folders/).waitFor();
   await moveRegion.getByRole('combobox', { name: 'Destination root', exact: true }).selectOption({ label: '/tv-new' });
   await moveRegion.getByRole('button', { name: 'Preview move', exact: true }).click();
-  await moveRegion.getByText(/2 batches · 215 folders/).waitFor();
+  await moveRegion.getByText(/wave 1 of 2 · 200 folders · 15 remaining/).waitFor();
+  await moveRegion.getByLabel(/I confirm all source and destination paths/).check();
+  await moveRegion.getByRole('button', { name: 'Confirm folder move', exact: true }).click();
+  await moveRegion.getByText(/wave 2 of 2 · 15 folders/).waitFor();
   await moveRegion.getByLabel(/I confirm all source and destination paths/).check();
   await moveRegion.getByRole('button', { name: 'Confirm folder move', exact: true }).click();
   await moveRegion.getByText(/Queued 2 of 2 move batches/).waitFor();
@@ -571,9 +574,12 @@ await withMockApp('iss905', () => launchChromium(), async ({ route, req, url, pa
   const seenSorts = new Set(log.discoveryQueries.map(q => q.sort));
   for (const key of ['popularity', 'rating', 'in_cinemas', 'runtime']) assert.ok(seenSorts.has(key), `expected sort ${key}`);
 
-  // Custom filter builder
+  // Custom filter builder rejects out-of-range rating before saving, then accepts valid 8.0
   await page.getByRole('button', { name: 'Custom filters', exact: true }).click();
   await page.getByLabel('Filter name (optional, to save)').fill('Top Rated');
+  await page.getByLabel('Minimum rating (0-10)').fill('11');
+  await page.getByRole('button', { name: 'Save & apply filter', exact: true }).click();
+  await page.getByRole('alert').filter({ hasText: 'Minimum rating must be between 0 and 10.' }).waitFor();
   await page.getByLabel('Minimum rating (0-10)').fill('8.0');
   await page.getByRole('button', { name: 'Save & apply filter', exact: true }).click();
   await page.getByText(/^1 available/).waitFor();

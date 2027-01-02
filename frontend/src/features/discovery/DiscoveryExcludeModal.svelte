@@ -4,7 +4,7 @@
   import type { DiscoveryMovie } from '../../lib/api.generated';
   import ArtworkImage from '../../lib/ArtworkImage.svelte';
   import { thumbnailPath } from '../../lib/artwork';
-  import { posterPath } from '../../lib/discovery-view';
+  import { posterPath, type DiscoveryActionResult } from '../../lib/discovery-view';
 
   const tr = useTranslation();
 
@@ -12,20 +12,26 @@
     artworkAttempt = 0,
     saving = false,
     onconfirm,
+    onrefresh,
   }: {
     artworkAttempt?: number;
     saving?: boolean;
-    onconfirm: (movie: DiscoveryMovie) => Promise<boolean>;
+    onconfirm: (movie: DiscoveryMovie) => Promise<DiscoveryActionResult>;
+    onrefresh?: () => void | Promise<void>;
   } = $props();
 
   let dialog: HTMLDialogElement;
   let heading = $state<HTMLHeadingElement>();
   let opener: HTMLElement | null = null;
   let movie = $state<DiscoveryMovie | null>(null);
+  let localError = $state('');
+  let invalidated = $state(false);
 
   export async function open(target: DiscoveryMovie, trigger?: HTMLElement | null) {
     opener = trigger ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null);
     movie = target;
+    localError = '';
+    invalidated = false;
     dialog.showModal();
     await tick();
     heading?.focus();
@@ -35,10 +41,21 @@
     if (dialog.open) dialog.close();
   }
 
+  function closeAndRefresh() {
+    close();
+    void onrefresh?.();
+  }
+
   async function confirm() {
-    if (!movie || saving) return;
-    const ok = await onconfirm(movie);
-    if (ok) close();
+    if (!movie || saving || invalidated) return;
+    localError = '';
+    const res = await onconfirm(movie);
+    if (res.ok) {
+      close();
+    } else {
+      localError = res.error;
+      invalidated = res.invalidated;
+    }
   }
 </script>
 
@@ -62,11 +79,16 @@
         <p>{tr('Excluding this movie hides it from Discover and prevents movie import lists from adding it automatically.')}</p>
       </div>
     </div>
+    {#if localError}<p role="alert">{localError}</p>{/if}
     <div class="dialog-actions">
       <button type="button" disabled={saving} onclick={close}>{tr('Cancel')}</button>
-      <button type="button" class="primary" disabled={saving} onclick={confirm}>
-        {saving ? tr('Excluding…') : tr('Exclude movie')}
-      </button>
+      {#if invalidated}
+        <button type="button" class="primary" onclick={closeAndRefresh}>{tr('Close and refresh')}</button>
+      {:else}
+        <button type="button" class="primary" disabled={saving} onclick={confirm}>
+          {saving ? tr('Excluding…') : tr('Exclude movie')}
+        </button>
+      {/if}
     </div>
   {/if}
 </dialog>

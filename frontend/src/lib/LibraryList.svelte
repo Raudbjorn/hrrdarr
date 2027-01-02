@@ -221,7 +221,7 @@
     }
   });
   $effect(() => {
-    if (captured && !complete) {
+    if (captured && !complete && !pending) {
       clearSelection();
       selectionError = 'The matches changed. Select the current titles again.';
     }
@@ -238,7 +238,9 @@
     const row = listContainer?.querySelector<HTMLElement>(`[data-jump-letter="${letter}"]`);
     if (!row) return;
     row.scrollIntoView({ block: 'nearest' });
-    const link = row.querySelector<HTMLAnchorElement>('a[href^="#/"]');
+    const link =
+      row.querySelector<HTMLAnchorElement>('a.title-link') ??
+      row.querySelector<HTMLAnchorElement>('a[href^="#/"]:not([aria-hidden="true"])');
     link?.focus({ preventScroll: true });
   }
 
@@ -327,6 +329,7 @@
   async function monitor(patch: LibraryPatch | LibraryUpdate[]) {
     const targets = Array.isArray(patch) ? patch.map(item => item.id) : ids;
     if (locked || !targets.length || !targets.every(id => ids.includes(id))) return false;
+    const savedOwners = new Map(owners.map(item => [item.id, item]));
     pending = true;
     try {
       const outcome = await onmonitor(targets, patch, owners);
@@ -335,11 +338,11 @@
         clearSelection();
         return true;
       }
-      if (outcome.remainingIds && outcome.remainingIds.length < targets.length) {
-        const keep = new Set(outcome.remainingIds);
+      if (outcome.remainingIds && outcome.remainingIds.length > 0) {
         captured = null;
-        checked = checked.filter(id => keep.has(id));
-        selectedMap = Object.fromEntries(Object.entries(selectedMap).filter(([k]) => keep.has(Number(k))));
+        const retained = outcome.remainingIds.filter(id => savedOwners.has(id));
+        checked = retained;
+        selectedMap = Object.fromEntries(retained.map(id => [id, savedOwners.get(id)!]));
       }
       return false;
     } finally {
@@ -528,8 +531,18 @@
                 {/if}
               </span>
               {@render title(item)}
-              {#if showFacts && (viewOptions.showMonitoring || viewOptions.showProgress)}{@render facts(item)}{/if}
-              {#if showDetails && (viewOptions.showProfile || viewOptions.showSize)}{@render details(item)}{/if}
+              {#if (viewOptions.showProgress && activeColumns.includes('files')) || (viewOptions.showMonitoring && activeColumns.includes('monitoring'))}
+                <span class="facts" id={`facts-${domain}-${item.id}`}>
+                  {#if viewOptions.showProgress && activeColumns.includes('files')}{item.statistics.file_count} {item.statistics.file_count === 1 ? 'file' : 'files'}{/if}
+                  {#if viewOptions.showMonitoring && activeColumns.includes('monitoring')}<small>{item.monitored ? tr('Monitored') : tr('Unmonitored')}</small>{/if}
+                </span>
+              {/if}
+              {#if (viewOptions.showProfile && activeColumns.includes('profile')) || (viewOptions.showSize && activeColumns.includes('size'))}
+                <span class="metadata">
+                  {#if viewOptions.showProfile && activeColumns.includes('profile')}<span>{item.settings.profile_name ?? tr('No profile')}</span>{/if}
+                  {#if viewOptions.showSize && activeColumns.includes('size')}<small>{item.statistics.size_on_disk === null ? tr('Size unknown') : formatBytes(item.statistics.size_on_disk)}</small>{/if}
+                </span>
+              {/if}
               {#if viewOptions.showProgress}<small>{progress.label}</small>{/if}
               {#each extra as key}<small>{labels[key]}: {cell(item, key)}</small>{/each}
             </a>

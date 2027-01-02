@@ -2,10 +2,12 @@
   import { useTranslation } from '../../lib/i18n';
   import {
     AVAILABILITY_LABELS,
+    MAX_SAVED_DISCOVERY_FILTERS,
     emptyDiscoveryFilter,
     hasDiscoveryFilter,
     loadSavedDiscoveryFilters,
     saveSavedDiscoveryFilters,
+    validateDiscoveryFilterDraft,
     type DiscoveryCustomFilter,
   } from '../../lib/discovery-view';
 
@@ -24,6 +26,7 @@
   let savedFilters = $state<DiscoveryCustomFilter[]>(loadSavedDiscoveryFilters());
   let selectedId = $state('');
   let builderOpen = $state(false);
+  let builderForm = $state<HTMLFormElement>();
   let draft = $state<DiscoveryCustomFilter>(emptyDiscoveryFilter());
   let draftError = $state('');
 
@@ -43,12 +46,14 @@
 
   function applyDraft(saveNamed: boolean) {
     draftError = '';
-    if (draft.minYear !== null && draft.maxYear !== null && draft.minYear > draft.maxYear) {
-      draftError = tr('Minimum year cannot exceed maximum year.');
+    const validationError = validateDiscoveryFilterDraft(draft);
+    if (validationError) {
+      draftError = tr(validationError);
       return;
     }
-    if (draft.minRuntime !== null && draft.maxRuntime !== null && draft.minRuntime > draft.maxRuntime) {
-      draftError = tr('Minimum runtime cannot exceed maximum runtime.');
+    if (builderForm && !builderForm.checkValidity()) {
+      builderForm.reportValidity();
+      draftError = tr('Check that all numeric filter values are within their allowed ranges.');
       return;
     }
     if (saveNamed) {
@@ -58,6 +63,13 @@
         return;
       }
       const id = draft.id && !draft.id.startsWith('preset-') ? draft.id : `custom-${Date.now()}`;
+      const replacing = savedFilters.some(f => f.id === id);
+      if (!replacing && savedFilters.length >= MAX_SAVED_DISCOVERY_FILTERS) {
+        draftError = tr('At most {0} custom filters can be saved. Delete an existing filter first.', {
+          0: String(MAX_SAVED_DISCOVERY_FILTERS),
+        });
+        return;
+      }
       const record: DiscoveryCustomFilter = { ...draft, id, name };
       savedFilters = [...savedFilters.filter(f => f.id !== id), record].sort((a, b) => a.name.localeCompare(b.name));
       saveSavedDiscoveryFilters(savedFilters);
@@ -147,7 +159,7 @@
   </div>
 
   {#if builderOpen}
-    <form class="builder" onsubmit={event => { event.preventDefault(); applyDraft(false); }}>
+    <form bind:this={builderForm} class="builder" novalidate onsubmit={event => { event.preventDefault(); applyDraft(false); }}>
       <fieldset disabled={disabled}>
         <legend>{tr('Build custom discovery filter')}</legend>
         <div class="grid">

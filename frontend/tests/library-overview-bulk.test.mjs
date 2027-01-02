@@ -15,9 +15,11 @@ import {
   filterPresetsFor,
   isValidPreset,
   libraryItemProgress,
+  loadLibraryViewOptions,
   overviewColumnsFor,
   presetLabel,
   sanitizeViewOptions,
+  saveLibraryViewOptions,
   sortTitleBucket,
   summarizeFromPage,
   summarizeFromTotals,
@@ -28,11 +30,20 @@ import {
   emptyDiscoveryFilter,
   filterToQuery,
   hasDiscoveryFilter,
+  loadDiscoveryLayout,
+  loadSavedDiscoveryFilters,
+  sanitizeSavedDiscoveryFilter,
+  saveDiscoveryLayout,
+  saveSavedDiscoveryFilters,
+  validateDiscoveryFilterDraft,
 } from '../src/lib/discovery-view.ts';
 import {
   COLLECTION_FILTERS,
   COLLECTION_SORTS,
   listQuery,
+  loadCollectionOverviewOptions,
+  policyComplete,
+  saveCollectionOverviewOptions,
   summarizeCollections,
 } from '../src/lib/collections-view.ts';
 
@@ -272,4 +283,63 @@ test('collections extended filters, sorts, and footer summary preserve backward 
   assert.equal(summary.downloadedMovies, 3);
   assert.equal(summary.incompletePolicyCount, 1);
   assert.equal(summary.pendingSearches, 1);
+});
+
+test('review regressions: storage SecurityError fallback, empty columns, filter validation, policy_complete, and non-preserved wording', () => {
+  // 1. Explicitly empty server display.columns=[] is preserved rather than replaced by defaults.
+  assert.deepEqual(effectiveColumns('tv', [], defaultLibraryViewOptions()), []);
+
+  // 2. formatBulkPartialFailure distinguishes preserved vs non-preserved remaining items.
+  const partial = {
+    succeededItems: [1, 2],
+    failedChunks: [{ chunkIndex: 1, items: [3], error: 'conflict', uncertain: false }],
+    remainingItems: [3],
+    cancelled: false,
+    uncertain: false,
+  };
+  assert.match(formatBulkPartialFailure('Removed', 'titles', partial, { selectionPreserved: false }), /1 titles were not processed/);
+  assert.doesNotMatch(formatBulkPartialFailure('Removed', 'titles', partial, { selectionPreserved: false }), /remain selected/);
+
+  // 3. Discovery filter validation and strict saved-filter sanitization.
+  assert.ok(validateDiscoveryFilterDraft({ ...emptyDiscoveryFilter(), minRating: 11 }));
+  assert.ok(validateDiscoveryFilterDraft({ ...emptyDiscoveryFilter(), minYear: 2020.5 }));
+  assert.equal(validateDiscoveryFilterDraft({ ...emptyDiscoveryFilter(), minRating: 7.5, minYear: 2020 }), null);
+  assert.equal(sanitizeSavedDiscoveryFilter({ id: 'x', name: 'X' }), null);
+  assert.equal(sanitizeSavedDiscoveryFilter({ ...emptyDiscoveryFilter(), id: 'x', name: 'X', minRating: 11 }), null);
+  const clean = sanitizeSavedDiscoveryFilter({ ...emptyDiscoveryFilter(), id: 'ok', name: 'Good', minRating: 7 });
+  assert.equal(clean?.name, 'Good');
+  assert.equal(clean?.minRating, 7);
+
+  // 4. Authoritative server policy_complete overrides heuristic field checks when search_on_add is NULL.
+  assert.equal(
+    policyComplete({
+      quality_profile_id: 1,
+      root_folder_id: 1,
+      minimum_availability: 'released',
+      policy_complete: false,
+    }),
+    false,
+  );
+
+  // 5. Storage getter throwing SecurityError must never escape view-option helpers.
+  const origDesc = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  Object.defineProperty(globalThis, 'localStorage', {
+    configurable: true,
+    get() {
+      throw new DOMException('Storage blocked', 'SecurityError');
+    },
+  });
+  try {
+    assert.deepEqual(loadLibraryViewOptions('tv'), defaultLibraryViewOptions());
+    assert.doesNotThrow(() => saveLibraryViewOptions('tv', defaultLibraryViewOptions()));
+    assert.equal(loadDiscoveryLayout(), 'overview');
+    assert.doesNotThrow(() => saveDiscoveryLayout('table'));
+    assert.deepEqual(loadSavedDiscoveryFilters(), []);
+    assert.doesNotThrow(() => saveSavedDiscoveryFilters([]));
+    assert.equal(loadCollectionOverviewOptions().posterSize, 'medium');
+    assert.doesNotThrow(() => saveCollectionOverviewOptions(loadCollectionOverviewOptions()));
+  } finally {
+    if (origDesc) Object.defineProperty(globalThis, 'localStorage', origDesc);
+    else delete globalThis.localStorage;
+  }
 });
