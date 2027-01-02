@@ -2,7 +2,7 @@
 pub(crate) mod covers;
 pub mod discovery;
 mod display;
-pub(crate) use display::{movie_info_language, ui_language};
+pub(crate) use display::{movie_info_language, set_ui_language, ui_interface_language};
 mod fields;
 mod filters;
 use fields::LibrarySort;

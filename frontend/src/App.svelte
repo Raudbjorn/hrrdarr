@@ -131,10 +131,11 @@
   function openHealthSettings(domain: MediaDomain) {
     healthSettingsRequest = { domain, nonce: ++healthSettingsNonce };
     healthNavigation = `Opening ${domain} completed-download settings…`;
-    navigate('activity');
+    navigate('providers');
   }
   let providerVersion = $state(0);
   let activityWrite = $state<SettingsWriteState>('idle');
+  let cdhWrite = $state<SettingsWriteState>('idle');
   let providerWrite = $state<SettingsWriteState>('idle');
   let searchTarget: MediaTarget | null = $state(null);
   let view = $state<ViewId | 'settings-index' | 'not-found'>('library'), notFoundPath = $state('');
@@ -346,8 +347,14 @@
     unresolvedWrites.sync(activityWrite === 'uncertain', {
       key: 'settings:activity',
       kind: 'settings',
-      summary: 'Activity or download-handling write outcome unknown.',
+      summary: 'Activity queue write outcome unknown.',
       routeHash: hashFor('activity'),
+    });
+    unresolvedWrites.sync(cdhWrite === 'uncertain', {
+      key: 'settings:download-handling',
+      kind: 'settings',
+      summary: 'Completed-download handling or refresh schedule write outcome unknown.',
+      routeHash: hashFor('providers'),
     });
     unresolvedWrites.sync(fileWrite === 'uncertain', {
       key: 'library:files',
@@ -630,8 +637,9 @@
   const tagRelatedWithDelay=$derived<Record<MediaDomain,SettingsWriteState>>({tv:delayWrites.tv!=='idle'?delayWrites.tv:tagRelatedWrites.tv,movies:delayWrites.movies!=='idle'?delayWrites.movies:tagRelatedWrites.movies});
   const tagRelatedWithProfiles=$derived<Record<MediaDomain,SettingsWriteState>>({tv:releaseWrites.tv!=='idle'?releaseWrites.tv:tagRelatedWithDelay.tv,movies:releaseWrites.movies!=='idle'?releaseWrites.movies:tagRelatedWithDelay.movies});
   const profileUsageVersion=$derived({tv:delayUsageVersion.tv+releaseUsageVersion.tv+providerVersion,movies:delayUsageVersion.movies+releaseUsageVersion.movies+providerVersion});
-  const tagRelatedWithProviders=$derived<Record<MediaDomain,SettingsWriteState>>({tv:providerWrite!=='idle'?providerWrite:tagRelatedWithProfiles.tv,movies:providerWrite!=='idle'?providerWrite:tagRelatedWithProfiles.movies});
+  const tagRelatedWithProviders=$derived<Record<MediaDomain,SettingsWriteState>>({tv:providerWrite!=='idle'?providerWrite:cdhWrite!=='idle'?cdhWrite:tagRelatedWithProfiles.tv,movies:providerWrite!=='idle'?providerWrite:cdhWrite!=='idle'?cdhWrite:tagRelatedWithProfiles.movies});
   const providerRelatedWrite=$derived(activityWrite!=='idle'?activityWrite:tagWrites.tv!=='idle'?tagWrites.tv:tagWrites.movies);
+  const activityRelatedWrite=$derived(providerWrite!=='idle'?providerWrite:cdhWrite);
   let adding = $state(false), term = $state(''), results: LookupResult[] = $state([]), choice: LookupResult | null = $state(null), path = $state(''), searching = $state(false), searched = $state(false);
   let episodeOrder = $state('aired'), newEpisodeOrder = $state('aired');
   let seriesType = $state(''), seasonFolder = $state(''), sceneNumbering = $state(''), newItems = $state(''), availability = $state('');
@@ -1245,8 +1253,8 @@
   {#if view === 'collections'}<CollectionsPanel onadd={addMember} target={collectionTarget} ontaken={()=>collectionTarget=null} />{/if}
   {#if view === 'autotagging'}<AutoTaggingPanel target={autoTagTarget} ontaken={()=>autoTagTarget=null} />{/if}
   {#if view === 'wanted-missing' || view === 'wanted-cutoff'}<WantedPanel kind={view === 'wanted-cutoff' ? 'cutoff' : 'missing'} onkind={(next) => navigate(next === 'cutoff' ? 'wanted-cutoff' : 'wanted-missing')} onsettings={openDelay} />{/if}
-  {#if visited.providers}<div hidden={view!=='providers'}><ProviderPanel relatedWrite={providerRelatedWrite} {tagVersions} onwrite={state=>providerWrite=state} onchange={()=>providerVersion++}/></div>{/if}
-  {#if visited.activity}<div hidden={view!=='activity'||route.kind==='receipt'}><ActivityPanel request={healthSettingsRequest} onnavigate={(nonce,accepted)=>{if(nonce===healthSettingsRequest?.nonce)healthNavigation=accepted?'':'Requested settings navigation was declined or its readback failed. Return to Health to request it again.';}} active={view==='activity'&&route.kind!=='receipt'} relatedWrite={providerWrite} {providerVersion} onwrite={state=>activityWrite=state}/></div>{/if}
+  {#if visited.providers}<div hidden={view!=='providers'}><ProviderPanel active={view==='providers'} request={healthSettingsRequest} onnavigate={(nonce,accepted)=>{if(nonce===healthSettingsRequest?.nonce)healthNavigation=accepted?'':'Requested settings navigation was declined or its readback failed. Return to Health to request it again.';}} relatedWrite={providerRelatedWrite} {tagVersions} {providerVersion} onwrite={state=>providerWrite=state} oncdhwrite={state=>cdhWrite=state} onchange={()=>providerVersion++}/></div>{/if}
+  {#if visited.activity}<div hidden={view!=='activity'||route.kind==='receipt'}><ActivityPanel active={view==='activity'&&route.kind!=='receipt'} relatedWrite={activityRelatedWrite} {providerVersion} onwrite={state=>activityWrite=state}/></div>{/if}
   {#if visited.health}<div hidden={view!=='health'}><HealthPanel active={view==='health'} onsettings={openHealthSettings}/></div>{/if}
   {#if view==='events'||view==='logs'||view==='update-logs'||view==='updates'}
     {#key view}<SystemDiagnostics {view} onrss={next=>rssDomain=next}/>{/key}
@@ -1255,7 +1263,7 @@
   {#if view==='tasks'}<SystemTasks/>{/if}
   {#if view==='setup'}<SetupWizard onsaved={applyPreferences} onproviders={()=>providerVersion++} onclose={hash=>{transition(hash);}} />{/if}
   {#if view==='backup'}<BackupPanel/>{/if}
-  {#if healthNavigation&&view==='activity'}<p role="status">{healthNavigation}</p>{/if}
+  {#if healthNavigation&&view==='providers'}<p role="status">{healthNavigation}</p>{/if}
   {#if view === 'blocklist'}<BlocklistPanel />{/if}
   {#if visited['custom-formats']}<div hidden={view !== 'custom-formats'}><CustomFormatPanel /></div>{/if}
   {#if visited.qualities}<div hidden={view !== 'qualities'}><QualityDefinitionsPanel relatedWrites={profileWrites} onwritestate={(scope,state) => {qualityWrites[scope]=state;}} onchange={(scope) => {qualityCatalogVersions[scope]++;}} /></div>{/if}

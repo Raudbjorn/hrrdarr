@@ -291,8 +291,9 @@ await withMockApp('activity-backup', () => launchChromium(), ({ route, req, url,
   assert.equal(params.get('series_ids'), '10');
   assert.equal(params.has('movie_ids'), false);
   await page.getByRole('button', { name: 'Harbor.S01E01.1080p.WEB-DL-BAD', exact: true }).click();
-  const detail = page.getByRole('region', { name: 'Blocklist entry detail', exact: true });
-  await detail.getByText('Marked as failed').waitFor();
+  // Reasoning: #907 replaced the inline Blocklist detail region with <dialog> BlocklistDetailsModal.
+  const detail = page.getByRole('dialog', { name: 'Harbor.S01E01.1080p.WEB-DL-BAD', exact: true });
+  await detail.getByText('Marked as failed').first().waitFor();
   await detail.getByText('Torznab One').waitFor();
   for (const text of ['The Lighthouse', 'English', 'WEB-DL']) {
     await detail.getByText(text, { exact: true }).waitFor();
@@ -331,18 +332,20 @@ await withMockApp('activity-backup', () => launchChromium(), ({ route, req, url,
     await page.screenshot({ path: process.env.CAPTURE_ACTIVITY_SHOT, fullPage: true });
   }
 
-  // 3. ui.004: Queue mark-failed & replacement recovery (TV & Movie)
+  // 3. ui.004: Unified Queue mark-failed & replacement recovery (TV & Movie)
+  // Reasoning: #907 unified per-(client, domain) Queue tables into a single Activity queue table.
   await page.goto(`${origin}/#/activity/queue`);
-  const tvTable = page.getByRole('table', { name: 'qBit · TV', exact: true });
-  await tvTable.getByText('Harbor.S01E02.1080p').waitFor();
-  await tvTable.getByRole('button', { name: 'Mark failed', exact: true }).click();
+  const queueTable = page.getByRole('table', { name: 'Activity queue', exact: true });
+  const tvQueueRow = queueTable.getByRole('row').filter({ hasText: 'Harbor.S01E02.1080p' });
+  await tvQueueRow.waitFor();
+  await tvQueueRow.getByRole('button', { name: 'Mark failed', exact: true }).click();
   await page.getByText('Download marked failed. Client job and files retained.').waitFor();
-  await tvTable.getByRole('button', { name: 'Search for a replacement for Harbor.S01E02.1080p', exact: true }).click();
+  await tvQueueRow.getByRole('button', { name: 'Search for a replacement for Harbor.S01E02.1080p', exact: true }).click();
   await page.getByText('Searching for a replacement for Harbor.S01E02.1080p.').waitFor();
-  const mvTable = page.getByRole('table', { name: 'qBit · Movies', exact: true });
-  await mvTable.getByText('Arrival.2016.2160p').waitFor();
-  await mvTable.getByRole('button', { name: 'Mark failed', exact: true }).click();
-  await mvTable.getByRole('button', { name: 'Search for a replacement for Arrival.2016.2160p', exact: true }).click();
+  const mvQueueRow = queueTable.getByRole('row').filter({ hasText: 'Arrival.2016.2160p' });
+  await mvQueueRow.waitFor();
+  await mvQueueRow.getByRole('button', { name: 'Mark failed', exact: true }).click();
+  await mvQueueRow.getByRole('button', { name: 'Search for a replacement for Arrival.2016.2160p', exact: true }).click();
   await page.getByText('Searching for a replacement for Arrival.2016.2160p.').waitFor();
   assert.equal(state.recovered.length, 2);
   assert.deepEqual(state.recovered.map(r => r.receipt.media_type), ['tv', 'movies']);

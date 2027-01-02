@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { useTranslation } from './i18n';
+  import { INTERFACE_LANGUAGES, useTranslation } from './i18n';
   import type { LibraryDisplay, MediaDomain } from './api.generated';
   import { columns, columnKeys, defaultDisplay, locales, zones } from './display';
   import { RELEASE_LABELS, RELEASE_TYPES, WEEKDAYS } from './calendar-view';
@@ -21,7 +21,9 @@
   <div class="fields">
     <label>{tr("Interface language")}
       <select value={display.language} onchange={e=>update({language:e.currentTarget.value as LibraryDisplay['language']})}>
-        <option value="en" lang="en">English</option><option value="is" lang="is">Íslenska</option>
+        {#each INTERFACE_LANGUAGES as option (option.code)}
+          <option value={option.code} lang={option.code}>{option.nativeName}</option>
+        {/each}
       </select>
     </label>
     {#if domain === 'movies'}
