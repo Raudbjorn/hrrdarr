@@ -100,7 +100,8 @@ fn run(env: &[(&str, &str)]) -> (std::process::ExitStatus, String) {
         .stderr(output)
         .spawn()
         .unwrap();
-    let deadline = Instant::now() + Duration::from_secs(15);
+    // Some rejected configurations run every fresh migration before failing on a busy CI runner.
+    let deadline = Instant::now() + Duration::from_secs(30);
     let status = loop {
         if let Some(status) = child.try_wait().unwrap() {
             break status;

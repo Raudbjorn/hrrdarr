@@ -67,6 +67,8 @@ async fn source(path: &Path, root: &Path, tv: bool, title: &str) -> Vec<u8> {
     std::fs::read(path).unwrap()
 }
 async fn import(db: &Database, tv: bool, bytes: Vec<u8>) {
+    // Snapshot admission is process-wide, including the completed download fixtures.
+    let _snapshot_import_guard = crate::IMPORT_LOCK.lock().await;
     let report = snapshots::import(
         db,
         if tv {
