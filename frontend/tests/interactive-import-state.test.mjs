@@ -268,6 +268,10 @@ test('pending batch recovery distinguishes definite rejection from unknown outco
     const staleWrite = persistPendingBatchChecked(null, null);
     assert.equal(staleWrite.ok, false);
     assert.equal(staleWrite.conflict, true);
+    // Concurrent tab writing a second batch with expectedRaw=null cannot overwrite an existing pending batch.
+    const concurrentOverwrite = persistPendingBatchChecked({ ...batch, folder: '/downloads/other' }, null);
+    assert.equal(concurrentOverwrite.ok, false);
+    assert.equal(concurrentOverwrite.conflict, true);
     const cleanClear = persistPendingBatchChecked(null, savedRaw.raw);
     assert.equal(cleanClear.ok, true);
     assert.equal(loadPendingBatch(), null);

@@ -158,8 +158,8 @@
     }
   }
 
-  function setPendingBatch(next: PendingInteractiveBatch | null): 'ok' | 'conflict' | 'error' {
-    const res = persistPendingBatchChecked(next, lastPendingRaw);
+  function setPendingBatch(next: PendingInteractiveBatch | null, expectedRaw: string | null = lastPendingRaw): 'ok' | 'conflict' | 'error' {
+    const res = persistPendingBatchChecked(next, expectedRaw);
     if (!res.ok) {
       if (res.conflict) {
         lastPendingRaw = res.raw;
@@ -391,6 +391,7 @@
     reconciling = true;
     error = '';
     const batch = pendingBatch;
+    const expectedRaw = lastPendingRaw;
     const response = await reconcileManualImports(batch.operations.map(op => op.operationId));
     reconciling = false;
     if (!alive) return;
@@ -398,11 +399,18 @@
       error = `${response.error} Pending operation IDs remain retained; retry reconciliation before authorizing another import.`;
       return;
     }
+    const cur = readPendingBatchRaw();
+    if (!cur.ok || cur.raw !== expectedRaw) {
+      if (cur.ok) { lastPendingRaw = cur.raw; applyPendingUi(decodePendingBatch(cur.raw)); }
+      else previewOnlyReconciled = false;
+      error = 'Pending batch changed in another tab during reconciliation; review the updated pending batch before authorizing.';
+      return;
+    }
     const outcomes = classifyReconciliation(batch, response.data);
     rows = applyOutcomesToRows(rows, batch, outcomes);
     const summary = summarizeReconciliation(batch, outcomes);
     if (summary.retainedOps.length > 0) {
-      const saved = setPendingBatch({ ...batch, operations: summary.retainedOps });
+      const saved = setPendingBatch({ ...batch, operations: summary.retainedOps }, expectedRaw);
       if (saved === 'ok') { previewOnlyReconciled = summary.canConfirmPreviewOnly; error = summary.message; }
       else {
         previewOnlyReconciled = false;
@@ -410,7 +418,7 @@
           ? 'Pending batch changed in another tab; re-run reconciliation before unlocking or authorizing.'
           : 'Could not update retained pending batch in browser storage; unlock remains blocked until storage is available.';
       }
-    } else if (setPendingBatch(null) === 'conflict') {
+    } else if (setPendingBatch(null, expectedRaw) === 'conflict') {
       error = 'Pending batch changed in another tab during reconciliation; review the updated pending batch before authorizing.';
     } else {
       notice = summary.message;
@@ -422,8 +430,9 @@
 
   function confirmPreviewOnlySettled() {
     if (!pendingBatch || !previewOnlyReconciled || importing || reconciling) return;
+    const expectedRaw = lastPendingRaw;
     const preCheck = readPendingBatchRaw();
-    if (!preCheck.ok || preCheck.raw !== lastPendingRaw) {
+    if (!preCheck.ok || preCheck.raw !== expectedRaw) {
       if (preCheck.ok) { lastPendingRaw = preCheck.raw; applyPendingUi(decodePendingBatch(preCheck.raw)); }
       else previewOnlyReconciled = false;
       error = 'Pending batch changed in another tab or storage is unavailable; reconcile before unlocking.';
@@ -431,7 +440,7 @@
     }
     if (!window.confirm('Confirm that the earlier import request has finished without queueing on the server and unlock this batch for explicit re-authorization?')) return;
     const batch = pendingBatch;
-    const cleared = setPendingBatch(null);
+    const cleared = setPendingBatch(null, expectedRaw);
     if (cleared !== 'ok') {
       error = cleared === 'conflict'
         ? 'Pending batch changed in another tab before unlock completed; reconcile before authorizing.'
@@ -448,7 +457,7 @@
     error = '';
     notice = '';
     const storageCheck = readPendingBatchRaw();
-    if (storageCheck.ok && storageCheck.raw !== lastPendingRaw) {
+    if (storageCheck.ok && storageCheck.raw !== null) {
       lastPendingRaw = storageCheck.raw;
       const crossTab = decodePendingBatch(storageCheck.raw);
       applyPendingUi(crossTab);
@@ -518,8 +527,8 @@
         operations: previewedOps,
         recordedAt: new Date().toISOString(),
       };
-      // Refuse to authorize if pending operation IDs cannot be durably persisted or another tab changed storage.
-      const saved = setPendingBatch(batchRecord);
+      // Require storage to still be empty (expectedRaw=null) so concurrent tabs can never overwrite each other.
+      const saved = setPendingBatch(batchRecord, null);
       if (saved !== 'ok') {
         for (const op of previewedOps) {
           updateRow(op.key, { status: 'failed', statusMessage: saved === 'conflict' ? 'Another tab updated pending imports; not queued.' : 'Could not persist recovery IDs; not queued.' });
@@ -530,40 +539,31 @@
             : 'Browser storage could not save recovery operation IDs before queueing; free storage or enable localStorage and retry. Nothing in this batch was queued.',
         );
       } else {
+        const ownedBatchRaw = lastPendingRaw;
         const queued = await createManualImportCommands({ operation_ids: operationIds, priority });
         if (queued.ok) {
-          setPendingBatch(null);
+          setPendingBatch(null, ownedBatchRaw);
           if (!alive) return;
-          for (const op of previewedOps) {
-            updateRow(op.key, { status: 'queued', selected: false, statusMessage: 'Queued for import' });
-          }
+          for (const op of previewedOps) updateRow(op.key, { status: 'queued', selected: false, statusMessage: 'Queued for import' });
           notice = `Queued ${operationIds.length} ${operationIds.length === 1 ? 'file' : 'files'} for import.`;
           oncomplete({ domain, count: operationIds.length, operationIds });
         } else if (isDefiniteAdmissionRejection(queued.status)) {
-          setPendingBatch(null);
+          setPendingBatch(null, ownedBatchRaw);
           if (!alive) return;
-          for (const op of previewedOps) {
-            updateRow(op.key, { status: 'failed', statusMessage: queued.error });
-          }
+          for (const op of previewedOps) updateRow(op.key, { status: 'failed', statusMessage: queued.error });
           failedMessages.push(`${queued.error} Nothing in this batch was queued.`);
         } else {
           // Unknown/uncertain outcome: retain pendingBatch and block duplicate authorizations until reconciled.
           if (!alive) return;
           for (const op of previewedOps) {
-            updateRow(op.key, {
-              status: 'uncertain',
-              selected: false,
-              statusMessage: 'Admission outcome unknown. Reconcile before re-authorizing.',
-            });
+            updateRow(op.key, { status: 'uncertain', selected: false, statusMessage: 'Admission outcome unknown. Reconcile before re-authorizing.' });
           }
           failedMessages.push(`${queued.error} Admission outcome is unknown; operation IDs are retained. Reconcile queued imports before another authorization.`);
         }
       }
     }
 
-    if (failedMessages.length) {
-      error = failedMessages.join(' · ');
-    }
+    if (failedMessages.length) error = failedMessages.join(' · ');
     importing = false;
   }
 
@@ -574,21 +574,15 @@
     lastPendingRaw = initialRaw.ok ? initialRaw.raw : null;
     applyPendingUi(decodePendingBatch(lastPendingRaw));
     const onStorage = (ev: StorageEvent) => {
-      if (ev.key !== null && ev.key !== INTERACTIVE_IMPORT_PENDING_KEY) return;
+      if (importing || reconciling || (ev.key !== null && ev.key !== INTERACTIVE_IMPORT_PENDING_KEY)) return;
       const latest = readPendingBatchRaw();
       lastPendingRaw = latest.ok ? latest.raw : null;
       applyPendingUi(decodePendingBatch(lastPendingRaw));
     };
     window.addEventListener('storage', onStorage);
     dialog.showModal();
-    if (initialFolder.trim()) {
-      void openFolder(initialFolder);
-    }
-    return () => {
-      alive = false;
-      ++loadEpoch;
-      window.removeEventListener('storage', onStorage);
-    };
+    if (initialFolder.trim()) void openFolder(initialFolder);
+    return () => { alive = false; ++loadEpoch; window.removeEventListener('storage', onStorage); };
   });
 </script>
 
