@@ -71,6 +71,9 @@ const MAX_STRAY_CURSORS: usize = 64;
 /// Where each cache directory's next stray scan continues.
 static STRAY_CURSORS: Mutex<std::collections::BTreeMap<PathBuf, String>> =
     Mutex::new(std::collections::BTreeMap::new());
+/// Where each cache directory's next corrupt-cover audit continues.
+static AUDIT_CURSORS: Mutex<std::collections::BTreeMap<PathBuf, i64>> =
+    Mutex::new(std::collections::BTreeMap::new());
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum ArtworkDomain {
@@ -964,6 +967,71 @@ fn log_fetch(
         cover.as_str(),
         error.map_or("none", fetch::FetchError::code),
     );
+}
+
+/// Inspects up to `limit` live (`retired=0`) cache entries on disk and retires any entry whose
+/// file is missing, unreadable, wrong length/SHA-256, non-regular, or fails container sniffing.
+/// Filesystem work runs off the async executor; `purge_retired` unlinks retired files afterwards.
+pub async fn audit_corrupt_cache(db: &Database, limit: i64) -> Result<u64, libsql::Error> {
+    let Some(dir) = cache_dir(db) else {
+        return Ok(0);
+    };
+    let c = db.connect().await?;
+    let after = AUDIT_CURSORS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get(&dir)
+        .copied()
+        .unwrap_or(0);
+    let batch = registry::live_batch(&c, after, limit).await?;
+    let next_cursor = if (batch.len() as i64) < limit {
+        None
+    } else {
+        batch.last().map(|e| e.id)
+    };
+    {
+        let mut cursors = AUDIT_CURSORS.lock().unwrap_or_else(PoisonError::into_inner);
+        match next_cursor {
+            Some(id) => {
+                if cursors.len() >= MAX_STRAY_CURSORS && !cursors.contains_key(&dir) {
+                    cursors.clear();
+                }
+                cursors.insert(dir.clone(), id);
+            }
+            None => {
+                cursors.remove(&dir);
+            }
+        }
+    }
+    if batch.is_empty() {
+        return Ok(0);
+    }
+    let path = dir;
+    let corrupt_ids = tokio::task::spawn_blocking(move || {
+        let mut bad = Vec::new();
+        for entry in batch {
+            let valid = match store::read(&path, &entry.file_name, entry.length, &entry.sha256) {
+                Ok(Some(bytes)) => fetch::sniff(&bytes) == Some(entry.mime.as_str()),
+                Ok(None) => false,
+                Err(_) => true, // Transient I/O error: retry next pass instead of retiring.
+            };
+            if !valid {
+                bad.push(entry.id);
+            }
+        }
+        bad
+    })
+    .await
+    .unwrap_or_default();
+    let mut retired = 0u64;
+    for id in corrupt_ids {
+        registry::retire_entry(&c, id).await?;
+        retired += 1;
+    }
+    if retired > 0 {
+        eprintln!("event=artwork_corrupt_covers_retired level=WARN count={retired}");
+    }
+    Ok(retired)
 }
 
 /// Removes retired cache files and their rows, then files no row owns. Filesystem work runs on

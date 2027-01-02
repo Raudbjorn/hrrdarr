@@ -1,6 +1,7 @@
 //! Import self-contained SQLite backup uploads; never open a source path or touch media.
 //! Supported source contracts: Sonarr 212-241; Radarr 206 (inline metadata), 207-243 (split).
 //! Raw records (including credentials) are retained privately, never activated or returned.
+mod activity_records;
 mod autotagging;
 mod blocklist;
 mod collections;
@@ -8,16 +9,21 @@ mod completed_download_handling;
 mod credits;
 mod custom_formats;
 mod delay_profiles;
+mod exclusions_filters;
 mod history;
 mod import_lists;
 mod import_policy;
+mod metadata_extras;
 mod naming;
 mod notifications;
 mod profiles;
 mod providers;
+mod quality_definitions;
 mod readers;
 mod release_profiles;
 mod revision_policy;
+mod rich_media;
+mod sidecars;
 mod tags;
 
 use crate::db::Database;
@@ -316,6 +322,11 @@ async fn import_inner(
     let profile_plan = profiles::read(&source, app, &mut plan.unsupported).await?;
     let blocklist_plan = blocklist::read(&source, app, &mut plan.unsupported)?;
     let history_plan = history::read(&source, app, &mut plan.unsupported)?;
+    let quality_defs_plan = quality_definitions::read(&source, app, &mut plan.unsupported)?;
+    let exclusions_filters_plan = exclusions_filters::read(&source, app, &mut plan.unsupported)?;
+    let metadata_extras_plan = metadata_extras::read(&source, app, &mut plan.unsupported)?;
+    let sidecars_plan = sidecars::read(&source, app, &mut plan.unsupported)?;
+    let activity_plan = activity_records::read(&source, app, &mut plan.unsupported)?;
     let provider_plan = if provider_options.is_some() {
         providers::read(&source, app, &mut plan.unsupported)?
     } else {
@@ -359,11 +370,16 @@ async fn import_inner(
             true,
         )
         .await?;
+        quality_definitions::write(&tx, &quality_defs_plan, &mut report).await?;
         profiles::finish(&tx, prepared, &mut report).await?;
         tags::write(&tx, &tag_plan, &mut report).await?;
         import_lists::write(&tx, lists, &mut report).await?;
         autotagging::write(&tx, &autotag_plan, &mut report).await?;
         credits::write(&tx, &credits_plan, &mut report).await?;
+        exclusions_filters::write(&tx, &exclusions_filters_plan, &mut report).await?;
+        metadata_extras::write(&tx, &metadata_extras_plan, &mut report).await?;
+        sidecars::write(&tx, &sidecars_plan, &mut report).await?;
+        activity_records::write(&tx, &activity_plan, &mut report).await?;
         let collections_changed = collections::write(&tx, &collection_plan, &mut report).await?;
         // Owner paths have their own triggers. Only changed collection policy needs a second mark.
         if collections_changed
@@ -392,6 +408,22 @@ async fn import_inner(
             notifications::write(&tx, &source, options.key, &mut report).await?;
         }
         release_profiles::write(&tx, release_profile_plan.as_ref(), &mut report).await?;
+        if tx
+            .query(
+                "SELECT 1 FROM pragma_table_info('snapshot_imports') WHERE name='extended_snapshot_version'",
+                (),
+            )
+            .await?
+            .next()
+            .await?
+            .is_some()
+        {
+            tx.execute(
+                "UPDATE snapshot_imports SET extended_snapshot_version=1 WHERE application=?1 AND fingerprint=?2",
+                params![report.application.name(), report.fingerprint.clone()],
+            )
+            .await?;
+        }
         completed_download_handling::write(&tx, cdh_plan, &mut report).await
     }
     .await;

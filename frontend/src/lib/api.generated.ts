@@ -1804,6 +1804,20 @@ export type QueueSnapshot = { failed_at: number | null, refresh_error: string | 
 
 export type QueueSort = "name" | "progress" | "status";
 
+export type RecoveryKit = { format: number, application: string, application_version: string, created_at: number, key_fingerprint: string, kdf: RecoveryKitKdf, cipher: string, nonce_b64: string, ciphertext_b64: string, };
+
+export type RecoveryKitConfig = { database_name: string | null, backup_folder: string | null, encrypted_credentials: number | null, };
+
+export type RecoveryKitExportRequest = { passphrase: string, };
+
+export type RecoveryKitExportResponse = { kit: RecoveryKit, encrypted_credentials: number, };
+
+export type RecoveryKitKdf = { algorithm: string, memory_kib: number, iterations: number, parallelism: number, salt_b64: string, };
+
+export type RecoveryKitVerifyRequest = { kit: RecoveryKit, passphrase: string, };
+
+export type RecoveryKitVerifyResponse = { valid: boolean, key_fingerprint: string, matches_active_key: boolean, credentials_verified: number, config: RecoveryKitConfig, };
+
 export type RecycleBinCleanupCommand = { id: string, name: RecycleBinCleanupName, target: RecycleBinCleanupTarget, origin: RecycleBinCleanupOrigin, priority: CommandPriority, status: CommandStatus, attempts: number, next_attempt_at: number,
 /**
  * Times this command was deferred because the shared file-effect permit was busy; these

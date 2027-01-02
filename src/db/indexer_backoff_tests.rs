@@ -224,6 +224,9 @@ async fn indexer_backoff_upgrade49_rollback_and_reopen_preserve_existing_state()
                 if *table == "series" {
                     crate::db::upgrade_defaults::series(&mut expected);
                 }
+                if *table == "movie_metadata" {
+                    crate::db::upgrade_defaults::movie_metadata(&mut expected);
+                }
                 assert_eq!(actual, expected);
             } else {
                 assert_eq!(&actual, expected);

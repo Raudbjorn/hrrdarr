@@ -6,7 +6,7 @@ The System tasks panel reads the persisted deadlines and individual receipts at
 
 | Task key | Period | Scope |
 | --- | --- | --- |
-| `housekeeping` | 24 hours | Detached TV file records, retired movie metadata and empty collections |
+| `housekeeping` | 24 hours | Detached TV file records, retired movie metadata, empty collections, unused tags, orphaned history/blocklist/pending/metadata/sidecars, CF-profile consistency, unreferenced/corrupt artwork covers, clean-title recomputation, expired auth/OIDC/OAuth records, and extended command/event/log retention |
 | `trim-commands` | 5 minutes | Eligible terminal command rows and expired Wanted admission receipts |
 | `clear-cache` | 5 minutes | Expired unselected search offers and import-list confirmation previews |
 
@@ -63,6 +63,42 @@ The worker changes database records only. It never unlinks or scans media files.
   reference or pending search ownership are eligible. The collection repository
   records the retirement intent and invalidates collection health. Active
   collection refreshes defer both movie cleanup groups.
+- **Unused tags**: removes unreferenced TV and movie tags only when no series,
+  movie, delay/release profile, download client, indexer/provider scope, import
+  list, notification, auto-tagging rule, collection, cleanup policy, or V3 list
+  setting references them; the `retire_tag_id` trigger records deleted IDs.
+- **Orphaned history, blocklist, pending, metadata, and sidecars**: removes
+  orphaned `download_history`, `history_actions`, orphaned `blocklist_entries`
+  (preserving intentionally empty TV episode sets), releases orphaned active
+  native `download_failures`, deletes orphaned `pending_releases` and aged
+  unreferenced terminal `rss_candidates`, cleans orphaned/blank translations,
+  alternative titles, season posters, episode stills, movie credits, collection
+  memberships, and orphaned sidecars (`subtitle_files`, `other_extra_files`,
+  `imported_metadata_files`, `file_metadata`). Immutable audit tables keep
+  their schema-enforced retention triggers.
+- **Custom-format and profile consistency**: removes orphaned, cross-domain, or
+  redundant zero-score `quality_profile_format_scores` rows and empty
+  non-cutoff `quality_profile_groups`.
+- **Unreferenced and corrupt artwork covers**: retires orphaned `artwork_sources`
+  past retention, audits cached artwork files on disk (`audit_corrupt_cache`
+  checks regular file status, byte length, SHA-256 digest, and raster container
+  sniffing), and purges retired files via `purge_retired`.
+- **Clean-title recomputation**: idempotently recomputes stale or NULL
+  `clean_title` values (`series`, `series_translations`, `movie_metadata`,
+  `movie_collections`, `movie_alternative_titles`, `movie_translations`) and
+  `series_scene_aliases.normalized_alias`.
+- **Expired auth/OIDC/OAuth records**: removes expired `administrator_sessions`
+  (idle >30 days or age >180 days), expired `administrator_reset` tokens,
+  expired `oidc_logout_jti` replay entries, and expired/stale terminal OAuth
+  device-flow sessions.
+- **Extended command, event, and log retention**: prunes aged terminal rows
+  past retention (keeping `min_keep` newest) in `backup_commands`,
+  `collection_refresh_commands`, `discovery_refresh_commands`,
+  `series_file_delete_commands`, `health_commands`, `diagnostic_commands`,
+  `import_list_runs`, `import_list_cycles`, `release_check_runs`,
+  `system_task_passes`, and `system_events`, plus rotated disk log archives
+  older than retention (`RotatingDir::prune_expired_archives`) without touching
+  active log files.
 
 Foreign keys and startup integrity checks reject missing parent records such
 as a movie whose metadata is absent. This job cannot repair a corrupt database.
@@ -114,9 +150,14 @@ The following references and horizons constrain deletion.
 
 `tests/commands_suite/housekeeping_commands.rs` exercises actual worker startup,
 cache expiration, migration of existing receipts, protected history, failure
-isolation and bounded transactions. The controlled clock tests in
-`src/commands/housekeeping/schedule_tests.rs` cover the full shared queue, competing claims, cancellation
-between batches, deadline recovery, missed intervals and orphan eligibility.
+isolation and bounded transactions. `tests/persistence_suite/housekeeping_parity.rs`
+covers all expanded daily housekeeping cleaners across both TV and Movie domains
+(unused tags, orphaned history/blocklist/pending/metadata/sidecars, CF-profile
+consistency, unreferenced and corrupt artwork audit/purge, idempotent clean-title
+recomputation, expired auth/OIDC/OAuth records, and extended command/event/log
+retention). The controlled clock tests in `src/commands/housekeeping/schedule_tests.rs`
+cover the full shared queue, competing claims, cancellation between batches,
+deadline recovery, missed intervals and orphan eligibility.
 
 The existing command-history endpoints reject offsets above 1024. A table can
 retain more entries than those endpoints can page through during the retention

@@ -16,8 +16,17 @@ pub(crate) fn provider_scopes(rows: &mut [Vec<Value>]) {
 
 /// 0268: episodes keep the aired order and have no DVD mapping.
 /// 0271: cast remains unknown until the next metadata refresh.
+/// 0289: rich series metadata and clean_title remain unknown until populated.
 pub(crate) fn series(rows: &mut [Vec<Value>]) {
     for row in rows {
         row.extend([Value::Text("aired".into()), Value::Null, Value::Null]);
+        row.extend(std::iter::repeat_n(Value::Null, 8));
+    }
+}
+
+/// 0289: rich movie metadata and clean_title remain unknown until populated.
+pub(crate) fn movie_metadata(rows: &mut [Vec<Value>]) {
+    for row in rows {
+        row.extend(std::iter::repeat_n(Value::Null, 7));
     }
 }

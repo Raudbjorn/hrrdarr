@@ -633,6 +633,53 @@ impl RotatingDir {
         Ok(affected)
     }
 
+    /// Removes rotated archive log files (`generation.is_some()`) whose mtime is at or before
+    /// `cutoff_unix`, leaving active log files untouched. Refuses symlinks and non-private files.
+    pub fn prune_expired_archives(
+        &self,
+        stream: DiskStream,
+        cutoff_unix: i64,
+    ) -> io::Result<usize> {
+        self.prune_expired_archives_with_cutoffs(stream, cutoff_unix, None)
+    }
+
+    pub(super) fn prune_expired_archives_with_cutoffs(
+        &self,
+        stream: DiskStream,
+        cutoff_unix: i64,
+        mut pending: Option<&mut PendingCutoffs>,
+    ) -> io::Result<usize> {
+        let dir_fd = self.dir_for(stream);
+        let mut removed = 0usize;
+        for name in self.read_dir_names(stream)? {
+            let Some((_, Some(_generation))) = parse_valid_filename(stream, &name) else {
+                continue;
+            };
+            let stat = match rfs::statat(dir_fd, name.as_str(), AtFlags::SYMLINK_NOFOLLOW) {
+                Ok(s) => s,
+                Err(rustix::io::Errno::NOENT) => continue,
+                Err(err) => return Err(io::Error::from(err)),
+            };
+            if !is_private_regular(&stat) {
+                continue;
+            }
+            let mtime = i64::try_from(stat.st_mtime).unwrap_or(i64::MAX);
+            if mtime <= cutoff_unix {
+                match rfs::unlinkat(dir_fd, name.as_str(), AtFlags::empty()) {
+                    Ok(()) => {
+                        if let Some(ref mut cutoffs) = pending {
+                            cutoffs.remove_file(stream, (stat.st_dev, stat.st_ino));
+                        }
+                        removed += 1;
+                    }
+                    Err(rustix::io::Errno::NOENT) => {}
+                    Err(err) => return Err(io::Error::from(err)),
+                }
+            }
+        }
+        Ok(removed)
+    }
+
     /// Closes open writer handles for `stream` and removes every valid private
     /// regular log file belonging to `stream`. Refuses symlinks/non-regular slots.
     pub fn prune(&self, stream: DiskStream) -> io::Result<usize> {

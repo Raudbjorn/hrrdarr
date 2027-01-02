@@ -15,6 +15,7 @@ struct AppState {
     metadata: Arc<hrrdarr::metadata::MetadataClient>,
     db: Arc<Database>,
     provider_key: Option<Arc<hrrdarr::providers::CredentialKey>>,
+    recovery_key: Option<Arc<hrrdarr::backup::RecoveryKeyMaterial>>,
     /// Exact executables custom-script notifications may run; empty refuses all.
     script_allowlist: Vec<String>,
 }
@@ -142,6 +143,21 @@ async fn run() -> Result<(), ProcessFailure> {
     if args.as_slice() == ["--supervise"] {
         return hrrdarr::lifecycle::supervise().map_err(|e| ProcessFailure::at("supervisor", e));
     }
+    if args.first().is_some_and(|arg| arg == "export-provider-key") {
+        hrrdarr::backup::recovery_kit::run_export_cli(&args[1..])
+            .await
+            .map_err(|e| ProcessFailure::at("provider_key_export", e))?;
+        return Ok(());
+    }
+    if args
+        .first()
+        .is_some_and(|arg| arg == "recover-provider-key")
+    {
+        hrrdarr::backup::recovery_kit::run_recover_cli(&args[1..])
+            .await
+            .map_err(|e| ProcessFailure::at("provider_key_recovery", e))?;
+        return Ok(());
+    }
     if args.first().is_some_and(|arg| arg == "issue-admin-reset") {
         let [_, path] = args.as_slice() else {
             return Err(ProcessFailure::at(
@@ -188,12 +204,18 @@ async fn run() -> Result<(), ProcessFailure> {
         env::var_os(hrrdarr::notifications::script::ALLOWED_SCRIPT_PATHS_ENV).is_some();
     let script_allowlist = hrrdarr::notifications::script::allowlist_from_env()
         .map_err(|e| ProcessFailure::at("script_configuration", e))?;
-    let provider_key = match env::var("HRRDARR_PROVIDER_KEY") {
-        Ok(value) => Some(Arc::new(
-            hrrdarr::providers::CredentialKey::from_hex(&value)
-                .map_err(|e| ProcessFailure::at("provider_key", e))?,
-        )),
-        Err(env::VarError::NotPresent) => None,
+    let (provider_key, recovery_key) = match env::var("HRRDARR_PROVIDER_KEY") {
+        Ok(value) => (
+            Some(Arc::new(
+                hrrdarr::providers::CredentialKey::from_hex(&value)
+                    .map_err(|e| ProcessFailure::at("provider_key", e))?,
+            )),
+            Some(Arc::new(
+                hrrdarr::backup::RecoveryKeyMaterial::from_hex(&value)
+                    .map_err(|e| ProcessFailure::at("provider_key", e))?,
+            )),
+        ),
+        Err(env::VarError::NotPresent) => (None, None),
         Err(_) => {
             return Err(ProcessFailure::at(
                 "provider_key",
@@ -272,6 +294,7 @@ async fn run() -> Result<(), ProcessFailure> {
     let state = Arc::new(AppState {
         db,
         provider_key,
+        recovery_key,
         metadata,
         script_allowlist,
     });
@@ -533,7 +556,10 @@ fn router_parts(
         .merge(hrrdarr::commands::router(state.db.clone()))
         .merge(hrrdarr::metadata::tv_source::router(state.db.clone()))
         .merge(hrrdarr::diagnostics::router(state.db.clone()))
-        .merge(hrrdarr::backup::router(state.db.clone()))
+        .merge(hrrdarr::backup::router_with_recovery_key(
+            state.db.clone(),
+            state.recovery_key.clone(),
+        ))
         .merge(hrrdarr::health::router(state.db.clone()))
         .merge(hrrdarr::history::router(state.db.clone()))
         .merge(hrrdarr::blocklist::router(state.db.clone()))
@@ -685,6 +711,7 @@ mod tests {
             metadata: Arc::new(hrrdarr::metadata::MetadataClient::new().unwrap()),
             db: Arc::new(db),
             provider_key: None,
+            recovery_key: None,
             script_allowlist: Vec::new(),
         });
         // While an import holds admission, a concurrent upload is refused before its body
@@ -808,6 +835,9 @@ mod tests {
             provider_key: Some(Arc::new(
                 hrrdarr::providers::CredentialKey::from_hex(&"ab".repeat(32)).unwrap(),
             )),
+            recovery_key: Some(Arc::new(
+                hrrdarr::backup::RecoveryKeyMaterial::from_hex(&"ab".repeat(32)).unwrap(),
+            )),
             script_allowlist: Vec::new(),
         });
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -874,6 +904,7 @@ mod tests {
             metadata: Arc::new(hrrdarr::metadata::MetadataClient::new().unwrap()),
             db: Arc::new(Database::open_local(directory.join("db")).await.unwrap()),
             provider_key: None,
+            recovery_key: None,
             script_allowlist: Vec::new(),
         });
         let _routes = router(state.clone());

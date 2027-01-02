@@ -10,6 +10,16 @@ enum Work {
     EpisodeFiles,
     MovieCatalog,
     Collections,
+    UnusedTags,
+    OrphanedHistory,
+    OrphanedBlocklist,
+    OrphanedPending,
+    OrphanedMetadataAux,
+    OrphanedSidecars,
+    CfProfileConsistency,
+    CleanTitles,
+    ExpiredAuth,
+    ExtendedRetention,
     Artwork,
 }
 
@@ -70,6 +80,58 @@ fn groups(task: &str) -> Result<Vec<Group>> {
                 media: "movies",
                 work: Work::Collections,
             });
+            for media in DOMAINS {
+                groups.push(Group {
+                    name: "tags",
+                    media,
+                    work: Work::UnusedTags,
+                });
+                groups.push(Group {
+                    name: "orphaned_history",
+                    media,
+                    work: Work::OrphanedHistory,
+                });
+                groups.push(Group {
+                    name: "blocklist_entries",
+                    media,
+                    work: Work::OrphanedBlocklist,
+                });
+                groups.push(Group {
+                    name: "pending_releases",
+                    media,
+                    work: Work::OrphanedPending,
+                });
+                groups.push(Group {
+                    name: "metadata_aux",
+                    media,
+                    work: Work::OrphanedMetadataAux,
+                });
+                groups.push(Group {
+                    name: "sidecar_files",
+                    media,
+                    work: Work::OrphanedSidecars,
+                });
+                groups.push(Group {
+                    name: "cf_profile_consistency",
+                    media,
+                    work: Work::CfProfileConsistency,
+                });
+                groups.push(Group {
+                    name: "clean_titles",
+                    media,
+                    work: Work::CleanTitles,
+                });
+            }
+            groups.push(Group {
+                name: "auth_records",
+                media: "system",
+                work: Work::ExpiredAuth,
+            });
+            groups.push(Group {
+                name: "command_and_event_retention",
+                media: "system",
+                work: Work::ExtendedRetention,
+            });
             // After the catalog groups, so sources of rows removed above become orphans. The
             // retention window keeps them for a while; files go in `purge_retired` afterwards.
             groups.push(Group {
@@ -119,6 +181,24 @@ impl Group {
             Work::MovieCatalog => Ok(c
                 .execute(include_str!("movie_catalog.sql"), [limit])
                 .await?),
+            Work::UnusedTags => cleaners::unused_tags(c, self.media, limit).await,
+            Work::OrphanedHistory => cleaners::orphaned_history(c, self.media, limit).await,
+            Work::OrphanedBlocklist => cleaners::orphaned_blocklist(c, self.media, at, limit).await,
+            Work::OrphanedPending => {
+                cleaners::orphaned_pending(c, self.media, policy, at, limit).await
+            }
+            Work::OrphanedMetadataAux => {
+                cleaners::orphaned_metadata_aux(c, self.media, limit).await
+            }
+            Work::OrphanedSidecars => cleaners::orphaned_sidecars(c, self.media, limit).await,
+            Work::CfProfileConsistency => {
+                cleaners::cf_profile_consistency(c, self.media, limit).await
+            }
+            Work::CleanTitles => cleaners::recompute_clean_titles(c, self.media, limit).await,
+            Work::ExpiredAuth => cleaners::expired_auth_records(c, policy, at, limit).await,
+            Work::ExtendedRetention => {
+                cleaners::extended_command_and_event_retention(c, policy, at, limit).await
+            }
             Work::Artwork => Ok(crate::artwork::retire_orphans(c, at, limit).await?),
             Work::EpisodeFiles | Work::Collections => {
                 let sql = match self.work {

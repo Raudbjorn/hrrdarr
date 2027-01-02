@@ -475,10 +475,11 @@ async fn removed_health_real45_upgrade_backup_late_failure_reopen() -> Result<()
     crate::db::upgrade_defaults::series(&mut upgraded[0]);
     // 0166 appends movie original title, overview, ratings and translations,
     // all unknown until the next movie refresh. So are the regional certifications and localized
-    // plots that 0189 appends.
+    // plots that 0189 appends, and the 0289 rich movie metadata fields.
     for row in &mut upgraded[4] {
         row.extend(std::iter::repeat_n(Value::Null, 6));
     }
+    crate::db::upgrade_defaults::movie_metadata(&mut upgraded[4]);
     // Reasoning: 0079 wanted_last_search appends a NULL native_last_search_at to episodes [2] and
     // movies [5]; every predecessor column value stays exact.
     for index in [2, 5] {

@@ -463,3 +463,34 @@ unsupported definitions and unresolved references. Regex compatibility remains t
 bounded native subset. No real backups, filesystem/media validation or full ancillary
 snapshot preservation is claimed. New state is one activation column; no dependency
 is added.
+
+## Extended snapshot parity (migration 0290)
+
+Migration `0290_housekeeping_snapshots_parity.sql` extends the destination schema and snapshot
+adapters for both Sonarr and Radarr so reruns remain idempotent while reporting unsupported rows
+or fields cleanly without leaking source secrets:
+
+- `QualityDefinitions`: updates matching domain quality definitions (custom title, min, max, and
+  preferred sizes) when untouched or equal, and reports conflicts if locally modified.
+- Sonarr `ImportListExclusions`: imports TVDB exclusions (`TvdbId`, `Title`, optional `Year`)
+  alongside existing Radarr `ImportExclusions`.
+- `Metadata` consumers: reconstructs supported metadata writers (`XbmcMetadata`/`KodiMetadata`,
+  `PlexMetadata`, `MediaBrowserMetadata`/`EmbyMetadata`, `WdtvMetadata`, `RoksboxMetadata`) with
+  validated options while reporting unknown consumers or setting keys under `unsupported`.
+- `SeriesTranslations`, `MovieTranslations`, `AlternativeTitles` (with `CleanTitle`, `SourceType`,
+  `SourceId`), `CustomFilters`, and Sonarr `SceneMappings` (also wiring `series_scene_aliases` for
+  matching series).
+- Sidecar and activity tables: `SubtitleFiles`, `ExtraFiles`, `MetadataFiles`, `PendingReleases`,
+  and `DownloadHistory`. JSON payloads in `PendingReleases` and `DownloadHistory` strip
+  credential-like keys (`apiKey`, `passkey`, `password`, `secret`, `token`, `cookie`) and URL
+  query strings before persistence into active tables; full raw source rows remain private in
+  `snapshot_records`.
+- File and rich media columns: TV `EpisodeFiles.OriginalFilePath`, TV and Movie `ReleaseHash`,
+  rich `Series` columns (`clean_title`, `sort_title`, `title_slug`, `tv_rage_id`, `air_time`,
+  `last_info_sync`, `ratings_votes`, `images_json`, overview/status/runtime/network/genres/etc.),
+  and rich `MovieMetadata` columns (`clean_title`, `sort_title`, `website`, `youtube_trailer_id`,
+  `popularity`, `last_info_sync`, `images_json`, studio/certification/genres/etc.).
+
+Evidence: `tests/persistence_suite/snapshots_and_recovery.rs` covers Sonarr-only, Radarr-only,
+and combined colliding-ID imports, dry-run rollback, exact idempotent replay, local-edit conflict
+detection, credential scrubbing, and unsupported reporting.

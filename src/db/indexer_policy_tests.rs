@@ -150,6 +150,9 @@ async fn indexer_policy_upgrade43_rollback_defaults_false_reopen_and_registry() 
             if *table == "series" {
                 crate::db::upgrade_defaults::series(&mut expected);
             }
+            if *table == "movie_metadata" {
+                crate::db::upgrade_defaults::movie_metadata(&mut expected);
+            }
             assert_eq!(
                 rows(&c, &format!("SELECT * FROM {table} ORDER BY rowid")).await?,
                 expected

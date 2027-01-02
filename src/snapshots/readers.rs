@@ -135,6 +135,7 @@ pub(super) fn sonarr(source: &Source) -> Result<Plan> {
     let files = table(source, "EpisodeFiles", FILES)?;
     let mut series_columns = SERIES.to_vec();
     series_columns.push("Runtime");
+    series_columns.extend(rich_media::RICH_SERIES_SOURCE_COLUMNS.iter().copied());
     series_columns.extend(TV_SETTINGS.iter().map(|(source, _)| *source));
     let mut file_columns = FILES.to_vec();
     file_columns.extend(FILE_METADATA.iter().map(|(source, _)| *source));
@@ -159,17 +160,19 @@ pub(super) fn sonarr(source: &Source) -> Result<Plan> {
         let id = positive(row, "Id")?;
         let path = root(text(row, "Path")?)?;
         roots.insert(id, path.clone());
+        let mut fields = vec![
+            ("tvdb_id", val(positive(row, "TvdbId")?)),
+            ("runtime", series_runtime(row)?),
+            ("title", val(text(row, "Title")?)),
+            ("year", nullable(row, "Year")?),
+            ("path", val(path)),
+            ("monitored", val(boolean(row, "Monitored")?)),
+        ];
+        fields.extend(rich_media::series_rich_fields(row, &mut plan.unsupported)?);
         plan.entities.push(Entity {
             table: "series",
             source_id: id,
-            fields: vec![
-                ("tvdb_id", val(positive(row, "TvdbId")?)),
-                ("runtime", series_runtime(row)?),
-                ("title", val(text(row, "Title")?)),
-                ("year", nullable(row, "Year")?),
-                ("path", val(path)),
-                ("monitored", val(boolean(row, "Monitored")?)),
-            ],
+            fields,
             keys: vec![vec!["tvdb_id"], vec!["path"]],
         });
         add_library_settings(&mut plan, row, "tv", id)?;
@@ -328,12 +331,14 @@ pub(super) fn radarr(source: &Source) -> Result<Plan> {
     let files = table(source, "MovieFiles", FILES)?;
     let mut file_columns = FILES.to_vec();
     file_columns.extend(FILE_METADATA.iter().map(|(source, _)| *source));
+    let mut meta_columns = META.to_vec();
+    meta_columns.extend(rich_media::RICH_MOVIE_METADATA_COLUMNS.iter().copied());
     let mut movie_columns = CORE.to_vec();
     movie_columns.extend(MOVIE_SETTINGS.iter().map(|(source, _)| *source));
     if modern {
         movie_columns.push("MovieMetadataId");
     } else {
-        movie_columns.extend(META);
+        movie_columns.extend(meta_columns.iter().copied());
     }
     let mut plan = Plan {
         entities: Vec::new(),
@@ -343,24 +348,31 @@ pub(super) fn radarr(source: &Source) -> Result<Plan> {
             source,
             &[
                 ("Movies", &movie_columns),
-                ("MovieMetadata", META),
+                ("MovieMetadata", &meta_columns),
                 ("MovieFiles", &file_columns),
             ],
         ),
     };
     let mut metadata_ids = BTreeSet::new();
+    let meta_source_table = if modern { "MovieMetadata" } else { "Movies" };
     for row in &metadata.rows {
         let id = positive(row, "Id")?;
         metadata_ids.insert(id);
+        let mut fields = vec![
+            ("tmdb_id", val(positive(row, "TmdbId")?)),
+            ("imdb_id", nullable(row, "ImdbId")?),
+            ("title", val(text(row, "Title")?)),
+            ("year", nullable(row, "Year")?),
+        ];
+        fields.extend(rich_media::movie_metadata_rich_fields(
+            row,
+            meta_source_table,
+            &mut plan.unsupported,
+        )?);
         plan.entities.push(Entity {
             table: "movie_metadata",
             source_id: id,
-            fields: vec![
-                ("tmdb_id", val(positive(row, "TmdbId")?)),
-                ("imdb_id", nullable(row, "ImdbId")?),
-                ("title", val(text(row, "Title")?)),
-                ("year", nullable(row, "Year")?),
-            ],
+            fields,
             keys: vec![vec!["tmdb_id"], vec!["imdb_id"]],
         });
     }
@@ -585,6 +597,7 @@ const FILE_METADATA: &[(&str, &str)] = &[
     ("OriginalFilePath", "original_file_path"),
     ("SceneName", "scene_name"),
     ("ReleaseGroup", "release_group"),
+    ("ReleaseHash", "release_hash"),
     ("IndexerFlags", "indexer_flags"),
     ("ReleaseType", "release_type"),
 ];
@@ -685,12 +698,20 @@ fn add_file_metadata(plan: &mut Plan, row: &Record, media: &'static str, id: i64
             fields[3].1 = Field::Value(revision.map(Value::Text).unwrap_or(Value::Null));
             continue;
         }
-        if (media == "movies" && matches!(*source, "SeasonNumber" | "ReleaseType"))
-            || (media == "tv" && *source == "OriginalFilePath")
-        {
+        if *source == "ReleaseHash" {
+            if row.contains_key(*source) {
+                let value = rich_media::release_hash(raw)?;
+                fields.push((destination, Field::Value(value)));
+            }
+            continue;
+        }
+        if media == "movies" && matches!(*source, "SeasonNumber" | "ReleaseType") {
             if !matches!(raw, Value::Null) {
                 unsupported.push(source.to_string());
             }
+            continue;
+        }
+        if media == "tv" && *source == "OriginalFilePath" && !row.contains_key(*source) {
             continue;
         }
         let value = match raw {

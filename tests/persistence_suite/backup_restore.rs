@@ -61,25 +61,79 @@ fn u16_at(b: &[u8], at: usize) -> usize {
 fn u32_at(b: &[u8], at: usize) -> usize {
     u32::from_le_bytes([b[at], b[at + 1], b[at + 2], b[at + 3]]) as usize
 }
+fn u64_at(b: &[u8], at: usize) -> u64 {
+    u64::from_le_bytes([
+        b[at],
+        b[at + 1],
+        b[at + 2],
+        b[at + 3],
+        b[at + 4],
+        b[at + 5],
+        b[at + 6],
+        b[at + 7],
+    ])
+}
+// Independent ZIP reader supporting stored (method 0), deflate (method 8), and ZIP64 records.
 fn unzip(bytes: &[u8]) -> Vec<(String, Vec<u8>)> {
     let end = bytes.len() - 22;
     assert_eq!(&bytes[end..end + 4], b"PK\x05\x06", "end record");
-    let count = u16_at(bytes, end + 10);
-    let mut at = u32_at(bytes, end + 16);
+    let (count, mut at) =
+        if bytes.len() >= 22 + 20 + 56 && &bytes[end - 20..end - 16] == b"PK\x06\x07" {
+            let z64 = u64_at(bytes, end - 12) as usize;
+            assert_eq!(&bytes[z64..z64 + 4], b"PK\x06\x06", "zip64 end record");
+            (
+                u64_at(bytes, z64 + 32) as usize,
+                u64_at(bytes, z64 + 48) as usize,
+            )
+        } else {
+            (u16_at(bytes, end + 10), u32_at(bytes, end + 16))
+        };
     let mut out = Vec::new();
     for _ in 0..count {
         assert_eq!(&bytes[at..at + 4], b"PK\x01\x02");
-        assert_eq!(u16_at(bytes, at + 10), 0, "stored entries only");
+        let method = u16_at(bytes, at + 10);
+        assert!(
+            matches!(method, 0 | 8),
+            "expected stored (0) or deflate (8), got {method}"
+        );
         let name_len = u16_at(bytes, at + 28);
-        let size = u32_at(bytes, at + 24);
+        let extra_len = u16_at(bytes, at + 30);
+        let mut comp_size = u32_at(bytes, at + 20) as u64;
+        let mut uncomp_size = u32_at(bytes, at + 24) as u64;
+        let mut local = u32_at(bytes, at + 42) as u64;
+        if extra_len > 0 {
+            let ex = &bytes[at + 46 + name_len..at + 46 + name_len + extra_len];
+            assert_eq!(u16_at(ex, 0), 0x0001, "zip64 extra field");
+            let mut pos = 4;
+            if uncomp_size == u64::from(u32::MAX) {
+                uncomp_size = u64_at(ex, pos);
+                pos += 8;
+            }
+            if comp_size == u64::from(u32::MAX) {
+                comp_size = u64_at(ex, pos);
+                pos += 8;
+            }
+            if local == u64::from(u32::MAX) {
+                local = u64_at(ex, pos);
+            }
+        }
         let crc = u32_at(bytes, at + 16) as u32;
-        let local = u32_at(bytes, at + 42);
         let name = String::from_utf8(bytes[at + 46..at + 46 + name_len].to_vec()).unwrap();
+        let local = local as usize;
         let data = local + 30 + u16_at(bytes, local + 26) + u16_at(bytes, local + 28);
-        let content = bytes[data..data + size].to_vec();
+        let raw = &bytes[data..data + comp_size as usize];
+        let content = if method == 8 {
+            let mut dec = flate2::read::DeflateDecoder::new(raw);
+            let mut buf = Vec::with_capacity(uncomp_size as usize);
+            dec.read_to_end(&mut buf).unwrap();
+            assert_eq!(buf.len() as u64, uncomp_size, "{name} uncompressed size");
+            buf
+        } else {
+            raw.to_vec()
+        };
         assert_eq!(crc32(&content), crc, "{name} crc");
         out.push((name, content));
-        at += 46 + name_len + u16_at(bytes, at + 30) + u16_at(bytes, at + 32);
+        at += 46 + name_len + extra_len + u16_at(bytes, at + 32);
     }
     out
 }
@@ -422,11 +476,10 @@ async fn manual_and_scheduled_backups_publish_verified_archives_without_key_mate
 
     let bytes = download(&a.origin(), &id).await;
     assert_eq!(bytes.len() as i64, done["size_bytes"].as_i64().unwrap());
-    // Secrets: ciphertext stays, plaintext and every encoding of the key are absent.
-    assert!(
-        contains(&bytes, &sealed),
-        "encrypted credentials are retained as stored"
-    );
+    // Secrets: plaintext and every encoding of the key are absent from both the compressed archive
+    // and the extracted database. Reasoning for updating the ciphertext check from raw `&bytes` to
+    // extracted `database`: #901 switches backups to deflate compression, so stored AEAD ciphertext
+    // inside `database.db` is deflate-encoded on the wire and verified after decompression.
     assert!(!contains(&bytes, SECRET.as_bytes()));
     assert!(!contains(&bytes, KEY_HEX.as_bytes()));
     assert!(!contains(&bytes, KEY_HEX.to_uppercase().as_bytes()));
@@ -438,6 +491,18 @@ async fn manual_and_scheduled_backups_publish_verified_archives_without_key_mate
     );
     let manifest: Value = serde_json::from_slice(&entries[0].1).unwrap();
     let database = &entries[1].1;
+    assert!(
+        contains(database, &sealed),
+        "encrypted credentials are retained as stored inside the archived database"
+    );
+    assert!(!contains(database, SECRET.as_bytes()));
+    assert!(!contains(database, KEY_HEX.as_bytes()));
+    assert!(
+        bytes.len() < database.len(),
+        "deflate-compressed backup archive ({}) should be smaller than uncompressed database ({})",
+        bytes.len(),
+        database.len()
+    );
     assert_eq!(manifest["format"], 1);
     assert_eq!(manifest["backup_type"], "manual");
     assert_eq!(manifest["backend"], "local-libsql");
@@ -1021,21 +1086,32 @@ async fn manifest_counts_import_list_credentials_and_refuses_a_failed_inventory(
         let origin = a.origin();
         async move {
             let bytes = download(&origin, done["backup_id"].as_str().unwrap()).await;
-            let manifest: Value = serde_json::from_slice(&unzip(&bytes)[0].1).unwrap();
-            (bytes, manifest)
+            let entries = unzip(&bytes);
+            let manifest: Value = serde_json::from_slice(&entries[0].1).unwrap();
+            let database = entries[1].1.clone();
+            (bytes, database, manifest)
         }
     };
-    let (bytes, manifest) = archived(manual_backup(&a).await).await;
+    let (bytes, database, manifest) = archived(manual_backup(&a).await).await;
     assert_eq!(manifest["secrets"]["encrypted_credentials"], 1);
-    assert!(contains(&bytes, &sealed), "list ciphertext retained");
+    // Reasoning: #901 deflate-compresses backup archives, so stored AEAD ciphertext is verified in
+    // the extracted `database.db` while plaintext secrets and keys stay absent from both wire and DB.
+    assert!(contains(&database, &sealed), "list ciphertext retained");
     assert!(!contains(&bytes, LIST_SECRET.as_bytes()));
+    assert!(!contains(&database, LIST_SECRET.as_bytes()));
     assert!(!contains(&bytes, KEY_HEX.as_bytes()));
+    assert!(!contains(&database, KEY_HEX.as_bytes()));
     // Mixed: a provider credential is counted alongside the list.
     let provider = add_provider(&a.origin()).await;
-    let (bytes, manifest) = archived(manual_backup(&a).await).await;
+    let (bytes, database, manifest) = archived(manual_backup(&a).await).await;
     assert_eq!(manifest["secrets"]["encrypted_credentials"], 2);
-    assert!(contains(&bytes, &sealed) && contains(&bytes, &ciphertext(&a.db, &provider).await));
+    assert!(
+        contains(&database, &sealed) && contains(&database, &ciphertext(&a.db, &provider).await)
+    );
     assert!(!contains(&bytes, LIST_SECRET.as_bytes()) && !contains(&bytes, SECRET.as_bytes()));
+    assert!(
+        !contains(&database, LIST_SECRET.as_bytes()) && !contains(&database, SECRET.as_bytes())
+    );
 
     // Injected inventory failure: a snapshot that passes integrity and history checks but whose
     // list credentials cannot be read must not publish a manifest claiming any count.
@@ -2002,6 +2078,92 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
         let signalr_triggers;
         let previous_manual_receipts;
         let undo = match name.as_str() {
+            "housekeeping_snapshots_parity" => {
+                "DROP TABLE download_history;
+                 DROP TABLE pending_releases;
+                 DROP TABLE scene_mappings;
+                 DROP TABLE imported_metadata_files;
+                 DROP TABLE other_extra_files;
+                 DROP TABLE subtitle_files;
+                 DROP TABLE movie_translations;
+                 DROP TABLE series_translations;
+                 ALTER TABLE snapshot_imports DROP COLUMN extended_snapshot_version;
+                 ALTER TABLE movie_alternative_titles DROP COLUMN source_id;
+                 ALTER TABLE movie_alternative_titles DROP COLUMN source_type;
+                 ALTER TABLE movie_alternative_titles DROP COLUMN clean_title;
+                 ALTER TABLE movie_collections DROP COLUMN clean_title;
+                 ALTER TABLE movie_metadata DROP COLUMN images_json;
+                 ALTER TABLE movie_metadata DROP COLUMN last_info_sync;
+                 ALTER TABLE movie_metadata DROP COLUMN popularity;
+                 ALTER TABLE movie_metadata DROP COLUMN youtube_trailer_id;
+                 ALTER TABLE movie_metadata DROP COLUMN website;
+                 ALTER TABLE movie_metadata DROP COLUMN sort_title;
+                 ALTER TABLE movie_metadata DROP COLUMN clean_title;
+                 ALTER TABLE series DROP COLUMN images_json;
+                 ALTER TABLE series DROP COLUMN ratings_votes;
+                 ALTER TABLE series DROP COLUMN last_info_sync;
+                 ALTER TABLE series DROP COLUMN air_time;
+                 ALTER TABLE series DROP COLUMN tv_rage_id;
+                 ALTER TABLE series DROP COLUMN title_slug;
+                 ALTER TABLE series DROP COLUMN sort_title;
+                 ALTER TABLE series DROP COLUMN clean_title;
+                 CREATE TABLE file_metadata_prev (
+                     id INTEGER PRIMARY KEY,
+                     media_type TEXT NOT NULL CHECK (media_type IN ('tv','movies')),
+                     episode_file_id INTEGER UNIQUE REFERENCES episode_files(id) ON DELETE RESTRICT,
+                     movie_file_id INTEGER UNIQUE REFERENCES movie_files(id) ON DELETE RESTRICT,
+                     quality_id INTEGER,
+                     revision_json TEXT CHECK (revision_json IS NULL OR (json_valid(revision_json) AND json_type(revision_json)='object')),
+                     languages_json TEXT CHECK (languages_json IS NULL OR (json_valid(languages_json) AND json_type(languages_json)='array' AND json_array_length(languages_json)<=64)),
+                     media_info_json TEXT CHECK (media_info_json IS NULL OR (length(CAST(media_info_json AS BLOB))<=65536 AND json_valid(media_info_json) AND json_type(media_info_json)='object')),
+                     size INTEGER CHECK (size>=0),
+                     date_added TEXT,
+                     season_number INTEGER CHECK (season_number>=0),
+                     original_file_path TEXT,
+                     release_group TEXT,
+                     indexer_flags INTEGER CHECK (indexer_flags>=0 AND indexer_flags<=CASE media_type WHEN 'tv' THEN 511 ELSE 4095 END),
+                     release_type INTEGER CHECK (release_type BETWEEN 0 AND 3),
+                     original_release_title TEXT CHECK(original_release_title IS NULL OR (typeof(original_release_title)='text' AND length(CAST(original_release_title AS BLOB)) BETWEEN 1 AND 4096 AND instr(original_release_title,char(0))=0)),
+                     scene_name TEXT CHECK(scene_name IS NULL OR (typeof(scene_name)='text' AND length(CAST(scene_name AS BLOB)) BETWEEN 1 AND 4096 AND instr(scene_name,char(0))=0)),
+                     CHECK ((media_type='tv' AND episode_file_id IS NOT NULL AND movie_file_id IS NULL AND original_file_path IS NULL) OR
+                            (media_type='movies' AND movie_file_id IS NOT NULL AND episode_file_id IS NULL AND season_number IS NULL AND release_type IS NULL)),
+                     FOREIGN KEY(media_type,quality_id) REFERENCES quality_definitions(media_type,quality_id)
+                 );
+                 INSERT INTO file_metadata_prev(id,media_type,episode_file_id,movie_file_id,quality_id,revision_json,languages_json,media_info_json,size,date_added,season_number,original_file_path,release_group,indexer_flags,release_type,original_release_title,scene_name)
+                 SELECT id,media_type,episode_file_id,movie_file_id,quality_id,revision_json,languages_json,media_info_json,size,date_added,season_number,CASE WHEN media_type='movies' THEN original_file_path ELSE NULL END,release_group,indexer_flags,release_type,original_release_title,scene_name FROM file_metadata;
+                 DROP TABLE file_metadata;
+                 ALTER TABLE file_metadata_prev RENAME TO file_metadata;
+                 CREATE TRIGGER notification_quality_unlink AFTER DELETE ON file_metadata
+                 WHEN OLD.quality_id IS NOT NULL
+                 BEGIN
+                  INSERT OR REPLACE INTO notification_unlinked_quality(episode_file_id,movie_file_id,facts)
+                  SELECT OLD.episode_file_id,OLD.movie_file_id,
+                         json_object('quality',name,'qualityVersion',json_extract(OLD.revision_json,'$.version'))
+                  FROM quality_definitions WHERE media_type=OLD.media_type AND quality_id=OLD.quality_id;
+                 END;
+                 CREATE TRIGGER notification_quality_replaced AFTER INSERT ON file_metadata
+                 BEGIN
+                  DELETE FROM notification_unlinked_quality
+                  WHERE episode_file_id=NEW.episode_file_id OR movie_file_id=NEW.movie_file_id;
+                 END;
+                 CREATE TRIGGER live_file_metadata_insert AFTER INSERT ON file_metadata
+                 BEGIN
+                  INSERT INTO live_changes(scope,entity,action,resource_id)
+                  VALUES(NEW.media_type,CASE NEW.media_type WHEN 'tv' THEN 'episodefile' ELSE 'moviefile' END,'updated',coalesce(NEW.episode_file_id,NEW.movie_file_id));
+                 END;
+                 CREATE TRIGGER live_file_metadata_update AFTER UPDATE ON file_metadata
+                 BEGIN
+                  INSERT INTO live_changes(scope,entity,action,resource_id)
+                  VALUES(NEW.media_type,CASE NEW.media_type WHEN 'tv' THEN 'episodefile' ELSE 'moviefile' END,'updated',coalesce(NEW.episode_file_id,NEW.movie_file_id));
+                 END;
+                 CREATE TRIGGER live_file_metadata_delete AFTER DELETE ON file_metadata
+                 WHEN (OLD.media_type='tv' AND EXISTS(SELECT 1 FROM episode_files WHERE id=OLD.episode_file_id))
+                   OR (OLD.media_type='movies' AND EXISTS(SELECT 1 FROM movie_files WHERE id=OLD.movie_file_id))
+                 BEGIN
+                  INSERT INTO live_changes(scope,entity,action,resource_id)
+                  VALUES(OLD.media_type,CASE OLD.media_type WHEN 'tv' THEN 'episodefile' ELSE 'moviefile' END,'updated',coalesce(OLD.episode_file_id,OLD.movie_file_id));
+                 END;"
+            }
             "signalr_broadcasters" => {
                 signalr_triggers = include_str!("../../migrations/0289_signalr_broadcasters.sql")
                     .lines()

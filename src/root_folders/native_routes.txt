@@ -230,6 +230,8 @@
 /api/v1/system/backup-commands/{id}
 /api/v1/system/backup-settings
 /api/v1/system/backups
+/api/v1/system/backups/recovery-kit/export
+/api/v1/system/backups/recovery-kit/verify
 /api/v1/system/backups/{id}
 /api/v1/system/backups/{id}/download
 /api/v1/system/backups/{id}/restore

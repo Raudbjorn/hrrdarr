@@ -314,16 +314,25 @@ async fn plan(conn: &Connection, lineage: SourceLineage) -> Result<Vec<String>, 
             ],
             // 0144 TV IMDb identities and 0175 catalog facts arrive only with a validated refresh.
             // 0268 keeps the aired episode order, without a DVD mapping.
+            // 0289 appends rich series catalog fields and clean_title.
             "series" => &[
                 "actors_json",
+                "air_time",
                 "certification",
+                "clean_title",
                 "dvd_mapping",
                 "episode_order",
                 "first_aired",
+                "images_json",
                 "imdb_id",
+                "last_info_sync",
                 "overview",
                 "rating",
+                "ratings_votes",
+                "sort_title",
+                "title_slug",
                 "tmdb_id",
+                "tv_rage_id",
                 "tvmaze_id",
             ],
             // The file list and the automatic mark of a download's scan are recorded only by new scans.
@@ -344,15 +353,19 @@ async fn plan(conn: &Connection, lineage: SourceLineage) -> Result<Vec<String>, 
                 "set_permissions_linux",
                 "use_hardlinks",
             ],
-            // 0258 adds editable scene_name; historical files leave it unknown.
-            "file_metadata" => &["scene_name"],
+            // 0258 adds editable scene_name; 0289 adds release_hash; historical files leave them unknown.
+            "file_metadata" => &["release_hash", "scene_name"],
             // 0286 records Cloudflare challenge classification only for failures observed after it.
             "indexer_status" => &["last_error_code"],
             // 0288 persists hashed OIDC session IDs for kept sessions issued after upgrade.
             "administrator_sessions" => &["oidc_sid_digest"],
-            // Early PR #32 databases have the older markers. Imports before 0236 and 0237 did not
-            // read these settings.
-            "snapshot_imports" => &["extra_files_version", "use_hardlinks_version"],
+            // Early PR #32 databases have the older markers. Imports before 0236, 0237, and 0289
+            // did not read these settings or expanded entities.
+            "snapshot_imports" => &[
+                "extended_snapshot_version",
+                "extra_files_version",
+                "use_hardlinks_version",
+            ],
             // Filled in after the copy.
             "download_processing_policies" => &["mode_override"],
             // 0176 marks only refusals recorded after it.
@@ -363,16 +376,26 @@ async fn plan(conn: &Connection, lineage: SourceLineage) -> Result<Vec<String>, 
             // only from then on.
             "wanted_search_receipts" => &["deferred", "skipped_held"],
             // 0113 cannot infer a historical movie certification; 0166 descriptive facts arrive
-            // with the next metadata refresh, as do the 0189 regional certifications and plots.
+            // with the next metadata refresh, as do the 0189 regional certifications and plots,
+            // and 0289 rich movie metadata and clean_title.
             "movie_metadata" => &[
                 "certification",
+                "clean_title",
+                "images_json",
+                "last_info_sync",
                 "localized_plots_json",
                 "original_title",
                 "overview",
+                "popularity",
                 "ratings_json",
                 "regional_certifications_json",
+                "sort_title",
                 "translations_json",
+                "website",
+                "youtube_trailer_id",
             ],
+            // 0289 appends clean_title and alternative-title provenance columns.
+            "movie_alternative_titles" => &["clean_title", "source_id", "source_type"],
             // Early PR #32 deliveries predate 0129 and cannot prove an outage.
             "notification_deliveries" => &["outage_revision"],
             // 0132 requires explicit consent to bypass a pending delay.
@@ -398,8 +421,8 @@ async fn plan(conn: &Connection, lineage: SourceLineage) -> Result<Vec<String>, 
             "recycle_bin_cleanup_commands" => &["busy_deferrals", "waiting_since"],
             // No historical evidence distinguishes outages from missing collections.
             "collection_refresh_commands" => &["unavailable", "collection_id"],
-            // 0166 collection translations arrive with the next collection refresh.
-            "movie_collections" => &["translations_json", "refresh_failed"],
+            // 0166 collection translations arrive with the next collection refresh; 0289 adds clean_title.
+            "movie_collections" => &["clean_title", "translations_json", "refresh_failed"],
             // 0106 leaves release status unknown for historical memberships; 0166 graph facts
             // arrive with the next collection refresh.
             "movie_collection_members" => &[

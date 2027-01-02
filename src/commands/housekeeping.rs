@@ -8,6 +8,7 @@
 //!
 //! A durable schedule and a bounded receipt identify each pass. A restart
 //! coalesces missed deadlines, and an interrupted batch rolls back as a unit.
+mod cleaners;
 mod schedule;
 mod sweep;
 use super::*;
@@ -241,4 +242,15 @@ async fn command_batch(
 pub async fn prune(db: &Database, policy: &Policy, now: i64) -> Result<Report> {
     failures::release_orphans(db).await?;
     run(&*connection(db).await?, "trim-commands", None, policy, now).await
+}
+
+/// Run the full daily housekeeping sweep directly (database cleaners, corrupt artwork audit,
+/// retired artwork purge, orphaned download release, and expired rotated log retention).
+pub async fn run_housekeeping(db: &Database, policy: &Policy, now: i64) -> Result<Report> {
+    let report = run(&*connection(db).await?, "housekeeping", None, policy, now).await?;
+    let _ = failures::release_orphans(db).await;
+    let _ = crate::artwork::audit_corrupt_cache(db, crate::artwork::PURGE_BATCH).await;
+    let _ = crate::artwork::purge_retired(db, crate::artwork::PURGE_BATCH).await;
+    let _ = crate::logging::prune_global_expired_logs(now.saturating_sub(policy.retention_seconds));
+    Ok(report)
 }
