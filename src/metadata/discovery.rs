@@ -199,10 +199,7 @@ impl ListMovie {
         };
         let cert = cert_supplied.then(|| certification(selected_cert).ok().flatten());
         let studio = canonical_scalar(self.studio).ok().flatten();
-        let genres = canonical_set(self.genres)
-            .ok()
-            .flatten()
-            .filter(|list| !list.is_empty());
+        let genres = canonical_set(self.genres).ok().flatten();
         let ratings = description::ratings(self.movie_ratings.as_ref(), self.ratings.as_deref());
         Ok(DiscoveryCandidate {
             tmdb_id: self.tmdb_id,
