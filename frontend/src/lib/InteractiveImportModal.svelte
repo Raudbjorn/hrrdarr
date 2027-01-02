@@ -27,23 +27,28 @@
   import { libraryHash } from './routes';
   import {
     INTERACTIVE_IMPORT_PAGE_SIZE,
+    INTERACTIVE_IMPORT_PENDING_KEY,
     MAX_INTERACTIVE_IMPORT_BATCH,
     addRecentFolder,
+    applyOutcomesToRows,
     buildInteractiveImportRequest,
     buildParsedImportRow,
     canonicalImportRequestKey,
     classifyReconciliation,
+    decodePendingBatch,
     deleteRecentFolder,
     fetchAllSeasonEpisodes,
     isDefiniteAdmissionRejection,
-    loadPendingBatch,
+    isRowLocked,
     loadSavedFolders,
     normalizeFolderPath,
-    persistPendingBatch,
+    persistPendingBatchChecked,
     persistSavedFolders,
+    readPendingBatchRaw,
     rowValidationErrors,
     summarizeReconciliation,
     toggleFavorite,
+    unlockBatchRows,
     type InteractiveImportOwnerContext,
     type InteractiveImportRow,
     type PendingInteractiveBatch,
@@ -102,6 +107,7 @@
 
   let alive = true;
   let loadEpoch = 0;
+  let lastPendingRaw: string | null = null;
 
   const canSwitchDomain = $derived(allowDomainSwitch && !downloadId && !pendingBatch);
   const currentRouteHash = () =>
@@ -121,13 +127,10 @@
   const pagedRows = $derived(
     visibleRows.slice(activeRowPage * INTERACTIVE_IMPORT_PAGE_SIZE, (activeRowPage + 1) * INTERACTIVE_IMPORT_PAGE_SIZE),
   );
-  const selectedRows = $derived(
-    rows.filter(r => r.selected && r.status !== 'queued' && r.status !== 'imported' && r.status !== 'uncertain'),
-  );
+  const selectedRows = $derived(rows.filter(r => r.selected && !isRowLocked(r.status)));
   const overBatchCap = $derived(selectedRows.length > MAX_INTERACTIVE_IMPORT_BATCH);
   const allVisibleSelected = $derived(
-    pagedRows.length > 0 &&
-      pagedRows.every(r => r.selected || r.status === 'queued' || r.status === 'imported' || r.status === 'uncertain'),
+    pagedRows.length > 0 && pagedRows.every(r => r.selected || isRowLocked(r.status)),
   );
   const currentFavorite = $derived(!!activeFolder && folders.favorites.includes(activeFolder));
 
@@ -138,27 +141,37 @@
     libraryItems = [...byId.values()].sort((a, b) => a.title.localeCompare(b.title));
   }
 
-  function setPendingBatch(next: PendingInteractiveBatch | null): boolean {
+  function applyPendingUi(next: PendingInteractiveBatch | null) {
+    pendingBatch = next;
     previewOnlyReconciled = false;
     if (next && next.operations.length) {
-      if (!persistPendingBatch(next)) return false;
-      pendingBatch = next;
       unresolvedWrites.record({
         key: 'interactive-import-batch',
         requestId: next.operations[0].operationId,
         kind: 'import',
         summary: `Interactive import batch admission outcome unknown (${next.operations.length} file${next.operations.length === 1 ? '' : 's'}).`,
         routeHash: currentRouteHash(),
-        onReconcile: () => {
-          if (alive) void reconcilePending();
-        },
+        onReconcile: () => { if (alive) void reconcilePending(); },
       });
-      return true;
+    } else {
+      unresolvedWrites.resolve('interactive-import-batch');
     }
-    pendingBatch = null;
-    persistPendingBatch(null);
-    unresolvedWrites.resolve('interactive-import-batch');
-    return true;
+  }
+
+  function setPendingBatch(next: PendingInteractiveBatch | null): 'ok' | 'conflict' | 'error' {
+    const res = persistPendingBatchChecked(next, lastPendingRaw);
+    if (!res.ok) {
+      if (res.conflict) {
+        lastPendingRaw = res.raw;
+        applyPendingUi(decodePendingBatch(res.raw));
+        return 'conflict';
+      }
+      previewOnlyReconciled = false;
+      return 'error';
+    }
+    lastPendingRaw = res.raw;
+    applyPendingUi(next && next.operations.length ? next : null);
+    return 'ok';
   }
 
   function saveFolders(next: SavedImportFolders) {
@@ -361,22 +374,14 @@
 
   function toggleAllVisible(checked: boolean) {
     const keys = new Set(pagedRows.map(r => r.key));
-    rows = rows.map(r =>
-      keys.has(r.key) && r.status !== 'queued' && r.status !== 'imported' && r.status !== 'uncertain'
-        ? { ...r, selected: checked }
-        : r,
-    );
+    rows = rows.map(r => (keys.has(r.key) && !isRowLocked(r.status) ? { ...r, selected: checked } : r));
   }
 
   function selectFirstBatchCap() {
     let remaining = MAX_INTERACTIVE_IMPORT_BATCH;
     rows = rows.map(r => {
-      if (r.status === 'queued' || r.status === 'imported' || r.status === 'uncertain') return r;
-      if (!r.selected) return r;
-      if (remaining > 0) {
-        remaining--;
-        return r;
-      }
+      if (isRowLocked(r.status) || !r.selected) return r;
+      if (remaining > 0) { remaining--; return r; }
       return { ...r, selected: false };
     });
   }
@@ -394,23 +399,20 @@
       return;
     }
     const outcomes = classifyReconciliation(batch, response.data);
-    const requestKeyByOp = new Map(batch.operations.map(op => [op.operationId, op.requestKey ?? null]));
-    for (const out of outcomes) {
-      updateRow(out.key, {
-        status: out.status,
-        selected: out.selected,
-        operationId: out.keepOperationId ? out.operationId : null,
-        previewRequestKey: out.keepOperationId ? (requestKeyByOp.get(out.operationId) ?? null) : null,
-        statusMessage: out.statusMessage,
-      });
-    }
+    rows = applyOutcomesToRows(rows, batch, outcomes);
     const summary = summarizeReconciliation(batch, outcomes);
     if (summary.retainedOps.length > 0) {
-      setPendingBatch({ ...batch, operations: summary.retainedOps });
-      previewOnlyReconciled = summary.canConfirmPreviewOnly;
-      error = summary.message;
+      const saved = setPendingBatch({ ...batch, operations: summary.retainedOps });
+      if (saved === 'ok') { previewOnlyReconciled = summary.canConfirmPreviewOnly; error = summary.message; }
+      else {
+        previewOnlyReconciled = false;
+        error = saved === 'conflict'
+          ? 'Pending batch changed in another tab; re-run reconciliation before unlocking or authorizing.'
+          : 'Could not update retained pending batch in browser storage; unlock remains blocked until storage is available.';
+      }
+    } else if (setPendingBatch(null) === 'conflict') {
+      error = 'Pending batch changed in another tab during reconciliation; review the updated pending batch before authorizing.';
     } else {
-      setPendingBatch(null);
       notice = summary.message;
     }
     if (summary.completeCount > 0 || summary.activeCount > 0) {
@@ -420,25 +422,24 @@
 
   function confirmPreviewOnlySettled() {
     if (!pendingBatch || !previewOnlyReconciled || importing || reconciling) return;
-    if (
-      !window.confirm(
-        'Confirm that the earlier import request has finished without queueing on the server and unlock this batch for explicit re-authorization?',
-      )
-    ) {
+    const preCheck = readPendingBatchRaw();
+    if (!preCheck.ok || preCheck.raw !== lastPendingRaw) {
+      if (preCheck.ok) { lastPendingRaw = preCheck.raw; applyPendingUi(decodePendingBatch(preCheck.raw)); }
+      else previewOnlyReconciled = false;
+      error = 'Pending batch changed in another tab or storage is unavailable; reconcile before unlocking.';
       return;
     }
+    if (!window.confirm('Confirm that the earlier import request has finished without queueing on the server and unlock this batch for explicit re-authorization?')) return;
     const batch = pendingBatch;
-    setPendingBatch(null);
-    error = '';
-    for (const op of batch.operations) {
-      updateRow(op.key, {
-        status: 'ready',
-        selected: true,
-        operationId: op.operationId,
-        previewRequestKey: op.requestKey ?? null,
-        statusMessage: 'Unlocked after preview-only reconciliation; review settings before importing.',
-      });
+    const cleared = setPendingBatch(null);
+    if (cleared !== 'ok') {
+      error = cleared === 'conflict'
+        ? 'Pending batch changed in another tab before unlock completed; reconcile before authorizing.'
+        : 'Could not clear saved pending batch from browser storage; unlock remains blocked.';
+      return;
     }
+    error = '';
+    rows = unlockBatchRows(rows, batch);
     notice = `Unlocked ${batch.operations.length} preview operation(s) for explicit re-authorization.`;
   }
 
@@ -446,6 +447,16 @@
     if (importing || reconciling || pendingBatch || !selectedRows.length) return;
     error = '';
     notice = '';
+    const storageCheck = readPendingBatchRaw();
+    if (storageCheck.ok && storageCheck.raw !== lastPendingRaw) {
+      lastPendingRaw = storageCheck.raw;
+      const crossTab = decodePendingBatch(storageCheck.raw);
+      applyPendingUi(crossTab);
+      if (crossTab) {
+        error = 'Another tab has an unresolved interactive import batch; reconcile before authorizing.';
+        return;
+      }
+    }
 
     if (selectedRows.length > MAX_INTERACTIVE_IMPORT_BATCH) {
       error = `Select at most ${MAX_INTERACTIVE_IMPORT_BATCH} files per import batch (currently ${selectedRows.length} selected).`;
@@ -507,12 +518,17 @@
         operations: previewedOps,
         recordedAt: new Date().toISOString(),
       };
-      // Refuse to authorize if pending operation IDs cannot be durably persisted for recovery.
-      if (!setPendingBatch(batchRecord)) {
+      // Refuse to authorize if pending operation IDs cannot be durably persisted or another tab changed storage.
+      const saved = setPendingBatch(batchRecord);
+      if (saved !== 'ok') {
         for (const op of previewedOps) {
-          updateRow(op.key, { status: 'failed', statusMessage: 'Could not persist recovery IDs; not queued.' });
+          updateRow(op.key, { status: 'failed', statusMessage: saved === 'conflict' ? 'Another tab updated pending imports; not queued.' : 'Could not persist recovery IDs; not queued.' });
         }
-        failedMessages.push('Browser storage could not save recovery operation IDs before queueing; free storage or enable localStorage and retry. Nothing in this batch was queued.');
+        failedMessages.push(
+          saved === 'conflict'
+            ? 'Pending import batch changed in another tab; reconcile before authorizing. Nothing in this batch was queued.'
+            : 'Browser storage could not save recovery operation IDs before queueing; free storage or enable localStorage and retry. Nothing in this batch was queued.',
+        );
       } else {
         const queued = await createManualImportCommands({ operation_ids: operationIds, priority });
         if (queued.ok) {
@@ -554,20 +570,16 @@
   onMount(() => {
     alive = true;
     folders = loadSavedFolders();
-    const retained = loadPendingBatch();
-    if (retained) {
-      pendingBatch = retained;
-      unresolvedWrites.record({
-        key: 'interactive-import-batch',
-        requestId: retained.operations[0].operationId,
-        kind: 'import',
-        summary: `Interactive import batch admission outcome unknown (${retained.operations.length} file${retained.operations.length === 1 ? '' : 's'}).`,
-        routeHash: currentRouteHash(),
-        onReconcile: () => {
-          if (alive) void reconcilePending();
-        },
-      });
-    }
+    const initialRaw = readPendingBatchRaw();
+    lastPendingRaw = initialRaw.ok ? initialRaw.raw : null;
+    applyPendingUi(decodePendingBatch(lastPendingRaw));
+    const onStorage = (ev: StorageEvent) => {
+      if (ev.key !== null && ev.key !== INTERACTIVE_IMPORT_PENDING_KEY) return;
+      const latest = readPendingBatchRaw();
+      lastPendingRaw = latest.ok ? latest.raw : null;
+      applyPendingUi(decodePendingBatch(lastPendingRaw));
+    };
+    window.addEventListener('storage', onStorage);
     dialog.showModal();
     if (initialFolder.trim()) {
       void openFolder(initialFolder);
@@ -575,6 +587,7 @@
     return () => {
       alive = false;
       ++loadEpoch;
+      window.removeEventListener('storage', onStorage);
     };
   });
 </script>
@@ -731,7 +744,7 @@
         <footer class="modal-footer">
           <label>
             {tr('Import mode')}
-            <select bind:value={transferMode} disabled={importing} onchange={() => { rows = rows.map(r => (r.status !== 'queued' && r.status !== 'imported' && r.status !== 'uncertain' ? { ...r, operationId: null, previewRequestKey: null } : r)); }}>
+            <select bind:value={transferMode} disabled={importing} onchange={() => { rows = rows.map(r => (!isRowLocked(r.status) ? { ...r, operationId: null, previewRequestKey: null } : r)); }}>
               <option value="copy">{tr('Copy (keep source)')}</option>
               <option value="move">{tr('Move (retire source after import)')}</option>
               <option value="hardlink">{tr('Hardlink (same filesystem)')}</option>
@@ -763,16 +776,7 @@
 </dialog>
 
 <style>
-  .interactive-import-dialog {
-    width: min(82rem, 96vw);
-    max-height: 90vh;
-    border: 1px solid var(--line, #cbd5de);
-    border-radius: .5rem;
-    padding: 1.25rem;
-    color: var(--ink, inherit);
-    background: var(--panel, #fff);
-    overflow: auto;
-  }
+  .interactive-import-dialog { width: min(82rem, 96vw); max-height: 90vh; border: 1px solid var(--line, #cbd5de); border-radius: .5rem; padding: 1.25rem; color: var(--ink, inherit); background: var(--panel, #fff); overflow: auto; }
   .interactive-import-dialog::backdrop { background: #10233588; }
   .modal-header { display: flex; justify-content: space-between; align-items: start; gap: 1rem; border-bottom: 1px solid var(--line, #dce3e9); padding-bottom: .75rem; margin-bottom: 1rem; }
   .modal-header h2 { margin: 0; font-size: 1.25rem; }

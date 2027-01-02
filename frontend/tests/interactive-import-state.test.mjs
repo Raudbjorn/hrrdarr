@@ -13,12 +13,15 @@ import {
   formatBitmaskLabels,
   formatEpisodeSelection,
   isDefiniteAdmissionRejection,
+  isRowLocked,
   loadPendingBatch,
   MAX_INTERACTIVE_IMPORT_BATCH,
   MAX_PENDING_BATCH_STORAGE_CHARS,
   MAX_RECENT_FOLDERS,
   normalizeFolderPath,
   persistPendingBatch,
+  persistPendingBatchChecked,
+  readPendingBatchRaw,
   resolveLanguageIds,
   resolveQualityId,
   rowValidationErrors,
@@ -259,8 +262,32 @@ test('pending batch recovery distinguishes definite rejection from unknown outco
     };
     assert.equal(persistPendingBatch(batch), true);
     assert.equal(loadPendingBatch()?.operations.length, 2);
-    assert.equal(persistPendingBatch(null), true);
+    // Cross-tab CAS guard rejects stale expectedRaw and reports conflict.
+    const savedRaw = readPendingBatchRaw();
+    assert.equal(savedRaw.ok, true);
+    const staleWrite = persistPendingBatchChecked(null, null);
+    assert.equal(staleWrite.ok, false);
+    assert.equal(staleWrite.conflict, true);
+    const cleanClear = persistPendingBatchChecked(null, savedRaw.raw);
+    assert.equal(cleanClear.ok, true);
     assert.equal(loadPendingBatch(), null);
+
+    // Recovery-required reconciliation produces locked 'recovery' status so mode change cannot abandon it.
+    assert.equal(isRowLocked('recovery'), true);
+    assert.equal(isRowLocked('failed'), false);
+    const recOutcomes = classifyReconciliation(batch, [
+      { operation_id: op1, operation: { id: op1, status: 'staging', error_code: 'disk_full', path_failure_code: null, recovery_required: true }, active_command: null },
+      { operation_id: op2, operation: { id: op2, status: 'complete', error_code: null, path_failure_code: null, recovery_required: false }, active_command: null },
+    ]);
+    assert.deepEqual(recOutcomes[0], {
+      key: '/downloads/pack/ep1.mkv',
+      operationId: op1,
+      status: 'recovery',
+      selected: false,
+      statusMessage: 'Needs recovery (disk_full)',
+      keepOperationId: true,
+      category: 'recovery',
+    });
 
     // Oversized payload is refused before touching storage.
     const huge = {

@@ -49,10 +49,14 @@ export interface InteractiveImportRow {
   releaseType: number | null;
   replaceExisting: boolean;
   selectionGen: number;
-  status: 'ready' | 'previewing' | 'queued' | 'imported' | 'uncertain' | 'failed';
+  status: 'ready' | 'previewing' | 'queued' | 'imported' | 'uncertain' | 'recovery' | 'failed';
   operationId: string | null;
   previewRequestKey: string | null;
   statusMessage: string;
+}
+
+export function isRowLocked(status: InteractiveImportRow['status']): boolean {
+  return status === 'queued' || status === 'imported' || status === 'uncertain' || status === 'recovery';
 }
 
 export interface PendingInteractiveOperation {
@@ -335,7 +339,7 @@ export function classifyReconciliation(
     }
     if (rec.operation?.recovery_required || rec.operation?.error_code || rec.operation?.path_failure_code) {
       const code = rec.operation.path_failure_code ?? rec.operation.error_code ?? 'recovery_required';
-      return { key: op.key, operationId: op.operationId, status: 'failed', selected: false, statusMessage: `Needs recovery (${code})`, keepOperationId: true, category: 'recovery' };
+      return { key: op.key, operationId: op.operationId, status: 'recovery', selected: false, statusMessage: `Needs recovery (${code})`, keepOperationId: true, category: 'recovery' };
     }
     if (!rec.operation) {
       return { key: op.key, operationId: op.operationId, status: 'ready', selected: false, statusMessage: 'Operation not found on server; review before authorizing.', keepOperationId: false, category: 'not_found' };
@@ -392,6 +396,83 @@ export function summarizeReconciliation(
     activeCount, completeCount, notFoundCount, recoveryCount, previewOnlyCount, inconclusiveCount,
     completedIds, retainedOps, canConfirmPreviewOnly, message,
   };
+}
+
+export function applyOutcomesToRows(
+  rows: readonly InteractiveImportRow[],
+  batch: PendingInteractiveBatch,
+  outcomes: readonly ReconciledRowOutcome[],
+): InteractiveImportRow[] {
+  const byKey = new Map(outcomes.map(o => [o.key, o]));
+  const reqByOp = new Map(batch.operations.map(op => [op.operationId, op.requestKey ?? null]));
+  return rows.map(row => {
+    const out = byKey.get(row.key);
+    if (!out) return row;
+    return {
+      ...row,
+      status: out.status,
+      selected: out.selected,
+      operationId: out.keepOperationId ? out.operationId : null,
+      previewRequestKey: out.keepOperationId ? (reqByOp.get(out.operationId) ?? null) : null,
+      statusMessage: out.statusMessage,
+    };
+  });
+}
+
+export function unlockBatchRows(
+  rows: readonly InteractiveImportRow[],
+  batch: PendingInteractiveBatch,
+): InteractiveImportRow[] {
+  const byKey = new Map(batch.operations.map(op => [op.key, op]));
+  return rows.map(row => {
+    const op = byKey.get(row.key);
+    if (!op) return row;
+    return {
+      ...row,
+      status: 'ready',
+      selected: true,
+      operationId: op.operationId,
+      previewRequestKey: op.requestKey ?? null,
+      statusMessage: 'Unlocked after preview-only reconciliation; review settings before importing.',
+    };
+  });
+}
+
+export function readPendingBatchRaw(): { ok: true; raw: string | null } | { ok: false } {
+  try {
+    return { ok: true, raw: localStorage.getItem(INTERACTIVE_IMPORT_PENDING_KEY) };
+  } catch {
+    return { ok: false };
+  }
+}
+
+export type CheckedPendingWrite =
+  | { ok: true; raw: string | null }
+  | { ok: false; conflict: true; raw: string | null }
+  | { ok: false; conflict: false };
+
+export function persistPendingBatchChecked(
+  batch: PendingInteractiveBatch | null,
+  expectedRaw: string | null,
+): CheckedPendingWrite {
+  try {
+    const current = localStorage.getItem(INTERACTIVE_IMPORT_PENDING_KEY);
+    if (current !== expectedRaw) return { ok: false, conflict: true, raw: current };
+    if (!batch || !batch.operations.length) {
+      localStorage.removeItem(INTERACTIVE_IMPORT_PENDING_KEY);
+      return { ok: true, raw: null };
+    }
+    const raw = JSON.stringify(batch);
+    if (raw.length > MAX_PENDING_BATCH_STORAGE_CHARS) return { ok: false, conflict: false };
+    localStorage.setItem(INTERACTIVE_IMPORT_PENDING_KEY, raw);
+    const verified = decodePendingBatch(localStorage.getItem(INTERACTIVE_IMPORT_PENDING_KEY));
+    if (verified === null || verified.operations.length !== batch.operations.length) {
+      return { ok: false, conflict: false };
+    }
+    return { ok: true, raw };
+  } catch {
+    return { ok: false, conflict: false };
+  }
 }
 
 export function persistPendingBatch(batch: PendingInteractiveBatch | null): boolean {

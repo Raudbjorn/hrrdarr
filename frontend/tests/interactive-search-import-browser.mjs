@@ -474,8 +474,8 @@ await withMockApp(
     }
     if (pathname === '/api/v1/imports' && method === 'POST') {
       const body = req.postDataJSON();
-      state.manualPreviews.push(body);
       const id = uuid(900 + state.nextOp++);
+      state.manualPreviews.push({ id, ...body });
       return fulfillJson(route, { id, target: body.target, status: 'preview', message: 'Ready', error_code: null, path_failure_code: null, recovery_required: false }, 202);
     }
     if (pathname === '/api/v1/manual-import/commands' && method === 'POST') {
@@ -545,7 +545,11 @@ await withMockApp(
   },
   async ({ page, origin, errors }) => {
     await page.addInitScript({ content: axe.source });
-    page.on('dialog', d => d.accept());
+    const dialogMessages = [];
+    page.on('dialog', d => {
+      dialogMessages.push(d.message());
+      return d.accept();
+    });
 
     // 1. TV & Movie unified auto-running interactive search + RankedReleases columns, filters, popover + axe-core
     for (const [domain, hash, openBtn, acceptedTitle, rejectedTitle, flagLabel] of [
@@ -695,7 +699,9 @@ await withMockApp(
     await retryModal.getByText(/Command history is full\. Nothing in this batch was queued\./).waitFor();
     assert.equal(state.manualPreviews.length, beforeMovePreviews + 2);
     assert.equal(state.manualPreviews[beforeMovePreviews].mode, 'move');
+    const movePreviewIds = [state.manualPreviews[beforeMovePreviews].id, state.manualPreviews[beforeMovePreviews + 1].id];
     const moveBatchOpIds = [...state.manualBatches.at(-1).operation_ids];
+    assert.deepEqual(moveBatchOpIds, movePreviewIds, 'Move batch must submit exact Move preview IDs');
 
     // Switch mode from Move to Copy on the failed rows and retry -> must create fresh Copy previews.
     await retryModal.getByRole('combobox', { name: 'Import mode', exact: true }).selectOption('copy');
@@ -706,7 +712,9 @@ await withMockApp(
     assert.equal(state.manualPreviews.length, beforeCopyPreviews + 2);
     assert.equal(state.manualPreviews[beforeCopyPreviews].mode, 'copy');
     assert.equal(state.manualPreviews[beforeCopyPreviews + 1].mode, 'copy');
+    const copyPreviewIds = [state.manualPreviews[beforeCopyPreviews].id, state.manualPreviews[beforeCopyPreviews + 1].id];
     const copyBatchOpIds = [...state.manualBatches.at(-1).operation_ids];
+    assert.deepEqual(copyBatchOpIds, copyPreviewIds, 'Copy retry must submit exact newly created Copy preview IDs');
     for (const id of copyBatchOpIds) {
       assert.equal(moveBatchOpIds.includes(id), false, 'Copy retry must never reuse a Move preview operation ID');
     }
@@ -716,11 +724,14 @@ await withMockApp(
     const unlockBtn = retryModal.getByRole('button', { name: 'Confirm earlier request settled & unlock', exact: true });
     await unlockBtn.waitFor();
     assert.equal(await retryModal.getByRole('button', { name: /Import .* selected/ }).isDisabled(), true);
+    const dialogsBeforeUnlock = dialogMessages.length;
     await unlockBtn.click();
     await retryModal.getByText(/Unlocked 2 preview operation/).waitFor();
+    assert.equal(dialogMessages.length, dialogsBeforeUnlock + 1, 'Unlock must prompt operator via window.confirm');
+    assert.match(dialogMessages.at(-1), /Confirm that the earlier import request has finished without queueing/);
     await retryModal.getByRole('button', { name: 'Import 2 selected files', exact: true }).click();
     await retryModal.getByText('Queued 2 files for import.').waitFor();
-    assert.deepEqual(state.manualBatches.at(-1).operation_ids, copyBatchOpIds, 'Unlocked matching Copy request reuses exact preview IDs');
+    assert.deepEqual(state.manualBatches.at(-1).operation_ids, copyPreviewIds, 'Unlocked matching Copy request reuses exact Copy preview IDs');
     await retryModal.getByRole('button', { name: 'Close', exact: true }).click();
     await retryModal.waitFor({ state: 'hidden' });
 
