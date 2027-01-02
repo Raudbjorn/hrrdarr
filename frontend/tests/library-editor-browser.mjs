@@ -88,23 +88,21 @@ try {
   await table.getByText('/owned-calendar/tv/harbor/s01e02.mkv',{exact:true}).waitFor();
   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'390px series detail overflow');
   await page.setViewportSize({width:1280,height:900});
-  // The last page is short. Reversing only its two rows would miss most of the latest season.
+  // Reasoning (#904): Series detail renders complete per-season collapsible accordions without
+  // slicing seasons across flat 25-row pages; verify all 27 episodes across Specials, Season 1,
+  // and Season 2 render intact and that reverse order reorders all seasons/episodes cleanly.
   const order = button(detail,'Highest season and episode first');
-  await detail.getByText('Episodes 1–25 of 27',{exact:true}).waitFor();
-  await button(detail,'Last episodes').click();
-  await detail.getByText('Episodes 26–27 of 27',{exact:true}).waitFor();
-  await button(detail,'Select episodes on this page').click();
+  await detail.getByText('Showing 27 of 27 episodes across 3 seasons',{exact:true}).waitFor();
+  const boxes=detail.getByRole('region',{name:'Episode list'}).getByRole('checkbox');
+  assert.equal(await boxes.count(),27);
+  await detail.getByRole('checkbox',{name:'Select S2 E23 Harbor followup 23'}).waitFor();
+  await button(detail,'Select all episodes').click();
   await order.click();
-  await detail.getByText('Episodes 1–25 of 27',{exact:true}).waitFor();
+  await detail.getByText('Showing 27 of 27 episodes across 3 seasons',{exact:true}).waitFor();
   assert.equal(await order.getAttribute('aria-pressed'),'true');
   assert.equal(await button(detail,'Monitor selected episodes').count(),0);
-  const boxes=detail.getByRole('region',{name:'Episode list'}).getByRole('checkbox');
-  assert.equal(await boxes.count(),25);
+  assert.equal(await boxes.count(),27);
   assert.match(await boxes.first().getAttribute('aria-label'),/^Select S2 E23 /);
-  await button(detail,'Last episodes').click();
-  await detail.getByText('Episodes 26–27 of 27',{exact:true}).waitFor();
-  await button(detail,'First episodes').click();
-  await detail.getByText('Episodes 1–25 of 27',{exact:true}).waitFor();
   await order.click();
   await detail.getByRole('checkbox',{name:'Select S1 E1 Calendar pilot'}).waitFor();
   // The same text also labels the settings overview. Open the disclosure.
@@ -120,13 +118,13 @@ try {
   await detail.getByText('Edit multiple seasons',{exact:true}).press('Enter');
   await button(seasons,'Monitor all seasons').click();
   await seasons.getByLabel(/^Season 1/).selectOption('unmonitor');
-  // Episode paging reloads the title. The mixed selection belongs to that
+  // Re-ordering reloads the title. The mixed selection belongs to that
   // series and must still be editable after the child component remounts.
-  await button(detail,'Next episodes').click();
+  await order.click();
   await detail.getByRole('checkbox',{name:'Select S2 E23 Harbor followup 23'}).waitFor();
   assert.ok(await button(seasons,'Save season changes (3)').isVisible(),
-    'The mixed season draft must survive paging');
-  await button(detail,'Previous episodes').click();
+    'The mixed season draft must survive episode re-ordering');
+  await order.click();
   await button(seasons,'Save season changes (3)').waitFor();
   assert.ok(await button(detail,'Season 1: monitored').isDisabled(),
     'An individual season edit must not overwrite a pending mixed selection');
@@ -149,10 +147,13 @@ try {
   assert.deepEqual(request,{episode_ids:[episodes.pilot],monitored:true});
   await button(detail,'Unmonitor Calendar pilot').waitFor();
   await pilot.check();
-  await button(detail,'Next episodes').click();
+  await order.click();
   await detail.getByRole('checkbox',{name:'Select S2 E23 Harbor followup 23'}).waitFor();
-  assert.equal(await button(detail,'Monitor selected episodes').count(),0,'Selections must not cross pages');
-  await button(detail,'Select episodes on this page').click();
+  assert.equal(await button(detail,'Monitor selected episodes').count(),0,'Selections must clear across detail reloads');
+  await order.click();
+  for(const ep of rows.slice(25)) {
+    await detail.getByRole('checkbox',{name:`Select S${ep.season} E${ep.number} ${ep.title}`}).check();
+  }
   const second=await save(button(detail,'Unmonitor selected episodes'),'episodes/monitor');
   assert.deepEqual(second.episode_ids,rows.slice(25).map(e=>e.id));
   for(const [i,e] of (await all()).entries()) assert.equal(e.monitored,i<25&&(e.season!==1||e.id===episodes.pilot));

@@ -12,9 +12,10 @@
 
   const tr = useTranslation();
 
-  let { seriesId, monitored, seasons, disabled, onsettings }: {
+  let { seriesId, monitored, seasons, disabled, onsettings, onstate }: {
     seriesId: number; monitored: boolean; seasons: LibrarySeason[]; disabled: boolean;
     onsettings: (domain:MediaDomain)=>void;
+    onstate?: (state: { ready: boolean; busy: boolean; hasPending: boolean; activeSeasons: number[]; activeSeries: boolean }) => void;
   } = $props();
 
   let interactive = $state<ReturnType<typeof listSeasonEpisodes> | null>(null);
@@ -34,6 +35,30 @@
   const eligible = $derived(selected === null || seasons.some(s => s.number === selected && s.monitored));
   const overlap = $derived(groups.some(g => activeGroup(g) &&
     (selected === null || g.season === null || g.season === selected)));
+
+  $effect(() => {
+    const active = groups.filter(activeGroup);
+    onstate?.({
+      ready,
+      busy,
+      hasPending: !!pending,
+      activeSeasons: active.flatMap(g => (g.season === null ? [] : [g.season])),
+      activeSeries: active.some(g => g.season === null),
+    });
+  });
+
+  export function startSeasonSearch(seasonNumber: number) {
+    const seasonEligible = seasons.some(s => s.number === seasonNumber && s.monitored);
+    const seasonOverlap = groups.some(g => activeGroup(g) && (g.season === null || g.season === seasonNumber));
+    if (!ready || busy || pending || !monitored || disabled || !seasonEligible || seasonOverlap) return;
+    selected = seasonNumber;
+    interactive = null;
+    void submit({
+      action: 'start',
+      saved: Date.now(),
+      input: { series_id: seriesId, request_id: crypto.randomUUID(), season: seasonNumber },
+    });
+  }
 
   function remember(next:PendingSearch | null) {
     pending = next;

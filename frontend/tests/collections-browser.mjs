@@ -259,17 +259,21 @@ try{
  // The fixture serves collection summaries but no individual detail for this member.
  const member=movies.find(m=>m.tmdb_id===7002);
  assert.equal((await api('get',`/api/v1/movies/${member.id}`)).collection_metadata_pending,true);
+ await page.goto(`${origin}/#/movies/${member.id}`);
+ const metadata=page.getByRole('region',{name:'Metadata refresh',exact:true});
+ await metadata.getByText('Full movie details have not loaded yet.',{exact:false}).waitFor();
+ await metadata.getByRole('button',{name:'Refresh metadata',exact:true}).click({trial:true});
+ // Reasoning (#904): duplicated inline Movie history was removed from MovieFactsPanel.svelte;
+ // verify single canonical movie history loads through the unified History tab.
+ assert.equal(await page.getByRole('region',{name:'Movie history'}).count(),0);
  const historyResponse=page.waitForResponse(response=>{
    const url=new URL(response.url());
    return url.pathname.endsWith('/api/v1/history') && url.searchParams.get('media_type')==='movies'
      && url.searchParams.get('movie_id')===String(member.id);
  });
- await page.goto(`${origin}/#/movies/${member.id}`);
- const metadata=page.getByRole('region',{name:'Metadata refresh',exact:true});
- await metadata.getByText('Full movie details have not loaded yet.',{exact:false}).waitFor();
- await metadata.getByRole('button',{name:'Refresh metadata',exact:true}).click({trial:true});
+ await page.getByRole('tab',{name:'History',exact:true}).click();
  assert.equal((await historyResponse).status(),200);
- await page.getByRole('region',{name:'Movie history'}).getByText('No history recorded for this movie.').waitFor();
+ await page.getByRole('region',{name:/^History for /}).getByText(/No history events recorded for/).waitFor();
  const facts=page.getByRole('region',{name:'Movie details',exact:true});
  const trailers=facts.getByRole('link',{name:'View trailers on TMDB'});
  await trailers.waitFor();
