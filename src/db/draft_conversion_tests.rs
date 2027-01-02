@@ -42,7 +42,7 @@ const POPULATE: &str = "
     INSERT INTO quality_profiles(id,media_type,name) VALUES(1,'movies','Any'),(2,'tv','Any');
     INSERT INTO tags(id,media_type,label) VALUES(1,'movies','kept'),(2,'movies','also'),(3,'tv','shows');
     INSERT INTO series(id,tvdb_id,title,path) VALUES(1,101,'TV','/tv/one');
-    INSERT INTO seasons VALUES(1,1,1);
+    INSERT INTO seasons(series_id,number,monitored) VALUES(1,1,1);
     INSERT INTO episodes(id,series_id,season,number,title) VALUES(1,1,1,1,'One');
     INSERT INTO movie_metadata(id,tmdb_id,title,year) VALUES(1,11,'One',2001),(2,12,'Two',2002),(3,13,'Three',2003);
     INSERT INTO movie_collections(id,tmdb_id,title,monitored,search_on_add,quality_profile_id,root_folder_id,minimum_availability,metadata_revision,local_edit,snapshot_owned) VALUES

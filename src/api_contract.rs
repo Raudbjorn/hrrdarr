@@ -329,6 +329,7 @@ pub fn render() -> String {
         crate::library::SeriesLookupAdd,
         crate::library::MovieLookupAdd,
         crate::metadata::LookupResult,
+        crate::metadata::MetadataOriginStatus,
         crate::metadata::SeriesDetails,
         crate::metadata::MovieDetails,
         crate::metadata::CreditDetails,

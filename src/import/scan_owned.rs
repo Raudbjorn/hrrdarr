@@ -353,9 +353,10 @@ pub(super) async fn commit(
                 )
                 .await?;
                 let fid = tx.last_insert_rowid();
+                let release_hash = crate::search::parser::release_hash(&e.title).map(str::to_owned);
                 tx.execute(
-                    "INSERT INTO file_metadata(media_type,episode_file_id,size,date_added,season_number,quality_id,revision_json,original_release_title,languages_json,release_group,indexer_flags,release_type,media_info_json)VALUES('tv',?,?,strftime('%Y-%m-%dT%H:%M:%SZ','now'),?,?,?,?,?,?,?,?,?)",
-                    params![fid, size, season, f.quality_id, f.revision_json.clone(), e.title.clone(), languages, e.release_group.clone(), e.indexer_flags, e.release_type, info],
+                    "INSERT INTO file_metadata(media_type,episode_file_id,size,date_added,season_number,quality_id,revision_json,original_release_title,languages_json,release_group,indexer_flags,release_type,media_info_json,release_hash)VALUES('tv',?,?,strftime('%Y-%m-%dT%H:%M:%SZ','now'),?,?,?,?,?,?,?,?,?,?)",
+                    params![fid, size, season, f.quality_id, f.revision_json.clone(), e.title.clone(), languages, e.release_group.clone(), e.indexer_flags, e.release_type, info, release_hash],
                 )
                 .await?;
                 for (episode, expected) in &f.members {
@@ -416,9 +417,10 @@ pub(super) async fn commit(
                     .await?;
                     tx.last_insert_rowid()
                 };
+                let release_hash = crate::search::parser::release_hash(&e.title).map(str::to_owned);
                 tx.execute(
-                    "INSERT INTO file_metadata(media_type,movie_file_id,size,date_added,original_file_path,quality_id,revision_json,original_release_title,languages_json,release_group,indexer_flags,release_type,media_info_json)VALUES('movies',?,?,strftime('%Y-%m-%dT%H:%M:%SZ','now'),?,?,?,?,?,?,?,?,?)",
-                    params![fid, size, plan.source.clone(), f.quality_id, f.revision_json.clone(), e.title.clone(), languages, e.release_group.clone(), e.indexer_flags, e.release_type, info],
+                    "INSERT INTO file_metadata(media_type,movie_file_id,size,date_added,original_file_path,quality_id,revision_json,original_release_title,languages_json,release_group,indexer_flags,release_type,media_info_json,release_hash)VALUES('movies',?,?,strftime('%Y-%m-%dT%H:%M:%SZ','now'),?,?,?,?,?,?,?,?,?,?)",
+                    params![fid, size, plan.source.clone(), f.quality_id, f.revision_json.clone(), e.title.clone(), languages, e.release_group.clone(), e.indexer_flags, e.release_type, info, release_hash],
                 )
                 .await?;
                 tx.execute(

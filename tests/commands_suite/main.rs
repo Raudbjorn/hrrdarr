@@ -16,6 +16,7 @@ mod import_decision_specs;
 mod manual_import_commands;
 mod manual_import_reconcile;
 mod metadata_commands;
+mod metadata_parity;
 mod release_decisions;
 mod rename_commands;
 mod rss_commands;

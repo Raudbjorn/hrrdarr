@@ -431,9 +431,14 @@ pub(super) async fn cancel_pass_in_transaction(tx: &Connection, id: Uuid) -> Res
     tx.execute("UPDATE metadata_refresh_commands SET status='cancelled',completed_at=?,error_code=NULL
             WHERE id=(SELECT s.command_id FROM library_refresh_schedules s JOIN library_refresh_children b
                 ON b.command_id=s.command_id WHERE s.run_id=?)", params![at,id.to_string()]).await?;
-    let changed=tx.execute("UPDATE library_refresh_schedules SET completed_at=?1,next_run_at=?1+interval_seconds,
-            last_result='cancelled',run_id=NULL,cursor_id=0,upper_id=NULL,command_id=NULL WHERE run_id=?2",
-            params![at,id.to_string()]).await?;
+    let changed = tx
+        .execute(
+            "UPDATE library_refresh_schedules SET completed_at=?1,next_run_at=?1+interval_seconds,
+            last_result='cancelled',run_id=NULL,cursor_id=0,upper_id=NULL,command_id=NULL,
+            changed_ids_json=NULL,changed_checked_at=NULL WHERE run_id=?2",
+            params![at, id.to_string()],
+        )
+        .await?;
     if changed == 0 {
         return Err(Error(StatusCode::NOT_FOUND, "metadata_pass_not_found"));
     }
@@ -464,11 +469,64 @@ pub(super) async fn begin_pass(c: &Connection, media: &str, timestamp: i64) -> R
     Ok((run, upper))
 }
 
+const MAX_INCREMENTAL_LOOKBACK_SECONDS: i64 = 14 * 86_400;
+const INCREMENTAL_PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Performs the network `movie/changed?since=` probe before the worker opens its
+/// immediate claim transaction. Bounded to `INCREMENTAL_PROBE_TIMEOUT` so slow probes
+/// cannot starve unrelated command claims; timeouts, errors, or stale watermarks mark
+/// `changed_checked_at` with `changed_ids_json=NULL` to fall back to a full pass.
+pub(super) async fn prepare_due_incremental(
+    db: &Database,
+    client: &MetadataClient,
+    timestamp: i64,
+) -> Result<()> {
+    let last_sync = {
+        let c = connection(db).await?;
+        let Some(row) = c
+            .query(
+                "SELECT last_changed_sync_at FROM library_refresh_schedules
+                 WHERE media_type='movies' AND next_run_at<=?1 AND run_id IS NULL
+                   AND changed_checked_at IS NULL AND last_changed_sync_at IS NOT NULL",
+                [timestamp],
+            )
+            .await?
+            .next()
+            .await?
+        else {
+            return Ok(());
+        };
+        row.get::<i64>(0)?
+    };
+    // Record the conservative upper coverage bound BEFORE issuing the probe so upstream
+    // changes occurring during or after the probe are never skipped by the next watermark.
+    let probe_started = now().unwrap_or(timestamp).min(timestamp);
+    let changed_json = if timestamp >= last_sync
+        && timestamp - last_sync <= MAX_INCREMENTAL_LOOKBACK_SECONDS
+        && let Some(since) = chrono::DateTime::<chrono::Utc>::from_timestamp(last_sync, 0)
+    {
+        match tokio::time::timeout(INCREMENTAL_PROBE_TIMEOUT, client.changed_movies(since)).await {
+            Ok(Ok(ids)) => serde_json::to_string(&ids).ok(),
+            Ok(Err(_)) | Err(_) => None,
+        }
+    } else {
+        None
+    };
+    let c = connection(db).await?;
+    c.execute(
+        "UPDATE library_refresh_schedules SET changed_ids_json=?1,changed_checked_at=?2
+         WHERE media_type='movies' AND run_id IS NULL AND changed_checked_at IS NULL",
+        params![changed_json, probe_started],
+    )
+    .await?;
+    Ok(())
+}
+
 // The worker's immediate transaction owns both command admission and cursor advancement.
 pub(super) async fn schedule_due(c: &Connection, timestamp: i64) -> Result<()> {
     let mut due = c
         .query(
-            "SELECT media_type,cursor_id,upper_id FROM library_refresh_schedules
+            "SELECT media_type,cursor_id,upper_id,changed_ids_json IS NOT NULL FROM library_refresh_schedules
          WHERE next_run_at<=? AND command_id IS NULL ORDER BY next_run_at,media_type",
             [timestamp],
         )
@@ -479,20 +537,86 @@ pub(super) async fn schedule_due(c: &Connection, timestamp: i64) -> Result<()> {
             row.get::<String>(0)?,
             row.get::<i64>(1)?,
             row.get::<Option<i64>>(2)?,
+            row.get::<i64>(3)? != 0,
         ));
     }
     drop(due);
-    for (media, cursor, prior_upper) in passes {
+    for (media, cursor, prior_upper, incremental) in passes {
+        let upper = match prior_upper {
+            Some(id) => id,
+            None => begin_pass(c, &media, timestamp).await?.1,
+        };
+        if media == "movies" && incremental {
+            // Advance in one SQL query across all unchanged movies up to the next changed movie
+            // (or pass completion), avoiding per-row JSON parsing and BTreeSet allocation.
+            let next_changed = c
+                .query(
+                    "SELECT m.id FROM movies m
+                     JOIN movie_metadata d ON d.id=m.metadata_id
+                     WHERE m.id>?1 AND m.id<=?2
+                       AND typeof(d.tmdb_id)='integer' AND d.tmdb_id BETWEEN 1 AND ?3
+                       AND d.id BETWEEN 1 AND ?3
+                       AND EXISTS (SELECT 1 FROM library_refresh_changed_movies f WHERE f.tmdb_id=d.tmdb_id)
+                     ORDER BY m.id LIMIT 1",
+                    params![cursor, upper, MAX_REVISION],
+                )
+                .await?
+                .next()
+                .await?;
+            let Some(row) = next_changed else {
+                let skipped_tail: i64 = c
+                    .query(
+                        "SELECT count(*) FROM movies WHERE id>?1 AND id<=?2",
+                        params![cursor, upper],
+                    )
+                    .await?
+                    .next()
+                    .await?
+                    .map_or(Ok(0), |r| r.get(0))?;
+                c.execute(
+                    "UPDATE library_refresh_schedules SET completed_at=?1,next_run_at=?1+interval_seconds,
+                        skipped=skipped+?3,
+                        last_result=CASE WHEN failed>0 THEN 'failed' ELSE 'succeeded' END,
+                        last_changed_sync_at=CASE WHEN failed=0 THEN min(coalesce(changed_checked_at,started_at),started_at) ELSE last_changed_sync_at END,
+                        changed_ids_json=NULL,changed_checked_at=NULL,
+                        run_id=NULL,cursor_id=0,upper_id=NULL WHERE media_type=?2",
+                    params![timestamp, media, skipped_tail],
+                )
+                .await?;
+                continue;
+            };
+            let id = row.get::<i64>(0)?;
+            let skipped_before: i64 = c
+                .query(
+                    "SELECT count(*) FROM movies WHERE id>?1 AND id<?2",
+                    params![cursor, id],
+                )
+                .await?
+                .next()
+                .await?
+                .map_or(Ok(0), |r| r.get(0))?;
+            let target = MetadataRefreshTarget::Movies { movie_id: id };
+            let command = match admit(c, target, CommandPriority::Normal, timestamp, true).await {
+                Ok(cmd) => Some(cmd.id.to_string()),
+                Err(Error(StatusCode::TOO_MANY_REQUESTS, "command_history_full")) => continue,
+                Err(Error(StatusCode::CONFLICT, "list_cleanup_active")) => None,
+                Err(e) => return Err(e),
+            };
+            c.execute(
+                "UPDATE library_refresh_schedules
+                 SET cursor_id=?1,command_id=?2,skipped=skipped+?3+(?2 IS NULL)
+                 WHERE media_type=?4",
+                params![id, command, skipped_before, media],
+            )
+            .await?;
+            continue;
+        }
         let select = match media.as_str() {
             "tv" => "SELECT id,typeof(tvdb_id)='integer' AND tvdb_id BETWEEN 1 AND ?3
                 FROM series WHERE id>?1 AND id<=?2 ORDER BY id LIMIT 1",
             "movies" => "SELECT m.id,typeof(d.tmdb_id)='integer' AND d.tmdb_id BETWEEN 1 AND ?3 AND d.id BETWEEN 1 AND ?3
                 FROM movies m JOIN movie_metadata d ON d.id=m.metadata_id WHERE m.id>?1 AND m.id<=?2 ORDER BY m.id LIMIT 1",
             _ => return Err(bad()),
-        };
-        let upper = match prior_upper {
-            Some(id) => id,
-            None => begin_pass(c, &media, timestamp).await?.1,
         };
         let Some(row) = c
             .query(select, [cursor, upper, MAX_REVISION])
@@ -502,13 +626,17 @@ pub(super) async fn schedule_due(c: &Connection, timestamp: i64) -> Result<()> {
         else {
             c.execute("UPDATE library_refresh_schedules SET completed_at=?1,next_run_at=?1+interval_seconds,
                 last_result=CASE WHEN failed>0 THEN 'failed' ELSE 'succeeded' END,
+                last_changed_sync_at=CASE WHEN media_type='movies' AND failed=0 THEN min(coalesce(changed_checked_at,started_at),started_at) ELSE last_changed_sync_at END,
+                changed_ids_json=NULL,changed_checked_at=NULL,
                 run_id=NULL,cursor_id=0,upper_id=NULL WHERE media_type=?2",
                 params![timestamp,media]).await?;
             continue;
         };
         let id = row.get::<i64>(0)?;
-        // Legacy rows without a usable catalog ID must not stall the rest of the library.
-        let command = if row.get::<i64>(1)? != 0 {
+        let valid_identity = row.get::<i64>(1)? != 0;
+        // Legacy rows without a usable catalog ID advance the cursor without stalling the rest
+        // of the library.
+        let command = if valid_identity {
             let target = if media == "tv" {
                 MetadataRefreshTarget::Tv { series_id: id }
             } else {
@@ -549,6 +677,36 @@ pub(crate) async fn invalidate_tv_language(c: &Connection, series_id: Option<i64
         params![now()?, series_id],
     ).await?;
     Ok(())
+}
+
+pub(crate) async fn invalidate_tv_season_type(c: &Connection, series_id: i64) -> Result<()> {
+    c.execute(
+        "UPDATE metadata_refresh_commands
+         SET status='failed',completed_at=?1,error_code='target_changed'
+         WHERE media_type='tv' AND status='running' AND series_id=?2",
+        params![now()?, series_id],
+    )
+    .await?;
+    Ok(())
+}
+
+async fn tv_season_type(c: &Connection, series_id: i64) -> Result<String> {
+    let row = c
+        .query(
+            "SELECT season_type,episode_order FROM series WHERE id=?",
+            [series_id],
+        )
+        .await?
+        .next()
+        .await?
+        .ok_or(Error(StatusCode::CONFLICT, "target_changed"))?;
+    let season_type = row.get::<String>(0)?;
+    let episode_order = row.get::<String>(1)?;
+    Ok(if season_type == "official" && episode_order == "dvd" {
+        "dvd".to_owned()
+    } else {
+        season_type
+    })
 }
 
 struct Failure {
@@ -595,24 +753,43 @@ pub(super) async fn run(
     client: &MetadataClient,
     command: MetadataCommand,
 ) -> Result<()> {
-    let tv_language = match command.target {
-        MetadataRefreshTarget::Tv { .. } => {
-            match crate::metadata::tv_source::configured(db, Some(command.external_id)).await {
-                Ok(language) => Some(language),
-                Err(e) => return publish(db, &command, Err(remote_failure(e)), None).await,
-            }
+    let tv_context = match command.target {
+        MetadataRefreshTarget::Tv { series_id } => {
+            let language =
+                match crate::metadata::tv_source::configured(db, Some(command.external_id)).await {
+                    Ok(language) => language,
+                    Err(e) => return publish(db, &command, Err(remote_failure(e)), None).await,
+                };
+            let order = match tv_season_type(&*connection(db).await?, series_id).await {
+                Ok(order) => order,
+                Err(_) => {
+                    return publish(
+                        db,
+                        &command,
+                        Err(Failure {
+                            actual_not_found: false,
+                            code: "target_changed",
+                            retryable: false,
+                            retry_after: None,
+                        }),
+                        None,
+                    )
+                    .await;
+                }
+            };
+            Some((language, order))
         }
         MetadataRefreshTarget::Movies { .. } => None,
     };
     let probe = async {
         match command.target {
-            MetadataRefreshTarget::Tv { .. } => client
-                .series_in(
-                    command.external_id,
-                    tv_language.as_deref().ok_or(MetadataError::Unavailable)?,
-                )
-                .await
-                .map(refresh::Details::Series),
+            MetadataRefreshTarget::Tv { .. } => {
+                let (language, order) = tv_context.as_ref().ok_or(MetadataError::Unavailable)?;
+                client
+                    .series_in_order(command.external_id, language, order)
+                    .await
+                    .map(refresh::Details::Series)
+            }
             MetadataRefreshTarget::Movies { .. } => client
                 .configured_movie_with_collection(db, command.external_id)
                 .await
@@ -631,7 +808,15 @@ pub(super) async fn run(
             }
         }
     };
-    publish(db, &command, result, tv_language.as_deref()).await
+    publish(
+        db,
+        &command,
+        result,
+        tv_context
+            .as_ref()
+            .map(|(lang, order)| (lang.as_str(), order.as_str())),
+    )
+    .await
 }
 async fn enqueue_rescan(tx: &Connection, command: &MetadataCommand) {
     let (media, id) = match command.target {
@@ -654,7 +839,7 @@ async fn publish(
     db: &Database,
     command: &MetadataCommand,
     result: std::result::Result<refresh::Details, Failure>,
-    tv_language: Option<&str>,
+    tv_context: Option<(&str, &str)>,
 ) -> Result<()> {
     let c = connection(db).await?;
     let tx = c
@@ -663,11 +848,19 @@ async fn publish(
     let outcome=async {
         let Some(current)=retained(&tx,command.id).await? else{return Ok(None)};
         if !matches!(current.status,CommandStatus::Running){return Ok(None)}
-        // Do not publish a response fetched before a locale change, including a 404.
-        if let Some(language)=tv_language {
-            let current=crate::metadata::tv_source::language(&tx,Some(command.external_id)).await
+        // Do not publish a response fetched before a locale or seasonType change, including a 404.
+        if let Some((language, order)) = tv_context {
+            let current_lang = crate::metadata::tv_source::language(&tx,Some(command.external_id)).await
                 .map_err(|_|Error(StatusCode::INTERNAL_SERVER_ERROR,"command_storage_error"))?;
-            if current!=language{return Err(Error(StatusCode::CONFLICT,"target_changed"))}
+            if current_lang != language {
+                return Err(Error(StatusCode::CONFLICT,"target_changed"));
+            }
+            if let MetadataRefreshTarget::Tv { series_id } = command.target {
+                let current_order = tv_season_type(&tx, series_id).await?;
+                if current_order != order {
+                    return Err(Error(StatusCode::CONFLICT, "target_changed"));
+                }
+            }
         }
         let current_target=refresh::capture(&tx,command.target.writer()).await;
         let result=match current_target {

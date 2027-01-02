@@ -158,7 +158,7 @@ async fn library(db: &Database, root: &std::path::Path) -> (PathBuf, PathBuf) {
     )
     .await
     .unwrap();
-    c.execute_batch("INSERT INTO seasons VALUES(1,1,1);")
+    c.execute_batch("INSERT INTO seasons(series_id,number,monitored) VALUES(1,1,1);")
         .await
         .unwrap();
     c.execute(

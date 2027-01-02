@@ -45,6 +45,9 @@ fn episode(id: i64, season: i64, number: i64, title: &str) -> EpisodeDetails {
         runtime: None,
         overview: None,
         finale_type: None,
+        aired_after_season_number: None,
+        aired_before_season_number: None,
+        aired_before_episode_number: None,
     }
 }
 fn series() -> SeriesDetails {
@@ -52,9 +55,20 @@ fn series() -> SeriesDetails {
         actors: Some(vec![("Alex".into(), "Sam".into())]),
         overview: Some("A story".into()),
         first_aired: Some("2020-03-04".into()),
+        last_aired: None,
+        air_time: None,
+        original_title: None,
         certification: Some("TV-PG".into()),
         rating: Some(7.5),
+        ratings_votes: None,
         tmdb_id: Some(415),
+        tv_rage_id: None,
+        tvmaze_id: None,
+        mal_ids: None,
+        anilist_ids: None,
+        season_type: None,
+        season_types: None,
+        translations: None,
         runtime: None,
         network: None,
         original_country: None,
@@ -66,7 +80,9 @@ fn series() -> SeriesDetails {
         year: None,
         imdb_id: Some("tt1234567".into()),
         seasons: vec![0, 1, 2],
+        season_titles: Default::default(),
         dvd_mapping: None,
+        order_from_provider: false,
         season_posters: Default::default(),
         episode_stills: Default::default(),
         episodes: vec![
@@ -98,7 +114,11 @@ fn movie() -> MovieDetails {
         physical_release: None,
         secondary_year: None,
         original_language: None,
+        website: None,
+        youtube_trailer_id: None,
+        popularity: None,
         alternative_titles: None,
+        alternative_title_records: None,
         collection: Default::default(),
         credits: None, // Reasoning: new MovieDetails field; None preserves stored credits, keeping this fixture's prior semantics.
         images: None, // Reasoning: new MovieDetails field; None preserves recorded artwork sources.
@@ -280,7 +300,7 @@ async fn metadata_reconciliation_preserves_local_identity_policy_and_files() -> 
     assert_eq!(facts(&c).await, before);
     for sql in [
         "UPDATE episodes SET tvdb_id=NULL WHERE id=10",
-        "INSERT INTO series(id,tvdb_id,title,path) VALUES(2,202,'Other','/other');INSERT INTO seasons VALUES(2,1,1);INSERT INTO episodes(series_id,tvdb_id,season,number,title) VALUES(2,501,1,1,'Collision')",
+        "INSERT INTO series(id,tvdb_id,title,path) VALUES(2,202,'Other','/other');INSERT INTO seasons(series_id,number,monitored) VALUES(2,1,1);INSERT INTO episodes(series_id,tvdb_id,season,number,title) VALUES(2,501,1,1,'Collision')",
         "UPDATE episodes SET tvdb_id=501 WHERE id=11",
     ] {
         let tx = c.transaction().await?;

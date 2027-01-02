@@ -304,7 +304,20 @@ async fn plan(conn: &Connection, lineage: SourceLineage) -> Result<Vec<String>, 
         // Main 0097 adds recovery and permit-wait bookkeeping; its defaults (no attempts, no
         // backoff, no wait) are exactly the state of a row the source never retried or deferred.
         let appended: &[&str] = match table.as_str() {
-            "episodes" | "movies" => &["native_last_search_at"],
+            "episodes" => &[
+                "aired_after_season_number",
+                "aired_before_episode_number",
+                "aired_before_season_number",
+                "native_last_search_at",
+            ],
+            "movies" => &["native_last_search_at"],
+            "seasons" => &["title"],
+            "movie_alternative_titles" => &["source_id", "source_type", "year"],
+            "library_refresh_schedules" => &[
+                "changed_checked_at",
+                "changed_ids_json",
+                "last_changed_sync_at",
+            ],
             // 0266 adds indexer policies that are off until someone sets them.
             "provider_scopes" => &[
                 "fail_downloads",
@@ -314,16 +327,26 @@ async fn plan(conn: &Connection, lineage: SourceLineage) -> Result<Vec<String>, 
             ],
             // 0144 TV IMDb identities and 0175 catalog facts arrive only with a validated refresh.
             // 0268 keeps the aired episode order, without a DVD mapping.
+            // 0294 adds persisted season_type ('official' default) and nullable catalog columns.
             "series" => &[
                 "actors_json",
+                "air_time",
+                "anilist_ids",
                 "certification",
                 "dvd_mapping",
                 "episode_order",
                 "first_aired",
                 "imdb_id",
+                "last_aired",
+                "mal_ids",
+                "original_title",
                 "overview",
                 "rating",
+                "ratings_votes",
+                "season_type",
+                "season_types_json",
                 "tmdb_id",
+                "tv_rage_id",
                 "tvmaze_id",
             ],
             // The file list and the automatic mark of a download's scan are recorded only by new scans.
@@ -344,8 +367,8 @@ async fn plan(conn: &Connection, lineage: SourceLineage) -> Result<Vec<String>, 
                 "set_permissions_linux",
                 "use_hardlinks",
             ],
-            // 0258 adds editable scene_name; historical files leave it unknown.
-            "file_metadata" => &["scene_name"],
+            // 0258 adds editable scene_name; 0294 adds release_hash; historical files leave them unknown.
+            "file_metadata" => &["release_hash", "scene_name"],
             // 0286 records Cloudflare challenge classification only for failures observed after it.
             "indexer_status" => &["last_error_code"],
             // 0288 persists hashed OIDC session IDs for kept sessions issued after upgrade.
@@ -365,15 +388,19 @@ async fn plan(conn: &Connection, lineage: SourceLineage) -> Result<Vec<String>, 
             // only from then on.
             "wanted_search_receipts" => &["deferred", "skipped_held"],
             // 0113 cannot infer a historical movie certification; 0166 descriptive facts arrive
-            // with the next metadata refresh, as do the 0189 regional certifications and plots.
+            // with the next metadata refresh, as do the 0189 regional certifications and plots,
+            // and 0294 website/youtube_trailer_id/popularity.
             "movie_metadata" => &[
                 "certification",
                 "localized_plots_json",
                 "original_title",
                 "overview",
+                "popularity",
                 "ratings_json",
                 "regional_certifications_json",
                 "translations_json",
+                "website",
+                "youtube_trailer_id",
             ],
             // Early PR #32 deliveries predate 0129 and cannot prove an outage.
             "notification_deliveries" => &["outage_revision"],

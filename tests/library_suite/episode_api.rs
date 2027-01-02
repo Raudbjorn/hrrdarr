@@ -61,7 +61,7 @@ async fn episode_http_selectors_projections_atomic_monitoring_and_budgets() -> R
     let conn = db.connect().await?;
     conn.execute_batch(r#"INSERT INTO series(id,title,path,monitored) VALUES(1,'TV','/tv',1),(2,'Other','/other',1);
         UPDATE series SET runtime=0 WHERE id=1;
-        INSERT INTO seasons VALUES(1,0,1),(1,1,1),(2,1,1);
+        INSERT INTO seasons(series_id,number,monitored) VALUES(1,0,1),(1,1,1),(2,1,1);
         INSERT INTO episode_files VALUES(7,1,'/tv/pack.mkv');
         INSERT INTO file_metadata(media_type,episode_file_id,quality_id) VALUES('tv',7,4);
         INSERT INTO episodes(id,series_id,season,number,title,episode_file_id,monitored) VALUES
@@ -284,7 +284,7 @@ async fn episode_http_selectors_projections_atomic_monitoring_and_budgets() -> R
     );
 
     // The byte budget rejects a large page while a smaller page remains usable.
-    conn.execute_batch("INSERT INTO series(id,title,path) VALUES(3,'Large','/large'); INSERT INTO seasons VALUES(3,1,1);
+    conn.execute_batch("INSERT INTO series(id,title,path) VALUES(3,'Large','/large'); INSERT INTO seasons(series_id,number,monitored) VALUES(3,1,1);
         WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<24)
         INSERT INTO episodes(id,series_id,season,number,title,overview) SELECT 100+x,3,1,x,'Large',replace(hex(zeroblob(32768)),'0','x') FROM n;").await?;
     assert_eq!(
@@ -330,7 +330,7 @@ async fn episode_http_selectors_projections_atomic_monitoring_and_budgets() -> R
             .0,
         200
     );
-    conn.execute_batch("INSERT INTO series(id,title,path) VALUES(4,'Many','/many'); INSERT INTO seasons VALUES(4,1,1);
+    conn.execute_batch("INSERT INTO series(id,title,path) VALUES(4,'Many','/many'); INSERT INTO seasons(series_id,number,monitored) VALUES(4,1,1);
         WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<10001)
         INSERT INTO episodes(id,series_id,season,number,title) SELECT 1000+x,4,1,x,'Many' FROM n;").await?;
     assert_eq!(

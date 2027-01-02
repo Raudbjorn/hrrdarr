@@ -961,4 +961,8 @@ pub(super) const MIGRATIONS: &[(&str, &str)] = &[
         "v3_companion_roundtrips",
         include_str!("../../migrations/0293_v3_companion_roundtrips.sql"),
     ),
+    (
+        "metadata_parity",
+        include_str!("../../migrations/0294_metadata_parity.sql"),
+    ),
 ];

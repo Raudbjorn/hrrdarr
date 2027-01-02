@@ -409,6 +409,24 @@ async fn upgrade_witness(
             }
         }
     }
+    // Reasoning (#895): 0294 appends metadata columns to seasons, episodes, file_metadata,
+    // movie_alternative_titles, and library_refresh_schedules. Strip only those exact additive
+    // column definitions so all schema-44 DDL remains verified byte-for-byte.
+    for stmt in include_str!("../../migrations/0294_metadata_parity.sql").split(';') {
+        let trimmed = stmt.trim();
+        let Some(rest) = trimmed.strip_prefix("ALTER TABLE ") else {
+            continue;
+        };
+        let Some((table, column)) = rest.split_once(" ADD COLUMN ") else {
+            continue;
+        };
+        let table = table.trim();
+        let escaped = column.trim().replace('\n', "\\n");
+        let needle = format!("CREATE TABLE {table} (");
+        for object in result.iter_mut().flatten().filter(|s| s.contains(&needle)) {
+            *object = object.replace(&format!(", {escaped}"), "");
+        }
+    }
     // 0243 lets an edit switch off only the schedules that run. Take exactly that condition out.
     for object in result.iter_mut().flatten().filter(|s| {
         s.contains("CREATE TRIGGER rss_provider_changed") || s.contains("CREATE TRIGGER rss_scope_")
@@ -717,8 +735,17 @@ async fn foundation_real_runner_upgrade_backup_reopen_preserves_predecessor() ->
             "'redirect_rejected'",
             "'redirect_rejected','cloudflare_challenge'",
         );
-    // 0255 leaves scene_name NULL on pre-existing file_metadata rows.
+    // Reasoning (#895): 0294 appends source_type='tmdb', source_id=0, year=NULL on
+    // movie_alternative_titles [4], release_hash=NULL on file_metadata [6], and title=NULL
+    // on seasons [9].
+    for row in &mut upgrade_before[4] {
+        row.push_str(r#"|Text("tmdb")|Integer(0)|Null"#);
+    }
+    // 0255 leaves scene_name NULL on pre-existing file_metadata rows; 0294 leaves release_hash NULL.
     for row in &mut upgrade_before[6] {
+        row.push_str("|Null|Null");
+    }
+    for row in &mut upgrade_before[9] {
         row.push_str("|Null");
     }
     // 0176 marks retained commands as not refused for their size.

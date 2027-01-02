@@ -288,6 +288,10 @@ CREATE TABLE "custom_formats" (
  UNIQUE(id,media_type),
  UNIQUE(media_type,name)
 );
+CREATE TABLE daily_series_catalog (
+    tvdb_id INTEGER PRIMARY KEY CHECK (typeof(tvdb_id)='integer' AND tvdb_id BETWEEN 1 AND 2147483647),
+    updated_at INTEGER NOT NULL CHECK (typeof(updated_at)='integer' AND updated_at >= 0)
+) STRICT;
 CREATE TABLE delay_profile_domains (
  media_type TEXT PRIMARY KEY NOT NULL CHECK(media_type IN ('tv','movies')),
  revision INTEGER NOT NULL DEFAULT 1 CHECK(typeof(revision)='integer' AND revision BETWEEN 1 AND 9007199254740991),
@@ -628,7 +632,13 @@ CREATE TABLE episodes (
     number INTEGER NOT NULL CHECK (number >= 0),
     title TEXT NOT NULL,
     episode_file_id INTEGER,
-    monitored INTEGER NOT NULL DEFAULT 1 CHECK (monitored IN (0, 1)), tvdb_id INTEGER CHECK (tvdb_id > 0), air_date TEXT, air_date_utc TEXT, last_search_time TEXT, runtime INTEGER CHECK (runtime >= 0), finale_type TEXT, overview TEXT, absolute_episode_number INTEGER CHECK (absolute_episode_number >= 0), scene_absolute_episode_number INTEGER CHECK (scene_absolute_episode_number >= 0), scene_episode_number INTEGER CHECK (scene_episode_number >= 0), scene_season_number INTEGER CHECK (scene_season_number >= 0), unverified_scene_numbering INTEGER CHECK (unverified_scene_numbering IN (0,1)), images_json TEXT CHECK (images_json IS NULL OR (json_valid(images_json) AND json_type(images_json)='array' AND json_array_length(images_json)<=32)), native_last_search_at INTEGER CHECK(native_last_search_at IS NULL OR (typeof(native_last_search_at)='integer' AND native_last_search_at BETWEEN 0 AND 9007199254740991)),
+    monitored INTEGER NOT NULL DEFAULT 1 CHECK (monitored IN (0, 1)), tvdb_id INTEGER CHECK (tvdb_id > 0), air_date TEXT, air_date_utc TEXT, last_search_time TEXT, runtime INTEGER CHECK (runtime >= 0), finale_type TEXT, overview TEXT, absolute_episode_number INTEGER CHECK (absolute_episode_number >= 0), scene_absolute_episode_number INTEGER CHECK (scene_absolute_episode_number >= 0), scene_episode_number INTEGER CHECK (scene_episode_number >= 0), scene_season_number INTEGER CHECK (scene_season_number >= 0), unverified_scene_numbering INTEGER CHECK (unverified_scene_numbering IN (0,1)), images_json TEXT CHECK (images_json IS NULL OR (json_valid(images_json) AND json_type(images_json)='array' AND json_array_length(images_json)<=32)), native_last_search_at INTEGER CHECK(native_last_search_at IS NULL OR (typeof(native_last_search_at)='integer' AND native_last_search_at BETWEEN 0 AND 9007199254740991)), aired_after_season_number INTEGER
+    CHECK (aired_after_season_number IS NULL OR (typeof(aired_after_season_number)='integer'
+           AND aired_after_season_number BETWEEN 0 AND 65535)), aired_before_season_number INTEGER
+    CHECK (aired_before_season_number IS NULL OR (typeof(aired_before_season_number)='integer'
+           AND aired_before_season_number BETWEEN 0 AND 65535)), aired_before_episode_number INTEGER
+    CHECK (aired_before_episode_number IS NULL OR (typeof(aired_before_episode_number)='integer'
+           AND aired_before_episode_number BETWEEN 0 AND 65535)),
     UNIQUE (series_id, season, number),
     FOREIGN KEY (series_id, season) REFERENCES seasons(series_id, number),
     FOREIGN KEY (episode_file_id, series_id) REFERENCES episode_files(id, series_id)
@@ -695,7 +705,9 @@ CREATE TABLE file_metadata (
     original_file_path TEXT,
     release_group TEXT,
     indexer_flags INTEGER CHECK (indexer_flags>=0 AND indexer_flags<=CASE media_type WHEN 'tv' THEN 511 ELSE 4095 END),
-    release_type INTEGER CHECK (release_type BETWEEN 0 AND 3), original_release_title TEXT CHECK(original_release_title IS NULL OR (typeof(original_release_title)='text' AND length(CAST(original_release_title AS BLOB)) BETWEEN 1 AND 4096 AND instr(original_release_title,char(0))=0)), scene_name TEXT CHECK(scene_name IS NULL OR (typeof(scene_name)='text' AND length(CAST(scene_name AS BLOB)) BETWEEN 1 AND 4096 AND instr(scene_name,char(0))=0)),
+    release_type INTEGER CHECK (release_type BETWEEN 0 AND 3), original_release_title TEXT CHECK(original_release_title IS NULL OR (typeof(original_release_title)='text' AND length(CAST(original_release_title AS BLOB)) BETWEEN 1 AND 4096 AND instr(original_release_title,char(0))=0)), scene_name TEXT CHECK(scene_name IS NULL OR (typeof(scene_name)='text' AND length(CAST(scene_name AS BLOB)) BETWEEN 1 AND 4096 AND instr(scene_name,char(0))=0)), release_hash TEXT
+    CHECK (release_hash IS NULL OR (typeof(release_hash)='text'
+           AND length(CAST(release_hash AS BLOB)) BETWEEN 1 AND 128 AND instr(release_hash,char(0))=0)),
     CHECK ((media_type='tv' AND episode_file_id IS NOT NULL AND movie_file_id IS NULL AND original_file_path IS NULL) OR
            (media_type='movies' AND movie_file_id IS NOT NULL AND episode_file_id IS NULL AND season_number IS NULL AND release_type IS NULL)),
     FOREIGN KEY(media_type,quality_id) REFERENCES quality_definitions(media_type,quality_id)
@@ -1199,6 +1211,9 @@ CREATE TABLE library_preferences (
     revision INTEGER NOT NULL CHECK(typeof(revision)='integer' AND revision BETWEEN 1 AND 9007199254740991),
     settings TEXT NOT NULL CHECK(typeof(settings)='text' AND length(CAST(settings AS BLOB))<=65536 AND json_valid(settings) AND json_type(settings)='object')
 );
+CREATE TABLE library_refresh_changed_movies (
+    tmdb_id INTEGER PRIMARY KEY CHECK (tmdb_id BETWEEN 1 AND 2147483647)
+) STRICT;
 CREATE TABLE library_refresh_children(
     command_id TEXT PRIMARY KEY REFERENCES metadata_refresh_commands(id) ON DELETE CASCADE
 ) STRICT;
@@ -1215,7 +1230,11 @@ CREATE TABLE library_refresh_schedules(
     command_id TEXT REFERENCES metadata_refresh_commands(id),
     refreshed INTEGER NOT NULL DEFAULT 0 CHECK(refreshed>=0),
     failed INTEGER NOT NULL DEFAULT 0 CHECK(failed>=0),
-    skipped INTEGER NOT NULL DEFAULT 0 CHECK(skipped>=0),
+    skipped INTEGER NOT NULL DEFAULT 0 CHECK(skipped>=0), last_changed_sync_at INTEGER
+    CHECK (last_changed_sync_at IS NULL OR (typeof(last_changed_sync_at)='integer' AND last_changed_sync_at >= 0)), changed_ids_json TEXT
+    CHECK (changed_ids_json IS NULL OR (typeof(changed_ids_json)='text'
+           AND json_valid(changed_ids_json) AND json_type(changed_ids_json)='array')), changed_checked_at INTEGER
+    CHECK (changed_checked_at IS NULL OR (typeof(changed_checked_at)='integer' AND changed_checked_at >= 0)),
     CHECK((run_id IS NULL AND upper_id IS NULL AND cursor_id=0 AND command_id IS NULL)
        OR (run_id IS NOT NULL AND upper_id IS NOT NULL AND cursor_id<=upper_id AND started_at IS NOT NULL))
 ) STRICT;
@@ -1465,7 +1484,11 @@ CREATE TABLE moved_clients(
 );
 CREATE TABLE movie_alternative_titles (
  metadata_id INTEGER NOT NULL REFERENCES movie_metadata(id) ON DELETE CASCADE,
- title TEXT NOT NULL CHECK(typeof(title)='text' AND length(CAST(title AS BLOB)) BETWEEN 1 AND 1024 AND instr(title,char(0))=0),
+ title TEXT NOT NULL CHECK(typeof(title)='text' AND length(CAST(title AS BLOB)) BETWEEN 1 AND 1024 AND instr(title,char(0))=0), source_type TEXT NOT NULL DEFAULT 'tmdb'
+    CHECK (typeof(source_type)='text' AND length(source_type) BETWEEN 1 AND 32
+           AND source_type NOT GLOB '*[^a-z0-9_-]*'), source_id INTEGER NOT NULL DEFAULT 0
+    CHECK (typeof(source_id)='integer' AND source_id BETWEEN 0 AND 9007199254740991), year INTEGER
+    CHECK (year IS NULL OR (typeof(year)='integer' AND year BETWEEN 1 AND 9999)),
  PRIMARY KEY(metadata_id,title)
 );
 CREATE TABLE movie_certification_settings (
@@ -1608,7 +1631,13 @@ CREATE TABLE movie_metadata (
     CHECK(regional_certifications_json IS NULL OR (length(CAST(regional_certifications_json AS BLOB))<=262144
         AND json_valid(regional_certifications_json) AND json_type(regional_certifications_json)='object')), localized_plots_json TEXT
     CHECK(localized_plots_json IS NULL OR (length(CAST(localized_plots_json AS BLOB))<=262144
-        AND json_valid(localized_plots_json) AND json_type(localized_plots_json)='object')));
+        AND json_valid(localized_plots_json) AND json_type(localized_plots_json)='object')), website TEXT
+    CHECK (website IS NULL OR (typeof(website)='text'
+           AND length(CAST(website AS BLOB)) BETWEEN 1 AND 2048 AND instr(website,char(0))=0)), youtube_trailer_id TEXT
+    CHECK (youtube_trailer_id IS NULL OR (typeof(youtube_trailer_id)='text'
+           AND length(CAST(youtube_trailer_id AS BLOB)) BETWEEN 1 AND 128 AND instr(youtube_trailer_id,char(0))=0)), popularity REAL
+    CHECK (popularity IS NULL OR (typeof(popularity) IN ('real','integer')
+           AND popularity >= 0 AND popularity <= 1000000000000)));
 CREATE TABLE movie_recommendations (
  metadata_id INTEGER NOT NULL REFERENCES movie_metadata(id) ON DELETE CASCADE,
  tmdb_id INTEGER NOT NULL CHECK(typeof(tmdb_id)='integer' AND tmdb_id BETWEEN 1 AND 2147483647),
@@ -2622,7 +2651,9 @@ CREATE TABLE season_posters (
 CREATE TABLE seasons (
     series_id INTEGER NOT NULL REFERENCES series(id),
     number INTEGER NOT NULL CHECK (number >= 0),
-    monitored INTEGER NOT NULL DEFAULT 1 CHECK (monitored IN (0, 1)),
+    monitored INTEGER NOT NULL DEFAULT 1 CHECK (monitored IN (0, 1)), title TEXT
+    CHECK (title IS NULL OR (typeof(title)='text' AND length(CAST(title AS BLOB)) BETWEEN 1 AND 1024
+           AND instr(title,char(0))=0)),
     PRIMARY KEY (series_id, number)
 );
 CREATE TABLE series (
@@ -2648,7 +2679,24 @@ CREATE TABLE series (
     (typeof(certification)='text' AND length(CAST(certification AS BLOB)) BETWEEN 1 AND 1024 AND instr(certification,char(0))=0)), rating REAL CHECK(rating IS NULL OR (typeof(rating)='real' AND rating BETWEEN 0 AND 10)), tmdb_id INTEGER CHECK(tmdb_id IS NULL OR (typeof(tmdb_id)='integer' AND tmdb_id BETWEEN 1 AND 9007199254740991)), tvmaze_id INTEGER
  CHECK(tvmaze_id IS NULL OR (typeof(tvmaze_id)='integer' AND tvmaze_id BETWEEN 1 AND 9007199254740991)), episode_order TEXT NOT NULL DEFAULT 'aired' CHECK (episode_order IN ('aired','dvd')), dvd_mapping TEXT CHECK (dvd_mapping IS NULL OR json_valid(dvd_mapping)), actors_json TEXT CHECK(actors_json IS NULL OR
  (typeof(actors_json)='text' AND length(CAST(actors_json AS BLOB))<=2097152
- AND json_valid(actors_json) AND json_type(actors_json)='array' AND json_array_length(actors_json)<=500)));
+ AND json_valid(actors_json) AND json_type(actors_json)='array' AND json_array_length(actors_json)<=500)), season_type TEXT NOT NULL DEFAULT 'official'
+    CHECK (typeof(season_type)='text' AND length(season_type) BETWEEN 1 AND 64
+           AND season_type NOT GLOB '*[^a-zA-Z0-9_-]*'), tv_rage_id INTEGER
+    CHECK (tv_rage_id IS NULL OR (typeof(tv_rage_id)='integer' AND tv_rage_id BETWEEN 1 AND 2147483647)), mal_ids TEXT
+    CHECK (mal_ids IS NULL OR (typeof(mal_ids)='text' AND length(CAST(mal_ids AS BLOB))<=4096
+           AND json_valid(mal_ids) AND json_type(mal_ids)='array' AND json_array_length(mal_ids)<=64)), anilist_ids TEXT
+    CHECK (anilist_ids IS NULL OR (typeof(anilist_ids)='text' AND length(CAST(anilist_ids AS BLOB))<=4096
+           AND json_valid(anilist_ids) AND json_type(anilist_ids)='array' AND json_array_length(anilist_ids)<=64)), air_time TEXT
+    CHECK (air_time IS NULL OR (typeof(air_time)='text' AND length(CAST(air_time AS BLOB)) BETWEEN 1 AND 32
+           AND instr(air_time,char(0))=0)), last_aired TEXT
+    CHECK (last_aired IS NULL OR (length(last_aired)=10 AND date(last_aired,'+0 days') IS last_aired
+           AND substr(last_aired,1,4)<>'0000')), original_title TEXT
+    CHECK (original_title IS NULL OR (typeof(original_title)='text'
+           AND length(CAST(original_title AS BLOB)) BETWEEN 1 AND 1024 AND instr(original_title,char(0))=0)), ratings_votes INTEGER
+    CHECK (ratings_votes IS NULL OR (typeof(ratings_votes)='integer' AND ratings_votes BETWEEN 0 AND 9007199254740991)), season_types_json TEXT
+    CHECK (season_types_json IS NULL OR (typeof(season_types_json)='text'
+           AND length(CAST(season_types_json AS BLOB))<=65536 AND json_valid(season_types_json)
+           AND json_type(season_types_json)='array' AND json_array_length(season_types_json)<=64)));
 CREATE TABLE series_file_delete_commands (
  id TEXT PRIMARY KEY CHECK(length(id)=36 AND substr(id,9,1)='-' AND substr(id,14,1)='-' AND substr(id,19,1)='-' AND substr(id,24,1)='-' AND length(replace(id,'-',''))=32 AND replace(id,'-','') NOT GLOB '*[^0-9a-f]*'),
  series_id INTEGER NOT NULL CHECK(series_id BETWEEN 1 AND 9007199254740991),
@@ -2675,12 +2723,36 @@ CREATE TABLE series_scene_aliases (
  scene_season INTEGER CHECK(scene_season IS NULL OR scene_season BETWEEN -1 AND 65535),
  source TEXT NOT NULL DEFAULT 'xem' CHECK(length(CAST(source AS BLOB)) BETWEEN 1 AND 64 AND source NOT GLOB '*[^a-z0-9_-]*')
 ) STRICT;
+CREATE TABLE series_scene_coordinates (
+    episode_id INTEGER NOT NULL,
+    series_id INTEGER NOT NULL REFERENCES series(id) ON DELETE CASCADE,
+    tvdb_season INTEGER NOT NULL CHECK (typeof(tvdb_season)='integer' AND tvdb_season BETWEEN 0 AND 65535),
+    tvdb_episode INTEGER NOT NULL CHECK (typeof(tvdb_episode)='integer' AND tvdb_episode BETWEEN 1 AND 65535),
+    tvdb_absolute INTEGER CHECK (tvdb_absolute IS NULL OR (typeof(tvdb_absolute)='integer' AND tvdb_absolute BETWEEN 1 AND 2147483647)),
+    scene_season INTEGER NOT NULL CHECK (typeof(scene_season)='integer' AND scene_season BETWEEN 0 AND 65535),
+    scene_episode INTEGER NOT NULL CHECK (typeof(scene_episode)='integer' AND scene_episode BETWEEN 1 AND 65535),
+    scene_absolute INTEGER CHECK (scene_absolute IS NULL OR (typeof(scene_absolute)='integer' AND scene_absolute BETWEEN 1 AND 2147483647)),
+    slot TEXT NOT NULL CHECK (slot IN ('scene','scene_2')),
+    source TEXT NOT NULL DEFAULT 'xem' CHECK (source IN ('xem','sonarr')),
+    FOREIGN KEY (episode_id, series_id) REFERENCES episodes(id, series_id) ON DELETE CASCADE,
+    PRIMARY KEY (series_id, tvdb_season, tvdb_episode, scene_season, scene_episode, slot, source)
+) STRICT;
 CREATE TABLE series_tags (
  series_id INTEGER NOT NULL REFERENCES series(id) ON DELETE CASCADE,
  tag_id INTEGER NOT NULL,
  media_type TEXT NOT NULL DEFAULT 'tv' CHECK(media_type='tv'),
  PRIMARY KEY(series_id,tag_id), FOREIGN KEY(tag_id,media_type) REFERENCES tags(id,media_type)
 );
+CREATE TABLE series_translations (
+    series_id INTEGER NOT NULL REFERENCES series(id) ON DELETE CASCADE,
+    language TEXT NOT NULL CHECK (typeof(language)='text' AND length(language) BETWEEN 2 AND 16
+           AND language NOT GLOB '*[^a-z0-9_-]*'),
+    title TEXT NOT NULL CHECK (typeof(title)='text'
+           AND length(CAST(title AS BLOB)) BETWEEN 1 AND 1024 AND instr(title,char(0))=0),
+    overview TEXT CHECK (overview IS NULL OR (typeof(overview)='text'
+           AND length(CAST(overview AS BLOB)) BETWEEN 1 AND 65536 AND instr(overview,char(0))=0)),
+    PRIMARY KEY (series_id, language)
+) STRICT;
 CREATE TABLE snapshot_blocklist (
  application TEXT NOT NULL CHECK(application IN ('sonarr','radarr')),
  fingerprint TEXT NOT NULL,
@@ -2782,6 +2854,18 @@ CREATE TABLE snapshot_records (
     PRIMARY KEY (application, fingerprint, source_table, ordinal),
     FOREIGN KEY (application, fingerprint) REFERENCES snapshot_imports(application, fingerprint)
 );
+CREATE TABLE sonarr_scene_mappings (
+    id INTEGER PRIMARY KEY,
+    tvdb_id INTEGER NOT NULL CHECK (typeof(tvdb_id)='integer' AND tvdb_id BETWEEN 1 AND 2147483647),
+    title TEXT NOT NULL CHECK (typeof(title)='text' AND length(CAST(title AS BLOB)) BETWEEN 1 AND 512 AND instr(title,char(0))=0),
+    normalized_title TEXT NOT NULL CHECK (typeof(normalized_title)='text' AND length(CAST(normalized_title AS BLOB)) BETWEEN 1 AND 512 AND instr(normalized_title,char(0))=0),
+    search_term TEXT CHECK (search_term IS NULL OR (typeof(search_term)='text' AND length(CAST(search_term AS BLOB)) BETWEEN 1 AND 512 AND instr(search_term,char(0))=0)),
+    season_number INTEGER CHECK (season_number IS NULL OR (typeof(season_number)='integer' AND season_number BETWEEN -1 AND 65535)),
+    scene_season_number INTEGER CHECK (scene_season_number IS NULL OR (typeof(scene_season_number)='integer' AND scene_season_number BETWEEN -1 AND 65535)),
+    scene_origin TEXT CHECK (scene_origin IS NULL OR (typeof(scene_origin)='text' AND length(CAST(scene_origin AS BLOB)) BETWEEN 1 AND 64 AND instr(scene_origin,char(0))=0)),
+    filter_regex TEXT CHECK (filter_regex IS NULL OR (typeof(filter_regex)='text' AND length(CAST(filter_regex AS BLOB)) BETWEEN 1 AND 512 AND instr(filter_regex,char(0))=0)),
+    comment TEXT CHECK (comment IS NULL OR (typeof(comment)='text' AND length(CAST(comment AS BLOB)) BETWEEN 1 AND 1024 AND instr(comment,char(0))=0))
+) STRICT;
 CREATE TABLE system_events (
  id INTEGER PRIMARY KEY AUTOINCREMENT,
  scope TEXT NOT NULL CHECK (scope IN ('tv','movies','system')),
@@ -3215,6 +3299,8 @@ CREATE INDEX series_file_delete_ready ON series_file_delete_commands(status,next
 CREATE INDEX series_path_lookup ON series(path);
 CREATE INDEX series_scene_aliases_normalized ON series_scene_aliases(normalized_alias);
 CREATE INDEX series_scene_aliases_series ON series_scene_aliases(series_id);
+CREATE INDEX series_scene_coordinates_scene
+    ON series_scene_coordinates(series_id, scene_season, scene_episode);
 CREATE INDEX series_tags_tag ON series_tags(tag_id,series_id);
 CREATE INDEX snapshot_history_episode ON snapshot_history_events(episode_id,occurred_at DESC);
 CREATE INDEX snapshot_history_failures_movie ON snapshot_history_failures(movie_id) WHERE movie_id IS NOT NULL AND allowed_at IS NULL;
@@ -3223,6 +3309,8 @@ CREATE INDEX snapshot_history_failures_series ON snapshot_history_failures(serie
 CREATE INDEX snapshot_history_movie ON snapshot_history_events(movie_id,occurred_at DESC);
 CREATE INDEX snapshot_history_order ON snapshot_history_events(occurred_at DESC,application,fingerprint,source_id DESC);
 CREATE INDEX snapshot_resource_ids ON snapshot_mappings(destination_table, destination_id);
+CREATE INDEX sonarr_scene_mappings_norm ON sonarr_scene_mappings(normalized_title);
+CREATE INDEX sonarr_scene_mappings_tvdb ON sonarr_scene_mappings(tvdb_id);
 CREATE INDEX system_cleanup_runs ON recycle_bin_cleanup_commands(media_type);
 CREATE INDEX system_download_runs ON commands(provider_id,media_type,provider_revision);
 CREATE UNIQUE INDEX system_pass_active ON system_task_passes(task) WHERE completed_at IS NULL;
@@ -4331,6 +4419,13 @@ WHEN NOT ((OLD.phase='preview' AND NEW.phase='queued') OR (OLD.phase='queued' AN
 BEGIN SELECT RAISE(ABORT,'invalid library move transition'); END;
 CREATE TRIGGER library_moves_immutable BEFORE UPDATE OF batch_id,media_type,owner_id,root_id,old_path,new_path,plan_json,created_at ON library_moves
 BEGIN SELECT RAISE(ABORT,'immutable library move'); END;
+CREATE TRIGGER library_refresh_movie_filter AFTER UPDATE OF changed_ids_json ON library_refresh_schedules
+WHEN NEW.media_type='movies' AND NEW.changed_ids_json IS NOT OLD.changed_ids_json
+BEGIN
+    DELETE FROM library_refresh_changed_movies;
+    INSERT INTO library_refresh_changed_movies(tmdb_id)
+        SELECT DISTINCT value FROM json_each(NEW.changed_ids_json);
+END;
 CREATE TRIGGER library_refresh_owner BEFORE UPDATE OF command_id ON library_refresh_schedules
 WHEN NEW.command_id IS NOT NULL AND NOT EXISTS(
     SELECT 1 FROM metadata_refresh_commands WHERE id=NEW.command_id AND media_type=NEW.media_type

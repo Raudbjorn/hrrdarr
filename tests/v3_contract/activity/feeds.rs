@@ -21,7 +21,7 @@ async fn check_feed(tv: bool) -> Result<(), Error> {
         INSERT INTO tags(id,media_type,label) VALUES(1,'tv','show'),(2,'movies','film'),(3,'tv','empty'),(4,'movies','empty'),
           (5,'tv','2026'),(6,'movies','2026'),(7,'tv','1'),(8,'movies','2');
         INSERT INTO series(id,title,path,runtime) VALUES(1,'Series, Test','/tv',42);
-        INSERT INTO seasons VALUES(1,0,1),(1,1,1),(1,2,1),(1,3,1);
+        INSERT INTO seasons(series_id,number,monitored) VALUES(1,0,1),(1,1,1),(1,2,1),(1,3,1);
         INSERT INTO episodes(id,series_id,season,number,title,monitored,air_date_utc) VALUES
          (1,1,1,1,'Pilot',1,date('now')||'T12:00:00Z'),
          (2,1,1,2,'Second',1,date('now')||'T13:00:00Z'),

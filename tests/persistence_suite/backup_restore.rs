@@ -265,7 +265,7 @@ async fn seed(db: &Database) {
         .execute_batch(
             r#"
         INSERT INTO series(id,tvdb_id,title,path,monitored) VALUES(1,4401,'Backup Harbor','/fictional/tv/Backup Harbor',1);
-        INSERT INTO seasons VALUES(1,1,1);
+        INSERT INTO seasons(series_id,number,monitored) VALUES(1,1,1);
         INSERT INTO episode_files VALUES(7,1,'/fictional/tv/Backup Harbor/S01E01.mkv');
         INSERT INTO episodes(id,series_id,season,number,title,episode_file_id,monitored) VALUES(1,1,1,1,'Backup pilot',7,1);
         INSERT INTO movie_metadata(id,tmdb_id,title,year) VALUES(1,9901,'Backup Movie',2021);
@@ -3337,6 +3337,41 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
                  DROP TRIGGER manual_import_receipt_admit;
                  DROP INDEX manual_import_receipts_operation;
                  DROP TABLE manual_import_receipts;"
+            }
+            // 0294_metadata_parity.sql adds metadata parity tables and columns.
+            "metadata_parity" => {
+                "DROP TRIGGER library_refresh_movie_filter;
+                 DROP TABLE library_refresh_changed_movies;
+                 DROP TABLE daily_series_catalog;
+                 DROP INDEX sonarr_scene_mappings_norm;
+                 DROP INDEX sonarr_scene_mappings_tvdb;
+                 DROP TABLE sonarr_scene_mappings;
+                 DROP INDEX series_scene_coordinates_scene;
+                 DROP TABLE series_scene_coordinates;
+                 DROP TABLE series_translations;
+                 ALTER TABLE library_refresh_schedules DROP COLUMN changed_checked_at;
+                 ALTER TABLE library_refresh_schedules DROP COLUMN changed_ids_json;
+                 ALTER TABLE library_refresh_schedules DROP COLUMN last_changed_sync_at;
+                 ALTER TABLE movie_alternative_titles DROP COLUMN year;
+                 ALTER TABLE movie_alternative_titles DROP COLUMN source_id;
+                 ALTER TABLE movie_alternative_titles DROP COLUMN source_type;
+                 ALTER TABLE movie_metadata DROP COLUMN popularity;
+                 ALTER TABLE movie_metadata DROP COLUMN youtube_trailer_id;
+                 ALTER TABLE movie_metadata DROP COLUMN website;
+                 ALTER TABLE file_metadata DROP COLUMN release_hash;
+                 ALTER TABLE episodes DROP COLUMN aired_before_episode_number;
+                 ALTER TABLE episodes DROP COLUMN aired_before_season_number;
+                 ALTER TABLE episodes DROP COLUMN aired_after_season_number;
+                 ALTER TABLE seasons DROP COLUMN title;
+                 ALTER TABLE series DROP COLUMN season_types_json;
+                 ALTER TABLE series DROP COLUMN ratings_votes;
+                 ALTER TABLE series DROP COLUMN original_title;
+                 ALTER TABLE series DROP COLUMN last_aired;
+                 ALTER TABLE series DROP COLUMN air_time;
+                 ALTER TABLE series DROP COLUMN anilist_ids;
+                 ALTER TABLE series DROP COLUMN mal_ids;
+                 ALTER TABLE series DROP COLUMN tv_rage_id;
+                 ALTER TABLE series DROP COLUMN season_type;"
             }
             other => panic!(
                 "latest migration {other:?} has no undo SQL in this fixture; add the statements \

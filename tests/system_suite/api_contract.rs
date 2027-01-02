@@ -183,7 +183,7 @@ async fn actual_handler_wire_specimens_typecheck_against_generated_types() {
     let c = db.connect().await.unwrap();
     c.execute_batch(r#"
         INSERT INTO series(id,title,path) VALUES(1,'TV','/tv');
-        INSERT INTO seasons VALUES(1,1,1);
+        INSERT INTO seasons(series_id,number,monitored) VALUES(1,1,1);
         INSERT INTO episodes(id,series_id,season,number,title) VALUES(1,1,1,1,'Episode'),(2,1,1,2,'Unknown images'),(3,1,1,3,'Empty images');
         INSERT INTO episode_files VALUES(7,1,'/tv/file.mkv');
         UPDATE episodes SET episode_file_id=7,images_json='[{"coverType":"poster","url":null},{"coverType":"banner"}]' WHERE id=1;

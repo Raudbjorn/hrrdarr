@@ -1,7 +1,7 @@
 //! TheXEM scene coordinate and alias catalog, TVDB origin only. A failed response
 //! never supplies mappings. Supports partial/shared scene coordinate indexing and
 //! normalized alias persistence/lookup backed by `series_scene_aliases`.
-use super::{MetadataClient, MetadataError, Result, TV_ORIGIN, input_id};
+use super::{MetadataClient, MetadataError, Result, input_id};
 use libsql::{Connection, params};
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
@@ -182,20 +182,44 @@ pub(crate) fn parse_xem_aliases(tvdb: i64, body: &serde_json::Value) -> Result<V
     Ok(out)
 }
 
+/// Which TheXEM scene coordinate slot produced a mapping entry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum SceneSlot {
+    Primary,
+    Alternate,
+}
+
+impl SceneSlot {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Primary => "scene",
+            Self::Alternate => "scene_2",
+        }
+    }
+}
+
+/// One validated TVDB <-> scene coordinate pair retained by [`CoordinateIndex`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct CoordinateRow {
+    pub tvdb: Number,
+    pub scene: Number,
+    pub slot: SceneSlot,
+}
+
 /// Partial and shared scene coordinate index built from TheXEM mappings.
-/// Unlike strict 1:1 refresh indexing, this retains partial rows (missing absolute or
-/// partial episode coverage) and shared scene coordinates (split/combined episodes or
-/// alternate `scene_2` mappings) for diagnostic lookup and resolution.
+/// Retains partial rows (missing `scene`, `tvdb`, or `absolute`), shared scene
+/// coordinates (combined/split episodes), and alternate `scene_2` mappings per row
+/// without aborting the series.
 #[derive(Clone, Debug, Default)]
-#[allow(dead_code)]
 pub(crate) struct CoordinateIndex {
     by_scene: BTreeMap<(u16, u16), Vec<Number>>,
     by_scene_absolute: BTreeMap<u32, Vec<Number>>,
     by_tvdb: BTreeMap<(u16, u16), Vec<Number>>,
+    primary_by_tvdb: BTreeMap<(u16, u16), (Number, Number)>,
+    rows: Vec<CoordinateRow>,
     partial_rows: usize,
 }
 
-#[allow(dead_code)]
 impl CoordinateIndex {
     pub(crate) fn from_mappings(rows: &[Mapping]) -> Self {
         let mut index = Self::default();
@@ -205,7 +229,13 @@ impl CoordinateIndex {
                 continue;
             };
             let mut matched_any = false;
-            for scene in [row.scene, row.scene_2].into_iter().flatten() {
+            for (slot, maybe_scene) in [
+                (SceneSlot::Primary, row.scene),
+                (SceneSlot::Alternate, row.scene_2),
+            ] {
+                let Some(scene) = maybe_scene else {
+                    continue;
+                };
                 if scene.episode == 0 || scene.absolute == Some(0) {
                     index.partial_rows += 1;
                     continue;
@@ -231,6 +261,14 @@ impl CoordinateIndex {
                         .or_default(),
                     scene,
                 );
+                index
+                    .primary_by_tvdb
+                    .entry((tvdb.season, tvdb.episode))
+                    .or_insert((tvdb, scene));
+                let entry = CoordinateRow { tvdb, scene, slot };
+                if !index.rows.contains(&entry) {
+                    index.rows.push(entry);
+                }
             }
             if !matched_any {
                 index.partial_rows += 1;
@@ -239,6 +277,19 @@ impl CoordinateIndex {
         index
     }
 
+    pub(crate) fn is_empty(&self) -> bool {
+        self.rows.is_empty()
+    }
+
+    pub(crate) fn primary_by_tvdb(&self, season: u16, episode: u16) -> Option<(Number, Number)> {
+        self.primary_by_tvdb.get(&(season, episode)).copied()
+    }
+
+    pub(crate) fn stored_rows(&self) -> impl Iterator<Item = &CoordinateRow> {
+        self.rows.iter()
+    }
+
+    #[allow(dead_code)]
     pub(crate) fn by_scene(&self, season: u16, episode: u16) -> &[Number] {
         self.by_scene
             .get(&(season, episode))
@@ -246,6 +297,7 @@ impl CoordinateIndex {
             .unwrap_or(&[])
     }
 
+    #[allow(dead_code)]
     pub(crate) fn by_scene_absolute(&self, absolute: u32) -> &[Number] {
         self.by_scene_absolute
             .get(&absolute)
@@ -253,6 +305,7 @@ impl CoordinateIndex {
             .unwrap_or(&[])
     }
 
+    #[allow(dead_code)]
     pub(crate) fn by_scene_season(&self, season: u16) -> Vec<Number> {
         let mut result = Vec::new();
         for (&(s, _), tvdb_rows) in &self.by_scene {
@@ -265,6 +318,7 @@ impl CoordinateIndex {
         result
     }
 
+    #[allow(dead_code)]
     pub(crate) fn by_tvdb(&self, season: u16, episode: u16) -> &[Number] {
         self.by_tvdb
             .get(&(season, episode))
@@ -272,16 +326,17 @@ impl CoordinateIndex {
             .unwrap_or(&[])
     }
 
+    #[allow(dead_code)]
     pub(crate) fn is_shared_scene(&self, season: u16, episode: u16) -> bool {
         self.by_scene(season, episode).len() > 1
     }
 
+    #[allow(dead_code)]
     pub(crate) fn has_partial_rows(&self) -> bool {
         self.partial_rows > 0
     }
 }
 
-#[allow(dead_code)]
 fn push_unique(list: &mut Vec<Number>, value: Number) {
     if !list.contains(&value) {
         list.push(value);
@@ -488,12 +543,7 @@ pub(crate) async fn series_search_aliases(
 
 impl MetadataClient {
     fn scene_origin(&self) -> &str {
-        // A test client already restricted to loopback never contacts the public origin.
-        if self.tv == TV_ORIGIN {
-            "https://thexem.info/"
-        } else {
-            &self.tv
-        }
+        &self.config.xem_origin
     }
 
     pub(crate) async fn scene_mappings(&self, tvdb: i64) -> Result<Vec<Mapping>> {

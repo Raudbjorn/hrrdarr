@@ -1386,7 +1386,7 @@ mod tests {
             .unwrap();
         let c = db.connect().unwrap();
         c.execute_batch("CREATE TABLE series(id,monitored); INSERT INTO series VALUES(1,1);
-          CREATE TABLE seasons(series_id,number,monitored); INSERT INTO seasons VALUES(1,1,0);
+          CREATE TABLE seasons(series_id,number,monitored); INSERT INTO seasons(series_id,number,monitored) VALUES(1,1,0);
           CREATE TABLE episodes(id,series_id,season,monitored); INSERT INTO episodes VALUES(1,1,1,1);
           CREATE TABLE movies(id,metadata_id,monitored); INSERT INTO movies VALUES(1,1,1);
           CREATE TABLE movie_metadata(id,in_cinemas,digital_release,physical_release);

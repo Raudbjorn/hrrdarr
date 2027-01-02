@@ -74,7 +74,7 @@ async fn initial_import_http_both_domains_modes_and_preservation() -> Result<(),
         libsql::params![tv_root.to_str().unwrap()],
     )
     .await?;
-    c.execute_batch("INSERT INTO seasons VALUES(1,1,1);")
+    c.execute_batch("INSERT INTO seasons(series_id,number,monitored) VALUES(1,1,1);")
         .await?;
     for id in 1..=8 {
         c.execute(
@@ -421,7 +421,7 @@ async fn manual_replacement_and_multi_episode_import_http_both_domains() -> Resu
         libsql::params![tv_root.to_str().unwrap(), tv_other.to_str().unwrap()],
     )
     .await?;
-    c.execute_batch("INSERT INTO seasons VALUES(1,1,1),(2,1,1);")
+    c.execute_batch("INSERT INTO seasons(series_id,number,monitored) VALUES(1,1,1),(2,1,1);")
         .await?;
     c.execute_batch(
         "INSERT INTO episodes(id,series_id,season,number,title) VALUES
@@ -841,7 +841,7 @@ async fn manual_import_creates_missing_title_folder_and_applies_permissions_file
         [series_folder.to_str().unwrap()],
     )
     .await?;
-    c.execute_batch("INSERT INTO seasons VALUES(1,1,1);")
+    c.execute_batch("INSERT INTO seasons(series_id,number,monitored) VALUES(1,1,1);")
         .await?;
     c.execute_batch(
         "INSERT INTO episodes(id,series_id,season,number,title,air_date,air_date_utc) VALUES
@@ -1096,7 +1096,7 @@ async fn typed_preview_with_operation_episodes_executes_multi_episode_and_reject
         [tv_root.to_str().unwrap()],
     )
     .await?;
-    c.execute_batch("INSERT INTO seasons VALUES(1,1,1);")
+    c.execute_batch("INSERT INTO seasons(series_id,number,monitored) VALUES(1,1,1);")
         .await?;
     c.execute_batch(
         "INSERT INTO episodes(id,series_id,season,number,title) VALUES
@@ -1249,7 +1249,7 @@ async fn manual_import_persists_indexer_flags_and_release_type_and_validates_dom
     )
     .await?;
     c.execute_batch(
-        "INSERT INTO seasons VALUES(1,1,1);
+        "INSERT INTO seasons(series_id,number,monitored) VALUES(1,1,1);
          INSERT INTO episodes(id,series_id,season,number,title) VALUES(1,1,1,1,'Pilot');
          INSERT INTO movie_metadata(id,title,year) VALUES(1,'Film',2024);",
     )

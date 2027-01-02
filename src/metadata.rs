@@ -5,13 +5,14 @@ use axum::{
     http::StatusCode,
     response::{IntoResponse, Response},
 };
+use config::{MOVIE_ORIGIN, TV_ORIGIN};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use uuid::Uuid;
-const TV_ORIGIN: &str = "https://skyhook.sonarr.tv/v2/tvdb/";
-const MOVIE_ORIGIN: &str = "https://api.radarr.video/v1/";
 const MAX_RESULTS: usize = 100;
 const MAX_EPISODES: usize = 10000;
+const MAX_CHANGED_MOVIES: usize = 100_000;
+const MAX_CHANGED_BYTES: usize = 4 * 1024 * 1024;
 // A series document includes every episode and its overview in one response.
 const MAX_SERIES_BYTES: usize = 16 * 1024 * 1024;
 pub(crate) const MAX_SERIES_RUNTIME_MINUTES: i64 = i32::MAX as i64;
@@ -96,14 +97,19 @@ impl From<HttpError> for MetadataError {
     }
 }
 pub mod collections;
+pub mod config;
 pub mod description;
+mod direct;
 pub mod discovery;
+mod lookup_query;
 pub(crate) mod scene;
+pub(crate) mod scene_cloud;
 pub mod tv_source;
 pub use collections::{
     CollectionAssociation, CollectionDetails, CollectionMember, CollectionSummary,
     MovieWithCollection,
 };
+pub use config::{MetadataFallbackMode, MetadataOriginConfig, MetadataOriginStatus};
 pub use description::{MovieDescription, MovieRating, TitleTranslation};
 pub use discovery::DiscoveryCandidate;
 
@@ -195,6 +201,21 @@ pub struct LookupFacts {
     pub physical_release: Option<String>,
     pub ratings: Vec<MovieRating>,
 }
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
+pub struct SeriesTranslation {
+    pub language: String,
+    pub title: String,
+    pub overview: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
+pub struct MovieAlternativeTitle {
+    pub title: String,
+    pub source_type: String,
+    pub source_id: i64,
+    pub year: Option<i64>,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, ts_rs::TS)]
 pub struct SeriesDetails {
     #[serde(skip)]
@@ -202,9 +223,31 @@ pub struct SeriesDetails {
     pub actors: Option<Vec<(String, String)>>,
     pub overview: Option<String>,
     pub first_aired: Option<String>,
+    #[serde(default)]
+    pub last_aired: Option<String>,
+    #[serde(default)]
+    pub air_time: Option<String>,
+    #[serde(default)]
+    pub original_title: Option<String>,
     pub certification: Option<String>,
     pub rating: Option<f64>,
+    #[serde(default)]
+    pub ratings_votes: Option<i64>,
     pub tmdb_id: Option<i64>,
+    #[serde(default)]
+    pub tv_rage_id: Option<i64>,
+    #[serde(default)]
+    pub tvmaze_id: Option<i64>,
+    #[serde(default)]
+    pub mal_ids: Option<Vec<i64>>,
+    #[serde(default)]
+    pub anilist_ids: Option<Vec<i64>>,
+    #[serde(default)]
+    pub season_type: Option<String>,
+    #[serde(default)]
+    pub season_types: Option<Vec<SeasonType>>,
+    #[serde(default)]
+    pub translations: Option<Vec<SeriesTranslation>>,
     pub runtime: Option<i64>,
     pub network: Option<String>,
     pub original_country: Option<String>,
@@ -216,10 +259,18 @@ pub struct SeriesDetails {
     pub year: Option<i64>,
     pub imdb_id: Option<String>,
     pub seasons: Vec<i64>,
+    #[serde(skip)]
+    #[ts(skip)]
+    pub season_titles: BTreeMap<i64, Option<String>>,
     pub episodes: Vec<EpisodeDetails>,
     #[serde(skip)]
     #[ts(skip)]
     pub dvd_mapping: Option<DvdMapping>,
+    /// True when the metadata provider already returned episodes in the requested `season_type`
+    /// (SkyHook v2 / direct TVDB v4) and legacy `dvdSeason`/`dvdEpisodeNumber` remapping must not run.
+    #[serde(skip)]
+    #[ts(skip)]
+    pub order_from_provider: bool,
     /// Keyed by season number and provider episode ID. Missing keys preserve sparse facts.
     #[serde(skip)]
     #[ts(skip)]
@@ -252,6 +303,12 @@ pub struct EpisodeDetails {
     pub runtime: Option<i64>,
     pub overview: Option<String>,
     pub finale_type: Option<String>,
+    #[serde(default)]
+    pub aired_after_season_number: Option<i64>,
+    #[serde(default)]
+    pub aired_before_season_number: Option<i64>,
+    #[serde(default)]
+    pub aired_before_episode_number: Option<i64>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize, ts_rs::TS)]
 pub struct MovieDetails {
@@ -270,8 +327,17 @@ pub struct MovieDetails {
     pub physical_release: Option<String>,
     pub secondary_year: Option<i64>,
     pub original_language: Option<i64>,
+    #[serde(default)]
+    pub website: Option<String>,
+    #[serde(default)]
+    pub youtube_trailer_id: Option<String>,
+    #[serde(default)]
+    pub popularity: Option<f64>,
     // None is absent metadata; Some([]) is an explicitly empty title set.
     pub alternative_titles: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub alternative_title_records: Option<Vec<MovieAlternativeTitle>>,
     // None is absent metadata (existing credits are preserved); Some([]) explicitly clears them.
     #[serde(default)]
     pub credits: Option<Vec<CreditDetails>>,
@@ -337,8 +403,8 @@ const CREDIT_COVER_TYPES: [&str; 6] = [
 ];
 pub struct MetadataClient {
     http: HttpClient,
-    tv: String,
-    movies: String,
+    config: MetadataOriginConfig,
+    direct: direct::DirectState,
 }
 /// The movie service serves PascalCase keys (`TmdbId`, `Images[].CoverType`) while the
 /// wire structs are camelCase. Lower the first character of an object key; camelCase keys pass
@@ -434,7 +500,21 @@ impl<'de> Deserialize<'de> for CamelDocument {
 
 impl MetadataClient {
     pub fn new() -> Result<Self> {
-        Self::with_origins(TV_ORIGIN, MOVIE_ORIGIN)
+        Self::with_config(MetadataOriginConfig::default())
+    }
+    pub fn from_env() -> Result<Self> {
+        Self::with_config(MetadataOriginConfig::from_env()?)
+    }
+    pub fn with_config(config: MetadataOriginConfig) -> Result<Self> {
+        let config = config.validated()?;
+        Ok(Self {
+            http: HttpClient::new()?,
+            config,
+            direct: direct::DirectState::default(),
+        })
+    }
+    pub fn config_status(&self) -> MetadataOriginStatus {
+        self.config.status()
     }
     /// Injection is limited to the fixed service origins or a local fixture server.
     pub fn with_origins(tv: &str, movies: &str) -> Result<Self> {
@@ -457,23 +537,54 @@ impl MetadataClient {
             }
             Ok(value.into())
         }
+        let tv_origin = origin(tv, TV_ORIGIN)?;
+        let movie_origin = origin(movies, MOVIE_ORIGIN)?;
+        let (xem_origin, sonarr_services_origin) = if tv_origin == TV_ORIGIN {
+            (
+                config::THEXEM_ORIGIN.to_owned(),
+                config::SONARR_SERVICES_ORIGIN.to_owned(),
+            )
+        } else {
+            let root = config::loopback_root(&tv_origin);
+            (root.clone(), format!("{root}v1/"))
+        };
         Ok(Self {
             http: HttpClient::new()?,
-            tv: origin(tv, TV_ORIGIN)?,
-            movies: origin(movies, MOVIE_ORIGIN)?,
+            config: MetadataOriginConfig {
+                tv_origin,
+                movie_origin,
+                xem_origin,
+                sonarr_services_origin,
+                ..Default::default()
+            },
+            direct: direct::DirectState::default(),
         })
+    }
+    fn fallback_worthy(error: &MetadataError) -> bool {
+        matches!(
+            error,
+            MetadataError::Unavailable | MetadataError::Busy | MetadataError::RateLimited(_)
+        )
     }
     async fn fetch_movie<T: serde::de::DeserializeOwned + Send + 'static>(
         &self,
         path: &str,
         query: &[(String, String)],
     ) -> Result<T> {
+        self.fetch_movie_bounded(path, query, MAX_BODY_BYTES).await
+    }
+    async fn fetch_movie_bounded<T: serde::de::DeserializeOwned + Send + 'static>(
+        &self,
+        path: &str,
+        query: &[(String, String)],
+        limit: usize,
+    ) -> Result<T> {
         let CamelDocument(document) = self
             .fetch_service(
                 2,
-                &format!("{}{path}", self.movies),
+                &format!("{}{path}", self.config.movie_origin),
                 query,
-                MAX_BODY_BYTES,
+                limit,
                 None,
             )
             .await?;
@@ -527,34 +638,66 @@ impl MetadataClient {
         serde_json::from_slice(&response.body).map_err(|_| MetadataError::InvalidResponse)
     }
     pub async fn series(&self, id: i64) -> Result<SeriesDetails> {
-        self.series_in(id, "en").await
+        self.series_in_order(id, "en", "official").await
     }
-    pub(crate) async fn series_configured(
+    pub(crate) async fn series_configured_order(
         &self,
         db: &crate::db::Database,
         id: i64,
+        order: &str,
     ) -> Result<SeriesDetails> {
         let language = tv_source::configured(db, Some(id)).await?;
-        self.series_in(id, &language).await
+        self.series_in_order(id, &language, order).await
     }
     pub(crate) async fn series_in(&self, id: i64, language: &str) -> Result<SeriesDetails> {
-        self.show_in(id, language, "official").await?.details()
+        self.series_in_order(id, language, "official").await
     }
-    async fn show_in(&self, id: i64, language: &str, order: &str) -> Result<Show> {
+    pub async fn series_in_order(
+        &self,
+        id: i64,
+        language: &str,
+        order: &str,
+    ) -> Result<SeriesDetails> {
         input_id(id)?;
         if !tv_source::allowed(language) || !valid_order(order) {
             return Err(MetadataError::InvalidInput);
         }
+        if self.config.uses_tv_proxy() {
+            match self.show_in(id, language, order).await {
+                Ok((show, from_v2)) => return show.details_for_order(order, from_v2),
+                Err(error) if Self::fallback_worthy(&error) && self.config.allows_tv_direct() => {}
+                Err(error) => return Err(error),
+            }
+        }
+        if self.config.allows_tv_direct() {
+            return direct::tvdb_series(
+                &self.http,
+                &self.config,
+                &self.direct,
+                id,
+                language,
+                order,
+            )
+            .await;
+        }
+        Err(MetadataError::Unavailable)
+    }
+    async fn show_in(&self, id: i64, language: &str, order: &str) -> Result<(Show, bool)> {
+        input_id(id)?;
+        if !tv_source::allowed(language) || !valid_order(order) {
+            return Err(MetadataError::InvalidInput);
+        }
+        let is_v2 = self.config.tv_origin.ends_with("/v2/tvdb/");
         let path = |lang: &str| -> Result<String> {
-            if self.tv.ends_with("/v2/tvdb/") {
+            if is_v2 {
                 Ok(format!(
                     "{}shows/{}/{id}/{order}",
-                    self.tv,
+                    self.config.tv_origin,
                     tv_source::provider_language(lang)?
                 ))
-            } else if order == "official" {
-                // Existing root-only loopback fixtures model the legacy contract.
-                Ok(format!("{}shows/{lang}/{id}", self.tv))
+            } else if order == "official" || order == "dvd" {
+                // Legacy root-only loopback fixtures model `/shows/{lang}/{id}`.
+                Ok(format!("{}shows/{lang}/{id}", self.config.tv_origin))
             } else {
                 Err(MetadataError::InvalidInput)
             }
@@ -578,7 +721,7 @@ impl MetadataClient {
         if wire.tvdb_id != id {
             return Err(MetadataError::InvalidResponse);
         }
-        Ok(wire)
+        Ok((wire, is_v2))
     }
     pub async fn movie(&self, id: i64) -> Result<MovieDetails> {
         self.movie_for_country(id, "us").await
@@ -607,11 +750,57 @@ impl MetadataClient {
     }
     async fn movie_for_country(&self, id: i64, country: &str) -> Result<MovieDetails> {
         input_id(id)?;
-        let wire: Movie = self.fetch_movie(&format!("movie/{id}"), &[]).await?;
-        if wire.tmdb_id != id {
-            return Err(MetadataError::InvalidResponse);
+        if self.config.uses_movie_proxy() {
+            match self.fetch_movie::<Movie>(&format!("movie/{id}"), &[]).await {
+                Ok(wire) => {
+                    if wire.tmdb_id != id {
+                        return Err(MetadataError::InvalidResponse);
+                    }
+                    return wire.details_for(country);
+                }
+                Err(error)
+                    if Self::fallback_worthy(&error) && self.config.allows_movie_direct() => {}
+                Err(error) => return Err(error),
+            }
         }
-        wire.details_for(country)
+        if self.config.allows_movie_direct() {
+            return direct::tmdb_movie(&self.http, &self.config, id, country).await;
+        }
+        Err(MetadataError::Unavailable)
+    }
+    /// Incremental changed movie IDs since `since` (`movie/changed?since=YYYY-MM-DDTHH:MM:SSZ`),
+    /// with direct TMDB `movie/changes` fallback when configured.
+    pub async fn changed_movies(&self, since: chrono::DateTime<chrono::Utc>) -> Result<Vec<i64>> {
+        if self.config.uses_movie_proxy() {
+            let since_param = since.format("%Y-%m-%dT%H:%M:%SZ").to_string();
+            match self
+                .fetch_movie_bounded::<Vec<i64>>(
+                    "movie/changed",
+                    &[("since".into(), since_param)],
+                    MAX_CHANGED_BYTES,
+                )
+                .await
+            {
+                Ok(ids) => {
+                    if ids.len() > MAX_CHANGED_MOVIES {
+                        return Err(MetadataError::InvalidResponse);
+                    }
+                    let mut out = BTreeSet::new();
+                    for id in ids {
+                        identity(id)?;
+                        out.insert(id);
+                    }
+                    return Ok(out.into_iter().collect());
+                }
+                Err(error)
+                    if Self::fallback_worthy(&error) && self.config.allows_movie_direct() => {}
+                Err(error) => return Err(error),
+            }
+        }
+        if self.config.allows_movie_direct() {
+            return direct::tmdb_changed_movies(&self.http, &self.config, since).await;
+        }
+        Err(MetadataError::Unavailable)
     }
     pub async fn lookup_tv(&self, term: &str) -> Result<Vec<LookupResult>> {
         self.lookup_tv_in(term, "en", "official").await
@@ -629,14 +818,11 @@ impl MetadataClient {
         term: &str,
         order: &str,
     ) -> Result<Vec<LookupResult>> {
-        let id = query(term)?
-            .split_once(':')
-            .and_then(|(name, id)| {
-                matches!(name.to_ascii_lowercase().as_str(), "tvdb" | "tvdbid").then_some(id)
-            })
-            .map(parse_id)
-            .transpose()?;
-        let language = tv_source::configured(db, id).await?;
+        let tvdb = match lookup_query::parse_tv_query(term)? {
+            lookup_query::TvLookupQuery::Tvdb(id) => Some(id),
+            _ => None,
+        };
+        let language = tv_source::configured(db, tvdb).await?;
         self.lookup_tv_in(term, &language, order).await
     }
     /// Series the TV catalog maps to a TMDb or IMDb id (the catalog's `tmdb:N` / `imdb:ttN` search
@@ -664,148 +850,268 @@ impl MetadataClient {
             TvExternalId::Tmdb(_) => results,
         })
     }
+    async fn lookup_tv_show_entry(
+        &self,
+        id: i64,
+        language: &str,
+        order: &str,
+    ) -> Result<Option<LookupResult>> {
+        if self.config.uses_tv_proxy() {
+            match self.show_in(id, language, order).await {
+                Ok((show, from_v2)) => {
+                    let facts = Box::new(show.facts()?);
+                    let show = show.details_for_order(order, from_v2)?;
+                    return Ok(Some(LookupResult {
+                        overview: excerpt(show.overview),
+                        studio: show.network,
+                        status: show.status,
+                        images: show.images,
+                        facts,
+                        ..LookupResult::new(
+                            crate::api::MediaDomain::Tv,
+                            show.tvdb_id,
+                            show.title,
+                            show.year,
+                            show.imdb_id,
+                        )
+                    }));
+                }
+                Err(MetadataError::NotFound) => return Ok(None),
+                Err(error) if Self::fallback_worthy(&error) && self.config.allows_tv_direct() => {}
+                Err(error) => return Err(error),
+            }
+        }
+        if self.config.allows_tv_direct() {
+            return match direct::tvdb_series(
+                &self.http,
+                &self.config,
+                &self.direct,
+                id,
+                language,
+                order,
+            )
+            .await
+            {
+                Ok(show) => Ok(Some(show.lookup_result())),
+                Err(MetadataError::NotFound) => Ok(None),
+                Err(error) => Err(error),
+            };
+        }
+        Err(MetadataError::Unavailable)
+    }
+    async fn lookup_tv_external_term(
+        &self,
+        term: String,
+        remote_id: &str,
+        expected_imdb: Option<&str>,
+        language: &str,
+        order: &str,
+    ) -> Result<Vec<LookupResult>> {
+        let mut results = if self.config.uses_tv_proxy() {
+            match self.search_tv(term, language).await {
+                Ok(items) => items,
+                Err(error) if Self::fallback_worthy(&error) && self.config.allows_tv_direct() => {
+                    direct::tvdb_remote_lookup(&self.http, &self.config, &self.direct, remote_id)
+                        .await?
+                }
+                Err(error) => return Err(error),
+            }
+        } else if self.config.allows_tv_direct() {
+            direct::tvdb_remote_lookup(&self.http, &self.config, &self.direct, remote_id).await?
+        } else {
+            return Err(MetadataError::Unavailable);
+        };
+        if let Some(imdb_id) = expected_imdb {
+            results.retain(|r| r.imdb_id.as_deref().is_none_or(|known| known == imdb_id));
+        }
+        if order != "official" {
+            let mut ordered = Vec::new();
+            for item in results.into_iter().take(5) {
+                if let Some(entry) = self
+                    .lookup_tv_show_entry(item.external_id, language, order)
+                    .await?
+                {
+                    ordered.push(entry);
+                }
+            }
+            return Ok(ordered);
+        }
+        Ok(results)
+    }
     async fn lookup_tv_in(
         &self,
         term: &str,
         language: &str,
         order: &str,
     ) -> Result<Vec<LookupResult>> {
-        let term = query(term)?;
-        if let Some((prefix, id)) = term.split_once(':') {
-            if matches!(prefix.to_ascii_lowercase().as_str(), "tvdb" | "tvdbid") {
-                let id = parse_id(id)?;
-                return match self.show_in(id, language, order).await {
-                    Ok(show) => {
-                        let facts = Box::new(show.facts()?);
-                        let show = show.details()?;
-                        Ok(vec![LookupResult {
-                            overview: excerpt(show.overview),
-                            studio: show.network,
-                            status: show.status,
-                            images: show.images,
-                            facts,
-                            ..LookupResult::new(
-                                crate::api::MediaDomain::Tv,
-                                show.tvdb_id,
-                                show.title,
-                                show.year,
-                                show.imdb_id,
-                            )
-                        }])
-                    }
-                    Err(MetadataError::NotFound) => Ok(vec![]),
-                    Err(error) => Err(error),
-                };
-            }
-            if matches!(
-                prefix.to_ascii_lowercase().as_str(),
-                "tmdb" | "tmdbid" | "imdb" | "imdbid"
-            ) {
-                return Err(MetadataError::InvalidInput);
-            }
-        }
-        if order != "official" {
+        if !valid_order(order) {
             return Err(MetadataError::InvalidInput);
         }
-        if let Some(split) = split_year(term) {
-            return by_year(split, |term| self.search_tv(term.to_owned(), language)).await;
+        use lookup_query::TvLookupQuery;
+        match lookup_query::parse_tv_query(term)? {
+            TvLookupQuery::Tvdb(id) => Ok(self
+                .lookup_tv_show_entry(id, language, order)
+                .await?
+                .into_iter()
+                .collect()),
+            TvLookupQuery::Imdb(id) => {
+                self.lookup_tv_external_term(format!("imdb:{id}"), &id, Some(&id), language, order)
+                    .await
+            }
+            TvLookupQuery::Tmdb(id) => {
+                let raw = id.to_string();
+                self.lookup_tv_external_term(format!("tmdb:{id}"), &raw, None, language, order)
+                    .await
+            }
+            TvLookupQuery::Mal(id) => {
+                let raw = id.to_string();
+                self.lookup_tv_external_term(format!("mal:{id}"), &raw, None, language, order)
+                    .await
+            }
+            TvLookupQuery::Anilist(id) => {
+                let raw = id.to_string();
+                self.lookup_tv_external_term(format!("anilist:{id}"), &raw, None, language, order)
+                    .await
+            }
+            TvLookupQuery::Tvmaze(id) => {
+                let raw = id.to_string();
+                self.lookup_tv_external_term(format!("tvmaze:{id}"), &raw, None, language, order)
+                    .await
+            }
+            TvLookupQuery::TvdbSlug(slug) => {
+                if order != "official" {
+                    return Err(MetadataError::InvalidInput);
+                }
+                self.search_tv(slug, language).await
+            }
+            TvLookupQuery::Text(term) => {
+                if order != "official" {
+                    return Err(MetadataError::InvalidInput);
+                }
+                if let Some(split) = split_year(&term) {
+                    return by_year(split, |q| self.search_tv(q.to_owned(), language)).await;
+                }
+                self.search_tv(term, language).await
+            }
         }
-        self.search_tv(term.to_owned(), language).await
     }
     async fn search_tv(&self, term: String, language: &str) -> Result<Vec<LookupResult>> {
-        let (url, fallback, params) = if self.tv.ends_with("/v2/tvdb/") {
-            let url = format!("{}search/", self.tv);
-            (
-                url.clone(),
-                url,
-                vec![
-                    (
-                        "language".into(),
-                        tv_source::provider_language(language)?.to_owned(),
-                    ),
-                    ("term".into(), term.to_lowercase()),
-                ],
-            )
-        } else {
-            (
-                format!("{}search/{language}", self.tv),
-                format!("{}search/en", self.tv),
-                vec![("term".into(), term)],
-            )
-        };
-        let results: Vec<Show> = match self
-            .fetch_service(
-                1,
-                &url,
-                &params,
-                MAX_BODY_BYTES,
-                (language != "en").then_some(fallback),
-            )
-            .await
-        {
-            Ok(results) => results,
-            Err(MetadataError::NotFound) => return Ok(vec![]),
-            Err(error) => return Err(error),
-        };
-        validate_results(
-            results
-                .into_iter()
-                .map(Show::summary)
-                .collect::<Result<Vec<_>>>()?,
-        )
+        if self.config.uses_tv_proxy() {
+            let (url, fallback, params) = if self.config.tv_origin.ends_with("/v2/tvdb/") {
+                let url = format!("{}search/", self.config.tv_origin);
+                (
+                    url.clone(),
+                    url,
+                    vec![
+                        (
+                            "language".into(),
+                            tv_source::provider_language(language)?.to_owned(),
+                        ),
+                        ("term".into(), term.to_lowercase()),
+                    ],
+                )
+            } else {
+                (
+                    format!("{}search/{language}", self.config.tv_origin),
+                    format!("{}search/en", self.config.tv_origin),
+                    vec![("term".into(), term.clone())],
+                )
+            };
+            match self
+                .fetch_service::<Vec<Show>>(
+                    1,
+                    &url,
+                    &params,
+                    MAX_BODY_BYTES,
+                    (language != "en").then_some(fallback),
+                )
+                .await
+            {
+                Ok(results) => {
+                    return validate_results(
+                        results
+                            .into_iter()
+                            .map(Show::summary)
+                            .collect::<Result<Vec<_>>>()?,
+                    );
+                }
+                Err(MetadataError::NotFound) => return Ok(vec![]),
+                Err(error) if Self::fallback_worthy(&error) && self.config.allows_tv_direct() => {}
+                Err(error) => return Err(error),
+            }
+        }
+        if self.config.allows_tv_direct() {
+            return direct::tvdb_search(&self.http, &self.config, &self.direct, &term).await;
+        }
+        Err(MetadataError::Unavailable)
     }
     pub async fn lookup_movie(&self, term: &str) -> Result<Vec<LookupResult>> {
-        let term = query(term)?;
-        if let Some((prefix, id)) = term.split_once(':') {
-            match prefix.to_ascii_lowercase().as_str() {
-                "tmdb" | "tmdbid" => {
-                    return match self.movie(parse_id(id)?).await {
-                        Ok(movie) => Ok(vec![movie.summary()]),
-                        Err(MetadataError::NotFound) => Ok(vec![]),
-                        Err(error) => Err(error),
-                    };
-                }
-                "imdb" | "imdbid" => {
-                    let id = id.trim();
-                    if !valid_imdb(id) {
-                        return Err(MetadataError::InvalidInput);
-                    }
+        use lookup_query::MovieLookupQuery;
+        match lookup_query::parse_movie_query(term)? {
+            MovieLookupQuery::Tmdb(id) => match self.movie(id).await {
+                Ok(movie) => Ok(vec![movie.summary()]),
+                Err(MetadataError::NotFound) => Ok(vec![]),
+                Err(error) => Err(error),
+            },
+            MovieLookupQuery::Imdb(id) => {
+                if self.config.uses_movie_proxy() {
                     // This route answers with a list, unlike `movie/{id}`.
                     let result: Result<Vec<Movie>> =
                         self.fetch_movie(&format!("movie/imdb/{id}"), &[]).await;
-                    return match result {
-                        Ok(movies) => validate_results(
-                            movies
-                                .into_iter()
-                                .filter(|movie| movie.imdb_id.as_deref() == Some(id))
-                                .map(|movie| movie.details().map(|movie| movie.summary()))
-                                .collect::<Result<Vec<_>>>()?,
-                        ),
-                        Err(MetadataError::NotFound) => Ok(vec![]),
-                        Err(error) => Err(error),
-                    };
+                    match result {
+                        Ok(movies) => {
+                            return validate_results(
+                                movies
+                                    .into_iter()
+                                    .filter(|movie| movie.imdb_id.as_deref() == Some(id.as_str()))
+                                    .map(|movie| movie.details().map(|movie| movie.summary()))
+                                    .collect::<Result<Vec<_>>>()?,
+                            );
+                        }
+                        Err(MetadataError::NotFound) => return Ok(vec![]),
+                        Err(error)
+                            if Self::fallback_worthy(&error)
+                                && self.config.allows_movie_direct() => {}
+                        Err(error) => return Err(error),
+                    }
                 }
-                "tvdb" | "tvdbid" => return Err(MetadataError::InvalidInput),
-                _ => (),
+                if self.config.allows_movie_direct() {
+                    return direct::tmdb_find_imdb(&self.http, &self.config, &id).await;
+                }
+                Err(MetadataError::Unavailable)
+            }
+            MovieLookupQuery::Text(term) => {
+                if let Some(split) = split_year(&term) {
+                    return by_year(split, |q| self.search_movie(q.to_owned())).await;
+                }
+                self.search_movie(term).await
             }
         }
-        if let Some(split) = split_year(term) {
-            return by_year(split, |term| self.search_movie(term.to_owned())).await;
-        }
-        self.search_movie(term.to_owned()).await
     }
     async fn search_movie(&self, term: String) -> Result<Vec<LookupResult>> {
-        let results: Vec<Movie> = match self.fetch_movie("search", &[("q".into(), term)]).await {
-            Ok(results) => results,
-            Err(MetadataError::NotFound) => return Ok(vec![]),
-            Err(error) => return Err(error),
-        };
-        validate_results(
-            results
-                .into_iter()
-                .map(|movie| movie.details().map(|movie| movie.summary()))
-                .collect::<Result<Vec<_>>>()?,
-        )
+        if self.config.uses_movie_proxy() {
+            match self
+                .fetch_movie::<Vec<Movie>>("search", &[("q".into(), term.clone())])
+                .await
+            {
+                Ok(results) => {
+                    return validate_results(
+                        results
+                            .into_iter()
+                            .map(|movie| movie.details().map(|movie| movie.summary()))
+                            .collect::<Result<Vec<_>>>()?,
+                    );
+                }
+                Err(MetadataError::NotFound) => return Ok(vec![]),
+                Err(error)
+                    if Self::fallback_worthy(&error) && self.config.allows_movie_direct() => {}
+                Err(error) => return Err(error),
+            }
+        }
+        if self.config.allows_movie_direct() {
+            return direct::tmdb_search(&self.http, &self.config, &term).await;
+        }
+        Err(MetadataError::Unavailable)
     }
 }
 /// A search term that ends in a release year.
@@ -857,13 +1163,6 @@ where
     let mut results = search(term.title).await?;
     results.sort_by_key(|result| result.year != Some(term.year));
     Ok(results)
-}
-fn query(value: &str) -> Result<&str> {
-    let value = value.trim();
-    if value.is_empty() || value.len() > 256 || value.chars().any(char::is_control) {
-        return Err(MetadataError::InvalidInput);
-    }
-    Ok(value)
 }
 fn input_id(id: i64) -> Result<()> {
     if !(1..=i32::MAX as i64).contains(&id) {
@@ -1031,7 +1330,7 @@ fn validate_results(results: Vec<LookupResult>) -> Result<Vec<LookupResult>> {
     }
     Ok(results)
 }
-fn valid_order(value: &str) -> bool {
+pub(crate) fn valid_order(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= 64
         && value
@@ -1039,14 +1338,119 @@ fn valid_order(value: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(super) fn parse_date_or_timestamp(value: Option<String>) -> Result<Option<String>> {
+    let Some(raw) = value else {
+        return Ok(None);
+    };
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    if trimmed.len() == 10 {
+        return date(Some(trimmed.to_owned()));
+    }
+    if let Ok(parsed) = chrono::DateTime::parse_from_rfc3339(trimmed) {
+        return date(Some(parsed.to_utc().format("%Y-%m-%d").to_string()));
+    }
+    Err(MetadataError::InvalidResponse)
+}
+
+#[derive(Deserialize)]
+pub(super) struct TimeOfDay {
+    hours: u8,
+    minutes: u8,
+}
+
+pub(super) fn parse_air_time(
+    air_time: Option<String>,
+    time_of_day: Option<TimeOfDay>,
+) -> Result<Option<String>> {
+    if let Some(raw) = canonical_scalar(air_time)? {
+        if raw.len() > 32 {
+            return Err(MetadataError::InvalidResponse);
+        }
+        return Ok(Some(raw));
+    }
+    if let Some(t) = time_of_day {
+        if t.hours > 23 || t.minutes > 59 {
+            return Err(MetadataError::InvalidResponse);
+        }
+        return Ok(Some(format!("{:02}:{:02}", t.hours, t.minutes)));
+    }
+    Ok(None)
+}
+
+pub(super) fn normalize_series_lang(raw: &str) -> Option<String> {
+    let lower = raw.trim().to_ascii_lowercase();
+    ((2..=16).contains(&lower.len())
+        && lower
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-')))
+    .then_some(lower)
+}
+
+fn canonical_id_list(values: Option<Vec<i64>>) -> Result<Option<Vec<i64>>> {
+    let Some(values) = values else {
+        return Ok(None);
+    };
+    if values.len() > 64 {
+        return Err(MetadataError::InvalidResponse);
+    }
+    let mut set = BTreeSet::new();
+    for id in values {
+        if !(1..=i64::from(i32::MAX)).contains(&id) {
+            return Err(MetadataError::InvalidResponse);
+        }
+        set.insert(id);
+    }
+    Ok(Some(set.into_iter().collect()))
+}
+
+fn canonical_alt_source_type(raw: Option<String>) -> String {
+    raw.map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| {
+            (1..=32).contains(&s.len())
+                && s.bytes().all(|b| {
+                    b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-')
+                })
+        })
+        .unwrap_or_else(|| "tmdb".into())
+}
+
+pub(super) fn canonical_website(raw: Option<String>) -> Option<String> {
+    let trimmed = description::blank_is_none(raw, 2048, false)
+        .ok()
+        .flatten()?;
+    if trimmed.chars().any(char::is_whitespace) {
+        return None;
+    }
+    let parsed = url::Url::parse(&trimmed).ok()?;
+    if !matches!(parsed.scheme(), "http" | "https")
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.host().is_none()
+    {
+        return None;
+    }
+    Some(trimmed)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct SeasonType {
-    name: String,
+    pub name: String,
     #[serde(rename = "type")]
-    order: String,
-    season_numbers: Vec<u16>,
-    episode_count: u32,
+    pub order: String,
+    pub season_numbers: Vec<u16>,
+    pub episode_count: u32,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WireSeriesTranslation {
+    language: Option<String>,
+    title: Option<String>,
+    overview: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -1062,6 +1466,24 @@ struct Show {
     rating: Option<serde_json::Value>,
     #[serde(default, deserialize_with = "lenient")]
     tmdb_id: Option<i64>,
+    #[serde(default, deserialize_with = "lenient")]
+    tv_rage_id: Option<i64>,
+    #[serde(default, alias = "tvmazeId", deserialize_with = "lenient")]
+    tv_maze_id: Option<i64>,
+    #[serde(default, deserialize_with = "lenient")]
+    mal_ids: Option<Vec<i64>>,
+    #[serde(default, alias = "anilistIds", deserialize_with = "lenient")]
+    ani_list_ids: Option<Vec<i64>>,
+    #[serde(default, deserialize_with = "lenient")]
+    air_time: Option<String>,
+    #[serde(default, deserialize_with = "lenient")]
+    time_of_day: Option<TimeOfDay>,
+    #[serde(default, deserialize_with = "lenient")]
+    last_aired: Option<String>,
+    #[serde(default, deserialize_with = "lenient")]
+    original_title: Option<String>,
+    #[serde(default, deserialize_with = "lenient")]
+    translations: Option<Vec<WireSeriesTranslation>>,
     runtime: Option<i64>,
     network: Option<String>,
     original_country: Option<String>,
@@ -1088,6 +1510,8 @@ struct SeriesActor {
 #[serde(rename_all = "camelCase")]
 struct Season {
     season_number: i64,
+    #[serde(default, alias = "name", deserialize_with = "lenient")]
+    title: Option<String>,
     images: Option<serde_json::Value>,
 }
 #[derive(Deserialize)]
@@ -1097,6 +1521,12 @@ struct Episode {
     dvd_season: Option<i64>,
     #[serde(default, alias = "dvdEpisode", deserialize_with = "lenient")]
     dvd_episode_number: Option<i64>,
+    #[serde(default, deserialize_with = "lenient")]
+    aired_after_season_number: Option<i64>,
+    #[serde(default, deserialize_with = "lenient")]
+    aired_before_season_number: Option<i64>,
+    #[serde(default, deserialize_with = "lenient")]
+    aired_before_episode_number: Option<i64>,
     #[serde(default, deserialize_with = "lenient")]
     image: Option<String>,
     tvdb_id: i64,
@@ -1109,6 +1539,67 @@ struct Episode {
     runtime: Option<i64>,
     overview: Option<String>,
     finale_type: Option<String>,
+}
+fn parse_series_translations(
+    raw: Option<Vec<WireSeriesTranslation>>,
+) -> Option<Vec<SeriesTranslation>> {
+    let raw = raw?;
+    if raw.len() > 256 {
+        return None;
+    }
+    let mut by_lang: BTreeMap<String, SeriesTranslation> = BTreeMap::new();
+    for item in raw {
+        let Some(language) = item.language.as_deref().and_then(normalize_series_lang) else {
+            continue;
+        };
+        let Ok(Some(title)) = description::blank_is_none(item.title, 1024, false) else {
+            continue;
+        };
+        let overview = description::blank_is_none(item.overview, 65_536, true)
+            .ok()
+            .flatten();
+        if by_lang.len() < 64 || by_lang.contains_key(&language) {
+            by_lang
+                .entry(language.clone())
+                .or_insert(SeriesTranslation {
+                    language,
+                    title,
+                    overview,
+                });
+        }
+    }
+    Some(by_lang.into_values().collect())
+}
+fn parse_dvd_mapping(season_ids: &[i64], episodes: &[Episode]) -> Option<DvdMapping> {
+    let mut dvd_slots = BTreeSet::new();
+    episodes
+        .iter()
+        .map(|e| {
+            let season = e.dvd_season?;
+            let number = e.dvd_episode_number?;
+            ((0..=i32::MAX as i64).contains(&season)
+                && (0..=i32::MAX as i64).contains(&number)
+                && dvd_slots.insert((season, number)))
+            .then_some((
+                e.tvdb_id,
+                [e.season_number, e.episode_number, season, number],
+            ))
+        })
+        .collect::<Option<BTreeMap<_, _>>>()
+        .filter(|map| !map.is_empty())
+        .and_then(|coordinates| {
+            let mut extra_seasons = dvd_slots
+                .into_iter()
+                .map(|(s, _)| s)
+                .collect::<BTreeSet<_>>();
+            for season in season_ids {
+                extra_seasons.remove(season);
+            }
+            (season_ids.len() + extra_seasons.len() <= 1000).then_some(DvdMapping {
+                coordinates,
+                extra_seasons,
+            })
+        })
 }
 fn series_status(value: Option<String>) -> Result<Option<String>> {
     Ok(
@@ -1193,7 +1684,15 @@ impl Show {
             )
         })
     }
-    fn details(mut self) -> Result<SeriesDetails> {
+    #[cfg(test)]
+    fn details(self) -> Result<SeriesDetails> {
+        self.details_for_order("official", false)
+    }
+    fn details_for_order(
+        mut self,
+        order: &str,
+        order_from_provider: bool,
+    ) -> Result<SeriesDetails> {
         let seasons = self.seasons.take().ok_or(MetadataError::InvalidResponse)?;
         let episodes = self.episodes.take().ok_or(MetadataError::InvalidResponse)?;
         let season_posters = seasons
@@ -1213,6 +1712,13 @@ impl Show {
                 Some((s.season_number, poster))
             })
             .collect();
+        let season_titles = seasons
+            .iter()
+            .filter_map(|s| {
+                let title = canonical_scalar(s.title.clone()).ok().flatten()?;
+                (title.len() <= 1024).then_some((s.season_number, Some(title)))
+            })
+            .collect();
         let episode_stills = episodes
             .iter()
             .filter_map(|e| {
@@ -1222,40 +1728,12 @@ impl Show {
                 ))
             })
             .collect();
-        // Wire timestamps normalize once; the complete DTO validator owns graph bounds.
-        let season_ids: Vec<_> = seasons
-            .into_iter()
-            .map(|season| season.season_number)
-            .collect();
-        let mut dvd_slots = BTreeSet::new();
-        let dvd_mapping = episodes
-            .iter()
-            .map(|e| {
-                let season = e.dvd_season?;
-                let number = e.dvd_episode_number?;
-                ((0..=i32::MAX as i64).contains(&season)
-                    && (0..=i32::MAX as i64).contains(&number)
-                    && dvd_slots.insert((season, number)))
-                .then_some((
-                    e.tvdb_id,
-                    [e.season_number, e.episode_number, season, number],
-                ))
-            })
-            .collect::<Option<BTreeMap<_, _>>>()
-            .filter(|map| !map.is_empty())
-            .and_then(|coordinates| {
-                let mut extra_seasons = dvd_slots
-                    .into_iter()
-                    .map(|(s, _)| s)
-                    .collect::<BTreeSet<_>>();
-                for season in &season_ids {
-                    extra_seasons.remove(season);
-                }
-                (season_ids.len() + extra_seasons.len() <= 1000).then_some(DvdMapping {
-                    coordinates,
-                    extra_seasons,
-                })
-            });
+        let season_ids: Vec<_> = seasons.into_iter().map(|s| s.season_number).collect();
+        // SkyHook v2 already returns episodes in the requested `seasonType`; legacy DVD mapping
+        // is parsed only when a non-v2 fixture carries `dvdSeason`/`dvdEpisodeNumber`.
+        let dvd_mapping = (!order_from_provider)
+            .then(|| parse_dvd_mapping(&season_ids, &episodes))
+            .flatten();
         let details = episodes
             .into_iter()
             .map(|episode| {
@@ -1270,6 +1748,9 @@ impl Show {
                     runtime: episode.runtime,
                     overview: episode.overview,
                     finale_type: episode.finale_type,
+                    aired_after_season_number: episode.aired_after_season_number,
+                    aired_before_season_number: episode.aired_before_season_number,
+                    aired_before_episode_number: episode.aired_before_episode_number,
                 })
             })
             .collect::<Result<Vec<_>>>()?;
@@ -1281,6 +1762,15 @@ impl Show {
         let runtime = self.runtime;
         let images = title_images(self.images.take());
         let first_aired = self.first_aired.clone();
+        let last_aired = parse_date_or_timestamp(self.last_aired.take())
+            .ok()
+            .flatten();
+        let air_time = parse_air_time(self.air_time.take(), self.time_of_day.take())
+            .ok()
+            .flatten();
+        let original_title = description::blank_is_none(self.original_title.take(), 1024, false)
+            .ok()
+            .flatten();
         let overview = self.overview.take();
         let certification = self.content_rating.take();
         let actors = self
@@ -1302,15 +1792,42 @@ impl Show {
             .and_then(|r| r.get("value"))
             .and_then(serde_json::Value::as_f64)
             .filter(|v| (0.0..=10.0).contains(v));
+        let ratings_votes = self
+            .rating
+            .as_ref()
+            .and_then(|r| r.get("count").or_else(|| r.get("votes")))
+            .and_then(serde_json::Value::as_i64)
+            .filter(|v| (0..=9_007_199_254_740_991).contains(v));
         let tmdb_id = self.tmdb_id.filter(|id| *id > 0);
+        let tv_rage_id = self
+            .tv_rage_id
+            .filter(|id| (1..=i64::from(i32::MAX)).contains(id));
+        let tvmaze_id = self
+            .tv_maze_id
+            .filter(|id| (1..=i64::from(i32::MAX)).contains(id));
+        let mal_ids = canonical_id_list(self.mal_ids.take()).ok().flatten();
+        let anilist_ids = canonical_id_list(self.ani_list_ids.take()).ok().flatten();
+        let season_types = self.season_types.clone();
+        let translations = parse_series_translations(self.translations.take());
         let summary = self.summary()?;
         SeriesDetails {
             actors,
             overview,
             first_aired,
+            last_aired,
+            air_time,
+            original_title,
             certification,
             rating,
+            ratings_votes,
             tmdb_id,
+            tv_rage_id,
+            tvmaze_id,
+            mal_ids,
+            anilist_ids,
+            season_type: Some(order.to_owned()),
+            season_types,
+            translations,
             runtime,
             network,
             original_country,
@@ -1322,10 +1839,12 @@ impl Show {
             year: summary.year,
             imdb_id: summary.imdb_id,
             seasons: season_ids,
+            season_titles,
             season_posters,
             episode_stills,
             episodes: details,
             dvd_mapping,
+            order_from_provider,
             images,
         }
         .validated()
@@ -1361,6 +1880,12 @@ struct Movie {
     // Untyped on purpose: an unexpected artwork shape must never fail the whole document.
     images: Option<serde_json::Value>,
     // Descriptive groups: a value that does not decode is absent, never fatal (`lenient`).
+    #[serde(default, alias = "website", deserialize_with = "lenient")]
+    homepage: Option<String>,
+    #[serde(default, alias = "youTubeTrailerId", deserialize_with = "lenient")]
+    youtube_trailer_id: Option<String>,
+    #[serde(default, deserialize_with = "lenient")]
+    popularity: Option<f64>,
     #[serde(default, deserialize_with = "lenient")]
     original_title: Option<String>,
     #[serde(default, deserialize_with = "lenient")]
@@ -1437,8 +1962,15 @@ fn title_images(
 }
 const MAX_TITLE_IMAGES: usize = 64;
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct AlternativeTitle {
     title: String,
+    #[serde(default, alias = "type", deserialize_with = "lenient")]
+    source_type: Option<String>,
+    #[serde(default, deserialize_with = "lenient")]
+    source_id: Option<i64>,
+    #[serde(default, deserialize_with = "lenient")]
+    year: Option<i64>,
 }
 // SkyHook originalLanguage is an ISO code, not a display name or a movie language ID.
 // IDs are the TV catalog; absence/unrecognized codes never imply English.
@@ -1528,20 +2060,44 @@ impl Movie {
             .and_then(|v| v.get(..4))
             .and_then(|v| v.parse::<i64>().ok())
             .filter(|v| Some(*v) != year);
-        let alternative_titles = self
+        let alternative_title_records = self
             .alternative_titles
             .map(|titles| {
                 if titles.len() > 64 {
                     return Err(MetadataError::InvalidResponse);
                 }
-                let mut result = BTreeSet::new();
+                let mut by_title: BTreeMap<String, MovieAlternativeTitle> = BTreeMap::new();
                 for item in titles {
                     text(&item.title, 1024, false)?;
-                    result.insert(item.title);
+                    let source_type = canonical_alt_source_type(item.source_type);
+                    let source_id = item
+                        .source_id
+                        .filter(|id| (0..=9_007_199_254_740_991).contains(id))
+                        .unwrap_or(0);
+                    let year = item.year.filter(|y| (1..=9999).contains(y));
+                    by_title
+                        .entry(item.title.clone())
+                        .or_insert(MovieAlternativeTitle {
+                            title: item.title,
+                            source_type,
+                            source_id,
+                            year,
+                        });
                 }
-                Ok(result.into_iter().collect::<Vec<_>>())
+                Ok(by_title.into_values().collect::<Vec<_>>())
             })
             .transpose()?;
+        let alternative_titles = alternative_title_records
+            .as_ref()
+            .map(|items| items.iter().map(|i| i.title.clone()).collect::<Vec<_>>());
+        let website = canonical_website(self.homepage);
+        let youtube_trailer_id = description::blank_is_none(self.youtube_trailer_id, 128, false)
+            .ok()
+            .flatten()
+            .filter(|v| !v.chars().any(char::is_whitespace));
+        let popularity = self
+            .popularity
+            .filter(|v| v.is_finite() && *v >= 0.0 && *v <= 1e12);
         let credits = self
             .credits
             .map(|credits| {
@@ -1618,7 +2174,11 @@ impl Movie {
             physical_release,
             secondary_year,
             original_language: original_language(self.original_language)?,
+            website,
+            youtube_trailer_id,
+            popularity,
             alternative_titles,
+            alternative_title_records,
             credits: credits.map(validate_credits).transpose()?,
             collection,
             images: title_images(self.images),
@@ -1664,6 +2224,36 @@ fn validate_year(value: Option<i64>) -> Result<()> {
     Ok(())
 }
 impl SeriesDetails {
+    pub(super) fn lookup_result(self) -> LookupResult {
+        let facts = Box::new(LookupFacts {
+            runtime: self.runtime,
+            overview: self.overview.clone(),
+            status: self.status.clone(),
+            genres: self.genres.clone().unwrap_or_default(),
+            original_language: self.original_language,
+            imdb_id: self.imdb_id.clone(),
+            network: self.network.clone(),
+            first_aired: self.first_aired.clone(),
+            seasons: self.seasons.clone(),
+            season_types: self.season_types.clone().unwrap_or_default(),
+            ..Default::default()
+        });
+        LookupResult {
+            overview: excerpt(self.overview),
+            studio: self.network,
+            status: self.status,
+            images: self.images,
+            facts,
+            ..LookupResult::new(
+                crate::api::MediaDomain::Tv,
+                self.tvdb_id,
+                self.title,
+                self.year,
+                self.imdb_id,
+            )
+        }
+    }
+
     pub(crate) fn use_dvd(&mut self) -> Result<()> {
         let map = self
             .dvd_mapping
@@ -1693,13 +2283,63 @@ impl SeriesDetails {
         validate_year(self.year)?;
         self.imdb_id = imdb(self.imdb_id)?;
         self.first_aired = date(self.first_aired)?;
+        self.last_aired = parse_date_or_timestamp(self.last_aired)?;
+        self.air_time = parse_air_time(self.air_time, None)?;
+        self.original_title = description::blank_is_none(self.original_title, 1024, false)?;
         self.certification = canonical_scalar(self.certification)?;
         self.overview =
             description::blank_is_none(self.overview, description::MAX_OVERVIEW_BYTES, true)?;
         if let Some(id) = self.tmdb_id {
             identity(id)?;
         }
-        if self.rating.is_some_and(|v| !(0.0..=10.0).contains(&v)) {
+        if let Some(id) = self.tv_rage_id {
+            identity(id)?;
+        }
+        if let Some(id) = self.tvmaze_id {
+            identity(id)?;
+        }
+        self.mal_ids = canonical_id_list(self.mal_ids)?;
+        self.anilist_ids = canonical_id_list(self.anilist_ids)?;
+        if let Some(order) = &self.season_type
+            && !valid_order(order)
+        {
+            return Err(MetadataError::InvalidResponse);
+        }
+        if let Some(orders) = &self.season_types {
+            if orders.len() > 64
+                || orders.iter().any(|entry| {
+                    !valid_order(&entry.order)
+                        || text(&entry.name, 256, false).is_err()
+                        || entry.season_numbers.len() > 1000
+                        || entry.episode_count > i32::MAX as u32
+                })
+            {
+                return Err(MetadataError::InvalidResponse);
+            }
+        }
+        if let Some(translations) = &mut self.translations {
+            if translations.len() > 64 {
+                return Err(MetadataError::InvalidResponse);
+            }
+            let mut langs = BTreeSet::new();
+            for item in translations.iter() {
+                if normalize_series_lang(&item.language).as_deref() != Some(item.language.as_str())
+                    || !langs.insert(item.language.clone())
+                {
+                    return Err(MetadataError::InvalidResponse);
+                }
+                text(&item.title, 1024, false)?;
+                if let Some(ov) = &item.overview {
+                    text(ov, 65_536, true)?;
+                }
+            }
+            translations.sort_by(|a, b| a.language.cmp(&b.language));
+        }
+        if self.rating.is_some_and(|v| !(0.0..=10.0).contains(&v))
+            || self
+                .ratings_votes
+                .is_some_and(|v| !(0..=9_007_199_254_740_991).contains(&v))
+        {
             return Err(MetadataError::InvalidResponse);
         }
         self.network = canonical_scalar(self.network)?;
@@ -1743,6 +2383,15 @@ impl SeriesDetails {
                 || episode
                     .runtime
                     .is_some_and(|v| !(0..=i32::MAX as i64).contains(&v))
+                || episode
+                    .aired_after_season_number
+                    .is_some_and(|v| !(0..=65535).contains(&v))
+                || episode
+                    .aired_before_season_number
+                    .is_some_and(|v| !(0..=65535).contains(&v))
+                || episode
+                    .aired_before_episode_number
+                    .is_some_and(|v| !(0..=65535).contains(&v))
             {
                 return Err(MetadataError::InvalidResponse);
             }
@@ -1758,9 +2407,13 @@ impl SeriesDetails {
             }
         }
         if self.season_posters.keys().any(|key| !seasons.contains(key))
+            || self.season_titles.keys().any(|key| !seasons.contains(key))
             || self.episode_stills.keys().any(|key| !ids.contains(key))
         {
             return Err(MetadataError::InvalidResponse);
+        }
+        for title in self.season_titles.values_mut() {
+            *title = description::blank_is_none(title.take(), 1024, false)?;
         }
         for source in self
             .season_posters
@@ -1884,12 +2537,41 @@ impl MovieDetails {
         {
             canonical_datetime(value)?;
         }
+        self.website = match self.website.take() {
+            None => None,
+            Some(raw) => {
+                let Some(clean) = canonical_website(Some(raw)) else {
+                    return Err(MetadataError::InvalidResponse);
+                };
+                Some(clean)
+            }
+        };
+        self.youtube_trailer_id = description::blank_is_none(self.youtube_trailer_id, 128, false)?;
+        if self
+            .popularity
+            .is_some_and(|v| !v.is_finite() || !(0.0..=1e12).contains(&v))
+        {
+            return Err(MetadataError::InvalidResponse);
+        }
         if let Some(titles) = &self.alternative_titles {
             if titles.len() > 64 {
                 return Err(MetadataError::InvalidResponse);
             }
             for title in titles {
                 text(title, 1024, false)?;
+            }
+        }
+        if let Some(records) = &mut self.alternative_title_records {
+            if records.len() > 64 {
+                return Err(MetadataError::InvalidResponse);
+            }
+            for item in records.iter_mut() {
+                text(&item.title, 1024, false)?;
+                item.source_type = canonical_alt_source_type(Some(item.source_type.clone()));
+                if !(0..=9_007_199_254_740_991).contains(&item.source_id) {
+                    return Err(MetadataError::InvalidResponse);
+                }
+                validate_year(item.year)?;
             }
         }
         Ok(self)
@@ -2340,8 +3022,13 @@ mod tests {
                     if query.get("term").unwrap() == "absent" {
                         return StatusCode::NOT_FOUND.into_response();
                     }
-                    assert_eq!(query.get("term").unwrap(), "a & b + c: test");
-                    Json(json!([{"tvdbId":1,"title":"Catalog TV"}])).into_response()
+                    let term = query.get("term").unwrap().as_str();
+                    assert!(
+                        matches!(term, "a & b + c: test" | "tmdb:1" | "imdb:tt1234567"),
+                        "unexpected tv search term: {term}"
+                    );
+                    Json(json!([{"tvdbId":1,"title":"Catalog TV","imdbId":"tt1234567"}]))
+                        .into_response()
                 }),
             )
             .route(
@@ -2448,12 +3135,19 @@ mod tests {
             client.lookup_movie("imdb:tt0000004").await,
             Err(MetadataError::InvalidResponse)
         ));
+        // Reasoning (#895): TV interactive lookup now accepts external-ID prefixes
+        // (`tmdb:`, `imdb:`, `mal:`, `anilist:`, `tvmaze:`), while invalid IDs remain rejected.
+        assert_eq!(client.lookup_tv("tmdb:1").await.unwrap()[0].external_id, 1);
+        assert_eq!(
+            client.lookup_tv("imdb:tt1234567").await.unwrap()[0].external_id,
+            1
+        );
         for term in [
             "tvdb:0",
             "tvdb:../1",
             "tvdb:-1",
-            "tmdb:1",
-            "imdb:tt1234567",
+            "tmdb:0",
+            "imdb:notanid",
             "",
         ] {
             assert!(matches!(

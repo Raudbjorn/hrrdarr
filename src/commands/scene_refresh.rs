@@ -3,9 +3,12 @@
 use super::*;
 use crate::metadata::{
     MetadataClient, MetadataError,
-    scene::{Mapping, Number, replace_aliases},
+    scene::{CoordinateIndex, Mapping, replace_aliases},
+    scene_cloud::{
+        aliases_for_tvdb, replace_daily_series, replace_scene_coordinates,
+        replace_sonarr_scene_mappings,
+    },
 };
-use std::collections::{BTreeMap, BTreeSet};
 
 pub(crate) const INTERVAL_SECONDS: i64 = 3 * 60 * 60;
 const MAX_EPISODES: usize = 10_000;
@@ -140,7 +143,43 @@ pub(super) async fn scheduled(db: &Database, client: &MetadataClient) {
     }
 }
 
+/// Synchronizes `services.sonarr.tv/v1/scenemapping` and `services.sonarr.tv/v1/dailyseries`
+/// outside any database transaction, then publishes both catalogs atomically.
+pub async fn sync_sonarr_cloud(db: &Database, client: &MetadataClient) -> Result<()> {
+    let mappings = match client.sonarr_scene_mappings().await {
+        Ok(list) => Some(list),
+        Err(MetadataError::NotFound) => None,
+        Err(_) => None,
+    };
+    let daily = match client.daily_series().await {
+        Ok(ids) => Some(ids),
+        Err(MetadataError::NotFound) => None,
+        Err(_) => None,
+    };
+    if mappings.is_none() && daily.is_none() {
+        return Ok(());
+    }
+    let c = connection(db).await?;
+    let tx = c
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .await?;
+    let outcome = async {
+        if let Some(list) = &mappings {
+            replace_sonarr_scene_mappings(&tx, list).await?;
+        }
+        if let Some(ids) = &daily {
+            replace_daily_series(&tx, ids, now()?).await?;
+        }
+        Ok(())
+    }
+    .await;
+    finish(tx, outcome).await
+}
+
 async fn sweep(db: &Database, client: &MetadataClient) -> Result<()> {
+    if let Err(e) = sync_sonarr_cloud(db, client).await {
+        eprintln!("event=sonarr_cloud_sync_error code={}", e.1);
+    }
     // Keyset walk to a fixed high-water mark; never keep a reader open over HTTP.
     let end: i64 = connection(db)
         .await?
@@ -218,93 +257,94 @@ pub(super) async fn recover(c: &Connection, timestamp: i64, code: &str) -> Resul
     Ok(())
 }
 
-type Coordinate = (u16, u16);
-
-struct Catalog {
-    numbers: BTreeMap<Coordinate, (Number, Number)>,
-    scenes: BTreeSet<(i64, i64)>,
-    absolutes: BTreeSet<u32>,
-}
-
-fn index(rows: Vec<Mapping>) -> std::result::Result<Catalog, &'static str> {
+fn index(rows: Vec<Mapping>) -> std::result::Result<CoordinateIndex, &'static str> {
     if rows.is_empty() || rows.len() > MAX_EPISODES {
         return Err("unresolved");
     }
-    let mut catalog = BTreeMap::new();
-    let mut scenes = BTreeSet::new();
-    let mut absolutes = BTreeSet::new();
-    for row in rows {
-        let (Some(tvdb), Some(scene)) = (row.tvdb, row.scene) else {
-            return Err("unresolved");
-        };
-        if scene.episode == 0 || tvdb.episode == 0 || scene.absolute == Some(0) {
-            return Err("unresolved");
-        }
-        if !scenes.insert((i64::from(scene.season), i64::from(scene.episode)))
-            || scene.absolute.is_some_and(|v| !absolutes.insert(v))
-            || catalog
-                .insert((tvdb.season, tvdb.episode), (tvdb, scene))
-                .is_some()
-        {
-            return Err("ambiguous");
-        }
+    let indexed = CoordinateIndex::from_mappings(&rows);
+    if indexed.is_empty() {
+        return Err("unresolved");
     }
-    Ok(Catalog {
-        numbers: catalog,
-        scenes,
-        absolutes,
-    })
+    Ok(indexed)
 }
 
-async fn publish(c: &Connection, series: i64, mut catalog: Catalog) -> Result<(&'static str, i64)> {
+async fn publish(
+    c: &Connection,
+    series: i64,
+    index: &CoordinateIndex,
+) -> Result<(&'static str, i64)> {
+    // XEM uses aired numbers even when local DVD slots have been exchanged.
+    let series_row = c
+        .query(
+            "SELECT season_type,dvd_mapping FROM series WHERE id=?",
+            [series],
+        )
+        .await?
+        .next()
+        .await?
+        .ok_or_else(bad)?;
+    let order = series_row.get::<String>(0)?;
+    let dvd = series_row
+        .get::<Option<String>>(1)?
+        .map(|raw| serde_json::from_str::<crate::metadata::DvdMapping>(&raw))
+        .transpose()
+        .map_err(|_| bad())?;
+    drop(series_row);
+    if order != "official" && dvd.is_none() {
+        return Ok(("unresolved", 0));
+    }
+    let mut accepted = std::collections::BTreeMap::new();
     let mut episodes = c
         .query(
             "SELECT id,season,number,absolute_episode_number,scene_absolute_episode_number,
-               scene_season_number,scene_episode_number,unverified_scene_numbering
+               scene_season_number,scene_episode_number,unverified_scene_numbering,tvdb_id
              FROM episodes WHERE series_id=? ORDER BY season,number LIMIT 10001",
             [series],
         )
         .await?;
-    let mapped = catalog.numbers.len() as i64;
-    let mut updates = Vec::with_capacity(catalog.numbers.len());
+    let mut mapped: i64 = 0;
+    let mut updates = Vec::new();
     let mut visited = 0;
     while let Some(row) = episodes.next().await? {
-        let (Ok(season), Ok(episode)) = (
-            u16::try_from(row.get::<i64>(1)?),
-            u16::try_from(row.get::<i64>(2)?),
-        ) else {
-            return Ok(("unresolved", 0));
-        };
-        // A provider may not know the latest episodes yet. Only accept a
-        // contiguous prefix; never clear an unmapped suffix or bridge a gap.
         visited += 1;
         if visited > MAX_EPISODES {
             return Ok(("unresolved", 0));
         }
-        if catalog.numbers.is_empty() {
-            let pair = row.get::<Option<i64>>(5)?.zip(row.get::<Option<i64>>(6)?);
-            if pair.is_some_and(|p| catalog.scenes.contains(&p))
-                || row
-                    .get::<Option<u32>>(4)?
-                    .is_some_and(|n| catalog.absolutes.contains(&n))
-            {
-                return Ok(("ambiguous", 0));
-            }
+        let (aired_season, aired_number) = if let Some(mapping) = &dvd {
+            let Some([s, n, _, _]) = row
+                .get::<Option<i64>>(8)?
+                .and_then(|id| mapping.coordinates.get(&id))
+            else {
+                continue;
+            };
+            (*s, *n)
+        } else {
+            (row.get::<i64>(1)?, row.get::<i64>(2)?)
+        };
+        let (Ok(season), Ok(episode)) = (u16::try_from(aired_season), u16::try_from(aired_number))
+        else {
             continue;
-        }
-        let Some((tvdb, scene)) = catalog.numbers.remove(&(season, episode)) else {
-            return Ok(("unresolved", 0));
+        };
+        // Per-row mapping via CoordinateIndex: partial (`scene: null`, `tvdb: null`),
+        // unmapped suffix/gaps, shared scene coordinates, and `scene_2` rows never abort
+        // other valid episodes in the series.
+        let Some((tvdb, scene)) = index.primary_by_tvdb(season, episode) else {
+            continue;
         };
         if let (Some(a), Some(b)) = (tvdb.absolute, row.get::<Option<i64>>(3)?)
             && i64::from(a) != b
         {
-            return Ok(("unresolved", 0));
+            continue;
         }
-        // Missing evidence cannot remove an earlier absolute number.
-        if scene.absolute.is_none() && row.get::<Option<i64>>(4)?.is_some() {
-            return Ok(("unresolved", 0));
-        }
-        if row.get::<Option<i64>>(4)? == scene.absolute.map(i64::from)
+        accepted.insert(
+            (season, episode),
+            (row.get::<i64>(0)?, row.get::<Option<i64>>(3)?),
+        );
+        let prior_scene_abs = row.get::<Option<i64>>(4)?;
+        // Missing partial absolute evidence preserves any previously known scene absolute.
+        let next_scene_abs = scene.absolute.map(i64::from).or(prior_scene_abs);
+        mapped += 1;
+        if prior_scene_abs == next_scene_abs
             && row.get::<Option<i64>>(5)? == Some(i64::from(scene.season))
             && row.get::<Option<i64>>(6)? == Some(i64::from(scene.episode))
             && row.get::<Option<i64>>(7)? == Some(0)
@@ -315,11 +355,12 @@ async fn publish(c: &Connection, series: i64, mut catalog: Catalog) -> Result<(&
             row.get::<i64>(0)?,
             scene.season,
             scene.episode,
-            scene.absolute,
+            next_scene_abs,
         ));
     }
     drop(episodes);
-    if !catalog.numbers.is_empty() {
+    replace_scene_coordinates(c, series, "xem", index, &accepted).await?;
+    if mapped == 0 {
         return Ok(("unresolved", 0));
     }
     if updates.is_empty() {
@@ -366,6 +407,14 @@ pub(super) async fn run(db: &Database, client: &MetadataClient, job: Claim) -> R
             Err(_) => None,
         }
     };
+    let sonarr_aliases = if job.dedicated && !matches!(indexed, Err("rate_limited")) {
+        match client.sonarr_scene_mappings().await {
+            Ok(mappings) => Some(aliases_for_tvdb(&mappings, job.tvdb)),
+            Err(_) => None,
+        }
+    } else {
+        None
+    };
     let c = connection(db).await?;
     let tx = c
         .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -390,9 +439,14 @@ pub(super) async fn run(db: &Database, client: &MetadataClient, job: Claim) -> R
         if let Some(list) = &aliases {
             replace_aliases(&tx, job.series, "xem", list).await?;
         }
+        if let Some(list) = &sonarr_aliases {
+            replace_aliases(&tx, job.series, "sonarr", list).await?;
+        }
+        let has_aliases = aliases.as_ref().is_some_and(|list| !list.is_empty())
+            || sonarr_aliases.as_ref().is_some_and(|list| !list.is_empty());
         let (code, mapped) = match indexed {
-            Ok(catalog) => publish(&tx, job.series, catalog).await?,
-            Err("not_found") if aliases.is_some_and(|list| !list.is_empty()) => ("succeeded", 0),
+            Ok(ref catalog) => publish(&tx, job.series, catalog).await?,
+            Err("not_found") if has_aliases => ("succeeded", 0),
             Err("not_found") => ("unresolved", 0),
             Err(code) => (code, 0),
         };

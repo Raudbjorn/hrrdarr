@@ -153,7 +153,11 @@ async fn scoped_catalog_lookup() -> Result<(), Error> {
     )
     .await;
     response(&client, &format!("{tv}/lookup?term=tvdb:102"), 502).await;
-    response(&client, &format!("{tv}/lookup?term=tmdb:101"), 400).await;
+    // Reasoning (#895): TV lookup now accepts `tmdb:`/`imdb:`/`mal:`/`anilist:`/`tvmaze:`
+    // prefixes; invalid IDs and movie-side `tvdb:` cross-domain prefixes still return 400.
+    let by_tmdb = response(&client, &format!("{tv}/lookup?term=tmdb:101"), 200).await;
+    assert_eq!(by_tmdb[0]["tvdbId"], 101);
+    response(&client, &format!("{tv}/lookup?term=tmdb:0"), 400).await;
     response(&client, &format!("{movies}/lookup?term=tvdb:101"), 400).await;
     response(&client, &format!("{movies}/lookup?term=a&term=b"), 400).await;
     // The reference ignores parameters it does not declare, and clients depend on that.
@@ -181,8 +185,9 @@ async fn scoped_catalog_lookup() -> Result<(), Error> {
     // No unvalidated declaration may leak through on provider failure or an unsupported effect.
     for (field, value, status) in [
         ("tvdbId", json!(102), 502),
-        // Adding a preview with an unsupported order must never silently switch numbering.
-        ("seasonType", json!("dvd"), 400),
+        // Reasoning (#895): valid alternate `seasonType` slugs (e.g. `dvd`) are now persisted
+        // on V3 writes; malformed/traversal slugs must still be rejected with 400.
+        ("seasonType", json!("../x"), 400),
         // This router has nothing to search with, so the title must not be added either (#335).
         ("addOptions", json!({"searchForMissingEpisodes":true}), 503),
         ("addOptions", json!({"monitor":"sometimes"}), 400),

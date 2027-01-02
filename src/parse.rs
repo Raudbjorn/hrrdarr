@@ -964,6 +964,57 @@ async fn match_episodes(
     if unverified {
         return Ok(Vec::new());
     }
+    // Always combine persisted coordinate-table matches (`scene` + `scene_2`) with primary
+    // column matches so multi-episode or shared coordinates are never suppressed by a primary hit.
+    if scene {
+        let mut seen: std::collections::BTreeSet<i64> = result.iter().map(|e| e.id).collect();
+        if let Some(numbers) = wanted {
+            for &ep_num in numbers {
+                for (id, tvdb_season, tvdb_ep, is_unverified) in
+                    crate::metadata::scene_cloud::resolve_scene_episodes(
+                        conn, series_id, season, ep_num,
+                    )
+                    .await?
+                {
+                    if is_unverified {
+                        return Ok(Vec::new());
+                    }
+                    if seen.insert(id) {
+                        result.push(MatchedEpisode {
+                            id,
+                            season: tvdb_season,
+                            number: tvdb_ep,
+                        });
+                    }
+                }
+            }
+        } else {
+            let mut rows = conn
+                .query(
+                    "SELECT DISTINCT e.id,e.season,e.number,coalesce(e.unverified_scene_numbering,0)
+                     FROM series_scene_coordinates sc
+                     JOIN episodes e ON e.id=sc.episode_id
+                     WHERE sc.series_id=?1 AND sc.scene_season=?2
+                     ORDER BY e.season,e.number LIMIT 1001",
+                    params![series_id, season],
+                )
+                .await?;
+            while let Some(row) = rows.next().await? {
+                if row.get::<i64>(3)? == 1 {
+                    return Ok(Vec::new());
+                }
+                let id = row.get::<i64>(0)?;
+                if seen.insert(id) {
+                    result.push(MatchedEpisode {
+                        id,
+                        season: row.get(1)?,
+                        number: row.get(2)?,
+                    });
+                }
+            }
+        }
+        result.sort_by_key(|e| (e.season, e.number, e.id));
+    }
     Ok(result)
 }
 async fn episodes_by_id(

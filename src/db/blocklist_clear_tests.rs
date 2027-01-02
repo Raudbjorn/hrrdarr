@@ -51,7 +51,7 @@ async fn blocklist_clear_schema22_upgrade_rollback_reopen_scopes_and_shared_capa
         )
         .await?;
     }
-    c.execute_batch("INSERT INTO series(id,tvdb_id,title,path) VALUES(1,101,'TV','/tv');INSERT INTO seasons VALUES(1,1,1);INSERT INTO episodes(id,series_id,season,number,title) VALUES(1,1,1,1,'One');INSERT INTO movie_metadata(id,tmdb_id,title) VALUES(7,101,'Movie');INSERT INTO movies(id,metadata_id,path) VALUES(1,7,'/movie');").await?;
+    c.execute_batch("INSERT INTO series(id,tvdb_id,title,path) VALUES(1,101,'TV','/tv');INSERT INTO seasons(series_id,number,monitored) VALUES(1,1,1);INSERT INTO episodes(id,series_id,season,number,title) VALUES(1,1,1,1,'One');INSERT INTO movie_metadata(id,tmdb_id,title) VALUES(7,101,'Movie');INSERT INTO movies(id,metadata_id,path) VALUES(1,7,'/movie');").await?;
     let provider = provider(&c).await?;
     let download = enqueue(&c, &provider, "tv").await?;
     succeed(&c, &download, 1).await?;
