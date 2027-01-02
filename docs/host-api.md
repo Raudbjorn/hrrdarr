@@ -197,14 +197,20 @@ and restart before reconnecting the proxy.
 | `url_base` | `HRRDARR_URL_BASE` | Empty for the root. Otherwise up to 128 bytes, with slash-prefixed segments of ASCII letters, digits, hyphens and underscores. |
 | `proxy` | `HRRDARR_PROXY` | Empty to disable. Set an `http`, `https`, `socks4`, `socks4a`, `socks5` or `socks5h` origin without embedded credentials, path, query or fragment. Requires `HRRDARR_HEALTH_URL`. SOCKS defaults to port 1080. |
 | `tls` | `HRRDARR_TLS` | `off` by default. `proxy` requires both a host list and trusted proxy sources. Only an effective HTTPS request from the trusted forwarding chain is accepted. The listener itself speaks HTTP. |
-| `log_level` | `HRRDARR_LOG_LEVEL` | Request logging defaults to `off`. Choose `error` for 5xx, `warn` for 4xx and 5xx, or `info` for every dispatched response. Use `debug` to add scope and elapsed microseconds or `trace` to add a generated request ID. No query, path, header or body is logged. |
+| `log_level` | `HRRDARR_LOG_LEVEL` | Structured logging defaults to `off`. Choose `error`, `warn`, `info`, `debug`, or `trace` to enable redacted HTTP request logs and `hrrdarr::*` subsystem diagnostics (`http`, `providers::indexer`, `providers::download`, `rss`, `search`, `import`, `notifications`, `worker`). `debug` adds scope and elapsed microseconds on HTTP events plus debug log files; `trace` adds a generated request ID and trace log files. No query, path, header, cookie, or body is logged. |
 | `update_channel` | `HRRDARR_UPDATE_CHANNEL` | `stable` by default, or `preview`. The operator configures the [signed source and public key](system-diagnostics.md#signed-local-release-checks) separately. |
 
-For an optional disk copy, set `HRRDARR_LOG_DIR` to an existing absolute directory
-owned by the service user with mode `0700` and enable request logging. The writer
-keeps `requests.log` and one previous generation, rotating at 10 MiB. Disk writes
-are best effort. If the 1,024-entry buffer fills or the disk fails, stderr still
-receives the redacted events. This log is separate from the system event API.
+For multi-generation rotated disk logs, set `HRRDARR_LOG_DIR` to an existing
+absolute directory owned by the service user with mode `0700` (symlinks refused),
+or enable `log_level` on a local database to use a private `logs/` directory
+beside the database file. The writer maintains `hrrdarr.txt` (info/warn/error),
+`hrrdarr.debug.txt` (when `debug` or `trace` is active), `hrrdarr.trace.txt`
+(when `trace` is active), and `update/update.txt`, each with `0600` permissions
+and strict symlink/hard-link refusal. Size and archive retention default to
+1 MiB (`HRRDARR_LOG_MAX_BYTES`, range 4 KiB to 100 MiB) and 5 rotated
+generations (`HRRDARR_LOG_MAX_FILES`, range 1 to 50). Disk writes are bounded
+and non-blocking; if the 1,024-entry queue fills or disk I/O fails, stderr still
+receives redacted events.
 
 After restart, indexers, download clients, metadata, lists, artwork, notifications
 and OIDC use this proxy. Failed connections do not retry directly. Trust the proxy

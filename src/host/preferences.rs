@@ -370,9 +370,9 @@ async fn save(
 }
 
 // Strip the deployment prefix once, before either application chooses its credential scope.
-type Disk = Option<std::sync::mpsc::SyncSender<String>>;
+type Disk = Option<Arc<crate::logging::LogStore>>;
 pub(super) fn mount(app: Router, values: HostValues, disk: Disk) -> Router {
-    if values.url_base.is_empty() && values.log_level == "off" {
+    if values.url_base.is_empty() && values.log_level == "off" && disk.is_none() {
         return app;
     }
     Router::new()
@@ -381,6 +381,42 @@ pub(super) fn mount(app: Router, values: HostValues, disk: Disk) -> Router {
             (Arc::new(values), disk),
             dispatch,
         ))
+}
+
+fn allowlisted_method(method: &axum::http::Method) -> &'static str {
+    match *method {
+        axum::http::Method::GET => "GET",
+        axum::http::Method::POST => "POST",
+        axum::http::Method::PUT => "PUT",
+        axum::http::Method::DELETE => "DELETE",
+        axum::http::Method::PATCH => "PATCH",
+        axum::http::Method::HEAD => "HEAD",
+        axum::http::Method::OPTIONS => "OPTIONS",
+        _ => "OTHER",
+    }
+}
+
+fn is_log_inspection_read(method: &str, path: &str) -> bool {
+    if method != "GET" {
+        return false;
+    }
+    path == "/api/v1/system/events"
+        || path.starts_with("/api/v1/system/logs/")
+        || matches!(
+            path,
+            "/sonarr/api/v3/log"
+                | "/radarr/api/v3/log"
+                | "/sonarr/api/v3/log/file"
+                | "/radarr/api/v3/log/file"
+                | "/sonarr/api/v3/log/file/update"
+                | "/radarr/api/v3/log/file/update"
+        )
+        || path.starts_with("/sonarr/api/v3/log/file/")
+        || path.starts_with("/radarr/api/v3/log/file/")
+        || path.starts_with("/sonarr/logfile/")
+        || path.starts_with("/radarr/logfile/")
+        || path.starts_with("/sonarr/updatelogfile/")
+        || path.starts_with("/radarr/updatelogfile/")
 }
 
 async fn dispatch(
@@ -421,35 +457,75 @@ async fn dispatch(
         req = Request::from_parts(parts, body);
     }
     let started = std::time::Instant::now();
-    let scope = match req.uri().path().split('/').nth(1) {
+    let method = allowlisted_method(req.method());
+    let path_for_filter = req.uri().path().to_owned();
+    let scope = match path_for_filter.split('/').nth(1) {
         Some("sonarr") => "tv",
         Some("radarr") => "movies",
-        Some("api") => "native",
-        _ => "other",
+        Some("api") => "system",
+        _ => "system",
     };
     let response = next.run(req).await;
     let status = response.status();
-    let emit = match config.log_level.as_str() {
-        "info" | "debug" | "trace" => true,
-        "warn" => status.is_client_error() || status.is_server_error(),
-        "error" => status.is_server_error(),
-        _ => false,
+    let suppress_store = response
+        .extensions()
+        .get::<crate::logging::SuppressDiskHttpLog>()
+        .is_some()
+        || (status.is_success() && is_log_inspection_read(method, &path_for_filter));
+    let configured_level = crate::logging::LogLevel::parse(&config.log_level).unwrap_or_default();
+    let store_level = disk
+        .as_ref()
+        .map_or(crate::logging::LogLevel::Off, |store| store.level());
+    let entry_level = if status.is_server_error() {
+        crate::logging::LogLevel::Error
+    } else if status.is_client_error() {
+        crate::logging::LogLevel::Warn
+    } else {
+        crate::logging::LogLevel::Info
     };
-    if emit {
-        // No target, user-supplied method, headers, query or body enters the log.
-        let mut line = format!("event=http_response status={}", status.as_u16());
-        if matches!(config.log_level.as_str(), "trace" | "debug") {
-            line.push_str(&format!(
-                " scope={scope} elapsed_us={}",
-                started.elapsed().as_micros()
-            ));
+    let emit_stderr =
+        configured_level != crate::logging::LogLevel::Off && entry_level <= configured_level;
+    let emit_store = !suppress_store
+        && store_level != crate::logging::LogLevel::Off
+        && entry_level <= store_level;
+    if emit_stderr || emit_store {
+        // No target path, user-supplied method, headers, cookies, query or body enters the log.
+        let effective = configured_level.max(store_level);
+        let elapsed_us = started.elapsed().as_micros();
+        let mut line = format!(
+            "event=http_response method={method} status={}",
+            status.as_u16()
+        );
+        if effective >= crate::logging::LogLevel::Debug {
+            line.push_str(&format!(" scope={scope} elapsed_us={elapsed_us}"));
         }
-        if config.log_level == "trace" {
+        if effective >= crate::logging::LogLevel::Trace {
             line.push_str(&format!(" request_id={}", uuid::Uuid::new_v4()));
         }
-        eprintln!("{line}");
-        if let Some(tx) = disk {
-            let _ = tx.try_send(format!("{} {line}", chrono::Utc::now().to_rfc3339()));
+        if emit_stderr {
+            eprintln!("{line}");
+        }
+        if emit_store && let Some(store) = disk {
+            let (exception_type, exception) = if status.is_server_error() {
+                (
+                    Some(format!("http_{}", status.as_u16())),
+                    Some(format!("HTTP {method} returned {}", status.as_u16())),
+                )
+            } else {
+                (None, None)
+            };
+            store.record(crate::logging::NewLogEntry {
+                scope: scope.to_owned(),
+                level: entry_level,
+                component: "hrrdarr::http".to_owned(),
+                method: Some(method.to_owned()),
+                message: line,
+                exception,
+                exception_type,
+                command_id: None,
+                library_id: None,
+                subject: None,
+            });
         }
     }
     response

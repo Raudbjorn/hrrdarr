@@ -885,7 +885,8 @@ impl<'a> HttpOperation<'a> {
                 session_id,
             })
         };
-        tokio::time::timeout_at(self.deadline - STATUS_RESERVE, work)
+        let started = Instant::now();
+        let outcome = tokio::time::timeout_at(self.deadline - STATUS_RESERVE, work)
             .await
             .map_err(|_| {
                 if dispatched {
@@ -893,7 +894,40 @@ impl<'a> HttpOperation<'a> {
                 } else {
                     HttpError::LocalUnavailable { timeout: true }
                 }
-            })?
+            })
+            .and_then(|res| res);
+        let elapsed_ms = started.elapsed().as_millis() as u64;
+        match &outcome {
+            Ok(resp) => tracing::debug!(
+                target: "hrrdarr::providers::http",
+                method = "provider_http",
+                status = resp.status,
+                body_bytes = resp.body.len() as u64,
+                elapsed_ms,
+                "provider HTTP request completed"
+            ),
+            Err(err) => match err {
+                HttpError::Authentication | HttpError::RateLimited { .. } | HttpError::Timeout => {
+                    tracing::warn!(
+                        target: "hrrdarr::providers::http",
+                        method = "provider_http",
+                        error_class = ?err,
+                        elapsed_ms,
+                        "provider HTTP request failed"
+                    );
+                }
+                _ => {
+                    tracing::debug!(
+                        target: "hrrdarr::providers::http",
+                        method = "provider_http",
+                        error_class = ?err,
+                        elapsed_ms,
+                        "provider HTTP request rejected or errored"
+                    );
+                }
+            },
+        }
+        outcome
     }
 
     async fn reserve_dispatch(&self, interval: Duration) -> Result<(), HttpError> {

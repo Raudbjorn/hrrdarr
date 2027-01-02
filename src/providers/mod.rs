@@ -1518,9 +1518,28 @@ impl RefreshClient {
                 .map_err(|e| preserve_phase(refresh_error(http_error(e).0)))?;
             result
         };
-        tokio::time::timeout_at(operation.deadline(), work)
+        let outcome = tokio::time::timeout_at(operation.deadline(), work)
             .await
-            .map_err(|_| RefreshError::new("refresh_timeout", true))?
+            .map_err(|_| RefreshError::new("refresh_timeout", true))?;
+        match &outcome {
+            Ok(_) => tracing::info!(
+                target: "hrrdarr::providers::download",
+                method = "submit_download",
+                provider_id = %provider.id,
+                receipt = %receipt,
+                "download submitted to client"
+            ),
+            Err(err) => tracing::warn!(
+                target: "hrrdarr::providers::download",
+                method = "submit_download",
+                provider_id = %provider.id,
+                receipt = %receipt,
+                error_code = err.code,
+                retryable = err.retryable,
+                "download submission failed"
+            ),
+        }
+        outcome
     }
     pub(crate) async fn reconcile_download(
         &self,
@@ -1713,9 +1732,34 @@ impl RefreshClient {
             .map_err(refresh_error)?;
             result.map_err(|e| refresh_error(indexer_error(e, &operation).0))
         };
-        tokio::time::timeout_at(operation.deadline(), work)
+        let outcome = tokio::time::timeout_at(operation.deadline(), work)
             .await
-            .map_err(|_| RefreshError::new("refresh_timeout", true))?
+            .map_err(|_| RefreshError::new("refresh_timeout", true))?;
+        let scope = match indexer_backoff::domain(request) {
+            MediaDomain::Tv => "tv",
+            MediaDomain::Movies => "movies",
+        };
+        match &outcome {
+            Ok(page) => tracing::debug!(
+                target: "hrrdarr::providers::indexer",
+                scope,
+                method = "raw_search",
+                provider_id = %provider.id,
+                items = page.items.len() as u64,
+                warnings = page.warnings.len() as u64,
+                "indexer query completed"
+            ),
+            Err(err) => tracing::warn!(
+                target: "hrrdarr::providers::indexer",
+                scope,
+                method = "raw_search",
+                provider_id = %provider.id,
+                error_code = err.code,
+                retryable = err.retryable,
+                "indexer query failed"
+            ),
+        }
+        outcome
     }
 
     /// A bounded observation, not proof of remote absence: client pagination is not atomic.
@@ -1772,9 +1816,34 @@ impl RefreshClient {
                 .map_err(|e| refresh_error(http_error(e).0))?;
             result
         };
-        tokio::time::timeout_at(operation.deadline(), work)
+        let outcome = tokio::time::timeout_at(operation.deadline(), work)
             .await
-            .map_err(|_| RefreshError::new("refresh_timeout", true))?
+            .map_err(|_| RefreshError::new("refresh_timeout", true))?;
+        let scope = match domain {
+            MediaDomain::Tv => "tv",
+            MediaDomain::Movies => "movies",
+        };
+        match &outcome {
+            Ok(listing) => tracing::debug!(
+                target: "hrrdarr::providers::download",
+                scope,
+                method = "refresh",
+                provider_id = %id,
+                items = listing.items.len() as u64,
+                complete = listing.complete,
+                "download client refresh completed"
+            ),
+            Err(err) => tracing::warn!(
+                target: "hrrdarr::providers::download",
+                scope,
+                method = "refresh",
+                provider_id = %id,
+                error_code = err.code,
+                retryable = err.retryable,
+                "download client refresh failed"
+            ),
+        }
+        outcome
     }
 }
 // Match the durable command count and snapshot constraints in migration 0269.
@@ -3695,6 +3764,31 @@ async fn record_test(
         "{}",
         serde_json::json!({"level":if code.is_none(){"INFO"}else{"ERROR"},"event":"provider_test_completed","provider_id":provider.id,"revision":provider.revision,"result":status,"error_code":code,"correlation_id":Uuid::new_v4()})
     );
+    let target = if provider.settings.is_download_client() {
+        "hrrdarr::providers::download"
+    } else {
+        "hrrdarr::providers::indexer"
+    };
+    if let Some(err_code) = code {
+        tracing::error!(
+            target: "hrrdarr::providers",
+            component = target,
+            method = "provider_test",
+            provider_id = %provider.id,
+            error_code = err_code,
+            exception = err_code,
+            "provider test failed"
+        );
+    } else {
+        tracing::info!(
+            target: "hrrdarr::providers",
+            component = target,
+            method = "provider_test",
+            provider_id = %provider.id,
+            result = status,
+            "provider test succeeded"
+        );
+    }
     Ok(tested_at)
 }
 async fn test(

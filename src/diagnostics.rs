@@ -38,7 +38,21 @@ pub async fn record_startup(db: &Database) -> Result<(), libsql::Error> {
     tx.execute("INSERT INTO system_events(scope,source,state,level) VALUES('system','startup','starting','info')",()).await?;
     tx.execute("INSERT INTO system_versions(version) VALUES(?)", [VERSION])
         .await?;
-    tx.commit().await
+    tx.commit().await?;
+    if let Some(store) = db.log_store() {
+        store.record_update(
+            crate::logging::LogLevel::Info,
+            &format!("Observed hrrdarr {VERSION} at startup. Updates are operator-managed."),
+        );
+    }
+    tracing::info!(
+        target: "hrrdarr::startup",
+        scope = "system",
+        method = "record_startup",
+        version = VERSION,
+        "Application startup recorded"
+    );
+    Ok(())
 }
 
 #[derive(Debug)]
@@ -112,6 +126,14 @@ pub struct SystemEvent {
     pub(crate) library_id: Option<i64>,
     pub(crate) command_id: Option<String>,
     pub(crate) error_code: Option<String>,
+    /// Structured logger/component name.
+    pub(crate) component: Option<String>,
+    /// Operation or method context for the log record.
+    pub(crate) method: Option<String>,
+    /// Redacted exception/error detail when an error occurred.
+    pub(crate) exception: Option<String>,
+    /// Safe error class or exception type code.
+    pub(crate) exception_type: Option<String>,
 }
 #[derive(Serialize, ts_rs::TS)]
 pub struct EventPage {
@@ -122,11 +144,19 @@ pub struct EventPage {
     through: i64,
 }
 #[derive(Serialize, ts_rs::TS)]
+pub struct LogFileEntry {
+    pub(crate) filename: String,
+    pub(crate) last_write: i64,
+    pub(crate) size_bytes: u64,
+    pub(crate) rotated: bool,
+}
+#[derive(Serialize, ts_rs::TS)]
 pub struct LogCatalog {
     pub(crate) filename: String,
     pub(crate) records: i64,
     pub(crate) last_write: Option<i64>,
     pub(crate) through: i64,
+    pub(crate) files: Vec<LogFileEntry>,
 }
 #[derive(Deserialize, ts_rs::TS)]
 #[serde(deny_unknown_fields)]
@@ -174,20 +204,42 @@ impl Stream {
             Self::Update => ("system_versions", "logged"),
         }
     }
+    fn disk_stream(self) -> Option<crate::logging::DiskStream> {
+        match self {
+            Self::Application => Some(crate::logging::DiskStream::Application),
+            Self::Update => Some(crate::logging::DiskStream::Update),
+            Self::Events => None,
+        }
+    }
 }
 const EVENT_COLUMNS: &str = "id,recorded_at,scope,source,state,level,list_missing_count,subject,library_id,command_id,error_code";
+fn source_context(source: &str) -> Option<(&'static str, &'static str, &'static str)> {
+    match source {
+        "startup" => Some((
+            "Application startup",
+            "hrrdarr::startup",
+            "application_startup",
+        )),
+        "download" => Some((
+            "Download refresh",
+            "hrrdarr::providers::download",
+            "download_refresh",
+        )),
+        "rss" => Some(("RSS sync", "hrrdarr::rss", "rss_sync")),
+        "search" => Some(("Release search", "hrrdarr::search", "release_search")),
+        "metadata" => Some(("Metadata refresh", "hrrdarr::metadata", "metadata_refresh")),
+        "health" => Some(("Health check", "hrrdarr::health", "health_check")),
+        "list" => Some((
+            "Import list sync",
+            "hrrdarr::import_lists",
+            "import_list_sync",
+        )),
+        _ => None,
+    }
+}
 fn event(row: &libsql::Row) -> Result<SystemEvent, Error> {
     let source = row.get::<String>(3)?;
-    let label = match source.as_str() {
-        "startup" => "Application startup",
-        "download" => "Download refresh",
-        "rss" => "RSS sync",
-        "search" => "Release search",
-        "metadata" => "Metadata refresh",
-        "health" => "Health check",
-        "list" => "Import list sync",
-        _ => return Err(unavailable()),
-    };
+    let (label, component, method) = source_context(&source).ok_or_else(unavailable)?;
     let state = row.get::<String>(4)?;
     let detail = match state.as_str() {
         "starting" => "started",
@@ -208,6 +260,19 @@ fn event(row: &libsql::Row) -> Result<SystemEvent, Error> {
         return Err(unavailable());
     }
     let error_code = row.get::<Option<String>>(10)?;
+    let has_error_context = level == "error"
+        || error_code
+            .as_deref()
+            .is_some_and(|code| code != "no_eligible_release");
+    let exception_type = has_error_context.then(|| {
+        error_code
+            .clone()
+            .unwrap_or_else(|| format!("{source}_{state}"))
+    });
+    let exception = has_error_context.then(|| match &error_code {
+        Some(code) => format!("{label} {detail} ({code})"),
+        None => format!("{label} {detail}"),
+    });
     Ok(SystemEvent {
         id: row.get(0)?,
         recorded_at: row.get(1)?,
@@ -227,7 +292,63 @@ fn event(row: &libsql::Row) -> Result<SystemEvent, Error> {
         library_id: row.get(8)?,
         command_id: row.get(9)?,
         error_code,
+        component: Some(component.to_owned()),
+        method: Some(method.to_owned()),
+        exception,
+        exception_type,
     })
+}
+
+fn from_structured(entry: crate::logging::StructuredLogEntry) -> SystemEvent {
+    let source = entry.short_source().to_owned();
+    SystemEvent {
+        id: entry.id,
+        recorded_at: entry.recorded_at,
+        scope: entry.scope,
+        source,
+        level: entry.level.as_str().to_owned(),
+        message: entry.message,
+        subject: entry.subject,
+        library_id: entry.library_id,
+        command_id: entry.command_id,
+        error_code: entry.exception_type.clone(),
+        component: Some(entry.component),
+        method: entry.method,
+        exception: entry.exception,
+        exception_type: entry.exception_type,
+    }
+}
+
+fn matches_search(item: &SystemEvent, search: &str) -> bool {
+    search.is_empty()
+        || item.scope.contains(search)
+        || item.level.contains(search)
+        || item.source.contains(search)
+        || item.message.to_ascii_lowercase().contains(search)
+        || item
+            .subject
+            .as_ref()
+            .is_some_and(|subject| subject.to_ascii_lowercase().contains(search))
+}
+
+fn matches_structured_filter(item: &SystemEvent, q: &EventQuery, view: &EventView) -> bool {
+    let scope_ok = match (view, q.scope.as_deref()) {
+        (EventView::Native, Some(scope)) => item.scope == scope,
+        (EventView::Native, None) => true,
+        (EventView::V3, Some(scope)) => item.scope == scope || item.scope == "system",
+        (EventView::V3, None) => true,
+    };
+    if !scope_ok {
+        return false;
+    }
+    match (view, q.level.as_deref()) {
+        (_, None) => true,
+        (EventView::Native, Some(level)) => item.level == level,
+        (EventView::V3, Some(min)) => {
+            crate::logging::LogLevel::severity_rank(&item.level)
+                >= crate::logging::LogLevel::severity_rank(min)
+        }
+    }
 }
 
 pub(crate) enum EventView {
@@ -235,41 +356,15 @@ pub(crate) enum EventView {
     V3,
 }
 
-pub(crate) async fn events(
-    db: &Database,
-    q: EventQuery,
-    view: EventView,
-    sort_key: &str,
-) -> Result<EventPage, Error> {
-    let limit = q.limit.unwrap_or(50);
-    let offset = q.offset.unwrap_or(0);
-    let term = q.search.as_deref().unwrap_or_default();
-    if term.chars().count() > MAX_SEARCH_CHARS
-        || term.chars().any(char::is_control)
-        || !(1..=200).contains(&limit)
-        || !matches!(q.level.as_deref(), None | Some("info" | "warn" | "error"))
-        || !matches!(q.scope.as_deref(), None | Some("tv" | "movies" | "system"))
-    {
-        return Err(invalid());
-    }
-    // Events can share a timestamp. Break ties before slicing a page.
-    let order = match (sort_key, q.ascending.unwrap_or(false)) {
-        ("time", true) => "recorded_at ASC, id ASC",
-        ("time", false) => "recorded_at DESC, id DESC",
-        ("id", true) => "id ASC",
-        ("id", false) => "id DESC",
-        _ => return Err(invalid()),
-    };
-    let c = db.connect().await?;
-    let tx = c.transaction().await?;
-    let filter = match view {
-        EventView::Native => "visible=1 AND (?1 IS NULL OR scope=?1) AND (?2 IS NULL OR level=?2)",
-        EventView::V3 => {
-            "visible=1 AND (scope=?1 OR scope='system')
-             AND (?2 IS NULL OR ?2='info' OR level=?2 OR (?2='warn' AND level='error'))"
-        }
-    };
-    let search = term.trim().to_ascii_lowercase();
+async fn query_db_only_events(
+    tx: &libsql::Transaction,
+    filter: &str,
+    order: &str,
+    q: &EventQuery,
+    search: &str,
+    limit: u16,
+    offset: u32,
+) -> Result<(Vec<SystemEvent>, i64), Error> {
     // Project first so a search never touches provider details, paths, error codes,
     // or future raw fields. It does match the subject. The retention cap bounds the scan, and only a page is kept.
     let (fetch, skip, mut total) = if search.is_empty() {
@@ -287,8 +382,77 @@ pub(crate) async fn events(
     } else {
         (MAX_EVENTS, 0, 0)
     };
-    // Only the unfiltered view can confirm a cross-library clear.
-    let through = if search.is_empty() && q.scope.is_none() && q.level.is_none() {
+    let mut rows = tx
+        .query(
+            &format!(
+                "SELECT {EVENT_COLUMNS}
+                FROM system_events WHERE {filter} ORDER BY {order} LIMIT ?3 OFFSET ?4"
+            ),
+            params![q.scope.clone(), q.level.clone(), fetch, skip],
+        )
+        .await?;
+    let mut items = Vec::new();
+    while let Some(row) = rows.next().await? {
+        let projected = event(&row)?;
+        if !search.is_empty() {
+            if !matches_search(&projected, search) {
+                continue;
+            }
+            total += 1;
+            if total <= i64::from(offset) || items.len() >= usize::from(limit) {
+                continue;
+            }
+        }
+        items.push(projected);
+    }
+    Ok((items, total))
+}
+
+pub(crate) async fn events(
+    db: &Database,
+    q: EventQuery,
+    view: EventView,
+    sort_key: &str,
+) -> Result<EventPage, Error> {
+    let limit = q.limit.unwrap_or(50);
+    let offset = q.offset.unwrap_or(0);
+    let term = q.search.as_deref().unwrap_or_default();
+    if term.chars().count() > MAX_SEARCH_CHARS
+        || term.chars().any(char::is_control)
+        || !(1..=200).contains(&limit)
+        || !matches!(
+            q.level.as_deref(),
+            None | Some("trace" | "debug" | "info" | "warn" | "error")
+        )
+        || !matches!(q.scope.as_deref(), None | Some("tv" | "movies" | "system"))
+    {
+        return Err(invalid());
+    }
+    let ascending = q.ascending.unwrap_or(false);
+    // Events can share a timestamp. Break ties before slicing a page.
+    let order = match (sort_key, ascending) {
+        ("time", true) => "recorded_at ASC, id ASC",
+        ("time", false) => "recorded_at DESC, id DESC",
+        ("id", true) => "id ASC",
+        ("id", false) => "id DESC",
+        _ => return Err(invalid()),
+    };
+    let structured_raw = db
+        .log_store()
+        .map(|store| store.entries())
+        .unwrap_or_default();
+    let search = term.trim().to_ascii_lowercase();
+    let c = db.connect().await?;
+    let tx = c.transaction().await?;
+    let filter = match view {
+        EventView::Native => "visible=1 AND (?1 IS NULL OR scope=?1) AND (?2 IS NULL OR level=?2)",
+        EventView::V3 => {
+            "visible=1 AND (scope=?1 OR scope='system')
+             AND (?2 IS NULL OR ?2 IN ('trace','debug','info') OR level=?2 OR (?2='warn' AND level='error'))"
+        }
+    };
+    let unfiltered = search.is_empty() && q.scope.is_none() && q.level.is_none();
+    let db_through: i64 = if unfiltered {
         tx.query(
             "SELECT coalesce(max(id),0) FROM system_events WHERE visible=1",
             (),
@@ -301,39 +465,64 @@ pub(crate) async fn events(
     } else {
         0
     };
+    if structured_raw.is_empty() {
+        let (items, total) =
+            query_db_only_events(&tx, filter, order, &q, &search, limit, offset).await?;
+        tx.commit().await?;
+        return Ok(EventPage {
+            items,
+            total,
+            offset,
+            limit,
+            through: db_through,
+        });
+    }
     let mut rows = tx
         .query(
             &format!(
                 "SELECT {EVENT_COLUMNS}
-            FROM system_events WHERE {filter} ORDER BY {order} LIMIT ?3 OFFSET ?4"
+            FROM system_events WHERE {filter} ORDER BY {order} LIMIT ?3"
             ),
-            params![q.scope, q.level, fetch, skip],
+            params![q.scope.clone(), q.level.clone(), MAX_EVENTS],
         )
         .await?;
-    let mut items = Vec::new();
+    let mut combined = Vec::new();
     while let Some(row) = rows.next().await? {
         let projected = event(&row)?;
-        if !search.is_empty() {
-            if !projected.scope.contains(&search)
-                && !projected.level.contains(&search)
-                && !projected.source.contains(&search)
-                && !projected.message.to_ascii_lowercase().contains(&search)
-                && !projected
-                    .subject
-                    .as_ref()
-                    .is_some_and(|subject| subject.to_ascii_lowercase().contains(&search))
-            {
-                continue;
-            }
-            total += 1;
-            if total <= i64::from(offset) || items.len() >= usize::from(limit) {
-                continue;
-            }
+        if matches_search(&projected, &search) {
+            combined.push(projected);
         }
-        items.push(projected);
     }
     drop(rows);
     tx.commit().await?;
+    let max_structured_id = structured_raw.last().map_or(0, |e| e.id);
+    for entry in structured_raw {
+        let projected = from_structured(entry);
+        if matches_structured_filter(&projected, &q, &view) && matches_search(&projected, &search) {
+            combined.push(projected);
+        }
+    }
+    combined.sort_by(|a, b| {
+        let ord = match sort_key {
+            "time" => a
+                .recorded_at
+                .cmp(&b.recorded_at)
+                .then_with(|| a.id.cmp(&b.id)),
+            _ => a.id.cmp(&b.id),
+        };
+        if ascending { ord } else { ord.reverse() }
+    });
+    let total = combined.len() as i64;
+    let items = combined
+        .into_iter()
+        .skip(offset as usize)
+        .take(usize::from(limit))
+        .collect();
+    let through = if unfiltered {
+        db_through.max(max_structured_id)
+    } else {
+        0
+    };
     Ok(EventPage {
         items,
         total,
@@ -348,6 +537,7 @@ pub(crate) async fn catalog(
     scope: Option<&str>,
 ) -> Result<LogCatalog, Error> {
     let filename = stream.file()?.to_owned();
+    let disk_stream = stream.disk_stream().ok_or_else(missing)?;
     let c = db.connect().await?;
     let mut rows = match stream {
         Stream::Application => c.query(
@@ -360,11 +550,65 @@ pub(crate) async fn catalog(
         Stream::Events => return Err(missing()),
     };
     let row = rows.next().await?.ok_or_else(unavailable)?;
+    let db_records: i64 = row.get(0)?;
+    let db_last_write: Option<i64> = row.get(1)?;
+    let db_through: i64 = row.get(2)?;
+    drop(rows);
+
+    let (disk_files, disk_gen) = if let Some(store) = db.log_store().cloned() {
+        let listed = tokio::task::spawn_blocking(move || store.list_files(disk_stream))
+            .await
+            .map_err(|_| unavailable())?
+            .map_err(|_| unavailable())?;
+        let generation = db.log_store().map_or(0, |s| s.disk_generation(disk_stream));
+        (listed, generation)
+    } else {
+        (Vec::new(), 0)
+    };
+    let has_disk_files = !disk_files.is_empty();
+    let mut files: Vec<LogFileEntry> = disk_files
+        .into_iter()
+        .map(|f| LogFileEntry {
+            filename: f.filename,
+            last_write: f.last_write,
+            size_bytes: f.size_bytes,
+            rotated: f.rotated,
+        })
+        .collect();
+    if let Some(time) = db_last_write
+        && db_records > 0
+        && !files.iter().any(|f| f.filename == filename)
+    {
+        files.push(LogFileEntry {
+            filename: filename.clone(),
+            last_write: time,
+            size_bytes: 0,
+            rotated: false,
+        });
+    }
+    let last_write = files
+        .iter()
+        .map(|f| f.last_write)
+        .max()
+        .into_iter()
+        .chain(db_last_write)
+        .max();
+    let records = if has_disk_files {
+        db_records.max(files.len() as i64)
+    } else {
+        db_records
+    };
+    let through = if has_disk_files {
+        db_through.max(disk_gen)
+    } else {
+        db_through
+    };
     Ok(LogCatalog {
         filename,
-        records: row.get(0)?,
-        last_write: row.get(1)?,
-        through: row.get(2)?,
+        records,
+        last_write,
+        through,
+        files,
     })
 }
 async fn versions(c: &Connection, logged: bool) -> Result<Vec<VersionObservation>, Error> {
@@ -400,6 +644,23 @@ pub(crate) async fn contents(
     filename: &str,
     download: bool,
 ) -> Result<Response, Error> {
+    let disk_stream = stream.disk_stream().ok_or_else(missing)?;
+    if let Some(store) = db.log_store().cloned()
+        && crate::logging::parse_valid_filename(disk_stream, filename).is_some()
+    {
+        let owned_name = filename.to_owned();
+        let owned_scope = scope.map(str::to_owned);
+        let disk_result = tokio::task::spawn_blocking(move || {
+            store.read_file(disk_stream, &owned_name, owned_scope.as_deref())
+        })
+        .await
+        .map_err(|_| unavailable())?;
+        match disk_result {
+            Ok(Some(text)) => return Ok(text_response(filename, download, text)),
+            Ok(None) => {}
+            Err(_) => return Err(missing()),
+        }
+    }
     let name = stream.file()?;
     if name != filename {
         return Err(missing());
@@ -435,19 +696,23 @@ pub(crate) async fn contents(
     if text.is_empty() {
         return Err(missing());
     }
+    Ok(text_response(name, download, text))
+}
+
+fn text_response(filename: &str, download: bool, text: String) -> Response {
     let disposition = if download { "attachment" } else { "inline" };
-    Ok((
+    (
         [
             (header::CONTENT_TYPE, "text/plain; charset=utf-8".to_owned()),
             (header::CACHE_CONTROL, "no-store".to_owned()),
             (
                 header::CONTENT_DISPOSITION,
-                format!("{disposition}; filename=\"{name}\""),
+                format!("{disposition}; filename=\"{filename}\""),
             ),
         ],
         text,
     )
-        .into_response())
+        .into_response()
 }
 
 type Operator = Option<axum::Extension<crate::import_lists::cleanup::AuthenticatedOperator>>;
@@ -465,6 +730,45 @@ async fn clear(
         return Err(invalid());
     }
     let (table, column) = stream.storage();
+    if input.through >= crate::logging::LOG_ENTRY_ID_BASE {
+        let Some(store) = db.log_store().cloned() else {
+            return Err(Error(StatusCode::CONFLICT));
+        };
+        match stream {
+            Stream::Events => {
+                if !store.clear_entries(Some(input.through), None) {
+                    return Err(Error(StatusCode::CONFLICT));
+                }
+                db.connect()
+                    .await?
+                    .execute("UPDATE system_events SET visible=0 WHERE visible=1", ())
+                    .await?;
+            }
+            Stream::Application | Stream::Update => {
+                let disk_stream = stream.disk_stream().ok_or_else(missing)?;
+                if store.disk_generation(disk_stream) != input.through {
+                    return Err(Error(StatusCode::CONFLICT));
+                }
+                let removed =
+                    tokio::task::spawn_blocking(move || store.prune_disk(disk_stream, None))
+                        .await
+                        .map_err(|_| unavailable())?
+                        .map_err(|_| unavailable())?;
+                let cleared = db
+                    .connect()
+                    .await?
+                    .execute(
+                        &format!("UPDATE {table} SET {column}=0 WHERE {column}=1"),
+                        (),
+                    )
+                    .await?;
+                if removed == 0 && cleared == 0 {
+                    return Err(Error(StatusCode::CONFLICT));
+                }
+            }
+        }
+        return Ok(StatusCode::NO_CONTENT);
+    }
     // The comparison and clear are one write. An event arriving since the
     // operator opened the confirmation prevents clearing the newer stream.
     let count=db.connect().await?.execute(&format!(
@@ -472,6 +776,12 @@ async fn clear(
  ),[input.through]).await?;
     if count == 0 {
         return Err(Error(StatusCode::CONFLICT));
+    }
+    if let (Some(disk_stream), Some(store)) = (stream.disk_stream(), db.log_store().cloned()) {
+        tokio::task::spawn_blocking(move || store.prune_disk(disk_stream, None))
+            .await
+            .map_err(|_| unavailable())?
+            .map_err(|_| unavailable())?;
     }
     Ok(StatusCode::NO_CONTENT)
 }
@@ -499,20 +809,47 @@ async fn event_page(
     ))
 }
 type ClearBody = Result<Json<LogClear>, JsonRejection>;
+fn clear_response(result: Result<StatusCode, Error>) -> Response {
+    match result {
+        Ok(status) => {
+            let mut response = status.into_response();
+            response
+                .extensions_mut()
+                .insert(crate::logging::SuppressDiskHttpLog);
+            response
+        }
+        Err(err) => {
+            // Do not let a stale-confirmation replay immediately recreate a just-cleared log file.
+            let suppress = err.0 == StatusCode::CONFLICT;
+            let mut response = err.into_response();
+            if suppress {
+                response
+                    .extensions_mut()
+                    .insert(crate::logging::SuppressDiskHttpLog);
+            }
+            response
+        }
+    }
+}
+
 async fn clear_events(
     State(db): State<Arc<Database>>,
     raw: RawQuery,
     operator: Operator,
     body: ClearBody,
-) -> Result<StatusCode, Error> {
-    no_query(raw)?;
-    clear(
-        &db,
-        Stream::Events,
-        operator,
-        body.map_err(|_| invalid())?.0,
-    )
-    .await
+) -> Response {
+    let result = async {
+        no_query(raw)?;
+        clear(
+            &db,
+            Stream::Events,
+            operator,
+            body.map_err(|_| invalid())?.0,
+        )
+        .await
+    }
+    .await;
+    clear_response(result)
 }
 async fn log_list(
     State(db): State<Arc<Database>>,
@@ -528,15 +865,19 @@ async fn clear_log(
     raw: RawQuery,
     operator: Operator,
     body: ClearBody,
-) -> Result<StatusCode, Error> {
-    no_query(raw)?;
-    clear(
-        &db,
-        Stream::parse(&name)?,
-        operator,
-        body.map_err(|_| invalid())?.0,
-    )
-    .await
+) -> Response {
+    let result = async {
+        no_query(raw)?;
+        clear(
+            &db,
+            Stream::parse(&name)?,
+            operator,
+            body.map_err(|_| invalid())?.0,
+        )
+        .await
+    }
+    .await;
+    clear_response(result)
 }
 #[derive(Deserialize, Default)]
 #[serde(deny_unknown_fields)]

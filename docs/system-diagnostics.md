@@ -91,18 +91,23 @@ own command history.
 
 ## Event search and log files
 
-Event queries accept `level` (`info`, `warn`, `error`), `scope` (`tv`, `movies`,
-`system`), `ascending`, `limit` (1 to 200, default 50) and `offset` (default 0).
-The optional `search` text accepts up to 128 characters without control
-characters. It matches literal substrings of the displayed scope, source,
-level, subject or message, ignoring ASCII case, before paging. The server
-reads count and records together, ordered by event ID. Expand
-individual rows for source, ID and UTC timestamp.
+Event queries accept `level` (`trace`, `debug`, `info`, `warn`, `error`), `scope`
+(`tv`, `movies`, `system`), `ascending`, `limit` (1 to 200, default 50) and
+`offset` (default 0). The optional `search` text accepts up to 128 characters
+without control characters. It matches literal substrings of the displayed
+scope, source, level, subject or message, ignoring ASCII case, before paging.
+Entries include structured `component`, `method`, `exception` and
+`exception_type` context when available. Expand individual rows for source,
+component, ID and UTC timestamp.
 
-The two log catalogs each expose one bounded virtual text file when records
-exist. GET the catalog route followed by `/application.txt` or `/update.txt`
-respectively. Append `?download=true` for an attachment. The filenames are
-fixed. Input never selects a disk file. Export times are Unix seconds.
+The two log catalogs (`application` and `update`) list real rotated disk log
+files (`hrrdarr.txt`, `hrrdarr.0.txt`, ..., `hrrdarr.debug.txt`,
+`hrrdarr.trace.txt`, and `update.txt`, `update.0.txt`, ...) when disk logging is
+configured, alongside the bounded DB projection (`application.txt` / `update.txt`)
+when DB log rows exist. GET the catalog route followed by `/{filename}` to read
+or append `?download=true` for an attachment. Filenames are validated against a
+strict allowlist; symlinks, hard links, non-`0600` files, and traversal inputs
+are refused.
 
 ## Clearing a view
 
@@ -113,10 +118,10 @@ or corresponding log catalog route with `{"through":123,"confirm":true}`,
 using the latest `through` from that route. A new record prevents a stale
 clear with HTTP 409. Refresh and review before retrying.
 
-Each action clears only the chosen projection. Application log text and event
-visibility are independent. Clearing update log text preserves version history.
-This is a visibility change. It cannot erase backups, underlying command records,
-other projections or external logs.
+Clearing the `application` or `update` log catalog prunes the corresponding
+rotated disk log files alongside the DB `logged` rows without touching backups,
+command history, or the other stream. Clearing `events` clears event visibility
+and in-memory structured entries without erasing disk files or backups.
 
 ## Storage and update boundaries
 
@@ -292,12 +297,17 @@ when the prior release remains active.
 
 Both `/sonarr/api/v3` and `/radarr/api/v3` expose GET `/log`, `/log/file`,
 `/log/file/{filename}`, `/log/file/update`, `/log/file/update/{filename}` and
-`/update`. Each event and application export contains the mounted domain plus
-system entries. Update observations are common to the host. V3 log paging
-supports `page`, `pageSize`, `level`, `sortKey` of `time` or `id` in insertion
-order, and `sortDirection` of `ascending` or `descending`. The update endpoint
-reports only the running version with installation disabled. Native clears are
-synchronous and have no V3 command aliases.
+`/update`, plus direct authenticated file routes `/sonarr/logfile/{filename}`,
+`/radarr/logfile/{filename}`, `/sonarr/updatelogfile/{filename}` and
+`/radarr/updatelogfile/{filename}`. Each event and application export contains
+only the mounted domain plus system entries. Update observations and rotated
+update logs are common to the host. V3 log paging supports `page`, `pageSize`,
+`level` (`trace`, `debug`, `info`, `warn`, `error`, `all` as minimum severity),
+`sortKey` of `time` or `id`, and `sortDirection` of `ascending` or `descending`,
+projecting `logger`, `method`, `exception` and `exceptionType` context. Operator-
+confirmed V3 commands `ClearLog`, `DeleteLogFiles` and `DeleteUpdateLogFiles`
+prune rotated disk log files alongside DB records. The update endpoint reports
+only the running version with installation disabled.
 
 ## Native System checks
 

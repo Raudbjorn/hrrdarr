@@ -3709,10 +3709,28 @@ pub(super) async fn run(
     let outcome = match (recorded, fetched) {
         // The fact could not be stored with the command's progress: a retryable storage failure.
         (Err(e), _) => Err(e),
-        (Ok(()), Ok(releases)) => Box::pin(publish_fetched(db, client, &command, releases)).await,
+        (Ok(()), Ok(releases)) => {
+            tracing::debug!(
+                target: "hrrdarr::search",
+                scope = domain(command.source.media_type),
+                method = "search_command",
+                command_id = %command.id,
+                fetched = releases.len() as u64,
+                "publishing search candidates"
+            );
+            Box::pin(publish_fetched(db, client, &command, releases)).await
+        }
         (Ok(()), Err(e)) => Err(e),
     };
     if let Err(Error(_, code)) = outcome {
+        tracing::warn!(
+            target: "hrrdarr::search",
+            scope = domain(command.source.media_type),
+            method = "search_command",
+            command_id = %command.id,
+            error_code = code,
+            "search command ended with error"
+        );
         settle_failure(db, &command, code).await?;
     }
     Ok(())
