@@ -1,15 +1,164 @@
 //! Independently implemented token grammar. Unrecognized numbering never becomes a guess.
+mod movie;
+#[cfg(test)]
+mod movie_tests;
+mod tv;
+mod tv_daily_anime;
+mod tv_downloaded;
+#[cfg(test)]
+mod tv_tests;
+
 use super::quality;
+pub(crate) use movie::is_movie_id_token;
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ts_rs::TS)]
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, ts_rs::TS)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Numbering {
-    Episodes { season: i64, episodes: Vec<i64> },
-    Season { season: i64 },
-    Daily { date: String },
-    Absolute { episode: i64 },
+    Episodes {
+        season: i64,
+        episodes: Vec<i64>,
+    },
+    SplitEpisode {
+        season: i64,
+        episode: i64,
+        part: String,
+    },
+    Season {
+        season: i64,
+    },
+    PartialSeason {
+        season: i64,
+        part: i64,
+    },
+    MultiSeason {
+        seasons: Vec<i64>,
+        #[serde(default = "default_true")]
+        is_multi_season: bool,
+    },
+    Daily {
+        date: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        part: Option<i64>,
+    },
+    Absolute {
+        episodes: Vec<i64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        special_episode: Option<f64>,
+    },
 }
+
+impl Numbering {
+    pub fn is_multi_season(&self) -> bool {
+        matches!(
+            self,
+            Self::MultiSeason {
+                is_multi_season: true,
+                ..
+            }
+        )
+    }
+    pub fn is_split_episode(&self) -> bool {
+        matches!(self, Self::SplitEpisode { .. })
+    }
+    pub fn is_partial_season(&self) -> bool {
+        matches!(self, Self::PartialSeason { .. })
+    }
+    pub fn seasons(&self) -> &[i64] {
+        match self {
+            Self::MultiSeason { seasons, .. } => seasons.as_slice(),
+            _ => &[],
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum NumberingWire {
+    Episodes {
+        season: i64,
+        episodes: Vec<i64>,
+    },
+    SplitEpisode {
+        season: i64,
+        episode: i64,
+        part: String,
+    },
+    Season {
+        season: i64,
+    },
+    PartialSeason {
+        season: i64,
+        part: i64,
+    },
+    MultiSeason {
+        seasons: Vec<i64>,
+        #[serde(default = "default_true")]
+        is_multi_season: bool,
+    },
+    Daily {
+        date: String,
+        #[serde(default)]
+        part: Option<i64>,
+    },
+    Absolute {
+        #[serde(default)]
+        episodes: Vec<i64>,
+        #[serde(default)]
+        episode: Option<i64>,
+        #[serde(default)]
+        special_episode: Option<f64>,
+    },
+}
+
+impl<'de> Deserialize<'de> for Numbering {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Ok(match NumberingWire::deserialize(deserializer)? {
+            NumberingWire::Episodes { season, episodes } => Self::Episodes { season, episodes },
+            NumberingWire::SplitEpisode {
+                season,
+                episode,
+                part,
+            } => Self::SplitEpisode {
+                season,
+                episode,
+                part,
+            },
+            NumberingWire::Season { season } => Self::Season { season },
+            NumberingWire::PartialSeason { season, part } => Self::PartialSeason { season, part },
+            NumberingWire::MultiSeason {
+                seasons,
+                is_multi_season,
+            } => Self::MultiSeason {
+                seasons,
+                is_multi_season,
+            },
+            NumberingWire::Daily { date, part } => Self::Daily { date, part },
+            NumberingWire::Absolute {
+                mut episodes,
+                episode,
+                special_episode,
+            } => {
+                if episodes.is_empty()
+                    && let Some(single) = episode
+                {
+                    episodes.push(single);
+                }
+                Self::Absolute {
+                    episodes,
+                    special_episode,
+                }
+            }
+        })
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ts_rs::TS)]
 pub struct ParsedRelease {
     pub title: String,
@@ -31,6 +180,12 @@ pub struct ParsedRelease {
     pub audio_codec: Option<String>,
     #[serde(default)]
     pub languages: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub imdb_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub tmdb_id: Option<u32>,
 }
 fn revision_field<'de, D: serde::Deserializer<'de>>(
     d: D,
@@ -48,9 +203,15 @@ fn revision_field<'de, D: serde::Deserializer<'de>>(
 fn version_suffix(token: &str) -> (&str, Option<&str>) {
     match token.rsplit_once('v') {
         Some((base, version))
-            if base.bytes().last().is_some_and(|c| c.is_ascii_digit())
-                && !version.is_empty()
-                && version.bytes().all(|c| c.is_ascii_digit()) =>
+            if !version.is_empty()
+                && version.bytes().all(|c| c.is_ascii_digit())
+                && (base.bytes().last().is_some_and(|c| c.is_ascii_digit())
+                    || (base.len() >= 2
+                        && base
+                            .as_bytes()
+                            .last()
+                            .is_some_and(|c| (b'a'..=b'd').contains(c))
+                        && base.as_bytes()[base.len() - 2].is_ascii_digit())) =>
         {
             (base, Some(version))
         }
@@ -82,6 +243,9 @@ fn revision_tokens(
     for token in tokens {
         if token == "-" {
             break;
+        }
+        if !tv && movie::is_movie_id_token(token) {
+            continue;
         }
         // Preserve recognized source compounds, then stop at the group suffix.
         // Dotted words inside that suffix cannot become technical revision facts.
@@ -155,88 +319,6 @@ fn number(value: &str) -> Option<i64> {
     (!value.is_empty() && value.len() <= 4 && value.bytes().all(|b| b.is_ascii_digit()))
         .then(|| value.parse::<i64>().ok())
         .flatten()
-}
-const MAX_RELEASE_EPISODES: usize = 32;
-fn numbering(value: &str) -> Option<Numbering> {
-    let (value, _) = version_suffix(value);
-    let (season, span, separator) = if let Some(tail) = value.strip_prefix('s') {
-        let Some((season, span)) = tail.split_once('e') else {
-            return Some(Numbering::Season {
-                season: number(tail)?,
-            });
-        };
-        (number(season)?, span, 'e')
-    } else {
-        // Width excludes resolution tokens such as 1920x1080.
-        let (season, span) = value.split_once('x')?;
-        if season.len() > 2 {
-            return None;
-        }
-        (number(season)?, span, 'x')
-    };
-    let episodes = if let Some((first, last)) = span.split_once('-') {
-        let first = number(first)?;
-        let last = number(last.strip_prefix(separator).unwrap_or(last))?;
-        if last <= first || last - first >= MAX_RELEASE_EPISODES as i64 {
-            return None;
-        }
-        (first..=last).collect()
-    } else {
-        span.split(separator)
-            .map(number)
-            .collect::<Option<Vec<_>>>()?
-    };
-    if episodes.len() > MAX_RELEASE_EPISODES || episodes.windows(2).any(|p| p[0] >= p[1]) {
-        return None;
-    }
-    Some(Numbering::Episodes { season, episodes })
-}
-
-fn is_episode_token(token: &str) -> bool {
-    token.starts_with('e') && token.as_bytes().get(1).is_some_and(u8::is_ascii_digit)
-}
-/// `S01.Part.1` holds an unknown share of the season, so it is never a season pack.
-fn partial_season(rest: &[String]) -> bool {
-    let numbered = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
-    rest.first().is_some_and(|word| {
-        word.strip_prefix("part").is_some_and(|tail| {
-            numbered(tail) || (tail.is_empty() && rest.get(1).is_some_and(|s| numbered(s)))
-        })
-    })
-}
-/// Episodes written apart from their season: `S01 E07`, `S01.E07.E08` and `S01 - E07`.
-/// Returns the combined numbering and how many of the following tokens it used.
-fn separated_episodes(
-    season: &str,
-    rest: &[String],
-) -> Result<Option<(Numbering, usize)>, &'static str> {
-    let start = usize::from(rest.first().is_some_and(|s| s == "-"));
-    if !rest.get(start).is_some_and(|s| is_episode_token(s)) {
-        return Ok(None);
-    }
-    let mut joined = format!("{season}{}", rest[start]);
-    let mut found = numbering(&joined).ok_or("unsupported_numbering")?;
-    let mut width = start + 1;
-    while let Some(next) = rest.get(width).filter(|s| is_episode_token(s)) {
-        joined.push_str(next);
-        // A later word such as `E3` in an episode title does not continue the list.
-        let Some(longer) = numbering(&joined) else {
-            break;
-        };
-        found = longer;
-        width += 1;
-    }
-    Ok(Some((found, width)))
-}
-
-fn daily_date(tokens: &[&str]) -> Option<(String, usize)> {
-    let (text, width) = match tokens {
-        [day, ..] if day.len() == 10 && day.contains('-') => (day.to_string(), 1),
-        [year, month, day, ..] if year.len() == 4 => (format!("{year}-{month}-{day}"), 3),
-        _ => return None,
-    };
-    let date = chrono::NaiveDate::parse_from_str(&text, "%Y-%m-%d").ok()?;
-    Some((date.to_string(), width))
 }
 
 fn edition_phrase(tokens: &[String], allow_short: bool) -> usize {
@@ -341,7 +423,9 @@ pub(crate) fn parse_language_ids(value: &str, technical_start: usize, tv: bool) 
     }
     // 2. Technical tokens up to trailing `-GROUP` (preserving hyphenated region tags and sources).
     let raw_tokens: Vec<&str> = tail
-        .split(|c: char| c.is_whitespace() || matches!(c, '.' | '_' | '(' | ')' | '[' | ']'))
+        .split(|c: char| {
+            c.is_whitespace() || matches!(c, '.' | '_' | '(' | ')' | '[' | ']' | '{' | '}')
+        })
         .filter(|s| !s.is_empty())
         .collect();
     let lower: Vec<String> = raw_tokens.iter().map(|s| s.to_ascii_lowercase()).collect();
@@ -349,6 +433,9 @@ pub(crate) fn parse_language_ids(value: &str, technical_start: usize, tv: bool) 
     for token in &lower {
         if token == "-" {
             break;
+        }
+        if !tv && movie::is_movie_id_token(token) {
+            continue;
         }
         let region_tag = matches!(
             token.as_str(),
@@ -452,7 +539,9 @@ pub(crate) fn parse_language_names(value: &str, technical_start: usize, tv: bool
 
 fn tokenize(value: &str) -> Vec<&str> {
     value
-        .split(|c: char| c.is_whitespace() || matches!(c, '.' | '_' | '(' | ')' | '[' | ']'))
+        .split(|c: char| {
+            c.is_whitespace() || matches!(c, '.' | '_' | '(' | ')' | '[' | ']' | '{' | '}')
+        })
         .filter(|s| !s.is_empty())
         .collect()
 }
@@ -470,15 +559,17 @@ fn leading_group(value: &str) -> Option<(&str, &str)> {
     let named = group.chars().any(char::is_alphanumeric) && !group.contains(['[', '【']);
     // The remainder must still start with a title, not with another tag or the numbering.
     let first = tokenize(rest).into_iter().find(|s| *s != "-")?;
+    let first_lower = first.to_ascii_lowercase();
     let titled = !rest.trim_start().starts_with(['[', '【'])
-        && scan_coordinate(first).is_ok_and(|found| found.is_none());
+        && scan_coordinate(first).is_ok_and(|found| found.is_none())
+        && !tv::is_tv_numbering_token(&first_lower);
     (named && titled).then_some((group.trim(), rest))
 }
-fn title_tokens(value: &str, tv: bool) -> Vec<&str> {
-    tokenize(match leading_group(value) {
-        Some((_, rest)) if tv => rest,
-        _ => value,
-    })
+fn title_tokens(value: &str, tv: bool) -> (Vec<&str>, bool) {
+    match leading_group(value) {
+        Some((_, rest)) if tv => (tokenize(rest), true),
+        _ => (tokenize(value), false),
+    }
 }
 /// Prefer a compound group after a technical token, then the last suffix or leading tag.
 pub(crate) fn release_group(value: &str, tv: bool) -> Option<&str> {
@@ -486,11 +577,14 @@ pub(crate) fn release_group(value: &str, tv: bool) -> Option<&str> {
         !group.is_empty()
             && group.len() <= 64
             && group.bytes().any(|c| c.is_ascii_alphabetic())
+            && !movie::is_imdb_bare(&group.to_ascii_lowercase())
             && group.split(['.', '-']).all(|part| {
+                let lower = part.to_ascii_lowercase();
                 !part.is_empty()
                     && part.bytes().all(|c| c.is_ascii_alphanumeric())
-                    && !matches!(part.to_ascii_lowercase().as_str(), "dl" | "ray")
-                    && !quality::is_technical(&part.to_ascii_lowercase())
+                    && !matches!(lower.as_str(), "dl" | "ray")
+                    && !movie::is_imdb_bare(&lower)
+                    && !quality::is_technical(&lower)
             })
     };
     for (index, _) in value
@@ -551,10 +645,11 @@ fn movie_edition(
     tokens: &[&str],
     lower: &[String],
     title_end: usize,
-    year: usize,
+    boundary: usize,
+    scan_start: usize,
 ) -> Option<String> {
-    let mut words = tokens[title_end..year].to_vec();
-    let mut cursor = year + 1;
+    let mut words = tokens[title_end..boundary].to_vec();
+    let mut cursor = scan_start;
     while cursor < lower.len() {
         let width = edition_phrase(&lower[cursor..], true);
         if width == 0 {
@@ -577,26 +672,48 @@ fn movie_edition(
 
 /// The public parse is a lexical guess. A library may own a longer identity,
 /// e.g. "The Final Cut", or "The Final Cut" followed by another edition tag.
-/// Rank only complete pre-year phrases, never words following the year.
-pub(super) struct TitleChoices {
+/// Rank only complete pre-boundary phrases, never words following the year/technical marker.
+pub(crate) struct TitleChoices {
     choices: Vec<(String, String, Option<String>)>,
 }
 impl TitleChoices {
-    pub(super) fn new(value: &str, parsed: Option<&ParsedRelease>) -> Self {
+    pub(crate) fn new(value: &str, parsed: Option<&ParsedRelease>) -> Self {
         let title = parsed.map_or(value, |p| p.title.as_str());
         let mut choices = vec![(
             normalize(title),
             title.to_owned(),
             parsed.and_then(|p| p.edition.clone()),
         )];
-        if let Some(p) = parsed.filter(|p| p.year.is_some() && p.edition.is_some()) {
-            let tokens = tokenize(value);
-            let lower: Vec<_> = tokens.iter().map(|s| s.to_ascii_lowercase()).collect();
-            // The parser already selected the year. Begin after its stripped
+        if let Some(p) = parsed.filter(|p| p.edition.is_some()) {
+            let raw_tokens = tokenize(value);
+            let raw_lower: Vec<_> = raw_tokens.iter().map(|s| s.to_ascii_lowercase()).collect();
+            let skip = movie::extract_movie_ids(&raw_lower)
+                .map(|i| i.skip_indices)
+                .unwrap_or_default();
+            let (tokens, lower): (Vec<&str>, Vec<String>) = raw_tokens
+                .into_iter()
+                .zip(raw_lower)
+                .enumerate()
+                .filter(|(i, _)| !skip.contains(i))
+                .map(|(_, pair)| pair)
+                .unzip();
+            let technical = lower
+                .iter()
+                .position(|s| quality::is_technical(s))
+                .unwrap_or(tokens.len());
+            // The parser already selected the boundary. Begin after its stripped
             // title so numeric titles, including repeated years, stay intact.
             let base = title.split_whitespace().count();
-            if let Some(year) = (base..tokens.len()).find(|&i| number(tokens[i]) == p.year) {
-                let mut ends = movie_title_ends(&lower, year)
+            let (boundary, scan_start) = if let Some(year) = p.year {
+                match (base..technical).find(|&i| number(tokens[i]) == Some(year)) {
+                    Some(idx) => (Some(idx), idx + 1),
+                    None => (Some(technical), technical),
+                }
+            } else {
+                (Some(technical), technical)
+            };
+            if let Some(boundary) = boundary {
+                let mut ends = movie_title_ends(&lower, boundary)
                     .take_while(|&i| i > base)
                     .collect::<Vec<_>>();
                 while let Some(end) = ends.pop() {
@@ -604,14 +721,14 @@ impl TitleChoices {
                     choices.push((
                         normalize(&text),
                         text,
-                        movie_edition(&tokens, &lower, end, year),
+                        movie_edition(&tokens, &lower, end, boundary, scan_start),
                     ));
                 }
             }
         }
         Self { choices }
     }
-    pub(super) fn rank(&self, name: &str) -> Option<usize> {
+    pub(crate) fn rank(&self, name: &str) -> Option<usize> {
         let key = normalize(name);
         self.choices
             .iter()
@@ -620,176 +737,130 @@ impl TitleChoices {
     pub(super) fn full_rank(&self) -> usize {
         self.choices.len() - 1
     }
-    pub(super) fn apply(&self, rank: usize, parsed: &mut ParsedRelease) {
+    pub(crate) fn apply(&self, rank: usize, parsed: &mut ParsedRelease) {
         let (_, title, edition) = &self.choices[rank];
         parsed.title.clone_from(title);
         parsed.edition.clone_from(edition);
     }
 }
 
+struct FinishInput<'a> {
+    tokens: Vec<&'a str>,
+    lower: Vec<String>,
+    boundary: usize,
+    numbering: Option<Numbering>,
+    year: Option<i64>,
+    end: Option<usize>,
+    imdb_id: Option<String>,
+    tmdb_id: Option<u32>,
+    skip_title_indices: Vec<usize>,
+    allow_missing_title: bool,
+}
+
 pub fn parse(value: &str, tv: bool) -> Result<ParsedRelease, &'static str> {
     if value.is_empty() || value.len() > 1024 || value.chars().any(char::is_control) {
         return Err("invalid_release_title");
     }
-    let tokens = title_tokens(value, tv);
+    let (tokens, has_leading_group) = title_tokens(value, tv);
     let lower: Vec<String> = tokens.iter().map(|s| s.to_ascii_lowercase()).collect();
-    let mut boundary = tokens.len();
-    let mut parsed_numbering = None;
-    let mut identity_end = None;
-    let mut year = None;
-    if tv {
-        for (i, token) in lower.iter().enumerate() {
-            if let Some(mut n) = numbering(token) {
-                if parsed_numbering.is_some() {
-                    return Err("ambiguous_numbering");
-                }
-                boundary = i;
-                if matches!(n, Numbering::Season { .. }) {
-                    let rest = &lower[i + 1..];
-                    if partial_season(rest) {
-                        return Err("unsupported_numbering");
-                    }
-                    if let Some((episodes, width)) = separated_episodes(token, rest)? {
-                        n = episodes;
-                        identity_end = Some(i + 1 + width);
-                    }
-                }
-                parsed_numbering = Some(n);
-            }
-        }
-        if parsed_numbering.is_none() {
-            for i in 1..tokens.len() {
-                if let Some((date, width)) = daily_date(&tokens[i..]) {
-                    if parsed_numbering.is_some() {
-                        return Err("ambiguous_numbering");
-                    }
-                    boundary = i;
-                    identity_end = Some(i + width);
-                    parsed_numbering = Some(Numbering::Daily { date });
-                }
-            }
-        }
-        if parsed_numbering.is_none()
-            && let Some(i) = lower.iter().position(|s| s == "season")
-            && let Some(season) = tokens.get(i + 1).and_then(|s| number(s))
-        {
-            let tail = &lower[i + 2..];
-            boundary = i;
-            if tail.first().is_some_and(|s| s == "episode") {
-                let episode = tail
-                    .get(1)
-                    .and_then(|s| number(s))
-                    .ok_or("unsupported_numbering")?;
-                parsed_numbering = Some(Numbering::Episodes {
-                    season,
-                    episodes: vec![episode],
-                });
-                identity_end = Some(i + 4);
-            } else if !partial_season(tail)
-                && (tail.is_empty()
-                    || tail
-                        .first()
-                        .is_some_and(|s| s == "complete" || quality::is_technical(s))
-                    || tail.iter().any(|s| quality::is_technical(s)))
-            {
-                if i > 1 && lower[i - 1] == "complete" {
-                    boundary = i - 1;
-                }
-                parsed_numbering = Some(Numbering::Season { season });
-                identity_end = Some(i + 2);
-            }
-        }
-        if parsed_numbering.is_none()
-            && let Some((i, episode)) = lower.windows(2).enumerate().find_map(|(i, pair)| {
-                (pair[0] == "-")
-                    .then(|| number(version_suffix(&pair[1]).0))
-                    .flatten()
-                    .map(|episode| (i, episode))
-            })
-        {
-            boundary = i;
-            parsed_numbering = Some(Numbering::Absolute { episode });
-        }
-        if parsed_numbering.is_none() {
-            return Err("unsupported_numbering");
+    let input = if tv {
+        let found = tv::parse_tv_numbering(value, &tokens, &lower, has_leading_group)?;
+        FinishInput {
+            tokens,
+            lower,
+            boundary: found.boundary,
+            numbering: Some(found.numbering),
+            year: None,
+            end: Some(found.identity_end),
+            imdb_id: None,
+            tmdb_id: None,
+            skip_title_indices: Vec::new(),
+            allow_missing_title: false,
         }
     } else {
-        if lower.iter().any(|s| numbering(s).is_some()) {
-            return Err("wrong_media_numbering");
+        let found = movie::parse_movie_identity(&tokens, &lower)?;
+        FinishInput {
+            tokens,
+            lower,
+            boundary: found.boundary,
+            numbering: None,
+            year: found.year,
+            end: Some(found.identity_end),
+            imdb_id: found.imdb_id,
+            tmdb_id: found.tmdb_id,
+            skip_title_indices: found.skip_title_indices,
+            allow_missing_title: found.allow_missing_title,
         }
-        // The rightmost year before technical metadata handles numeric movie titles.
-        let technical = lower
-            .iter()
-            .position(|s| quality::is_technical(s))
-            .unwrap_or(tokens.len());
-        for (i, token) in tokens.iter().enumerate().take(technical).skip(1) {
-            if let Some(y) = number(token).filter(|y| (1870..=2199).contains(y)) {
-                year = Some(y);
-                boundary = i;
-            }
-        }
-        if year.is_none() {
-            return Err("missing_movie_year");
-        }
-    }
-    finish_parse(
-        value,
-        tv,
-        tokens,
-        lower,
-        boundary,
-        parsed_numbering,
-        year,
-        identity_end,
-        false,
-    )
+    };
+    finish_parse(value, tv, input)
 }
+
 fn finish_parse(
     value: &str,
     tv: bool,
-    tokens: Vec<&str>,
-    lower: Vec<String>,
-    boundary: usize,
-    parsed_numbering: Option<Numbering>,
-    year: Option<i64>,
-    end: Option<usize>,
-    allow_missing_title: bool,
+    input: FinishInput<'_>,
 ) -> Result<ParsedRelease, &'static str> {
+    let FinishInput {
+        tokens,
+        lower,
+        boundary,
+        numbering: parsed_numbering,
+        year,
+        end,
+        imdb_id,
+        tmdb_id,
+        skip_title_indices,
+        allow_missing_title,
+    } = input;
     if boundary == 0 && !allow_missing_title {
         return Err("missing_release_title");
     }
-    let (title_end, edition) = if !tv && year.is_some() {
-        let end = movie_title_ends(&lower, boundary)
-            .last()
-            .unwrap_or(boundary);
-        (end, movie_edition(&tokens, &lower, end, boundary))
-    } else {
-        (boundary, None)
-    };
-    let title = tokens[..title_end].join(" ");
-    let identity_tokens =
-        end.map(|end| end - boundary)
-            .unwrap_or_else(|| match &parsed_numbering {
+    let identity_end = end.unwrap_or_else(|| {
+        boundary
+            + match &parsed_numbering {
                 Some(Numbering::Daily { .. }) => 3,
                 Some(Numbering::Absolute { .. }) => 2,
                 _ => 1,
-            });
-    let quality_name = quality::name(&lower, boundary + identity_tokens, tv)?;
-    let technical_start = Some(
-        tokens
-            .get(boundary + identity_tokens)
-            .map_or(value.len(), |token| {
-                token.as_ptr() as usize - value.as_ptr() as usize
-            }),
-    );
+            }
+    });
+    let (title_end, edition) = if !tv && boundary > 0 {
+        let end = movie_title_ends(&lower, boundary)
+            .last()
+            .unwrap_or(boundary);
+        let scan_start = if year.is_some() {
+            identity_end
+        } else {
+            identity_end.min(lower.len())
+        };
+        (
+            end,
+            movie_edition(&tokens, &lower, end, boundary, scan_start),
+        )
+    } else {
+        (boundary, None)
+    };
+    let title = tokens[..title_end]
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| !skip_title_indices.contains(i))
+        .map(|(_, tok)| *tok)
+        .collect::<Vec<_>>()
+        .join(" ");
+    if title.is_empty() && !allow_missing_title {
+        return Err("missing_release_title");
+    }
+    let quality_name = quality::name(&lower, identity_end, tv)?;
+    let technical_start = Some(tokens.get(identity_end).map_or(value.len(), |token| {
+        token.as_ptr() as usize - value.as_ptr() as usize
+    }));
     let attached = if tv {
         lower
-            .get((boundary + identity_tokens).saturating_sub(1))
+            .get(identity_end.saturating_sub(1))
             .and_then(|token| version_suffix(token).1)
     } else {
         None
     };
-    for (index, token) in tokens.iter().enumerate().skip(boundary + identity_tokens) {
+    for (index, token) in tokens.iter().enumerate().skip(identity_end) {
         let start = token.as_ptr() as usize - value.as_ptr() as usize;
         let end = start + token.len();
         if value.as_bytes().get(start.wrapping_sub(1)) == Some(&b'[')
@@ -801,9 +872,8 @@ fn finish_parse(
             return Err("ambiguous_revision_marker");
         }
     }
-    let (revision, revision_marker) =
-        revision_tokens(&lower[boundary + identity_tokens..], attached, tv)?;
-    let tail = &lower[(boundary + identity_tokens).min(lower.len())..];
+    let (revision, revision_marker) = revision_tokens(&lower[identity_end..], attached, tv)?;
+    let tail = &lower[identity_end.min(lower.len())..];
     let video_codec = quality::parse_video_codec(tail);
     let audio_codec = quality::parse_audio_codec(tail);
     let languages = parse_language_names(value, technical_start.unwrap_or(value.len()), tv);
@@ -819,6 +889,8 @@ fn finish_parse(
         video_codec,
         audio_codec,
         languages,
+        imdb_id,
+        tmdb_id,
     })
 }
 
@@ -827,10 +899,37 @@ fn finish_parse(
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum DownloadedNumbering {
-    Episodes { season: i64, episodes: Vec<i64> },
-    Daily { dates: Vec<String> },
-    Absolute { episodes: Vec<i64> },
-    Season { season: i64 },
+    Episodes {
+        season: i64,
+        episodes: Vec<i64>,
+    },
+    SplitEpisode {
+        season: i64,
+        episode: i64,
+        part: String,
+    },
+    Daily {
+        dates: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        part: Option<i64>,
+    },
+    Absolute {
+        episodes: Vec<i64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        special_episode: Option<String>,
+    },
+    Season {
+        season: i64,
+    },
+    PartialSeason {
+        season: i64,
+        part: i64,
+    },
+    MultiSeason {
+        seasons: Vec<i64>,
+        #[serde(default = "default_true")]
+        is_multi_season: bool,
+    },
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -885,12 +984,14 @@ fn scan_numbers(raw: &str) -> Result<Vec<i64>, &'static str> {
             break;
         }
         range = match bytes[cursor] {
-            b'-' => true,
+            b'-' | b'~' => true,
             b'+' | b'e' | b'x' => false,
             _ => return Err("invalid_numbering"),
         };
         cursor += 1;
-        if cursor < bytes.len() && matches!(bytes[cursor], b'e' | b'x') {
+        if range && raw[cursor..].starts_with("ep") {
+            cursor += 2;
+        } else if cursor < bytes.len() && matches!(bytes[cursor], b'e' | b'x') {
             cursor += 1;
         }
         if cursor == bytes.len() {
@@ -929,7 +1030,7 @@ pub(crate) fn parse_downloaded(value: &str, tv: bool) -> Result<ParsedFile, &'st
     if value.is_empty() || value.len() > 1024 || value.chars().any(char::is_control) {
         return Err("invalid_release_title");
     }
-    let tokens = title_tokens(value, tv);
+    let (tokens, has_leading_group) = title_tokens(value, tv);
     let lower = tokens
         .iter()
         .map(|s| s.to_ascii_lowercase())
@@ -944,15 +1045,19 @@ pub(crate) fn parse_downloaded(value: &str, tv: bool) -> Result<ParsedFile, &'st
             });
         }
         for token in &lower {
-            if scan_coordinate(token)?.is_some() {
+            if scan_coordinate(token)?.is_some() || tv::is_tv_numbering_token(token) {
                 return Err("wrong_media_numbering");
             }
         }
+        let ids = movie::extract_movie_ids(&lower)?;
         let technical = lower
             .iter()
             .position(|s| quality::is_technical(s))
             .unwrap_or(tokens.len());
         let year = (0..technical).rev().find_map(|i| {
+            if ids.skip_indices.contains(&i) {
+                return None;
+            }
             scan_number(tokens[i])
                 .ok()
                 .filter(|y| (1870..=2199).contains(y))
@@ -963,159 +1068,51 @@ pub(crate) fn parse_downloaded(value: &str, tv: bool) -> Result<ParsedFile, &'st
         let parsed = finish_parse(
             value,
             false,
-            tokens,
-            lower,
-            boundary,
-            None,
-            year.map(|(_, y)| y),
-            Some(end),
-            true,
+            FinishInput {
+                tokens,
+                lower,
+                boundary,
+                numbering: None,
+                year: year.map(|(_, y)| y),
+                end: Some(end),
+                imdb_id: ids.imdb_id,
+                tmdb_id: ids.tmdb_id,
+                skip_title_indices: ids.skip_indices,
+                allow_missing_title: true,
+            },
         )?;
         return Ok(ParsedFile {
             parsed,
             numbering: None,
         });
     }
-    let mut boundary = None;
-    let mut end = 0;
-    let mut season = None;
-    let mut episodes = std::collections::BTreeSet::new();
-    let mut pack = false;
-    for (i, token) in lower.iter().enumerate() {
-        if let Some((s, numbers)) = scan_coordinate(token)? {
-            if season.is_some_and(|old| old != s) {
-                return Err("cross_season_numbering");
-            }
-            season = Some(s);
-            boundary.get_or_insert(i);
-            end = i + 1;
-            if let Some(numbers) = numbers {
-                episodes.extend(numbers);
-            } else {
-                pack = true;
-            }
-        } else if season.is_some()
-            && is_episode_token(token)
-            && (i == end || (pack && i == end + 1 && lower[end] == "-"))
-        {
-            episodes.extend(scan_numbers(&token[1..])?);
-            // The season was written apart from this episode, so it was not a pack.
-            pack = false;
-            end = i + 1;
-        }
-        if episodes.len() > MAX_DOWNLOADED_MEMBERS {
-            return Err("numbering_limit");
-        }
-    }
-    if let Some(s) = season {
-        if pack && !episodes.is_empty() {
-            return Err("ambiguous_numbering");
-        }
-        let complete = if pack {
-            DownloadedNumbering::Season { season: s }
-        } else {
-            DownloadedNumbering::Episodes {
-                season: s,
-                episodes: episodes.iter().copied().collect(),
-            }
-        };
-        let compatible = if pack {
-            Numbering::Season { season: s }
-        } else {
-            Numbering::Episodes {
-                season: s,
-                episodes: episodes.into_iter().collect(),
-            }
-        };
+    if let Some(found) = tv_downloaded::parse_downloaded_tv(
+        value,
+        &tokens,
+        &lower,
+        has_leading_group,
+        scan_coordinate,
+        scan_numbers,
+    )? {
         let parsed = finish_parse(
             value,
             true,
-            tokens,
-            lower,
-            boundary.unwrap(),
-            Some(compatible),
-            None,
-            Some(end),
-            true,
+            FinishInput {
+                tokens,
+                lower,
+                boundary: found.boundary,
+                numbering: found.compatible,
+                year: None,
+                end: Some(found.end),
+                imdb_id: None,
+                tmdb_id: None,
+                skip_title_indices: Vec::new(),
+                allow_missing_title: true,
+            },
         )?;
         return Ok(ParsedFile {
             parsed,
-            numbering: Some(complete),
-        });
-    }
-    let mut dates = std::collections::BTreeSet::new();
-    let mut i = 0;
-    while i < tokens.len() {
-        if let Some((date, consumed)) = daily_date(&tokens[i..]) {
-            boundary.get_or_insert(i);
-            end = i + consumed;
-            dates.insert(date);
-            i += consumed;
-        } else {
-            i += 1;
-        }
-    }
-    if !dates.is_empty() {
-        let compatible = if dates.len() == 1 {
-            Some(Numbering::Daily {
-                date: dates.first().unwrap().clone(),
-            })
-        } else {
-            None
-        };
-        let parsed = finish_parse(
-            value,
-            true,
-            tokens,
-            lower,
-            boundary.unwrap(),
-            compatible,
-            None,
-            Some(end),
-            true,
-        )?;
-        return Ok(ParsedFile {
-            parsed,
-            numbering: Some(DownloadedNumbering::Daily {
-                dates: dates.into_iter().collect(),
-            }),
-        });
-    }
-    // Absolute syntax explicitly separates the title and numeric span with ` - `;
-    // a number-only filename is also identifiable using a trusted folder/receipt.
-    let numbered = |s: &&str| s.as_bytes().first().is_some_and(u8::is_ascii_digit);
-    let dash = tokens
-        .windows(2)
-        .position(|pair| pair[0] == "-" && numbered(&pair[1]))
-        .or_else(|| tokens.iter().position(|s| *s == "-"));
-    let start = if let Some(i) = dash { i + 1 } else { 0 };
-    if let Some(raw) = lower
-        .get(start)
-        .filter(|s| s.as_bytes().first().is_some_and(u8::is_ascii_digit) && !s.ends_with('p'))
-    {
-        let numbers = scan_numbers(raw)?;
-        let compatible = if numbers.len() == 1 {
-            Some(Numbering::Absolute {
-                episode: numbers[0],
-            })
-        } else {
-            None
-        };
-        let title_end = if start > 0 { start - 1 } else { 0 };
-        let parsed = finish_parse(
-            value,
-            true,
-            tokens,
-            lower,
-            title_end,
-            compatible,
-            None,
-            Some(start + 1),
-            true,
-        )?;
-        return Ok(ParsedFile {
-            parsed,
-            numbering: Some(DownloadedNumbering::Absolute { episodes: numbers }),
+            numbering: Some(found.complete),
         });
     }
     // A folder may carry identity or technical facts without numbering. Keep that
@@ -1127,13 +1124,18 @@ pub(crate) fn parse_downloaded(value: &str, tv: bool) -> Result<ParsedFile, &'st
     let parsed = finish_parse(
         value,
         true,
-        tokens,
-        lower,
-        boundary,
-        None,
-        None,
-        Some(boundary),
-        true,
+        FinishInput {
+            tokens,
+            lower,
+            boundary,
+            numbering: None,
+            year: None,
+            end: Some(boundary),
+            imdb_id: None,
+            tmdb_id: None,
+            skip_title_indices: Vec::new(),
+            allow_missing_title: true,
+        },
     )?;
     Ok(ParsedFile {
         parsed,
@@ -1141,11 +1143,13 @@ pub(crate) fn parse_downloaded(value: &str, tv: bool) -> Result<ParsedFile, &'st
     })
 }
 
-/// Whether a folder name identifies one release: a title plus numbering or a year. A category
-/// or container folder (`tv`, `complete`, `Season 1`) does not.
+/// Whether a folder name identifies one release: a title plus numbering, year, or external ID.
+/// A category or container folder (`tv`, `complete`, `Season 1`) does not.
 pub(crate) fn names_release(folder: &str, tv: bool) -> bool {
     parse_downloaded(folder, tv).is_ok_and(|p| {
-        !p.parsed.title.is_empty() && (p.numbering.is_some() || p.parsed.year.is_some())
+        (!p.parsed.title.is_empty() && (p.numbering.is_some() || p.parsed.year.is_some()))
+            || p.parsed.imdb_id.is_some()
+            || p.parsed.tmdb_id.is_some()
     })
 }
 /// Whether a folder without numbering or a year still describes the file in it: it adds a quality or
@@ -1169,6 +1173,8 @@ pub(crate) fn plain_folder(folder: &str, tv: bool) -> bool {
     parse_downloaded(folder, tv).is_ok_and(|p| {
         p.numbering.is_none()
             && p.parsed.year.is_none()
+            && p.parsed.imdb_id.is_none()
+            && p.parsed.tmdb_id.is_none()
             && p.parsed.quality_name.is_none()
             && !p.parsed.revision_marker
     })
@@ -1244,8 +1250,14 @@ mod tests {
         }
         let revised = parse("Harbor S01 E07v2 720p HDTV", true).unwrap();
         assert_eq!(revised.revision.unwrap().version, 2);
+        // Reasoning (#896): partial season packs now produce typed `PartialSeason` instead of
+        // failing with `unsupported_numbering`, while still never producing a full `Season` pack.
         for name in ["Harbor.S01.Part.1.720p.HDTV", "Harbor.S01.Part1.720p.HDTV"] {
-            assert_eq!(parse(name, true).unwrap_err(), "unsupported_numbering");
+            assert_eq!(
+                parse(name, true).unwrap().numbering,
+                Some(Numbering::PartialSeason { season: 1, part: 1 }),
+                "{name}"
+            );
         }
         assert_eq!(
             parse("Harbor.S01.COMPLETE.720p.HDTV", true)
@@ -1278,7 +1290,10 @@ mod tests {
             assert_eq!(parsed.title, "One Piece", "{name}");
             assert_eq!(
                 parsed.numbering,
-                Some(Numbering::Absolute { episode: 1150 })
+                Some(Numbering::Absolute {
+                    episodes: vec![1150],
+                    special_episode: None,
+                })
             );
             assert_eq!(parsed.quality_name.as_deref(), Some("HDTV-1080p"), "{name}");
             assert_eq!(release_group(name, true), Some(group));
@@ -1288,7 +1303,8 @@ mod tests {
             assert_eq!(
                 file.numbering,
                 Some(DownloadedNumbering::Absolute {
-                    episodes: vec![1150]
+                    episodes: vec![1150],
+                    special_episode: None,
                 })
             );
         }
@@ -1310,7 +1326,10 @@ mod tests {
             parse("Harbor - Night Shift - 05 [720p]", true)
                 .unwrap()
                 .numbering,
-            Some(Numbering::Absolute { episode: 5 })
+            Some(Numbering::Absolute {
+                episodes: vec![5],
+                special_episode: None,
+            })
         );
     }
     #[test]
@@ -1344,7 +1363,13 @@ mod tests {
             assert_eq!(parsed.revision_marker, !suffix.is_empty());
         }
         let parsed = parse("Harbor - 023v4 1080p WEB-DL-GROUP", true).unwrap();
-        assert_eq!(parsed.numbering, Some(Numbering::Absolute { episode: 23 }));
+        assert_eq!(
+            parsed.numbering,
+            Some(Numbering::Absolute {
+                episodes: vec![23],
+                special_episode: None,
+            })
+        );
         assert_eq!(parsed.revision.unwrap().version, 4);
         for title in [
             "Harbor - 023v0 1080p WEB-DL-GROUP",
@@ -1423,7 +1448,8 @@ mod tests {
         assert_eq!(
             daily.numbering,
             Some(Numbering::Daily {
-                date: "2024-02-29".into()
+                date: "2024-02-29".into(),
+                part: None,
             })
         );
         assert!(daily.revision_marker);
@@ -1545,7 +1571,14 @@ mod tests {
         ] {
             assert!(parse(name, true).is_err());
         }
-        assert!(parse("Harbor.1080p.WEB-DL", false).is_err());
+        // Reasoning (#896): yearless movie releases with technical metadata now parse with
+        // `year: None` so ID tags or unique title matching can resolve them; bare words with no
+        // year, ID, or technical tokens still return `missing_movie_year`.
+        let yearless = parse("Harbor.1080p.WEB-DL", false).unwrap();
+        assert_eq!(yearless.title, "Harbor");
+        assert_eq!(yearless.year, None);
+        assert_eq!(yearless.quality_name.as_deref(), Some("WEBDL-1080p"));
+        assert_eq!(parse("Harbor", false).unwrap_err(), "missing_movie_year");
         let multi = parse("Harbor.S01E02E03.1080p.WEB-DL", true).unwrap();
         assert_eq!(
             multi.numbering,
@@ -1560,12 +1593,16 @@ mod tests {
                 .unwrap()
                 .numbering,
             Some(Numbering::Daily {
-                date: "2026-09-24".into()
+                date: "2026-09-24".into(),
+                part: None,
             })
         );
         assert_eq!(
             parse("Harbor - 023 1080p WEB-DL", true).unwrap().numbering,
-            Some(Numbering::Absolute { episode: 23 })
+            Some(Numbering::Absolute {
+                episodes: vec![23],
+                special_episode: None,
+            })
         );
         assert_eq!(
             parse("Harbor.S01E02.1080p.720p.WEB-DL", true).unwrap_err(),
@@ -1608,11 +1645,15 @@ mod downloaded_tests {
                 episodes: vec![1, 2, 3]
             })
         );
+        // Reasoning (#896): `Harbor.Season.1.Part.2` now parses as typed `PartialSeason`.
+        assert_eq!(
+            parse("Harbor.Season.1.Part.2", true).unwrap().numbering,
+            Some(Numbering::PartialSeason { season: 1, part: 2 })
+        );
         for bad in [
             "Harbor.S01E03-01",
             "Harbor.S01E01-E33",
             "Harbor.1920x1080",
-            "Harbor.Season.1.Part.2",
             "Harbor.2024-02-29.2024-03-01",
         ] {
             assert!(parse(bad, true).is_err(), "{bad}");
@@ -1633,7 +1674,8 @@ mod downloaded_tests {
         assert_eq!(
             p.numbering,
             Some(DownloadedNumbering::Daily {
-                dates: vec!["2026-09-24".into(), "2026-09-25".into()]
+                dates: vec!["2026-09-24".into(), "2026-09-25".into()],
+                part: None,
             })
         );
         assert!(p.parsed.numbering.is_none()); // Never collapse an extended set to one public member.
@@ -1641,7 +1683,8 @@ mod downloaded_tests {
         assert_eq!(
             p.numbering,
             Some(DownloadedNumbering::Absolute {
-                episodes: vec![47, 48, 49]
+                episodes: vec![47, 48, 49],
+                special_episode: None,
             })
         );
         assert_eq!(p.parsed.revision.unwrap().version, 0);

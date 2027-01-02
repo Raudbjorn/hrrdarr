@@ -68,19 +68,24 @@ When a series match is found, every numbering kind is resolved through the helpe
 real pipeline already shares (`src/search/downloaded.rs`), so this diagnostic cannot
 disagree with a grab decision about which episodes a title covers:
 
-- `Episodes{season,episodes}`/`Season{season}`: matching episode rows are resolved by
-  `series_id`/`season`/`number` (bounded scan, `LIMIT 1001` per series/season).
-  `Episodes` numbering returns only the requested episode numbers that actually exist;
-  `Season` numbering returns every episode in that season. When the series has
+- `Episodes{season,episodes}`/`SplitEpisode{season,episode,part}`/`Season{season}`:
+  matching episode rows are resolved by `series_id`/`season`/`number` (bounded scan,
+  `LIMIT 1001` per series/season). `Episodes` and `SplitEpisode` numbering return only the
+  requested episode numbers that actually exist; `Season` numbering returns every episode in
+  that season; `PartialSeason{season,part}` and `MultiSeason{seasons,is_multi_season}` keep
+  `episodes: []` because they do not authorize a single-season grab. When the series has
   `library_settings.use_scene_numbering=1`, the `scene_season_number`/`scene_episode_number`
   columns replace the ordinary ones, as `search::decision::evaluate` does: a title using
   ordinary coordinates of a scene-numbered series resolves nothing.
-- `Daily{date}`: resolved by `downloaded::daily_candidates` (air date, specials excluded
-  first) for a series whose `series_type` is not `standard`; a standard or unconfigured
-  series resolves nothing, exactly as a grab decision does.
-- `Absolute{episode}`: resolved by `downloaded::absolute_candidates` (a unique
-  `scene_absolute_episode_number` match first while scene numbering is active, otherwise the
-  plain `absolute_episode_number` column).
+- `Daily{date,part}`: supports `YYYY-MM-DD`, `YYYY.MM.DD`, `YYYYMMDD`, `DD.MM.YYYY`, and
+  optional `DailyPart` suffixes; resolved by `downloaded::daily_candidates` (air date,
+  specials excluded first) for a series whose `series_type` is not `standard`; a standard or
+  unconfigured series resolves nothing, exactly as a grab decision does.
+- `Absolute{episodes,special_episode}`: supports single episodes, multi-episode ranges
+  (`01-12`), dashless anime titles, `Ep 05`, and decimal specials (`12.5`); integer episodes
+  are resolved by `downloaded::absolute_candidates` (a unique `scene_absolute_episode_number`
+  match first while scene numbering is active, otherwise the plain `absolute_episode_number`
+  column).
 
 Nothing is guessed. A coordinate that resolves to no episode, or only through an
 `unverified_scene_numbering=1` override, returns `episodes: []`. More than one episode
@@ -92,18 +97,20 @@ the candidates.
 `src/naming/destination.rs`'s destination resolver does): every `movies`/`movie_metadata`
 row (bounded scan, `LIMIT 10001`) is normalized and compared against the parsed title.
 - Zero title matches: `movie` is `null`.
-- Exactly one title match: that movie is returned **regardless of year** — a deliberate
-  simplification versus `search::decision::evaluate`/`search::downloaded::evaluate`, both of
-  which require `parsed.year` to agree with `d.year` **or** `d.secondary_year` even for a
-  single candidate. This diagnostic endpoint does not consult `secondary_year` at all and
-  does not re-check year on an already-unique title match; flagged to the lead as a
-  documented divergence, not an oversight.
+- Exactly one eligible title match: that movie is returned **regardless of year** — a
+  deliberate simplification versus `search::decision::evaluate`/`search::downloaded::evaluate`,
+  both of which require `parsed.year` to agree with `d.year` **or** `d.secondary_year` even
+  for a single candidate. This diagnostic endpoint does not re-check year on an already-unique
+  eligible match (while duplicate-title candidates are disambiguated by `year` or
+  `secondary_year` below); flagged to the lead as a documented divergence, not an oversight.
+- External IDs (`imdb_id` from `tt\d+` / `{imdb-tt...}` and `tmdb_id` from `{tmdb-...}` /
+  `tmdb-...`) are checked first and disambiguate even yearless movie releases or folder
+  names; conflicting IDs never match.
 - More than one title match (e.g. two movies that share a normalized title with different
-  years): `parsed.year` (always present on a successful movie parse — `parser::parse`
-  returns `Err("missing_movie_year")` otherwise) disambiguates **only if exactly one**
-  remaining candidate has that year. If none or more than one still match after filtering
-  by year, the match stays ambiguous and `movie` is `null` — never an arbitrary pick among
-  the duplicates.
+  years): `parsed.year` disambiguates **only if exactly one** remaining candidate matches
+  that `year` or `secondary_year`. Yearless releases without an ID tag match only when a
+  single library movie shares the title; multiple title matches stay ambiguous and `movie` is
+  `null` — never an arbitrary pick among the duplicates.
 
 ## Errors
 
@@ -157,10 +164,11 @@ title) over a real `axum::serve` listener via `reqwest`, the same pattern
 - Ambiguous TV series titles have no disambiguation path at all (no TV-side equivalent of
   the movie `year` filter); this is a real gap versus the movie route, not by design so much
   as by the data available, and is called out to the lead above.
-- Movie matching does not consult `secondary_year`, and does not re-check year on an
-  already-unique title match, both unlike `search::decision`/`search::downloaded`; a movie
-  could be reported as matched here even though the real decision engine would reject it on
-  year, or vice versa.
+- Movie matching does not re-check year on an already-unique eligible title match, unlike
+  `search::decision`/`search::downloaded` (which require `parsed.year` to match `year` or
+  `secondary_year` even for a single candidate); duplicate-title candidates are still
+  disambiguated by `year` or `secondary_year`. A movie could be reported as matched here even
+  though the real decision engine would reject it on year, or vice versa.
 - TV episode resolution mirrors the decision engine's coordinate choice (ordinary, scene,
   daily, absolute) but not its whole-release policy: it does not apply monitoring, quality,
   release-type or completeness vetoes, so a resolved episode set here is not a grab

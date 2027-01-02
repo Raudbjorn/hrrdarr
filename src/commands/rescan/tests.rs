@@ -1560,17 +1560,25 @@ async fn local_reconciliation_revalidates_metadata_and_rolls_back_rebinding_as_o
     );
     c.execute_batch("DROP TRIGGER reject_standard_rebind;UPDATE episodes SET absolute_episode_number=NULL,air_date=NULL;").await.unwrap();
     assert!(
-        local_episode_ids(&c, 1, &Numbering::Absolute { episode: 23 })
-            .await
-            .unwrap()
-            .is_err()
+        local_episode_ids(
+            &c,
+            1,
+            &Numbering::Absolute {
+                episodes: vec![23],
+                special_episode: None,
+            }
+        )
+        .await
+        .unwrap()
+        .is_err()
     );
     assert!(
         local_episode_ids(
             &c,
             1,
             &Numbering::Daily {
-                date: "2020-01-02".into()
+                date: "2020-01-02".into(),
+                part: None,
             }
         )
         .await
@@ -1757,4 +1765,64 @@ async fn unreadable_names_and_formats_are_reported_as_what_they_are() {
             .collect();
         assert_eq!(found, expected);
     }
+}
+
+#[tokio::test]
+async fn movie_rescan_rejects_unrelated_yearless_and_conflicting_id_files() {
+    let scratch = Scratch::new();
+    let movie = scratch.dir("movies/Harbor (2019)");
+    let db = scratch.database().await;
+    let c = connection(&db).await.unwrap();
+    c.execute_batch(&format!(
+        "INSERT INTO movie_metadata(id,tmdb_id,imdb_id,title,year) VALUES(1,201,'tt0000201','Harbor',2019);
+         INSERT INTO movies(id,metadata_id,path) VALUES(1,1,'{movie}');"
+    ))
+    .await
+    .unwrap();
+    write_file(&format!("{movie}/Bonus.Disc.1080p.mkv"), b"bonus");
+    write_file(&format!("{movie}/Conflicting.tmdb-999.1080p.mkv"), b"other");
+    write_file(&format!("{movie}/Harbor.2019.1080p.mkv"), b"real");
+    let batch = create(
+        State(db.clone()),
+        MediaDomain::Movies,
+        Ok(Query(Empty {})),
+        Ok(Json(input(Some(1)))),
+    )
+    .await
+    .unwrap()
+    .1
+    .0;
+    let id = batch.commands[0].id;
+    run(&db, actual_claim(&db, id).await).await.unwrap();
+    let done = read(&c, id).await.unwrap();
+    assert_eq!((done.files_adopted, done.files_removed), (Some(1), Some(0)));
+    let adopted_path: String = c
+        .query("SELECT path FROM movie_files WHERE movie_id=1", ())
+        .await
+        .unwrap()
+        .next()
+        .await
+        .unwrap()
+        .unwrap()
+        .get(0)
+        .unwrap();
+    assert!(
+        adopted_path.ends_with("/Harbor.2019.1080p.mkv"),
+        "expected Harbor.2019.1080p.mkv, got {adopted_path}"
+    );
+    let found: Vec<_> = done
+        .unmatched_files
+        .iter()
+        .map(|f| (f.path.as_str(), f.reason))
+        .collect();
+    assert_eq!(
+        found,
+        vec![
+            ("Bonus.Disc.1080p.mkv", UnmatchedReason::NoReleaseYear),
+            (
+                "Conflicting.tmdb-999.1080p.mkv",
+                UnmatchedReason::OtherTitle
+            ),
+        ]
+    );
 }
