@@ -30,6 +30,33 @@ pub struct DiscoveryMovie {
     pub recommended: bool,
     /// Library movies that recommended it when the feed was refreshed.
     pub recommended_by: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub overview: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub runtime: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub in_cinemas: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub status: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub certification: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub studio: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub genres: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub rating: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub popularity: Option<f64>,
     #[serde(skip)]
     #[ts(skip)]
     pub(crate) lists: Vec<String>,
@@ -44,7 +71,7 @@ pub struct DiscoveryMovie {
     #[ts(skip)]
     pub(crate) excluded: bool,
 }
-#[derive(Deserialize, ts_rs::TS)]
+#[derive(Clone, Copy, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "snake_case")]
 enum DiscoverySort {
     Title,
@@ -52,6 +79,10 @@ enum DiscoverySort {
     Lists,
     /// Best position in any remote source, then recommendation strength.
     Rank,
+    Popularity,
+    Rating,
+    InCinemas,
+    Runtime,
 }
 #[derive(Default, Deserialize, ts_rs::TS)]
 #[serde(deny_unknown_fields)]
@@ -59,6 +90,7 @@ enum DiscoverySort {
 pub struct DiscoveryQuery {
     q: Option<String>,
     sort: Option<DiscoverySort>,
+    descending: Option<bool>,
     offset: Option<u32>,
     limit: Option<u16>,
     /// Source filters; each defaults to true. A candidate appears when any selected source
@@ -67,6 +99,14 @@ pub struct DiscoveryQuery {
     trending: Option<bool>,
     popular: Option<bool>,
     recommended: Option<bool>,
+    min_year: Option<i64>,
+    max_year: Option<i64>,
+    min_rating: Option<f64>,
+    min_runtime: Option<i64>,
+    max_runtime: Option<i64>,
+    status: Option<String>,
+    genre: Option<String>,
+    certification: Option<String>,
     /// The feed revision of the first page. A later page of a different revision is refused so a
     /// refresh cannot silently shift rows between pages.
     revision: Option<i64>,
@@ -170,7 +210,18 @@ const FEED: &str = "WITH listed AS (
  coalesce(g.lists,'') AS lists, coalesce(g.list_count,0) AS list_count,
  f.trending_rank IS NOT NULL AS trending, f.popular_rank IS NOT NULL AS popular,
  f.recommendation_rank IS NOT NULL AS recommended, coalesce(f.recommended_by,0) AS recommended_by,
+ f.trending_rank AS trending_rank, f.popular_rank AS popular_rank,
  CASE WHEN f.tmdb_id IS NOT NULL THEN min(coalesce(f.trending_rank,1000),coalesce(f.popular_rank,1000),coalesce(f.recommendation_rank,1000)) END AS best_rank,
+ d.overview AS overview, d.runtime AS runtime, d.in_cinemas AS in_cinemas,
+ d.status AS status, d.certification AS certification, d.studio AS studio,
+ d.genres_json AS genres_json,
+ CAST(json_extract(d.ratings_json,'$[0].value') AS REAL) AS rating,
+ CASE
+   WHEN f.popular_rank IS NOT NULL THEN 100.0 - f.popular_rank
+   WHEN f.trending_rank IS NOT NULL THEN 50.0 - f.trending_rank * 0.5
+   WHEN coalesce(f.recommended_by,0) > 0 OR coalesce(g.list_count,0) > 0 THEN CAST(coalesce(f.recommended_by,0) * 5 + coalesce(g.list_count,0) * 2 AS REAL)
+   ELSE NULL
+ END AS popularity,
  EXISTS(SELECT 1 FROM movies m WHERE m.metadata_id=d.id) AS existing,
  EXISTS(SELECT 1 FROM import_list_exclusions e WHERE e.media_type='movies' AND e.external_id=x.tmdb_id) AS excluded
  FROM ids x
@@ -193,23 +244,86 @@ async fn query(
     if let Some(term) = q.q.as_deref() {
         title(Some(term))?;
     }
-    let offset = q.offset.unwrap_or(0);
-    let by_title = format!("{},tmdb_id", sort_title_sql("title"));
-    let order = match q.sort.unwrap_or(DiscoverySort::Title) {
-        DiscoverySort::Title => by_title,
-        DiscoverySort::Newest => format!("year DESC NULLS LAST,{by_title}"),
-        DiscoverySort::Lists => format!("list_count DESC,{by_title}"),
-        DiscoverySort::Rank => {
-            format!("best_rank NULLS LAST,recommended_by DESC,list_count DESC,{by_title}")
+    if q.min_year.is_some_and(|y| !(1..=9999).contains(&y))
+        || q.max_year.is_some_and(|y| !(1..=9999).contains(&y))
+    {
+        return Err(bad("Year filter must be between 1 and 9999"));
+    }
+    if q.min_rating
+        .is_some_and(|r| !r.is_finite() || !(0.0..=10.0).contains(&r))
+    {
+        return Err(bad("Minimum rating must be between 0 and 10"));
+    }
+    if q.min_runtime.is_some_and(|r| !(1..=10080).contains(&r))
+        || q.max_runtime.is_some_and(|r| !(1..=10080).contains(&r))
+    {
+        return Err(bad("Runtime filter must be between 1 and 10080 minutes"));
+    }
+    let status = match q.status.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        None => None,
+        Some(value) if matches!(value, "tba" | "announced" | "in_cinemas" | "released") => {
+            Some(value.to_owned())
         }
+        Some(_) => return Err(bad("Invalid discovery status filter")),
+    };
+    let genre = match q.genre.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        None => None,
+        Some(value) if value.len() <= 64 && !value.chars().any(char::is_control) => {
+            Some(value.to_owned())
+        }
+        Some(_) => return Err(bad("Invalid discovery genre filter")),
+    };
+    let certification = match q
+        .certification
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        None => None,
+        Some(value) if value.len() <= 32 && !value.chars().any(char::is_control) => {
+            Some(value.to_owned())
+        }
+        Some(_) => return Err(bad("Invalid discovery certification filter")),
+    };
+    let offset = q.offset.unwrap_or(0);
+    let title_expr = sort_title_sql("title");
+    let by_title = format!("{title_expr},tmdb_id");
+    let sort = q.sort.unwrap_or(DiscoverySort::Title);
+    let default_desc = matches!(
+        sort,
+        DiscoverySort::Newest
+            | DiscoverySort::Lists
+            | DiscoverySort::Popularity
+            | DiscoverySort::Rating
+            | DiscoverySort::InCinemas
+            | DiscoverySort::Runtime
+    );
+    let desc = q.descending.unwrap_or(default_desc);
+    let dir = if desc { "DESC" } else { "ASC" };
+    let inv_dir = if desc { "ASC" } else { "DESC" };
+    let order = match sort {
+        DiscoverySort::Title => format!("{title_expr} {dir},tmdb_id"),
+        DiscoverySort::Newest => format!("year {dir} NULLS LAST,{by_title}"),
+        DiscoverySort::Lists => format!("list_count {dir},{by_title}"),
+        DiscoverySort::Rank => format!(
+            "best_rank {dir} NULLS LAST,recommended_by {inv_dir},list_count {inv_dir},{by_title}"
+        ),
+        DiscoverySort::Popularity => format!(
+            "popularity {dir} NULLS LAST,popular_rank {inv_dir} NULLS LAST,trending_rank {inv_dir} NULLS LAST,recommended_by {dir},list_count {dir},{by_title}"
+        ),
+        DiscoverySort::Rating => format!("rating {dir} NULLS LAST,{by_title}"),
+        DiscoverySort::InCinemas => {
+            format!("julianday(in_cinemas) {dir} NULLS LAST,year {dir} NULLS LAST,{by_title}")
+        }
+        DiscoverySort::Runtime => format!("runtime {dir} NULLS LAST,{by_title}"),
     };
     let selected = ids
         .map(serde_json::to_string)
         .transpose()
         .map_err(|_| bad("Invalid movie selection"))?;
-    let sql=format!("{FEED}, filtered AS (SELECT * FROM candidates WHERE (?6 OR (existing=0 AND excluded=0)) AND (?7 IS NULL OR instr(lower(title),lower(?7))>0)),
+    let sql=format!("{FEED}, filtered AS (SELECT * FROM candidates WHERE (?6 OR (existing=0 AND excluded=0)) AND (?7 IS NULL OR instr(lower(title),lower(?7))>0) AND (?10 IS NULL OR year>=?10) AND (?11 IS NULL OR year<=?11) AND (?12 IS NULL OR rating>=?12) AND (?13 IS NULL OR runtime>=?13) AND (?14 IS NULL OR runtime<=?14) AND (?15 IS NULL OR lower(status)=?15) AND (?16 IS NULL OR EXISTS(SELECT 1 FROM json_each(genres_json) gj WHERE lower(gj.value)=lower(?16))) AND (?17 IS NULL OR lower(certification)=lower(?17))),
  page AS (SELECT *,row_number() OVER (ORDER BY {order}) AS position FROM filtered ORDER BY {order} LIMIT ?8 OFFSET ?9)
- SELECT totals.n,p.tmdb_id,p.title,p.year,p.imdb_id,p.lists,p.trending,p.popular,p.recommended,p.recommended_by,p.existing,p.excluded,p.catalog_title,p.catalog_year,p.catalog_imdb_id
+ SELECT totals.n,p.tmdb_id,p.title,p.year,p.imdb_id,p.lists,p.trending,p.popular,p.recommended,p.recommended_by,p.existing,p.excluded,p.catalog_title,p.catalog_year,p.catalog_imdb_id,p.overview,p.runtime,p.in_cinemas,p.status,p.certification,p.studio,p.genres_json,p.rating,p.popularity
  FROM (SELECT count(*) AS n FROM filtered) totals LEFT JOIN page p ON true ORDER BY p.position");
     let flag = |value: bool| i64::from(value);
     let mut rows = c
@@ -224,7 +338,15 @@ async fn query(
                 flag(known),
                 q.q,
                 limit.map_or(-1, i64::from),
-                i64::from(offset)
+                i64::from(offset),
+                q.min_year,
+                q.max_year,
+                q.min_rating,
+                q.min_runtime,
+                q.max_runtime,
+                status,
+                genre,
+                certification
             ],
         )
         .await?;
@@ -259,6 +381,10 @@ async fn query(
             .filter(|list| !list.is_empty())
             .map(str::to_owned)
             .collect();
+        let genres = row
+            .get::<Option<String>>(21)?
+            .and_then(|json| serde_json::from_str::<Vec<String>>(&json).ok())
+            .filter(|list| !list.is_empty());
         items.push(DiscoveryMovie {
             tmdb_id,
             folder: folder.unwrap_or_default(),
@@ -273,6 +399,17 @@ async fn query(
             popular: row.get::<i64>(7)? != 0,
             recommended: row.get::<i64>(8)? != 0,
             recommended_by: row.get(9)?,
+            overview: row
+                .get::<Option<String>>(15)?
+                .filter(|s| !s.trim().is_empty()),
+            runtime: row.get(16)?,
+            in_cinemas: row.get(17)?,
+            status: row.get(18)?,
+            certification: row.get(19)?,
+            studio: row.get(20)?,
+            genres,
+            rating: row.get(22)?,
+            popularity: row.get(23)?,
             existing: row.get::<i64>(10)? != 0,
             excluded: row.get::<i64>(11)? != 0,
         });

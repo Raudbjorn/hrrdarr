@@ -1,6 +1,6 @@
 // Pure helpers for the Movie Collections panel. Policy rules mirror src/collections.rs.
 import { formatInstant } from './instant.ts';
-import type { CollectionMemberState, CollectionMovie, CollectionPatch, CollectionProgress, CollectionRefreshCommand, CollectionSearchRequest, CommandStatus, ImportListExclusionInput, MinimumAvailability, MovieCollection, MovieRating } from './api.generated';
+import type { CollectionFilter, CollectionMemberState, CollectionMovie, CollectionPatch, CollectionProgress, CollectionQuery, CollectionRefreshCommand, CollectionSearchRequest, CollectionSort, CommandStatus, ImportListExclusionInput, MinimumAvailability, MovieCollection, MovieRating } from './api.generated';
 
 // The catalog stores TMDB identities, not provider-supplied playback URLs.
 export const movieTrailers = (id: number | null): string | null =>
@@ -26,7 +26,120 @@ export const AVAILABILITIES: readonly MinimumAvailability[] = ['tba', 'announced
 export const AVAILABILITY_LABELS: Record<MinimumAvailability, string> = {
   tba: 'TBA', announced: 'Announced', in_cinemas: 'In cinemas', released: 'Released',
 };
-export type MonitorFilter = 'all' | 'monitored' | 'unmonitored';
+export type MonitorFilter = CollectionFilter;
+export type CollectionLayout = 'overview' | 'list';
+
+export const COLLECTION_FILTERS: readonly { value: CollectionFilter; label: string }[] = [
+  { value: 'all', label: 'All collections' },
+  { value: 'monitored', label: 'Monitored' },
+  { value: 'unmonitored', label: 'Unmonitored' },
+  { value: 'missing', label: 'Missing movies' },
+  { value: 'complete', label: 'Complete' },
+  { value: 'incomplete_policy', label: 'Needs policy' },
+];
+
+export const COLLECTION_SORTS: readonly { value: CollectionSort; label: string }[] = [
+  { value: 'title', label: 'Title' },
+  { value: 'movie_count', label: 'Movie count' },
+  { value: 'missing_count', label: 'Missing movies' },
+  { value: 'monitored', label: 'Monitored' },
+  { value: 'last_sync', label: 'Last synced' },
+];
+
+export type CollectionOverviewOptions = {
+  posterSize: 'small' | 'medium' | 'large';
+  showOverview: boolean;
+  showPolicy: boolean;
+  showProgress: boolean;
+  showLastSync: boolean;
+};
+
+export function defaultCollectionOverviewOptions(): CollectionOverviewOptions {
+  return {
+    posterSize: 'medium',
+    showOverview: true,
+    showPolicy: true,
+    showProgress: true,
+    showLastSync: true,
+  };
+}
+
+const COLLECTION_OPTIONS_KEY = 'hrrdarr.collections.overview-options.v1';
+
+export function loadCollectionOverviewOptions(): CollectionOverviewOptions {
+  const base = defaultCollectionOverviewOptions();
+  if (typeof localStorage === 'undefined') return base;
+  try {
+    const raw = localStorage.getItem(COLLECTION_OPTIONS_KEY);
+    if (!raw) return base;
+    const obj = JSON.parse(raw) as Record<string, unknown>;
+    return {
+      posterSize: obj.posterSize === 'small' || obj.posterSize === 'medium' || obj.posterSize === 'large' ? obj.posterSize : base.posterSize,
+      showOverview: typeof obj.showOverview === 'boolean' ? obj.showOverview : base.showOverview,
+      showPolicy: typeof obj.showPolicy === 'boolean' ? obj.showPolicy : base.showPolicy,
+      showProgress: typeof obj.showProgress === 'boolean' ? obj.showProgress : base.showProgress,
+      showLastSync: typeof obj.showLastSync === 'boolean' ? obj.showLastSync : base.showLastSync,
+    };
+  } catch {
+    return base;
+  }
+}
+
+export function saveCollectionOverviewOptions(value: CollectionOverviewOptions): void {
+  if (typeof localStorage === 'undefined') return;
+  try {
+    localStorage.setItem(COLLECTION_OPTIONS_KEY, JSON.stringify(value));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export type CollectionsFooterSummary = {
+  totalCollections: number;
+  visibleCollections: number;
+  monitoredCollections: number;
+  unmonitoredCollections: number;
+  totalMovies: number;
+  inLibraryMovies: number;
+  missingMovies: number;
+  downloadedMovies: number;
+  pendingSearches: number;
+  incompletePolicyCount: number;
+};
+
+export function summarizeCollections(
+  items: readonly MovieCollection[],
+  total: number,
+): CollectionsFooterSummary {
+  let monitoredCollections = 0;
+  let totalMovies = 0;
+  let inLibraryMovies = 0;
+  let missingMovies = 0;
+  let downloadedMovies = 0;
+  let pendingSearches = 0;
+  let incompletePolicyCount = 0;
+  for (const c of items) {
+    if (c.monitored) monitoredCollections += 1;
+    totalMovies += c.movie_count;
+    inLibraryMovies += c.library_movie_count;
+    missingMovies += c.missing_movie_count;
+    downloadedMovies += c.progress?.downloaded ?? 0;
+    pendingSearches += c.searches_pending;
+    if (!policyComplete(c)) incompletePolicyCount += 1;
+  }
+  return {
+    totalCollections: total,
+    visibleCollections: items.length,
+    monitoredCollections,
+    unmonitoredCollections: Math.max(0, items.length - monitoredCollections),
+    totalMovies,
+    inLibraryMovies,
+    missingMovies,
+    downloadedMovies,
+    pendingSearches,
+    incompletePolicyCount,
+  };
+}
 
 export type PolicyDraft = {
   qualityProfileId: string; // '' means unset
@@ -89,13 +202,27 @@ export function toggleId(ids: readonly number[], id: number, on: boolean): numbe
   return on ? [...rest, id].sort((a, b) => a - b) : rest;
 }
 
-export function listQuery(filter: MonitorFilter, text: string, page: number): { limit: number; offset: number; monitored?: boolean; q?: string } {
+export function listQuery(
+  filter: MonitorFilter,
+  text: string,
+  page: number,
+  sort: CollectionSort = 'title',
+  descending = false,
+): CollectionQuery {
   const q = text.trim().slice(0, MAX_QUERY_LENGTH);
-  return {
-    limit: PAGE_SIZE, offset: Math.max(0, page) * PAGE_SIZE,
-    ...(filter === 'all' ? {} : { monitored: filter === 'monitored' }),
+  const base: CollectionQuery = {
+    limit: PAGE_SIZE,
+    offset: Math.max(0, page) * PAGE_SIZE,
     ...(q ? { q } : {}),
   };
+  if (filter === 'monitored' || filter === 'unmonitored') {
+    base.monitored = filter === 'monitored';
+  } else if (filter !== 'all') {
+    base.filter = filter;
+  }
+  if (sort !== 'title') base.sort = sort;
+  if (descending) base.descending = true;
+  return base;
 }
 
 export const pageCount = (total: number): number => Math.max(1, Math.ceil(Math.max(0, total) / PAGE_SIZE));

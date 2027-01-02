@@ -844,3 +844,68 @@ async fn title_sort_ignores_leading_articles() -> Result<(), Error> {
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn discovery_extended_sorts_custom_filters_and_rich_fields() -> Result<(), Error> {
+    let h = harness().await?;
+    seed(&h).await?;
+    let c = h.db.connect().await?;
+    c.execute_batch(&format!(
+        "INSERT INTO movie_metadata(id,tmdb_id,title,year,status,studio,overview,runtime,in_cinemas,certification,genres_json,ratings_json) VALUES
+           (901,701,'Alpha Cinema',2024,'in_cinemas','A24','First film.',140,'2024-05-01T00:00:00Z','PG-13','[\"Drama\",\"Sci-Fi\"]','[{{\"source\":\"tmdb\",\"value\":8.5,\"votes\":500}}]'),
+           (902,702,'Beta Short',2021,'released','Neon','Second film.',85,'2021-03-10T00:00:00Z','R','[\"Comedy\"]','[{{\"source\":\"tmdb\",\"value\":6.2,\"votes\":100}}]'),
+           (903,703,'Gamma Epic',2025,'released','WB','Third film.',170,'2025-11-15T00:00:00Z','PG-13','[\"Sci-Fi\"]','[{{\"source\":\"tmdb\",\"value\":9.1,\"votes\":900}}]');
+         INSERT INTO import_list_items(list_id,key,seq,tmdb_id,title,year,updated_at) VALUES
+           ('{LIST}','tmdb:701',701,701,'Alpha Cinema',2024,1),
+           ('{LIST}','tmdb:702',702,702,'Beta Short',2021,1),
+           ('{LIST}','tmdb:703',703,703,'Gamma Epic',2025,1);
+         INSERT INTO movie_discovery_candidates(tmdb_id,title,year,popular_rank,trending_rank,recommendation_rank,recommended_by) VALUES
+           (701,'Alpha Cinema',2024,5,NULL,NULL,0),
+           (702,'Beta Short',2021,1,NULL,NULL,0),
+           (703,'Gamma Epic',2025,10,NULL,NULL,0);"
+    ))
+    .await?;
+
+    let by_pop = h
+        .get("/api/v1/movies/discover?sort=popularity&min_year=2020")
+        .await;
+    assert_eq!(H::ids(&by_pop), [702, 701, 703], "{by_pop}");
+    assert_eq!(by_pop["items"][0]["studio"], "Neon");
+    assert_eq!(by_pop["items"][0]["runtime"], 85);
+
+    let by_rating = h
+        .get("/api/v1/movies/discover?sort=rating&min_year=2020")
+        .await;
+    assert_eq!(H::ids(&by_rating), [703, 701, 702], "{by_rating}");
+    assert_eq!(by_rating["items"][0]["overview"], "Third film.");
+    assert_eq!(by_rating["items"][0]["genres"], json!(["Sci-Fi"]));
+
+    let by_cinemas = h
+        .get("/api/v1/movies/discover?sort=in_cinemas&min_year=2020")
+        .await;
+    assert_eq!(H::ids(&by_cinemas), [703, 701, 702], "{by_cinemas}");
+
+    let by_runtime_asc = h
+        .get("/api/v1/movies/discover?sort=runtime&descending=false&min_year=2020")
+        .await;
+    assert_eq!(H::ids(&by_runtime_asc), [702, 701, 703], "{by_runtime_asc}");
+
+    let filtered = h
+        .get("/api/v1/movies/discover?min_rating=8.0&min_runtime=100&genre=Sci-Fi&certification=PG-13&status=in_cinemas")
+        .await;
+    assert_eq!(H::ids(&filtered), [701], "{filtered}");
+
+    assert_eq!(
+        h.call("GET", "/api/v1/movies/discover?status=bogus", None)
+            .await
+            .0,
+        400
+    );
+    assert_eq!(
+        h.call("GET", "/api/v1/movies/discover?min_rating=15", None)
+            .await
+            .0,
+        400
+    );
+    Ok(())
+}

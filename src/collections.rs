@@ -245,6 +245,27 @@ pub struct BulkPatch {
     pub ids: Vec<i64>,
     pub patch: Patch,
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, ts_rs::TS)]
+#[serde(rename_all = "snake_case")]
+pub enum CollectionSort {
+    Title,
+    MovieCount,
+    MissingCount,
+    Monitored,
+    LastSync,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, ts_rs::TS)]
+#[serde(rename_all = "snake_case")]
+pub enum CollectionFilter {
+    All,
+    Monitored,
+    Unmonitored,
+    Missing,
+    Complete,
+    IncompletePolicy,
+}
+
 #[derive(Debug, Deserialize, ts_rs::TS)]
 #[serde(deny_unknown_fields)]
 #[ts(rename = "CollectionQuery", optional_fields)]
@@ -252,6 +273,9 @@ pub struct ListQuery {
     limit: Option<u16>,
     offset: Option<u32>,
     monitored: Option<bool>,
+    filter: Option<CollectionFilter>,
+    sort: Option<CollectionSort>,
+    descending: Option<bool>,
     q: Option<String>,
 }
 
@@ -535,8 +559,44 @@ async fn list(
         )
     });
     let monitored = q.monitored.map(i64::from);
+    let extra_filter = match q.filter.unwrap_or(CollectionFilter::All) {
+        CollectionFilter::All => "1=1",
+        CollectionFilter::Monitored => "COALESCE(s.monitored,0)=1",
+        CollectionFilter::Unmonitored => "COALESCE(s.monitored,0)=0",
+        CollectionFilter::Missing => {
+            "((SELECT count(*) FROM movie_collection_members m WHERE m.collection_id=c.id) > (SELECT count(*) FROM movie_collection_members m JOIN movies mv ON mv.metadata_id=m.metadata_id WHERE m.collection_id=c.id))"
+        }
+        CollectionFilter::Complete => {
+            "(c.graph_complete=1 AND (SELECT count(*) FROM movie_collection_members m WHERE m.collection_id=c.id) > 0 AND (SELECT count(*) FROM movie_collection_members m WHERE m.collection_id=c.id) = (SELECT count(*) FROM movie_collection_members m JOIN movies mv ON mv.metadata_id=m.metadata_id WHERE m.collection_id=c.id))"
+        }
+        CollectionFilter::IncompletePolicy => {
+            "(s.quality_profile_id IS NULL OR s.root_folder_id IS NULL OR s.minimum_availability IS NULL OR s.search_on_add IS NULL)"
+        }
+    };
+    let dir = if q.descending.unwrap_or(false) {
+        "DESC"
+    } else {
+        "ASC"
+    };
+    let title_order = format!(
+        "coalesce(nullif(lower(trim(c.sort_title)),''),{})",
+        sort_title_sql("c.title")
+    );
+    let order = match q.sort.unwrap_or(CollectionSort::Title) {
+        CollectionSort::Title => format!("{title_order} {dir},c.id"),
+        CollectionSort::MovieCount => format!(
+            "(SELECT count(*) FROM movie_collection_members m WHERE m.collection_id=c.id) {dir},{title_order},c.id"
+        ),
+        CollectionSort::MissingCount => format!(
+            "((SELECT count(*) FROM movie_collection_members m WHERE m.collection_id=c.id)-(SELECT count(*) FROM movie_collection_members m JOIN movies mv ON mv.metadata_id=m.metadata_id WHERE m.collection_id=c.id)) {dir},{title_order},c.id"
+        ),
+        CollectionSort::Monitored => format!("COALESCE(s.monitored,0) {dir},{title_order},c.id"),
+        CollectionSort::LastSync => format!("c.last_info_sync {dir} NULLS LAST,{title_order},c.id"),
+    };
     let c = db.connect().await?;
-    let filter = "WHERE (?1 IS NULL OR COALESCE(s.monitored,0)=?1) AND (?2 IS NULL OR c.title LIKE ?2 ESCAPE '\\')";
+    let filter = format!(
+        "WHERE (?1 IS NULL OR COALESCE(s.monitored,0)=?1) AND (?2 IS NULL OR c.title LIKE ?2 ESCAPE '\\') AND ({extra_filter})"
+    );
     let total = c
         .query(
             &format!("SELECT count(*) FROM movie_collections c LEFT JOIN movie_collection_settings s ON s.collection_id=c.id {filter}"),
@@ -549,11 +609,7 @@ async fn list(
         .get::<i64>(0)?;
     let mut rows = c
         .query(
-            &format!(
-                "{} {filter} ORDER BY coalesce(nullif(lower(trim(c.sort_title)),''),{}),c.id LIMIT ?3 OFFSET ?4",
-                select(),
-                sort_title_sql("c.title")
-            ),
+            &format!("{} {filter} ORDER BY {order} LIMIT ?3 OFFSET ?4", select()),
             params![monitored, pattern, i64::from(limit), i64::from(offset)],
         )
         .await?;
