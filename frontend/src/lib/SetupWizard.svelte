@@ -322,7 +322,7 @@
         <div class="actions"><button class:primary={!clients.length} disabled={!!busy}>{tr("Test and save")}</button></div>
       </form>
     </details>
-    <p class="hint">{tr("Using something else, or a client on another machine?")} <a href={hashFor('providers')}>{tr("Providers")}</a> {tr("has every supported client and path mappings.")}</p>
+    <p class="hint">{tr("Using something else, or a client on another machine?")} <a href={hashFor('download-clients')}>{tr("Download clients")}</a> {tr("has every supported client and path mappings.")}</p>
     <div class="actions"><button type="button" disabled={!!busy} onclick={() => go(1)}>{tr("Back")}</button><button type="button" class:primary={!!clients.length} disabled={!!busy} onclick={() => go(3)}>{clients.length ? tr('Continue') : tr('Do this later')}</button></div>
   {:else if step === 3}
     {#if indexers.length}<p class="ok">{tr("Added:")} {indexers.map(item => item.name).join(', ')}</p>{/if}

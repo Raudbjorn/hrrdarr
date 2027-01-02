@@ -3,13 +3,13 @@
   import { confirmUnload } from './confirmation';
   import { onMount } from 'svelte';
   import { canManageProcess, getHostPreferences, saveHostPreferences } from './api';
-  import type { HostPreferences, HostValues } from './api.generated';
-  import { HOST_FIELDS, hostFields, hostWriteError, sameHostValues } from './general-settings';
+  import type { HostOidcStatus, HostPreferences, HostValues } from './api.generated';
+  import { HOST_FIELD_GROUPS, HOST_FIELDS, hostFieldOptions, hostFields, hostWriteError, sameHostValues } from './general-settings';
 
   const tr = useTranslation();
 
-  const { bound, activeHosts }: { bound: string; activeHosts: string[] } = $props();
-  const connectivity = ['bind', 'allowed_hosts', 'trusted_networks', 'url_base', 'tls'] as const;
+  const { bound, activeHosts, oidc = null }: { bound: string; activeHosts: string[]; oidc?: HostOidcStatus | null } = $props();
+  const connectivity = ['bind', 'allowed_hosts', 'trusted_networks', 'url_base', 'tls', 'authentication_method', 'authentication_required'] as const;
   const sources = { default: 'Built-in default', stored: 'Stored setting', environment: 'Environment override' };
   let saved = $state.raw<HostPreferences>();
   let draft = $state<HostValues>();
@@ -104,30 +104,47 @@
     <p>{tr("Saving does not restart the service. The values below describe the last saved settings and the current environment.")}</p>
     <form onsubmit={event => { event.preventDefault(); void save(); }} autocomplete="off"
       oninput={() => { notice = error = ''; }}>
-      {#each hostFields as key}
-        {@const field = HOST_FIELDS[key]}
-        <div class="preference" role="group" aria-label={field.label}>
-          <div>
-            <label for={'host-' + key}>{field.label}</label>
-            {#if field.options}
-              <select id={'host-' + key} aria-describedby={'hint-' + key} disabled={!!busy || blocked} bind:value={draft[key]}>
-                <option value="">{tr("Use default")}</option>
-                {#each field.options as value}<option value={value}>{value}</option>{/each}
-              </select>
-            {:else}
-              <input id={'host-' + key} aria-describedby={'hint-' + key} disabled={!!busy || blocked}
-                maxlength={field.max} spellcheck="false" autocapitalize="none" bind:value={draft[key]} />
-            {/if}
-            <small id={'hint-' + key} class="muted">{field.hint}</small>
-          </div>
-          <dl>
-            <dt>{tr("Running now")}</dt><dd>{display(key, saved.active[key], true)}</dd>
-            <dt>{tr("After restart")}</dt><dd>{display(key, saved.effective[key])}</dd>
-            <dt>{tr("Source")}</dt><dd>{sources[saved.sources[key]]}
-              {#if saved.sources[key] === 'environment'}<code>HRRDARR_{key.toUpperCase()}</code>{/if}
-            </dd>
-          </dl>
-        </div>
+      {#each HOST_FIELD_GROUPS as group (group.id)}
+        <fieldset class="pref-group">
+          <legend>{tr(group.title)}</legend>
+          {#if group.id === 'security' && oidc}
+            <p class="group-note">
+              {oidc.configured
+                ? tr('Active OIDC runtime: {0} (secret {1}). Set HRRDARR_OIDC_CLIENT_SECRET on the server to rotate secrets.', { 0: oidc.issuer ?? 'configured', 1: oidc.secret_configured ? 'configured' : 'missing' })
+                : tr('OIDC client secrets are supplied via HRRDARR_OIDC_CLIENT_SECRET on the server and are never stored in plaintext preferences.')}
+            </p>
+          {/if}
+          {#if group.id === 'proxy'}
+            <p class="group-note">
+              {tr('Proxy passwords remain server-managed via environment secrets and are never echoed back over the API.')}
+            </p>
+          {/if}
+          {#each hostFields.filter(key => HOST_FIELDS[key].group === group.id) as key (key)}
+            {@const field = HOST_FIELDS[key]}
+            <div class="preference" role="group" aria-label={field.label}>
+              <div>
+                <label for={'host-' + key}>{field.label}</label>
+                {#if field.options}
+                  <select id={'host-' + key} aria-describedby={'hint-' + key} disabled={!!busy || blocked} bind:value={draft[key]}>
+                    <option value="">{tr("Use default")}</option>
+                    {#each hostFieldOptions(key) as option (option.value)}<option value={option.value}>{option.label}</option>{/each}
+                  </select>
+                {:else}
+                  <input id={'host-' + key} aria-describedby={'hint-' + key} disabled={!!busy || blocked}
+                    maxlength={field.max} spellcheck="false" autocapitalize="none" bind:value={draft[key]} />
+                {/if}
+                <small id={'hint-' + key} class="muted">{field.hint}</small>
+              </div>
+              <dl>
+                <dt>{tr("Running now")}</dt><dd>{display(key, saved.active[key], true)}</dd>
+                <dt>{tr("After restart")}</dt><dd>{display(key, saved.effective[key])}</dd>
+                <dt>{tr("Source")}</dt><dd>{sources[saved.sources[key]]}
+                  {#if saved.sources[key] === 'environment'}<code>{field.envVar}</code>{/if}
+                </dd>
+              </dl>
+            </div>
+          {/each}
+        </fieldset>
       {/each}
       {#if validation}<p role="alert">{validation}</p>{/if}
       <button class="primary" disabled={!dirty || !!busy || blocked || !!validation}>{tr("Save host settings")}</button>
@@ -141,6 +158,9 @@
 <style>
   section { max-width: 60rem; overflow-wrap: anywhere; }
   form { max-width: none; grid-template-columns: minmax(0, 1fr); }
+  .pref-group { border: 1px solid var(--line, #cbd5de); padding: .9rem 1rem; margin: .75rem 0; display: grid; gap: .75rem; min-width: 0; }
+  .pref-group legend { font-weight: 650; }
+  .group-note { margin: 0; font-size: .88rem; color: var(--muted, #485f72); }
   .preference { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 1rem; border-top: 1px solid var(--line, #cbd5de); padding-top: .8rem; }
   dl { grid-template-columns: 7.5rem 1fr; margin: 0; align-content: start; }
   dd code { display: block; }

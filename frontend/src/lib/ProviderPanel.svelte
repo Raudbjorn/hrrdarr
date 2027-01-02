@@ -5,6 +5,7 @@
   import { onMount } from 'svelte';
   import RemotePathMappings from './RemotePathMappings.svelte';
   import IndexerOptionsPanel from './IndexerOptionsPanel.svelte';
+  import CompletedDownloadHandlingPanel from '../features/settings/CompletedDownloadHandlingPanel.svelte';
   import DownloadHandlingSettings from './DownloadHandlingSettings.svelte';
   import DownloadFailures from './DownloadFailures.svelte';
   import ClientBatchActions from './ClientBatchActions.svelte';
@@ -19,12 +20,17 @@
   import {hashFor} from './routes';
 
   const tr = useTranslation();
-  let {active=true,relatedWrite='idle',tagVersions={tv:0,movies:0},providerVersion=0,request=null,onnavigate=()=>{},onwrite=()=>{},oncdhwrite=()=>{},onchange=()=>{}}:{active?:boolean;relatedWrite?:SettingsWriteState;tagVersions?:Record<MediaDomain,number>;providerVersion?:number;request?:{domain:MediaDomain;nonce:number}|null;onnavigate?:(nonce:number,accepted:boolean)=>void;onwrite?:(state:SettingsWriteState)=>void;oncdhwrite?:(state:SettingsWriteState)=>void;onchange?:()=>void}=$props();
+  let {mode='all',active=true,relatedWrite='idle',tagVersions={tv:0,movies:0},providerVersion=0,request=null,onnavigate=()=>{},onwrite=()=>{},oncdhwrite=()=>{},onchange=()=>{}}:{mode?:'indexers'|'download-clients'|'all';active?:boolean;relatedWrite?:SettingsWriteState;tagVersions?:Record<MediaDomain,number>;providerVersion?:number;request?:{domain:MediaDomain;nonce:number}|null;onnavigate?:(nonce:number,accepted:boolean)=>void;onwrite?:(state:SettingsWriteState)=>void;oncdhwrite?:(state:SettingsWriteState)=>void;onchange?:()=>void}=$props();
   let mappingWrite=$state<SettingsWriteState>('idle'),optionsWrite=$state<SettingsWriteState>('idle'),batchWrite=$state<SettingsWriteState>('idle'),cdhWrite=$state<SettingsWriteState>('idle');
   $effect(()=>oncdhwrite(cdhWrite));
   function discard(){return !busy&&batchWrite==='idle'&&relatedWrite==='idle'&&cdhWrite==='idle'&&(!dirty||window.confirm('Discard unsaved provider changes?'));}
   let pendingCreation=$state<PendingProvider|null>(null);
   let page: ApiPage<Provider> | null = $state(null), templates: ProviderTemplate[] = $state([]), selected: Provider | null = $state(null);
+  const visibleTemplates=$derived(mode==='indexers'?templates.filter(t=>!isClientImplementation(t.implementation)):mode==='download-clients'?templates.filter(t=>isClientImplementation(t.implementation)):templates);
+  const visibleItems=$derived.by<Provider[]>(()=>{const items=(page as ApiPage<Provider>|null)?.items??[];return mode==='indexers'?items.filter(p=>!isDownloadClient(p)):mode==='download-clients'?items.filter(p=>isDownloadClient(p)):items;});
+  const modeHeading=$derived(mode==='indexers'?tr('Indexers'):mode==='download-clients'?tr('Download clients'):tr('Providers'));
+  const modeDescription=$derived(mode==='indexers'?tr('Configure TV and movie indexers and global indexer options.'):mode==='download-clients'?tr('Configure TV and movie download clients, completed download handling and remote path mappings.'):tr('Configure indexers and download clients for TV, movies or both.'));
+  const newButtonLabel=$derived(mode==='indexers'?tr('New indexer'):mode==='download-clients'?tr('New download client'):tr('New provider'));
   let editing = $state(false), implementation = $state<ProviderImplementation>('torznab'), name = $state(''), endpoint = $state(''), priority = $state(1);
   const domains=['tv','movies'] as const;
   const labels={torrentblackhole:'Torrent Blackhole',usenetblackhole:'Usenet Blackhole',pneumatic:'Pneumatic',torznab:'Torznab',newznab:'Newznab',torrentrss:FEED_INFO.label,qbittorrent:'qBittorrent',sabnzbd:'SABnzbd',nzbvortex:'NZBVortex',usenetdownloadstation:'Download Station (Usenet)',nzbget:'NZBGet',transmission:'Transmission',vuze:'Vuze',deluge:'Deluge',rtorrent:'rTorrent',utorrent:'uTorrent',aria2:'Aria2',flood:'Flood',downloadstation:'Download Station',rqbit:'RQBit',freebox:'Freebox OS',hadouken:'Hadouken',tribler:'Tribler'};
@@ -99,7 +105,7 @@
   }
   let error = $state(''), notice = $state(''), testResult: ProviderTestResult | ProviderDraftResult | null = $state(null);
   const providerOwnWrite=$derived<SettingsWriteState>(busy?'busy':uncertain?'uncertain':batchWrite!=='idle'?batchWrite:mappingWrite!=='idle'?mappingWrite:optionsWrite);
-  $effect(()=>onwrite(providerOwnWrite));
+  $effect(()=>onwrite(mode==='download-clients'&&cdhWrite!=='idle'?cdhWrite:providerOwnWrite));
   const providerLocked=$derived(busy||uncertain||relatedWrite!=='idle'||batchWrite!=='idle'||cdhWrite!=='idle');
   const locked=$derived(providerLocked||mappingWrite!=='idle'||optionsWrite!=='idle');
   const cannotSubmit=$derived(locked||loading||conflict||!template||(isClient&&(!tagLoaded||tagLoading||tagsStale||!!tagError)));
@@ -240,10 +246,29 @@
     }
     return !bindingError;
   }
+  let clientOffset = $state<number | null>(null);
+  let clientLoadError = $state('');
+  let loadingClients = $state(false);
+  async function loadClientChoices(offset: number, version = listVersion) {
+    loadingClients = true;
+    clientLoadError = '';
+    const result = await listProviders(offset, undefined, 'download_client');
+    if (!alive || version !== listVersion) return;
+    loadingClients = false;
+    if (!result.ok) {
+      clientOffset = offset;
+      clientLoadError = result.error;
+      return;
+    }
+    const next = result.data;
+    clientOffset = next.offset + next.limit < next.total ? next.offset + next.limit : null;
+    await refreshClients(next.items, offset === 0);
+  }
   async function load(offset=0,refresh=false):Promise<void> {
     const version=++listVersion;
     loading=true;listError='';requestedOffset=offset;
-    const result=await listProviders(offset);
+    const kindFilter = mode==='indexers'?'indexer':mode==='download-clients'?'download_client':undefined;
+    const result=await listProviders(offset, undefined, kindFilter);
     if(!alive||version!==listVersion)return;
     if(!result.ok){listError=result.error;loading=false;return;}
     const next=result.data;
@@ -263,7 +288,8 @@
         else{selected=null;editing=false;clearSecrets();notice='Provider is no longer present.';onchange();}
       }else if(current?.ok&&!dirty)selected=current.data;
     }
-    await refreshClients(next.items,refresh);
+    if (mode === 'indexers') await loadClientChoices(0, version);
+    else await refreshClients(next.items,refresh);
     if(alive&&version===listVersion)loading=false;
   }
   async function checkBackoff(){
@@ -545,12 +571,20 @@
       {#each eligible as client(client.id)}<option value={client.id}>{client.name} {tr("· revision")} {client.revision}</option>{/each}
     </select>
   </label>
+  {#if mode === 'indexers'}
+    {#if clientLoadError}<p role="alert">{clientLoadError}</p>{/if}
+    {#if clientOffset !== null}
+      <button type="button" disabled={busy || loading || loadingClients} onclick={() => loadClientChoices(clientOffset ?? 0)}>
+        {clientLoadError ? tr('Retry download client choices') : tr('Load more download client choices')}
+      </button>
+    {/if}
+  {/if}
   {#if bound&&eligible.some(client=>client.id===bound.id)}
     <p>{scopeSummary(bound,domain)}</p>
   {:else if options.download_client_id}
     <p>{tr("Default downloads need this saved client. Choose a compatible")} {protocol} {tr("client or clear the binding.")}</p>
   {:else if !eligible.length&&!loading&&!listError}
-    <p>{#if !clients.length}{tr("No download clients in the loaded providers.")}{:else if !clients.some(client=>client.settings[domain])}{tr("No client has a")} {label} {tr("scope.")}{:else if !clients.some(client=>client.settings[domain]&&client.enabled)}{tr("All")} {label} {tr("clients are disabled.")}{:else}{tr("No enabled")} {label} {tr("client matches the")} {protocol} {tr("protocol.")}{/if}{#if page&&page.total>page.limit} Browse other provider pages for more choices.{/if}</p>
+    <p>{#if !clients.length}{tr("No download clients in the loaded providers.")}{:else if !clients.some(client=>client.settings[domain])}{tr("No client has a")} {label} {tr("scope.")}{:else if !clients.some(client=>client.settings[domain]&&client.enabled)}{tr("All")} {label} {tr("clients are disabled.")}{:else}{tr("No enabled")} {label} {tr("client matches the")} {protocol} {tr("protocol.")}{/if}{#if mode!=='indexers'&&page&&page.total>page.limit} Browse other provider pages for more choices.{/if}</p>
   {/if}
 {/snippet}
 
@@ -654,29 +688,37 @@
 <section aria-labelledby="providers-heading">
   {#if uncertain&&pendingCreation}<p role="alert">Creation outcome unknown. Browse saved providers and explicitly adopt a matching configuration. Matching records are shown separately by ID; none is assumed to be this request’s result. A new creation will not be sent while unresolved.</p>{/if}
   {#if relatedWrite!=='idle'}<p role="alert">{tr("Related download settings or tags have a pending or unknown write. Resolve it before changing providers.")}</p>{/if}
-  <div class="heading"><div><h1 id="providers-heading">{tr("Providers")}</h1><p>{tr("Configure indexers and download clients for TV, movies or both.")}</p></div><button class="primary" disabled={locked || loading || !templates.length} onclick={() => {if(!discard())return;++selectionVersion; implementation = templates.find(t=>t.implementation==='torznab')?.implementation??templates[0].implementation; fill(null);}}>{tr("New provider")}</button></div>
+  <div class="heading"><div><h1 id="providers-heading">{modeHeading}</h1><p>{modeDescription}</p></div><button class="primary" disabled={locked || loading || !visibleTemplates.length} onclick={() => {if(!discard())return;++selectionVersion; const preferred=mode==='download-clients'?'qbittorrent':'torznab'; implementation = visibleTemplates.find(t=>t.implementation===preferred)?.implementation??visibleTemplates[0].implementation; fill(null);}}>{newButtonLabel}</button></div>
+  {#if mode==='all'}
+    <p class="compat-banner" role="note">{tr('Indexers and download clients now have dedicated settings pages:')} <a href={hashFor('indexers')}>{tr('Indexers')}</a> · <a href={hashFor('download-clients')}>{tr('Download clients')}</a>.</p>
+  {/if}
   {#if schemaError}<p class="error" role="alert">{tr("Provider types unavailable:")} {schemaError}</p><button disabled={schemaLoading||busy} onclick={loadSchema}>{tr("Retry provider types")}</button>{/if}
   {#if error}<p class="error" role="alert">{tr(error)}</p>{/if}{#if notice}<p role="status">{tr(notice)}</p>{/if}
-  <IndexerOptionsPanel locked={providerLocked||mappingWrite!=='idle'} onwrite={state=>optionsWrite=state}/>
-  <RemotePathMappings locked={providerLocked||optionsWrite!=='idle'} onwrite={state=>mappingWrite=state}/>
-  <ClientBatchActions items={page?.items??[]} {tagVersions} onwrite={state=>batchWrite=state} onrefresh={refreshAfterBatch}
-    locked={busy||loading||uncertain||dirty||conflict||confirmingDelete||relatedWrite!=='idle'||mappingWrite!=='idle'||optionsWrite!=='idle'||cdhWrite!=='idle'}/>
+  {#if mode==='indexers' || mode==='all'}
+    <IndexerOptionsPanel locked={providerLocked||mappingWrite!=='idle'||cdhWrite!=='idle'} onwrite={state=>optionsWrite=state}/>
+  {/if}
+  {#if mode==='download-clients' || mode==='all'}
+    {#if mode==='download-clients'}<CompletedDownloadHandlingPanel locked={busy||uncertain||relatedWrite!=='idle'||batchWrite!=='idle'||mappingWrite!=='idle'||optionsWrite!=='idle'} onwrite={state=>cdhWrite=state}/>{/if}
+    <RemotePathMappings locked={providerLocked||optionsWrite!=='idle'||cdhWrite!=='idle'} onwrite={state=>mappingWrite=state}/>
+    <ClientBatchActions items={visibleItems} {tagVersions} onwrite={state=>batchWrite=state} onrefresh={refreshAfterBatch}
+      locked={busy||loading||uncertain||dirty||conflict||confirmingDelete||relatedWrite!=='idle'||mappingWrite!=='idle'||optionsWrite!=='idle'||cdhWrite!=='idle'}/>
+  {/if}
   <div class="providers-workspace">
-    <aside aria-label={tr("Saved providers")}>
-      <button disabled={loading||busy||batchWrite!=='idle'} onclick={() => load(page?.offset??0,true)}>{tr("Refresh providers")}</button>
+    <aside aria-label={mode==='indexers'?tr('Saved indexers'):mode==='download-clients'?tr('Saved download clients'):tr('Saved providers')}>
+      <button disabled={loading||busy||batchWrite!=='idle'} onclick={() => load(page?.offset??0,true)}>{mode==='indexers'?tr('Refresh indexers'):mode==='download-clients'?tr('Refresh download clients'):tr('Refresh providers')}</button>
       {#if loading}<p role="status">{tr("Loading providers…")}</p>{/if}
       {#if listError}<p role="alert" class="error">{listError}</p><button disabled={loading||busy} onclick={()=>load(requestedOffset,true)}>{tr("Retry providers")}</button>{/if}
       {#if page}
         <p>{page.total} {tr("configured")}</p>
         <ul>
-          {#each page.items as provider (provider.id)}
+          {#each visibleItems as provider (provider.id)}
             <li><button disabled={clientListLocked} aria-current={selected?.id === provider.id ? 'true' : undefined} onclick={() => select(provider.id)}>
               <strong>{provider.name}</strong>
               {#if uncertain&&pendingCreation}<small>ID {provider.id}{matchesPendingProvider(provider,pendingCreation)?' — matches pending configuration':''}</small>{/if}
               <span>{provider.settings.implementation} / {provider.settings.tv ? tr('TV') : ''}{provider.settings.tv && provider.settings.movies ? ' + ' : ''}{provider.settings.movies ? tr('Movies') : ''}</span>
               <span>{provider.enabled ? tr('Enabled') : tr('Disabled')} · {provider.test_status.replaceAll('_',' ')} {tr("· revision")} {provider.revision}</span>
             </button></li>
-          {:else}<li>{tr("No providers yet. Add an indexer or download client to begin.")}</li>{/each}
+          {:else}<li>{mode==='indexers'?tr('No indexers yet. Add an indexer to begin.'):mode==='download-clients'?tr('No download clients yet. Add a download client to begin.'):tr('No providers yet. Add an indexer or download client to begin.')}</li>{/each}
         </ul>
         {#if page.total>page.limit}
           <div class="pagination">
@@ -718,7 +760,7 @@
         <form onsubmit={submit} oninput={changed} onchange={changed}>
           <fieldset disabled={locked || loading || conflict}><legend>{tr("Connection")}</legend>
             <label>{tr("Provider type")}<select value={implementation} disabled={!!selected} onchange={event=>{implementation=event.currentTarget.value as ProviderImplementation;changeImplementation();}}>
-              {#each templates as item(item.implementation)}
+              {#each (selected ? templates : visibleTemplates) as item(item.implementation)}
                 <option value={item.implementation}>{isTrackerImplementation(item.implementation)?TRACKERS[item.implementation].label:labels[item.implementation]}</option>
               {/each}
             </select></label>
@@ -792,7 +834,7 @@
             {:else if tracker}
               <p>{tr("Each media scope keeps its own RSS and search policy. Search flags default on only for trackers that have a search API.")}</p>
             {:else}
-              <p>{tr("Enter the numeric category IDs advertised by your indexer, separated by commas. Use provider-list pages to browse client choices. A saved client binding is preserved even when unavailable; default selection requires that client to be eligible for this scope; an explicit client choice overrides the preference. Other search options are preserved.")}</p>
+              <p>{tr("Enter the numeric category IDs advertised by your indexer, separated by commas. Use the client choices for each media type. A saved client binding is preserved even when unavailable; default selection requires that client to be eligible for this scope; an explicit client choice overrides the preference. Other search options are preserved.")}</p>
             {/if}
             <p>{tr("Disabling a scope removes its saved settings.")}</p>
           </fieldset>
@@ -887,6 +929,7 @@
       {:else}<h2>{tr("Select a provider")}</h2><p>{tr("Choose a saved configuration to review its scopes and test results, or add a new provider.")}</p>{/if}
     </article>
   </div>
+  {#if mode==='all'}
   <DownloadHandlingSettings
     {active}
     {providerVersion}
@@ -895,8 +938,10 @@
     relatedWrite={providerOwnWrite !== 'idle' ? providerOwnWrite : relatedWrite}
     onwrite={state => (cdhWrite = state)}
   />
+  {/if}
 </section>
 <style>
+  .compat-banner{padding:.65rem .9rem;border:1px solid var(--line, #cbd5de);border-left:4px solid var(--link, #245ba8);margin:.5rem 0 1rem}
   .providers-workspace{overflow-wrap:anywhere}
   .paired{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(14rem,100%),1fr));gap:.8rem}
   .movie-scope{padding-top:1rem;border-top:1px solid #cbd5de}

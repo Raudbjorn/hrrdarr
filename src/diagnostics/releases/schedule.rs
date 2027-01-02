@@ -84,7 +84,7 @@ impl Checker {
     ) -> Result<(), StorageError> {
         let (status, detail) = match result {
             ReleaseCheckResult::Current => ("succeeded", "Up to date.".into()),
-            ReleaseCheckResult::Available { version } => {
+            ReleaseCheckResult::Available { version, .. } => {
                 ("succeeded", format!("Version {version} available."))
             }
             ReleaseCheckResult::Failed { reason } => ("failed", reason.to_string()),

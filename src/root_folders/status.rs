@@ -30,6 +30,30 @@ pub struct SystemStatus {
     uptime_seconds: u64,
     #[ts(type = "'local' | 'remote'")]
     database: &'static str,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    branch: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    runtime_name: Option<&'static str>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    runtime_version: Option<&'static str>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    database_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    migration_version: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    is_docker: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    app_data: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    startup_path: Option<String>,
     disks: Vec<SystemDisk>,
     unavailable: Vec<SystemRoot>,
     truncated: bool,
@@ -41,8 +65,25 @@ pub(super) async fn read(
     operator: Option<axum::Extension<crate::import_lists::cleanup::AuthenticatedOperator>>,
     mounted: Option<axum::Extension<super::routes::MountedRoutes>>,
 ) -> Result<Json<SystemStatus>> {
+    let is_operator = operator.is_some();
+    let app_data = if is_operator {
+        db.local_path()
+            .and_then(Path::parent)
+            .map(|p| p.to_string_lossy().into_owned())
+    } else {
+        None
+    };
+    let startup_path = if is_operator {
+        std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(|d| d.to_string_lossy().into_owned()))
+    } else {
+        None
+    };
     let Json(mut status) = inventory(db, started, None).await?;
-    if let (Some(_), Some(axum::Extension(mounted))) = (operator, mounted) {
+    status.app_data = app_data;
+    status.startup_path = startup_path;
+    if let (true, Some(axum::Extension(mounted))) = (is_operator, mounted) {
         status.routes = Some(mounted.report().await);
     }
     Ok(Json(status))
@@ -95,11 +136,27 @@ async fn inventory(
     } else {
         "remote"
     };
-    let roots = tokio::time::timeout(BUDGET, async {
+    let (roots, database_version, migration_version) = tokio::time::timeout(BUDGET, async {
         let c = db
             .connect()
             .await
             .map_err(|_| Error(StatusCode::INTERNAL_SERVER_ERROR, "root_storage_error"))?;
+        let db_meta = c
+            .query(
+                "SELECT sqlite_version(), max(version) FROM schema_migrations",
+                (),
+            )
+            .await
+            .ok();
+        let (database_version, migration_version) = if let Some(mut rows) = db_meta {
+            if let Ok(Some(row)) = rows.next().await {
+                (row.get::<String>(0).ok(), row.get::<i64>(1).ok())
+            } else {
+                (None, None)
+            }
+        } else {
+            (None, None)
+        };
         let mut rows = c
             .query(
                 "SELECT media_type,id,path FROM root_folders WHERE (?1 IS NULL OR media_type=?1) ORDER BY id LIMIT ?2",
@@ -116,10 +173,15 @@ async fn inventory(
                 path: row.get(2)?,
             });
         }
-        Ok::<_, Error>(roots)
+        Ok::<_, Error>((roots, database_version, migration_version))
     })
     .await
     .map_err(|_| timeout())??;
+    let branch = std::env::var("HRRDARR_RELEASE_BRANCH")
+        .ok()
+        .filter(|s| !s.is_empty() && s.len() <= 128 && !s.chars().any(char::is_control))
+        .unwrap_or_else(|| "local".to_owned());
+    let is_docker = Path::new("/.dockerenv").exists();
     // Keep ownership in the worker if a mount stalls beyond the HTTP deadline.
     let worker = tokio::task::spawn_blocking(move || {
         let _permit = permit;
@@ -155,6 +217,14 @@ async fn inventory(
             architecture: std::env::consts::ARCH,
             uptime_seconds: started.elapsed().as_secs(),
             database,
+            branch: Some(branch),
+            runtime_name: Some("Rust"),
+            runtime_version: Some(env!("HRRDARR_RUST_VERSION")),
+            database_version,
+            migration_version,
+            is_docker: Some(is_docker),
+            app_data: None,
+            startup_path: None,
             disks: disks.into_values().collect(),
             unavailable,
             truncated,

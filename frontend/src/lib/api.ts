@@ -1,8 +1,9 @@
+import { isInterfaceLanguage } from './i18n.ts';
 import type { ClientControlAction, ClientControlInput, ClientControlResult, ExternalRemoval, PendingRemoval, CommandStatus, ExtendedManualImportRequest, FileResource, ImportFileDate, ImportPolicy, ImportPolicyFullUpdate, SearchGrabInput, SeriesFileDeleteCommand, SeriesFileDeleteCommandInput } from './api.generated';
 import type { UncertainAction, WaitingDownloads } from './api.generated';
 import type { ProviderBatchResult, ProviderBulkResult, ProviderBulkUpdate, ProviderFilter, ProviderSelection } from './api.generated';
 import type { TvSearchGroup, TvSearchGroupInput } from './api.generated';
-import { sortKeys, validDisplay } from './display.ts';
+import { HEADER_COLOR_VALUES, sortKeys, validDisplay } from './display.ts';
 import { gatewayFailure, serverReturned } from './connection.ts';
 import type { TvMetadataSource, TvMetadataUpdate } from './api.generated';
 import type { MoveBatch, MovePreview, MoveConfirmation } from './api.generated';
@@ -323,6 +324,9 @@ function uiSettingsResult(result: Result<UiSettings>): Result<UiSettings> {
       (domains !== undefined && (!Array.isArray(domains) || domains.length > 2 ||
         new Set(domains).size !== domains.length || !domains.every(d => d === 'tv' || d === 'movies'))) || !Number.isSafeInteger(result.data.revision) || result.data.revision < 0 ||
       !['tv','movies'].includes(library.default_domain) ||
+      (library.theme !== undefined && !['light', 'dark', 'system'].includes(library.theme)) ||
+      (library.language !== undefined && !isInterfaceLanguage(library.language)) ||
+      (library.header_color !== undefined && !HEADER_COLOR_VALUES.includes(library.header_color)) ||
       !validDisplay(library.tv?.display,'tv') || !validDisplay(library.movies?.display,'movies') ||
       ![library.tv,library.movies].every(view => view && [10,25,50,100].includes(view.limit) &&
         ['table','posters','overview'].includes(view.layout) && sortKeys(view===library.tv?'tv':'movies').includes(view.sort) &&
@@ -356,9 +360,14 @@ export async function getSystemStatus(): Promise<Result<SystemStatus>> {
     || !routes.duplicates.every(r => route(r) && Number.isSafeInteger(r.count) && r.count >= 2))) {
     return {ok:false, error:'Invalid system route inventory.'};
   }
+  const optStr = (v: unknown) => v === undefined || v === null || (typeof v === 'string' && v.length <= 4096);
   if (!data || ![data.version,data.os,data.architecture].every(v => typeof v === 'string' && v.length > 0)
       || !['local','remote'].includes(data.database) || !Number.isSafeInteger(data.uptime_seconds)
       || data.uptime_seconds < 0 || typeof data.truncated !== 'boolean'
+      || !optStr(data.branch) || !optStr(data.runtime_name) || !optStr(data.runtime_version)
+      || !optStr(data.database_version) || !optStr(data.app_data) || !optStr(data.startup_path)
+      || (data.migration_version !== undefined && data.migration_version !== null && !Number.isSafeInteger(data.migration_version))
+      || (data.is_docker !== undefined && data.is_docker !== null && typeof data.is_docker !== 'boolean')
       || !Array.isArray(data.unavailable) || !data.unavailable.every(root)
       || !Array.isArray(data.disks) || !data.disks.every(d => d && Array.isArray(d.roots)
         && d.roots.length && d.roots.every(root) && bytes(d.free_bytes) && bytes(d.total_bytes))) {
@@ -536,7 +545,7 @@ export const reconcileManualImports = (operationIds: string[]) => validManualImp
   ? request<ManualImportReconciliation[]>('/api/v1/manual-import/commands/reconcile', {operation_ids: operationIds}, 'POST', true)
   : Promise.resolve<Result<ManualImportReconciliation[]>>({ok: false, error: 'Choose 1–100 distinct operation IDs.'});
 
-export const listProviders = (offset = 0, target?:MediaTarget) => target && !validId(target.id) ? invalid<ApiPage<Provider>>() : request<ApiPage<Provider>>(`/api/v1/providers?limit=25&offset=${offset}${target?`&media_type=${target.media_type==='episode'?'tv':'movies'}&search_target_id=${target.id}`:''}`, undefined, undefined, true);
+export const listProviders = (offset = 0, target?:MediaTarget, kind?:ProviderKind) => target && !validId(target.id) ? invalid<ApiPage<Provider>>() : request<ApiPage<Provider>>(`/api/v1/providers?limit=25&offset=${offset}${target?`&media_type=${target.media_type==='episode'?'tv':'movies'}&search_target_id=${target.id}`:''}${kind?`&kind=${kind}`:''}`, undefined, undefined, true);
 export const listQueueClients = (offset: number, media?:MediaDomain) =>
   request<ApiPage<Provider>>(`/api/v1/providers?enabled_clients=true&limit=4&offset=${offset}${media?'&media_type='+media:''}`, undefined, undefined, true);
 export const getProviderSchema = (media: MediaDomain, kind: ProviderKind) => request<ProviderSchema>(`/api/v1/providers/schema?${new URLSearchParams({media_type: media, kind})}`, undefined, undefined, true);

@@ -1,4 +1,4 @@
-import type { HostPreferences, HostSettings, HostSettingSource, HostValues, HostWrite } from './api.generated';
+import type { HostAuthMethod, HostAuthRequired, HostOidcStatus, HostPreferences, HostSettings, HostSettingSource, HostValues, HostWrite } from './api.generated';
 
 export type HostListView = {
   entries: string[];
@@ -8,6 +8,9 @@ export type HostListView = {
 };
 export type GeneralSettingsView = {
   authentication: string;
+  authMethod: HostAuthMethod;
+  authRequired: HostAuthRequired;
+  oidc: HostOidcStatus | null;
   external: boolean;
   supportsKeys: boolean;
   supportsPreferences: boolean;
@@ -73,17 +76,43 @@ export function describeHostSettings(raw: unknown): GeneralSettingsState {
   if (!caps.url_base) unavailable.push('URL base');
   if (!caps.persisted_edits) unavailable.push('Saving settings from the UI');
 
+  const validMethods: readonly HostAuthMethod[] = ['none', 'forms', 'basic', 'oidc', 'external'];
+  const validRequired: readonly HostAuthRequired[] = ['enabled', 'disabled_for_local_addresses'];
+  if (s.auth_method !== undefined && !validMethods.includes(s.auth_method)) return bad;
+  if (s.auth_required !== undefined && !validRequired.includes(s.auth_required)) return bad;
+  const authMethod: HostAuthMethod = s.auth_method ?? s.authentication;
+  const authRequired: HostAuthRequired = s.auth_required ?? 'enabled';
+  const oidc: HostOidcStatus | null = s.oidc ?? null;
+  if (oidc !== null && (
+    typeof oidc !== 'object' ||
+    typeof oidc.configured !== 'boolean' ||
+    (oidc.issuer !== null && typeof oidc.issuer !== 'string') ||
+    (oidc.origin !== null && typeof oidc.origin !== 'string') ||
+    (oidc.client_id !== null && typeof oidc.client_id !== 'string') ||
+    typeof oidc.subject_configured !== 'boolean' ||
+    typeof oidc.secret_configured !== 'boolean'
+  )) return bad;
+
+  const authDescription = authMethod === 'oidc'
+    ? 'OpenID Connect (OIDC). Administrator access uses the configured external identity provider.'
+    : authMethod === 'basic'
+      ? 'Basic authentication. Access uses HTTP Basic login and browser sessions.'
+      : s.authentication === 'forms'
+        ? 'Sign-in required. Access uses an administrator account and a browser session.'
+        : s.authentication === 'external'
+          ? 'External authentication. Access is delegated to a reverse proxy; V3 application API keys remain required.'
+          : 'None. The process has no credential authentication.';
+
   return {
     kind: 'ready',
     view: {
       external: s.authentication === 'external',
+      authMethod,
+      authRequired,
+      oidc,
       supportsKeys: s.authentication === 'forms' || s.authentication === 'external',
       supportsPreferences: caps.persisted_edits,
-      authentication: s.authentication === 'forms'
-        ? 'Sign-in required. Access uses an administrator account and a browser session.'
-        : s.authentication === 'external'
-          ? 'External authentication. Access is delegated to a reverse proxy; V3 application API keys remain required.'
-          : 'None. The process has no credential authentication.',
+      authentication: authDescription,
       bind: {
         configured: s.configured_bind,
         bound: s.bound_address,
@@ -118,23 +147,169 @@ export function describeHostResult(result: { ok: true; data: unknown } | { ok: f
 }
 
 export type HostField = keyof HostValues;
-type Field = { label: string; hint: string; max: number; options?: string[] };
+export type HostFieldGroup = 'host' | 'security' | 'proxy' | 'logging';
+type FieldOption = { value: string; label: string };
+type Field = {
+  label: string;
+  hint: string;
+  max: number;
+  envVar: string;
+  group: HostFieldGroup;
+  options?: string[];
+  optionLabels?: Record<string, string>;
+};
+export const HOST_FIELD_GROUPS: ReadonlyArray<{ id: HostFieldGroup; title: string }> = [
+  { id: 'host', title: 'Host and instance' },
+  { id: 'security', title: 'Security and authentication' },
+  { id: 'proxy', title: 'Outbound proxy and certificates' },
+  { id: 'logging', title: 'Logging, updates and analytics' },
+];
 export const HOST_FIELDS: Record<HostField, Field> = {
-  bind: { label: 'Bind address', max: 64, hint: 'Loopback address and port, such as 127.0.0.1:8760 or [::1]:8760.' },
-  allowed_hosts: { label: 'Allowed hosts', max: 16384, hint: 'Comma-separated hostnames or IP addresses, without ports. Include the hostname you use to sign in.' },
-  trusted_networks: { label: 'Trusted networks', max: 16384, hint: 'Comma-separated proxy IPs or CIDR ranges. Only trust proxies that set the forwarded headers.' },
-  proxy: { label: 'Outbound proxy', max: 2048, hint: 'HTTP, HTTPS or SOCKS (4, 4a, 5, 5h) origin without credentials. Requires HRRDARR_HEALTH_URL. Set login and bypass rules on the server.' },
-  url_base: { label: 'URL base', max: 128, hint: 'A path such as /media. After restart, open the app at that path and update client URLs.' },
-  tls: { label: 'TLS', max: 16, options: ['off', 'proxy'], hint: 'Proxy mode requires HTTPS from a trusted reverse proxy. The application does not serve TLS itself.' },
-  certificate_validation: { label: 'Provider certificate validation', max: 24, options: ['enabled', 'disabled-local', 'disabled-everywhere'], hint: 'Keep enabled unless a download client or indexer uses a self-signed certificate. Disabled-local skips checks for localhost and private, loopback or link-local IP addresses. Use an IP address for local indexer downloads. Disabled-everywhere skips checks for all provider requests. Disabling checks lets attackers impersonate providers and steal credentials.' },
-  log_level: { label: 'Request log level', max: 16, options: ['off', 'error', 'warn', 'info', 'debug', 'trace'], hint: 'Controls redacted HTTP request logs.' },
-  update_channel: { label: 'Update channel', max: 16, options: ['stable', 'preview'], hint: 'Selects the release channel for update checks. Saving does not install an update.' },
+  instance_name: {
+    label: 'Instance name', max: 100, envVar: 'HRRDARR_INSTANCE_NAME', group: 'host',
+    hint: 'Display name for this instance in page titles, headers, and V3 companion apps (default: hrrdarr).',
+  },
+  bind: {
+    label: 'Bind address', max: 64, envVar: 'HRRDARR_BIND', group: 'host',
+    hint: 'Loopback address and port, such as 127.0.0.1:8760 or [::1]:8760.',
+  },
+  allowed_hosts: {
+    label: 'Allowed hosts', max: 16384, envVar: 'HRRDARR_ALLOWED_HOSTS', group: 'host',
+    hint: 'Comma-separated hostnames or IP addresses, without ports. Include the hostname you use to sign in.',
+  },
+  trusted_networks: {
+    label: 'Trusted networks', max: 16384, envVar: 'HRRDARR_TRUSTED_NETWORKS', group: 'host',
+    hint: 'Comma-separated proxy IPs or CIDR ranges. Only trust proxies that set the forwarded headers.',
+  },
+  url_base: {
+    label: 'URL base', max: 128, envVar: 'HRRDARR_URL_BASE', group: 'host',
+    hint: 'A path such as /media. After restart, open the app at that path and update client URLs.',
+  },
+  tls: {
+    label: 'TLS', max: 16, envVar: 'HRRDARR_TLS', group: 'host',
+    options: ['off', 'proxy'],
+    optionLabels: { off: 'Off', proxy: 'Reverse proxy (HTTPS required)' },
+    hint: 'Proxy mode requires HTTPS from a trusted reverse proxy. Native TLS is configured via HRRDARR_TLS=native with certificate and key paths.',
+  },
+  launch_browser: {
+    label: 'Open browser on start', max: 8, envVar: 'HRRDARR_LAUNCH_BROWSER', group: 'host',
+    options: ['false', 'true'],
+    optionLabels: { false: 'Disabled', true: 'Enabled' },
+    hint: 'Stored operator preference for opening the web UI automatically on desktop startup.',
+  },
+  authentication_method: {
+    label: 'Authentication method', max: 16, envVar: 'HRRDARR_AUTH_METHOD', group: 'security',
+    options: ['forms', 'basic', 'oidc', 'external'],
+    optionLabels: {
+      forms: 'Forms (Login page)',
+      basic: 'Basic (Browser popup)',
+      oidc: 'OpenID Connect (OIDC)',
+      external: 'External (Reverse proxy)',
+    },
+    hint: 'Authentication method applied on restart. Environment HRRDARR_AUTH_METHOD overrides this stored preference.',
+  },
+  authentication_required: {
+    label: 'Authentication required', max: 32, envVar: 'HRRDARR_AUTH_REQUIRED', group: 'security',
+    options: ['enabled', 'disabled_for_local_addresses'],
+    optionLabels: {
+      enabled: 'Enabled for all addresses',
+      disabled_for_local_addresses: 'Disabled for local addresses',
+    },
+    hint: 'Choose whether loopback and RFC1918 private LAN requests bypass interactive sign-in.',
+  },
+  oidc_issuer: {
+    label: 'OIDC issuer URL', max: 2048, envVar: 'HRRDARR_OIDC_ISSUER', group: 'security',
+    hint: 'HTTPS OpenID Connect provider issuer URL without query parameters or credentials (for example https://idp.example).',
+  },
+  oidc_origin: {
+    label: 'OIDC application origin', max: 512, envVar: 'HRRDARR_OIDC_ORIGIN', group: 'security',
+    hint: 'External HTTPS origin of this hrrdarr instance used for the OIDC callback (for example https://media.example).',
+  },
+  oidc_client_id: {
+    label: 'OIDC client ID', max: 512, envVar: 'HRRDARR_OIDC_CLIENT_ID', group: 'security',
+    hint: 'Client identifier registered with your OpenID Connect provider. Save all four OIDC fields, then set HRRDARR_OIDC_CLIENT_SECRET before restarting. Change a provisioned registration through deployment overrides.',
+  },
+  oidc_subject: {
+    label: 'OIDC administrator subject', max: 512, envVar: 'HRRDARR_OIDC_SUBJECT', group: 'security',
+    hint: 'Exact subject (sub) claim bound to the local administrator account.',
+  },
+  proxy: {
+    label: 'Outbound proxy', max: 2048, envVar: 'HRRDARR_PROXY', group: 'proxy',
+    hint: 'HTTP, HTTPS or SOCKS (4, 4a, 5, 5h) origin without credentials. Requires HRRDARR_HEALTH_URL.',
+  },
+  proxy_username: {
+    label: 'Proxy username', max: 255, envVar: 'HRRDARR_PROXY_USERNAME', group: 'proxy',
+    hint: 'Optional username for authenticated outbound proxies (no colons). Set HRRDARR_PROXY first, then supply HRRDARR_PROXY_PASSWORD before restarting.',
+  },
+  proxy_bypass_filter: {
+    label: 'Proxy bypass filter', max: 4096, envVar: 'HRRDARR_PROXY_BYPASS', group: 'proxy',
+    hint: 'Comma-separated domain suffixes (e.g. .internal), IP literals, or CIDR ranges that bypass the outbound proxy.',
+  },
+  proxy_bypass_local_addresses: {
+    label: 'Bypass proxy for local addresses', max: 8, envVar: 'HRRDARR_PROXY_BYPASS_LOCAL_ADDRESSES', group: 'proxy',
+    options: ['false', 'true'],
+    optionLabels: { false: 'No (proxy local addresses unless listed above)', true: 'Yes (bypass localhost and private RFC1918/ULA ranges)' },
+    hint: 'Append localhost and private loopback/LAN CIDR rules to the installed outbound proxy bypass list on restart.',
+  },
+  certificate_validation: {
+    label: 'Provider certificate validation', max: 24, envVar: 'HRRDARR_CERTIFICATE_VALIDATION', group: 'proxy',
+    options: ['enabled', 'disabled-local', 'disabled-everywhere'],
+    optionLabels: {
+      enabled: 'Enabled',
+      'disabled-local': 'Disabled for local addresses',
+      'disabled-everywhere': 'Disabled everywhere',
+    },
+    hint: 'Keep enabled unless a download client or indexer uses a self-signed certificate. Disabled-local skips checks for localhost and private, loopback or link-local IP addresses. Disabled-everywhere skips checks for all provider requests.',
+  },
+  log_level: {
+    label: 'Request log level', max: 16, envVar: 'HRRDARR_LOG_LEVEL', group: 'logging',
+    options: ['off', 'error', 'warn', 'info', 'debug', 'trace'],
+    hint: 'Controls redacted HTTP request logs.',
+  },
+  update_channel: {
+    label: 'Update channel', max: 16, envVar: 'HRRDARR_UPDATE_CHANNEL', group: 'logging',
+    options: ['stable', 'preview'],
+    hint: 'Selects the release channel for update checks. Saving does not install an update.',
+  },
+  analytics_enabled: {
+    label: 'Send anonymous usage data', max: 8, envVar: 'HRRDARR_ANALYTICS_ENABLED', group: 'logging',
+    options: ['false', 'true'],
+    optionLabels: { false: 'Disabled', true: 'Enabled' },
+    hint: 'Controls anonymous telemetry opt-in preference (disabled by default; hrrdarr sends no telemetry).',
+  },
 };
 export const hostFields = Object.keys(HOST_FIELDS) as HostField[];
+export function hostFieldOptions(key: HostField): FieldOption[] {
+  const field = HOST_FIELDS[key];
+  if (!field.options) return [];
+  return field.options.map((value) => ({ value, label: field.optionLabels?.[value] ?? value }));
+}
 export const sameHostValues = (a: HostValues, b: HostValues) => hostFields.every(key => a[key] === b[key]);
 
 function validProxy(value: string) {
   return !value || (/^(?:https?|socks4a?|socks5h?):\/\/[^/?#@%\\\s]+\/?$/i.test(value) && URL.canParse(value) && new URL(value).port !== '0');
+}
+
+function validHttpsUrl(value: string, originOnly: boolean) {
+  if (!value) return true;
+  if (!URL.canParse(value)) return false;
+  const parsed = new URL(value);
+  if (parsed.protocol !== 'https:' || parsed.username || parsed.password || parsed.search || parsed.hash) return false;
+  if (originOnly && parsed.origin !== value) return false;
+  return true;
+}
+
+function validBypassList(value: string) {
+  if (!value) return true;
+  if (value.length > 4096) return false;
+  return value.split(',').every(raw => {
+    const entry = raw.trim();
+    if (!entry) return false;
+    if (networkProblem(entry) === '') return true;
+    const host = entry.startsWith('.') ? entry.slice(1) : entry;
+    const labels = host.split('.');
+    return labels.every(label => label.length > 0 && /^[a-z0-9_-]+$/i.test(label));
+  });
 }
 
 function completeValues(value: HostValues): boolean {
@@ -142,7 +317,10 @@ function completeValues(value: HostValues): boolean {
     const text = value[key], field = HOST_FIELDS[key];
     return typeof text === 'string' && text.length <= field.max && !/[\x00-\x1f\x7f]/.test(text)
       && (!text || !field.options || field.options.includes(text));
-  }) && validProxy(value.proxy);
+  }) && validProxy(value.proxy) && !value.proxy_username.includes(':') && validBypassList(value.proxy_bypass_filter)
+    && validHttpsUrl(value.oidc_issuer, false) && validHttpsUrl(value.oidc_origin, true)
+    && (!value.oidc_client_id || value.oidc_client_id.trim().length > 0)
+    && (!value.oidc_subject || value.oidc_subject.trim().length > 0);
 }
 
 export function validHostPreferences(value: HostPreferences): boolean {
@@ -203,7 +381,11 @@ export function hostWriteError(input: HostWrite, current?: HostPreferences): str
   }
   const v = input.stored;
   if (v && typeof v.proxy === 'string' && !validProxy(v.proxy)) return 'Use a proxy origin without credentials, a path, query or fragment.';
-  if (!completeValues(v)) return 'Use valid values for all eight host settings.';
+  if (v && typeof v.proxy_username === 'string' && v.proxy_username.includes(':')) return 'Proxy username cannot contain colons.';
+  if (v && typeof v.proxy_bypass_filter === 'string' && !validBypassList(v.proxy_bypass_filter)) return 'Proxy bypass filter must be comma-separated domain suffixes, IP addresses, or CIDR ranges (wildcards like * are not supported).';
+  if (v && typeof v.oidc_issuer === 'string' && !validHttpsUrl(v.oidc_issuer, false)) return 'OIDC issuer URL must be an HTTPS URL without credentials, query parameters, or fragments.';
+  if (v && typeof v.oidc_origin === 'string' && !validHttpsUrl(v.oidc_origin, true)) return 'OIDC application origin must be an HTTPS origin such as https://media.example without a path.';
+  if (!completeValues(v)) return 'Use valid values for all host settings.';
   if (v.bind && !validBind(v.bind)) return 'Use a loopback IP address and a port from 1 to 65535.';
   if (v.url_base && !/^(\/[a-zA-Z0-9_-]+)+$/.test(v.url_base)) return 'Use a URL base such as /media, without a trailing slash.';
   for (const key of ['allowed_hosts', 'trusted_networks'] as const) {

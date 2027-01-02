@@ -103,8 +103,8 @@
           {/if}
         {/if}
         <fieldset>
-          <legend>{tr("Saved preferences only")}</legend>
-          <p>{tr("These preferences are saved for compatibility. hrrdarr does not automatically change folders, rescan after refresh or run import scripts.")}</p>
+          <legend>{tr("Folder management and custom import scripts")}</legend>
+          <p class="muted">{tr("These preferences are validated and saved across native and V3 APIs. Runtime folder creation/cleanup, post-refresh rescans, automatic movie folder renames, and script execution are tracked separately until backend runtime wiring lands.")}</p>
           <label class="check"><input type="checkbox" bind:checked={management.create_empty_folders}/>{tr("Create empty")} {domain==='tv'?'series':'movie'} folders</label>
           <label class="check"><input type="checkbox" bind:checked={management.delete_empty_folders}/>{tr("Delete empty folders")}</label>
           {#if management.scope.media_type==='movies'}

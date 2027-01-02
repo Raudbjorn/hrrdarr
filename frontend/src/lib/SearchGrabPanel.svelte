@@ -631,11 +631,11 @@
     </div>
 
     {#if providers && !providers.total}
-      <p>{tr('No providers configured.')} <a href={hashFor('providers')}>{tr('Manage providers')}</a></p>
+      <p>{tr('No providers configured.')} <a href={hashFor('indexers')}>{tr('Manage indexers')}</a></p>
     {:else if providers && !indexer && !indexers.length}
       <p>
         {tr('No eligible')} {domain} {tr('search indexers on this page.')}
-        <a href={hashFor('providers')}>{tr('Manage providers')}</a>
+        <a href={hashFor('indexers')}>{tr('Manage indexers')}</a>
       </p>
     {/if}
     {#if all}

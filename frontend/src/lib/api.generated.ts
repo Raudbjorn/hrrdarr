@@ -729,6 +729,8 @@ export type FolderRenamePreviewItem = { series_id: number | null, movie_id: numb
 
 export type FolderTest = { read_only: boolean, grace_seconds: number, domains: Array<MediaDomain>, };
 
+export type HeaderColor = "default" | "blue" | "slate" | "purple" | "green" | "amber" | "red";
+
 export type HealthAdmission = { "outcome": "queued", command_id: string, requested_scope: HealthScope, selection: Array<HealthSelectionToken>, pending: boolean, } | { "outcome": "coalesced_queued", command_id: string, requested_scope: HealthScope, selection: Array<HealthSelectionToken>, pending: boolean, } | { "outcome": "pending", active_command_id: string, requested_scope: HealthScope, selection: Array<HealthSelectionToken>, pending: boolean, };
 
 export type HealthCheckState = { identity: HealthIdentity, startup: boolean, scheduled: boolean, generation: number, observed_generation: number | null, checked_at: number | null, observed_epoch: string | null, evaluation: HealthEvaluation, last_error: string | null, pending_reasons: number, due_at: number | null, };
@@ -775,21 +777,27 @@ export type HistoryReleaseFacts = { quality: string | null, languages: Array<str
 
 export type HostApplyMode = "process_restart";
 
+export type HostAuthMethod = "none" | "forms" | "basic" | "oidc" | "external";
+
+export type HostAuthRequired = "enabled" | "disabled_for_local_addresses";
+
 export type HostAuthentication = "none" | "forms" | "external";
 
 export type HostCapabilities = { persisted_edits: boolean, tls: boolean, url_base: boolean, trusted_forwarding: boolean, };
 
 export type HostMutability = "deployment";
 
+export type HostOidcStatus = { configured: boolean, issuer: string | null, origin: string | null, client_id: string | null, subject_configured: boolean, secret_configured: boolean, };
+
 export type HostPreferences = { revision: number, stored: HostValues, effective: HostValues, active: HostValues, sources: HostSources, restart_required: boolean, };
 
 export type HostSettingSource = "default" | "environment" | "stored";
 
-export type HostSettings = { authentication: HostAuthentication, configured_bind: string, bound_address: string, bind_source: HostSettingSource, allowed_hosts: Array<string>, allowed_hosts_source: HostSettingSource, filtering_enabled: boolean, trusted_networks: Array<string>, trusted_networks_source: HostSettingSource, forwarding_enabled: boolean, mutability: HostMutability, apply_mode: HostApplyMode, capabilities: HostCapabilities, };
+export type HostSettings = { authentication: HostAuthentication, auth_method?: HostAuthMethod, auth_required?: HostAuthRequired, oidc?: HostOidcStatus, configured_bind: string, bound_address: string, bind_source: HostSettingSource, allowed_hosts: Array<string>, allowed_hosts_source: HostSettingSource, filtering_enabled: boolean, trusted_networks: Array<string>, trusted_networks_source: HostSettingSource, forwarding_enabled: boolean, mutability: HostMutability, apply_mode: HostApplyMode, capabilities: HostCapabilities, };
 
-export type HostSources = { bind: HostSettingSource, allowed_hosts: HostSettingSource, trusted_networks: HostSettingSource, url_base: HostSettingSource, proxy: HostSettingSource, tls: HostSettingSource, certificate_validation: HostSettingSource, log_level: HostSettingSource, update_channel: HostSettingSource, };
+export type HostSources = { bind: HostSettingSource, allowed_hosts: HostSettingSource, trusted_networks: HostSettingSource, url_base: HostSettingSource, proxy: HostSettingSource, tls: HostSettingSource, certificate_validation: HostSettingSource, log_level: HostSettingSource, update_channel: HostSettingSource, instance_name: HostSettingSource, authentication_method: HostSettingSource, authentication_required: HostSettingSource, oidc_issuer: HostSettingSource, oidc_origin: HostSettingSource, oidc_client_id: HostSettingSource, oidc_subject: HostSettingSource, proxy_username: HostSettingSource, proxy_bypass_filter: HostSettingSource, proxy_bypass_local_addresses: HostSettingSource, analytics_enabled: HostSettingSource, launch_browser: HostSettingSource, };
 
-export type HostValues = { bind: string, allowed_hosts: string, trusted_networks: string, url_base: string, proxy: string, tls: string, certificate_validation: string, log_level: string, update_channel: string, };
+export type HostValues = { bind: string, allowed_hosts: string, trusted_networks: string, url_base: string, proxy: string, tls: string, certificate_validation: string, log_level: string, update_channel: string, instance_name: string, authentication_method: string, authentication_required: string, oidc_issuer: string, oidc_origin: string, oidc_client_id: string, oidc_subject: string, proxy_username: string, proxy_bypass_filter: string, proxy_bypass_local_addresses: string, analytics_enabled: string, launch_browser: string, };
 
 export type HostWrite = { revision: number, stored: HostValues, };
 
@@ -1168,7 +1176,7 @@ export type LibraryBulk = { items: Array<LibraryUpdate>, };
 
 export type LibraryCreate = { title?: string | null, year?: number | null, tvdb_id?: number | null, tmdb_id?: number | null, imdb_id?: string | null, metadata_id?: number | null, path: string, settings?: LibraryPatch, };
 
-export type LibraryDisplay = { language: InterfaceLanguage, movie_info_language?: string, locale: string, time_zone: string, date_style: DateStyle, first_day_of_week?: number, week_column_header?: WeekColumnHeader, show_relative_dates?: boolean, time_style: TimeStyle, theme: Theme, columns: Array<LibrarySort>, unmonitored: boolean, specials?: boolean, premieres_only?: boolean, all_day?: boolean, release_types?: Array<MovieReleaseType>, };
+export type LibraryDisplay = { language: InterfaceLanguage, movie_info_language?: string, movie_runtime_format?: MovieRuntimeFormat, locale: string, time_zone: string, date_style: DateStyle, first_day_of_week?: number, week_column_header?: WeekColumnHeader, show_relative_dates?: boolean, time_style: TimeStyle, theme: Theme, columns: Array<LibrarySort>, unmonitored: boolean, specials?: boolean, premieres_only?: boolean, all_day?: boolean, release_types?: Array<MovieReleaseType>, };
 
 export type LibraryEditor = { ids: Array<number>, patch: LibraryPatch, };
 
@@ -1190,7 +1198,7 @@ export type LibraryPage = { items: Array<LibraryItem>, total: number, limit: num
 
 export type LibraryPatch = { episode_order?: string, season_type?: string, episode_monitor?: EpisodeMonitoringPreset | null, tags?: TagAssignment, monitored?: boolean, quality_profile_id?: number | null, series_type?: SeriesType | null, season_folder?: boolean | null, use_scene_numbering?: boolean | null, monitor_new_items?: MonitorNewItems | null, minimum_availability?: MinimumAvailability | null, seasons?: Array<LibrarySeasonInput> | null, };
 
-export type LibraryPreferences = { default_domain: MediaDomain, tv: LibraryView, movies: LibraryView, };
+export type LibraryPreferences = { default_domain: MediaDomain, theme?: Theme, language?: InterfaceLanguage, header_color?: HeaderColor, tv: LibraryView, movies: LibraryView, };
 
 export type LibraryQuery = { limit?: number, offset?: number, ids?: string, include_seasons?: boolean, tvdb_id?: number, tmdb_id?: number, q?: string, preset?: LibraryFilterPreset, saved_filter?: number, filter_revision?: string, path?: string, sort?: LibrarySort, columns?: string, descending?: boolean, };
 
@@ -1445,6 +1453,8 @@ export type MovieRenamePreviewItem = { movie_id: number, movie_file_id: number, 
 export type MovieRenamePreviewReason = "invalid_path" | "missing_extension" | "invalid_file_facts" | "naming_render_failed";
 
 export type MovieRenamePreviewStatus = "change" | "unavailable";
+
+export type MovieRuntimeFormat = "hours_minutes" | "minutes";
 
 export type MovieWantedItem = { target: MediaTarget, metadata_id: number, title: string, year: number | null, tmdb_id: number | null, imdb_id: string | null, monitored: boolean, status: string | null, minimum_availability: MinimumAvailability | null, in_cinemas: string | null, digital_release: string | null, physical_release: string | null, availability: WantedMovieAvailability, last_search_time: string | null, last_search_source: WantedLastSearchSource | null, profile_id: number | null, file: WantedFile | null, cutoff: WantedCutoff | null,
 /**
@@ -1748,7 +1758,7 @@ export type ProviderQuery = {
 /**
  * Episode (tv) or movie ID for indexer tag filtering.
  */
-search_target_id?: number, enabled_clients?: boolean, limit?: number, offset?: number, media_type?: MediaDomain, };
+search_target_id?: number, enabled_clients?: boolean, kind?: ProviderKind, limit?: number, offset?: number, media_type?: MediaDomain, };
 
 export type ProviderRevision = { revision: number, };
 
@@ -1869,9 +1879,11 @@ export type RefreshScheduleReset = { target: RefreshTarget, revision: number | n
 
 export type RefreshTarget = { provider_id: string, media_type: MediaDomain, };
 
+export type ReleaseChanges = { new: Array<string>, fixed: Array<string>, };
+
 export type ReleaseCheck = { checked_at: number, manual: boolean, result: ReleaseCheckResult, };
 
-export type ReleaseCheckResult = { "state": "available", version: string, } | { "state": "current" } | { "state": "failed", reason: string, };
+export type ReleaseCheckResult = { "state": "available", version: string, changes?: ReleaseChanges, } | { "state": "current" } | { "state": "failed", reason: string, };
 
 export type ReleaseChecks = { channel: string | null, target: string, unsupported: string | null, checking: boolean, history: Array<ReleaseCheck>, install_unavailable: string | null, installations: Array<ReleaseInstallation>, };
 
@@ -2202,7 +2214,7 @@ export type SystemRoute = { method: string, path: string, };
 
 export type SystemRoutes = { items: Array<SystemRoute>, duplicates: Array<DuplicateRoute>, };
 
-export type SystemStatus = { version: string, os: string, architecture: string, uptime_seconds: number, database: 'local' | 'remote', disks: Array<SystemDisk>, unavailable: Array<SystemRoot>, truncated: boolean, routes: SystemRoutes | null, };
+export type SystemStatus = { version: string, os: string, architecture: string, uptime_seconds: number, database: 'local' | 'remote', branch?: string, runtime_name?: string, runtime_version?: string, database_version?: string, migration_version?: number, is_docker?: boolean, app_data?: string, startup_path?: string, disks: Array<SystemDisk>, unavailable: Array<SystemRoot>, truncated: boolean, routes: SystemRoutes | null, };
 
 export type SystemTask = { key: string, name: string, media_type: MediaDomain | null, interval_seconds: number, next_run_at: number | null, last_run_at: number | null, result: string | null, command: SystemTaskRun | null, can_run: boolean, revision: string, };
 

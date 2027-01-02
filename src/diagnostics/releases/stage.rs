@@ -234,6 +234,7 @@ mod tests {
                     version: "1.0.0".into(),
                     binary_sha256: sha(BINARY),
                     web_sha256: sha(web),
+                    changes: None,
                 },
             )
         }

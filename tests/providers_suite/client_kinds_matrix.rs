@@ -324,6 +324,21 @@ async fn draft_and_saved_probes_enforce_scope_auth_version_and_redaction() {
     let (_, page) = request(address, "GET", "/api/v1/providers", "").await;
     assert_eq!(page["total"], 6, "draft tests never create providers");
     redacted(&page);
+    // Both count and page contents must apply kind before LIMIT/OFFSET.
+    let (code, clients) = request(
+        address,
+        "GET",
+        "/api/v1/providers?kind=download_client&limit=2&offset=4",
+        "",
+    )
+    .await;
+    assert_eq!(code, 200);
+    assert_eq!(clients["total"], 6);
+    assert_eq!(clients["items"].as_array().unwrap().len(), 2);
+    let (code, indexers) = request(address, "GET", "/api/v1/providers?kind=indexer", "").await;
+    assert_eq!(code, 200);
+    assert_eq!(indexers["total"], 0);
+    assert_eq!(indexers["items"], json!([]));
     let (code, movies) = request(
         address,
         "GET",

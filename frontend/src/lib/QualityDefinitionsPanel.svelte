@@ -6,6 +6,7 @@
   import type { SettingsWriteState } from './api';
   import { listQualityDefinitions, getQualityDefinitionLimits, getQualityDefinitionDefaults, updateQualityDefinitions, resetQualityDefinitions } from './api';
   import { definitionDrafts, definitionUpdates, type DefinitionDraft } from './quality-definition-draft';
+  import QualitySizeSlider from '../features/settings/QualitySizeSlider.svelte';
 
   const tr = useTranslation();
   let { onchange = (_domain: MediaDomain) => {}, relatedWrites = {tv:'idle',movies:'idle'}, onwritestate = (_domain: MediaDomain, _state: SettingsWriteState) => {} } = $props<{ onchange?: (domain: MediaDomain) => void; relatedWrites?: Record<MediaDomain,SettingsWriteState>; onwritestate?: (domain:MediaDomain,state:SettingsWriteState)=>void }>();
@@ -99,6 +100,19 @@
           <label>{tr("Minimum")} <input aria-label={tr('{0} minimum size', { 0: qualityName })} inputmode="decimal" bind:value={draft.min_size} /></label>
           <label>{tr("Preferred")} <input aria-label={tr('{0} preferred size', { 0: qualityName })} inputmode="decimal" bind:value={draft.preferred_size} /></label>
           <label>{tr("Maximum")} <input aria-label={tr('{0} maximum size', { 0: qualityName })} inputmode="decimal" bind:value={draft.max_size} /></label>
+          {#if limits}
+            <QualitySizeSlider
+              {qualityName}
+              minLimit={limits.min}
+              maxLimit={limits.max}
+              unit={limits.unit}
+              bind:minValue={draft.min_size}
+              bind:preferredValue={draft.preferred_size}
+              bind:maxValue={draft.max_size}
+              disabled={!ready || loading || busy || uncertain || relatedWrites[domain] !== 'idle'}
+              onchange={() => { dirty = true; confirming = false; }}
+            />
+          {/if}
           {#if showDefaults && original}<p>{tr("Defaults:")} {original.title}{tr("; minimum")} {value(original.min_size)}{tr(", preferred")} {value(original.preferred_size)}{tr(", maximum")} {value(original.max_size)} {limits?.unit}.</p>{/if}
           </div>
         </details>

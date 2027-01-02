@@ -21,6 +21,30 @@ pub struct HostValues {
     certificate_validation: String,
     pub(super) log_level: String,
     pub(super) update_channel: String,
+    #[serde(default)]
+    instance_name: String,
+    #[serde(default)]
+    authentication_method: String,
+    #[serde(default)]
+    authentication_required: String,
+    #[serde(default)]
+    oidc_issuer: String,
+    #[serde(default)]
+    oidc_origin: String,
+    #[serde(default)]
+    oidc_client_id: String,
+    #[serde(default)]
+    oidc_subject: String,
+    #[serde(default)]
+    proxy_username: String,
+    #[serde(default)]
+    proxy_bypass_filter: String,
+    #[serde(default)]
+    proxy_bypass_local_addresses: String,
+    #[serde(default)]
+    analytics_enabled: String,
+    #[serde(default)]
+    launch_browser: String,
 }
 
 #[derive(Serialize, TS)]
@@ -34,6 +58,18 @@ struct HostSources {
     certificate_validation: HostSettingSource,
     log_level: HostSettingSource,
     update_channel: HostSettingSource,
+    instance_name: HostSettingSource,
+    authentication_method: HostSettingSource,
+    authentication_required: HostSettingSource,
+    oidc_issuer: HostSettingSource,
+    oidc_origin: HostSettingSource,
+    oidc_client_id: HostSettingSource,
+    oidc_subject: HostSettingSource,
+    proxy_username: HostSettingSource,
+    proxy_bypass_filter: HostSettingSource,
+    proxy_bypass_local_addresses: HostSettingSource,
+    analytics_enabled: HostSettingSource,
+    launch_browser: HostSettingSource,
 }
 
 #[derive(Deserialize, TS)]
@@ -115,6 +151,110 @@ fn validate(values: &HostValues, stored: bool, probe: bool, native_tls: bool) ->
         // Validate every origin, but only an effective proxy needs a live probe setting.
         crate::health::deployment::proxy_url(&values.proxy, stored || probe)?;
     }
+    let clean_text =
+        |value: &str, max: usize| value.len() <= max && !value.chars().any(char::is_control);
+    if !clean_text(&values.instance_name, 100) {
+        return Err("invalid_instance_name");
+    }
+    if !matches!(
+        values.authentication_method.as_str(),
+        "" | "forms" | "basic" | "oidc" | "external"
+    ) {
+        return Err("invalid_authentication_method");
+    }
+    if !matches!(
+        values.authentication_required.as_str(),
+        "" | "enabled" | "disabled_for_local_addresses"
+    ) {
+        return Err("invalid_authentication_required");
+    }
+    if !values.oidc_issuer.is_empty() {
+        if !clean_text(&values.oidc_issuer, 2048) {
+            return Err("invalid_oidc_issuer");
+        }
+        let parsed_url = url::Url::parse(&values.oidc_issuer).map_err(|_| "invalid_oidc_issuer")?;
+        if parsed_url.scheme() != "https"
+            || !parsed_url.username().is_empty()
+            || parsed_url.password().is_some()
+            || parsed_url.query().is_some()
+            || parsed_url.fragment().is_some()
+        {
+            return Err("invalid_oidc_issuer");
+        }
+    }
+    if !values.oidc_origin.is_empty() {
+        if !clean_text(&values.oidc_origin, 512) {
+            return Err("invalid_oidc_origin");
+        }
+        let parsed_url = url::Url::parse(&values.oidc_origin).map_err(|_| "invalid_oidc_origin")?;
+        if parsed_url.scheme() != "https"
+            || !parsed_url.username().is_empty()
+            || parsed_url.password().is_some()
+            || parsed_url.query().is_some()
+            || parsed_url.fragment().is_some()
+            || parsed_url.origin().ascii_serialization() != values.oidc_origin
+        {
+            return Err("invalid_oidc_origin");
+        }
+    }
+    if !clean_text(&values.oidc_client_id, 512)
+        || (!values.oidc_client_id.is_empty() && values.oidc_client_id.trim().is_empty())
+    {
+        return Err("invalid_oidc_client_id");
+    }
+    if !clean_text(&values.oidc_subject, 512)
+        || (!values.oidc_subject.is_empty() && values.oidc_subject.trim().is_empty())
+    {
+        return Err("invalid_oidc_subject");
+    }
+    if !clean_text(&values.proxy_username, 255) || values.proxy_username.contains(':') {
+        return Err("invalid_proxy_username");
+    }
+    if !clean_text(&values.proxy_bypass_filter, 4096)
+        || crate::proxy::validate_bypass_list(&values.proxy_bypass_filter).is_err()
+    {
+        return Err("invalid_proxy_bypass_filter");
+    }
+    if !stored {
+        let oidc_fields = [
+            !values.oidc_issuer.is_empty(),
+            !values.oidc_origin.is_empty(),
+            !values.oidc_client_id.is_empty(),
+            !values.oidc_subject.is_empty(),
+        ];
+        let any_oidc = oidc_fields.iter().any(|&v| v);
+        let all_oidc = oidc_fields.iter().all(|&v| v);
+        if values.authentication_method == "oidc" && !all_oidc {
+            return Err("invalid_oidc_configuration");
+        }
+        if any_oidc && !all_oidc {
+            return Err("invalid_oidc_configuration");
+        }
+        if values.authentication_method == "external" && any_oidc {
+            return Err("invalid_auth_configuration");
+        }
+        // Allow the operator to stage non-secret settings before provisioning
+        // credentials. Startup validates complete pairs before installing either service.
+        if !values.proxy_username.is_empty()
+            && environment_value("HRRDARR_PROXY")
+                .map_err(|_| "invalid_proxy_configuration")?
+                .is_none_or(|v| v.is_empty())
+        {
+            return Err("invalid_proxy_configuration");
+        }
+    }
+    for (flag, code) in [
+        (
+            &values.proxy_bypass_local_addresses,
+            "invalid_proxy_bypass_local_addresses",
+        ),
+        (&values.analytics_enabled, "invalid_analytics_enabled"),
+        (&values.launch_browser, "invalid_launch_browser"),
+    ] {
+        if !matches!(flag.as_str(), "" | "true" | "false") {
+            return Err(code);
+        }
+    }
     Ok(parsed)
 }
 
@@ -155,13 +295,36 @@ impl Choices {
             ("certificate_validation", "HRRDARR_CERTIFICATE_VALIDATION"),
             ("log_level", "HRRDARR_LOG_LEVEL"),
             ("update_channel", "HRRDARR_UPDATE_CHANNEL"),
+            ("instance_name", "HRRDARR_INSTANCE_NAME"),
+            ("authentication_method", "HRRDARR_AUTH_METHOD"),
+            ("authentication_required", "HRRDARR_AUTH_REQUIRED"),
+            ("oidc_issuer", "HRRDARR_OIDC_ISSUER"),
+            ("oidc_origin", "HRRDARR_OIDC_ORIGIN"),
+            ("oidc_client_id", "HRRDARR_OIDC_CLIENT_ID"),
+            ("oidc_subject", "HRRDARR_OIDC_SUBJECT"),
+            ("proxy_username", "HRRDARR_PROXY_USERNAME"),
+            ("proxy_bypass_filter", "HRRDARR_PROXY_BYPASS"),
+            (
+                "proxy_bypass_local_addresses",
+                "HRRDARR_PROXY_BYPASS_LOCAL_ADDRESSES",
+            ),
+            ("analytics_enabled", "HRRDARR_ANALYTICS_ENABLED"),
+            ("launch_browser", "HRRDARR_LAUNCH_BROWSER"),
         ] {
-            if let Some(value) = environment_value(key)? {
+            if let Some(mut value) = environment_value(key)? {
                 // Only stored enum choices use an empty string to request the default.
                 if value.is_empty()
                     && matches!(
                         field,
-                        "tls" | "certificate_validation" | "log_level" | "update_channel"
+                        "tls"
+                            | "certificate_validation"
+                            | "log_level"
+                            | "update_channel"
+                            | "authentication_method"
+                            | "authentication_required"
+                            | "proxy_bypass_local_addresses"
+                            | "analytics_enabled"
+                            | "launch_browser"
                     )
                 {
                     return Err("invalid_environment_value");
@@ -172,6 +335,14 @@ impl Choices {
                         return Err("invalid_tls_policy");
                     }
                     continue;
+                }
+                if field == "authentication_required"
+                    && matches!(
+                        value.as_str(),
+                        "disabled-for-local-addresses" | "disabledForLocalAddresses"
+                    )
+                {
+                    value = "disabled_for_local_addresses".to_owned();
                 }
                 self.env.insert(field, value);
             }
@@ -207,6 +378,32 @@ impl Choices {
         );
         let (log_level, l) = pick("log_level", &stored.log_level, "off");
         let (update_channel, c) = pick("update_channel", &stored.update_channel, "stable");
+        let (instance_name, in_s) = pick("instance_name", &stored.instance_name, "hrrdarr");
+        let (authentication_method, am_s) = pick(
+            "authentication_method",
+            &stored.authentication_method,
+            "forms",
+        );
+        let (authentication_required, ar_s) = pick(
+            "authentication_required",
+            &stored.authentication_required,
+            "enabled",
+        );
+        let (oidc_issuer, oi_s) = pick("oidc_issuer", &stored.oidc_issuer, "");
+        let (oidc_origin, oo_s) = pick("oidc_origin", &stored.oidc_origin, "");
+        let (oidc_client_id, oc_s) = pick("oidc_client_id", &stored.oidc_client_id, "");
+        let (oidc_subject, os_s) = pick("oidc_subject", &stored.oidc_subject, "");
+        let (proxy_username, pu_s) = pick("proxy_username", &stored.proxy_username, "");
+        let (proxy_bypass_filter, pb_s) =
+            pick("proxy_bypass_filter", &stored.proxy_bypass_filter, "");
+        let (proxy_bypass_local_addresses, pl_s) = pick(
+            "proxy_bypass_local_addresses",
+            &stored.proxy_bypass_local_addresses,
+            "false",
+        );
+        let (analytics_enabled, ae_s) =
+            pick("analytics_enabled", &stored.analytics_enabled, "false");
+        let (launch_browser, lb_s) = pick("launch_browser", &stored.launch_browser, "false");
         (
             HostValues {
                 bind,
@@ -218,6 +415,18 @@ impl Choices {
                 certificate_validation,
                 log_level,
                 update_channel,
+                instance_name,
+                authentication_method,
+                authentication_required,
+                oidc_issuer,
+                oidc_origin,
+                oidc_client_id,
+                oidc_subject,
+                proxy_username,
+                proxy_bypass_filter,
+                proxy_bypass_local_addresses,
+                analytics_enabled,
+                launch_browser,
             },
             HostSources {
                 bind: b,
@@ -229,6 +438,18 @@ impl Choices {
                 certificate_validation: validation_source,
                 log_level: l,
                 update_channel: c,
+                instance_name: in_s,
+                authentication_method: am_s,
+                authentication_required: ar_s,
+                oidc_issuer: oi_s,
+                oidc_origin: oo_s,
+                oidc_client_id: oc_s,
+                oidc_subject: os_s,
+                proxy_username: pu_s,
+                proxy_bypass_filter: pb_s,
+                proxy_bypass_local_addresses: pl_s,
+                analytics_enabled: ae_s,
+                launch_browser: lb_s,
             },
         )
     }
@@ -280,17 +501,52 @@ impl HostConfig {
         self.bind_source = next.sources.bind;
         self.allowed_hosts_source = next.sources.allowed_hosts;
         self.trusted_networks_source = next.sources.trusted_networks;
+        // The forms display default must not opt an API-only host into interactive setup.
+        let method_default = matches!(
+            next.sources.authentication_method,
+            HostSettingSource::Default
+        );
+        let required_default = matches!(
+            next.sources.authentication_required,
+            HostSettingSource::Default
+        );
         self.choices.active = next.effective;
-        self.sign_in.set_url_base(&self.choices.active.url_base);
+        self.sign_in.apply_preferences(
+            if method_default {
+                ""
+            } else {
+                &self.choices.active.authentication_method
+            },
+            if required_default {
+                ""
+            } else {
+                &self.choices.active.authentication_required
+            },
+            &self.choices.active.oidc_issuer,
+            &self.choices.active.oidc_origin,
+            &self.choices.active.oidc_client_id,
+            &self.choices.active.oidc_subject,
+            &self.choices.active.url_base,
+        )?;
         if let Some(settings) = &mut self.deployment {
-            Arc::make_mut(settings).set_proxy(&self.choices.active.proxy)?;
+            let dep = Arc::make_mut(settings);
+            dep.set_sign_in(self.sign_in.clone());
+            dep.set_proxy(
+                &self.choices.active.proxy,
+                &self.choices.active.proxy_username,
+            )?;
         }
         Ok(())
     }
 
     /// Install once, after loading stored settings and before constructing any network clients.
     pub fn install_outbound_proxy(&self) -> Result<(), &'static str> {
-        crate::proxy::install(&self.choices.active.proxy)
+        let user = (!self.choices.active.proxy_username.is_empty())
+            .then_some(self.choices.active.proxy_username.as_str());
+        let bypass = (!self.choices.active.proxy_bypass_filter.is_empty())
+            .then_some(self.choices.active.proxy_bypass_filter.as_str());
+        let bypass_local = self.choices.active.proxy_bypass_local_addresses == "true";
+        crate::proxy::install_with(&self.choices.active.proxy, user, bypass, bypass_local)
     }
 
     pub fn certificate_validation(&self) -> crate::providers::http::CertificateValidation {
@@ -378,6 +634,17 @@ async fn save(
         .choices
         .view(write.revision + 1, write.stored)
         .map_err(invalid)?;
+    // An API write must not redirect a provisioned client secret to another
+    // issuer. Rotate an active registration through deployment overrides.
+    if environment_value("HRRDARR_OIDC_CLIENT_SECRET")
+        .map_err(invalid)?
+        .is_some()
+        && (next.effective.oidc_issuer != next.active.oidc_issuer
+            || next.effective.oidc_origin != next.active.oidc_origin
+            || next.effective.oidc_client_id != next.active.oidc_client_id)
+    {
+        return Err(invalid("invalid_oidc_configuration"));
+    }
     let data = serde_json::to_string(&next.stored).map_err(|_| unavailable())?;
     let c = store.db.connect().await.map_err(|_| unavailable())?;
     let changed = c

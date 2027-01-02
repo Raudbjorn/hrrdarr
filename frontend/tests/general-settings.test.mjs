@@ -76,9 +76,15 @@ test('external authentication and active native TLS are reflected in host settin
   assert.ok(!view.unavailable.includes('SSL / TLS'));
 });
 
+// Reasoning (#908): HostValues now includes instance_name, authentication_method,
+// authentication_required, OIDC fields, proxy username/bypass fields, analytics_enabled, and launch_browser.
 const defaults = {
-  bind:'127.0.0.1:0', allowed_hosts:'', trusted_networks:'', proxy:'', url_base:'',
-  tls:'off', certificate_validation:'enabled', log_level:'off', update_channel:'stable',
+  instance_name:'hrrdarr', bind:'127.0.0.1:0', allowed_hosts:'', trusted_networks:'', url_base:'',
+  tls:'off', launch_browser:'false',
+  authentication_method:'forms', authentication_required:'enabled',
+  oidc_issuer:'', oidc_origin:'', oidc_client_id:'', oidc_subject:'',
+  proxy:'', proxy_username:'', proxy_bypass_filter:'', proxy_bypass_local_addresses:'false',
+  certificate_validation:'enabled', log_level:'off', update_channel:'stable', analytics_enabled:'false',
 };
 const blank = Object.fromEntries(Object.keys(defaults).map(key => [key, '']));
 const current = {
@@ -115,8 +121,15 @@ test('validate all values including stored choices shadowed by environment overr
   assert.match(check({tls:'proxy',allowed_hosts:'  ',trusted_networks:'::1'}),/allowed hosts/);
   assert.match(check({tls:'proxy',allowed_hosts:'host.test',trusted_networks:'  '}),/trusted networks/);
   assert.equal(check({
+    instance_name:'My Media Box',
     bind:'[::1]:65535',allowed_hosts:'host.local,127.0.0.1,[::1]',trusted_networks:'::1,10.0.0.0/8',
-    tls:'proxy',proxy:'https://proxy.local:8443',url_base:'/library/movies-v2',log_level:'error',update_channel:'preview',
+    tls:'proxy',proxy:'https://proxy.local:8443',proxy_username:'proxyuser',
+    proxy_bypass_filter:'.local,10.0.0.0/8',proxy_bypass_local_addresses:'true',
+    authentication_method:'oidc',authentication_required:'disabled_for_local_addresses',
+    oidc_issuer:'https://idp.example',oidc_origin:'https://media.example',
+    oidc_client_id:'hrrdarr-client',oidc_subject:'admin-sub-1',
+    url_base:'/library/movies-v2',log_level:'error',update_channel:'preview',
+    analytics_enabled:'false',launch_browser:'true',
   }), '');
   for (const fields of [
     {bind:'0.0.0.0:1234'},{bind:'127.0.0.1:0'},{bind:'[::2]:80'},{bind:'127.0.0.1:65536'},
@@ -126,6 +139,11 @@ test('validate all values including stored choices shadowed by environment overr
     {url_base:'//host'},{url_base:'/app/../'},{url_base:'/app/'},{url_base:'/'+'a'.repeat(128)},
     {proxy:'https://user@example.org/'},{proxy:'http://proxy.test/path'},{proxy:'https://proxy.test/?q=x'},
     {tls:'proxy'},{tls:'on'},{log_level:'verbose'},{update_channel:'daily'},
+    {authentication_method:'saml'},{authentication_required:'sometimes'},
+    {oidc_issuer:'http://idp.example'},{oidc_issuer:'https://idp.example?q=1'},
+    {oidc_origin:'https://media.example/subpath'},{oidc_client_id:'   '},{oidc_subject:'   '},
+    {proxy_bypass_local_addresses:'maybe'},{analytics_enabled:'yes'},{launch_browser:'1'},
+    {proxy_username:'bad:user'},{proxy_bypass_filter:'*.wildcard.example'},
   ]) assert.ok(check(fields));
   // A refused list names the first bad entry and what to change; only a long list mentions the limit.
   for (const [change, message] of [

@@ -206,7 +206,7 @@
         <button type="button" disabled={retrying || loading} onclick={() => settle('release')}>{tr("Release the title")}</button>
       </div>
     {/if}
-    {#if processing?.error_code === 'path_mapping_missing'}<p>The client path needs a mapping. Open <a href={hashFor('providers')}>{tr("Remote path mappings in Providers")}</a>{tr(". Saving the mapping retries this import.")}</p>{/if}
+    {#if processing?.error_code === 'path_mapping_missing'}<p>The client path needs a mapping. Open <a href={hashFor('download-clients')}>{tr("Remote path mappings in Download clients")}</a>{tr(". Saving the mapping retries this import.")}</p>{/if}
     {#each (processing?.reasons ?? []).filter(reason => reason === 'minimum_free_space' || reason === 'working_folder') as reason}<p>{scanReasonText(reason)}{tr(". See Import policy in")} <a href={hashFor('media-management')}>{tr("Media management")}</a>.</p>{/each}
     {#if retryable}{@const row = retryable}<button type="button" disabled={retrying || loading} onclick={() => retry(row)}>{tr("Retry import")}</button>
       {#if refusedByProfile(row.reasons.concat(row.error_code ?? []))}<button type="button" disabled={retrying || loading} onclick={() => retry(row, true)}>{tr("Import anyway")}</button>{/if}

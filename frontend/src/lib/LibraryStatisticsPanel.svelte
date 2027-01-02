@@ -4,6 +4,8 @@
   import { onReconnect } from './connection';
   import SeriesStatistics from './SeriesStatistics.svelte';
   import LibraryFilters from '../features/library/LibraryFilters.svelte';
+  import DoughnutChart from '../features/statistics/DoughnutChart.svelte';
+  import BarChart from '../features/statistics/BarChart.svelte';
   import { libraryTotals, type Result } from './api';
   import type { LibraryTotals, LibrarySavedFilter, MediaDomain } from './api.generated';
   import { formatBytes } from './backup-view';
@@ -73,6 +75,60 @@
         <div><dt>{tr("Files")}</dt><dd>{data.files}</dd></div>
         <div><dt>{tr("Recorded size")}</dt><dd>{data.bytes===null?tr('Unknown'):formatBytes(data.bytes)}</dd></div>
       </dl>
+      <div class="charts-grid" role="region" aria-label={domain === 'tv' ? tr('TV library charts') : tr('Movie library charts')}>
+        {#if domain === 'tv' && data.episodes !== null}
+          <DoughnutChart
+            title={tr('Episode coverage')}
+            unit={tr('episodes')}
+            slices={[
+              { label: tr('Downloaded'), value: data.downloaded_episodes ?? 0 },
+              { label: tr('Missing'), value: data.missing_episodes ?? 0 },
+              { label: tr('Unaired or undated'), value: data.unaired_episodes ?? 0 },
+            ]}
+          />
+        {:else}
+          <DoughnutChart
+            title={tr('Movie monitoring')}
+            unit={tr('movies')}
+            slices={[
+              { label: tr('Monitored'), value: data.monitored },
+              { label: tr('Unmonitored'), value: Math.max(0, data.titles - data.monitored) },
+            ]}
+          />
+        {/if}
+        <DoughnutChart
+          title={domain === 'tv' ? tr('Series by status') : tr('Movies by status')}
+          unit={tr('titles')}
+          slices={data.statuses.map((group, idx) => ({
+            id: group.id ?? `status:${idx}:${group.name ?? ''}`,
+            label: group.name ?? tr('Unknown status'),
+            value: group.titles,
+            detail: group.bytes === null ? tr('Unknown') : formatBytes(group.bytes),
+          }))}
+        />
+        <BarChart
+          title={domain === 'tv' ? tr('TV titles by quality profile') : tr('Movies by quality profile')}
+          showTable
+          entries={data.profiles.map((group, idx) => ({
+            id: group.id ?? `profile-unassigned:${idx}`,
+            label: group.name ?? tr('No profile'),
+            value: group.titles,
+            valueLabel: `${group.titles} ${group.titles === 1 ? tr('title') : tr('titles')}`,
+            secondary: `${group.files} ${tr('files')} · ${group.bytes === null ? tr('Unknown') : formatBytes(group.bytes)}`,
+          }))}
+        />
+        <BarChart
+          title={domain === 'tv' ? tr('TV files by quality') : tr('Movie files by quality')}
+          showTable
+          entries={data.qualities.map((group, idx) => ({
+            id: group.id ?? `quality-unknown:${idx}`,
+            label: group.name ?? tr('Unknown quality'),
+            value: group.files,
+            valueLabel: `${group.files} ${group.files === 1 ? tr('file') : tr('files')}`,
+            secondary: group.bytes === null ? tr('Unknown') : formatBytes(group.bytes),
+          }))}
+        />
+      </div>
       {#if domain==='tv'}
         <p>{tr("Series totals include specials. Season counts exclude specials. Completion requires at least one download and files for every aired monitored episode.")}</p>
         {#key data}<SeriesStatistics {query} {saved} />{/key}
@@ -86,6 +142,20 @@
             {#if key==='tags'}<p>{tr("Titles with multiple tags count once under each tag.")}</p>
             {:else if key==='qualities'}<p>{tr("A title can have files of different qualities.")}</p>
             {:else if key==='roots'}<p>{tr("Each title counts once, under its most specific root folder.")}</p>{/if}
+            <div class="breakdown-chart">
+              <BarChart
+                title={`${label} ${tr('distribution')}`}
+                entries={data[key].map((group, idx) => ({
+                  id: group.id ?? `${key}-null:${idx}`,
+                  label: group.name ?? fallback,
+                  value: key === 'qualities' ? group.files : group.titles,
+                  valueLabel: key === 'qualities'
+                    ? `${group.files} ${group.files === 1 ? tr('file') : tr('files')}`
+                    : `${group.titles} ${group.titles === 1 ? tr('title') : tr('titles')}`,
+                  secondary: group.bytes === null ? tr('Unknown') : formatBytes(group.bytes),
+                }))}
+              />
+            </div>
             <table aria-label={label} class:roots={key==='roots'}>
               <thead><tr><th scope="col">{tr("Name")}</th><th scope="col">{tr("Titles")}</th><th scope="col">{tr("Files")}</th><th scope="col">{tr("Size")}</th></tr></thead>
               <tbody>
@@ -110,4 +180,6 @@
   @media(max-width:560px){.roots td,.roots th{padding:.3rem .2rem}.roots th:first-child{width:42%}}
 
   form,dl{display:flex;gap:1rem;flex-wrap:wrap;align-items:end}label{min-width:0}section{background:white;border:1px solid #cbd5de;margin-block:1rem;padding:1rem}h2{font-size:1.2rem;margin:0}a{color:var(--link, #164f95)}dl{margin-bottom:0}dl div{flex:1 1 8rem}dt{color:var(--muted, #485f72)}dd{margin:0;font-weight:650;font-size:1.35rem;font-variant-numeric:tabular-nums}
+  .charts-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,20rem),1fr));gap:.9rem;margin:1rem 0}
+  .breakdown-chart{margin:.5rem 0 .75rem}
 </style>
