@@ -3529,6 +3529,19 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
                  ALTER TABLE series DROP COLUMN tv_rage_id;
                  ALTER TABLE series DROP COLUMN season_type;"
             }
+            // Restore the 0295 companion tables intact before replaying 0300.
+            "tracked_companions" => {
+                "DROP TRIGGER retire_movie_companions;
+                 DROP TRIGGER retire_episode_companions;
+                 DROP INDEX other_extra_files_movie;
+                 DROP INDEX other_extra_files_episode;
+                 DROP INDEX subtitle_files_movie;
+                 DROP INDEX subtitle_files_episode;
+                 ALTER TABLE other_extra_files DROP COLUMN locally_discovered;
+                 ALTER TABLE other_extra_files DROP COLUMN size;
+                 ALTER TABLE subtitle_files DROP COLUMN locally_discovered;
+                 ALTER TABLE subtitle_files DROP COLUMN size;"
+            }
             other => panic!(
                 "latest migration {other:?} has no undo SQL in this fixture; add the statements \
                  that remove the objects it creates"

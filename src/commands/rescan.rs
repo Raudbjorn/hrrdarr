@@ -747,10 +747,7 @@ fn hidden_or_special_dir(name: &str) -> bool {
             | "plex versions"
     )
 }
-fn skip_file(name: &str) -> bool {
-    if name.starts_with('.') {
-        return true;
-    }
+fn skip_video(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
     if lower
         .split(|c: char| !c.is_alphanumeric())
@@ -834,7 +831,7 @@ fn walk_dir(
                 ancestors.pop();
             }
             fs::FileType::RegularFile => {
-                if skip_file(name) {
+                if name.starts_with('.') {
                     continue;
                 }
                 let Some(format) = name
@@ -851,6 +848,9 @@ fn walk_dir(
                     ));
                     continue;
                 };
+                if skip_video(name) {
+                    continue;
+                }
                 let rel = relative.join(name);
                 let full = base.join(&rel);
                 out.push(WalkFile {

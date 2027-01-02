@@ -356,7 +356,7 @@ async fn capture_tv(c: &Connection, ids: &[i64], season: Option<i64>) -> Result<
             tracked: BTreeMap::new(),
         };
         // A retired original keeps its row as a receipt; it is no longer a file to rename.
-        let mut rows=c.query(&format!("SELECT f.id,f.path,fm.original_release_title,fm.quality_id,fm.revision_json,q.title,fm.release_group,CASE WHEN ?2 THEN fm.media_info_json END,fm.release_hash FROM episode_files f LEFT JOIN file_metadata fm ON fm.episode_file_id=f.id AND fm.media_type='tv' LEFT JOIN quality_definitions q ON q.media_type='tv' AND q.quality_id=fm.quality_id WHERE f.series_id=?1 AND {} ORDER BY f.id",crate::media_files::active_file_sql("tv")),libsql::params![id,uses_media]).await?;
+        let mut rows=c.query(&format!("SELECT f.id,f.path,fm.original_release_title,fm.quality_id,fm.revision_json,q.title,fm.release_group,CASE WHEN ?2 THEN fm.media_info_json END,fm.release_hash,fm.original_file_path FROM episode_files f LEFT JOIN file_metadata fm ON fm.episode_file_id=f.id AND fm.media_type='tv' LEFT JOIN quality_definitions q ON q.media_type='tv' AND q.quality_id=fm.quality_id WHERE f.series_id=?1 AND {} ORDER BY f.id",crate::media_files::active_file_sql("tv")),libsql::params![id,uses_media]).await?;
         let mut by_id: BTreeMap<i64, usize> = BTreeMap::new();
         while let Some(r) = rows.next().await? {
             total_files += 1;
@@ -388,10 +388,16 @@ async fn capture_tv(c: &Connection, ids: &[i64], season: Option<i64>) -> Result<
             let media = info.as_deref().and_then(MediaNamingFacts::read);
             invalid |= info.is_some() && media.is_none();
             let mut release = ReleaseNamingFacts::new(original.clone(), r.get(6)?, media)
-                .with_filename(&path)
+                .with_filename(
+                    r.get::<Option<String>>(9)?
+                        .as_deref()
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or(&path),
+                )
                 .with_tvmaze_id(series.tvmaze_id);
             release.release_hash = r.get(8)?;
             budget += path.len()
+                + release.filename.as_ref().map_or(0, String::len)
                 + info.as_ref().map_or(0, String::len)
                 + quality_title.len()
                 + 2 * original.as_ref().map_or(0, String::len)

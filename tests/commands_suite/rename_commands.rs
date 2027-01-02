@@ -317,15 +317,15 @@ async fn previews_use_stored_season_hash_views_and_collapse_parts() -> R {
     seed_episode(&c, 1, 1, 1, 1, "Pilot (1)", Some(1)).await;
     seed_episode(&c, 2, 1, 1, 2, "Pilot Part 2", Some(1)).await;
     c.execute(
-        "UPDATE seasons SET title='Winter' WHERE series_id=1 AND number=1",
+        "UPDATE seasons SET title='Winter, Snow' WHERE series_id=1 AND number=1",
         (),
     )
     .await?;
-    c.execute(r#"INSERT INTO file_metadata(media_type,episode_file_id,original_release_title,release_hash,media_info_json) VALUES('tv',1,'Show [ABCD1234]','DEADBEEF','{"video_multi_view_count":2}')"#,()).await?;
+    c.execute(r#"INSERT INTO file_metadata(media_type,episode_file_id,original_file_path,original_release_title,release_hash,media_info_json) VALUES('tv',1,'/incoming/Original.mkv','Show [ABCD1234]','DEADBEEF','{"video_multi_view_count":2}')"#,()).await?;
     naming_tv(
         &c,
         true,
-        "S{season:00}E{episode:00}-{Season CleanTitle}-{Episode Title}-{Release Hash}",
+        "S{season:00}E{episode:00}-{Season CleanTitle}-{Episode Title}-{Release Hash}-{Original Filename}",
         Some("{Season Title}"),
         Some(4),
     )
@@ -334,7 +334,21 @@ async fn previews_use_stored_season_hash_views_and_collapse_parts() -> R {
         .ok("GET", "/api/v1/tv/rename-preview?series_id=1", None, 200)
         .await;
     assert_eq!(
-        v["items"][0]["new_path"], "Winter/S01E01-02-Winter-Pilot-DEADBEEF.mkv",
+        v["items"][0]["new_path"], "Winter, Snow/S01E01-02-Winter Snow-Pilot-DEADBEEF-Original.mkv",
+        "{v}"
+    );
+    // Ordinary words ending in "part" must survive and distinct titles stay ordered.
+    c.execute(
+        "UPDATE episodes SET title='Counterpart '||id WHERE series_id=1",
+        (),
+    )
+    .await?;
+    let v = api
+        .ok("GET", "/api/v1/tv/rename-preview?series_id=1", None, 200)
+        .await;
+    assert_eq!(
+        v["items"][0]["new_path"],
+        "Winter, Snow/S01E01-02-Winter Snow-Counterpart 1 + Counterpart 2-DEADBEEF-Original.mkv",
         "{v}"
     );
     seed_movie(
@@ -3598,5 +3612,38 @@ async fn real_disk_unlink_recreate_and_same_inode_overwrite_do_not_transfer_rena
     assert_eq!(event_total(&api).await, 0);
 
     api.stop().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn companion_destination_conflict_rolls_back_media_and_subtitle() -> R {
+    let (_lock, s, db, c, api) = setup().await?;
+    seed_series(&c, 1, "Show", &s.s("lib/Show"), Some(0)).await;
+    s.write("lib/Show/Old.mkv");
+    s.write("lib/Show/Old.en.srt");
+    seed_file(&c, 1, 1, &s.s("lib/Show/Old.mkv")).await;
+    seed_episode(&c, 1, 1, 1, 1, "One", Some(1)).await;
+    naming_tv(&c, true, "S{season:00}E{episode:00}", None, None).await;
+    c.execute_batch("INSERT INTO subtitle_files(media_type,series_id,episode_file_id,relative_path,extension) VALUES ('tv',1,1,'Old.en.srt','.srt'),('tv',1,NULL,'S01E01.en.srt','.srt');").await?;
+    let runtime = worker(&db, &api).await;
+    let done = command(&api,json!({"name":"rename_files","target":{"media_type":"tv","series_ids":[1],"file_ids":[1]},"priority":"normal"})).await;
+    runtime.shutdown().await;
+    assert_eq!(done["status"], "failed", "{done}");
+    let row = c
+        .query("SELECT state,error_code FROM rename_items", ())
+        .await?
+        .next()
+        .await?
+        .unwrap();
+    assert_eq!(row.get::<String>(0)?, "rolled_back");
+    assert_eq!(row.get::<String>(1)?, "destination_in_use");
+    assert_eq!(
+        path_of(&c, "episode_files", 1).await,
+        s.s("lib/Show/Old.mkv")
+    );
+    for ext in ["mkv", "en.srt"] {
+        assert!(s.exists(&format!("lib/Show/Old.{ext}")));
+        assert!(!s.exists(&format!("lib/Show/S01E01.{ext}")));
+    }
     Ok(())
 }

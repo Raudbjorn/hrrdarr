@@ -1370,7 +1370,7 @@ fn initial(title: &str) -> String {
 }
 fn multipart_title(title: &str) -> &str {
     static PART: std::sync::LazyLock<fancy_regex::Regex> = std::sync::LazyLock::new(|| {
-        fancy_regex::Regex::new(r"(?i):?\s*(?:\([0-9]+\)|(?:part|pt\.?)\s*[0-9]+)$")
+        fancy_regex::Regex::new(r"(?i):?\s*(?:\([0-9]+\)|\b(?:part|pt\.?)\s*[0-9]+)$")
             .expect("constant multipart suffix")
     });
     let title = title.trim();

@@ -80,7 +80,10 @@ fn regex(pattern: &str) -> std::result::Result<fancy_regex::Regex, &'static str>
             }
             _ => "custom_format_regex_invalid",
         })?;
-    let pattern = normalized.as_str();
+    bounded_regex(&normalized)
+}
+
+fn bounded_regex(pattern: &str) -> std::result::Result<fancy_regex::Regex, &'static str> {
     let tree = fancy_regex::Expr::parse_tree(pattern).map_err(|_| "custom_format_regex_invalid")?;
     let mut work = vec![(&tree.expr, 1usize, 0usize)];
     let mut total = 0usize;
@@ -348,7 +351,13 @@ fn matches_spec(
         |pattern: &str, text: Option<&str>| -> std::result::Result<bool, &'static str> {
             match text {
                 None => Ok(false),
-                Some(t) => regex(pattern)?
+                // Legacy saved policies predate dialect normalization. Keep the
+                // original compiler limits even when a group is outside the new dialect.
+                Some(t) => regex(pattern)
+                    .or_else(|reason| match reason {
+                        "custom_format_regex_unsupported_dialect" => bounded_regex(pattern),
+                        _ => Err(reason),
+                    })?
                     .is_match(t)
                     .map_err(|_| "custom_format_regex_failed"),
             }
@@ -768,6 +777,17 @@ mod tests {
                 "custom_format_regex_unsupported_dialect"
             );
         }
+    }
+    #[test]
+    fn saved_named_capture_still_scores() {
+        let saved = spec(
+            Condition::ReleaseTitle {
+                pattern: "(?P<team>WEB)".into(),
+            },
+            false,
+            false,
+        );
+        assert!(matches_spec(&saved, MediaDomain::Movies, &evidence(), None).unwrap());
     }
     fn evidence() -> Evidence {
         Evidence {
