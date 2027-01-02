@@ -415,6 +415,8 @@ async fn upgrade_witness(
     // 0295 also appends movie_alternative_titles.clean_title.
     for stmt in include_str!("../../migrations/0294_metadata_parity.sql")
         .split(';')
+        // 0310 appends retry and polling preferences to both existing domain rows.
+        .chain(include_str!("../../migrations/0310_download_preferences.sql").split(';'))
         .chain(
             include_str!("../../migrations/0295_housekeeping_snapshots_parity.sql")
                 .split(';')
@@ -807,6 +809,8 @@ async fn foundation_real_runner_upgrade_backup_reopen_preserves_predecessor() ->
         upgrade_witness(&c, &predecessor_names).await?,
         upgrade_before
     );
+    // Existing TV and movie installations retain retries and one-minute polling.
+    assert_eq!(scalar(&c, "SELECT count(*) FROM completed_download_handling_settings WHERE retry_failed=1 AND retry_interactive=1 AND poll_minutes=1").await?, 2);
     // 0141 replaces single-episode admission with pack membership, and 0148
     // extends client identity. 0284 replaces that trigger for v2 pack receipts.
     assert_eq!(
