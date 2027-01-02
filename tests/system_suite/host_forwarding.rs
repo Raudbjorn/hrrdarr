@@ -192,11 +192,19 @@ async fn trusted_malformed_or_ambiguous_forwarding_fails_without_reflecting_inpu
             ("x-forwarded-for", "203.0.113.1"),
             ("x-forwarded-host", "sentinel-secret@external.example"),
         ],
-        vec![("forwarded", "for=203.0.113.1;host=external.example")],
+        // Reasoning (#890): RFC 7239 Forwarded is now parsed from trusted proxies;
+        // mixing Forwarded with X-Forwarded-* remains ambiguous and must fail closed.
         vec![
             ("forwarded", "for=203.0.113.1"),
             ("x-forwarded-for", "203.0.113.1"),
         ],
+        vec![("forwarded", "for=unknown")],
+        vec![("forwarded", "for=_hidden")],
+        vec![("forwarded", "proto=https;host=external.example")],
+        vec![("forwarded", "for=203.0.113.1;proto=ftp")],
+        vec![("forwarded", "for=203.0.113.1;for=198.51.100.1")],
+        vec![("forwarded", "for=2001:db8::1")],
+        vec![("forwarded", "for=sentinel-secret@invalid")],
         // Even an unconsumed prefix must have valid bounded syntax.
         vec![("x-forwarded-for", "sentinel-invalid,203.0.113.1")],
     ] {
@@ -437,4 +445,106 @@ async fn network_snapshot_canonicalizes_literals_hostbits_and_mapped_duplicates(
     assert_eq!(value["context"]["client_ip"], "198.51.100.1");
     assert_eq!(value["context"]["forwarded_hops"], 2);
     assert_eq!(value["forwarding_headers_present"], false);
+}
+
+#[tokio::test]
+async fn rfc7239_forwarded_honors_trusted_chain_quotes_ipv6_and_multiple_headers() {
+    let server = server(Some("127.0.0.1/32,10.0.0.0/8,2001:db8::/32"), true).await;
+    // Multi-hop single header: rightmost trusted hops consumed, untrusted left prefix ignored.
+    let (code, value) = request(
+        &server,
+        "internal.example",
+        &[(
+            "forwarded",
+            r#"for=198.51.100.9;host=evil.example;proto=http, FOR="203.0.113.7:54321";Host="external.example:443";Proto=HTTPS;by=10.1.2.3, for=10.1.2.3;host=allowed.example;proto=http"#,
+        )],
+    )
+    .await;
+    assert_eq!(code, 200, "{value}");
+    assert_eq!(value["context"]["client_ip"], "203.0.113.7");
+    assert_eq!(value["context"]["authority"], "external.example:443");
+    assert_eq!(value["context"]["scheme"], "https");
+    assert_eq!(value["context"]["forwarded_hops"], 2);
+    assert_eq!(value["forwarding_headers_present"], false);
+
+    // Bracketed IPv6 and mapped IPv4 in quoted RFC 7239 pairs.
+    let (code, value) = request(
+        &server,
+        "internal.example",
+        &[(
+            "forwarded",
+            r#"for="[2001:db9::1]:1234";host="[::1]:443";proto="https", for="[2001:db8::2]:456";host=allowed.example;proto=http"#,
+        )],
+    )
+    .await;
+    assert_eq!(code, 200, "{value}");
+    assert_eq!(value["context"]["client_ip"], "2001:db9::1");
+    assert_eq!(value["context"]["authority"], "[::1]:443");
+    assert_eq!(value["context"]["scheme"], "https");
+    assert_eq!(value["context"]["forwarded_hops"], 2);
+
+    // Multiple Forwarded header fields combine left-to-right per RFC 7239 / RFC 9110.
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(5))
+        .build()
+        .unwrap();
+    let response = client
+        .get(format!("{}/echo", server.origin))
+        .header("Host", "internal.example")
+        .header(
+            "Forwarded",
+            r#"for="[::ffff:203.0.113.9]:4444";host=external.example;proto=https"#,
+        )
+        .header("Forwarded", "for=10.1.2.3;host=allowed.example;proto=http")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    let value: Value = serde_json::from_str(&response.text().await.unwrap()).unwrap();
+    assert_eq!(value["context"]["client_ip"], "203.0.113.9");
+    assert_eq!(value["context"]["authority"], "external.example");
+    assert_eq!(value["context"]["scheme"], "https");
+    assert_eq!(value["context"]["forwarded_hops"], 2);
+
+    // Partial outer hop must not inherit proto or host from an inner proxy-to-proxy hop.
+    let (code, value) = request(
+        &server,
+        "allowed.example",
+        &[(
+            "forwarded",
+            "for=203.0.113.7;host=external.example, for=10.1.2.3;host=allowed.example;proto=https",
+        )],
+    )
+    .await;
+    assert_eq!(code, 200, "{value}");
+    assert_eq!(value["context"]["client_ip"], "203.0.113.7");
+    assert_eq!(value["context"]["authority"], "external.example");
+    assert_eq!(value["context"]["scheme"], "http");
+    assert_eq!(value["context"]["forwarded_hops"], 2);
+
+    let (code, value) = request(
+        &server,
+        "allowed.example",
+        &[(
+            "forwarded",
+            "for=203.0.113.7;proto=https, for=10.1.2.3;host=evil.example;proto=http",
+        )],
+    )
+    .await;
+    assert_eq!(code, 200, "{value}");
+    assert_eq!(value["context"]["client_ip"], "203.0.113.7");
+    assert_eq!(value["context"]["authority"], "allowed.example");
+    assert_eq!(value["context"]["scheme"], "https");
+    assert_eq!(value["context"]["forwarded_hops"], 2);
+
+    // Disallowed forwarded host from a trusted proxy still fails host filtering.
+    let (code, value) = request(
+        &server,
+        "allowed.example",
+        &[("forwarded", "for=203.0.113.7;host=evil.example;proto=https")],
+    )
+    .await;
+    assert_eq!(code, 403);
+    assert_eq!(value["error"]["code"], "host_not_allowed");
 }

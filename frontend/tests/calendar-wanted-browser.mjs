@@ -488,7 +488,7 @@ await withMockApp('calendar-wanted-906', () => launchChromium(), ({ route, req, 
   await subGroup.getByLabel('Past days', { exact: true }).press('Escape');
   assert.ok(await subBtn.evaluate((b) => b === document.activeElement), 'Escape closes CalendarSubscribe and restores focus');
 
-  // Stale Calendar Episode details response resolving after switching scope must not reopen over Movies view.
+  // Stale Calendar Episode details response resolving after switching scope or selected day must not reopen over the new context.
   let releaseGate;
   state.episodeGate = { promise: new Promise((resolve) => { releaseGate = resolve; }) };
   await cal.getByRole('button', { name: 'Day', exact: true }).click();
@@ -499,6 +499,16 @@ await withMockApp('calendar-wanted-906', () => launchChromium(), ({ route, req, 
   assert.equal(await page.getByRole('dialog').count(), 0, 'Stale episode detail response must not open after switching Calendar scope');
   await cal.getByRole('navigation', { name: 'Calendar media', exact: true }).getByRole('button', { name: 'Both', exact: true }).click();
   await cal.getByRole('button', { name: 'Month', exact: true }).click();
+  let releaseDayGate;
+  state.episodeGate = { promise: new Promise((resolve) => { releaseDayGate = resolve; }) };
+  await cal.locator(`button[data-date="${today}"]`).click();
+  const detailsRegion = cal.locator('section.details');
+  await detailsRegion.getByRole('button', { name: 'Episode details', exact: true }).first().click();
+  await cal.locator(`button[data-date="${tomorrow}"]`).click();
+  releaseDayGate();
+  await page.waitForTimeout(200);
+  assert.equal(await page.getByRole('dialog').count(), 0, 'Stale episode detail response must not open after selecting another day');
+  await cal.getByRole('button', { name: 'Close day details', exact: true }).click();
 
   // Also audit color-impaired mode in Calendar.
   state.colorImpairedDomains = ['tv', 'movies'];

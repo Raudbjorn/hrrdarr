@@ -91,7 +91,7 @@
   import AutoTaggingPanel from './lib/AutoTaggingPanel.svelte';
   const { initialSettings, account }: {
     initialSettings: UiResult<UiSettings>;
-    account?: { username: string; renamed: (username: string) => void; logout: () => void; logoutEverywhere: () => void };
+    account?: { username: string; session: boolean; renamed: (username: string) => void; logout: () => void; logoutEverywhere: () => void; signIn?: () => void };
   } = $props();
   let colorImpairedDomains = $state(untrack(() => initialSettings.ok ? initialSettings.data.color_impaired_domains ?? [] : []));
   let preferences = $state(untrack(() => initialSettings.ok ? initialSettings.data.library : null));
@@ -961,7 +961,7 @@
   <button aria-keyshortcuts="s" onclick={()=>openQuick('search')}>{tr('Quick search')}</button>
   <button aria-label={tr('Keyboard shortcuts')} aria-keyshortcuts="?" onclick={()=>openQuick('help')}>?</button>
   {#if account}
-    <div class="account"><span>{account.username}</span><button type="button" onclick={account.logout}>{tr("Sign out")}</button></div>
+    <div class="account"><span>{account.username}</span>{#if account.session}<button type="button" onclick={account.logout}>{tr("Sign out")}</button>{/if}</div>
   {/if}
 </header>
 <dialog bind:this={quickDialog} aria-label={quickMode==='search'?tr('Quick search'):tr('Keyboard shortcuts')} onclose={()=>{if(!quickDialog.open)quickMode=null;}}>

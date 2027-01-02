@@ -222,16 +222,26 @@ async fn restarting_applies_the_saved_prefix_without_merging_application_key_sco
     assert_eq!(host["bind_source"], "environment");
     assert_eq!(host["allowed_hosts_source"], "stored");
     assert_eq!(host["allowed_hosts"], json!(["127.0.0.1", "media.example"]));
-    for wrong in ["", "/media/toolset", "/media/tools/media/tools"] {
+    // Reasoning (#890): requests missing the configured UrlBase prefix now return
+    // 307 Temporary Redirect to `{url_base}{path_and_query}` instead of 404.
+    // A double-prefixed path matches the prefix and strips to an unknown inner path (404).
+    for wrong in ["", "/media/toolset"] {
+        let reply = native.get(format!("{base}{wrong}{HOST}")).send().await?;
+        assert_eq!(reply.status(), 307, "{wrong}");
         assert_eq!(
-            native
-                .get(format!("{base}{wrong}{HOST}"))
-                .send()
-                .await?
-                .status(),
-            404
+            reply.headers()["location"],
+            format!("{PREFIX}{wrong}{HOST}")
         );
+        assert_eq!(reply.headers()["cache-control"], "no-store");
     }
+    assert_eq!(
+        native
+            .get(format!("{base}/media/tools/media/tools{HOST}"))
+            .send()
+            .await?
+            .status(),
+        404
+    );
     assert_eq!(
         native
             .get(format!("{root}{PREFERENCES}"))

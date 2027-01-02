@@ -8,6 +8,7 @@ export type HostListView = {
 };
 export type GeneralSettingsView = {
   authentication: string;
+  external: boolean;
   supportsKeys: boolean;
   supportsPreferences: boolean;
   bind: { configured: string; bound: string; source: string; envVar: string; note: string };
@@ -55,7 +56,7 @@ export function describeHostSettings(raw: unknown): GeneralSettingsState {
   if (!raw || typeof raw !== 'object') return bad;
   const s = raw as Partial<HostSettings>;
   const caps = s.capabilities;
-  if ((s.authentication !== 'none' && s.authentication !== 'forms') || s.mutability !== 'deployment' || s.apply_mode !== 'process_restart'
+  if ((s.authentication !== 'none' && s.authentication !== 'forms' && s.authentication !== 'external') || s.mutability !== 'deployment' || s.apply_mode !== 'process_restart'
     || typeof s.configured_bind !== 'string' || typeof s.bound_address !== 'string'
     || !SOURCES.includes(s.bind_source as HostSettingSource)
     || !SOURCES.includes(s.allowed_hosts_source as HostSettingSource)
@@ -75,9 +76,14 @@ export function describeHostSettings(raw: unknown): GeneralSettingsState {
   return {
     kind: 'ready',
     view: {
-      supportsKeys: s.authentication === 'forms',
+      external: s.authentication === 'external',
+      supportsKeys: s.authentication === 'forms' || s.authentication === 'external',
       supportsPreferences: caps.persisted_edits,
-      authentication: s.authentication === 'forms' ? 'Sign-in required. Access uses an administrator account and a browser session.' : 'None. The process has no credential authentication.',
+      authentication: s.authentication === 'forms'
+        ? 'Sign-in required. Access uses an administrator account and a browser session.'
+        : s.authentication === 'external'
+          ? 'External authentication. Access is delegated to a reverse proxy; V3 application API keys remain required.'
+          : 'None. The process has no credential authentication.',
       bind: {
         configured: s.configured_bind,
         bound: s.bound_address,

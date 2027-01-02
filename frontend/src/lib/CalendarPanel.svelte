@@ -467,6 +467,7 @@
   }
 
   function selectDay(date: LocalDate) {
+    if (date !== selectedDate) cancelEpisodeDialog();
     selectedDate = date;
     focusDate = date;
   }

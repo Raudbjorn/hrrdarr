@@ -3575,23 +3575,73 @@ async fn movie_settings_health_tracks_disabled_accounts_and_legacy_folder_tokens
 
 #[tokio::test]
 async fn deployment_health_uses_effective_host_identity_and_scoped_sanitized_warnings() {
-    use crate::host::HostConfig;
+    use crate::host::{
+        HostConfig,
+        auth::{AuthMethod, AuthRequired},
+    };
     use std::sync::Arc;
     let (_scratch, db, _c) = fixture_all().await;
     let db = Arc::new(db);
     let bound = "127.0.0.1:8912".parse().unwrap();
     assert!(HostConfig::from_values(None, Some("*")).is_err());
-    for (hosts, installed, warning) in [
-        (None, false, true),
-        (Some("localhost"), false, false),
-        (None, true, false),
+    for (hosts, installed, method, required, warning) in [
+        (
+            None,
+            false,
+            AuthMethod::Default,
+            AuthRequired::Enabled,
+            true,
+        ),
+        (
+            Some("localhost"),
+            false,
+            AuthMethod::Default,
+            AuthRequired::Enabled,
+            false,
+        ),
+        (
+            None,
+            true,
+            AuthMethod::Default,
+            AuthRequired::Enabled,
+            false,
+        ),
+        (
+            None,
+            true,
+            AuthMethod::External,
+            AuthRequired::Enabled,
+            true,
+        ),
+        (
+            Some("media.example"),
+            true,
+            AuthMethod::External,
+            AuthRequired::Enabled,
+            false,
+        ),
+        (
+            None,
+            true,
+            AuthMethod::Forms,
+            AuthRequired::DisabledForLocalAddresses,
+            true,
+        ),
+        (
+            Some("media.example"),
+            true,
+            AuthMethod::Forms,
+            AuthRequired::DisabledForLocalAddresses,
+            false,
+        ),
     ] {
-        let config = HostConfig::from_values(None, hosts).unwrap();
-        let config = if installed {
-            config.for_installed_ui()
-        } else {
-            config
-        };
+        let mut config = HostConfig::from_values(None, hosts)
+            .unwrap()
+            .with_auth_method(method)
+            .with_auth_required(required);
+        if installed {
+            config = config.for_installed_ui();
+        }
         let _app = config
             .apply_with_identity(axum::Router::new(), bound, db.clone())
             .await
