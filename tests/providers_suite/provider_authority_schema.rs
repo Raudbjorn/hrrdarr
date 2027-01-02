@@ -189,9 +189,11 @@ async fn upgrade77_preserves_test_evidence_domains_and_reopens() -> Result<(), E
         row.push_str(&"|Null".repeat(6));
         // 0268 keeps aired order with no DVD mapping; 0271 leaves cast unknown.
         row.push_str("|Text(\"aired\")|Null|Null");
-        // Reasoning (#895): 0290 defaults season_type='official' and appends 8 nullable metadata columns.
+        // Reasoning (#895): 0294 defaults season_type='official' and appends 8 nullable metadata columns.
         row.push_str("|Text(\"official\")");
         row.push_str(&"|Null".repeat(8));
+        // 0295 leaves clean_title, sort_title, title_slug, last_info_sync and images_json unknown.
+        row.push_str(&"|Null".repeat(5));
     }
     // 0266 adds indexer policies that stay off.
     for row in &mut before[1] {

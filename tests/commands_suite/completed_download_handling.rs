@@ -4,7 +4,6 @@ use hrrdarr::{
 };
 use serde_json::{Value, json};
 use std::sync::Arc;
-static SNAPSHOTS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 // Mirrors the private refresh-schedule bound in `completed_download_handling` (MAX_SCHEDULES).
 const SCHEDULE_CAP: i64 = 64;
 // One more enabled client than the cap, so any CDH activation needs a slot it cannot get.
@@ -285,7 +284,6 @@ async fn both_domain_default_authority_master_override_suppression_and_cas() {
 #[tokio::test]
 async fn source_boolean_definedness_replay_local_intent_and_rollback() {
     let _snapshot_import_guard = crate::IMPORT_LOCK.lock().await;
-    let _serial = SNAPSHOTS.lock().await;
     for version in [233, 206, 242] {
         for (index, source, enabled, defined) in [
             (0, "", true, false),
@@ -467,7 +465,6 @@ async fn pending_capacity_recovers_through_real_schedule_delete_without_partial_
 #[tokio::test]
 async fn snapshot_unavailable_unsupported_malformed_late_failure_and_disabled_clients() {
     let _snapshot_import_guard = crate::IMPORT_LOCK.lock().await;
-    let _serial = SNAPSHOTS.lock().await;
     for version in [233, 206, 242] {
         let app = if version == 233 {
             Application::Sonarr
@@ -697,7 +694,6 @@ async fn database_state(c: &libsql::Connection) -> Vec<String> {
 #[tokio::test]
 async fn source_false_governs_later_clients_and_local_false_blocks_source_true() {
     let _snapshot_import_guard = crate::IMPORT_LOCK.lock().await;
-    let _serial = SNAPSHOTS.lock().await;
     for version in [233, 206, 242] {
         let app = if version == 233 {
             Application::Sonarr
@@ -766,7 +762,6 @@ fn capacity_source(version: i64, cdh_key: bool) -> String {
 #[tokio::test]
 async fn snapshot_capacity_shortfall_commits_intent_pending_and_activates_when_slot_frees() {
     let _snapshot_import_guard = crate::IMPORT_LOCK.lock().await;
-    let _serial = SNAPSHOTS.lock().await;
     for version in [233, 206, 242] {
         for cdh_key in [true, false] {
             let media = if version == 233 { "tv" } else { "movies" };
@@ -897,7 +892,6 @@ async fn snapshot_capacity_shortfall_commits_intent_pending_and_activates_when_s
 #[tokio::test]
 async fn snapshot_shared_legacy_endpoint_blocks_by_default_and_opt_in_leaves_client_unmapped() {
     let _snapshot_import_guard = crate::IMPORT_LOCK.lock().await;
-    let _serial = SNAPSHOTS.lock().await;
     for version in [233, 206, 242] {
         let media = if version == 233 { "tv" } else { "movies" };
         let app = if version == 233 {
