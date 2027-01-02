@@ -779,4 +779,27 @@ fn detector_handles_multibyte_unicode_separators_and_mixed_structured_feeds() {
     // Structured item preserves 20; unstructured item parses description count 1.
     assert_eq!(mixed_parsed.items[0].metadata.seeders, Some(20));
     assert_eq!(mixed_parsed.items[1].metadata.seeders, Some(1));
+
+    // Overflowing comma-grouped numeric runs advance linearly in O(N) without hiding valid counts.
+    let overflow_prefix = "111,".repeat(1500);
+    let overflow_xml = wrap(&format!(
+        "<item><title>Show.S01E03</title><pubDate>2024-01-01T12:02:00Z</pubDate>\
+         <link>https://tracker.example/dl/m3.torrent</link>\
+         <description>{overflow_prefix}111, 18 seeders 12seeders 9_seeders</description></item>"
+    ));
+    let overflow_detected =
+        TorrentRssSettingsDetector::detect(&overflow_xml, &TorrentRssParserSettings::default())
+            .unwrap();
+    assert!(overflow_detected.parse_seeders_in_description);
+    let overflow_parsed = parse_feed_with(
+        &overflow_xml,
+        &base,
+        MediaDomain::Tv,
+        FeedOptions {
+            parse_seeders_in_description: true,
+            ..FeedOptions::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(overflow_parsed.items[0].metadata.seeders, Some(18));
 }

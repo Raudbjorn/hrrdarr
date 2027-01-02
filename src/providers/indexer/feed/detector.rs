@@ -277,17 +277,22 @@ fn plain_description(description: &str) -> String {
     out
 }
 
-fn parse_count_prefix(s: &str) -> Option<(u32, usize)> {
+fn scan_count_prefix(s: &str) -> (Option<u32>, usize) {
     let bytes = s.as_bytes();
     let mut i = 0;
-    let mut digits = String::new();
+    let mut has_digit = false;
+    let mut value: Option<u32> = Some(0);
     while i < bytes.len() {
         let b = bytes[i];
         if b.is_ascii_digit() {
-            digits.push(b as char);
+            has_digit = true;
+            value = value.and_then(|acc| {
+                acc.checked_mul(10)
+                    .and_then(|v| v.checked_add(u32::from(b - b'0')))
+            });
             i += 1;
         } else if b == b','
-            && !digits.is_empty()
+            && has_digit
             && i + 3 < bytes.len()
             && bytes[i + 1..i + 4].iter().all(u8::is_ascii_digit)
         {
@@ -296,14 +301,20 @@ fn parse_count_prefix(s: &str) -> Option<(u32, usize)> {
             break;
         }
     }
-    if digits.is_empty() {
-        return None;
+    if !has_digit
+        || s[i..]
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_alphanumeric() || c == '_')
+    {
+        return (None, i);
     }
-    if s[i..].chars().next().is_some_and(char::is_alphanumeric) {
-        return None;
-    }
-    let value = digits.parse::<u32>().ok()?;
-    Some((value, i))
+    (value, i)
+}
+
+fn parse_count_prefix(s: &str) -> Option<(u32, usize)> {
+    let (value, consumed) = scan_count_prefix(s);
+    value.map(|n| (n, consumed))
 }
 
 fn skip_sep(s: &str, require_punct: bool) -> Option<&str> {
@@ -378,13 +389,22 @@ fn tokenize_description(lower: &str) -> Vec<DescToken> {
             chars.next();
             continue;
         }
-        if ch.is_ascii_digit()
-            && let Some((n, consumed)) = parse_count_prefix(&lower[start..])
-        {
-            tokens.push(DescToken::Count(n));
+        if ch.is_ascii_digit() {
+            let (value, consumed) = scan_count_prefix(&lower[start..]);
             let end = start + consumed;
             while chars.peek().is_some_and(|&(idx, _)| idx < end) {
                 chars.next();
+            }
+            if let Some(n) = value {
+                tokens.push(DescToken::Count(n));
+            } else {
+                while chars
+                    .peek()
+                    .is_some_and(|&(_, c)| c.is_alphanumeric() || c == '_')
+                {
+                    chars.next();
+                }
+                tokens.push(DescToken::Other);
             }
             continue;
         }
