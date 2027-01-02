@@ -195,6 +195,14 @@ pub(super) fn parse_movie_identity(
     if !has_id && technical == tokens.len() {
         return Err("missing_movie_year");
     }
+    // Preserve an explicit year placed after technical metadata (`Harbor.1080p.2019.BluRay`)
+    // so downstream year checks never treat a conflicting year as absent.
+    let trailing_year = (technical..tokens.len()).find_map(|i| {
+        if ids.skip_indices.contains(&i) {
+            return None;
+        }
+        number(tokens[i]).filter(|y| (1870..=2199).contains(y))
+    });
     // Only use an ID token as the title boundary when every token between it and technical
     // metadata is also an ID token; interior IDs (`The {tmdb-603} Matrix 1080p`) keep later words.
     let (boundary, identity_end) = match ids.first_index {
@@ -208,7 +216,7 @@ pub(super) fn parse_movie_identity(
     Ok(MovieIdentity {
         boundary,
         identity_end,
-        year: None,
+        year: trailing_year,
         imdb_id: ids.imdb_id,
         tmdb_id: ids.tmdb_id,
         skip_title_indices: ids.skip_indices,

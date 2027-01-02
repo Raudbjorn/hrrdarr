@@ -341,14 +341,22 @@ fn scan_word_season_range(lower: &[String], i: usize) -> Result<Option<TvMatch>,
     if let Some(sep) = tail.first().map(String::as_str)
         && matches!(sep, "-" | "to" | "thru")
     {
+        // A bare number after singular `Season N -` (`[Sub] Show Season 2 - 05 [1080p]`) is
+        // an anime episode number, not a season range; require explicit season-range context
+        // (plural `Seasons`, `to`/`thru`, repeated `Season`, or `S`-prefixed endpoint).
         let (end_opt, consumed) = if tail.get(1).is_some_and(|s| s == "season") {
             (tail.get(2).and_then(|s| season_number(s)), 3)
-        } else {
+        } else if sep != "-"
+            || lower[i] == "seasons"
+            || tail.get(1).is_some_and(|s| s.starts_with('s'))
+        {
             (
                 tail.get(1)
                     .and_then(|s| season_number(s.strip_prefix('s').unwrap_or(s))),
                 2,
             )
+        } else {
+            (None, 0)
         };
         if let Some(end) = end_opt {
             if end <= season || end - season >= MAX_MULTI_SEASONS as i64 {
@@ -427,11 +435,16 @@ pub(super) fn scan_word_season_or_complete(
                     numbering: Numbering::PartialSeason { season, part },
                 }));
             }
-            if tail.is_empty()
-                || tail
-                    .first()
-                    .is_some_and(|s| s == "complete" || quality::is_technical(s))
-                || tail.iter().any(|s| quality::is_technical(s))
+            let followed_by_dash_episode = tail.first().is_some_and(|s| s == "-")
+                && tail
+                    .get(1)
+                    .is_some_and(|s| s.as_bytes().first().is_some_and(u8::is_ascii_digit));
+            if !followed_by_dash_episode
+                && (tail.is_empty()
+                    || tail
+                        .first()
+                        .is_some_and(|s| s == "complete" || quality::is_technical(s))
+                    || tail.iter().any(|s| quality::is_technical(s)))
             {
                 return Ok(Some(TvMatch {
                     boundary: strip_pack_prefix(lower, i),
@@ -483,7 +496,7 @@ pub(super) fn parse_tv_numbering(
     if let Some(found) = scan_word_season_or_complete(tokens, lower)? {
         return Ok(found);
     }
-    if let Some(found) = scan_ep_prefix(value, tokens, lower, technical) {
+    if let Some(found) = scan_ep_prefix(value, tokens, lower, technical)? {
         return Ok(found);
     }
     if !saw_invalid_date {

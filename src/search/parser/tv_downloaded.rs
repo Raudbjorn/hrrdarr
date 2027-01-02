@@ -195,14 +195,16 @@ fn scan_downloaded_season_episodes(
             complete: DownloadedNumbering::PartialSeason { season: s, part },
         }));
     }
-    let (complete, compatible) = if pack {
+    let (boundary, complete, compatible) = if pack {
         (
+            strip_pack_prefix(lower, b),
             DownloadedNumbering::Season { season: s },
             Numbering::Season { season: s },
         )
     } else {
         let list: Vec<i64> = episodes.into_iter().collect();
         (
+            b,
             DownloadedNumbering::Episodes {
                 season: s,
                 episodes: list.clone(),
@@ -214,7 +216,7 @@ fn scan_downloaded_season_episodes(
         )
     };
     Ok(Some(DownloadedTvMatch {
-        boundary: b,
+        boundary,
         end,
         compatible: Some(compatible),
         complete,
@@ -450,7 +452,7 @@ pub(super) fn parse_downloaded_tv(
     if let Some(found) = scan_word_season_or_complete(tokens, lower)? {
         return Ok(Some(downloaded_from_tv_match(found)));
     }
-    if let Some(found) = scan_ep_prefix(value, tokens, lower, technical) {
+    if let Some(found) = scan_ep_prefix(value, tokens, lower, technical)? {
         return Ok(Some(downloaded_from_tv_match(found)));
     }
     scan_downloaded_absolute(

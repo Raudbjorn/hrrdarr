@@ -136,6 +136,20 @@ fn tv_multi_season_packs_table() {
         parse("[Harbor] S01-S05 720p", true).unwrap().title,
         "Harbor"
     );
+    // Single-season pack prefixes stay identical between release and downloaded parsing.
+    for pack_name in [
+        "Harbor.Complete.S01.1080p.WEB-DL",
+        "Harbor.The.Complete.Series.S01.1080p.WEB-DL",
+    ] {
+        let rel = parse(pack_name, true).unwrap();
+        let dl = parse_downloaded(pack_name, true).unwrap();
+        assert_eq!(rel.title, "Harbor", "{pack_name}");
+        assert_eq!(dl.parsed.title, rel.title, "dl {pack_name}");
+        assert_eq!(
+            dl.numbering,
+            Some(DownloadedNumbering::Season { season: 1 })
+        );
+    }
 }
 
 #[test]
@@ -197,6 +211,21 @@ fn tv_anime_ranges_and_dashless_table() {
             Some("HDTV-1080p"),
             1,
         ),
+        (
+            "[Sub] Show Season 2 - 05 [1080p]",
+            "Show Season 2",
+            vec![5],
+            Some("HDTV-1080p"),
+            1,
+        ),
+        (
+            "[Sub] Show Season 2 - 01 [1080p]",
+            "Show Season 2",
+            vec![1],
+            Some("HDTV-1080p"),
+            1,
+        ),
+        ("[Sub] Show - 01 [20240229]", "Show", vec![1], None, 1),
         (
             "[Sub] Show 01-12 [1080p]",
             "Show",
@@ -268,6 +297,9 @@ fn tv_anime_ranges_and_dashless_table() {
         ),
         ("[Sub] Show - 05 - 12 Angry Men [1080p]", "Show", vec![5]),
         ("Show - 12 - 7 Days [1080p]", "Show", vec![12]),
+        ("[Sub] Show Season 2 - 05 [1080p]", "Show Season 2", vec![5]),
+        ("[Sub] Show Season 2 - 01 [1080p]", "Show Season 2", vec![1]),
+        ("[Sub] Show - 01 [20240229]", "Show", vec![1]),
         ("[Sub] 86 01 [1080p]", "86", vec![1]),
         ("24 Hours 10 1080p", "24 Hours", vec![10]),
         ("01", "", vec![1]),
@@ -464,6 +496,8 @@ fn tv_anime_decimals_ep_and_safeguards_table() {
         "[Sub] Show - 01-200 [1080p]",
         "[Sub] Show - 12 - 01 [1080p]",
         "[Sub] Show - 01 - 200 [1080p]",
+        "Show Episode 001 - 500 [1080p]",
+        "Show.Ep001-500.1080p.WEB-DL",
         "[Sub] Show (2020) [1080p]",
         "Harbor.2020.1080p.WEB-DL",
         "Harbor.2.1080p.WEB-DL",
@@ -478,6 +512,10 @@ fn tv_anime_decimals_ep_and_safeguards_table() {
     assert_eq!(
         parse_downloaded("[Sub] Show - 12 - 01 [1080p]", true).unwrap_err(),
         "invalid_numbering"
+    );
+    assert_eq!(
+        parse_downloaded("Show Episode 001 - 500 [1080p]", true).unwrap_err(),
+        "unsupported_numbering"
     );
     assert_eq!(
         parse_downloaded("[Sub] Show - 12.5 [1080p]", true)

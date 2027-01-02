@@ -1378,6 +1378,114 @@ async fn reconcile_series(
         unmatched,
     })
 }
+struct RescanMovieFacts {
+    title: String,
+    tmdb_id: Option<i64>,
+    imdb_id: Option<String>,
+    alternatives: Vec<String>,
+}
+
+async fn load_rescan_movie_facts(
+    c: &Connection,
+    movie_id: i64,
+) -> Result<Option<RescanMovieFacts>> {
+    let Some(r) = c
+        .query(
+            "SELECT d.id,d.title,d.tmdb_id,d.imdb_id FROM movies m JOIN movie_metadata d ON d.id=m.metadata_id WHERE m.id=?",
+            [movie_id],
+        )
+        .await?
+        .next()
+        .await?
+    else {
+        return Ok(None);
+    };
+    let metadata_id: i64 = r.get(0)?;
+    let mut facts = RescanMovieFacts {
+        title: r.get(1)?,
+        tmdb_id: r.get(2)?,
+        imdb_id: r.get(3)?,
+        alternatives: Vec::new(),
+    };
+    let mut rows = c
+        .query(
+            "SELECT title FROM movie_alternative_titles WHERE metadata_id=? ORDER BY title LIMIT 1001",
+            [metadata_id],
+        )
+        .await?;
+    while let Some(row) = rows.next().await? {
+        facts.alternatives.push(row.get(0)?);
+    }
+    Ok(Some(facts))
+}
+
+async fn movie_file_unmatched_reason(
+    c: &Connection,
+    movie_id: i64,
+    facts: &RescanMovieFacts,
+    stem: &str,
+    parsed: &mut parser::ParsedRelease,
+) -> Result<Option<UnmatchedReason>> {
+    let tmdb_conflict = parsed
+        .tmdb_id
+        .is_some_and(|t| facts.tmdb_id.is_some_and(|s| s != i64::from(t)));
+    let imdb_conflict = parsed.imdb_id.as_deref().is_some_and(|i| {
+        facts
+            .imdb_id
+            .as_deref()
+            .is_some_and(|s| !s.eq_ignore_ascii_case(i))
+    });
+    if tmdb_conflict || imdb_conflict {
+        return Ok(Some(UnmatchedReason::OtherTitle));
+    }
+    if let Some(t) = parsed.tmdb_id
+        && c.query(
+            "SELECT 1 FROM movies m JOIN movie_metadata d ON d.id=m.metadata_id WHERE d.tmdb_id=?1 AND m.id!=?2 LIMIT 1",
+            params![i64::from(t), movie_id],
+        )
+        .await?
+        .next()
+        .await?
+        .is_some()
+    {
+        return Ok(Some(UnmatchedReason::OtherTitle));
+    }
+    if let Some(i) = parsed.imdb_id.as_deref()
+        && c.query(
+            "SELECT 1 FROM movies m JOIN movie_metadata d ON d.id=m.metadata_id WHERE LOWER(d.imdb_id)=LOWER(?1) AND m.id!=?2 LIMIT 1",
+            params![i, movie_id],
+        )
+        .await?
+        .next()
+        .await?
+        .is_some()
+    {
+        return Ok(Some(UnmatchedReason::OtherTitle));
+    }
+    if parsed.year.is_none() {
+        let id_matched = parsed
+            .tmdb_id
+            .is_some_and(|t| facts.tmdb_id == Some(i64::from(t)))
+            || parsed.imdb_id.as_deref().is_some_and(|i| {
+                facts
+                    .imdb_id
+                    .as_deref()
+                    .is_some_and(|s| s.eq_ignore_ascii_case(i))
+            });
+        let titles = parser::TitleChoices::new(stem, Some(parsed));
+        let rank = std::iter::once(&facts.title)
+            .chain(facts.alternatives.iter())
+            .filter_map(|name| titles.rank(name))
+            .max();
+        if let Some(rank) = rank {
+            titles.apply(rank, parsed);
+        } else if !id_matched {
+            return Ok(Some(UnmatchedReason::NoReleaseYear));
+        }
+    }
+    Ok(None)
+}
+
 async fn reconcile_movie(
     c: &Connection,
     movie_id: i64,
@@ -1385,6 +1493,7 @@ async fn reconcile_movie(
     mut files: Vec<WalkFile>,
     deadline: Instant,
 ) -> Result<Found> {
+    let movie_facts = load_rescan_movie_facts(c, movie_id).await?;
     let present: HashSet<String> = files.iter().map(|f| f.absolute.clone()).collect();
     let mut removed = 0i64;
     let mut own_file = None;
@@ -1429,13 +1538,21 @@ async fn reconcile_movie(
             continue;
         }
         let stem = stem_of(&file.relative);
-        let mut parsed = match parser::parse(stem.unwrap_or_default(), false) {
+        let stem_str = stem.unwrap_or_default();
+        let mut parsed = match parser::parse(stem_str, false) {
             Ok(parsed) => parsed,
             Err(error) => {
                 unmatched.add(file, refused_name(stem, error));
                 continue;
             }
         };
+        if let Some(facts) = &movie_facts
+            && let Some(reason) =
+                movie_file_unmatched_reason(c, movie_id, facts, stem_str, &mut parsed).await?
+        {
+            unmatched.add(file, reason);
+            continue;
+        }
         if analyze && parsed.quality_name.is_none() {
             parsed.quality_name = measured_quality(c, file, deadline).await?;
         }

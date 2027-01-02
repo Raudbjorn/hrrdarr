@@ -207,6 +207,13 @@ fn movie_yearless_and_safeguards_table() {
             None,
             Some("Bluray-2160p"),
         ),
+        (
+            "Harbor.1080p.2019.BluRay",
+            "Harbor",
+            Some(2019),
+            None,
+            Some("Bluray-1080p"),
+        ),
     ] {
         let parsed = parse(input, false).unwrap_or_else(|e| panic!("{input}: {e}"));
         assert_eq!(parsed.title, title, "{input}");

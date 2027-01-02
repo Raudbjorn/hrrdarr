@@ -673,11 +673,11 @@ fn movie_edition(
 /// The public parse is a lexical guess. A library may own a longer identity,
 /// e.g. "The Final Cut", or "The Final Cut" followed by another edition tag.
 /// Rank only complete pre-boundary phrases, never words following the year/technical marker.
-pub(super) struct TitleChoices {
+pub(crate) struct TitleChoices {
     choices: Vec<(String, String, Option<String>)>,
 }
 impl TitleChoices {
-    pub(super) fn new(value: &str, parsed: Option<&ParsedRelease>) -> Self {
+    pub(crate) fn new(value: &str, parsed: Option<&ParsedRelease>) -> Self {
         let title = parsed.map_or(value, |p| p.title.as_str());
         let mut choices = vec![(
             normalize(title),
@@ -697,19 +697,19 @@ impl TitleChoices {
                 .filter(|(i, _)| !skip.contains(i))
                 .map(|(_, pair)| pair)
                 .unzip();
+            let technical = lower
+                .iter()
+                .position(|s| quality::is_technical(s))
+                .unwrap_or(tokens.len());
             // The parser already selected the boundary. Begin after its stripped
             // title so numeric titles, including repeated years, stay intact.
             let base = title.split_whitespace().count();
             let (boundary, scan_start) = if let Some(year) = p.year {
-                match (base..tokens.len()).find(|&i| number(tokens[i]) == Some(year)) {
+                match (base..technical).find(|&i| number(tokens[i]) == Some(year)) {
                     Some(idx) => (Some(idx), idx + 1),
-                    None => (None, tokens.len()),
+                    None => (Some(technical), technical),
                 }
             } else {
-                let technical = lower
-                    .iter()
-                    .position(|s| quality::is_technical(s))
-                    .unwrap_or(tokens.len());
                 (Some(technical), technical)
             };
             if let Some(boundary) = boundary {
@@ -728,7 +728,7 @@ impl TitleChoices {
         }
         Self { choices }
     }
-    pub(super) fn rank(&self, name: &str) -> Option<usize> {
+    pub(crate) fn rank(&self, name: &str) -> Option<usize> {
         let key = normalize(name);
         self.choices
             .iter()
@@ -737,7 +737,7 @@ impl TitleChoices {
     pub(super) fn full_rank(&self) -> usize {
         self.choices.len() - 1
     }
-    pub(super) fn apply(&self, rank: usize, parsed: &mut ParsedRelease) {
+    pub(crate) fn apply(&self, rank: usize, parsed: &mut ParsedRelease) {
         let (_, title, edition) = &self.choices[rank];
         parsed.title.clone_from(title);
         parsed.edition.clone_from(edition);

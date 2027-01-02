@@ -146,7 +146,9 @@ pub(super) fn daily_date_at(
     if compact.len() == 8
         && compact.bytes().all(|b| b.is_ascii_digit())
         && (base.len() == 8 || inline_part.is_some())
-        && !(index >= technical && is_square_bracketed(value, tokens[index]))
+        && !(inline_part.is_none()
+            && is_square_bracketed(value, tokens[index])
+            && (index >= technical || index + 1 == tokens.len()))
     {
         return match parse_valid_date(&compact[0..4], &compact[4..6], &compact[6..8], true) {
             DailyHit::Valid { date, .. } => DailyHit::Valid {
@@ -353,7 +355,7 @@ pub(super) fn scan_ep_prefix(
     tokens: &[&str],
     lower: &[String],
     technical: usize,
-) -> Option<TvMatch> {
+) -> Result<Option<TvMatch>, &'static str> {
     let limit = if technical < tokens.len() {
         technical
     } else {
@@ -373,19 +375,19 @@ pub(super) fn scan_ep_prefix(
         // Separate keyword: `Ep 05`, `Ep.05`, `Episode 05`, `Ep 01-12`, `Ep 12.5`
         if matches!(tok.as_str(), "ep" | "eps" | "episode" | "episodes") {
             let offset = usize::from(lower.get(i + 1).is_some_and(|s| s == "-"));
-            if let Ok(Some((numbering, end))) =
-                parse_absolute_expr(value, tokens, lower, i + 1 + offset)
+            if let Some((numbering, end)) =
+                parse_absolute_expr(value, tokens, lower, i + 1 + offset)?
             {
                 let boundary = if i > 1 && lower[i - 1] == "-" {
                     i - 1
                 } else {
                     i
                 };
-                return Some(TvMatch {
+                return Ok(Some(TvMatch {
                     boundary,
                     identity_end: end,
                     numbering,
-                });
+                }));
             }
             continue;
         }
@@ -409,39 +411,48 @@ pub(super) fn scan_ep_prefix(
                     && (b'1'..=b'9').contains(&frac_str.as_bytes()[0])
                     && let Ok(decimal) = format!("{whole}.{frac_str}").parse::<f64>()
                 {
-                    return Some(TvMatch {
+                    return Ok(Some(TvMatch {
                         boundary,
                         identity_end: i + 2,
                         numbering: Numbering::Absolute {
                             episodes: Vec::new(),
                             special_episode: Some(decimal),
                         },
-                    });
+                    }));
                 }
             }
             if let Some(episodes) = parse_absolute_range(tail) {
-                return Some(TvMatch {
+                return Ok(Some(TvMatch {
                     boundary,
                     identity_end: i + 1,
                     numbering: Numbering::Absolute {
                         episodes,
                         special_episode: None,
                     },
-                });
+                }));
             }
-            if let Some(ep) = number(version_suffix(tail).0) {
-                return Some(TvMatch {
+            let (tail_base, _) = version_suffix(tail);
+            if let Some((first, last)) = tail_base
+                .split_once('-')
+                .or_else(|| tail_base.split_once('~'))
+                && number(first).is_some()
+                && number(last.strip_prefix("ep").unwrap_or(last)).is_some()
+            {
+                return Err("unsupported_numbering");
+            }
+            if let Some(ep) = number(tail_base) {
+                return Ok(Some(TvMatch {
                     boundary,
                     identity_end: i + 1,
                     numbering: Numbering::Absolute {
                         episodes: vec![ep],
                         special_episode: None,
                     },
-                });
+                }));
             }
         }
     }
-    None
+    Ok(None)
 }
 
 pub(super) fn scan_dash_absolute(
