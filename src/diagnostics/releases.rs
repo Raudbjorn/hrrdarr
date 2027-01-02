@@ -639,8 +639,17 @@ impl Checker {
         self: &Arc<Self>,
         control: Option<Extension<Control>>,
     ) -> Option<serde_json::Value> {
+        // The watcher records even a complete start/settle cycle during the filesystem probe.
+        let updates = self.report.subscribe();
         let available = installable(Some(Extension(self.clone())), control).await;
-        let report = self.report.borrow();
+        self.latest_view(updates.borrow(), available)
+    }
+
+    fn latest_view(
+        &self,
+        report: watch::Ref<'_, ReleaseChecks>,
+        available: bool,
+    ) -> Option<serde_json::Value> {
         let manifest = report.history.first()?.manifest.as_ref()?;
         let installed = manifest.version == VERSION;
         let url = self
@@ -654,7 +663,7 @@ impl Checker {
             "branch":manifest.channel, "releaseDate":manifest.release_date,
             "changes":manifest.changes.clone().unwrap_or_default(), "url":url,
             "latest":true, "hash":manifest.binary_sha256, "installed":installed,
-            "installable":available && !installed && !report.checking
+            "installable":available && !installed && !report.checking && !report.has_changed()
         }))
     }
 

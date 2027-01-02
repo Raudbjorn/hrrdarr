@@ -150,3 +150,52 @@ fn release_changes_validate_bounds_and_deserialize_in_manifest() {
         })
     );
 }
+
+#[test]
+fn an_intervening_check_invalidates_the_probe_even_after_settlement() {
+    let report = watch::Sender::new(ReleaseChecks {
+        wake: None,
+        channel: None,
+        target: platform(),
+        unsupported: None,
+        checking: false,
+        history: Vec::new(),
+        install_unavailable: None,
+        installations: Vec::new(),
+    });
+    let checker = Checker {
+        source: Some(Arc::new(invalid_source())),
+        report,
+        db: std::sync::Weak::new(),
+    };
+    let old = checker.report.subscribe();
+    checker.report.send_modify(|s| {
+        s.history.push(ReleaseCheck {
+            checked_at: 1,
+            manual: true,
+            result: ReleaseCheckResult::Available {
+                version: "98.1.0".into(),
+                changes: None,
+            },
+            manifest: Some(Arc::new(Manifest {
+                version: "98.1.0".into(),
+                channel: "stable".into(),
+                target: platform(),
+                product: "hrrdarr".into(),
+                format: 1,
+                binary_sha256: "a".repeat(64),
+                web_sha256: "b".repeat(64),
+                release_date: None,
+                changes: None,
+            })),
+        })
+    });
+    let changed = checker.latest_view(old.borrow(), true).unwrap();
+    assert_eq!(changed["version"], "98.1.0");
+    assert_eq!(changed["installable"], false);
+    let fresh = checker.report.subscribe();
+    assert_eq!(
+        checker.latest_view(fresh.borrow(), true).unwrap()["installable"],
+        true
+    );
+}

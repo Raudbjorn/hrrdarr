@@ -188,8 +188,15 @@ pub(in crate::v3) async fn start(
             Some("name"),
         ));
     }
-    if let Some(response) =
-        batches::start(&app, &name, fields.clone(), client, checker.clone()).await
+    if let Some(response) = batches::start(
+        &app,
+        &name,
+        fields.clone(),
+        client,
+        checker.clone(),
+        operator.is_some(),
+    )
+    .await
     {
         return response;
     }

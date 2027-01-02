@@ -227,6 +227,11 @@ the source. A configured POST returns 202. Poll GET while `checking` is true.
 An unavailable source configuration returns 200 with `unsupported` and no
 check. These routes are absent on hosts without administrator sign-in.
 
+Both V3 check commands (`ApplicationUpdateCheck` and `ApplicationCheckUpdate`)
+require operator rights, since even checking can download both artifacts.
+A concurrent check invalidates a pending installation probe. Reload the offer
+after the check settles.
+
 Startup and six-hour checks share one slot with manual checks. An overlapping
 request observes the existing work. Each completed attempt emits one
 `release_check` outcome and adds one record to the 32-entry log under

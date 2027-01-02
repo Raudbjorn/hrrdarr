@@ -184,6 +184,8 @@ async fn verify_headless_admin(tv: bool) -> Result<(), Error> {
             "DeleteLogFiles",
             "ClearLog",
             "ApplicationUpdate",
+            "applicationupdatecheck",
+            "ApplicationCheckUpdate",
         ] {
             assert_eq!(
                 client

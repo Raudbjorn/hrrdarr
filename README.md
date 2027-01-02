@@ -185,15 +185,17 @@ are mutually exclusive.
 
 The [tag workflow](.github/workflows/release.yml) targets GNU/Linux amd64 and
 arm64, with Debian Bookworm as the runtime baseline. Windows and macOS are
-unsupported. macOS AppTranslocation remains unverified. For each numeric
-`vMAJOR.MINOR.PATCH` tag matching Cargo.toml, the workflow tests both native
+unsupported. macOS AppTranslocation remains unverified. For each protected numeric
+`vMAJOR.MINOR.PATCH` tag matching the tip of main and Cargo.toml, the workflow tests both native
 images, creates `hrrdarr-linux-{amd64,arm64}.tar.gz`, SHA256SUMS and
 [signed update assets](docs/system-diagnostics.md#https-release-feed), then
 publishes a multi-platform `ghcr.io/raudbjorn/hrrdarr:<tag>` and the GitHub
-release. Protect release tags and configure the `RELEASE_SIGNING_KEY` Actions
-secret with an Ed25519 private key in unencrypted PEM format before tagging.
+release. Restrict `v*` tags to trusted publishers, prohibit tag moves, and require
+review for the `release` environment. Store `RELEASE_SIGNING_KEY` only in that
+environment with an Ed25519 private key in unencrypted PEM format before tagging.
 Keep that key out of installations. Failed jobs can leave a draft and
-architecture-specific image tags. Review them before retrying. Replace
+candidate images. A retry extracts both bundles from tested image digests and
+replaces the draft assets. Published releases are never retried. Replace
 containers with a new image to upgrade.
 
 Build the image with `docker build -t hrrdarr:local .`. On Linux, run the initial

@@ -4,29 +4,38 @@ on:
     tags: ['v*']
 
 permissions:
-  contents: write
-  packages: write
+  contents: read
+
+concurrency: release-${{ github.ref }}
 
 env:
-  GH_TOKEN: ${{ github.token }}
   GH_REPO: ${{ github.repository }}
 
 jobs:
-  draft:
+  verify:
+    if: github.ref_protected && github.ref_type == 'tag'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Require a matching numeric release tag
+      - name: Require a protected numeric tag on main
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           [[ $GITHUB_REF_NAME =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          grep -Fx "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml
-          gh release create "$GITHUB_REF_NAME" --verify-tag --draft --generate-notes
+          test "$(gh api "repos/$GH_REPO/commits/main" --jq .sha)" = "$GITHUB_SHA"
+          test "$(gh api "repos/$GH_REPO/commits/$GITHUB_REF_NAME" --jq .sha)" = "$GITHUB_SHA"
+          if draft=$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq .isDraft); then
+            test "$draft" = true
+          fi
 
   bundle:
-    needs: draft
+    needs: verify
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      amd64: ${{ steps.push.outputs.amd64 }}
+      arm64: ${{ steps.push.outputs.arm64 }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
     strategy:
@@ -41,6 +50,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ github.sha }}
           persist-credentials: false
       - name: Build and extract the tested native image
         run: |
@@ -55,37 +65,72 @@ jobs:
             read -r protocol status detail <&3
             test "$status" = 200
           '
-          docker cp "$container:/opt/hrrdarr" "hrrdarr-linux-$ARCH"
-          test -s "hrrdarr-linux-$ARCH/web/index.html"
-          mkdir dist
-          tar -czf "dist/hrrdarr-linux-$ARCH.tar.gz" "hrrdarr-linux-$ARCH"
-      - name: Sign the per-target updater manifest
+      - name: Push tested image and record its immutable digest
+        id: push
         env:
-          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
-        run: tools/sign-release.sh "${GITHUB_REF_NAME#v}" "$(uname -m)-unknown-linux-gnu" "hrrdarr-linux-$ARCH" dist
-      - name: Upload draft assets and push the tested image
+          GH_TOKEN: ${{ github.token }}
         run: |
-          gh release upload "$GITHUB_REF_NAME" dist/*
-          image="ghcr.io/${GITHUB_REPOSITORY,,}:$GITHUB_REF_NAME-$ARCH"
+          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          candidate="$image:candidate-$GITHUB_RUN_ID-$ARCH"
           printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-          docker tag hrrdarr:candidate "$image"
-          docker push "$image"
+          docker tag hrrdarr:candidate "$candidate"
+          docker push "$candidate"
+          digest=$(docker image inspect --format '{{index .RepoDigests 0}}' "$candidate")
+          [[ $digest == "$image"@sha256:* ]]
+          echo "$ARCH=$digest" >> "$GITHUB_OUTPUT"
 
   publish:
     needs: bundle
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    environment: release
+    permissions:
+      contents: write
+      packages: write
+    timeout-minutes: 20
+    env:
+      AMD64: ${{ needs.bundle.outputs.amd64 }}
+      ARM64: ${{ needs.bundle.outputs.arm64 }}
     steps:
-      - name: Publish both platforms and the signed release
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Extract both tested images by digest
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          gh release download "$GITHUB_REF_NAME" --pattern '*.tar.gz'
-          test -s hrrdarr-linux-amd64.tar.gz
-          test -s hrrdarr-linux-arm64.tar.gz
-          sha256sum -- *.tar.gz > SHA256SUMS
-          gh release upload "$GITHUB_REF_NAME" SHA256SUMS
-          image="ghcr.io/${GITHUB_REPOSITORY,,}:$GITHUB_REF_NAME"
           printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-          docker buildx imagetools create -t "$image" "$image-amd64" "$image-arm64"
+          mkdir dist
+          for arch in amd64 arm64; do
+            key=${arch^^}
+            image=${!key}
+            docker pull --platform "linux/$arch" "$image"
+            container=$(docker create --platform "linux/$arch" "$image")
+            docker cp "$container:/opt/hrrdarr" "hrrdarr-linux-$arch"
+            docker rm "$container"
+            test -s "hrrdarr-linux-$arch/web/index.html"
+            tar -czf "dist/hrrdarr-linux-$arch.tar.gz" "hrrdarr-linux-$arch"
+          done
+      - name: Sign both updater manifests
+        env:
+          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
+        run: |
+          tools/sign-release.sh "${GITHUB_REF_NAME#v}" x86_64-unknown-linux-gnu hrrdarr-linux-amd64 dist
+          tools/sign-release.sh "${GITHUB_REF_NAME#v}" aarch64-unknown-linux-gnu hrrdarr-linux-arm64 dist
+      - name: Replace draft assets and publish both platforms
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test "$(gh api "repos/$GH_REPO/commits/$GITHUB_REF_NAME" --jq .sha)" = "$GITHUB_SHA"
+          if draft=$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq .isDraft); then
+            test "$draft" = true
+          else
+            gh release create "$GITHUB_REF_NAME" --verify-tag --draft --generate-notes
+          fi
+          (cd dist && sha256sum -- *.tar.gz > SHA256SUMS)
+          gh release upload "$GITHUB_REF_NAME" dist/* --clobber
+          image="ghcr.io/${GITHUB_REPOSITORY,,}:$GITHUB_REF_NAME"
+          docker buildx imagetools create -t "$image" "$AMD64" "$ARM64"
           docker buildx imagetools inspect "$image" --raw | jq -e '
             [.manifests[].platform | select(.os == "linux") | .architecture] | sort == ["amd64","arm64"]'
           gh release edit "$GITHUB_REF_NAME" --draft=false

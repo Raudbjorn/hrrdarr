@@ -187,6 +187,7 @@ pub(crate) fn client_message(raw: &str) -> Option<String> {
 }
 /// Remote paths and remote preferences are private protocol facts, never a filesystem authority.
 pub struct TorrentDetails {
+    pub force_start: Option<bool>,
     pub item: DownloadItem,
     pub save_path: String,
     pub content_path: Option<String>,
@@ -1712,6 +1713,7 @@ pub async fn details(
         now_seconds,
     )?;
     Ok(TorrentDetails {
+        force_start: value.get("force_start").and_then(Value::as_bool),
         item,
         save_path,
         content_path,

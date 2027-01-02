@@ -16,7 +16,7 @@ done
 jq -cn --arg version "$version" --arg target "$target" --arg date "$(date -u +%FT%TZ)" \
   --arg binary "$(sha256sum "$prefix-hrrdarr" | cut -d' ' -f1)" \
   --arg web "$(sha256sum "$prefix-web.tar.gz" | cut -d' ' -f1)" \
-  '{format:1,product:"hrrdarr",channel:"stable",$target,$version,release_date:$date,
+  '{format:1,product:"hrrdarr",channel:"stable",target:$target,version:$version,release_date:$date,
     binary_sha256:$binary,web_sha256:$web,changes:{new:[("hrrdarr " + $version)],fixed:[]}}' > "$prefix-manifest.json"
 openssl pkeyutl -sign -rawin -inkey <(printf '%s\n' "$RELEASE_SIGNING_KEY") \
   -in "$prefix-manifest.json" -out "$prefix-manifest.sig"
