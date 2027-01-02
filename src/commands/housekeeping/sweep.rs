@@ -163,7 +163,7 @@ impl Group {
     async fn apply(&self, c: &Connection, policy: &Policy, at: i64) -> Result<BatchOutcome> {
         let limit = self.limit(policy);
         if matches!(self.work, Work::CleanTitles) {
-            let outcome = cleaners::recompute_clean_titles(c, self.media, limit).await?;
+            let outcome = titles::recompute_clean_titles(c, self.media, limit).await?;
             return Ok(BatchOutcome {
                 affected: outcome.updated,
                 more: outcome.more,

@@ -11,6 +11,7 @@
 mod cleaners;
 mod schedule;
 mod sweep;
+mod titles;
 use super::*;
 pub(crate) use schedule::{cancel, enqueue, is_task, startup, worker_tick};
 use std::time::{Duration, Instant};
