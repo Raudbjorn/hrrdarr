@@ -583,16 +583,17 @@ def verify(mode: str, destination: Path) -> int:
 def tracker_children(body: str) -> dict[int, tuple[str, bool]]:
     """Reject unfamiliar rows instead of losing requirements to Markdown drift."""
     children = {}
-    localization = False
+    localization_levels: set[int] = set()
     workstreams = False
     for raw in body.splitlines():
         line = raw.strip()
-        if line.startswith("## "):
-            workstreams = line.startswith("## Workstream checklists")
-            localization = False
-            continue
-        if line.startswith("### "):
-            localization = bool(re.search(r"locali[sz]ation|i18n", line, re.I))
+        if heading := re.match(r"^(#{1,6})\s+", line):
+            level = len(heading[1])
+            if level <= 2:
+                workstreams = line.startswith("## Workstream checklists")
+            localization_levels = {n for n in localization_levels if n < level}
+            if re.search(r"locali[sz]ation|i18n", line, re.I):
+                localization_levels.add(level)
             continue
         if not line or line == "---":
             continue
@@ -608,7 +609,7 @@ def tracker_children(body: str) -> dict[int, tuple[str, bool]]:
         number = int(bare or linked)
         if number in children:
             raise ValueError(f"Duplicate tracker entry #{number}")
-        blocks = priority != "P2" or number == 888 or localization or bool(
+        blocks = priority != "P2" or number == 888 or bool(localization_levels) or bool(
             re.search(r"\b(?:locali[sz]ation|i18n)\b", line, re.I))
         children[number] = (priority, blocks)
     if not set(range(888, 914)).issubset(children) or len(children) > 100:

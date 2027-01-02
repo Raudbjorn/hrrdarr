@@ -33,7 +33,11 @@ class ReportTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 runner.tracker_children(body + "\n" + bad)
         added = "\n### Localization\n- [ ] **P2** #915"
-        self.assertTrue(runner.tracker_children(body + added)[915][1])
+        # A subheading inherits the gate until the next sibling section.
+        for heading in ("## Localization", "### Localization", "## I18N\n### Translations"):
+            rows = runner.tracker_children(body + f"\n{heading}\n- [ ] **P2** #915\n## Other\n- [ ] **P2** #916")
+            self.assertTrue(rows[915][1])
+            self.assertFalse(rows[916][1])
         reply = json.dumps({"data": {"repository": {"main": {"target": {"oid": "abc"}}}}})
         with patch.object(runner, "capture", side_effect=[body, reply, "", body + added]):
             with self.assertRaisesRegex(ValueError, "Tracker changed"):
