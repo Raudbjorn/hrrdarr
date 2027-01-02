@@ -997,6 +997,7 @@ async fn discovery_extended_sorts_custom_filters_and_rich_fields() -> Result<(),
             "title": "Alpha Cinema",
             "year": 2024,
             "certifications": [{"country": "US", "certification": "PG-13"}],
+            "genres": [],
             "movieRatings": {}
         }
     ]);
@@ -1004,6 +1005,9 @@ async fn discovery_extended_sorts_custom_filters_and_rich_fields() -> Result<(),
     assert_eq!(run2["popular"], 1, "{run2}");
     let after_change = h.get("/api/v1/movies/discover?q=Alpha").await;
     assert_eq!(H::ids(&after_change), [701], "{after_change}");
+    // An explicit empty list replaces the cached genre and removes its filter match.
+    assert_eq!(after_change["items"][0]["genres"], json!([]));
+    assert!(H::ids(&h.get("/api/v1/movies/discover?q=Alpha&genre=Sci-Fi").await).is_empty());
     assert!(
         after_change["items"][0]["certification"].is_null(),
         "stale US certification must not survive switch to GB: {after_change}"
