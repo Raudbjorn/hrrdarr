@@ -1,6 +1,6 @@
 // Owned library_ui_fixture only: real HTTP, two independent mock clients, no fabricated receipts.
 import assert from 'node:assert/strict';
-import { navigate, catalogDirectory } from './workspace.mjs';
+import { navigate, catalogDirectory, addFromCatalogue } from './workspace.mjs';
 import {realpath,stat} from 'node:fs/promises';
 import {basename,isAbsolute,join} from 'node:path';
 const { launchChromium } = await import('./playwright.mjs');
@@ -51,7 +51,7 @@ async function addLibrary(domain,external=202){
  const title=`Search ${domain==='tv'?'series':'movie'} ${external}`;
  await page.getByRole('button',{name:new RegExp(`^${title} `)}).click();
  await (await catalogDirectory(page)).fill(join(scratch,`search-${domain}-${external}`));
- await page.getByRole('button',{name:'Add to library',exact:true}).click();
+ await addFromCatalogue(page);
  await page.getByRole('article',{name:'Library detail'}).getByRole('heading',{name:title,exact:true}).waitFor();
  const item=(await api('get',libraryPath(domain))).items.find(row=>row.title===title);assert.ok(item);
  const profile=await api('post',`/api/v1/${domain}/quality-profiles`,{name:`Selection browser ${domain} ${external}`,items:[{kind:'quality',quality_id:5,allowed:true,min_size:0},{kind:'quality',quality_id:3,allowed:true,min_size:0}],policy:{upgrade_allowed:true,cutoff:{kind:'quality',quality_id:3},min_format_score:0,cutoff_format_score:0,min_upgrade_format_score:1,language_id:domain==='movies'?-2:null,format_items:[]}},201);
@@ -112,7 +112,8 @@ try{
   await navigate(page, 'Tags');const panel=page.getByRole('region',{name:'Tags settings',exact:true});
   await ready(panel.getByRole('button',{name:domain==='tv'?'TV':'Movies',exact:true}));await panel.getByRole('button',{name:domain==='tv'?'TV':'Movies',exact:true}).click();
   await ready(panel.getByRole('button',{name:'Reload tags',exact:true}));await panel.getByRole('button',{name:'Reload tags',exact:true}).click();
-  await panel.getByRole('button',{name:`Usage of ${tags[domain].label}`,exact:true}).click();await panel.getByRole('region',{name:'Tag usage'}).getByText(`Download client ${primary.id}`,{exact:true}).waitFor();
+  // The usage view resolves provider names. The API assertion above checks the ID.
+  await panel.getByRole('button',{name:`Usage of ${tags[domain].label}`,exact:true}).click();await panel.getByRole('region',{name:'Tag usage'}).getByText(`Download client ${primary.name}`,{exact:true}).waitFor();
   // Return to the persisted editor before checking the next domain's selected options.
   await edit(primary);
  }
@@ -159,12 +160,12 @@ try{
  assert.equal(addCount(await observations(primaryOrigin)),addCount(beforeExplicit));
  assert.equal(addCount(await observations(alternateOrigin)),addCount(alternateAfterTv)+1);
  downloads=await request(alternateOrigin,'get','/fixture-completed');assert.deepEqual(downloads.map(value=>value.category).sort(),['movies','tv']);
- // No eligible client remains a real pending receipt with a visible retry deadline.
+ // The API exposes rejection codes. The alert translates them and RSS displays retry deadlines.
  await addLibrary('tv',203);await setEnabled(primary,false);await setEnabled(alternate,false);
  const pendingPrimary=addCount(await observations(primaryOrigin)),pendingAlternate=addCount(await observations(alternateOrigin));
  const pending=await automaticSearch('tv',indexer,'',203,value=>value.selected_candidate_status==='pending'&&value.selected_candidate_error_code==='download_client_unavailable');
  assert.equal(pending.selected_client_id,null);assert.deepEqual(pending.selected_client_attempts,[]);
- await search.getByRole('button',{name:'Check search status',exact:true}).click();await search.getByRole('alert').filter({hasText:'download_client_unavailable'}).waitFor();
+ await search.getByRole('button',{name:'Check search status',exact:true}).click();await search.getByRole('alert').filter({hasText:'No eligible download client is available'}).waitFor();
  await navigate(page, 'RSS');await ready(rss.getByLabel(/^RSS media/));await rss.getByLabel(/^RSS media/).selectOption('tv');
  await rss.getByRole('button',{name:'Check RSS status',exact:true}).click();
  const receipt=rss.getByRole('listitem').filter({hasText:pending.selected_candidate_id});
@@ -192,7 +193,7 @@ try{
  const unknown=await automaticSearch('movies',indexer,'',203,value=>value.selected_candidate_status==='reconciling'&&value.selected_client_attempts.some(attempt=>attempt.state==='unknown'));
  assert.equal(unknown.selected_client_id,primary.id);assert.equal(unknown.selected_candidate_error_code,'submission_unknown');
  await showAttempts(unknown,[[primary.id,'unknown','Outcome uncertain']]);
- await search.getByRole('alert').filter({hasText:'submission_unknown'}).waitFor();
+ await search.getByRole('alert').filter({hasText:'The client did not confirm the download'}).waitFor();
  assert.equal(addCount(await observations(primaryOrigin)),unknownPrimary+1);assert.equal(addCount(await observations(alternateOrigin)),unknownAlternate);
  const acceptedUnknown=await request(primaryOrigin,'get','/fixture-completed');assert.equal(acceptedUnknown.length,1);assert.equal(acceptedUnknown[0].category,'movies');
  await navigate(page, 'RSS');await ready(rss.getByLabel(/^RSS media/));await rss.getByLabel(/^RSS media/).selectOption('movies');

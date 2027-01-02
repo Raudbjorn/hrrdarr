@@ -23,7 +23,7 @@ try {
   await form.getByRole('button',{name:'Save',exact:true}).click();
   await panel.getByText('Import list "Contrast movies" saved.').waitFor();
   await panel.getByRole("button",{name:"Sync now Contrast movies",exact:true}).click();
-  await panel.getByText(/^Succeeded: fetched 2,/).waitFor();
+  await panel.getByText(/^Record only: 2 found/).waitFor();
   await panel.getByRole("button",{name:"Items Contrast movies",exact:true}).click();
   // Item badges sit on a separate surface inside the expanded list.
   await panel.getByRole("list",{name:"List items"}).locator(".badge").nth(1).waitFor();

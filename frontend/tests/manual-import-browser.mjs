@@ -5,7 +5,7 @@
 // exercise history pruning, or hold unchanged real GET responses to expose read races.
 // File failures/recovery and every admitted command are real.
 import assert from 'node:assert/strict';
-import { navigate, catalogDirectory } from './workspace.mjs';
+import { navigate, catalogDirectory, addFromCatalogue } from './workspace.mjs';
 import {constants} from 'node:fs';
 import {copyFile, mkdir, readFile, realpath, rename, stat} from 'node:fs/promises';
 import {basename, isAbsolute, join} from 'node:path';
@@ -95,16 +95,16 @@ async function add(domain,title,directory,query='Fixture'){
   await page.getByRole('button',{name:'Search',exact:true}).click();
   await page.getByRole('button',{name:new RegExp(`^${title} `)}).click();
   await (await catalogDirectory(page)).fill(directory);
-  await page.getByRole('button',{name:'Add to library',exact:true}).click();
+  await addFromCatalogue(page);
   await detail.getByRole('heading',{name:title,exact:true}).waitFor();
   const collection=await get(domain==='tv'?'/api/v1/tv/series':'/api/v1/movies');
   const item=collection.items.find(item=>item.title===title);assert.ok(item);return item;
 }
 async function useCurrentTarget(label){
   const change=manual.getByRole('button',{name:new RegExp(`^Discard form and use ${label.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')}$`)});
-  await until(async()=>({change:await change.count(),text:await manual.locator('form').innerText()}),value=>value.change>0||value.text.includes(`Selected target: ${label} (`),'Current target did not reach import form');
+  await until(async()=>({change:await change.count(),text:await manual.locator('form').filter({hasText:'Prepare an import'}).innerText()}),value=>value.change>0||value.text.includes(`Selected target: ${label} (`),'Current target did not reach import form');
   if(await change.count())await change.click();
-  await manual.locator('form').getByText(new RegExp(`^Selected target: ${label.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')} \\(`)).waitFor();
+  await manual.locator('form').filter({hasText:'Prepare an import'}).getByText(new RegExp(`^Selected target: ${label.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')} \\(`)).waitFor();
 }
 async function preview(source,destination,target,overrides={}){
   await manual.getByLabel('Source file',{exact:true}).fill(source);
@@ -320,7 +320,7 @@ try{
     await navigate(page, 'Library');await check();
     selectionGate.release();
     await detail.getByRole('heading',{name:'Fixture series',exact:true}).waitFor();
-    await detail.getByText(/^1 associated file · /).waitFor();
+    await detail.getByText(/^1 associated file\b/).waitFor();
     overlays.push('Actual pre-import TV detail GET held across real completion and then delivered; refreshed owner statistics required');
   }finally{await selectionGate.close();}
   const tvFile=await assertMedia(tvEntry,originalTv);await assertMedia(movieEntry,originalMovie);

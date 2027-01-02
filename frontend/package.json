@@ -7,6 +7,7 @@
     "check": "npm run check:api && svelte-check --tsconfig ./tsconfig.json",
     "generate:api": "cargo run --locked --manifest-path ../Cargo.toml --bin generate-api --",
     "check:api": "npm run generate:api -- --check",
+    "browser:shard": "node tests/run-browser-shard.mjs",
     "browser:install": "playwright install chromium",
     "browser:installed": "node tests/installed-session-browser.mjs",
     "browser:smoke": "node tests/ux-recovery-browser.mjs",

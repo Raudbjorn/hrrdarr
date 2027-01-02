@@ -1,7 +1,7 @@
 // Owned library_ui_fixture + in-process SABnzbd API mock on 127.0.0.1:0 only; never a live SABnzbd.
 // Drives the real ProviderPanel/ActivityPanel against real provider/command endpoints for TV and movies.
 import assert from 'node:assert/strict';
-import { navigate } from './workspace.mjs';
+import { navigate, allowScheduleDiscard } from './workspace.mjs';
 import {createServer} from 'node:http';
 import {join} from 'node:path';
 import {screenshotDir} from './screenshots.mjs';
@@ -65,7 +65,7 @@ function assertReadOnly(){assert.deepEqual(mock.unexpected,[],'Mock received a n
 const browser=await launchChromium();
 const page=await browser.newPage({viewport:{width:1280,height:900}});page.setDefaultTimeout(20000);
 const errors=[];page.on('pageerror',error=>errors.push(error.message));
-page.on('dialog',dialog=>{errors.push(`Unexpected dialog: ${dialog.message()}`);void dialog.dismiss();});
+allowScheduleDiscard(page, errors);
 // Secrets typed into the UI must never appear in an API response body.
 const leaks=[];page.on('response',async response=>{if(!new URL(response.url()).pathname.startsWith('/api/'))return;try{const body=await response.text();if(secrets.some(secret=>body.includes(secret)))leaks.push(new URL(response.url()).pathname);}catch{}});
 // Reasoning: #907 moved Download refresh & command history to Settings -> Providers and unified Activity Queue (#908).
@@ -201,10 +201,16 @@ try{
  await field('Credential action').selectOption('replace');await editor.getByLabel(/^Credential type/).selectOption('username_password');
  assert.equal(await field('API key').count(),0);
  await field('Username').fill(USER);await field('Password').fill(PASSWORD);
- const credentialsProbe=page.waitForResponse(r=>new URL(r.url()).pathname==='/api/v1/providers/test-draft');
+ // The draft and saved probes use the same lane as scheduled refreshes.
  const accountMark=mock.observations.length;
- await editor.getByRole('button',{name:'Test draft',exact:true}).click();
- const testedDraft=await credentialsProbe;assert.equal(testedDraft.status(),200);
+ await until(async()=>{
+  const credentialsProbe=page.waitForResponse(r=>new URL(r.url()).pathname==='/api/v1/providers/test-draft');
+  await editor.getByRole('button',{name:'Test draft',exact:true}).click();
+  const reply=await credentialsProbe;
+  if(reply.status()===429&&(await reply.json()).error?.code==='provider_busy')return false;
+  assert.equal(reply.status(),200);
+  return true;
+ },Boolean,'Draft probe was never admitted');
  assertKeyed(testCalls(since(accountMark)),'account');
  assert.deepEqual(await api('get',`/api/v1/providers/${created.id}`),stored,'Draft testing does not change the stored key');
  const accountSaved=await save('PUT');assert.deepEqual(accountSaved.settings,stored.settings);

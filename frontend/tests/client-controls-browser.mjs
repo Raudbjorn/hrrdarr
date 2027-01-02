@@ -65,7 +65,7 @@ try {
     const path = join(scratch, `search-${domain}-203`);
     const settings = { monitored: true, quality_profile_id: profile.id };
     const owner = tv
-      ? await create('/tv/series/lookup', { tvdb_id: 203, path, settings: { ...settings, series_type: 'standard', use_scene_numbering: false } })
+      ? await create('/tv/series/lookup', { tvdb_id: 203, path, settings: { ...settings, series_type: 'standard', season_folder: false, use_scene_numbering: false } })
       : await create('/movies/lookup', { tmdb_id: 203, path, settings: { ...settings, minimum_availability: 'released' } });
     const association = tv ? { media_type: 'episode', id: (await get(`/episodes?series_id=${owner.id}`)).items[0].id }
       : { media_type: 'movie', id: owner.id };
@@ -137,7 +137,10 @@ try {
   await refresh(tv);
   await refresh(movie);
   await button(row(tv), 'Pause').waitFor();
-  assert.equal(await button(row(tv), 'Remove and delete files').count(), 0, 'no destructive action on an active transfer');
+  // Active transfers offer removal, but must require explicit confirmation before client I/O.
+  await button(row(tv), 'Remove and delete files').click();
+  await button(row(tv), 'Cancel removal').click();
+  assert.deepEqual(requests, [], 'cancelling removal must preserve an active transfer');
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   // Reasoning: #907 removed the duplicate "Selected scope observations" snapshot table from ActivityPanel;
   // pause fencing is now verified directly on the single unified Queue table.

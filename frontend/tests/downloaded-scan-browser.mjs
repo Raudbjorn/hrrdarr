@@ -35,6 +35,8 @@ async function addLibrary(domain){
  const title=domain==='tv'?'Fixture series':'Fixture movie';
  await page.getByRole('button',{name:new RegExp(`^${title} `)}).click();
  await (await catalogDirectory(page)).fill(domain==='tv'?tvRoot:movieRoot);
+ // Use a flat series folder so the destination assertions below match the explicit layout.
+ if(domain==="tv")await page.getByLabel("Use season folders",{exact:true}).uncheck();
  await page.getByRole('button',{name:'Add to library',exact:true}).click();await libraryDetail.getByRole('heading',{name:title,exact:true}).waitFor();
  const item=(await api('get',libraryPath(domain))).items.find(row=>row.title===title);assert.ok(item);
  // Scan decisions require a configured profile; WEBDL-1080p (catalog quality 3) is allowed.
@@ -232,7 +234,8 @@ try {
  await summary('Finished: 1 imported, 1 rejected, 0 already imported, 0 failed.');
  assert.equal(scanPosts.length,postsBeforeTracked+2);
  const successor=scanPosts.at(-1);assert.notEqual(successor.body.id,trackedScan.body.id,'The original inventory is never reopened');
- assert.deepEqual({...successor.body,id:undefined},{id:undefined,path:trackedFolder,mode:'copy',priority:'normal',tracked:trackedIdentity,supersedes_command_id:trackedScan.body.id});
+ // Successor scans re-evaluate the transfer policy for each remaining file.
+ assert.deepEqual({...successor.body,id:undefined},{id:undefined,path:trackedFolder,mode:'auto',priority:'normal',tracked:trackedIdentity,supersedes_command_id:trackedScan.body.id});
  await detail.getByText('Complete: 1 of 1 covered.',{exact:true}).waitFor();
  await entry(trackedFile).getByText('complete',{exact:true}).waitFor();
  assert.ok(existsSync(join(tvRoot,trackedFile)),'The remaining file reached the library');

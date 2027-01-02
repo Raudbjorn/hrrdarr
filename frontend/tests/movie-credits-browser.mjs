@@ -1,6 +1,6 @@
 // Owned fixture: real add/read/refresh. Read-error, incomplete-page and delayed-response cases use overlays.
 import assert from 'node:assert/strict';
-import { catalogDirectory } from './workspace.mjs';
+import { catalogDirectory, addFromCatalogue } from './workspace.mjs';
 import {realpath, readFile} from 'node:fs/promises';
 import {basename, isAbsolute, join} from 'node:path';
 import {screenshotDir} from './screenshots.mjs';
@@ -61,7 +61,7 @@ async function add(media, search, title, directory, availability = 'released') {
     assert.equal(await minimum.inputValue(), 'released');
     if (availability !== 'released') await minimum.selectOption(availability);
   } else assert.equal(await page.getByLabel('Minimum availability').count(), 0);
-  await page.getByRole('button', {name: 'Add to library', exact: true}).click();
+  await addFromCatalogue(page);
   await page.getByRole('article', {name: 'Library detail'}).getByRole('heading', {name: title, exact: true}).waitFor();
   const result = (await get(media === 'tv' ? '/api/v1/tv/series' : '/api/v1/movies')).items.find(item => item.title === title);
   assert.ok(result);

@@ -28,7 +28,7 @@ try {
   await button('Descending').click();
   await descending;
   await page.waitForFunction(() => document.querySelector('input[aria-label^="Select "]')?.getAttribute('aria-label') === 'Select Zebra');
-  await page.getByRole('button',{name:/^Zebra/}).first().click();
+  await page.getByRole('link',{name:/^Zebra/}).first().click();
   const season = button('Season 1: monitored');
   await season.waitFor();
   for (const title of ['Zebra', 'Alpine']) await page.getByLabel('Select ' + title, {exact:true}).check();
@@ -36,7 +36,7 @@ try {
   await page.getByText('Updated monitoring for 2 selected titles.', {exact:true}).waitFor();
   assert.ok(await season.isVisible(), 'a bulk response omits season detail');
   // Pause the write and the subsequent detail read independently. Neither may erase a new draft.
-  await page.getByText('Library settings',{exact:true}).click();
+  await page.locator('summary').filter({hasText:/^Library settings$/}).click();
   await page.getByLabel('Select Zebra',{exact:true}).check();
   const preset=page.getByLabel('Episode monitoring');
   await preset.selectOption('none');

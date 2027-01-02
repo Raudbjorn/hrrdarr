@@ -2,7 +2,7 @@
 // Drives the real ProviderPanel/ActivityPanel against real provider/command endpoints for TV and movies.
 import assert from 'node:assert/strict';
 import {assertLabelReads} from './label-client-observations.mjs';
-import { navigate } from './workspace.mjs';
+import { navigate, allowScheduleDiscard } from './workspace.mjs';
 import {createServer} from 'node:http';
 import {join} from 'node:path';
 import {screenshotDir} from './screenshots.mjs';
@@ -71,7 +71,7 @@ function assertReadOnly(){assert.deepEqual(mock.unexpected,[],'Mock received a m
 const browser=await launchChromium();
 const page=await browser.newPage({viewport:{width:1280,height:900}});page.setDefaultTimeout(20000);
 const errors=[];page.on('pageerror',error=>errors.push(error.message));
-page.on('dialog',dialog=>{errors.push(`Unexpected dialog: ${dialog.message()}`);void dialog.dismiss();});
+allowScheduleDiscard(page, errors);
 // Secrets typed into the UI must never appear in an API response body.
 const secrets=[PASSWORD_ORIGINAL,PASSWORD_ROTATED,SESSION];
 const leaks=[];page.on('response',async response=>{if(!new URL(response.url()).pathname.startsWith('/api/'))return;try{const body=await response.text();if(secrets.some(s=>body.includes(s)))leaks.push(new URL(response.url()).pathname);}catch{}});

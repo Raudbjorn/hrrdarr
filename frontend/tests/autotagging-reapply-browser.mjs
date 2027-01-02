@@ -66,7 +66,8 @@ try {
     await button('Cancel reapply').click();
     assert.equal(writes.length,before);
     await review();
-    await api('PUT',rules+'/'+created.id,rule('Updated '+domain,tag.id,'Drama'));
+    // Each competing edit must use the saved revision. Only the reapply preview is stale.
+    const updated=await api('PUT',rules+'/'+created.id,{...rule('Updated '+domain,tag.id,'Drama'),revision:created.revision});
     await button('Reapply to 1 '+label).click();
     await panel.getByRole('alert').filter({hasText:'rules changed'}).waitFor();
     assert.deepEqual((await api('GET',target)).tag_ids,[]);
@@ -76,7 +77,7 @@ try {
     await saved();
     assert.deepEqual((await api('GET',target)).tag_ids,[tag.id]);
     if(domain==='tv') assert.deepEqual((await api('GET','v1/movies/'+seed.movie_id)).tag_ids,[]);
-    await api('PUT',rules+'/'+created.id,rule('No longer matches '+domain,tag.id,'comedy'));
+    await api('PUT',rules+'/'+created.id,{...rule('No longer matches '+domain,tag.id,'comedy'),revision:updated.revision});
     await review();
     await button('Reapply to 1 '+label).click();
     await saved();

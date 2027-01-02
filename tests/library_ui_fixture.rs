@@ -1742,6 +1742,18 @@ async fn library_ui_fixture() {
             )
             .route("/shows/en/{id}", get(tv_detail))
             .route("/shows/fr/{id}", get(translated_calendar_show))
+            // Discovery validates uncatalogued titles with the bulk lookup before adding.
+            .route(
+                "/movie/bulk",
+                post(|Json(ids): Json<Vec<u32>>| async move {
+                    Json(
+                        ids.into_iter()
+                            .filter(|id| matches!(id, 202 | 203))
+                            .map(|id| json!({"tmdbId": id, "title": format!("Search movie {id}"), "year": 2021}))
+                            .collect::<Vec<_>>(),
+                    )
+                }),
+            )
             .route("/movie/{id}", get(movie_detail))
             .route("/movie/collection/{id}", get(collection_detail))
             .route("/search/en", get(search))

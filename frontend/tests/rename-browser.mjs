@@ -32,7 +32,7 @@ try{
  await detail.getByText(/0 associated files/).waitFor();
  const episodeList=detail.getByRole('region',{name:'Episode list'});
  const metadata=detail.getByRole('region',{name:'File metadata'});
- await detail.getByText('Library settings',{exact:true}).click();
+ await detail.locator('summary').filter({hasText:/^Library settings$/}).click();
  const draft=detail.getByLabel('Series type',{exact:true});
  await draft.selectOption('anime');
  const scroll=await page.evaluate(()=>{window.scrollTo(0,150);return window.scrollY;});

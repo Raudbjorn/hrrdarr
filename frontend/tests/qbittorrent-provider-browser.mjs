@@ -44,10 +44,16 @@ try {
     const reply=await page.request.get(origin+path);assert.equal(reply.status(),200);
     const text=await reply.text();assert.ok(!text.includes(token),'An API response exposed a credential');return JSON.parse(text);
   };
-  async function submit(control,method,path,status=200){
+  async function submit(control,method,path,status=200,retries=5){
     const done=page.waitForResponse(r=>r.request().method()===method&&new URL(r.url()).pathname===path);
     await control.click();const reply=await done;
     const text=await reply.text();assert.ok(!text.includes(token),'A provider response exposed a credential');
+    // A simultaneous scheduled refresh owns the provider lane. Only a rejected
+    // read-only probe is safe to repeat, never a save or a bulk operation.
+    if(reply.status()===429 && path.endsWith('/test') && JSON.parse(text).error.code==='provider_busy' && retries>0){
+      await page.waitForTimeout(500);
+      return submit(control,method,path,status,retries-1);
+    }
     assert.equal(reply.status(),status,text);return text?JSON.parse(text):null;
   }
   const path='/api/v1/providers';

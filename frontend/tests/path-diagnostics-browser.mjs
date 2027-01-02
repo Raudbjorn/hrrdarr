@@ -100,7 +100,7 @@ async function healthRun(domain,expectedReason){
  await openCheckPage(health,snapshot,'remote_path_mapping');
  const row=healthRow(health,domain,'remote_path_mapping');
  const issue=snapshot.issues.find(issue=>issue.identity.check_key==='remote_path_mapping');
- if(issue){assert.equal(issue.severity,'error');await assertIssue(row,issue);assert.ok(!issue.message.includes(scratch));}
+ if(issue){assert.equal(issue.severity,'error');await assertIssue(row,issue);assert.ok(issue.message.includes('Affected: '+scratch),'Authenticated diagnostics identify the affected local path');}
  else await row.getByText('No cached issue.',{exact:true}).waitFor();
  return snapshot;
 }

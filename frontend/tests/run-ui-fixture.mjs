@@ -8,24 +8,27 @@ import { dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
 
 const journey = process.argv[2];
-assert.ok(process.argv.length === 3 && ['scn007', 'manual-import', 'system-status', 'system-diagnostics', 'calendar', 'display', 'statistics', 'ui-settings', 'library-preferences', 'tv-source', 'library-editor', 'library-removal', 'library-filters', 'workspace-filters',
-  'health', 'indexer-backoff', 'client-backoff', 'path-diagnostics', 'removed-metadata-health'].includes(journey),
-  'Expected a supported UI fixture journey');
+assert.ok(process.argv.length === 3 && /^[a-z0-9-]+$/.test(journey), 'Expected one browser journey');
+await access(join(import.meta.dirname, journey + '-browser.mjs'));
 process.umask(0o077);
 const frontend = dirname(import.meta.dirname);
 await access(join(frontend, 'dist/index.html'));
 const { preview } = await import('vite');
 
 // Start the exact executable directly so a timeout cannot orphan a child of Cargo.
-const build = execFileSync('cargo', [
-  'test', '--locked', '--test', 'library_ui_fixture', '--no-run', '--message-format=json-render-diagnostics',
-], {
-  cwd: dirname(frontend), encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'],
-  timeout: 30 * 60_000, maxBuffer: 8 * 1024 * 1024,
-});
-const targets = build.trim().split('\n').map(line => JSON.parse(line))
-  .filter(row => row.target?.name === 'library_ui_fixture' && row.executable);
-assert.equal(targets.length, 1, 'Expected exactly one library_ui_fixture test executable');
+function buildFixture() {
+  const build = execFileSync('cargo', [
+    'test', '--locked', '--test', 'library_ui_fixture', '--no-run', '--message-format=json-render-diagnostics',
+  ], {
+    cwd: dirname(frontend), encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'],
+    timeout: 30 * 60_000, maxBuffer: 8 * 1024 * 1024,
+  });
+  const targets = build.trim().split('\n').map(line => JSON.parse(line))
+    .filter(row => row.target?.name === 'library_ui_fixture' && row.executable);
+  assert.equal(targets.length, 1, 'Expected exactly one library_ui_fixture test executable');
+  return targets[0].executable;
+}
+const executable = process.env.HRRDARR_UI_FIXTURE_BINARY || buildFixture();
 
 async function runJourney(fixture) {
   const ui = await preview({
@@ -39,11 +42,12 @@ async function runJourney(fixture) {
     const address = ui.httpServer.address();
     assert.equal(address.address, '127.0.0.1');
     const browser = spawn(process.execPath, [join(import.meta.dirname, `${journey}-browser.mjs`)], {
-      stdio: 'inherit', timeout: 10 * 60_000,
+      stdio: 'inherit', timeout: (journey === 'library' ? 20 : 10) * 60_000,
       env: {
         ...process.env, UI_URL: `http://127.0.0.1:${address.port}`,
         UI_FIXTURE_JSON: JSON.stringify(fixture), UI_SCRATCH: fixture.scratch,
         UI_TV_ROOT: fixture.tv_path, UI_MOVIE_ROOT: fixture.movie_path,
+        UI_ALTERNATE_PROVIDER_ORIGIN: fixture.alternate_provider_origin,
         UI_PROVIDER_ORIGIN: fixture.provider_origin, UI_METADATA_ORIGIN: fixture.metadata,
       },
     });
@@ -55,7 +59,7 @@ async function runJourney(fixture) {
 }
 
 const root = await mkdtemp(join(tmpdir(), 'hrrdarr-ui-'));
-const child = spawn(targets[0].executable, ['--ignored', '--nocapture', '--exact', 'library_ui_fixture'], {
+const child = spawn(executable, ['--ignored', '--nocapture', '--exact', 'library_ui_fixture'], {
   cwd: dirname(frontend), stdio: ['ignore', 'pipe', 'inherit'],
   env: { HOME: root, TMPDIR: root, PATH: process.env.PATH,
     ...(journey === 'manual-import' ? {HRRDARR_UI_PAUSE_COMMANDS:'1'} : {}) },
@@ -75,7 +79,7 @@ try {
     assert.equal(fixture.shutdown, join(fixture.scratch, 'shutdown'));
     assert.equal(fixture.tv_path, join(fixture.scratch, 'tv'));
     assert.equal(fixture.movie_path, join(fixture.scratch, 'movies'));
-    for (const url of [fixture.api, fixture.provider_origin, fixture.metadata]) assert.match(url, /^http:\/\/127\.0\.0\.1:\d+$/);
+    for (const url of [fixture.api, fixture.provider_origin, fixture.alternate_provider_origin, fixture.list_origin, fixture.metadata]) assert.match(url, /^http:\/\/127\.0\.0\.1:\d+$/);
     shutdown = fixture.shutdown;
     await runJourney(fixture);
     break;

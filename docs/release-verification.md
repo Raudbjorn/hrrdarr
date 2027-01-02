@@ -6,12 +6,16 @@
 
 [Release browser journeys](../.github/workflows/ci.yml) runs on pull requests, pushes to
 `main` and manual dispatch. It builds the production UI and installs Chromium through
-the Playwright CLI locked by `npm ci`. It runs `session` on the debug server, `manual-movie`
-and `manual-tv`, `browser:smoke`, then `run-ui-fixture.mjs` for `scn007`, `library-editor`,
-`library-filters` and `workspace-filters`. It rebuilds the server in release mode for
-`release-session`. A nonzero exit fails the job. Screenshots stay on the runner.
+the Playwright CLI locked by `npm ci`. Six debug shards distribute the sorted
+`frontend/tests/*-browser.mjs` inventory, including axe-core checks and both automation
+modes. The release shard handles installed release-only tests and repeats session and
+navigation. Scripts using `UI_URL` get an isolated Rust fixture and Vite preview.
+Run one shard with `npm --prefix frontend run browser:shard -- 1/6` or substitute
+`release`, after building the UI and setting `HRRDARR_TEST_BINARY` to the corresponding
+absolute server path. Any failed journey fails its shard and the required aggregate check.
+Screenshots stay on the runner. The inventory test checks coverage as scripts are added.
 
-This subset does not replace `full` or produce release evidence. Use the commands below
+The browser matrix does not replace `full` or produce release evidence. Use the commands below
 to run the complete checks against a clean revision.
 
 ## Run the checks

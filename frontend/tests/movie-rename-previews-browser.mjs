@@ -26,7 +26,7 @@ try{
  const source=`${scratch}/incoming/movie.mkv`,destination=`${scratch}/movies/<original>.mkv`;
  const operation=await request('POST','/api/v1/imports',{target:{media_type:'movie',id:movie.id},source,destination,mode:'copy'},202);
  assert.equal((await request('POST',`/api/v1/imports/${operation.id}/execute`)).status,'complete');
- const secondImport=await request('POST','/api/v1/imports',{target:{media_type:'movie',id:unchanged.id},source,destination:`${scratch}/search-movies-203/Exact.mkv`,mode:'copy'},202);
+ const secondImport=await request('POST','/api/v1/imports',{target:{media_type:'movie',id:unchanged.id},source,destination:`${scratch}/search-movies-203/Unchanged Preview.mkv`,mode:'copy'},202);
  assert.equal((await request('POST',`/api/v1/imports/${secondImport.id}/execute`)).status,'complete');
  const originalBytes=await readFile(source),destinationBytes=await readFile(destination),originalStat=await stat(destination);
  const files=await request('GET',`/api/v1/movies/files?movie_ids=${movie.id}`);assert.equal(files.items.length,1);
@@ -44,14 +44,16 @@ try{
  // Reasoning: cmd.011 now exists, so the old 'no Rename control' assertion is stale. Rename controls exist but a preview never clicks them.
  await panel.getByText(/The preview does not check destination occupancy or links\./).waitFor();
  await panel.getByRole('button',{name:'Rename selected (1)',exact:true}).waitFor();await panel.getByRole('button',{name:'Rename all',exact:true}).waitFor();
- await detail.getByText('Library settings',{exact:true}).click();await detail.getByLabel('Minimum availability',{exact:true}).selectOption('announced');
+ await detail.locator('summary').filter({hasText:/^Library settings$/}).click();await detail.getByLabel('Minimum availability',{exact:true}).selectOption('announced');
  const configured=await configure(true,'{Movie Title}');assert.equal((await reload()).status(),200);await panel.getByText('Preview Film.mkv',{exact:true}).waitFor();
  await panel.getByText(`Naming revision ${configured.revision}. Paths are relative to this movie’s folder.`,{exact:true}).waitFor();
  assert.equal(await detail.getByLabel('Minimum availability',{exact:true}).inputValue(),'announced');assert.deepEqual(await request('GET',`/api/v1/movies/${movie.id}`),saved);
- // A token with an absent optional fact gives an actual per-file unavailable result, not global empty success.
- await configure(true,'{Edition Tags}');assert.equal((await reload()).status(),200);
- await panel.getByText('This file cannot produce a safe name from the naming pattern.',{exact:true}).waitFor();await panel.getByText('1 files considered; 0 unchanged; 1 unavailable.',{exact:true}).waitFor();
- await configure(true,'{Movie Title}');await reload();await panel.getByText('Preview Film.mkv',{exact:true}).waitFor();
+ // A pattern missing the title is now rejected before a preview can be produced.
+ const current=await request('GET','/api/v1/movies/config/naming');
+ const rejection=await request('PUT','/api/v1/movies/config/naming',{...current,standard_movie_format:'{Edition Tags}'},400);
+ assert.equal(rejection.error.code,'naming_format_not_identifying');
+ assert.equal((await reload()).status(),200);
+ await panel.getByText('Preview Film.mkv',{exact:true}).waitFor();
  // A preview did not save the availability draft. Declining the owner change must
  // retain both that draft and its original bookmark before we explicitly discard it.
  const draftUrl=page.url();
@@ -63,7 +65,7 @@ try{
  assert.equal(await detail.getByLabel('Minimum availability',{exact:true}).inputValue(),'announced');
  page.once('dialog',dialog=>dialog.accept());
  // Natural unchanged results are separate from a movie with no file.
- await configure(true,'Exact');await choose('Unchanged Preview');await panel.getByRole('button',{name:'Preview filenames',exact:true}).click();await panel.getByText('No filename changes.',{exact:true}).waitFor();await panel.getByText('1 files considered; 1 unchanged; 0 unavailable.',{exact:true}).waitFor();
+ await configure(true,'{Movie Title}');await choose('Unchanged Preview');await panel.getByRole('button',{name:'Preview filenames',exact:true}).click();await panel.getByText('No filename changes.',{exact:true}).waitFor();await panel.getByText('1 files considered; 1 unchanged; 0 unavailable.',{exact:true}).waitFor();
  await configure(true,'{Movie Title}');
  await choose('Empty Preview');await panel.getByRole('button',{name:'Preview filenames',exact:true}).click();await panel.getByText('No movie files to preview.',{exact:true}).waitFor();
  await choose('Preview Film');await panel.getByRole('button',{name:'Preview filenames',exact:true}).click();await panel.getByText('Preview Film.mkv',{exact:true}).waitFor();
