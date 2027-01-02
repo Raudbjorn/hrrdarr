@@ -8,7 +8,7 @@
   import {describeHostResult,type GeneralSettingsState,type HostListView} from './general-settings';
 
   const tr = useTranslation();
-  const { showKeys = false, account }: { showKeys?: boolean; account?: { username: string; renamed: (username: string) => void; logoutEverywhere: () => void } } = $props();
+  const { showKeys = false, account }: { showKeys?: boolean; account?: { username: string; session: boolean; renamed: (username: string) => void; logoutEverywhere: () => void; signIn?: () => void } } = $props();
   let model=$state<GeneralSettingsState|null>(null),loading=$state(false);
   const editable=$derived(model?.kind==='ready' && model.view.supportsPreferences && canManageProcess());
   let alive=true,epoch=0;
@@ -41,7 +41,11 @@
   {:else if model?.kind==='ready'}
     {@const view=model.view}
     <section aria-label={tr("Authentication")}><h2>{tr("Authentication")}</h2><p>{view.authentication}</p>
-      {#if account && canManageProcess()}<AccountForm username={account.username} renamed={account.renamed} logoutEverywhere={account.logoutEverywhere} />{/if}
+      {#if account && account.session && !view.external && canManageProcess()}<AccountForm username={account.username} renamed={account.renamed} logoutEverywhere={account.logoutEverywhere} />{/if}
+      {#if account && !account.session && account.signIn && !view.external && canManageProcess()}
+        <p>{tr("Sign in with the administrator password to change the account or sign out sessions.")}</p>
+        <button type="button" onclick={account.signIn}>{tr("Sign in")}</button>
+      {/if}
     </section>
     {#if showKeys && view.supportsKeys}<ApplicationKeys />{/if}
     {#if editable}

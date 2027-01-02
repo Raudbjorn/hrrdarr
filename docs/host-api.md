@@ -2,8 +2,46 @@
 
 The [installed UI](../README.md#create-the-local-administrator) uses a local
 administrator (`HostAuthentication::Forms`). A fresh API-only database defaults
-to `HostAuthentication::None`. Once initialized, identity persists in the database
-even if the next start is API-only.
+to `HostAuthentication::None`, mounts `/sonarr/*` and `/radarr/*` (including
+`/api/v3/*`, `/MediaCover/*`, `/signalr/messages`, and `/feed/v3/calendar/*`)
+alongside `/api/v1/*`, and keeps scoped V3 API-key authorization active via
+either `HRRDARR_SONARR_API_KEY` / `HRRDARR_RADARR_API_KEY` or stored
+`application_credentials` digests. Once initialized, identity persists in the
+database even if the next start is API-only.
+
+## Authentication method and local address bypass
+
+| Environment variable | Supported values |
+| --- | --- |
+| `HRRDARR_AUTH_METHOD` | `forms` (default), `basic`, `oidc`, `external` |
+| `HRRDARR_AUTH_REQUIRED` | `enabled` (default), `disabled_for_local_addresses` (alias `disabledForLocalAddresses`) |
+| `HRRDARR_SONARR_API_KEY` | Optional 32-character ASCII hex Sonarr V3 API key for headless/API-only mounts (SHA-256 digest retained only in memory) |
+| `HRRDARR_RADARR_API_KEY` | Optional 32-character ASCII hex Radarr V3 API key for headless/API-only mounts (SHA-256 digest retained only in memory) |
+
+- `HRRDARR_AUTH_METHOD=external` advertises `HostAuthentication::External`, skips
+  local administrator enrollment, disables local password login/setup/account
+  routes, and authenticates native UI/API traffic as `"external"` for deployments
+  fronted by an external reverse-proxy SSO gateway. Scoped V3 API keys remain
+  mandatory on `/sonarr/*` and `/radarr/*`, and cross-origin V3 writes cannot
+  inherit external operator confirmation.
+- `HRRDARR_AUTH_REQUIRED=disabled_for_local_addresses` keeps initial local
+  administrator enrollment reachable on fresh installations; once enrolled, it
+  bypasses browser login for requests whose verified effective client IP is
+  loopback, RFC 1918 private, RFC 4193 IPv6 ULA (`fc00::/7`), or link-local
+  (`169.254.0.0/16`, `fe80::/10`). CGNAT (`100.64.0.0/10`) and public addresses
+  continue to require sign-in. If an untrusted proxy forwards `Forwarded` or
+  `X-Forwarded-*` headers without matching `HRRDARR_TRUSTED_NETWORKS`, local
+  bypass fails closed so remote traffic behind an unconfigured loopback proxy
+  cannot spoof a local address; likewise, a connection from a configured
+  `HRRDARR_TRUSTED_NETWORKS` peer without a consumed forwarding hop fails
+  closed so a proxy omitting forwarding headers cannot grant local bypass to
+  remote callers. Scoped V3 API keys remain mandatory regardless of client
+  address. When `HRRDARR_SONARR_API_KEY` or `HRRDARR_RADARR_API_KEY` is set in
+  the deployment environment, `/api/v1/auth/keys` reports that application with
+  `configured: true` and `managed_by_environment: true`, and API rotation,
+  revocation, and V3 `ResetApiKey` refuse writes with 409
+  `application_key_managed_by_environment`.
+
 Host allowlists and script executable allowlists do not provide user
 authentication. Its default bind address remains `127.0.0.1:8760`; port 8760
 avoids the Readarr 8787 collision. Deployment bind, firewall and VPN
@@ -119,6 +157,17 @@ out of proxy logs. Discovery and token requests use HTTPS, reject redirects, and
 response to 512 KiB and ten seconds. Incomplete local settings stop startup. Discovery failures
 leave local password sign-in available.
 
+When OIDC is configured (and `HRRDARR_AUTH_METHOD` is not `external`), `POST /logout/backchannel`
+accepts OpenID Connect Back-Channel Logout 1.0 requests (`application/x-www-form-urlencoded` with
+a single `logout_token` JWS). The server verifies the asymmetric signature against the discovered
+provider JWKS, validates `iss`, `aud`, `iat`/`exp` (bounded to 24 hours), persistent SQLite `jti`
+replay protection (`oidc_logout_jti`, surviving restarts through `exp + 60s` without evicting live
+markers), absence of `nonce`, the `http://schemas.openid.net/event/backchannel-logout` event claim,
+and `sub`/`sid`, then atomically commits the replay marker and revokes matching OIDC sessions
+(including persisted kept sessions) without affecting local password sessions. Back-channel logout
+uses its own bounded concurrency queue and per-client budget separate from password sign-in
+attempts and hashing. All responses send `Cache-Control: no-store`.
+
 Protocol references are [OpenID Connect Core](https://openid.net/specs/openid-connect-core-1_0.html#CodeFlowAuth)
 and [RFC 9700](https://www.rfc-editor.org/rfc/rfc9700.html#section-2.1.1).
 
@@ -196,7 +245,7 @@ and restart before reconnecting the proxy.
 | `trusted_networks` | `HRRDARR_TRUSTED_NETWORKS` | The trusted proxy sources above. |
 | `url_base` | `HRRDARR_URL_BASE` | Empty for the root. Otherwise up to 128 bytes, with slash-prefixed segments of ASCII letters, digits, hyphens and underscores. |
 | `proxy` | `HRRDARR_PROXY` | Empty to disable. Set an `http`, `https`, `socks4`, `socks4a`, `socks5` or `socks5h` origin without embedded credentials, path, query or fragment. Requires `HRRDARR_HEALTH_URL`. SOCKS defaults to port 1080. |
-| `tls` | `HRRDARR_TLS` | `off` by default. `proxy` requires both a host list and trusted proxy sources. Only an effective HTTPS request from the trusted forwarding chain is accepted. The listener itself speaks HTTP. |
+| `tls` | `HRRDARR_TLS`, `HRRDARR_TLS_CERT_PATH`, `HRRDARR_TLS_KEY_PATH` | `off` by default. `proxy` requires both a host list and trusted proxy sources; only an effective HTTPS request from the trusted forwarding chain is accepted while the listener speaks HTTP. Native TLS termination uses `rustls` when `HRRDARR_TLS_CERT_PATH` and `HRRDARR_TLS_KEY_PATH` are both configured (optionally with `HRRDARR_TLS=native`), sets `HostCapabilities.tls = true`, marks session cookies `Secure`, and rejects conflicting `tls = "proxy"` configuration. |
 | `log_level` | `HRRDARR_LOG_LEVEL` | Structured logging defaults to `off`. Choose `error`, `warn`, `info`, `debug`, or `trace` to enable redacted HTTP request logs and `hrrdarr::*` subsystem diagnostics (`http`, `providers::indexer`, `providers::download`, `rss`, `search`, `import`, `notifications`, `worker`). `debug` adds scope and elapsed microseconds on HTTP events plus debug log files; `trace` adds a generated request ID and trace log files. No query, path, header, cookie, or body is logged. |
 | `update_channel` | `HRRDARR_UPDATE_CHANNEL` | `stable` by default, or `preview`. The operator configures the [signed source and public key](system-diagnostics.md#signed-local-release-checks) separately. |
 
@@ -247,10 +296,13 @@ Reload and compare after a conflict or a lost acknowledgement before retrying.
 For example, `/media/tools` moves the installed UI, its assets, native API,
 OIDC callback and both V3 mounts together. The TV base becomes
 `/media/tools/sonarr`. Update the corresponding redirect registration and
-client URLs. Forward the full prefix to this process. Requests outside it
-return 404. To regain access after an incorrect choice, set the relevant
-environment override and restart the service, correct the stored value, then
-remove the override and restart again.
+client URLs. Forward the full prefix to this process. Requests whose path does
+not begin with the configured `UrlBase` receive `307 Temporary Redirect` with
+`Location: <url_base><path_and_query>` and `Cache-Control: no-store`, preserving
+method, path and query string anchored beneath the configured base. To regain
+access after an incorrect choice, set the relevant environment override and
+restart the service, correct the stored value, then remove the override and
+restart again.
 
 ## Installed service controls
 
@@ -411,16 +463,22 @@ connection. If forwarding is enabled but peer information is missing, requests
 fail with 503 `transport_peer_unavailable`; header values cannot supply that peer.
 No network is implicitly trusted, including loopback, private ranges or CGNAT.
 
-Only a trusted transport peer can supply `X-Forwarded-For`, `X-Forwarded-Host` and
-`X-Forwarded-Proto`. Untrusted peers' forwarding headers are ignored, including
-malformed values, and cannot alter the effective authority or client. A trusted
-peer sending no forwarding fields uses the ordinary request attributes.
+Only a trusted transport peer can supply either RFC 7239 `Forwarded` or
+`X-Forwarded-For`, `X-Forwarded-Host` and `X-Forwarded-Proto`. Untrusted peers'
+forwarding headers are ignored, including malformed values, and cannot alter the
+effective authority or client. A trusted peer sending no forwarding fields uses
+the ordinary request attributes. Mixing `Forwarded` with `X-Forwarded-For`,
+`X-Forwarded-Host`, or `X-Forwarded-Proto` from a trusted peer fails with 400
+`invalid_forwarded_headers`.
 
 The native forwarded-header contract is deliberately strict:
 
-1. Each supported header has at most one field occurrence. Comma-separated lists
-   have at most 16 entries; the combined three field values have at most 8,192
-   bytes. Duplicate fields, controls, empty entries and malformed values fail.
+1. For `X-Forwarded-*`, each supported header has at most one field occurrence.
+   For RFC 7239 `Forwarded`, multiple `Forwarded` header fields are joined in
+   order; comma-separated hops have at most 16 entries and combined forwarding
+   values have at most 8,192 bytes. Duplicate parameters within a hop, controls,
+   empty entries, obfuscated/unknown `for` tokens, unbracketed IPv6, and malformed
+   values fail.
 2. `X-Forwarded-For` is required if either host or proto is supplied. Each optional
    host or proto header can contain one value set by the trusted proxy for the
    whole request or one value per address. Proxies using a single value must
@@ -428,7 +486,8 @@ The native forwarded-header contract is deliberately strict:
 3. For entries accept plain IPv4/IPv6, bracketed IPv6, or socket endpoints; ports
    are discarded for effective client identity. Each entry is at most 64 bytes,
    and zone identifiers are unsupported. Host entries use the existing bounded
-   authority parser. Proto entries are exactly lowercase `http` or `https`.
+   authority parser. Proto entries are exactly lowercase `http` or `https` (case-
+   insensitive parameter names and `proto` in RFC 7239 `Forwarded`).
 4. All list syntax is validated within the limits. Evaluation starts at the
    rightmost entry with the actual socket peer. An entry is consumed only if the
    current peer is trusted; its for/host/proto attributes are consumed together.
@@ -443,13 +502,11 @@ The native forwarded-header contract is deliberately strict:
    The allowed-host list matches the selected effective canonical hostname without
    its port. Cookies, Authorization and API keys cannot bypass this check.
 
-RFC `Forwarded` is unsupported and causes 400 `invalid_forwarded_headers` when
-sent by a trusted peer; it is ignored from untrusted peers. `X-Original-*` is never
-trusted. Other `X-Forwarded-*` extensions, such as prefix, are unsupported and
-ignored. When forwarding is enabled, all `Forwarded`, `X-Forwarded-*` and
-`X-Original-*` fields are removed before the handler runs, including unconsumed
-prefixes. With forwarding disabled, they remain ignored by this policy and are
-left unchanged, preserving existing behavior.
+`X-Original-*` is never trusted. Other `X-Forwarded-*` extensions, such as prefix,
+are unsupported and ignored. When forwarding is enabled, all `Forwarded`,
+`X-Forwarded-*` and `X-Original-*` fields are removed before the handler runs,
+including unconsumed prefixes. With forwarding disabled, they remain ignored by
+this policy and are left unchanged, preserving existing behavior.
 
 Malformed trusted forwarding returns a sanitized shared envelope with status 400
 and code `invalid_forwarded_headers`. No request-provided value is reflected.
@@ -470,9 +527,9 @@ forwarded_hops: usize              // consumed trusted suffix length
 This is actual middleware state, not a diagnostic endpoint. The global host
 allowlist consumes its effective authority. Consumers must use this context for
 effective attributes: the request URI and original Host header are not rewritten.
-The direct scheme is `http` because the native listener is plaintext, even when
-a client sends an absolute-form `https` URI. Trusted proto can describe TLS
-terminated upstream but does not establish built-in TLS support. The authority
+The direct scheme is `https` when native TLS is active and `http` otherwise, even
+when a client sends an absolute-form `https` URI to a plaintext listener. Trusted
+`proto` describes TLS terminated upstream separately from built-in TLS. The authority
 may be absent only in the legacy permissive path where both features are disabled.
 A router served without ConnectInfo and with forwarding disabled reports no peer
 or client rather than fabricating an address.
@@ -580,7 +637,7 @@ same-origin JSON and the session CSRF token.
 
 | Method and route | Contract |
 | --- | --- |
-| `GET /api/v1/auth/keys` | Three status entries with application, revision and configured flag |
+| `GET /api/v1/auth/keys` | Three status entries with application, revision, configured, and `managed_by_environment` flags |
 | `POST /api/v1/auth/keys/{application}/rotate` | Generate or replace one key, returning its new revision and plaintext once |
 | `POST /api/v1/auth/keys/{application}/revoke` | Invalidate one key and return its new status |
 

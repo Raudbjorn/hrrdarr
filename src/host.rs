@@ -15,6 +15,7 @@ pub mod auth;
 pub(crate) mod credentials;
 mod forwarding;
 pub mod preferences;
+pub mod tls;
 pub use forwarding::EffectiveRequestContext;
 use forwarding::{TrustedNetworks, format_authority};
 use serde::Serialize;
@@ -45,6 +46,7 @@ pub enum HostSettingSource {
 pub enum HostAuthentication {
     None,
     Forms,
+    External,
 }
 #[derive(Clone, Copy, Debug, Serialize, TS)]
 #[serde(rename_all = "snake_case")]
@@ -84,6 +86,7 @@ pub struct HostSettings {
 pub struct HostConfig {
     choices: preferences::Choices,
     sign_in: auth::SignIn,
+    tls: Option<tls::TlsConfig>,
     deployment: Option<Arc<crate::health::deployment::Settings>>,
     bind: SocketAddr,
     installed_ui: bool,
@@ -106,6 +109,8 @@ impl HostConfig {
             hosts.as_deref(),
             networks.as_deref(),
         )?;
+        config.tls = tls::TlsConfig::from_env()?;
+        config.choices.set_native_tls(config.tls.is_some());
         config.choices.capture()?;
         config.log_dir = match environment_value("HRRDARR_LOG_DIR")? {
             Some(dir) if dir.is_empty() || !std::path::Path::new(&dir).is_absolute() => {
@@ -123,6 +128,7 @@ impl HostConfig {
         }
         config.log_rotation = rotation.validate()?;
         config.sign_in = auth::SignIn::from_env()?;
+        config.sign_in.set_url_base(&config.choices.active.url_base);
         config.deployment = Some(Arc::new(crate::health::deployment::Settings::from_env(
             config.sign_in.clone(),
         )?));
@@ -165,6 +171,7 @@ impl HostConfig {
         Ok(Self {
             choices: preferences::Choices::new(bind, hosts, networks),
             sign_in: auth::SignIn::default(),
+            tls: None,
             deployment: None,
             bind: bind_address,
             installed_ui: false,
@@ -290,6 +297,67 @@ impl HostConfig {
         self
     }
 
+    pub fn with_auth_method(mut self, method: auth::AuthMethod) -> Self {
+        self.sign_in.method = method;
+        self.sign_in.basic = method == auth::AuthMethod::Basic;
+        self
+    }
+
+    pub fn with_auth_required(mut self, required: auth::AuthRequired) -> Self {
+        self.sign_in.required = required;
+        self
+    }
+
+    pub fn with_api_keys(
+        mut self,
+        sonarr: Option<&str>,
+        radarr: Option<&str>,
+    ) -> Result<Self, &'static str> {
+        self.sign_in.api_keys = credentials::EnvKeys::from_values(sonarr, radarr)?;
+        Ok(self)
+    }
+
+    pub fn with_tls_pem(mut self, cert_pem: &[u8], key_pem: &[u8]) -> Result<Self, &'static str> {
+        self.tls = Some(tls::TlsConfig::from_pem_bytes(cert_pem, key_pem)?);
+        self.choices.set_native_tls(true);
+        Ok(self)
+    }
+
+    pub fn with_tls_files(
+        mut self,
+        cert_path: &std::path::Path,
+        key_path: &std::path::Path,
+    ) -> Result<Self, &'static str> {
+        self.tls = Some(tls::TlsConfig::from_pem_files(cert_path, key_path)?);
+        self.choices.set_native_tls(true);
+        Ok(self)
+    }
+
+    pub fn with_url_base(mut self, base: &str) -> Result<Self, &'static str> {
+        self.choices.set_url_base(base)?;
+        self.sign_in.set_url_base(&self.choices.active.url_base);
+        Ok(self)
+    }
+
+    pub fn tls_acceptor(&self) -> Option<tokio_rustls::TlsAcceptor> {
+        self.tls.as_ref().map(tls::TlsConfig::acceptor)
+    }
+
+    #[doc(hidden)]
+    pub fn with_oidc_for_test(
+        mut self,
+        issuer: &str,
+        origin: &str,
+        client_id: &str,
+        secret: &str,
+        subject: &str,
+        ca_cert_der: Vec<u8>,
+    ) -> Result<Self, &'static str> {
+        self.sign_in
+            .set_oidc_for_test(issuer, origin, client_id, secret, subject, ca_cert_der)?;
+        Ok(self)
+    }
+
     /// Shorten how long a session lasts unused and at most, in seconds, for tests of expiry.
     #[doc(hidden)]
     pub fn with_session_limits(mut self, idle: i64, max: i64) -> Self {
@@ -319,7 +387,7 @@ impl HostConfig {
     /// Apply last, after every application route, to cover fallback and mutation routes too.
     /// `bound` must be the actual listener.local_addr(), including its assigned ephemeral port.
     pub fn apply(self, app: Router, bound: SocketAddr) -> Router {
-        self.layers(app, bound, None, None)
+        self.layers(app, bound, None, None, None)
     }
 
     pub async fn apply_with_identity(
@@ -328,12 +396,14 @@ impl HostConfig {
         bound: SocketAddr,
         db: Arc<crate::db::Database>,
     ) -> Result<Router, crate::db::Error> {
+        let api_keys = self.sign_in.api_keys.clone();
         let auth = auth::Auth::initialize_with(
             db.clone(),
             self.installed_ui,
             std::mem::take(&mut self.sign_in),
         )
         .await?;
+        self.sign_in.api_keys = api_keys;
         if let Some(settings) = self.deployment.take() {
             db.deployment
                 .set(settings)
@@ -352,25 +422,32 @@ impl HostConfig {
         } else {
             app
         };
-        // Wildcards are rejected by canonical_host. Installed hosts with an
-        // empty list acquire local defaults below. Record the effective policy
-        // before command startup, without re-reading environment variables.
+        // Wildcards are rejected by canonical_host. Warn whenever built-in
+        // authentication is not mandatory (API-only anonymous, External, or
+        // DisabledForLocalAddresses) and no explicit HRRDARR_ALLOWED_HOSTS list
+        // was configured. Record the effective policy before command startup.
+        let auth_mandatory = auth.as_ref().is_some_and(auth::Auth::is_mandatory);
         db.unfiltered_host.store(
-            auth.is_none() && !self.installed_ui && self.allowed_hosts.is_empty(),
+            !auth_mandatory && self.allowed_hosts.is_empty(),
             std::sync::atomic::Ordering::Relaxed,
         );
         let log_store = self.init_log_store(&db).await?;
-        let app = app.route("/ping", get(crate::v3::instance_ping).with_state(db));
-        Ok(self.layers(app, bound, auth, log_store))
+        let app = app.route(
+            "/ping",
+            get(crate::v3::instance_ping).with_state(db.clone()),
+        );
+        Ok(self.layers(app, bound, Some(db), auth, log_store))
     }
 
     fn layers(
         mut self,
         app: Router,
         bound: SocketAddr,
+        db: Option<Arc<crate::db::Database>>,
         auth: Option<auth::Auth>,
         log_store: Option<Arc<crate::logging::LogStore>>,
     ) -> Router {
+        let native_tls = self.tls.is_some();
         self.installed_ui |= auth.is_some();
         let local_default = self.installed_ui && self.allowed_hosts.is_empty();
         if local_default {
@@ -384,11 +461,9 @@ impl HostConfig {
             self.allowed_hosts_source = HostSettingSource::Default;
         }
         let settings = Arc::new(HostSettings {
-            authentication: if auth.is_some() {
-                HostAuthentication::Forms
-            } else {
-                HostAuthentication::None
-            },
+            authentication: auth
+                .as_ref()
+                .map_or(HostAuthentication::None, auth::Auth::host_authentication),
             configured_bind: self.bind.to_string(),
             bound_address: bound.to_string(),
             bind_source: self.bind_source,
@@ -402,8 +477,8 @@ impl HostConfig {
             apply_mode: HostApplyMode::ProcessRestart,
             capabilities: HostCapabilities {
                 persisted_edits: auth.is_some(),
-                tls: false,
-                url_base: auth.is_some(),
+                tls: native_tls,
+                url_base: auth.is_some() || !self.choices.active.url_base.is_empty(),
                 trusted_forwarding: true,
             },
         });
@@ -414,10 +489,14 @@ impl HostConfig {
         );
         let app = match auth {
             Some(auth) => auth.protect(app),
-            None => app,
+            None => match db {
+                Some(db) => auth::mount_api_only_v3(app, db, self.sign_in.api_keys),
+                None => app,
+            },
         };
         let app = app.layer(middleware::from_fn_with_state(
             Arc::new(HostPolicy {
+                native_tls,
                 require_https: self.choices.active.tls == "proxy",
                 settings,
                 local_port: local_default.then_some(bound.port()),
@@ -559,7 +638,11 @@ fn request_authority(request: &Request) -> Option<(String, Option<u16>)> {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct SameOrigin(pub bool);
+
 struct HostPolicy {
+    native_tls: bool,
     require_https: bool,
     settings: Arc<HostSettings>,
     local_port: Option<u16>,
@@ -612,7 +695,10 @@ async fn enforce_authority(
             || name.as_str().starts_with("x-original-")
     });
     request.extensions_mut().insert(auth::Forwarded(forwarded));
-    let context = match policy.trusted_networks.resolve(&mut request, authority) {
+    let context = match policy
+        .trusted_networks
+        .resolve(&mut request, authority, policy.native_tls)
+    {
         Ok(context) => context,
         Err("transport_peer_unavailable") => {
             return host_error(
@@ -637,6 +723,7 @@ async fn enforce_authority(
         );
     }
     if settings.filtering_enabled {
+        let scheme_default = default_port(&context.scheme).unwrap_or(80);
         let allowed = context
             .authority
             .as_deref()
@@ -645,7 +732,7 @@ async fn enforce_authority(
                 settings.allowed_hosts.contains(&host)
                     && policy
                         .local_port
-                        .is_none_or(|expected| port.unwrap_or(80) == expected)
+                        .is_none_or(|expected| port.unwrap_or(scheme_default) == expected)
             });
         if !allowed {
             return host_error(
@@ -655,6 +742,7 @@ async fn enforce_authority(
             );
         }
     }
+    let mut same_origin_ok = false;
     if policy.installed_ui && !request.method().is_safe() {
         let mut origins = request.headers().get_all(ORIGIN).iter();
         if let Some(origin) = origins.next() {
@@ -663,6 +751,7 @@ async fn enforce_authority(
                 && origin
                     .to_str()
                     .is_ok_and(|value| same_origin(value, &context.scheme, authority));
+            same_origin_ok = same;
             if !same && credentials::v3_domain(request.uri().path()).is_some() {
                 // An API key alone authorizes V3. Without the cookie, no operator action can
                 // ride on a signed-in browser.
@@ -676,6 +765,7 @@ async fn enforce_authority(
             }
         }
     }
+    request.extensions_mut().insert(SameOrigin(same_origin_ok));
     request.extensions_mut().insert(context);
     next.run(request).await
 }

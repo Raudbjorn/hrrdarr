@@ -26,7 +26,7 @@ export type ApplicationKeyIssued = { application: KeyApplication, revision: numb
 
 export type ApplicationKeyList = { items: Array<ApplicationKeyStatus>, };
 
-export type ApplicationKeyStatus = { application: KeyApplication, revision: number, configured: boolean, };
+export type ApplicationKeyStatus = { application: KeyApplication, revision: number, configured: boolean, managed_by_environment: boolean, };
 
 export type AuthLogin = { username: string, password: string,
 /**
@@ -36,7 +36,7 @@ keep?: boolean, };
 
 export type AuthSetup = { setup_token: string, username: string, password: string, };
 
-export type AuthStatus = { basic: boolean, oidc: boolean, configured: boolean, authenticated: boolean, username: string | null, csrf_token: string | null, };
+export type AuthStatus = { basic: boolean, oidc: boolean, configured: boolean, authenticated: boolean, session: boolean, username: string | null, csrf_token: string | null, };
 
 export type AutoTag = { revision: string, id: number, media_type: MediaDomain, name: string, remove_tags_automatically: boolean, tag_ids: Array<number>, specifications: Array<AutoTagSpecification>, };
 
@@ -771,7 +771,7 @@ export type HistoryReleaseFacts = { quality: string | null, languages: Array<str
 
 export type HostApplyMode = "process_restart";
 
-export type HostAuthentication = "none" | "forms";
+export type HostAuthentication = "none" | "forms" | "external";
 
 export type HostCapabilities = { persisted_edits: boolean, tls: boolean, url_base: boolean, trusted_forwarding: boolean, };
 

@@ -2001,6 +2001,10 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
         let live_triggers;
         let previous_manual_receipts;
         let undo = match name.as_str() {
+            "oidc_session_sid" => {
+                "DROP TABLE oidc_logout_jti;
+                 ALTER TABLE administrator_sessions DROP COLUMN oidc_sid_digest;"
+            }
             "manual_import_receipt_batches" => {
                 let prev = include_str!("../../migrations/0283_manual_import_receipts.sql");
                 let start = prev

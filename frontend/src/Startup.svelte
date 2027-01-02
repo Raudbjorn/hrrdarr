@@ -12,6 +12,7 @@
   let stage = $state<Stage>('checking');
   let username = $state('');
   let password = $state('');
+  let hasSession = $state(false);
   let oidc = $state(false);
   let basic = $state(false);
   let useBasic = $state(false);
@@ -22,6 +23,7 @@
   let away = $state(false);
   let initialSettings = $state.raw<Awaited<ReturnType<typeof getUiSettings>>>();
   let generation = 0;
+  let sessionRefresh = 0;
   let resetField = $state<HTMLInputElement>();
   let usernameField = $state<HTMLInputElement>();
 
@@ -38,6 +40,7 @@
   function expire(reason = 'Your session ended.') {
     ++generation;
     initialSettings = undefined;
+    hasSession = false;
     stage = 'login';
     busy = false;
     password = setupToken = '';
@@ -46,13 +49,41 @@
 
   const ended = () => expire();
 
+  async function refreshSession(expectedProof: string) {
+    const token = ++sessionRefresh;
+    const version = generation;
+    const result = await authStatus();
+    if (token !== sessionRefresh || version !== generation) return;
+    if (stage !== 'ready' && stage !== 'loading') return;
+    if (sharedProof() !== expectedProof) return;
+    if (!result.ok) return;
+    const next = result.data;
+    basic = next?.basic === true;
+    oidc = next?.oidc === true && location.protocol === 'https:';
+    if (
+      next?.configured === true &&
+      next.authenticated === true &&
+      typeof next.username === 'string' &&
+      next.username.trim()
+    ) {
+      username = next.username;
+      hasSession = next.session !== false;
+    } else if (next?.authenticated === false) {
+      forgetSessionProof(expectedProof);
+      enableInstalledSession(null, ended);
+      expire('Your session ended in another tab.');
+    }
+  }
+
   // The tabs of this browser share one session. Follow a sign-in or sign-out made in another tab.
   function sessionChanged(event: StorageEvent) {
     if (!installed || (event.key !== null && event.key !== sessionProofKey())) return;
     const proof = sharedProof();
     const inside = stage === 'ready' || stage === 'loading';
-    if (proof && inside) enableInstalledSession(proof, ended);
-    else if (proof && stage === 'login' && !busy) void check();
+    if (proof && inside) {
+      enableInstalledSession(proof, ended);
+      void refreshSession(proof);
+    } else if (proof && stage === 'login' && !busy) void check();
     else if (!proof && inside) {
       enableInstalledSession(null, ended);
       expire('Your session ended in another tab.');
@@ -89,10 +120,12 @@
     if (status?.configured === true && status.authenticated === true && typeof status.username === 'string' &&
         status.username.trim() && typeof status.csrf_token === 'string' && status.csrf_token.trim()) {
       username = status.username;
+      hasSession = status.session !== false;
       shareSessionProof(status.csrf_token);
       enableInstalledSession(status.csrf_token, ended);
       loadPreferences();
     } else if (status?.authenticated === false && typeof status.configured === 'boolean') {
+      hasSession = false;
       enableInstalledSession(null, ended);
       stage = status.configured ? 'login' : 'setup';
     } else {
@@ -223,7 +256,7 @@
 </div>
 
 {#if stage === 'ready' && initialSettings}
-  <App {initialSettings} account={installed ? { username, renamed: name => { username = name; }, logout: () => void logout(), logoutEverywhere: () => void logout(true) } : undefined} />
+  <App {initialSettings} account={installed ? { username, session: hasSession, renamed: name => { ++sessionRefresh; username = name; }, logout: () => void logout(), logoutEverywhere: () => void logout(true), signIn: hasSession ? undefined : () => { ++generation; initialSettings = undefined; stage = 'login'; message = ''; } } : undefined} />
 {:else if stage === 'loading'}
   <p role="status">{tr("Loading library preferences…")}</p>
   <button type="button" onclick={skipPreferences}>{tr("Continue with defaults")}</button>

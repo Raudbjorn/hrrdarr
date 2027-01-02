@@ -689,15 +689,18 @@ async fn external_sign_in_returns_under_the_url_base() {
         .unwrap();
     let status: serde_json::Value = serde_json::from_str(&status).unwrap();
     assert_eq!(status["oidc"], true);
-    // Outside the base there is no sign-in at all.
+    // Reasoning (#890): requests missing the configured UrlBase prefix return 307
+    // Temporary Redirect to the UrlBase-prefixed path without issuing a session.
+    let outside = public(client.get(format!("{origin}/api/v1/auth/status")))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(outside.status(), StatusCode::TEMPORARY_REDIRECT);
     assert_eq!(
-        public(client.get(format!("{origin}/api/v1/auth/status")))
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        StatusCode::NOT_FOUND
+        outside.headers()["location"],
+        "/media/tools/api/v1/auth/status"
     );
+    assert!(!outside.headers().contains_key("set-cookie"));
     for query in [
         "error=access_denied&state=abandoned&error_description=private",
         "code=x&state=unknown",
