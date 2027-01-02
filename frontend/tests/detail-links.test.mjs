@@ -268,28 +268,78 @@ test('refreshSeriesEpisodeCoverage preserves and refreshes continued season rows
   assert.equal(refreshed.items.filter(ep => ep.season === 2).length, 6);
   assert.equal(refreshed.items.find(ep => ep.id === 105)?.has_file, true);
 
-  // When bounded replay hits its page cap before desiredCount, previously loaded tail rows stay intact.
+  // When bounded replay hits its page cap before desiredCount, previously loaded tail rows stay
+  // intact, while episodes deleted inside the refreshed prefix are NOT restored (ascending).
   const prior = [...initial, ...season2All.map(ep => ({ ...ep, title: `${ep.title} prior` }))];
-  const bounded = await refreshSeriesEpisodeCoverage({
+  const season2AfterPrefixDelete = season2All.filter(ep => ep.id !== 101); // S2E2 deleted on server
+  const boundedAsc = await refreshSeriesEpisodeCoverage({
     initialItems: initial,
-    initialTotal: 16,
+    initialTotal: 15,
     limitIndex: 0,
     continuedSeasons: new Map([[2, 6]]),
     previousItems: prior,
-    maxSeasonRequests: 1,
+    descending: false,
+    maxSeasonRequests: 2,
     fetchSeasonPage: async (_season, offset, limit) => {
       if (limit > 2) {
         return { ok: false, status: 409, code: 'pagination_required', error: 'Too large' };
       }
       return {
         ok: true,
-        data: { items: season2All.slice(offset, offset + limit), total: season2All.length, offset, limit },
+        data: {
+          items: season2AfterPrefixDelete.slice(offset, offset + limit),
+          total: season2AfterPrefixDelete.length,
+          offset,
+          limit,
+        },
       };
     },
     isCurrent: () => true,
   });
-  assert.equal(bounded.ok, true);
-  assert.equal(bounded.items.filter(ep => ep.season === 2).length, 6, 'Unreached prior tail rows must not be dropped');
-  assert.equal(bounded.items.find(ep => ep.id === 100)?.title, 'S2E1 updated', 'Refreshed prefix must update');
-  assert.equal(bounded.items.find(ep => ep.id === 105)?.title, 'S2E6 updated prior', 'Unreached tail must remain');
+  assert.equal(boundedAsc.ok, true);
+  // Server returned [S2E1 (100), S2E3 (102)] -> boundary is S2E3; S2E2 (101) was deleted in prefix,
+  // while unreached tail [S2E4..S2E6] (103, 104, 105) is preserved without inflating count.
+  const ascSeason2 = boundedAsc.items.filter(ep => ep.season === 2).sort((a, b) => a.number - b.number);
+  assert.deepEqual(ascSeason2.map(ep => ep.id), [100, 102, 103, 104, 105]);
+  assert.equal(ascSeason2.find(ep => ep.id === 100)?.title, 'S2E1 updated', 'Refreshed prefix must update');
+  assert.equal(ascSeason2.find(ep => ep.id === 105)?.title, 'S2E6 updated prior', 'Unreached tail must remain');
+
+  // Same guarantee in descending order: S2E6 (id 105) deleted inside descending prefix,
+  // S2E1 (id 100) renumbered to S2E7 (already in refreshed prefix), and server total shrunk to 4.
+  const season2Desc = [...season2All]
+    .filter(ep => ep.id !== 105) // S2E6 deleted inside descending prefix
+    .map(ep => (ep.id === 100 ? { ...ep, number: 7, title: 'S2E7 renumbered' } : ep))
+    .sort((a, b) => b.number - a.number || b.id - a.id);
+  const boundedDesc = await refreshSeriesEpisodeCoverage({
+    initialItems: initial,
+    initialTotal: 14,
+    limitIndex: 0,
+    continuedSeasons: new Map([[2, 6]]),
+    previousItems: prior,
+    descending: true,
+    maxSeasonRequests: 2,
+    fetchSeasonPage: async (_season, offset, limit) => {
+      if (limit > 2) {
+        return { ok: false, status: 409, code: 'pagination_required', error: 'Too large' };
+      }
+      return {
+        ok: true,
+        data: {
+          items: season2Desc.slice(offset, offset + limit),
+          total: 4, // 2 refreshed [S2E7(100), S2E5(104)] + cap retained unreached tail to 2 [S2E4(103), S2E3(102)]
+          offset,
+          limit,
+        },
+      };
+    },
+    isCurrent: () => true,
+  });
+  assert.equal(boundedDesc.ok, true);
+  const descSeason2 = boundedDesc.items.filter(ep => ep.season === 2).sort((a, b) => b.number - a.number);
+  assert.deepEqual(
+    descSeason2.map(ep => ep.id),
+    [100, 104, 103, 102],
+    'Deleted prefix ep (105) must not be restored, renumbered ep (100) must not duplicate, and tail must respect continuation.total',
+  );
+  assert.equal(descSeason2.find(ep => ep.id === 100)?.title, 'S2E7 renumbered');
 });

@@ -516,6 +516,7 @@
       limitIndex: initial.limitIndex,
       continuedSeasons: preserveContinuations,
       previousItems,
+      descending,
       fetchSeasonPage: (season, offset, limit) => listSeasonEpisodes(seriesId, season, offset, descending, limit),
       isCurrent,
     });
@@ -780,6 +781,7 @@
     if(libraryLocked || !admitFileOwner(domain,id))return;
     const sameSeriesSameOrder = selectionOwner?.domain === domain && selectionOwner.id === id && episodeDescending === descending;
     const preservedContinuations = sameSeriesSameOrder ? new Map(continuedSeasons) : new Map<number, number>();
+    const priorEpisodes = sameSeriesSameOrder ? [...episodes] : [];
     if (!sameSeriesSameOrder) {
       seriesPageLimitIndex = 0;
       continuedSeasons = new Map();
@@ -796,7 +798,7 @@
     settingsDirty=false;
     selected = {...result.data,monitored:pendingDetailFlag??result.data.monitored}; fileTarget={domain:scope,id:selected.id,title:selected.title}; fields(selected); if (!profiles && !profilesLoading) void loadProfiles(); episodes = []; episodeTotal = 0; episodeDescending = descending;
     if (scope === 'tv') {
-      const rows = await loadSeriesEpisodes(id, descending, () => alive && version === detailVersion, preservedContinuations);
+      const rows = await loadSeriesEpisodes(id, descending, () => alive && version === detailVersion, preservedContinuations, priorEpisodes);
       if (!alive || version !== detailVersion) return;
       if (rows.ok) {episodes = rows.items; episodeTotal = rows.total;} else if (!rows.aborted) error = rows.error;
     }

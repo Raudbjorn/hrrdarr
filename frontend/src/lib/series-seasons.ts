@@ -24,6 +24,10 @@ const MAX_ADAPTIVE_REQUESTS = 250;
 export const seasonHeading = (seasonNumber: number): string =>
   seasonNumber === 0 ? 'Specials' : `Season ${seasonNumber}`;
 
+/** Matches `/api/v1/episodes` per-season SQL ordering (`number`, then `id`, asc or desc). */
+const compareSeasonOrder = (a: Episode, b: Episode, descending: boolean): number =>
+  descending ? b.number - a.number || b.id - a.id : a.number - b.number || a.id - b.id;
+
 /** Splits an array of IDs into consecutive batches no larger than `batchSize`. */
 export function chunkIds(ids: readonly number[], batchSize: number): number[][] {
   const step = Math.max(1, Math.floor(batchSize));
@@ -60,7 +64,7 @@ export function buildSeasonGroups(
   return sortedNumbers.map(number => {
     const meta = seasonMeta.get(number);
     const rows = [...(bySeason.get(number) ?? [])].sort((a, b) =>
-      descending ? b.number - a.number || b.id - a.id : a.number - b.number || a.id - b.id,
+      compareSeasonOrder(a, b, descending),
     );
     const statTotal = meta?.statistics?.total_episode_count;
     const statFiles = meta?.statistics?.episode_file_count;
@@ -246,8 +250,9 @@ export async function fetchSeasonContinuation({
 /**
  * Preserves and refreshes seasons that the user explicitly expanded via continuation controls
  * when a periodic/post-import refresh reloads the initial bounded episode window. If bounded
- * replay reaches its request cap before covering `desiredCount`, previously loaded rows for that
- * season beyond the refreshed portion are retained rather than dropped.
+ * replay reaches its request cap before covering `desiredCount`, only previously loaded rows
+ * strictly beyond the refreshed prefix boundary (in the active sort order) are retained, so
+ * episodes deleted or renumbered within the refreshed prefix are never restored.
  */
 export async function refreshSeriesEpisodeCoverage({
   initialItems,
@@ -255,6 +260,7 @@ export async function refreshSeriesEpisodeCoverage({
   limitIndex,
   continuedSeasons,
   previousItems = [],
+  descending = false,
   maxSeasonRequests = MAX_ADAPTIVE_REQUESTS,
   fetchSeasonPage,
   isCurrent,
@@ -264,6 +270,7 @@ export async function refreshSeriesEpisodeCoverage({
   limitIndex: number;
   continuedSeasons: ReadonlyMap<number, number>;
   previousItems?: readonly Episode[];
+  descending?: boolean;
   maxSeasonRequests?: number;
   fetchSeasonPage: (season: number, offset: number, limit: number) => Promise<Result<ApiPage<Episode>>>;
   isCurrent: () => boolean;
@@ -289,9 +296,32 @@ export async function refreshSeriesEpisodeCoverage({
     currentLimitIndex = continuation.limitIndex;
     merged = mergeSeasonEpisodes(merged, continuation.items);
     if (!continuation.complete && previousItems.length > 0) {
-      const priorSeason = previousItems.filter(ep => ep.season === seasonNumber);
-      // Keep fresh rows authoritative on ID match while preserving unreached prior tail rows.
-      merged = mergeSeasonEpisodes(priorSeason, merged);
+      const refreshedSeason = merged
+        .filter(ep => ep.season === seasonNumber)
+        .sort((a, b) => compareSeasonOrder(a, b, descending));
+      const maxTail = Math.max(0, continuation.total - refreshedSeason.length);
+      if (refreshedSeason.length > 0 && maxTail > 0) {
+        const boundary = refreshedSeason[refreshedSeason.length - 1];
+        const seenIds = new Set(merged.map(ep => ep.id));
+        const candidates = previousItems
+          .filter(
+            ep =>
+              ep.season === seasonNumber &&
+              !seenIds.has(ep.id) &&
+              compareSeasonOrder(ep, boundary, descending) > 0,
+          )
+          .sort((a, b) => compareSeasonOrder(a, b, descending));
+        const priorTail: Episode[] = [];
+        for (const ep of candidates) {
+          if (seenIds.has(ep.id)) continue;
+          seenIds.add(ep.id);
+          priorTail.push(ep);
+          if (priorTail.length >= maxTail) break;
+        }
+        if (priorTail.length > 0) {
+          merged = mergeSeasonEpisodes(merged, priorTail);
+        }
+      }
     }
   }
 
