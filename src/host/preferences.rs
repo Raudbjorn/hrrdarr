@@ -21,6 +21,30 @@ pub struct HostValues {
     certificate_validation: String,
     pub(super) log_level: String,
     pub(super) update_channel: String,
+    #[serde(default)]
+    instance_name: String,
+    #[serde(default)]
+    authentication_method: String,
+    #[serde(default)]
+    authentication_required: String,
+    #[serde(default)]
+    oidc_issuer: String,
+    #[serde(default)]
+    oidc_origin: String,
+    #[serde(default)]
+    oidc_client_id: String,
+    #[serde(default)]
+    oidc_subject: String,
+    #[serde(default)]
+    proxy_username: String,
+    #[serde(default)]
+    proxy_bypass_filter: String,
+    #[serde(default)]
+    proxy_bypass_local_addresses: String,
+    #[serde(default)]
+    analytics_enabled: String,
+    #[serde(default)]
+    launch_browser: String,
 }
 
 #[derive(Serialize, TS)]
@@ -34,6 +58,18 @@ struct HostSources {
     certificate_validation: HostSettingSource,
     log_level: HostSettingSource,
     update_channel: HostSettingSource,
+    instance_name: HostSettingSource,
+    authentication_method: HostSettingSource,
+    authentication_required: HostSettingSource,
+    oidc_issuer: HostSettingSource,
+    oidc_origin: HostSettingSource,
+    oidc_client_id: HostSettingSource,
+    oidc_subject: HostSettingSource,
+    proxy_username: HostSettingSource,
+    proxy_bypass_filter: HostSettingSource,
+    proxy_bypass_local_addresses: HostSettingSource,
+    analytics_enabled: HostSettingSource,
+    launch_browser: HostSettingSource,
 }
 
 #[derive(Deserialize, TS)]
@@ -115,6 +151,80 @@ fn validate(values: &HostValues, stored: bool, probe: bool, native_tls: bool) ->
         // Validate every origin, but only an effective proxy needs a live probe setting.
         crate::health::deployment::proxy_url(&values.proxy, stored || probe)?;
     }
+    let clean_text =
+        |value: &str, max: usize| value.len() <= max && !value.chars().any(char::is_control);
+    if !clean_text(&values.instance_name, 100) {
+        return Err("invalid_instance_name");
+    }
+    if !matches!(
+        values.authentication_method.as_str(),
+        "" | "forms" | "basic" | "oidc" | "external"
+    ) {
+        return Err("invalid_authentication_method");
+    }
+    if !matches!(
+        values.authentication_required.as_str(),
+        "" | "enabled" | "disabled_for_local_addresses"
+    ) {
+        return Err("invalid_authentication_required");
+    }
+    if !values.oidc_issuer.is_empty() {
+        if !clean_text(&values.oidc_issuer, 2048) {
+            return Err("invalid_oidc_issuer");
+        }
+        let parsed_url = url::Url::parse(&values.oidc_issuer).map_err(|_| "invalid_oidc_issuer")?;
+        if parsed_url.scheme() != "https"
+            || !parsed_url.username().is_empty()
+            || parsed_url.password().is_some()
+            || parsed_url.query().is_some()
+            || parsed_url.fragment().is_some()
+        {
+            return Err("invalid_oidc_issuer");
+        }
+    }
+    if !values.oidc_origin.is_empty() {
+        if !clean_text(&values.oidc_origin, 512) {
+            return Err("invalid_oidc_origin");
+        }
+        let parsed_url = url::Url::parse(&values.oidc_origin).map_err(|_| "invalid_oidc_origin")?;
+        if parsed_url.scheme() != "https"
+            || !parsed_url.username().is_empty()
+            || parsed_url.password().is_some()
+            || parsed_url.query().is_some()
+            || parsed_url.fragment().is_some()
+            || parsed_url.origin().ascii_serialization() != values.oidc_origin
+        {
+            return Err("invalid_oidc_origin");
+        }
+    }
+    if !clean_text(&values.oidc_client_id, 512)
+        || (!values.oidc_client_id.is_empty() && values.oidc_client_id.trim().is_empty())
+    {
+        return Err("invalid_oidc_client_id");
+    }
+    if !clean_text(&values.oidc_subject, 512)
+        || (!values.oidc_subject.is_empty() && values.oidc_subject.trim().is_empty())
+    {
+        return Err("invalid_oidc_subject");
+    }
+    if !clean_text(&values.proxy_username, 256) {
+        return Err("invalid_proxy_username");
+    }
+    if !clean_text(&values.proxy_bypass_filter, 4096) {
+        return Err("invalid_proxy_bypass_filter");
+    }
+    for (flag, code) in [
+        (
+            &values.proxy_bypass_local_addresses,
+            "invalid_proxy_bypass_local_addresses",
+        ),
+        (&values.analytics_enabled, "invalid_analytics_enabled"),
+        (&values.launch_browser, "invalid_launch_browser"),
+    ] {
+        if !matches!(flag.as_str(), "" | "true" | "false") {
+            return Err(code);
+        }
+    }
     Ok(parsed)
 }
 
@@ -155,13 +265,36 @@ impl Choices {
             ("certificate_validation", "HRRDARR_CERTIFICATE_VALIDATION"),
             ("log_level", "HRRDARR_LOG_LEVEL"),
             ("update_channel", "HRRDARR_UPDATE_CHANNEL"),
+            ("instance_name", "HRRDARR_INSTANCE_NAME"),
+            ("authentication_method", "HRRDARR_AUTH_METHOD"),
+            ("authentication_required", "HRRDARR_AUTH_REQUIRED"),
+            ("oidc_issuer", "HRRDARR_OIDC_ISSUER"),
+            ("oidc_origin", "HRRDARR_OIDC_ORIGIN"),
+            ("oidc_client_id", "HRRDARR_OIDC_CLIENT_ID"),
+            ("oidc_subject", "HRRDARR_OIDC_SUBJECT"),
+            ("proxy_username", "HRRDARR_PROXY_USERNAME"),
+            ("proxy_bypass_filter", "HRRDARR_PROXY_BYPASS_FILTER"),
+            (
+                "proxy_bypass_local_addresses",
+                "HRRDARR_PROXY_BYPASS_LOCAL_ADDRESSES",
+            ),
+            ("analytics_enabled", "HRRDARR_ANALYTICS_ENABLED"),
+            ("launch_browser", "HRRDARR_LAUNCH_BROWSER"),
         ] {
-            if let Some(value) = environment_value(key)? {
+            if let Some(mut value) = environment_value(key)? {
                 // Only stored enum choices use an empty string to request the default.
                 if value.is_empty()
                     && matches!(
                         field,
-                        "tls" | "certificate_validation" | "log_level" | "update_channel"
+                        "tls"
+                            | "certificate_validation"
+                            | "log_level"
+                            | "update_channel"
+                            | "authentication_method"
+                            | "authentication_required"
+                            | "proxy_bypass_local_addresses"
+                            | "analytics_enabled"
+                            | "launch_browser"
                     )
                 {
                     return Err("invalid_environment_value");
@@ -172,6 +305,14 @@ impl Choices {
                         return Err("invalid_tls_policy");
                     }
                     continue;
+                }
+                if field == "authentication_required"
+                    && matches!(
+                        value.as_str(),
+                        "disabled-for-local-addresses" | "disabledForLocalAddresses"
+                    )
+                {
+                    value = "disabled_for_local_addresses".to_owned();
                 }
                 self.env.insert(field, value);
             }
@@ -207,6 +348,32 @@ impl Choices {
         );
         let (log_level, l) = pick("log_level", &stored.log_level, "off");
         let (update_channel, c) = pick("update_channel", &stored.update_channel, "stable");
+        let (instance_name, in_s) = pick("instance_name", &stored.instance_name, "hrrdarr");
+        let (authentication_method, am_s) = pick(
+            "authentication_method",
+            &stored.authentication_method,
+            "forms",
+        );
+        let (authentication_required, ar_s) = pick(
+            "authentication_required",
+            &stored.authentication_required,
+            "enabled",
+        );
+        let (oidc_issuer, oi_s) = pick("oidc_issuer", &stored.oidc_issuer, "");
+        let (oidc_origin, oo_s) = pick("oidc_origin", &stored.oidc_origin, "");
+        let (oidc_client_id, oc_s) = pick("oidc_client_id", &stored.oidc_client_id, "");
+        let (oidc_subject, os_s) = pick("oidc_subject", &stored.oidc_subject, "");
+        let (proxy_username, pu_s) = pick("proxy_username", &stored.proxy_username, "");
+        let (proxy_bypass_filter, pb_s) =
+            pick("proxy_bypass_filter", &stored.proxy_bypass_filter, "");
+        let (proxy_bypass_local_addresses, pl_s) = pick(
+            "proxy_bypass_local_addresses",
+            &stored.proxy_bypass_local_addresses,
+            "true",
+        );
+        let (analytics_enabled, ae_s) =
+            pick("analytics_enabled", &stored.analytics_enabled, "false");
+        let (launch_browser, lb_s) = pick("launch_browser", &stored.launch_browser, "false");
         (
             HostValues {
                 bind,
@@ -218,6 +385,18 @@ impl Choices {
                 certificate_validation,
                 log_level,
                 update_channel,
+                instance_name,
+                authentication_method,
+                authentication_required,
+                oidc_issuer,
+                oidc_origin,
+                oidc_client_id,
+                oidc_subject,
+                proxy_username,
+                proxy_bypass_filter,
+                proxy_bypass_local_addresses,
+                analytics_enabled,
+                launch_browser,
             },
             HostSources {
                 bind: b,
@@ -229,6 +408,18 @@ impl Choices {
                 certificate_validation: validation_source,
                 log_level: l,
                 update_channel: c,
+                instance_name: in_s,
+                authentication_method: am_s,
+                authentication_required: ar_s,
+                oidc_issuer: oi_s,
+                oidc_origin: oo_s,
+                oidc_client_id: oc_s,
+                oidc_subject: os_s,
+                proxy_username: pu_s,
+                proxy_bypass_filter: pb_s,
+                proxy_bypass_local_addresses: pl_s,
+                analytics_enabled: ae_s,
+                launch_browser: lb_s,
             },
         )
     }

@@ -41,6 +41,20 @@
   {:else if model?.kind==='ready'}
     {@const view=model.view}
     <section aria-label={tr("Authentication")}><h2>{tr("Authentication")}</h2><p>{view.authentication}</p>
+      <dl class="auth-summary">
+        <dt>{tr("Active method")}</dt><dd><code>{view.authMethod}</code></dd>
+        <dt>{tr("Requirement")}</dt><dd>{view.authRequired === 'disabled_for_local_addresses' ? tr('Disabled for local addresses') : tr('Enabled for all addresses')}</dd>
+        {#if view.oidc}
+          <dt>{tr("OIDC provider")}</dt>
+          <dd>
+            {#if view.oidc.configured}
+              {tr("Configured")} ({view.oidc.issuer ?? tr('unknown issuer')}) · {tr("Client ID")} <code>{view.oidc.client_id ?? ''}</code> · {tr("Client secret")} {view.oidc.secret_configured ? tr('set') : tr('missing')}
+            {:else}
+              {tr("Not configured")}
+            {/if}
+          </dd>
+        {/if}
+      </dl>
       {#if account && account.session && !view.external && canManageProcess()}<AccountForm username={account.username} renamed={account.renamed} logoutEverywhere={account.logoutEverywhere} />{/if}
       {#if account && !account.session && account.signIn && !view.external && canManageProcess()}
         <p>{tr("Sign in with the administrator password to change the account or sign out sessions.")}</p>
@@ -49,7 +63,7 @@
     </section>
     {#if showKeys && view.supportsKeys}<ApplicationKeys />{/if}
     {#if editable}
-      <HostPreferencesEditor bound={view.bind.bound} activeHosts={view.allowedHosts.entries} />
+      <HostPreferencesEditor bound={view.bind.bound} activeHosts={view.allowedHosts.entries} oidc={view.oidc} />
     {:else}
     <section aria-label={tr("Bind address")}>
       <h2>{tr("Bind address")}</h2>

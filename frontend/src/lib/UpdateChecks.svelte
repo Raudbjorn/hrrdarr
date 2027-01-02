@@ -5,6 +5,7 @@
   import { canManageProcess, installRelease, releaseChecks, updateStatus } from './api';
   import type { ReleaseChecks, ReleaseCheckResult, ReleaseInstallation, UpdateStatus } from './api.generated';
   import { hashFor } from './routes';
+  import ReleaseChangelog from '../features/system/ReleaseChangelog.svelte';
 
   const tr = useTranslation();
 
@@ -154,6 +155,9 @@
       {:else if newest}{describe(newest.result)}
       {:else}{tr("Waiting for the first check.")}{/if}
     </p>
+    {#if newest?.result.state === 'available'}
+      <ReleaseChangelog version={newest.result.version} changes={newest.result.changes} />
+    {/if}
     {#if report.history.length}
       <details>
         <summary>{tr("Recent checks since startup (")}{report.history.length})</summary>
@@ -162,6 +166,9 @@
             <li>
               <time datetime={new Date(check.checked_at * 1000).toISOString()}>{stamp(check.checked_at)}</time>
               · {check.manual ? tr('Manual') : tr('Scheduled')} · {describe(check.result)}
+              {#if check.result.state === 'available' && check.result.changes}
+                <ReleaseChangelog version={check.result.version} changes={check.result.changes} compact />
+              {/if}
             </li>
           {/each}
         </ol>

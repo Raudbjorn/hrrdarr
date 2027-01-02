@@ -218,7 +218,7 @@
           {/if}
         </fieldset>
         <fieldset disabled={busy || conflict || uncertain}><legend>{tr("TV folder formats")}</legend>
-          <p class="muted">{tr("Folder templates are validated and previewed here but not yet used to create directories during automated import; imports still land in the existing library root.")}</p>
+          <p class="muted">{tr("Series folder formats are used when adding or moving series and previewing folders. Season and specials folder formats are applied by both automated imports and Rename when the series uses season folders.")}</p>
           <label>Series folder format<input bind:value={seriesFolder} maxlength="1024" aria-describedby="preview-series_folder_format" placeholder="{'{Series Title}'}" /></label>
           <p class="preview" id="preview-series_folder_format">{previewLabel('series_folder_format')}</p>
           <label>{tr("Season folder format")}<input bind:value={seasonFolder} maxlength="1024" aria-describedby="preview-season_folder_format" placeholder="{'Season {season:00}'}" /></label>
@@ -233,7 +233,7 @@
           <p class="muted">{tr("If it is empty, movies keep their original file names.")}</p>
         </fieldset>
         <fieldset disabled={busy || conflict || uncertain}><legend>{tr("Movie folder format")}</legend>
-          <p class="muted">{tr("Folder templates are validated and previewed here but not yet used to create directories during automated import; imports still land in the existing library root.")}</p>
+          <p class="muted">{tr("Movie folder formats are used when adding new movies, creating library folders, and previewing folder moves.")}</p>
           <label>{tr("Movie folder format")}<input bind:value={movieFolder} maxlength="1024" aria-describedby="preview-movie_folder_format" placeholder="{'{Movie Title} ({Release Year})'}" /></label>
           <p class="preview" id="preview-movie_folder_format">{previewLabel('movie_folder_format')}</p>
         </fieldset>

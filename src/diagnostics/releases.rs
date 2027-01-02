@@ -59,12 +59,48 @@ struct ReleaseCheck {
     manifest: Option<Arc<Manifest>>,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
+#[serde(deny_unknown_fields)]
+pub struct ReleaseChanges {
+    #[serde(default)]
+    pub new: Vec<String>,
+    #[serde(default)]
+    pub fixed: Vec<String>,
+}
+
+impl ReleaseChanges {
+    fn validate(&self) -> bool {
+        const MAX_ITEMS: usize = 64;
+        const MAX_CHARS: usize = 512;
+        [&self.new, &self.fixed].iter().all(|items| {
+            items.len() <= MAX_ITEMS
+                && items.iter().all(|line| {
+                    let trimmed = line.trim();
+                    !trimmed.is_empty()
+                        && trimmed.chars().count() <= MAX_CHARS
+                        && !line.chars().any(char::is_control)
+                })
+        })
+    }
+
+    fn is_empty(&self) -> bool {
+        self.new.is_empty() && self.fixed.is_empty()
+    }
+}
+
 #[derive(Clone, Serialize, ts_rs::TS)]
 #[serde(tag = "state", rename_all = "snake_case")]
 enum ReleaseCheckResult {
-    Available { version: String },
+    Available {
+        version: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        changes: Option<ReleaseChanges>,
+    },
     Current,
-    Failed { reason: &'static str },
+    Failed {
+        reason: &'static str,
+    },
 }
 
 pub(crate) struct Source {
@@ -146,6 +182,11 @@ impl Source {
         }
         let manifest: Manifest =
             serde_json::from_slice(&input).map_err(|_| "Invalid release manifest.")?;
+        if let Some(changes) = &manifest.changes
+            && !changes.validate()
+        {
+            return Err("Invalid release manifest.");
+        }
         if manifest.product != "hrrdarr" || manifest.format != 1 {
             return Err("Unsupported release manifest.");
         }
@@ -213,6 +254,8 @@ struct Manifest {
     version: String,
     binary_sha256: String,
     web_sha256: String,
+    #[serde(default)]
+    changes: Option<ReleaseChanges>,
 }
 
 fn hex32(value: &str) -> Option<[u8; 32]> {
@@ -341,12 +384,16 @@ impl Checker {
                 .unwrap_or(Err("Release check interrupted."))
             {
                 Ok(manifest) if manifest.version == VERSION => (ReleaseCheckResult::Current, None),
-                Ok(manifest) => (
-                    ReleaseCheckResult::Available {
-                        version: manifest.version.clone(),
-                    },
-                    Some(Arc::new(manifest)),
-                ),
+                Ok(manifest) => {
+                    let changes = manifest.changes.clone().filter(|entry| !entry.is_empty());
+                    (
+                        ReleaseCheckResult::Available {
+                            version: manifest.version.clone(),
+                            changes,
+                        },
+                        Some(Arc::new(manifest)),
+                    )
+                }
                 Err(reason) => (ReleaseCheckResult::Failed { reason }, None),
             };
             let state = match result {
@@ -683,5 +730,56 @@ mod tests {
         assert!(numeric("1.2.3.4").is_none());
         assert!(numeric("1.10.0") > numeric("1.9.1"));
         assert!(hex32(&"+f".repeat(32)).is_none());
+    }
+
+    #[test]
+    fn release_changes_validate_bounds_and_deserialize_in_manifest() {
+        let valid = ReleaseChanges {
+            new: vec!["Added rotated log file browser".into()],
+            fixed: vec!["Fixed Quality Profile display order".into()],
+        };
+        assert!(valid.validate());
+
+        let blank = ReleaseChanges {
+            new: vec!["   ".into()],
+            fixed: vec![],
+        };
+        assert!(!blank.validate());
+
+        let control = ReleaseChanges {
+            new: vec![],
+            fixed: vec!["line\nbreak".into()],
+        };
+        assert!(!control.validate());
+
+        let too_many = ReleaseChanges {
+            new: (0..65).map(|i| format!("item {i}")).collect(),
+            fixed: vec![],
+        };
+        assert!(!too_many.validate());
+
+        let manifest: Manifest = serde_json::from_str(
+            r#"{
+                "product": "hrrdarr",
+                "format": 1,
+                "channel": "stable",
+                "target": "x86_64-unknown-linux-gnu",
+                "version": "0.2.0",
+                "binary_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "web_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                "changes": {
+                    "new": ["Charts"],
+                    "fixed": ["Sliders"]
+                }
+            }"#,
+        )
+        .unwrap();
+        assert_eq!(
+            manifest.changes,
+            Some(ReleaseChanges {
+                new: vec!["Charts".into()],
+                fixed: vec!["Sliders".into()],
+            })
+        );
     }
 }

@@ -3,13 +3,16 @@
   import { formatInstant } from './instant';
   import { onMount } from 'svelte';
   import { onReconnect } from './connection';
-  import { canManageProcess, getSystemStatus, manageProcess, restartAvailable } from './api';
-  import type { SystemRoot, SystemStatus } from './api.generated';
+  import { canManageProcess, getHealthOverview, getSystemStatus, manageProcess, restartAvailable } from './api';
+  import type { HealthSnapshot, SystemRoot, SystemStatus } from './api.generated';
   import { formatBytes } from './backup-view';
+  import { hashFor } from './routes';
 
   const tr = useTranslation();
 
   let status = $state<SystemStatus | null>(null);
+  let health = $state<HealthSnapshot | null>(null);
+  let healthError = $state('');
   let checked = $state('');
   let loading = $state(false);
   let error = $state('');
@@ -53,12 +56,21 @@
   async function refresh() {
     if (loading) return;
     loading = true;
-    const [result, available] = await Promise.all([
-      getSystemStatus(), canManageProcess() ? restartAvailable() : null,
+    const [result, available, healthResult] = await Promise.all([
+      getSystemStatus(),
+      canManageProcess() ? restartAvailable() : null,
+      getHealthOverview('all'),
     ]);
     canRestart = available?.ok === true && available.data === true;
     restartHint = !available?.ok ? 'Could not check the supervisor. Refresh status to try again.'
       : canRestart ? '' : supervisorRequired;
+    if (healthResult.ok) {
+      health = healthResult.data;
+      healthError = '';
+    } else {
+      health = null;
+      healthError = healthResult.error;
+    }
     loading = false;
     if (!result.ok) {
       error = result.error;
@@ -86,12 +98,37 @@
   <p role="alert">{tr("Unable to read system status.")} {tr(error)} {status ? tr('The readings below may be stale.') : ''}</p>
 {/if}
 {#if status}
+  <section aria-label={tr("Health summary")} class="health-summary">
+    <h2>{tr("Health")}</h2>
+    {#if health}
+      {#if health.issues.length}
+        <p role="status">{health.issues.length} {health.issues.length === 1 ? tr('active health issue') : tr('active health issues')}. <a href={hashFor('health')}>{tr("Open Health")}</a></p>
+        <ul class="health-list">
+          {#each health.issues as issue (issue.identity.scope + ':' + issue.identity.check_key)}
+            <li>
+              <span class="severity" data-severity={issue.severity}>{issue.severity}</span>
+              <strong>{issue.identity.scope === 'tv' ? tr('TV') : issue.identity.scope === 'movies' ? tr('Movies') : tr('System')}</strong>
+              · {issue.compatibility_type}: {issue.message}
+            </li>
+          {/each}
+        </ul>
+      {:else}
+        <p role="status">{tr("No active health issues.")} <a href={hashFor('health')}>{tr("Open Health")}</a></p>
+      {/if}
+    {:else if healthError}
+      <p class="muted">{tr("Health summary unavailable.")} <a href={hashFor('health')}>{tr("Open Health")}</a></p>
+    {/if}
+  </section>
   <section aria-label={tr("Runtime")}>
-    <h2>{tr("Runtime")}</h2>
+    <h2>{tr("About")}</h2>
     <dl>
       <dt>{tr("Version")}</dt><dd>{status.version}</dd>
-      <dt>{tr("Platform")}</dt><dd>{status.os} ({status.architecture})</dd>
-      <dt>{tr("Database")}</dt><dd>{status.database}</dd>
+      <dt>{tr("Branch")}</dt><dd>{status.branch ?? 'local'}</dd>
+      <dt>{tr("Runtime")}</dt><dd>{status.runtime_name ?? 'Rust'}{status.runtime_version ? ` ${status.runtime_version}` : ''}</dd>
+      <dt>{tr("Platform")}</dt><dd>{status.os} ({status.architecture}){status.is_docker ? ' · Docker' : ''}</dd>
+      <dt>{tr("Database")}</dt><dd>{status.database}{status.database_version ? ` (SQLite ${status.database_version}` : ''}{status.migration_version != null ? `, migration ${status.migration_version})` : status.database_version ? ')' : ''}</dd>
+      <dt>{tr("AppData directory")}</dt><dd>{#if status.app_data}<code>{status.app_data}</code>{:else}<span class="muted">{tr("Operator-managed / unavailable")}</span>{/if}</dd>
+      <dt>{tr("Startup directory")}</dt><dd>{#if status.startup_path}<code>{status.startup_path}</code>{:else}<span class="muted">{tr("Operator-managed / unavailable")}</span>{/if}</dd>
       <dt>{tr("Uptime at last check")}</dt>
       <dd>{Math.floor(status.uptime_seconds / 3600)}h {Math.floor(status.uptime_seconds / 60) % 60}m {status.uptime_seconds % 60}s</dd>
     </dl>
@@ -178,4 +215,10 @@
   code { white-space: pre-wrap; }
   summary { cursor: pointer; font-weight: 600; margin-block: 1rem; }
   input { display: block; margin-top: .35rem; width: min(100%, 26rem); box-sizing: border-box; }
+  .health-summary { border-bottom: 1px solid var(--line, #cbd5de); padding-bottom: .75rem; margin-bottom: .75rem; }
+  .health-list { list-style: none; padding: 0; }
+  .severity { display: inline-block; padding: .08rem .45rem; border-radius: 999px; font-size: .78rem; font-weight: 700; text-transform: uppercase; border: 1px solid var(--line, #98a9b8); margin-right: .35rem; }
+  .severity[data-severity='error'] { border-color: var(--danger, #a12637); color: var(--danger, #a12637); }
+  .severity[data-severity='warning'] { border-color: var(--ink, #243746); color: var(--ink, #243746); }
+  .muted { color: var(--muted, #485f72); }
 </style>

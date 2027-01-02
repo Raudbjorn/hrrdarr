@@ -8,6 +8,7 @@
   import {hashFor,libraryHash} from './routes';
   import {eventReason} from './release-reasons';
   import UpdateChecks from './UpdateChecks.svelte';
+  import LogFilesTable from '../features/system/LogFilesTable.svelte';
 
   const tr = useTranslation();
 
@@ -52,18 +53,19 @@
     draft=search=value.trim();
     void refresh();
   }
-  async function open(){
+  async function open(filename = activeFile){
     if(busy)return;
+    selectedFile=filename;
     loading=true;error=message=content='';
-    const result=await readLog(stream,activeFile);
+    const result=await readLog(stream,filename);
     loading=false;
     if(result.ok)content=result.data;
     else error=result.error;
   }
-  async function download(){
+  async function download(filename = activeFile){
     if(busy)return;
     loading=true; error=message='';
-    const target=activeFile;
+    const target=filename;
     if(await downloadFile(logPath(stream,target)+'?download=true',target))message='Download started for '+target+'.';
     else error='Log download failed. Check your session and try again.';
     loading=false;
@@ -159,7 +161,7 @@
       <a href={hashFor('update-logs')}>{tr("View update logs")}</a>
     {/if}
     {#if log}
-      {#if log.records}
+      {#if log.records || (log.files && log.files.length > 0)}
         <h2>{activeFile}</h2>
         <p>{log.records} {tr("records")}{log.last_write!==null?' · Last written '+stamp(log.last_write):''}</p>
         <div class="controls">
@@ -170,9 +172,17 @@
               {/each}
             </select></label>
           {/if}
-          <button disabled={busy} onclick={open}>{tr("Read log")}</button>
-          <button disabled={busy} onclick={download}>{tr("Download log")}</button>
+          <button disabled={busy} onclick={() => void open()}>{tr("Read log")}</button>
+          <button disabled={busy} onclick={() => void download()}>{tr("Download log")}</button>
         </div>
+        <LogFilesTable
+          {stream}
+          catalog={log}
+          selectedFile={activeFile}
+          {busy}
+          onread={(file) => void open(file)}
+          ondownload={(file) => void download(file)}
+        />
         {#if content}<pre>{content}</pre>{/if}
       {:else}<p>No {stream} {tr("log records.")}</p>{/if}
     {/if}

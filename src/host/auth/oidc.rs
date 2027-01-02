@@ -174,8 +174,20 @@ impl Provider {
         self.config.issuer.as_str()
     }
 
+    pub(super) fn origin_str(&self) -> &str {
+        self.config.origin.as_str()
+    }
+
     pub(super) fn client_id_str(&self) -> &str {
         self.config.client_id.as_str()
+    }
+
+    pub(super) fn has_subject(&self) -> bool {
+        !self.config.subject.is_empty()
+    }
+
+    pub(super) fn has_secret(&self) -> bool {
+        !self.config.secret.secret().is_empty()
     }
 
     pub(super) fn subject_str(&self) -> &str {

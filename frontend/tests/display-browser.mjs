@@ -16,13 +16,16 @@ try {
   const day=(await seed.json()).dates.d1;
   await page.clock.setFixedTime(new Date(day+'T12:00:00Z'));
   await page.goto(origin+'/#/settings/ui');
+  // Reasoning (#908): Theme and Interface language are now global app preferences (shared across TV and Movies),
+  // while Header color and Movie runtime format are newly exposed.
+  await page.getByRole('combobox',{name:'Interface language',exact:true}).selectOption('is');
+  await page.getByRole('combobox',{name:'Theme',exact:true}).selectOption('dark');
+  await page.getByRole('combobox',{name:'Header color',exact:true}).selectOption('blue');
   const tv=page.getByRole('group',{name:'TV series',exact:true});
   const films=page.getByRole('group',{name:'Movies',exact:true});
   await tv.getByText('Display and Calendar',{exact:true}).press('Enter');
-  await tv.getByLabel('Interface language').selectOption('is');
   await tv.getByRole('combobox',{name:'Locale',exact:true}).selectOption('is-IS');
   await tv.getByRole('combobox',{name:'Time zone',exact:true}).selectOption('Atlantic/Reykjavik');
-  await tv.getByRole('combobox',{name:'Theme',exact:true}).selectOption('dark');
   await tv.getByRole('combobox',{name:'Time style',exact:true}).selectOption('twenty_four');
   await tv.getByRole('combobox',{name:'Date style',exact:true}).selectOption('short');
   for (const column of ['Quality profile','Size','Year']) await tv.getByRole('checkbox',{name:column,exact:true}).uncheck();
@@ -33,17 +36,24 @@ try {
   await films.getByText('Display and Calendar',{exact:true}).click();
   assert.equal(await tv.getByLabel('Movie information language').count(),0);
   await films.getByLabel('Movie information language').selectOption('es');
+  await films.getByLabel('Movie runtime format').selectOption('minutes');
   await films.getByLabel('Show relative dates').check();
   await films.getByRole('combobox',{name:'Locale',exact:true}).selectOption('en-GB');
-  await films.getByRole('checkbox',{name:'In cinemas'}).uncheck();
+  // Reasoning (#908): Both "Visible library columns" and "Calendar defaults" contain an "In cinemas" checkbox;
+  // scope explicitly to "Calendar defaults" when toggling calendar release types.
+  await films.getByRole('group',{name:'Calendar defaults',exact:true}).getByRole('checkbox',{name:'In cinemas',exact:true}).uncheck();
   await films.getByLabel('Include unmonitored').check();
   await page.getByRole('button',{name:'Save UI settings'}).click();
   await page.getByText('Safnstillingar vistaðar.').waitFor();
   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
   const saved=await (await page.request.get(origin+'/api/v1/config/ui')).json();
   assert.deepEqual(saved.library.tv.display.columns,['files','monitoring']);
-  assert.equal(saved.library.movies.display.language,'en');
+  assert.equal(saved.library.theme,'dark');
+  assert.equal(saved.library.language,'is');
+  assert.equal(saved.library.header_color,'blue');
+  assert.equal(saved.library.movies.display.language,'is');
   assert.equal(saved.library.movies.display.movie_info_language,'es');
+  assert.equal(saved.library.movies.display.movie_runtime_format,'minutes');
   assert.equal(saved.library.movies.display.show_relative_dates,true);
   assert.deepEqual(saved.library.movies.display.release_types,['digital','physical']);
   await page.goto(origin+'/#/calendar');
@@ -86,9 +96,11 @@ try {
   await table.getByRole('columnheader',{name:'Skrár'}).waitFor();
   assert.equal(await table.getByRole('columnheader',{name:/Snið/}).count(),0);
   await page.goto(origin+'/#/movies');
-  await page.getByRole('table',{name:'Movies',exact:true}).getByRole('columnheader',{name:'Profile and size'}).waitFor();
-  assert.equal(await page.locator('html').getAttribute('data-theme'),null);
-  await page.getByRole('link',{name:'Calendar',exact:true}).waitFor();
+  await page.getByRole('table',{name:'Kvikmyndir',exact:true}).getByRole('columnheader',{name:'Snið og stærð'}).waitFor();
+  // Reasoning (#908): Theme, header color, and interface language remain global when switching TV -> Movies.
+  assert.equal(await page.locator('html').getAttribute('data-theme'),'dark');
+  assert.equal(await page.locator('header.masthead').getAttribute('data-header-color'),'blue');
+  await page.getByRole('link',{name:'Dagatal',exact:true}).waitFor();
   assert.deepEqual(errors,[]);
-  console.log('Scoped display, theme, columns, locale, time-zone and calendar choices survived reload.');
+  console.log('Global theme/language/header color and scoped display/columns/locale/time-zone/calendar choices survived reload.');
 } finally { await browser.close(); }

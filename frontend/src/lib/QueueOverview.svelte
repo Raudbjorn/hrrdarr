@@ -243,7 +243,7 @@
   {#if error}<p role="alert">{tr("Cannot read enabled clients:")} {tr(error)}</p>
   {:else if !scopes.length}
     {#if busy}<p role="status">{tr("Reading client downloads…")}</p>
-    {:else}<p>{tr("No enabled download clients.")} <a href={hashFor('providers')}>{tr("Configure a client")}</a></p>{/if}
+    {:else}<p>{tr("No enabled download clients.")} <a href={hashFor('download-clients')}>{tr("Configure a client")}</a></p>{/if}
   {:else}
     <p>{tr("Reload reads saved results. Refresh checks the client and can start enabled imports.\n      Actions depend on client support and transfer state. A download can be removed until its import starts, and again after it is imported or has failed.")}</p>
     {#each scopes as scope (scope.key)}
@@ -301,7 +301,7 @@
                     <ul class="reasons" aria-label={tr('Why {0} is blocked', { 0: item.download.name })}>{#each importReasons(item.import_reasons) as text (text)}<li>{text}</li>{/each}</ul>
                   {/if}
                   {#if item.failed}
-                    <small>{tr("This failed download no longer holds its target.")} <a href={hashFor('providers')}>{tr("Failure settings")}</a></small>
+                    <small>{tr("This failed download no longer holds its target.")} <a href={hashFor('download-clients')}>{tr("Failure settings")}</a></small>
                   {/if}
                   {#if item.can_replace}
                     <button type="button" disabled={disabled || busy || marking} aria-label={tr('Search for a replacement for {0}', { 0: item.download.name })} onclick={() => replace(snapshot,item)}>{tr("Search for replacement")}</button>

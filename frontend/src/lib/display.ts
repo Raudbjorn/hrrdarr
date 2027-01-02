@@ -1,4 +1,30 @@
-import type { LibrarySort, LibraryDisplay, MediaDomain } from './api.generated';
+import type { HeaderColor, LibrarySort, LibraryDisplay, MediaDomain, MovieRuntimeFormat } from './api.generated';
+
+export const HEADER_COLORS: ReadonlyArray<{ value: HeaderColor; label: string }> = [
+  { value: 'default', label: 'Default (Slate Blue)' },
+  { value: 'blue', label: 'Ocean Blue' },
+  { value: 'slate', label: 'Dark Slate' },
+  { value: 'purple', label: 'Indigo Purple' },
+  { value: 'green', label: 'Forest Green' },
+  { value: 'amber', label: 'Warm Bronze' },
+  { value: 'red', label: 'Crimson' },
+];
+
+export const HEADER_COLOR_VALUES: readonly HeaderColor[] = HEADER_COLORS.map((c) => c.value);
+
+export const MOVIE_RUNTIME_FORMATS: ReadonlyArray<{ value: MovieRuntimeFormat; label: string }> = [
+  { value: 'hours_minutes', label: 'Hours and minutes (1h 55m)' },
+  { value: 'minutes', label: 'Minutes (115 mins)' },
+];
+
+export function formatMovieRuntime(minutes: number, format: MovieRuntimeFormat = 'hours_minutes'): string {
+  if (format === 'minutes') return `${minutes} mins`;
+  const h = Math.floor(minutes / 60);
+  const m = minutes % 60;
+  if (h === 0) return `${m}m`;
+  if (m === 0) return `${h}h`;
+  return `${h}h ${m}m`;
+}
 
 const tv = {
   network:'Network', next_airing:'Next airing', previous_airing:'Previous airing',
@@ -64,6 +90,8 @@ export function validDisplay(d: LibraryDisplay | undefined, domain: MediaDomain)
       typeof d.unmonitored !== 'boolean') return false;
   if (d.movie_info_language !== undefined && (domain !== 'movies' ||
       typeof d.movie_info_language !== 'string' || !/^[a-z]{2,3}(-[a-z]{2})?$/.test(d.movie_info_language))) return false;
+  if (d.movie_runtime_format !== undefined && (domain !== 'movies' ||
+      !['hours_minutes', 'minutes'].includes(d.movie_runtime_format))) return false;
   const tv = [d.specials, d.premieres_only, d.all_day];
   if (domain === 'tv') {
     if (d.release_types !== undefined || !tv.every(flag => flag === undefined || typeof flag === 'boolean')) return false;

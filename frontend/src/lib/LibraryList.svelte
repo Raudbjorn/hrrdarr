@@ -308,7 +308,7 @@
       <ol>
         <li>{tr("Choose a")} {domain==='tv'?tr('TV'):'movie'} {tr("root when adding a title.")}</li>
         <li>{tr("Assign a")} <a href={hashFor('profiles')}>{tr("quality profile")}</a> {tr("that accepts the releases you want.")}</li>
-        <li>{tr("Test and enable a matching")} <a href={hashFor('providers')}>{tr("client and indexer")}</a> {tr("with the right category.")}</li>
+        <li>{tr("Test and enable a matching")} <a href={hashFor('download-clients')}>{tr("download client")}</a> {tr("and")} <a href={hashFor('indexers')}>{tr("indexer")}</a> {tr("with the right category.")}</li>
       </ol>
     </div>
   {/if}

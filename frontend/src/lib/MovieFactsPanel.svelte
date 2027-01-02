@@ -4,14 +4,16 @@
   // Read-only movie facts: translated and original titles, overview, certification, ratings and
   // collection links. Reading never refreshes metadata; a superseded or late response is ignored.
   import { onMount } from 'svelte';
-  import type { MovieFacts } from './api.generated';
+  import type { MovieFacts, MovieRuntimeFormat } from './api.generated';
   import { getMovieFacts } from './api';
   import { movieTrailers, ratingsLabel, titleLines } from './collections-view';
   import { parseLocalDate, type calendarClock } from './calendar-view';
+  import { formatMovieRuntime } from './display';
 
-  let { movieId, clock, oncollection, onfacts }: {
+  let { movieId, clock, runtimeFormat = 'hours_minutes', oncollection, onfacts }: {
     movieId: number;
     clock?: ReturnType<typeof calendarClock>;
+    runtimeFormat?: MovieRuntimeFormat;
     oncollection: (id: number) => void;
     onfacts?: (facts: MovieFacts | null) => void;
   } = $props();
@@ -64,7 +66,7 @@
         <dt>{tr("Trailers")}</dt><dd><a href={trailers} target="_blank" rel="noopener noreferrer">{tr("View trailers on TMDB")}</a></dd>
       {/if}
       {#if facts.status}<dt>{tr("Status")}</dt><dd>{facts.status}</dd>{/if}
-      {#if facts.runtime}<dt>{tr("Runtime")}</dt><dd>{facts.runtime} {tr("min")}</dd>{/if}
+      {#if facts.runtime}<dt>{tr("Runtime")}</dt><dd data-fact="runtime">{formatMovieRuntime(facts.runtime, runtimeFormat)}</dd>{/if}
       {#if facts.in_cinemas}<dt>Cinema</dt><dd>{releaseDate(facts.in_cinemas)}</dd>{/if}
       {#if facts.digital_release}<dt>{tr("Digital")}</dt><dd>{releaseDate(facts.digital_release)}</dd>{/if}
       {#if facts.physical_release}<dt>{tr("Physical")}</dt><dd>{releaseDate(facts.physical_release)}</dd>{/if}

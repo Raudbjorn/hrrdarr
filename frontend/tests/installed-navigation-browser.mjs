@@ -67,8 +67,9 @@ async function checkPage(page, title) {
 async function settings(page) {
   const list = page.getByRole('navigation', { name: 'Settings sections' });
   const sections = await list.getByRole('link').evaluateAll(links => links.map(a => [a.innerText, a.hash]));
+  // Reasoning (#908): Providers split into dedicated Indexers and Download clients sections.
   assert.deepEqual(sections.map(([label]) => label), [
-    'Providers', 'Quality', 'Profiles', 'Naming', 'Media management', 'Custom formats', 'Tags',
+    'Indexers', 'Download clients', 'Quality', 'Profiles', 'Naming', 'Media management', 'Custom formats', 'Tags',
     'Auto tagging', 'Metadata', 'TV metadata source', 'Connect', 'Import lists', 'UI settings', 'General',
   ]);
   for (const [name, hash] of sections) {

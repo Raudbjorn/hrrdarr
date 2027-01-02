@@ -723,6 +723,42 @@ impl Auth {
             super::HostAuthentication::Forms
         }
     }
+    pub(super) fn host_auth_method(&self) -> super::HostAuthMethod {
+        match self.0.method {
+            AuthMethod::Default | AuthMethod::Forms => super::HostAuthMethod::Forms,
+            AuthMethod::Basic => super::HostAuthMethod::Basic,
+            AuthMethod::Oidc => super::HostAuthMethod::Oidc,
+            AuthMethod::External => super::HostAuthMethod::External,
+        }
+    }
+    pub(super) fn host_auth_required(&self) -> super::HostAuthRequired {
+        match self.0.required {
+            AuthRequired::Enabled => super::HostAuthRequired::Enabled,
+            AuthRequired::DisabledForLocalAddresses => {
+                super::HostAuthRequired::DisabledForLocalAddresses
+            }
+        }
+    }
+    pub(super) fn host_oidc_status(&self) -> super::HostOidcStatus {
+        match &self.0.oidc {
+            Some(provider) => super::HostOidcStatus {
+                configured: true,
+                issuer: Some(provider.issuer_str().to_owned()),
+                origin: Some(provider.origin_str().to_owned()),
+                client_id: Some(provider.client_id_str().to_owned()),
+                subject_configured: provider.has_subject(),
+                secret_configured: provider.has_secret(),
+            },
+            None => super::HostOidcStatus {
+                configured: false,
+                issuer: None,
+                origin: None,
+                client_id: None,
+                subject_configured: false,
+                secret_configured: false,
+            },
+        }
+    }
     pub(super) fn is_mandatory(&self) -> bool {
         self.0.method != AuthMethod::External && self.0.required == AuthRequired::Enabled
     }

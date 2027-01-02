@@ -30,8 +30,11 @@ try {
   await panel.getByLabel('Allow SDTV',{exact:true}).check();assert.equal(await panel.getByLabel('Allow Browser group',{exact:true}).isChecked(),true);
   await panel.getByLabel('Allow DVD',{exact:true}).check();
   await panel.getByLabel('Quality cutoff',{exact:true}).selectOption({label:'Browser group'});
-  await panel.getByRole('button',{name:'Move Browser group up',exact:true}).click();
-  await panel.getByRole('button',{name:'Move DVD up in group',exact:true}).click();
+  // Reasoning (#908): Quality Profiles now display highest-priority-first, so newly created groups start at top
+  // (wire end) and Move down lowers priority by one rank; inside the group, DVD (pushed second) starts above SDTV,
+  // so Move SDTV up in group promotes SDTV above DVD, saving wire order [DVD (2), SDTV (1)].
+  await panel.getByRole('button',{name:'Move Browser group down',exact:true}).click();
+  await panel.getByRole('button',{name:'Move SDTV up in group',exact:true}).click();
   await panel.getByLabel('Allow upgrades',{exact:true}).check();
   await panel.getByLabel('Browser positive score',{exact:true}).fill('25');
   if(domain==='movies') await panel.getByLabel('Movie language').selectOption({label:'Original'});

@@ -2,11 +2,30 @@
 use super::*;
 use crate::calendar::MovieReleaseType;
 
-#[derive(Serialize, Deserialize, ts_rs::TS)]
+#[derive(Clone, Copy, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "snake_case")]
 pub(super) enum InterfaceLanguage {
     En,
     Is,
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize, ts_rs::TS)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum HeaderColor {
+    Default,
+    Blue,
+    Slate,
+    Purple,
+    Green,
+    Amber,
+    Red,
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize, ts_rs::TS)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum MovieRuntimeFormat {
+    HoursMinutes,
+    Minutes,
 }
 
 #[derive(Serialize, Deserialize, ts_rs::TS)]
@@ -35,9 +54,9 @@ enum TimeStyle {
     TwentyFour,
 }
 
-#[derive(Serialize, Deserialize, ts_rs::TS)]
+#[derive(Clone, Copy, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "snake_case")]
-enum Theme {
+pub(super) enum Theme {
     Light,
     Dark,
     System,
@@ -50,6 +69,9 @@ pub(super) struct LibraryDisplay {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     movie_info_language: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    movie_runtime_format: Option<MovieRuntimeFormat>,
     locale: String,
     time_zone: String,
     date_style: DateStyle,
@@ -110,6 +132,9 @@ impl LibraryDisplay {
         {
             return Err(bad("Choose each library column once"));
         }
+        if self.movie_runtime_format.is_some() && domain != Domain::Movies {
+            return Err(bad("Movie runtime format applies to movies only"));
+        }
         if let Some(code) = &self.movie_info_language
             && (domain != Domain::Movies
                 || crate::metadata::description::language(code).as_ref() != Some(code))
@@ -133,16 +158,21 @@ impl LibraryDisplay {
 }
 
 pub(crate) async fn movie_info_language(c: &Connection) -> Result<String> {
-    let display = read_ui_settings(c).await?.library.movies.display;
-    Ok(match display {
-        Some(LibraryDisplay {
-            movie_info_language: Some(code),
-            ..
-        }) => code,
-        Some(LibraryDisplay {
-            language: InterfaceLanguage::Is,
-            ..
-        }) => "is".into(),
+    let settings = read_ui_settings(c).await?;
+    let display = settings.library.movies.display;
+    if let Some(LibraryDisplay {
+        movie_info_language: Some(code),
+        ..
+    }) = display
+    {
+        return Ok(code);
+    }
+    let language = settings
+        .library
+        .language
+        .or_else(|| display.map(|d| d.language));
+    Ok(match language {
+        Some(InterfaceLanguage::Is) => "is".into(),
         _ => "en".into(),
     })
 }
@@ -153,7 +183,11 @@ pub(crate) async fn ui_language(c: &Connection, domain: Domain) -> Result<&'stat
         Domain::Tv => settings.library.tv,
         Domain::Movies => settings.library.movies,
     };
-    Ok(match view.display.map(|d| d.language) {
+    let language = settings
+        .library
+        .language
+        .or_else(|| view.display.map(|d| d.language));
+    Ok(match language {
         Some(InterfaceLanguage::Is) => "is",
         _ => "en",
     })

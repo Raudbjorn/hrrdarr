@@ -273,9 +273,8 @@ async function check(origin, operation, application) {
     }
     phase = 'save and reload preferences';
     await library.selectOption('movies');
-    const movies = page.getByRole('group', {name:'Movies',exact:true});
-    await movies.getByText('Display and Calendar', {exact:true}).click();
-    await movies.getByRole('combobox',{name:'Theme',exact:true}).selectOption('dark');
+    // Reasoning (#908): Theme is now decoupled from per-library Movies settings into global appearance preferences.
+    await page.getByRole('combobox',{name:'Theme',exact:true}).selectOption('dark');
     await button('Save UI settings').click();
     await page.getByText('Library preferences saved.').waitFor();
     await page.reload();

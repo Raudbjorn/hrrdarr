@@ -1,29 +1,25 @@
 <script lang="ts">
   import { useTranslation } from './i18n';
-  import type { LibraryDisplay, MediaDomain } from './api.generated';
-  import { columns, columnKeys, defaultDisplay, locales, zones } from './display';
+  import type { InterfaceLanguage, LibraryDisplay, MediaDomain, MovieRuntimeFormat } from './api.generated';
+  import { columns, columnKeys, defaultDisplay, locales, MOVIE_RUNTIME_FORMATS, zones } from './display';
   import { RELEASE_LABELS, RELEASE_TYPES, WEEKDAYS } from './calendar-view';
 
   const tr = useTranslation();
 
-  const { domain, value, onchange }: {
+  const { domain, value, interfaceLanguage, onchange }: {
     domain: MediaDomain;
     value?: LibraryDisplay;
+    interfaceLanguage?: InterfaceLanguage;
     onchange: (value: LibraryDisplay) => void;
   } = $props();
   const display = $derived(value ?? defaultDisplay(domain));
-  const labels = $derived(new Intl.DisplayNames([display.language], {type: 'language'}));
+  const labels = $derived(new Intl.DisplayNames([interfaceLanguage ?? display.language], {type: 'language'}));
   function update(patch: Partial<LibraryDisplay>) { onchange({...display, ...patch}); }
 </script>
 
 <details>
   <summary>{tr("Display and Calendar")}</summary>
   <div class="fields">
-    <label>{tr("Interface language")}
-      <select value={display.language} onchange={e=>update({language:e.currentTarget.value as LibraryDisplay['language']})}>
-        <option value="en" lang="en">English</option><option value="is" lang="is">Íslenska</option>
-      </select>
-    </label>
     {#if domain === 'movies'}
       <label>{tr("Movie information language")}
         <select value={display.movie_info_language ?? ''} onchange={e=>update({movie_info_language:e.currentTarget.value || undefined})}>
@@ -33,6 +29,13 @@
           {/each}
         </select>
         <small>{tr("Titles and overviews use the default metadata when a translation is unavailable.")}</small>
+      </label>
+      <label>{tr("Movie runtime format")}
+        <select value={display.movie_runtime_format ?? 'hours_minutes'} onchange={e=>update({movie_runtime_format:e.currentTarget.value as MovieRuntimeFormat})}>
+          {#each MOVIE_RUNTIME_FORMATS as option (option.value)}
+            <option value={option.value}>{tr(option.label)}</option>
+          {/each}
+        </select>
       </label>
     {/if}
     <label>{tr("Locale")}
@@ -72,13 +75,8 @@
         <option value="locale">{tr("Locale default")}</option><option value="twelve">{tr("12-hour")}</option><option value="twenty_four">{tr("24-hour")}</option>
       </select>
     </label>
-    <label>{tr("Theme")}
-      <select value={display.theme} onchange={e=>update({theme:e.currentTarget.value as LibraryDisplay['theme']})}>
-        <option value="light">{tr("Light")}</option><option value="dark">{tr("Dark")}</option><option value="system">{tr("Use system theme")}</option>
-      </select>
-    </label>
   </div>
-  <p>{tr("Language and theme follow the current library. Calendar uses the selected zone for air times. Movie releases always keep their release date.")}</p>
+  <p>{tr("Theme, header color, and interface language apply globally across TV and Movies. Calendar uses the selected zone for air times. Movie releases always keep their release date.")}</p>
   <fieldset>
     <legend>{tr("Visible library columns")}</legend>
     {#each columnKeys(domain) as key}

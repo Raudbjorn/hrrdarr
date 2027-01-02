@@ -99,7 +99,9 @@ async function checkNavigation() {
   await tabTo(recovery, 'Tab');
   await page.keyboard.press('Enter');
   const settings = page.getByRole('navigation', { name: 'Settings sections' });
-  await settings.getByRole('link', { name: 'Providers' }).waitFor();
+  // Reasoning (#908): Providers split into dedicated Indexers and Download clients settings routes.
+  await settings.getByRole('link', { name: 'Indexers' }).waitFor();
+  await settings.getByRole('link', { name: 'Download clients' }).waitFor();
   // The index hides the unavailable section once the last view ships.
   // Confirm keyboard recovery reached two actual settings destinations.
   await page.getByRole('heading', { name: 'Settings', exact: true }).waitFor();
@@ -113,7 +115,9 @@ async function checkNavigation() {
 }
 async function provider(type) {
   step('configure ' + type);
-  await button(page, 'New provider').click();
+  const isIndexer = type === 'torznab';
+  await navigate(page, isIndexer ? 'Indexers' : 'Download clients');
+  await button(page, isIndexer ? 'New indexer' : 'New download client').click();
   const editor = page.getByRole('article', { name: 'Provider editor' });
   await editor.getByLabel('Provider type').selectOption(type);
   await label(editor, 'Name').fill('Loopback ' + type);
@@ -160,8 +164,8 @@ async function mappings(item) {
   const tv = item.category === 'tv';
   const path = '/api/v1/' + item.category + '/remote-path-mappings';
   const incoming = join(root, 'incoming');
-  step('configure ' + item.category + ' path mapping in Providers');
-  await navigate(page, 'Providers');
+  step('configure ' + item.category + ' path mapping in Download clients');
+  await navigate(page, 'Download clients');
   const summary = page.locator('summary').filter({ hasText: 'Remote path mappings' });
   await summary.click();
   const panel = page.getByRole('region', { name: 'Remote path mappings', exact: true });
@@ -641,7 +645,6 @@ try {
   await withInstalledServer(local, async (current) => {
     await login(current, true);
     await checkNavigation();
-    await navigate(page, 'Providers');
     const indexer = await provider('torznab');
     const client = await provider('qbittorrent');
     for (const item of peers.items) {

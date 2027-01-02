@@ -2,7 +2,7 @@ import type { ClientControlAction, ClientControlInput, ClientControlResult, Exte
 import type { UncertainAction, WaitingDownloads } from './api.generated';
 import type { ProviderBatchResult, ProviderBulkResult, ProviderBulkUpdate, ProviderFilter, ProviderSelection } from './api.generated';
 import type { TvSearchGroup, TvSearchGroupInput } from './api.generated';
-import { sortKeys, validDisplay } from './display.ts';
+import { HEADER_COLOR_VALUES, sortKeys, validDisplay } from './display.ts';
 import { gatewayFailure, serverReturned } from './connection.ts';
 import type { TvMetadataSource, TvMetadataUpdate } from './api.generated';
 import type { MoveBatch, MovePreview, MoveConfirmation } from './api.generated';
@@ -323,6 +323,9 @@ function uiSettingsResult(result: Result<UiSettings>): Result<UiSettings> {
       (domains !== undefined && (!Array.isArray(domains) || domains.length > 2 ||
         new Set(domains).size !== domains.length || !domains.every(d => d === 'tv' || d === 'movies'))) || !Number.isSafeInteger(result.data.revision) || result.data.revision < 0 ||
       !['tv','movies'].includes(library.default_domain) ||
+      (library.theme !== undefined && !['light', 'dark', 'system'].includes(library.theme)) ||
+      (library.language !== undefined && !['en', 'is'].includes(library.language)) ||
+      (library.header_color !== undefined && !HEADER_COLOR_VALUES.includes(library.header_color)) ||
       !validDisplay(library.tv?.display,'tv') || !validDisplay(library.movies?.display,'movies') ||
       ![library.tv,library.movies].every(view => view && [10,25,50,100].includes(view.limit) &&
         ['table','posters'].includes(view.layout) && sortKeys(view===library.tv?'tv':'movies').includes(view.sort) &&
@@ -356,9 +359,14 @@ export async function getSystemStatus(): Promise<Result<SystemStatus>> {
     || !routes.duplicates.every(r => route(r) && Number.isSafeInteger(r.count) && r.count >= 2))) {
     return {ok:false, error:'Invalid system route inventory.'};
   }
+  const optStr = (v: unknown) => v === undefined || v === null || (typeof v === 'string' && v.length <= 4096);
   if (!data || ![data.version,data.os,data.architecture].every(v => typeof v === 'string' && v.length > 0)
       || !['local','remote'].includes(data.database) || !Number.isSafeInteger(data.uptime_seconds)
       || data.uptime_seconds < 0 || typeof data.truncated !== 'boolean'
+      || !optStr(data.branch) || !optStr(data.runtime_name) || !optStr(data.runtime_version)
+      || !optStr(data.database_version) || !optStr(data.app_data) || !optStr(data.startup_path)
+      || (data.migration_version !== undefined && data.migration_version !== null && !Number.isSafeInteger(data.migration_version))
+      || (data.is_docker !== undefined && data.is_docker !== null && typeof data.is_docker !== 'boolean')
       || !Array.isArray(data.unavailable) || !data.unavailable.every(root)
       || !Array.isArray(data.disks) || !data.disks.every(d => d && Array.isArray(d.roots)
         && d.roots.length && d.roots.every(root) && bytes(d.free_bytes) && bytes(d.total_bytes))) {

@@ -284,8 +284,8 @@ try {
     const patch={quality_profile_id:profile.id};
     if(isTv) {
       await editor.getByLabel(/^New seasons/).selectOption('none');
-      // The preference controls Rename only, even with a format saved.
-      await editor.getByText(/Automatic imports use the series folder/).waitFor();
+      // Reasoning (#908): season folder copy now accurately reflects automated import + Rename support (#648).
+      await editor.getByText(/Automatic imports and Rename place episodes in season and specials folders/).waitFor();
       await editor.getByLabel(/^Season folders/).selectOption({label:'Do not use folders'});
       Object.assign(patch,{monitor_new_items:'none',season_folder:false});
     } else {
@@ -352,7 +352,8 @@ try {
   await page.setViewportSize({width:390,height:844});
   await page.goto(origin+'/#/movies/'+movies.triple);
   const movieFacts=detail.getByRole('region',{name:'Movie details'});
-  for (const text of ['98 min','released','Cinema','Digital','Physical']) await movieFacts.getByText(text,{exact:true}).waitFor();
+  // Reasoning (#908): MovieFactsPanel now formats runtime via Radarr movieRuntimeFormat, defaulting to hours_minutes ('1h 38m').
+  for (const text of ['1h 38m','released','Cinema','Digital','Physical']) await movieFacts.getByText(text,{exact:true}).waitFor();
   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'390px movie detail overflow');
   assert.deepEqual(errors,[]);
 } finally {await browser.close();}

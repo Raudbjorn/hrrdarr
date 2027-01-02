@@ -12,6 +12,7 @@
   import ImportPolicyPanel from './lib/ImportPolicyPanel.svelte';
   import RecycleBinPanel from './lib/RecycleBinPanel.svelte';
   import MetadataConsumers from './lib/MetadataConsumers.svelte';
+  import MetadataOptionsPanel from './features/settings/MetadataOptionsPanel.svelte';
   import NotificationsPanel from './lib/NotificationsPanel.svelte';
   import ImportListsPanel from './lib/ImportListsPanel.svelte';
   import TagsPanel from './lib/TagsPanel.svelte';
@@ -122,7 +123,16 @@
   }
   let providerVersion = $state(0);
   let activityWrite = $state<SettingsWriteState>('idle');
-  let providerWrite = $state<SettingsWriteState>('idle');
+  let indexersWrite = $state<SettingsWriteState>('idle');
+  let downloadClientsWrite = $state<SettingsWriteState>('idle');
+  let legacyProvidersWrite = $state<SettingsWriteState>('idle');
+  const providerWrite = $derived<SettingsWriteState>(
+    indexersWrite === 'busy' || downloadClientsWrite === 'busy' || legacyProvidersWrite === 'busy'
+      ? 'busy'
+      : indexersWrite === 'uncertain' || downloadClientsWrite === 'uncertain' || legacyProvidersWrite === 'uncertain'
+        ? 'uncertain'
+        : 'idle',
+  );
   let searchTarget: MediaTarget | null = $state(null);
   let view = $state<ViewId | 'settings-index' | 'not-found'>('library'), notFoundPath = $state('');
   let route = $state<Route>({kind:'view',view:'library'});
@@ -147,7 +157,7 @@
   const seasonDirty = $derived(Object.values(seasonChoices).some(Boolean));
   const labels: Partial<Record<ViewId,string>> = {
     events:'System events',logs:'Application logs','update-logs':'Update logs',updates:'Updates',
-    statistics:'Statistics', tasks:'System tasks', setup:'Setup',
+    statistics:'Statistics', tasks:'System tasks', setup:'Setup', providers:'Providers',
     ...Object.fromEntries(SETTINGS_SECTIONS.map(s=>[s.view,s.label])),
     'import-existing':'Import existing', calendar:'Calendar', collections:'Collections', discover:'Discover movies',
     'wanted-missing':'Missing', 'wanted-cutoff':'Cutoff unmet', activity:'Queue',
@@ -324,7 +334,19 @@
       routeHash: `#/add/${scope}`,
       onReconcile: () => { void transition(`#/add/${scope}`); void reconcileCreation(); },
     });
-    unresolvedWrites.sync(providerWrite === 'uncertain', {
+    unresolvedWrites.sync(indexersWrite === 'uncertain', {
+      key: 'settings:indexers',
+      kind: 'settings',
+      summary: 'Indexer settings write outcome unknown.',
+      routeHash: hashFor('indexers'),
+    });
+    unresolvedWrites.sync(downloadClientsWrite === 'uncertain', {
+      key: 'settings:download-clients',
+      kind: 'settings',
+      summary: 'Download client settings write outcome unknown.',
+      routeHash: hashFor('download-clients'),
+    });
+    unresolvedWrites.sync(legacyProvidersWrite === 'uncertain', {
       key: 'settings:providers',
       kind: 'settings',
       summary: 'Provider or indexer settings write outcome unknown.',
@@ -401,12 +423,15 @@
   });
   let domain: MediaDomain = $state(untrack(() => preferences?.default_domain ?? 'tv')), page: LibraryPage | null = $state(null), selected: LibraryItem | null = $state(null);
   const display = $derived(preferences?.[domain].display);
-  const tr = provideLanguage(() => display?.language);
-  $effect(() => { document.documentElement.lang = display?.language ?? 'en'; });
+  const appLanguage = $derived(preferences?.language ?? preferences?.tv.display?.language ?? preferences?.movies.display?.language);
+  const appTheme = $derived(preferences?.theme ?? preferences?.tv.display?.theme ?? preferences?.movies.display?.theme);
+  const headerColor = $derived(preferences?.header_color ?? 'default');
+  const tr = provideLanguage(() => appLanguage);
+  $effect(() => { document.documentElement.lang = appLanguage ?? 'en'; });
   const clock = $derived(display && calendarClock(display));
   $effect.pre(() => showTimesIn(display));
   $effect(() => {
-    const theme = display?.theme;
+    const theme = appTheme;
     const media = matchMedia('(prefers-color-scheme: dark)');
     const apply = () => {
       if (theme === 'dark' || (theme === 'system' && media.matches)) document.documentElement.dataset.theme = 'dark';
@@ -425,7 +450,9 @@
     sort = defaults?.sort ?? 'title';
     descending = defaults?.descending ?? false;
   }
+  let currentUiSettings = $state.raw<UiResult<UiSettings>>(untrack(() => initialSettings));
   function applyPreferences(saved: UiSettings) {
+    currentUiSettings = { ok: true, data: saved };
     colorImpairedDomains = saved.color_impaired_domains ?? [];
     preferences = saved.library;
     resetView();
@@ -1060,7 +1087,7 @@
 <svelte:head><title>{tr(title)} · hrrdarr</title></svelte:head>
 <svelte:window onclick={follow} onkeydown={shortcut} />
 <a class="skip" href="#library" onclick={(event)=>{event.preventDefault();content.focus();}}>{tr("Skip to content")}</a>
-<header class="masthead">
+<header class="masthead" data-header-color={headerColor}>
   <a href="#/" class="brand">hrrdarr</a><span>{tr("Media library")}</span>
   <button aria-keyshortcuts="s" onclick={()=>openQuick('search')}>{tr('Quick search')}</button>
   <button aria-label={tr('Keyboard shortcuts')} aria-keyshortcuts="?" onclick={()=>openQuick('help')}>?</button>
@@ -1098,14 +1125,16 @@
   {#if view === 'not-found'}<NotFound path={notFoundPath} />{/if}
   {#if view === 'rss'}<RssPanel {openDelay} initial={rssDomain} />{/if}
   {#if view === 'calendar'}<CalendarPanel {colorImpairedDomains} {preferences} onsettings={openDelay} />{/if}
-  {#if visited.ui}<div hidden={view!=='ui'}><UiSettingsPanel {initialSettings} onapply={applyPreferences} /></div>{/if}
+  {#if visited.ui}<div hidden={view!=='ui'}><UiSettingsPanel initialSettings={currentUiSettings} onapply={applyPreferences} /></div>{/if}
   {#if view === 'statistics'}<LibraryStatisticsPanel />{/if}
   {#if view === 'discover'}<MovieDiscovery />{/if}
   {#if visited.metadatasource}<div hidden={view!=='metadatasource'}><TvMetadataSource /></div>{/if}
   {#if view === 'collections'}<CollectionsPanel onadd={addMember} target={collectionTarget} ontaken={()=>collectionTarget=null} />{/if}
   {#if view === 'autotagging'}<AutoTaggingPanel target={autoTagTarget} ontaken={()=>autoTagTarget=null} />{/if}
   {#if view === 'wanted-missing' || view === 'wanted-cutoff'}<WantedPanel kind={view === 'wanted-cutoff' ? 'cutoff' : 'missing'} onkind={(next) => navigate(next === 'cutoff' ? 'wanted-cutoff' : 'wanted-missing')} onsettings={openDelay} />{/if}
-  {#if visited.providers}<div hidden={view!=='providers'}><ProviderPanel relatedWrite={providerRelatedWrite} {tagVersions} onwrite={state=>providerWrite=state} onchange={()=>providerVersion++}/></div>{/if}
+  {#if visited.indexers}<div hidden={view!=='indexers'}><ProviderPanel mode="indexers" relatedWrite={providerRelatedWrite} {tagVersions} onwrite={state=>indexersWrite=state} onchange={()=>providerVersion++}/></div>{/if}
+  {#if visited['download-clients']}<div hidden={view!=='download-clients'}><ProviderPanel mode="download-clients" relatedWrite={providerRelatedWrite} {tagVersions} onwrite={state=>downloadClientsWrite=state} onchange={()=>providerVersion++}/></div>{/if}
+  {#if visited.providers}<div hidden={view!=='providers'}><ProviderPanel mode="all" relatedWrite={providerRelatedWrite} {tagVersions} onwrite={state=>legacyProvidersWrite=state} onchange={()=>providerVersion++}/></div>{/if}
   {#if visited.activity}<div hidden={view!=='activity'||route.kind==='receipt'}><ActivityPanel request={healthSettingsRequest} onnavigate={(nonce,accepted)=>{if(nonce===healthSettingsRequest?.nonce)healthNavigation=accepted?'':'Requested settings navigation was declined or its readback failed. Return to Health to request it again.';}} active={view==='activity'&&route.kind!=='receipt'} relatedWrite={providerWrite} {providerVersion} onwrite={state=>activityWrite=state}/></div>{/if}
   {#if visited.health}<div hidden={view!=='health'}><HealthPanel active={view==='health'} onsettings={openHealthSettings}/></div>{/if}
   {#if view==='events'||view==='logs'||view==='update-logs'||view==='updates'}
@@ -1126,7 +1155,7 @@
   {#if view === 'naming'}<NamingPanel />{/if}
   {#if visited['import-existing']}<div hidden={view !== 'import-existing'}><ImportExistingLibraryPanel bind:this={importPanel} initial={route.kind==='import-root' ? route : null} onroute={transition} preferredProfiles={{tv:preferences?.tv.quality_profile_id,movies:preferences?.movies.quality_profile_id}} /></div>{/if}
   {#if visited['import-lists']}<div hidden={view!=='import-lists'}><h1>{tr("Import lists")}</h1><ImportListsPanel /></div>{/if}
-  {#if visited.metadata}<div hidden={view!=='metadata'}><MetadataConsumers /></div>{/if}
+  {#if visited.metadata}<div hidden={view!=='metadata'}><MetadataOptionsPanel initialSettings={currentUiSettings} onapply={applyPreferences} /><MetadataConsumers /></div>{/if}
   {#if visited.notifications}<div hidden={view!=='notifications'}><h1>{tr("Connect")}</h1><NotificationsPanel {tagVersions} /></div>{/if}
   {#if visited.tags}<div hidden={view!=='tags'}><TagsPanel relatedWrites={tagRelatedWithProviders} usageVersions={profileUsageVersion} ondelay={openDelay} onrelease={openRelease} onautotag={openAutoTag} oncollection={openCollection} onwrite={(scope,state)=>tagWrites={...tagWrites,[scope]:state}} onchange={scope=>tagVersions={...tagVersions,[scope]:tagVersions[scope]+1}} onowner={(scope,id)=>transition(libraryHash(scope,id))} /></div>{/if}
   <div hidden={view !== 'library'}>
@@ -1240,7 +1269,7 @@
             {/snippet}
           </TitleDetailHeader>
           {#if selected.monitored && selected.settings.quality_profile_id === null}<p role="note">{tr("No quality profile is assigned, so every release for this title is rejected. Choose one under")} <strong>{tr("Library settings")}</strong>.</p>{/if}
-          {#if view === 'library'}{#key `movies:${selected.id}:${(selected.tag_ids ?? []).join(',')}:${tagVersions.movies}`}<MovieFactsPanel movieId={selected.id} {clock} oncollection={openCollection} onfacts={loaded => { if (selected?.media_type === 'movies' && (!loaded || loaded.movie_id === selected.id)) movieFacts = loaded; }} />{/key}{/if}
+          {#if view === 'library'}{#key `movies:${selected.id}:${(selected.tag_ids ?? []).join(',')}:${tagVersions.movies}`}<MovieFactsPanel movieId={selected.id} {clock} runtimeFormat={preferences?.movies.display?.movie_runtime_format ?? 'hours_minutes'} oncollection={openCollection} onfacts={loaded => { if (selected?.media_type === 'movies' && (!loaded || loaded.movie_id === selected.id)) movieFacts = loaded; }} />{/key}{/if}
           <details><summary>{tr("Library settings")}</summary><form onchange={()=>settingsDirty=true} onsubmit={(event) => {event.preventDefault(); saveSettings();}}>
             <fieldset disabled={saving||seasonDirty}>
             <label>{tr("Minimum availability")}<select aria-label={tr("Minimum availability")} bind:value={availability}><option value="">{tr("Unknown")}</option>{#each AVAILABILITIES as option}<option value={option.value}>{option.label}</option>{/each}</select></label><p>{tr("Background release decisions use this policy and the known release dates.")}</p>
@@ -1306,7 +1335,7 @@
                 <label>{tr("Series type")}<select aria-label={tr("Series type")} bind:value={seriesType}><option value="">{tr("Unknown")}</option><option value="standard">{tr("Standard")}</option><option value="daily">{tr("Daily")}</option><option value="anime">Anime</option></select></label><label>{tr("Season folders")}<select aria-label={tr("Season folders")} aria-describedby="series-season-help" bind:value={seasonFolder}><option value="">{tr("Unknown")}</option><option value="true">{tr("Enabled")}</option><option value="false">{tr("Disabled")}</option></select></label>
                 <label>Episode order<select bind:value={episodeOrder}><option value="aired">{tr("Aired")}</option><option value="dvd" disabled={!selected.settings.dvd_available}>DVD</option></select></label>
                 {#if !selected.settings.dvd_available}<p>{tr("Refresh metadata to check for DVD numbering.")}</p>{/if}
-                <small id="series-season-help">{tr("Season folders apply to Rename when a")} <a href="#/settings/naming">{tr("folder format")}</a> {tr("is set. Automatic imports use the series folder.")}</small>
+                <small id="series-season-help">{tr("Automatic imports and Rename place episodes in season and specials folders when a")} <a href="#/settings/naming">{tr("folder format")}</a> {tr("is set.")}</small>
                 <label>{tr("Scene numbering")}<select aria-label={tr("Scene numbering")} bind:value={sceneNumbering}><option value="">{tr("Unknown")}</option><option value="true">{tr("Enabled")}</option><option value="false">{tr("Disabled")}</option></select></label><label>{tr("Monitor new seasons")}<select aria-label={tr("Monitor new seasons")} bind:value={newItems}><option value="">{tr("Unknown")}</option><option value="all">{tr("All")}</option><option value="none">{tr("None")}</option></select></label>
                 <label>{tr("Quality profile")}<select aria-label={tr("Quality profile")} bind:value={profileId} disabled={profilesLoading}>
                   <option value={null}>{tr("Unassigned")}</option>
@@ -1446,7 +1475,7 @@
   .account button{white-space:nowrap}
   @media(max-width:800px){.shell{grid-template-columns:minmax(0,1fr);grid-template-rows:auto 1fr}}
   .choice-heading{scroll-margin-top:1rem}
-  .masthead{padding:1rem max(1.25rem,calc((100vw - 1360px)/2));display:flex;align-items:center;gap:1.5rem;background:#243746;color:white}.brand{font-size:1.5rem;letter-spacing:-.06em;font-weight:800;color:inherit;text-decoration:none}main{max-width:1400px;padding:1.5rem}.toolbar{display:flex;justify-content:space-between;gap:1rem;margin-bottom:1.5rem}nav{display:flex;gap:.5rem}.workspace{display:grid;grid-template-columns:minmax(260px,330px) minmax(0,1fr);background:#fff;border:1px solid #cbd5de}article{padding:1.5rem;min-width:0}.empty{padding:2rem 0}.add-section{background:#fff;padding:1.5rem;border-left:4px solid #245ba8;margin-bottom:1.5rem}details{margin:1.5rem 0}summary{cursor:pointer;font-weight:600}
+  .masthead{padding:1rem max(1.25rem,calc((100vw - 1360px)/2));display:flex;align-items:center;gap:1.5rem;background:#243746;color:white}.masthead[data-header-color="blue"]{background:#163d73}.masthead[data-header-color="slate"]{background:#1e293b}.masthead[data-header-color="purple"]{background:#3b1f6e}.masthead[data-header-color="green"]{background:#14492d}.masthead[data-header-color="amber"]{background:#6b340a}.masthead[data-header-color="red"]{background:#6e1824}.brand{font-size:1.5rem;letter-spacing:-.06em;font-weight:800;color:inherit;text-decoration:none}main{max-width:1400px;padding:1.5rem}.toolbar{display:flex;justify-content:space-between;gap:1rem;margin-bottom:1.5rem}nav{display:flex;gap:.5rem}.workspace{display:grid;grid-template-columns:minmax(260px,330px) minmax(0,1fr);background:#fff;border:1px solid #cbd5de}article{padding:1.5rem;min-width:0}.empty{padding:2rem 0}.add-section{background:#fff;padding:1.5rem;border-left:4px solid #245ba8;margin-bottom:1.5rem}details{margin:1.5rem 0}summary{cursor:pointer;font-weight:600}
   @media(max-width:380px){.masthead > span{display:none}.masthead{gap:.5rem}}
   @media(max-width:800px){.workspace{grid-template-columns:1fr}main{padding:1rem}article{padding:1rem}.masthead{padding:1rem}.toolbar{align-items:center}:global(dl){grid-template-columns:1fr}:global(dd){margin-bottom:.5rem}}
 </style>

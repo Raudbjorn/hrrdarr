@@ -3,18 +3,20 @@
   import { formatSeconds } from './instant';
   import { onMount, tick } from 'svelte';
   import {
-    cancelSystemTask, canManageProcess, getSystemTask, getSystemTaskRun,
-    listSystemTasks, runSystemTask, validTaskKey, validUuid,
+    cancelCommand, cancelSystemTask, canManageProcess, getSystemTask, getSystemTaskRun,
+    listCommands, listSystemTasks, runSystemTask, validTaskKey, validUuid,
   } from './api';
   import { describeTaskFailure } from './import-list-draft';
   import { hashFor } from './routes';
-  import type { ApiPage, SystemTask, SystemTaskRun } from './api.generated';
+  import QueuedTasksTable from '../features/system/QueuedTasksTable.svelte';
+  import type { ApiPage, Command, SystemTask, SystemTaskRun } from './api.generated';
 
   const tr = useTranslation();
 
   const storageKey = 'hrrdarr.system-task';
   const pollMs = 2000, reconnectMs = 4000, pollLimitMs = 5 * 60_000;
   let page = $state<ApiPage<SystemTask>>();
+  let recentCommands = $state<Command[]>([]);
   let task = $state<SystemTask>();
   let selected = $state('');
   let busy = $state(false);
@@ -88,10 +90,15 @@
       }
     }
     if (!poll || (command && command.completed_at !== null)) {
-      const [list, detail] = await Promise.all([listSystemTasks(offset), selected ? getSystemTask(selected) : null]);
+      const [list, detail, cmds] = await Promise.all([
+        listSystemTasks(offset),
+        selected ? getSystemTask(selected) : null,
+        listCommands({ limit: 25 }),
+      ]);
       if (!mounted) return;
       error = list.ok ? '' : 'Could not load schedules. ' + list.error + (page ? ' Previous schedules may be stale.' : '');
       if (list.ok) page = list.data;
+      if (cmds.ok) recentCommands = cmds.data.items;
       task = detail?.ok ? detail.data : undefined;
       if (detail && !detail.ok) error += ' Could not load task details. ' + detail.error;
     }
@@ -106,6 +113,18 @@
     await refresh();
     await tick();
     if (mounted) heading?.focus();
+  }
+
+  async function cancelQueuedCommand(id: string) {
+    if (busy || !canManageProcess()) return;
+    if (!window.confirm('Cancel queued command ' + id + '?')) return;
+    busy = true;
+    notice = '';
+    const result = await cancelCommand(id);
+    if (!mounted) return;
+    busy = false;
+    if (!result.ok) notice = 'Could not cancel command. ' + result.error;
+    await refresh();
   }
 
   async function submit(row: SystemTask, cancel?: SystemTaskRun) {
@@ -221,6 +240,17 @@
 {/if}
 
 {#if page}
+  <QueuedTasksTable
+    tasks={page.items}
+    commands={recentCommands}
+    trackedKey={tracked}
+    trackedRun={command}
+    canManage={canManageProcess()}
+    {busy}
+    onselecttask={(key) => void select(key)}
+    oncancelrun={(row, run) => void submit(row, run)}
+    oncancelcommand={(id) => void cancelQueuedCommand(id)}
+  />
   <h2>{tr("Schedules (")}{page.total})</h2>
   {#if page.items.length}
     <p class="muted">{tr("Select a task for details and available actions.")}</p>
