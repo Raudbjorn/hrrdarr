@@ -497,7 +497,7 @@ impl EchoGuard {
         let original = rustix::termios::tcgetattr(&stdin)
             .map_err(|_| "Cannot configure terminal to hide passphrase input")?;
         let mut hidden = original.clone();
-        hidden.local_modes.remove(rustix::termios::LocalFlags::ECHO);
+        hidden.local_modes.remove(rustix::termios::LocalModes::ECHO);
         rustix::termios::tcsetattr(&stdin, rustix::termios::OptionalActions::Now, &hidden)
             .map_err(|_| "Cannot disable terminal echo for passphrase input")?;
         Ok(Self { original })
