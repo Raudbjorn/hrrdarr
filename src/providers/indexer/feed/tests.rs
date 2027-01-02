@@ -803,3 +803,70 @@ fn detector_handles_multibyte_unicode_separators_and_mixed_structured_feeds() {
     .unwrap();
     assert_eq!(overflow_parsed.items[0].metadata.seeders, Some(18));
 }
+
+#[test]
+fn multiline_descriptions_and_inferred_vs_configured_size_priority() {
+    let base = url::Url::parse(BASE).unwrap();
+    // Multi-line HTML/text descriptions with newlines and tabs must be detected and parsed
+    // without triggering scalar-field invalid_response rejections.
+    let multiline_xml = wrap(
+        "<item><title>Show.S01E01</title><pubDate>2024-01-01T12:00:00Z</pubDate>\
+         <link>https://tracker.example/dl/nl.torrent</link>\
+         <description>Plot text\nSeeders: 12\tLeechers: 3</description></item>",
+    );
+    let detected =
+        TorrentRssSettingsDetector::detect(&multiline_xml, &TorrentRssParserSettings::default())
+            .unwrap();
+    assert!(detected.parse_seeders_in_description);
+    let parsed = parse_feed_with(
+        &multiline_xml,
+        &base,
+        MediaDomain::Tv,
+        FeedOptions {
+            parse_seeders_in_description: true,
+            ..FeedOptions::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(parsed.items[0].metadata.seeders, Some(12));
+    assert_eq!(parsed.items[0].metadata.leechers, Some(3));
+
+    // Inferred fallback_size_element_name applies only when standard size sources are absent;
+    // explicitly configured size_element_name retains override priority.
+    let mixed_size_xml = wrap(
+        r#"<item><title>Movie.A.2024</title><pubDate>2024-01-01T12:00:00Z</pubDate>
+        <link>https://tracker.example/dl/a.torrent</link>
+        <customSize>1024</customSize></item>
+        <item><title>Movie.B.2024</title><pubDate>2024-01-01T12:01:00Z</pubDate>
+        <link>https://tracker.example/dl/b.torrent</link>
+        <size>1073741824</size><customSize>2048</customSize></item>"#,
+    );
+    let fallback_parsed = parse_feed_with(
+        &mixed_size_xml,
+        &base,
+        MediaDomain::Movies,
+        FeedOptions {
+            fallback_size_element_name: Some("customSize"),
+            ..FeedOptions::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(fallback_parsed.items[0].metadata.size_bytes, Some(1024));
+    assert_eq!(
+        fallback_parsed.items[1].metadata.size_bytes,
+        Some(1_073_741_824)
+    );
+
+    let configured_parsed = parse_feed_with(
+        &mixed_size_xml,
+        &base,
+        MediaDomain::Movies,
+        FeedOptions {
+            size_element_name: Some("customSize"),
+            ..FeedOptions::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(configured_parsed.items[0].metadata.size_bytes, Some(1024));
+    assert_eq!(configured_parsed.items[1].metadata.size_bytes, Some(2048));
+}

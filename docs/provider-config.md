@@ -179,7 +179,7 @@ Successful searches clear their domain's history. Saved-provider Test bypasses t
 Native `POST /api/v1/providers` and `PUT /api/v1/providers/{uuid}` accept optional transport preferences (in either snake_case or V3 camelCase aliases) and return persisted values on `Provider`:
 
 - Download clients: `remove_completed_downloads` (`removeCompletedDownloads`) and `remove_failed_downloads` (`removeFailedDownloads`), persisted per configured domain in `transport_preferences`.
-- TV-capable indexers: `season_search_maximum_single_episode_age` (`seasonSearchMaximumSingleEpisodeAge`, 0 to 1,000,000 days).
+- TV-capable indexers: `season_search_maximum_single_episode_age` (`seasonSearchMaximumSingleEpisodeAge`, 0 to 2,147,483,647 days).
 - Torrent indexers: `seed_criteria` (`seedCriteria`), whose native JSON keys are `ratio`, `minutes`, and TV-only `pack_goal` (boolean), `pack_ratio`, `pack_minutes` (camelCase aliases `seedRatio`, `seedTime`, `seasonPackSeedGoal`, `seasonPackSeedRatio`, `seasonPackSeedTime` are also accepted on write), persisted in `indexer_seed_criteria`. Omitting `seed_criteria` on update preserves existing values; explicit `null` clears them. On dual-domain torrent indexers, season-pack fields persist on the TV scope and are omitted from the Movies scope. When TV and Movies carry distinct per-domain removal flags or seeding limits (for example configured independently through `/sonarr` and `/radarr`), native `GET` omits the divergent field so an unchanged native `PUT` round-trip preserves both domains without overwriting them. Invalid protocol or domain combinations return `400 invalid_provider_config`.
 
 ### Tribler (TV magnets)

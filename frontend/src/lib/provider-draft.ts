@@ -310,7 +310,7 @@ export function torrentScopeConflict(kind:ProviderImplementation,tv:TorrentScope
 export type TrackerDraft={
   rss:boolean;automatic:boolean;interactive:boolean;minimum:string;categories:string;
   animeCategories:string;standardAnime:boolean;codecs:number[];mediums:number[];allowZeroSize:boolean;
-  downloadClientId?:string|null;multiLanguages?:number[];failDownloads?:number[];
+  download_client_id:string|null;multiLanguages?:number[];failDownloads?:number[];
   rejectBlocklistedHashes?:boolean;rejectBlockedExtensions?:boolean;
   parseSeedersInDescription?:boolean;sizeElementName?:string|null;
 };
@@ -323,7 +323,7 @@ export function trackerDraft(scope:(TrackerScope & FeedScope)|null|undefined,inf
     codecs:base?.codecs??[],mediums:base?.mediums??[],
     // Before the switch existed, saved feeds accepted releases without a size.
     allowZeroSize:base?.allow_zero_size??!!scope,
-    ...(base?.download_client_id!=null?{downloadClientId:base.download_client_id}:{}),
+    download_client_id:base?.download_client_id??null,
     ...(base?.multi_languages?.length?{multiLanguages:[...base.multi_languages]}:{}),
     ...(base?.fail_downloads?.length?{failDownloads:[...base.fail_downloads]}:{}),
     ...(base?.reject_blocklisted_hashes?{rejectBlocklistedHashes:true}:{}),
@@ -339,7 +339,7 @@ function rssPolicy(draft:TrackerDraft){
 }
 function preservedIndexerPolicies(draft:TrackerDraft,torrent:boolean,allowBlockedExtensions:boolean){
   return {
-    ...(draft.downloadClientId?{download_client_id:draft.downloadClientId}:{}),
+    ...(draft.download_client_id?{download_client_id:draft.download_client_id}:{}),
     ...(draft.multiLanguages?.length?{multi_languages:[...draft.multiLanguages]}:{}),
     ...(draft.failDownloads?.length?{fail_downloads:[...draft.failDownloads]}:{}),
     ...(torrent&&draft.rejectBlocklistedHashes?{reject_blocklisted_hashes:true}:{}),

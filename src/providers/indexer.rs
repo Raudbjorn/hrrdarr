@@ -2061,14 +2061,17 @@ pub async fn test_feed(
     }
     feed::test(operation, settings, access).await
 }
-/// A feed test that names the failing domain so durable backoff stays scoped to it.
+/// A feed test that returns any succeeded domains alongside the failing domain so durable
+/// backoff can clear recovered scopes while recording the failing scope.
 pub(crate) async fn test_feed_with_scope(
     operation: &super::http::HttpOperation<'_>,
     settings: &ProviderSettings,
     access: &IndexerAccess<'_>,
-) -> std::result::Result<FeedTest, (IndexerError, Option<MediaDomain>)> {
+) -> std::result::Result<FeedTest, (IndexerError, Vec<MediaDomain>, Option<MediaDomain>)> {
     if settings.tracker_parts().is_some() {
-        return tracker::test(operation, settings, access).await;
+        return tracker::test(operation, settings, access)
+            .await
+            .map_err(|(error, domain)| (error, Vec::new(), domain));
     }
     feed::test_with_scope(operation, settings, access).await
 }

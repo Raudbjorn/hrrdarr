@@ -530,10 +530,12 @@ Controller differences remain explicit. Listing requires a target and uses polli
 | api.137 | Movie | R `Indexers/IndexerController.cs` | transport | api.015 | 6 | Verified | `GET,POST indexer`; `DELETE,GET,PUT indexer/{id}`; `POST indexer/action/{name}`; `DELETE,PUT indexer/bulk`; `GET indexer/schema`; `POST indexer/test`; `POST indexer/testall` |
 
 For api.135 and api.137, [#899](https://github.com/Raudbjorn/hrrdarr/issues/899) extends
-`downloadClientId`, `multiLanguages`, `failDownloads`, `rejectBlocklistedTorrentHashesWhileGrabbing`,
-and TV-only `rejectTorrentFilesWithBlockedExtensionsWhileGrabbing` across all nine non-Znab trackers
-and `TorrentRssIndexer`, plus `parseSeedersInDescription` and `sizeElementName` on `TorrentRssIndexer`
-(`tests/v3_contract/providers/indexer_fields.rs`, `tests/providers_suite/indexer_policies_and_rss.rs`).
+`downloadClientId`, `multiLanguages`, and `failDownloads` across all nine non-Znab trackers
+(including Usenet `Fanzub`) and `TorrentRssIndexer`, extends `rejectBlocklistedTorrentHashesWhileGrabbing`
+and TV-only `rejectTorrentFilesWithBlockedExtensionsWhileGrabbing` across the eight torrent trackers
+(excluding Usenet `Fanzub`) and `TorrentRssIndexer`, and adds `parseSeedersInDescription` and
+`sizeElementName` on `TorrentRssIndexer` (`tests/v3_contract/providers/indexer_fields.rs`,
+`tests/providers_suite/indexer_policies_and_rss.rs`).
 
 For api.124 and api.132, [the catalog tests](../../tests/v3_contract/catalog.rs)
 verify that TV and movie tag URLs stay retired after a replacement tag is created.

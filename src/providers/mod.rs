@@ -3936,12 +3936,30 @@ async fn journal_add_dispatch(db: &Database, provider: &Provider, receipt: Uuid)
         .await?;
     Ok(())
 }
+fn scoped_indexer_observations(
+    settings: &ProviderSettings,
+    observation: Option<indexer_backoff::Observation>,
+    failed_domain: Option<MediaDomain>,
+) -> Vec<(MediaDomain, indexer_backoff::Observation)> {
+    let Some(obs) = observation else {
+        return Vec::new();
+    };
+    [MediaDomain::Tv, MediaDomain::Movies]
+        .into_iter()
+        .filter(|&media| {
+            indexer_backoff::has_scope(settings, media)
+                && failed_domain.is_none_or(|domain| domain == media)
+        })
+        .map(|media| (media, obs))
+        .collect()
+}
+
 async fn record_test(
     db: &Database,
     provider: &Provider,
     partial: bool,
     code: Option<&'static str>,
-    indexer_observation: Option<(indexer_backoff::Observation, Option<MediaDomain>)>,
+    indexer_observations: Vec<(MediaDomain, indexer_backoff::Observation)>,
     client_observation: Option<backoff::Observation>,
     grace_elapsed: bool,
 ) -> Result<i64> {
@@ -3951,9 +3969,35 @@ async fn record_test(
         .as_secs();
     let tested_at = i64::try_from(now).map_err(|_| corrupt())?;
     // provider_tests has one row per physical transport. A scoped probe cannot
-    // establish (or overwrite) the result of a full native test.
+    // establish (or overwrite) the result of a full native test, but still persists
+    // durable backoff observations for the domain(s) it actually tested.
     if partial {
-        current_revision(db, provider).await?;
+        if indexer_observations.is_empty() {
+            current_revision(db, provider).await?;
+            return Ok(tested_at);
+        }
+        let conn = db.connect().await?;
+        let tx = conn
+            .transaction_with_behavior(libsql::TransactionBehavior::Immediate)
+            .await?;
+        let exists = tx
+            .query(
+                "SELECT 1 FROM providers WHERE id=? AND revision=?",
+                params![provider.id.to_string(), provider.revision],
+            )
+            .await?
+            .next()
+            .await?
+            .is_some();
+        if !exists {
+            return Err(conflict());
+        }
+        for (media, observation) in indexer_observations {
+            if indexer_backoff::has_scope(&provider.settings, media) {
+                indexer_backoff::apply(&tx, provider, media, Some(observation), tested_at).await?;
+            }
+        }
+        tx.commit().await?;
         return Ok(tested_at);
     }
     let conn = db.connect().await?;
@@ -3977,13 +4021,9 @@ async fn record_test(
                 .map_err(|e| Error::Plain(e.0, e.1, "Health observation could not be recorded"))?;
         }
     }
-    if let Some((observation, failed_domain)) = indexer_observation {
-        for media in [MediaDomain::Tv, MediaDomain::Movies] {
-            if indexer_backoff::has_scope(&provider.settings, media)
-                && failed_domain.is_none_or(|domain| domain == media)
-            {
-                indexer_backoff::apply(&tx, provider, media, Some(observation), tested_at).await?;
-            }
+    for (media, observation) in indexer_observations {
+        if indexer_backoff::has_scope(&provider.settings, media) {
+            indexer_backoff::apply(&tx, provider, media, Some(observation), tested_at).await?;
         }
     }
     if let Some(observation) = client_observation {
@@ -4178,15 +4218,34 @@ async fn run_test(
                     &IndexerAccess::from_credentials(&credentials),
                 )
                 .await;
-                let failed_domain = scoped.as_ref().err().and_then(|(_, domain)| *domain);
-                let result = scoped.map_err(|(error, _)| error);
-                let observation =
-                    indexer_backoff::observation(&result).map(|value| (value, failed_domain));
+                let (result, observations) = match scoped {
+                    Ok(test) => {
+                        let obs = scoped_indexer_observations(
+                            &provider.settings,
+                            Some(indexer_backoff::Observation::Success),
+                            None,
+                        );
+                        (Ok(test), obs)
+                    }
+                    Err((error, succeeded, failed_domain)) => {
+                        let mut obs: Vec<_> = succeeded
+                            .into_iter()
+                            .map(|d| (d, indexer_backoff::Observation::Success))
+                            .collect();
+                        let res: std::result::Result<indexer::FeedTest, _> = Err(error);
+                        obs.extend(scoped_indexer_observations(
+                            &provider.settings,
+                            indexer_backoff::observation(&res),
+                            failed_domain,
+                        ));
+                        (res, obs)
+                    }
+                };
                 (
                     result
                         .map(ProviderTestOutcome::Feed)
                         .map_err(|error| indexer_error(error, &operation)),
-                    observation,
+                    observations,
                     None,
                 )
             } else if provider.settings.tracker_parts().is_some() {
@@ -4200,13 +4259,16 @@ async fn run_test(
                 .await;
                 let failed_domain = scoped.as_ref().err().and_then(|(_, domain)| *domain);
                 let result = scoped.map_err(|(error, _)| error);
-                let observation =
-                    indexer_backoff::observation(&result).map(|value| (value, failed_domain));
+                let observations = scoped_indexer_observations(
+                    &provider.settings,
+                    indexer_backoff::observation(&result),
+                    failed_domain,
+                );
                 (
                     result
                         .map(ProviderTestOutcome::Feed)
                         .map_err(|error| indexer_error(error, &operation)),
-                    observation,
+                    observations,
                     None,
                 )
             } else if is_indexer {
@@ -4218,13 +4280,16 @@ async fn run_test(
                 .await;
                 let failed_domain = scoped.as_ref().err().and_then(|(_, domain)| *domain);
                 let result = scoped.map_err(|(error, _)| error);
-                let observation =
-                    indexer_backoff::observation(&result).map(|value| (value, failed_domain));
+                let observations = scoped_indexer_observations(
+                    &provider.settings,
+                    indexer_backoff::observation(&result),
+                    failed_domain,
+                );
                 (
                     result
                         .map(ProviderTestOutcome::Indexer)
                         .map_err(|error| indexer_error(error, &operation)),
-                    observation,
+                    observations,
                     None,
                 )
             } else if matches!(provider.settings, ProviderSettings::Nzbget { .. }) {
@@ -4245,7 +4310,7 @@ async fn run_test(
                     result
                         .map(ProviderTestOutcome::NzbgetClient)
                         .map_err(nzbget_test_error),
-                    None,
+                    Vec::new(),
                     observation,
                 )
             } else if provider.settings.is_blackhole() {
@@ -4259,7 +4324,7 @@ async fn run_test(
                     result
                         .map(ProviderTestOutcome::WatchFolder)
                         .map_err(qbit_error),
-                    None,
+                    Vec::new(),
                     Some(observation),
                 )
             } else if provider.settings.is_label_torrent() {
@@ -4283,7 +4348,7 @@ async fn run_test(
                     result
                         .map(ProviderTestOutcome::LabelClient)
                         .map_err(label_test_error),
-                    None,
+                    Vec::new(),
                     observation,
                 )
             } else if matches!(provider.settings, ProviderSettings::NzbVortex { .. }) {
@@ -4307,7 +4372,7 @@ async fn run_test(
                     result
                         .map(ProviderTestOutcome::NzbVortexClient)
                         .map_err(qbit_error),
-                    None,
+                    Vec::new(),
                     observation,
                 )
             } else if matches!(
@@ -4334,7 +4399,7 @@ async fn run_test(
                     result
                         .map(ProviderTestOutcome::LabelClient)
                         .map_err(label_test_error),
-                    None,
+                    Vec::new(),
                     observation,
                 )
             } else if matches!(
@@ -4361,7 +4426,7 @@ async fn run_test(
                     result
                         .map(ProviderTestOutcome::TorrentClient)
                         .map_err(transmission_test_error),
-                    None,
+                    Vec::new(),
                     observation,
                 )
             } else if matches!(provider.settings, ProviderSettings::Sabnzbd { .. }) {
@@ -4382,7 +4447,7 @@ async fn run_test(
                     result
                         .map(ProviderTestOutcome::UsenetClient)
                         .map_err(sab_test_error),
-                    None,
+                    Vec::new(),
                     observation,
                 )
             } else {
@@ -4406,7 +4471,7 @@ async fn run_test(
                     result
                         .map(ProviderTestOutcome::DownloadClient)
                         .map_err(qbit_error),
-                    None,
+                    Vec::new(),
                     observation,
                 )
             };

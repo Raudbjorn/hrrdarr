@@ -3,7 +3,7 @@
 //! (`ParseSeedersInDescription`).
 use super::{
     DUBLIN_CORE, EZRSS, FEED_MAX_ITEMS, IndexerError, NYAA, Result, attributes, byte_size, child,
-    description_size, field_text, first_text, scalar, valid_text, xml,
+    description_size, description_text, first_text, scalar, valid_text, xml,
 };
 use crate::providers::valid_size_element_name;
 use roxmltree::Node;
@@ -69,7 +69,7 @@ impl TorrentRssSettingsDetector {
                 .is_some_and(|n| n > 0);
             let item_has_seeders = has_structured_seeders(item);
             if (!item_has_seeders || (!item_has_size && !item_has_custom_size))
-                && let Ok(Some(desc)) = field_text(item, &[""], "description")
+                && let Some(desc) = description_text(item)
             {
                 if !item_has_seeders
                     && !saw_missing_structured_description_seeders

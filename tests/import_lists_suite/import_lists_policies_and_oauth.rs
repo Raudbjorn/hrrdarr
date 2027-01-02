@@ -8,38 +8,16 @@ use axum::Router;
 use hrrdarr::{api::MediaDomain, notifications::dispatcher::Dispatcher, providers, v3};
 use import_lists_support::Harness;
 use serde_json::{Value, json};
-use std::{
-    sync::{Arc, Mutex},
-    time::Duration,
-};
+use std::{process::Command, sync::Arc, time::Duration};
 
-static ENV_LOCK: Mutex<()> = Mutex::new(());
-
-struct EnvGuard(Vec<(&'static str, Option<String>)>);
-impl EnvGuard {
-    fn set(pairs: &[(&'static str, Option<&str>)]) -> Self {
-        let mut saved = Vec::with_capacity(pairs.len());
-        for &(k, v) in pairs {
-            saved.push((k, std::env::var(k).ok()));
-            match v {
-                // SAFETY: guarded by `ENV_LOCK` across all env-mutating tests in this module.
-                Some(val) => unsafe { std::env::set_var(k, val) },
-                None => unsafe { std::env::remove_var(k) },
-            }
-        }
-        Self(saved)
-    }
-}
-impl Drop for EnvGuard {
-    fn drop(&mut self) {
-        for (k, prev) in self.0.drain(..).rev() {
-            match prev {
-                Some(val) => unsafe { std::env::set_var(k, val) },
-                None => unsafe { std::env::remove_var(k) },
-            }
-        }
-    }
-}
+const OAUTH_ENV_VARS: [&str; 6] = [
+    "HRRDARR_TMDB_ACCESS_TOKEN",
+    "HRRDARR_TRAKT_CLIENT_ID",
+    "HRRDARR_TRAKT_CLIENT_SECRET",
+    "HRRDARR_SIMKL_CLIENT_ID",
+    "HRRDARR_MAL_CLIENT_ID",
+    "HRRDARR_MAL_CLIENT_SECRET",
+];
 
 async fn v3_call(base: &str, method: &str, path: &str, body: Value) -> (u16, Value) {
     let client = reqwest::Client::builder()
@@ -255,6 +233,42 @@ async fn sonarr_language_profile_ids_filters_natively_and_roundtrips_v3() {
         .clone();
     assert_eq!(edited_val, json!([1]));
 
+    // 3. hrrdarr's own /sonarr/api/v3/series projection emits compatibility languageProfileId: 1
+    //    matching /sonarr/api/v3/languageprofile so SonarrImport peer syncs retain hrrdarr series.
+    let conn = h.db.connect().await.unwrap();
+    conn.execute(
+        "INSERT INTO series(tvdb_id,title,year,path) VALUES(55501,'Self Peer Show',2024,?)",
+        libsql::params![h.dir.join("tv").join("Self Peer Show").to_str().unwrap()],
+    )
+    .await
+    .unwrap();
+    let (code, self_series) = v3_call(&v3_base, "GET", "/sonarr/api/v3/series", Value::Null).await;
+    assert_eq!(code, 200, "{self_series}");
+    assert_eq!(self_series[0]["languageProfileId"], 1, "{self_series}");
+    // Remove the local row so syncing the captured peer payload lands as pending on this host.
+    conn.execute("DELETE FROM series WHERE tvdb_id=55501", ())
+        .await
+        .unwrap();
+    h.feed.json("/self-peer/api/v3/series", self_series);
+    let mut self_peer_input = h.input(
+        "Self Peer Filter",
+        "sonarr",
+        "tv",
+        json!({"url": format!("{}/self-peer", h.feed_base), "language_profile_ids": "1"}),
+    );
+    self_peer_input["enable_automatic_add"] = json!(false);
+    self_peer_input["secrets"] = json!({"api_key": "peer-secret-key"});
+    let self_id = h.create(self_peer_input).await;
+    let self_run = h.sync(&self_id).await;
+    assert_eq!(self_run["status"], "succeeded", "{self_run}");
+    let self_titles: Vec<String> = h
+        .items(&self_id, "pending")
+        .await
+        .iter()
+        .map(|row| row["title"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(self_titles, vec!["Self Peer Show"]);
+
     v3_server.abort();
 }
 
@@ -416,20 +430,60 @@ async fn v3_clean_library_and_list_sync_levels_align_safely_with_consent_model()
     v3_server.abort();
 }
 
-#[tokio::test]
-async fn oauth_setup_guides_and_env_credential_fallbacks_work_in_both_domains() {
-    let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let _clear = EnvGuard::set(&[
-        ("HRRDARR_TMDB_ACCESS_TOKEN", None),
-        ("HRRDARR_TRAKT_CLIENT_ID", None),
-        ("HRRDARR_TRAKT_CLIENT_SECRET", None),
-        ("HRRDARR_SIMKL_CLIENT_ID", None),
-        ("HRRDARR_MAL_CLIENT_ID", None),
-        ("HRRDARR_MAL_CLIENT_SECRET", None),
+#[test]
+fn oauth_setup_guides_and_env_credential_fallbacks_work_in_both_domains() {
+    let exe = std::env::current_exe().unwrap();
+
+    // Child 1: all OAuth env defaults removed (isolated process so parallel tests never observe mutations).
+    let mut unset_cmd = Command::new(&exe);
+    unset_cmd.args([
+        "--exact",
+        "import_lists_policies_and_oauth::oauth_env_unset_child",
+        "--ignored",
+        "--nocapture",
     ]);
+    for var in OAUTH_ENV_VARS {
+        unset_cmd.env_remove(var);
+    }
+    let unset_out = unset_cmd.output().unwrap();
+    assert!(
+        unset_out.status.success(),
+        "unset child failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&unset_out.stdout),
+        String::from_utf8_lossy(&unset_out.stderr),
+    );
 
+    // Child 2: all OAuth env defaults set via Child Command::env.
+    let mut set_cmd = Command::new(&exe);
+    set_cmd.args([
+        "--exact",
+        "import_lists_policies_and_oauth::oauth_env_set_child",
+        "--ignored",
+        "--nocapture",
+    ]);
+    for (k, v) in [
+        ("HRRDARR_TMDB_ACCESS_TOKEN", "ENV_TMDB_TOKEN_991"),
+        ("HRRDARR_TRAKT_CLIENT_ID", "ENV_TRAKT_CLIENT_991"),
+        ("HRRDARR_TRAKT_CLIENT_SECRET", "ENV_TRAKT_SECRET_991"),
+        ("HRRDARR_SIMKL_CLIENT_ID", "ENV_SIMKL_CLIENT_991"),
+        ("HRRDARR_MAL_CLIENT_ID", "ENV_MAL_CLIENT_991"),
+        ("HRRDARR_MAL_CLIENT_SECRET", "ENV_MAL_SECRET_991"),
+    ] {
+        set_cmd.env(k, v);
+    }
+    let set_out = set_cmd.output().unwrap();
+    assert!(
+        set_out.status.success(),
+        "set child failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&set_out.stdout),
+        String::from_utf8_lossy(&set_out.stderr),
+    );
+}
+
+#[tokio::test]
+#[ignore]
+async fn oauth_env_unset_child() {
     let h = Harness::new().await;
-
     // 1. Schema advertises oauth_setup guides with env_configured=false before env vars are set.
     let (code, schema) = h
         .call("GET", "/api/v1/importlist/schema", Value::Null)
@@ -460,18 +514,14 @@ async fn oauth_setup_guides_and_env_credential_fallbacks_work_in_both_domains() 
         .find(|i| i["implementation"] == "custom")
         .unwrap();
     assert!(custom.get("oauth_setup").is_none());
+}
 
-    // 2. Configure process env defaults; verify schema flips env_configured=true and lists work
+#[tokio::test]
+#[ignore]
+async fn oauth_env_set_child() {
+    let h = Harness::new().await;
+    // 2. With process env defaults configured, schema flips env_configured=true and lists work
     //    without per-list app secrets while storing zero env secrets in DB.
-    let _env = EnvGuard::set(&[
-        ("HRRDARR_TMDB_ACCESS_TOKEN", Some("ENV_TMDB_TOKEN_991")),
-        ("HRRDARR_TRAKT_CLIENT_ID", Some("ENV_TRAKT_CLIENT_991")),
-        ("HRRDARR_TRAKT_CLIENT_SECRET", Some("ENV_TRAKT_SECRET_991")),
-        ("HRRDARR_SIMKL_CLIENT_ID", Some("ENV_SIMKL_CLIENT_991")),
-        ("HRRDARR_MAL_CLIENT_ID", Some("ENV_MAL_CLIENT_991")),
-        ("HRRDARR_MAL_CLIENT_SECRET", Some("ENV_MAL_SECRET_991")),
-    ]);
-
     let (_, schema_env) = h
         .call("GET", "/api/v1/importlist/schema", Value::Null)
         .await;
@@ -646,6 +696,29 @@ async fn oauth_setup_guides_and_env_credential_fallbacks_work_in_both_domains() 
         h.feed.requests().last().unwrap().header("trakt-api-key"),
         Some("PER_LIST_CLIENT_OVERRIDE")
     );
+
+    // Explicit per-list client_id for App A MUST NOT inherit App B's env client_secret.
+    for imp in ["trakt", "mal"] {
+        let mut app_a = std::collections::BTreeMap::from([(
+            "client_id".to_owned(),
+            "APP_A_CLIENT_ID".to_owned(),
+        )]);
+        hrrdarr::import_lists::oauth_defaults::apply_env_defaults(imp, &mut app_a);
+        assert_eq!(
+            app_a.get("client_id").map(String::as_str),
+            Some("APP_A_CLIENT_ID")
+        );
+        assert!(
+            !app_a.contains_key("client_secret"),
+            "{imp} must not mix App A client_id with App B env client_secret"
+        );
+        let mut env_same = std::collections::BTreeMap::new();
+        hrrdarr::import_lists::oauth_defaults::apply_env_defaults(imp, &mut env_same);
+        assert!(
+            env_same.contains_key("client_secret"),
+            "{imp} inherits env client_secret when client_id matches env app"
+        );
+    }
 
     // TMDb user account lists MUST NOT fall back to HRRDARR_TMDB_ACCESS_TOKEN for user access_token.
     for (imp, media) in [("tmdb_tv_account", "tv"), ("tmdb_movie_user", "movies")] {

@@ -345,14 +345,19 @@ test('tracker-specific filters survive edits without crossing media or provider 
   assert.ok(!('anime_standard_format_search' in trackerScope(draft,info,'movies').scope));
   assert.ok(!('anime_standard_format_search' in trackerScope(draft,hd,'tv').scope));
  }
- // Saved API/V3 policies and RSS parser hints survive UI draft round-trips without being cleared.
+ // Saved API/V3 policies and RSS parser hints survive UI draft round-trips without being cleared,
+ // and clearing a stale/deleted client binding removes download_client_id cleanly.
  const savedFeed={enable_rss:true,minimum_seeders:5,allow_zero_size:false,download_client_id:'c-1',multi_languages:[1,2],fail_downloads:[0],reject_blocklisted_hashes:true,reject_blocked_extensions:true,parse_seeders_in_description:true,size_element_name:'customSize'};
  const feedDraft=trackerDraft(savedFeed,FEED_INFO);
+ assert.equal(feedDraft.download_client_id,'c-1');
  assert.deepEqual(feedScope(feedDraft,'tv').scope,savedFeed);
+ assert.ok(!('download_client_id' in feedScope({...feedDraft,download_client_id:null},'tv').scope));
  assert.ok(!('reject_blocked_extensions' in feedScope(feedDraft,'movies').scope));
  const savedTracker={enable_rss:true,enable_automatic_search:true,enable_interactive_search:true,minimum_seeders:3,categories:[],download_client_id:'c-1',multi_languages:[2],fail_downloads:[1],reject_blocklisted_hashes:true,reject_blocked_extensions:true};
  const nyaaDraft=trackerDraft(savedTracker,TRACKERS.nyaa);
+ assert.equal(nyaaDraft.download_client_id,'c-1');
  assert.deepEqual(trackerScope(nyaaDraft,TRACKERS.nyaa,'tv').scope,savedTracker);
+ assert.ok(!('download_client_id' in trackerScope({...nyaaDraft,download_client_id:null},TRACKERS.nyaa,'tv').scope));
  assert.ok(!('reject_blocked_extensions' in trackerScope(nyaaDraft,TRACKERS.nyaa,'movies').scope));
  const fanzubDraft=trackerDraft({...savedTracker,reject_blocklisted_hashes:true,reject_blocked_extensions:true},TRACKERS.fanzub);
  assert.ok(!('reject_blocklisted_hashes' in trackerScope(fanzubDraft,TRACKERS.fanzub,'tv').scope));

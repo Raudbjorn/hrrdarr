@@ -60,23 +60,45 @@ pub fn has_env_default(implementation: &str, secret_name: &str) -> bool {
 }
 
 /// Fills missing application credentials from process environment variables without overwriting
-/// explicit per-list secrets.
+/// explicit per-list secrets or mixing an explicit `client_id` with another app's env secret.
 pub fn apply_env_defaults(implementation: &str, secrets: &mut BTreeMap<String, String>) {
-    let keys: &[&str] = match implementation {
+    match implementation {
         "tmdb" | "tmdb_tv_list" | "tmdb_tv_discover" | "tmdb_tv_person" | "tmdb_movie_person" => {
-            &["access_token"]
+            if secrets.get("access_token").is_none_or(String::is_empty)
+                && let Some(value) = tmdb_access_token()
+            {
+                secrets.insert("access_token".to_owned(), value);
+            }
         }
-        "trakt" | "mal" => &["client_id", "client_secret"],
-        "simkl" => &["client_id"],
-        _ => return,
-    };
-    for &key in keys {
-        if secrets.get(key).is_some_and(|v| !v.is_empty()) {
-            continue;
+        "simkl" => {
+            if secrets.get("client_id").is_none_or(String::is_empty)
+                && let Some(value) = env_var_for("simkl", "client_id").and_then(read_env_secret)
+            {
+                secrets.insert("client_id".to_owned(), value);
+            }
         }
-        if let Some(value) = env_var_for(implementation, key).and_then(read_env_secret) {
-            secrets.insert(key.to_owned(), value);
+        "trakt" | "mal" => {
+            let env_id = env_var_for(implementation, "client_id").and_then(read_env_secret);
+            let env_secret = env_var_for(implementation, "client_secret").and_then(read_env_secret);
+            let explicit_id = secrets.get("client_id").filter(|v| !v.is_empty()).cloned();
+            let effective_id = match explicit_id {
+                Some(id) => Some(id),
+                None => {
+                    if let Some(ref id) = env_id {
+                        secrets.insert("client_id".to_owned(), id.clone());
+                    }
+                    env_id.clone()
+                }
+            };
+            if secrets.get("client_secret").is_none_or(String::is_empty)
+                && effective_id.is_some()
+                && effective_id == env_id
+                && let Some(secret) = env_secret
+            {
+                secrets.insert("client_secret".to_owned(), secret);
+            }
         }
+        _ => {}
     }
 }
 

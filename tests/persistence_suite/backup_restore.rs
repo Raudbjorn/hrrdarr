@@ -2019,7 +2019,8 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
                         "implementation='torznab'",
                     );
                 previous_indexer_policies = format!(
-                    "ALTER TABLE indexer_release_options DROP COLUMN parse_seeders_in_description;
+                    "PRAGMA foreign_keys=OFF;
+                     ALTER TABLE indexer_release_options DROP COLUMN parse_seeders_in_description;
                      ALTER TABLE indexer_release_options DROP COLUMN size_element_name;
                      {scopes_prev}
                      DROP TRIGGER indexer_status_insert;
@@ -2030,7 +2031,8 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
                      CREATE TRIGGER indexer_status_update BEFORE UPDATE ON indexer_status BEGIN
                       SELECT CASE WHEN NEW.provider_id IS NOT OLD.provider_id OR NEW.media_type IS NOT OLD.media_type THEN RAISE(ABORT,'indexer status identity is immutable') END;
                       SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM providers p JOIN provider_scopes s ON s.provider_id=p.id WHERE p.id=NEW.provider_id AND p.implementation IN ('torznab','newznab','nyaa','fanzub','iptorrents','torrentleech','broadcasthenet','filelist','hdbits','passthepopcorn','torrentpotato') AND p.revision=NEW.config_revision AND s.media_type=NEW.media_type) THEN RAISE(ABORT,'invalid indexer status owner') END;
-                     END;"
+                     END;
+                     PRAGMA foreign_keys=ON;"
                 );
                 &previous_indexer_policies
             }

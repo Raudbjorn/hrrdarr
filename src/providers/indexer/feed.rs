@@ -96,6 +96,33 @@ fn field_text(item: Node<'_, '_>, namespaces: &[&str], name: &str) -> Result<Opt
     }
     Ok(Some(value.to_string()))
 }
+/// Reads an optional `<description>` element allowing multi-line HTML/text (`\n`, `\r`, `\t`)
+/// within a 64 KiB bound; malformed or oversized descriptions degrade to `None` instead of
+/// failing items whose structured fields suffice.
+pub(super) fn description_text(item: Node<'_, '_>) -> Option<String> {
+    const MAX_DESCRIPTION_BYTES: usize = 65_536;
+    let node = field(item, &[""], "description").ok()??;
+    if node.children().any(|n| n.is_element()) {
+        return None;
+    }
+    let mut raw = String::new();
+    for text in node.children().filter_map(|n| n.text()) {
+        if raw.len().saturating_add(text.len()) > MAX_DESCRIPTION_BYTES {
+            return None;
+        }
+        raw.push_str(text);
+    }
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed
+            .chars()
+            .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
+    {
+        return None;
+    }
+    Some(trimmed.to_string())
+}
+
 fn first_text(item: Node<'_, '_>, candidates: &[(&[&str], &str)]) -> Result<Option<String>> {
     for (namespaces, name) in candidates {
         if let Some(value) = field_text(item, namespaces, name)? {
@@ -197,8 +224,10 @@ pub(super) struct FeedOptions<'a> {
     pub default_category: Option<u32>,
     /// Parse seeder/leecher/peer counts from `<description>` when absent from XML elements.
     pub parse_seeders_in_description: bool,
-    /// Custom or detected XML element name holding the item size (case-insensitive local name).
+    /// Explicitly configured XML element name holding the item size (overrides standard elements).
     pub size_element_name: Option<&'a str>,
+    /// Auto-detected XML element name used only when standard size elements provide no usable size.
+    pub fallback_size_element_name: Option<&'a str>,
 }
 
 /// The first size found in a human description: a `Size:` label or a leading `<size>;` segment.
@@ -299,9 +328,10 @@ fn parse_item(
         resolve(base, &link)?
     };
 
-    // Size: explicit attributes or configured/detected custom size element first;
+    // Size: explicitly configured custom size element overrides standard sources;
+    // inferred custom size elements apply only when standard size sources report no usable size;
     // an enclosure length of zero means "not reported".
-    let custom_size = options
+    let configured_size = options
         .size_element_name
         .map(|name| detector::size_element_text(item, name))
         .transpose()?
@@ -318,8 +348,25 @@ fn parse_item(
         .and_then(|n| n.attribute("length"))
         .map(byte_size)
         .transpose()?;
+    let standard_size = attr_size
+        .or(size_text.as_deref().map(byte_size).transpose()?)
+        .or(enclosure_size)
+        .filter(|n| *n > 0);
+    let fallback_size = if configured_size.is_none() && standard_size.is_none() {
+        options
+            .fallback_size_element_name
+            .map(|name| detector::size_element_text(item, name))
+            .transpose()?
+            .flatten()
+            .as_deref()
+            .map(byte_size)
+            .transpose()?
+            .filter(|n| *n > 0)
+    } else {
+        None
+    };
     let description_text = if options.description_size || options.parse_seeders_in_description {
-        field_text(item, none, "description")?
+        description_text(item)
     } else {
         None
     };
@@ -328,12 +375,10 @@ fn parse_item(
     } else {
         None
     };
-    let size_bytes = custom_size
+    let size_bytes = configured_size
         .filter(|n| *n > 0)
-        .or(attr_size)
-        .or(size_text.as_deref().map(byte_size).transpose()?)
-        .or(enclosure_size)
-        .filter(|n| *n > 0)
+        .or(standard_size)
+        .or(fallback_size)
         .or(described);
 
     let structured_seeders = match scalar(&attrs, "seeders")? {
@@ -605,8 +650,13 @@ pub(super) async fn fetch(
     let options = FeedOptions {
         description_size: detected.parse_size_in_description || !scope.allow_zero_size,
         default_category: None,
-        parse_seeders_in_description: detected.parse_seeders_in_description,
-        size_element_name: detected.size_element_name.as_deref(),
+        parse_seeders_in_description: scope.parse_seeders_in_description,
+        size_element_name: scope.size_element_name.as_deref(),
+        fallback_size_element_name: scope
+            .size_element_name
+            .is_none()
+            .then_some(detected.size_element_name.as_deref())
+            .flatten(),
     };
     let mut feed = super::cooldown(operation, parse_feed_with(&body, &base, domain, options))?;
     if !scope.allow_zero_size
@@ -639,20 +689,21 @@ pub async fn test(
 ) -> Result<FeedTest> {
     test_with_scope(operation, settings, access)
         .await
-        .map_err(|(error, _)| error)
+        .map_err(|(error, _, _)| error)
 }
 
-/// Fetches and parses every configured scope, naming the failing domain so durable backoff
-/// stays scoped to it.
+/// Fetches and parses every configured scope, returning any already-succeeded domains alongside
+/// the failing domain so durable backoff clears recovered scopes while recording the failure.
 pub(crate) async fn test_with_scope(
     operation: &crate::providers::http::HttpOperation<'_>,
     settings: &ProviderSettings,
     access: &IndexerAccess<'_>,
-) -> std::result::Result<FeedTest, (IndexerError, Option<MediaDomain>)> {
+) -> std::result::Result<FeedTest, (IndexerError, Vec<MediaDomain>, Option<MediaDomain>)> {
     let ProviderSettings::Torrentrss { tv, movies, .. } = settings else {
-        return Err((IndexerError::Unsupported, None));
+        return Err((IndexerError::Unsupported, Vec::new(), None));
     };
     let mut domains = Vec::new();
+    let mut succeeded = Vec::new();
     for domain in tv
         .as_ref()
         .map(|_| MediaDomain::Tv)
@@ -661,7 +712,8 @@ pub(crate) async fn test_with_scope(
     {
         let fetched = fetch(operation, settings, access, domain)
             .await
-            .map_err(|error| (error, Some(domain)))?;
+            .map_err(|error| (error, succeeded.clone(), Some(domain)))?;
+        succeeded.push(domain);
         domains.push(FeedDomainTest {
             media_type: domain,
             parsed: (fetched.feed.items.len() as u32) + fetched.below_minimum_seeders,
