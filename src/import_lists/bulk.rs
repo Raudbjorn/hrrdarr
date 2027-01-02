@@ -4,7 +4,7 @@
 //! (an unknown list, a stale revision, a change one list's domain rejects) applies nothing.
 use super::{
     error::{ApiError, Result},
-    model::{ImportList, ImportListInput, MAX_LISTS, MAX_TAGS, Monitor},
+    model::{ImportList, ImportListInput, MAX_LISTS, MAX_TAGS, Monitor, TagExisting},
     store::{self, Store},
 };
 use crate::library::{Availability, SeriesType};
@@ -67,6 +67,9 @@ pub struct BulkEdit {
     /// TV only.
     #[ts(optional)]
     pub season_folder: Option<bool>,
+    /// TV only.
+    #[ts(optional)]
+    pub tag_existing: Option<TagExisting>,
     #[ts(optional)]
     pub interval_minutes: Option<i64>,
     #[ts(optional)]
@@ -104,6 +107,7 @@ impl BulkEdit {
             && self.minimum_availability.is_none()
             && self.series_type.is_none()
             && self.season_folder.is_none()
+            && self.tag_existing.is_none()
             && self.interval_minutes.is_none()
             && self.tags.is_none()
     }
@@ -133,6 +137,7 @@ impl BulkEdit {
             search_on_add: self.search_on_add.unwrap_or(old.search_on_add),
             monitor: self.monitor.unwrap_or(old.monitor),
             monitor_new_items: old.monitor_new_items,
+            tag_existing: self.tag_existing.or(old.tag_existing),
             quality_profile_id: self.quality_profile_id.or(old.quality_profile_id),
             root_folder_id: self.root_folder_id.or(old.root_folder_id),
             minimum_availability: self

@@ -797,7 +797,7 @@ export type ImportFileDate = "none" | "local_air_date" | "utc_air_date" | "cinem
 
 export type ImportInput = ManualImportRequest | ExtendedManualImportRequest | ImportRequest;
 
-export type ImportList = { id: string, name: string, implementation: string, media_type: MediaDomain, enabled: boolean, enable_automatic_add: boolean, search_on_add: boolean, monitor: ImportListMonitor, monitor_new_items: MonitorNewItems | null, quality_profile_id: number | null, root_folder_id: number | null, minimum_availability: MinimumAvailability | null, series_type: SeriesType | null, season_folder: boolean | null, interval_minutes: number, tag_ids: Array<number>, revision: number, settings: { [key in string]: ImportListSettingValue },
+export type ImportList = { id: string, name: string, implementation: string, media_type: MediaDomain, enabled: boolean, enable_automatic_add: boolean, search_on_add: boolean, monitor: ImportListMonitor, monitor_new_items: MonitorNewItems | null, tag_existing: ImportListTagExisting | null, quality_profile_id: number | null, root_folder_id: number | null, minimum_availability: MinimumAvailability | null, series_type: SeriesType | null, season_folder: boolean | null, interval_minutes: number, tag_ids: Array<number>, revision: number, settings: { [key in string]: ImportListSettingValue },
 /**
  * Names of secrets that are configured; the values are never returned.
  */
@@ -863,7 +863,11 @@ series_type?: SeriesType,
 /**
  * TV only.
  */
-season_folder?: boolean, interval_minutes?: number, tags?: ImportListTagChange, };
+season_folder?: boolean,
+/**
+ * TV only.
+ */
+tag_existing?: ImportListTagExisting, interval_minutes?: number, tags?: ImportListTagChange, };
 
 export type ImportListCollection = { items: Array<ImportList>, };
 
@@ -923,7 +927,11 @@ export type ImportListInput = { name: string, implementation: string, media_type
 /**
  * Off: the list is fetched and its membership recorded, but nothing is added.
  */
-enable_automatic_add: boolean, search_on_add: boolean, monitor: ImportListMonitor, monitor_new_items?: MonitorNewItems, quality_profile_id?: number, root_folder_id?: number,
+enable_automatic_add: boolean, search_on_add: boolean, monitor: ImportListMonitor, monitor_new_items?: MonitorNewItems,
+/**
+ * TV only; defaults to `none`.
+ */
+tag_existing?: ImportListTagExisting, quality_profile_id?: number, root_folder_id?: number,
 /**
  * Movies only.
  */
@@ -1019,6 +1027,8 @@ export type ImportListSyncAll = { runs: Array<ImportListRun>,
 skipped: number, };
 
 export type ImportListTagChange = { mode: ImportListTagMode, ids: Array<number>, };
+
+export type ImportListTagExisting = "none" | "add" | "sync";
 
 export type ImportListTagMode = "add" | "remove" | "replace";
 

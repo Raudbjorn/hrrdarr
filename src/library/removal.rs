@@ -1591,6 +1591,9 @@ async fn remove_in_tx(
         format!(
             "UPDATE download_failures SET allowed_at=unixepoch() WHERE allowed_at IS NULL AND candidate_id IN (SELECT id FROM rss_candidates WHERE {owner} IN ({owners}))"
         ),
+        format!(
+            "UPDATE snapshot_history_failures SET allowed_at=unixepoch() WHERE allowed_at IS NULL AND {owner} IN ({owners})"
+        ),
         format!("DELETE FROM library_settings WHERE {owner} IN ({owners})"),
         format!(
             "DELETE FROM file_metadata WHERE {ref_column} IN (SELECT id FROM {files} WHERE {owner} IN ({owners}))"

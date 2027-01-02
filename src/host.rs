@@ -317,6 +317,14 @@ impl HostConfig {
         Ok(self)
     }
 
+    /// Explicitly permit headless V3 API-key authorization on privileged admin
+    /// routes (process control, host backup config, backup download/delete/restore,
+    /// and admin V3 commands). Defaults to false (browser-operator required).
+    pub fn with_v3_api_key_admin(mut self, enabled: bool) -> Self {
+        self.sign_in.v3_api_key_admin = enabled;
+        self
+    }
+
     pub fn with_tls_pem(mut self, cert_pem: &[u8], key_pem: &[u8]) -> Result<Self, &'static str> {
         self.tls = Some(tls::TlsConfig::from_pem_bytes(cert_pem, key_pem)?);
         self.choices.set_native_tls(true);
@@ -397,6 +405,7 @@ impl HostConfig {
         db: Arc<crate::db::Database>,
     ) -> Result<Router, crate::db::Error> {
         let api_keys = self.sign_in.api_keys.clone();
+        let v3_api_key_admin = self.sign_in.v3_api_key_admin;
         let auth = auth::Auth::initialize_with(
             db.clone(),
             self.installed_ui,
@@ -404,6 +413,7 @@ impl HostConfig {
         )
         .await?;
         self.sign_in.api_keys = api_keys;
+        self.sign_in.v3_api_key_admin = v3_api_key_admin;
         if let Some(settings) = self.deployment.take() {
             db.deployment
                 .set(settings)
@@ -490,9 +500,12 @@ impl HostConfig {
         let app = match auth {
             Some(auth) => crate::v3::signalr_case(auth.protect(app)),
             None => match db {
-                Some(db) => {
-                    crate::v3::signalr_case(auth::mount_api_only_v3(app, db, self.sign_in.api_keys))
-                }
+                Some(db) => crate::v3::signalr_case(auth::mount_api_only_v3(
+                    app,
+                    db,
+                    self.sign_in.api_keys,
+                    self.sign_in.v3_api_key_admin,
+                )),
                 None => app,
             },
         };

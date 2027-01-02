@@ -69,6 +69,9 @@ pub(crate) struct SignIn {
     pub(super) basic: bool,
     pub(super) oidc: Option<oidc::Config>,
     pub(super) api_keys: credentials::EnvKeys,
+    /// Explicit opt-in allowing scoped V3 API keys to call privileged admin endpoints
+    /// (backups, host backup config, process control, and admin commands) without a browser session.
+    pub(super) v3_api_key_admin: bool,
     /// Idle and maximum session age in seconds, when a test shortens them.
     pub(super) session_limits: Option<(i64, i64)>,
     /// The URL base the instance is mounted under, empty at the root.
@@ -83,6 +86,7 @@ impl std::fmt::Debug for SignIn {
             .field("basic", &self.basic)
             .field("oidc", &self.oidc.is_some())
             .field("api_keys", &self.api_keys)
+            .field("v3_api_key_admin", &self.v3_api_key_admin)
             .field("session_limits", &self.session_limits)
             .finish()
     }
@@ -141,6 +145,12 @@ impl SignIn {
         };
         let oidc = oidc::Config::from_env()?;
         let api_keys = credentials::EnvKeys::from_env()?;
+        let v3_api_key_admin =
+            match super::environment_value("HRRDARR_V3_API_KEY_ADMIN")?.as_deref() {
+                None | Some("false") => false,
+                Some("true") => true,
+                _ => return Err("invalid_v3_api_key_admin_configuration"),
+            };
         if method == AuthMethod::Basic {
             basic = true;
         }
@@ -150,6 +160,7 @@ impl SignIn {
             basic,
             oidc,
             api_keys,
+            v3_api_key_admin,
             session_limits: None,
             url_base: String::new(),
         };
@@ -342,6 +353,7 @@ struct Service {
     basic: bool,
     oidc: Option<oidc::Provider>,
     api_keys: credentials::EnvKeys,
+    v3_api_key_admin: bool,
     bypass_proof: String,
     db: Arc<Database>,
     sessions: Mutex<VecDeque<Session>>,
@@ -662,6 +674,7 @@ impl Auth {
             basic,
             oidc,
             api_keys,
+            v3_api_key_admin,
             session_limits,
             url_base,
         } = options;
@@ -704,6 +717,7 @@ impl Auth {
             basic,
             oidc,
             api_keys,
+            v3_api_key_admin,
             bypass_proof: token(),
             db,
             sessions: Mutex::new(sessions),
@@ -1173,9 +1187,21 @@ impl Auth {
         proxied: Forwarded,
         headers: &HeaderMap,
     ) -> Result<impl Drop + '_, Response> {
+        self.key_write_with_admin(ctx, proxied, headers, false)
+            .await
+    }
+
+    pub(super) async fn key_write_with_admin(
+        &self,
+        ctx: &EffectiveRequestContext,
+        proxied: Forwarded,
+        headers: &HeaderMap,
+        api_key_admin: bool,
+    ) -> Result<impl Drop + '_, Response> {
         // Recheck after body extraction and exclude account replacement through the write.
         let guard = self.0.credentials.read().await;
-        if self.identify(headers).await.is_some()
+        if api_key_admin
+            || self.identify(headers).await.is_some()
             || (headers.contains_key(ORIGIN) && self.allows_bypass(ctx, proxied).await?)
         {
             return Ok(guard);
@@ -1428,15 +1454,20 @@ fn same_origin_if_present(headers: &HeaderMap, ctx: Option<&EffectiveRequestCont
 pub(crate) struct ConfirmedBackupOperation;
 
 fn is_privileged_v3_op(path: &str, safe: bool) -> (bool, bool) {
+    let path = path.trim_end_matches('/');
     let backup_write = (!safe
         && (path.starts_with("/sonarr/api/v3/system/backup/")
             || path.starts_with("/radarr/api/v3/system/backup/")
+            || path == "/sonarr/api/v3/config/host"
             || path.starts_with("/sonarr/api/v3/config/host/")
+            || path == "/radarr/api/v3/config/host"
             || path.starts_with("/radarr/api/v3/config/host/")
             || path.starts_with("/api/v1/system/backups/")
             || path == "/api/v1/system/backup-commands"
             || path.starts_with("/api/v1/system/restore")
             || path == "/api/v1/system/backup-settings"))
+        || path.starts_with("/sonarr/backup/")
+        || path.starts_with("/radarr/backup/")
         || (path.starts_with("/api/v1/system/backups/") && path.ends_with("/download"));
     let process_control = matches!(
         path,
@@ -1452,6 +1483,7 @@ fn is_privileged_v3_op(path: &str, safe: bool) -> (bool, bool) {
 struct ApiOnlyV3 {
     db: Arc<Database>,
     api_keys: credentials::EnvKeys,
+    v3_api_key_admin: bool,
 }
 
 /// Mount `/sonarr/*` and `/radarr/*` in headless API-only mode with scoped API-key auth active.
@@ -1459,11 +1491,16 @@ pub(super) fn mount_api_only_v3(
     app: Router,
     db: Arc<Database>,
     api_keys: credentials::EnvKeys,
+    v3_api_key_admin: bool,
 ) -> Router {
     use crate::api::MediaDomain;
     let (sonarr, tv) = crate::v3::router_with_inventory(db.clone(), MediaDomain::Tv);
     let (radarr, movies) = crate::v3::router_with_inventory(db.clone(), MediaDomain::Movies);
-    let state = ApiOnlyV3 { db, api_keys };
+    let state = ApiOnlyV3 {
+        db,
+        api_keys,
+        v3_api_key_admin,
+    };
     let app = app
         .nest("/sonarr", sonarr)
         .nest("/radarr", radarr)
@@ -1491,10 +1528,23 @@ async fn require_api_only_v3(
     }
     match credentials::authorize(&state.db, &state.api_keys, path, request.headers(), false).await {
         Ok(Some(revision)) => {
-            let (backup_write, process_control) =
-                is_privileged_v3_op(path, request.method().is_safe());
-            if backup_write || process_control {
+            let safe = request.method().is_safe();
+            let (backup_write, process_control) = is_privileged_v3_op(path, safe);
+            if (backup_write || process_control) && !state.v3_api_key_admin {
                 return forbidden();
+            }
+            if backup_write {
+                request.extensions_mut().insert(ConfirmedBackupOperation);
+            }
+            if !safe
+                && state.v3_api_key_admin
+                && let Some(reset) = credentials::OperatorKeyReset::for_api_only(
+                    state.db.clone(),
+                    state.api_keys.clone(),
+                    path,
+                )
+            {
+                request.extensions_mut().insert(reset);
             }
             request.extensions_mut().insert(revision);
             request.extensions_mut().insert(HubAuth::ApiKey(revision));
@@ -1601,18 +1651,25 @@ async fn require(
                     && (auth.identify(request.headers()).await.is_some()
                         || (same_origin_ok
                             && auth.allows_bypass(&ctx, proxied).await.unwrap_or(false)));
-                if (backup_write || process_control) && !operator_confirmed {
+                let privileged_allowed = operator_confirmed || auth.0.v3_api_key_admin;
+                if (backup_write || process_control) && !privileged_allowed {
                     return forbidden();
                 }
                 if backup_write {
                     request.extensions_mut().insert(ConfirmedBackupOperation);
                 }
-                // Resetting a V3 key needs the operator too. The command name is in the body, so
-                // offer the capability here and let the command handler decide whether to use it.
+                // Resetting a V3 key needs the operator (or explicit v3_api_key_admin opt-in).
+                // The command name is in the body, so offer the capability here and let the
+                // command handler decide whether to use it.
                 if !safe
-                    && operator_confirmed
-                    && let Some(reset) =
-                        credentials::OperatorKeyReset::for_path(&auth, &ctx, proxied, path)
+                    && privileged_allowed
+                    && let Some(reset) = credentials::OperatorKeyReset::for_path(
+                        &auth,
+                        &ctx,
+                        proxied,
+                        path,
+                        auth.0.v3_api_key_admin,
+                    )
                 {
                     request.extensions_mut().insert(reset);
                 }

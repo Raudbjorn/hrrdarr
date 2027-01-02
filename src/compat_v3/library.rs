@@ -1439,6 +1439,14 @@ const READ_ONLY: [&str; 24] = [
     "titleSlug",
     "website",
 ];
+const TV_V4_ECHOED: [&str; 6] = [
+    "cleanOriginalTitle",
+    "folders",
+    "isExisting",
+    "language",
+    "pendingPath",
+    "translations",
+];
 const TV_READ_ONLY: [&str; 15] = [
     "airTime",
     "aniListIds",
@@ -1490,6 +1498,11 @@ fn drop_read_only(app: &Application, fields: &mut Fields) -> Result<()> {
     };
     for key in READ_ONLY.iter().chain(own) {
         fields.remove(*key);
+    }
+    if app.is_tv() {
+        for key in TV_V4_ECHOED {
+            fields.remove(key);
+        }
     }
     Ok(())
 }
@@ -1828,6 +1841,11 @@ async fn edit_many(
 ) -> Result<(StatusCode, Json<Value>)> {
     Selectors::new(raw)?.finish()?;
     let mut fields = body(input)?;
+    if app.is_tv() {
+        for key in TV_V4_ECHOED {
+            fields.remove(key);
+        }
+    }
     let move_files = match fields.remove("moveFiles") {
         None => false,
         Some(v) => v.as_bool().ok_or_else(invalid)?,

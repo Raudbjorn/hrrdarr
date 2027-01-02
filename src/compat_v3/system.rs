@@ -224,7 +224,9 @@ pub(super) async fn backups(State(app): State<Application>, query: RawQuery) -> 
     let mapped = ids::resolve(&app, ids::Resource::Command, &keys).await?;
     let mut items = vec![];
     for (f, id) in files.into_iter().zip(mapped) {
-        items.push(json!({"id":id,"name":f.name,"type":f.backup_type.dir(),"size":f.size_bytes,"time":instant(f.created_at)?}));
+        let kind = f.backup_type.dir();
+        let path = format!("/backup/{kind}/{}", f.name);
+        items.push(json!({"id":id,"name":f.name,"path":path,"type":kind,"size":f.size_bytes,"time":instant(f.created_at)?}));
     }
     Ok(Json(Value::Array(items)))
 }
@@ -257,12 +259,11 @@ async fn archive(app: &Application, raw: &str, headers: &HeaderMap) -> Result<Pa
             continue;
         }
         let mut tags = headers.get_all(IF_MATCH).iter();
-        let tag = tags
-            .next()
-            .ok_or(Failure::new(StatusCode::PRECONDITION_REQUIRED))?;
-        let expected = format!(r#""{}/{}""#, file.backup_type.dir(), file.name);
-        if tags.next().is_some() || tag.as_bytes() != expected.as_bytes() {
-            return Err(Failure::new(StatusCode::PRECONDITION_FAILED));
+        if let Some(tag) = tags.next() {
+            let expected = format!(r#""{}/{}""#, file.backup_type.dir(), file.name);
+            if tags.next().is_some() || tag.as_bytes() != expected.as_bytes() {
+                return Err(Failure::new(StatusCode::PRECONDITION_FAILED));
+            }
         }
         return Ok(Path(file.id));
     }
@@ -282,6 +283,26 @@ pub(super) fn backup_state(
         db: app.db.clone(),
         limits: backup::ApiLimits::default(),
     }))
+}
+
+pub(super) async fn download_archive(
+    State(app): State<Application>,
+    operator: Confirmation,
+    Path((kind, name)): Path<(String, String)>,
+    query: RawQuery,
+) -> Result<Response> {
+    let state = backup_state(&app, operator, query)?;
+    if !matches!(kind.as_str(), "scheduled" | "manual" | "update") {
+        return Err(missing());
+    }
+    for file in inventory(&app).await? {
+        if file.backup_type.dir() == kind && file.name == name {
+            return backup::download(state, Path(file.id))
+                .await
+                .map_err(Failure::native);
+        }
+    }
+    Err(missing())
 }
 
 pub(super) async fn delete_archive(
