@@ -560,6 +560,41 @@ async fn native_diagnostics_exposes_structured_context_rotated_disk_files_and_pr
     assert!(store.list_files(DiskStream::Application)?.is_empty());
     let after = get(&client, &app_url).await;
     assert_eq!(after["files"].as_array().unwrap().len(), 0);
+    // A subsequent disk-only log entry (with zero DB logged=1 rows) must stay
+    // readable via both `hrrdarr.txt` and legacy `application.txt`.
+    store.record(NewLogEntry {
+        scope: "system".into(),
+        level: LogLevel::Info,
+        component: "hrrdarr::http".into(),
+        method: Some("GET".into()),
+        message: "post-clear disk-only request".into(),
+        exception: None,
+        exception_type: None,
+        command_id: None,
+        library_id: None,
+        subject: None,
+    });
+    store.flush();
+    let disk_only_cat = get(&client, &app_url).await;
+    assert!(disk_only_cat["records"].as_i64().unwrap() >= 1);
+    for candidate in ["hrrdarr.txt", "application.txt"] {
+        let body = client
+            .get(format!("{app_url}/{candidate}"))
+            .send()
+            .await?
+            .error_for_status()?
+            .text()
+            .await?;
+        assert!(
+            body.contains("post-clear disk-only request"),
+            "{candidate}: {body}"
+        );
+    }
+    assert_eq!(
+        clear(&client, &app_url, &disk_only_cat["through"], true).await,
+        204
+    );
+    assert!(store.list_files(DiskStream::Application)?.is_empty());
     // Update disk logs stayed untouched until cleared independently.
     let upd_url = format!("{base}/api/v1/system/logs/update");
     let upd_cat = get(&client, &upd_url).await;

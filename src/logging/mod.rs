@@ -11,7 +11,7 @@ pub use rotation::{
     parse_valid_filename,
 };
 pub use subscriber::LogSubscriber;
-pub use writer::PruneOutcome;
+pub use writer::{CommitWaiter, CommittedPrune};
 
 use std::{
     collections::VecDeque,
@@ -183,20 +183,28 @@ impl StructuredLogEntry {
 pub(super) struct RingState {
     entries: VecDeque<StructuredLogEntry>,
     next_id: i64,
-    events_generation: i64,
-    app_disk_generation: i64,
-    update_disk_generation: i64,
+    events_generation: u64,
+    app_disk_generation: u64,
+    update_disk_generation: u64,
 }
 
 impl RingState {
-    pub(super) fn disk_generation(&self, stream: DiskStream) -> i64 {
+    pub(super) fn disk_generation(&self, stream: DiskStream) -> u64 {
         match stream {
             DiskStream::Application => self.app_disk_generation,
             DiskStream::Update => self.update_disk_generation,
         }
     }
 
-    pub(super) fn bump_disk_generation(&mut self, stream: DiskStream) -> i64 {
+    pub(super) fn set_disk_generation(&mut self, stream: DiskStream, value: u64) {
+        match stream {
+            DiskStream::Application => self.app_disk_generation = value,
+            DiskStream::Update => self.update_disk_generation = value,
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn bump_disk_generation(&mut self, stream: DiskStream) -> u64 {
         match stream {
             DiskStream::Application => {
                 self.app_disk_generation = self.app_disk_generation.saturating_add(1);
@@ -282,7 +290,7 @@ impl LogStore {
         let init_app_gen = ring_state.app_disk_generation;
         let init_upd_gen = ring_state.update_disk_generation;
         let ring = Arc::new(Mutex::new(ring_state));
-        let writer = DiskWriter::start(rotating, ring.clone(), init_app_gen, init_upd_gen)?;
+        let writer = DiskWriter::start(rotating, init_app_gen, init_upd_gen)?;
         Ok(Arc::new(Self {
             level: AtomicU8::new(level as u8),
             config,
@@ -418,7 +426,7 @@ impl LogStore {
 
     /// Atomically snapshots the in-memory ring entries alongside their exact
     /// generation counter (`0` when the ring is currently empty).
-    pub fn entries_with_generation(&self) -> (Vec<StructuredLogEntry>, i64) {
+    pub fn entries_with_generation(&self) -> (Vec<StructuredLogEntry>, u64) {
         self.ring
             .lock()
             .map(|state| {
@@ -442,7 +450,7 @@ impl LogStore {
 
     /// Clears all in-memory entries if and only if the ring is non-empty and
     /// its generation exactly matches `expected_gen`.
-    pub fn clear_entries_if_generation(&self, expected_gen: i64) -> bool {
+    pub fn clear_entries_if_generation(&self, expected_gen: u64) -> bool {
         let Ok(mut state) = self.ring.lock() else {
             return false;
         };
@@ -483,7 +491,7 @@ impl LogStore {
         &self,
         stream: DiskStream,
         scope_filter: Option<&str>,
-    ) -> io::Result<(Vec<DiskLogFile>, i64)> {
+    ) -> io::Result<(Vec<DiskLogFile>, u64)> {
         let Some(writer) = &self.disk else {
             return Ok((Vec::new(), 0));
         };
@@ -502,21 +510,36 @@ impl LogStore {
         writer.read(stream, filename, scope_filter)
     }
 
-    /// Generation-guarded disk prune for native diagnostics clears. Does not
-    /// touch in-memory event entries (which are cleared via `/api/v1/system/events`).
-    pub fn prune_disk_if_generation(
+    /// Pure in-memory validation and FIFO reservation for a two-phase native
+    /// diagnostics clear. Call inside a short SQLite `Immediate` transaction
+    /// before `tx.commit()` (zero disk I/O), then call `release_and_wait()`
+    /// after `tx.commit()` succeeds (or drop on rollback to abort disk deletion).
+    pub fn reserve_disk_prune_if_generation(
         &self,
         stream: DiskStream,
-        expected_gen: i64,
-    ) -> io::Result<PruneOutcome> {
+        expected_gen: u64,
+    ) -> io::Result<Option<CommittedPrune>> {
         let Some(writer) = &self.disk else {
-            return Ok(if expected_gen == 0 {
-                PruneOutcome::Pruned(0)
-            } else {
-                PruneOutcome::Conflict
-            });
+            return Ok(None);
         };
-        writer.prune_if_generation(stream, expected_gen)
+        writer.reserve_prune_if_generation(&self.ring, stream, expected_gen)
+    }
+
+    /// Pure in-memory check that no disk write or prune has advanced `stream`
+    /// beyond `observed_empty_gen` since an empty `list_files_with_generation`.
+    pub fn confirm_disk_generation_unchanged(
+        &self,
+        stream: DiskStream,
+        observed_empty_gen: u64,
+    ) -> bool {
+        let Some(writer) = &self.disk else {
+            return observed_empty_gen == 0;
+        };
+        let Ok(state) = self.ring.lock() else {
+            return false;
+        };
+        writer.applied_generation(stream) == observed_empty_gen
+            && state.disk_generation(stream) == observed_empty_gen
     }
 
     /// Scoped disk prune for V3 `ClearLog` / `DeleteLogFiles` / `DeleteUpdateLogFiles`.
@@ -526,7 +549,7 @@ impl LogStore {
         let Some(writer) = &self.disk else {
             return Ok(0);
         };
-        writer.prune_scoped(stream, scope_filter)
+        writer.prune_scoped(&self.ring, stream, scope_filter)
     }
 
     pub fn flush(&self) {
