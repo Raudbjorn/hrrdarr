@@ -156,12 +156,22 @@ pub(super) async fn update_text(
 ) -> Result<Response> {
     read(app, Stream::Update, path, q).await
 }
-async fn updates(State(app): State<Application>, raw: RawQuery) -> Result {
+async fn updates(
+    State(app): State<Application>,
+    checker: Option<axum::Extension<std::sync::Arc<native::releases::Checker>>>,
+    control: Option<axum::Extension<crate::lifecycle::Control>>,
+    raw: RawQuery,
+) -> Result {
     empty(raw)?;
-    let info = native::updates(&app.db).await.map_err(error)?;
-    // A locally observed version says nothing about release recency or the
-    // installation date. Emit no synthetic remote release or download link.
-    Ok(Json(
-        json!([{"id":1,"version":info.version,"installed":true,"installable":false}]),
-    ))
+    let mut releases = Vec::new();
+    if let Some(axum::Extension(checker)) = checker
+        && let Some(latest) = checker.latest(control).await
+    {
+        releases.push(latest);
+    }
+    if releases.first().is_none_or(|r| r["installed"] != true) {
+        let info = native::updates(&app.db).await.map_err(error)?;
+        releases.push(json!({"id":1,"version":info.version,"installed":true,"installable":false}));
+    }
+    Ok(Json(Value::Array(releases)))
 }

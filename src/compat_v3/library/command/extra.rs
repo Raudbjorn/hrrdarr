@@ -165,11 +165,24 @@ pub(super) async fn start(
     mut fields: Fields,
     operator: Option<axum::Extension<crate::host::credentials::OperatorKeyReset>>,
     control: Option<axum::Extension<crate::lifecycle::Control>>,
+    checker: Option<axum::Extension<Arc<crate::diagnostics::releases::Checker>>>,
 ) -> Option<Result<axum::response::Response>> {
     let (canonical, _, action) = known(app, name)?;
     let mut body = fields.clone();
     body.insert("name".into(), json!(canonical));
-    Some(dispatch(app, canonical, action, body, &mut fields, operator, control).await)
+    Some(
+        dispatch(
+            app,
+            canonical,
+            action,
+            body,
+            &mut fields,
+            operator,
+            control,
+            checker,
+        )
+        .await,
+    )
 }
 
 async fn dispatch(
@@ -180,6 +193,7 @@ async fn dispatch(
     fields: &mut Fields,
     operator: Option<axum::Extension<crate::host::credentials::OperatorKeyReset>>,
     control: Option<axum::Extension<crate::lifecycle::Control>>,
+    checker: Option<axum::Extension<Arc<crate::diagnostics::releases::Checker>>>,
 ) -> Result<axum::response::Response> {
     match action {
         ExtraAction::MoveTitle => return moves::start_move_one(app, body, fields).await,
@@ -256,17 +270,30 @@ async fn dispatch(
         return dispatch_lifecycle(app, matches!(action, ExtraAction::Restart), body, control)
             .await;
     }
-    if matches!(action, ExtraAction::ApplicationUpdate)
-        && requested_version
+    let mut update_message = "No installable update is available; updates are operator-managed";
+    if matches!(action, ExtraAction::ApplicationUpdate) {
+        if let Some(axum::Extension(checker)) = checker.filter(|c| c.enabled()) {
+            checker
+                .request_install(control, requested_version.as_deref())
+                .await
+                .map_err(|status| {
+                    Failure::because(
+                        status,
+                        "release_unavailable",
+                        "Check the signed release, version and supervisor before retrying",
+                        None,
+                    )
+                })?;
+            update_message =
+                "Installation requested. Check update history after restart for the outcome.";
+        } else if requested_version
             .as_deref()
             .is_some_and(|v| v != crate::diagnostics::VERSION)
-    {
-        return Err(Failure::because(
-            StatusCode::CONFLICT,
-            "release_unavailable",
-            "Requested version is not staged for installation; updates are operator-managed",
-            None,
-        ));
+        {
+            return Err(Failure::conflict(
+                "Requested version is not staged for installation",
+            ));
+        }
     }
 
     let pruned_disk_files = match action {
@@ -403,9 +430,7 @@ async fn dispatch(
                 id: Uuid::new_v4(),
                 owned: false,
             }],
-            message: Some(
-                "No installable update is available; updates are operator-managed".into(),
-            ),
+            message: Some(update_message.into()),
         },
         ExtraAction::Restart
         | ExtraAction::Shutdown

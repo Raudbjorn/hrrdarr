@@ -66,7 +66,7 @@ verification evidence and boundaries.
 - Authentication and operations: installed single-origin UI, local administrator
   enrollment and offline recovery, HTTP Basic and OpenID Connect (OIDC) sign-in, scoped
   application API keys, health checks and live event stream, redacted application/updater
-  logs, signed local update checks and rollback, backup/restore, movie discovery,
+  logs, signed local and HTTPS update checks and rollback, backup/restore, movie discovery,
   collections and credits, library statistics, and the full Svelte 5 UI
   ([docs/frontend-routes.md](docs/frontend-routes.md)).
 - Mounted Sonarr V3 (`/sonarr/api/v3`, 226 pinned OpenAPI operations plus id-less
@@ -174,7 +174,27 @@ bound address and localhost on the listener port. A wildcard bind does not allow
 Host headers. Keep the listener private, use a trusted HTTPS proxy for remote sign-in,
 and keep browser writes same-origin. See [host configuration](docs/host-api.md).
 
+Run `hrrdarr --help` for server options and offline commands. `--version`
+prints the package version. For example, `hrrdarr --supervise --data /srv/hrrdarr/data --host 127.0.0.1 --port 8760 --nobrowser`
+uses the local file `/srv/hrrdarr/data/hrrdarr.db`. Create the data directory
+first. Host and port override their respective parts of `HRRDARR_BIND`.
+The server never opens a browser. Local data and remote database configuration
+are mutually exclusive.
+
 #### Linux container and portable bundle
+
+The [tag workflow](.github/workflows/release.yml) targets GNU/Linux amd64 and
+arm64, with Debian Bookworm as the runtime baseline. Windows and macOS are
+unsupported. macOS AppTranslocation remains unverified. For each numeric
+`vMAJOR.MINOR.PATCH` tag matching Cargo.toml, the workflow tests both native
+images, creates `hrrdarr-linux-{amd64,arm64}.tar.gz`, SHA256SUMS and
+[signed update assets](docs/system-diagnostics.md#https-release-feed), then
+publishes a multi-platform `ghcr.io/raudbjorn/hrrdarr:<tag>` and the GitHub
+release. Protect release tags and configure the `RELEASE_SIGNING_KEY` Actions
+secret with an Ed25519 private key in unencrypted PEM format before tagging.
+Keep that key out of installations. Failed jobs can leave a draft and
+architecture-specific image tags. Review them before retrying. Replace
+containers with a new image to upgrade.
 
 Build the image with `docker build -t hrrdarr:local .`. On Linux, run the initial
 setup on the host loopback interface so the service can verify the local peer.
@@ -338,9 +358,18 @@ repository-administration step; GitHub Actions is enabled on `Raudbjorn/hrrdarr`
 `adce3e20`, 7/7 jobs green; local verification runs the full clean-archive suite via
 [tests/verify_release.py](tests/verify_release.py)).
 
-Each Rust group reports its ignored tests. The browser job starts the ignored library UI
-fixture separately. Other ignored tests (including casefold and live-peer checks) and
-browser journeys outside the listed set remain opt-in.
+The browser job starts the ignored UI fixture. Dedicated Rust steps run real
+media probes, a separately built signed upgrade and casefold renames on
+supported mounts. The [live smoke workflow](.github/workflows/live-smoke.yml)
+runs weekly or on manual dispatch from main. In the protected `live-smoke`
+environment configure secrets `HRRDARR_LIVE_QBITTORRENT` (HTTPS URL),
+`HRRDARR_LIVE_QBITTORRENT_PASSWORD` (account `user`), `SEERR_URL` and
+`SEERR_KEY`, plus variables `SEERR_SONARR_ID` and `SEERR_RADARR_ID` for Seerr
+servers pointed at the test hrrdarr V3 mounts. Use disposable instances with
+nonempty profiles and roots. The qBittorrent test adds and removes torrents.
+The [Seerr service queries](https://github.com/seerr-team/seerr/blob/develop/server/routes/service.ts)
+read profiles and root folders through both configured services. Missing
+configuration fails the smoke workflow.
 
 ## Repository layout
 

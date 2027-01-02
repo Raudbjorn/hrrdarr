@@ -1,0 +1,44 @@
+name: Live service smoke
+on:
+  schedule:
+    - cron: '23 5 * * 2'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency: live-service-smoke
+
+jobs:
+  smoke:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    environment: live-smoke
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Exercise a disposable qBittorrent
+        env:
+          HRRDARR_LIVE_QBITTORRENT: ${{ secrets.HRRDARR_LIVE_QBITTORRENT }}
+          HRRDARR_LIVE_QBITTORRENT_PASSWORD: ${{ secrets.HRRDARR_LIVE_QBITTORRENT_PASSWORD }}
+          CARGO_PROFILE_TEST_DEBUG: "0"
+        run: |
+          [[ "$HRRDARR_LIVE_QBITTORRENT" == https://* && -n "$HRRDARR_LIVE_QBITTORRENT_PASSWORD" ]]
+          cargo test --locked --test providers_suite live_client_confirms_every_add_and_control -- --ignored
+      - name: Ask Seerr for both configured hrrdarr services
+        if: always() && !cancelled()
+        env:
+          SEERR_URL: ${{ secrets.SEERR_URL }}
+          SEERR_KEY: ${{ secrets.SEERR_KEY }}
+          TV_ID: ${{ vars.SEERR_SONARR_ID }}
+          MOVIE_ID: ${{ vars.SEERR_RADARR_ID }}
+        shell: bash
+        run: |
+          [[ "$SEERR_URL" == https://* && -n "$SEERR_KEY" && "$TV_ID" =~ ^[0-9]+$ && "$MOVIE_ID" =~ ^[0-9]+$ ]]
+          for service in "sonarr/$TV_ID" "radarr/$MOVIE_ID"; do
+            printf 'X-Api-Key: %s\n' "$SEERR_KEY" |
+              curl --silent --show-error --fail --max-time 30 --max-filesize 1048576 --header @- "${SEERR_URL%/}/api/v1/service/$service" |
+              jq -e '(.profiles | type == "array" and length > 0) and (.rootFolders | type == "array" and length > 0)' >/dev/null
+          done

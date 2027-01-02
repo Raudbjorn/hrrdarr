@@ -104,33 +104,7 @@ impl ProcessFailure {
     }
 }
 
-/// `hrrdarr convert-premerge-pr32 <source> <destination>`: explicit offline conversion (#47).
-async fn convert_command(args: &[std::ffi::OsString]) -> Result<(), ProcessFailure> {
-    let [source, destination] = args else {
-        eprintln!("usage: hrrdarr convert-premerge-pr32 <stopped-source.db> <new-destination.db>");
-        return Err(ProcessFailure::at(
-            "conversion_arguments",
-            "expected a source and a destination path",
-        ));
-    };
-    match hrrdarr::db::convert_premerge_pr32(source.as_ref(), destination.as_ref()).await {
-        Ok(report) => {
-            println!(
-                "{}",
-                serde_json::json!({"level":"INFO","event":"premerge_pr32_converted","source":source.to_string_lossy(),"destination":destination.to_string_lossy(),"report":report})
-            );
-            Ok(())
-        }
-        Err(error) => {
-            // Operator-run and offline: the message names the unsupported state; it holds no secrets.
-            eprintln!(
-                "{}",
-                serde_json::json!({"level":"ERROR","event":"premerge_pr32_conversion_failed","source":source.to_string_lossy(),"error":error.to_string()})
-            );
-            Err(ProcessFailure::at("conversion", error))
-        }
-    }
-}
+mod cli;
 
 async fn run() -> Result<(), ProcessFailure> {
     let args: Vec<_> = env::args_os().skip(1).collect();
@@ -138,7 +112,7 @@ async fn run() -> Result<(), ProcessFailure> {
         .first()
         .is_some_and(|arg| arg == "convert-premerge-pr32")
     {
-        return convert_command(&args[1..]).await;
+        return cli::convert_command(&args[1..]).await;
     }
     if args.as_slice() == ["--supervise"] {
         return hrrdarr::lifecycle::supervise().map_err(|e| ProcessFailure::at("supervisor", e));
@@ -170,6 +144,13 @@ async fn run() -> Result<(), ProcessFailure> {
             .map_err(|e| ProcessFailure::at("administrator_reset", e))?;
         println!("event=administrator_reset_issued");
         return Ok(());
+    }
+    if !args.is_empty()
+        && !args
+            .first()
+            .is_some_and(|arg| arg == "--supervised" || arg == "--trial")
+    {
+        return cli::launch(&args).map_err(|e| ProcessFailure::at("arguments", e));
     }
     // Validate host inputs before database migration or worker side effects.
     let mut host = hrrdarr::host::HostConfig::from_env()

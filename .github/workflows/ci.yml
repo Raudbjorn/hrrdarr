@@ -2,7 +2,7 @@
 # The commands mirror README.md "Verify". Recommended required checks are listed in README.md
 # "Continuous integration"; configuring branch protection is a separate administration step.
 #
-# Rust shards exclude ignored tests, including casefold tests requiring a special tmpfs.
+# Run selected ignored media, casefold and upgrade tests separately from the shards.
 # The browser job starts the ignored library UI fixture explicitly.
 # Known failing or timing-sensitive tests are not hidden: no continue-on-error, no skip lists.
 name: CI
@@ -246,12 +246,41 @@ jobs:
           trap 'sudo umount "$scratch" && rmdir "$scratch"' EXIT
           TMPDIR="$scratch" cargo test --locked --no-fail-fast "${targets[@]}" -- --format pretty "${filters[@]}" |
             tee "$RUNNER_TEMP/tests.log"
-      - name: Report tests excluded from this run
+      - name: Measure real audio and video
+        if: matrix.suite == 'unit'
+        run: cargo test --locked --lib manual_probe_keeps_measured_audio_and_video -- --ignored
+      - name: Import real audio tracks and run casefold renames
+        if: matrix.suite == 'commands_suite-1'
+        run: |
+          cargo test --locked --test commands_suite scan_commits_retained_media_and_maps_audio_languages -- --ignored
+          # User namespaces or tmpfs casefold may be unavailable on hosted kernels.
+          if tests/support/with-casefold-dir.sh true; then
+            tests/support/with-casefold-dir.sh cargo test --locked --test commands_suite real_casefold -- --ignored --test-threads=1
+          else
+            dir=$(mktemp -d)
+            image=$(mktemp)
+            truncate -s 128M "$image"
+            mkfs.ext4 -q -O casefold "$image"
+            if sudo mount -o loop,nodev,nosuid "$image" "$dir"; then
+              trap 'sudo umount "$dir" && rmdir "$dir" && rm "$image"' EXIT
+              sudo mkdir "$dir/library"
+              sudo chattr +F "$dir/library"
+              sudo chown "$(id -u):$(id -g)" "$dir/library"
+              HRRDARR_CASEFOLD_DIR="$dir/library" cargo test --locked --test commands_suite real_casefold -- --ignored --test-threads=1
+            else
+              echo "::warning::Neither tmpfs nor ext4 casefold is available"
+              echo 'Skipped both real casefold tests (mount unavailable)' >> "$GITHUB_STEP_SUMMARY"
+            fi
+          fi
+      - name: Install a separately built signed upgrade, cold start and roll back
+        if: matrix.suite == 'system_suite-1'
+        run: tests/support/with-upgrade-binary.sh
+      - name: Report tests excluded from the standard shard
         if: always()
         run: |
           {
-            echo "### Not run in this Rust group (${{ matrix.suite }})"
-            echo "#[ignore]d Rust tests (opt-in; see the workflow header for why):"
+            echo "### Ignored in the standard shard (${{ matrix.suite }})"
+            echo "See separate media, casefold, signed upgrade, browser and live smoke steps."
             echo '```'
             if [[ -f "$RUNNER_TEMP/tests.log" ]]; then
               awk '/^test .* \.\.\. ignored/ {print}' "$RUNNER_TEMP/tests.log"

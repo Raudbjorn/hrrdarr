@@ -201,6 +201,7 @@ mod tests {
         fn new() -> Self {
             let root = std::env::temp_dir().join(format!("hrrdarr-stage-{}", uuid::Uuid::new_v4()));
             let source = Source {
+                feed: None,
                 directory: root.join("source"),
                 database: root.join("data/db"),
                 channel: "stable".into(),
@@ -234,6 +235,7 @@ mod tests {
                     version: "1.0.0".into(),
                     binary_sha256: sha(BINARY),
                     web_sha256: sha(web),
+                    release_date: None,
                     changes: None,
                 },
             )

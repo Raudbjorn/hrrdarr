@@ -459,13 +459,15 @@ impl HostConfig {
                 .set(self.url_base().to_owned())
                 .map_err(|_| "URL base already initialized")?;
         }
-        // Only an authenticated operator may request a local release check.
-        let app = if auth.is_some() {
+        // Attach the checker after both V3 routers have been mounted.
+        let (app, checker) = if auth.is_some() {
             let app = app.merge(preferences::router(db.clone(), self.choices.clone()));
-            crate::diagnostics::releases::mount(app, &db, &self.choices.active.update_channel)
-                .await?
+            let (app, checker) =
+                crate::diagnostics::releases::mount(app, &db, &self.choices.active.update_channel)
+                    .await?;
+            (app, Some(checker))
         } else {
-            app
+            (app, None)
         };
         // Wildcards are rejected by canonical_host. Warn whenever built-in
         // authentication is not mandatory (API-only anonymous, External, or
@@ -481,7 +483,11 @@ impl HostConfig {
             "/ping",
             get(crate::v3::instance_ping).with_state(db.clone()),
         );
-        Ok(self.layers(app, bound, Some(db), auth, log_store))
+        let app = self.layers(app, bound, Some(db), auth, log_store);
+        Ok(match checker {
+            Some(checker) => app.layer(axum::Extension(checker)),
+            None => app,
+        })
     }
 
     fn layers(

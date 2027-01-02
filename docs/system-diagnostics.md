@@ -11,7 +11,7 @@ files or supply an installation path.
 | `#/system/logs/files` | `GET /api/v1/system/logs/application` | Current application export, `application.txt` |
 | `#/system/logs/files/update` | `GET /api/v1/system/logs/update` | Startup version observations, `update.txt` |
 | `#/system/updates` | `GET /api/v1/system/updates` | Current application version and recent startup observations |
-| `#/system/updates` | `GET` and `POST /api/v1/system/updates/check` | Signed local release checks, launcher availability and installation history |
+| `#/system/updates` | `GET` and `POST /api/v1/system/updates/check` | Signed local or HTTPS release checks, launcher availability and installation history |
 | `#/system/updates` | `POST /api/v1/system/updates/install` | Confirm the latest verified candidate |
 
 ## Status and tasks
@@ -172,7 +172,7 @@ operator supplies the source directory and public key, chooses a channel and res
 
 Mount a local, read-only directory whose contents are published together.
 The check reads four fixed names. Symlinks, hard-linked files, special files
-and empty artifacts are refused. A check never makes a network request, writes
+and empty artifacts are refused. A local check never makes a network request, writes
 release files, runs candidate code or unpacks the archive.
 
 | File | Format |
@@ -182,7 +182,7 @@ release files, runs candidate code or unpacks the archive.
 | `hrrdarr` | Candidate binary up to 512 MiB |
 | `web.tar.gz` | Matching browser bundle up to 512 MiB |
 
-The signed object must have exactly these fields.
+The signed object accepts only these fields.
 
 | Field | Value |
 | --- | --- |
@@ -190,6 +190,27 @@ The signed object must have exactly these fields.
 | `channel`, `target` | Configured channel and exact platform shown on the Updates page, for example `x86_64-unknown-linux-gnu` |
 | `version` | Canonical numeric `major.minor.patch` string without leading zeroes, suffixes or metadata |
 | `binary_sha256`, `web_sha256` | Each artifact's SHA-256 in 64 hexadecimal digits, computed over the original file bytes |
+| `release_date` | RFC3339 timestamp, required for HTTPS and optional for local manifests |
+| `changes` | Optional object containing `new` and `fixed` arrays, each with up to 64 nonblank lines of up to 512 characters |
+
+### HTTPS release feed
+
+To use HTTPS instead of a locally published directory, set
+`HRRDARR_UPDATE_FEED` to a public HTTPS directory ending in a slash, for example
+`https://github.com/Raudbjorn/hrrdarr/releases/latest/download/` once the first
+signed stable release ships. Do not include credentials, query strings or
+fragments. The V3 metadata exposes the binary URL. Keep the same independent
+public key and channel. Make `HRRDARR_UPDATE_DIRECTORY` writable by the service.
+The checker reserves a private `.hrrdarr-feed` cache inside that directory.
+Allow space for two 512 MiB files and a temporary replacement. Never share
+that cache between instances.
+
+Each check fetches the manifest and signature first. All four asset names
+are prefixed with the platform and a hyphen, for example
+`aarch64-unknown-linux-gnu-manifest.json`. Downloads allow five HTTPS redirects,
+a 10-second connect timeout and 180 seconds per file. A matching version
+needs no remote payload download. Newer signed offers use cached files only
+if their digests still match. A failed check disables installation.
 
 A valid signature is required before decoding the manifest. Older versions
 fail. A matching version reports current and a newer version reports available
@@ -218,7 +239,14 @@ preserving a future deadline. A persisted result cannot authorize installation.
 
 ### Install a checked release
 
-Only an administrator using the installed UI can install. The System page
+Both `/sonarr/api/v3/update` and `/radarr/api/v3/update` report the latest
+verified offer and installed version. Local offers have no download URL.
+With the application's key and V3 operator rights, POST
+`{"name":"ApplicationUpdate","version":"1.2.3"}` to its `/api/v3/command`.
+Omitting the version selects the newest checked offer. A completed command
+acknowledges dispatch. Read installation history after restart for the outcome.
+
+For native installation use an administrator session. The System page
 requires the latest successful check to identify a newer release. Confirm its
 version explicitly. Checks, including scheduled checks, never start an install.
 
@@ -229,7 +257,7 @@ and one database. Continue to start the original launcher after every upgrade.
 
 | Requirement | Supported layout |
 | --- | --- |
-| Service | GNU/Linux, loopback listener, installed UI, administrator sign-in, a trusted local source and publisher key |
+| Service | GNU/Linux, loopback listener, installed UI, administrator sign-in, a configured source and trusted publisher key |
 | Application | Service-owned directory containing `hrrdarr` and `web/`. Allow the service to create directories and execute files there. |
 | Data | Set `HRRDARR_DATABASE_PATH` to the absolute path of a persistent local database. Use a singly linked, service-owned file with mode 0600. Resolve pending restores first. |
 | Separation | Keep application, data and release trees disjoint. The service owns the application and data directories with no group or other writes. Use real paths with no symlink components. Keep application files away from libraries, recycle bins and backup folders. Avoid bind-mount aliases, which path checks cannot detect. |
@@ -308,7 +336,7 @@ update logs are common to the host. V3 log paging supports `page`, `pageSize`,
 `sortKey` of `time` or `id`, and `sortDirection` of `ascending` or `descending`,
 projecting `logger`, `method`, `exception` and `exceptionType` context. Operator-
 confirmed V3 commands `ClearLog`, `DeleteLogFiles` and `DeleteUpdateLogFiles`
-prune rotated disk log files alongside DB records. The update endpoint reports
+prune rotated disk log files alongside DB records. Without a verified offer the update endpoint reports
 only the running version with installation disabled.
 
 ## Native System checks
@@ -341,7 +369,7 @@ cargo test --locked --lib -- root_folders::routes::
 cargo test --locked --test persistence_suite -- backup_restore::
 ```
 
-For the successful upgrade test, build a separate copy of this source with
+Run `tests/support/with-upgrade-binary.sh` as in CI. To do it manually, build a separate copy of this source with
 package version 1.2.3 in its Cargo manifest and matching lockfile. Set
 `HRRDARR_TEST_UPGRADE_BINARY` to that trusted test executable and run
 `cargo test --locked --test system_suite -- --ignored signed_upgrade_commits_once`.

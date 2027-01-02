@@ -1,22 +1,52 @@
-name: Linux release candidate
+name: Publish Linux release
 on:
   push:
     tags: ['v*']
 
 permissions:
   contents: write
+  packages: write
+
+env:
+  GH_TOKEN: ${{ github.token }}
+  GH_REPO: ${{ github.repository }}
 
 jobs:
-  bundle:
+  draft:
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Build and extract the tested image
+      - name: Require a matching numeric release tag
+        run: |
+          [[ $GITHUB_REF_NAME =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          grep -Fx "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml
+          gh release create "$GITHUB_REF_NAME" --verify-tag --draft --generate-notes
+
+  bundle:
+    needs: draft
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    strategy:
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: amd64
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+    env:
+      ARCH: ${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build and extract the tested native image
         run: |
           docker build -t hrrdarr:candidate .
+          test "$(docker image inspect --format '{{.Architecture}}' hrrdarr:candidate)" = "$ARCH"
+          test "$(docker run --rm --network none hrrdarr:candidate --version)" = "hrrdarr ${GITHUB_REF_NAME#v}"
           container=$(docker run --network none -d hrrdarr:candidate)
           trap 'docker rm -f "$container"' EXIT
           timeout 90 docker exec "$container" bash -ec '
@@ -25,11 +55,37 @@ jobs:
             read -r protocol status detail <&3
             test "$status" = 200
           '
-          docker cp "$container:/opt/hrrdarr" hrrdarr-linux-amd64
-          test -s hrrdarr-linux-amd64/web/index.html
-          tar -czf hrrdarr-linux-amd64.tar.gz hrrdarr-linux-amd64
-          sha256sum hrrdarr-linux-amd64.tar.gz > SHA256SUMS
-      - name: Prepare draft release
+          docker cp "$container:/opt/hrrdarr" "hrrdarr-linux-$ARCH"
+          test -s "hrrdarr-linux-$ARCH/web/index.html"
+          mkdir dist
+          tar -czf "dist/hrrdarr-linux-$ARCH.tar.gz" "hrrdarr-linux-$ARCH"
+      - name: Sign the per-target updater manifest
         env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" --verify-tag --draft --generate-notes hrrdarr-linux-amd64.tar.gz SHA256SUMS
+          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
+        run: tools/sign-release.sh "${GITHUB_REF_NAME#v}" "$(uname -m)-unknown-linux-gnu" "hrrdarr-linux-$ARCH" dist
+      - name: Upload draft assets and push the tested image
+        run: |
+          gh release upload "$GITHUB_REF_NAME" dist/*
+          image="ghcr.io/${GITHUB_REPOSITORY,,}:$GITHUB_REF_NAME-$ARCH"
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker tag hrrdarr:candidate "$image"
+          docker push "$image"
+
+  publish:
+    needs: bundle
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Publish both platforms and the signed release
+        run: |
+          gh release download "$GITHUB_REF_NAME" --pattern '*.tar.gz'
+          test -s hrrdarr-linux-amd64.tar.gz
+          test -s hrrdarr-linux-arm64.tar.gz
+          sha256sum -- *.tar.gz > SHA256SUMS
+          gh release upload "$GITHUB_REF_NAME" SHA256SUMS
+          image="ghcr.io/${GITHUB_REPOSITORY,,}:$GITHUB_REF_NAME"
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker buildx imagetools create -t "$image" "$image-amd64" "$image-arm64"
+          docker buildx imagetools inspect "$image" --raw | jq -e '
+            [.manifests[].platform | select(.os == "linux") | .architecture] | sort == ["amd64","arm64"]'
+          gh release edit "$GITHUB_REF_NAME" --draft=false
