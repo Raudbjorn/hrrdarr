@@ -1,4 +1,4 @@
-import { watchConfirms } from './playwright.mjs';
+import { answerConfirm } from './playwright.mjs';
 // Owned fixture only. Real add/import/metadata endpoints and filesystem assertions.
 // Explicit overlays cover a missing bulk target, lost accepted response, malformed readback,
 // and delayed reads. Pagination and shared-TV associations use the opt-in actual fixture seed.
@@ -19,15 +19,12 @@ const browser = await launchChromium();
 const page = await browser.newPage({viewport: {width: 1280, height: 900}});
 page.setDefaultTimeout(20000);
 const errors = [], external = [], writes = [];
-let expectedDialog = null;
 page.on('pageerror', error => errors.push(error.message));
-void watchConfirms(page, message => {
-  if (!expectedDialog || !/Discard unsaved file metadata changes/.test(message)) {
-    errors.push(`Unexpected dialog: ${message}`); return false;
-  }
-  const accept = expectedDialog === 'discard'; expectedDialog = null;
-  return accept;
-});
+// The in-page confirmation opens asynchronously after the triggering click.
+async function answerDiscard(discard) {
+  assert.equal(await answerConfirm(page, discard), 'Discard unsaved file metadata changes?');
+  await page.locator('dialog[open]:has(#confirm-title)').waitFor({state: 'hidden'});
+}
 page.on('request', request => {
   if (!['GET', 'HEAD'].includes(request.method())) writes.push({method: request.method(), path: new URL(request.url()).pathname, body: request.postDataJSON()});
 });
@@ -207,17 +204,21 @@ try {
   assert.equal(rejected, true); assert.equal(await form.getByLabel('Release group', {exact: true}).inputValue(), 'must roll back');
   for (const file of tvFiles) assert.equal((await get(filePath('tv', file.id))).release_group, '共同 group');
   await page.unroute(editorRoute);
-  expectedDialog = 'discard'; await button('Close metadata edit').click(); assert.equal(expectedDialog, null);
+  await button('Close metadata edit').click();
+  await answerDiscard(true);
+  await form.waitFor({state: 'hidden'});
 
   // Dirty workspace navigation keeps the draft; owner changes require explicit keep/discard.
   await begin(tvFiles[0].id); await action('Release group', 'set'); await form.getByLabel('Release group', {exact: true}).fill('retained draft');
   await navigate(page, 'Health');
   await navigate(page, 'Library');
   assert.equal(await form.getByLabel('Release group', {exact: true}).inputValue(), 'retained draft');
-  expectedDialog = 'keep'; await domains.getByRole('button', {name: 'Movies', exact: true}).click();
-  assert.equal(expectedDialog, null); assert.equal(await form.getByLabel('Release group', {exact: true}).inputValue(), 'retained draft');
-  expectedDialog = 'discard'; await domains.getByRole('button', {name: 'Movies', exact: true}).click();
-  assert.equal(expectedDialog, null); await choose('movies', 'Fixture movie'); assert.equal(await form.count(), 0);
+  await domains.getByRole('button', {name: 'Movies', exact: true}).click();
+  await answerDiscard(false);
+  assert.equal(await form.getByLabel('Release group', {exact: true}).inputValue(), 'retained draft');
+  await domains.getByRole('button', {name: 'Movies', exact: true}).click();
+  await answerDiscard(true);
+  await choose('movies', 'Fixture movie'); assert.equal(await form.count(), 0);
 
   // Actual filename preview is invalidated by a confirmed file save for this movie.
   const preview = page.getByRole('region', {name: 'Movie filename preview', exact: true});

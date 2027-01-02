@@ -154,7 +154,7 @@ async function beginMetadata(fileId,value){
   await fileForm.getByLabel('Release group action',{exact:true}).selectOption('set');
   await fileForm.getByLabel('Release group',{exact:true}).fill(value);
 }
-async function closeMetadata(){expectedConfirm=true;await fileForm.getByRole('button',{name:'Close metadata edit',exact:true}).click();assert.equal(expectedConfirm,false);await until(()=>fileForm.count(),n=>n===0,'Metadata draft did not close');}
+async function closeMetadata(){expectedConfirm=true;await fileForm.getByRole('button',{name:'Close metadata edit',exact:true}).click();await until(()=>fileForm.count(),n=>n===0,'Metadata draft did not close');assert.equal(expectedConfirm,false);}
 async function prepareFailure(domain,target,owner,label){
   const parent=join(scratch,'incoming',`manual-batch-${domain}-source`),hidden=parent+'.retained';
   await mkdir(parent);const source=join(parent,'source.mkv');
@@ -227,12 +227,17 @@ try{
   await sourceField.fill('/incoming/Fixture.series.S01E01.mkv');
   await manual.getByLabel('Destination file',{exact:true}).fill('/tv/test.mkv');
   await previewButton.click();
+  // The mismatch is delivered by a queued in-page prompt after the click resolves.
+  await until(()=>mismatch,Boolean,'Filename mismatch confirmation did not appear');
+  await page.locator('dialog[open]:has(#confirm-title)').waitFor({state:'hidden'});
   assert.match(mismatch,/Fixture.series.S01E01.mkv.*Fixture series S01E02/s);
   assert.equal(countWrites('/api/v1/imports'),0,'Cancelling a mismatch must not even create a preview');
   await detail.getByRole('button',{name:'Import Pilot',exact:true}).click();
   assert.ok(await focused(keep));
   assert.ok(await previewButton.isDisabled());
   await manual.getByRole('button',{name:/^Discard form and use Fixture series S01E01/}).click();
+  // Wait for the confirmed owner change before inspecting the replacement form.
+  await keep.waitFor({state:'hidden'});
   assert.equal(await sourceField.inputValue(),'');
   const tvSource=join(scratch,'incoming/episode.mkv'),tvDestination=join(scratch,'tv/manual-batch-pilot.mkv');
   await manual.getByLabel('Source file',{exact:true}).fill(tvSource);

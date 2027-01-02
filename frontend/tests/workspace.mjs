@@ -1,3 +1,5 @@
+import { watchConfirms } from './playwright.mjs';
+
 export function workspaceLink(page, name) {
   return page.getByRole('navigation', { name: 'Workspace', exact: true })
     .getByRole('link', { name, exact: true });
@@ -36,12 +38,9 @@ export async function addFromCatalogue(page) {
 
 /** Changing media while a schedule draft is open requires explicit discard. */
 export function allowScheduleDiscard(page, errors) {
-  page.on('dialog', async dialog => {
-    if (dialog.message() === 'Discard unsaved completed-download and schedule changes for this selection?') {
-      await dialog.accept();
-    } else {
-      errors.push('Unexpected dialog: ' + dialog.message());
-      await dialog.dismiss();
-    }
+  void watchConfirms(page, message => {
+    if (message === 'Discard unsaved completed-download and schedule changes for this selection?') return true;
+    errors.push('Unexpected dialog: ' + message);
+    return false;
   });
 }

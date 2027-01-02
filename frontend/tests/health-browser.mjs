@@ -12,7 +12,11 @@ const origin=process.env.UI_URL,remote=process.env.UI_PROVIDER_ORIGIN;
 assert.equal(new URL(origin).hostname,'127.0.0.1');assert.equal(new URL(remote).hostname,'127.0.0.1');
 const browser=await launchChromium(),page=await browser.newPage();page.setDefaultTimeout(20000);
 const errors=[],posts=[],held=[];page.on('pageerror',error=>errors.push(error.message));page.on('request',request=>{if(request.method()!=='GET')posts.push(request.url());});
-let acceptDialogs=true;void watchConfirms(page, () => acceptDialogs);
+let acceptDialogs=true, declinedMessage='';
+void watchConfirms(page, message => {
+ if(!acceptDialogs) declinedMessage=message;
+ return acceptDialogs;
+});
 // Reasoning: #907 moved Completed-download handling and refresh settings from Activity Queue to Settings -> Providers (#908).
 const health=page.getByRole('region',{name:'Health',exact:true}),activity=page.getByRole('region',{name:'Download client handling and refresh settings',exact:true}),master=page.getByRole('region',{name:'Completed-download handling',exact:true});
 const until=async(fn,accept,label)=>{const end=Date.now()+25000;while(Date.now()<end){const result=await fn();if(accept(result))return result;await page.waitForTimeout(100);}assert.fail(label);};
@@ -178,7 +182,12 @@ try{
  await run('all');await until(fullHealth,snapshot=>snapshot.active_command?.status==='running','No running owned health probe');
  const pending=await run('all');assert.equal(pending.outcome,'pending');await idle(health);await health.getByText(/^Not yet verified — \d+ of \d+ requested checks have no result yet\.$/).first().waitFor();
  let cancels=0;page.on('request',request=>{if(request.method()==='POST'&&request.url().includes('/health/commands/')&&request.url().endsWith('/cancel'))cancels++;});
- acceptDialogs=false;await health.getByRole('button',{name:'Cancel entire active batch',exact:true}).click();assert.equal(cancels,0);acceptDialogs=true;
+ // Keep the refusal in effect until the in-page prompt has actually been dismissed.
+ declinedMessage='';acceptDialogs=false;
+ await health.getByRole('button',{name:'Cancel entire active batch',exact:true}).click();
+ await until(()=>declinedMessage,message=>message.startsWith('Cancel entire health batch '),'Missing cancel confirmation');
+ await page.locator('dialog[open]:has(#confirm-title)').waitFor({state:'hidden'});
+ assert.equal(cancels,0);acceptDialogs=true;
  let releaseCancel,cancelStarted;const cancelGate=new Promise(resolve=>releaseCancel=resolve),cancelBegun=new Promise(resolve=>cancelStarted=resolve);held.push(releaseCancel);
  await page.route('**/api/v1/health/commands/*/cancel',async route=>{const response=await route.fetch();cancelStarted();await cancelGate;await route.fulfill({response});});
  await health.getByRole('button',{name:'Cancel entire active batch',exact:true}).click();await Promise.race([cancelBegun,new Promise((_,reject)=>setTimeout(()=>reject(new Error('Cancel gate not entered')),20000))]);

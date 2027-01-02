@@ -125,8 +125,9 @@ try {
     await a.group('Request log level').locator('dd').filter({ hasText: /^warn$/ }).waitFor();
     assert.equal(await a.choice('Request log level').inputValue(), 'warn');
 
-    phase = 'reject an outbound proxy without a configured probe';
-    await a.text('Outbound proxy').fill('http://127.0.0.1:8118');
+    // A valid proxy no longer needs a probe. The server rejects an empty port even if URL accepts it.
+    phase = 'reject an outbound proxy with an empty port';
+    await a.text('Outbound proxy').fill('http://127.0.0.1:');
     await a.submit(400);
     await a.host.getByRole('alert').filter({ hasText: 'server rejected' }).waitFor();
     await a.text('Outbound proxy').fill('');

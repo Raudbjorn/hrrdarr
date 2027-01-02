@@ -208,6 +208,17 @@ await withMockApp('activity-backup', () => launchChromium(), ({ route, req, url,
   }
 
   // Queue / Activity (ui.004)
+  // The queue requests optional parser details on every refresh, even for an
+  // already associated download. Supply the no-match response for these jobs.
+  const parse = pathname.match(/^\/api\/v1\/(tv|movies)\/parse$/);
+  if (parse && method === 'GET') {
+    const title = url.searchParams.get('title');
+    if (title !== state.queue[parse[1]].download.name) return false;
+    return fulfillJson(route, {
+      title, parsed: null, languages: [], custom_formats: [], custom_format_score: 0,
+      ...(parse[1] === 'tv' ? { series: null, episodes: [] } : { movie: null }),
+    });
+  }
   if (pathname === '/api/v1/providers') {
     return fulfillJson(route, { items: [clientProvider], total: 1, limit: 25, offset: 0 });
   }
@@ -273,7 +284,14 @@ await withMockApp('activity-backup', () => launchChromium(), ({ route, req, url,
   void watchConfirms(page);
 
   // 1. ui.002: Native blocklist failures in both TV and Movies
-  await page.goto(`${origin}/#/activity/blocklist`);
+  // A cold Vite mount under parallel shards can outlast the UI assertion timeout.
+  // Bound startup separately and check the response before timing row rendering.
+  const [initialBlocklist] = await Promise.all([
+    page.waitForResponse(response => new URL(response.url()).pathname === '/api/v1/blocklist'
+      && response.request().method() === 'GET', { timeout: 60_000 }),
+    page.goto(`${origin}/#/activity/blocklist`),
+  ]);
+  assert.equal(initialBlocklist.status(), 200);
   await page.getByText('Harbor.S01E01.1080p.WEB-DL-BAD').waitFor();
   await page.getByText('Arrival.2016.2160p.REMUX-BAD').waitFor();
   const table = page.getByRole('table');

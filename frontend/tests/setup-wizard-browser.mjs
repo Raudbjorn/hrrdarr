@@ -206,6 +206,8 @@ try {
     await page.locator('.lookup-results').getByRole('button', { name: /^Search series 203/ }).click();
     await tvRequested;
     await page.goto(origin + '/#/add/movies');
+    // The TV form stays mounted until the pending discard prompt is accepted.
+    await heading('Add movie');
     await catalogue.fill('tmdb:203');
     await button('Search').click();
     await page.locator('.lookup-results').getByRole('button', { name: /^Search movie 203/ }).click();
@@ -242,6 +244,8 @@ try {
     await page.locator('.lookup-results').getByRole('button', { name: /^Search series 203/ }).click();
     await asked;
     await page.goto(origin + '/#/add/movies');
+    // The TV form stays mounted until the pending discard prompt is accepted.
+    await heading('Add movie');
     await catalogue.fill('tmdb:203');
     await button('Search').click();
     await page.locator('.lookup-results').getByRole('button', { name: /^Search movie 203/ }).click();

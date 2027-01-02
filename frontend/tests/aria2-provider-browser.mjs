@@ -72,6 +72,9 @@ const editor=page.getByRole('article',{name:'Provider editor'}),activity=page.ge
 async function screenshot(name){const path=join(screenshotDirectory,`aria2-${name}-${screenshotRun}.png`);await page.screenshot({path,fullPage:true});screenshots.push(path);}
 async function api(method,path,data,status=200){const r=await page.request[method](origin+path,{...(data===undefined?{}:{data}),timeout:40000});const text=await r.text();assert.equal(r.status(),status,text);assert.ok(!secrets.some(s=>text.includes(s)),`Secret echoed by ${path}`);return status===204?null:JSON.parse(text);}
 async function until(read,accept,label,timeoutMs=30000){const end=Date.now()+timeoutMs;let last;while(Date.now()<end){last=await read();if(accept(last))return last;await page.waitForTimeout(100);}assert.fail(`${label}: ${JSON.stringify(last)}`);}
+// Saving a provider starts a health probe even with scheduled refresh disabled.
+// Wait for it to finish before marking a window for exact operator RPC assertions.
+const healthSettled=()=>until(()=>api('get','/api/v1/health'),h=>!h.active_command&&h.summary.current===h.summary.total,'Client health observations did not settle');
 async function ready(locator){await locator.waitFor();await until(()=>locator.isEnabled(),Boolean,'Control remained disabled');}
 const idle=region=>until(()=>region.getAttribute('aria-busy'),v=>v==='false','Panel readback incomplete');
 // Wrapping <label>s include option text in a select's accessible name, so selects match by prefix.
@@ -163,6 +166,7 @@ try{
  await page.reload();await openProvider(created);
  const savedValues={'TV download category':'tv-aria2','TV recent priority':'first','TV older priority':'last','TV add paused':false,'Movie download category':'movies-aria2','Movie recent priority':'last','Movie older priority':'first','Movie add paused':true};
  await expectEditor(savedValues);
+ await healthSettled();
  // 2a. Saved Test: token page, torrent list, settings, then each domain's torrent list.
  seed();
  let tested=await testSaved(created,200);
@@ -218,7 +222,7 @@ try{
   const refresh=activity.getByRole('button',{name:'Refresh downloads',exact:true});await ready(refresh);
   // Provider edits and previous refreshes also trigger health probes. Let these
   // finish before counting the exact RPC sequence of the operator's command.
-  await until(()=>api('get','/api/v1/health'),h=>!h.active_command&&h.summary.current===h.summary.total,'Client health observations did not settle');
+  await healthSettled();
   const mark=mock.observations.length;
   const admitted=page.waitForResponse(r=>new URL(r.url()).pathname==='/api/v1/commands'&&r.request().method()==='POST');
   await refresh.click();const reply=await admitted;assert.equal(reply.status(),202,await reply.text());const command=await reply.json();

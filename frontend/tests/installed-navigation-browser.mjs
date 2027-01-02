@@ -57,7 +57,10 @@ async function checkPage(page, title) {
     const active = document.activeElement;
     if (!active?.matches('main h1')) return false;
     const rect = active.getBoundingClientRect();
-    return rect.top >= 0 && rect.bottom <= innerHeight;
+    // Chromium scrolls to a physical pixel while layout retains fractional CSS
+    // coordinates (e.g. top = -0.125px at 200%). Compare the painted edges.
+    return Math.round(rect.top * devicePixelRatio) >= 0
+      && Math.round((rect.bottom - innerHeight) * devicePixelRatio) <= 0;
   });
   assert.equal(await h1.textContent(), title);
   assert.equal(await page.title(), title + ' · hrrdarr');
