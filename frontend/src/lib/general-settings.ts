@@ -8,6 +8,7 @@ export type HostListView = {
 };
 export type GeneralSettingsView = {
   authentication: string;
+  external: boolean;
   supportsKeys: boolean;
   supportsPreferences: boolean;
   bind: { configured: string; bound: string; source: string; envVar: string; note: string };
@@ -75,6 +76,7 @@ export function describeHostSettings(raw: unknown): GeneralSettingsState {
   return {
     kind: 'ready',
     view: {
+      external: s.authentication === 'external',
       supportsKeys: s.authentication === 'forms' || s.authentication === 'external',
       supportsPreferences: caps.persisted_edits,
       authentication: s.authentication === 'forms'

@@ -12,6 +12,7 @@ mod host_api;
 mod host_auth;
 mod host_forwarding;
 mod host_issue_890;
+mod host_oidc_backchannel;
 mod host_preferences;
 mod host_tls_oidc;
 mod import_api;

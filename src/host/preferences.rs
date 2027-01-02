@@ -143,7 +143,7 @@ impl Choices {
         candidate.bind.clear();
         validate(&candidate, true, self.probe, self.native_tls)?;
         self.env.insert("url_base", base.to_owned());
-        self.active = self.resolve(&HostValues::default()).0;
+        self.active.url_base = base.to_owned();
         Ok(())
     }
 
@@ -541,4 +541,15 @@ fn disabling_a_stored_proxy_allows_removing_the_health_endpoint() {
     // Shadowed values still have to be valid origins without credentials.
     stored.proxy = "https://user@proxy.invalid".into();
     assert!(choices.view(1, stored).is_err());
+}
+
+#[test]
+fn setting_url_base_preserves_previously_loaded_preferences() {
+    let mut choices = Choices::new(None, Some("media.example"), Some("127.0.0.1/32"));
+    choices.active.tls = "proxy".into();
+    choices.active.log_level = "info".into();
+    choices.set_url_base("/media").unwrap();
+    assert_eq!(choices.active.url_base, "/media");
+    assert_eq!(choices.active.tls, "proxy");
+    assert_eq!(choices.active.log_level, "info");
 }

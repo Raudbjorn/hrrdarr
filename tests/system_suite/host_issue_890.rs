@@ -296,6 +296,7 @@ async fn external_auth_bypasses_login_while_keeping_v3_keys_and_csrf_guards() ->
     .await?;
     assert_eq!(status["configured"], true);
     assert_eq!(status["authenticated"], true);
+    assert_eq!(status["session"], false);
     assert_eq!(status["username"], "external");
     assert!(status["csrf_token"].as_str().is_some_and(|s| !s.is_empty()));
 
@@ -527,7 +528,7 @@ async fn disabled_for_local_addresses_bypasses_lan_and_enforces_remote_and_v3() 
         .await?;
     assert_eq!(setup.status(), 200);
 
-    // After setup, direct loopback bypasses login; V3 still demands scoped API keys.
+    // After setup, direct loopback bypasses login (session=false); V3 still demands scoped keys.
     let post = json_body(
         client
             .get(format!("{origin}/api/v1/auth/status"))
@@ -537,6 +538,7 @@ async fn disabled_for_local_addresses_bypasses_lan_and_enforces_remote_and_v3() 
     .await?;
     assert_eq!(post["configured"], true);
     assert_eq!(post["authenticated"], true);
+    assert_eq!(post["session"], false);
     assert_eq!(post["username"], "owner");
     assert_eq!(
         client
@@ -614,10 +616,9 @@ async fn disabled_for_local_addresses_bypasses_lan_and_enforces_remote_and_v3() 
         .next()
         .unwrap()
         .to_owned();
-    let csrf = json_body(login).await?["csrf_token"]
-        .as_str()
-        .unwrap()
-        .to_owned();
+    let login_body = json_body(login).await?;
+    assert_eq!(login_body["session"], true);
+    let csrf = login_body["csrf_token"].as_str().unwrap().to_owned();
     let authed = client
         .get(format!("{origin}/api/v1/movies"))
         .header(
@@ -630,12 +631,34 @@ async fn disabled_for_local_addresses_bypasses_lan_and_enforces_remote_and_v3() 
         .await?;
     assert_eq!(authed.status(), 200);
 
-    // Unconfigured proxy on loopback sending X-Forwarded-For MUST fail closed (no bypass).
+    // Unconfigured proxy on loopback sending X-Forwarded-For MUST fail closed (no bypass)
+    // even after administrator enrollment has enabled local bypass for plain loopback requests.
     let scratch2 = Scratch::new("untrusted-proxy-bypass");
-    let db2 = Arc::new(Database::open_local(scratch2.0.join("db")).await?);
+    let db2_path = scratch2.0.join("db");
+    let db2 = Arc::new(Database::open_local(&db2_path).await?);
     let cfg2 = HostConfig::from_values(None, None)?
         .with_auth_required(AuthRequired::DisabledForLocalAddresses);
     let (origin2, _srv2) = start_host(db2, cfg2).await;
+    let setup2_token = std::fs::read_to_string(db2_path.with_added_extension("setup"))?;
+    let setup2 = client
+        .post(format!("{origin2}/api/v1/auth/setup"))
+        .header(ORIGIN, &origin2)
+        .header(CONTENT_TYPE, "application/json")
+        .body(
+            json!({"username":"owner","password":PASSWORD,"setup_token":setup2_token.trim()})
+                .to_string(),
+        )
+        .send()
+        .await?;
+    assert_eq!(setup2.status(), 200);
+    assert_eq!(
+        client
+            .get(format!("{origin2}/api/v1/movies"))
+            .send()
+            .await?
+            .status(),
+        200
+    );
     let spoofed = client
         .get(format!("{origin2}/api/v1/movies"))
         .header("x-forwarded-for", "203.0.113.9")

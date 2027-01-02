@@ -36,7 +36,7 @@ keep?: boolean, };
 
 export type AuthSetup = { setup_token: string, username: string, password: string, };
 
-export type AuthStatus = { basic: boolean, oidc: boolean, configured: boolean, authenticated: boolean, username: string | null, csrf_token: string | null, };
+export type AuthStatus = { basic: boolean, oidc: boolean, configured: boolean, authenticated: boolean, session: boolean, username: string | null, csrf_token: string | null, };
 
 export type AutoTag = { revision: string, id: number, media_type: MediaDomain, name: string, remove_tags_automatically: boolean, tag_ids: Array<number>, specifications: Array<AutoTagSpecification>, };
 

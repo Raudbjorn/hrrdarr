@@ -12,7 +12,7 @@ use serde_json::Value;
 const BACKCHANNEL_EVENT: &str = "http://schemas.openid.net/event/backchannel-logout";
 const MAX_TOKEN_BYTES: usize = 8192;
 const CLOCK_SKEW_SECS: i64 = 300;
-const MAX_IAT_AGE_SECS: i64 = 3600;
+const EXP_LEEWAY_SECS: i64 = 60;
 const MIN_REPLAY_RETENTION_SECS: i64 = 600;
 
 fn with_no_store(mut response: Response) -> Response {
@@ -152,22 +152,15 @@ fn parse_logout_token(
     if iat > now.saturating_add(CLOCK_SKEW_SECS) {
         return Err(());
     }
-    let replay_until = match claims.get("exp") {
-        Some(value) => {
-            let exp = value.as_i64().ok_or(())?;
-            if exp <= now.saturating_sub(60) {
-                return Err(());
-            }
-            exp.max(now.saturating_add(MIN_REPLAY_RETENTION_SECS))
-        }
-        None => {
-            if iat < now.saturating_sub(MAX_IAT_AGE_SECS) {
-                return Err(());
-            }
-            iat.saturating_add(MAX_IAT_AGE_SECS)
-                .max(now.saturating_add(MIN_REPLAY_RETENTION_SECS))
-        }
-    };
+    // OIDC Back-Channel Logout 1.0 (Errata Set 1) requires integer `exp`.
+    // Retain the replay marker through the entire acceptance window (`exp + EXP_LEEWAY_SECS`).
+    let exp = claims.get("exp").and_then(Value::as_i64).ok_or(())?;
+    if exp <= now.saturating_sub(EXP_LEEWAY_SECS) {
+        return Err(());
+    }
+    let replay_until = exp
+        .saturating_add(EXP_LEEWAY_SECS)
+        .max(now.saturating_add(MIN_REPLAY_RETENTION_SECS));
     let jti = optional_nonempty_str(&claims, "jti")?.ok_or(())?;
     let events = claims.get("events").and_then(Value::as_object).ok_or(())?;
     if !events.get(BACKCHANNEL_EVENT).is_some_and(Value::is_object) {
@@ -277,31 +270,44 @@ pub(in crate::host::auth) async fn logout(
     if !verify_signature(&parsed, metadata.jwks().keys()) {
         return bad_logout();
     }
-    if !provider
-        .claim_jti(&parsed.jti, parsed.replay_until, now)
-        .await
-    {
-        return bad_logout();
+    // Run jti claim, revocation, and release-on-failure inside a detached task so a client
+    // disconnect mid-request cannot cancel the task and strand the jti marker.
+    let auth_task = auth.clone();
+    let result = tokio::spawn(async move {
+        let Some(provider) = auth_task.0.oidc.as_ref() else {
+            return with_no_store(forbidden());
+        };
+        if !provider
+            .claim_jti(&parsed.jti, parsed.replay_until, now)
+            .await
+        {
+            return bad_logout();
+        }
+        if parsed
+            .sub
+            .as_deref()
+            .is_some_and(|sub| sub != provider.subject_str())
+        {
+            return with_no_store(StatusCode::OK.into_response());
+        }
+        if let Err(response) = auth_task
+            .revoke_oidc_sessions(
+                &provider.identity(),
+                parsed.sub.as_deref(),
+                parsed.sid.as_deref(),
+            )
+            .await
+        {
+            provider.release_jti(&parsed.jti).await;
+            return with_no_store(response);
+        }
+        with_no_store(StatusCode::OK.into_response())
+    })
+    .await;
+    match result {
+        Ok(response) => response,
+        Err(_) => with_no_store(unavailable()),
     }
-    if parsed
-        .sub
-        .as_deref()
-        .is_some_and(|sub| sub != provider.subject_str())
-    {
-        return with_no_store(StatusCode::OK.into_response());
-    }
-    if let Err(response) = auth
-        .revoke_oidc_sessions(
-            &provider.identity(),
-            parsed.sub.as_deref(),
-            parsed.sid.as_deref(),
-        )
-        .await
-    {
-        provider.release_jti(&parsed.jti).await;
-        return with_no_store(response);
-    }
-    with_no_store(StatusCode::OK.into_response())
 }
 
 #[cfg(test)]
@@ -343,6 +349,7 @@ mod tests {
             "iss": "https://issuer.test",
             "aud": ["other-client", "test-client"],
             "iat": now,
+            "exp": now + 900,
             "jti": "logout-1",
             "sub": "operator",
             "sid": "session-1",
@@ -353,6 +360,7 @@ mod tests {
             parse_logout_token(&valid_raw, "https://issuer.test", "test-client", now).unwrap();
         assert_eq!(parsed.sub.as_deref(), Some("operator"));
         assert_eq!(parsed.sid.as_deref(), Some("session-1"));
+        assert_eq!(parsed.replay_until, now + 900 + EXP_LEEWAY_SECS);
         assert!(verify_signature(&parsed, std::slice::from_ref(&jwk)));
 
         let forged = sign(&other, header.clone(), base_claims.clone());
@@ -384,6 +392,8 @@ mod tests {
         no_sub_or_sid.as_object_mut().unwrap().remove("sid");
         let mut expired = base_claims.clone();
         expired["exp"] = json!(now - 120);
+        let mut missing_exp = base_claims.clone();
+        missing_exp.as_object_mut().unwrap().remove("exp");
         let mut future_iat = base_claims.clone();
         future_iat["iat"] = json!(now + 600);
         let mut no_jti = base_claims.clone();
@@ -397,6 +407,7 @@ mod tests {
             bad_event_val,
             no_sub_or_sid,
             expired,
+            missing_exp,
             future_iat,
             no_jti,
         ] {

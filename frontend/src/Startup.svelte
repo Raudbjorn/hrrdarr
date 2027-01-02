@@ -12,6 +12,7 @@
   let stage = $state<Stage>('checking');
   let username = $state('');
   let password = $state('');
+  let hasSession = $state(false);
   let oidc = $state(false);
   let basic = $state(false);
   let useBasic = $state(false);
@@ -89,10 +90,12 @@
     if (status?.configured === true && status.authenticated === true && typeof status.username === 'string' &&
         status.username.trim() && typeof status.csrf_token === 'string' && status.csrf_token.trim()) {
       username = status.username;
+      hasSession = status.session !== false;
       shareSessionProof(status.csrf_token);
       enableInstalledSession(status.csrf_token, ended);
       loadPreferences();
     } else if (status?.authenticated === false && typeof status.configured === 'boolean') {
+      hasSession = false;
       enableInstalledSession(null, ended);
       stage = status.configured ? 'login' : 'setup';
     } else {
@@ -223,7 +226,7 @@
 </div>
 
 {#if stage === 'ready' && initialSettings}
-  <App {initialSettings} account={installed ? { username, renamed: name => { username = name; }, logout: () => void logout(), logoutEverywhere: () => void logout(true) } : undefined} />
+  <App {initialSettings} account={installed ? { username, session: hasSession, renamed: name => { username = name; }, logout: () => void logout(), logoutEverywhere: () => void logout(true), signIn: hasSession ? undefined : () => { ++generation; initialSettings = undefined; stage = 'login'; message = ''; } } : undefined} />
 {:else if stage === 'loading'}
   <p role="status">{tr("Loading library preferences…")}</p>
   <button type="button" onclick={skipPreferences}>{tr("Continue with defaults")}</button>

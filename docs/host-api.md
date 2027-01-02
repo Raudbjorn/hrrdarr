@@ -451,8 +451,9 @@ Only a trusted transport peer can supply either RFC 7239 `Forwarded` or
 `X-Forwarded-For`, `X-Forwarded-Host` and `X-Forwarded-Proto`. Untrusted peers'
 forwarding headers are ignored, including malformed values, and cannot alter the
 effective authority or client. A trusted peer sending no forwarding fields uses
-the ordinary request attributes. Mixing `Forwarded` with any `X-Forwarded-*`
-header from a trusted peer fails with 400 `invalid_forwarded_headers`.
+the ordinary request attributes. Mixing `Forwarded` with `X-Forwarded-For`,
+`X-Forwarded-Host`, or `X-Forwarded-Proto` from a trusted peer fails with 400
+`invalid_forwarded_headers`.
 
 The native forwarded-header contract is deliberately strict:
 
@@ -510,9 +511,9 @@ forwarded_hops: usize              // consumed trusted suffix length
 This is actual middleware state, not a diagnostic endpoint. The global host
 allowlist consumes its effective authority. Consumers must use this context for
 effective attributes: the request URI and original Host header are not rewritten.
-The direct scheme is `http` because the native listener is plaintext, even when
-a client sends an absolute-form `https` URI. Trusted proto can describe TLS
-terminated upstream but does not establish built-in TLS support. The authority
+The direct scheme is `https` when native TLS is active and `http` otherwise, even
+when a client sends an absolute-form `https` URI to a plaintext listener. Trusted
+`proto` describes TLS terminated upstream separately from built-in TLS. The authority
 may be absent only in the legacy permissive path where both features are disabled.
 A router served without ConnectInfo and with forwarding disabled reports no peer
 or client rather than fabricating an address.

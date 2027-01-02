@@ -22,7 +22,10 @@ use std::{
     net::{IpAddr, Ipv4Addr, Ipv6Addr},
     os::unix::fs::{MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
     time::{Duration, Instant},
 };
 use subtle::ConstantTimeEq;
@@ -232,6 +235,7 @@ pub struct AuthStatus {
     oidc: bool,
     configured: bool,
     authenticated: bool,
+    session: bool,
     username: Option<String>,
     csrf_token: Option<String>,
 }
@@ -300,6 +304,7 @@ struct Grant {
     keep: bool,
     external: bool,
     sid: Option<String>,
+    oidc_generation: Option<u64>,
 }
 impl Grant {
     fn local(name: String, keep: bool) -> Self {
@@ -309,6 +314,7 @@ impl Grant {
             keep,
             external: false,
             sid: None,
+            oidc_generation: None,
         }
     }
 }
@@ -321,6 +327,7 @@ struct Service {
     bypass_proof: String,
     db: Arc<Database>,
     sessions: Mutex<VecDeque<Session>>,
+    oidc_logout_generation: AtomicU64,
     credentials: RwLock<u64>,
     attempts: Mutex<HashMap<IpAddr, VecDeque<Instant>>>,
     hashing: Arc<Semaphore>,
@@ -669,6 +676,7 @@ impl Auth {
             bypass_proof: token(),
             db,
             sessions: Mutex::new(sessions),
+            oidc_logout_generation: AtomicU64::new(0),
             credentials: RwLock::default(),
             attempts: Mutex::default(),
             hashing: Arc::new(Semaphore::new(MAX_HASHES)),
@@ -688,6 +696,9 @@ impl Auth {
     }
     pub(super) fn requires_local_admin(&self) -> bool {
         self.0.method != AuthMethod::External
+    }
+    pub(super) fn oidc_logout_generation(&self) -> u64 {
+        self.0.oidc_logout_generation.load(Ordering::Acquire)
     }
     pub(super) fn env_keys(&self) -> &credentials::EnvKeys {
         &self.0.api_keys
@@ -841,6 +852,7 @@ impl Auth {
             oidc: self.0.oidc.is_some(),
             configured: true,
             authenticated: true,
+            session: true,
             username: Some(username),
             csrf_token: Some(proof.to_owned()),
         })
@@ -889,6 +901,11 @@ impl Auth {
         let max = self.limits(grant.keep).max.unsigned_abs();
         let cookie = self.0.cookie.header(ctx, &secret, max);
         let mut sessions = self.0.sessions.lock().await;
+        if let Some(expected) = grant.oidc_generation
+            && self.0.oidc_logout_generation.load(Ordering::Acquire) != expected
+        {
+            return Err(denied());
+        }
         let mut dropped = Vec::new();
         while sessions.len() >= MAX_SESSIONS {
             dropped.extend(sessions.pop_front().filter(|s| s.kept).map(|s| s.token));
@@ -913,6 +930,7 @@ impl Auth {
             oidc: self.0.oidc.is_some(),
             configured: true,
             authenticated: true,
+            session: true,
             username: Some(grant.name),
             csrf_token: Some(grant.proof),
         };
@@ -985,6 +1003,9 @@ impl Auth {
                 });
             }
         }
+        self.0
+            .oidc_logout_generation
+            .fetch_add(1, Ordering::Release);
         Ok(())
     }
 
@@ -1427,6 +1448,7 @@ async fn status(
             oidc: auth.allows_oidc(&ctx),
             configured: true,
             authenticated: true,
+            session: false,
             username: Some(username),
             csrf_token: Some(auth.0.bypass_proof.clone()),
         }));
@@ -1447,6 +1469,7 @@ async fn status(
         oidc: auth.allows_oidc(&ctx),
         configured: row.is_some(),
         authenticated: false,
+        session: false,
         username: None,
         csrf_token: None,
     }))
@@ -1767,9 +1790,70 @@ async fn sign_out(
         oidc: auth.allows_oidc(ctx),
         configured: true,
         authenticated: false,
+        session: false,
         username: None,
         csrf_token: None,
     };
     let cookie = auth.0.cookie.header(ctx, "", 0);
     Ok(([(SET_COOKIE, cookie)], Json(status)).into_response())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn migration_0286_ends_pre_upgrade_oidc_sessions_and_keeps_local_sessions() {
+        let dir = std::env::temp_dir().join(format!("hrrdarr-m0286-{}", Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("db");
+        {
+            let db = Database::open_local(&path).await.unwrap();
+            let c = db.connect().await.unwrap();
+            // Simulate a 0285 database with one kept local session and one kept OIDC session.
+            c.execute_batch(
+                "ALTER TABLE administrator_sessions DROP COLUMN oidc_sid_digest;
+                 DELETE FROM schema_migrations WHERE name='oidc_session_sid';",
+            )
+            .await
+            .unwrap();
+            let local_tok = sha256_hex(b"local-tok");
+            let local_proof = sha256_hex(b"local-proof");
+            let oidc_tok = sha256_hex(b"oidc-tok");
+            let oidc_proof = sha256_hex(b"oidc-proof");
+            let ext_id = sha256_hex(b"ext-id");
+            let now = unix_now();
+            c.execute(
+                "INSERT INTO administrator_sessions(token_digest,proof_digest,created_at,used_at,external_identity) VALUES(?1,?2,?3,?3,NULL)",
+                params![local_tok, local_proof, now],
+            )
+            .await
+            .unwrap();
+            c.execute(
+                "INSERT INTO administrator_sessions(token_digest,proof_digest,created_at,used_at,external_identity) VALUES(?1,?2,?3,?3,?4)",
+                params![oidc_tok, oidc_proof, now, ext_id],
+            )
+            .await
+            .unwrap();
+        }
+        // Reopening applies migration 0286: OIDC row is deleted, local row survives.
+        let db = Database::open_local(&path).await.unwrap();
+        let c = db.connect().await.unwrap();
+        let mut rows = c
+            .query(
+                "SELECT token_digest, external_identity FROM administrator_sessions",
+                (),
+            )
+            .await
+            .unwrap();
+        let kept = rows
+            .next()
+            .await
+            .unwrap()
+            .expect("local session must survive");
+        assert_eq!(kept.get::<String>(0).unwrap(), sha256_hex(b"local-tok"));
+        assert!(kept.get::<Option<String>>(1).unwrap().is_none());
+        assert!(rows.next().await.unwrap().is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

@@ -47,6 +47,7 @@ pub(super) struct Provider {
 
 struct Flow {
     generation: u64,
+    oidc_generation: u64,
     client: Client,
     state: CsrfToken,
     browser: String,
@@ -317,6 +318,7 @@ impl Provider {
         &self,
         metadata: CoreProviderMetadata,
         generation: u64,
+        oidc_generation: u64,
         keep: bool,
     ) -> Result<Response, Response> {
         let client = self.client(metadata)?;
@@ -342,6 +344,7 @@ impl Provider {
         }
         pending.push_back(Flow {
             generation,
+            oidc_generation,
             client,
             state,
             nonce,
@@ -385,7 +388,7 @@ impl Provider {
         flow: Flow,
         code: String,
         send: impl Fn(HttpRequest) -> F,
-    ) -> Result<(u64, String, bool, Option<String>), Response>
+    ) -> Result<(u64, u64, String, bool, Option<String>), Response>
     where
         F: Future<Output = io::Result<HttpResponse>>,
     {
@@ -405,7 +408,13 @@ impl Provider {
         if flow.expires <= Instant::now() {
             return Err(denied());
         }
-        Ok((flow.generation, flow.proof, flow.keep, sid))
+        Ok((
+            flow.generation,
+            flow.oidc_generation,
+            flow.proof,
+            flow.keep,
+            sid,
+        ))
     }
 
     async fn take(&self, headers: &HeaderMap, state: &str) -> Option<Flow> {
@@ -453,9 +462,12 @@ pub(super) async fn start(
     }
     let _permit = auth.begin(&ctx).await?;
     let generation = *auth.0.credentials.read().await;
+    let oidc_generation = auth.oidc_logout_generation();
     owner(&auth).await?;
     let metadata = provider.discover().await?;
-    provider.authorize(metadata, generation, keep).await
+    provider
+        .authorize(metadata, generation, oidc_generation, keep)
+        .await
 }
 
 #[derive(Deserialize)]
@@ -522,7 +534,7 @@ async fn complete(
         .try_acquire_owned()
         .map_err(|_| limited())?;
     let ca = provider.config.ca_cert_der.clone();
-    let (issued_for, proof, keep, sid) = provider
+    let (issued_for, oidc_generation, proof, keep, sid) = provider
         .exchange(flow, input.code, move |req| {
             Provider::send_with_ca(req, ca.clone())
         })
@@ -537,6 +549,7 @@ async fn complete(
         keep,
         external: true,
         sid,
+        oidc_generation: Some(oidc_generation),
     };
     let mut session = auth.issue(grant, ctx).await?;
     let mut redirect = Redirect::to(&format!("{}/", provider.config.url_base)).into_response();
@@ -642,7 +655,7 @@ mod tests {
         let metadata: CoreProviderMetadata = serde_json::from_value(metadata()).unwrap();
         let keys = serde_json::from_value(json!({"keys":[]})).unwrap();
         let response = provider
-            .authorize(metadata.set_jwks(keys), 1, false)
+            .authorize(metadata.set_jwks(keys), 1, 0, false)
             .await
             .unwrap();
         let bytes = axum::body::to_bytes(response.into_body(), 16 * 1024)
@@ -673,7 +686,7 @@ mod tests {
         }]}))
         .unwrap();
         let response = provider
-            .authorize(metadata.set_jwks(keys), 1, true)
+            .authorize(metadata.set_jwks(keys), 1, 0, true)
             .await
             .unwrap();
         let (parts, body) = response.into_parts();
@@ -729,7 +742,7 @@ mod tests {
         // Supply the token endpoint in memory. Only a signed result for the local
         // account can release the same proof returned to the initiating tab.
         let id = signed("operator", nonce, "test-client", now + 60);
-        let (generation, returned, keep, _sid) = provider
+        let (generation, _oidc_gen, returned, keep, _sid) = provider
             .exchange(flow, token(), |request| {
                 assert_eq!(request.uri(), "https://issuer.test/token");
                 assert_eq!(request.method(), axum::http::Method::POST);

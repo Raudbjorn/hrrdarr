@@ -31,7 +31,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const CA_DER: &[u8] = include_bytes!("../fixtures/remote-tls/ca.cert.der");
+pub(super) const CA_DER: &[u8] = include_bytes!("../fixtures/remote-tls/ca.cert.der");
 const LEAF_DER: &[u8] = include_bytes!("../fixtures/remote-tls/leaf.cert.der");
 const KEY_DER: &[u8] = include_bytes!("../fixtures/remote-tls/leaf.key.der");
 pub(super) const SONARR_KEY: &str = "11111111111111111111111111111111";
@@ -288,14 +288,25 @@ async fn native_tls_terminates_https_advertises_capability_and_rejects_bad_confi
 }
 
 #[derive(Clone)]
-struct OidcIdp {
-    issuer: String,
-    key: Arc<Ed25519KeyPair>,
+pub(super) struct OidcIdp {
+    pub(super) issuer: String,
+    pub(super) key: Arc<Ed25519KeyPair>,
     jwk: Value,
-    codes: Arc<Mutex<Vec<(String, String, String)>>>,
+    pub(super) codes: Arc<Mutex<Vec<(String, String, String)>>>,
+    /// Optional test gate pausing `/token`: signals `arrived` then awaits `release`.
+    pub(super) token_gate: Arc<
+        Mutex<
+            Option<(
+                tokio::sync::oneshot::Sender<()>,
+                tokio::sync::oneshot::Receiver<()>,
+            )>,
+        >,
+    >,
+    /// Optional test signal fired when `/keys` is served during OIDC discovery.
+    pub(super) keys_served: Arc<Mutex<Option<tokio::sync::oneshot::Sender<()>>>>,
 }
 
-fn sign_jwt(key: &Ed25519KeyPair, header: Value, claims: Value) -> String {
+pub(super) fn sign_jwt(key: &Ed25519KeyPair, header: Value, claims: Value) -> String {
     let h = B64.encode(header.to_string());
     let p = B64.encode(claims.to_string());
     let input = format!("{h}.{p}");
@@ -303,7 +314,7 @@ fn sign_jwt(key: &Ed25519KeyPair, header: Value, claims: Value) -> String {
     format!("{input}.{sig}")
 }
 
-async fn start_oidc_idp() -> (OidcIdp, Handle) {
+pub(super) async fn start_oidc_idp() -> (OidcIdp, Handle) {
     let key = Arc::new(
         Ed25519KeyPair::from_pkcs8(
             Ed25519KeyPair::generate_pkcs8(&ring::rand::SystemRandom::new())
@@ -324,6 +335,8 @@ async fn start_oidc_idp() -> (OidcIdp, Handle) {
         key,
         jwk,
         codes: Arc::default(),
+        token_gate: Arc::default(),
+        keys_served: Arc::default(),
     };
     let idp_routes = Router::new()
         .route(
@@ -342,12 +355,22 @@ async fn start_oidc_idp() -> (OidcIdp, Handle) {
         )
         .route(
             "/keys",
-            get(|State(idp): State<OidcIdp>| async move { axum::Json(json!({"keys": [idp.jwk]})) }),
+            get(|State(idp): State<OidcIdp>| async move {
+                if let Some(tx) = idp.keys_served.lock().unwrap().take() {
+                    let _ = tx.send(());
+                }
+                axum::Json(json!({"keys": [idp.jwk]}))
+            }),
         )
         .route(
             "/token",
             post(
                 |State(idp): State<OidcIdp>, body: axum::body::Bytes| async move {
+                    let gate = idp.token_gate.lock().unwrap().take();
+                    if let Some((arrived, release)) = gate {
+                        let _ = arrived.send(());
+                        let _ = release.await;
+                    }
                     let code = url::form_urlencoded::parse(&body)
                         .find(|(k, _)| k == "code")
                         .map(|(_, v)| v.into_owned())
@@ -392,7 +415,7 @@ async fn start_oidc_idp() -> (OidcIdp, Handle) {
     (state, Handle(task))
 }
 
-async fn oidc_sign_in(
+pub(super) async fn oidc_sign_in(
     client: &Client,
     origin: &str,
     idp: &OidcIdp,
@@ -449,7 +472,7 @@ async fn oidc_sign_in(
     (session_cookie, csrf)
 }
 
-async fn assert_session_status(
+pub(super) async fn assert_session_status(
     client: &Client,
     origin: &str,
     cookie: &str,
@@ -550,17 +573,22 @@ async fn oidc_backchannel_logout_verifies_jwt_and_revokes_matching_sessions() ->
         sign_jwt(
             &wrong_key,
             hdr.clone(),
-            json!({"iss":idp.issuer,"aud":"hrrdarr-client","iat":now,"jti":"bad-sig","sub":"operator-sub","events":event}),
+            json!({"iss":idp.issuer,"aud":"hrrdarr-client","iat":now,"exp":now+300,"jti":"bad-sig","sub":"operator-sub","events":event}),
         ),
         sign_jwt(
             &idp.key,
             hdr.clone(),
-            json!({"iss":idp.issuer,"aud":"hrrdarr-client","iat":now,"jti":"with-nonce","sub":"operator-sub","nonce":"no","events":event}),
+            json!({"iss":idp.issuer,"aud":"hrrdarr-client","iat":now,"exp":now+300,"jti":"with-nonce","sub":"operator-sub","nonce":"no","events":event}),
         ),
         sign_jwt(
             &idp.key,
             hdr.clone(),
-            json!({"iss":idp.issuer,"aud":"hrrdarr-client","iat":now,"jti":"no-events","sub":"operator-sub"}),
+            json!({"iss":idp.issuer,"aud":"hrrdarr-client","iat":now,"exp":now+300,"jti":"no-events","sub":"operator-sub"}),
+        ),
+        sign_jwt(
+            &idp.key,
+            hdr.clone(),
+            json!({"iss":idp.issuer,"aud":"hrrdarr-client","iat":now,"jti":"no-exp","sub":"operator-sub","events":event}),
         ),
     ] {
         let r = post_logout(&bad_tok).await?;
@@ -572,7 +600,7 @@ async fn oidc_backchannel_logout_verifies_jwt_and_revokes_matching_sessions() ->
     let other_sub = sign_jwt(
         &idp.key,
         hdr.clone(),
-        json!({"iss":idp.issuer,"aud":"hrrdarr-client","iat":now,"jti":"other-sub","sub":"someone-else","events":event}),
+        json!({"iss":idp.issuer,"aud":"hrrdarr-client","iat":now,"exp":now+300,"jti":"other-sub","sub":"someone-else","events":event}),
     );
     assert_eq!(post_logout(&other_sub).await?.status(), 200);
     assert_session_status(&client, &origin, &oidc1_cookie, &oidc1_csrf, 200).await?;
@@ -581,7 +609,7 @@ async fn oidc_backchannel_logout_verifies_jwt_and_revokes_matching_sessions() ->
     let sid_tok = sign_jwt(
         &idp.key,
         hdr.clone(),
-        json!({"iss":idp.issuer,"aud":"hrrdarr-client","iat":now,"jti":"jti-sid-1","sid":"sid-one","events":event}),
+        json!({"iss":idp.issuer,"aud":"hrrdarr-client","iat":now,"exp":now+300,"jti":"jti-sid-1","sid":"sid-one","events":event}),
     );
     let r = post_logout(&sid_tok).await?;
     assert_eq!(r.status(), 200);
@@ -605,7 +633,7 @@ async fn oidc_backchannel_logout_verifies_jwt_and_revokes_matching_sessions() ->
     let sub_tok = sign_jwt(
         &idp.key,
         hdr,
-        json!({"iss":idp.issuer,"aud":"hrrdarr-client","iat":now,"jti":"jti-sub-all","sub":"operator-sub","events":event}),
+        json!({"iss":idp.issuer,"aud":"hrrdarr-client","iat":now,"exp":now+300,"jti":"jti-sub-all","sub":"operator-sub","events":event}),
     );
     assert_eq!(post_logout(&sub_tok).await?.status(), 200);
     assert_session_status(&client, &origin, &oidc2_cookie, &oidc2_csrf, 401).await?;
@@ -624,135 +652,5 @@ async fn oidc_backchannel_logout_verifies_jwt_and_revokes_matching_sessions() ->
         .await?;
     assert_eq!(r.status(), 403);
     assert_eq!(r.headers()[CACHE_CONTROL], "no-store");
-    Ok(())
-}
-
-#[tokio::test]
-async fn oidc_backchannel_logout_survives_restart_and_retries_after_db_failure() -> Result<(), Error>
-{
-    let (idp, _idp_srv) = start_oidc_idp().await;
-    let scratch = Scratch::new("backchannel-restart");
-    let db_path = scratch.0.join("db");
-    let db = Arc::new(Database::open_local(&db_path).await?);
-    let make_cfg = || {
-        HostConfig::from_values_with_trusted_networks(
-            None,
-            Some("127.0.0.1,localhost,library.test"),
-            Some("127.0.0.1/32"),
-        )
-        .unwrap()
-        .for_installed_ui()
-        .with_oidc_for_test(
-            &idp.issuer,
-            "https://library.test",
-            "hrrdarr-client",
-            "fixture-client-secret",
-            "operator-sub",
-            CA_DER.to_vec(),
-        )
-        .unwrap()
-    };
-    let client = plain_client();
-    let (origin1, srv1) = start_host(db.clone(), make_cfg()).await;
-    let setup_token = std::fs::read_to_string(db_path.with_added_extension("setup"))?;
-    let setup = client
-        .post(format!("{origin1}/api/v1/auth/setup"))
-        .header(ORIGIN, &origin1)
-        .header(CONTENT_TYPE, "application/json")
-        .body(
-            json!({"username":"owner","password":PASSWORD,"setup_token":setup_token.trim()})
-                .to_string(),
-        )
-        .send()
-        .await?;
-    assert_eq!(setup.status(), 200);
-    // Keep a local password session and two OIDC sessions across a process restart.
-    let local_login = client
-        .post(format!("{origin1}/api/v1/auth/login"))
-        .header(ORIGIN, &origin1)
-        .header(CONTENT_TYPE, "application/json")
-        .body(json!({"username":"owner","password":PASSWORD,"keep":true}).to_string())
-        .send()
-        .await?;
-    assert_eq!(local_login.status(), 200);
-    let local_cookie = local_login.headers()[SET_COOKIE]
-        .to_str()?
-        .split(';')
-        .next()
-        .unwrap()
-        .to_owned();
-    let local_csrf = json_body(local_login).await?["csrf_token"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    let (oidc1_cookie, oidc1_csrf) = oidc_sign_in(&client, &origin1, &idp, "sid-one", true).await;
-    let (oidc2_cookie, oidc2_csrf) = oidc_sign_in(&client, &origin1, &idp, "sid-two", true).await;
-    drop(srv1);
-
-    // Restart against the same DB: all three kept sessions restore, with OIDC SID digests intact.
-    let (origin2, _srv2) = start_host(db.clone(), make_cfg()).await;
-    assert_session_status(&client, &origin2, &local_cookie, &local_csrf, 200).await?;
-    assert_session_status(&client, &origin2, &oidc1_cookie, &oidc1_csrf, 200).await?;
-    assert_session_status(&client, &origin2, &oidc2_cookie, &oidc2_csrf, 200).await?;
-
-    let now = chrono::Utc::now().timestamp();
-    let hdr = json!({"alg": "EdDSA", "typ": "logout+jwt", "kid": "idp-1"});
-    let event = json!({"http://schemas.openid.net/event/backchannel-logout": {}});
-    let post_logout = |token: &str| {
-        client
-            .post(format!("{origin2}/logout/backchannel"))
-            .header(HOST, "library.test")
-            .header(CONTENT_TYPE, "application/x-www-form-urlencoded")
-            .body(format!("logout_token={token}"))
-            .send()
-    };
-
-    // Simulate a DB delete failure: endpoint returns 503 and releases jti so retry succeeds.
-    let conn = db.connect().await?;
-    conn.execute_batch(
-        "CREATE TRIGGER fail_session_delete BEFORE DELETE ON administrator_sessions
-         BEGIN SELECT RAISE(ABORT, 'simulated db outage'); END;",
-    )
-    .await?;
-    let sid1_tok = sign_jwt(
-        &idp.key,
-        hdr.clone(),
-        json!({"iss":idp.issuer,"aud":"hrrdarr-client","iat":now,"jti":"jti-retry-1","sid":"sid-one","events":event}),
-    );
-    let failed = post_logout(&sid1_tok).await?;
-    assert_eq!(failed.status(), 503);
-    assert_eq!(failed.headers()[CACHE_CONTROL], "no-store");
-    assert_session_status(&client, &origin2, &oidc1_cookie, &oidc1_csrf, 200).await?;
-
-    conn.execute_batch("DROP TRIGGER fail_session_delete;")
-        .await?;
-    // Retrying the exact same SID-only token after recovery revokes only oidc1.
-    assert_eq!(post_logout(&sid1_tok).await?.status(), 200);
-    assert_session_status(&client, &origin2, &oidc1_cookie, &oidc1_csrf, 401).await?;
-    assert_session_status(&client, &origin2, &oidc2_cookie, &oidc2_csrf, 200).await?;
-    assert_session_status(&client, &origin2, &local_cookie, &local_csrf, 200).await?;
-    // Replaying the same token after successful revocation is rejected with 400.
-    assert_eq!(post_logout(&sid1_tok).await?.status(), 400);
-
-    // Targeted sub+sid logout after restart revokes only oidc2 and preserves local.
-    let sid2_tok = sign_jwt(
-        &idp.key,
-        hdr,
-        json!({"iss":idp.issuer,"aud":"hrrdarr-client","iat":now,"jti":"jti-sub-sid-2","sub":"operator-sub","sid":"sid-two","events":event}),
-    );
-    assert_eq!(post_logout(&sid2_tok).await?.status(), 200);
-    assert_session_status(&client, &origin2, &oidc2_cookie, &oidc2_csrf, 401).await?;
-    assert_session_status(&client, &origin2, &local_cookie, &local_csrf, 200).await?;
-    let remaining: i64 = conn
-        .query(
-            "SELECT count(*) FROM administrator_sessions WHERE external_identity IS NOT NULL",
-            (),
-        )
-        .await?
-        .next()
-        .await?
-        .unwrap()
-        .get(0)?;
-    assert_eq!(remaining, 0);
     Ok(())
 }
