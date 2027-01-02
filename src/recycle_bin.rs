@@ -268,7 +268,7 @@ struct Reserved {
 }
 async fn reserved(db: &Database, c: &Connection) -> Result<Reserved> {
     let mut found = Reserved {
-        database: db.local_path().map(FsPath::to_path_buf),
+        database: db.backup_path().map(FsPath::to_path_buf),
         ..Reserved::default()
     };
     if let Some(database) = &found.database {
@@ -342,6 +342,11 @@ fn admissible(bin: &FsPath, reserved: &Reserved, accept_existing: bool) -> Resul
             entry.strip_prefix(b".").unwrap_or(entry).starts_with(name)
         };
         folder.starts_with(&bin)
+            || bin
+                .strip_prefix(folder)
+                .ok()
+                .and_then(|p| p.iter().next())
+                .is_some_and(|entry| entry.as_encoded_bytes().starts_with(b".hrrdarr-"))
             || bin
                 .strip_prefix(folder)
                 .ok()

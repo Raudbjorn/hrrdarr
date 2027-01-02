@@ -1,7 +1,7 @@
 //! An exclusive, persistent worker binding avoids expiring a lease during an in-flight file move.
 use super::*;
 use std::io::{Read, Write};
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 
 fn worker(path: &Path) -> Result<(ExclusiveFileLock, String), Error> {
     let mut file = File::options()
@@ -17,15 +17,25 @@ fn worker(path: &Path) -> Result<(ExclusiveFileLock, String), Error> {
     if !meta.is_file() || meta.permissions().mode() & 0o077 != 0 || meta.len() > 36 {
         return Err("remote worker requires a private identity file".into());
     }
-    if meta.len() == 0 {
+    let id = if meta.len() == 0 {
         let id = uuid::Uuid::new_v4().to_string();
         file.write_all(id.as_bytes())?;
-        file.sync_all()?;
-        return Ok((lock, id));
-    }
-    let mut id = String::new();
-    file.read_to_string(&mut id)?;
-    Ok((lock, uuid::Uuid::parse_str(&id)?.to_string()))
+        id
+    } else {
+        let mut id = String::new();
+        file.read_to_string(&mut id)?;
+        uuid::Uuid::parse_str(&id)?.to_string()
+    };
+    file.sync_all()?;
+    File::open(
+        std::path::absolute(path)?
+            .parent()
+            .ok_or("missing identity directory")?,
+    )?
+    .sync_all()?;
+    // Bind the remote claim to this host and locked inode, even if the UUID is copied.
+    let machine = uuid::Uuid::parse_str(std::fs::read_to_string("/etc/machine-id")?.trim())?;
+    Ok((lock, checksum(&format!("{id}:{machine}:{}", meta.ino()))))
 }
 
 impl Database {
@@ -34,12 +44,18 @@ impl Database {
         token: String,
         path: PathBuf,
     ) -> Result<Self, Error> {
-        tokio::time::timeout(
-            Duration::from_secs(600),
-            Self::managed_start(url, token, path),
-        )
-        .await
-        .map_err(|_| "remote startup deadline exceeded")?
+        let handle = tokio::runtime::Handle::current();
+        tokio::task::spawn_blocking(move || {
+            handle.block_on(async move {
+                tokio::time::timeout(
+                    Duration::from_secs(600),
+                    Self::managed_start(url, token, path),
+                )
+                .await
+                .map_err(|_| "remote startup deadline exceeded")?
+            })
+        })
+        .await?
     }
 
     async fn managed_start(url: String, token: String, path: PathBuf) -> Result<Self, Error> {
@@ -208,6 +224,7 @@ async fn copy(source: &Connection, dest: &Connection, restore: bool) -> Result<(
         }
     }
     for (kind, table, sql) in objects {
+        let has_rowid = kind == "table" && !sql.to_ascii_uppercase().contains("WITHOUT ROWID");
         if !restore || kind == "trigger" {
             // Hrana requires GROUP BY before HAVING. One constant group also
             // suppresses the zero-count report on an empty selection.
@@ -233,20 +250,44 @@ async fn copy(source: &Connection, dest: &Connection, restore: bool) -> Result<(
         while let Some(col) = columns.next().await? {
             names.push(quote(&col.get::<String>(1)?))
         }
+        // Preserve gaps in implicit identities used by persisted cursors.
+        if has_rowid {
+            names.insert(0, "_rowid_".into());
+        }
         let fields = names.join(",");
-        let binds = vec!["?"; names.len()].join(",");
-        let insert = dest
-            .prepare(&format!("INSERT INTO {table}({fields}) VALUES({binds})"))
-            .await?;
+        let binds = format!("({})", vec!["?"; names.len()].join(","));
         let mut rows = source
             .query(&format!("SELECT {fields} FROM {table}"), ())
             .await?;
-        while let Some(data) = rows.next().await? {
-            let values = (0..names.len())
-                .map(|i| data.get_value(i as i32))
-                .collect::<Result<Vec<_>, _>>()?;
-            insert.reset();
-            insert.execute(libsql::params_from_iter(values)).await?;
+        let mut values = Vec::new();
+        let mut bytes = 0;
+        loop {
+            let next = rows.next().await?;
+            if let Some(ref data) = next {
+                for i in 0..names.len() {
+                    let value = data.get_value(i as i32)?;
+                    bytes += match &value {
+                        libsql::Value::Blob(b) => b.len(),
+                        libsql::Value::Text(t) => t.len(),
+                        _ => 8,
+                    };
+                    values.push(value);
+                }
+            }
+            if !values.is_empty()
+                && (next.is_none() || values.len() + names.len() > 900 || bytes >= 256 * 1024)
+            {
+                let batch = vec![binds.as_str(); values.len() / names.len()].join(",");
+                dest.execute(
+                    &format!("INSERT INTO {table}({fields}) VALUES{batch}"),
+                    libsql::params_from_iter(values.drain(..)),
+                )
+                .await?;
+                bytes = 0;
+            }
+            if next.is_none() {
+                break;
+            }
         }
     }
     if scalar(
@@ -280,4 +321,37 @@ pub(crate) async fn remote_snapshot(c: &Connection, path: &Path) -> Result<(), E
     snapshot(&read, path).await?;
     read.commit().await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn copy_preserves_implicit_ids_across_batches_and_restore() -> Result<(), Error> {
+        let source = libsql::Builder::new_local(":memory:").build().await?;
+        let target = libsql::Builder::new_local(":memory:").build().await?;
+        let (a, b) = (source.connect()?, target.connect()?);
+        a.execute_batch(
+            "CREATE TABLE commands(id TEXT PRIMARY KEY);
+          WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<1000)
+          INSERT INTO commands(rowid,id) SELECT i*3, printf('cmd-%d',i) FROM n;
+          CREATE TABLE facts(k TEXT PRIMARY KEY) WITHOUT ROWID;
+          INSERT INTO facts VALUES('test');",
+        )
+        .await?;
+        for restore in [false, true] {
+            copy(&a, &b, restore).await?;
+            assert_eq!(
+                scalar(
+                    &b,
+                    "SELECT count(*) FROM commands WHERE rowid=3*CAST(substr(id,5) AS INTEGER)"
+                )
+                .await?,
+                1000
+            );
+            assert_eq!(scalar(&b, "SELECT count(*) FROM facts").await?, 1);
+        }
+        Ok(())
+    }
 }

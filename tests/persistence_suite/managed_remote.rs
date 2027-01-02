@@ -19,6 +19,18 @@ impl Drop for Fixture {
 }
 
 #[tokio::test]
+async fn reject_plaintext_remote_before_connecting() {
+    let error = Database::open_remote("http://192.0.2.1".into(), String::new())
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(
+        error.to_string(),
+        "remote database requires TLS outside loopback"
+    );
+}
+
+#[tokio::test]
 #[ignore = "requires sqld on PATH, starts disposable loopback servers"]
 async fn managed_remote_lifecycle() -> Result<(), Error> {
     for upgrade in [false, true] {
@@ -63,8 +75,29 @@ async fn managed_remote_lifecycle() -> Result<(), Error> {
         assert_eq!(db.migration_backup().is_some(), upgrade);
         assert!(open("worker").await.is_err());
         assert!(open("other-worker").await.is_err());
+        std::fs::copy(dir.join("worker"), dir.join("copy"))?;
+        assert!(open("copy").await.is_err());
+        assert!(
+            Database::open_remote(url.clone(), String::new())
+                .await
+                .is_err()
+        );
         let c = db.connect().await?;
         if upgrade {
+            let saved =
+                libsql::Builder::new_local(db.migration_backup().unwrap().join("database.db"))
+                    .flags(libsql::OpenFlags::SQLITE_OPEN_READ_ONLY)
+                    .build()
+                    .await?;
+            assert!(
+                saved
+                    .connect()?
+                    .query("SELECT 1 FROM series WHERE id=10 AND title='Existing'", ())
+                    .await?
+                    .next()
+                    .await?
+                    .is_some()
+            );
             assert!(
                 c.query("SELECT 1 FROM series WHERE title='Existing'", ())
                     .await?

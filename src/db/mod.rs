@@ -374,7 +374,17 @@ impl Database {
         connector: RemoteConnector,
     ) -> Result<Self, Error> {
         let db = Self::remote_connection(url, token, connector).await?;
-        migrate(db.open().await?, None).await?;
+        let conn = db.open().await?;
+        if scalar(
+            &conn,
+            "SELECT count(*) FROM sqlite_schema WHERE name='hrrdarr_worker'",
+        )
+        .await?
+            != 0
+        {
+            return Err("managed database requires its worker identity".into());
+        }
+        migrate(conn, None).await?;
         Ok(db)
     }
 
@@ -383,6 +393,17 @@ impl Database {
         token: String,
         connector: RemoteConnector,
     ) -> Result<Self, Error> {
+        let endpoint = url::Url::parse(&url)?;
+        let loopback = match endpoint.host() {
+            Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+            Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+            _ => false,
+        };
+        if !matches!(endpoint.scheme(), "https" | "libsql")
+            && !(loopback && endpoint.scheme() == "http")
+        {
+            return Err("remote database requires TLS outside loopback".into());
+        }
         let inner = libsql::Builder::new_remote(url, token)
             .connector(connector)
             .build()
@@ -576,7 +597,7 @@ async fn scalar(conn: &Connection, sql: &str) -> Result<i64, libsql::Error> {
         .get(0)
 }
 
-fn checksum(sql: &str) -> String {
+pub(crate) fn checksum(sql: &str) -> String {
     hex(ring::digest::digest(&ring::digest::SHA256, sql.as_bytes()).as_ref())
 }
 
@@ -610,7 +631,9 @@ fn history_mismatch(version: i64, name: &str, recorded_checksum: &str) -> String
     )
 }
 
-async fn migration_history(conn: &Connection) -> Result<(usize, &'static [Migration]), Error> {
+pub(crate) async fn migration_history(
+    conn: &Connection,
+) -> Result<(usize, &'static [Migration]), Error> {
     if scalar(
         conn,
         "SELECT count(*) FROM sqlite_schema WHERE type='table' AND name='schema_migrations'",

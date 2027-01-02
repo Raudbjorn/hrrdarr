@@ -239,12 +239,7 @@ async fn run() -> Result<(), ProcessFailure> {
         } else {
             Database::open_remote(url, token).await
         }
-        .map_err(|_| {
-            ProcessFailure::at(
-                "database_open",
-                "remote startup failed, check ownership, connectivity and schema",
-            )
-        })?
+        .map_err(|error| ProcessFailure::at("database_open", error))?
     } else {
         let path = env::var("HRRDARR_DATABASE_PATH").unwrap_or_else(|_| "hrrdarr.db".into());
         // A validated pending restore replaces the database before it is opened; the replaced

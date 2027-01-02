@@ -751,10 +751,22 @@ async fn run(
                 return Err(TOO_LARGE);
             }
             if db.local_path().is_none() {
-                tokio::time::timeout_at(deadline.into(), db::remote_snapshot(&conn, &snapshot))
-                    .await
-                    .map_err(|_| TIMEOUT)?
-                    .map_err(|_| SNAPSHOT)?;
+                let target = snapshot.clone();
+                off_executor(move |handle| {
+                    handle.block_on(async move {
+                        tokio::time::timeout_at(
+                            deadline.into(),
+                            db::remote_snapshot(&conn, &target),
+                        )
+                        .await
+                    })
+                })
+                .await?
+                .map_err(|_| TIMEOUT)?
+                .map_err(|_| SNAPSHOT)?;
+                if Instant::now() > deadline {
+                    return Err(TIMEOUT);
+                }
             } else {
                 // A stuck or oversized VACUUM is interrupted at the deadline instead of outliving
                 // the worker iteration.

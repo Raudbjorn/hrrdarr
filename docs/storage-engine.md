@@ -30,12 +30,13 @@ new private file in a persistent directory outside media roots. Use TLS off loop
 An ordinary remote connection without the file continues to require an existing
 schema and cannot operate the worker.
 
-The host locks the file and binds its generated identifier to one row in
-`hrrdarr_worker` under a remote write transaction. The binding survives disconnects
-and restarts. Never clone the file or run a second writer against the database.
-For a deliberate handoff, stop and fence the original host first, then transfer
-the identity securely to the sole successor with the same storage paths. Loss of
-the identity requires operator recovery. There is no automatic lease expiry.
+The Linux host syncs the private file and parent directory before binding the
+UUID, machine ID and locked inode to a single remote owner under a write
+transaction. A copied file or a connection without the configured identity
+cannot reopen a managed database. Preserve the original inode and machine ID.
+Replacing either requires operator recovery after fencing the original host.
+Cloned machines with identical machine IDs and filesystem images are outside
+this single-host model. There is no automatic lease expiry.
 
 Bootstrap and upgrade run the checksummed SQL on a private local staging copy
 because Hrana rejects temporary tables. Upgrade and restore retain a verified

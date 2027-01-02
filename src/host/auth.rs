@@ -437,13 +437,13 @@ fn token() -> String {
 }
 fn setup_path(db: &Database) -> Result<PathBuf, crate::db::Error> {
     Ok(db
-        .local_path()
+        .backup_path()
         .ok_or("local data required for setup")?
         .with_added_extension("setup"))
 }
 // An older database restore must not silently return an installed host to API-only access.
 async fn identity_required(db: &Database, required: bool) -> Result<bool, crate::db::Error> {
-    let Some(db_path) = db.local_path() else {
+    let Some(db_path) = db.backup_path() else {
         return Ok(required);
     };
     let marker = db_path.with_added_extension("identity-required");
@@ -1888,7 +1888,7 @@ async fn setup(
     let db_path = auth
         .0
         .db
-        .local_path()
+        .backup_path()
         .ok_or_else(unavailable)?
         .to_path_buf();
     let path = db_path.with_added_extension(if reset { "reset" } else { "setup" });

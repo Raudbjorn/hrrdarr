@@ -687,6 +687,21 @@ pub(crate) async fn stage(
         SnapshotError::Integrity => integrity(),
         SnapshotError::Unreadable => invalid_archive("The backup database cannot be opened"),
     })?;
+    if db.local_path().is_none() {
+        let conn = db.open().await.map_err(|_| io_failure())?;
+        let (version, history_sql) = db::migration_history(&conn).await.map_err(|_| history())?;
+        if version != history_sql.len()
+            || version != facts.schema_version
+            || history_sql
+                .iter()
+                .zip(&facts.migrations)
+                .any(|((name, sql), (_, actual, hash))| {
+                    name != actual || db::checksum(sql) != *hash
+                })
+        {
+            return Err(history());
+        }
+    }
     if !snapshot_matches_manifest(&facts, &manifest) {
         return Err(history());
     }
@@ -848,7 +863,13 @@ pub(crate) fn cancel_pending(db_path: &Path) -> Result<bool, Error> {
                     "A restore apply is in progress and will finish at the next startup",
                 ));
             }
-            fs::remove_dir_all(&pending).map_err(|_| io_failure())?;
+            // Retire the marker and candidate together before interruptible cleanup.
+            let retired = paths
+                .dir
+                .join(format!(".hrrdarr-retired-{}", uuid::Uuid::new_v4()));
+            fs::rename(&pending, &retired).map_err(|_| io_failure())?;
+            sync_dir(&paths.dir).map_err(|_| io_failure())?;
+            fs::remove_dir_all(retired).map_err(|_| io_failure())?;
             sync_dir(&paths.dir).map_err(|_| io_failure())?;
             Ok(true)
         }
