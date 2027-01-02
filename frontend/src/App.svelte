@@ -233,7 +233,8 @@
       if (item) void transition(libraryHash(domain, item.id));
     }
   }
-  async function transition(hash: string, replaceAdd = false): Promise<boolean> {
+  type PanelTarget = { view: 'collections'; id: number } | { view: 'autotagging'; domain: MediaDomain; id: number };
+  async function transition(hash: string, replaceAdd = false, panel?: PanelTarget): Promise<boolean> {
     const request = ++navigation;
     const owner = selectionOwner, sourceDomain = domain, sourceAdd = adding;
     const current = () => request === navigation && owner === selectionOwner && sourceDomain === domain && sourceAdd === adding;
@@ -294,6 +295,10 @@
       notFoundPath=next.path;
       showView('not-found');
     }
+    // Mount-only panels need their target before Svelte flushes. Each accepted
+    // navigation replaces any target left by a superseded, not-yet-mounted view.
+    collectionTarget = panel?.view === 'collections' ? panel.id : null;
+    autoTagTarget = panel?.view === 'autotagging' ? { domain: panel.domain, id: panel.id } : null;
     route=next;
     acceptedHash=hash;
     if(location.hash!==hash) history.pushState(null,'',hash);
@@ -340,8 +345,11 @@
     releaseRequest = { domain: scope, id, nonce: ++releaseNonce };
   }
   let autoTagTarget = $state<{ domain: MediaDomain; id: number } | null>(null), collectionTarget = $state<number | null>(null);
-  async function openAutoTag(scope: MediaDomain, id: number) { if (await navigate('autotagging')) autoTagTarget = { domain: scope, id }; }
-  async function openCollection(id: number) { if (await navigate('collections')) collectionTarget = id; }
+  function openPanel(panel: PanelTarget) {
+    void transition(hashFor(panel.view), false, panel);
+  }
+  function openAutoTag(domain: MediaDomain, id: number) { openPanel({ view: 'autotagging', domain, id }); }
+  function openCollection(id: number) { openPanel({ view: 'collections', id }); }
   let tagVersions = $state({ tv: 0, movies: 0 });
   let tagWrites=$state<Record<MediaDomain,SettingsWriteState>>({tv:'idle',movies:'idle'}), assignmentWrites=$state<Record<MediaDomain,SettingsWriteState>>({tv:'idle',movies:'idle'});
   let creationIds=$state<number[]>([]), creationReady=$state(true), creationUncertain=$state(false);

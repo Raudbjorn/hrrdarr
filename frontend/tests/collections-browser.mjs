@@ -279,8 +279,22 @@ try{
  const trailers=facts.getByRole('link',{name:'View trailers on TMDB'});
  await trailers.waitFor();
  assert.equal(await trailers.getAttribute('href'),'https://www.themoviedb.org/movie/7002/videos');
- await facts.getByRole('button',{name:'Fixture Saga',exact:true}).click();
- await detail.waitFor();
+ // A plain navigation in the same turn supersedes the pending detail target
+ // before Svelte mounts the panel. It must not inherit the movie's collection.
+ const saga=facts.getByRole('button',{name:'Fixture Saga',exact:true});
+ await saga.evaluate(button=>{
+   button.click();
+   document.querySelector('a[href="#/collections"]').click();
+ });
+ await region.getByRole('button',{name:/Details for Fixture Saga/}).waitFor();
+ assert.equal(await detail.count(),0);
+ await page.goto(`${origin}/#/movies/${member.id}`);
+ await saga.waitFor();
+ // A movie deep link must open the requested collection, not just its list.
+ const opened=page.waitForResponse(response=>new URL(response.url()).pathname===`/api/v1/movies/collections/${CID}`);
+ await saga.click();
+ assert.equal((await opened).status(),200);
+ await detail.getByRole('heading',{name:'Fixture Saga',exact:true}).waitFor();
  assert.deepEqual(errors,[]);
  console.log(JSON.stringify({collections_browser:'passed',collection:CID,library_movies:(await inCollection()).map(m=>m.id)}));
 }finally{await browser.close();}
