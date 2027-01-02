@@ -1681,7 +1681,7 @@ async fn scratch_paths(
 }
 
 #[tokio::test]
-#[ignore = "manual browser fixture; owned loopback servers, max 15 minutes"]
+#[ignore = "manual browser fixture; owned loopback servers, max 22 minutes"]
 async fn library_ui_fixture() {
     let scratch =
         Scratch(std::env::temp_dir().join(format!("hrrdarr-library-ui-{}", uuid::Uuid::new_v4())));
@@ -1964,7 +1964,7 @@ async fn library_ui_fixture() {
         "UI_FIXTURE {}",
         json!({"api":api,"metadata":metadata_origin,"provider_origin":provider_origin,"list_origin":list_origin,"alternate_provider_origin":alternate_provider_origin,"scratch":scratch.0,"tv_path":tv,"movie_path":movies,"episode_source":incoming.join("episode.mkv"),"movie_source":incoming.join("movie.mkv"),"episode_destination":tv.join("pilot.mkv"),"downloaded_scan":scratch.0.join("downloaded-scan"),"movie_destination":movies.join("movie.mkv"),"shutdown":shutdown})
     );
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(15 * 60);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(22 * 60);
     while !shutdown.exists() && tokio::time::Instant::now() < deadline {
         tokio::time::sleep(Duration::from_millis(250)).await;
     }

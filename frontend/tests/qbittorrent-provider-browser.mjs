@@ -120,8 +120,16 @@ try {
   const operation=batch.getByLabel(/^Bulk action/);
   const apply=batch.getByRole('button',{name:'Apply to selected clients',exact:true});
   await batch.getByLabel(/^Client library/).selectOption('movies');
-  const tests=await submit(batch.getByRole('button',{name:'Test all enabled clients'}),'POST',`${path}/testall`);
-  assert.equal(tests.items.find(item=>item.provider_id===changed.id)?.outcome.status,'success');
+  // A scheduled refresh can own the provider lane during this read-only batch.
+  for(let attempt=0;;attempt++){
+    const tests=await submit(batch.getByRole('button',{name:'Test all enabled clients'}),'POST',`${path}/testall`);
+    const outcome=tests.items.find(item=>item.provider_id===changed.id)?.outcome;
+    if(outcome?.code!=='provider_busy'||attempt===5){
+      assert.equal(outcome?.status,'success',outcome?.code);
+      break;
+    }
+    await page.waitForTimeout(500);
+  }
   await batch.getByText(/Shared qBit.*success/i).waitFor();
   await operation.selectOption('disable');assert.equal(await choose.isDisabled(),true,'Bulk disabling a shared client affects both libraries');
   await operation.selectOption('delete');assert.equal(await choose.isDisabled(),true);

@@ -23,11 +23,11 @@ Master tracker [#914](https://github.com/Raudbjorn/hrrdarr/issues/914) supersede
 | `api.006`, `api.053`, `api.063`, `cmd.010`, `cmd.012`, `cmd.013`, `per.001`, `scn.005` | Partial | Partial | Media management and imports [#898](https://github.com/Raudbjorn/hrrdarr/issues/898) |
 | `api.030`, `api.061`, `api.070`, `cmd.017`, `job.001`, `hc.003`, `hc.004`, `hc.005`, `hc.006`, `hc.010` | Partial | Partial | Packaging, updater and operational checks [#902](https://github.com/Raudbjorn/hrrdarr/issues/902) |
 | `fnd.006`, `per.002`, `per.004`, `hc.011`, `api.028` | Partial | Partial | External database support [#903](https://github.com/Raudbjorn/hrrdarr/issues/903) |
-| `ui.001–048` (shared shell), `ui.019`, `ui.032`, `ui.038` | Partial | Partial | Live updates, global controls and accessible confirmations [#909](https://github.com/Raudbjorn/hrrdarr/issues/909) |
+| `ui.001`–`ui.048`, `ui.019`, `ui.032`, `ui.038` | Partial | Partial | Live updates, global controls and accessible confirmations [#909](https://github.com/Raudbjorn/hrrdarr/issues/909) |
 | `ui.001`–`ui.048`, `scn.001`–`scn.008`, `fnd.003`, `fnd.004` | Partial | Partial | Browser CI and accessibility evidence [#910](https://github.com/Raudbjorn/hrrdarr/issues/910) |
 | `fnd.013`, `fnd.019`, `api.008`, `api.038`, `api.044`, `api.047`, `api.048`, `api.084`, `scn.005` | Partial | Partial | Naming and media inspection [#911](https://github.com/Raudbjorn/hrrdarr/issues/911) |
 | `api.020`, `api.021`, `ntf.003`, `ntf.006`, `ntf.008`, `ntf.011`, `ntf.017`, `ntf.024`, `ntf.026`, `meta.006` | Partial | Partial | Notification delivery and metadata sidecars [#912](https://github.com/Raudbjorn/hrrdarr/issues/912) |
-| `api.006`, `api.009`, `api.012`, `api.019`, `api.025`, `api.028`, `api.035`, `api.040`, `api.041`, `api.053`, `api.054`, `api.055`, `api.060`, `api.063`, `api.064`, `api.065`, `api.069`, `api.075`, `api.080`, `api.087`, `api.088`, `api.099`, `api.108`, `api.116`, `api.123`, `api.131`, `cmd.004`, `hc.001`, `hc.003`, `hc.007`, `hc.008` | Partial | Partial | V3 projections and configuration [#913](https://github.com/Raudbjorn/hrrdarr/issues/913) |
+| `api.006`, `api.009`, `api.012`, `api.019`, `api.025`, `api.028`, `api.035`, `api.040`, `api.053`, `api.054`, `api.055`, `api.060`, `api.063`, `api.064`, `api.065`, `api.069`, `api.075`, `api.080`, `api.087`, `api.088`, `api.099`, `api.108`, `api.116`, `api.123`, `api.131`, `cmd.004`, `hc.001`, `hc.003`, `hc.007`, `hc.008` | Partial | Partial | V3 projections, configuration and native statistics and receipt lookup [#913](https://github.com/Raudbjorn/hrrdarr/issues/913) |
 
 Rows cover the applicable domain of each ID. Localization (`api.016`) was resolved under [#888][i888].
 

@@ -37,8 +37,8 @@ if (import.meta.main) {
   for (const {name, args:[script, ...args]} of shard(process.argv[2])) {
     console.log('::group::' + name);
     const result = spawnSync(process.execPath, [join(root, script), ...args], {
-      // Library waits for six real download polls. Include time to build the Rust fixture.
-      cwd: dirname(root), stdio: 'inherit', timeout: (name === 'library' ? 22 : 12) * 60_000,
+      // The wrapper needs up to 30 minutes to build, then startup, browser and teardown.
+      cwd: dirname(root), stdio: 'inherit', timeout: ((script === 'run-ui-fixture.mjs' ? 30 : 0) + (name === 'library' ? 23 : 13)) * 60_000,
     });
     console.log('::endgroup::');
     if (result.status !== 0) {

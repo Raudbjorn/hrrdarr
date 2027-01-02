@@ -266,8 +266,23 @@ def complete_inventory(rows: list[dict]) -> bool:
 def native_rows(ledger: str) -> Iterator[tuple[str, str, str, dict[int, str]]]:
     """Use December assessments and retain the cited historical row for shared IDs."""
     historical = {}
+    gaps = {}
     section = "historical"
     for number, line in enumerate(ledger.splitlines(), 1):
+        if line.startswith("## Current parity gaps"):
+            section = "gaps"
+        elif section == "gaps" and line.startswith("##"):
+            section = "historical"
+        if section == "gaps" and line.startswith("| `"):
+            _, ids, tv, movie, *_ = (cell.strip() for cell in line.split("|"))
+            for entry in ids.split(", "):
+                match = re.fullmatch(r"`([a-z]+)\.(\d+)`(?:–`\1\.(\d+)`)?", entry)
+                if not match:
+                    raise ValueError(f"Unknown parity range {entry}")
+                prefix, start, end = match.groups()
+                for n in range(int(start), int(end or start) + 1):
+                    gaps[f"{prefix}.{n:03}"] = {"TV": tv, "Movie": movie}
+            continue
         if line.startswith("## December native checks"):
             section = "shared"
         elif line.startswith("## December client contract crosswalk"):
@@ -293,6 +308,8 @@ def native_rows(ledger: str) -> Iterator[tuple[str, str, str, dict[int, str]]]:
         )
         for domain, status in domains.items():
             if status != "—":
+                if status == "Verified" and key in gaps:
+                    status = gaps[key][domain]
                 yield domain, key, status, sources
 
 
