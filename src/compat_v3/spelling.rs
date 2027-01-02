@@ -27,7 +27,7 @@ fn published(uri: &Uri, base: &str) -> Option<Uri> {
     let mounted = matches!(segments[0].as_str(), "sonarr" | "radarr")
         && segments
             .get(1)
-            .is_some_and(|s| s.eq_ignore_ascii_case("api"));
+            .is_some_and(|s| s.eq_ignore_ascii_case("api") || s.eq_ignore_ascii_case("signalr"));
     if !mounted {
         return None;
     }
@@ -74,6 +74,53 @@ pub fn any_case(app: Router, base: &str) -> Router {
     })
 }
 
+fn normalized_signalr(uri: &Uri) -> Option<Uri> {
+    let raw = uri.path();
+    let trimmed = raw.strip_suffix('/').unwrap_or(raw);
+    for prefix in ["/sonarr", "/radarr"] {
+        if let Some(rest) = trimmed.strip_prefix(prefix) {
+            let lower_rest = if rest.eq_ignore_ascii_case("/signalr/messages") {
+                "/signalr/messages"
+            } else if rest.eq_ignore_ascii_case("/signalr/messages/negotiate") {
+                "/signalr/messages/negotiate"
+            } else {
+                return None;
+            };
+            let canonical = format!("{prefix}{lower_rest}");
+            if canonical == raw {
+                return None;
+            }
+            let query = uri.query().map(|q| format!("?{q}")).unwrap_or_default();
+            return format!("{canonical}{query}").parse().ok();
+        }
+    }
+    None
+}
+
+#[derive(Clone)]
+struct SignalrCase(Router);
+impl Service<Request> for SignalrCase {
+    type Response = Response;
+    type Error = Infallible;
+    type Future = Pin<Box<dyn Future<Output = Result<Response, Infallible>> + Send>>;
+
+    fn poll_ready(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), Infallible>> {
+        Service::<Request<Body>>::poll_ready(&mut self.0, cx)
+    }
+    fn call(&mut self, mut request: Request) -> Self::Future {
+        if let Some(uri) = normalized_signalr(request.uri()) {
+            request.extensions_mut().insert(OriginalUri(uri.clone()));
+            *request.uri_mut() = uri;
+        }
+        Box::pin(self.0.call(request))
+    }
+}
+
+/// Normalize mixed-case `/signalr/*` paths outside `Auth::protect` so `.route_layer` still applies.
+pub(crate) fn signalr_case(app: Router) -> Router {
+    Router::new().fallback_service(SignalrCase(app))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -102,6 +149,17 @@ mod tests {
             ("", "/api/v1/Movies", None),
             ("", "/Radarr/api/v3/movie", None),
             ("/media", "/radarr/api/v3/qualityProfile", None),
+            (
+                "",
+                "/sonarr/SignalR/Messages/Negotiate?negotiateVersion=1",
+                Some("/sonarr/signalr/messages/negotiate?negotiateVersion=1"),
+            ),
+            (
+                "/media",
+                "/media/radarr/SIGNALR/Messages?access_token=abc",
+                Some("/media/radarr/signalr/messages?access_token=abc"),
+            ),
+            ("", "/sonarr/signalr/messages", None),
         ] {
             let uri = published(&sent.parse().unwrap(), base);
             assert_eq!(uri.map(|u| u.to_string()).as_deref(), expected, "{sent}");

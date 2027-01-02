@@ -103,12 +103,14 @@ type S = State<Arc<Engine>>;
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct TmdbRequest {
-    app_token: String,
+    #[serde(default)]
+    app_token: Option<String>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct TmdbComplete {
-    app_token: String,
+    #[serde(default)]
+    app_token: Option<String>,
     request_token: String,
     draft: ImportListInput,
 }
@@ -207,7 +209,14 @@ async fn tmdb_request(
     if e.store.key.is_none() {
         return Err(ApiError::key_unavailable());
     }
-    let token = super::providers::tmdb_scoped::request_token(&e.transport, &body(input)?.app_token)
+    let app_token = body(input)?
+        .app_token
+        .filter(|s| !s.trim().is_empty())
+        .or_else(super::oauth_defaults::tmdb_access_token)
+        .ok_or_else(|| {
+            ApiError::invalid("Provide app_token or configure HRRDARR_TMDB_ACCESS_TOKEN")
+        })?;
+    let token = super::providers::tmdb_scoped::request_token(&e.transport, &app_token)
         .await
         .map_err(tmdb_error)?;
     Ok((
@@ -228,6 +237,12 @@ async fn tmdb_complete(
         request_token,
         mut draft,
     } = body(input)?;
+    let app_token = app_token
+        .filter(|s| !s.trim().is_empty())
+        .or_else(super::oauth_defaults::tmdb_access_token)
+        .ok_or_else(|| {
+            ApiError::invalid("Provide app_token or configure HRRDARR_TMDB_ACCESS_TOKEN")
+        })?;
     if !matches!(draft.implementation.as_str(), TV_ACCOUNT | MOVIE_USER)
         || draft.settings.contains_key("account_id")
         || !draft.secrets.is_empty()

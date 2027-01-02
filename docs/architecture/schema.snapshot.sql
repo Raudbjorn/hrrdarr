@@ -129,7 +129,9 @@ CREATE TABLE blackhole_roots (
  provider_id TEXT PRIMARY KEY NOT NULL REFERENCES providers(id) ON DELETE CASCADE,
  watch_folder TEXT NOT NULL CHECK(substr(watch_folder,1,1)='/' AND length(watch_folder) BETWEEN 2 AND 2048),
  save_magnet_files INTEGER NOT NULL CHECK(save_magnet_files IN (0,1))
-);
+, magnet_file_extension TEXT NOT NULL DEFAULT '.magnet'
+ CHECK(length(magnet_file_extension) BETWEEN 2 AND 16 AND substr(magnet_file_extension,1,1)='.' AND substr(magnet_file_extension,2) NOT GLOB '*[^a-zA-Z0-9]*'), read_only INTEGER NOT NULL DEFAULT 1
+ CHECK(read_only IN (0,1)));
 CREATE TABLE blocklist_clear_commands (
  id TEXT PRIMARY KEY NOT NULL CHECK(length(id)=36 AND substr(id,9,1)='-' AND substr(id,14,1)='-' AND substr(id,19,1)='-' AND substr(id,24,1)='-' AND length(replace(id,'-',''))=32 AND replace(id,'-','') NOT GLOB '*[^0-9a-f]*'),
  name TEXT NOT NULL CHECK(name='clear_blocklist'),
@@ -467,18 +469,18 @@ CREATE TABLE download_refresh_snapshots (
  PRIMARY KEY(provider_id,media_type),
  FOREIGN KEY(provider_id,media_type) REFERENCES provider_scopes(provider_id,media_type) ON DELETE CASCADE
 );
-CREATE TABLE download_scope_options (
+CREATE TABLE "download_scope_options" (
  provider_id TEXT NOT NULL,
  media_type TEXT NOT NULL,
  implementation TEXT NOT NULL,
- imported_category TEXT CHECK(imported_category IS NULL OR (implementation IN ('deluge','flood','rtorrent','utorrent','transmission') AND length(imported_category) BETWEEN 1 AND 64)),
- directory TEXT CHECK(directory IS NULL OR (implementation IN ('deluge','rtorrent') AND length(directory) BETWEEN 1 AND 1024)),
+ imported_category TEXT CHECK(imported_category IS NULL OR (implementation IN ('deluge','flood','rtorrent','utorrent','transmission','vuze') AND length(imported_category) BETWEEN 1 AND 64)),
+ directory TEXT CHECK(directory IS NULL OR (implementation IN ('deluge','rtorrent','flood','aria2','downloadstation') AND length(directory) BETWEEN 1 AND 1024)),
  completed_directory TEXT CHECK(completed_directory IS NULL OR ((implementation='deluge' OR (implementation='utorrent' AND imported_category IS NOT NULL)) AND length(completed_directory) BETWEEN 1 AND 1024)),
  seed_ratio_percent INTEGER CHECK(seed_ratio_percent IS NULL OR (implementation='deluge' AND typeof(seed_ratio_percent)='integer' AND seed_ratio_percent BETWEEN 1 AND 100000)),
  utorrent_initial_state TEXT CHECK(utorrent_initial_state IS NULL OR (implementation='utorrent' AND utorrent_initial_state IN ('forced','paused'))),
  use_inactive_seeding_time INTEGER NOT NULL DEFAULT 0 CHECK(use_inactive_seeding_time=0 OR (use_inactive_seeding_time=1 AND implementation='qbittorrent' AND media_type='tv')),
- upload_nzb INTEGER NOT NULL DEFAULT 0 CHECK(upload_nzb=0 OR (upload_nzb=1 AND implementation IN ('sabnzbd','nzbget'))), station_directory TEXT
- CHECK(station_directory IS NULL OR (implementation='usenetdownloadstation' AND length(station_directory) BETWEEN 1 AND 1024)),
+ upload_nzb INTEGER NOT NULL DEFAULT 0 CHECK(upload_nzb=0 OR (upload_nzb=1 AND implementation IN ('sabnzbd','nzbget'))),
+ station_directory TEXT CHECK(station_directory IS NULL OR (implementation='usenetdownloadstation' AND length(station_directory) BETWEEN 1 AND 1024)),
  PRIMARY KEY(provider_id,media_type),
  FOREIGN KEY(provider_id,media_type) REFERENCES provider_scopes(provider_id,media_type) ON DELETE CASCADE
 );
@@ -697,6 +699,15 @@ CREATE TABLE file_metadata (
     CHECK ((media_type='tv' AND episode_file_id IS NOT NULL AND movie_file_id IS NULL AND original_file_path IS NULL) OR
            (media_type='movies' AND movie_file_id IS NOT NULL AND episode_file_id IS NULL AND season_number IS NULL AND release_type IS NULL)),
     FOREIGN KEY(media_type,quality_id) REFERENCES quality_definitions(media_type,quality_id)
+);
+CREATE TABLE flood_scope_tags (
+ provider_id TEXT NOT NULL,
+ media_type TEXT NOT NULL,
+ extra_tags TEXT NOT NULL DEFAULT '[]' CHECK(json_valid(extra_tags) AND json_type(extra_tags)='array' AND json_array_length(extra_tags)<=16),
+ extra_imported_tags TEXT NOT NULL DEFAULT '[]' CHECK(json_valid(extra_imported_tags) AND json_type(extra_imported_tags)='array' AND json_array_length(extra_imported_tags)<=16),
+ additional_tags TEXT NOT NULL DEFAULT '[]' CHECK(json_valid(additional_tags) AND json_type(additional_tags)='array' AND json_array_length(additional_tags)<=7),
+ PRIMARY KEY(provider_id,media_type),
+ FOREIGN KEY(provider_id,media_type) REFERENCES provider_scopes(provider_id,media_type) ON DELETE CASCADE
 );
 CREATE TABLE freebox_settings (
  provider_id TEXT PRIMARY KEY NOT NULL REFERENCES providers(id) ON DELETE CASCADE,
@@ -1128,7 +1139,9 @@ CREATE TABLE indexer_release_options (
     anime_categories TEXT NOT NULL DEFAULT '[]' CHECK (length(anime_categories)<=1024 AND json_valid(anime_categories) AND json_type(anime_categories)='array' AND json_array_length(anime_categories)<=64 AND ((implementation='filelist' AND media_type='tv') OR json_array_length(anime_categories)=0)),
     anime_standard_format_search INTEGER NOT NULL DEFAULT 0 CHECK (anime_standard_format_search=0 OR (anime_standard_format_search=1 AND media_type='tv' AND implementation IN ('nyaa','fanzub'))),
     codecs TEXT NOT NULL DEFAULT '[]' CHECK (length(codecs)<=64 AND json_valid(codecs) AND json_type(codecs)='array' AND json_array_length(codecs)<=5 AND (implementation='hdbits' OR json_array_length(codecs)=0)),
-    mediums TEXT NOT NULL DEFAULT '[]' CHECK (length(mediums)<=64 AND json_valid(mediums) AND json_type(mediums)='array' AND json_array_length(mediums)<=5 AND (implementation='hdbits' OR json_array_length(mediums)=0)),
+    mediums TEXT NOT NULL DEFAULT '[]' CHECK (length(mediums)<=64 AND json_valid(mediums) AND json_type(mediums)='array' AND json_array_length(mediums)<=5 AND (implementation='hdbits' OR json_array_length(mediums)=0)), parse_seeders_in_description INTEGER NOT NULL DEFAULT 0
+    CHECK (parse_seeders_in_description=0 OR (implementation='torrentrss' AND parse_seeders_in_description=1)), size_element_name TEXT DEFAULT NULL
+    CHECK (size_element_name IS NULL OR (implementation='torrentrss' AND typeof(size_element_name)='text' AND length(CAST(size_element_name AS BLOB)) BETWEEN 1 AND 64 AND instr(size_element_name,char(0))=0)),
     PRIMARY KEY(provider_id,media_type),
     FOREIGN KEY(provider_id,media_type) REFERENCES provider_scopes(provider_id,media_type) ON DELETE CASCADE
 );
@@ -1324,7 +1337,7 @@ CREATE TABLE live_changes (
  entity TEXT NOT NULL,
  action TEXT NOT NULL,
  resource_id INTEGER
-) STRICT;
+, resource_key TEXT) STRICT;
 CREATE TABLE maintenance_retired_movies (
     metadata_id INTEGER PRIMARY KEY REFERENCES movie_metadata(id) ON DELETE CASCADE
 ) STRICT;
@@ -1799,7 +1812,7 @@ CREATE TABLE provider_scope_tags (
  FOREIGN KEY(provider_id,media_type) REFERENCES provider_scopes(provider_id,media_type) ON DELETE CASCADE,
  FOREIGN KEY(tag_id,media_type) REFERENCES tags(id,media_type) ON DELETE RESTRICT
 );
-CREATE TABLE provider_scopes (
+CREATE TABLE "provider_scopes" (
     provider_id TEXT NOT NULL,
     implementation TEXT NOT NULL,
     media_type TEXT NOT NULL CHECK (media_type IN ('tv','movies')),
@@ -1808,27 +1821,43 @@ CREATE TABLE provider_scopes (
     category TEXT CHECK (category IS NULL OR (length(trim(category))>0 AND length(CAST(category AS BLOB))<=64)),
     imported_category TEXT CHECK (imported_category IS NULL OR (length(trim(imported_category))>0 AND length(CAST(imported_category AS BLOB))<=64)),
     recent_priority INTEGER CHECK (recent_priority IS NULL OR (typeof(recent_priority)='integer' AND recent_priority BETWEEN -100 AND 2)),
-    older_priority INTEGER CHECK (older_priority IS NULL OR (typeof(older_priority)='integer' AND older_priority BETWEEN -100 AND 2)), anime_standard_format_search INTEGER, remove_year INTEGER, initial_state TEXT, content_layout TEXT, sequential_order INTEGER, first_last_first INTEGER, add_tags INTEGER, enable_rss INTEGER NOT NULL DEFAULT 1 CHECK(typeof(enable_rss)='integer' AND enable_rss IN (0,1)), enable_automatic_search INTEGER NOT NULL DEFAULT 1 CHECK(typeof(enable_automatic_search)='integer' AND enable_automatic_search IN (0,1)), enable_interactive_search INTEGER NOT NULL DEFAULT 1 CHECK(typeof(enable_interactive_search)='integer' AND enable_interactive_search IN (0,1)), download_client_id TEXT DEFAULT NULL CHECK (
-    download_client_id IS NULL OR (
-        implementation IN ('torznab','newznab')
-        AND typeof(download_client_id)='text'
-        AND length(download_client_id)=36
-        AND length(CAST(download_client_id AS BLOB))=36
-        AND instr(download_client_id,char(0))=0
-        AND substr(download_client_id,9,1)='-'
-        AND substr(download_client_id,14,1)='-'
-        AND substr(download_client_id,19,1)='-'
-        AND substr(download_client_id,24,1)='-'
-        AND length(replace(download_client_id,'-',''))=32
-        AND replace(download_client_id,'-','') NOT GLOB '*[^0-9a-f]*'
-    )
-), minimum_seeders INTEGER DEFAULT NULL CHECK (
-    minimum_seeders IS NULL OR (implementation='torrentrss' AND typeof(minimum_seeders)='integer' AND minimum_seeders BETWEEN 0 AND 1000000)
-), multi_languages TEXT NOT NULL DEFAULT '[]'
- CHECK(json_valid(multi_languages) AND json_type(multi_languages)='array' AND json_array_length(multi_languages)<=58 AND (implementation IN ('newznab','torznab') OR multi_languages='[]')), fail_downloads TEXT NOT NULL DEFAULT '[]'
- CHECK(json_valid(fail_downloads) AND json_type(fail_downloads)='array' AND json_array_length(fail_downloads)<=3 AND (implementation IN ('newznab','torznab') OR fail_downloads='[]')), reject_blocklisted_hashes INTEGER NOT NULL DEFAULT 0
- CHECK(reject_blocklisted_hashes=0 OR (implementation='torznab' AND reject_blocklisted_hashes=1)), reject_blocked_extensions INTEGER NOT NULL DEFAULT 0
- CHECK(reject_blocked_extensions=0 OR (implementation='torznab' AND media_type='tv' AND reject_blocked_extensions=1)),
+    older_priority INTEGER CHECK (older_priority IS NULL OR (typeof(older_priority)='integer' AND older_priority BETWEEN -100 AND 2)),
+    anime_standard_format_search INTEGER,
+    remove_year INTEGER,
+    initial_state TEXT,
+    content_layout TEXT,
+    sequential_order INTEGER,
+    first_last_first INTEGER,
+    add_tags INTEGER,
+    enable_rss INTEGER NOT NULL DEFAULT 1 CHECK(typeof(enable_rss)='integer' AND enable_rss IN (0,1)),
+    enable_automatic_search INTEGER NOT NULL DEFAULT 1 CHECK(typeof(enable_automatic_search)='integer' AND enable_automatic_search IN (0,1)),
+    enable_interactive_search INTEGER NOT NULL DEFAULT 1 CHECK(typeof(enable_interactive_search)='integer' AND enable_interactive_search IN (0,1)),
+    download_client_id TEXT DEFAULT NULL CHECK (
+        download_client_id IS NULL OR (
+            implementation IN ('torznab','newznab','torrentrss','nyaa','fanzub','iptorrents','torrentleech','broadcasthenet','filelist','hdbits','passthepopcorn','torrentpotato')
+            AND typeof(download_client_id)='text'
+            AND length(download_client_id)=36
+            AND length(CAST(download_client_id AS BLOB))=36
+            AND instr(download_client_id,char(0))=0
+            AND substr(download_client_id,9,1)='-'
+            AND substr(download_client_id,14,1)='-'
+            AND substr(download_client_id,19,1)='-'
+            AND substr(download_client_id,24,1)='-'
+            AND length(replace(download_client_id,'-',''))=32
+            AND replace(download_client_id,'-','') NOT GLOB '*[^0-9a-f]*'
+        )
+    ),
+    minimum_seeders INTEGER DEFAULT NULL CHECK (
+        minimum_seeders IS NULL OR (implementation='torrentrss' AND typeof(minimum_seeders)='integer' AND minimum_seeders BETWEEN 0 AND 1000000)
+    ),
+    multi_languages TEXT NOT NULL DEFAULT '[]'
+        CHECK(json_valid(multi_languages) AND json_type(multi_languages)='array' AND json_array_length(multi_languages)<=58 AND (implementation IN ('newznab','torznab','torrentrss','nyaa','fanzub','iptorrents','torrentleech','broadcasthenet','filelist','hdbits','passthepopcorn','torrentpotato') OR multi_languages='[]')),
+    fail_downloads TEXT NOT NULL DEFAULT '[]'
+        CHECK(json_valid(fail_downloads) AND json_type(fail_downloads)='array' AND json_array_length(fail_downloads)<=3 AND (implementation IN ('newznab','torznab','torrentrss','nyaa','fanzub','iptorrents','torrentleech','broadcasthenet','filelist','hdbits','passthepopcorn','torrentpotato') OR fail_downloads='[]')),
+    reject_blocklisted_hashes INTEGER NOT NULL DEFAULT 0
+        CHECK(reject_blocklisted_hashes=0 OR (implementation IN ('torznab','torrentrss','nyaa','iptorrents','torrentleech','broadcasthenet','filelist','hdbits','passthepopcorn','torrentpotato') AND reject_blocklisted_hashes=1)),
+    reject_blocked_extensions INTEGER NOT NULL DEFAULT 0
+        CHECK(reject_blocked_extensions=0 OR (implementation IN ('torznab','torrentrss','nyaa','iptorrents','torrentleech','broadcasthenet','filelist','hdbits','passthepopcorn','torrentpotato') AND media_type='tv' AND reject_blocked_extensions=1)),
     PRIMARY KEY(provider_id,media_type),
     FOREIGN KEY(provider_id,implementation) REFERENCES providers(id,implementation) ON DELETE CASCADE
 );
@@ -3169,6 +3198,7 @@ CREATE UNIQUE INDEX upgrade_recycles_original ON upgrade_recycles(operation_id,m
 CREATE INDEX upgrade_recycles_ready ON upgrade_recycles(recovery_attempts,created_at,id)
  WHERE phase IN ('admitted','copied') AND coalesce(recovery_next_at,0)=0;
 CREATE INDEX upgrade_recycles_unsettled ON upgrade_recycles(created_at,id) WHERE phase IN ('admitted','copied');
+CREATE INDEX v3_command_batch_members_command ON v3_command_batch_members(command_id);
 CREATE INDEX v3_command_batches_age ON v3_command_batches(created_at);
 CREATE INDEX wanted_search_receipts_expiry ON wanted_search_receipts(media_type,expires_at,request_id);
 CREATE TRIGGER autotag_movie_metadata_genres_json_insert BEFORE INSERT ON movie_metadata WHEN NEW.genres_json IS NOT NULL
@@ -3828,6 +3858,11 @@ BEGIN
 END;
 CREATE TRIGGER file_deletions_retained BEFORE DELETE ON file_deletions
 BEGIN SELECT RAISE(ABORT,'file deletion journal must be retained'); END;
+CREATE TRIGGER flood_scope_tags_immutable BEFORE UPDATE ON flood_scope_tags
+BEGIN SELECT RAISE(ABORT,'replace flood scope tags with the scope'); END;
+CREATE TRIGGER flood_scope_tags_owner BEFORE INSERT ON flood_scope_tags
+WHEN NOT EXISTS(SELECT 1 FROM provider_scopes WHERE provider_id=NEW.provider_id AND media_type=NEW.media_type AND implementation='flood')
+BEGIN SELECT RAISE(ABORT,'invalid flood scope tags owner'); END;
 CREATE TRIGGER freebox_settings_owner BEFORE INSERT ON freebox_settings
 WHEN NOT EXISTS(SELECT 1 FROM providers WHERE id=NEW.provider_id AND implementation='freebox')
 BEGIN SELECT RAISE(ABORT,'invalid Freebox settings owner'); END;
@@ -4145,11 +4180,11 @@ CREATE TRIGGER indexer_status_configuration_reset AFTER UPDATE OF revision ON pr
 WHEN NEW.revision IS NOT OLD.revision
 BEGIN DELETE FROM indexer_status WHERE provider_id=NEW.id; END;
 CREATE TRIGGER indexer_status_insert BEFORE INSERT ON indexer_status BEGIN
- SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM providers p JOIN provider_scopes s ON s.provider_id=p.id WHERE p.id=NEW.provider_id AND p.implementation IN ('torznab','newznab','nyaa','fanzub','iptorrents','torrentleech','broadcasthenet','filelist','hdbits','passthepopcorn','torrentpotato') AND p.revision=NEW.config_revision AND s.media_type=NEW.media_type) THEN RAISE(ABORT,'invalid indexer status owner') END;
+ SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM providers p JOIN provider_scopes s ON s.provider_id=p.id WHERE p.id=NEW.provider_id AND p.implementation IN ('torznab','newznab','torrentrss','nyaa','fanzub','iptorrents','torrentleech','broadcasthenet','filelist','hdbits','passthepopcorn','torrentpotato') AND p.revision=NEW.config_revision AND s.media_type=NEW.media_type) THEN RAISE(ABORT,'invalid indexer status owner') END;
 END;
 CREATE TRIGGER indexer_status_update BEFORE UPDATE ON indexer_status BEGIN
  SELECT CASE WHEN NEW.provider_id IS NOT OLD.provider_id OR NEW.media_type IS NOT OLD.media_type THEN RAISE(ABORT,'indexer status identity is immutable') END;
- SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM providers p JOIN provider_scopes s ON s.provider_id=p.id WHERE p.id=NEW.provider_id AND p.implementation IN ('torznab','newznab','nyaa','fanzub','iptorrents','torrentleech','broadcasthenet','filelist','hdbits','passthepopcorn','torrentpotato') AND p.revision=NEW.config_revision AND s.media_type=NEW.media_type) THEN RAISE(ABORT,'invalid indexer status owner') END;
+ SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM providers p JOIN provider_scopes s ON s.provider_id=p.id WHERE p.id=NEW.provider_id AND p.implementation IN ('torznab','newznab','torrentrss','nyaa','fanzub','iptorrents','torrentleech','broadcasthenet','filelist','hdbits','passthepopcorn','torrentpotato') AND p.revision=NEW.config_revision AND s.media_type=NEW.media_type) THEN RAISE(ABORT,'invalid indexer status owner') END;
 END;
 CREATE TRIGGER library_move_active_retained BEFORE DELETE ON library_moves
 WHEN OLD.phase IN ('queued','moving','attention')
@@ -4378,9 +4413,116 @@ BEGIN
 END;
 CREATE TRIGGER list_cleanup_tv_incarnation AFTER DELETE ON series
 BEGIN DELETE FROM list_cleanup_candidates WHERE media_type='tv' AND owner_id=OLD.id; END;
+CREATE TRIGGER live_backup_commands_insert AFTER INSERT ON backup_commands
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_id) VALUES('system','system/task','sync',NULL);
+END;
+CREATE TRIGGER live_backup_commands_update AFTER UPDATE OF status ON backup_commands
+WHEN OLD.status IS NOT NEW.status
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_id)
+ SELECT b.media_type,'command','updated',b.wire_id
+ FROM v3_command_batch_members m JOIN v3_command_batches b ON b.wire_id=m.wire_id
+ WHERE m.command_id=NEW.id;
+ INSERT INTO live_changes(scope,entity,action,resource_id) VALUES('system','system/task','sync',NULL);
+END;
+CREATE TRIGGER live_backup_settings_task_update AFTER UPDATE ON backup_settings
+WHEN OLD.interval_days IS NOT NEW.interval_days OR OLD.next_backup_at IS NOT NEW.next_backup_at
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_id) VALUES('system','system/task','sync',NULL);
+END;
+CREATE TRIGGER live_blocklist_clear_commands_update AFTER UPDATE OF status ON blocklist_clear_commands
+WHEN OLD.status IS NOT NEW.status
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_id)
+ SELECT b.media_type,'command','updated',b.wire_id
+ FROM v3_command_batch_members m JOIN v3_command_batches b ON b.wire_id=m.wire_id
+ WHERE m.command_id=NEW.id;
+END;
 CREATE TRIGGER live_changes_trim AFTER INSERT ON live_changes
 BEGIN
  DELETE FROM live_changes WHERE sequence <= NEW.sequence-4096;
+END;
+CREATE TRIGGER live_collection_refresh_commands_insert AFTER INSERT ON collection_refresh_commands
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_id) VALUES('movies','system/task','sync',NULL);
+END;
+CREATE TRIGGER live_collection_refresh_commands_update AFTER UPDATE OF status ON collection_refresh_commands
+WHEN OLD.status IS NOT NEW.status
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_id)
+ SELECT b.media_type,'command','updated',b.wire_id
+ FROM v3_command_batch_members m JOIN v3_command_batches b ON b.wire_id=m.wire_id
+ WHERE m.command_id=NEW.id;
+ INSERT INTO live_changes(scope,entity,action,resource_id) VALUES('movies','system/task','sync',NULL);
+END;
+CREATE TRIGGER live_commands_insert AFTER INSERT ON commands
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_id) VALUES(NEW.media_type,'system/task','sync',NULL);
+END;
+CREATE TRIGGER live_commands_update AFTER UPDATE OF status ON commands
+WHEN OLD.status IS NOT NEW.status
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_id)
+ SELECT b.media_type,'command','updated',b.wire_id
+ FROM v3_command_batch_members m JOIN v3_command_batches b ON b.wire_id=m.wire_id
+ WHERE m.command_id=NEW.id;
+ INSERT INTO live_changes(scope,entity,action,resource_id) VALUES(NEW.media_type,'system/task','sync',NULL);
+END;
+CREATE TRIGGER live_diagnostic_commands_update AFTER UPDATE OF status ON diagnostic_commands
+WHEN OLD.status IS NOT NEW.status
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_id)
+ SELECT b.media_type,'command','updated',b.wire_id
+ FROM v3_command_batches b
+ WHERE json_extract(b.body_json,'$.__diagnosticMember[0]')=NEW.id;
+END;
+CREATE TRIGGER live_download_client_tags_delete AFTER DELETE ON download_client_tags
+WHEN EXISTS(SELECT 1 FROM provider_scopes WHERE provider_id=OLD.provider_id AND media_type=OLD.media_type)
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_key) VALUES(OLD.media_type,'downloadclient','updated',OLD.provider_id);
+END;
+CREATE TRIGGER live_download_client_tags_insert AFTER INSERT ON download_client_tags
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_key) VALUES(NEW.media_type,'downloadclient','updated',NEW.provider_id);
+END;
+CREATE TRIGGER live_download_failures_delete AFTER DELETE ON download_failures
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_id)
+ SELECT media_type,'queue','sync',NULL FROM rss_candidates WHERE id=OLD.candidate_id;
+END;
+CREATE TRIGGER live_download_failures_insert AFTER INSERT ON download_failures
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_id)
+ SELECT media_type,'queue','sync',NULL FROM rss_candidates WHERE id=NEW.candidate_id;
+END;
+CREATE TRIGGER live_download_processing_delete AFTER DELETE ON download_processing
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_id)
+ SELECT media_type,'queue','sync',NULL FROM rss_candidates WHERE id=OLD.candidate_id;
+END;
+CREATE TRIGGER live_download_processing_insert AFTER INSERT ON download_processing
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_id)
+ SELECT media_type,'queue','sync',NULL FROM rss_candidates WHERE id=NEW.candidate_id;
+END;
+CREATE TRIGGER live_download_processing_update AFTER UPDATE ON download_processing
+WHEN OLD.status IS NOT NEW.status OR OLD.error_code IS NOT NEW.error_code
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_id)
+ SELECT media_type,'queue','sync',NULL FROM rss_candidates WHERE id=NEW.candidate_id;
+END;
+CREATE TRIGGER live_download_refresh_schedules_delete AFTER DELETE ON download_refresh_schedules
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_id) VALUES(OLD.media_type,'system/task','sync',NULL);
+END;
+CREATE TRIGGER live_download_refresh_schedules_insert AFTER INSERT ON download_refresh_schedules
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_id) VALUES(NEW.media_type,'system/task','sync',NULL);
+END;
+CREATE TRIGGER live_download_refresh_schedules_update AFTER UPDATE ON download_refresh_schedules
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_id) VALUES(NEW.media_type,'system/task','sync',NULL);
 END;
 CREATE TRIGGER live_download_refresh_snapshots_delete AFTER DELETE ON download_refresh_snapshots
 BEGIN
@@ -4393,6 +4535,14 @@ END;
 CREATE TRIGGER live_download_refresh_snapshots_update AFTER UPDATE ON download_refresh_snapshots
 BEGIN
  INSERT INTO live_changes(scope,entity,action,resource_id) VALUES(NEW.media_type,'queue','sync',NULL);
+END;
+CREATE TRIGGER live_downloaded_scan_commands_update AFTER UPDATE OF status ON downloaded_scan_commands
+WHEN OLD.status IS NOT NEW.status
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_id)
+ SELECT b.media_type,'command','updated',b.wire_id
+ FROM v3_command_batch_members m JOIN v3_command_batches b ON b.wire_id=m.wire_id
+ WHERE m.command_id=NEW.id;
 END;
 CREATE TRIGGER live_episode_files_delete AFTER DELETE ON episode_files
 BEGIN
@@ -4418,9 +4568,246 @@ CREATE TRIGGER live_episodes_update AFTER UPDATE ON episodes
 BEGIN
  INSERT INTO live_changes(scope,entity,action,resource_id) VALUES('tv','episode','updated',NEW.id);
 END;
+CREATE TRIGGER live_file_metadata_delete AFTER DELETE ON file_metadata
+WHEN (OLD.media_type='tv' AND EXISTS(SELECT 1 FROM episode_files WHERE id=OLD.episode_file_id))
+  OR (OLD.media_type='movies' AND EXISTS(SELECT 1 FROM movie_files WHERE id=OLD.movie_file_id))
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_id)
+ VALUES(OLD.media_type,CASE OLD.media_type WHEN 'tv' THEN 'episodefile' ELSE 'moviefile' END,'updated',coalesce(OLD.episode_file_id,OLD.movie_file_id));
+END;
+CREATE TRIGGER live_file_metadata_insert AFTER INSERT ON file_metadata
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_id)
+ VALUES(NEW.media_type,CASE NEW.media_type WHEN 'tv' THEN 'episodefile' ELSE 'moviefile' END,'updated',coalesce(NEW.episode_file_id,NEW.movie_file_id));
+END;
+CREATE TRIGGER live_file_metadata_update AFTER UPDATE ON file_metadata
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_id)
+ VALUES(NEW.media_type,CASE NEW.media_type WHEN 'tv' THEN 'episodefile' ELSE 'moviefile' END,'updated',coalesce(NEW.episode_file_id,NEW.movie_file_id));
+END;
 CREATE TRIGGER live_health_checks_update AFTER UPDATE ON health_checks WHEN OLD.severity IS NOT NEW.severity OR OLD.message IS NOT NEW.message
 BEGIN
  INSERT INTO live_changes(scope,entity,action,resource_id) VALUES(NEW.scope,'health','sync',NULL);
+END;
+CREATE TRIGGER live_health_commands_insert AFTER INSERT ON health_commands
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_id) VALUES('system','system/task','sync',NULL);
+END;
+CREATE TRIGGER live_health_commands_update AFTER UPDATE OF status ON health_commands
+WHEN OLD.status IS NOT NEW.status
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_id)
+ SELECT b.media_type,'command','updated',b.wire_id
+ FROM v3_command_batch_members m JOIN v3_command_batches b ON b.wire_id=m.wire_id
+ WHERE m.command_id=NEW.id;
+ INSERT INTO live_changes(scope,entity,action,resource_id) VALUES('system','system/task','sync',NULL);
+END;
+CREATE TRIGGER live_health_lifecycle_task_update AFTER UPDATE ON health_lifecycle
+WHEN OLD.next_scheduled_at IS NOT NEW.next_scheduled_at OR OLD.last_batch_completed_at IS NOT NEW.last_batch_completed_at
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_id) VALUES('system','system/task','sync',NULL);
+END;
+CREATE TRIGGER live_import_list_exclusions_collection_delete AFTER DELETE ON import_list_exclusions
+WHEN OLD.media_type='movies'
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_id)
+ SELECT DISTINCT 'movies','collection','updated',m.collection_id
+ FROM movie_collection_members m JOIN movie_metadata d ON d.id=m.metadata_id
+ WHERE d.tmdb_id=OLD.external_id;
+END;
+CREATE TRIGGER live_import_list_exclusions_collection_insert AFTER INSERT ON import_list_exclusions
+WHEN NEW.media_type='movies'
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_id)
+ SELECT DISTINCT 'movies','collection','updated',m.collection_id
+ FROM movie_collection_members m JOIN movie_metadata d ON d.id=m.metadata_id
+ WHERE d.tmdb_id=NEW.external_id;
+END;
+CREATE TRIGGER live_import_list_exclusions_collection_update AFTER UPDATE ON import_list_exclusions
+WHEN (OLD.media_type='movies' OR NEW.media_type='movies')
+  AND (OLD.external_id IS NOT NEW.external_id OR OLD.media_type IS NOT NEW.media_type)
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_id)
+ SELECT DISTINCT 'movies','collection','updated',m.collection_id
+ FROM movie_collection_members m JOIN movie_metadata d ON d.id=m.metadata_id
+ WHERE (OLD.media_type='movies' AND d.tmdb_id=OLD.external_id)
+    OR (NEW.media_type='movies' AND d.tmdb_id=NEW.external_id);
+END;
+CREATE TRIGGER live_import_list_runs_insert AFTER INSERT ON import_list_runs
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_id) VALUES(NEW.media_type,'system/task','sync',NULL);
+END;
+CREATE TRIGGER live_import_list_runs_update AFTER UPDATE OF status ON import_list_runs
+WHEN OLD.status IS NOT NEW.status
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_id)
+ SELECT b.media_type,'command','updated',b.wire_id
+ FROM v3_command_batch_members m JOIN v3_command_batches b ON b.wire_id=m.wire_id
+ WHERE m.command_id=NEW.id;
+ INSERT INTO live_changes(scope,entity,action,resource_id) VALUES(NEW.media_type,'system/task','sync',NULL);
+END;
+CREATE TRIGGER live_import_list_tags_delete AFTER DELETE ON import_list_tags
+WHEN EXISTS(SELECT 1 FROM import_lists WHERE id=OLD.list_id)
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_key) VALUES(OLD.media_type,'importlist','updated',OLD.list_id);
+END;
+CREATE TRIGGER live_import_list_tags_insert AFTER INSERT ON import_list_tags
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_key) VALUES(NEW.media_type,'importlist','updated',NEW.list_id);
+END;
+CREATE TRIGGER live_import_lists_delete AFTER DELETE ON import_lists
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_key) VALUES(OLD.media_type,'importlist','deleted',OLD.id);
+ INSERT INTO live_changes(scope,entity,action,resource_id) VALUES(OLD.media_type,'system/task','sync',NULL);
+END;
+CREATE TRIGGER live_import_lists_insert AFTER INSERT ON import_lists
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_key) VALUES(NEW.media_type,'importlist','updated',NEW.id);
+ INSERT INTO live_changes(scope,entity,action,resource_id) VALUES(NEW.media_type,'system/task','sync',NULL);
+END;
+CREATE TRIGGER live_import_lists_task_update AFTER UPDATE ON import_lists
+WHEN OLD.enabled IS NOT NEW.enabled OR OLD.interval_minutes IS NOT NEW.interval_minutes
+  OR OLD.last_sync_at IS NOT NEW.last_sync_at OR OLD.last_error IS NOT NEW.last_error
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_id) VALUES(NEW.media_type,'system/task','sync',NULL);
+END;
+CREATE TRIGGER live_import_lists_update AFTER UPDATE ON import_lists
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_key) VALUES(NEW.media_type,'importlist','updated',NEW.id);
+END;
+CREATE TRIGGER live_indexer_release_options_delete AFTER DELETE ON indexer_release_options
+WHEN EXISTS(SELECT 1 FROM provider_scopes WHERE provider_id=OLD.provider_id AND media_type=OLD.media_type)
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_key) VALUES(OLD.media_type,'indexer','updated',OLD.provider_id);
+END;
+CREATE TRIGGER live_indexer_release_options_insert AFTER INSERT ON indexer_release_options
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_key) VALUES(NEW.media_type,'indexer','updated',NEW.provider_id);
+END;
+CREATE TRIGGER live_indexer_release_options_update AFTER UPDATE ON indexer_release_options
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_key) VALUES(NEW.media_type,'indexer','updated',NEW.provider_id);
+END;
+CREATE TRIGGER live_indexer_seed_criteria_delete AFTER DELETE ON indexer_seed_criteria
+WHEN EXISTS(SELECT 1 FROM provider_scopes WHERE provider_id=OLD.provider_id AND media_type=OLD.media_type)
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_key) VALUES(OLD.media_type,'indexer','updated',OLD.provider_id);
+END;
+CREATE TRIGGER live_indexer_seed_criteria_insert AFTER INSERT ON indexer_seed_criteria
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_key) VALUES(NEW.media_type,'indexer','updated',NEW.provider_id);
+END;
+CREATE TRIGGER live_indexer_seed_criteria_update AFTER UPDATE ON indexer_seed_criteria
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_key) VALUES(NEW.media_type,'indexer','updated',NEW.provider_id);
+END;
+CREATE TRIGGER live_library_moves_update AFTER UPDATE OF phase ON library_moves
+WHEN OLD.phase IS NOT NEW.phase
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_id)
+ SELECT b.media_type,'command','updated',b.wire_id
+ FROM v3_command_batch_members m JOIN v3_command_batches b ON b.wire_id=m.wire_id
+ WHERE m.family='move' AND m.command_id=NEW.batch_id;
+END;
+CREATE TRIGGER live_library_refresh_schedules_insert AFTER INSERT ON library_refresh_schedules
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_id) VALUES(NEW.media_type,'system/task','sync',NULL);
+END;
+CREATE TRIGGER live_library_refresh_schedules_update AFTER UPDATE ON library_refresh_schedules
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_id) VALUES(NEW.media_type,'system/task','sync',NULL);
+END;
+CREATE TRIGGER live_library_settings_wanted_insert AFTER INSERT ON library_settings
+WHEN NEW.quality_profile_id IS NOT NULL
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_id) VALUES(NEW.media_type,'wanted/missing','sync',NULL);
+ INSERT INTO live_changes(scope,entity,action,resource_id) VALUES(NEW.media_type,'wanted/cutoff','sync',NULL);
+END;
+CREATE TRIGGER live_library_settings_wanted_update AFTER UPDATE ON library_settings
+WHEN OLD.quality_profile_id IS NOT NEW.quality_profile_id
+  OR OLD.minimum_availability IS NOT NEW.minimum_availability
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_id) VALUES(NEW.media_type,'wanted/missing','sync',NULL);
+ INSERT INTO live_changes(scope,entity,action,resource_id) VALUES(NEW.media_type,'wanted/cutoff','sync',NULL);
+END;
+CREATE TRIGGER live_maintenance_schedules_insert AFTER INSERT ON maintenance_schedules
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_id) VALUES('system','system/task','sync',NULL);
+END;
+CREATE TRIGGER live_maintenance_schedules_update AFTER UPDATE ON maintenance_schedules
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_id) VALUES('system','system/task','sync',NULL);
+END;
+CREATE TRIGGER live_manual_import_commands_update AFTER UPDATE OF status ON manual_import_commands
+WHEN OLD.status IS NOT NEW.status
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_id)
+ SELECT b.media_type,'command','updated',b.wire_id
+ FROM v3_command_batch_members m JOIN v3_command_batches b ON b.wire_id=m.wire_id
+ WHERE m.command_id=NEW.id;
+END;
+CREATE TRIGGER live_metadata_consumers_delete AFTER DELETE ON metadata_consumers
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_key) VALUES(OLD.media_type,'metadata','deleted',OLD.implementation);
+END;
+CREATE TRIGGER live_metadata_consumers_insert AFTER INSERT ON metadata_consumers
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_key) VALUES(NEW.media_type,'metadata','updated',NEW.implementation);
+END;
+CREATE TRIGGER live_metadata_consumers_update AFTER UPDATE ON metadata_consumers
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_key) VALUES(NEW.media_type,'metadata','updated',NEW.implementation);
+END;
+CREATE TRIGGER live_metadata_refresh_commands_insert AFTER INSERT ON metadata_refresh_commands
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_key) VALUES(NEW.media_type,'command','updated','metadata_refresh:'||NEW.id);
+END;
+CREATE TRIGGER live_metadata_refresh_commands_update AFTER UPDATE OF status ON metadata_refresh_commands
+WHEN OLD.status IS NOT NEW.status AND NOT EXISTS(SELECT 1 FROM v3_refresh_members WHERE command_id=NEW.id)
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_key) VALUES(NEW.media_type,'command','updated','metadata_refresh:'||NEW.id);
+END;
+CREATE TRIGGER live_movie_collection_members_delete AFTER DELETE ON movie_collection_members
+WHEN EXISTS(SELECT 1 FROM movie_collections WHERE id=OLD.collection_id)
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_id) VALUES('movies','collection','updated',OLD.collection_id);
+END;
+CREATE TRIGGER live_movie_collection_members_insert AFTER INSERT ON movie_collection_members
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_id) VALUES('movies','collection','updated',NEW.collection_id);
+END;
+CREATE TRIGGER live_movie_collection_members_update AFTER UPDATE ON movie_collection_members
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_id) VALUES('movies','collection','updated',NEW.collection_id);
+END;
+CREATE TRIGGER live_movie_collection_settings_insert AFTER INSERT ON movie_collection_settings
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_id) VALUES('movies','collection','updated',NEW.collection_id);
+END;
+CREATE TRIGGER live_movie_collection_settings_update AFTER UPDATE ON movie_collection_settings
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_id) VALUES('movies','collection','updated',NEW.collection_id);
+END;
+CREATE TRIGGER live_movie_collection_tags_delete AFTER DELETE ON movie_collection_tags
+WHEN EXISTS(SELECT 1 FROM movie_collections WHERE id=OLD.collection_id)
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_id) VALUES('movies','collection','updated',OLD.collection_id);
+END;
+CREATE TRIGGER live_movie_collection_tags_insert AFTER INSERT ON movie_collection_tags
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_id) VALUES('movies','collection','updated',NEW.collection_id);
+END;
+CREATE TRIGGER live_movie_collections_delete AFTER DELETE ON movie_collections
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_id) VALUES('movies','collection','deleted',OLD.id);
+END;
+CREATE TRIGGER live_movie_collections_insert AFTER INSERT ON movie_collections
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_id) VALUES('movies','collection','updated',NEW.id);
+END;
+CREATE TRIGGER live_movie_collections_update AFTER UPDATE ON movie_collections
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_id) VALUES('movies','collection','updated',NEW.id);
 END;
 CREATE TRIGGER live_movie_files_delete AFTER DELETE ON movie_files
 BEGIN
@@ -4434,6 +4821,67 @@ CREATE TRIGGER live_movie_files_update AFTER UPDATE ON movie_files
 BEGIN
  INSERT INTO live_changes(scope,entity,action,resource_id) VALUES('movies','moviefile','updated',NEW.id);
 END;
+CREATE TRIGGER live_movie_import_exclusions_collection_delete AFTER DELETE ON movie_import_exclusions
+WHEN OLD.excluded=1
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_id)
+ SELECT DISTINCT 'movies','collection','updated',m.collection_id
+ FROM movie_collection_members m JOIN movie_metadata d ON d.id=m.metadata_id
+ WHERE d.tmdb_id=OLD.tmdb_id;
+END;
+CREATE TRIGGER live_movie_import_exclusions_collection_insert AFTER INSERT ON movie_import_exclusions
+WHEN NEW.excluded=1
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_id)
+ SELECT DISTINCT 'movies','collection','updated',m.collection_id
+ FROM movie_collection_members m JOIN movie_metadata d ON d.id=m.metadata_id
+ WHERE d.tmdb_id=NEW.tmdb_id;
+END;
+CREATE TRIGGER live_movie_import_exclusions_collection_update AFTER UPDATE OF excluded ON movie_import_exclusions
+WHEN OLD.excluded IS NOT NEW.excluded
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_id)
+ SELECT DISTINCT 'movies','collection','updated',m.collection_id
+ FROM movie_collection_members m JOIN movie_metadata d ON d.id=m.metadata_id
+ WHERE d.tmdb_id=NEW.tmdb_id;
+END;
+CREATE TRIGGER live_movie_metadata_collection_update AFTER UPDATE ON movie_metadata
+WHEN OLD.title IS NOT NEW.title OR OLD.status IS NOT NEW.status
+  OR OLD.year IS NOT NEW.year OR OLD.tmdb_id IS NOT NEW.tmdb_id
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_id)
+ SELECT DISTINCT 'movies','collection','updated',collection_id
+ FROM movie_collection_members WHERE metadata_id=NEW.id;
+END;
+CREATE TRIGGER live_movie_metadata_schedule_update AFTER UPDATE ON movie_metadata
+WHEN (OLD.in_cinemas IS NOT NEW.in_cinemas OR OLD.digital_release IS NOT NEW.digital_release
+   OR OLD.physical_release IS NOT NEW.physical_release OR OLD.status IS NOT NEW.status
+   OR OLD.title IS NOT NEW.title)
+  AND EXISTS(SELECT 1 FROM movies WHERE metadata_id=NEW.id)
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_id) VALUES('movies','calendar','sync',NULL);
+ INSERT INTO live_changes(scope,entity,action,resource_id) VALUES('movies','wanted/missing','sync',NULL);
+ INSERT INTO live_changes(scope,entity,action,resource_id) VALUES('movies','wanted/cutoff','sync',NULL);
+END;
+CREATE TRIGGER live_movies_collection_delete AFTER DELETE ON movies
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_id)
+ SELECT DISTINCT 'movies','collection','updated',collection_id
+ FROM movie_collection_members WHERE metadata_id=OLD.metadata_id;
+END;
+CREATE TRIGGER live_movies_collection_insert AFTER INSERT ON movies
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_id)
+ SELECT DISTINCT 'movies','collection','updated',collection_id
+ FROM movie_collection_members WHERE metadata_id=NEW.metadata_id;
+END;
+CREATE TRIGGER live_movies_collection_update AFTER UPDATE OF metadata_id ON movies
+WHEN OLD.metadata_id IS NOT NEW.metadata_id
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_id)
+ SELECT DISTINCT 'movies','collection','updated',collection_id
+ FROM movie_collection_members WHERE metadata_id IN (OLD.metadata_id,NEW.metadata_id);
+END;
 CREATE TRIGGER live_movies_delete AFTER DELETE ON movies
 BEGIN
  INSERT INTO live_changes(scope,entity,action,resource_id) VALUES('movies','movie','deleted',OLD.id);
@@ -4446,17 +4894,387 @@ CREATE TRIGGER live_movies_update AFTER UPDATE ON movies
 BEGIN
  INSERT INTO live_changes(scope,entity,action,resource_id) VALUES('movies','movie','updated',NEW.id);
 END;
+CREATE TRIGGER live_notification_scopes_delete AFTER DELETE ON notification_scopes
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_key) VALUES(OLD.media_type,'notification','deleted',OLD.notification_id);
+END;
+CREATE TRIGGER live_notification_scopes_insert AFTER INSERT ON notification_scopes
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_key) VALUES(NEW.media_type,'notification','updated',NEW.notification_id);
+END;
+CREATE TRIGGER live_notification_scopes_update AFTER UPDATE ON notification_scopes
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_key) VALUES(NEW.media_type,'notification','updated',NEW.notification_id);
+END;
+CREATE TRIGGER live_notification_tags_delete AFTER DELETE ON notification_tags
+WHEN EXISTS(SELECT 1 FROM notification_scopes WHERE notification_id=OLD.notification_id AND media_type=OLD.media_type)
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_key) VALUES(OLD.media_type,'notification','updated',OLD.notification_id);
+END;
+CREATE TRIGGER live_notification_tags_insert AFTER INSERT ON notification_tags
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_key) VALUES(NEW.media_type,'notification','updated',NEW.notification_id);
+END;
+CREATE TRIGGER live_notifications_update AFTER UPDATE ON notifications
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_key)
+ SELECT s.media_type,'notification','updated',NEW.id
+ FROM notification_scopes s WHERE s.notification_id=NEW.id;
+END;
+CREATE TRIGGER live_provider_scope_tags_delete AFTER DELETE ON provider_scope_tags
+WHEN EXISTS(SELECT 1 FROM provider_scopes WHERE provider_id=OLD.provider_id AND media_type=OLD.media_type)
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_key) VALUES(OLD.media_type,'indexer','updated',OLD.provider_id);
+END;
+CREATE TRIGGER live_provider_scope_tags_insert AFTER INSERT ON provider_scope_tags
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_key) VALUES(NEW.media_type,'indexer','updated',NEW.provider_id);
+END;
+CREATE TRIGGER live_provider_scopes_delete AFTER DELETE ON provider_scopes
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_key)
+ SELECT OLD.media_type,CASE kind WHEN 'download_client' THEN 'downloadclient' ELSE 'indexer' END,'deleted',OLD.provider_id
+ FROM provider_implementations WHERE implementation=OLD.implementation;
+END;
+CREATE TRIGGER live_provider_scopes_insert AFTER INSERT ON provider_scopes
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_key)
+ SELECT NEW.media_type,CASE kind WHEN 'download_client' THEN 'downloadclient' ELSE 'indexer' END,'updated',NEW.provider_id
+ FROM provider_implementations WHERE implementation=NEW.implementation;
+END;
+CREATE TRIGGER live_provider_scopes_update AFTER UPDATE ON provider_scopes
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_key)
+ SELECT NEW.media_type,CASE kind WHEN 'download_client' THEN 'downloadclient' ELSE 'indexer' END,'updated',NEW.provider_id
+ FROM provider_implementations WHERE implementation=NEW.implementation;
+END;
+CREATE TRIGGER live_providers_update AFTER UPDATE ON providers
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_key)
+ SELECT s.media_type,CASE i.kind WHEN 'download_client' THEN 'downloadclient' ELSE 'indexer' END,'updated',NEW.id
+ FROM provider_scopes s JOIN provider_implementations i ON i.implementation=NEW.implementation
+ WHERE s.provider_id=NEW.id;
+END;
+CREATE TRIGGER live_quality_definitions_delete AFTER DELETE ON quality_definitions
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_id) VALUES(OLD.media_type,'qualitydefinition','deleted',OLD.quality_id);
+END;
+CREATE TRIGGER live_quality_definitions_insert AFTER INSERT ON quality_definitions
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_id) VALUES(NEW.media_type,'qualitydefinition','updated',NEW.quality_id);
+END;
+CREATE TRIGGER live_quality_definitions_update AFTER UPDATE ON quality_definitions
+WHEN OLD.title IS NOT NEW.title OR OLD.min_size IS NOT NEW.min_size
+  OR OLD.max_size IS NOT NEW.max_size OR OLD.preferred_size IS NOT NEW.preferred_size
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_id) VALUES(NEW.media_type,'qualitydefinition','updated',NEW.quality_id);
+END;
+CREATE TRIGGER live_quality_profile_groups_cutoff_delete AFTER DELETE ON quality_profile_groups
+WHEN EXISTS(SELECT 1 FROM library_settings WHERE quality_profile_id=OLD.profile_id)
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_id)
+ SELECT media_type,'wanted/cutoff','sync',NULL FROM quality_profiles WHERE id=OLD.profile_id;
+END;
+CREATE TRIGGER live_quality_profile_groups_cutoff_insert AFTER INSERT ON quality_profile_groups
+WHEN EXISTS(SELECT 1 FROM library_settings WHERE quality_profile_id=NEW.profile_id)
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_id)
+ SELECT media_type,'wanted/cutoff','sync',NULL FROM quality_profiles WHERE id=NEW.profile_id;
+END;
+CREATE TRIGGER live_quality_profile_groups_cutoff_update AFTER UPDATE ON quality_profile_groups
+WHEN (OLD.position IS NOT NEW.position OR OLD.allowed IS NOT NEW.allowed)
+  AND EXISTS(SELECT 1 FROM library_settings WHERE quality_profile_id=NEW.profile_id)
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_id)
+ SELECT media_type,'wanted/cutoff','sync',NULL FROM quality_profiles WHERE id=NEW.profile_id;
+END;
+CREATE TRIGGER live_quality_profile_items_cutoff_delete AFTER DELETE ON quality_profile_items
+WHEN EXISTS(SELECT 1 FROM library_settings WHERE media_type=OLD.media_type AND quality_profile_id=OLD.profile_id)
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_id) VALUES(OLD.media_type,'wanted/cutoff','sync',NULL);
+END;
+CREATE TRIGGER live_quality_profile_items_cutoff_insert AFTER INSERT ON quality_profile_items
+WHEN EXISTS(SELECT 1 FROM library_settings WHERE media_type=NEW.media_type AND quality_profile_id=NEW.profile_id)
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_id) VALUES(NEW.media_type,'wanted/cutoff','sync',NULL);
+END;
+CREATE TRIGGER live_quality_profile_items_cutoff_update AFTER UPDATE ON quality_profile_items
+WHEN (OLD.position IS NOT NEW.position OR OLD.allowed IS NOT NEW.allowed OR OLD.group_id IS NOT NEW.group_id)
+  AND EXISTS(SELECT 1 FROM library_settings WHERE media_type=NEW.media_type AND quality_profile_id=NEW.profile_id)
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_id) VALUES(NEW.media_type,'wanted/cutoff','sync',NULL);
+END;
+CREATE TRIGGER live_quality_profile_policies_cutoff_delete AFTER DELETE ON quality_profile_policies
+WHEN EXISTS(SELECT 1 FROM library_settings WHERE media_type=OLD.media_type AND quality_profile_id=OLD.profile_id)
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_id) VALUES(OLD.media_type,'wanted/cutoff','sync',NULL);
+END;
+CREATE TRIGGER live_quality_profile_policies_cutoff_insert AFTER INSERT ON quality_profile_policies
+WHEN EXISTS(SELECT 1 FROM library_settings WHERE media_type=NEW.media_type AND quality_profile_id=NEW.profile_id)
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_id) VALUES(NEW.media_type,'wanted/cutoff','sync',NULL);
+END;
+CREATE TRIGGER live_quality_profile_policies_cutoff_update AFTER UPDATE ON quality_profile_policies
+WHEN (OLD.upgrade_allowed IS NOT NEW.upgrade_allowed OR OLD.cutoff_quality_id IS NOT NEW.cutoff_quality_id
+   OR OLD.cutoff_group_id IS NOT NEW.cutoff_group_id)
+  AND EXISTS(SELECT 1 FROM library_settings WHERE media_type=NEW.media_type AND quality_profile_id=NEW.profile_id)
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_id) VALUES(NEW.media_type,'wanted/cutoff','sync',NULL);
+END;
+CREATE TRIGGER live_quality_reset_commands_update AFTER UPDATE OF status ON quality_reset_commands
+WHEN OLD.status IS NOT NEW.status
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_id)
+ SELECT b.media_type,'command','updated',b.wire_id
+ FROM v3_command_batch_members m JOIN v3_command_batches b ON b.wire_id=m.wire_id
+ WHERE m.command_id=NEW.id;
+END;
+CREATE TRIGGER live_queue_choices_delete AFTER DELETE ON queue_choices
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_id) VALUES(OLD.media_type,'queue','sync',NULL);
+END;
+CREATE TRIGGER live_queue_choices_insert AFTER INSERT ON queue_choices
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_id) VALUES(NEW.media_type,'queue','sync',NULL);
+END;
+CREATE TRIGGER live_queue_choices_update AFTER UPDATE ON queue_choices
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_id) VALUES(NEW.media_type,'queue','sync',NULL);
+END;
+CREATE TRIGGER live_queue_removals_delete AFTER DELETE ON queue_removals
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_id) VALUES(OLD.media_type,'queue','sync',NULL);
+END;
+CREATE TRIGGER live_queue_removals_insert AFTER INSERT ON queue_removals
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_id) VALUES(NEW.media_type,'queue','sync',NULL);
+END;
+CREATE TRIGGER live_queue_removals_update AFTER UPDATE ON queue_removals
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_id) VALUES(NEW.media_type,'queue','sync',NULL);
+END;
+CREATE TRIGGER live_recycle_bin_cleanup_commands_insert AFTER INSERT ON recycle_bin_cleanup_commands
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_id) VALUES(NEW.media_type,'system/task','sync',NULL);
+END;
+CREATE TRIGGER live_recycle_bin_cleanup_commands_update AFTER UPDATE OF status ON recycle_bin_cleanup_commands
+WHEN OLD.status IS NOT NEW.status
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_id)
+ SELECT b.media_type,'command','updated',b.wire_id
+ FROM v3_command_batch_members m JOIN v3_command_batches b ON b.wire_id=m.wire_id
+ WHERE m.command_id=NEW.id;
+ INSERT INTO live_changes(scope,entity,action,resource_id) VALUES(NEW.media_type,'system/task','sync',NULL);
+END;
+CREATE TRIGGER live_recycle_bin_settings_insert AFTER INSERT ON recycle_bin_settings
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_id) VALUES(NEW.media_type,'system/task','sync',NULL);
+END;
+CREATE TRIGGER live_recycle_bin_settings_update AFTER UPDATE ON recycle_bin_settings
+WHEN OLD.path IS NOT NEW.path OR OLD.cleanup_days IS NOT NEW.cleanup_days OR OLD.next_cleanup_at IS NOT NEW.next_cleanup_at
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_id) VALUES(NEW.media_type,'system/task','sync',NULL);
+END;
+CREATE TRIGGER live_release_check_runs_insert AFTER INSERT ON release_check_runs
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_id) VALUES('system','system/task','sync',NULL);
+END;
+CREATE TRIGGER live_release_check_runs_update AFTER UPDATE OF status ON release_check_runs
+WHEN OLD.status IS NOT NEW.status
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_id)
+ SELECT b.media_type,'command','updated',b.wire_id
+ FROM v3_command_batch_members m JOIN v3_command_batches b ON b.wire_id=m.wire_id
+ WHERE m.command_id=NEW.id;
+ INSERT INTO live_changes(scope,entity,action,resource_id) VALUES('system','system/task','sync',NULL);
+END;
+CREATE TRIGGER live_rename_commands_update AFTER UPDATE OF status ON rename_commands
+WHEN OLD.status IS NOT NEW.status
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_id)
+ SELECT b.media_type,'command','updated',b.wire_id
+ FROM v3_command_batch_members m JOIN v3_command_batches b ON b.wire_id=m.wire_id
+ WHERE m.command_id=NEW.id;
+END;
+CREATE TRIGGER live_rescan_commands_insert AFTER INSERT ON rescan_commands
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_key) VALUES(NEW.media_type,'command','updated','rescan:'||NEW.id);
+END;
+CREATE TRIGGER live_rescan_commands_update AFTER UPDATE OF status ON rescan_commands
+WHEN OLD.status IS NOT NEW.status
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_key) VALUES(NEW.media_type,'command','updated','rescan:'||NEW.id);
+END;
+CREATE TRIGGER live_root_folders_delete AFTER DELETE ON root_folders
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_id) VALUES(OLD.media_type,'rootfolder','deleted',OLD.id);
+END;
+CREATE TRIGGER live_root_folders_insert AFTER INSERT ON root_folders
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_id) VALUES(NEW.media_type,'rootfolder','updated',NEW.id);
+END;
+CREATE TRIGGER live_root_folders_update AFTER UPDATE ON root_folders
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_id) VALUES(NEW.media_type,'rootfolder','updated',NEW.id);
+END;
+CREATE TRIGGER live_rss_candidates_queue_delete AFTER DELETE ON rss_candidates
+WHEN OLD.status IN ('pending','prepared','submitting','reconciling','observed')
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_id) VALUES(OLD.media_type,'queue','sync',NULL);
+END;
+CREATE TRIGGER live_rss_candidates_queue_insert AFTER INSERT ON rss_candidates
+WHEN NEW.status IN ('pending','prepared','submitting','reconciling','observed')
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_id) VALUES(NEW.media_type,'queue','sync',NULL);
+END;
+CREATE TRIGGER live_rss_candidates_queue_update AFTER UPDATE ON rss_candidates
+WHEN OLD.status IS NOT NEW.status OR OLD.observed_hash IS NOT NEW.observed_hash
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_id) VALUES(NEW.media_type,'queue','sync',NULL);
+END;
+CREATE TRIGGER live_rss_commands_insert AFTER INSERT ON rss_commands
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_id) VALUES(NEW.media_type,'system/task','sync',NULL);
+END;
+CREATE TRIGGER live_rss_commands_update AFTER UPDATE OF status ON rss_commands
+WHEN OLD.status IS NOT NEW.status
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_id)
+ SELECT b.media_type,'command','updated',b.wire_id
+ FROM v3_command_batch_members m JOIN v3_command_batches b ON b.wire_id=m.wire_id
+ WHERE m.command_id=NEW.id;
+ INSERT INTO live_changes(scope,entity,action,resource_id) VALUES(NEW.media_type,'system/task','sync',NULL);
+END;
+CREATE TRIGGER live_rss_schedules_delete AFTER DELETE ON rss_schedules
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_id) VALUES(OLD.media_type,'system/task','sync',NULL);
+END;
+CREATE TRIGGER live_rss_schedules_insert AFTER INSERT ON rss_schedules
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_id) VALUES(NEW.media_type,'system/task','sync',NULL);
+END;
+CREATE TRIGGER live_rss_schedules_update AFTER UPDATE ON rss_schedules
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_id) VALUES(NEW.media_type,'system/task','sync',NULL);
+END;
+CREATE TRIGGER live_scene_refresh_schedules_insert AFTER INSERT ON scene_refresh_schedules
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_id) VALUES('tv','system/task','sync',NULL);
+END;
+CREATE TRIGGER live_scene_refresh_schedules_update AFTER UPDATE ON scene_refresh_schedules
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_id) VALUES('tv','system/task','sync',NULL);
+END;
+CREATE TRIGGER live_search_commands_update AFTER UPDATE OF status ON search_commands
+WHEN OLD.status IS NOT NEW.status
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_id)
+ SELECT b.media_type,'command','updated',b.wire_id
+ FROM v3_command_batch_members m JOIN v3_command_batches b ON b.wire_id=m.wire_id
+ WHERE m.command_id=NEW.id;
+ INSERT INTO live_changes(scope,entity,action,resource_key)
+ SELECT 'tv','command','updated','tv-search:'||group_id
+ FROM tv_search_members WHERE command_id=NEW.id;
+END;
 CREATE TRIGGER live_series_delete AFTER DELETE ON series
 BEGIN
  INSERT INTO live_changes(scope,entity,action,resource_id) VALUES('tv','series','deleted',OLD.id);
+END;
+CREATE TRIGGER live_series_file_delete_commands_update AFTER UPDATE OF status ON series_file_delete_commands
+WHEN OLD.status IS NOT NEW.status
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_id)
+ SELECT b.media_type,'command','updated',b.wire_id
+ FROM v3_command_batch_members m JOIN v3_command_batches b ON b.wire_id=m.wire_id
+ WHERE m.command_id=NEW.id;
 END;
 CREATE TRIGGER live_series_insert AFTER INSERT ON series
 BEGIN
  INSERT INTO live_changes(scope,entity,action,resource_id) VALUES('tv','series','updated',NEW.id);
 END;
+CREATE TRIGGER live_series_monitored_update AFTER UPDATE OF monitored ON series
+WHEN OLD.monitored IS NOT NEW.monitored
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_id) VALUES('tv','calendar','sync',NULL);
+ INSERT INTO live_changes(scope,entity,action,resource_id) VALUES('tv','wanted/missing','sync',NULL);
+ INSERT INTO live_changes(scope,entity,action,resource_id) VALUES('tv','wanted/cutoff','sync',NULL);
+END;
 CREATE TRIGGER live_series_update AFTER UPDATE ON series
 BEGIN
  INSERT INTO live_changes(scope,entity,action,resource_id) VALUES('tv','series','updated',NEW.id);
+END;
+CREATE TRIGGER live_system_task_passes_insert AFTER INSERT ON system_task_passes
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_id)
+ VALUES(CASE WHEN NEW.task='metadata-tv' OR NEW.task GLOB 'scene-*' THEN 'tv' WHEN NEW.task='metadata-movies' THEN 'movies' ELSE 'system' END,'system/task','sync',NULL);
+END;
+CREATE TRIGGER live_system_task_passes_update AFTER UPDATE OF status ON system_task_passes
+WHEN OLD.status IS NOT NEW.status
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_id)
+ SELECT b.media_type,'command','updated',b.wire_id
+ FROM v3_command_batch_members m JOIN v3_command_batches b ON b.wire_id=m.wire_id
+ WHERE m.command_id=NEW.id;
+ INSERT INTO live_changes(scope,entity,action,resource_id)
+ VALUES(CASE WHEN NEW.task='metadata-tv' OR NEW.task GLOB 'scene-*' THEN 'tv' WHEN NEW.task='metadata-movies' THEN 'movies' ELSE 'system' END,'system/task','sync',NULL);
+END;
+CREATE TRIGGER live_tags_delete AFTER DELETE ON tags
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_id) VALUES(OLD.media_type,'tag','deleted',OLD.id);
+END;
+CREATE TRIGGER live_tags_insert AFTER INSERT ON tags
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_id) VALUES(NEW.media_type,'tag','updated',NEW.id);
+END;
+CREATE TRIGGER live_tags_update AFTER UPDATE ON tags
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_id) VALUES(NEW.media_type,'tag','updated',NEW.id);
+END;
+CREATE TRIGGER live_transport_preferences_delete AFTER DELETE ON transport_preferences
+WHEN EXISTS(SELECT 1 FROM provider_scopes WHERE provider_id=OLD.provider_id AND media_type=OLD.media_type)
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_key)
+ SELECT OLD.media_type,CASE i.kind WHEN 'download_client' THEN 'downloadclient' ELSE 'indexer' END,'updated',OLD.provider_id
+ FROM providers p JOIN provider_implementations i ON i.implementation=p.implementation
+ WHERE p.id=OLD.provider_id;
+END;
+CREATE TRIGGER live_transport_preferences_insert AFTER INSERT ON transport_preferences
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_key)
+ SELECT NEW.media_type,CASE i.kind WHEN 'download_client' THEN 'downloadclient' ELSE 'indexer' END,'updated',NEW.provider_id
+ FROM providers p JOIN provider_implementations i ON i.implementation=p.implementation
+ WHERE p.id=NEW.provider_id;
+END;
+CREATE TRIGGER live_transport_preferences_update AFTER UPDATE ON transport_preferences
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_key)
+ SELECT NEW.media_type,CASE i.kind WHEN 'download_client' THEN 'downloadclient' ELSE 'indexer' END,'updated',NEW.provider_id
+ FROM providers p JOIN provider_implementations i ON i.implementation=p.implementation
+ WHERE p.id=NEW.provider_id;
+END;
+CREATE TRIGGER live_tv_search_groups_insert AFTER INSERT ON tv_search_groups
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_key) VALUES('tv','command','updated','tv-search:'||NEW.id);
+END;
+CREATE TRIGGER live_tv_search_members_update AFTER UPDATE OF status ON tv_search_members
+WHEN OLD.status IS NOT NEW.status
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_key) VALUES('tv','command','updated','tv-search:'||NEW.group_id);
+END;
+CREATE TRIGGER live_v3_command_batches_insert AFTER INSERT ON v3_command_batches
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_id) VALUES(NEW.media_type,'command','updated',NEW.wire_id);
+END;
+CREATE TRIGGER live_v3_refresh_members_insert AFTER INSERT ON v3_refresh_members
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_id)
+ SELECT media_type,'command','updated',NEW.wire_id FROM v3_wire_ids WHERE id=NEW.wire_id;
+END;
+CREATE TRIGGER live_v3_refresh_members_update AFTER UPDATE OF status ON v3_refresh_members
+WHEN OLD.status IS NOT NEW.status
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_id)
+ SELECT media_type,'command','updated',NEW.wire_id FROM v3_wire_ids WHERE id=NEW.wire_id;
 END;
 CREATE TRIGGER maintenance_movie_attached AFTER INSERT ON movies
 BEGIN
@@ -5321,10 +6139,11 @@ WHEN NOT ((NEW.implementation IN ('torznab','newznab') AND NEW.categories IS NOT
     AND typeof(NEW.recent_priority)='integer' AND NEW.recent_priority IN (-100,-2,-1,0,1,2)
     AND typeof(NEW.older_priority)='integer' AND NEW.older_priority IN (-100,-2,-1,0,1,2))
   OR ((NEW.implementation <> 'freebox' OR (NEW.category NOT IN ('.','..') AND NEW.category NOT GLOB '*[^a-z.-]*' AND instr(substr(NEW.category,2),'.')=0))
-    AND (NEW.implementation <> 'tribler' OR (NEW.media_type='tv' AND NEW.recent_priority=0 AND NEW.older_priority=0 AND NEW.initial_state='started' AND NEW.category NOT IN ('.','..'))) AND NEW.implementation IN ('deluge','rtorrent','utorrent','flood','aria2','downloadstation','rqbit','hadouken','tribler','freebox') AND NEW.categories IS NULL AND NEW.anime_categories IS NULL
+    AND (NEW.implementation <> 'tribler' OR (NEW.media_type='tv' AND NEW.category NOT IN ('.','..')))
+    AND NEW.implementation IN ('deluge','rtorrent','utorrent','flood','aria2','downloadstation','rqbit','hadouken','tribler','freebox') AND NEW.categories IS NULL AND NEW.anime_categories IS NULL
     AND NEW.imported_category IS NULL AND NEW.download_client_id IS NULL
-    AND typeof(NEW.recent_priority)='integer' AND NEW.recent_priority IN (0,1)
-    AND typeof(NEW.older_priority)='integer' AND NEW.older_priority IN (0,1)
+    AND typeof(NEW.recent_priority)='integer' AND ((NEW.implementation='rtorrent' AND NEW.recent_priority IN (-2,-1,0,1)) OR NEW.recent_priority IN (0,1))
+    AND typeof(NEW.older_priority)='integer' AND ((NEW.implementation='rtorrent' AND NEW.older_priority IN (-2,-1,0,1)) OR NEW.older_priority IN (0,1))
     AND typeof(NEW.category)='text' AND length(NEW.category) BETWEEN 1 AND 64
     AND NEW.category NOT GLOB '*[^a-z0-9._-]*'))
 BEGIN SELECT RAISE(ABORT,'invalid provider scope shape'); END;
@@ -5358,10 +6177,11 @@ WHEN NOT ((NEW.implementation IN ('torznab','newznab') AND NEW.categories IS NOT
     AND typeof(NEW.recent_priority)='integer' AND NEW.recent_priority IN (-100,-2,-1,0,1,2)
     AND typeof(NEW.older_priority)='integer' AND NEW.older_priority IN (-100,-2,-1,0,1,2))
   OR ((NEW.implementation <> 'freebox' OR (NEW.category NOT IN ('.','..') AND NEW.category NOT GLOB '*[^a-z.-]*' AND instr(substr(NEW.category,2),'.')=0))
-    AND (NEW.implementation <> 'tribler' OR (NEW.media_type='tv' AND NEW.recent_priority=0 AND NEW.older_priority=0 AND NEW.initial_state='started' AND NEW.category NOT IN ('.','..'))) AND NEW.implementation IN ('deluge','rtorrent','utorrent','flood','aria2','downloadstation','rqbit','hadouken','tribler','freebox') AND NEW.categories IS NULL AND NEW.anime_categories IS NULL
+    AND (NEW.implementation <> 'tribler' OR (NEW.media_type='tv' AND NEW.category NOT IN ('.','..')))
+    AND NEW.implementation IN ('deluge','rtorrent','utorrent','flood','aria2','downloadstation','rqbit','hadouken','tribler','freebox') AND NEW.categories IS NULL AND NEW.anime_categories IS NULL
     AND NEW.imported_category IS NULL AND NEW.download_client_id IS NULL
-    AND typeof(NEW.recent_priority)='integer' AND NEW.recent_priority IN (0,1)
-    AND typeof(NEW.older_priority)='integer' AND NEW.older_priority IN (0,1)
+    AND typeof(NEW.recent_priority)='integer' AND ((NEW.implementation='rtorrent' AND NEW.recent_priority IN (-2,-1,0,1)) OR NEW.recent_priority IN (0,1))
+    AND typeof(NEW.older_priority)='integer' AND ((NEW.implementation='rtorrent' AND NEW.older_priority IN (-2,-1,0,1)) OR NEW.older_priority IN (0,1))
     AND typeof(NEW.category)='text' AND length(NEW.category) BETWEEN 1 AND 64
     AND NEW.category NOT GLOB '*[^a-z0-9._-]*'))
 BEGIN SELECT RAISE(ABORT,'invalid provider scope shape'); END;
@@ -5797,10 +6617,10 @@ BEGIN SELECT RAISE(ABORT,'invalid rqbit root owner'); END;
 CREATE TRIGGER rqbit_roots_replace BEFORE UPDATE ON rqbit_roots
 BEGIN SELECT RAISE(ABORT,'replace rqbit root instead'); END;
 CREATE TRIGGER rqbit_scope_insert BEFORE INSERT ON provider_scopes
-WHEN NEW.implementation='rqbit' AND (NEW.category IN ('.','..') OR NEW.recent_priority NOT IN (0,1) OR NEW.older_priority NOT IN (0,1) OR NEW.initial_state NOT IN ('started','stopped') OR NOT EXISTS(SELECT 1 FROM rqbit_roots WHERE provider_id=NEW.provider_id))
+WHEN NEW.implementation='rqbit' AND (NEW.category IN ('.','..') OR NEW.recent_priority NOT IN (0,1) OR NEW.older_priority NOT IN (0,1) OR NEW.initial_state NOT IN ('started','stopped'))
 BEGIN SELECT RAISE(ABORT,'invalid rqbit scope'); END;
 CREATE TRIGGER rqbit_scope_update BEFORE UPDATE ON provider_scopes
-WHEN NEW.implementation='rqbit' AND (NEW.category IN ('.','..') OR NEW.recent_priority NOT IN (0,1) OR NEW.older_priority NOT IN (0,1) OR NEW.initial_state NOT IN ('started','stopped') OR NOT EXISTS(SELECT 1 FROM rqbit_roots WHERE provider_id=NEW.provider_id))
+WHEN NEW.implementation='rqbit' AND (NEW.category IN ('.','..') OR NEW.recent_priority NOT IN (0,1) OR NEW.older_priority NOT IN (0,1) OR NEW.initial_state NOT IN ('started','stopped'))
 BEGIN SELECT RAISE(ABORT,'invalid rqbit scope'); END;
 CREATE TRIGGER rss_add_dispatch_admit BEFORE INSERT ON rss_add_dispatches
 WHEN NOT EXISTS(SELECT 1 FROM rss_candidates c WHERE c.id=NEW.candidate_id AND c.status='submitting' AND c.client_id=NEW.client_id AND c.client_revision=NEW.client_revision)
@@ -6092,12 +6912,12 @@ WHEN NEW.status='prepared' AND (
  json_type(NEW.submission_identity_json,'$.version') IS NOT 'integer'
  OR json_extract(NEW.submission_identity_json,'$.version') NOT IN (1,2)
  OR (json_extract(NEW.submission_identity_json,'$.version')=1 AND (
-   (SELECT count(*) FROM json_each(NEW.submission_identity_json)) NOT BETWEEN 5 AND 7
-   OR EXISTS(SELECT 1 FROM json_each(NEW.submission_identity_json) WHERE key NOT IN ('version','target','hashes','settings_fingerprint','payload_sha256','freebox_first','freebox_stop_ratio'))
+   (SELECT count(*) FROM json_each(NEW.submission_identity_json)) NOT BETWEEN 5 AND 8
+   OR EXISTS(SELECT 1 FROM json_each(NEW.submission_identity_json) WHERE key NOT IN ('version','target','hashes','settings_fingerprint','payload_sha256','freebox_first','freebox_stop_ratio','tribler_first'))
  ))
  OR (json_extract(NEW.submission_identity_json,'$.version')=2 AND (
-   (SELECT count(*) FROM json_each(NEW.submission_identity_json)) NOT BETWEEN 7 AND 9
-   OR EXISTS(SELECT 1 FROM json_each(NEW.submission_identity_json) WHERE key NOT IN ('version','target','series_id','episode_ids','hashes','settings_fingerprint','payload_sha256','freebox_first','freebox_stop_ratio'))
+   (SELECT count(*) FROM json_each(NEW.submission_identity_json)) NOT BETWEEN 7 AND 10
+   OR EXISTS(SELECT 1 FROM json_each(NEW.submission_identity_json) WHERE key NOT IN ('version','target','series_id','episode_ids','hashes','settings_fingerprint','payload_sha256','freebox_first','freebox_stop_ratio','tribler_first'))
    OR json_type(NEW.submission_identity_json,'$.series_id') IS NOT 'integer'
    OR json_extract(NEW.submission_identity_json,'$.series_id') NOT BETWEEN 1 AND 9007199254740991
    OR json_type(NEW.submission_identity_json,'$.episode_ids') IS NOT 'array'
@@ -6120,6 +6940,7 @@ WHEN NEW.status='prepared' AND (
  OR (SELECT count(DISTINCT length(value)) FROM json_each(NEW.submission_identity_json,'$.hashes'))!=json_array_length(NEW.submission_identity_json,'$.hashes')
  OR (json_type(NEW.submission_identity_json,'$.freebox_first') IS NOT NULL AND json_type(NEW.submission_identity_json,'$.freebox_first') NOT IN ('true','false'))
  OR (json_type(NEW.submission_identity_json,'$.freebox_stop_ratio') IS NOT NULL AND (json_type(NEW.submission_identity_json,'$.freebox_stop_ratio') IS NOT 'integer' OR json_extract(NEW.submission_identity_json,'$.freebox_stop_ratio') NOT BETWEEN 1 AND 100000))
+ OR (json_type(NEW.submission_identity_json,'$.tribler_first') IS NOT NULL AND json_type(NEW.submission_identity_json,'$.tribler_first') NOT IN ('true','false'))
 )
 BEGIN SELECT RAISE(ABORT,'submission identity must contain only validated receipt facts'); END;
 CREATE TRIGGER rss_legacy_unissued AFTER UPDATE OF status ON rss_candidates

@@ -514,3 +514,34 @@ test('only individual import list failures use list wording in Tasks', () => {
     assert.equal(describeTaskFailure('list-123', detail), '');
   assert.equal(describeTaskFailure('backup', 'transport'), '');
 });
+
+test('environment-backed OAuth app credentials satisfy UI validation without loosening user tokens', () => {
+  const envGuide = (provider, env_configured) => ({
+    provider, registration_url: 'https://example.com', env_vars: ['HRRDARR_TEST'], env_configured, instructions: 'setup',
+  });
+  const tmdbEnv = {
+    ...custom, implementation: 'tmdb', domains: ['movies'], default_interval_minutes: 720, min_interval_minutes: 720,
+    oauth_setup: envGuide('tmdb', true),
+    fields: [field({ name: 'access_token', label: 'Read access token', required: true, secret: true })],
+  };
+  const d = blankDraft(tmdbEnv, 'movies'); d.enableAutomaticAdd = false;
+  assert.equal(buildInput(d, tmdbEnv, []).ok, true, 'env-backed TMDb list saves/edits without stored secret');
+  const tmdbNoEnv = { ...tmdbEnv, oauth_setup: envGuide('tmdb', false) };
+  assert.match(buildInput(d, tmdbNoEnv, []).error, /Read access token is required/);
+  // Account lists still require a per-user grant token even when HRRDARR_TMDB_ACCESS_TOKEN is set.
+  const tmdbAcct = { ...tmdbEnv, implementation: 'tmdb_movie_user' };
+  const ad = blankDraft(tmdbAcct, 'movies'); ad.enableAutomaticAdd = false;
+  assert.match(buildInput(ad, tmdbAcct, []).error, /Read access token is required/);
+  // Simkl env default satisfies client_id only, not the user access_token.
+  const simklEnv = {
+    ...custom, implementation: 'simkl', domains: ['tv'], default_interval_minutes: 60, min_interval_minutes: 60,
+    oauth_setup: envGuide('simkl', true),
+    fields: [
+      field({ name: 'client_id', label: 'Client ID', required: true, secret: true }),
+      field({ name: 'access_token', label: 'Access token', required: true, secret: true }),
+    ],
+  };
+  const sd = blankDraft(simklEnv, 'tv'); sd.enableAutomaticAdd = false;
+  assert.match(buildInput(sd, simklEnv, []).error, /Access token is required/);
+  assert.equal(buildInput(sd, simklEnv, ['access_token']).ok, true);
+});

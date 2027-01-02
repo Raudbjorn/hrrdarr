@@ -4,13 +4,36 @@ use super::*;
 pub(crate) const MAX_RATIO: f64 = 9998.0;
 pub(crate) const MAX_MINUTES: i64 = 525_600;
 
-#[derive(Default, Clone, Copy, Debug, PartialEq)]
-pub(crate) struct SeedCriteria {
+#[derive(Default, Clone, Copy, Debug, PartialEq, Serialize, Deserialize, ts_rs::TS)]
+#[serde(deny_unknown_fields)]
+pub struct SeedCriteria {
+    #[serde(default, skip_serializing_if = "Option::is_none", alias = "seedRatio")]
+    #[ts(optional = nullable)]
     pub ratio: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none", alias = "seedTime")]
+    #[ts(optional = nullable)]
     pub minutes: Option<i64>,
-    /// Use the season pack limits for season packs.
+    /// Use the season pack limits for season packs (TV only).
+    #[serde(
+        default,
+        skip_serializing_if = "std::ops::Not::not",
+        alias = "seasonPackSeedGoal"
+    )]
+    #[ts(as = "Option<bool>", optional)]
     pub pack_goal: bool,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        alias = "seasonPackSeedRatio"
+    )]
+    #[ts(optional = nullable)]
     pub pack_ratio: Option<f64>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        alias = "seasonPackSeedTime"
+    )]
+    #[ts(optional = nullable)]
     pub pack_minutes: Option<i64>,
 }
 
@@ -22,7 +45,35 @@ pub(crate) struct SeedLimits {
 }
 
 impl SeedCriteria {
-    pub async fn read(c: &Connection, id: &str, media: &str) -> Result<Self> {
+    pub(crate) fn validate(self, tv_capable: bool) -> Result<()> {
+        let valid_ratio = |v: f64| v.is_finite() && v > 0.0 && v <= MAX_RATIO;
+        let valid_minutes = |v: i64| (1..=MAX_MINUTES).contains(&v);
+        if self.ratio.is_some_and(|v| !valid_ratio(v))
+            || self.minutes.is_some_and(|v| !valid_minutes(v))
+            || self.pack_ratio.is_some_and(|v| !valid_ratio(v))
+            || self.pack_minutes.is_some_and(|v| !valid_minutes(v))
+            || (!tv_capable
+                && (self.pack_goal || self.pack_ratio.is_some() || self.pack_minutes.is_some()))
+        {
+            return Err(bad());
+        }
+        Ok(())
+    }
+
+    pub(crate) fn for_domain(self, domain: MediaDomain) -> Self {
+        match domain {
+            MediaDomain::Tv => self,
+            MediaDomain::Movies => Self {
+                ratio: self.ratio,
+                minutes: self.minutes,
+                pack_goal: false,
+                pack_ratio: None,
+                pack_minutes: None,
+            },
+        }
+    }
+
+    pub(crate) async fn read(c: &Connection, id: &str, media: &str) -> Result<Self> {
         let row = c
             .query(
                 "SELECT ratio,minutes,pack_goal,pack_ratio,pack_minutes FROM indexer_seed_criteria WHERE provider_id=? AND media_type=?",
@@ -43,7 +94,7 @@ impl SeedCriteria {
         })
     }
 
-    pub async fn store(self, c: &Connection, id: &str, media: &str) -> Result<()> {
+    pub(crate) async fn store(self, c: &Connection, id: &str, media: &str) -> Result<()> {
         c.execute(
             "DELETE FROM indexer_seed_criteria WHERE provider_id=? AND media_type=?",
             params![id, media],
@@ -61,7 +112,7 @@ impl SeedCriteria {
         Ok(())
     }
 
-    pub fn limits(self, season_pack: bool) -> SeedLimits {
+    pub(crate) fn limits(self, season_pack: bool) -> SeedLimits {
         if season_pack && self.pack_goal {
             SeedLimits {
                 ratio: self.pack_ratio,
@@ -82,9 +133,11 @@ impl SeedLimits {
     /// not make the grab fail.
     pub(super) fn apply(self, settings: &ProviderSettings, options: &mut qbittorrent::QbitOptions) {
         let (ratio, minutes) = match settings {
-            ProviderSettings::TorrentBlackhole { .. } | ProviderSettings::Hadouken { .. } => {
-                (false, false)
-            }
+            // Blackhole writes files only; Flood v4.9.5 strict add schemas and Hadouken
+            // webui.addTorrent expose no per-torrent seed-limit fields.
+            ProviderSettings::TorrentBlackhole { .. }
+            | ProviderSettings::Flood { .. }
+            | ProviderSettings::Hadouken { .. } => (false, false),
             ProviderSettings::Freebox { .. } => (true, false),
             // Support depends on the API version, which is known only once connected.
             ProviderSettings::Qbittorrent { .. } => {
@@ -121,7 +174,7 @@ mod tests {
             pack_minutes: Some(600),
         };
         let settings = |implementation: &str| -> ProviderSettings {
-            let scope = if implementation == "deluge" {
+            let scope = if matches!(implementation, "deluge" | "hadouken" | "flood") {
                 serde_json::json!({"category":"tv"})
             } else if implementation == "torrentblackhole" {
                 return serde_json::from_value(serde_json::json!({"implementation":implementation,
@@ -155,5 +208,15 @@ mod tests {
         // qBittorrent decides after it has read the API version.
         assert_eq!(merged("qbittorrent", false, None, None), (None, None));
         assert_eq!(merged("torrentblackhole", false, None, None), (None, None));
+        assert_eq!(merged("flood", false, None, None), (None, None));
+        assert_eq!(
+            merged("flood", false, Some(2.0), Some(30)),
+            (Some(2.0), Some(30))
+        );
+        assert_eq!(merged("hadouken", false, None, None), (None, None));
+        assert_eq!(
+            merged("hadouken", false, Some(2.0), Some(30)),
+            (Some(2.0), Some(30))
+        );
     }
 }

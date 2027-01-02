@@ -488,9 +488,11 @@ impl HostConfig {
                 .with_state(settings.clone()),
         );
         let app = match auth {
-            Some(auth) => auth.protect(app),
+            Some(auth) => crate::v3::signalr_case(auth.protect(app)),
             None => match db {
-                Some(db) => auth::mount_api_only_v3(app, db, self.sign_in.api_keys),
+                Some(db) => {
+                    crate::v3::signalr_case(auth::mount_api_only_v3(app, db, self.sign_in.api_keys))
+                }
                 None => app,
             },
         };
@@ -588,7 +590,7 @@ fn default_port(scheme: &str) -> Option<u16> {
 // Browser origins omit scheme-default ports even when a proxy includes
 // them in the effective authority. Keep the browser host spelling strict:
 // DNS aliases such as a trailing dot are not interchangeable origins.
-fn same_origin(origin: &str, scheme: &str, authority: &str) -> bool {
+pub(super) fn same_origin(origin: &str, scheme: &str, authority: &str) -> bool {
     let Some((sender_scheme, sender)) = origin.split_once("://") else {
         return false;
     };
@@ -752,10 +754,14 @@ async fn enforce_authority(
                     .to_str()
                     .is_ok_and(|value| same_origin(value, &context.scheme, authority));
             same_origin_ok = same;
-            if !same && credentials::v3_domain(request.uri().path()).is_some() {
-                // An API key alone authorizes V3. Without the cookie, no operator action can
-                // ride on a signed-in browser.
+            if !same
+                && (credentials::v3_domain(request.uri().path()).is_some()
+                    || credentials::is_signalr(request.uri().path()))
+            {
+                // An API key alone authorizes cross-origin V3 and SignalR calls. Without the
+                // cookie or CSRF proof, no operator action or session can ride on a browser.
                 request.headers_mut().remove(header::COOKIE);
+                request.headers_mut().remove("x-csrf-token");
             } else if !same {
                 return host_error(
                     StatusCode::FORBIDDEN,

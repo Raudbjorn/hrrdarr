@@ -9,7 +9,7 @@ rTorrent is a torrent download client for TV and movies. It talks XML-RPC over H
 `ProviderSettings::Rtorrent { endpoint, tv, movies }`, stored by migration file 0070 (registry row only; the scope triggers and unique label index came with 0069, and 0075 reinstalls the trigger set with every lane's implementations).
 
 - `endpoint` is the full XML-RPC URL, for example `http://rtorrent.example/RPC2`; nothing is appended.
-- Each scope is the shared `TorrentLabelScope`: `category` (the label: 1-64 of lowercase letters, digits, `.`, `_`, `-`), `recent_priority`/`older_priority` (`last` or `first`; `first` loads the torrent with `d.priority.set=3`, high), `add_paused` and optional eligibility `tags`. TV and movie labels must differ.
+- Each scope is the shared `TorrentLabelScope`: `category` (the label: 1-64 of lowercase letters, digits, `.`, `_`, `-`), `recent_priority`/`older_priority` (`very_low` -> `d.priority.set=0`, `low` -> `d.priority.set=1`, `last` -> normal `2`, `first` -> `d.priority.set=3`), `add_paused` and optional eligibility `tags`. TV and movie labels must differ.
 - Optional `imported_category` changes the label after import. All active and imported labels must be distinct.
 - Optional `directory` is the remote download root, not the local library root. Use a nonoverlapping absolute Unix path of at most 1024 bytes. Components must contain only ASCII letters, digits, dots, underscores and hyphens. Empty components, `.` and `..` are invalid. The restricted alphabet matters because rTorrent interprets load arguments as commands.
 - Credentials are HTTP basic `{"kind":"username_password"}` for the web server in front of rTorrent, or none; `api_key` is rejected. Both values are redacted from projected strings and the username must not contain `:`.
@@ -26,7 +26,7 @@ The save path is `d.directory` and file paths are the unchanged relative `f.path
 
 ## Submission
 
-A hash already held without a label, outside the configured root or under another label is a conflict, not permission to load or relabel. Magnets use `load.start` or, when stopped, `load.normal`. Uploaded `.torrent` bytes use XML-RPC `base64` with `load.raw_start` or, when stopped, `load.raw`. The same call carries `d.custom1.set=<label>`, optional `d.directory.set=<directory>` and optional `d.priority.set=3`. No follow-up start is sent for a stopped add. rTorrent loads asynchronously: the client polls for the hash up to 15 times, 200 ms apart. A lost acknowledgement or an unconfirmed load requires reconciliation, never a second submission.
+A hash already held without a label, outside the configured root or under another label is a conflict, not permission to load or relabel. Magnets use `load.start` or, when stopped, `load.normal`. Uploaded `.torrent` bytes use XML-RPC `base64` with `load.raw_start` or, when stopped, `load.raw`. The same call carries `d.custom1.set=<label>`, optional `d.directory.set=<directory>`, optional `d.priority.set=<0|1|3>`, and optional per-torrent `d.custom.set=seed_ratio,<permille>` and `d.custom.set=seed_time,<seconds>`. No follow-up start is sent for a stopped add. rTorrent loads asynchronously: the client polls for the hash up to 15 times, 200 ms apart. A lost acknowledgement or an unconfirmed load requires reconciliation, never a second submission.
 
 ## Controls
 
@@ -36,6 +36,6 @@ Pause (`d.stop`), resume (`d.start`), priority (`d.priority.set` 3 or 2) and rem
 
 - Live rTorrent compatibility was not exercised. Every observation comes from owned mocks written from the command reference on 127.0.0.1; no installed rTorrent, SCGI socket or ruTorrent was contacted. Method availability by version (`d.multicall2`, `load.raw_start`) is taken from the reference, not observed.
 - Direct SCGI (without an HTTP front end) is not supported.
-- Seed age and ratio are observations, not instructions to remove data. This adapter does not create ruTorrent views, change seeding limits or relocate completed files.
+- Seed age and ratio are observations, not instructions to remove data. This adapter does not create ruTorrent views or relocate completed files.
 - The label alphabet is the shared lowercase family rule even though ruTorrent allows more; existing labels with other characters cannot be configured.
 - Migration file `0070` is ordered by the applicable history in `src/db/mod.rs`; its filename prefix is not a universal schema version.

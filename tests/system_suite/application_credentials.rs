@@ -1081,11 +1081,19 @@ async fn signalr_hubs_follow_commits_and_revoke_scoped_access() {
         assert_eq!(frame["arguments"][0]["name"], entity);
         assert_eq!(frame["arguments"][0]["body"]["resource"]["id"], id);
         server.issue(&admin, app, 1).await;
-        assert!(matches!(
-            tokio::time::timeout(Duration::from_secs(5), socket.next())
-                .await
-                .unwrap(),
-            Some(Ok(Message::Close(_))) | None
-        ));
+        // Reasoning: movie commits now also enqueue derived calendar and wanted sync frames in the
+        // same poll batch (#893). Drain any pre-rotation text frames and verify the socket closes.
+        let closed = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                match socket.next().await {
+                    Some(Ok(Message::Close(_))) | None => return true,
+                    Some(Ok(Message::Text(_))) => continue,
+                    _ => return false,
+                }
+            }
+        })
+        .await
+        .unwrap();
+        assert!(closed, "{app} socket did not close after key rotation");
     }
 }

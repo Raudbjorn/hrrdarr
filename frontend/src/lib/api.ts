@@ -1388,10 +1388,10 @@ const AUTHORIZATION_TIMEOUT_MS = 30_000;
 export type TmdbListChoice = { id: number; name: string; item_count: number };
 export const loadTmdbLists = (account_id: string, access_token: string) =>
   request<TmdbListChoice[]>(`${IL}/tmdb/lists`, { account_id, access_token }, 'POST', true, 100_000);
-export const startTmdbGrant = (app_token: string) =>
-  request<string>(`${IL}/tmdb/request`, { app_token }, 'POST', true, AUTHORIZATION_TIMEOUT_MS);
-export const createTmdbList = (app_token: string, request_token: string, draft: ImportListInput) =>
-  request<ImportList>(`${IL}/tmdb/complete`, { app_token, request_token, draft }, 'POST', true, AUTHORIZATION_TIMEOUT_MS);
+export const startTmdbGrant = (app_token?: string) =>
+  request<string>(`${IL}/tmdb/request`, app_token ? { app_token } : {}, 'POST', true, AUTHORIZATION_TIMEOUT_MS);
+export const createTmdbList = (app_token: string | undefined, request_token: string, draft: ImportListInput) =>
+  request<ImportList>(`${IL}/tmdb/complete`, { ...(app_token ? { app_token } : {}), request_token, draft }, 'POST', true, AUTHORIZATION_TIMEOUT_MS);
 const ilAuth = (id: string, suffix = '') => `${IL}/${id}/authorization${suffix}`;
 export const getImportListAuthorization = (id: string) => validUuid(id) ? request<ImportListAuthorization>(ilAuth(id), undefined, undefined, true) : badListId<ImportListAuthorization>();
 export const startImportListAuthorization = (id: string) => validUuid(id) ? request<ImportListAuthorization>(ilAuth(id), undefined, 'POST', true, AUTHORIZATION_TIMEOUT_MS) : badListId<ImportListAuthorization>();
@@ -1484,8 +1484,8 @@ export const releaseChecks=(manual=false)=>request<ReleaseChecks>(
 export const installRelease=(version:string)=>request<boolean>(
   '/api/v1/system/updates/install',{version},'POST',true);
 export const diagnosticLog=(stream:DiagnosticLog)=>request<LogCatalog>(`/api/v1/system/logs/${stream}`,undefined,undefined,true);
-export const logPath=(stream:DiagnosticLog)=>`/api/v1/system/logs/${stream}/${stream}.txt`;
-export const readLog=(stream:DiagnosticLog)=>send<string>(logPath(stream),{cache:'no-store'},undefined,true,REQUEST_TIMEOUT_MS,true);
+export const logPath=(stream:DiagnosticLog,filename?:string)=>`/api/v1/system/logs/${stream}/${encodeURIComponent(filename??`${stream}.txt`)}`;
+export const readLog=(stream:DiagnosticLog,filename?:string)=>send<string>(logPath(stream,filename),{cache:'no-store'},undefined,true,REQUEST_TIMEOUT_MS,true);
 export const clearDiagnostics=(stream:DiagnosticLog|'events',body:LogClear)=>
   request<void>(stream==='events'?'/api/v1/system/events':`/api/v1/system/logs/${stream}`,body,'DELETE',true);
 

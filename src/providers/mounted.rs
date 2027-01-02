@@ -81,6 +81,67 @@ impl TransportPreferences {
 }
 
 impl Context {
+    pub(super) async fn save_native_preferences(
+        &self,
+        tx: &Connection,
+        id: &str,
+        input: &ProviderInput,
+    ) -> Result<()> {
+        if self.mounted_domain.is_some() {
+            return Ok(());
+        }
+        if input.settings.is_download_client() {
+            if input.remove_completed_downloads.is_some() || input.remove_failed_downloads.is_some()
+            {
+                let prefs = TransportPreferences {
+                    season_search_maximum_single_episode_age: None,
+                    remove_completed_downloads: input.remove_completed_downloads,
+                    remove_failed_downloads: input.remove_failed_downloads,
+                    seed: None,
+                };
+                for domain in input.settings.client_domains() {
+                    let media = match domain {
+                        MediaDomain::Tv => "tv",
+                        MediaDomain::Movies => "movies",
+                    };
+                    prefs.store(tx, id, media).await?;
+                }
+            }
+            return Ok(());
+        }
+        let (serves_tv, serves_movies) = input.settings.indexer_domains();
+        if serves_tv && let Some(age) = input.season_search_maximum_single_episode_age {
+            let prefs = TransportPreferences {
+                season_search_maximum_single_episode_age: Some(age),
+                remove_completed_downloads: None,
+                remove_failed_downloads: None,
+                seed: None,
+            };
+            prefs.store(tx, id, "tv").await?;
+        }
+        match input.seed_criteria {
+            Change::Missing => {}
+            Change::Null => {
+                for (present, media) in [(serves_tv, "tv"), (serves_movies, "movies")] {
+                    if present {
+                        SeedCriteria::default().store(tx, id, media).await?;
+                    }
+                }
+            }
+            Change::Value(seed) => {
+                for (present, domain, media) in [
+                    (serves_tv, MediaDomain::Tv, "tv"),
+                    (serves_movies, MediaDomain::Movies, "movies"),
+                ] {
+                    if present {
+                        seed.for_domain(domain).store(tx, id, media).await?;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub(super) async fn save_mounted(
         &self,
         tx: &Connection,

@@ -317,14 +317,10 @@ fn scope(label: &str, recent: TorrentQueuePriority, paused: bool) -> TorrentLabe
     TorrentLabelScope {
         category: label.into(),
         imported_category: Some(format!("{label}-done")),
-        directory: None,
-        completed_directory: None,
-        seed_ratio_percent: None,
-        utorrent_initial_state: None,
         recent_priority: recent,
         older_priority: TorrentQueuePriority::Last,
         add_paused: paused,
-        tags: None,
+        ..Default::default()
     }
 }
 fn settings(endpoint: &str) -> ProviderSettings {

@@ -66,7 +66,8 @@ pub(crate) fn valid_selection(ids: &[u32], tv: bool, languages: bool) -> bool {
 }
 
 mod seed_criteria;
-pub(crate) use seed_criteria::{MAX_MINUTES, MAX_RATIO, SeedCriteria, SeedLimits};
+pub use seed_criteria::SeedCriteria;
+pub(crate) use seed_criteria::{MAX_MINUTES, MAX_RATIO, SeedLimits};
 mod scopes;
 mod settings;
 #[cfg(test)]
@@ -1208,13 +1209,10 @@ impl RefreshClient {
             _ => Vec::new(),
         };
         let indexer_timeout = indexer.http_timeout();
-        let mut operation = if matches!(indexer.settings, ProviderSettings::Torrentrss { .. }) {
-            transport.operation(indexer.id)
-        } else {
-            transport.indexer_operation(indexer.id)
-        }
-        .map_err(|e| preparation_error(e.into()))?
-        .with_timeout(indexer_timeout);
+        let mut operation = transport
+            .indexer_operation(indexer.id)
+            .map_err(|e| preparation_error(e.into()))?
+            .with_timeout(indexer_timeout);
         operation.guard_revision(&context.db, &indexer, None);
         let admitted_backoff = tokio::time::timeout(
             std::time::Duration::from_secs(5),
@@ -1310,22 +1308,6 @@ impl RefreshClient {
                 false,
             )));
         }
-        // Tribler accepts magnets only. Refuse other release input before any fetch or
-        // journal, so the terminal reason stays a rejected target and not a client failure.
-        if matches!(provider.settings, ProviderSettings::Tribler { .. })
-            && !matches!(
-                &source,
-                download::ReleaseSource::Torrent {
-                    source: qbittorrent::AddSource::Magnet(_),
-                    ..
-                }
-            )
-        {
-            return Err(PreparationError::release(RefreshError::new(
-                "unsupported_target",
-                false,
-            )));
-        }
         if let download::ReleaseSource::Torrent { options, .. } = &mut source {
             limits.apply(&provider.settings, options);
         }
@@ -1339,6 +1321,26 @@ impl RefreshClient {
             options.tags = client_options::series_tags(&context.db, *id)
                 .await
                 .map_err(PreparationError::lookup)?;
+        }
+        if let ProviderSettings::Flood { .. } = &provider.settings
+            && let Ok(domain) = qbittorrent::target_domain(&target)
+            && let Some(scope) = provider.settings.label_scope(domain)
+            && !scope.additional_tags.is_empty()
+            && let download::ReleaseSource::Torrent { options, .. } = &mut source
+        {
+            let resolved = client_options::flood_additional_tags(
+                &context.db,
+                &target,
+                &scope.additional_tags,
+                options.flood_metadata.as_ref(),
+            )
+            .await
+            .map_err(PreparationError::lookup)?;
+            for tag in resolved {
+                if !options.tags.iter().any(|t| t.eq_ignore_ascii_case(&tag)) {
+                    options.tags.push(tag);
+                }
+            }
         }
         let transport = context
             .transport
@@ -1783,14 +1785,10 @@ impl RefreshClient {
             .as_ref()
             .as_ref()
             .map_err(|e| refresh_error(http_error(*e).0))?;
-        // A plain feed has no durable indexer backoff; it keeps the transport's in-memory rate-limit cooldown.
-        let mut operation = if matches!(provider.settings, ProviderSettings::Torrentrss { .. }) {
-            transport.operation(provider.id)
-        } else {
-            transport.indexer_operation(provider.id)
-        }
-        .map_err(|e| refresh_error(http_error(e).0))?
-        .with_timeout(provider.http_timeout());
+        let mut operation = transport
+            .indexer_operation(provider.id)
+            .map_err(|e| refresh_error(http_error(e).0))?
+            .with_timeout(provider.http_timeout());
         operation.guard_revision(&context.db, &provider, None);
         operation.observe_dispatch(issued);
         let work = async {
@@ -2106,6 +2104,7 @@ fn validate(input: &ProviderInput) -> Result<()> {
         ));
     }
     input.settings.validate()?;
+    input.validate_transport_preferences()?;
     // Older versions accepted an ignored queue position. Keep those configurations
     // readable so they can be corrected, but refuse to save or test them anew.
     if !label_client::supports_priorities(&input.settings) {
@@ -2160,9 +2159,12 @@ async fn read_configuration(
     let mut scopes=conn.query("SELECT s.media_type,s.categories,s.anime_categories,s.category,s.imported_category,s.recent_priority,s.older_priority,s.anime_standard_format_search,s.remove_year,s.initial_state,s.content_layout,s.sequential_order,s.first_last_first,s.add_tags,s.enable_rss,s.enable_automatic_search,s.enable_interactive_search,s.download_client_id,s.minimum_seeders,
         o.minimum_seeders,o.required_flags,coalesce(o.allow_zero_size,1),o.anime_categories,coalesce(o.anime_standard_format_search,0),o.codecs,o.mediums,
         x.imported_category,x.directory,x.completed_directory,x.seed_ratio_percent,x.utorrent_initial_state,coalesce(x.use_inactive_seeding_time,0),coalesce(x.upload_nzb,0),
-        s.multi_languages,s.fail_downloads,s.reject_blocklisted_hashes,s.reject_blocked_extensions,x.station_directory
+        s.multi_languages,s.fail_downloads,s.reject_blocklisted_hashes,s.reject_blocked_extensions,x.station_directory,
+        f.extra_tags,f.extra_imported_tags,f.additional_tags,
+        coalesce(o.parse_seeders_in_description,0),o.size_element_name
         FROM provider_scopes s LEFT JOIN indexer_release_options o USING(provider_id,media_type)
-        LEFT JOIN download_scope_options x USING(provider_id,media_type) WHERE s.provider_id=?",[id]).await?;
+        LEFT JOIN download_scope_options x USING(provider_id,media_type)
+        LEFT JOIN flood_scope_tags f USING(provider_id,media_type) WHERE s.provider_id=?",[id]).await?;
     let mut tv_feed = None;
     let mut movie_feed = None;
     let tracker_kind = TrackerKind::from_name(&implementation);
@@ -2196,19 +2198,25 @@ async fn read_configuration(
                 .transpose()
         };
         if implementation == "torrentrss" {
-            // Search flags and the client binding are storage-guarded to 0/NULL for feeds; any other
-            // stored value is corruption, never silently reinterpreted.
-            if stored_bool(scope.get(15)?)?
-                || stored_bool(scope.get(16)?)?
-                || scope.get::<Option<String>>(17)?.is_some()
-            {
+            // Search flags are storage-guarded to 0 for feeds; any other stored value is corruption.
+            if stored_bool(scope.get(15)?)? || stored_bool(scope.get(16)?)? {
                 return Err(corrupt());
             }
             let item = FeedScope {
                 enable_rss: stored_bool(scope.get(14)?)?,
+                download_client_id: scope
+                    .get::<Option<String>>(17)?
+                    .map(|id| Uuid::parse_str(&id).map_err(|_| corrupt()))
+                    .transpose()?,
                 minimum_seeders: minimum(18)?,
                 allow_zero_size: stored_bool(scope.get(21)?)?,
+                parse_seeders_in_description: stored_bool(scope.get(41)?)?,
+                size_element_name: scope.get(42)?,
                 required_flags: list(20)?,
+                multi_languages: list(33)?,
+                fail_downloads: list(34)?,
+                reject_blocklisted_hashes: stored_bool(scope.get(35)?)?,
+                reject_blocked_extensions: stored_bool(scope.get(36)?)?,
             };
             if media == "tv" {
                 tv_feed = Some(item)
@@ -2216,10 +2224,6 @@ async fn read_configuration(
                 movie_feed = Some(item)
             }
         } else if tracker_kind.is_some() {
-            // The client binding is storage-guarded to NULL for trackers; anything else is corruption.
-            if scope.get::<Option<String>>(17)?.is_some() {
-                return Err(corrupt());
-            }
             let options = conn
                 .query(
                     "SELECT categories,minimum_seeders FROM tracker_scope_options WHERE provider_id=? AND media_type=?",
@@ -2233,6 +2237,10 @@ async fn read_configuration(
                 enable_rss: stored_bool(scope.get(14)?)?,
                 enable_automatic_search: Some(stored_bool(scope.get(15)?)?),
                 enable_interactive_search: Some(stored_bool(scope.get(16)?)?),
+                download_client_id: scope
+                    .get::<Option<String>>(17)?
+                    .map(|id| Uuid::parse_str(&id).map_err(|_| corrupt()))
+                    .transpose()?,
                 minimum_seeders: options
                     .get::<Option<i64>>(1)?
                     .map(|n| u32::try_from(n).map_err(|_| corrupt()))
@@ -2244,6 +2252,10 @@ async fn read_configuration(
                 anime_standard_format_search: stored_bool(scope.get(23)?)?,
                 codecs: list(24)?,
                 mediums: list(25)?,
+                multi_languages: list(33)?,
+                fail_downloads: list(34)?,
+                reject_blocklisted_hashes: stored_bool(scope.get(35)?)?,
+                reject_blocked_extensions: stored_bool(scope.get(36)?)?,
             };
             if media == "tv" {
                 tv_tracker = Some(item)
@@ -2284,6 +2296,20 @@ async fn read_configuration(
                 movie_torrent = Some(item)
             }
         } else if LABEL_IMPLEMENTATIONS.contains(&implementation.as_str()) {
+            let string_list = |column| -> Result<Vec<String>> {
+                scope
+                    .get::<Option<String>>(column)?
+                    .map(|raw| serde_json::from_str(&raw).map_err(|_| corrupt()))
+                    .transpose()
+                    .map(Option::unwrap_or_default)
+            };
+            let byte_list = |column| -> Result<Vec<u8>> {
+                scope
+                    .get::<Option<String>>(column)?
+                    .map(|raw| serde_json::from_str(&raw).map_err(|_| corrupt()))
+                    .transpose()
+                    .map(Option::unwrap_or_default)
+            };
             let item = TorrentLabelScope {
                 imported_category: scope.get(26)?,
                 directory: scope.get(27)?,
@@ -2293,6 +2319,9 @@ async fn read_configuration(
                     .map(|n| u32::try_from(n).map_err(|_| corrupt()))
                     .transpose()?,
                 utorrent_initial_state: scope.get(30)?,
+                extra_tags: string_list(38)?,
+                extra_imported_tags: string_list(39)?,
+                additional_tags: byte_list(40)?,
                 category: scope.get(3)?,
                 recent_priority: TorrentQueuePriority::stored(scope.get::<i64>(5)?)?,
                 older_priority: TorrentQueuePriority::stored(scope.get::<i64>(6)?)?,
@@ -2477,12 +2506,14 @@ async fn read_configuration(
             movie_tracker,
         ),
         "torrentblackhole" | "usenetblackhole" | "pneumatic" => {
-            let root = conn.query("SELECT watch_folder,save_magnet_files FROM blackhole_roots WHERE provider_id=?",[id]).await?.next().await?.ok_or_else(corrupt)?;
+            let root = conn.query("SELECT watch_folder,save_magnet_files,magnet_file_extension,read_only FROM blackhole_roots WHERE provider_id=?",[id]).await?.next().await?.ok_or_else(corrupt)?;
             if implementation == "torrentblackhole" {
                 ProviderSettings::TorrentBlackhole {
                     handoff_folder: endpoint,
                     watch_folder: root.get(0)?,
                     save_magnet_files: stored_bool(root.get(1)?)?,
+                    magnet_file_extension: root.get(2)?,
+                    read_only: stored_bool(root.get(3)?)?,
                     tv: tv_usenet,
                     movies: movie_usenet,
                 }
@@ -2531,7 +2562,7 @@ async fn read_configuration(
             }
         }
         "rqbit" => {
-            let root = conn
+            let download_root = conn
                 .query(
                     "SELECT download_root FROM rqbit_roots WHERE provider_id=?",
                     [id],
@@ -2539,10 +2570,11 @@ async fn read_configuration(
                 .await?
                 .next()
                 .await?
-                .ok_or_else(corrupt)?;
+                .map(|row| row.get(0))
+                .transpose()?;
             ProviderSettings::Rqbit {
                 endpoint,
-                download_root: root.get(0)?,
+                download_root,
                 tv: tv_label,
                 movies: movie_label,
             }
@@ -2568,6 +2600,13 @@ async fn read_configuration(
         return Err(corrupt());
     }
 
+    let (
+        remove_completed_downloads,
+        remove_failed_downloads,
+        season_search_maximum_single_episode_age,
+        seed_criteria,
+    ) = read_native_preferences(conn, id, &settings).await?;
+
     Ok((
         Provider {
             id: Uuid::parse_str(id).map_err(|_| corrupt())?,
@@ -2576,6 +2615,10 @@ async fn read_configuration(
             enabled: row.get::<i64>(2)? == 1,
             priority: row.get::<i64>(3)?.try_into().map_err(|_| corrupt())?,
             http_timeout_seconds,
+            remove_completed_downloads,
+            remove_failed_downloads,
+            season_search_maximum_single_episode_age,
+            seed_criteria,
             settings,
             has_credentials: row.get::<i64>(7)? != 0,
             test_supported: true,
@@ -2585,6 +2628,79 @@ async fn read_configuration(
         credentials,
     ))
 }
+
+async fn read_native_preferences(
+    conn: &Connection,
+    id: &str,
+    settings: &ProviderSettings,
+) -> Result<(
+    Option<bool>,
+    Option<bool>,
+    Option<i32>,
+    Option<SeedCriteria>,
+)> {
+    if settings.is_download_client() {
+        let mut domains = settings.client_domains().into_iter();
+        let Some(first) = domains.next() else {
+            return Ok((None, None, None, None));
+        };
+        let read_domain = |d: MediaDomain| async move {
+            let media = match d {
+                MediaDomain::Tv => "tv",
+                MediaDomain::Movies => "movies",
+            };
+            TransportPreferences::read(conn, id, media).await
+        };
+        let first_prefs = read_domain(first).await?;
+        let mut remove_completed = first_prefs.remove_completed_downloads;
+        let mut remove_failed = first_prefs.remove_failed_downloads;
+        // If TV and Movies hold distinct per-domain values (e.g., set separately through V3),
+        // omit the divergent field so an unchanged native GET -> PUT round-trip preserves both.
+        for domain in domains {
+            let other = read_domain(domain).await?;
+            if other.remove_completed_downloads != remove_completed {
+                remove_completed = None;
+            }
+            if other.remove_failed_downloads != remove_failed {
+                remove_failed = None;
+            }
+        }
+        return Ok((remove_completed, remove_failed, None, None));
+    }
+    let (serves_tv, serves_movies) = settings.indexer_domains();
+    let tv = if serves_tv {
+        TransportPreferences::read(conn, id, "tv").await?
+    } else {
+        TransportPreferences::default()
+    };
+    let movies = if serves_movies {
+        TransportPreferences::read(conn, id, "movies").await?
+    } else {
+        TransportPreferences::default()
+    };
+    let seed = match (serves_tv, serves_movies) {
+        (true, false) => tv.seed,
+        (false, true) => movies.seed,
+        (true, true) => {
+            let movie_view = |s: Option<SeedCriteria>| {
+                s.map(|v| v.for_domain(MediaDomain::Movies))
+                    .filter(|v| *v != SeedCriteria::default())
+            };
+            if movie_view(tv.seed) == movie_view(movies.seed) {
+                tv.seed
+            } else {
+                None
+            }
+        }
+        (false, false) => None,
+    };
+    Ok((
+        None,
+        None,
+        tv.season_search_maximum_single_episode_age,
+        seed,
+    ))
+}
 /// An indexer may only name a download client that serves the same media domain. The check is a
 /// configuration fact: a later disabled or removed client stays a stored preference that health
 /// reports, and a protocol mismatch is stored too, because selection rejects it at dispatch.
@@ -2592,15 +2708,8 @@ pub(crate) async fn validate_client_bindings(
     conn: &Connection,
     settings: &ProviderSettings,
 ) -> Result<()> {
-    let (tv, movies) = match settings {
-        ProviderSettings::Torznab { tv, movies, .. }
-        | ProviderSettings::Newznab { tv, movies, .. } => (tv, movies),
-        _ => return Ok(()),
-    };
-    for (domain, client) in [
-        ("tv", tv.as_ref().and_then(|s| s.download_client_id)),
-        ("movies", movies.as_ref().and_then(|s| s.download_client_id)),
-    ] {
+    let (tv, movies) = settings.indexer_client_bindings();
+    for (domain, client) in [("tv", tv), ("movies", movies)] {
         if let Some(client) = client
             && conn.query("SELECT 1 FROM providers p JOIN provider_scopes s ON s.provider_id=p.id WHERE p.id=? AND p.implementation IN (SELECT implementation FROM provider_implementations WHERE kind='download_client') AND s.media_type=?", params![client.to_string(), domain]).await?.next().await?.is_none()
         {
@@ -2741,14 +2850,20 @@ async fn write_scopes(conn: &Connection, id: &str, settings: &ProviderSettings) 
             }
         }
         drop(existing);
-        let magnet = matches!(
-            settings,
+        let (magnet, magnet_ext, read_only) = match settings {
             ProviderSettings::TorrentBlackhole {
-                save_magnet_files: true,
+                save_magnet_files,
+                magnet_file_extension,
+                read_only,
                 ..
-            }
-        );
-        conn.execute("INSERT INTO blackhole_roots(provider_id,watch_folder,save_magnet_files) VALUES(?,?,?) ON CONFLICT(provider_id) DO UPDATE SET watch_folder=excluded.watch_folder,save_magnet_files=excluded.save_magnet_files", params![id,watch_folder.clone(),i64::from(magnet)]).await?;
+            } => (
+                *save_magnet_files,
+                magnet_file_extension.as_str(),
+                *read_only,
+            ),
+            _ => (false, ".magnet", true),
+        };
+        conn.execute("INSERT INTO blackhole_roots(provider_id,watch_folder,save_magnet_files,magnet_file_extension,read_only) VALUES(?,?,?,?,?) ON CONFLICT(provider_id) DO UPDATE SET watch_folder=excluded.watch_folder,save_magnet_files=excluded.save_magnet_files,magnet_file_extension=excluded.magnet_file_extension,read_only=excluded.read_only", params![id,watch_folder.clone(),i64::from(magnet),magnet_ext,i64::from(read_only)]).await?;
     }
     conn.execute("DELETE FROM freebox_settings WHERE provider_id=?", [id])
         .await?;
@@ -2772,7 +2887,11 @@ async fn write_scopes(conn: &Connection, id: &str, settings: &ProviderSettings) 
     }
     conn.execute("DELETE FROM rqbit_roots WHERE provider_id=?", [id])
         .await?;
-    if let ProviderSettings::Rqbit { download_root, .. } = settings {
+    if let ProviderSettings::Rqbit {
+        download_root: Some(download_root),
+        ..
+    } = settings
+    {
         conn.execute(
             "INSERT INTO rqbit_roots(provider_id,download_root) VALUES(?,?)",
             params![id, download_root.clone()],
@@ -2885,8 +3004,10 @@ async fn write_scopes(conn: &Connection, id: &str, settings: &ProviderSettings) 
                 .map(|s| ("tv", s))
                 .chain(movies.iter().map(|s| ("movies", s)))
             {
-                conn.execute("INSERT INTO provider_scopes(provider_id,implementation,media_type,enable_rss,enable_automatic_search,enable_interactive_search,minimum_seeders) VALUES(?,?,?,?,0,0,?)",params![id,implementation,domain,i64::from(s.enable_rss),s.minimum_seeders.map(i64::from)]).await?;
-                conn.execute("INSERT INTO indexer_release_options(provider_id,media_type,implementation,allow_zero_size,required_flags) VALUES(?,?,?,?,?)",params![id,domain,implementation,i64::from(s.allow_zero_size),encode(&s.required_flags)?]).await?;
+                let client = s.download_client_id.map(|id| id.to_string());
+                let extensions = domain == "tv" && s.reject_blocked_extensions;
+                conn.execute("INSERT INTO provider_scopes(provider_id,implementation,media_type,enable_rss,enable_automatic_search,enable_interactive_search,download_client_id,minimum_seeders,multi_languages,fail_downloads,reject_blocklisted_hashes,reject_blocked_extensions) VALUES(?,?,?,?,0,0,?,?,?,?,?,?)",params![id,implementation,domain,i64::from(s.enable_rss),client,s.minimum_seeders.map(i64::from),encode(&s.multi_languages)?,encode(&s.fail_downloads)?,i64::from(s.reject_blocklisted_hashes),i64::from(extensions)]).await?;
+                conn.execute("INSERT INTO indexer_release_options(provider_id,media_type,implementation,allow_zero_size,required_flags,parse_seeders_in_description,size_element_name) VALUES(?,?,?,?,?,?,?)",params![id,domain,implementation,i64::from(s.allow_zero_size),encode(&s.required_flags)?,i64::from(s.parse_seeders_in_description),s.size_element_name.clone()]).await?;
             }
         }
         ProviderSettings::Nyaa { .. }
@@ -2907,7 +3028,9 @@ async fn write_scopes(conn: &Connection, id: &str, settings: &ProviderSettings) 
                 // RSS-only trackers store both search flags as 0 (storage-guarded).
                 let search =
                     |flag: Option<bool>| i64::from(kind.searchable() && flag.unwrap_or(true));
-                conn.execute("INSERT INTO provider_scopes(provider_id,implementation,media_type,enable_rss,enable_automatic_search,enable_interactive_search) VALUES(?,?,?,?,?,?)",params![id,implementation,domain,i64::from(s.enable_rss),search(s.enable_automatic_search),search(s.enable_interactive_search)]).await?;
+                let client = s.download_client_id.map(|id| id.to_string());
+                let extensions = domain == "tv" && s.reject_blocked_extensions;
+                conn.execute("INSERT INTO provider_scopes(provider_id,implementation,media_type,enable_rss,enable_automatic_search,enable_interactive_search,download_client_id,multi_languages,fail_downloads,reject_blocklisted_hashes,reject_blocked_extensions) VALUES(?,?,?,?,?,?,?,?,?,?,?)",params![id,implementation,domain,i64::from(s.enable_rss),search(s.enable_automatic_search),search(s.enable_interactive_search),client,encode(&s.multi_languages)?,encode(&s.fail_downloads)?,i64::from(s.reject_blocklisted_hashes),i64::from(extensions)]).await?;
                 let categories = serde_json::to_string(&s.categories).map_err(|_| bad())?;
                 conn.execute("INSERT INTO tracker_scope_options(provider_id,media_type,implementation,categories,minimum_seeders) VALUES(?,?,?,?,?)",params![id,domain,implementation,categories,s.minimum_seeders.map(i64::from)]).await?;
                 if s.anime_standard_format_search
@@ -3128,7 +3251,12 @@ impl HealthConfigurationChanges {
         }
         if client {
             // The client may already lack a referenced domain, so read references before mutation.
-            let mut rows = c.query("SELECT DISTINCT media_type FROM provider_scopes WHERE implementation IN ('torznab','newznab') AND download_client_id=?", [id]).await?;
+            let mut rows = c
+                .query(
+                    "SELECT DISTINCT media_type FROM provider_scopes WHERE download_client_id=?",
+                    [id],
+                )
+                .await?;
             while let Some(row) = rows.next().await? {
                 match row.get::<String>(0)?.as_str() {
                     "tv" => self.referenced[0] = true,
@@ -3254,9 +3382,10 @@ pub(crate) async fn create_with_options(
     name_available(&context, &tx, &id, input.settings.implementation(), &input.name).await?;
     let mut changes = HealthConfigurationChanges::default();
     changes.capture(&tx, &id, None, Some(&input.settings)).await?;
-    tx.execute("INSERT INTO providers(id,implementation,name,enabled,priority,revision,settings_version,endpoint,credentials) VALUES(?,?,?,?,?,1,1,?,?)",params![id.clone(),input.settings.implementation(),input.name,i64::from(input.enabled),i64::from(input.priority),input.settings.endpoint(),secret]).await?;
+    tx.execute("INSERT INTO providers(id,implementation,name,enabled,priority,revision,settings_version,endpoint,credentials) VALUES(?,?,?,?,?,1,1,?,?)",params![id.clone(),input.settings.implementation(),input.name.clone(),i64::from(input.enabled),i64::from(input.priority),input.settings.endpoint(),secret]).await?;
     write_http_options(&tx, &id, http_timeout_seconds).await?;
     write_scopes(&tx, &id, &input.settings).await?;
+    context.save_native_preferences(&tx, &id, &input).await?;
     context.save_mounted(&tx,&id,tags,preferences).await?;
     crate::completed_download_handling::reconcile(&tx, Some(&id), None).await.map_err(|e| Error::Plain(e.0,e.1,"Completed download handling reconciliation failed"))?;
     changes.mark(&tx).await?;
@@ -3345,6 +3474,7 @@ pub(crate) async fn update_with_options(
     )
     .await?;
     write_scopes(&tx, &id, &input.config.settings).await?;
+    context.save_native_preferences(&tx, &id, &input.config).await?;
     context.save_mounted(&tx,&id,tags,preferences).await?;
     if matches!(input.config.credentials, Change::Missing) {
         keep_test(&tx, &id, &old).await?;
@@ -3842,12 +3972,30 @@ async fn journal_add_dispatch(db: &Database, provider: &Provider, receipt: Uuid)
         .await?;
     Ok(())
 }
+fn scoped_indexer_observations(
+    settings: &ProviderSettings,
+    observation: Option<indexer_backoff::Observation>,
+    failed_domain: Option<MediaDomain>,
+) -> Vec<(MediaDomain, indexer_backoff::Observation)> {
+    let Some(obs) = observation else {
+        return Vec::new();
+    };
+    [MediaDomain::Tv, MediaDomain::Movies]
+        .into_iter()
+        .filter(|&media| {
+            indexer_backoff::has_scope(settings, media)
+                && failed_domain.is_none_or(|domain| domain == media)
+        })
+        .map(|media| (media, obs))
+        .collect()
+}
+
 async fn record_test(
     db: &Database,
     provider: &Provider,
     partial: bool,
     code: Option<&'static str>,
-    indexer_observation: Option<(indexer_backoff::Observation, Option<MediaDomain>)>,
+    indexer_observations: Vec<(MediaDomain, indexer_backoff::Observation)>,
     client_observation: Option<backoff::Observation>,
     grace_elapsed: bool,
 ) -> Result<i64> {
@@ -3857,9 +4005,35 @@ async fn record_test(
         .as_secs();
     let tested_at = i64::try_from(now).map_err(|_| corrupt())?;
     // provider_tests has one row per physical transport. A scoped probe cannot
-    // establish (or overwrite) the result of a full native test.
+    // establish (or overwrite) the result of a full native test, but still persists
+    // durable backoff observations for the domain(s) it actually tested.
     if partial {
-        current_revision(db, provider).await?;
+        if indexer_observations.is_empty() {
+            current_revision(db, provider).await?;
+            return Ok(tested_at);
+        }
+        let conn = db.connect().await?;
+        let tx = conn
+            .transaction_with_behavior(libsql::TransactionBehavior::Immediate)
+            .await?;
+        let exists = tx
+            .query(
+                "SELECT 1 FROM providers WHERE id=? AND revision=?",
+                params![provider.id.to_string(), provider.revision],
+            )
+            .await?
+            .next()
+            .await?
+            .is_some();
+        if !exists {
+            return Err(conflict());
+        }
+        for (media, observation) in indexer_observations {
+            if indexer_backoff::has_scope(&provider.settings, media) {
+                indexer_backoff::apply(&tx, provider, media, Some(observation), tested_at).await?;
+            }
+        }
+        tx.commit().await?;
         return Ok(tested_at);
     }
     let conn = db.connect().await?;
@@ -3883,13 +4057,9 @@ async fn record_test(
                 .map_err(|e| Error::Plain(e.0, e.1, "Health observation could not be recorded"))?;
         }
     }
-    if let Some((observation, failed_domain)) = indexer_observation {
-        for media in [MediaDomain::Tv, MediaDomain::Movies] {
-            if indexer_backoff::has_scope(&provider.settings, media)
-                && failed_domain.is_none_or(|domain| domain == media)
-            {
-                indexer_backoff::apply(&tx, provider, media, Some(observation), tested_at).await?;
-            }
+    for (media, observation) in indexer_observations {
+        if indexer_backoff::has_scope(&provider.settings, media) {
+            indexer_backoff::apply(&tx, provider, media, Some(observation), tested_at).await?;
         }
     }
     if let Some(observation) = client_observation {
@@ -4065,11 +4235,7 @@ async fn run_test(
         .map_err(|e| http_error(*e).0)?;
     let partial = context.limit_probe(&mut provider.settings)?;
     let is_indexer = !provider.settings.is_download_client();
-    let is_feed = matches!(provider.settings, ProviderSettings::Torrentrss { .. });
-    // Reasoning: durable, revision-fenced indexer backoff is scoped to Torznab/Newznab media
-    // scopes; a feed keeps the in-memory provider cooldown it was authored with, so a rate-limited
-    // feed test is answered from shared provider state without requesting the feed again.
-    let mut operation = if is_indexer && !is_feed {
+    let mut operation = if is_indexer {
         transport.indexer_operation(provider.id)
     } else {
         transport.operation(provider.id)
@@ -4081,17 +4247,41 @@ async fn run_test(
         let (result, observation, client_observation) =
             if matches!(provider.settings, ProviderSettings::Torrentrss { .. }) {
                 // A feed has no capability document: every configured scope is fetched and parsed.
-                let result = indexer::test_feed(
+                // Its failures feed the shared durable indexer backoff like Torznab/Newznab and trackers.
+                let scoped = indexer::test_feed_with_scope(
                     &operation,
                     &provider.settings,
                     &IndexerAccess::from_credentials(&credentials),
                 )
                 .await;
+                let (result, observations) = match scoped {
+                    Ok(test) => {
+                        let obs = scoped_indexer_observations(
+                            &provider.settings,
+                            Some(indexer_backoff::Observation::Success),
+                            None,
+                        );
+                        (Ok(test), obs)
+                    }
+                    Err((error, succeeded, failed_domain)) => {
+                        let mut obs: Vec<_> = succeeded
+                            .into_iter()
+                            .map(|d| (d, indexer_backoff::Observation::Success))
+                            .collect();
+                        let res: std::result::Result<indexer::FeedTest, _> = Err(error);
+                        obs.extend(scoped_indexer_observations(
+                            &provider.settings,
+                            indexer_backoff::observation(&res),
+                            failed_domain,
+                        ));
+                        (res, obs)
+                    }
+                };
                 (
                     result
                         .map(ProviderTestOutcome::Feed)
                         .map_err(|error| indexer_error(error, &operation)),
-                    None,
+                    observations,
                     None,
                 )
             } else if provider.settings.tracker_parts().is_some() {
@@ -4105,13 +4295,16 @@ async fn run_test(
                 .await;
                 let failed_domain = scoped.as_ref().err().and_then(|(_, domain)| *domain);
                 let result = scoped.map_err(|(error, _)| error);
-                let observation =
-                    indexer_backoff::observation(&result).map(|value| (value, failed_domain));
+                let observations = scoped_indexer_observations(
+                    &provider.settings,
+                    indexer_backoff::observation(&result),
+                    failed_domain,
+                );
                 (
                     result
                         .map(ProviderTestOutcome::Feed)
                         .map_err(|error| indexer_error(error, &operation)),
-                    observation,
+                    observations,
                     None,
                 )
             } else if is_indexer {
@@ -4123,13 +4316,16 @@ async fn run_test(
                 .await;
                 let failed_domain = scoped.as_ref().err().and_then(|(_, domain)| *domain);
                 let result = scoped.map_err(|(error, _)| error);
-                let observation =
-                    indexer_backoff::observation(&result).map(|value| (value, failed_domain));
+                let observations = scoped_indexer_observations(
+                    &provider.settings,
+                    indexer_backoff::observation(&result),
+                    failed_domain,
+                );
                 (
                     result
                         .map(ProviderTestOutcome::Indexer)
                         .map_err(|error| indexer_error(error, &operation)),
-                    observation,
+                    observations,
                     None,
                 )
             } else if matches!(provider.settings, ProviderSettings::Nzbget { .. }) {
@@ -4150,7 +4346,7 @@ async fn run_test(
                     result
                         .map(ProviderTestOutcome::NzbgetClient)
                         .map_err(nzbget_test_error),
-                    None,
+                    Vec::new(),
                     observation,
                 )
             } else if provider.settings.is_blackhole() {
@@ -4164,7 +4360,7 @@ async fn run_test(
                     result
                         .map(ProviderTestOutcome::WatchFolder)
                         .map_err(qbit_error),
-                    None,
+                    Vec::new(),
                     Some(observation),
                 )
             } else if provider.settings.is_label_torrent() {
@@ -4188,7 +4384,7 @@ async fn run_test(
                     result
                         .map(ProviderTestOutcome::LabelClient)
                         .map_err(label_test_error),
-                    None,
+                    Vec::new(),
                     observation,
                 )
             } else if matches!(provider.settings, ProviderSettings::NzbVortex { .. }) {
@@ -4212,7 +4408,7 @@ async fn run_test(
                     result
                         .map(ProviderTestOutcome::NzbVortexClient)
                         .map_err(qbit_error),
-                    None,
+                    Vec::new(),
                     observation,
                 )
             } else if matches!(
@@ -4239,7 +4435,7 @@ async fn run_test(
                     result
                         .map(ProviderTestOutcome::LabelClient)
                         .map_err(label_test_error),
-                    None,
+                    Vec::new(),
                     observation,
                 )
             } else if matches!(
@@ -4266,7 +4462,7 @@ async fn run_test(
                     result
                         .map(ProviderTestOutcome::TorrentClient)
                         .map_err(transmission_test_error),
-                    None,
+                    Vec::new(),
                     observation,
                 )
             } else if matches!(provider.settings, ProviderSettings::Sabnzbd { .. }) {
@@ -4287,7 +4483,7 @@ async fn run_test(
                     result
                         .map(ProviderTestOutcome::UsenetClient)
                         .map_err(sab_test_error),
-                    None,
+                    Vec::new(),
                     observation,
                 )
             } else {
@@ -4311,7 +4507,7 @@ async fn run_test(
                     result
                         .map(ProviderTestOutcome::DownloadClient)
                         .map_err(qbit_error),
-                    None,
+                    Vec::new(),
                     observation,
                 )
             };
@@ -4736,16 +4932,8 @@ pub(crate) async fn import_configuration(
     const LOCKED: &str = IMPORT_LOCKED;
     validate(input).map_err(|_| INVALID)?;
     let mut settings = input.settings.clone();
-    if let ProviderSettings::Torznab { tv, movies, .. }
-    | ProviderSettings::Newznab { tv, movies, .. } = &mut settings
+    if !settings.set_indexer_download_client_id(download_client_id) && download_client_id.is_some()
     {
-        if let Some(scope) = tv {
-            scope.download_client_id = download_client_id;
-        }
-        if let Some(scope) = movies {
-            scope.download_client_id = download_client_id;
-        }
-    } else if download_client_id.is_some() {
         return Err(INVALID);
     }
     if let ProviderSettings::Qbittorrent { tv, movies, .. } = &mut settings {

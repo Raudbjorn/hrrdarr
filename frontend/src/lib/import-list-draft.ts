@@ -214,6 +214,22 @@ export function minimumInterval(impl: ImportListImplementation, settings: Readon
   }, Math.max(impl.min_interval_minutes, domain));
 }
 
+/** Application-level secrets satisfied by server env defaults (`oauth_defaults::env_var_for`). */
+const ENV_BACKED_SECRETS: Readonly<Record<string, readonly string[]>> = {
+  tmdb: ['access_token'],
+  tmdb_tv_list: ['access_token'],
+  tmdb_tv_discover: ['access_token'],
+  tmdb_tv_person: ['access_token'],
+  tmdb_movie_person: ['access_token'],
+  trakt: ['client_id'],
+  simkl: ['client_id'],
+  mal: ['client_id'],
+};
+
+/** Whether the server environment supplies this application secret without storing it on the list. */
+export const envSatisfiesSecret = (impl: ImportListImplementation, secretName: string): boolean =>
+  impl.oauth_setup?.env_configured === true && (ENV_BACKED_SECRETS[impl.implementation]?.includes(secretName) ?? false);
+
 /** Client mirror of server validation; the server stays authoritative. */
 export function buildInput(draft: ImportListDraft, impl: ImportListImplementation, storedSecrets: readonly string[] = []): Result<ImportListInput> {
   const name = draft.name;
@@ -245,7 +261,7 @@ export function buildInput(draft: ImportListDraft, impl: ImportListImplementatio
         secrets[f.name] = typed;
       } else if (draft.cleared.includes(f.name)) secrets[f.name] = null;
       const after = f.name in secrets ? secrets[f.name] !== null : storedSecrets.includes(f.name);
-      if (f.required && !after) return fail(`${f.label} is required.`);
+      if (f.required && !after && !envSatisfiesSecret(impl, f.name)) return fail(`${f.label} is required.`);
       continue;
     }
     const value = draft.settings[f.name];
