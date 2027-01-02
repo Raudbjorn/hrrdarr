@@ -651,12 +651,70 @@ BEGIN
  INSERT INTO live_changes(scope,entity,action,resource_id) VALUES('movies','wanted/missing','sync',NULL);
  INSERT INTO live_changes(scope,entity,action,resource_id) VALUES('movies','wanted/cutoff','sync',NULL);
 END;
+CREATE TRIGGER live_library_settings_wanted_insert AFTER INSERT ON library_settings
+WHEN NEW.quality_profile_id IS NOT NULL
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_id) VALUES(NEW.media_type,'wanted/missing','sync',NULL);
+ INSERT INTO live_changes(scope,entity,action,resource_id) VALUES(NEW.media_type,'wanted/cutoff','sync',NULL);
+END;
 CREATE TRIGGER live_library_settings_wanted_update AFTER UPDATE ON library_settings
 WHEN OLD.quality_profile_id IS NOT NEW.quality_profile_id
   OR OLD.minimum_availability IS NOT NEW.minimum_availability
 BEGIN
  INSERT INTO live_changes(scope,entity,action,resource_id) VALUES(NEW.media_type,'wanted/missing','sync',NULL);
  INSERT INTO live_changes(scope,entity,action,resource_id) VALUES(NEW.media_type,'wanted/cutoff','sync',NULL);
+END;
+CREATE TRIGGER live_quality_profile_policies_cutoff_insert AFTER INSERT ON quality_profile_policies
+WHEN EXISTS(SELECT 1 FROM library_settings WHERE media_type=NEW.media_type AND quality_profile_id=NEW.profile_id)
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_id) VALUES(NEW.media_type,'wanted/cutoff','sync',NULL);
+END;
+CREATE TRIGGER live_quality_profile_policies_cutoff_update AFTER UPDATE ON quality_profile_policies
+WHEN (OLD.upgrade_allowed IS NOT NEW.upgrade_allowed OR OLD.cutoff_quality_id IS NOT NEW.cutoff_quality_id
+   OR OLD.cutoff_group_id IS NOT NEW.cutoff_group_id)
+  AND EXISTS(SELECT 1 FROM library_settings WHERE media_type=NEW.media_type AND quality_profile_id=NEW.profile_id)
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_id) VALUES(NEW.media_type,'wanted/cutoff','sync',NULL);
+END;
+CREATE TRIGGER live_quality_profile_policies_cutoff_delete AFTER DELETE ON quality_profile_policies
+WHEN EXISTS(SELECT 1 FROM library_settings WHERE media_type=OLD.media_type AND quality_profile_id=OLD.profile_id)
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_id) VALUES(OLD.media_type,'wanted/cutoff','sync',NULL);
+END;
+CREATE TRIGGER live_quality_profile_items_cutoff_insert AFTER INSERT ON quality_profile_items
+WHEN EXISTS(SELECT 1 FROM library_settings WHERE media_type=NEW.media_type AND quality_profile_id=NEW.profile_id)
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_id) VALUES(NEW.media_type,'wanted/cutoff','sync',NULL);
+END;
+CREATE TRIGGER live_quality_profile_items_cutoff_update AFTER UPDATE ON quality_profile_items
+WHEN (OLD.position IS NOT NEW.position OR OLD.allowed IS NOT NEW.allowed OR OLD.group_id IS NOT NEW.group_id)
+  AND EXISTS(SELECT 1 FROM library_settings WHERE media_type=NEW.media_type AND quality_profile_id=NEW.profile_id)
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_id) VALUES(NEW.media_type,'wanted/cutoff','sync',NULL);
+END;
+CREATE TRIGGER live_quality_profile_items_cutoff_delete AFTER DELETE ON quality_profile_items
+WHEN EXISTS(SELECT 1 FROM library_settings WHERE media_type=OLD.media_type AND quality_profile_id=OLD.profile_id)
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_id) VALUES(OLD.media_type,'wanted/cutoff','sync',NULL);
+END;
+CREATE TRIGGER live_quality_profile_groups_cutoff_insert AFTER INSERT ON quality_profile_groups
+WHEN EXISTS(SELECT 1 FROM library_settings WHERE quality_profile_id=NEW.profile_id)
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_id)
+ SELECT media_type,'wanted/cutoff','sync',NULL FROM quality_profiles WHERE id=NEW.profile_id;
+END;
+CREATE TRIGGER live_quality_profile_groups_cutoff_update AFTER UPDATE ON quality_profile_groups
+WHEN (OLD.position IS NOT NEW.position OR OLD.allowed IS NOT NEW.allowed)
+  AND EXISTS(SELECT 1 FROM library_settings WHERE quality_profile_id=NEW.profile_id)
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_id)
+ SELECT media_type,'wanted/cutoff','sync',NULL FROM quality_profiles WHERE id=NEW.profile_id;
+END;
+CREATE TRIGGER live_quality_profile_groups_cutoff_delete AFTER DELETE ON quality_profile_groups
+WHEN EXISTS(SELECT 1 FROM library_settings WHERE quality_profile_id=OLD.profile_id)
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_id)
+ SELECT media_type,'wanted/cutoff','sync',NULL FROM quality_profiles WHERE id=OLD.profile_id;
 END;
 CREATE TRIGGER live_series_monitored_update AFTER UPDATE OF monitored ON series
 WHEN OLD.monitored IS NOT NEW.monitored

@@ -455,6 +455,27 @@ async fn indexer_tags(c: &libsql::Connection, id: &str, media: &str) -> Result<V
     Ok(tags)
 }
 
+async fn wanted_provider_hash(
+    c: &libsql::Connection,
+    app: &Application,
+    selected: Option<i32>,
+) -> Result<Option<String>> {
+    let Some(id) = selected else {
+        return Ok(None);
+    };
+    Ok(Some(
+        c.query(
+            "SELECT identity_hash FROM v3_wire_ids WHERE id=? AND media_type=? AND resource='provider'",
+            params![i64::from(id), app.media()],
+        )
+        .await?
+        .next()
+        .await?
+        .ok_or_else(missing)?
+        .get::<String>(0)?,
+    ))
+}
+
 pub(super) async fn records(
     app: &Application,
     kind: Kind,
@@ -465,11 +486,7 @@ pub(super) async fn records(
     let tx = c.transaction().await?;
     // Detail reads must not issue IDs for other providers or fail because
     // another provider in the same scope cannot be projected.
-    let wanted = if let Some(id) = selected {
-        Some(tx.query("SELECT identity_hash FROM v3_wire_ids WHERE id=? AND media_type=? AND resource='provider'",params![i64::from(id),app.media()]).await?.next().await?.ok_or_else(missing)?.get::<String>(0)?)
-    } else {
-        None
-    };
+    let wanted = wanted_provider_hash(&tx, app, selected).await?;
     let mut rows = tx
         .query(
             "SELECT p.id,i.protocol FROM providers p
@@ -844,14 +861,25 @@ pub(super) async fn notifications(
     let selected = path.map(|Path(raw)| parse_id(&raw)).transpose()?;
     let c = app.db.connect().await?;
     let tx = c.transaction().await?;
+    let wanted = wanted_provider_hash(&tx, &app, selected).await?;
     let templates = notify::catalog::schemas();
     let mut rows=tx.query("SELECT n.id FROM notifications n JOIN notification_scopes s ON s.notification_id=n.id WHERE s.media_type=? ORDER BY lower(n.name),n.id LIMIT ?",params![app.media(),notify::model::MAX_NOTIFICATIONS as i64+1]).await?;
-    let mut records = vec![];
+    let mut entries = vec![];
     while let Some(row) = rows.next().await? {
-        if records.len() >= notify::model::MAX_NOTIFICATIONS {
+        if entries.len() >= notify::model::MAX_NOTIFICATIONS {
             return Err(unavailable());
         }
-        let n = notify::store::read(&tx, &row.get::<String>(0)?)
+        entries.push(row.get::<String>(0)?);
+    }
+    drop(rows);
+    let mut records = vec![];
+    for native_id in entries {
+        if let Some(hash) = wanted.as_ref()
+            && ids::digest(&("notification", &native_id))? != *hash
+        {
+            continue;
+        }
+        let n = notify::store::read(&tx, &native_id)
             .await
             .map_err(|_| unavailable())?
             .ok_or_else(unavailable)?;
@@ -861,7 +889,6 @@ pub(super) async fn notifications(
             .ok_or_else(unavailable)?;
         records.push((n.id, notification_item(&app, schema, Some(&n))?));
     }
-    drop(rows);
     tx.commit().await?;
     scoped_resources(&app, "notification", selected, records).await
 }
@@ -1093,16 +1120,25 @@ pub(super) async fn import_lists(
     let selected = path.map(|Path(raw)| parse_id(&raw)).transpose()?;
     let c = app.db.connect().await?;
     let tx = c.transaction().await?;
+    let wanted = wanted_provider_hash(&tx, &app, selected).await?;
     let templates = lists::catalog::schemas();
     let mut rows=tx.query("SELECT l.id,r.path FROM import_lists l LEFT JOIN root_folders r ON r.id=l.root_folder_id AND r.media_type=l.media_type WHERE l.media_type=? ORDER BY lower(l.name),l.id LIMIT ?",params![app.media(),lists::model::MAX_LISTS+1]).await?;
-    let mut records = vec![];
-    let mut count = 0;
+    let mut entries = vec![];
     while let Some(row) = rows.next().await? {
-        count += 1;
-        if count > lists::model::MAX_LISTS {
+        if entries.len() >= lists::model::MAX_LISTS as usize {
             return Err(unavailable());
         }
-        let list = lists::store::read(&tx, &row.get::<String>(0)?)
+        entries.push((row.get::<String>(0)?, row.get::<Option<String>>(1)?));
+    }
+    drop(rows);
+    let mut records = vec![];
+    for (native_id, root_path) in entries {
+        if let Some(hash) = wanted.as_ref()
+            && ids::digest(&("importlist", &native_id))? != *hash
+        {
+            continue;
+        }
+        let list = lists::store::read(&tx, &native_id)
             .await
             .map_err(|_| unavailable())?
             .ok_or_else(unavailable)?;
@@ -1112,11 +1148,10 @@ pub(super) async fn import_lists(
             .ok_or_else(unavailable)?;
         let selector = list::stored_selector(&list);
         if let Some(mut item) = list_item(app.is_tv(), schema, Some(&list), selector)? {
-            item["rootFolderPath"] = json!(row.get::<Option<String>>(1)?);
+            item["rootFolderPath"] = json!(root_path);
             records.push((list.id, item));
         }
     }
-    drop(rows);
     tx.commit().await?;
     scoped_resources(&app, "importlist", selected, records).await
 }
@@ -1212,10 +1247,16 @@ pub(super) async fn metadata_consumers(
     no_parameters(query)?;
     let selected = path.map(|Path(raw)| parse_id(&raw)).transpose()?;
     let c = app.db.connect().await?;
+    let wanted = wanted_provider_hash(&c, &app, selected).await?;
     let mut rows=c.query("SELECT implementation,enabled,episode_mappings,options_json FROM metadata_consumers WHERE media_type=? ORDER BY implementation LIMIT 5",[app.media()]).await?;
     let mut records = vec![];
     while let Some(row) = rows.next().await? {
         let key: String = row.get(0)?;
+        if let Some(hash) = wanted.as_ref()
+            && ids::digest(&("metadata", &key))? != *hash
+        {
+            continue;
+        }
         let options = serde_json::from_str(&row.get::<String>(3)?).map_err(|_| unavailable())?;
         let mut item = metadata_item(
             app.is_tv(),

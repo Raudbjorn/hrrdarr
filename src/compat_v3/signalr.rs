@@ -9,11 +9,12 @@ use axum::{
     },
 };
 use ids::Resource;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use tokio::time::{Instant, timeout};
 use uuid::Uuid;
 
 const IO: Duration = Duration::from_secs(5);
+const DRAIN_LIMIT: usize = 16;
 static CONNECTIONS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(32);
 
 #[derive(serde::Deserialize)]
@@ -87,6 +88,97 @@ fn invocation(name: &str, body: Value) -> Value {
     json!({"type":1,"target":"receiveMessage","arguments":[{"name":name,"body":body}]})
 }
 
+struct HubSession {
+    ping: Instant,
+    last_client: Instant,
+    last_auth: Instant,
+}
+
+fn handle_client_frame(
+    message: Option<std::result::Result<Message, axum::Error>>,
+    last_client: &mut Instant,
+) -> HubResult<bool> {
+    match message {
+        Some(Ok(Message::Text(value))) => {
+            for frame in value
+                .strip_suffix('\x1e')
+                .ok_or("missing frame separator")?
+                .split('\x1e')
+            {
+                if serde_json::from_str::<Value>(frame)?["type"] != 6 {
+                    return Ok(false);
+                }
+            }
+            *last_client = Instant::now();
+            Ok(true)
+        }
+        Some(Ok(Message::Ping(_) | Message::Pong(_))) => {
+            *last_client = Instant::now();
+            Ok(true)
+        }
+        _ => Ok(false),
+    }
+}
+
+async fn verify_auth(c: &libsql::Connection, app: &Application, auth: &HubAuth) -> HubResult<()> {
+    match auth {
+        HubAuth::ApiKey(key) => {
+            let valid = c
+                .query(
+                    "SELECT 1 FROM application_credentials WHERE application=? AND revision=? AND key_digest IS NOT NULL AND EXISTS(SELECT 1 FROM administrator WHERE singleton=1 AND password_hash IS NOT NULL)",
+                    libsql::params![app.application_path().trim_start_matches('/'), key.0],
+                )
+                .await?
+                .next()
+                .await?;
+            if valid.is_none() {
+                return Err("key no longer active".into());
+            }
+        }
+        HubAuth::AdminSession { auth, token_digest } => {
+            if !auth.session_active(token_digest).await {
+                return Err("session no longer active".into());
+            }
+        }
+    }
+    Ok(())
+}
+
+async fn service_session(
+    app: &Application,
+    auth: &HubAuth,
+    socket: &mut WebSocket,
+    session: &mut HubSession,
+    check_auth: bool,
+) -> HubResult<bool> {
+    for _ in 0..DRAIN_LIMIT {
+        let ready = tokio::select! {
+            biased;
+            message = socket.recv() => Some(message),
+            _ = std::future::ready(()) => None,
+        };
+        let Some(message) = ready else {
+            break;
+        };
+        if !handle_client_frame(message, &mut session.last_client)? {
+            return Ok(false);
+        }
+    }
+    if session.last_client.elapsed() > Duration::from_secs(60) {
+        return Ok(false);
+    }
+    if session.ping.elapsed() >= Duration::from_secs(12) {
+        send(socket, json!({"type": 6})).await?;
+        session.ping = Instant::now();
+    }
+    if check_auth && session.last_auth.elapsed() >= Duration::from_secs(1) {
+        let c = timeout(IO, app.db.connect()).await??;
+        timeout(IO, verify_auth(&c, app, auth)).await??;
+        session.last_auth = Instant::now();
+    }
+    Ok(true)
+}
+
 async fn serve(app: &Application, auth: &HubAuth, socket: &mut WebSocket) -> HubResult<()> {
     let Some(Ok(Message::Text(hello))) = timeout(IO, socket.recv()).await? else {
         return Ok(());
@@ -121,32 +213,30 @@ async fn serve(app: &Application, auth: &HubAuth, socket: &mut WebSocket) -> Hub
     .await?;
     let mut poll = tokio::time::interval(Duration::from_secs(1));
     poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    let mut ping = Instant::now();
-    let mut last_client = Instant::now();
+    let now = Instant::now();
+    let mut session = HubSession {
+        ping: now,
+        last_client: now,
+        last_auth: now,
+    };
     loop {
         tokio::select! {
-            message=socket.recv()=>match message {
-                Some(Ok(Message::Text(value))) => {
-                    for frame in value.strip_suffix('\x1e').ok_or("missing frame separator")?.split('\x1e') {
-                        if serde_json::from_str::<Value>(frame)?["type"] != 6 {
-                            return Ok(());
-                        }
+            message = socket.recv() => {
+                if !handle_client_frame(message, &mut session.last_client)? {
+                    return Ok(());
+                }
+            }
+            _ = poll.tick() => {
+                if !service_session(app, auth, socket, &mut session, false).await? {
+                    return Ok(());
+                }
+                let batch = timeout(IO, changes(app, auth, cursor)).await??;
+                session.last_auth = Instant::now();
+                if let Some(last) = batch.last() {
+                    cursor = last.sequence;
+                    if !dispatch_batch(app, auth, socket, &mut session, batch).await? {
+                        return Ok(());
                     }
-                    last_client = Instant::now();
-                }
-                Some(Ok(Message::Ping(_) | Message::Pong(_)))=>last_client=Instant::now(),
-                _=>return Ok(())
-            },
-            _=poll.tick()=>{
-                if last_client.elapsed()>Duration::from_secs(60){return Ok(());}
-                if ping.elapsed()>=Duration::from_secs(12){
-                    send(socket,json!({"type":6})).await?;
-                    ping=Instant::now();
-                }
-                let batch=timeout(IO,changes(app,auth,cursor)).await??;
-                if let Some(last)=batch.last() {
-                    cursor=last.sequence;
-                    dispatch_batch(app,socket,batch).await?;
                 }
             }
         }
@@ -163,26 +253,7 @@ struct Change {
 
 async fn changes(app: &Application, auth: &HubAuth, cursor: i64) -> HubResult<Vec<Change>> {
     let c = app.db.connect().await?;
-    match auth {
-        HubAuth::ApiKey(key) => {
-            let valid = c
-                .query(
-                    "SELECT 1 FROM application_credentials WHERE application=? AND revision=? AND key_digest IS NOT NULL AND EXISTS(SELECT 1 FROM administrator WHERE singleton=1 AND password_hash IS NOT NULL)",
-                    libsql::params![app.application_path().trim_start_matches('/'), key.0],
-                )
-                .await?
-                .next()
-                .await?;
-            if valid.is_none() {
-                return Err("key no longer active".into());
-            }
-        }
-        HubAuth::AdminSession { auth, token_digest } => {
-            if !auth.session_active(token_digest).await {
-                return Err("session no longer active".into());
-            }
-        }
-    }
+    verify_auth(&c, app, auth).await?;
     let mut rows = c
         .query(
             "SELECT sequence,entity,action,resource_id,resource_key FROM live_changes WHERE sequence>? AND scope IN (?, 'system') ORDER BY sequence LIMIT 128",
@@ -217,92 +288,113 @@ struct BatchSync {
     fallback_sync: BTreeSet<String>,
 }
 
+enum KeyMatch {
+    Emit(&'static str, Vec<i32>),
+    FallbackSync,
+    Skip,
+}
+
+fn record_sync(sync: &mut BatchSync, entity: &str, action: &str) -> bool {
+    match entity {
+        "queue" => {
+            sync.queue = true;
+            sync.queue_details = true;
+            sync.queue_status = true;
+            true
+        }
+        "queue/details" => {
+            sync.queue_details = true;
+            true
+        }
+        "queue/status" => {
+            sync.queue_status = true;
+            true
+        }
+        "health" => {
+            sync.health = true;
+            true
+        }
+        "system/task" => {
+            sync.system_task = true;
+            true
+        }
+        "calendar" => {
+            sync.calendar = true;
+            true
+        }
+        "wanted/missing" => {
+            sync.wanted_missing = true;
+            true
+        }
+        "wanted/cutoff" => {
+            sync.wanted_cutoff = true;
+            true
+        }
+        "command" if action == "sync" => {
+            sync.command_sync = true;
+            true
+        }
+        "episode" | "episodefile" | "movie" | "moviefile" => {
+            sync.calendar = true;
+            sync.wanted_missing = true;
+            sync.wanted_cutoff = true;
+            false
+        }
+        _ => false,
+    }
+}
+
 async fn dispatch_batch(
     app: &Application,
+    auth: &HubAuth,
     socket: &mut WebSocket,
+    session: &mut HubSession,
     batch: Vec<Change>,
-) -> HubResult<()> {
+) -> HubResult<bool> {
     let mut sync = BatchSync::default();
-    let mut resolved = Vec::with_capacity(batch.len());
+    let mut final_states: BTreeMap<(String, Option<i32>), (usize, String)> = BTreeMap::new();
+    let mut order = 0usize;
+    let mut upsert = |entity: String, id: Option<i32>, action: String| {
+        let idx = order;
+        order += 1;
+        final_states
+            .entry((entity, id))
+            .and_modify(|entry| entry.1 = action.clone())
+            .or_insert((idx, action));
+    };
     for change in batch {
-        match change.entity.as_str() {
-            "queue" => {
-                sync.queue = true;
-                sync.queue_details = true;
-                sync.queue_status = true;
-                continue;
-            }
-            "queue/details" => {
-                sync.queue_details = true;
-                continue;
-            }
-            "queue/status" => {
-                sync.queue_status = true;
-                continue;
-            }
-            "health" => {
-                sync.health = true;
-                continue;
-            }
-            "system/task" => {
-                sync.system_task = true;
-                continue;
-            }
-            "calendar" => {
-                sync.calendar = true;
-                continue;
-            }
-            "wanted/missing" => {
-                sync.wanted_missing = true;
-                continue;
-            }
-            "wanted/cutoff" => {
-                sync.wanted_cutoff = true;
-                continue;
-            }
-            "command" if change.action == "sync" => {
-                sync.command_sync = true;
-                continue;
-            }
-            "episode" | "episodefile" | "movie" | "moviefile" => {
-                sync.calendar = true;
-                sync.wanted_missing = true;
-                sync.wanted_cutoff = true;
-            }
-            _ => {}
+        if record_sync(&mut sync, &change.entity, &change.action) {
+            continue;
         }
-        let id = match (change.resource_id, change.resource_key.as_deref()) {
-            (Some(id), _) => Some(id),
+        match (change.resource_id, change.resource_key.as_deref()) {
+            (Some(id), _) => upsert(change.entity, Some(id), change.action),
             (None, Some(key)) => {
+                if !service_session(app, auth, socket, session, true).await? {
+                    return Ok(false);
+                }
                 match timeout(IO, resolve_key(app, &change.entity, &change.action, key)).await? {
-                    Ok(Some(id)) => Some(id),
-                    Ok(None) if change.action == "deleted" => {
-                        sync.fallback_sync.insert(change.entity);
-                        continue;
+                    Ok(KeyMatch::Emit(action, ids)) => {
+                        for id in ids {
+                            upsert(change.entity.clone(), Some(id), action.to_owned());
+                        }
                     }
-                    _ => continue,
+                    Ok(KeyMatch::FallbackSync) => {
+                        sync.fallback_sync.insert(change.entity);
+                    }
+                    Ok(KeyMatch::Skip) | Err(_) => {}
                 }
             }
-            (None, None) => None,
-        };
-        resolved.push((change.entity, change.action, id));
-    }
-    let deleted: BTreeSet<(String, i32)> = resolved
-        .iter()
-        .filter_map(|(entity, action, id)| {
-            (action == "deleted").then_some((entity.clone(), (*id)?))
-        })
-        .collect();
-    let mut seen = BTreeSet::new();
-    for (entity, action, id) in resolved {
-        if action != "deleted"
-            && let Some(id) = id
-            && deleted.contains(&(entity.clone(), id))
-        {
-            continue;
+            (None, None) => upsert(change.entity, None, change.action),
         }
-        if !seen.insert((entity.clone(), action.clone(), id)) {
-            continue;
+    }
+    let mut items: Vec<_> = final_states
+        .into_iter()
+        .map(|((entity, id), (idx, action))| (idx, entity, action, id))
+        .collect();
+    items.sort_by_key(|(idx, ..)| *idx);
+    for (_, entity, action, id) in items {
+        if !service_session(app, auth, socket, session, true).await? {
+            return Ok(false);
         }
         let mut body = json!({"action": action});
         if let Some(id) = id {
@@ -321,7 +413,11 @@ async fn dispatch_batch(
         }
         send(socket, invocation(&entity, body)).await?;
     }
-    emit_sync(app, socket, sync).await
+    if !service_session(app, auth, socket, session, true).await? {
+        return Ok(false);
+    }
+    emit_sync(app, socket, sync).await?;
+    Ok(true)
 }
 
 async fn emit_sync(app: &Application, socket: &mut WebSocket, sync: BatchSync) -> HubResult<()> {
@@ -362,19 +458,32 @@ async fn emit_sync(app: &Application, socket: &mut WebSocket, sync: BatchSync) -
     Ok(())
 }
 
-async fn resolve_key(
+async fn resolve_scoped_provider(
     app: &Application,
-    entity: &str,
+    hash: String,
     action: &str,
-    key: &str,
-) -> Result<Option<i32>> {
+    live: bool,
+) -> Result<KeyMatch> {
+    if live {
+        return Ok(KeyMatch::Emit(
+            "updated",
+            ids::resolve(app, Resource::Provider, &[hash]).await?,
+        ));
+    }
+    if action == "deleted" {
+        return Ok(match ids::find_one(app, Resource::Provider, &hash).await? {
+            Some(id) => KeyMatch::Emit("deleted", vec![id]),
+            None => KeyMatch::FallbackSync,
+        });
+    }
+    Ok(KeyMatch::Skip)
+}
+
+async fn resolve_key(app: &Application, entity: &str, action: &str, key: &str) -> Result<KeyMatch> {
     match entity {
         "indexer" | "downloadclient" => {
             let uuid = Uuid::parse_str(key).map_err(|_| missing())?;
             let hash = ids::digest(&uuid)?;
-            if action == "deleted" {
-                return ids::find_one(app, Resource::Provider, &hash).await;
-            }
             let kind = if entity == "downloadclient" {
                 "download_client"
             } else {
@@ -390,18 +499,12 @@ async fn resolve_key(
                 .next()
                 .await?
                 .is_some();
-            if !live {
-                return Ok(None);
-            }
-            Ok(ids::resolve(app, Resource::Provider, &[hash]).await?.pop())
+            resolve_scoped_provider(app, hash, action, live).await
         }
         "importlist" => {
             let hash = ids::digest(&("importlist", key))?;
-            if action == "deleted" {
-                return ids::find_one(app, Resource::Provider, &hash).await;
-            }
             let c = app.db.connect().await?;
-            let Some(row) = c
+            let live = match c
                 .query(
                     "SELECT implementation FROM import_lists WHERE id=?1 AND media_type=?2",
                     libsql::params![key, app.media()],
@@ -409,20 +512,14 @@ async fn resolve_key(
                 .await?
                 .next()
                 .await?
-            else {
-                return Ok(None);
+            {
+                Some(row) => providers::mounted_list(app.is_tv(), &row.get::<String>(0)?),
+                None => false,
             };
-            let implementation: String = row.get(0)?;
-            if !providers::mounted_list(app.is_tv(), &implementation) {
-                return Ok(None);
-            }
-            Ok(ids::resolve(app, Resource::Provider, &[hash]).await?.pop())
+            resolve_scoped_provider(app, hash, action, live).await
         }
         "notification" => {
             let hash = ids::digest(&("notification", key))?;
-            if action == "deleted" {
-                return ids::find_one(app, Resource::Provider, &hash).await;
-            }
             let c = app.db.connect().await?;
             let live = c
                 .query(
@@ -433,16 +530,10 @@ async fn resolve_key(
                 .next()
                 .await?
                 .is_some();
-            if !live {
-                return Ok(None);
-            }
-            Ok(ids::resolve(app, Resource::Provider, &[hash]).await?.pop())
+            resolve_scoped_provider(app, hash, action, live).await
         }
         "metadata" => {
             let hash = ids::digest(&("metadata", key))?;
-            if action == "deleted" {
-                return ids::find_one(app, Resource::Provider, &hash).await;
-            }
             let c = app.db.connect().await?;
             let live = c
                 .query(
@@ -453,30 +544,34 @@ async fn resolve_key(
                 .next()
                 .await?
                 .is_some();
-            if !live {
-                return Ok(None);
-            }
-            Ok(ids::resolve(app, Resource::Provider, &[hash]).await?.pop())
+            resolve_scoped_provider(app, hash, action, live).await
         }
-        "command" => resolve_command_key(app, key).await,
-        _ => Ok(None),
+        "command" => {
+            let ids = resolve_command_key(app, key).await?;
+            Ok(if ids.is_empty() {
+                KeyMatch::Skip
+            } else {
+                KeyMatch::Emit("updated", ids)
+            })
+        }
+        _ => Ok(KeyMatch::Skip),
     }
 }
 
-async fn resolve_command_key(app: &Application, key: &str) -> Result<Option<i32>> {
+async fn resolve_command_key(app: &Application, key: &str) -> Result<Vec<i32>> {
     let c = app.db.connect().await?;
     if let Some(raw) = key.strip_prefix("metadata_refresh:") {
-        if let Some(row) = c
+        let mut ids = BTreeSet::new();
+        let mut rows = c
             .query(
-                "SELECT m.wire_id FROM v3_refresh_members m JOIN v3_wire_ids i ON i.id=m.wire_id WHERE m.command_id=?1 AND i.media_type=?2 LIMIT 1",
+                "SELECT DISTINCT m.wire_id FROM v3_refresh_members m JOIN v3_wire_ids i ON i.id=m.wire_id WHERE m.command_id=?1 AND i.media_type=?2 ORDER BY m.wire_id",
                 libsql::params![raw, app.media()],
             )
-            .await?
-            .next()
-            .await?
-        {
-            return Ok(Some(wire_id(row.get(0)?)?));
+            .await?;
+        while let Some(row) = rows.next().await? {
+            ids.insert(wire_id(row.get(0)?)?);
         }
+        drop(rows);
         let live = c
             .query(
                 "SELECT 1 FROM metadata_refresh_commands WHERE id=?1 AND media_type=?2",
@@ -486,26 +581,29 @@ async fn resolve_command_key(app: &Application, key: &str) -> Result<Option<i32>
             .next()
             .await?
             .is_some();
-        if !live {
-            return Ok(None);
+        if live {
+            let uuid = Uuid::parse_str(raw).map_err(|_| missing())?;
+            let hash = ids::digest(&uuid)?;
+            if ids.is_empty() {
+                ids.extend(ids::resolve(app, Resource::Command, &[hash]).await?);
+            } else if let Some(id) = ids::find_one(app, Resource::Command, &hash).await? {
+                ids.insert(id);
+            }
         }
-        let uuid = Uuid::parse_str(raw).map_err(|_| missing())?;
-        return Ok(ids::resolve(app, Resource::Command, &[ids::digest(&uuid)?])
-            .await?
-            .pop());
+        return Ok(ids.into_iter().collect());
     }
     if let Some(raw) = key.strip_prefix("rescan:") {
-        if let Some(row) = c
+        let mut ids = BTreeSet::new();
+        let mut rows = c
             .query(
-                "SELECT b.wire_id FROM v3_command_batches b, json_each(json_extract(b.body_json,'$.__rescanMembers')) j WHERE b.media_type=?1 AND json_extract(j.value,'$[0]')=(SELECT rowid FROM rescan_commands WHERE id=?2) LIMIT 1",
+                "SELECT DISTINCT b.wire_id FROM v3_command_batches b, json_each(json_extract(b.body_json,'$.__rescanMembers')) j WHERE b.media_type=?1 AND json_extract(j.value,'$[0]')=(SELECT rowid FROM rescan_commands WHERE id=?2) ORDER BY b.wire_id",
                 libsql::params![app.media(), raw],
             )
-            .await?
-            .next()
-            .await?
-        {
-            return Ok(Some(wire_id(row.get(0)?)?));
+            .await?;
+        while let Some(row) = rows.next().await? {
+            ids.insert(wire_id(row.get(0)?)?);
         }
+        drop(rows);
         let live = c
             .query(
                 "SELECT 1 FROM rescan_commands WHERE id=?1 AND media_type=?2",
@@ -515,15 +613,16 @@ async fn resolve_command_key(app: &Application, key: &str) -> Result<Option<i32>
             .next()
             .await?
             .is_some();
-        if !live {
-            return Ok(None);
+        if live {
+            let uuid = Uuid::parse_str(raw).map_err(|_| missing())?;
+            let hash = ids::digest(&("rescan", uuid))?;
+            if ids.is_empty() {
+                ids.extend(ids::resolve(app, Resource::Command, &[hash]).await?);
+            } else if let Some(id) = ids::find_one(app, Resource::Command, &hash).await? {
+                ids.insert(id);
+            }
         }
-        let uuid = Uuid::parse_str(raw).map_err(|_| missing())?;
-        return Ok(
-            ids::resolve(app, Resource::Command, &[ids::digest(&("rescan", uuid))?])
-                .await?
-                .pop(),
-        );
+        return Ok(ids.into_iter().collect());
     }
     if let Some(raw) = key.strip_prefix("tv-search:")
         && app.is_tv()
@@ -535,18 +634,17 @@ async fn resolve_command_key(app: &Application, key: &str) -> Result<Option<i32>
             .await?
             .is_some();
         if !live {
-            return Ok(None);
+            return Ok(Vec::new());
         }
         let uuid = Uuid::parse_str(raw).map_err(|_| missing())?;
-        return Ok(ids::resolve(
+        return ids::resolve(
             app,
             Resource::Command,
             &[ids::digest(&("tv-search", uuid))?],
         )
-        .await?
-        .pop());
+        .await;
     }
-    Ok(None)
+    Ok(Vec::new())
 }
 
 async fn resource(app: &Application, entity: &str, id: i32) -> Result {
