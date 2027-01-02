@@ -1094,7 +1094,7 @@ export type IndexerTest = { capabilities: Capabilities, domains: Array<MediaDoma
 
 export type InstallationState = "pending" | "failed" | "restored" | "installed";
 
-export type InterfaceLanguage = "en" | "is";
+export type InterfaceLanguage = "en" | "is" | "da" | "nb" | "sv" | "fi" | "de" | "es" | "fr" | "it" | "nl" | "pl" | "pt-br" | "ja" | "ko" | "zh-cn";
 
 export type KeyApplication = "native" | "sonarr" | "radarr";
 
