@@ -107,3 +107,19 @@ async fn media_management_round_trip_keeps_legacy_updates_sparse_and_domain_scop
     }
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn media_management_rejects_dotfiles_like_manual_admission() {
+    let mut settings = MediaManagement::defaults(MediaDomain::Tv);
+    if let MediaManagementScope::Tv {
+        user_rejected_extensions,
+        ..
+    } = &mut settings.scope
+    {
+        *user_rejected_extensions = " .flv, zip".into();
+    }
+    for source in ["/downloads/.FLV", "/downloads/video.flv"] {
+        assert!(settings.rejects_extension(source));
+    }
+    assert!(!settings.rejects_extension("/downloads/.flv/video.mkv"));
+}

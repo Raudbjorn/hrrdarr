@@ -111,6 +111,22 @@ impl MediaManagement {
         Ok(())
     }
 
+    pub(crate) fn rejects_extension(&self, path: &str) -> bool {
+        let MediaManagementScope::Tv {
+            user_rejected_extensions,
+            ..
+        } = &self.scope
+        else {
+            return false;
+        };
+        file_extension(path).is_some_and(|ext| {
+            !ext.is_empty()
+                && user_rejected_extensions
+                    .split(',')
+                    .any(|s| ext.eq_ignore_ascii_case(s.trim().trim_start_matches('.')))
+        })
+    }
+
     pub(crate) fn skip_grab_space(&self) -> bool {
         matches!(
             self.scope,
@@ -139,4 +155,13 @@ impl MediaManagement {
                 }
             }
     }
+}
+
+/// Deliberately include dotfiles such as .flv in the media-policy check.
+pub(crate) fn file_extension(path: &str) -> Option<&str> {
+    std::path::Path::new(path)
+        .file_name()?
+        .to_str()?
+        .rsplit_once('.')
+        .map(|(_, ext)| ext)
 }

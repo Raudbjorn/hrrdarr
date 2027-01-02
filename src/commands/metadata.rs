@@ -446,6 +446,14 @@ pub(super) async fn cancel_pass_in_transaction(tx: &Connection, id: Uuid) -> Res
 }
 
 pub(super) async fn begin_pass(c: &Connection, media: &str, timestamp: i64) -> Result<(Uuid, i64)> {
+    start_pass(c, media, timestamp, true).await
+}
+async fn start_pass(
+    c: &Connection,
+    media: &str,
+    timestamp: i64,
+    manual: bool,
+) -> Result<(Uuid, i64)> {
     let table = match media {
         "tv" => "series",
         "movies" => "movies",
@@ -462,8 +470,8 @@ pub(super) async fn begin_pass(c: &Connection, media: &str, timestamp: i64) -> R
         .ok_or_else(bad)?
         .get::<i64>(0)?;
     let run = Uuid::new_v4();
-    if c.execute("UPDATE library_refresh_schedules SET started_at=?1,next_run_at=?1,upper_id=?2,run_id=?3,refreshed=0,failed=0,skipped=0
-        WHERE media_type=?4 AND run_id IS NULL",params![timestamp,upper,run.to_string(),media]).await? != 1 {
+    if c.execute("UPDATE library_refresh_schedules SET manual_pass=?5,started_at=?1,next_run_at=?1,upper_id=?2,run_id=?3,refreshed=0,failed=0,skipped=0
+        WHERE media_type=?4 AND run_id IS NULL",params![timestamp,upper,run.to_string(),media,i64::from(manual)]).await? != 1 {
         return Err(conflict());
     }
     Ok((run, upper))
@@ -524,6 +532,7 @@ pub(super) async fn prepare_due_incremental(
 
 // The worker's immediate transaction owns both command admission and cursor advancement.
 pub(super) async fn schedule_due(c: &Connection, timestamp: i64) -> Result<()> {
+    retry_rescans(c, timestamp).await?;
     let mut due = c
         .query(
             "SELECT media_type,cursor_id,upper_id,changed_ids_json IS NOT NULL FROM library_refresh_schedules
@@ -544,7 +553,7 @@ pub(super) async fn schedule_due(c: &Connection, timestamp: i64) -> Result<()> {
     for (media, cursor, prior_upper, incremental) in passes {
         let upper = match prior_upper {
             Some(id) => id,
-            None => begin_pass(c, &media, timestamp).await?.1,
+            None => start_pass(c, &media, timestamp, false).await?.1,
         };
         if media == "movies" && incremental {
             // Advance in one SQL query across all unchanged movies up to the next changed movie
@@ -818,25 +827,84 @@ pub(super) async fn run(
     )
     .await
 }
-async fn enqueue_rescan(tx: &Connection, command: &MetadataCommand) {
-    let (media, id) = match command.target {
+fn owner(target: MetadataRefreshTarget) -> (MediaDomain, i64) {
+    match target {
         MetadataRefreshTarget::Tv { series_id } => (MediaDomain::Tv, series_id),
         MetadataRefreshTarget::Movies { movie_id } => (MediaDomain::Movies, movie_id),
+    }
+}
+
+async fn enqueue_rescan(tx: &Connection, command: &MetadataCommand) -> Result<()> {
+    use crate::import_policy::RescanAfterRefresh;
+    let (media, id) = owner(command.target);
+    let policy = crate::import_policy::read(tx, media).await.map_err(|_| {
+        Error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "import_policy_unavailable",
+        )
+    })?;
+    match policy.media_management.rescan_after_refresh {
+        RescanAfterRefresh::Never => return Ok(()),
+        RescanAfterRefresh::AfterManual
+            if tx
+                .query(
+                    "SELECT 1 FROM library_refresh_children b LEFT JOIN library_refresh_schedules s ON b.command_id=s.command_id WHERE b.command_id=? AND coalesce(s.manual_pass,0)=0",
+                    [command.id.to_string()],
+                )
+                .await?
+                .next()
+                .await?
+                .is_some() =>
+        {
+            return Ok(());
+        }
+        _ => (),
+    }
+    let input = rescan::RescanInput {
+        target_id: Some(id),
+        priority: CommandPriority::Normal,
+    };
+    match rescan::enqueue(tx, media, input).await {
+        Err(Error(_, "rescan_target_busy" | "command_history_full")) => {
+            let (_, series, movie, _) = command.target.parts();
+            tx.execute("INSERT INTO pending_refresh_rescans(series_id,movie_id,retry_at) VALUES(?,?,?) ON CONFLICT DO NOTHING",params![series,movie,now()?]).await?;
+            Ok(())
+        }
+        other => other.map(drop),
+    }
+}
+
+// One deferred target per worker turn. Rotate busy targets behind the other due rows.
+async fn retry_rescans(tx: &Connection, timestamp: i64) -> Result<()> {
+    let Some(r)=tx.query("SELECT id,series_id,movie_id FROM pending_refresh_rescans WHERE retry_at<=? ORDER BY retry_at,id LIMIT 1",[timestamp]).await?.next().await? else {return Ok(())};
+    let row: i64 = r.get(0)?;
+    let (media, id) = match r.get::<Option<i64>>(1)? {
+        Some(id) => (MediaDomain::Tv, id),
+        None => (MediaDomain::Movies, r.get::<i64>(2)?),
     };
     let input = rescan::RescanInput {
         target_id: Some(id),
         priority: CommandPriority::Normal,
     };
-    if let Err(Error(_, code)) = rescan::enqueue(tx, media, input).await {
-        eprintln!(
-            "event=metadata_rescan_not_queued command_id={} error_code={code}",
-            command.id
-        );
+    match rescan::enqueue(tx, media, input).await {
+        Ok(_) => {
+            tx.execute("DELETE FROM pending_refresh_rescans WHERE id=?", [row])
+                .await?;
+        }
+        Err(Error(_, code)) => {
+            eprintln!("event=metadata_rescan_deferred id={row} code={code}");
+            tx.execute(
+                "UPDATE pending_refresh_rescans SET retry_at=?+30 WHERE id=?",
+                params![timestamp, row],
+            )
+            .await?;
+        }
     }
+    Ok(())
 }
 
 async fn publish(
-    db: &Database,
+    db: &Arc<Database>,
     command: &MetadataCommand,
     result: std::result::Result<refresh::Details, Failure>,
     tv_context: Option<(&str, &str)>,
@@ -871,9 +939,13 @@ async fn publish(
         match result {
             Ok(details)=>{
                 let count=refresh::apply(&tx,&command.captured(),details).await.map_err(capture_error)?;
-                tx.execute("UPDATE metadata_refresh_commands SET status='succeeded',completed_at=?,records_updated=? WHERE id=?",params![now()?,i64::from(count),command.id.to_string()]).await?;
+                // Settlement clears the pass link. Read its origin first.
+                let scan=enqueue_rescan(&tx,command).await;
                 // Commit accepted work with the refresh, but never fail metadata on scan refusal.
-                enqueue_rescan(&tx, command).await;
+                if let Err(Error(_,code))=scan {
+                    eprintln!("event=metadata_rescan_not_queued command_id={} error_code={code}",command.id);
+                }
+                tx.execute("UPDATE metadata_refresh_commands SET status='succeeded',completed_at=?,records_updated=? WHERE id=?",params![now()?,i64::from(count),command.id.to_string()]).await?;
             },
             Err(error)=>{
                 // Only an actual refresh HTTP404, after the running/identity fences above,
@@ -922,6 +994,16 @@ async fn publish(
         other => other?,
     };
     if let Some(settled) = settled {
+        if matches!(settled.status, CommandStatus::Succeeded) {
+            let (media, id) = owner(settled.target);
+            if let Err(e) = crate::import::folders::maintain(db, &c, media, id, None).await {
+                eprintln!(
+                    "event=metadata_folder_failed command_id={} code={}",
+                    command.id,
+                    e.code()
+                );
+            }
+        }
         eprintln!(
             "event=metadata_command_settled command_id={} media_type={} status={} error_code={}",
             settled.id,
