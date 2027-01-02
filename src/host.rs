@@ -299,9 +299,7 @@ impl HostConfig {
 
     pub fn with_auth_method(mut self, method: auth::AuthMethod) -> Self {
         self.sign_in.method = method;
-        if method == auth::AuthMethod::Basic {
-            self.sign_in.basic = true;
-        }
+        self.sign_in.basic = method == auth::AuthMethod::Basic;
         self
     }
 

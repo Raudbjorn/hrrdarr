@@ -32,11 +32,15 @@ database even if the next start is API-only.
   continue to require sign-in. If an untrusted proxy forwards `Forwarded` or
   `X-Forwarded-*` headers without matching `HRRDARR_TRUSTED_NETWORKS`, local
   bypass fails closed so remote traffic behind an unconfigured loopback proxy
-  cannot spoof a local address. Scoped V3 API keys remain mandatory regardless
-  of client address. When `HRRDARR_SONARR_API_KEY` or `HRRDARR_RADARR_API_KEY`
-  is set in the deployment environment, `/api/v1/auth/keys` reports that
-  application as configured and API rotation, revocation, and V3 `ResetApiKey`
-  refuse writes with 409 `application_key_managed_by_environment`.
+  cannot spoof a local address; likewise, a connection from a configured
+  `HRRDARR_TRUSTED_NETWORKS` peer without a consumed forwarding hop fails
+  closed so a proxy omitting forwarding headers cannot grant local bypass to
+  remote callers. Scoped V3 API keys remain mandatory regardless of client
+  address. When `HRRDARR_SONARR_API_KEY` or `HRRDARR_RADARR_API_KEY` is set in
+  the deployment environment, `/api/v1/auth/keys` reports that application with
+  `configured: true` and `managed_by_environment: true`, and API rotation,
+  revocation, and V3 `ResetApiKey` refuse writes with 409
+  `application_key_managed_by_environment`.
 
 Host allowlists and script executable allowlists do not provide user
 authentication. Its default bind address remains `127.0.0.1:8760`; port 8760
@@ -156,10 +160,13 @@ leave local password sign-in available.
 When OIDC is configured (and `HRRDARR_AUTH_METHOD` is not `external`), `POST /logout/backchannel`
 accepts OpenID Connect Back-Channel Logout 1.0 requests (`application/x-www-form-urlencoded` with
 a single `logout_token` JWS). The server verifies the asymmetric signature against the discovered
-provider JWKS, validates `iss`, `aud`, `iat`/`exp`, `jti` replay protection, absence of `nonce`,
-the `http://schemas.openid.net/event/backchannel-logout` event claim, and `sub`/`sid`, then revokes
-matching OIDC sessions (including persisted kept sessions) without affecting local password
-sessions. All responses send `Cache-Control: no-store`.
+provider JWKS, validates `iss`, `aud`, `iat`/`exp` (bounded to 24 hours), persistent SQLite `jti`
+replay protection (`oidc_logout_jti`, surviving restarts through `exp + 60s` without evicting live
+markers), absence of `nonce`, the `http://schemas.openid.net/event/backchannel-logout` event claim,
+and `sub`/`sid`, then atomically commits the replay marker and revokes matching OIDC sessions
+(including persisted kept sessions) without affecting local password sessions. Back-channel logout
+uses its own bounded concurrency queue and per-client budget separate from password sign-in
+attempts and hashing. All responses send `Cache-Control: no-store`.
 
 Protocol references are [OpenID Connect Core](https://openid.net/specs/openid-connect-core-1_0.html#CodeFlowAuth)
 and [RFC 9700](https://www.rfc-editor.org/rfc/rfc9700.html#section-2.1.1).
@@ -630,7 +637,7 @@ same-origin JSON and the session CSRF token.
 
 | Method and route | Contract |
 | --- | --- |
-| `GET /api/v1/auth/keys` | Three status entries with application, revision and configured flag |
+| `GET /api/v1/auth/keys` | Three status entries with application, revision, configured, and `managed_by_environment` flags |
 | `POST /api/v1/auth/keys/{application}/rotate` | Generate or replace one key, returning its new revision and plaintext once |
 | `POST /api/v1/auth/keys/{application}/revoke` | Invalidate one key and return its new status |
 

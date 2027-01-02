@@ -26,7 +26,7 @@ export type ApplicationKeyIssued = { application: KeyApplication, revision: numb
 
 export type ApplicationKeyList = { items: Array<ApplicationKeyStatus>, };
 
-export type ApplicationKeyStatus = { application: KeyApplication, revision: number, configured: boolean, };
+export type ApplicationKeyStatus = { application: KeyApplication, revision: number, configured: boolean, managed_by_environment: boolean, };
 
 export type AuthLogin = { username: string, password: string,
 /**

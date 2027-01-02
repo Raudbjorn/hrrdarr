@@ -7,7 +7,7 @@ use super::host_tls_oidc::{
 };
 use hrrdarr::{
     db::{Database, Error},
-    host::HostConfig,
+    host::{HostConfig, auth::AuthMethod},
 };
 use reqwest::{
     StatusCode,
@@ -88,7 +88,7 @@ async fn oidc_backchannel_logout_survives_restart_and_retries_after_db_failure()
     drop(srv1);
 
     // Restart against the same DB: all three kept sessions restore, with OIDC SID digests intact.
-    let (origin2, _srv2) = start_host(db.clone(), oidc_host_cfg(&idp.issuer)).await;
+    let (origin2, srv2) = start_host(db.clone(), oidc_host_cfg(&idp.issuer)).await;
     assert_session_status(&client, &origin2, &local_cookie, &local_csrf, 200).await?;
     assert_session_status(&client, &origin2, &oidc1_cookie, &oidc1_csrf, 200).await?;
     assert_session_status(&client, &origin2, &oidc2_cookie, &oidc2_csrf, 200).await?;
@@ -135,12 +135,19 @@ async fn oidc_backchannel_logout_survives_restart_and_retries_after_db_failure()
     // Targeted sub+sid logout after restart revokes only oidc2 and preserves local.
     let sid2_tok = sign_jwt(
         &idp.key,
-        hdr,
+        hdr.clone(),
         json!({"iss":idp.issuer,"aud":"hrrdarr-client","iat":now,"exp":now+300,"jti":"jti-sub-sid-2","sub":"operator-sub","sid":"sid-two","events":event}),
     );
     assert_eq!(post_logout(&sid2_tok).await?.status(), 200);
     assert_session_status(&client, &origin2, &oidc2_cookie, &oidc2_csrf, 401).await?;
     assert_session_status(&client, &origin2, &local_cookie, &local_csrf, 200).await?;
+    // Subject-wide logout also completes cleanly and persists its jti marker across restarts.
+    let sub_wide = sign_jwt(
+        &idp.key,
+        hdr,
+        json!({"iss":idp.issuer,"aud":"hrrdarr-client","iat":now,"exp":now+3600,"jti":"jti-sub-wide-persist","sub":"operator-sub","events":event}),
+    );
+    assert_eq!(post_logout(&sub_wide).await?.status(), 200);
     let remaining: i64 = conn
         .query(
             "SELECT count(*) FROM administrator_sessions WHERE external_identity IS NOT NULL",
@@ -152,6 +159,21 @@ async fn oidc_backchannel_logout_survives_restart_and_retries_after_db_failure()
         .unwrap()
         .get(0)?;
     assert_eq!(remaining, 0);
+    drop(srv2);
+
+    // After another restart, a fresh OIDC session cannot be revoked by replaying the old
+    // subject-wide logout token because `oidc_logout_jti` survives restarts.
+    let (origin3, _srv3) = start_host(db.clone(), oidc_host_cfg(&idp.issuer)).await;
+    let (oidc3_cookie, oidc3_csrf) = oidc_sign_in(&client, &origin3, &idp, "sid-three", true).await;
+    let replay_after_restart = client
+        .post(format!("{origin3}/logout/backchannel"))
+        .header(HOST, "library.test")
+        .header(CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .body(format!("logout_token={sub_wide}"))
+        .send()
+        .await?;
+    assert_eq!(replay_after_restart.status(), 400);
+    assert_session_status(&client, &origin3, &oidc3_cookie, &oidc3_csrf, 200).await?;
     Ok(())
 }
 
@@ -328,5 +350,118 @@ async fn oidc_backchannel_logout_survives_client_disconnect() -> Result<(), Erro
         .send()
         .await?;
     assert_eq!(replay.status(), 400);
+    Ok(())
+}
+
+#[tokio::test]
+async fn external_mode_ignores_retained_kept_local_session() -> Result<(), Error> {
+    let scratch = Scratch::new("ext-kept-session");
+    let db_path = scratch.0.join("db");
+    let db = Arc::new(Database::open_local(&db_path).await?);
+    let client = plain_client();
+    let (origin1, srv1) = start_host(
+        db.clone(),
+        HostConfig::from_values(None, None)?.for_installed_ui(),
+    )
+    .await;
+    enroll_owner(&client, &origin1, &db_path).await?;
+    let login = client
+        .post(format!("{origin1}/api/v1/auth/login"))
+        .header(ORIGIN, &origin1)
+        .header(CONTENT_TYPE, "application/json")
+        .body(json!({"username":"owner","password":PASSWORD,"keep":true}).to_string())
+        .send()
+        .await?;
+    assert_eq!(login.status(), 200);
+    let cookie = login.headers()[SET_COOKIE]
+        .to_str()?
+        .split(';')
+        .next()
+        .unwrap()
+        .to_owned();
+    let csrf = json_body(login).await?["csrf_token"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    drop(srv1);
+
+    let (origin2, _srv2) = start_host(
+        db,
+        HostConfig::from_values(None, None)?.with_auth_method(AuthMethod::External),
+    )
+    .await;
+    let status = json_body(
+        client
+            .get(format!("{origin2}/api/v1/auth/status"))
+            .header(COOKIE, &cookie)
+            .header("x-csrf-token", &csrf)
+            .send()
+            .await?,
+    )
+    .await?;
+    assert_eq!(status["authenticated"], true);
+    assert_eq!(status["session"], false);
+    assert_eq!(status["username"], "external");
+    Ok(())
+}
+
+#[tokio::test]
+async fn oidc_backchannel_logout_isolated_from_password_attempt_budget() -> Result<(), Error> {
+    let (idp, _idp_srv) = start_oidc_idp().await;
+    let scratch = Scratch::new("backchannel-budget");
+    let db_path = scratch.0.join("db");
+    let db = Arc::new(Database::open_local(&db_path).await?);
+    let client = plain_client();
+    let (origin, _srv) = start_host(db, oidc_host_cfg(&idp.issuer)).await;
+    enroll_owner(&client, &origin, &db_path).await?;
+    let (oidc_cookie, oidc_csrf) = oidc_sign_in(&client, &origin, &idp, "sid-budget", false).await;
+
+    // Exhaust the password sign-in attempt window from the same client IP.
+    for attempt in 0..13 {
+        let res = client
+            .post(format!("{origin}/api/v1/auth/login"))
+            .header(ORIGIN, &origin)
+            .header(CONTENT_TYPE, "application/json")
+            .body(json!({"username":"owner","password":"wrong-password-123"}).to_string())
+            .send()
+            .await?;
+        if attempt == 12 {
+            assert_eq!(res.status(), 429);
+        }
+    }
+
+    // Deliver 4 concurrent back-channel logout requests (exceeding MAX_HASHES=2); all succeed.
+    let now = chrono::Utc::now().timestamp();
+    let hdr = json!({"alg": "EdDSA", "typ": "logout+jwt", "kid": "idp-1"});
+    let event = json!({"http://schemas.openid.net/event/backchannel-logout": {}});
+    let mut handles = Vec::new();
+    for i in 0..4 {
+        let sid = if i == 0 {
+            "sid-budget".to_owned()
+        } else {
+            format!("sid-other-{i}")
+        };
+        let tok = sign_jwt(
+            &idp.key,
+            hdr.clone(),
+            json!({"iss":idp.issuer,"aud":"hrrdarr-client","iat":now,"exp":now+300,"jti":format!("jti-burst-{i}"),"sid":sid,"events":event}),
+        );
+        let c = client.clone();
+        let url = format!("{origin}/logout/backchannel");
+        handles.push(tokio::spawn(async move {
+            c.post(url)
+                .header(HOST, "library.test")
+                .header(CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(format!("logout_token={tok}"))
+                .send()
+                .await
+                .unwrap()
+                .status()
+        }));
+    }
+    for handle in handles {
+        assert_eq!(handle.await.unwrap(), 200);
+    }
+    assert_session_status(&client, &origin, &oidc_cookie, &oidc_csrf, 401).await?;
     Ok(())
 }

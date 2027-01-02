@@ -117,6 +117,7 @@ pub(crate) struct ApplicationKeyStatus {
     application: KeyApplication,
     revision: i64,
     configured: bool,
+    managed_by_environment: bool,
 }
 #[derive(Serialize, TS)]
 pub(crate) struct ApplicationKeyList {
@@ -168,10 +169,12 @@ async fn list(State(auth): State<Auth>) -> Result<Json<ApplicationKeyList>, Resp
         let mut items=Vec::with_capacity(3);
         while let Some(row)=rows.next().await.map_err(|_|unavailable())?{
             let application=KeyApplication::parse(&row.get::<String>(0).map_err(|_|unavailable())?).ok_or_else(unavailable)?;
+            let managed_by_environment=auth.env_keys().has(application);
             items.push(ApplicationKeyStatus{
                 application,
                 revision:row.get(1).map_err(|_|unavailable())?,
-                configured:row.get::<i64>(2).map_err(|_|unavailable())?==1 || auth.env_keys().has(application),
+                configured:row.get::<i64>(2).map_err(|_|unavailable())?==1 || managed_by_environment,
+                managed_by_environment,
             });
         }
         if items.len()!=3{return Err(unavailable());}
@@ -274,6 +277,7 @@ async fn revoke(
         application,
         revision,
         configured: false,
+        managed_by_environment: false,
     }))
 }
 

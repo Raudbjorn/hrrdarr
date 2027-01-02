@@ -2000,7 +2000,10 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
         let previous_durability;
         let live_triggers;
         let undo = match name.as_str() {
-            "oidc_session_sid" => "ALTER TABLE administrator_sessions DROP COLUMN oidc_sid_digest;",
+            "oidc_session_sid" => {
+                "DROP TABLE oidc_logout_jti;
+                 ALTER TABLE administrator_sessions DROP COLUMN oidc_sid_digest;"
+            }
             "provider_http_and_cloudflare" => {
                 "DROP TABLE provider_http_options;
                  ALTER TABLE indexer_status DROP COLUMN last_error_code;

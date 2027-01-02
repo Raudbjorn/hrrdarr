@@ -21,6 +21,8 @@ pub struct EffectiveRequestContext {
     pub scheme: String,
     pub authority: Option<String>,
     pub forwarded_hops: usize,
+    #[serde(skip)]
+    pub(crate) trusted_peer: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -98,12 +100,14 @@ impl TrustedNetworks {
             scheme: if native_tls { "https" } else { "http" }.into(),
             authority,
             forwarded_hops: 0,
+            trusted_peer: false,
         };
         if !self.enabled() {
             return Ok(context);
         }
         let peer = peer.ok_or("transport_peer_unavailable")?;
         if self.trusts(peer.ip()) {
+            context.trusted_peer = true;
             self.apply_headers(request, &mut context)?;
         }
         // Consumers use the typed context, never an attacker-controlled unconsumed prefix.

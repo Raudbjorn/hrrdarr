@@ -1743,6 +1743,10 @@ CREATE TABLE notifications (
  created_at INTEGER NOT NULL CHECK(typeof(created_at)='integer' AND created_at BETWEEN 0 AND 9007199254740991),
  updated_at INTEGER NOT NULL CHECK(typeof(updated_at)='integer' AND updated_at BETWEEN 0 AND 9007199254740991)
 );
+CREATE TABLE oidc_logout_jti (
+ jti_digest TEXT PRIMARY KEY NOT NULL CHECK(length(jti_digest)=64 AND jti_digest NOT GLOB '*[^0-9a-f]*'),
+ expires_at INTEGER NOT NULL CHECK(expires_at BETWEEN 0 AND 9007199254740991)
+) STRICT;
 CREATE TABLE "operation_episodes" (
  operation_id TEXT NOT NULL REFERENCES operations(id) ON DELETE RESTRICT,
  episode_id INTEGER NOT NULL CHECK(typeof(episode_id)='integer' AND episode_id BETWEEN 1 AND 9007199254740991),
@@ -3007,6 +3011,7 @@ CREATE INDEX health_history ON health_commands(completed_at,id);
 CREATE INDEX health_ready ON health_commands(status,next_attempt_at,priority,created_at,id);
 CREATE INDEX history_actions_order ON history_actions(occurred_at DESC,id DESC);
 CREATE INDEX history_actions_receipt ON history_actions(candidate_id) WHERE candidate_id IS NOT NULL;
+CREATE INDEX idx_oidc_logout_jti_expires_at ON oidc_logout_jti(expires_at);
 CREATE INDEX import_history_episode ON import_history(episode_id,imported_at);
 CREATE INDEX import_history_file ON import_history(episode_file_id) WHERE episode_file_id IS NOT NULL;
 CREATE INDEX import_history_member ON import_history_episodes(episode_id,operation_id);

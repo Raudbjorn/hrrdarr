@@ -103,6 +103,19 @@ impl SignIn {
         !provider.healthy().await
     }
 
+    pub(super) fn validate(&self) -> Result<(), &'static str> {
+        if self.method == AuthMethod::Basic && !self.basic {
+            return Err("invalid_auth_configuration");
+        }
+        if self.method == AuthMethod::Oidc && self.oidc.is_none() {
+            return Err("invalid_oidc_configuration");
+        }
+        if self.method == AuthMethod::External && (self.basic || self.oidc.is_some()) {
+            return Err("invalid_auth_configuration");
+        }
+        Ok(())
+    }
+
     pub(super) fn from_env() -> Result<Self, &'static str> {
         let method = match super::environment_value("HRRDARR_AUTH_METHOD")?.as_deref() {
             None => AuthMethod::Default,
@@ -131,13 +144,7 @@ impl SignIn {
         if method == AuthMethod::Basic {
             basic = true;
         }
-        if method == AuthMethod::Oidc && oidc.is_none() {
-            return Err("invalid_oidc_configuration");
-        }
-        if method == AuthMethod::External && (basic || oidc.is_some()) {
-            return Err("invalid_auth_configuration");
-        }
-        Ok(Self {
+        let sign_in = Self {
             method,
             required,
             basic,
@@ -145,7 +152,9 @@ impl SignIn {
             api_keys,
             session_limits: None,
             url_base: String::new(),
-        })
+        };
+        sign_in.validate()?;
+        Ok(sign_in)
     }
 
     #[doc(hidden)]
@@ -629,6 +638,7 @@ impl Auth {
         installed: bool,
         options: SignIn,
     ) -> Result<Option<Self>, crate::db::Error> {
+        options.validate()?;
         let SignIn {
             method,
             required,
@@ -666,7 +676,11 @@ impl Auth {
         }
         let oidc = oidc.map(oidc::Provider::new);
         let identity = oidc.as_ref().map(oidc::Provider::identity);
-        let sessions = kept_sessions(&c, identity).await?;
+        let sessions = if method == AuthMethod::External {
+            VecDeque::new()
+        } else {
+            kept_sessions(&c, identity).await?
+        };
         Ok(Some(Self(Arc::new(Service {
             method,
             required,
@@ -707,7 +721,7 @@ impl Auth {
         if self.0.required != AuthRequired::DisabledForLocalAddresses {
             return false;
         }
-        if proxied.0 && ctx.forwarded_hops == 0 {
+        if (proxied.0 || ctx.trusted_peer) && ctx.forwarded_hops == 0 {
             return false;
         }
         ctx.client_ip.is_some_and(is_local_ip)
@@ -816,6 +830,9 @@ impl Auth {
 
     /// The session of this request. A request extends it.
     async fn identify(&self, headers: &HeaderMap) -> Option<AuthStatus> {
+        if self.0.method == AuthMethod::External {
+            return None;
+        }
         let supplied = sha256_hex(unique_cookie(headers, &self.0.cookie.name)?.as_bytes());
         // Cookies span ports. Require the browser's separate proof even for status and reads.
         let mut proofs = headers.get_all("x-csrf-token").iter();
@@ -962,51 +979,96 @@ impl Auth {
         &self.0.db
     }
 
-    pub(super) async fn revoke_oidc_sessions(
+    /// Atomically persists the logout token's `jti` digest through its acceptance window and,
+    /// when `revoke` is `Some((sub, sid))`, revokes matching OIDC sessions in the same SQLite
+    /// transaction before updating in-memory sessions. Returns `Ok(false)` on duplicate `jti`.
+    pub(super) async fn apply_oidc_backchannel_logout(
         &self,
         external_identity: &str,
-        sub: Option<&str>,
-        sid: Option<&str>,
-    ) -> Result<(), Response> {
+        jti: &str,
+        replay_until: i64,
+        now: i64,
+        revoke: Option<(Option<&str>, Option<&str>)>,
+    ) -> Result<bool, Response> {
+        let jti_digest = oidc_jti_digest(external_identity, jti);
         let mut sessions = self.0.sessions.lock().await;
-        match sid {
-            None => {
-                let c = self.0.db.connect().await.map_err(|_| unavailable())?;
-                c.execute(
-                    "DELETE FROM administrator_sessions WHERE external_identity=?",
-                    [external_identity],
+        let c = self.0.db.connect().await.map_err(|_| unavailable())?;
+        let tx = c
+            .transaction_with_behavior(libsql::TransactionBehavior::Immediate)
+            .await
+            .map_err(|_| unavailable())?;
+        let step: Result<Option<Option<(Option<String>, bool)>>, libsql::Error> = async {
+            tx.execute("DELETE FROM oidc_logout_jti WHERE expires_at<=?1", [now])
+                .await?;
+            let claimed = tx
+                .execute(
+                    "INSERT OR IGNORE INTO oidc_logout_jti(jti_digest,expires_at) VALUES(?1,?2)",
+                    params![jti_digest, replay_until],
                 )
-                .await
-                .map_err(|_| unavailable())?;
-                sessions.retain(|s| !s.external);
+                .await?;
+            if claimed == 0 {
+                return Ok(None);
             }
-            Some(target_sid) => {
-                let target_digest = oidc_sid_digest(external_identity, target_sid);
-                let match_missing_sid = sub.is_some();
-                let c = self.0.db.connect().await.map_err(|_| unavailable())?;
-                c.execute(
-                    "DELETE FROM administrator_sessions
-                     WHERE external_identity=?1
-                     AND (oidc_sid_digest=?2 OR (?3=1 AND oidc_sid_digest IS NULL))",
-                    params![
-                        external_identity,
-                        target_digest.as_str(),
-                        i64::from(match_missing_sid),
-                    ],
-                )
-                .await
-                .map_err(|_| unavailable())?;
-                sessions.retain(|s| {
-                    !(s.external
-                        && (s.oidc_sid_digest.as_deref() == Some(target_digest.as_str())
-                            || (match_missing_sid && s.oidc_sid_digest.is_none())))
-                });
-            }
+            let retain_predicate = match revoke {
+                None => None,
+                Some((_, None)) => {
+                    tx.execute(
+                        "DELETE FROM administrator_sessions WHERE external_identity=?",
+                        [external_identity],
+                    )
+                    .await?;
+                    Some((None, false))
+                }
+                Some((sub, Some(target_sid))) => {
+                    let target_digest = oidc_sid_digest(external_identity, target_sid);
+                    let match_missing_sid = sub.is_some();
+                    tx.execute(
+                        "DELETE FROM administrator_sessions
+                         WHERE external_identity=?1
+                         AND (oidc_sid_digest=?2 OR (?3=1 AND oidc_sid_digest IS NULL))",
+                        params![
+                            external_identity,
+                            target_digest.as_str(),
+                            i64::from(match_missing_sid),
+                        ],
+                    )
+                    .await?;
+                    Some((Some(target_digest), match_missing_sid))
+                }
+            };
+            Ok(Some(retain_predicate))
         }
-        self.0
-            .oidc_logout_generation
-            .fetch_add(1, Ordering::Release);
-        Ok(())
+        .await;
+        let retain_predicate = match step {
+            Ok(Some(pred)) => pred,
+            Ok(None) => {
+                let _ = tx.rollback().await;
+                return Ok(false);
+            }
+            Err(_) => {
+                let _ = tx.rollback().await;
+                return Err(unavailable());
+            }
+        };
+        if tx.commit().await.is_err() {
+            return Err(unavailable());
+        }
+        if let Some((target_digest, match_missing_sid)) = retain_predicate {
+            match target_digest {
+                None => sessions.retain(|s| !s.external),
+                Some(target_digest) => {
+                    sessions.retain(|s| {
+                        !(s.external
+                            && (s.oidc_sid_digest.as_deref() == Some(target_digest.as_str())
+                                || (match_missing_sid && s.oidc_sid_digest.is_none())))
+                    });
+                }
+            }
+            self.0
+                .oidc_logout_generation
+                .fetch_add(1, Ordering::Release);
+        }
+        Ok(true)
     }
 
     pub(super) async fn key_write(
@@ -1077,6 +1139,10 @@ fn unix_now() -> i64 {
 
 fn oidc_sid_digest(external_identity: &str, sid: &str) -> String {
     sha256_hex(format!("hrrdarr:oidc:sid:v1:{external_identity}:{sid}").as_bytes())
+}
+
+fn oidc_jti_digest(external_identity: &str, jti: &str) -> String {
+    sha256_hex(format!("hrrdarr:oidc:jti:v1:{external_identity}:{jti}").as_bytes())
 }
 
 /// The kept sessions that are still valid, oldest first. Those of an external identity that is
@@ -1351,6 +1417,7 @@ async fn require(
             scheme: "http".into(),
             authority: None,
             forwarded_hops: 0,
+            trusted_peer: false,
         });
     let proxied = request
         .extensions()
@@ -1812,7 +1879,8 @@ mod tests {
             let c = db.connect().await.unwrap();
             // Simulate a 0286 database with one kept local session and one kept OIDC session.
             c.execute_batch(
-                "ALTER TABLE administrator_sessions DROP COLUMN oidc_sid_digest;
+                "DROP TABLE oidc_logout_jti;
+                 ALTER TABLE administrator_sessions DROP COLUMN oidc_sid_digest;
                  DELETE FROM schema_migrations WHERE name='oidc_session_sid';",
             )
             .await
@@ -1854,6 +1922,108 @@ mod tests {
         assert_eq!(kept.get::<String>(0).unwrap(), sha256_hex(b"local-tok"));
         assert!(kept.get::<Option<String>>(1).unwrap().is_none());
         assert!(rows.next().await.unwrap().is_none());
+        let jti_count: i64 = c
+            .query("SELECT count(*) FROM oidc_logout_jti", ())
+            .await
+            .unwrap()
+            .next()
+            .await
+            .unwrap()
+            .unwrap()
+            .get(0)
+            .unwrap();
+        assert_eq!(jti_count, 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn auth_builders_validate_and_replace_mechanisms_consistently() {
+        let dir = std::env::temp_dir().join(format!("hrrdarr-auth-val-{}", Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        let db = Arc::new(Database::open_local(dir.join("db")).await.unwrap());
+
+        let switched = super::super::HostConfig::from_values(None, None)
+            .unwrap()
+            .with_auth_method(AuthMethod::Basic)
+            .with_auth_method(AuthMethod::Forms);
+        let auth = Auth::initialize_with(db.clone(), true, switched.sign_in)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!auth.0.basic);
+        assert_eq!(auth.0.method, AuthMethod::Forms);
+
+        let missing_oidc = super::super::HostConfig::from_values(None, None)
+            .unwrap()
+            .with_auth_method(AuthMethod::Oidc);
+        assert!(
+            Auth::initialize_with(db.clone(), true, missing_oidc.sign_in)
+                .await
+                .is_err()
+        );
+
+        let invalid_external = super::super::HostConfig::from_values(None, None)
+            .unwrap()
+            .with_auth_method(AuthMethod::External)
+            .with_basic_login();
+        assert!(
+            Auth::initialize_with(db, true, invalid_external.sign_in)
+                .await
+                .is_err()
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn oidc_logout_jti_persists_without_evicting_unexpired_entries() {
+        let dir = std::env::temp_dir().join(format!("hrrdarr-jti-{}", Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        let db = Arc::new(Database::open_local(dir.join("db")).await.unwrap());
+        let auth = Auth::initialize_with(db.clone(), true, SignIn::default())
+            .await
+            .unwrap()
+            .unwrap();
+        let ext_id = sha256_hex(b"ext-id");
+        let now = unix_now();
+        let replay_until = now + 3600;
+        for i in 0..300 {
+            let claimed = auth
+                .apply_oidc_backchannel_logout(
+                    &ext_id,
+                    &format!("jti-{i}"),
+                    replay_until,
+                    now,
+                    None,
+                )
+                .await
+                .unwrap();
+            assert!(claimed, "jti-{i} must claim on first use");
+        }
+        // Unexpired earliest entry must never be evicted past 256 entries, even after re-init.
+        let auth2 = Auth::initialize_with(db, true, SignIn::default())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            !auth2
+                .apply_oidc_backchannel_logout(&ext_id, "jti-0", replay_until, now + 60, None)
+                .await
+                .unwrap()
+        );
+        // Once past its replay window, expired markers are pruned.
+        assert!(
+            auth2
+                .apply_oidc_backchannel_logout(
+                    &ext_id,
+                    "jti-0",
+                    replay_until + 600,
+                    replay_until,
+                    None
+                )
+                .await
+                .unwrap()
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

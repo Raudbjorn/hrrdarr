@@ -13,6 +13,7 @@ const BACKCHANNEL_EVENT: &str = "http://schemas.openid.net/event/backchannel-log
 const MAX_TOKEN_BYTES: usize = 8192;
 const CLOCK_SKEW_SECS: i64 = 300;
 const EXP_LEEWAY_SECS: i64 = 60;
+const MAX_EXP_HORIZON_SECS: i64 = 24 * 3600;
 const MIN_REPLAY_RETENTION_SECS: i64 = 600;
 
 fn with_no_store(mut response: Response) -> Response {
@@ -152,10 +153,11 @@ fn parse_logout_token(
     if iat > now.saturating_add(CLOCK_SKEW_SECS) {
         return Err(());
     }
-    // OIDC Back-Channel Logout 1.0 (Errata Set 1) requires integer `exp`.
+    // OIDC Back-Channel Logout 1.0 (Errata Set 1) requires short-lived integer `exp`.
     // Retain the replay marker through the entire acceptance window (`exp + EXP_LEEWAY_SECS`).
     let exp = claims.get("exp").and_then(Value::as_i64).ok_or(())?;
-    if exp <= now.saturating_sub(EXP_LEEWAY_SECS) {
+    if exp <= now.saturating_sub(EXP_LEEWAY_SECS) || exp > now.saturating_add(MAX_EXP_HORIZON_SECS)
+    {
         return Err(());
     }
     let replay_until = exp
@@ -247,7 +249,7 @@ pub(in crate::host::auth) async fn logout(
     let Ok(raw_token) = extract_form_token(&headers, &body) else {
         return bad_logout();
     };
-    let _permit = match auth.begin(&ctx).await {
+    let permit = match provider.begin_backchannel(&ctx).await {
         Ok(permit) => permit,
         Err(response) => return with_no_store(response),
     };
@@ -270,38 +272,37 @@ pub(in crate::host::auth) async fn logout(
     if !verify_signature(&parsed, metadata.jwks().keys()) {
         return bad_logout();
     }
-    // Run jti claim, revocation, and release-on-failure inside a detached task so a client
-    // disconnect mid-request cannot cancel the task and strand the jti marker.
+    // Run persistent jti claim and session revocation inside one atomic DB transaction in a
+    // detached task so client disconnects cannot cancel revocation or strand a jti marker.
     let auth_task = auth.clone();
     let result = tokio::spawn(async move {
+        let _permit = permit;
         let Some(provider) = auth_task.0.oidc.as_ref() else {
             return with_no_store(forbidden());
         };
-        if !provider
-            .claim_jti(&parsed.jti, parsed.replay_until, now)
-            .await
-        {
-            return bad_logout();
-        }
-        if parsed
+        let revoke = if parsed
             .sub
             .as_deref()
             .is_some_and(|sub| sub != provider.subject_str())
         {
-            return with_no_store(StatusCode::OK.into_response());
-        }
-        if let Err(response) = auth_task
-            .revoke_oidc_sessions(
+            None
+        } else {
+            Some((parsed.sub.as_deref(), parsed.sid.as_deref()))
+        };
+        match auth_task
+            .apply_oidc_backchannel_logout(
                 &provider.identity(),
-                parsed.sub.as_deref(),
-                parsed.sid.as_deref(),
+                &parsed.jti,
+                parsed.replay_until,
+                now,
+                revoke,
             )
             .await
         {
-            provider.release_jti(&parsed.jti).await;
-            return with_no_store(response);
+            Ok(true) => with_no_store(StatusCode::OK.into_response()),
+            Ok(false) => bad_logout(),
+            Err(response) => with_no_store(response),
         }
-        with_no_store(StatusCode::OK.into_response())
     })
     .await;
     match result {
@@ -394,6 +395,8 @@ mod tests {
         expired["exp"] = json!(now - 120);
         let mut missing_exp = base_claims.clone();
         missing_exp.as_object_mut().unwrap().remove("exp");
+        let mut distant_exp = base_claims.clone();
+        distant_exp["exp"] = json!(now + MAX_EXP_HORIZON_SECS + 1);
         let mut future_iat = base_claims.clone();
         future_iat["iat"] = json!(now + 600);
         let mut no_jti = base_claims.clone();
@@ -408,11 +411,23 @@ mod tests {
             no_sub_or_sid,
             expired,
             missing_exp,
+            distant_exp,
             future_iat,
             no_jti,
         ] {
             let token = sign(&key, header.clone(), bad_claims);
             assert!(parse_logout_token(&token, "https://issuer.test", "test-client", now).is_err());
         }
+        // Hour-long expiration within the 24h cap is accepted with full leeway retention.
+        let mut hour_exp = base_claims;
+        hour_exp["exp"] = json!(now + 3600);
+        let parsed_hour = parse_logout_token(
+            &sign(&key, header, hour_exp),
+            "https://issuer.test",
+            "test-client",
+            now,
+        )
+        .unwrap();
+        assert_eq!(parsed_hour.replay_until, now + 3600 + EXP_LEEWAY_SECS);
     }
 }

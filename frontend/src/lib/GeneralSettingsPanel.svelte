@@ -41,7 +41,7 @@
   {:else if model?.kind==='ready'}
     {@const view=model.view}
     <section aria-label={tr("Authentication")}><h2>{tr("Authentication")}</h2><p>{view.authentication}</p>
-      {#if account && account.session && canManageProcess()}<AccountForm username={account.username} renamed={account.renamed} logoutEverywhere={account.logoutEverywhere} />{/if}
+      {#if account && account.session && !view.external && canManageProcess()}<AccountForm username={account.username} renamed={account.renamed} logoutEverywhere={account.logoutEverywhere} />{/if}
       {#if account && !account.session && account.signIn && !view.external && canManageProcess()}
         <p>{tr("Sign in with the administrator password to change the account or sign out sessions.")}</p>
         <button type="button" onclick={account.signIn}>{tr("Sign in")}</button>

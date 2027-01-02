@@ -423,14 +423,15 @@ async fn assert_external_pending_setup_and_env_key_management(
     )
     .await?;
     let items = keys["items"].as_array().unwrap();
-    assert_eq!(
-        items.iter().find(|i| i["application"] == "sonarr").unwrap()["configured"],
-        true
-    );
-    assert_eq!(
-        items.iter().find(|i| i["application"] == "radarr").unwrap()["configured"],
-        false
-    );
+    let sonarr = items.iter().find(|i| i["application"] == "sonarr").unwrap();
+    let radarr = items.iter().find(|i| i["application"] == "radarr").unwrap();
+    let native = items.iter().find(|i| i["application"] == "native").unwrap();
+    assert_eq!(sonarr["configured"], true);
+    assert_eq!(sonarr["revision"], 0);
+    assert_eq!(sonarr["managed_by_environment"], true);
+    assert_eq!(radarr["configured"], false);
+    assert_eq!(radarr["managed_by_environment"], false);
+    assert_eq!(native["managed_by_environment"], false);
 
     for ep in ["rotate", "revoke"] {
         let r = client
@@ -528,10 +529,32 @@ async fn disabled_for_local_addresses_bypasses_lan_and_enforces_remote_and_v3() 
         .await?;
     assert_eq!(setup.status(), 200);
 
-    // After setup, direct loopback bypasses login (session=false); V3 still demands scoped keys.
+    // Configured trusted proxy peer (127.0.0.1/32) omitting forwarding headers MUST fail closed
+    // so remote traffic behind a proxy that drops headers cannot inherit local bypass.
+    let unforwarded = json_body(
+        client
+            .get(format!("{origin}/api/v1/auth/status"))
+            .send()
+            .await?,
+    )
+    .await?;
+    assert_eq!(unforwarded["configured"], true);
+    assert_eq!(unforwarded["authenticated"], false);
+    assert_eq!(
+        client
+            .get(format!("{origin}/api/v1/movies"))
+            .send()
+            .await?
+            .status(),
+        401
+    );
+
+    // With a consumed trusted forwarding hop to a local IP, bypass activates (session=false);
+    // V3 still strictly demands scoped API keys.
     let post = json_body(
         client
             .get(format!("{origin}/api/v1/auth/status"))
+            .header("Forwarded", "for=10.0.0.5;host=library.example;proto=http")
             .send()
             .await?,
     )
@@ -542,15 +565,8 @@ async fn disabled_for_local_addresses_bypasses_lan_and_enforces_remote_and_v3() 
     assert_eq!(post["username"], "owner");
     assert_eq!(
         client
-            .get(format!("{origin}/api/v1/movies"))
-            .send()
-            .await?
-            .status(),
-        200
-    );
-    assert_eq!(
-        client
             .get(format!("{origin}/sonarr/api/v3/system/status"))
+            .header("Forwarded", "for=10.0.0.5;host=library.example;proto=http")
             .send()
             .await?
             .status(),
@@ -559,6 +575,7 @@ async fn disabled_for_local_addresses_bypasses_lan_and_enforces_remote_and_v3() 
     assert_eq!(
         client
             .get(format!("{origin}/sonarr/api/v3/system/status"))
+            .header("Forwarded", "for=10.0.0.5;host=library.example;proto=http")
             .header("x-api-key", SONARR_KEY)
             .send()
             .await?
@@ -651,6 +668,15 @@ async fn disabled_for_local_addresses_bypasses_lan_and_enforces_remote_and_v3() 
         .send()
         .await?;
     assert_eq!(setup2.status(), 200);
+    let direct = json_body(
+        client
+            .get(format!("{origin2}/api/v1/auth/status"))
+            .send()
+            .await?,
+    )
+    .await?;
+    assert_eq!(direct["authenticated"], true);
+    assert_eq!(direct["session"], false);
     assert_eq!(
         client
             .get(format!("{origin2}/api/v1/movies"))

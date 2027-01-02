@@ -17,7 +17,11 @@ use url::Url;
 const FLOW_COOKIE: &str = "__Host-hrrdarr_oidc";
 const FLOW_SECONDS: u64 = 300;
 const MAX_DOCUMENT_BYTES: usize = 512 * 1024;
-const MAX_JTI_CACHE: usize = 256;
+const MAX_BACKCHANNEL_CONCURRENT: usize = 8;
+const MAX_BACKCHANNEL_QUEUED: usize = 32;
+const BACKCHANNEL_PER_CLIENT: usize = 60;
+const BACKCHANNEL_WINDOW: Duration = Duration::from_secs(60);
+const BACKCHANNEL_WAIT: Duration = Duration::from_secs(5);
 type Client = CoreClient<
     EndpointSet,
     EndpointNotSet,
@@ -42,7 +46,22 @@ pub(crate) struct Config {
 pub(super) struct Provider {
     config: Config,
     pending: Mutex<VecDeque<Flow>>,
-    seen_jti: Mutex<VecDeque<(String, i64)>>,
+    backchannel_attempts: Mutex<HashMap<IpAddr, VecDeque<Instant>>>,
+    backchannel_queue: Arc<Semaphore>,
+    backchannel_work: Arc<Semaphore>,
+}
+
+pub(super) struct BackchannelPermit {
+    _queue: tokio::sync::OwnedSemaphorePermit,
+    _work: tokio::sync::OwnedSemaphorePermit,
+}
+
+fn logout_limited() -> Response {
+    host_error(
+        StatusCode::TOO_MANY_REQUESTS,
+        "logout_limited",
+        "Try again later",
+    )
 }
 
 struct Flow {
@@ -145,7 +164,9 @@ impl Provider {
         Self {
             config,
             pending: Mutex::default(),
-            seen_jti: Mutex::default(),
+            backchannel_attempts: Mutex::default(),
+            backchannel_queue: Arc::new(Semaphore::new(MAX_BACKCHANNEL_QUEUED)),
+            backchannel_work: Arc::new(Semaphore::new(MAX_BACKCHANNEL_CONCURRENT)),
         }
     }
 
@@ -161,24 +182,50 @@ impl Provider {
         &self.config.subject
     }
 
-    pub(super) async fn claim_jti(&self, jti: &str, expires_at: i64, now: i64) -> bool {
-        let mut seen = self.seen_jti.lock().await;
-        seen.retain(|(_, exp)| *exp > now);
-        if seen.iter().any(|(existing, _)| existing == jti) {
-            return false;
+    /// Dedicated per-client delivery budget and bounded work queue for back-channel logout,
+    /// isolated from password-hashing permits and sign-in attempt windows.
+    pub(super) async fn begin_backchannel(
+        &self,
+        ctx: &EffectiveRequestContext,
+    ) -> Result<BackchannelPermit, Response> {
+        let client = attempt_client(ctx);
+        let now = Instant::now();
+        let mut attempts = self.backchannel_attempts.lock().await;
+        attempts.retain(|_, window| {
+            window.retain(|when| now.duration_since(*when) < BACKCHANNEL_WINDOW);
+            !window.is_empty()
+        });
+        if !attempts.contains_key(&client)
+            && attempts.len() >= MAX_ATTEMPT_CLIENTS
+            && let Some(stalest) = attempts
+                .iter()
+                .min_by_key(|(_, window)| window.back().copied())
+                .map(|(client, _)| *client)
+        {
+            attempts.remove(&stalest);
         }
-        while seen.len() >= MAX_JTI_CACHE {
-            seen.pop_front();
+        let window = attempts.entry(client).or_default();
+        if window.len() >= BACKCHANNEL_PER_CLIENT {
+            return Err(logout_limited());
         }
-        seen.push_back((jti.to_owned(), expires_at));
-        true
-    }
-
-    pub(super) async fn release_jti(&self, jti: &str) {
-        let mut seen = self.seen_jti.lock().await;
-        if let Some(pos) = seen.iter().rposition(|(existing, _)| existing == jti) {
-            seen.remove(pos);
-        }
+        window.push_back(now);
+        drop(attempts);
+        let queue = self
+            .backchannel_queue
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| logout_limited())?;
+        let work = tokio::time::timeout(
+            BACKCHANNEL_WAIT,
+            self.backchannel_work.clone().acquire_owned(),
+        )
+        .await
+        .map_err(|_| logout_limited())?
+        .map_err(|_| unavailable())?;
+        Ok(BackchannelPermit {
+            _queue: queue,
+            _work: work,
+        })
     }
 
     pub(super) async fn discover(&self) -> Result<CoreProviderMetadata, Response> {
