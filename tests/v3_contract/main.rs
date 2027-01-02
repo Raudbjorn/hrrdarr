@@ -1,5 +1,6 @@
 //! Pinned operation inventories and application-specific HTTP contract tests.
 mod activity;
+mod autobrr_push;
 mod catalog;
 mod clients;
 mod library;

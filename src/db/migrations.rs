@@ -929,4 +929,8 @@ pub(super) const MIGRATIONS: &[(&str, &str)] = &[
         "live_changes",
         include_str!("../../migrations/0285_live_changes.sql"),
     ),
+    (
+        "provider_http_and_cloudflare",
+        include_str!("../../migrations/0286_provider_http_and_cloudflare.sql"),
+    ),
 ];

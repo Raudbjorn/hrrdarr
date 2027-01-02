@@ -127,9 +127,20 @@ fn order(mut clients: Vec<Eligible>, last: Option<&str>, movies: bool) -> Vec<Cl
     }
     clients.into_iter().map(|c| c.client).collect()
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SelectionSource {
+    Indexer(Uuid),
+    UnconfiguredPush(Protocol),
+}
+impl From<Uuid> for SelectionSource {
+    fn from(id: Uuid) -> Self {
+        Self::Indexer(id)
+    }
+}
+
 async fn eligible(
     c: &Connection,
-    indexer: Uuid,
+    source: SelectionSource,
     target: &crate::db::MediaTarget,
     intent: ClientSelection,
     strict: bool,
@@ -139,8 +150,19 @@ async fn eligible(
         return Err(corrupt());
     }
     let (media, _, target_id) = domain(target);
-    let source=c.query("SELECT r.protocol,s.download_client_id FROM providers p JOIN provider_implementations r ON r.implementation=p.implementation JOIN provider_scopes s ON s.provider_id=p.id WHERE p.id=? AND p.enabled=1 AND r.kind='indexer' AND s.media_type=?",params![indexer.to_string(),media]).await?.next().await?.ok_or_else(unavailable)?;
-    let protocol: String = source.get(0)?;
+    let (protocol, binding): (String, Option<String>) = match source {
+        SelectionSource::UnconfiguredPush(proto) => (
+            match proto {
+                Protocol::Torrent => "torrent".to_owned(),
+                Protocol::Usenet => "usenet".to_owned(),
+            },
+            None,
+        ),
+        SelectionSource::Indexer(indexer) => {
+            let source=c.query("SELECT r.protocol,s.download_client_id FROM providers p JOIN provider_implementations r ON r.implementation=p.implementation JOIN provider_scopes s ON s.provider_id=p.id WHERE p.id=? AND p.enabled=1 AND r.kind='indexer' AND s.media_type=?",params![indexer.to_string(),media]).await?.next().await?.ok_or_else(unavailable)?;
+            (source.get(0)?, source.get(1)?)
+        }
+    };
     if !matches!(protocol.as_str(), "torrent" | "usenet") {
         return Err(Error::Plain(
             StatusCode::CONFLICT,
@@ -148,7 +170,6 @@ async fn eligible(
             "No client implements this release protocol",
         ));
     }
-    let binding: Option<String> = source.get(1)?;
     // A stored binding predating protocol validation cannot silently select nothing. It governs
     // the default selection only: an explicit client is validated against the indexer's protocol
     // on its own below, so an unrelated stored preference cannot veto a valid override.
@@ -233,13 +254,13 @@ impl RefreshClient {
     pub(crate) async fn selection_plan(
         &self,
         c: &Connection,
-        indexer: Uuid,
+        source: impl Into<SelectionSource>,
         target: &crate::db::MediaTarget,
         intent: ClientSelection,
         strict: bool,
         now: i64,
     ) -> std::result::Result<Vec<ClientRef>, AutomationError> {
-        let clients = eligible(c, indexer, target, intent, strict, now)
+        let clients = eligible(c, source.into(), target, intent, strict, now)
             .await
             .map_err(refresh_error)?;
         let (_, index, _) = domain(target);
@@ -253,14 +274,14 @@ impl RefreshClient {
     pub(crate) async fn revalidate_selection(
         &self,
         c: &Connection,
-        indexer: Uuid,
+        source: impl Into<SelectionSource>,
         target: &crate::db::MediaTarget,
         intent: ClientSelection,
         strict: bool,
         now: i64,
         selected: &ClientRef,
     ) -> std::result::Result<(), AutomationError> {
-        if eligible(c, indexer, target, intent, strict, now)
+        if eligible(c, source.into(), target, intent, strict, now)
             .await
             .map_err(refresh_error)?
             .iter()

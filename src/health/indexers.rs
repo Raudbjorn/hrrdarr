@@ -24,7 +24,9 @@ pub(super) async fn evaluate_status(
     let row = c.query(
         // Both age ranges include the six-hour instant. A live RSS-only feed
         // contributes to the denominator even when it has no backoff record.
-        "SELECT count(*),count(b.provider_id),group_concat(p.name, ', ' ORDER BY p.name) FILTER (WHERE b.provider_id IS NOT NULL)
+        "SELECT count(*),count(b.provider_id),group_concat(p.name, ', ' ORDER BY p.name) FILTER (WHERE b.provider_id IS NOT NULL),
+                count(CASE WHEN b.last_error_code='cloudflare_challenge' THEN 1 END),
+                group_concat(p.name, ', ' ORDER BY p.name) FILTER (WHERE b.last_error_code='cloudflare_challenge')
          FROM providers p JOIN provider_scopes s ON s.provider_id=p.id
          LEFT JOIN indexer_status b ON b.provider_id=p.id AND b.media_type=s.media_type AND b.config_revision=p.revision
            AND b.disabled_until>?2 AND (CASE WHEN ?4 THEN ?2-b.initial_failure_at>=?3 ELSE ?2-b.initial_failure_at<=?3 END)
@@ -42,11 +44,22 @@ pub(super) async fn evaluate_status(
     }
     let names = row.get::<String>(2).map_err(|_| "storage_error")?;
     let names = super::library_roots::display(&names, 3800);
+    let cloudflare_count: i64 = row.get(3).map_err(|_| "storage_error")?;
+    let cloudflare_note = if cloudflare_count > 0 {
+        let cf_names = row
+            .get::<Option<String>>(4)
+            .map_err(|_| "storage_error")?
+            .unwrap_or_default();
+        let cf_names = super::library_roots::display(&cf_names, 1000);
+        format!(" Cloudflare challenge detected for: {cf_names}.")
+    } else {
+        String::new()
+    };
     let (reason, message, compatibility, anchor) = if persistent {
         (
             "indexers_persistent_failures",
             format!(
-                "{unavailable} of {total} enabled indexers are unavailable after failures lasting at least six hours: {names}. Check the connection and credentials, then Test the provider."
+                "{unavailable} of {total} enabled indexers are unavailable after failures lasting at least six hours: {names}.{cloudflare_note} Check the connection and credentials, then Test the provider."
             ),
             "IndexerLongTermStatusCheck",
             "indexers-are-unavailable-due-to-failures",
@@ -55,7 +68,7 @@ pub(super) async fn evaluate_status(
         (
             "indexers_temporary_backoff",
             format!(
-                "{unavailable} of {total} enabled indexers are temporarily unavailable after recent failures: {names}. They become available when the retry delay expires or a provider Test succeeds."
+                "{unavailable} of {total} enabled indexers are temporarily unavailable after recent failures: {names}.{cloudflare_note} They become available when the retry delay expires or a provider Test succeeds."
             ),
             "IndexerStatusCheck",
             "indexers-are-unavailable-due-to-failures",

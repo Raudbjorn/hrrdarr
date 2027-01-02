@@ -442,8 +442,10 @@ pub(crate) async fn release_preference(
     )
     .map_err(super::SearchError)?;
     let delay = super::delay::select(c, media, target).await?;
-    let priority = c
-        .query(
+    let priority = if indexer_id.is_nil() {
+        25
+    } else {
+        c.query(
             "SELECT priority FROM providers WHERE id=?",
             [indexer_id.to_string()],
         )
@@ -451,7 +453,8 @@ pub(crate) async fn release_preference(
         .next()
         .await?
         .ok_or(super::SearchError("release_storage_error"))?
-        .get::<u32>(0)?;
+        .get::<u32>(0)?
+    };
     let flag_score = if media == crate::api::MediaDomain::Movies
         && release.facts.torrent.is_some()
         && crate::providers::indexer_options::read(c, media)

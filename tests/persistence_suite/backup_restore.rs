@@ -2000,6 +2000,32 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
         let previous_durability;
         let live_triggers;
         let undo = match name.as_str() {
+            "provider_http_and_cloudflare" => {
+                "DROP TABLE provider_http_options;
+                 ALTER TABLE indexer_status DROP COLUMN last_error_code;
+                 PRAGMA legacy_alter_table=ON;
+                 CREATE TABLE provider_tests_prev (
+                     provider_id TEXT PRIMARY KEY NOT NULL REFERENCES providers(id) ON DELETE CASCADE,
+                     config_revision INTEGER NOT NULL CHECK (typeof(config_revision)='integer' AND config_revision BETWEEN 1 AND 9007199254740991),
+                     tested_at INTEGER NOT NULL CHECK (typeof(tested_at)='integer' AND tested_at>=0),
+                     status TEXT NOT NULL CHECK (status IN ('success','failure')),
+                     error_code TEXT,
+                     CHECK ((status='success' AND error_code IS NULL) OR (status='failure' AND error_code IS NOT NULL AND error_code IN
+                       ('invalid_request','unsupported','authentication','rate_limited','invalid_response','transport_error','timeout','response_too_large','redirect_rejected')))
+                 );
+                 INSERT INTO provider_tests_prev(provider_id,config_revision,tested_at,status,error_code)
+                     SELECT provider_id,config_revision,tested_at,status,error_code FROM provider_tests;
+                 ALTER TABLE provider_tests RENAME TO provider_tests_next;
+                 ALTER TABLE provider_tests_prev RENAME TO provider_tests;
+                 DROP TABLE provider_tests_next;
+                 PRAGMA legacy_alter_table=OFF;
+                 CREATE TRIGGER provider_test_insert_owner BEFORE INSERT ON provider_tests
+                 WHEN NOT EXISTS(SELECT 1 FROM providers WHERE id=NEW.provider_id AND revision=NEW.config_revision AND implementation IN (SELECT implementation FROM provider_implementations))
+                 BEGIN SELECT RAISE(ABORT,'provider test revision or implementation mismatch'); END;
+                 CREATE TRIGGER provider_test_update_owner BEFORE UPDATE ON provider_tests
+                 WHEN NEW.provider_id IS NOT OLD.provider_id OR NOT EXISTS(SELECT 1 FROM providers WHERE id=NEW.provider_id AND revision=NEW.config_revision AND implementation IN (SELECT implementation FROM provider_implementations))
+                 BEGIN SELECT RAISE(ABORT,'provider test revision or implementation mismatch'); END;"
+            }
             "live_changes" => {
                 // Most 0285 triggers belong to existing tables and survive dropping live_changes.
                 live_triggers = include_str!("../../migrations/0285_live_changes.sql")

@@ -286,7 +286,16 @@ async fn rank<'a>(
         {
             continue;
         }
-        if !dispatchable(&p.target) || !valid_target(c, p.source, p.origin.operation()).await? {
+        if !dispatchable(&p.target)
+            || !valid_candidate_target(
+                c,
+                item.work.is_push,
+                p.source,
+                p.origin.operation(),
+                Some(release_protocol(&item.release)),
+            )
+            .await?
+        {
             continue;
         }
         let mut decision = match crate::search::evaluate_with_pending(

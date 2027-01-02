@@ -1153,7 +1153,8 @@ CREATE TABLE indexer_status (
  initial_failure_at INTEGER NOT NULL CHECK(typeof(initial_failure_at)='integer' AND initial_failure_at BETWEEN 0 AND 9007199254740991),
  last_failure_at INTEGER NOT NULL CHECK(typeof(last_failure_at)='integer' AND last_failure_at BETWEEN initial_failure_at AND 9007199254740991),
  disabled_until INTEGER NOT NULL CHECK(typeof(disabled_until)='integer' AND disabled_until BETWEEN last_failure_at AND 9007199254740991),
- next_health_at INTEGER CHECK(next_health_at IS NULL OR (typeof(next_health_at)='integer' AND next_health_at BETWEEN last_failure_at AND disabled_until)),
+ next_health_at INTEGER CHECK(next_health_at IS NULL OR (typeof(next_health_at)='integer' AND next_health_at BETWEEN last_failure_at AND disabled_until)), last_error_code TEXT DEFAULT NULL
+    CHECK (last_error_code IS NULL OR last_error_code IN ('cloudflare_challenge')),
  PRIMARY KEY(provider_id,media_type)
 );
 CREATE TABLE library_move_incarnations (
@@ -1760,6 +1761,10 @@ CREATE TABLE operations (
     CHECK ((media_type = 'episode' AND episode_id IS NOT NULL AND movie_id IS NULL)
         OR (media_type = 'movie' AND movie_id IS NOT NULL AND episode_id IS NULL))
 );
+CREATE TABLE provider_http_options (
+    provider_id TEXT PRIMARY KEY NOT NULL REFERENCES providers(id) ON DELETE CASCADE,
+    timeout_seconds INTEGER NOT NULL CHECK (typeof(timeout_seconds)='integer' AND timeout_seconds BETWEEN 1 AND 300)
+) STRICT;
 CREATE TABLE provider_implementations (
  implementation TEXT PRIMARY KEY NOT NULL CHECK(length(implementation) BETWEEN 1 AND 32 AND implementation NOT GLOB '*[^a-z0-9_]*'),
  kind TEXT NOT NULL CHECK(kind IN ('indexer','download_client')),
@@ -1835,14 +1840,14 @@ CREATE TABLE provider_status (
  CHECK(escalation_level=0 OR initial_failure IS NOT NULL),
  CHECK(disabled_until IS NULL OR (initial_failure IS NOT NULL AND escalation_level>0))
 );
-CREATE TABLE provider_tests (
+CREATE TABLE "provider_tests" (
     provider_id TEXT PRIMARY KEY NOT NULL REFERENCES providers(id) ON DELETE CASCADE,
     config_revision INTEGER NOT NULL CHECK (typeof(config_revision)='integer' AND config_revision BETWEEN 1 AND 9007199254740991),
     tested_at INTEGER NOT NULL CHECK (typeof(tested_at)='integer' AND tested_at>=0),
     status TEXT NOT NULL CHECK (status IN ('success','failure')),
     error_code TEXT,
     CHECK ((status='success' AND error_code IS NULL) OR (status='failure' AND error_code IS NOT NULL AND error_code IN
-      ('invalid_request','unsupported','authentication','rate_limited','invalid_response','transport_error','timeout','response_too_large','redirect_rejected')))
+      ('invalid_request','unsupported','authentication','rate_limited','invalid_response','transport_error','timeout','response_too_large','redirect_rejected','cloudflare_challenge')))
 );
 CREATE TABLE providers (
     id TEXT PRIMARY KEY NOT NULL CHECK (length(id)=36 AND substr(id,9,1)='-' AND substr(id,14,1)='-' AND substr(id,19,1)='-' AND substr(id,24,1)='-' AND length(replace(id,'-',''))=32 AND replace(id,'-','') NOT GLOB '*[^0-9a-f]*'),

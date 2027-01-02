@@ -29,6 +29,8 @@ pub(in crate::v3) struct Input {
     #[serde(skip_serializing_if = "Option::is_none")]
     download_client_id: Option<i32>,
     protocol: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    download_protocol: Option<String>,
     episode_id: Option<i32>,
     episode_ids: Option<Vec<i32>>,
     series_id: Option<i32>,
@@ -94,27 +96,64 @@ fn origin(url: &str) -> Option<url::Origin> {
     matches!(url.scheme(), "http" | "https").then(|| url.origin())
 }
 
-/// The indexer that serves a download address, for pushers with their own indexer names.
-async fn serving(app: &Application, download: &str) -> Result<Option<i32>> {
-    // Bare magnets have no host. Use a scoped torrent source for category and RSS policy;
-    // HTTP downloads still require an exact configured origin.
-    let wanted = origin(download);
-    if wanted.is_none() && !download.starts_with("magnet:") {
-        return Ok(None);
+fn parse_protocol(raw: &str) -> Option<crate::providers::Protocol> {
+    if raw.eq_ignore_ascii_case("torrent") {
+        Some(crate::providers::Protocol::Torrent)
+    } else if raw.eq_ignore_ascii_case("usenet") {
+        Some(crate::providers::Protocol::Usenet)
+    } else {
+        None
     }
+}
+
+fn infer_protocol(
+    download_url: &str,
+    body: &Input,
+) -> std::result::Result<crate::providers::Protocol, &'static str> {
+    if let Some(sent) = body
+        .protocol
+        .as_deref()
+        .or(body.download_protocol.as_deref())
+        .filter(|s| !s.is_empty())
+    {
+        let proto = parse_protocol(sent).ok_or("Unsupported release protocol")?;
+        if download_url.starts_with("magnet:") && proto != crate::providers::Protocol::Torrent {
+            return Err("Magnet releases require the torrent protocol");
+        }
+        return Ok(proto);
+    }
+    if download_url.starts_with("magnet:") {
+        return Ok(crate::providers::Protocol::Torrent);
+    }
+    if let Ok(parsed) = url::Url::parse(download_url) {
+        let path = parsed.path().to_ascii_lowercase();
+        if path.ends_with(".nzb") {
+            return Ok(crate::providers::Protocol::Usenet);
+        }
+        if path.ends_with(".torrent") {
+            return Ok(crate::providers::Protocol::Torrent);
+        }
+    }
+    Err("Specify protocol (torrent or usenet) for an unconfigured indexer")
+}
+
+/// The indexer whose configured origin serves an HTTP(S) download address.
+async fn serving_http(app: &Application, download: &str) -> Result<Option<i32>> {
+    let Some(wanted) = origin(download) else {
+        return Ok(None);
+    };
     let c = app.db.connect().await?;
     let mut rows = c
         .query(
             "SELECT p.id,p.endpoint FROM providers p JOIN provider_scopes s ON s.provider_id=p.id
              JOIN provider_implementations i ON i.implementation=p.implementation
              WHERE s.media_type=? AND i.kind='indexer' AND p.enabled=1 AND p.endpoint IS NOT NULL
-             AND (?=0 OR i.protocol='torrent')
              ORDER BY p.priority,p.id",
-            params![app.media(), i64::from(wanted.is_none())],
+            params![app.media()],
         )
         .await?;
     while let Some(row) = rows.next().await? {
-        if wanted.is_none() || origin(&row.get::<String>(1)?) == wanted {
+        if origin(&row.get::<String>(1)?) == Some(wanted.clone()) {
             let id = Uuid::parse_str(&row.get::<String>(0)?).map_err(|_| unavailable())?;
             let ids = ids::resolve(app, ids::Resource::Provider, &[ids::digest(&id)?]).await?;
             return Ok(ids.first().copied());
@@ -213,6 +252,108 @@ async fn target(app: &Application, body: &Input) -> Result<ReleaseTarget> {
     })
 }
 
+struct ResolvedPushSource {
+    id: Uuid,
+    revision: i64,
+    protocol: crate::providers::Protocol,
+    category: u32,
+    endpoint: Option<String>,
+}
+
+enum SourceOutcome {
+    Resolved(ResolvedPushSource),
+    Refused(&'static str),
+}
+
+async fn resolve_configured_source(
+    app: &Application,
+    c: &libsql::Connection,
+    body: &Input,
+    guid: &str,
+    indexer: i32,
+    anime: bool,
+    default_category: u32,
+) -> std::result::Result<SourceOutcome, Failure> {
+    let source = transport::reference(app, ProviderKind::Indexer, indexer).await?;
+    if let Some(name) = body.indexer.as_ref().filter(|_| body.indexer_id != 0) {
+        named(app, ProviderKind::Indexer, name, indexer).await?;
+    }
+    // The earlier V3 draft keyed pushes by provider UUID. Never resubmit an old effect.
+    let previous = request_id(&("v3-release-push", app.media(), source.id, guid))?;
+    if c.query(
+        "SELECT 1 FROM release_push_receipts WHERE request_id=?",
+        [previous.to_string()],
+    )
+    .await?
+    .next()
+    .await?
+    .is_some()
+    {
+        return Err(Failure::conflict(
+            "This release was already pushed; check Activity",
+        ));
+    }
+    let info = c
+        .query(
+            "SELECT i.protocol,p.endpoint,
+                    (SELECT cat.value FROM (SELECT 0 AS anime UNION ALL SELECT 1) kind
+                     JOIN json_each(CASE kind.anime WHEN 1 THEN s.anime_categories ELSE s.categories END) cat
+                     ORDER BY kind.anime<>?4,cat.value LIMIT 1),
+                    s.categories
+             FROM providers p
+             JOIN provider_implementations i ON i.implementation=p.implementation
+             JOIN provider_scopes s ON s.provider_id=p.id
+             WHERE p.id=?1 AND p.revision=?2 AND s.media_type=?3",
+            params![
+                source.id.to_string(),
+                source.revision,
+                app.media(),
+                i64::from(anime)
+            ],
+        )
+        .await?
+        .next()
+        .await?;
+    let Some(row) = info else {
+        return Ok(SourceOutcome::Refused(
+            "The indexer has no scope for this application",
+        ));
+    };
+    let protocol_name = row.get::<String>(0)?;
+    let protocol = parse_protocol(&protocol_name).ok_or_else(unavailable)?;
+    let endpoint = row.get::<String>(1)?;
+    let sent_protocol = body
+        .protocol
+        .as_deref()
+        .or(body.download_protocol.as_deref())
+        .filter(|s| !s.is_empty());
+    if sent_protocol.is_some_and(|sent| !sent.eq_ignore_ascii_case(&protocol_name)) {
+        return Ok(SourceOutcome::Refused("The indexer uses another protocol"));
+    }
+    let category = match row.get::<Option<i64>>(2)? {
+        Some(cat) => u32::try_from(cat).map_err(|_| {
+            Failure::conflict("The indexer category is not usable; check the indexer settings")
+        })?,
+        None => {
+            let raw_categories = row.get::<Option<String>>(3)?;
+            if raw_categories.is_none() || raw_categories.as_deref() == Some("[]") {
+                default_category
+            } else {
+                return Ok(SourceOutcome::Refused(
+                    "The indexer has no category for this application",
+                ));
+            }
+        }
+    };
+    Ok(SourceOutcome::Resolved(ResolvedPushSource {
+        id: source.id,
+        revision: source.revision,
+        protocol,
+        category,
+        endpoint: Some(endpoint),
+    }))
+}
+
 pub(in crate::v3) async fn receive(
     State(app): State<Application>,
     client: Option<Extension<RefreshClient>>,
@@ -252,7 +393,7 @@ pub(in crate::v3) async fn receive(
     body.indexer = body.indexer.filter(|name| !name.is_empty());
     let c = app.db.connect().await?;
     let indexer = if body.indexer_id != 0 {
-        body.indexer_id
+        Some(body.indexer_id)
     } else {
         if let Some(candidate) = push::replay_wire(&c, &digest)
             .await
@@ -268,21 +409,29 @@ pub(in crate::v3) async fn receive(
             None => None,
         };
         match known {
-            Some(id) => id,
-            None => match serving(&app, &download_url).await? {
-                Some(id) => id,
-                None => {
-                    return refusal(
-                        &body.title,
-                        "No indexer with this name or download address is configured",
-                    );
-                }
-            },
+            Some(id) => Some(id),
+            None => serving_http(&app, &download_url).await?,
         }
     };
-    let id = request_id(&("v3-release-push", app.media(), indexer, &guid))?;
+    let wire_indexer = indexer.unwrap_or(0);
+    // Keep unconfigured sources in separate GUID namespaces by normalized indexer name so two
+    // independent pushers emitting the same local GUID do not collide on one receipt or candidate.
+    let unconfigured_namespace = if indexer.is_none() {
+        body.indexer
+            .as_deref()
+            .map(|name| name.trim().to_ascii_lowercase())
+    } else {
+        None
+    };
+    let id = if let Some(indexer_id) = indexer {
+        request_id(&("v3-release-push", app.media(), indexer_id, &guid))?
+    } else if let Some(key) = unconfigured_namespace.as_deref() {
+        request_id(&("v3-release-push", app.media(), 0i32, key, &guid))?
+    } else {
+        request_id(&("v3-release-push", app.media(), 0i32, &guid))?
+    };
     if let Some(candidate) = push::replay(&c, id, &digest).await.map_err(command_error)? {
-        return Ok(Json(json!([receipt(&app, indexer, &candidate)?])));
+        return Ok(Json(json!([receipt(&app, wire_indexer, &candidate)?])));
     }
     let unnamed = body.episode_id.is_none()
         && body.episode_ids.is_none()
@@ -296,10 +445,6 @@ pub(in crate::v3) async fn receive(
     } else {
         target(&app, &body).await?
     };
-    let source = transport::reference(&app, ProviderKind::Indexer, indexer).await?;
-    if let Some(name) = body.indexer.as_ref().filter(|_| body.indexer_id != 0) {
-        named(&app, ProviderKind::Indexer, name, indexer).await?;
-    }
     let client_id = match &body.download_client {
         Some(name) => Some(
             named(
@@ -314,36 +459,20 @@ pub(in crate::v3) async fn receive(
     };
     let choices = crate::languages::language_choices(app.domain);
     let mut languages = Vec::new();
-    for language in body.languages.unwrap_or_default() {
+    for language in body.languages.as_deref().unwrap_or(&[]) {
         let (_, name) = choices
             .iter()
             .find(|(id, _)| *id == language.id && *id > 0)
             .ok_or_else(bad)?;
         if language
             .name
+            .as_deref()
             .is_some_and(|label| !label.eq_ignore_ascii_case(name))
         {
             return Err(bad());
         }
         languages.push((*name).to_owned());
     }
-    // The earlier V3 draft keyed pushes by provider UUID. Never resubmit an old effect.
-    let previous = request_id(&("v3-release-push", app.media(), source.id, &guid))?;
-    if c.query(
-        "SELECT 1 FROM release_push_receipts WHERE request_id=?",
-        [previous.to_string()],
-    )
-    .await?
-    .next()
-    .await?
-    .is_some()
-    {
-        return Err(Failure::conflict(
-            "This release was already pushed; check Activity",
-        ));
-    }
-    // V3 names no category. The evaluator only checks that it belongs to the application, so take
-    // the first one the indexer has for this kind of series.
     let anime = match &target {
         ReleaseTarget::Tv { series_id, .. } => c
             .query(
@@ -356,49 +485,58 @@ pub(in crate::v3) async fn receive(
             .is_some(),
         ReleaseTarget::Movies { .. } => false,
     };
-    let row = c
-        .query(
-            "SELECT i.protocol,cat.value,p.endpoint FROM providers p
-             JOIN provider_implementations i ON i.implementation=p.implementation
-             JOIN provider_scopes s ON s.provider_id=p.id
-             JOIN (SELECT 0 AS anime UNION ALL SELECT 1) kind
-             JOIN json_each(CASE kind.anime WHEN 1 THEN s.anime_categories ELSE s.categories END) cat
-             WHERE p.id=?1 AND p.revision=?2 AND s.media_type=?3
-             ORDER BY kind.anime<>?4,cat.value LIMIT 1",
-            params![
-                source.id.to_string(),
-                source.revision,
-                app.media(),
-                i64::from(anime)
-            ],
-        )
-        .await?
-        .next()
-        .await?;
-    let Some(row) = row else {
-        return refusal(
-            &body.title,
-            "The indexer has no category for this application",
-        );
+    let default_category = if app.is_tv() {
+        if anime { 5070 } else { 5000 }
+    } else {
+        2000
     };
-    let protocol = row.get::<String>(0)?;
-    if body
-        .protocol
-        .is_some_and(|sent| !sent.eq_ignore_ascii_case(&protocol))
-    {
-        return refusal(&body.title, "The indexer uses another protocol");
-    }
-    let category = u32::try_from(row.get::<i64>(1)?).map_err(|_| {
-        Failure::conflict("The indexer category is not usable; check the indexer settings")
-    })?;
-    // Fetching an address from the body would let a pusher aim requests at any host.
-    if !download_url.starts_with("magnet:")
-        && origin(&download_url) != origin(&row.get::<String>(2)?)
-    {
-        return refusal(
-            &body.title,
-            "The download address is not on the server of the indexer; push a magnet or add the indexer that serves it",
-        );
+    let resolved = if let Some(indexer) = indexer {
+        match resolve_configured_source(&app, &c, &body, &guid, indexer, anime, default_category)
+            .await?
+        {
+            SourceOutcome::Resolved(resolved) => resolved,
+            SourceOutcome::Refused(reason) => return refusal(&body.title, reason),
+        }
+    } else {
+        let protocol = match infer_protocol(&download_url, &body) {
+            Ok(protocol) => protocol,
+            Err(reason) => return refusal(&body.title, reason),
+        };
+        ResolvedPushSource {
+            id: Uuid::nil(),
+            revision: 1,
+            protocol,
+            category: default_category,
+            endpoint: None,
+        }
+    };
+    let State(state) = context(&app, client)?;
+    if download_url.starts_with("magnet:") {
+        if resolved.protocol != crate::providers::Protocol::Torrent {
+            return refusal(&body.title, "Magnet releases require the torrent protocol");
+        }
+    } else {
+        let parsed = url::Url::parse(&download_url).ok();
+        let configured = resolved
+            .endpoint
+            .as_deref()
+            .and_then(|e| url::Url::parse(e).ok());
+        let allowed = match parsed {
+            Some(url) => {
+                state
+                    .client
+                    .push_host_policy()
+                    .verify_download(&url, configured.as_ref())
+                    .await
+            }
+            None => false,
+        };
+        if !allowed {
+            return refusal(
+                &body.title,
+                "The download address is blocked by the host policy",
+            );
+        }
     }
     let selection = client_selection(&app, client_id).await?;
     if let (Some(name), Some(id)) = (&body.download_client, client_id) {
@@ -408,8 +546,8 @@ pub(in crate::v3) async fn receive(
         request_id: id,
         source: RssTargetInput {
             media_type: app.domain,
-            indexer_id: source.id,
-            indexer_revision: source.revision,
+            indexer_id: resolved.id,
+            indexer_revision: resolved.revision,
             client_selection: Some(selection),
             client_id: None,
             client_revision: None,
@@ -420,20 +558,31 @@ pub(in crate::v3) async fn receive(
             title: body.title.clone(),
             published_at: published(&body.publish_date),
             size_bytes: Some(body.size).filter(|size| *size > 0),
-            category,
+            category: resolved.category,
             download_url,
             seeders: body.seeders,
             languages,
         },
     };
-    let State(state) = context(&app, client)?;
-    let candidate = match push::submit(state.db, state.client, input, Some(digest)).await {
+    let candidate = match push::submit(
+        state.db,
+        state.client,
+        input,
+        Some(push::WirePush {
+            digest,
+            protocol: resolved.protocol,
+            source_namespace: unconfigured_namespace,
+        }),
+    )
+    .await
+    {
         Ok((_, Json(candidate))) => candidate,
         Err(error) => {
             let reason = match error.1 {
                 "target_conflict" => "A download of this title is already active",
+                "protocol_mismatch" => "The selected download client uses another protocol",
                 "provider_changed" => {
-                    "RSS is turned off for the indexer; pushes follow that switch"
+                    "The configured indexer or download client changed or is disabled"
                 }
                 _ => return Err(command_error(error)),
             };
@@ -445,13 +594,17 @@ pub(in crate::v3) async fn receive(
 
 async fn response(app: &Application, candidate: &commands::rss::RssCandidate) -> Result {
     // A replay belongs to the original source even after its name is reassigned.
-    let indexer = ids::resolve(
-        app,
-        ids::Resource::Provider,
-        &[ids::digest(&candidate.source.indexer_id)?],
-    )
-    .await?
-    .pop()
-    .ok_or_else(missing)?;
+    let indexer = if candidate.source.indexer_id.is_nil() {
+        0
+    } else {
+        ids::resolve(
+            app,
+            ids::Resource::Provider,
+            &[ids::digest(&candidate.source.indexer_id)?],
+        )
+        .await?
+        .pop()
+        .ok_or_else(missing)?
+    };
     Ok(Json(json!([receipt(app, indexer, candidate)?])))
 }
