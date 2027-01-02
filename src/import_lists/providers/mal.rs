@@ -64,7 +64,7 @@ fn fields() -> Vec<Field> {
             "client_id",
             "Client ID",
             FieldKind::Text,
-            "A MyAnimeList API client id; sent as X-MAL-CLIENT-ID for public lists and used to sign in.",
+            "A MyAnimeList API client id; sent as X-MAL-CLIENT-ID for public lists and used to sign in. Optional when HRRDARR_MAL_CLIENT_ID is configured.",
         )
         .required()
         .secret(),
@@ -72,7 +72,7 @@ fn fields() -> Vec<Field> {
             "client_secret",
             "Client secret",
             FieldKind::Text,
-            "Only for a MAL client of type web; sent when signing in and renewing.",
+            "Only for a MAL client of type web (or HRRDARR_MAL_CLIENT_SECRET); sent when signing in and renewing.",
         )
         .secret(),
         field(

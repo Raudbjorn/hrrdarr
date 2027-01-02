@@ -36,13 +36,8 @@ async fn prepare(context: &Context, input: &mut ProviderDraftInput) -> Result<Pr
     validate(&input.config)?;
     context.limit_probe(&mut input.config.settings)?;
     let settings = &input.config.settings;
-    if let ProviderSettings::Torznab { tv, movies, .. }
-    | ProviderSettings::Newznab { tv, movies, .. } = settings
-        && (tv.as_ref().is_some_and(|s| s.download_client_id.is_some())
-            || movies
-                .as_ref()
-                .is_some_and(|s| s.download_client_id.is_some()))
-    {
+    let (tv_client, movie_client) = settings.indexer_client_bindings();
+    if tv_client.is_some() || movie_client.is_some() {
         let conn = context.db.connect().await?;
         validate_client_bindings(&conn, settings).await?;
     }

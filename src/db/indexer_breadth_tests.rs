@@ -133,7 +133,58 @@ async fn registry_rows_and_storage_guards_on_a_fresh_database() -> Result<(), Er
         );
         assert!(rejects(&c, "UPDATE provider_scopes SET anime_standard_format_search=0 WHERE provider_id=? AND media_type='tv'", [id.clone()]).await, "{kind}: no native options");
         assert!(rejects(&c, "UPDATE provider_scopes SET initial_state='started' WHERE provider_id=? AND media_type='tv'", [id.clone()]).await, "{kind}: no client options");
-        assert!(rejects(&c, "UPDATE provider_scopes SET download_client_id='abcdefab-1234-5678-9abc-def012345678' WHERE provider_id=? AND media_type='tv'", [id.clone()]).await, "{kind}: bindings stay native only");
+        // Reasoning: migration 0291 (#899) extended per-indexer policies (download_client_id,
+        // multi_languages, fail_downloads, and torrent grab rejection flags) to all 9 non-Znab
+        // trackers; invalid UUIDs, torrent-only flags on fanzub, and movie blocked-extensions stay rejected.
+        c.execute(
+            "UPDATE provider_scopes SET download_client_id='abcdefab-1234-5678-9abc-def012345678',multi_languages='[1]',fail_downloads='[0]' WHERE provider_id=? AND media_type='tv'",
+            [id.clone()],
+        )
+        .await?;
+        assert!(
+            rejects(
+                &c,
+                "UPDATE provider_scopes SET download_client_id='not-a-uuid' WHERE provider_id=? AND media_type='tv'",
+                [id.clone()]
+            )
+            .await,
+            "{kind}: malformed download_client_id rejected"
+        );
+        if kind == "fanzub" {
+            assert!(
+                rejects(
+                    &c,
+                    "UPDATE provider_scopes SET reject_blocklisted_hashes=1 WHERE provider_id=? AND media_type='tv'",
+                    [id.clone()]
+                )
+                .await,
+                "fanzub: usenet rejects torrent hash flag"
+            );
+            assert!(
+                rejects(
+                    &c,
+                    "UPDATE provider_scopes SET reject_blocked_extensions=1 WHERE provider_id=? AND media_type='tv'",
+                    [id.clone()]
+                )
+                .await,
+                "fanzub: usenet rejects torrent extension flag"
+            );
+        } else {
+            c.execute(
+                "UPDATE provider_scopes SET reject_blocklisted_hashes=1,reject_blocked_extensions=1 WHERE provider_id=? AND media_type='tv'",
+                [id.clone()],
+            )
+            .await?;
+            assert!(
+                rejects(
+                    &c,
+                    "UPDATE provider_scopes SET reject_blocked_extensions=1 WHERE provider_id=? AND media_type='movies'",
+                    [id.clone()]
+                )
+                .await,
+                "{kind}: movies rejects TV-only blocked extensions flag"
+            );
+        }
         c.execute("UPDATE provider_scopes SET enable_automatic_search=0,enable_interactive_search=1 WHERE provider_id=? AND media_type='tv'", [id]).await?;
     }
     for kind in ["iptorrents", "torrentleech"] {

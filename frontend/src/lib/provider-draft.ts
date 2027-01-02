@@ -62,16 +62,16 @@ export const isIndexer=(provider:Provider)=>isIndexerImplementation(provider.set
 export const isDownloadClient=(provider:Provider)=>isClientImplementation(provider.settings.implementation);
 // Torrents fail only when the user says so. Of the Usenet clients only these two keep failure history.
 export const reportsFailures=(provider:Provider)=>isDownloadClient(provider)&&(protocolOf(provider.settings.implementation)==='torrent'||['sabnzbd','nzbget'].includes(provider.settings.implementation));
-// The operation policy every indexer kind shares; feeds and trackers never bind a download client.
+// The operation policy every indexer kind shares.
 export type IndexerScopeView={enable_rss?:boolean;enable_automatic_search?:boolean|null;enable_interactive_search?:boolean|null;download_client_id?:string|null};
 export function indexerScope(provider:Provider|null,domain:MediaDomain):IndexerScopeView|null {
   if(!provider)return null;
   const settings=provider.settings;
   if(settings.implementation==='torznab'||settings.implementation==='newznab'){const scope=settings[domain];return scope;}
-  if(settings.implementation==='torrentrss'){const scope=settings[domain];return scope?{enable_rss:scope.enable_rss??true,enable_automatic_search:false,enable_interactive_search:false,download_client_id:null}:null;}
+  if(settings.implementation==='torrentrss'){const scope=settings[domain];return scope?{enable_rss:scope.enable_rss??true,enable_automatic_search:false,enable_interactive_search:false,download_client_id:scope.download_client_id??null}:null;}
   if(isTrackerImplementation(settings.implementation)){
     const scope=(settings as {tv:TrackerScope|null;movies:TrackerScope|null})[domain];
-    return scope?{enable_rss:scope.enable_rss??true,enable_automatic_search:scope.enable_automatic_search??false,enable_interactive_search:scope.enable_interactive_search??false,download_client_id:null}:null;
+    return scope?{enable_rss:scope.enable_rss??true,enable_automatic_search:scope.enable_automatic_search??false,enable_interactive_search:scope.enable_interactive_search??false,download_client_id:scope.download_client_id??null}:null;
   }
   return null;
 }
@@ -328,6 +328,9 @@ export function torrentScopeConflict(kind:ProviderImplementation,tv:TorrentScope
 export type TrackerDraft={
   rss:boolean;automatic:boolean;interactive:boolean;minimum:string;categories:string;
   animeCategories:string;standardAnime:boolean;codecs:number[];mediums:number[];allowZeroSize:boolean;
+  download_client_id:string|null;multiLanguages?:number[];failDownloads?:number[];
+  rejectBlocklistedHashes?:boolean;rejectBlockedExtensions?:boolean;
+  parseSeedersInDescription?:boolean;sizeElementName?:string|null;
 };
 export function trackerDraft(scope:(TrackerScope & FeedScope)|null|undefined,info:TrackerInfo,defaults?:TrackerScope & FeedScope):TrackerDraft{
   const base=scope??defaults;
@@ -338,6 +341,13 @@ export function trackerDraft(scope:(TrackerScope & FeedScope)|null|undefined,inf
     codecs:base?.codecs??[],mediums:base?.mediums??[],
     // Before the switch existed, saved feeds accepted releases without a size.
     allowZeroSize:base?.allow_zero_size??!!scope,
+    download_client_id:base?.download_client_id??null,
+    ...(base?.multi_languages?.length?{multiLanguages:[...base.multi_languages]}:{}),
+    ...(base?.fail_downloads?.length?{failDownloads:[...base.fail_downloads]}:{}),
+    ...(base?.reject_blocklisted_hashes?{rejectBlocklistedHashes:true}:{}),
+    ...(base?.reject_blocked_extensions?{rejectBlockedExtensions:true}:{}),
+    ...(base?.parse_seeders_in_description?{parseSeedersInDescription:true}:{}),
+    ...(base?.size_element_name?{sizeElementName:base.size_element_name}:{}),
   };
 }
 function rssPolicy(draft:TrackerDraft){
@@ -345,11 +355,26 @@ function rssPolicy(draft:TrackerDraft){
   if(minimum&&(!/^\d{1,7}$/.test(minimum)||Number(minimum)>1_000_000))return {problem:'Minimum seeders is a whole number from 0 to 1,000,000.'};
   return {scope:{enable_rss:draft.rss,minimum_seeders:minimum?Number(minimum):null}};
 }
+function preservedIndexerPolicies(draft:TrackerDraft,torrent:boolean,allowBlockedExtensions:boolean){
+  return {
+    ...(draft.download_client_id?{download_client_id:draft.download_client_id}:{}),
+    ...(draft.multiLanguages?.length?{multi_languages:[...draft.multiLanguages]}:{}),
+    ...(draft.failDownloads?.length?{fail_downloads:[...draft.failDownloads]}:{}),
+    ...(torrent&&draft.rejectBlocklistedHashes?{reject_blocklisted_hashes:true}:{}),
+    ...(torrent&&allowBlockedExtensions&&draft.rejectBlockedExtensions?{reject_blocked_extensions:true}:{}),
+  };
+}
 // The feed endpoint rejects even false search flags or an empty category array.
-export function feedScope(draft:TrackerDraft):{scope:FeedScope}|{problem:string}{
+export function feedScope(draft:TrackerDraft,domain?:MediaDomain):{scope:FeedScope}|{problem:string}{
   const policy=rssPolicy(draft);
   if(policy.problem)return {problem:policy.problem};
-  return {scope:{...policy.scope,allow_zero_size:draft.allowZeroSize}};
+  return {scope:{
+    ...policy.scope,
+    allow_zero_size:draft.allowZeroSize,
+    ...preservedIndexerPolicies(draft,true,domain!=='movies'),
+    ...(draft.parseSeedersInDescription?{parse_seeders_in_description:true}:{}),
+    ...(draft.sizeElementName?{size_element_name:draft.sizeElementName}:{}),
+  }};
 }
 function trackerCategories(text:string){
   if(!text.trim())return [];
@@ -363,7 +388,13 @@ export function trackerScope(draft:TrackerDraft,info:TrackerInfo,domain:MediaDom
   const categories=trackerCategories(draft.categories);
   if(!categories)return {problem:'Use up to 64 distinct category IDs from 1 to 1,000,000, separated by commas.'};
   if(categories.length&&info.filters!=='filelist'&&info.filters!=='hdbits')return {problem:`${info.label} has no category ids.`};
-  const scope:TrackerScope={...policy.scope,enable_automatic_search:info.searchable&&draft.automatic,enable_interactive_search:info.searchable&&draft.interactive,categories};
+  const scope:TrackerScope={
+    ...policy.scope,
+    enable_automatic_search:info.searchable&&draft.automatic,
+    enable_interactive_search:info.searchable&&draft.interactive,
+    categories,
+    ...preservedIndexerPolicies(draft,info!==TRACKERS.fanzub,domain==='tv'),
+  };
   if(info.filters==='hdbits'){
     if(draft.codecs.length)scope.codecs=draft.codecs;
     if(draft.mediums.length)scope.mediums=draft.mediums;

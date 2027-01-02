@@ -113,7 +113,9 @@ async fn assert_feed_contract(c: &Connection) -> Result<(), Error> {
         "UPDATE provider_scopes SET remove_year=0 WHERE provider_id=?1 AND media_type='movies'",
         "UPDATE provider_scopes SET initial_state='started' WHERE provider_id=?1 AND media_type='tv'",
         "UPDATE provider_scopes SET add_tags=0 WHERE provider_id=?1 AND media_type='tv'",
-        "UPDATE provider_scopes SET download_client_id='abcdefab-1234-5678-9abc-def012345678' WHERE provider_id=?1 AND media_type='tv'",
+        // Reasoning: migration 0291 (#899) extended download_client_id bindings to TorrentRssIndexer
+        // and all non-Znab trackers; invalid non-UUID values remain rejected by the storage CHECK.
+        "UPDATE provider_scopes SET download_client_id='not-a-uuid' WHERE provider_id=?1 AND media_type='tv'",
         "UPDATE provider_scopes SET minimum_seeders=-1 WHERE provider_id=?1 AND media_type='tv'",
         "UPDATE provider_scopes SET minimum_seeders=1000001 WHERE provider_id=?1 AND media_type='tv'",
         "UPDATE provider_scopes SET minimum_seeders='abc' WHERE provider_id=?1 AND media_type='tv'",
@@ -282,16 +284,33 @@ async fn fresh_database_accepts_the_feed_implementation_and_keeps_native_guards(
         "indexer/torrent"
     );
     assert_feed_contract(&c).await?;
-    // A pre-existing guard kept as is: download_client_id stays native-indexer only.
+    // Reasoning: migration 0291 (#899) extended download_client_id bindings, durable backoff
+    // (indexer_status), and RSS detection options (indexer_release_options) to torrentrss while
+    // keeping non-UUID bindings and non-torrentrss RSS options rejected.
     let feed = feed(&c, &["tv"]).await?;
+    c.execute(
+        "UPDATE provider_scopes SET download_client_id=? WHERE provider_id=?",
+        params![uuid::Uuid::new_v4().to_string(), feed.clone()],
+    )
+    .await?;
     assert!(
         rejects(
             &c,
-            "UPDATE provider_scopes SET download_client_id=? WHERE provider_id=?",
-            params![uuid::Uuid::new_v4().to_string(), feed]
+            "UPDATE provider_scopes SET download_client_id='not-a-uuid' WHERE provider_id=?",
+            [feed.clone()]
         )
         .await
     );
+    c.execute(
+        "INSERT INTO indexer_status(provider_id,media_type,config_revision,failure_count,initial_failure_at,last_failure_at,disabled_until) VALUES(?,'tv',1,1,10,10,70)",
+        [feed.clone()],
+    )
+    .await?;
+    c.execute(
+        "INSERT INTO indexer_release_options(provider_id,media_type,implementation,allow_zero_size,parse_seeders_in_description,size_element_name) VALUES(?,'tv','torrentrss',0,1,'customSize')",
+        [feed],
+    )
+    .await?;
     Ok(())
 }
 
@@ -301,7 +320,7 @@ async fn upgrade_from_67_preserves_populated_rows_children_and_foreign_keys() ->
     let path = scratch.0.join("db");
     let (raw, c) = at_67(&path).await?;
     let torznab = indexer(&c, "torznab").await?;
-    let newznab = indexer(&c, "newznab").await?;
+    let _newznab = indexer(&c, "newznab").await?;
     // Registry protocol matching (0059) pairs a torrent client only with a torrent indexer.
     let torznab_b = indexer(&c, "torznab").await?;
     let client = super::refresh_tests::provider(&c).await?;
