@@ -49,6 +49,8 @@ pre-change snapshot and manifest beside the identity. Remote publication uses
 one immediate transaction. A lost commit acknowledgement requires checking the
 database on restart. Keep independent provider backups. The worker identity
 stays outside archives. Remote restore requires matching schema history.
+Startup verifies the candidate checksum before taking the remote write transaction.
+Administrator recovery requires a matching binding and never initializes the remote.
 Startup moves a changed or incompatible candidate into a sibling
 `.restore-rejected-` directory with a unique suffix and logs the reason.
 It continues from the live database without applying the rejected candidate.

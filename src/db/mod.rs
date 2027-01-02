@@ -35,7 +35,7 @@ mod convert;
 pub mod custom_formats;
 pub mod draft_conversion;
 mod managed;
-pub(crate) use managed::remote_snapshot;
+pub(crate) use managed::{remote_snapshot, require_remote_owner};
 mod pool;
 mod remote;
 pub(crate) mod resource_ids;
@@ -605,7 +605,7 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-type Migration = (&'static str, &'static str);
+pub(crate) type Migration = (&'static str, &'static str);
 
 /// Fixed text only: the stored name and checksum are compared, never echoed. The database was not
 /// modified.

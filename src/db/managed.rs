@@ -3,11 +3,11 @@ use super::*;
 use std::io::{Read, Write};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 
-fn worker(path: &Path) -> Result<(ExclusiveFileLock, String), Error> {
+fn worker(path: &Path, create: bool) -> Result<(ExclusiveFileLock, String), Error> {
     let mut file = File::options()
         .read(true)
         .write(true)
-        .create(true)
+        .create(create)
         .truncate(false)
         .mode(0o600)
         .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32)
@@ -17,7 +17,7 @@ fn worker(path: &Path) -> Result<(ExclusiveFileLock, String), Error> {
     if !meta.is_file() || meta.permissions().mode() & 0o077 != 0 || meta.len() > 36 {
         return Err("remote worker requires a private identity file".into());
     }
-    let id = if meta.len() == 0 {
+    let id = if meta.len() == 0 && create {
         let id = uuid::Uuid::new_v4().to_string();
         file.write_all(id.as_bytes())?;
         id
@@ -51,7 +51,33 @@ fn machine_id(path: &Path) -> Result<uuid::Uuid, Error> {
     })
 }
 
+pub(crate) async fn require_remote_owner(c: &Connection, id: &str) -> Result<(), Error> {
+    if c.query(
+        "SELECT 1 FROM hrrdarr_worker WHERE singleton=1 AND owner=?",
+        [id],
+    )
+    .await?
+    .next()
+    .await?
+    .is_none()
+    {
+        return Err("remote database is bound to another worker".into());
+    }
+    Ok(())
+}
+
 impl Database {
+    pub(crate) async fn remote_for_reset(
+        url: String,
+        token: String,
+        path: PathBuf,
+    ) -> Result<(Self, String), Error> {
+        let (lock, id) = tokio::task::spawn_blocking(move || worker(&path, false)).await??;
+        let mut db = Self::remote_connection(url, token, RemoteConnector::platform()?).await?;
+        db._owner = Some(lock);
+        Ok((db, id))
+    }
+
     pub async fn open_managed_remote(
         url: String,
         token: String,
@@ -60,9 +86,10 @@ impl Database {
         let handle = tokio::runtime::Handle::current();
         tokio::task::spawn_blocking(move || {
             handle.block_on(async move {
-                tokio::time::timeout(
-                    Duration::from_secs(600),
-                    Self::managed_start(url, token, path),
+                let deadline = tokio::time::Instant::now() + Duration::from_secs(600);
+                tokio::time::timeout_at(
+                    deadline,
+                    Self::managed_start(url, token, path, deadline.into_std()),
                 )
                 .await
                 .map_err(|_| "remote startup deadline exceeded")?
@@ -71,19 +98,25 @@ impl Database {
         .await?
     }
 
-    async fn managed_start(url: String, token: String, path: PathBuf) -> Result<Self, Error> {
+    async fn managed_start(
+        url: String,
+        token: String,
+        path: PathBuf,
+        deadline: std::time::Instant,
+    ) -> Result<Self, Error> {
         let anchor = path.clone();
-        let (lock, id) = tokio::task::spawn_blocking(move || worker(&anchor)).await??;
+        let (lock, id) = tokio::task::spawn_blocking(move || worker(&anchor, true)).await??;
         let mut db = Self::remote_connection(url, token, RemoteConnector::platform()?).await?;
         let c = db.open().await?;
+        // Verify the local file before reserving the remote writer.
+        let restore = crate::backup::remote_restore(&path, &c, &id, deadline).await?;
         c.execute_batch("PRAGMA foreign_keys=OFF; BEGIN IMMEDIATE;")
             .await?;
-        let result = initialize(&c, &id, &path).await;
-        let restored = match result {
-            Ok((saved, restored)) => {
+        let result = initialize(&c, &id, &path, restore.as_ref()).await;
+        match result {
+            Ok(saved) => {
                 c.execute("COMMIT", ()).await?;
                 db.backup = saved;
-                restored
             }
             Err(e) => {
                 if let Err(rollback) = c.execute("ROLLBACK", ()).await {
@@ -95,7 +128,8 @@ impl Database {
                 return Err(e);
             }
         };
-        if restored {
+        if restore.is_some() {
+            drop(restore);
             let pending = path.clone();
             tokio::task::spawn_blocking(move || crate::backup::finish_remote_restore(&pending))
                 .await??;
@@ -110,7 +144,8 @@ async fn initialize(
     c: &Connection,
     id: &str,
     path: &Path,
-) -> Result<(Option<PathBuf>, bool), Error> {
+    restore: Option<&(Connection, &'static [Migration])>,
+) -> Result<Option<PathBuf>, Error> {
     integrity(c).await?;
     let (current, migrations) = migration_history(c).await?;
     let existing = scalar(
@@ -125,21 +160,12 @@ async fn initialize(
         [id],
     )
     .await?;
-    if c.query(
-        "SELECT 1 FROM hrrdarr_worker WHERE singleton=1 AND owner=?",
-        [id],
-    )
-    .await?
-    .next()
-    .await?
-    .is_none()
-    {
-        return Err("remote database is bound to another worker".into());
+    require_remote_owner(c, id).await?;
+    if restore.is_some_and(|(_, expected)| *expected != migrations || current != migrations.len()) {
+        return Err("live schema changed during restore validation".into());
     }
-    // Reject stale candidates before creating a backup or upgrading the live database.
-    let restore = crate::backup::remote_restore(path, migrations).await?;
     if current == migrations.len() && restore.is_none() {
-        return Ok((None, false));
+        return Ok(None);
     }
     if scalar(c, "PRAGMA foreign_keys").await? != 0 {
         return Err("remote migration needs isolated foreign key suspension".into());
@@ -159,10 +185,10 @@ async fn initialize(
         tokio::fs::remove_dir_all(scratch).await?;
         result?;
     }
-    if let Some(read) = &restore {
+    if let Some((read, _)) = restore {
         copy(read, c, true).await?;
     }
-    Ok((saved, restore.is_some()))
+    Ok(saved)
 }
 
 async fn upgrade(

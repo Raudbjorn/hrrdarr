@@ -743,7 +743,13 @@ pub(crate) async fn stage(
         File::open(&settle)
             .and_then(|file| file.sync_all())
             .map_err(|_| io_failure())?;
-        file_sha256(&settle).map_err(|_| io_failure())
+        file_sha256(&settle, Some(deadline)).map_err(|e| {
+            if e.kind() == io::ErrorKind::TimedOut {
+                budget()
+            } else {
+                io_failure()
+            }
+        })
     })
     .await
     .map_err(|_| io_failure())??;
@@ -831,13 +837,17 @@ pub(crate) fn lock_for_reset(db_path: &Path) -> io::Result<ExclusiveFileLock> {
 
 pub(crate) async fn remote_restore(
     path: &Path,
-    migrations: &[(&str, &str)],
-) -> Result<Option<libsql::Connection>, db::Error> {
+    live: &libsql::Connection,
+    id: &str,
+    deadline: Instant,
+) -> Result<Option<(libsql::Connection, &'static [db::Migration])>, db::Error> {
     let paths = Paths::new(path)?;
     let pending = paths.pending();
     if !pending.try_exists()? {
         return Ok(None);
     }
+    db::require_remote_owner(live, id).await?;
+    let (current, migrations) = db::migration_history(live).await?;
     let _lock = paths.lock()?;
     let reject = |reason| {
         quarantine(&paths, reason)?;
@@ -851,10 +861,13 @@ pub(crate) async fn remote_restore(
     if !file.try_exists()? {
         return reject("staged_database_missing");
     }
-    if file_sha256(&file)? != (record.database_bytes, record.database_sha256) {
+    let staged = file.clone();
+    let digest =
+        tokio::task::spawn_blocking(move || file_sha256(&staged, Some(deadline))).await??;
+    if digest != (record.database_bytes, record.database_sha256) {
         return reject("staged_checksum_mismatch");
     }
-    if record.schema_version as usize != migrations.len() {
+    if current != migrations.len() || record.schema_version as usize != migrations.len() {
         return reject("schema_version_mismatch");
     }
     let source = libsql::Builder::new_local(file)
@@ -867,7 +880,7 @@ pub(crate) async fn remote_restore(
         return reject("schema_history_mismatch");
     }
     db::integrity(&read).await?;
-    Ok(Some(read))
+    Ok(Some((read, migrations)))
 }
 
 pub(crate) fn read_pending(db_path: &Path) -> Result<Option<PendingRestore>, Error> {
@@ -931,12 +944,15 @@ pub enum RestoreOutcome {
     },
 }
 
-fn file_sha256(path: &Path) -> io::Result<(u64, String)> {
+fn file_sha256(path: &Path, deadline: Option<Instant>) -> io::Result<(u64, String)> {
     let mut file = open_untrusted(path)?;
     let mut sha = ring::digest::Context::new(&ring::digest::SHA256);
     let mut buffer = vec![0u8; CHUNK];
     let mut size = 0u64;
     loop {
+        if deadline.is_some_and(|limit| Instant::now() >= limit) {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
         let n = file.read(&mut buffer)?;
         if n == 0 {
             break;
@@ -1023,7 +1039,7 @@ fn apply(db_path: &Path) -> Result<RestoreOutcome, crate::db::Error> {
     };
     let staged = pending.join(DATABASE_NAME);
     let original = if fs::symlink_metadata(&staged).is_ok() {
-        let (size, sha) = file_sha256(&staged)?;
+        let (size, sha) = file_sha256(&staged, None)?;
         if size != record.database_bytes || sha != record.database_sha256 {
             if resumed.is_none() {
                 return quarantine(&paths, "staged_checksum_mismatch");
@@ -1091,7 +1107,7 @@ fn apply(db_path: &Path) -> Result<RestoreOutcome, crate::db::Error> {
             // Nothing has moved yet: set the incomplete candidate aside and keep the live database.
             return quarantine(&paths, "staged_database_missing");
         };
-        let (size, sha) = file_sha256(&live).map_err(
+        let (size, sha) = file_sha256(&live, None).map_err(
             |_| "restored database missing mid-apply; recover from the retained original",
         )?;
         if size != record.database_bytes || sha != record.database_sha256 {
@@ -1233,6 +1249,18 @@ mod tests {
                 1
             );
         }
+    }
+
+    #[test]
+    fn expired_digest_budget_preserves_candidate() {
+        let fixture = RecoveryFixture::new();
+        fixture.stage();
+        let path = fixture.paths().pending().join(DATABASE_NAME);
+        assert_eq!(
+            file_sha256(&path, Some(Instant::now())).unwrap_err().kind(),
+            io::ErrorKind::TimedOut
+        );
+        assert_eq!(fs::read(path).unwrap(), b"validated candidate");
     }
 
     #[test]

@@ -72,6 +72,24 @@ async fn managed_remote_lifecycle() -> Result<(), Error> {
             )
             .await?;
         }
+        if !upgrade {
+            // A prior failed connection can leave an identity beside an unclaimed database.
+            use std::io::Write;
+            use std::os::unix::fs::OpenOptionsExt;
+            std::fs::OpenOptions::new()
+                .create_new(true)
+                .write(true)
+                .mode(0o600)
+                .open(dir.join("worker"))?
+                .write_all(uuid::Uuid::new_v4().to_string().as_bytes())?;
+            assert!(!reset(&dir, &url).await?.status.success());
+            assert!(!dir.join("worker.reset").exists());
+            let raw = libsql::Builder::new_remote(url.clone(), String::new())
+                .connector(RemoteConnector::platform()?)
+                .build()
+                .await?;
+            assert!(raw.connect()?.query("SELECT 1 FROM sqlite_schema WHERE name IN ('hrrdarr_worker','schema_migrations')",()).await?.next().await?.is_none());
+        }
         let open =
             |name: &str| Database::open_managed_remote(url.clone(), String::new(), dir.join(name));
         let db = Arc::new(open("worker").await?);
@@ -247,16 +265,7 @@ async fn managed_remote_lifecycle() -> Result<(), Error> {
             c.execute("INSERT INTO administrator(singleton,username,password_hash) VALUES(1,'admin','$argon2id$fixture')",()).await?;
             drop(c);
             drop(restarted);
-            let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_hrrdarr"));
-            command
-                .env_clear()
-                .current_dir(&dir)
-                .args(["issue-admin-reset", "--managed"])
-                .env("HRRDARR_REMOTE_WORKER_FILE", dir.join("worker"))
-                .env("TURSO_DATABASE_URL", &url)
-                .env("TURSO_AUTH_TOKEN", "")
-                .kill_on_drop(true);
-            let result = tokio::time::timeout(Duration::from_secs(30), command.output()).await??;
+            let result = reset(&dir, &url).await?;
             assert!(result.status.success());
             let token = std::fs::read_to_string(dir.join("worker.reset"))?;
             let db = open("worker").await?;
@@ -270,6 +279,20 @@ async fn managed_remote_lifecycle() -> Result<(), Error> {
         }
     }
     Ok(())
+}
+
+async fn reset(dir: &std::path::Path, url: &str) -> Result<std::process::Output, Error> {
+    let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_hrrdarr"));
+    command
+        .env_clear()
+        .current_dir(dir)
+        .args(["issue-admin-reset", "--managed"])
+        .env("HRRDARR_REMOTE_WORKER_FILE", dir.join("worker"))
+        .env("TURSO_DATABASE_URL", url)
+        .env("TURSO_AUTH_TOKEN", "")
+        .kill_on_drop(true);
+    let result = tokio::time::timeout(Duration::from_secs(30), command.output()).await??;
+    Ok(result)
 }
 
 async fn refresh_both(db: Arc<Database>) -> Result<(), Error> {

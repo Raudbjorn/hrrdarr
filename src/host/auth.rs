@@ -578,7 +578,11 @@ pub async fn issue_managed_reset(
     url: String,
     token: String,
 ) -> Result<(), crate::db::Error> {
-    issue_reset_for(identity, Some((url, token))).await
+    tokio::time::timeout(
+        std::time::Duration::from_secs(60),
+        issue_reset_for(identity, Some((url, token))),
+    )
+    .await?
 }
 
 async fn issue_reset_for(
@@ -596,22 +600,24 @@ async fn issue_reset_for(
     let db_path = path.to_path_buf();
     let _restore =
         tokio::task::spawn_blocking(move || crate::backup::lock_for_reset(&db_path)).await??;
-    // Check for pending restores before either opener can apply one. Keep the
-    // restore guard and exclusive database/worker lock through token publication.
-    let db = match managed {
-        Some((url, token)) => Database::open_managed_remote(url, token, path.to_owned()).await?,
-        None => Database::open_local(path).await?,
+    // Recovery never bootstraps or migrates a remote. Check the binding in the reset transaction.
+    let (db, owner) = match managed {
+        Some((url, token)) => {
+            let (db, id) = Database::remote_for_reset(url, token, path.to_owned()).await?;
+            (db, Some(id))
+        }
+        None => (Database::open_local(path).await?, None),
     };
     let c = db.connect().await?;
-    let target = db
-        .backup_path()
-        .ok_or("missing reset identity")?
-        .with_added_extension("reset");
+    let target = path.with_added_extension("reset");
     let secret = token();
     let digest = sha256_hex(secret.as_bytes());
     let tx = c
         .transaction_with_behavior(libsql::TransactionBehavior::Immediate)
         .await?;
+    if let Some(id) = owner {
+        crate::db::require_remote_owner(&tx, &id).await?;
+    }
     let updated=tx.execute(
         "INSERT INTO administrator_reset(singleton,digest,expires_at)
          SELECT singleton,?,unixepoch()+? FROM administrator WHERE singleton=1 AND password_hash IS NOT NULL
