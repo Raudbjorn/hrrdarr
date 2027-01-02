@@ -1044,3 +1044,70 @@ async fn fractional_seconds_never_cross_a_window_boundary() {
         );
     }
 }
+
+#[tokio::test]
+async fn calendar_entries_expose_cutoff_unmet_series_status_and_tvdb_id() {
+    let app = app().await;
+    exec(
+        &app.db,
+        "INSERT INTO quality_profiles(id,media_type,name) VALUES (10,'tv','TV HD'),(11,'movies','Movie HD');
+         INSERT INTO quality_profile_items(profile_id,media_type,quality_id,position,allowed) VALUES
+           (10,'tv',4,0,1),(10,'tv',3,1,1),
+           (11,'movies',4,0,1),(11,'movies',3,1,1);
+         INSERT INTO quality_profile_policies(profile_id,media_type,upgrade_allowed,cutoff_quality_id,min_format_score,cutoff_format_score,min_upgrade_format_score,language_id) VALUES
+           (10,'tv',1,3,0,0,1,NULL),
+           (11,'movies',1,3,0,0,1,-1);
+         INSERT INTO series(id,tvdb_id,title,path,monitored,status) VALUES (1,7001,'Harbor','/owned/harbor',1,'continuing');
+         INSERT INTO seasons(series_id,number,monitored) VALUES (1,1,1);
+         INSERT INTO library_settings(media_type,series_id,quality_profile_id,series_type) VALUES ('tv',1,10,'standard');
+         INSERT INTO episode_files(id,series_id,path) VALUES
+           (1,1,'/owned/harbor/s01e01.mkv'),
+           (2,1,'/owned/harbor/s01e02.mkv');
+         INSERT INTO file_metadata(media_type,episode_file_id,quality_id,revision_json,date_added) VALUES
+           ('tv',1,4,'{\"version\":1,\"real\":0,\"is_repack\":false}','2026-10-01T00:00:00Z'),
+           ('tv',2,3,'{\"version\":1,\"real\":0,\"is_repack\":false}','2026-10-02T00:00:00Z');
+         INSERT INTO episodes(id,series_id,season,number,title,monitored,air_date,air_date_utc,episode_file_id) VALUES
+           (1,1,1,1,'Below cutoff',1,'2026-10-01','2026-10-01T20:00:00Z',1),
+           (2,1,1,2,'Meets cutoff',1,'2026-10-02','2026-10-02T20:00:00Z',2),
+           (3,1,1,3,'No file',1,'2026-10-03','2026-10-03T20:00:00Z',NULL);
+         INSERT INTO movie_metadata(id,tmdb_id,title,year,digital_release) VALUES
+           (1,8001,'Low Film',2026,'2026-10-01T00:00:00Z'),
+           (2,8002,'High Film',2026,'2026-10-02T00:00:00Z');
+         INSERT INTO movies(id,metadata_id,path,monitored) VALUES
+           (1,1,'/owned/m/1',1),
+           (2,2,'/owned/m/2',1);
+         INSERT INTO library_settings(media_type,movie_id,quality_profile_id) VALUES
+           ('movies',1,11),
+           ('movies',2,11);
+         INSERT INTO movie_files(id,movie_id,path) VALUES
+           (1,1,'/owned/m/1/low.mkv'),
+           (2,2,'/owned/m/2/high.mkv');
+         INSERT INTO file_metadata(media_type,movie_file_id,quality_id,revision_json,date_added) VALUES
+           ('movies',1,4,'{\"version\":1,\"real\":0,\"is_repack\":false}','2026-10-01T00:00:00Z'),
+           ('movies',2,3,'{\"version\":1,\"real\":0,\"is_repack\":false}','2026-10-02T00:00:00Z');",
+    )
+    .await;
+
+    let tv = ok(
+        &app.base,
+        "/api/v1/tv/calendar?start=2026-10-01&end=2026-10-05",
+    )
+    .await;
+    let tv_items = tv["items"].as_array().unwrap();
+    assert_eq!(tv_items.len(), 3, "{tv}");
+    assert_eq!(tv_items[0]["tvdb_id"], 7001);
+    assert_eq!(tv_items[0]["series_status"], "continuing");
+    assert_eq!(tv_items[0]["cutoff_unmet"], true);
+    assert_eq!(tv_items[1]["cutoff_unmet"], false);
+    assert_eq!(tv_items[2]["cutoff_unmet"], false);
+
+    let movies = ok(
+        &app.base,
+        "/api/v1/movies/calendar?start=2026-10-01&end=2026-10-05",
+    )
+    .await;
+    let movie_items = movies["items"].as_array().unwrap();
+    assert_eq!(movie_items.len(), 2, "{movies}");
+    assert_eq!(movie_items[0]["cutoff_unmet"], true);
+    assert_eq!(movie_items[1]["cutoff_unmet"], false);
+}

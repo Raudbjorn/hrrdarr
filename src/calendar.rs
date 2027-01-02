@@ -217,8 +217,10 @@ pub struct TvCalendarEntry {
     pub event_id: String,
     pub target: MediaTarget,
     pub series_id: i64,
+    pub tvdb_id: Option<i64>,
     pub series_title: String,
     pub series_type: Option<crate::library::SeriesType>,
+    pub series_status: Option<String>,
     pub series_monitored: bool,
     pub network: Option<String>,
     pub season: i64,
@@ -239,6 +241,7 @@ pub struct TvCalendarEntry {
     pub runtime_source: Option<CalendarRuntimeSource>,
     pub ends_at: Option<String>,
     pub has_file: bool,
+    pub cutoff_unmet: bool,
 }
 #[derive(Serialize, ts_rs::TS)]
 pub struct MovieCalendarEntry {
@@ -258,6 +261,7 @@ pub struct MovieCalendarEntry {
     pub released_at: String,
     pub monitored: bool,
     pub has_file: bool,
+    pub cutoff_unmet: bool,
     pub status: Option<String>,
     pub studio: Option<String>,
     pub runtime_minutes: Option<i64>,
@@ -607,9 +611,11 @@ fn id_list(ids: &BTreeSet<i64>) -> String {
     ids.iter().map(i64::to_string).collect::<Vec<_>>().join(",")
 }
 
-const TV_COLUMNS: &str = "SELECT e.id,e.series_id,s.title,s.monitored,l.series_type,s.network,s.runtime,e.season,se.monitored,e.number,e.absolute_episode_number,e.title,e.overview,e.finale_type,e.monitored,e.air_date,e.air_date_utc,e.runtime,f.id";
+const TV_COLUMNS: &str = "SELECT e.id,e.series_id,s.title,s.monitored,l.series_type,s.network,s.runtime,e.season,se.monitored,e.number,e.absolute_episode_number,e.title,e.overview,e.finale_type,e.monitored,e.air_date,e.air_date_utc,e.runtime,f.id,s.tvdb_id,s.status,CASE WHEN f.id IS NOT NULL AND e.season>=1 AND k.rank<k.threshold THEN 1 ELSE 0 END";
 const TV_FROM: &str = " FROM episodes e JOIN series s ON s.id=e.series_id LEFT JOIN seasons se ON se.series_id=e.series_id AND se.number=e.season LEFT JOIN library_settings l ON l.series_id=s.id AND l.media_type='tv' LEFT JOIN episode_files f ON f.id=e.episode_file_id AND f.series_id=e.series_id AND {active}";
+const TV_CUTOFF_JOIN: &str = " LEFT JOIN file_metadata fm ON fm.media_type='tv' AND fm.episode_file_id=f.id LEFT JOIN ranks k ON k.profile_id=l.quality_profile_id AND k.quality_id=fm.quality_id";
 const MOVIE_FROM: &str = " FROM movies m JOIN movie_metadata d ON d.id=m.metadata_id LEFT JOIN movie_files f ON f.movie_id=m.id AND {active}";
+const MOVIE_CUTOFF_JOIN: &str = " LEFT JOIN library_settings l ON l.movie_id=m.id AND l.media_type='movies' LEFT JOIN file_metadata fm ON fm.media_type='movies' AND fm.movie_file_id=f.id LEFT JOIN ranks k ON k.profile_id=l.quality_profile_id AND k.quality_id=fm.quality_id";
 
 fn tv_from() -> String {
     TV_FROM.replace("{active}", crate::media_files::active_file_sql("tv"))
@@ -701,9 +707,12 @@ async fn select_tv(
     )
     .await?;
     let candidate = floor_unixepoch_sql("e.air_date_utc");
+    let cte = crate::wanted::cutoff_ranks(c, MediaDomain::Tv)
+        .await
+        .map_err(|(status, code, msg)| Error(status, code, msg))?;
     let mut rows = c
         .query(
-            &format!("{TV_COLUMNS}{from} WHERE e.air_date_utc IS NOT NULL AND {valid} AND {candidate}>=?1 AND {candidate}<?2 AND {filter} ORDER BY {candidate},e.id LIMIT ?3"),
+            &format!("{cte} {TV_COLUMNS}{from}{TV_CUTOFF_JOIN} WHERE e.air_date_utc IS NOT NULL AND {valid} AND {candidate}>=?1 AND {candidate}<?2 AND {filter} ORDER BY {candidate},e.id LIMIT ?3"),
             libsql::params![window.start.timestamp(), window.end.timestamp(), cap as i64 + 1],
         )
         .await?;
@@ -744,8 +753,10 @@ async fn select_tv(
                 event_id: format!("episode-{id}"),
                 target: MediaTarget::Episode(id),
                 series_id: row.get(1)?,
+                tvdb_id: row.get(19)?,
                 series_title: row.get(2)?,
                 series_type: series_type(row.get(4)?)?,
+                series_status: row.get(20)?,
                 series_monitored,
                 network: row.get(5)?,
                 season: row.get(7)?,
@@ -763,6 +774,7 @@ async fn select_tv(
                 runtime_source,
                 ends_at,
                 has_file: row.get::<Option<i64>>(18)?.is_some(),
+                cutoff_unmet: row.get::<i64>(21)? != 0,
             },
         ));
     }
@@ -824,19 +836,22 @@ async fn select_movies(
         (),
     )
     .await?;
+    let cte = crate::wanted::cutoff_ranks(c, MediaDomain::Movies)
+        .await
+        .map_err(|(status, code, msg)| Error(status, code, msg))?;
     let branches = selector
         .release_types
         .iter()
         .map(|kind| {
             let col = kind.column();
             let candidate = floor_unixepoch_sql(&format!("d.{col}"));
-            format!("SELECT m.id,d.id,d.title,d.year,d.tmdb_id,d.imdb_id,m.monitored,d.status,d.studio,d.runtime,f.id,{},d.{col},{candidate},d.overview{from} WHERE d.{col} IS NOT NULL AND {} AND {candidate}>=?1 AND {candidate}<?2 AND {filter}", kind.order(), valid_sql(&format!("d.{col}")))
+            format!("SELECT m.id,d.id,d.title,d.year,d.tmdb_id,d.imdb_id,m.monitored,d.status,d.studio,d.runtime,f.id,{},d.{col},{candidate},d.overview,CASE WHEN f.id IS NOT NULL AND k.rank<k.threshold THEN 1 ELSE 0 END{from}{MOVIE_CUTOFF_JOIN} WHERE d.{col} IS NOT NULL AND {} AND {candidate}>=?1 AND {candidate}<?2 AND {filter}", kind.order(), valid_sql(&format!("d.{col}")))
         })
         .collect::<Vec<_>>()
         .join(" UNION ALL ");
     let mut rows = c
         .query(
-            &format!("{branches} ORDER BY 14,12,1 LIMIT ?3"),
+            &format!("{cte} {branches} ORDER BY 14,12,1 LIMIT ?3"),
             libsql::params![
                 midnight_epoch(&window.first_date),
                 midnight_epoch(&window.end_date),
@@ -880,6 +895,7 @@ async fn select_movies(
             released_at: rfc3339(&released),
             monitored: row.get::<i64>(6)? == 1,
             has_file: row.get::<Option<i64>>(10)?.is_some(),
+            cutoff_unmet: row.get::<i64>(15)? != 0,
             status: row.get(7)?,
             studio: row.get(8)?,
             runtime_minutes: row.get(9)?,
@@ -1419,11 +1435,13 @@ mod tests {
             .unwrap();
         let c = db.connect().unwrap();
         // Reasoning: active_file_sql("tv") filters out private replacement recovery paths via
-        // f.path, so the synthetic :memory: episode_files table must include the path column.
+        // f.path, and cutoff evaluation reads quality_profiles/file_metadata/library_settings.
         c.execute_batch(
-            "CREATE TABLE series(id INTEGER PRIMARY KEY,title TEXT,monitored INTEGER,network TEXT,runtime INTEGER);
+            "CREATE TABLE series(id INTEGER PRIMARY KEY,tvdb_id INTEGER,title TEXT,monitored INTEGER,network TEXT,runtime INTEGER,status TEXT);
              CREATE TABLE seasons(series_id INTEGER,number INTEGER,monitored INTEGER);
-             CREATE TABLE library_settings(media_type TEXT,series_id INTEGER,series_type TEXT);
+             CREATE TABLE library_settings(media_type TEXT,series_id INTEGER,movie_id INTEGER,quality_profile_id INTEGER,series_type TEXT);
+             CREATE TABLE quality_profiles(id INTEGER PRIMARY KEY,media_type TEXT,name TEXT);
+             CREATE TABLE file_metadata(media_type TEXT,episode_file_id INTEGER,movie_file_id INTEGER,quality_id INTEGER);
              CREATE TABLE episode_files(id INTEGER PRIMARY KEY,series_id INTEGER,path TEXT NOT NULL DEFAULT '');
              CREATE TABLE episodes(id INTEGER PRIMARY KEY,series_id INTEGER,season INTEGER,number INTEGER,title TEXT,monitored INTEGER,air_date TEXT,air_date_utc TEXT,runtime INTEGER,episode_file_id INTEGER,overview TEXT,finale_type TEXT,absolute_episode_number INTEGER);
              CREATE TABLE rss_candidate_imports(old_episode_file_id INTEGER,operation_id TEXT,retirement_state TEXT);
@@ -1433,9 +1451,9 @@ mod tests {
              CREATE TABLE movie_metadata(id INTEGER PRIMARY KEY,title TEXT,year INTEGER,tmdb_id INTEGER,imdb_id TEXT,status TEXT,studio TEXT,runtime INTEGER,in_cinemas TEXT,digital_release TEXT,physical_release TEXT,overview TEXT);
              CREATE TABLE movies(id INTEGER PRIMARY KEY,metadata_id INTEGER,monitored INTEGER);
              CREATE TABLE movie_files(id INTEGER PRIMARY KEY,movie_id INTEGER);
-             INSERT INTO series VALUES(1,'Series',1,NULL,NULL);
+             INSERT INTO series VALUES(1,100,'Series',1,NULL,NULL,'continuing');
              INSERT INTO seasons VALUES(1,1,1);
-             INSERT INTO library_settings VALUES('tv',1,'standard');
+             INSERT INTO library_settings(media_type,series_id,series_type) VALUES('tv',1,'standard');
              INSERT INTO episodes(id,series_id,season,number,title,monitored,air_date,air_date_utc) VALUES(1,1,1,1,'Episode',1,'2026-10-31','2026-10-31T23:59:59.9995Z');
              INSERT INTO movie_metadata(id,title,year,digital_release) VALUES(1,'Movie',2026,'2026-10-31T23:59:59.9995Z');
              INSERT INTO movies VALUES(1,1,1);",

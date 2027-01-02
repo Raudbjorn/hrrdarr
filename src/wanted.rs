@@ -596,6 +596,15 @@ pub(crate) async fn movie_cutoff_ranks(
         .map_err(|e| crate::library::Error(e.0, e.1, e.2))
 }
 
+pub(crate) async fn cutoff_ranks(
+    c: &Connection,
+    media: MediaDomain,
+) -> std::result::Result<String, (StatusCode, &'static str, &'static str)> {
+    ranks_cte(c, media, WantedKind::Cutoff)
+        .await
+        .map_err(|e| (e.0, e.1, e.2))
+}
+
 /// Per-profile quality ranks as an inline integer CTE. Only integers read from storage are
 /// formatted into SQL. Profiles whose cutoff cannot be resolved contribute no rows, so their
 /// files join no rank and are reported as unknown cutoff.

@@ -17,6 +17,7 @@ import {
 	movieQuery,
 	feedPath,
 	subscriptionUrl,
+	validateFeedWindow,
 	webcalUrl,
 	episodeCode,
 	tvStatus,
@@ -33,6 +34,13 @@ import {
 	inRange,
 	focusInRange,
 } from "../src/lib/calendar-view.ts";
+import {
+	collapseDayItems,
+	defaultCalendarDisplayOptions,
+	groupSemanticStatus,
+	readCalendarDisplayOptions,
+	semanticStatusOf,
+} from "../src/lib/calendar-options.ts";
 
 // Each test pins its own zone; Node re-reads TZ when it changes.
 function inZone(zone, fn) {
@@ -488,4 +496,80 @@ test("episode instants follow display settings while air dates stay civil", () =
   }
   assert.deepEqual(episodeAirDate(null,"2026-03-01",clock,now),{label:"3/1/26",future:true});
   assert.equal(episodeAirDate("invalid",null,clock,now),null);
+});
+
+test("day and forecast views compute exact ranges, steps, titles, focus and remembered modes", () => {
+  assert.deepEqual(rangeFor("day", "2026-10-14"), { first: "2026-10-14", end: "2026-10-15" });
+  assert.deepEqual(rangeFor("forecast", "2026-10-14"), { first: "2026-10-13", end: "2026-10-20" });
+  assert.equal(weeksOf(rangeFor("forecast", "2026-10-14")).length, 1);
+  assert.equal(weeksOf(rangeFor("forecast", "2026-10-14"))[0].length, 7);
+  assert.equal(step("day", "2026-10-14", 1), "2026-10-15");
+  assert.equal(step("day", "2026-10-14", -1), "2026-10-13");
+  assert.equal(step("forecast", "2026-10-14", 1), "2026-10-21");
+  assert.equal(step("forecast", "2026-10-14", -1), "2026-10-07");
+  assert.equal(rangeTitle("day", "2026-10-14"), "Wednesday, October 14, 2026");
+  assert.equal(rangeTitle("forecast", "2026-10-14"), "Forecast Oct 13 – Oct 19, 2026");
+  assert.equal(focusInRange("day", "2026-10-14", "2026-10-15"), "2026-10-14");
+  assert.equal(focusInRange("forecast", "2026-10-14", "2026-10-13"), "2026-10-13");
+  assert.equal(focusInRange("forecast", "2026-10-14", "2026-10-25"), "2026-10-14");
+  for (const mode of ["day", "forecast"]) {
+    const saved = { mode, scope: "both", unmonitored: false, specials: true, releaseTypes: ["digital"] };
+    assert.deepEqual(readCalendarDefaults(JSON.stringify(saved)), saved);
+  }
+});
+
+test("configurable iCal feed pastDays and futureDays validate bounds and populate URLs", () => {
+  assert.equal(validateFeedWindow(7, 28), null);
+  assert.equal(validateFeedWindow(0, 0), null);
+  assert.equal(validateFeedWindow(200, 165), null);
+  assert.notEqual(validateFeedWindow(200, 166), null);
+  assert.notEqual(validateFeedWindow(-1, 10), null);
+  assert.notEqual(validateFeedWindow(10, 366), null);
+  assert.notEqual(validateFeedWindow(1.5, 10), null);
+  const custom = { ...defaultOptions(), pastDays: 14, futureDays: 60 };
+  assert.equal(feedPath("tv", custom), "/feed/v1/calendar/tv.ics?past_days=14&future_days=60");
+  assert.equal(
+    subscriptionUrl("movies", custom, "https://arr.example", "secret"),
+    "https://arr.example/radarr/feed/v3/calendar/Radarr.ics?pastDays=14&futureDays=60&apikey=secret",
+  );
+  assert.equal(feedPath("tv", { ...defaultOptions(), pastDays: 200, futureDays: 200 }), null);
+  assert.equal(subscriptionUrl("tv", { ...defaultOptions(), pastDays: 200, futureDays: 200 }, "https://arr.example", "k"), null);
+});
+
+test("semantic status, display options and same-day multi-episode collapsing behave deterministically", () => {
+  inZone("UTC", () => {
+    const baseNow = Date.parse("2026-10-01T00:00:00Z");
+    const ep1 = tvItem({ ...episode, event_id: "episode-1", target: { media_type: "episode", id: 1 }, number: 1, series_status: "continuing", cutoff_unmet: false }, baseNow);
+    const ep2 = tvItem({ ...episode, event_id: "episode-2", target: { media_type: "episode", id: 2 }, number: 2, has_file: true, cutoff_unmet: true }, baseNow);
+    const ep3 = tvItem({ ...episode, event_id: "episode-3", target: { media_type: "episode", id: 3 }, number: 3, starts_at: "2026-11-01T02:30:00Z", ends_at: "2026-11-01T03:15:00Z" }, Date.parse("2026-11-01T04:00:00Z"));
+    const special = tvItem({ ...episode, event_id: "episode-4", target: { media_type: "episode", id: 4 }, season: 0, number: 1 }, baseNow);
+    const mv = movieItem({ ...movie, cutoff_unmet: true, has_file: true }, "2026-10-01");
+
+    assert.equal(semanticStatusOf(ep1, true), "queued");
+    assert.equal(semanticStatusOf(ep1, false), "continuing");
+    assert.equal(semanticStatusOf(ep2, false), "downloaded");
+    assert.equal(semanticStatusOf(ep3, false), "missing");
+    assert.equal(ep2.cutoffUnmet, true);
+    assert.equal(mv.cutoffUnmet, true);
+    assert.equal(special.isSpecial, true);
+
+    const uncollapsed = collapseDayItems([ep1, ep2, special, mv], false);
+    assert.equal(uncollapsed.length, 4);
+    assert.ok(uncollapsed.every((e) => e.kind === "single"));
+
+    const collapsed = collapseDayItems([ep1, ep2, special, mv], true);
+    assert.equal(collapsed.length, 3);
+    assert.equal(collapsed[0].kind, "collapsed");
+    assert.equal(collapsed[0].rangeLabel, "S01E01–E02 (2 episodes)");
+    assert.equal(collapsed[1].kind, "single");
+    assert.equal(collapsed[2].kind, "single");
+    assert.equal(groupSemanticStatus([ep1, ep2, ep3], []), "missing");
+    assert.equal(groupSemanticStatus([ep1, ep2], [1]), "queued");
+    assert.equal(groupSemanticStatus([ep2], []), "downloaded");
+  });
+
+  const opts = { ...defaultCalendarDisplayOptions(), collapseMultipleEpisodes: true, showCoverArt: true, fullColorEvents: true };
+  assert.deepEqual(readCalendarDisplayOptions(JSON.stringify(opts)), opts);
+  assert.equal(readCalendarDisplayOptions(JSON.stringify({ showCoverArt: "yes" })), null);
+  assert.equal(readCalendarDisplayOptions("[]"), null);
 });
