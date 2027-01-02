@@ -48,6 +48,7 @@ pub(super) async fn importlist(
     }
     let field = match action.as_str() {
         "getProfiles" => PeerField::Profiles,
+        "getLanguageProfiles" if app.is_tv() => PeerField::LanguageProfiles,
         "getTags" => PeerField::Tags,
         "getRootFolders" => PeerField::Roots,
         _ => return Err(invalid()),

@@ -676,6 +676,18 @@ fn indexer_fields(
                 "checkbox",
                 &scope["allow_zero_size"],
             );
+            fields.push(
+                "parseSeedersInDescription",
+                "Parse Seeders In Description",
+                "checkbox",
+                &json!(scope["parse_seeders_in_description"] == true),
+            );
+            fields.push(
+                "sizeElementName",
+                "Size Element Name",
+                "textbox",
+                &scope["size_element_name"],
+            );
         }
         _ => {}
     }
@@ -713,20 +725,18 @@ fn indexer_fields(
             &json!(defaults),
         );
     }
-    if znab {
-        fields.push(
-            "multiLanguages",
-            "Multi Languages",
-            "select",
-            list("multi_languages"),
-        );
-        fields.push(
-            "failDownloads",
-            "Fail Downloads",
-            "select",
-            list("fail_downloads"),
-        );
-    }
+    fields.push(
+        "multiLanguages",
+        "Multi Languages",
+        "select",
+        list("multi_languages"),
+    );
+    fields.push(
+        "failDownloads",
+        "Fail Downloads",
+        "select",
+        list("fail_downloads"),
+    );
     if !tv && znab {
         fields.push(
             "removeYear",
@@ -767,21 +777,19 @@ fn indexer_fields(
                 fields.push(name, label, "number", &Value::Null);
             }
         }
-        if key == "torznab" {
+        fields.push(
+            "rejectBlocklistedTorrentHashesWhileGrabbing",
+            "Reject Blocklisted Torrent Hashes While Grabbing",
+            "checkbox",
+            &json!(scope["reject_blocklisted_hashes"] == true),
+        );
+        if tv {
             fields.push(
-                "rejectBlocklistedTorrentHashesWhileGrabbing",
-                "Reject Blocklisted Torrent Hashes While Grabbing",
+                "rejectTorrentFilesWithBlockedExtensionsWhileGrabbing",
+                "Reject Torrent Files With Blocked Extensions While Grabbing",
                 "checkbox",
-                &json!(scope["reject_blocklisted_hashes"] == true),
+                &json!(scope["reject_blocked_extensions"] == true),
             );
-            if tv {
-                fields.push(
-                    "rejectTorrentFilesWithBlockedExtensionsWhileGrabbing",
-                    "Reject Torrent Files With Blocked Extensions While Grabbing",
-                    "checkbox",
-                    &json!(scope["reject_blocked_extensions"] == true),
-                );
-            }
         }
         if !tv {
             fields.push(

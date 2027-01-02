@@ -12,7 +12,7 @@
   import TrackerScopeFields from './TrackerScopeFields.svelte';
   import TrackerSecretFields from './TrackerSecretFields.svelte';
   import type { ApiPage, MediaDomain, Tag, TrackerScope, DownloadScope, Provider, ProviderDraftResult, ProviderImplementation, ProviderInput, ProviderSettings, ProviderTemplate, ProviderTestResult, NzbgetPriority, NzbgetScope, TorrentPlacement, TorrentQueuePriority, TransmissionScope, UsenetPriority, UsenetScope } from './api.generated';
-  import {backoffSummary,clientBinding,moveWarning,eligibleDownloadClient,feedScope,FEED_INFO,indexerOptions,indexerScope,isClientImplementation,isDownloadClient,isTrackerImplementation,matchesPendingProvider,mergeProviderPages,MOVIE_FLAGS,protocolOf,reportsFailures,requiresCredentials,scopeSummary,trackerCredentials,trackerDraft,trackerScope,TRACKERS,type TrackerDraft,type TrackerImplementation,type TrackerSecrets,parseTransmissionEndpoint,transmissionEndpoint,transmissionPlacementConflict,transmissionPlacementProblem,transmissionRpcUrl,TRANSMISSION_DEFAULT_PORT,TRANSMISSION_DEFAULT_URL_BASE,type PendingProvider} from './provider-draft';
+  import {backoffSummary,clientBinding,moveWarning,eligibleDownloadClient,feedScope,FEED_INFO,indexerOptions,indexerScope,isClientImplementation,isDownloadClient,isIndexer,isIndexerImplementation,isTrackerImplementation,matchesPendingProvider,mergeProviderPages,MOVIE_FLAGS,protocolOf,reportsFailures,requiresCredentials,scopeSummary,trackerCredentials,trackerDraft,trackerScope,TRACKERS,type TrackerDraft,type TrackerImplementation,type TrackerSecrets,parseTransmissionEndpoint,transmissionEndpoint,transmissionPlacementConflict,transmissionPlacementProblem,transmissionRpcUrl,TRANSMISSION_DEFAULT_PORT,TRANSMISSION_DEFAULT_URL_BASE,type PendingProvider} from './provider-draft';
   import type {SettingsWriteState} from './api';
   import {getHealth, listTags, readDownloadHandling, listProviders, getProvider, getProviderSchema, createProvider, updateProvider, deleteProvider, waitingDownloads, testProvider, testProviderDraft} from './api';
   import {hashFor} from './routes';
@@ -204,13 +204,16 @@
     const failed=results.find(result=>!result.ok);
     if(failed&&!failed.ok)schemaError=failed.error;
   }
+  function scopeBinding(domain:MediaDomain):{download_client_id:string|null}{
+    return tracker?trk[domain]:(domain==='tv'?tvOptions:movieOptions);
+  }
   // Keep choices across pages, but refresh both selected IDs even when they are off-page.
   async function refreshClients(items:Provider[],reset=false){
-    const bindingEditor=editing&&!uncertain&&(implementation==='torznab'||implementation==='newznab');
+    const bindingEditor=editing&&!uncertain&&isIndexerImplementation(implementation);
     const ids=new Set<string>();
     if(bindingEditor){
-      if(tv&&tvOptions.download_client_id)ids.add(tvOptions.download_client_id);
-      if(movies&&movieOptions.download_client_id)ids.add(movieOptions.download_client_id);
+      if(tv&&scopeBinding('tv').download_client_id)ids.add(scopeBinding('tv').download_client_id!);
+      if(movies&&scopeBinding('movies').download_client_id)ids.add(scopeBinding('movies').download_client_id!);
     }
     for(const item of items)ids.delete(item.id);
     const reads=ids.size?await Promise.all(Array.from(ids,id=>getProvider(id))):[];
@@ -222,7 +225,7 @@
     bindingError='';
     if(!bindingEditor)return true;
     for(const domain of domains){
-      const options=domain==='tv'?tvOptions:movieOptions;
+      const options=scopeBinding(domain);
       if(!(domain==='tv'?tv:movies))continue;
       const saved=indexerScope(selected,domain)?.download_client_id??null;
       const valid=clientBinding(options.download_client_id,saved,clients,domain,implementation);
@@ -285,7 +288,7 @@
     }
     if(item){
       fill(item);
-      if(implementation==='torznab'||implementation==='newznab')await refreshClients(page?.items??[]);
+      if(isIndexer(item))await refreshClients(page?.items??[]);
     }else{selected=null;editing=false;dirty=false;uncertain=false;conflict=false;clearSecrets();notice='Provider is no longer present; related settings checked.';}
     busy=false;onchange();
   }
@@ -320,7 +323,7 @@
     } else if (isTrackerImplementation(implementation)||implementation==='torrentrss') {
       const info=implementation==='torrentrss'?FEED_INFO:TRACKERS[implementation];
       if ((tv&&!info.tv)||(movies&&!info.movies)) {error = `${info.label} does not serve that media scope.`; return null;}
-      const build=(domain:MediaDomain)=>implementation==='torrentrss'?feedScope(trk[domain]):trackerScope(trk[domain],info,domain);
+      const build=(domain:MediaDomain)=>implementation==='torrentrss'?feedScope(trk[domain],domain):trackerScope(trk[domain],info,domain);
       const tvScope=tv?build('tv'):null, movieScope=movies?build('movies'):null;
       if(tvScope&&'problem' in tvScope){error=`TV: ${tvScope.problem}`;return null;}
       if(movieScope&&'problem' in movieScope){error=`Movie: ${movieScope.problem}`;return null;}
@@ -428,8 +431,8 @@
     error='';notice='';testResult=null;confirmingDelete=false;
     const body=input(enabled);if(!body)return;
     const version=selectionVersion;busy=true;
-    const indexer=implementation==='torznab'||implementation==='newznab';
-    if(indexer&&((tv&&tvOptions.download_client_id)||(movies&&movieOptions.download_client_id))&&!await refreshClients([])){busy=false;return;}
+    const indexer=isIndexerImplementation(implementation);
+    if(indexer&&((tv&&scopeBinding('tv').download_client_id)||(movies&&scopeBinding('movies').download_client_id))&&!await refreshClients([])){busy=false;return;}
     if(action==='draft'){
       const source=selected?{id:selected.id,revision:selected.revision}:null;
       const result=await testProviderDraft({source,config:body});
@@ -525,7 +528,7 @@
 </script>
 <svelte:window onbeforeunload={event=>{if(dirty||busy||uncertain){event.preventDefault();event.returnValue='';}}} />
 
-{#snippet binding(domain:MediaDomain,options:ReturnType<typeof indexerOptions>)}
+{#snippet binding(domain:MediaDomain,options:{download_client_id:string|null})}
   {@const label=domain==='tv'?'TV':'Movie'}
   {@const eligible=clients.filter(client=>eligibleDownloadClient(client,domain,implementation))}
   {@const bound=clients.find(client=>client.id===options.download_client_id)}
@@ -741,7 +744,7 @@
           <fieldset disabled={locked || loading || conflict}><legend>Media scopes</legend>
             {#if bindingError}<p class="error" role="alert">{bindingError}</p>{/if}
             <label class="check"><input type="checkbox" bind:checked={tv} disabled={implementation==='tribler'||(!!tracker&&!tracker.tv)} />{tr("TV scope")}</label>
-            {#if tv}{#if tracker}<TrackerScopeFields label="TV" info={tracker} bind:draft={trk.tv} />
+            {#if tv}{#if tracker}<TrackerScopeFields label="TV" info={tracker} bind:draft={trk.tv} />{@render binding('tv',trk.tv)}
             {:else if isClient}{@render clientFields('tv')}
             {:else}
               <label>{tr("TV categories")}<input bind:value={tvCategories} placeholder="5000" /></label>
@@ -754,7 +757,7 @@
               {#if implementation==='torznab'}<label>{tr("TV minimum seeders")}<input type="number" min="0" max="1000000" step="1" bind:value={tvOptions.minimum_seeders} placeholder={tr("none")} /></label>{/if}
               {@render binding('tv',tvOptions)}{/if}{/if}
             <label class="check movie-scope"><input type="checkbox" bind:checked={movies} disabled={implementation==='tribler'||(!!tracker&&!tracker.movies)} />{tr("Movie scope")}</label>
-            {#if movies}{#if tracker}<TrackerScopeFields label="Movie" info={tracker} bind:draft={trk.movies} />
+            {#if movies}{#if tracker}<TrackerScopeFields label="Movie" info={tracker} bind:draft={trk.movies} />{@render binding('movies',trk.movies)}
             {:else if isClient}{@render clientFields('movies')}
             {:else}
               <label>{tr("Movie categories")}<input bind:value={movieCategories} required placeholder="2000" /></label>

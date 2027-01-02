@@ -16,7 +16,7 @@ pub fn sonarr() -> Implementation {
     Implementation {
         name: "sonarr",
         label: "Sonarr (another instance)",
-        description: "Series of another Sonarr instance, optionally filtered by quality profile, tag and root folder, optionally copying its per-season monitoring.",
+        description: "Series of another Sonarr instance, optionally filtered by quality profile, language profile, tag and root folder, optionally copying its per-season monitoring.",
         domains: &[MediaDomain::Tv],
         default_interval_minutes: 360,
         min_interval_minutes: 5,
@@ -66,6 +66,16 @@ fn sonarr_fields() -> Vec<Field> {
         )
         .with_default(SettingValue::Bool(false)),
     );
+    fields.insert(
+        3,
+        field(
+            "language_profile_ids",
+            "Language profile IDs",
+            FieldKind::Text,
+            "Remote Sonarr language profile ids, comma or space separated; empty means any.",
+        )
+        .max_length(256),
+    );
     fields
 }
 fn radarr_fields() -> Vec<Field> {
@@ -77,6 +87,7 @@ fn radarr_fields() -> Vec<Field> {
 
 pub(crate) enum PeerField {
     Profiles,
+    LanguageProfiles,
     Tags,
     Roots,
 }
@@ -88,6 +99,7 @@ pub(crate) async fn choices(
 ) -> Result<Vec<Value>, FetchError> {
     let (path, label) = match field {
         PeerField::Profiles => ("api/v3/qualityprofile", "name"),
+        PeerField::LanguageProfiles => ("api/v3/languageprofile", "name"),
         PeerField::Tags => ("api/v3/tag", "label"),
         PeerField::Roots => ("api/v3/rootfolder", "path"),
     };
@@ -130,6 +142,7 @@ pub(crate) async fn choices(
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Filters {
     pub profiles: Vec<i64>,
+    pub language_profiles: Vec<i64>,
     pub tags: Vec<i64>,
     pub roots: Vec<String>,
 }
@@ -137,6 +150,11 @@ impl Filters {
     pub fn from_list(list: &ListRuntime) -> Result<Self, FetchError> {
         Ok(Self {
             profiles: int_list(list.text("quality_profile_ids"))?,
+            language_profiles: if list.media == MediaDomain::Tv {
+                int_list(list.text("language_profile_ids"))?
+            } else {
+                Vec::new()
+            },
             tags: int_list(list.text("tag_ids"))?,
             roots: list
                 .text("root_folder_filter")
@@ -149,6 +167,18 @@ impl Filters {
                 .unwrap_or_default(),
         })
     }
+}
+
+pub fn validate(settings: &BTreeMap<String, SettingValue>) -> Result<(), &'static str> {
+    if let Some(SettingValue::Text(raw)) = settings.get("language_profile_ids") {
+        let ids = int_list(Some(raw)).map_err(
+            |_| "Language profile IDs must be comma or space separated positive integers",
+        )?;
+        if ids.len() > 100 || ids.iter().any(|id| *id <= 0 || *id > i64::from(i32::MAX)) {
+            return Err("Language profile IDs must contain at most 100 positive 32-bit integers");
+        }
+    }
+    Ok(())
 }
 
 fn sentinel_id(value: Option<&Value>) -> Result<Option<i64>, FetchError> {
@@ -172,6 +202,11 @@ pub fn parse(media: MediaDomain, filters: &Filters, document: &Value) -> Fetched
             None | Some(Value::Null) => None,
             other => id_of(other)?,
         };
+        let language_profile = if media == MediaDomain::Tv {
+            sentinel_id(object.get("languageProfileId"))?
+        } else {
+            None
+        };
         let tags: Vec<i64> = match object.get("tags") {
             None | Some(Value::Null) => Vec::new(),
             Some(Value::Array(tags)) => tags
@@ -187,6 +222,8 @@ pub fn parse(media: MediaDomain, filters: &Filters, document: &Value) -> Fetched
         };
         let keep = (filters.profiles.is_empty()
             || profile.is_some_and(|p| filters.profiles.contains(&p)))
+            && (filters.language_profiles.is_empty()
+                || language_profile.is_some_and(|p| filters.language_profiles.contains(&p)))
             && (filters.tags.is_empty() || tags.iter().any(|t| filters.tags.contains(t)))
             && (filters.roots.is_empty()
                 || filters.roots.iter().any(|f| root.contains(f.as_str())));
