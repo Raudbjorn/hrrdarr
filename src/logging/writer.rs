@@ -15,13 +15,14 @@ use std::{
         mpsc,
     },
     thread::JoinHandle,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 const WRITER_WRITE_CAPACITY: usize = 1024;
 const WRITER_CONTROL_CAPACITY: usize = 32;
 const DISK_OP_TIMEOUT: Duration = Duration::from_secs(5);
 const FLUSH_TIMEOUT: Duration = Duration::from_secs(10);
+const COMMIT_RETRY_INTERVAL: Duration = Duration::from_millis(250);
 
 const STATE_PENDING: u8 = 0;
 const STATE_RUNNING: u8 = 1;
@@ -489,6 +490,17 @@ fn advance_applied(slot: &AtomicU64, generation: u64) {
     slot.fetch_max(generation, Ordering::Release);
 }
 
+fn retry_failed_commits(
+    dir: &RotatingDir,
+    pending_cutoffs: &mut PendingCutoffs,
+    pending_retries: &mut Vec<(u64, DiskStream)>,
+) {
+    pending_retries.retain(|&(reservation_id, stream)| {
+        dir.prune_cutoffs(stream, reservation_id, pending_cutoffs)
+            .is_err()
+    });
+}
+
 fn run_worker(
     dir: RotatingDir,
     queue: Arc<(Mutex<QueueState>, Condvar)>,
@@ -497,18 +509,33 @@ fn run_worker(
 ) {
     let mut pending_cutoffs = PendingCutoffs::default();
     let mut capture_errors: HashMap<u64, io::ErrorKind> = HashMap::new();
+    let mut pending_retries: Vec<(u64, DiskStream)> = Vec::new();
+    let mut last_retry_at = Instant::now();
     loop {
-        let (cancelled, cmd) = {
+        let (cancelled, cmd, timed_out) = {
             let (lock, cv) = &*queue;
             let Ok(mut state) = lock.lock() else {
                 return;
             };
+            let mut timed_out = false;
             while state.items.is_empty() && state.cancelled_reservations.is_empty() && !state.closed
             {
-                let Ok(guard) = cv.wait(state) else {
-                    return;
-                };
-                state = guard;
+                if pending_retries.is_empty() {
+                    let Ok(guard) = cv.wait(state) else {
+                        return;
+                    };
+                    state = guard;
+                } else {
+                    let Ok((guard, wait_res)) = cv.wait_timeout(state, COMMIT_RETRY_INTERVAL)
+                    else {
+                        return;
+                    };
+                    state = guard;
+                    if wait_res.timed_out() {
+                        timed_out = true;
+                        break;
+                    }
+                }
             }
             let cancelled = std::mem::take(&mut state.cancelled_reservations);
             let cmd = state.items.pop_front();
@@ -519,16 +546,37 @@ fn run_worker(
                     state.pending_controls = state.pending_controls.saturating_sub(1);
                 }
             }
-            if cancelled.is_empty() && cmd.is_none() {
+            if cancelled.is_empty() && cmd.is_none() && !timed_out {
+                drop(state);
+                retry_failed_commits(&dir, &mut pending_cutoffs, &mut pending_retries);
                 return;
             }
-            (cancelled, cmd)
+            (cancelled, cmd, timed_out)
         };
 
         for res_id in cancelled {
             pending_cutoffs.cancel(res_id);
             capture_errors.remove(&res_id);
+            pending_retries.retain(|&(id, _)| id != res_id);
         }
+
+        if !pending_retries.is_empty()
+            && (timed_out
+                || matches!(
+                    cmd,
+                    Some(
+                        WriterCommand::List { .. }
+                            | WriterCommand::Read { .. }
+                            | WriterCommand::Flush { .. }
+                            | WriterCommand::CommitClear { .. }
+                    )
+                )
+                || last_retry_at.elapsed() >= COMMIT_RETRY_INTERVAL)
+        {
+            retry_failed_commits(&dir, &mut pending_cutoffs, &mut pending_retries);
+            last_retry_at = Instant::now();
+        }
+
         let Some(cmd) = cmd else {
             continue;
         };
@@ -608,7 +656,12 @@ fn run_worker(
                     pending_cutoffs.cancel(reservation_id);
                     Err(io::Error::new(kind, "log prune cutoff capture failed"))
                 } else {
-                    dir.prune_cutoffs(stream, reservation_id, &mut pending_cutoffs)
+                    let res = dir.prune_cutoffs(stream, reservation_id, &mut pending_cutoffs);
+                    if res.is_err() && !pending_retries.contains(&(reservation_id, stream)) {
+                        pending_retries.push((reservation_id, stream));
+                        last_retry_at = Instant::now();
+                    }
+                    res
                 };
                 advance_applied(applied_for(stream), generation);
                 let _ = reply.send(result);

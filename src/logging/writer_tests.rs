@@ -13,6 +13,7 @@ impl TempDir {
 }
 impl Drop for TempDir {
     fn drop(&mut self) {
+        let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o700));
         let _ = std::fs::remove_dir_all(&self.0);
     }
 }
@@ -315,5 +316,58 @@ fn committed_prune_never_drops_under_full_control_queue() -> io::Result<()> {
     writer.flush();
     let reserved_after_drop = writer.queue.0.lock().unwrap().reserved_commits;
     assert_eq!(reserved_after_drop, 0);
+    Ok(())
+}
+
+#[test]
+fn failed_committed_prune_is_preserved_and_retried_until_recovery() -> io::Result<()> {
+    if rustix::process::geteuid().is_root() {
+        return Ok(());
+    }
+    let dir = TempDir::private()?;
+    let rot = RotatingDir::open_existing_private(&dir.0, RotationConfig::default())?;
+    rot.write_line(
+        DiskTier::Info,
+        "2027-01-01T00:00:00.000Z|Info|system|hrrdarr::http|before-failed-prune",
+    )?;
+    let mut init_ring = RingState::default();
+    init_ring.set_disk_generation(DiskStream::Application, 1);
+    let ring = Arc::new(Mutex::new(init_ring));
+    let writer = DiskWriter::start(rot, 1, 0)?;
+
+    let committed = writer
+        .reserve_prune_if_generation(&ring, DiskStream::Application, 1)?
+        .expect("reservation should succeed");
+    enqueue_line(
+        &writer,
+        &ring,
+        DiskTier::Info,
+        "2027-01-01T00:00:05.000Z|Info|system|hrrdarr::http|after-reserve-keep",
+    );
+    writer.flush();
+
+    // Force the atomic suffix rewrite to fail with PermissionDenied while
+    // keeping directory reads/stats allowed.
+    std::fs::set_permissions(&dir.0, std::fs::Permissions::from_mode(0o500))?;
+    let err = committed
+        .commit_and_prune()
+        .expect_err("read-only log dir must fail suffix rewrite");
+    assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+
+    // Restore directory writeability: the next read/flush must recover the
+    // preserved committed prune, stripping only pre-cutoff bytes in 0600 mode.
+    std::fs::set_permissions(&dir.0, std::fs::Permissions::from_mode(0o700))?;
+    let recovered = writer
+        .read(DiskStream::Application, "hrrdarr.txt", None)?
+        .expect("post-reserve record must survive recovered prune");
+    assert!(!recovered.contains("before-failed-prune"));
+    assert!(recovered.contains("after-reserve-keep"));
+    assert_eq!(
+        std::fs::symlink_metadata(dir.0.join("hrrdarr.txt"))?
+            .permissions()
+            .mode()
+            & 0o777,
+        0o600
+    );
     Ok(())
 }

@@ -507,7 +507,9 @@ impl RotatingDir {
 
     /// Removes only the pre-cutoff byte prefixes belonging to `reservation_id`
     /// while preserving post-reservation bytes, rebasing any other pending
-    /// reservations onto rewritten inodes, and releasing `reservation_id`'s pins.
+    /// reservations onto rewritten inodes, and releasing `reservation_id`'s
+    /// pins once cleanup succeeds. On error, already-pruned files stay updated
+    /// while remaining unpruned files stay pinned for worker recovery retries.
     pub fn prune_cutoffs(
         &self,
         stream: DiskStream,
@@ -515,7 +517,9 @@ impl RotatingDir {
         pending: &mut PendingCutoffs,
     ) -> io::Result<usize> {
         let res = self.prune_cutoffs_inner(stream, reservation_id, pending);
-        pending.cancel(reservation_id);
+        if res.is_ok() {
+            pending.cancel(reservation_id);
+        }
         res
     }
 
