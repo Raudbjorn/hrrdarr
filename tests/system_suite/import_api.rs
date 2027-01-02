@@ -1228,3 +1228,154 @@ async fn typed_preview_with_operation_episodes_executes_multi_episode_and_reject
     let _ = server.await;
     Ok(())
 }
+
+/// #892: Extended manual import validates domain-scoped `indexer_flags`, TV-only `release_type`,
+/// and `release_group` length/NUL constraints, and persists accepted metadata into `file_metadata`.
+#[tokio::test]
+async fn manual_import_persists_indexer_flags_and_release_type_and_validates_domains()
+-> Result<(), Error> {
+    let scratch = Sandbox::new();
+    let tv_root = scratch.0.join("tv/Show");
+    let movie_root = scratch.0.join("movies/Film (2024)");
+    let incoming = scratch.0.join("incoming");
+    std::fs::create_dir_all(&tv_root)?;
+    std::fs::create_dir_all(&movie_root)?;
+    std::fs::create_dir_all(&incoming)?;
+    let db = Arc::new(Database::open_local(scratch.0.join("db")).await?);
+    let c = db.connect().await?;
+    c.execute(
+        "INSERT INTO series(id,title,path) VALUES(1,'Show',?1)",
+        [tv_root.to_str().unwrap()],
+    )
+    .await?;
+    c.execute_batch(
+        "INSERT INTO seasons VALUES(1,1,1);
+         INSERT INTO episodes(id,series_id,season,number,title) VALUES(1,1,1,1,'Pilot');
+         INSERT INTO movie_metadata(id,title,year) VALUES(1,'Film',2024);",
+    )
+    .await?;
+    c.execute(
+        "INSERT INTO movies(id,metadata_id,path) VALUES(1,1,?1)",
+        [movie_root.to_str().unwrap()],
+    )
+    .await?;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let address = listener.local_addr()?;
+    let router = import::router(db.clone());
+    let server = tokio::spawn(async move {
+        axum::serve(listener, router).await.unwrap();
+    });
+
+    let tv_src = incoming.join("Show.S01E01.1080p.mkv");
+    let movie_src = incoming.join("Film.2024.1080p.mkv");
+    std::fs::write(&tv_src, b"tv-meta-bytes")?;
+    std::fs::write(&movie_src, b"movie-meta-bytes")?;
+    let tv_dst = tv_root.join("Show.S01E01.mkv");
+    let movie_dst = movie_root.join("Film (2024).mkv");
+
+    // Validation refusals: movie release_type, out-of-range TV flags (>511), negative flags,
+    // out-of-range TV release_type (>3), and NUL in release_group.
+    for bad in [
+        json!({"target":{"media_type":"movie","id":1},"source":movie_src,"destination":movie_dst,"mode":"copy","release_type":1}),
+        json!({"target":{"media_type":"episode","id":1},"source":tv_src,"destination":tv_dst,"mode":"copy","indexer_flags":512}),
+        json!({"target":{"media_type":"movie","id":1},"source":movie_src,"destination":movie_dst,"mode":"copy","indexer_flags":4096}),
+        json!({"target":{"media_type":"episode","id":1},"source":tv_src,"destination":tv_dst,"mode":"copy","indexer_flags":-1}),
+        json!({"target":{"media_type":"episode","id":1},"source":tv_src,"destination":tv_dst,"mode":"copy","release_type":4}),
+        json!({"target":{"media_type":"episode","id":1},"source":tv_src,"destination":tv_dst,"mode":"copy","release_group":"Bad\u{0000}Grp"}),
+    ] {
+        let (st, body) = request(address, "POST", "/api/v1/imports", &bad.to_string()).await;
+        assert_eq!(st, 400, "expected 400 for {bad}, got {body}");
+    }
+
+    // TV execute persists release_group, indexer_flags (G_Freeleech|G_Internal = 1|32 = 33), and release_type (2 = MultiEpisode).
+    let (st, tv_prev) = request(
+        address,
+        "POST",
+        "/api/v1/imports",
+        &json!({
+            "target":{"media_type":"episode","id":1},
+            "source":tv_src,
+            "destination":tv_dst,
+            "mode":"copy",
+            "release_group":"NTb",
+            "indexer_flags":33,
+            "release_type":2
+        })
+        .to_string(),
+    )
+    .await;
+    assert_eq!(st, 202, "{tv_prev}");
+    let (st, tv_done) = request(
+        address,
+        "POST",
+        &format!(
+            "/api/v1/imports/{}/execute",
+            tv_prev["id"].as_str().unwrap()
+        ),
+        "",
+    )
+    .await;
+    assert_eq!(st, 200, "{tv_done}");
+    let tv_meta = c
+        .query(
+            "SELECT release_group,indexer_flags,release_type FROM file_metadata WHERE media_type='tv'",
+            (),
+        )
+        .await?
+        .next()
+        .await?
+        .unwrap();
+    assert_eq!(tv_meta.get::<Option<String>>(0)?.as_deref(), Some("NTb"));
+    assert_eq!(tv_meta.get::<Option<i64>>(1)?, Some(33));
+    assert_eq!(tv_meta.get::<Option<i64>>(2)?, Some(2));
+    drop(tv_meta);
+
+    // Movie execute persists release_group and Movie-catalog indexer_flags (Freeleech|Nuked = 1|2048 = 2049) with null release_type.
+    let (st, mov_prev) = request(
+        address,
+        "POST",
+        "/api/v1/imports",
+        &json!({
+            "target":{"media_type":"movie","id":1},
+            "source":movie_src,
+            "destination":movie_dst,
+            "mode":"copy",
+            "release_group":"SPARKS",
+            "indexer_flags":2049
+        })
+        .to_string(),
+    )
+    .await;
+    assert_eq!(st, 202, "{mov_prev}");
+    let (st, mov_done) = request(
+        address,
+        "POST",
+        &format!(
+            "/api/v1/imports/{}/execute",
+            mov_prev["id"].as_str().unwrap()
+        ),
+        "",
+    )
+    .await;
+    assert_eq!(st, 200, "{mov_done}");
+    assert_eq!(mov_done["status"], "complete", "{mov_done}");
+    let mov_meta = c
+        .query(
+            "SELECT release_group,indexer_flags,release_type FROM file_metadata WHERE media_type='movies'",
+            (),
+        )
+        .await?
+        .next()
+        .await?
+        .unwrap();
+    assert_eq!(
+        mov_meta.get::<Option<String>>(0)?.as_deref(),
+        Some("SPARKS")
+    );
+    assert_eq!(mov_meta.get::<Option<i64>>(1)?, Some(2049));
+    assert_eq!(mov_meta.get::<Option<i64>>(2)?, None);
+
+    server.abort();
+    let _ = server.await;
+    Ok(())
+}

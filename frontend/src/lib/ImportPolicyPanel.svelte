@@ -1,5 +1,6 @@
 <script lang="ts">
   import { useTranslation } from './i18n';
+  import PathPicker from './PathPicker.svelte';
   import {onMount} from 'svelte';
   import type {MediaDomain,MediaManagement} from './api.generated';
   import {getImportPolicy,updateImportPolicy,type ExtendedImportPolicy,type SettingsWriteState} from './api';
@@ -114,6 +115,7 @@
           </select></label>
           <label class="check"><input type="checkbox" bind:checked={management.use_script_import}/>{tr("Import with a script")}</label>
           <label>{tr("Absolute import script path")}<input maxlength="4096" required={management.use_script_import} bind:value={management.script_import_path}/></label>
+          <PathPicker label={tr('Browse import scripts')} path={management.script_import_path} files disabled={!saved||busy||loading||uncertain||stale} choose={value=>{if(management){management.script_import_path=value;dirty=true;}}} />
         </fieldset>
       {/if}
       <button>{tr("Save import policy")}</button>

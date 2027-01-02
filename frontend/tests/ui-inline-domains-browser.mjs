@@ -101,7 +101,11 @@ await withMockApp('inline-domains', () => launchChromium(), ({ route, req, url, 
     return fulfillJson(route, { media_type: d, kind, items: [item], total: 1, limit: 50, offset: 0, sort: d === 'tv' ? 'air_date' : 'title', direction: 'asc', monitored: 'monitored', evaluated_at: 1, diagnostics: {} });
   }
   if (pathname === '/api/v1/search/commands' && method === 'GET') {
-    const items = [...state.searchCommands.values()];
+    const mt = url.searchParams.get('media_type');
+    const tid = url.searchParams.get('target_id');
+    const items = [...state.searchCommands.values()].filter(
+      c => (!mt || c.target.media_type === mt) && (!tid || String(c.target.id) === tid),
+    );
     return fulfillJson(route, { items, total: items.length, limit: 25, offset: 0 });
   }
   if (pathname === '/api/v1/search/commands' && method === 'POST') {
@@ -280,9 +284,8 @@ await withMockApp('inline-domains', () => launchChromium(), ({ route, req, url, 
   ]) {
     if (domain === 'movies') await page.getByRole('navigation', { name: 'Wanted media type' }).getByRole('button', { name: 'Movies', exact: true }).click();
     await page.getByRole('button', { name: btnName, exact: true }).click();
-    const grabPanel = page.getByRole('region', { name: 'Search and download', exact: true });
-    await grabPanel.getByLabel('Download search indexer').selectOption(indexerId);
-    await grabPanel.getByRole('button', { name: 'Search to choose a download', exact: true }).click();
+    const grabPanel = page.getByRole('region', { name: 'Release search', exact: true });
+    // Opening interactive search from Wanted auto-runs across all enabled indexers.
     await grabPanel.getByRole('button', { name: `Override match for ${releaseName}`, exact: true }).click();
     const overrideForm = grabPanel.getByRole('form', { name: 'Override match and grab', exact: true });
     await overrideForm.getByLabel(/Override target/).check();

@@ -1,5 +1,6 @@
 <script lang="ts">
   import { useTranslation } from './i18n';
+  import PathPicker from './PathPicker.svelte';
   import SnapshotPreview from './SnapshotPreview.svelte';
   import { onMount, tick } from 'svelte';
   import { hashFor, importRootHash, libraryHash, type Route } from './routes';
@@ -565,6 +566,7 @@
       {/if}
       <form onsubmit={(event) => { event.preventDefault(); void submitNewRoot(); }}>
         <label>{tr("Add a root folder")}<input bind:value={newRootPath} disabled={rootLocked} oninput={()=>rootNotice=''} required maxlength="4096" placeholder={domain === 'tv' ? '/library/tv' : '/library/movies'} /></label>
+        <PathPicker label={tr('Browse root folders')} path={newRootPath} disabled={rootLocked} choose={value=>{newRootPath=value;rootNotice='';}} />
         {#if addRootError}<p role="alert" class="error">{addRootError}</p>{/if}
         <button class="primary" disabled={rootLocked}>{addingRoot ? tr('Checking folder…') : tr('Add root folder')}</button>
       </form>

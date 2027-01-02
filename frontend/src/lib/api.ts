@@ -785,7 +785,15 @@ export const listSearchCommands = (target:MediaTarget,offset=0) => validId(targe
 /** All search commands, newest first; `query` comes from `searchActivityQuery`. */
 export const listAllSearchCommands = (query:string) => query.length <= 256 ? request<ApiPage<SearchCommand>>(`/api/v1/search/commands?${query}`,undefined,undefined,true) : Promise.resolve<Result<ApiPage<SearchCommand>>>({ok:false,error:'Invalid search command query.'});
 export const getSearchCommand = (id:string) => validOperation(id) ? request<SearchCommand>(`/api/v1/search/commands/${id}`,undefined,undefined,true) : invalidProvider<SearchCommand>();
-export const createSearchCommand = (input:SearchCommandInput) => validOperation(input.request_id)&&validId(input.target.id)&&validOperation(input.indexer_id)&&validId(input.indexer_revision)&&validClientSelection(input) ? request<SearchCommand>('/api/v1/search/commands',input,'POST',true) : invalidProvider<SearchCommand>();
+const validSearchIndexers = (input: SearchCommandInput) => {
+  if (input.indexer_id !== undefined || input.indexer_revision !== undefined) {
+    return input.indexers === undefined && validOperation(input.indexer_id ?? '') && validId(input.indexer_revision ?? 0);
+  }
+  if (input.indexers === undefined) return true;
+  return Array.isArray(input.indexers) && input.indexers.length >= 1 && input.indexers.length <= 128
+    && input.indexers.every(item => validOperation(item.indexer_id) && validId(item.indexer_revision));
+};
+export const createSearchCommand = (input:SearchCommandInput) => validOperation(input.request_id)&&validId(input.target.id)&&validSearchIndexers(input)&&validClientSelection(input) ? request<SearchCommand>('/api/v1/search/commands',input,'POST',true) : invalidProvider<SearchCommand>();
 const tvGroups = '/api/v1/tv/search/groups';
 export const listTvSearchGroups = (seriesId:number) => validId(seriesId)
   ? request<TvSearchGroup[]>(`${tvGroups}?series_id=${seriesId}`,undefined,undefined,true) : invalid<TvSearchGroup[]>();

@@ -1,5 +1,6 @@
 <script lang="ts">
   import { useTranslation } from './i18n';
+  import PathPicker from './PathPicker.svelte';
   import {onMount,untrack} from 'svelte';
   import { confirmNewRoot, freeSpace } from './root-usage';
   import {checkRootPage, matchesRoot} from './root-readback';
@@ -54,6 +55,7 @@
         if(!items.length || offset>=total)break;
       }
       indexerStatus=indexers.length?'':'Enable automatic search on an indexer first.';
+      options.indexer=indexers.length?'all':null;
     }
     indexers=[];
     options.indexer=null;
@@ -207,6 +209,7 @@
   <details open={noRoots}>
     <summary>{tr("Add a library root")}</summary>
     <label>{tr("Library root path")}<input bind:value={newRoot} oninput={()=>rootStatus=''} maxlength="4096" disabled={uncertain} placeholder="/library" /></label>
+    <PathPicker label={tr('Browse library root folders')} path={newRoot} disabled={disabled||saving||uncertain} choose={value=>{newRoot=value;rootStatus='';}} />
     <button type="button" disabled={!newRoot.trim()||uncertain||reading} onclick={saveRoot}>{tr("Save library root")}</button>
   </details>
 {/snippet}
@@ -239,6 +242,7 @@
   {#if !noRoots}{@render addRoot()}{/if}
   {#if current||catalogOnly||path}
     <label>{tr("Existing library directory")}<input bind:value={path} required maxlength="4096" oninput={()=>check=''} placeholder="/library/title" /></label>
+    <PathPicker label={tr('Browse library folders')} path={path} disabled={disabled||saving} choose={value=>{path=value;check='';}} />
   {/if}
   {#if current}
     {#if current.accessible===false||current.writable===false}<p role="alert">{tr("The selected root is inaccessible or read-only. Check its mount and permissions.")}</p>{/if}
@@ -287,6 +291,7 @@
     {#if searching}
       <label>{tr("Automatic search indexer")}<select aria-label={tr("Automatic search indexer")} required bind:value={options.indexer}>
         <option value={null} disabled>{tr("Choose an indexer")}</option>
+        {#if indexers.length}<option value="all">{tr("All enabled indexers")}</option>{/if}
         {#each indexers as indexer (indexer.id)}<option value={indexer}>{indexer.name}</option>{/each}
       </select></label>
       <p role="status">{indexerStatus}</p>

@@ -62,6 +62,8 @@
   import EpisodeDialog from './lib/EpisodeDialog.svelte';
   import ReleaseSearchPanel from './lib/ReleaseSearchPanel.svelte';
   import ImportPanel from './lib/ImportPanel.svelte';
+  import InteractiveImportModal from './lib/InteractiveImportModal.svelte';
+  import type { InteractiveImportOwnerContext } from './lib/interactive-import-state';
   import DownloadedScanPanel from './lib/DownloadedScanPanel.svelte';
   import ProviderPanel from './lib/ProviderPanel.svelte';
   import HealthPanel from './lib/HealthPanel.svelte';
@@ -534,6 +536,10 @@
     return episode ? `${selected.title} S${String(episode.season).padStart(2,'0')}E${String(episode.number).padStart(2,'0')}: ${episode.title}` : '';
   });
   let importEditor = $state<ReturnType<typeof ImportPanel>>();
+  let interactiveImport = $state<{ domain: MediaDomain; owner?: InteractiveImportOwnerContext | null; title?: string } | null>(null);
+  function openInteractiveImport(owner?: InteractiveImportOwnerContext | null, modalTitle = '') {
+    interactiveImport = { domain: owner?.domain ?? domain, owner: owner ?? null, title: modalTitle };
+  }
   async function openImport(id:number|null) {
     episodeId=id;
     manualOpen=true;
@@ -1080,7 +1086,7 @@
   <LibraryTagsPanel bind:this={tagEditor} {domain} items={page?.items??[]} {selected} catalogVersion={tagVersions[domain]} relatedWrite={manualWrite!=='idle'?manualWrite:fileWrite!=='idle'?fileWrite:tagWrites[domain]!=='idle'?tagWrites[domain]:saving?'busy':creationUncertain?'uncertain':'idle'} onwrite={(scope,state)=>{if(state!=='idle')++importReadEpoch;assignmentWrites={...assignmentWrites,[scope]:state};}} onsaved={tagsSaved} />
   {/if}</details>
   {#snippet releaseSearch()}
-    {#if searchTarget && view === 'library'}{#key `${searchTarget.media_type}:${searchTarget.id}`}<ReleaseSearchPanel target={searchTarget} label={searchLabel} onsettings={openDelay} />{/key}{/if}
+    {#if searchTarget && view === 'library'}{#key `${searchTarget.media_type}:${searchTarget.id}`}<ReleaseSearchPanel target={searchTarget} label={searchLabel} initialSearch="interactive" onsettings={openDelay} />{/key}{/if}
   {/snippet}
   {#snippet metadataRefresh(item:LibraryItem)}
     {#if view === 'library'}{#key `${item.media_type}:${item.id}`}<MetadataRefreshPanel collectionPending={item.collection_metadata_pending} target={item.media_type === 'tv' ? {media_type:'tv',series_id:item.id} : {media_type:'movies',movie_id:item.id}} onreload={() => {if(selected) {void load(page?.offset ?? 0); void select(selected.id,episodeOffset);}}} />{/key}{/if}
@@ -1113,9 +1119,11 @@
           <MovieFileStatus movieId={selected.id} count={selected.statistics.file_count} refreshVersion={filePollVersion+(movieFileVersion.id===selected.id?movieFileVersion.version:0)} />
           <button class="primary" onclick={() => searchTarget = {media_type:'movie',id:selected!.id}}>{tr("Search movie releases")}</button>
           {#if selected.statistics.file_count === 0}<button disabled={manualWrite!=='idle'} onclick={()=>openImport(null)}>{tr("Import movie")}</button>{:else}<button disabled={manualWrite!=='idle'} onclick={()=>openImport(null)}>{tr("Replace movie file")}</button>{/if}
+          <button type="button" disabled={manualWrite!=='idle'} onclick={() => selected && openInteractiveImport({ domain: 'movies', id: selected.id, title: selected.translated_title ?? selected.title, path: selected.path }, `${tr('Manage Files')} · ${selected.translated_title ?? selected.title}`)}>{tr("Manage Files")}</button>
           {@render releaseSearch()}
-          {#if view === 'library'}{#key `movies:${selected.id}:${selected.tag_ids.join(',')}:${tagVersions.movies}`}<MovieFactsPanel movieId={selected.id} {clock} oncollection={openCollection} />{/key}{/if}
+          {#if view === 'library'}{#key `movies:${selected.id}:${(selected.tag_ids ?? []).join(',')}:${tagVersions.movies}`}<MovieFactsPanel movieId={selected.id} {clock} oncollection={openCollection} />{/key}{/if}
         {:else}
+          <button type="button" disabled={manualWrite!=='idle'} onclick={() => selected && openInteractiveImport({ domain: 'tv', id: selected.id, title: selected.translated_title ?? selected.title, path: selected.path }, `${tr('Manage Episodes')} · ${selected.translated_title ?? selected.title}`)}>{tr("Manage Episodes")}</button>
           {#if selected.series_facts}
             {@const facts = selected.series_facts}
             {@const next = episodeAirDate(facts.next_airing, null, clock)}
@@ -1279,6 +1287,21 @@
     <DownloadedScanPanel {domain} active={view==='library'&&scanOpen} request={scanRequest} relatedWrite={scanRelatedWrite} onwrite={state=>{if(state!=='idle')++importReadEpoch;scanWrite=state;}} oncomplete={refreshAfterScan} />
     </details>
   </div>
+  {#if interactiveImport && view === 'library'}
+    <InteractiveImportModal
+      domain={interactiveImport.domain}
+      allowDomainSwitch={false}
+      initialOwner={interactiveImport.owner ?? null}
+      title={interactiveImport.title ?? ''}
+      onclose={() => { interactiveImport = null; }}
+      oncomplete={({ domain: d }) => {
+        if (selected && selected.media_type === d) {
+          void load(page?.offset ?? 0);
+          void select(selected.id, episodeOffset);
+        }
+      }}
+    />
+  {/if}
 </main>
 </div>
 

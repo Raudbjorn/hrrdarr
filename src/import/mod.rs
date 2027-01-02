@@ -403,6 +403,12 @@ pub struct ExtendedManualImportRequest {
     pub release_group: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
+    pub indexer_flags: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub release_type: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
     pub download_id: Option<String>,
     pub target: MediaTarget,
     pub source: String,
@@ -812,6 +818,8 @@ pub async fn preview(db: Arc<Database>, input: ImportInput) -> Result<Operation>
     plan.quality_id = req.quality_id;
     plan.languages = req.languages.clone();
     plan.release_group = req.release_group.clone();
+    plan.indexer_flags = req.indexer_flags;
+    plan.release_type = req.release_type;
     plan.download_id = req.download_id.clone();
     let plan_json = json(&plan)?;
     if plan_json.len() > 16384 {
@@ -1917,7 +1925,7 @@ async fn commit(
             }
             let languages=plan.languages.clone().or_else(||audio_languages(info.as_deref(),tv)).as_ref().map(json).transpose()?;
             let revision=plan.quality_id.map(|_|json(&crate::media_files::FileRevision{version:1,real:0,is_repack:false})).transpose()?;
-            tx.execute(&format!("UPDATE file_metadata SET quality_id=coalesce(?,quality_id),revision_json=coalesce(revision_json,?),languages_json=coalesce(?,languages_json),release_group=coalesce(?,release_group),media_info_json=? WHERE media_type=? AND {column}=?"),params![plan.quality_id,revision,languages,plan.release_group.clone(),info,scope,fid]).await?;
+            tx.execute(&format!("UPDATE file_metadata SET quality_id=coalesce(?,quality_id),revision_json=coalesce(revision_json,?),languages_json=coalesce(?,languages_json),release_group=coalesce(?,release_group),indexer_flags=coalesce(?,indexer_flags),release_type=coalesce(?,release_type),media_info_json=? WHERE media_type=? AND {column}=?"),params![plan.quality_id,revision,languages,plan.release_group.clone(),plan.indexer_flags,plan.release_type,info,scope,fid]).await?;
         }
         tx.execute("INSERT INTO import_history(operation_id,media_type,episode_id,movie_id,episode_file_id,movie_file_id,source,destination,size,sha256)VALUES(?,?,?,?,?,?,?,?,?,?)",params![opid,domain,episode,movie,file_episode,file_movie,plan.source.clone(),plan.destination.clone(),size,stage.sha256.clone().ok_or_else(Error::internal)?]).await?;
         if let Some(candidate_id) = &plan.download_id {
