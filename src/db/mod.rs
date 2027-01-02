@@ -34,6 +34,8 @@ pub mod collection_policy_recovery;
 mod convert;
 pub mod custom_formats;
 pub mod draft_conversion;
+mod managed;
+pub(crate) use managed::remote_snapshot;
 mod pool;
 mod remote;
 pub(crate) mod resource_ids;
@@ -288,6 +290,7 @@ pub struct Database {
     pub(crate) release_operations: std::sync::Arc<tokio::sync::Semaphore>,
     // Local database file; absent for remote storage.
     path: Option<PathBuf>,
+    remote_anchor: Option<PathBuf>,
 }
 /// How long opening waits for an owner that is closing. It closes its idle connections, with a
 /// checkpoint, before it releases the file. An owner that stays is refused after this.
@@ -351,6 +354,7 @@ impl Database {
             update_available: Default::default(),
             release_operations: std::sync::Arc::new(tokio::sync::Semaphore::new(2)),
             path: Some(path.clone()),
+            remote_anchor: None,
         };
         let conn = db.open().await?;
         // `migrate` switches the local file to WAL only after accepting its history (issue #75).
@@ -365,6 +369,16 @@ impl Database {
 
     /// Remote libSQL through an explicit connector, for example one trusting a private root.
     pub async fn open_remote_with_connector(
+        url: String,
+        token: String,
+        connector: RemoteConnector,
+    ) -> Result<Self, Error> {
+        let db = Self::remote_connection(url, token, connector).await?;
+        migrate(db.open().await?, None).await?;
+        Ok(db)
+    }
+
+    async fn remote_connection(
         url: String,
         token: String,
         connector: RemoteConnector,
@@ -388,9 +402,21 @@ impl Database {
             update_available: Default::default(),
             release_operations: std::sync::Arc::new(tokio::sync::Semaphore::new(2)),
             path: None,
+            remote_anchor: None,
         };
-        migrate(db.open().await?, None).await?;
         Ok(db)
+    }
+
+    pub fn database_type(&self) -> &'static str {
+        if self.path.is_some() {
+            "sqLite"
+        } else {
+            "libSql"
+        }
+    }
+
+    pub(crate) fn backup_path(&self) -> Option<&Path> {
+        self.local_path().or(self.remote_anchor.as_deref())
     }
 
     pub fn storage_engine(&self) -> &StorageEngine {
@@ -459,6 +485,9 @@ impl Database {
     /// Source archives can contain credentials. Remote and public local databases are not
     /// accepted until they have an explicit private storage policy.
     pub fn permits_private_snapshots(&self) -> bool {
+        if self.path.is_none() {
+            return false;
+        }
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -659,7 +688,7 @@ async fn version(conn: &Connection) -> Result<usize, Error> {
 async fn validate_prototype(conn: &Connection) -> Result<(), Error> {
     let mut objects = conn
         .query(
-            "SELECT type, name FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' ORDER BY name",
+            "SELECT type, name FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' AND name!='hrrdarr_worker' ORDER BY name",
             (),
         )
         .await?;
@@ -805,6 +834,48 @@ async fn check_import_upgrade(
     Ok(())
 }
 
+async fn apply_migrations(
+    tx: &Connection,
+    current: usize,
+    migrations: &'static [Migration],
+) -> Result<(), Error> {
+    let (checked_version, checked_migrations) = migration_history(tx).await?;
+    if checked_version != current || migrations != checked_migrations {
+        return Err("schema changed during migration preflight".into());
+    }
+    check_import_upgrade(tx, current, migrations).await?;
+    if current == 0 {
+        tx.execute(HISTORY_SQL, ()).await?;
+    }
+    for (index, &(name, sql)) in migrations.iter().enumerate().skip(current) {
+        if index == 1 {
+            validate_legacy_paths(tx).await?;
+        }
+        // Keep nullable source authority before the immutable PR31 migration normalizes it.
+        if name == "collections_checkpoint_supersede" {
+            tx.execute_batch("CREATE TEMP TABLE pr31_absent_search_on_add AS SELECT collection_id FROM movie_collection_settings WHERE search_on_add IS NULL").await?;
+        }
+        // Published alignment SQL guesses a system domain; never resume an unrecorded route.
+        if name == "main_20261030_alignment" && scalar(tx, "SELECT count(*) FROM notification_deliveries d JOIN notification_events e ON e.sequence=d.event_sequence WHERE d.state='pending' AND e.scope='system'").await? > 0 {
+                return Err("pending system notification deliveries have no recorded fan-out domain; current scopes cannot establish historical routing; refusing legacy alignment".into());
+            }
+        tx.execute_batch(sql).await.map_err(|e| {
+            format!(
+                "migration {} ({name}) failed; reconcile legacy relationships before retrying: {e}",
+                index + 1
+            )
+        })?;
+        integrity(tx).await?;
+        tx.execute(
+            "INSERT INTO schema_migrations (version, name, checksum, sql) VALUES (?1, ?2, ?3, ?4)",
+            params![(index + 1) as i64, name, checksum(sql), sql],
+        )
+        .await?;
+    }
+    integrity(tx).await?;
+    Ok(())
+}
+
 async fn migrate(conn: Connection, local_path: Option<&Path>) -> Result<Option<PathBuf>, Error> {
     integrity(&conn).await?;
     let (current, migrations) = migration_history(&conn).await?;
@@ -829,7 +900,7 @@ async fn migrate(conn: Connection, local_path: Option<&Path>) -> Result<Option<P
     .await?
         > 0;
     let backup = if has_data {
-        Some(backup(&conn, path).await?)
+        Some(backup(&conn, path, false).await?)
     } else {
         None
     };
@@ -843,27 +914,7 @@ async fn migrate(conn: Connection, local_path: Option<&Path>) -> Result<Option<P
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .await?;
     let result: Result<(), Error> = async {
-        let (checked_version, checked_migrations)=migration_history(&tx).await?;
-        if checked_version != current || migrations != checked_migrations { return Err("schema changed during migration preflight".into()); }
-        check_import_upgrade(&tx,current,migrations).await?;
-        if current == 0 { tx.execute(HISTORY_SQL, ()).await?; }
-        for (index, &(name, sql)) in migrations.iter().enumerate().skip(current) {
-            if index == 1 { validate_legacy_paths(&tx).await?; }
-            // Keep nullable source authority before the immutable PR31 migration normalizes it.
-            if name == "collections_checkpoint_supersede" {
-                tx.execute_batch("CREATE TEMP TABLE pr31_absent_search_on_add AS SELECT collection_id FROM movie_collection_settings WHERE search_on_add IS NULL").await?;
-            }
-            // Published alignment SQL guesses a system domain; never resume an unrecorded route.
-            if name == "main_20261030_alignment" && scalar(&tx, "SELECT count(*) FROM notification_deliveries d JOIN notification_events e ON e.sequence=d.event_sequence WHERE d.state='pending' AND e.scope='system'").await? > 0 {
-                return Err("pending system notification deliveries have no recorded fan-out domain; current scopes cannot establish historical routing; refusing legacy alignment".into());
-            }
-            tx.execute_batch(sql).await.map_err(|e| format!("migration {} ({name}) failed; reconcile legacy relationships before retrying: {e}", index + 1))?;
-            integrity(&tx).await?;
-            tx.execute("INSERT INTO schema_migrations (version, name, checksum, sql) VALUES (?1, ?2, ?3, ?4)",
-                params![(index + 1) as i64, name, checksum(sql), sql]).await?;
-        }
-        integrity(&tx).await?;
-        Ok(())
+        apply_migrations(&tx, current, migrations).await
     }.await;
     match result {
         Ok(()) => tx.commit().await?,
@@ -895,7 +946,7 @@ async fn migrate(conn: Connection, local_path: Option<&Path>) -> Result<Option<P
     }
 }
 
-async fn backup(conn: &Connection, path: &Path) -> Result<PathBuf, Error> {
+async fn backup(conn: &Connection, path: &Path, remote: bool) -> Result<PathBuf, Error> {
     let parent = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -915,7 +966,11 @@ async fn backup(conn: &Connection, path: &Path) -> Result<PathBuf, Error> {
     // The exclusively created private directory prevents collisions and symlink replacement.
     // No manifest is published for a partial/invalid snapshot; such directories are retained.
     let snapshot = directory.join("database.db");
-    vacuum_into(conn, &snapshot).await?;
+    if remote {
+        managed::snapshot(conn, &snapshot).await?;
+    } else {
+        vacuum_into(conn, &snapshot).await?;
+    }
     // Pre-migration copies may be unversioned prototypes, so this keeps its own checks.
     let copy = libsql::Builder::new_local(&snapshot).build().await?;
     let copy_conn = copy.connect()?;
@@ -930,7 +985,7 @@ async fn backup(conn: &Connection, path: &Path) -> Result<PathBuf, Error> {
         "includes": ["database records, including any stored credentials"],
         "excludes": ["media", "environment", "external configuration", "external service state"],
         "schema_version": schema_version,
-        "backend": "local-libsql",
+        "backend": if remote { "remote-libsql" } else { "local-libsql" },
         "application_version": env!("CARGO_PKG_VERSION"),
         "created_at_unix_seconds": std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs(),
     });

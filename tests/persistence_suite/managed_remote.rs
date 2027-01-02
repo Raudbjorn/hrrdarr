@@ -1,0 +1,173 @@
+use hrrdarr::{
+    backup::{self, BackupLimits, BackupType},
+    db::{Database, Error, RemoteConnector},
+};
+use std::{
+    path::PathBuf,
+    process::{Child, Command, Stdio},
+    sync::Arc,
+    time::Duration,
+};
+
+struct Fixture(Child, PathBuf);
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+        std::fs::remove_dir_all(&self.1).unwrap();
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires sqld on PATH, starts disposable loopback servers"]
+async fn managed_remote_lifecycle() -> Result<(), Error> {
+    for upgrade in [false, true] {
+        let dir = std::env::temp_dir().join(format!("hrrdarr-sqld-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&dir)?;
+        let addr = std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?;
+        let _fixture = Fixture(
+            Command::new("sqld")
+                .env_clear()
+                .args(["--http-listen-addr", &addr.to_string(), "-d"])
+                .arg(dir.join("data"))
+                .stdout(Stdio::null())
+                .spawn()?,
+            dir.clone(),
+        );
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while tokio::net::TcpStream::connect(addr).await.is_err() {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await?;
+        let url = format!("http://{addr}");
+        if upgrade {
+            let raw = libsql::Builder::new_remote(url.clone(), String::new())
+                .connector(RemoteConnector::platform()?)
+                .build()
+                .await?;
+            let c = raw.connect()?;
+            c.execute_batch(include_str!("../../migrations/0001_prototype.sql"))
+                .await?;
+            c.execute(
+                "INSERT INTO series(id,title,path) VALUES(10,'Existing','/tv/Existing')",
+                (),
+            )
+            .await?;
+        }
+        let open =
+            |name: &str| Database::open_managed_remote(url.clone(), String::new(), dir.join(name));
+        let db = Arc::new(open("worker").await?);
+        assert!(db.permits_local_imports());
+        assert_eq!(db.database_type(), "libSql");
+        assert_eq!(db.migration_backup().is_some(), upgrade);
+        assert!(open("worker").await.is_err());
+        assert!(open("other-worker").await.is_err());
+        let c = db.connect().await?;
+        if upgrade {
+            assert!(
+                c.query("SELECT 1 FROM series WHERE title='Existing'", ())
+                    .await?
+                    .next()
+                    .await?
+                    .is_some()
+            );
+            assert!(
+                db.migration_backup()
+                    .unwrap()
+                    .join("manifest.json")
+                    .is_file()
+            );
+        }
+        c.execute_batch(
+            "INSERT INTO series(id,title,path) VALUES(1,'TV','/tv/TV');
+        INSERT INTO movie_metadata(id,tmdb_id,title) VALUES(1,123,'Film');
+        INSERT INTO movies(id,metadata_id,path) VALUES(1,1,'/movies/Film');",
+        )
+        .await?;
+        if !upgrade {
+            refresh_both(db.clone()).await?;
+        }
+        let archive = backup::create_backup(&db, BackupType::Manual, BackupLimits::command())
+            .await
+            .map_err(|e| format!("backup {e:?}"))?;
+        c.execute("UPDATE series SET title='Changed' WHERE id=1", ())
+            .await?;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let route = format!(
+            "http://{}/api/v1/system/backups/{}/restore",
+            listener.local_addr()?,
+            archive.backup.id
+        );
+        let router = backup::router(db.clone());
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let response = reqwest::Client::new()
+            .post(route)
+            .timeout(Duration::from_secs(30))
+            .send()
+            .await?;
+        assert_eq!(response.status(), 202, "{}", response.text().await?);
+        server.abort();
+        let _ = server.await;
+        drop(c);
+        drop(db);
+        let restarted = open("worker").await?;
+        let c = restarted.connect().await?;
+        assert!(c.query("SELECT 1 FROM series s JOIN movies m ON m.id=s.id WHERE s.title='TV' AND m.path='/movies/Film'",()).await?.next().await?.is_some());
+    }
+    Ok(())
+}
+
+async fn refresh_both(db: Arc<Database>) -> Result<(), Error> {
+    use axum::{Json, Router, extract::Query, routing::get};
+    use hrrdarr::{commands, providers};
+    use serde_json::{Value, json};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let base = format!("http://{}", listener.local_addr()?);
+    let (providers, client) = providers::router_with_refresh(db.clone(), None);
+    let app=Router::new().merge(providers).merge(commands::router(db.clone()))
+        .route("/api/v2/app/webapiVersion",get(||async{"2.8.3"}))
+        .route("/api/v2/torrents/info",get(|Query(q):Query<std::collections::HashMap<String,String>>|async move{
+            Json(json!([{"hash":"1111111111111111111111111111111111111111","category":q["category"],"name":"Same download","state":"downloading","progress":0.5,"size":100,"amount_left":50,"dlspeed":1,"upspeed":0,"ratio":0.0}]))
+        }));
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let http = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(10))
+        .build()?;
+    let post = |path: &str, body: Value| {
+        http.post(format!("{base}/api/v1/{path}"))
+            .header("Content-Type", "application/json")
+            .body(body.to_string())
+            .send()
+    };
+    let scope = |category: &str| json!({"category":category,"imported_category":null,"recent_priority":0,"older_priority":1});
+    let provider=post("providers",json!({"name":"shared","enabled":true,"priority":1,"credentials":null,
+        "settings":{"implementation":"qbittorrent","endpoint":format!("{base}/"),"tv":scope("tv"),"movies":scope("movies")}})).await?.error_for_status()?;
+    let provider: Value = serde_json::from_slice(&provider.bytes().await?)?;
+    let worker = commands::start_driven(db.clone(), client.clone())
+        .await
+        .map_err(|e| format!("worker {e:?}"))?;
+    assert!(commands::start_driven(db.clone(), client).await.is_err());
+    for media in ["tv", "movies"] {
+        post("commands",json!({"name":"refresh_downloads","target":{"provider_id":provider["id"],"media_type":media},"provider_revision":provider["revision"],"priority":"high"})).await?.error_for_status()?;
+        assert!(
+            Box::pin(worker.step())
+                .await
+                .map_err(|_| "refresh failed")?
+        );
+        let result = http
+            .get(format!(
+                "{base}/api/v1/queue?provider_id={}&media_type={media}",
+                provider["id"].as_str().unwrap()
+            ))
+            .send()
+            .await?
+            .error_for_status()?;
+        let queue: Value = serde_json::from_slice(&result.bytes().await?)?;
+        assert_eq!(queue["items"][0]["download"]["domain"], media, "{queue}");
+    }
+    server.abort();
+    let _ = server.await;
+    Ok(())
+}

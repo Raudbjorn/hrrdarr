@@ -223,12 +223,28 @@ async fn run() -> Result<(), ProcessFailure> {
             ));
         }
     };
+    if env::var_os("HRRDARR_REMOTE_WORKER_FILE").is_some()
+        && (env::var("TURSO_DATABASE_URL").is_err() || env::var("TURSO_AUTH_TOKEN").is_err())
+    {
+        return Err(ProcessFailure::at(
+            "database_open",
+            "managed remote storage requires both Turso settings",
+        ));
+    }
     let db = if let (Ok(url), Ok(token)) =
         (env::var("TURSO_DATABASE_URL"), env::var("TURSO_AUTH_TOKEN"))
     {
-        Database::open_remote(url, token)
-            .await
-            .map_err(|e| ProcessFailure::at("database_open", e))?
+        if let Some(identity) = env::var_os("HRRDARR_REMOTE_WORKER_FILE") {
+            Database::open_managed_remote(url, token, identity.into()).await
+        } else {
+            Database::open_remote(url, token).await
+        }
+        .map_err(|_| {
+            ProcessFailure::at(
+                "database_open",
+                "remote startup failed, check ownership, connectivity and schema",
+            )
+        })?
     } else {
         let path = env::var("HRRDARR_DATABASE_PATH").unwrap_or_else(|_| "hrrdarr.db".into());
         // A validated pending restore replaces the database before it is opened; the replaced

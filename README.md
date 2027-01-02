@@ -263,6 +263,7 @@ existing file. Never send recovery tokens in a URL or include them in support lo
 | Variable | Purpose |
 | --- | --- |
 | `HRRDARR_DATABASE_PATH` | Embedded database file (default `hrrdarr.db` in the working directory). |
+| `HRRDARR_REMOTE_WORKER_FILE` | Opt into [managed remote libSQL](docs/storage-engine.md#managed-remote-libsql) with a private local worker identity. |
 | `TURSO_DATABASE_URL`, `TURSO_AUTH_TOKEN` | Use a Turso/libSQL endpoint instead (both required). |
 | `HRRDARR_BIND` | Listen address (default `127.0.0.1:8760`). |
 | `HRRDARR_ALLOWED_HOSTS`, `HRRDARR_TRUSTED_NETWORKS` | Host allowlist (installed UI defaults above) and trusted proxies (off by default). |

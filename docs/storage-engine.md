@@ -20,4 +20,30 @@ Run `cargo test --locked --test libsql_capabilities --test schema_migrations --t
 
 ## Not claimed
 
-The loopback protocol fixture is not a deployed remote libSQL/Turso engine or proof of its transaction, migration, backup, replication, filesystem-ownership or failure-recovery behavior. Version/JSON probes do not prove every SQL statement or every engine build correct; the bundled conformance tests cover their named operations. No HTTP health API, scheduled health task or health event delivery is added. Remote pending migrations remain refused without a verified backup/recovery strategy; remote storage still grants no local media ownership or private-snapshot permission. No dependencies, schema versions or persisted application state are introduced; opening a new local path may still create the database file before compatibility rejection.
+The loopback protocol fixture is not a deployed remote libSQL/Turso engine or proof of its transaction, migration, backup, replication, filesystem-ownership or failure-recovery behavior. Version/JSON probes do not prove every SQL statement or every engine build correct; the bundled conformance tests cover their named operations. No HTTP health API, scheduled health task or health event delivery is added. Unmanaged remote pending migrations remain refused without a verified backup/recovery strategy; unmanaged remote storage still grants no local media ownership or private-snapshot permission. No dependencies, schema versions or persisted application state are introduced; opening a new local path may still create the database file before compatibility rejection.
+
+## Managed remote libSQL
+
+Use a dedicated database and a single trusted worker host. Configure `TURSO_DATABASE_URL`,
+`TURSO_AUTH_TOKEN` and `HRRDARR_REMOTE_WORKER_FILE` together. The last setting names a
+new private file in a persistent directory outside media roots. Use TLS off loopback.
+An ordinary remote connection without the file continues to require an existing
+schema and cannot operate the worker.
+
+The host locks the file and binds its generated identifier to one row in
+`hrrdarr_worker` under a remote write transaction. The binding survives disconnects
+and restarts. Never clone the file or run a second writer against the database.
+For a deliberate handoff, stop and fence the original host first, then transfer
+the identity securely to the sole successor with the same storage paths. Loss of
+the identity requires operator recovery. There is no automatic lease expiry.
+
+Bootstrap and upgrade run the checksummed SQL on a private local staging copy
+because Hrana rejects temporary tables. Upgrade and restore retain a verified
+pre-change snapshot and manifest beside the identity. Remote publication uses
+one immediate transaction. A lost commit acknowledgement requires checking the
+database on restart. Keep independent provider backups. The worker identity
+stays outside archives. Remote restore requires matching schema history.
+A hosted service's transaction limits, latency or storage quota may prevent this
+workflow. Startup has a ten-minute budget and transfers scale with row count.
+Use the ignored `managed_remote_lifecycle` persistence test with a local `sqld`
+executable before qualifying a deployment.

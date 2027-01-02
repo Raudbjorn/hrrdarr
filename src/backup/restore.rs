@@ -148,7 +148,7 @@ fn sync_dir(path: &Path) -> io::Result<()> {
 fn check_manifest(manifest: &BackupManifest) -> Result<(), Error> {
     if manifest.format != MANIFEST_FORMAT
         || manifest.application != super::APPLICATION
-        || manifest.backend != super::BACKEND
+        || !matches!(manifest.backend.as_str(), super::BACKEND | "remote-libsql")
         || manifest.files.len() != 1
         || manifest.files[0].name != DATABASE_NAME
         || manifest.files[0].sha256.len() != 64
@@ -589,7 +589,10 @@ pub(crate) async fn stage(
     source: Source,
     limits: super::ApiLimits,
 ) -> Result<PendingRestore, Error> {
-    let db_path = db.local_path().ok_or_else(super::local_only)?.to_path_buf();
+    let db_path = db
+        .backup_path()
+        .ok_or_else(super::local_only)?
+        .to_path_buf();
     let paths = Paths::new(&db_path).map_err(|_| io_failure())?;
     let deadline = Instant::now() + limits.restore_budget;
     let _guard = RESTORE_LOCK.lock().await;
@@ -803,6 +806,17 @@ pub(crate) fn lock_for_reset(db_path: &Path) -> io::Result<ExclusiveFileLock> {
             "resolve pending restore first",
         )),
     }
+}
+
+pub(crate) fn remote_restore(path: &Path) -> Result<Option<PathBuf>, crate::db::Error> {
+    let Some(record) = read_pending(path)? else {
+        return Ok(None);
+    };
+    let file = Paths::new(path)?.pending().join(DATABASE_NAME);
+    if file_sha256(&file)? != (record.database_bytes, record.database_sha256) {
+        return Err("remote restore checksum mismatch".into());
+    }
+    Ok(Some(file))
 }
 
 pub(crate) fn read_pending(db_path: &Path) -> Result<Option<PendingRestore>, Error> {

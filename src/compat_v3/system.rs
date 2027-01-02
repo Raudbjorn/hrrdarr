@@ -77,7 +77,7 @@ pub(super) async fn status(State(app): State<Application>) -> Result {
         "isOsx":cfg!(target_os="macos"),
         "isWindows":cfg!(target_os="windows"),
         "authentication":"external",
-        "databaseType":"sqLite",
+        "databaseType":app.db.database_type(),
         "databaseVersion":sqlite,
         "migrationVersion":version,
         "urlBase":app.prefix(),

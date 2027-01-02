@@ -9,8 +9,9 @@ Incompatible older migration histories are rejected before writes; they require 
 validated upgrade/recovery path, not renumbering recorded migrations or deleting database state.
 The UI is System → Backup (`#/system/backup`).
 
-Backups cover the **local** libSQL database only. With remote storage (`TURSO_DATABASE_URL`) every
-backup/restore endpoint returns 503 `backup_local_only`; use the provider's own backup tooling.
+Backups support local libSQL and [managed remote libSQL](storage-engine.md#managed-remote-libsql).
+The latter uses a read transaction and writes a local archive beside the worker identity by default.
+A remote connection without a worker identity still requires provider backup tooling.
 
 ## What a backup contains
 
@@ -415,6 +416,6 @@ uploads, cancellation and deletion on an installed scratch instance.
   stream test alongside real forced-ZIP64 round-trip and restore tests).
 - Disk-full, `fsync` failure and power loss were reasoned about, not injected; the resume path was
   tested by simulating the on-disk state of one interrupted step.
-- Remote/Turso storage has no backup support. Multiple instances sharing one backup folder were not
+- Hosted Turso backup and restore remain unverified. Multiple instances sharing one backup folder were not
   tested. Native uploads remain raw. V3 form uploads have a smaller size limit than the upstream controllers.
 - No Sonarr/Radarr backup archive can be restored here; their snapshots use the snapshot importer.

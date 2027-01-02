@@ -602,6 +602,7 @@ async fn usage_names_what_depends_on_a_path_within_its_domain() -> Result<(), Er
             .as_str()
             .is_some_and(|v| !v.is_empty())
     );
+    assert_eq!(status_body["database_type"], "sqLite");
     assert!(
         status_body["database_version"]
             .as_str()
