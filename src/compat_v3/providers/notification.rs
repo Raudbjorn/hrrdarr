@@ -30,16 +30,6 @@ pub(super) async fn owned(app: &Application, store: &Store, id: i32) -> Result<N
     Ok(n)
 }
 
-fn triggers_active<T: serde::Serialize>(triggers: &T) -> bool {
-    serde_json::to_value(triggers)
-        .ok()
-        .and_then(|v| v.as_object().cloned())
-        .is_some_and(|obj| {
-            obj.iter()
-                .any(|(k, v)| k != "include_health_warnings" && v.as_bool() == Some(true))
-        })
-}
-
 fn bound_fields(implementation: &str) -> &'static [&'static str] {
     match implementation {
         "email" => &["server", "port", "encryption", "username"],
@@ -223,18 +213,10 @@ pub(super) fn draft(
                 "This connection serves both series and movies; shared settings must be edited in hrrdarr",
             ));
         }
-        let sibling_active = if app.is_tv() {
-            old.movies
-                .as_ref()
-                .is_some_and(|s| triggers_active(&s.triggers))
-        } else {
-            old.tv
-                .as_ref()
-                .is_some_and(|s| triggers_active(&s.triggers))
-        };
-        if !old.enabled && enabled && sibling_active {
+        // The dispatcher resumes held deliveries on global enable, even after triggers change.
+        if !old.enabled && enabled {
             return Err(Failure::conflict(
-                "This shared connection is disabled in hrrdarr and has triggers configured for the other library; edit or split it in hrrdarr",
+                "This shared connection is disabled. Enable it in hrrdarr",
             ));
         }
     }
@@ -243,7 +225,7 @@ pub(super) fn draft(
         name,
         implementation: schema.implementation.into(),
         enabled: if shared {
-            old.is_some_and(|n| n.enabled) || enabled
+            old.is_some_and(|n| n.enabled)
         } else {
             enabled
         },

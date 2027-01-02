@@ -589,12 +589,15 @@ async fn exercise_notifiarr_providers(tv: bool) -> Result<(), Error> {
         .iter()
         .find(|n| n["name"] == "Shared Trakt")
         .unwrap();
-    send_json(
-        client.post(format!("{ntf_url}/action/startOAuth")),
-        Some(json!({"id": shared_trakt["id"], "implementation": "Trakt", "fields": []})),
-        409,
-    )
-    .await?;
+    // Starting and polling both mutate the notification-wide grant.
+    for action in ["startOAuth", "getOAuthToken", "checkOAuth"] {
+        send_json(
+            client.post(format!("{ntf_url}/action/{action}")),
+            Some(json!({"id": shared_trakt["id"], "implementation": "Trakt", "fields": []})),
+            409,
+        )
+        .await?;
+    }
 
     // 4. Allowlisted CustomScript succeeds via V3; non-allowlisted path returns 400.
     let bad_script = json!({

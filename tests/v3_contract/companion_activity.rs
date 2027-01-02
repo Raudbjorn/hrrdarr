@@ -282,6 +282,14 @@ async fn exercise_lunasea_flows(tv: bool) -> Result<(), Error> {
         .iter()
         .find(|r| r["sourceTitle"] == "Snapshot.Import.1080p.WEB-DL")
         .unwrap();
+    // Issued IDs must remain actionable when newer grabs move them past the old scan cap.
+    c.execute(
+        "WITH RECURSIVE ids(n) AS (SELECT 12 UNION ALL SELECT n+1 FROM ids WHERE n<4110)
+         INSERT INTO snapshot_history_events(application,fingerprint,source_id,media_type,episode_id,movie_id,occurred_at,event_type,source_event_type,source_title)
+         SELECT ?1,?2,n,?3,?4,?5,'2026-01-04 00:00:00','grabbed',1,'Later' FROM ids",
+        libsql::params![app_label, fp.as_str(), hist_media, ep_id, mv_id],
+    )
+    .await?;
     send_json(
         client.post(format!("{api}/history/failed/{}", snap_import["id"])),
         None,
@@ -339,6 +347,22 @@ async fn exercise_lunasea_flows(tv: bool) -> Result<(), Error> {
         kept, 1,
         "snapshot failure history must outlive title deletion"
     );
+    // Retaining a historical event must not allow re-blocklisting a removed title.
+    send_json(
+        client.post(format!("{api}/history/failed/{}", snap_grab["id"])),
+        None,
+        404,
+    )
+    .await?;
+    let retained = send_json(
+        client.get(format!("{api}/history?downloadId=SNAPHASH123")),
+        None,
+        200,
+    )
+    .await?;
+    assert!(retained["records"].as_array().unwrap().iter().any(|row| {
+        row["eventType"] == "downloadFailed" && row["sourceTitle"] == "Snapshot.Grab.1080p.WEB-DL"
+    }));
     Ok(())
 }
 
@@ -476,7 +500,7 @@ async fn sonarr_tag_existing_add_and_sync_apply_to_existing_series() -> Result<(
     })))
     .await?;
     let latest = store.get(&list.id.to_string()).await.unwrap();
-    let mut partial_sync = updated_tags;
+    let mut partial_sync = updated_tags.clone();
     partial_sync.revision = Some(latest.revision);
     partial_sync.tag_existing = Some(import_lists::model::TagExisting::Sync);
     partial_sync.settings.insert(
@@ -503,5 +527,34 @@ async fn sonarr_tag_existing_add_and_sync_apply_to_existing_series() -> Result<(
         kept_on_unresolved, 1,
         "unresolved snapshot members must not trigger destructive tag pruning"
     );
+
+    // An error on the second tag must roll back the first and settle the item as failed.
+    c.execute_batch(
+        "DELETE FROM series_tags WHERE series_id=1;
+         CREATE TRIGGER reject_second_tag BEFORE INSERT ON series_tags
+         WHEN NEW.series_id=1 AND NEW.tag_id=11
+         BEGIN SELECT RAISE(ABORT,'injected tag failure'); END;",
+    )
+    .await?;
+    updated_tags.revision = Some(store.get(&list.id.to_string()).await.unwrap().revision);
+    store
+        .update(&list.id.to_string(), &updated_tags)
+        .await
+        .unwrap();
+    sync.enqueue(&list.id.to_string(), "manual").await.unwrap();
+    sync.drain().await.unwrap();
+    let failed = c
+        .query(
+            "SELECT state,error_code,(SELECT count(*) FROM series_tags WHERE series_id=1)
+         FROM import_list_items WHERE tvdb_id=111",
+            (),
+        )
+        .await?
+        .next()
+        .await?
+        .unwrap();
+    assert_eq!(failed.get::<String>(0)?, "failed");
+    assert_eq!(failed.get::<String>(1)?, "storage_unavailable");
+    assert_eq!(failed.get::<i64>(2)?, 0);
     Ok(())
 }

@@ -351,7 +351,8 @@ pub(crate) async fn mark_snapshot_grab_failed(
                         e.quality_id,e.quality_revision_json,e.languages_json
                  FROM snapshot_history_events e
                  LEFT JOIN episodes ep ON ep.id=e.episode_id
-                 WHERE e.application=?1 AND e.fingerprint=?2 AND e.source_id=?3 AND e.event_type='grabbed'",
+                 WHERE e.application=?1 AND e.fingerprint=?2 AND e.source_id=?3 AND e.event_type='grabbed'
+                 AND (ep.id IS NOT NULL OR EXISTS(SELECT 1 FROM movies m WHERE m.id=e.movie_id))",
                 params![application, fingerprint, source_id],
             )
             .await?
