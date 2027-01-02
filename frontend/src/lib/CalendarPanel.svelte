@@ -229,8 +229,15 @@
     episodeModal = { episode: result.data, series: item.title };
   }
 
-  function closeEpisodeDialog() {
+  function cancelEpisodeDialog() {
+    ++episodeEpoch;
+    episodeLoading = false;
+    episodeError = '';
     episodeModal = null;
+  }
+
+  function closeEpisodeDialog() {
+    cancelEpisodeDialog();
     episodeOpener?.focus();
   }
 
@@ -402,11 +409,13 @@
   function closeDay() {
     const date = selectedDate;
     if (!date || !isGridMode) return;
+    cancelEpisodeDialog();
     selectedDate = null;
     focusDay(date);
   }
 
   function go(direction: -1 | 1) {
+    cancelEpisodeDialog();
     anchor = step(mode, anchor, direction);
     focusDate = anchor;
     selectedDate = null;
@@ -414,6 +423,7 @@
   }
 
   function goToday() {
+    cancelEpisodeDialog();
     today = calendarDay(new Date());
     anchor = today;
     focusDate = today;
@@ -423,6 +433,7 @@
 
   function changeView(next: CalendarView) {
     if (next === mode) return;
+    cancelEpisodeDialog();
     mode = next;
     alignFocus();
     void load();
@@ -435,6 +446,7 @@
 
   function changeScope(next: CalendarScope) {
     if (next === scope) return;
+    cancelEpisodeDialog();
     const followingToday = anchor === today;
     scope = next;
     tvError = '';
@@ -445,6 +457,7 @@
   }
 
   function setOption(patch: Partial<CalendarOptions>) {
+    cancelEpisodeDialog();
     options = { ...options, ...patch };
     void load();
   }
@@ -469,6 +482,7 @@
     event.preventDefault();
     focusDate = next;
     if (!inRange(next, range)) {
+      cancelEpisodeDialog();
       anchor = next;
       void load();
     }

@@ -90,7 +90,7 @@
   let clientId = $state('');
   let searching = $state(false);
   let searchingRowId = $state<number | null>(null);
-  let pending = $state<{ domain: MediaDomain; body: WantedSearchInput } | null>(null);
+  let pending = $state<{ domain: MediaDomain; body: WantedSearchInput; rowId: number | null } | null>(null);
   let uncertain = $state(false);
   // A discarded uncertain request keeps its identity: the same work must not be admitted twice.
   let discarded = $state<{ domain: MediaDomain; body: WantedSearchInput } | null>(null);
@@ -140,11 +140,14 @@
     if (domain !== 'tv' || !page) return [] as TvWantedItem[];
     return page.items.filter((item): item is TvWantedItem => tv(item) && selection.has(item.target.id));
   });
+  const completeTvSelectionVisible = $derived(
+    selectedTvItems.length > 0 && selectedTvItems.length === selection.size,
+  );
   const packGroups = $derived(
-    domain === 'tv' && page ? seasonPackGroups(page.items.filter(tv), selection) : [],
+    domain === 'tv' && page && completeTvSelectionVisible ? seasonPackGroups(page.items.filter(tv), selection) : [],
   );
   const singleSeriesSelected = $derived.by(() => {
-    if (!selectedTvItems.length) return null;
+    if (!completeTvSelectionVisible) return null;
     const first = selectedTvItems[0];
     if (!Number.isSafeInteger(first.series_id) || first.series_id <= 0) return null;
     return selectedTvItems.every((row) => row.series_id === first.series_id) ? first : null;
@@ -249,6 +252,10 @@
 
   function update(patch: Partial<WantedOptions>, keepOffset = false) {
     if (busy) return;
+    ++episodeEpoch;
+    episodeLoading = false;
+    episodeError = '';
+    episodeModal = null;
     options = { ...options, ...patch, ...(keepOffset ? {} : { offset: 0 }) };
     if (!keepOffset) { clearSelection(); monitorError = monitorNotice = ''; page = null; }
     confirmAll = false;
@@ -303,7 +310,7 @@
     searchingRowId = rowId;
     searchError = '';
     confirmAll = false;
-    pending = { domain: scope, body: sent };
+    pending = { domain: scope, body: sent, rowId };
     const result = await createWantedSearch(scope, sent);
     if (!alive) return;
     searching = false;
@@ -678,7 +685,7 @@
     {#if searchError}<p role="alert" class="error">{searchError}</p>{/if}
     {#if uncertain && pending}
       <p role="alert">The search request may have been admitted. Resending the same request reads back its original result instead of searching twice. It stays bound to {pending.domain === 'tv' ? tr('TV') : 'movies'}.</p>
-      <button onclick={() => submit(pending!.domain, pending!.body)}>{tr('Retry same search request')}</button>
+      <button onclick={() => submit(pending!.domain, pending!.body, pending!.rowId)}>{tr('Retry same search request')}</button>
       <button onclick={() => { discarded = pending; pending = null; uncertain = false; searchError = ''; }}>Discard pending request</button>
     {/if}
     {#if receipt}

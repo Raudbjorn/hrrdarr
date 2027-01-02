@@ -172,8 +172,8 @@ export function groupSemanticStatus(
   if (statuses.includes('queued')) return 'queued';
   if (statuses.includes('missing')) return 'missing';
   if (statuses.includes('airing')) return 'airing';
-  if (statuses.every((s) => s === 'downloaded')) return 'downloaded';
-  if (statuses.every((s) => s === 'unmonitored')) return 'unmonitored';
   if (statuses.includes('continuing')) return 'continuing';
-  return 'unaired';
+  if (statuses.includes('unaired')) return 'unaired';
+  if (statuses.includes('downloaded')) return 'downloaded';
+  return 'unmonitored';
 }

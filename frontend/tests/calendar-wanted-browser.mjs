@@ -174,6 +174,9 @@ const movieItem = {
 const state = {
   colorImpairedDomains: [],
   wantedSearches: [],
+  failNextWantedSearchOnce: false,
+  episodeGate: null,
+  tvMissingMultiPage: false,
 };
 
 async function runAxe(page, contextLabel) {
@@ -234,6 +237,13 @@ await withMockApp('calendar-wanted-906', () => launchChromium(), ({ route, req, 
   if (/^\/api\/v1\/episodes\/(\d+)$/.test(pathname)) {
     const id = Number(pathname.split('/').pop());
     const ep = episodesById.get(id);
+    if (state.episodeGate) {
+      const gate = state.episodeGate;
+      state.episodeGate = null;
+      return gate.promise.then(() =>
+        ep ? fulfillJson(route, ep) : fulfillJson(route, { error: { code: 'episode_not_found', message: 'Not found' } }, 404),
+      );
+    }
     return ep ? fulfillJson(route, ep) : fulfillJson(route, { error: { code: 'episode_not_found', message: 'Not found' } }, 404);
   }
   if (pathname === '/api/v1/tv/files/501') {
@@ -270,12 +280,22 @@ await withMockApp('calendar-wanted-906', () => launchChromium(), ({ route, req, 
   if (wantedMatch) {
     const [, dom, kind] = wantedMatch;
     if (dom === 'tv' && kind === 'missing') {
+      const baseItems = [
+        { target: { media_type: 'episode', id: 102 }, series_id: 10, series_title: 'Harbor Watch', series_monitored: true, series_type: 'standard', season: 1, season_monitored: true, number: 2, absolute_episode_number: null, scene_season_number: null, scene_episode_number: null, scene_absolute_episode_number: null, title: 'High Tide', monitored: true, effective_monitored: true, air_date: today, air_date_utc: `${today}T02:00:00Z`, aired_end_at: 1, last_search_time: null, last_search_source: null, profile_id: 1, file: null, cutoff: null, held_by: null },
+        { target: { media_type: 'episode', id: 108 }, series_id: 10, series_title: 'Harbor Watch', series_monitored: true, series_type: 'standard', season: 1, season_monitored: true, number: 3, absolute_episode_number: null, scene_season_number: null, scene_episode_number: null, scene_absolute_episode_number: null, title: 'Breakwater', monitored: true, effective_monitored: true, air_date: yesterday, air_date_utc: `${yesterday}T20:00:00Z`, aired_end_at: 1, last_search_time: null, last_search_source: null, profile_id: 1, file: null, cutoff: null, held_by: null },
+      ];
+      if (state.tvMissingMultiPage) {
+        const limit = Number(url.searchParams.get('limit') ?? '25');
+        const offPage = { target: { media_type: 'episode', id: 999 }, series_id: 99, series_title: 'Other Series', series_monitored: true, series_type: 'standard', season: 2, season_monitored: true, number: 1, absolute_episode_number: null, scene_season_number: null, scene_episode_number: null, scene_absolute_episode_number: null, title: 'Off Page', monitored: true, effective_monitored: true, air_date: yesterday, air_date_utc: `${yesterday}T19:00:00Z`, aired_end_at: 1, last_search_time: null, last_search_source: null, profile_id: 1, file: null, cutoff: null, held_by: null };
+        const items = limit >= 100 ? [...baseItems, offPage] : baseItems;
+        return fulfillJson(route, {
+          media_type: 'tv', kind: 'missing', total: 3, limit: limit >= 100 ? 100 : 2, offset: 0, sort: 'air_date', direction: 'asc', monitored: 'monitored', evaluated_at: 1, diagnostics: {},
+          items,
+        });
+      }
       return fulfillJson(route, {
         media_type: 'tv', kind: 'missing', total: 2, limit: 50, offset: 0, sort: 'air_date', direction: 'asc', monitored: 'monitored', evaluated_at: 1, diagnostics: {},
-        items: [
-          { target: { media_type: 'episode', id: 102 }, series_id: 10, series_title: 'Harbor Watch', series_monitored: true, series_type: 'standard', season: 1, season_monitored: true, number: 2, absolute_episode_number: null, scene_season_number: null, scene_episode_number: null, scene_absolute_episode_number: null, title: 'High Tide', monitored: true, effective_monitored: true, air_date: today, air_date_utc: `${today}T02:00:00Z`, aired_end_at: 1, last_search_time: null, last_search_source: null, profile_id: 1, file: null, cutoff: null, held_by: null },
-          { target: { media_type: 'episode', id: 108 }, series_id: 10, series_title: 'Harbor Watch', series_monitored: true, series_type: 'standard', season: 1, season_monitored: true, number: 3, absolute_episode_number: null, scene_season_number: null, scene_episode_number: null, scene_absolute_episode_number: null, title: 'Breakwater', monitored: true, effective_monitored: true, air_date: yesterday, air_date_utc: `${yesterday}T20:00:00Z`, aired_end_at: 1, last_search_time: null, last_search_source: null, profile_id: 1, file: null, cutoff: null, held_by: null },
-        ],
+        items: baseItems,
       });
     }
     if (dom === 'tv' && kind === 'cutoff') {
@@ -304,6 +324,10 @@ await withMockApp('calendar-wanted-906', () => launchChromium(), ({ route, req, 
 
   const wantedSearch = pathname.match(/^\/api\/v1\/(tv|movies)\/wanted\/search$/);
   if (wantedSearch && method === 'POST') {
+    if (state.failNextWantedSearchOnce) {
+      state.failNextWantedSearchOnce = false;
+      return fulfillJson(route, { error: { code: 'unavailable', message: 'Uncertain search' } }, 503);
+    }
     const dom = wantedSearch[1];
     const body = req.postDataJSON();
     state.wantedSearches.push({ domain: dom, body });
@@ -464,6 +488,18 @@ await withMockApp('calendar-wanted-906', () => launchChromium(), ({ route, req, 
   await subGroup.getByLabel('Past days', { exact: true }).press('Escape');
   assert.ok(await subBtn.evaluate((b) => b === document.activeElement), 'Escape closes CalendarSubscribe and restores focus');
 
+  // Stale Calendar Episode details response resolving after switching scope must not reopen over Movies view.
+  let releaseGate;
+  state.episodeGate = { promise: new Promise((resolve) => { releaseGate = resolve; }) };
+  await cal.getByRole('button', { name: 'Day', exact: true }).click();
+  await cal.getByRole('button', { name: 'Episode details', exact: true }).first().click();
+  await cal.getByRole('navigation', { name: 'Calendar media', exact: true }).getByRole('button', { name: 'Movies', exact: true }).click();
+  releaseGate();
+  await page.waitForTimeout(200);
+  assert.equal(await page.getByRole('dialog').count(), 0, 'Stale episode detail response must not open after switching Calendar scope');
+  await cal.getByRole('navigation', { name: 'Calendar media', exact: true }).getByRole('button', { name: 'Both', exact: true }).click();
+  await cal.getByRole('button', { name: 'Month', exact: true }).click();
+
   // Also audit color-impaired mode in Calendar.
   state.colorImpairedDomains = ['tv', 'movies'];
   await page.reload();
@@ -511,13 +547,35 @@ await withMockApp('calendar-wanted-906', () => launchChromium(), ({ route, req, 
   assert.equal('indexer_id' in selectedReq.body, false, 'All enabled indexers omits indexer_id');
   assert.deepEqual(selectedReq.body.selection, { kind: 'ids', ids: [102, 108] });
 
-  // Per-row one-click Auto Search (TV Missing).
+  // Per-row one-click Auto Search (TV Missing) and retry preserving unrelated selection.
+  await tvTable.getByRole('checkbox', { name: 'Select Harbor Watch S01E03 Breakwater', exact: true }).check();
+  state.failNextWantedSearchOnce = true;
   await tvTable.getByRole('button', { name: 'Auto search Harbor Watch S01E02 High Tide', exact: true }).click();
+  const retryBtn = wanted.getByRole('button', { name: 'Retry same search request', exact: true });
+  await retryBtn.waitFor();
+  await retryBtn.click();
   await wanted.getByText(/Queued 1 episode for automatic search/).waitFor();
+  assert.equal(
+    await tvTable.getByRole('checkbox', { name: 'Select Harbor Watch S01E03 Breakwater', exact: true }).isChecked(),
+    true,
+    'Retrying an uncertain per-row search must preserve unrelated row selections',
+  );
   const tvRowReq = state.wantedSearches.at(-1);
   assert.equal(tvRowReq.domain, 'tv');
   assert.equal('indexer_id' in tvRowReq.body, false);
   assert.deepEqual(tvRowReq.body.selection, { kind: 'ids', ids: [102] });
+  await tvTable.getByRole('checkbox', { name: 'Select Harbor Watch S01E03 Breakwater', exact: true }).uncheck();
+
+  // Cross-page Select all matches hides group Search season/series when off-page rows exist.
+  state.tvMissingMultiPage = true;
+  await wanted.getByRole('button', { name: 'Reload list', exact: true }).click();
+  await wanted.getByRole('button', { name: 'Select all 3 matches', exact: true }).click();
+  await wanted.getByText(/3 selected across all pages/).waitFor();
+  assert.equal(await wanted.getByRole('button', { name: 'Search series', exact: true }).count(), 0);
+  assert.equal(await wanted.getByRole('button', { name: /^Search season/ }).count(), 0);
+  state.tvMissingMultiPage = false;
+  await wanted.getByRole('button', { name: 'Reload list', exact: true }).click();
+  await wanted.getByText(/Showing 1–2 of 2 missing episodes/).waitFor();
 
   // Toolbar Manual / Interactive Import launches InteractiveImportModal (#892).
   const importBtn = wanted.getByRole('button', { name: 'Interactive Import', exact: true });

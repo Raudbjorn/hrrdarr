@@ -566,6 +566,12 @@ test("semantic status, display options and same-day multi-episode collapsing beh
     assert.equal(groupSemanticStatus([ep1, ep2, ep3], []), "missing");
     assert.equal(groupSemanticStatus([ep1, ep2], [1]), "queued");
     assert.equal(groupSemanticStatus([ep2], []), "downloaded");
+    const unmonPast = tvItem({ ...episode, event_id: "episode-5", target: { media_type: "episode", id: 5 }, monitored: false, effective_monitored: false, has_file: false, starts_at: "2026-10-01T00:00:00Z", ends_at: "2026-10-01T01:00:00Z" }, Date.parse("2026-10-02T00:00:00Z"));
+    const unairedEnded = tvItem({ ...episode, event_id: "episode-6", target: { media_type: "episode", id: 6 }, series_status: "ended", has_file: false }, baseNow);
+    assert.equal(groupSemanticStatus([ep2, unmonPast], []), "downloaded");
+    assert.equal(groupSemanticStatus([unmonPast, unmonPast], []), "unmonitored");
+    assert.equal(groupSemanticStatus([ep2, unairedEnded], []), "unaired");
+    assert.equal(groupSemanticStatus([ep1, ep2], []), "continuing");
   });
 
   const opts = { ...defaultCalendarDisplayOptions(), collapseMultipleEpisodes: true, showCoverArt: true, fullColorEvents: true };

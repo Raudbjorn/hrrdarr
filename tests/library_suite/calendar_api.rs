@@ -1110,4 +1110,39 @@ async fn calendar_entries_expose_cutoff_unmet_series_status_and_tvdb_id() {
     assert_eq!(movie_items.len(), 2, "{movies}");
     assert_eq!(movie_items[0]["cutoff_unmet"], true);
     assert_eq!(movie_items[1]["cutoff_unmet"], false);
+
+    // Calendar cutoff resolution must remain bounded to profiles referenced by downloaded entries
+    // in the requested window and never fail when unrelated profiles exceed 1,000.
+    let mut bulk = String::from("BEGIN;");
+    for idx in 1000..2010 {
+        bulk.push_str(&format!(
+            "INSERT INTO quality_profiles(id,media_type,name) VALUES ({idx},'tv','Extra TV {idx}'),({idx_m},'movies','Extra Movie {idx}');",
+            idx_m = idx + 5000
+        ));
+    }
+    bulk.push_str("COMMIT;");
+    exec(&app.db, &bulk).await;
+
+    let tv_with_many_profiles = ok(
+        &app.base,
+        "/api/v1/tv/calendar?start=2026-10-01&end=2026-10-05",
+    )
+    .await;
+    assert_eq!(tv_with_many_profiles["items"][0]["cutoff_unmet"], true);
+    assert_eq!(tv_with_many_profiles["items"][1]["cutoff_unmet"], false);
+
+    let empty_tv = ok(
+        &app.base,
+        "/api/v1/tv/calendar?start=2028-01-01&end=2028-01-05",
+    )
+    .await;
+    assert_eq!(empty_tv["items"].as_array().unwrap().len(), 0);
+
+    let movies_with_many_profiles = ok(
+        &app.base,
+        "/api/v1/movies/calendar?start=2026-10-01&end=2026-10-05",
+    )
+    .await;
+    assert_eq!(movies_with_many_profiles["items"][0]["cutoff_unmet"], true);
+    assert_eq!(movies_with_many_profiles["items"][1]["cutoff_unmet"], false);
 }
