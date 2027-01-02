@@ -212,9 +212,10 @@ try {
  assert.deepEqual({...trackedScan.body,id:undefined},{id:undefined,path:trackedFolder,mode:'copy',priority:'normal',tracked:trackedIdentity});
  await detail.getByText('Incomplete: 0 of 1 covered; the download stays blocked.',{exact:true}).waitFor();
  const remaining=detail.getByRole('button',{name:'Scan remaining files',exact:true});await remaining.waitFor();
- // Activity: the scan-reserved receipt offers no singleton retry and links back to its scan.
- await navigate(page, 'Queue');
- await page.getByRole('region',{name:'Activity',exact:true}).getByLabel('Download client').selectOption(seeded.provider_id);
+ // Activity/Providers: the scan-reserved receipt offers no singleton retry and links back to its scan.
+ // Reasoning: #907 moved Completed downloads / Download refresh controls to Settings -> Providers (#908).
+ await navigate(page, 'Providers');
+ await page.getByRole('region',{name:'Download client handling and refresh settings',exact:true}).getByLabel('Download client').selectOption(seeded.provider_id);
  const processing=page.getByRole('region',{name:'Completed downloads',exact:true});
  // Rows and buttons name the title instead of internal IDs (#326).
  await processing.getByText(/^Fixture series · S\d\dE\d\d “.+”: blocked$/).waitFor();

@@ -45,6 +45,10 @@ test('queue views whitelist filters without carrying observations or control ins
   const clean={media:'tv',search:'Example',sort:'progress',descending:true};
   assert.deepEqual(savedQueueView({...clean,offset:500,command:'remove',search:' Example '},'tv'),clean);
   assert.equal(savedQueueView(clean,'movies'),null);
+  for (const sort of ['domain', 'client', 'protocol', 'eta', 'size', 'observed']) {
+    const unified = {...clean, sort};
+    assert.deepEqual(savedQueueView(unified, 'tv'), unified);
+  }
   for(const patch of [{search:'x'.repeat(121)},{search:'\u0000'},{sort:'invalid'},{descending:1}]){
     assert.equal(savedQueueView({...clean,...patch},'tv'),null);
   }

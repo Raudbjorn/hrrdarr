@@ -156,7 +156,8 @@ try {
   await button('Next observations').click();
   await page.getByText('Showing 26–27 of 27 matching downloads.').waitFor();
   await page.getByLabel('Search client downloads').fill('absent');
-  await page.getByText('No matching downloads for this client.').waitFor();
+  // Reasoning: #907 unified Queue across clients, replacing per-client empty message.
+  await page.getByText('No matching downloads for the active queue filters.').waitFor();
   await button('Apply saved filters').click();
   await page.getByText('Showing 1–25 of 27 matching downloads.').waitFor();
   const reopened=queries.filter(q=>q.path.endsWith('/queue')).at(-1);
@@ -169,7 +170,8 @@ try {
   await page.goBack();
   await page.getByText('1 of 30 events on this page match.').waitFor();
   assert.equal(new URL(page.url()).hash,'#/activity/history');
-  await page.getByRole('heading',{name:'File renamed: Harbor · S01E01 (TV)'}).waitFor();
+  // Reasoning: #907 removed the duplicate <ol> list; verify the row in the single History summary table.
+  await page.getByRole('table',{name:'History summary',exact:true}).getByRole('row').filter({hasText:'File renamed'}).filter({hasText:'Harbor · S01E01'}).waitFor();
   const filters=page.getByRole('form',{name:'History filters'});
   await filters.getByLabel('Library').selectOption('tv');
   const eventFilter=filters.getByRole('combobox',{name:'Event',exact:true});
@@ -216,10 +218,18 @@ try {
   await narrow();
   assert.equal(await button('Mark as failed').count(),0);
   await eventFilter.selectOption('native_grab');
-  await button('Apply filters').click();
-  const release=page.locator('dl[aria-label="Release details"]');
+  await Promise.all([
+    page.waitForResponse(response=>response.url().includes('origin=native_grab')),
+    button('Apply filters').click()
+  ]);
+  // Reasoning: #907 moved full release details into the <dialog> HistoryDetailsModal.
+  await page.getByRole('button',{name:/^Details for Release grabbed:/}).click();
+  const detailDialog=page.getByRole('dialog');
+  const release=detailDialog.locator('dl[aria-label="Release details"]');
   await release.getByText('Crew',{exact:true}).waitFor();
   assert.deepEqual(await release.locator('dd').allTextContents(),['WEBDL-1080p','English, French','HDR, Atmos','Crew']);
+  await detailDialog.getByRole('button',{name:'Close',exact:true}).click();
+  await detailDialog.waitFor({state:'hidden'});
   await button('Mark as failed').press('Enter');
   await page.getByRole('alertdialog').getByRole('button',{name:'Cancel'}).click();
   assert.deepEqual(writes,[]);
