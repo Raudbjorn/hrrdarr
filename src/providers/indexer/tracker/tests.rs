@@ -8,6 +8,7 @@ fn scope(categories: Vec<u32>) -> TrackerScope {
         enable_rss: true,
         enable_automatic_search: Some(true),
         enable_interactive_search: Some(true),
+        download_client_id: None,
         minimum_seeders: None,
         categories,
         anime_categories: vec![],
@@ -15,6 +16,10 @@ fn scope(categories: Vec<u32>) -> TrackerScope {
         mediums: vec![],
         anime_standard_format_search: false,
         required_flags: vec![],
+        multi_languages: vec![],
+        fail_downloads: vec![],
+        reject_blocklisted_hashes: false,
+        reject_blocked_extensions: false,
     }
 }
 fn rss(domain: MediaDomain) -> IndexerSearch {
@@ -753,6 +758,7 @@ fn nyaa_feed_reads_the_nyaa_namespace() {
         FeedOptions {
             description_size: false,
             default_category: Some(TV_ANIME),
+            ..FeedOptions::default()
         },
     )
     .unwrap();
@@ -798,6 +804,7 @@ fn private_tracker_feeds_read_sizes_from_descriptions() {
         FeedOptions {
             description_size: true,
             default_category: None,
+            ..FeedOptions::default()
         },
     )
     .unwrap();

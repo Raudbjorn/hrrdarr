@@ -735,7 +735,8 @@ async fn membership_page(
                 .collect::<Vec<_>>();
             // Sonarr always reports a boolean. An unset choice puts nothing in season folders.
             // Writing the reported value back is no change, so it stays unset.
-            json!({"tvdbId":item.tvdb_id.map(wire_id).transpose()?,"seriesType":s.series_type,"seasonFolder":s.season_folder.unwrap_or(false),"profileName":s.profile_name,"useSceneNumbering":s.use_scene_numbering,"monitorNewItems":s.monitor_new_items,"seasons":seasons,"statistics":stats(&item.statistics)})
+            // Emit compatibility languageProfileId 1 matching /sonarr/api/v3/languageprofile.
+            json!({"tvdbId":item.tvdb_id.map(wire_id).transpose()?,"languageProfileId":1,"seriesType":s.series_type,"seasonFolder":s.season_folder.unwrap_or(false),"profileName":s.profile_name,"useSceneNumbering":s.use_scene_numbering,"monitorNewItems":s.monitor_new_items,"seasons":seasons,"statistics":stats(&item.statistics)})
         } else {
             let file = movies.remove(&item.id);
             let [

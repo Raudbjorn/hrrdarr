@@ -2001,6 +2001,7 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
         let live_triggers;
         let signalr_triggers;
         let previous_manual_receipts;
+        let previous_indexer_policies;
         let previous_download_client_parity;
         let undo = match name.as_str() {
             "discovery_candidate_metadata" => {
@@ -2013,6 +2014,40 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
                  ALTER TABLE movie_discovery_candidates DROP COLUMN studio;
                  ALTER TABLE movie_discovery_candidates DROP COLUMN genres_json;
                  ALTER TABLE movie_discovery_candidates DROP COLUMN ratings_json;"
+            }
+            "indexer_policies_and_rss_detection" => {
+                let src = include_str!("../../migrations/0291_indexer_policies_and_rss_detection.sql");
+                let end = src.find("DROP TRIGGER indexer_status_insert;").unwrap();
+                let scopes_prev = src[..end]
+                    .replace(
+                        "implementation IN ('torznab','newznab','torrentrss','nyaa','fanzub','iptorrents','torrentleech','broadcasthenet','filelist','hdbits','passthepopcorn','torrentpotato')",
+                        "implementation IN ('torznab','newznab')",
+                    )
+                    .replace(
+                        "implementation IN ('newznab','torznab','torrentrss','nyaa','fanzub','iptorrents','torrentleech','broadcasthenet','filelist','hdbits','passthepopcorn','torrentpotato')",
+                        "implementation IN ('newznab','torznab')",
+                    )
+                    .replace(
+                        "implementation IN ('torznab','torrentrss','nyaa','iptorrents','torrentleech','broadcasthenet','filelist','hdbits','passthepopcorn','torrentpotato')",
+                        "implementation='torznab'",
+                    );
+                previous_indexer_policies = format!(
+                    "PRAGMA foreign_keys=OFF;
+                     ALTER TABLE indexer_release_options DROP COLUMN parse_seeders_in_description;
+                     ALTER TABLE indexer_release_options DROP COLUMN size_element_name;
+                     {scopes_prev}
+                     DROP TRIGGER indexer_status_insert;
+                     CREATE TRIGGER indexer_status_insert BEFORE INSERT ON indexer_status BEGIN
+                      SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM providers p JOIN provider_scopes s ON s.provider_id=p.id WHERE p.id=NEW.provider_id AND p.implementation IN ('torznab','newznab','nyaa','fanzub','iptorrents','torrentleech','broadcasthenet','filelist','hdbits','passthepopcorn','torrentpotato') AND p.revision=NEW.config_revision AND s.media_type=NEW.media_type) THEN RAISE(ABORT,'invalid indexer status owner') END;
+                     END;
+                     DROP TRIGGER indexer_status_update;
+                     CREATE TRIGGER indexer_status_update BEFORE UPDATE ON indexer_status BEGIN
+                      SELECT CASE WHEN NEW.provider_id IS NOT OLD.provider_id OR NEW.media_type IS NOT OLD.media_type THEN RAISE(ABORT,'indexer status identity is immutable') END;
+                      SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM providers p JOIN provider_scopes s ON s.provider_id=p.id WHERE p.id=NEW.provider_id AND p.implementation IN ('torznab','newznab','nyaa','fanzub','iptorrents','torrentleech','broadcasthenet','filelist','hdbits','passthepopcorn','torrentpotato') AND p.revision=NEW.config_revision AND s.media_type=NEW.media_type) THEN RAISE(ABORT,'invalid indexer status owner') END;
+                     END;
+                     PRAGMA foreign_keys=ON;"
+                );
+                &previous_indexer_policies
             }
             "signalr_broadcasters" => {
                 signalr_triggers = include_str!("../../migrations/0289_signalr_broadcasters.sql")

@@ -69,6 +69,7 @@ pub fn schemas() -> Vec<ImplementationSchema> {
                 .collect(),
             fields: (i.fields)(),
             authorization: super::authorization::method(i.name),
+            oauth_setup: super::oauth_defaults::setup_guide(i.name),
             discontinued: i.discontinued,
         })
         .collect()

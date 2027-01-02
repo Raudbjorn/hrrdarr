@@ -407,11 +407,32 @@ async fn apply(c: &Connection, app: &Application, section: Section, v: &mut Fiel
                 .map_err(native_error)?;
         }
         Section::Lists => {
-            let (level, tag, active) = list_settings(c, app).await?;
-            let level = field(v, "listSyncLevel", level)?;
-            // All library mutations require native per-list preview and consent.
-            if !matches!(level.as_str(), "disabled" | "logOnly") {
+            let (current_level, tag, active) = list_settings(c, app).await?;
+            let sync_level: Option<String> = field(v, "listSyncLevel", None)?;
+            let clean_level: Option<String> = field(v, "cleanLibraryLevel", None)?;
+            if let (Some(sync), Some(clean)) = (&sync_level, &clean_level)
+                && sync != clean
+            {
                 return Err(invalid());
+            }
+            let property = if clean_level.is_some() && sync_level.is_none() {
+                "cleanLibraryLevel"
+            } else {
+                "listSyncLevel"
+            };
+            let level = sync_level.or(clean_level).unwrap_or(current_level);
+            // All library mutations require native per-list preview and consent.
+            match level.as_str() {
+                "disabled" | "logOnly" => {}
+                "keepAndUnmonitor" | "keepAndTag" | "removeAndKeep" | "removeAndDelete" => {
+                    return Err(Failure::because(
+                        StatusCode::BAD_REQUEST,
+                        "consent_required",
+                        "Destructive import list cleanup requires native per-list preview and explicit consent in hrrdarr",
+                        Some(property),
+                    ));
+                }
+                _ => return Err(invalid()),
             }
             let tag = if app.is_tv() {
                 field(v, "listSyncTag", tag)?

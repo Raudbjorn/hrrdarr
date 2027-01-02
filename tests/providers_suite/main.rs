@@ -17,6 +17,7 @@ mod hadouken_protocol;
 mod hadouken_replay;
 mod http_resilience;
 mod indexer_breadth;
+mod indexer_policies_and_rss;
 mod indexer_protocol;
 mod nzbget_automation;
 mod nzbget_protocol;

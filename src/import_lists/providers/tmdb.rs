@@ -160,7 +160,7 @@ fn fields() -> Vec<Field> {
             "access_token",
             "Read access token",
             FieldKind::Text,
-            "TMDb v4 API read access token; sent as a bearer token.",
+            "TMDb v4 API read access token; sent as a bearer token. Optional when HRRDARR_TMDB_ACCESS_TOKEN is configured.",
         )
         .required()
         .secret(),

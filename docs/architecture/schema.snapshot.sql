@@ -1139,7 +1139,9 @@ CREATE TABLE indexer_release_options (
     anime_categories TEXT NOT NULL DEFAULT '[]' CHECK (length(anime_categories)<=1024 AND json_valid(anime_categories) AND json_type(anime_categories)='array' AND json_array_length(anime_categories)<=64 AND ((implementation='filelist' AND media_type='tv') OR json_array_length(anime_categories)=0)),
     anime_standard_format_search INTEGER NOT NULL DEFAULT 0 CHECK (anime_standard_format_search=0 OR (anime_standard_format_search=1 AND media_type='tv' AND implementation IN ('nyaa','fanzub'))),
     codecs TEXT NOT NULL DEFAULT '[]' CHECK (length(codecs)<=64 AND json_valid(codecs) AND json_type(codecs)='array' AND json_array_length(codecs)<=5 AND (implementation='hdbits' OR json_array_length(codecs)=0)),
-    mediums TEXT NOT NULL DEFAULT '[]' CHECK (length(mediums)<=64 AND json_valid(mediums) AND json_type(mediums)='array' AND json_array_length(mediums)<=5 AND (implementation='hdbits' OR json_array_length(mediums)=0)),
+    mediums TEXT NOT NULL DEFAULT '[]' CHECK (length(mediums)<=64 AND json_valid(mediums) AND json_type(mediums)='array' AND json_array_length(mediums)<=5 AND (implementation='hdbits' OR json_array_length(mediums)=0)), parse_seeders_in_description INTEGER NOT NULL DEFAULT 0
+    CHECK (parse_seeders_in_description=0 OR (implementation='torrentrss' AND parse_seeders_in_description=1)), size_element_name TEXT DEFAULT NULL
+    CHECK (size_element_name IS NULL OR (implementation='torrentrss' AND typeof(size_element_name)='text' AND length(CAST(size_element_name AS BLOB)) BETWEEN 1 AND 64 AND instr(size_element_name,char(0))=0)),
     PRIMARY KEY(provider_id,media_type),
     FOREIGN KEY(provider_id,media_type) REFERENCES provider_scopes(provider_id,media_type) ON DELETE CASCADE
 );
@@ -1825,7 +1827,7 @@ CREATE TABLE provider_scope_tags (
  FOREIGN KEY(provider_id,media_type) REFERENCES provider_scopes(provider_id,media_type) ON DELETE CASCADE,
  FOREIGN KEY(tag_id,media_type) REFERENCES tags(id,media_type) ON DELETE RESTRICT
 );
-CREATE TABLE provider_scopes (
+CREATE TABLE "provider_scopes" (
     provider_id TEXT NOT NULL,
     implementation TEXT NOT NULL,
     media_type TEXT NOT NULL CHECK (media_type IN ('tv','movies')),
@@ -1834,27 +1836,43 @@ CREATE TABLE provider_scopes (
     category TEXT CHECK (category IS NULL OR (length(trim(category))>0 AND length(CAST(category AS BLOB))<=64)),
     imported_category TEXT CHECK (imported_category IS NULL OR (length(trim(imported_category))>0 AND length(CAST(imported_category AS BLOB))<=64)),
     recent_priority INTEGER CHECK (recent_priority IS NULL OR (typeof(recent_priority)='integer' AND recent_priority BETWEEN -100 AND 2)),
-    older_priority INTEGER CHECK (older_priority IS NULL OR (typeof(older_priority)='integer' AND older_priority BETWEEN -100 AND 2)), anime_standard_format_search INTEGER, remove_year INTEGER, initial_state TEXT, content_layout TEXT, sequential_order INTEGER, first_last_first INTEGER, add_tags INTEGER, enable_rss INTEGER NOT NULL DEFAULT 1 CHECK(typeof(enable_rss)='integer' AND enable_rss IN (0,1)), enable_automatic_search INTEGER NOT NULL DEFAULT 1 CHECK(typeof(enable_automatic_search)='integer' AND enable_automatic_search IN (0,1)), enable_interactive_search INTEGER NOT NULL DEFAULT 1 CHECK(typeof(enable_interactive_search)='integer' AND enable_interactive_search IN (0,1)), download_client_id TEXT DEFAULT NULL CHECK (
-    download_client_id IS NULL OR (
-        implementation IN ('torznab','newznab')
-        AND typeof(download_client_id)='text'
-        AND length(download_client_id)=36
-        AND length(CAST(download_client_id AS BLOB))=36
-        AND instr(download_client_id,char(0))=0
-        AND substr(download_client_id,9,1)='-'
-        AND substr(download_client_id,14,1)='-'
-        AND substr(download_client_id,19,1)='-'
-        AND substr(download_client_id,24,1)='-'
-        AND length(replace(download_client_id,'-',''))=32
-        AND replace(download_client_id,'-','') NOT GLOB '*[^0-9a-f]*'
-    )
-), minimum_seeders INTEGER DEFAULT NULL CHECK (
-    minimum_seeders IS NULL OR (implementation='torrentrss' AND typeof(minimum_seeders)='integer' AND minimum_seeders BETWEEN 0 AND 1000000)
-), multi_languages TEXT NOT NULL DEFAULT '[]'
- CHECK(json_valid(multi_languages) AND json_type(multi_languages)='array' AND json_array_length(multi_languages)<=58 AND (implementation IN ('newznab','torznab') OR multi_languages='[]')), fail_downloads TEXT NOT NULL DEFAULT '[]'
- CHECK(json_valid(fail_downloads) AND json_type(fail_downloads)='array' AND json_array_length(fail_downloads)<=3 AND (implementation IN ('newznab','torznab') OR fail_downloads='[]')), reject_blocklisted_hashes INTEGER NOT NULL DEFAULT 0
- CHECK(reject_blocklisted_hashes=0 OR (implementation='torznab' AND reject_blocklisted_hashes=1)), reject_blocked_extensions INTEGER NOT NULL DEFAULT 0
- CHECK(reject_blocked_extensions=0 OR (implementation='torznab' AND media_type='tv' AND reject_blocked_extensions=1)),
+    older_priority INTEGER CHECK (older_priority IS NULL OR (typeof(older_priority)='integer' AND older_priority BETWEEN -100 AND 2)),
+    anime_standard_format_search INTEGER,
+    remove_year INTEGER,
+    initial_state TEXT,
+    content_layout TEXT,
+    sequential_order INTEGER,
+    first_last_first INTEGER,
+    add_tags INTEGER,
+    enable_rss INTEGER NOT NULL DEFAULT 1 CHECK(typeof(enable_rss)='integer' AND enable_rss IN (0,1)),
+    enable_automatic_search INTEGER NOT NULL DEFAULT 1 CHECK(typeof(enable_automatic_search)='integer' AND enable_automatic_search IN (0,1)),
+    enable_interactive_search INTEGER NOT NULL DEFAULT 1 CHECK(typeof(enable_interactive_search)='integer' AND enable_interactive_search IN (0,1)),
+    download_client_id TEXT DEFAULT NULL CHECK (
+        download_client_id IS NULL OR (
+            implementation IN ('torznab','newznab','torrentrss','nyaa','fanzub','iptorrents','torrentleech','broadcasthenet','filelist','hdbits','passthepopcorn','torrentpotato')
+            AND typeof(download_client_id)='text'
+            AND length(download_client_id)=36
+            AND length(CAST(download_client_id AS BLOB))=36
+            AND instr(download_client_id,char(0))=0
+            AND substr(download_client_id,9,1)='-'
+            AND substr(download_client_id,14,1)='-'
+            AND substr(download_client_id,19,1)='-'
+            AND substr(download_client_id,24,1)='-'
+            AND length(replace(download_client_id,'-',''))=32
+            AND replace(download_client_id,'-','') NOT GLOB '*[^0-9a-f]*'
+        )
+    ),
+    minimum_seeders INTEGER DEFAULT NULL CHECK (
+        minimum_seeders IS NULL OR (implementation='torrentrss' AND typeof(minimum_seeders)='integer' AND minimum_seeders BETWEEN 0 AND 1000000)
+    ),
+    multi_languages TEXT NOT NULL DEFAULT '[]'
+        CHECK(json_valid(multi_languages) AND json_type(multi_languages)='array' AND json_array_length(multi_languages)<=58 AND (implementation IN ('newznab','torznab','torrentrss','nyaa','fanzub','iptorrents','torrentleech','broadcasthenet','filelist','hdbits','passthepopcorn','torrentpotato') OR multi_languages='[]')),
+    fail_downloads TEXT NOT NULL DEFAULT '[]'
+        CHECK(json_valid(fail_downloads) AND json_type(fail_downloads)='array' AND json_array_length(fail_downloads)<=3 AND (implementation IN ('newznab','torznab','torrentrss','nyaa','fanzub','iptorrents','torrentleech','broadcasthenet','filelist','hdbits','passthepopcorn','torrentpotato') OR fail_downloads='[]')),
+    reject_blocklisted_hashes INTEGER NOT NULL DEFAULT 0
+        CHECK(reject_blocklisted_hashes=0 OR (implementation IN ('torznab','torrentrss','nyaa','iptorrents','torrentleech','broadcasthenet','filelist','hdbits','passthepopcorn','torrentpotato') AND reject_blocklisted_hashes=1)),
+    reject_blocked_extensions INTEGER NOT NULL DEFAULT 0
+        CHECK(reject_blocked_extensions=0 OR (implementation IN ('torznab','torrentrss','nyaa','iptorrents','torrentleech','broadcasthenet','filelist','hdbits','passthepopcorn','torrentpotato') AND media_type='tv' AND reject_blocked_extensions=1)),
     PRIMARY KEY(provider_id,media_type),
     FOREIGN KEY(provider_id,implementation) REFERENCES providers(id,implementation) ON DELETE CASCADE
 );
@@ -4177,11 +4195,11 @@ CREATE TRIGGER indexer_status_configuration_reset AFTER UPDATE OF revision ON pr
 WHEN NEW.revision IS NOT OLD.revision
 BEGIN DELETE FROM indexer_status WHERE provider_id=NEW.id; END;
 CREATE TRIGGER indexer_status_insert BEFORE INSERT ON indexer_status BEGIN
- SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM providers p JOIN provider_scopes s ON s.provider_id=p.id WHERE p.id=NEW.provider_id AND p.implementation IN ('torznab','newznab','nyaa','fanzub','iptorrents','torrentleech','broadcasthenet','filelist','hdbits','passthepopcorn','torrentpotato') AND p.revision=NEW.config_revision AND s.media_type=NEW.media_type) THEN RAISE(ABORT,'invalid indexer status owner') END;
+ SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM providers p JOIN provider_scopes s ON s.provider_id=p.id WHERE p.id=NEW.provider_id AND p.implementation IN ('torznab','newznab','torrentrss','nyaa','fanzub','iptorrents','torrentleech','broadcasthenet','filelist','hdbits','passthepopcorn','torrentpotato') AND p.revision=NEW.config_revision AND s.media_type=NEW.media_type) THEN RAISE(ABORT,'invalid indexer status owner') END;
 END;
 CREATE TRIGGER indexer_status_update BEFORE UPDATE ON indexer_status BEGIN
  SELECT CASE WHEN NEW.provider_id IS NOT OLD.provider_id OR NEW.media_type IS NOT OLD.media_type THEN RAISE(ABORT,'indexer status identity is immutable') END;
- SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM providers p JOIN provider_scopes s ON s.provider_id=p.id WHERE p.id=NEW.provider_id AND p.implementation IN ('torznab','newznab','nyaa','fanzub','iptorrents','torrentleech','broadcasthenet','filelist','hdbits','passthepopcorn','torrentpotato') AND p.revision=NEW.config_revision AND s.media_type=NEW.media_type) THEN RAISE(ABORT,'invalid indexer status owner') END;
+ SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM providers p JOIN provider_scopes s ON s.provider_id=p.id WHERE p.id=NEW.provider_id AND p.implementation IN ('torznab','newznab','torrentrss','nyaa','fanzub','iptorrents','torrentleech','broadcasthenet','filelist','hdbits','passthepopcorn','torrentpotato') AND p.revision=NEW.config_revision AND s.media_type=NEW.media_type) THEN RAISE(ABORT,'invalid indexer status owner') END;
 END;
 CREATE TRIGGER library_move_active_retained BEFORE DELETE ON library_moves
 WHEN OLD.phase IN ('queued','moving','attention')

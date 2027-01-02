@@ -127,4 +127,106 @@ mod tests {
             .unwrap();
         assert!(!hash_blocked(&c, Some(7), None, "abc").await.unwrap());
     }
+
+    #[tokio::test]
+    async fn non_znab_indexers_enforce_policy_read_and_rejection_in_both_domains() {
+        let dir = std::env::temp_dir().join(format!("hrrdarr-policy-{}", Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        let db = crate::db::Database::open_local(dir.join("db"))
+            .await
+            .unwrap();
+        let c = db.connect().await.unwrap();
+        let qbit = Uuid::new_v4().to_string();
+        c.execute(
+            "INSERT INTO providers(id,implementation,name,enabled,priority,revision,settings_version,endpoint) VALUES(?,'qbittorrent','QB',1,1,1,1,'http://127.0.0.1:9/qb')",
+            [qbit.clone()],
+        )
+        .await
+        .unwrap();
+        for media in ["tv", "movies"] {
+            c.execute(
+                "INSERT INTO provider_scopes(provider_id,implementation,media_type,category,recent_priority,older_priority,initial_state,content_layout,sequential_order,first_last_first,add_tags) VALUES(?,'qbittorrent',?,?,0,0,'started','default',0,0,0)",
+                params![qbit.clone(), media, media],
+            )
+            .await
+            .unwrap();
+        }
+        c.execute(
+            "INSERT INTO series(id,tvdb_id,title,path) VALUES(1,101,'Show','/tv/show')",
+            (),
+        )
+        .await
+        .unwrap();
+        c.execute(
+            "INSERT INTO movie_metadata(id,tmdb_id,title,year,runtime) VALUES(1,201,'Film',2024,100)",
+            (),
+        )
+        .await
+        .unwrap();
+        c.execute(
+            "INSERT INTO movies(id,metadata_id,path) VALUES(1,1,'/movies/film')",
+            (),
+        )
+        .await
+        .unwrap();
+        for (imp, media, reject_ext) in [
+            ("nyaa", "tv", 1i64),
+            ("nyaa", "movies", 0i64),
+            ("torrentrss", "tv", 1i64),
+            ("torrentrss", "movies", 0i64),
+        ] {
+            let pid = Uuid::new_v4().to_string();
+            c.execute(
+                "INSERT INTO providers(id,implementation,name,enabled,priority,revision,settings_version,endpoint) VALUES(?,?,?,1,1,1,1,'http://127.0.0.1:9/idx')",
+                params![pid.clone(), imp, format!("{imp}-{media}")],
+            )
+            .await
+            .unwrap();
+            let search = i64::from(imp != "torrentrss");
+            c.execute(
+                "INSERT INTO provider_scopes(provider_id,implementation,media_type,enable_rss,enable_automatic_search,enable_interactive_search,fail_downloads,reject_blocklisted_hashes,reject_blocked_extensions) VALUES(?,?,?,1,?,?,'[0]',1,?)",
+                params![pid.clone(), imp, media, search, search, reject_ext],
+            )
+            .await
+            .unwrap();
+            let cmd = Uuid::new_v4().to_string();
+            let receipt = Uuid::new_v4();
+            let (series_id, movie_id) = if media == "tv" {
+                (Some(1i64), None)
+            } else {
+                (None, Some(1i64))
+            };
+            c.execute(
+                "INSERT INTO rss_commands(id,name,media_type,indexer_id,indexer_revision,client_id,client_revision,next_attempt_at,created_at) VALUES(?,'rss_sync',?,?,1,?,1,0,0)",
+                params![cmd.clone(), media, pid.clone(), qbit.clone()],
+            )
+            .await
+            .unwrap();
+            c.execute(
+                "INSERT INTO rss_candidates(id,command_id,media_type,indexer_id,indexer_revision,client_id,client_revision,fingerprint,title,private_payload,series_id,movie_id,status,decision_reasons_json,created_at,updated_at) VALUES(?,?,?,?,1,?,1,?,'Show',?,?,?,'pending','[]',0,0)",
+                params![
+                    receipt.to_string(),
+                    cmd,
+                    media,
+                    pid,
+                    qbit.clone(),
+                    "0".repeat(64),
+                    vec![1u8; 32],
+                    series_id,
+                    movie_id,
+                ],
+            )
+            .await
+            .unwrap();
+            let policy = Policy::read(&c, receipt)
+                .await
+                .unwrap()
+                .expect("policy loaded for non-znab indexer");
+            assert!(policy.reject_hashes, "{imp} {media}");
+            assert_eq!(policy.reject_files, reject_ext == 1, "{imp} {media}");
+            assert!(policy.blocked(b"malware.exe"), "{imp} {media}");
+            assert!(!policy.blocked(b"episode.mkv"), "{imp} {media}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
