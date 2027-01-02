@@ -4,10 +4,10 @@ use super::error::{
 };
 use super::{
     Credentials, MAX_MINIMUM_SEEDERS, Protocol, ProviderSettings, Result, SeedCriteria,
-    TorrentPlacement, TrackerKind, UsenetPriority, bad, blackhole, freebox,
-    indexer, indexer_options, label_client, nzbget, nzbvortex, qbittorrent, rqbit, sabnzbd,
-    transmission, valid_remote_directory, valid_selection, valid_size_element_name,
-    valid_torrent_category, valid_torrent_label,
+    TorrentPlacement, TrackerKind, UsenetPriority, bad, blackhole, freebox, indexer,
+    indexer_options, label_client, nzbget, nzbvortex, qbittorrent, rqbit, sabnzbd, transmission,
+    valid_remote_directory, valid_selection, valid_size_element_name, valid_torrent_category,
+    valid_torrent_label,
 };
 use crate::api::{Change, MediaDomain, change};
 use serde::{Deserialize, Serialize};

@@ -2168,9 +2168,12 @@ async fn opt_in_description_seeders_and_partial_domain_backoff_recovery() {
         .unwrap()
         .get(0)
         .unwrap();
-    let mv_rows: i64 = conn
-        .query(
-            "SELECT count(*) FROM indexer_status WHERE provider_id=? AND media_type='movies'",
+    // A row count would miss a TV probe that accidentally extends the Movies cooldown.
+    let movies_cooldown = async || {
+        conn.query(
+            "SELECT json_array(config_revision, failure_count, initial_failure_at, last_failure_at,
+                               disabled_until, next_health_at, last_error_code)
+             FROM indexer_status WHERE provider_id=? AND media_type='movies'",
             [id.as_str()],
         )
         .await
@@ -2178,16 +2181,14 @@ async fn opt_in_description_seeders_and_partial_domain_backoff_recovery() {
         .next()
         .await
         .unwrap()
+        .expect("failing Movies scope must record durable cooldown")
+        .get::<String>(0)
         .unwrap()
-        .get(0)
-        .unwrap();
+    };
+    let movies_before = movies_cooldown().await;
     assert_eq!(
         tv_rows, 0,
         "recovered TV scope must clear its durable cooldown"
-    );
-    assert_eq!(
-        mv_rows, 1,
-        "failing Movies scope must record durable cooldown"
     );
 
     // 3. Scoped V3 /sonarr/api/v3/indexer/testall clears TV's cooldown without altering Movies or provider_tests.
@@ -2223,19 +2224,6 @@ async fn opt_in_description_seeders_and_partial_domain_backoff_recovery() {
         .unwrap()
         .get(0)
         .unwrap();
-    let mv_after: i64 = conn
-        .query(
-            "SELECT count(*) FROM indexer_status WHERE provider_id=? AND media_type='movies'",
-            [id.as_str()],
-        )
-        .await
-        .unwrap()
-        .next()
-        .await
-        .unwrap()
-        .unwrap()
-        .get(0)
-        .unwrap();
     let whole_status: String = conn
         .query(
             "SELECT status FROM provider_tests WHERE provider_id=?",
@@ -2251,7 +2239,8 @@ async fn opt_in_description_seeders_and_partial_domain_backoff_recovery() {
         .unwrap();
     assert_eq!(tv_after, 0, "V3 TV testall must clear TV cooldown");
     assert_eq!(
-        mv_after, 1,
+        movies_cooldown().await,
+        movies_before,
         "V3 TV testall must leave Movies cooldown untouched"
     );
     assert_eq!(

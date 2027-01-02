@@ -64,9 +64,8 @@ impl TorrentRssSettingsDetector {
             let item_has_custom_size = detected
                 .size_element_name
                 .as_deref()
-                .and_then(|name| size_element_text(item, name).ok().flatten())
-                .and_then(|value| byte_size(&value).ok())
-                .is_some_and(|n| n > 0);
+                .and_then(|name| inferred_size(item, name))
+                .is_some();
             let item_has_seeders = has_structured_seeders(item);
             if (!item_has_seeders || (!item_has_size && !item_has_custom_size))
                 && let Some(desc) = description_text(item)
@@ -94,6 +93,12 @@ impl TorrentRssSettingsDetector {
         }
         Ok(detected)
     }
+}
+
+// A feed-wide guess can name a malformed or repeated element on another item.
+pub(super) fn inferred_size(item: Node<'_, '_>, name: &str) -> Option<u64> {
+    let text = size_element_text(item, name).ok()??;
+    byte_size(&text).ok().filter(|n| *n > 0)
 }
 
 /// Reads an item child element matching `element_name` (case-insensitive local name, any namespace).
@@ -537,18 +542,11 @@ pub(super) fn description_seeders(description: &str) -> DescriptionPeers {
     let plain = plain_description(description);
     let lower = plain.to_ascii_lowercase();
     let sl = find_sl_pair(&lower);
-    let (tok_seeders, tok_leechers, peers_raw) = parse_token_metrics(&lower);
-    let seeders = sl.map(|(s, _)| s).or(tok_seeders);
-    let leechers_raw = sl.map(|(_, l)| l).or(tok_leechers);
-    let peers = peers_raw.or_else(|| {
-        seeders
-            .zip(leechers_raw)
-            .and_then(|(s, l)| s.checked_add(l))
-    });
-    let leechers = leechers_raw.or_else(|| peers.zip(seeders).and_then(|(p, s)| p.checked_sub(s)));
+    // Derive missing counts only after structured values have taken precedence.
+    let (seeders, leechers, peers) = parse_token_metrics(&lower);
     DescriptionPeers {
-        seeders,
-        leechers,
+        seeders: sl.map(|(s, _)| s).or(seeders),
+        leechers: sl.map(|(_, l)| l).or(leechers),
         peers,
     }
 }
