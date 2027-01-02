@@ -1060,7 +1060,7 @@ async fn list(
 // Native pages can mix domains. V3 blocklist keys instead use the mount's domain (?2).
 pub(crate) const RELEASE_FACTS: &str = "WITH page AS (SELECT value->>0 AS ordinal,value->>1 AS operation,value->>2 AS receipt,value->>3 AS target,coalesce(value->>4,?2) AS media FROM json_each(?1))
                 SELECT page.ordinal,json_object(
-                    'series',coalesce(e.series_id,sf.series_id,r.series_id),'profile',l.quality_profile_id,
+                    'series',e.series_id,'profile',l.quality_profile_id,
                     'title',coalesce(r.title,sf.source_title),'hash',coalesce(r.observed_hash,sf.download_id),'indexer',i.name,'client',p.name,'manual',coalesce(fail.manual,CASE WHEN sf.id IS NOT NULL THEN 1 END),
                     'quality',coalesce(a.quality_id,f.quality_id,json_extract(g.match_json,'$.quality_id'),json_extract(s.decision_json,'$.quality_id'),sf.quality_id),
                     'revision',json(coalesce(a.revision_json,f.revision_json,json_extract(r.comparison_facts_json,'$.revision.value'),sf.quality_revision_json)),
