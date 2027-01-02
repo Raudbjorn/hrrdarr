@@ -327,7 +327,7 @@ async fn plan(conn: &Connection, lineage: SourceLineage) -> Result<Vec<String>, 
             ],
             // 0144 TV IMDb identities and 0175 catalog facts arrive only with a validated refresh.
             // 0268 keeps the aired episode order, without a DVD mapping.
-            // 0290 adds persisted season_type ('official' default) and nullable catalog columns.
+            // 0294 adds persisted season_type ('official' default) and nullable catalog columns.
             "series" => &[
                 "actors_json",
                 "air_time",
@@ -367,7 +367,7 @@ async fn plan(conn: &Connection, lineage: SourceLineage) -> Result<Vec<String>, 
                 "set_permissions_linux",
                 "use_hardlinks",
             ],
-            // 0258 adds editable scene_name; 0290 adds release_hash; historical files leave them unknown.
+            // 0258 adds editable scene_name; 0294 adds release_hash; historical files leave them unknown.
             "file_metadata" => &["release_hash", "scene_name"],
             // 0286 records Cloudflare challenge classification only for failures observed after it.
             "indexer_status" => &["last_error_code"],
@@ -389,7 +389,7 @@ async fn plan(conn: &Connection, lineage: SourceLineage) -> Result<Vec<String>, 
             "wanted_search_receipts" => &["deferred", "skipped_held"],
             // 0113 cannot infer a historical movie certification; 0166 descriptive facts arrive
             // with the next metadata refresh, as do the 0189 regional certifications and plots,
-            // and 0290 website/youtube_trailer_id/popularity.
+            // and 0294 website/youtube_trailer_id/popularity.
             "movie_metadata" => &[
                 "certification",
                 "localized_plots_json",

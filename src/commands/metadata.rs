@@ -526,7 +526,7 @@ pub(super) async fn prepare_due_incremental(
 pub(super) async fn schedule_due(c: &Connection, timestamp: i64) -> Result<()> {
     let mut due = c
         .query(
-            "SELECT media_type,cursor_id,upper_id,changed_ids_json FROM library_refresh_schedules
+            "SELECT media_type,cursor_id,upper_id,changed_ids_json IS NOT NULL FROM library_refresh_schedules
          WHERE next_run_at<=? AND command_id IS NULL ORDER BY next_run_at,media_type",
             [timestamp],
         )
@@ -537,18 +537,16 @@ pub(super) async fn schedule_due(c: &Connection, timestamp: i64) -> Result<()> {
             row.get::<String>(0)?,
             row.get::<i64>(1)?,
             row.get::<Option<i64>>(2)?,
-            row.get::<Option<String>>(3)?,
+            row.get::<i64>(3)? != 0,
         ));
     }
     drop(due);
-    for (media, cursor, prior_upper, changed_ids_json) in passes {
+    for (media, cursor, prior_upper, incremental) in passes {
         let upper = match prior_upper {
             Some(id) => id,
             None => begin_pass(c, &media, timestamp).await?.1,
         };
-        if media == "movies"
-            && let Some(raw_changed) = changed_ids_json.as_deref()
-        {
+        if media == "movies" && incremental {
             // Advance in one SQL query across all unchanged movies up to the next changed movie
             // (or pass completion), avoiding per-row JSON parsing and BTreeSet allocation.
             let next_changed = c
@@ -558,9 +556,9 @@ pub(super) async fn schedule_due(c: &Connection, timestamp: i64) -> Result<()> {
                      WHERE m.id>?1 AND m.id<=?2
                        AND typeof(d.tmdb_id)='integer' AND d.tmdb_id BETWEEN 1 AND ?3
                        AND d.id BETWEEN 1 AND ?3
-                       AND d.tmdb_id IN (SELECT value FROM json_each(?4))
+                       AND EXISTS (SELECT 1 FROM library_refresh_changed_movies f WHERE f.tmdb_id=d.tmdb_id)
                      ORDER BY m.id LIMIT 1",
-                    params![cursor, upper, MAX_REVISION, raw_changed],
+                    params![cursor, upper, MAX_REVISION],
                 )
                 .await?
                 .next()

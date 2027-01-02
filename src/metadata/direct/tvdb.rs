@@ -478,7 +478,7 @@ pub(in crate::metadata) async fn tvdb_series(
         cfg,
         state,
         &format!("series/{id}/extended"),
-        &[],
+        &[("meta".into(), "translations".into())],
         MAX_SERIES_BYTES,
     )
     .await?;
@@ -501,6 +501,9 @@ pub(in crate::metadata) async fn tvdb_series(
             .and_then(|l| l.next)
             .is_some_and(|next| !next.trim().is_empty());
         if data.episodes.is_empty() {
+            if has_next {
+                return Err(MetadataError::InvalidResponse);
+            }
             completed = true;
             break;
         }
@@ -516,7 +519,7 @@ pub(in crate::metadata) async fn tvdb_series(
     }
     if !completed {
         // Confirm there is no further page before authorizing catalog reconciliation.
-        let (tail, _): (TvdbEpisodesData, Option<TvdbLinks>) = tvdb_get_envelope(
+        let (tail, links): (TvdbEpisodesData, Option<TvdbLinks>) = tvdb_get_envelope(
             http,
             cfg,
             state,
@@ -525,7 +528,11 @@ pub(in crate::metadata) async fn tvdb_series(
             MAX_SERIES_BYTES,
         )
         .await?;
-        if !tail.episodes.is_empty() {
+        if !tail.episodes.is_empty()
+            || links
+                .and_then(|l| l.next)
+                .is_some_and(|s| !s.trim().is_empty())
+        {
             return Err(MetadataError::ResponseTooLarge);
         }
     }

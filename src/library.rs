@@ -1570,9 +1570,7 @@ pub(crate) async fn fetch(
                 season_type: if d == Domain::Tv { r.get(23)? } else { None },
                 dvd_available: d == Domain::Tv
                     && (r.get::<i64>(22)? != 0
-                        || r.get::<Option<String>>(24)?
-                            .as_deref()
-                            .is_some_and(|raw| raw.contains("\"type\":\"dvd\""))),
+                        || episode_order::dvd_advertised(r.get::<Option<String>>(24)?.as_deref())),
                 quality_profile_id: r.get(10)?,
                 profile_name: r.get(11)?,
                 series_type: r.get(12)?,
@@ -2216,11 +2214,7 @@ async fn queue_refresh(c: &Connection, d: Domain, id: i64) -> Result<()> {
     let queued =
         async { metadata::enqueue(c, target, CommandPriority::Normal, commands::now()?).await };
     queued.await.map(|_| ()).map_err(|error: commands::Error| {
-        Error(
-            error.0,
-            error.1,
-            "The metadata refresh of an imported title could not be queued",
-        )
+        Error(error.0, error.1, "The metadata refresh could not be queued")
     })
 }
 

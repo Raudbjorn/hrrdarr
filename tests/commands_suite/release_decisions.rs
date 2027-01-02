@@ -971,6 +971,26 @@ async fn both_domain_decisions_and_real_search_consumer() {
         .reasons,
         vec!["no_library_match"]
     );
+    // An alternate scene coordinate in another season is a valid automation target.
+    c.execute_batch("INSERT INTO series_scene_coordinates(series_id,tvdb_season,tvdb_episode,scene_season,scene_episode,slot)
+        VALUES(1,1,1,5,7,'scene_2');").await.unwrap();
+    let alternate = search::evaluate(
+        &c,
+        MediaDomain::Tv,
+        fixture_indexer_id,
+        &release("Harbor.S05E07.1080p.WEB-DL", true),
+        SearchContext::UserSearch,
+        now,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        alternate.target,
+        Some(ReleaseTarget::Tv {
+            series_id: 1,
+            episode_ids: vec![1]
+        })
+    );
     c.execute(
         "UPDATE library_settings SET use_scene_numbering=0 WHERE media_type='tv'",
         (),

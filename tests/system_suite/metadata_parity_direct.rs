@@ -97,7 +97,8 @@ async fn tvdb_direct_router(state: Arc<DirectMockState>) -> (String, JoinHandle<
         .route(
             "/v4/series/{id}/extended",
             get(
-                |State(s): State<Arc<DirectMockState>>, Path(id): Path<i64>, headers: HeaderMap| async move {
+                |State(s): State<Arc<DirectMockState>>, Path(id): Path<i64>, headers: HeaderMap, Query(q): Query<HashMap<String, String>>| async move {
+                    assert_eq!(q.get("meta").map(String::as_str), Some("translations"));
                     assert_eq!(headers.get("authorization").unwrap(), "Bearer jwt-token-123");
                     s.direct_hits.lock().unwrap().push(format!("tvdb:ext:{id}"));
                     Json(json!({
@@ -119,7 +120,8 @@ async fn tvdb_direct_router(state: Arc<DirectMockState>) -> (String, JoinHandle<
                             "seasonTypes": [{"name": "DVD Order", "type": "dvd"}],
                             "seasons": [{"number": 1, "name": "Direct Arc", "type": {"type": "dvd"}}],
                             "translations": {
-                                "nameTranslations": [{"language": "deu", "name": "Direkt DE"}]
+                                "nameTranslations": [{"language": "deu", "name": "Direkt DE"}],
+                                "overviewTranslations": [{"language": "deu", "overview": "Beschreibung"}]
                             }
                         }
                     }))
@@ -129,11 +131,18 @@ async fn tvdb_direct_router(state: Arc<DirectMockState>) -> (String, JoinHandle<
         .route(
             "/v4/series/{id}/episodes/{order}",
             get(
-                |State(s): State<Arc<DirectMockState>>, Path((id, order)): Path<(i64, String)>| async move {
+                |State(s): State<Arc<DirectMockState>>, Path((id, order)): Path<(i64, String)>, Query(q): Query<HashMap<String, String>>| async move {
                     s.direct_hits
                         .lock()
                         .unwrap()
                         .push(format!("tvdb:eps:{id}:{order}"));
+                    if id == 102 {
+                        return Json(json!({"data":{"episodes":[]},"links":{"next":"page2"}}));
+                    }
+                    if id == 103 {
+                        let page = q["page"].parse::<i64>().unwrap();
+                        return Json(json!({"data":{"episodes":[{"id":1000+page, "seasonNumber":1,"number":page+1,"name":"Episode"}]},"links":{"next":"more"}}));
+                    }
                     Json(json!({
                         "data": {
                             "episodes": [{
@@ -290,6 +299,17 @@ async fn operator_origin_status_and_direct_tvdb_tmdb_fallback_and_direct_only_mo
     // Direct TVDB v4 honors configured non-English language via translations when available.
     let tv_de = client.series_in_order(101, "de", "dvd").await.unwrap();
     assert_eq!(tv_de.title, "Direkt DE");
+
+    assert_eq!(tv_de.overview.as_deref(), Some("Beschreibung"));
+    // An empty intermediate page and overflow at the page cap cannot publish a partial catalog.
+    assert!(matches!(
+        client.series_in_order(102, "en", "dvd").await,
+        Err(hrrdarr::metadata::MetadataError::InvalidResponse)
+    ));
+    assert!(matches!(
+        client.series_in_order(103, "en", "dvd").await,
+        Err(hrrdarr::metadata::MetadataError::ResponseTooLarge)
+    ));
 
     let movie_lookup = client.lookup_movie("imdb:tt0133093").await.unwrap();
     assert_eq!(movie_lookup[0].external_id, 603);

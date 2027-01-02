@@ -125,6 +125,7 @@ async fn tv_refresh_passes_persisted_season_type_and_invalidates_in_flight_on_ch
                         Json(json!({
                             "tvdbId": 101,
                             "title": format!("Show ({order})"),
+                            "seasonTypes":[{"type":"dvd","name":"DVD","seasonNumbers":[2],"episodeCount":1}],
                             "seasons": [{"seasonNumber": season, "title": format!("Season {order}")}],
                             "episodes": [{"tvdbId": 501, "seasonNumber": season, "episodeNumber": num, "title": title}]
                         }))
@@ -208,7 +209,13 @@ async fn tv_refresh_passes_persisted_season_type_and_invalidates_in_flight_on_ch
     );
     drop(row);
 
-    // Pause an in-flight 'absolute' refresh and switch season_type to 'dvd' mid-flight.
+    // Exercise the existing editor payload while an old-order refresh is running.
+    c.execute(
+        r#"UPDATE series SET season_types_json='[{"type": "dvd"}]' WHERE id=1"#,
+        (),
+    )
+    .await
+    .unwrap();
     mock.hold_next.store(true, Ordering::SeqCst);
     let (_, inflight) = send(
         "POST",
@@ -224,7 +231,7 @@ async fn tv_refresh_passes_persisted_season_type_and_invalidates_in_flight_on_ch
     let (u_code, _) = send(
         "PUT",
         &format!("{base}/api/v1/tv/series/1"),
-        json!({"season_type": "dvd"}),
+        json!({"episode_order": "dvd"}),
     )
     .await;
     assert_eq!(u_code, 200);
@@ -242,24 +249,8 @@ async fn tv_refresh_passes_persisted_season_type_and_invalidates_in_flight_on_ch
     assert_eq!(cancelled_status["status"], "failed");
     assert_eq!(cancelled_status["error_code"], "target_changed");
 
-    // Next refresh fetches `/v2/tvdb/shows/eng/101/dvd` and updates episode to S02E01.
-    let (_, dvd_cmd) = send(
-        "POST",
-        &format!("{base}/api/v1/metadata-refresh/commands"),
-        json!({"target": {"media_type": "tv", "series_id": 1}, "priority": "high"}),
-    )
-    .await;
+    // The editor queues the new order atomically. No second command POST is needed.
     assert!(driver.step().await.unwrap());
-    let (_, dvd_status) = send(
-        "GET",
-        &format!(
-            "{base}/api/v1/metadata-refresh/commands/{}",
-            dvd_cmd["id"].as_str().unwrap()
-        ),
-        Value::Null,
-    )
-    .await;
-    assert_eq!(dvd_status["status"], "succeeded");
     let row = c
         .query(
             "SELECT season,number,title FROM episodes WHERE tvdb_id=501",
@@ -480,52 +471,28 @@ async fn sonarr_cloud_scene_daily_and_thexem_partial_shared_scene2_refresh() {
     .await;
     assert_eq!(p_code, 200, "{parsed}");
     assert_eq!(parsed["episodes"][0]["id"], 1, "{parsed}");
-    // Verify automation decision + downloaded-file matching also resolve scene_2 S05E07.
-    c.execute_batch(
-        "INSERT INTO quality_profiles(id,media_type,name) VALUES(1,'tv','HD');
-         INSERT INTO quality_profile_items(profile_id,media_type,quality_id,position,allowed) VALUES(1,'tv',7,0,1);
-         INSERT INTO quality_profile_policies(profile_id,media_type,upgrade_allowed,cutoff_quality_id,min_format_score,cutoff_format_score,min_upgrade_format_score,language_id)
-           VALUES(1,'tv',1,7,0,0,1,NULL);
-         UPDATE library_settings SET quality_profile_id=1,series_type='standard' WHERE series_id=1;
-         UPDATE episodes SET monitored=1,runtime=45 WHERE id=1;",
+    // A primary hit for a second episode must not hide the persisted alternate.
+    c.execute(
+        "UPDATE episodes SET scene_season_number=5,scene_episode_number=7 WHERE id=2",
+        (),
     )
     .await
     .unwrap();
-    let eval = hrrdarr::search::decision::evaluate(
-        &c,
-        hrrdarr::api::MediaDomain::Tv,
-        hrrdarr::search::decision::Context::UserSearch,
-        "Signal.S05E07.1080p.WEB-DL.mkv",
-        1024 * 1024 * 500,
-        None,
-        None,
-        None,
-        None,
-        &[],
-        None,
+    let (code, shared) = send(
+        "GET",
+        &format!("{base}/api/v1/tv/parse?title=Signal.S05E07.1080p.WEB-DL"),
+        Value::Null,
     )
-    .await
-    .unwrap();
+    .await;
+    assert_eq!(code, 200, "{shared}");
     assert_eq!(
-        eval.target,
-        Some(hrrdarr::search::decision::ReleaseTarget::Tv {
-            series_id: 1,
-            episode_ids: vec![1],
-        }),
-        "release decision must resolve scene_2 S05E07: {eval:?}"
-    );
-    let dl_eval = hrrdarr::search::downloaded::evaluate_file(
-        &c,
-        hrrdarr::db::MediaTarget::Episode(1),
-        "Signal.S05E07.1080p.WEB-DL.mkv",
-        1024 * 1024 * 500,
-        None,
-    )
-    .await
-    .unwrap();
-    assert!(
-        dl_eval.approved,
-        "downloaded-file matcher must resolve scene_2 S05E07: {dl_eval:?}"
+        shared["episodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|ep| ep["id"].as_i64().unwrap())
+            .collect::<Vec<_>>(),
+        [1, 2]
     );
 
     // Sync Sonarr Cloud daily catalog directly and confirm new add defaults series_type='daily'.
@@ -686,6 +653,26 @@ async fn incremental_movie_changed_refresh_skips_unchanged_and_falls_back_cleanl
         "{pass4:?}"
     );
     assert!(pass4.contains(&"movie:101".to_owned()) && pass4.contains(&"movie:202".to_owned()));
+
+    // A saved probe can precede a restart. The pass must keep the older coverage
+    // boundary even when no movie matches. Completion must drop the persisted index.
+    c.execute("UPDATE library_refresh_schedules SET next_run_at=0,last_changed_sync_at=1100,changed_checked_at=1200,changed_ids_json='[909,909]' WHERE media_type='movies'", ()).await.unwrap();
+    let indexed = c
+        .query(
+            "SELECT count(*) FROM library_refresh_changed_movies WHERE tmdb_id=909",
+            (),
+        )
+        .await
+        .unwrap()
+        .next()
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(indexed.get::<i64>(0).unwrap(), 1);
+    driver.step().await.unwrap();
+    let done = c.query("SELECT last_changed_sync_at,(SELECT count(*) FROM library_refresh_changed_movies) FROM library_refresh_schedules WHERE media_type='movies'", ()).await.unwrap().next().await.unwrap().unwrap();
+    assert_eq!(done.get::<i64>(0).unwrap(), 1200);
+    assert_eq!(done.get::<i64>(1).unwrap(), 0);
 
     mock_task.abort();
 }

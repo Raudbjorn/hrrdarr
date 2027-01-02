@@ -3315,7 +3315,9 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
             }
             // 0294_metadata_parity.sql adds metadata parity tables and columns.
             "metadata_parity" => {
-                "DROP TABLE daily_series_catalog;
+                "DROP TRIGGER library_refresh_movie_filter;
+                 DROP TABLE library_refresh_changed_movies;
+                 DROP TABLE daily_series_catalog;
                  DROP INDEX sonarr_scene_mappings_norm;
                  DROP INDEX sonarr_scene_mappings_tvdb;
                  DROP TABLE sonarr_scene_mappings;

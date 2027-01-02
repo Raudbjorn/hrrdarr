@@ -4,6 +4,15 @@ use libsql::{Connection, params};
 
 pub(super) const UNAVAILABLE: &str = "DVD order requires complete, unique DVD numbers from the metadata source. Refresh the series or use aired order.";
 
+pub(super) fn dvd_advertised(json: Option<&str>) -> bool {
+    json.and_then(|raw| serde_json::from_str::<Vec<serde_json::Value>>(raw).ok())
+        .is_some_and(|types| {
+            types
+                .iter()
+                .any(|entry| entry.get("type").and_then(|v| v.as_str()) == Some("dvd"))
+        })
+}
+
 pub(super) async fn record(
     c: &Connection,
     id: i64,
@@ -65,6 +74,9 @@ pub(super) async fn select_season_type(c: &Connection, id: i64, season_type: &st
     crate::commands::metadata::invalidate_tv_season_type(c, id)
         .await
         .map_err(|_| conflict())?;
+    if !has_mapping {
+        super::queue_refresh(c, super::Domain::Tv, id).await?;
+    }
     Ok(())
 }
 
@@ -92,10 +104,7 @@ pub(super) async fn select(c: &Connection, id: i64, order: &str) -> Result<()> {
         // persisting `season_type` and retiring in-flight refreshes so the next refresh fetches the
         // chosen provider order.
         let target_season_type = if order == "dvd" { "dvd" } else { "official" };
-        let supported = order == "aired"
-            || season_types_json
-                .as_deref()
-                .is_some_and(|raw| raw.contains("\"type\":\"dvd\""));
+        let supported = order == "aired" || dvd_advertised(season_types_json.as_deref());
         if !supported {
             return Err(bad(UNAVAILABLE));
         }
@@ -107,7 +116,7 @@ pub(super) async fn select(c: &Connection, id: i64, order: &str) -> Result<()> {
         crate::commands::metadata::invalidate_tv_season_type(c, id)
             .await
             .map_err(|_| conflict())?;
-        return Ok(());
+        return super::queue_refresh(c, super::Domain::Tv, id).await;
     };
     let crate::metadata::DvdMapping {
         coordinates: mut map,

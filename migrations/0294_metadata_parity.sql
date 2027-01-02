@@ -129,3 +129,16 @@ ALTER TABLE library_refresh_schedules ADD COLUMN changed_ids_json TEXT
            AND json_valid(changed_ids_json) AND json_type(changed_ids_json)='array'));
 ALTER TABLE library_refresh_schedules ADD COLUMN changed_checked_at INTEGER
     CHECK (changed_checked_at IS NULL OR (typeof(changed_checked_at)='integer' AND changed_checked_at >= 0));
+
+-- One movie pass can survive restarts. Index the bounded change feed once at
+-- publication, before command claims, and clear its index on completion/cancel.
+CREATE TABLE library_refresh_changed_movies (
+    tmdb_id INTEGER PRIMARY KEY CHECK (tmdb_id BETWEEN 1 AND 2147483647)
+) STRICT;
+CREATE TRIGGER library_refresh_movie_filter AFTER UPDATE OF changed_ids_json ON library_refresh_schedules
+WHEN NEW.media_type='movies' AND NEW.changed_ids_json IS NOT OLD.changed_ids_json
+BEGIN
+    DELETE FROM library_refresh_changed_movies;
+    INSERT INTO library_refresh_changed_movies(tmdb_id)
+        SELECT DISTINCT value FROM json_each(NEW.changed_ids_json);
+END;

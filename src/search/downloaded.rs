@@ -1341,6 +1341,17 @@ mod tests {
             ["filename_target_mismatch"]
         );
         c.execute_batch("UPDATE episodes SET scene_season_number=3,scene_episode_number=8,unverified_scene_numbering=0 WHERE id=1;").await.unwrap();
+        c.execute_batch("INSERT INTO series_scene_coordinates(series_id,tvdb_season,tvdb_episode,scene_season,scene_episode,slot)
+            VALUES(1,1,1,5,7,'scene_2');").await.unwrap();
+        let alternate = evaluate_fresh_release(
+            &c,
+            &MediaTarget::Episode(1),
+            "Harbor.S05E07.1080p.WEB-DL.mkv",
+            1073741824,
+        )
+        .await
+        .unwrap();
+        assert!(alternate.accepted.is_some(), "{:?}", alternate.reasons);
         // A known mapping is never overridden: the ordinary coordinate no longer imports.
         assert_eq!(
             evaluate_fresh_release(
@@ -2352,24 +2363,20 @@ fn scan_members(
         N::Season { season } if folder => {
             // Without a scene mapping for the folder's season, an unmapped pack selects
             // only unmapped episodes by ordinary season, the same fallback search uses.
-            let scene_season_exists = catalog.iter().any(|m| {
-                m.scene_season == Some(*season)
-                    || m.scene_coordinates.iter().any(|&(cs, _)| cs == *season)
-            });
+            let scene_season_exists = scene && catalog.iter().any(|m| m.in_scene_season(*season));
             let hits: Vec<_> = catalog
                 .iter()
                 .enumerate()
                 .filter(|(_, m)| {
-                    m.season == *season
-                        && (!scene
-                            || scene_season_exists
-                            || (m.scene_season.is_none()
-                                && m.scene_episode.is_none()
-                                && m.scene_coordinates.is_empty()))
+                    if scene_season_exists {
+                        m.in_scene_season(*season)
+                    } else {
+                        m.season == *season && (!scene || !m.has_scene_mapping())
+                    }
                 })
                 .map(|(i, _)| i)
                 .collect();
-            add(&hits, false, true)?;
+            add(&hits, scene_season_exists, true)?;
         }
         N::Season { .. } => return Err(SearchError("file_numbering_incomplete")),
         N::PartialSeason { .. } => return Err(SearchError("partial_season_pack")),
@@ -2387,6 +2394,18 @@ fn scan_members(
     }
     Ok(result)
 }
+impl ScanMember {
+    fn has_scene_mapping(&self) -> bool {
+        self.scene_season.is_some()
+            || self.scene_episode.is_some()
+            || !self.scene_coordinates.is_empty()
+    }
+    fn in_scene_season(&self, season: i64) -> bool {
+        self.scene_season == Some(season)
+            || self.scene_coordinates.iter().any(|&(s, _)| s == season)
+    }
+}
+
 fn scene_season_allows(
     catalog: &[ScanMember],
     season: i64,
@@ -2396,12 +2415,25 @@ fn scene_season_allows(
     let mut numbers = BTreeSet::new();
     let mut duplicate = false;
     let mut unverified = false;
-    for m in catalog.iter().filter(|m| m.scene_season == Some(season)) {
-        let number = m
-            .scene_episode
-            .filter(|n| *n > 0)
-            .ok_or(SearchError("scene_mapping_incomplete"))?;
-        duplicate |= !numbers.insert(number);
+    for m in catalog.iter().filter(|m| m.in_scene_season(season)) {
+        // The primary pair is normally also present in the coordinate table.
+        // Only reuse by another episode makes a scene number ambiguous.
+        let mut own = BTreeSet::new();
+        if m.scene_season == Some(season) {
+            own.insert(
+                m.scene_episode
+                    .filter(|n| *n > 0)
+                    .ok_or(SearchError("scene_mapping_incomplete"))?,
+            );
+        }
+        own.extend(
+            m.scene_coordinates
+                .iter()
+                .filter_map(|&(s, n)| (s == season).then_some(n)),
+        );
+        for number in own {
+            duplicate |= !numbers.insert(number);
+        }
         unverified |= m.unverified_scene;
     }
     if numbers.is_empty() {
@@ -2410,7 +2442,7 @@ fn scene_season_allows(
         // sit in the folder's ordinary season; a known mapping is never overridden.
         if members
             .iter()
-            .all(|m| m.scene_season.is_none() && m.scene_episode.is_none() && m.season == season)
+            .all(|m| !m.has_scene_mapping() && m.season == season)
         {
             if let parser::DownloadedNumbering::Episodes {
                 season: s,
@@ -2441,7 +2473,7 @@ fn scene_season_allows(
     {
         return Ok(false);
     }
-    Ok(members.iter().all(|m| m.scene_season == Some(season)))
+    Ok(members.iter().all(|m| m.in_scene_season(season)))
 }
 
 fn scan_runtime(members: &[ScanMember], series_runtime: Option<i64>) -> super::Result<Option<i64>> {
@@ -3905,6 +3937,20 @@ mod scan_tests {
             folder_name: Some("Harbor.S01.1080p.WEB-DL"),
             ..input("Harbor.S01E07.1080p.WEB-DL.mkv")
         };
+        // A scene_2 season differs from both the primary and ordinary seasons.
+        c.execute_batch("INSERT INTO series_scene_coordinates(series_id,tvdb_season,tvdb_episode,scene_season,scene_episode,slot)
+            VALUES(1,1,1,5,7,'scene_2');").await.unwrap();
+        eligible(
+            assess(
+                &c,
+                &tv,
+                ScanFileInput {
+                    folder_name: Some("Harbor.S05.1080p.WEB-DL"),
+                    ..input("Harbor.S05E07.1080p.WEB-DL.mkv")
+                },
+            )
+            .await,
+        );
         // Ordinary 1x01 is mapped to scene 1x07. Falling back would claim the same ID.
         let wrong = ScanFileInput {
             folder_name: file.folder_name,

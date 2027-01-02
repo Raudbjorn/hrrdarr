@@ -74,25 +74,16 @@ pub(crate) fn parse_sonarr_scene_mappings(
         return Err(MetadataError::InvalidResponse);
     }
     let mut out = Vec::new();
-    let mut dropped = 0usize;
+    // Reject the entire authoritative response if any required key is invalid.
     for item in items {
         let wire = serde_json::from_value::<WireSonarrSceneMapping>(item.clone())
             .map_err(|_| MetadataError::InvalidResponse)?;
-        let Some(tvdb_id) = wire
+        let tvdb_id = wire
             .tvdb_id
             .filter(|id| (1..=i64::from(i32::MAX)).contains(id))
-        else {
-            dropped += 1;
-            continue;
-        };
-        let Some(title) = opt_text(wire.title, 512) else {
-            dropped += 1;
-            continue;
-        };
-        let Some(normalized_title) = normalize_alias(&title) else {
-            dropped += 1;
-            continue;
-        };
+            .ok_or(MetadataError::InvalidResponse)?;
+        let title = opt_text(wire.title, 512).ok_or(MetadataError::InvalidResponse)?;
+        let normalized_title = normalize_alias(&title).ok_or(MetadataError::InvalidResponse)?;
         out.push(SonarrSceneMapping {
             tvdb_id,
             title,
@@ -104,11 +95,6 @@ pub(crate) fn parse_sonarr_scene_mappings(
             filter_regex: opt_text(wire.filter_regex, 512),
             comment: opt_text(wire.comment, 1024),
         });
-    }
-    // Never treat a non-empty malformed catalog (where every entry was dropped) as a valid empty
-    // catalog that would destructively clear existing Sonarr scene aliases.
-    if !items.is_empty() && out.is_empty() && dropped > 0 {
-        return Err(MetadataError::InvalidResponse);
     }
     Ok(out)
 }
@@ -328,29 +314,6 @@ pub(crate) async fn replace_scene_coordinates(
     Ok(desired.len())
 }
 
-/// Resolves all TVDB `(season, episode)` coordinates mapped from a scene `(season, episode)`
-/// across both primary `scene` and alternate `scene_2` rows.
-pub(crate) async fn lookup_scene_coordinates(
-    c: &Connection,
-    series_id: i64,
-    scene_season: i64,
-    scene_episode: i64,
-) -> std::result::Result<Vec<(i64, i64)>, libsql::Error> {
-    let mut rows = c
-        .query(
-            "SELECT DISTINCT tvdb_season,tvdb_episode FROM series_scene_coordinates
-             WHERE series_id=? AND scene_season=? AND scene_episode=?
-             ORDER BY tvdb_season,tvdb_episode LIMIT 64",
-            params![series_id, scene_season, scene_episode],
-        )
-        .await?;
-    let mut out = Vec::new();
-    while let Some(row) = rows.next().await? {
-        out.push((row.get::<i64>(0)?, row.get::<i64>(1)?));
-    }
-    Ok(out)
-}
-
 /// Loads all persisted scene coordinate mappings for a series: `(tvdb_season, tvdb_episode)` ->
 /// list of `(scene_season, scene_episode)` across both primary `scene` and alternate `scene_2`.
 pub(crate) async fn series_scene_coordinate_map(
@@ -460,12 +423,16 @@ mod tests {
                 "tvdbId": 101,
                 "sceneOrigin": "tvdb",
                 "comment": "split season"
-            },
-            {
-                "title": "Ignored Bad Id",
-                "tvdbId": 0
             }
         ]);
+        // A partial replacement would discard previously published aliases.
+        for invalid in [
+            json!({}),
+            json!({"tvdbId":0,"title":"Bad"}),
+            json!({"tvdbId":101,"title":" "}),
+        ] {
+            assert!(parse_sonarr_scene_mappings(&json!([body[0], invalid])).is_err());
+        }
         let mappings = parse_sonarr_scene_mappings(&body).unwrap();
         assert_eq!(mappings.len(), 1);
         assert_eq!(mappings[0].tvdb_id, 101);
