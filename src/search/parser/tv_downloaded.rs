@@ -7,7 +7,7 @@ use super::tv::{
 };
 use super::tv_daily_anime::{
     DailyHit, daily_date_at, daily_part_suffix, parse_decimal_special, scan_dashless_absolute,
-    scan_ep_prefix,
+    scan_ep_prefix, spaced_range_tail_ends_range,
 };
 use super::{DownloadedNumbering, MAX_DOWNLOADED_MEMBERS, Numbering, quality};
 use std::collections::BTreeSet;
@@ -273,6 +273,8 @@ fn scan_downloaded_daily(
 }
 
 fn parse_downloaded_spaced_range(
+    value: &str,
+    tokens: &[&str],
     lower: &[String],
     start: usize,
     scan_numbers: ScanNumbersFn,
@@ -303,11 +305,16 @@ fn parse_downloaded_spaced_range(
     {
         return Ok(None);
     }
-    let (Ok(a), Ok(b)) = (raw.parse::<i64>(), end_digits.parse::<i64>()) else {
+    // Only treat the second number as a range end when `~` separates them or release metadata /
+    // end-of-string immediately follows (so `Show - 05 - 12 Angry Men` stays episode 5).
+    if sep != "~" && !spaced_range_tail_ends_range(value, tokens, lower, start + 3) {
         return Ok(None);
+    }
+    let (Ok(a), Ok(b)) = (raw.parse::<i64>(), end_digits.parse::<i64>()) else {
+        return Err("invalid_numbering");
     };
     if b <= a {
-        return Ok(None);
+        return Err("invalid_numbering");
     }
     let numbers = scan_numbers(&format!("{raw}-{end_digits}"))?;
     Ok(Some((numbers, start + 3)))
@@ -335,7 +342,9 @@ fn downloaded_absolute_at(
             },
         }));
     }
-    if let Some((numbers, end)) = parse_downloaded_spaced_range(lower, start, scan_numbers)? {
+    if let Some((numbers, end)) =
+        parse_downloaded_spaced_range(value, tokens, lower, start, scan_numbers)?
+    {
         let compatible = (numbers.len() <= MAX_ABSOLUTE_RANGE).then(|| Numbering::Absolute {
             episodes: numbers.clone(),
             special_episode: None,

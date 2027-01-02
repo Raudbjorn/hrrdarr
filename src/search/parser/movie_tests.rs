@@ -121,6 +121,24 @@ fn movie_id_extraction_table() {
             None,
             None,
         ),
+        (
+            "{tmdb-530915} 1917 1080p",
+            "1917",
+            None,
+            None,
+            Some(530915),
+            None,
+            Some("HDTV-1080p"),
+        ),
+        (
+            "{tmdb-530915} 1917 2019 1080p",
+            "1917",
+            Some(2019),
+            None,
+            Some(530915),
+            None,
+            Some("HDTV-1080p"),
+        ),
     ] {
         let parsed = parse(input, false).unwrap_or_else(|e| panic!("{input}: {e}"));
         assert_eq!(parsed.title, title, "{input}");
@@ -196,10 +214,18 @@ fn movie_yearless_and_safeguards_table() {
         assert_eq!(parsed.edition.as_deref(), edition, "{input}");
         assert_eq!(parsed.quality_name.as_deref(), quality, "{input}");
     }
-    // Yearless title-with-edition keeps TitleChoices disambiguation intact.
-    let parsed_fc = parse("The.Final.Cut.1080p.BluRay", false).unwrap();
-    let choices = TitleChoices::new("The.Final.Cut.1080p.BluRay", Some(&parsed_fc));
-    assert!(choices.rank("The Final Cut").is_some());
+    // Yearless title-with-edition keeps TitleChoices disambiguation intact (including interior IDs).
+    for sample in [
+        "The.Final.Cut.1080p.BluRay",
+        "The {tmdb-101} Final Cut 1080p",
+    ] {
+        let mut parsed_fc = parse(sample, false).unwrap();
+        let choices = TitleChoices::new(sample, Some(&parsed_fc));
+        let rank = choices.rank("The Final Cut").expect(sample);
+        choices.apply(rank, &mut parsed_fc);
+        assert_eq!(parsed_fc.title, "The Final Cut", "{sample}");
+        assert_eq!(parsed_fc.edition, None, "{sample}");
+    }
 
     // Folder classification recognizes ID-tagged folders as release identities, not plain folders.
     assert!(names_release("Harbor {tmdb-101}", false));

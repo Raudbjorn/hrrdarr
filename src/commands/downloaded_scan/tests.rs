@@ -808,6 +808,7 @@ fn the_nearest_release_folder_identifies_a_file_and_a_container_never_does() {
                 Some(root),
                 tracked,
                 titled.then_some("Harbor"),
+                titled,
                 true
             )
             .as_deref(),
@@ -1061,11 +1062,12 @@ async fn untracked_movie_scan_resolves_distinct_id_tagged_remakes_and_id_only_di
              INSERT INTO movie_metadata(id,tmdb_id,imdb_id,title,year,runtime,original_language)
                 VALUES
                     (2,202,'tt0000202','Harbor',1982,100,1),
-                    (3,203,'tt0000203','Solo',2019,100,1);
+                    (3,203,'tt0000203','Solo',2019,100,1),
+                    (4,204,'tt0000204','Beacon',2021,100,1);
              INSERT INTO movies(id,metadata_id,path)
-                VALUES(2,2,'/fictional/movie-1982'),(3,3,'/fictional/solo');
+                VALUES(2,2,'/fictional/movie-1982'),(3,3,'/fictional/solo'),(4,4,'/fictional/beacon');
              INSERT INTO library_settings(media_type,movie_id,quality_profile_id,minimum_availability)
-                VALUES('movies',2,2,'released'),('movies',3,2,'released');",
+                VALUES('movies',2,2,'released'),('movies',3,2,'released'),('movies',4,2,'released');",
         )
         .await
         .unwrap();
@@ -1115,8 +1117,45 @@ async fn untracked_movie_scan_resolves_distinct_id_tagged_remakes_and_id_only_di
         );
     }
 
+    // Plain untracked directory scan with an ID-only filename does not treat `incoming` as title.
+    let id_dir = scratch.0.join("incoming_id_only");
+    std::fs::create_dir(&id_dir).unwrap();
+    std::fs::write(id_dir.join("tmdb-203.1080p.WEB-DL.flv"), wav()).unwrap();
+    let id_dir_scan = Uuid::new_v4();
+    enqueue(
+        &db,
+        MediaDomain::Movies,
+        input(id_dir_scan, &id_dir, ScanMode::Copy),
+    )
+    .await
+    .unwrap();
+    run(&db, actual_claim(&db, id_dir_scan).await.unwrap())
+        .await
+        .unwrap();
+    let row = connection(&db)
+        .await
+        .unwrap()
+        .query(
+            "SELECT movie_id,disposition,reasons_json FROM downloaded_scan_children WHERE command_id=?",
+            [id_dir_scan.hyphenated().to_string()],
+        )
+        .await
+        .unwrap()
+        .next()
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.get::<Option<i64>>(0).unwrap(), Some(3));
+    assert!(
+        !row.get::<String>(2)
+            .unwrap()
+            .contains("filename_target_mismatch"),
+        "plain container must not conflict with ID-only filename: {:?}",
+        row.get::<String>(2).unwrap()
+    );
+
     // Direct untracked file scan with only an ID tag (empty title) resolves its movie owner.
-    let id_only = scratch.0.join("tmdb-203.1080p.WEB-DL.flv");
+    let id_only = scratch.0.join("tmdb-204.1080p.WEB-DL.flv");
     std::fs::write(&id_only, wav()).unwrap();
     let file_scan = Uuid::new_v4();
     enqueue(
@@ -1142,17 +1181,16 @@ async fn untracked_movie_scan_resolves_distinct_id_tagged_remakes_and_id_only_di
         .await
         .unwrap()
         .unwrap();
-    let movie_id = row.get::<Option<i64>>(0).unwrap();
-    let disposition = row.get::<String>(1).unwrap();
-    let reasons = row.get::<String>(2).unwrap();
-    assert_eq!(
-        movie_id,
-        Some(3),
-        "id-only direct file must resolve movie 3: disposition={disposition} reasons={reasons}"
-    );
+    assert_eq!(row.get::<Option<i64>>(0).unwrap(), Some(4));
     assert!(
-        !reasons.contains("missing_owner_identification")
-            && !reasons.contains("filename_target_mismatch"),
-        "id-only direct file must identify owner: disposition={disposition} reasons={reasons}"
+        !row.get::<String>(2)
+            .unwrap()
+            .contains("missing_owner_identification")
+            && !row
+                .get::<String>(2)
+                .unwrap()
+                .contains("filename_target_mismatch"),
+        "id-only direct file must identify owner: {:?}",
+        row.get::<String>(2).unwrap()
     );
 }

@@ -611,11 +611,14 @@ pub(crate) async fn evaluate_with_pending(
         {
             return Ok(ReleaseDecision::reject("no_library_match"));
         }
-        let effective_tmdb = tmdb_id.or(parsed.tmdb_id);
-        let effective_imdb = imdb_id.as_deref().or(parsed.imdb_id.as_deref());
+        let indexer_identified = tmdb_id.is_some() || imdb_id.is_some();
+        let parsed_tmdb = parsed.tmdb_id;
+        let parsed_imdb = parsed.imdb_id.as_deref();
         let titles = parser::TitleChoices::new(title, Some(&parsed));
         let mut best = 0;
-        let identified = effective_tmdb.is_some() || effective_imdb.is_some();
+        let mut id_candidates: Vec<(usize, bool, bool, Candidate)> = Vec::new();
+        let mut parsed_tmdb_known = false;
+        let mut parsed_imdb_known = false;
         let mut rows=c.query("SELECT m.id,d.id,d.title,d.year,d.secondary_year,d.tmdb_id,d.imdb_id,m.monitored,l.quality_profile_id,l.minimum_availability,d.runtime,d.status,d.in_cinemas,d.digital_release,d.physical_release,d.original_language,f.id FROM movies m JOIN movie_metadata d ON d.id=m.metadata_id LEFT JOIN library_settings l ON l.movie_id=m.id LEFT JOIN movie_files f ON f.movie_id=m.id ORDER BY m.id LIMIT 10001",()).await?;
         let mut scanned = 0;
         while let Some(r) = rows.next().await? {
@@ -623,12 +626,31 @@ pub(crate) async fn evaluate_with_pending(
             if scanned > 10000 {
                 return Err(SearchError("library_match_limit"));
             }
+            let stored_tmdb = r.get::<Option<i64>>(5)?;
             let stored_imdb = r.get::<Option<String>>(6)?;
-            if !id_agrees(r.get(5)?, effective_tmdb)
-                || effective_imdb.is_some_and(|v| {
+            // Track whether a title-parsed ID belongs to any movie in the library so an ID
+            // owned by another movie never falls back to an ID-less movie by title.
+            let parsed_tmdb_hit = parsed_tmdb.is_some_and(|t| stored_tmdb == Some(i64::from(t)));
+            let parsed_imdb_hit = parsed_imdb.is_some_and(|v| {
+                stored_imdb
+                    .as_deref()
+                    .is_some_and(|s| s.eq_ignore_ascii_case(v))
+            });
+            parsed_tmdb_known |= parsed_tmdb_hit;
+            parsed_imdb_known |= parsed_imdb_hit;
+            // Indexer-supplied IDs stay strict; title-parsed IDs treat missing stored IDs as
+            // unknown and only reject an explicit stored conflict.
+            if !id_agrees(stored_tmdb, *tmdb_id)
+                || imdb_id.as_deref().is_some_and(|v| {
                     stored_imdb
                         .as_deref()
                         .is_none_or(|s| !s.eq_ignore_ascii_case(v))
+                })
+                || parsed_tmdb.is_some_and(|t| stored_tmdb.is_some_and(|s| s != i64::from(t)))
+                || parsed_imdb.is_some_and(|v| {
+                    stored_imdb
+                        .as_deref()
+                        .is_some_and(|s| !s.eq_ignore_ascii_case(v))
                 })
             {
                 continue;
@@ -639,8 +661,9 @@ pub(crate) async fn evaluate_with_pending(
             {
                 continue;
             }
+            let row_identified = indexer_identified || parsed_tmdb_hit || parsed_imdb_hit;
             let mut rank = titles.rank(&r.get::<String>(2)?);
-            if !identified || (titles.full_rank() > 0 && rank != Some(titles.full_rank())) {
+            if !row_identified || (titles.full_rank() > 0 && rank != Some(titles.full_rank())) {
                 let mut aliases = c
                     .query(
                         "SELECT title FROM movie_alternative_titles WHERE metadata_id=? LIMIT 65",
@@ -653,7 +676,7 @@ pub(crate) async fn evaluate_with_pending(
                     if count > 64 {
                         // The extra row detects overflow. An external ID still
                         // identifies the movie without relying on more aliases.
-                        if identified {
+                        if row_identified {
                             break;
                         }
                         return Err(SearchError("movie_alias_limit"));
@@ -661,19 +684,10 @@ pub(crate) async fn evaluate_with_pending(
                     rank = rank.max(titles.rank(&a.get::<String>(0)?));
                 }
             }
-            // IDs remain authoritative. Without one, only compare candidates
-            // matching the longest library title or alias, preserving ties.
-            let Some(rank) = rank.or(identified.then_some(0)) else {
+            let Some(rank) = rank.or(row_identified.then_some(0)) else {
                 continue;
             };
-            if !identified && rank < best {
-                continue;
-            }
-            if !identified && rank > best {
-                candidates.clear();
-            }
-            best = rank;
-            candidates.push(Candidate {
+            let entry = Candidate {
                 target: ReleaseTarget::Movies {
                     movie_id: r.get(0)?,
                 },
@@ -688,7 +702,29 @@ pub(crate) async fn evaluate_with_pending(
                 monitored: r.get::<i64>(7)? == 1,
                 files: vec![r.get(16)?],
                 air_dates: Vec::new(),
-            });
+            };
+            if row_identified {
+                id_candidates.push((rank, parsed_tmdb_hit, parsed_imdb_hit, entry));
+            } else {
+                if rank < best {
+                    continue;
+                }
+                if rank > best {
+                    candidates.clear();
+                }
+                best = rank;
+                candidates.push(entry);
+            }
+        }
+        if indexer_identified || parsed_tmdb_known || parsed_imdb_known {
+            candidates = id_candidates
+                .into_iter()
+                .filter(|&(_, th, ih, _)| (!parsed_tmdb_known || th) && (!parsed_imdb_known || ih))
+                .map(|(rank, _, _, candidate)| {
+                    best = rank;
+                    candidate
+                })
+                .collect();
         }
         titles.apply(best, &mut parsed);
     }

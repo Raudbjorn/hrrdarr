@@ -283,9 +283,20 @@ async fn evaluate_bound(
     // Obfuscated and home-made names say nothing. The grab already tied the release to this title.
     let title;
     let (stem, mut parsed) = match (parser::parse(stem, tv), release) {
-        (Ok(mut parsed), Some((_, release))) => {
-            parsed.quality_name = parsed.quality_name.or(release.quality_name);
-            (stem, parsed)
+        (Ok(mut parsed), Some((name, mut release))) => {
+            if !tv
+                && parsed.year.is_none()
+                && parsed.imdb_id.is_none()
+                && parsed.tmdb_id.is_none()
+                && parser::normalize(&parsed.title) != parser::normalize(&release.title)
+            {
+                release.quality_name = release.quality_name.or(parsed.quality_name);
+                title = name;
+                (title.as_str(), release)
+            } else {
+                parsed.quality_name = parsed.quality_name.or(release.quality_name);
+                (stem, parsed)
+            }
         }
         (Ok(parsed), None) => (stem, parsed),
         (Err(_), Some((name, release))) => {
@@ -406,18 +417,28 @@ async fn evaluate_bound(
             let old = r.get::<Option<i64>>(7)?;
             let stored_tmdb = r.get::<Option<i64>>(8)?;
             let stored_imdb = r.get::<Option<String>>(9)?;
-            if parsed
+            let tmdb_conflict = parsed
                 .tmdb_id
-                .is_some_and(|t| stored_tmdb != Some(i64::from(t)))
-                || parsed.imdb_id.as_deref().is_some_and(|i| {
-                    stored_imdb
-                        .as_deref()
-                        .is_none_or(|s| !s.eq_ignore_ascii_case(i))
-                })
+                .is_some_and(|t| stored_tmdb.is_some_and(|s| s != i64::from(t)));
+            let imdb_conflict = parsed.imdb_id.as_deref().is_some_and(|i| {
+                stored_imdb
+                    .as_deref()
+                    .is_some_and(|s| !s.eq_ignore_ascii_case(i))
+            });
+            if tmdb_conflict
+                || imdb_conflict
+                || other_movie_owns_id(c, *id, parsed.tmdb_id, parsed.imdb_id.as_deref()).await?
             {
                 return Ok(rejected("filename_target_mismatch"));
             }
-            let id_matched = parsed.tmdb_id.is_some() || parsed.imdb_id.is_some();
+            let id_matched = parsed
+                .tmdb_id
+                .is_some_and(|t| stored_tmdb == Some(i64::from(t)))
+                || parsed.imdb_id.as_deref().is_some_and(|i| {
+                    stored_imdb
+                        .as_deref()
+                        .is_some_and(|s| s.eq_ignore_ascii_case(i))
+                });
             if parsed.year.is_some() && parsed.year != year && parsed.year != secondary {
                 return Ok(rejected("filename_year_mismatch"));
             }
@@ -1828,16 +1849,48 @@ async fn scan_owner_facts(c: &Connection, owner: ScanOwner) -> super::Result<Sca
     }
     Ok(facts)
 }
+async fn other_movie_owns_id(
+    c: &Connection,
+    movie_id: i64,
+    tmdb_id: Option<u32>,
+    imdb_id: Option<&str>,
+) -> super::Result<bool> {
+    if let Some(t) = tmdb_id
+        && c.query(
+            "SELECT 1 FROM movies m JOIN movie_metadata d ON d.id=m.metadata_id WHERE d.tmdb_id=?1 AND m.id!=?2 LIMIT 1",
+            params![i64::from(t), movie_id],
+        )
+        .await?
+        .next()
+        .await?
+        .is_some()
+    {
+        return Ok(true);
+    }
+    if let Some(i) = imdb_id
+        && c.query(
+            "SELECT 1 FROM movies m JOIN movie_metadata d ON d.id=m.metadata_id WHERE LOWER(d.imdb_id)=LOWER(?1) AND m.id!=?2 LIMIT 1",
+            params![i, movie_id],
+        )
+        .await?
+        .next()
+        .await?
+        .is_some()
+    {
+        return Ok(true);
+    }
+    Ok(false)
+}
 fn identity_agrees(facts: &ScanOwnerFacts, observed: &parser::ParsedRelease) -> bool {
     if facts.owner.media() == MediaDomain::Movies {
         if observed
             .tmdb_id
-            .is_some_and(|t| facts.tmdb_id != Some(i64::from(t)))
+            .is_some_and(|t| facts.tmdb_id.is_some_and(|s| s != i64::from(t)))
             || observed.imdb_id.as_deref().is_some_and(|i| {
                 facts
                     .imdb_id
                     .as_deref()
-                    .is_none_or(|s| !s.eq_ignore_ascii_case(i))
+                    .is_some_and(|s| !s.eq_ignore_ascii_case(i))
             })
         {
             return false;
@@ -1848,7 +1901,16 @@ fn identity_agrees(facts: &ScanOwnerFacts, observed: &parser::ParsedRelease) -> 
         {
             return false;
         }
-        if observed.tmdb_id.is_some() || observed.imdb_id.is_some() {
+        let id_matched = observed
+            .tmdb_id
+            .is_some_and(|t| facts.tmdb_id == Some(i64::from(t)))
+            || observed.imdb_id.as_deref().is_some_and(|i| {
+                facts
+                    .imdb_id
+                    .as_deref()
+                    .is_some_and(|s| s.eq_ignore_ascii_case(i))
+            });
+        if id_matched {
             return true;
         }
     }
@@ -1898,7 +1960,10 @@ pub(crate) async fn resolve_scan_owner(
     let mut rows = c.query(sql, ()).await?;
     let mut count = 0;
     let mut bytes = 0usize;
-    let mut matches = BTreeSet::new();
+    let mut id_matches: Vec<(i64, bool, bool)> = Vec::new();
+    let mut title_matches = BTreeSet::new();
+    let mut tmdb_seen_in_lib = false;
+    let mut imdb_seen_in_lib = false;
     while let Some(r) = rows.next().await? {
         count += 1;
         if count > 20_000 {
@@ -1911,31 +1976,53 @@ pub(crate) async fn resolve_scan_owner(
         }
         let primary_year = r.get::<Option<i64>>(2)?;
         let secondary_year = r.get::<Option<i64>>(3)?;
+        let mut tmdb_hit = false;
+        let mut imdb_hit = false;
         if media != MediaDomain::Tv {
             let stored_tmdb = r.get::<Option<i64>>(4)?;
             let stored_imdb = scan_text(&r, 5, 64)?;
-            if parsed_tmdb.is_some_and(|t| stored_tmdb != Some(i64::from(t)))
-                || parsed_imdb.is_some_and(|i| {
-                    stored_imdb
-                        .as_deref()
-                        .is_none_or(|s| !s.eq_ignore_ascii_case(i))
-                })
-            {
+            tmdb_hit = parsed_tmdb.is_some_and(|t| stored_tmdb == Some(i64::from(t)));
+            imdb_hit = parsed_imdb.is_some_and(|i| {
+                stored_imdb
+                    .as_deref()
+                    .is_some_and(|s| s.eq_ignore_ascii_case(i))
+            });
+            tmdb_seen_in_lib |= tmdb_hit;
+            imdb_seen_in_lib |= imdb_hit;
+            let tmdb_conflict =
+                parsed_tmdb.is_some_and(|t| stored_tmdb.is_some_and(|s| s != i64::from(t)));
+            let imdb_conflict = parsed_imdb.is_some_and(|i| {
+                stored_imdb
+                    .as_deref()
+                    .is_some_and(|s| !s.eq_ignore_ascii_case(i))
+            });
+            if tmdb_conflict || imdb_conflict {
                 continue;
             }
             if year.is_some_and(|y| primary_year != Some(y) && secondary_year != Some(y)) {
                 continue;
             }
         }
-        let rank = titles.rank(&title).or(id_tagged.then_some(0));
-        if let Some(rank) = rank.filter(|&rank| rank >= best) {
+        let row_id = scan_id(r.get(0)?)?;
+        if tmdb_hit || imdb_hit {
+            id_matches.push((row_id, tmdb_hit, imdb_hit));
+        } else if let Some(rank) = titles.rank(&title).filter(|&rank| rank >= best) {
             if rank > best {
-                matches.clear();
+                title_matches.clear();
                 best = rank;
             }
-            matches.insert(scan_id(r.get(0)?)?);
+            title_matches.insert(row_id);
         }
     }
+    let matches: BTreeSet<i64> = if tmdb_seen_in_lib || imdb_seen_in_lib {
+        id_matches
+            .into_iter()
+            .filter(|&(_, th, ih)| (!tmdb_seen_in_lib || th) && (!imdb_seen_in_lib || ih))
+            .map(|(id, _, _)| id)
+            .collect()
+    } else {
+        title_matches
+    };
     if matches.len() != 1 {
         return Err(SearchError(if matches.is_empty() {
             "no_library_match"
@@ -2613,6 +2700,17 @@ async fn evaluate_scan_inner(
             continue;
         }
         if !identity_agrees(&facts, &observed.parsed) {
+            return Ok(scan_rejected("filename_target_mismatch"));
+        }
+        if let ScanOwner::Movies { movie_id } = owner
+            && other_movie_owns_id(
+                c,
+                movie_id,
+                observed.parsed.tmdb_id,
+                observed.parsed.imdb_id.as_deref(),
+            )
+            .await?
+        {
             return Ok(scan_rejected("filename_target_mismatch"));
         }
         identified = true;
@@ -4255,5 +4353,100 @@ mod scan_tests {
         assert_eq!(hits[&30].ids, vec![5]);
         assert!(!hits[&30].unverified_scene);
         assert!(!hits.contains_key(&99));
+    }
+
+    #[tokio::test]
+    async fn generic_yearless_movie_filename_keeps_receipt_fallback_and_missing_stored_id_stays_unknown()
+     {
+        let (_s, _db, c) = fixture().await;
+        c.execute_batch(
+            "UPDATE movie_metadata SET tmdb_id=201,imdb_id=NULL WHERE id=1;
+             INSERT INTO movie_metadata(id,tmdb_id,imdb_id,title,year,runtime,original_language)
+                VALUES(2,202,'tt0000202','Other',2019,100,1);
+             INSERT INTO movies(id,metadata_id,path) VALUES(2,2,'/fictional/other');
+             UPDATE quality_profile_items SET allowed=1 WHERE profile_id=2;
+             UPDATE quality_profile_policies SET language_id=-1,min_format_score=0 WHERE profile_id=2;",
+        )
+        .await
+        .unwrap();
+        let receipt_parsed = parser::parse("Harbor.2020.1080p.BluRay", false).unwrap();
+        let receipt_ev =
+            crate::custom_formats::parsed("Harbor.2020.1080p.BluRay", &receipt_parsed, false, None);
+        // Generic/obfuscated yearless movie filenames fall back to the trusted receipt identity.
+        for generic in ["movie.1080p.BluRay.mkv", "abc123.1080p.mkv"] {
+            let decision = evaluate_bound(
+                &c,
+                &MediaTarget::Movie(1),
+                generic,
+                1_073_741_824,
+                Some(receipt_ev.clone()),
+                None,
+                super::super::SearchContext::Rss,
+                Waiver::None,
+                true,
+            )
+            .await
+            .unwrap();
+            assert!(
+                decision.accepted.is_some(),
+                "{generic}: {:?}",
+                decision.reasons
+            );
+        }
+        // An unknown IMDb ID on a movie without stored imdb_id still matches by title + year.
+        let unknown_imdb = evaluate_bound(
+            &c,
+            &MediaTarget::Movie(1),
+            "Harbor.2020.tt9999999.1080p.BluRay.mkv",
+            1_073_741_824,
+            Some(receipt_ev.clone()),
+            None,
+            super::super::SearchContext::Rss,
+            Waiver::None,
+            false,
+        )
+        .await
+        .unwrap();
+        assert!(
+            unknown_imdb.accepted.is_some(),
+            "unknown imdb_id should pass via title+year: {:?}",
+            unknown_imdb.reasons
+        );
+        assert_eq!(
+            resolve_scan_owner(
+                &c,
+                MediaDomain::Movies,
+                "Harbor.2020.tt9999999.1080p.BluRay"
+            )
+            .await
+            .unwrap(),
+            ScanOwner::Movies { movie_id: 1 }
+        );
+        // An IMDb ID owned by another library movie still rejects.
+        let foreign_imdb = evaluate_bound(
+            &c,
+            &MediaTarget::Movie(1),
+            "Harbor.2020.tt0000202.1080p.BluRay.mkv",
+            1_073_741_824,
+            Some(receipt_ev),
+            None,
+            super::super::SearchContext::Rss,
+            Waiver::None,
+            false,
+        )
+        .await
+        .unwrap();
+        assert_eq!(foreign_imdb.reasons, ["filename_target_mismatch"]);
+        assert_eq!(
+            resolve_scan_owner(
+                &c,
+                MediaDomain::Movies,
+                "Harbor.2020.tt0000202.1080p.BluRay"
+            )
+            .await
+            .unwrap_err()
+            .0,
+            "no_library_match"
+        );
     }
 }

@@ -170,6 +170,34 @@ fn tv_anime_ranges_and_dashless_table() {
             1,
         ),
         (
+            "[Sub] Show - 01 ~ Ep12v2 [1080p]",
+            "Show",
+            (1..=12).collect(),
+            Some("HDTV-1080p"),
+            2,
+        ),
+        (
+            "[Sub] Show - 05 - 12 Angry Men [1080p]",
+            "Show",
+            vec![5],
+            Some("HDTV-1080p"),
+            1,
+        ),
+        (
+            "Show - 12 - 7 Days [1080p]",
+            "Show",
+            vec![12],
+            Some("HDTV-1080p"),
+            1,
+        ),
+        (
+            "[Sub] 86 - Ep 05 [1080p]",
+            "86",
+            vec![5],
+            Some("HDTV-1080p"),
+            1,
+        ),
+        (
             "[Sub] Show 01-12 [1080p]",
             "Show",
             (1..=12).collect(),
@@ -233,6 +261,13 @@ fn tv_anime_ranges_and_dashless_table() {
         ("[Sub] Show - 01~12 [1080p]", "Show", (1..=12).collect()),
         ("[Sub] Show - 01 - 12 [1080p]", "Show", (1..=12).collect()),
         ("[Sub] Show - 01 ~ 12 [1080p]", "Show", (1..=12).collect()),
+        (
+            "[Sub] Show - 01 ~ Ep12v2 [1080p]",
+            "Show",
+            (1..=12).collect(),
+        ),
+        ("[Sub] Show - 05 - 12 Angry Men [1080p]", "Show", vec![5]),
+        ("Show - 12 - 7 Days [1080p]", "Show", vec![12]),
         ("[Sub] 86 01 [1080p]", "86", vec![1]),
         ("24 Hours 10 1080p", "24 Hours", vec![10]),
         ("01", "", vec![1]),
@@ -427,6 +462,8 @@ fn tv_anime_decimals_ep_and_safeguards_table() {
     for invalid in [
         "[Sub] Show - 12-01 [1080p]",
         "[Sub] Show - 01-200 [1080p]",
+        "[Sub] Show - 12 - 01 [1080p]",
+        "[Sub] Show - 01 - 200 [1080p]",
         "[Sub] Show (2020) [1080p]",
         "Harbor.2020.1080p.WEB-DL",
         "Harbor.2.1080p.WEB-DL",
@@ -438,6 +475,10 @@ fn tv_anime_decimals_ep_and_safeguards_table() {
     ] {
         assert!(parse(invalid, true).is_err(), "{invalid}");
     }
+    assert_eq!(
+        parse_downloaded("[Sub] Show - 12 - 01 [1080p]", true).unwrap_err(),
+        "invalid_numbering"
+    );
     assert_eq!(
         parse_downloaded("[Sub] Show - 12.5 [1080p]", true)
             .unwrap()

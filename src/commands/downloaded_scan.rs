@@ -1902,6 +1902,7 @@ fn release_folder(
     root: Option<&str>,
     tracked: bool,
     file_title: Option<&str>,
+    file_identifies_owner: bool,
     tv: bool,
 ) -> Option<String> {
     let strip = |name: &str| {
@@ -1919,7 +1920,7 @@ fn release_folder(
     {
         return Some(nearest.to_owned());
     }
-    root.filter(|root| tracked || file_title.is_none() || !parser::plain_folder(&strip(root), tv))
+    root.filter(|root| tracked || !file_identifies_owner || !parser::plain_folder(&strip(root), tv))
         .map(str::to_owned)
 }
 /// A torrent hash or a receipt token, as a client writes it for a folder name.
@@ -2199,6 +2200,7 @@ async fn discover(
                 folder_root.as_deref(),
                 tracking.is_some(),
                 file_title.as_deref(),
+                file_identifies_owner,
                 tv,
             );
         }

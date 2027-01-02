@@ -685,8 +685,18 @@ impl TitleChoices {
             parsed.and_then(|p| p.edition.clone()),
         )];
         if let Some(p) = parsed.filter(|p| p.edition.is_some()) {
-            let tokens = tokenize(value);
-            let lower: Vec<_> = tokens.iter().map(|s| s.to_ascii_lowercase()).collect();
+            let raw_tokens = tokenize(value);
+            let raw_lower: Vec<_> = raw_tokens.iter().map(|s| s.to_ascii_lowercase()).collect();
+            let skip = movie::extract_movie_ids(&raw_lower)
+                .map(|i| i.skip_indices)
+                .unwrap_or_default();
+            let (tokens, lower): (Vec<&str>, Vec<String>) = raw_tokens
+                .into_iter()
+                .zip(raw_lower)
+                .enumerate()
+                .filter(|(i, _)| !skip.contains(i))
+                .map(|(_, pair)| pair)
+                .unzip();
             // The parser already selected the boundary. Begin after its stripped
             // title so numeric titles, including repeated years, stay intact.
             let base = title.split_whitespace().count();
@@ -696,16 +706,11 @@ impl TitleChoices {
                     None => (None, tokens.len()),
                 }
             } else {
-                let ids = movie::extract_movie_ids(&lower).ok();
                 let technical = lower
                     .iter()
                     .position(|s| quality::is_technical(s))
                     .unwrap_or(tokens.len());
-                let b = ids
-                    .as_ref()
-                    .and_then(|i| i.first_index.filter(|&idx| idx > base && idx < technical))
-                    .unwrap_or(technical);
-                (Some(b), b)
+                (Some(technical), technical)
             };
             if let Some(boundary) = boundary {
                 let mut ends = movie_title_ends(&lower, boundary)

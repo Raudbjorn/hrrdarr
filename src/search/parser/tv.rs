@@ -487,7 +487,7 @@ pub(super) fn parse_tv_numbering(
         return Ok(found);
     }
     if !saw_invalid_date {
-        if let Some(found) = scan_dash_absolute(value, tokens, lower) {
+        if let Some(found) = scan_dash_absolute(value, tokens, lower)? {
             return Ok(found);
         }
         if let Some(found) =

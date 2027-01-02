@@ -149,16 +149,25 @@ pub(super) fn parse_movie_identity(
         .iter()
         .position(|s| quality::is_technical(s))
         .unwrap_or(tokens.len());
-    // The rightmost year before technical metadata handles numeric movie titles (e.g. `1917.2019`).
+    // The rightmost year after the first non-ID title token handles numeric movie titles
+    // (`1917.2019`, `{tmdb-530915} 1917 1080p`).
+    let first_title = (0..technical).find(|i| !ids.skip_indices.contains(i));
     let mut year = None;
     let mut year_index = None;
-    for (i, token) in tokens.iter().enumerate().take(technical).skip(1) {
-        if ids.skip_indices.contains(&i) {
-            continue;
-        }
-        if let Some(y) = number(token).filter(|y| (1870..=2199).contains(y)) {
-            year = Some(y);
-            year_index = Some(i);
+    if let Some(first_title) = first_title {
+        for (i, token) in tokens
+            .iter()
+            .enumerate()
+            .take(technical)
+            .skip(first_title + 1)
+        {
+            if ids.skip_indices.contains(&i) {
+                continue;
+            }
+            if let Some(y) = number(token).filter(|y| (1870..=2199).contains(y)) {
+                year = Some(y);
+                year_index = Some(i);
+            }
         }
     }
     if let Some(yi) = year_index {

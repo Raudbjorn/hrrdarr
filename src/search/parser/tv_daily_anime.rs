@@ -267,60 +267,85 @@ pub(super) fn parse_decimal_special(
     Some((decimal, canonical))
 }
 
+pub(super) fn spaced_range_tail_ends_range(
+    value: &str,
+    tokens: &[&str],
+    lower: &[String],
+    after: usize,
+) -> bool {
+    let Some(next) = lower.get(after) else {
+        return true;
+    };
+    quality::is_technical(next)
+        || token_enclosed(value, tokens[after])
+        || matches!(
+            next.as_str(),
+            "batch" | "complete" | "end" | "final" | "dual" | "multi"
+        )
+}
+
 fn parse_absolute_expr(
     value: &str,
     tokens: &[&str],
     lower: &[String],
     start: usize,
-) -> Option<(Numbering, usize)> {
+) -> Result<Option<(Numbering, usize)>, &'static str> {
     if let Some((decimal, _)) = parse_decimal_special(value, tokens, lower, start) {
-        return Some((
+        return Ok(Some((
             Numbering::Absolute {
                 episodes: Vec::new(),
                 special_episode: Some(decimal),
             },
             start + 2,
-        ));
+        )));
     }
-    let raw = lower.get(start)?;
+    let Some(raw) = lower.get(start) else {
+        return Ok(None);
+    };
     if let Some(episodes) = parse_absolute_range(raw) {
-        return Some((
+        return Ok(Some((
             Numbering::Absolute {
                 episodes,
                 special_episode: None,
             },
             start + 1,
-        ));
+        )));
     }
-    // Spaced range: `01 - 12` or `01 ~ 12`
+    // Spaced range: `01 - 12` or `01 ~ 12` (or `01 ~ Ep12v2`). Only treat the second number as
+    // a range end when `~` separates them or release metadata/end-of-string immediately follows
+    // (so episode titles like `Show - 05 - 12 Angry Men` keep episode 5).
     if let (Some(a), Some(sep), Some(b_raw)) = (
         number(raw),
         lower.get(start + 1).map(String::as_str),
         lower.get(start + 2),
     ) && matches!(sep, "-" | "~")
-        && let Some(b) = number({
-            let (base, _) = version_suffix(b_raw);
-            base.strip_prefix("ep").unwrap_or(base)
-        })
-        && b > a
-        && b - a < MAX_ABSOLUTE_RANGE as i64
+        && let (b_base, _) = version_suffix(b_raw)
+        && let b_digits = b_base.strip_prefix("ep").unwrap_or(b_base)
+        && let Some(b) = number(b_digits)
+        && !is_year_like(b, b_digits)
+        && (sep == "~" || spaced_range_tail_ends_range(value, tokens, lower, start + 3))
     {
-        return Some((
+        if b <= a || b - a >= MAX_ABSOLUTE_RANGE as i64 {
+            return Err("unsupported_numbering");
+        }
+        return Ok(Some((
             Numbering::Absolute {
                 episodes: (a..=b).collect(),
                 special_episode: None,
             },
             start + 3,
-        ));
+        )));
     }
-    let ep = number(version_suffix(raw).0)?;
-    Some((
+    let Some(ep) = number(version_suffix(raw).0) else {
+        return Ok(None);
+    };
+    Ok(Some((
         Numbering::Absolute {
             episodes: vec![ep],
             special_episode: None,
         },
         start + 1,
-    ))
+    )))
 }
 
 pub(super) fn scan_ep_prefix(
@@ -336,10 +361,19 @@ pub(super) fn scan_ep_prefix(
     };
     for i in 1..limit {
         let tok = &lower[i];
+        // Defer when `EpNN` is the right-hand endpoint of an enclosing dash spaced range
+        // (e.g. `[Sub] Show - 01 ~ Ep12v2 [1080p]`) so the range scanner consumes `01 ~ Ep12v2`.
+        let is_dash_range_endpoint = i >= 3
+            && lower[i - 3] == "-"
+            && number(&lower[i - 2]).is_some()
+            && matches!(lower[i - 1].as_str(), "-" | "~");
+        if is_dash_range_endpoint {
+            continue;
+        }
         // Separate keyword: `Ep 05`, `Ep.05`, `Episode 05`, `Ep 01-12`, `Ep 12.5`
         if matches!(tok.as_str(), "ep" | "eps" | "episode" | "episodes") {
             let offset = usize::from(lower.get(i + 1).is_some_and(|s| s == "-"));
-            if let Some((numbering, end)) =
+            if let Ok(Some((numbering, end))) =
                 parse_absolute_expr(value, tokens, lower, i + 1 + offset)
             {
                 let boundary = if i > 1 && lower[i - 1] == "-" {
@@ -414,20 +448,20 @@ pub(super) fn scan_dash_absolute(
     value: &str,
     tokens: &[&str],
     lower: &[String],
-) -> Option<TvMatch> {
+) -> Result<Option<TvMatch>, &'static str> {
     for i in 1..lower.len().saturating_sub(1) {
         if lower[i] != "-" {
             continue;
         }
-        if let Some((numbering, end)) = parse_absolute_expr(value, tokens, lower, i + 1) {
-            return Some(TvMatch {
+        if let Some((numbering, end)) = parse_absolute_expr(value, tokens, lower, i + 1)? {
+            return Ok(Some(TvMatch {
                 boundary: i,
                 identity_end: end,
                 numbering,
-            });
+            }));
         }
     }
-    None
+    Ok(None)
 }
 
 fn is_audio_prefix(word: &str) -> bool {
