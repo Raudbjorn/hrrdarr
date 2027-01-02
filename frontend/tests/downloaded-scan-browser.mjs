@@ -1,3 +1,4 @@
+import { watchConfirms } from './playwright.mjs';
 // Owned fresh library_ui_fixture + Vite proxy only. Every scan runs through the real HTTP API and
 // worker against the fixture's isolated scratch tree. One disclosed overlay: the 409 check replays
 // an earlier REAL children response so the UI holds a stale resume generation; the 409 itself is
@@ -13,7 +14,7 @@ assert.ok(origin&&scratch&&tvRoot&&movieRoot);assert.equal(new URL(origin).hostn
 const sources=join(scratch,'downloaded-scan');assert.ok(existsSync(sources),'Fixture must provide the isolated downloaded-scan tree');
 const KEY='hrrdarr.downloaded-scan.pending.v1';
 const browser=await launchChromium(),page=await browser.newPage();page.setDefaultTimeout(20000);
-page.on('dialog',dialog=>dialog.accept());
+void watchConfirms(page);
 const errors=[];page.on('pageerror',error=>errors.push(error.message));
 const scanPosts=[],scanReads=[],resumeBodies=[];
 page.on('request',request=>{

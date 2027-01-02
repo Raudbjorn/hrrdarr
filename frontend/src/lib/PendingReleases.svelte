@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { confirmAction } from './confirm-dialog.ts';
   import { useTranslation } from './i18n';
   import { formatSeconds } from './instant';
   import { onMount } from 'svelte';
@@ -40,7 +41,7 @@
     const names = rows.map(row => row.title).join('\n');
     const question = action === 'grab' ? `Request ${label} downloads now? This skips the configured delay. Other RSS rules still apply.`
       : action === 'block' ? 'Remove and block these releases from the same indexer?' : 'Remove these pending releases without downloading them?';
-    if (!window.confirm(`${question}\n\n${names}`)) return;
+    if (!await confirmAction(`${question}\n\n${names}`)) return;
     busy = true;
     notice = error = '';
     const ids = rows.map(row => row.id);

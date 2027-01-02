@@ -128,7 +128,7 @@
           <button type="button" disabled={activePage + 1 >= pageCount} onclick={() => { page = Math.min(pageCount - 1, activePage + 1); }}>{tr('Next series')}</button>
         </div>
       {/if}
-      <button class="primary" disabled={!ready} onclick={save}>{tr("Save selected seasons")}</button>
+      <button aria-keyshortcuts="Control+s Meta+s" class="primary" disabled={!ready} onclick={save}>{tr("Save selected seasons")}</button>
     {/if}
   </fieldset>
 </details>

@@ -208,7 +208,7 @@
         {#if draftError}<p role="alert">{draftError}</p>{/if}
         <div class="builder-actions">
           <button type="submit" class="primary">{tr('Apply filter')}</button>
-          <button type="button" onclick={() => applyDraft(true)}>{tr('Save & apply filter')}</button>
+          <button aria-keyshortcuts="Control+s Meta+s" type="button" onclick={() => applyDraft(true)}>{tr('Save & apply filter')}</button>
           <button type="button" onclick={() => { draft = emptyDiscoveryFilter(); }}>{tr('Reset fields')}</button>
           <button type="button" onclick={() => { builderOpen = false; }}>{tr('Cancel')}</button>
         </div>

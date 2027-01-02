@@ -1,3 +1,4 @@
+import { answerConfirm } from './playwright.mjs';
 // Owned library_ui_fixture only. Real editor and episode APIs on an isolated database.
 import assert from 'node:assert/strict';
 import { launchChromium } from './playwright.mjs';
@@ -131,8 +132,8 @@ try {
   // Library titles are links (#327): they navigate, so new-tab clicks and address copying must work.
   const other=collection.getByRole('link',{name:/^Calendar Daily/});
   let discard='';
-  page.once('dialog',async dialog=>{discard=dialog.message();await dialog.dismiss();});
   await other.click();
+  discard = await answerConfirm(page, false);
   assert.equal(discard,'Discard unsaved season changes?');
   assert.ok(await button(seasons,'Save season changes (3)').isVisible());
   const mixed=await save(button(seasons,'Save season changes (3)'),'tv/series/'+series.harbor);
@@ -164,8 +165,8 @@ try {
   await seasons.getByLabel(/^Specials/).selectOption('unmonitor');
   assert.ok(await button(seasons,'Save season changes (1)').isVisible());
   let confirmed='';
-  page.once('dialog',async dialog=>{confirmed=dialog.message();await dialog.accept();});
   await other.click();
+  confirmed = await answerConfirm(page, true);
   assert.equal(confirmed,'Discard unsaved season changes?');
   await detail.getByRole('heading',{name:'Calendar Daily',exact:true}).waitFor();
   await collection.getByRole('link',{name:/^Calendar Harbor/}).click();

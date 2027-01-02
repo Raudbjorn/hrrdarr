@@ -1,3 +1,4 @@
+import { answerConfirm } from './playwright.mjs';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {launchChromium} from './playwright.mjs';
@@ -86,17 +87,17 @@ try {
   assert.equal(queries.at(-1).offset,'0');
   assert.equal(await button('Clear all events').count(),0);
   await page.getByRole('combobox',{name:'Level'}).selectOption('');
-  page.once('dialog',d=>d.dismiss());
   await button('Clear all events').click();
+  await answerConfirm(page, false);
   assert.equal(clears.length,0);
-  page.once('dialog',d=>d.accept());
   await button('Clear all events').click();
+  await answerConfirm(page);
   await page.getByText(/New records arrived/).waitFor();
   assert.equal(await button('Clear all events').count(),0);
   stale=false;
   await button('Refresh system events').click();
-  page.once('dialog',d=>d.accept());
   await button('Clear all events').click();
+  await answerConfirm(page);
   await page.getByText('No matching events.').waitFor();
   for(const name of ['application','update']){
     await page.goto(origin+'/#/system/logs/files'+(name==='update'?'/update':''));
@@ -114,12 +115,12 @@ try {
     await page.getByText('Download started for '+name+'.txt.').waitFor();
     const before=clears.length;
     let confirmation='';
-    page.once('dialog',async d=>{confirmation=d.message();await d.dismiss();});
     await button('Clear '+name+' log').click();
+    confirmation = await answerConfirm(page, false);
     assert.ok(confirmation.includes('the '+name+' log'));
     assert.equal(clears.length,before);
-    page.once('dialog',d=>d.accept());
     await button('Clear '+name+' log').click();
+    await answerConfirm(page);
     await page.getByText('No '+name+' log records.').waitFor();
   }
   // The update log links to the independent release-check view even after clearing.

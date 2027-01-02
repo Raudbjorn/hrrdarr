@@ -1,6 +1,7 @@
+import { watchConfirms } from './playwright.mjs';
 import assert from 'node:assert/strict';
 import { navigate } from './workspace.mjs';
-const { launchChromium } = await import('./playwright.mjs');const origin=process.env.UI_URL;assert.ok(origin);assert.equal(new URL(origin).hostname,'127.0.0.1');const browser=await launchChromium();const page=await browser.newPage();page.setDefaultTimeout(15000);page.on('dialog',dialog=>dialog.accept());const errors=[];page.on('pageerror',e=>errors.push(e.message));const panel=page.getByRole('region',{name:'Revision policy',exact:true});
+const { launchChromium } = await import('./playwright.mjs');const origin=process.env.UI_URL;assert.ok(origin);assert.equal(new URL(origin).hostname,'127.0.0.1');const browser=await launchChromium();const page=await browser.newPage();page.setDefaultTimeout(15000);void watchConfirms(page);const errors=[];page.on('pageerror',e=>errors.push(e.message));const panel=page.getByRole('region',{name:'Revision policy',exact:true});
 async function read(domain){const response=await page.request.get(`${origin}/api/v1/${domain}/revision-policy`);assert.equal(response.status(),200);return response.json();}
 try{await page.goto(origin);await navigate(page, 'Media management');for(const domain of ['tv','movies']){
  if(domain==='movies')await panel.getByRole('button',{name:'Movies',exact:true}).click();await page.waitForFunction(()=>{const f=document.querySelector('section[aria-label="Revision policy"] fieldset');return f&&!f.disabled;});const other=domain==='tv'?'movies':'tv',untouched=await read(other);

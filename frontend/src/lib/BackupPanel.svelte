@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { confirmAction as askDiscard } from './confirm-dialog.ts';
   import PathPicker from './PathPicker.svelte';
   import { useTranslation } from './i18n';
   import {confirmation} from './confirmation';
@@ -241,7 +242,7 @@
     {#if settingsError}<p role="alert">{settingsError}</p>{/if}
     {#if settingsNotice}<p role="status">{settingsNotice}</p>{/if}
     {#if write==='uncertain'||stale}<p role="alert">{write==='uncertain'?tr('Write outcome unknown.'):tr('Backup settings changed in another request.')} {tr("Your draft is retained. Reload saved settings before another write.")}</p>{/if}
-    <button disabled={settingsLoading||write==='busy'} onclick={()=>{if(!dirty||window.confirm('Replace this draft with the saved backup settings?'))void loadSettings();}}>{tr("Reload backup settings")}</button>
+    <button disabled={settingsLoading||write==='busy'} onclick={async ()=>{if(!dirty||await askDiscard('Replace this draft with the saved backup settings?'))void loadSettings();}}>{tr("Reload backup settings")}</button>
     <form onsubmit={event=>{event.preventDefault();void saveSettings();}} oninput={()=>dirty=true} onchange={()=>dirty=true}>
       <fieldset disabled={!saved||write!=='idle'||stale}>
         <legend>{tr("Backup policy")}</legend>
@@ -252,7 +253,7 @@
         <label>{tr("Keep scheduled and update backups for (days)")}<input type="number" required min={MIN_RETENTION_DAYS} max={MAX_RETENTION_DAYS} step="1" bind:value={draft.retention_days} aria-describedby="backup-retention-hint"/></label>
         <p id="backup-retention-hint">{tr("Older scheduled and update backups are removed only after a newer backup of the same type succeeds. Manual backups are kept until you delete them.")}</p>
         {#if saved?.next_backup_at}<p>{tr("Next scheduled backup:")} {formatTime(saved.next_backup_at)}.</p>{/if}
-        <button>{tr("Save backup settings")}</button>
+        <button aria-keyshortcuts="Control+s Meta+s">{tr("Save backup settings")}</button>
       </fieldset>
     </form>
   </section>

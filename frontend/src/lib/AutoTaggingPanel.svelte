@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { confirmAction } from './confirm-dialog.ts';
   import { useTranslation } from './i18n';
   import { confirmUnload, confirmation } from './confirmation';
   import { onMount, untrack } from 'svelte';
@@ -150,9 +151,9 @@
   }
   let baseline = $state('');
   const dirty = $derived(draft !== null && JSON.stringify(draft) !== baseline);
-  function switchDomain(next: MediaDomain) {
+  async function switchDomain(next: MediaDomain) {
     if (busy || uncertain || next === domain) return;
-    if (dirty && !window.confirm('Discard unsaved auto tagging changes?')) return;
+    if (dirty && !await confirmAction('Discard unsaved auto tagging changes?')) return;
     domain = next; rules = []; tags = []; schema = []; draft = null; editingId = null; notice = '';
     void load();
   }
@@ -242,7 +243,7 @@
     <p role="status">{tr("Reapplying to")} {scopeName}{tr(". Examined")} {examined} of {preview.total} {tr("previewed, changed")} {changed}.</p>
     <button disabled={stopping} onclick={()=>stopping=true}>{stopping ? tr('Stopping after this batch…') : tr('Stop after this batch')}</button>
   {:else if busy}<p role="status">{tr("Saving auto tagging change…")}</p>{/if}
-  <p><button disabled={busy || loading} onclick={()=>{if(!dirty||window.confirm("Discard this draft and reload saved rules?")){cancel();void load();}}}>{tr("Reload rules")}</button>
+  <p><button disabled={busy || loading} onclick={async ()=>{if(!dirty||await confirmAction("Discard this draft and reload saved rules?")){cancel();void load();}}}>{tr("Reload rules")}</button>
     <button disabled={blocked || !loaded || !!draft || tags.length === 0} onclick={startCreate}>{tr("New rule")}</button>
     <button disabled={blocked || !loaded || !!draft || !!deleting || !tags.length} onclick={review}>{tr("Preview reapply")}</button></p>
   {#if loaded && !tags.length}
@@ -325,7 +326,7 @@
           </fieldset>
         {/each}
         <button type="button" disabled={draft.specs.length >= MAX_SPECIFICATIONS} onclick={addSpec}>{tr("Add specification")}</button>
-        <button type="submit">{editingId === null ? tr('Create rule') : tr('Save rule')}</button>
+        <button aria-keyshortcuts="Control+s Meta+s" type="submit">{editingId === null ? tr('Create rule') : tr('Save rule')}</button>
         <button type="button" disabled={busy} onclick={cancel}>{tr("Cancel")}</button>
       </fieldset>
     </form>

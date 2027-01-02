@@ -1,3 +1,4 @@
+import { watchConfirms } from './playwright.mjs';
 // Owned fresh library_ui_fixture + Vite proxy only. Backend flow/recovery tests remain separate.
 import assert from 'node:assert/strict';
 import { navigate } from './workspace.mjs';
@@ -5,7 +6,7 @@ const { launchChromium } = await import('./playwright.mjs');
 const origin=process.env.UI_URL,remote=process.env.UI_PROVIDER_ORIGIN;
 assert.equal(new URL(origin).hostname,'127.0.0.1');assert.equal(new URL(remote).hostname,'127.0.0.1');
 const heldReads=[];
-const browser=await launchChromium(),page=await browser.newPage();page.setDefaultTimeout(15000);page.on('dialog',d=>d.accept());const errors=[];page.on('pageerror',e=>errors.push(e.message));
+const browser=await launchChromium(),page=await browser.newPage();page.setDefaultTimeout(15000);void watchConfirms(page);const errors=[];page.on('pageerror',e=>errors.push(e.message));
 // Reasoning: #907 moved Completed-download handling, Download processing, and Refresh schedules to Settings -> Providers (#908).
 const activity=page.getByRole('region',{name:'Download client handling and refresh settings',exact:true}),master=page.getByRole('region',{name:'Completed-download handling',exact:true}),processing=page.getByRole('region',{name:'Completed downloads',exact:true});
 const get=async path=>{const r=await page.request.get(`${origin}${path}`);assert.equal(r.status(),200,await r.text());return r.json();};

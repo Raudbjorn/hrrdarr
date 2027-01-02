@@ -1,3 +1,4 @@
+import { watchConfirms } from './playwright.mjs';
 // First run of a real server through the setup wizard, up to a title added with its defaults.
 // Run after a frontend build with HRRDARR_TEST_BINARY set to a debug build. Peers are loopback only.
 import assert from 'node:assert/strict';
@@ -185,7 +186,7 @@ try {
     await page.waitForFunction(() => [...document.querySelectorAll('button')].some(b => b.textContent === 'Use this folder' && !b.disabled));
 
     step('a late default for a series never fills in the movie form');
-    page.on('dialog', dialog => dialog.accept());
+    void watchConfirms(page);
     const { library: defaults } = await read('/api/v1/config/ui');
     // Listed roots are selected without fetching by ID. Force the off-page fallback.
     for (const domain of ["tv","movies"]) {

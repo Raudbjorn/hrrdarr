@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { commandMessages, type CommandMessageSnapshot } from './command-messages';
+  import { realtimeHub, refreshOn } from './realtime';
   import { onMount } from 'svelte';
   import { useTranslation } from './i18n';
   import { getWorkspaceCounts } from './api';
@@ -12,6 +14,26 @@
   let disclosure: HTMLDetailsElement;
   let compact = $state(false);
   let counts = $state<WorkspaceCounts|null>(null);
+  let stale = $state(false);
+  let messages = $state.raw<CommandMessageSnapshot>(commandMessages.snapshot());
+  onMount(() => {
+    let warning: ReturnType<typeof setTimeout> | undefined;
+    const connection = realtimeHub.subscribeStatus(({overall}) => {
+      if (overall === 'idle' || overall === 'live') {
+        clearTimeout(warning);
+        warning = undefined;
+        stale = false;
+      } else {
+        warning ??= setTimeout(() => { stale = true; }, 180_000);
+      }
+    });
+    const unwatch = commandMessages.subscribe(value => { messages = value; });
+    const unsubscribe = realtimeHub.subscribe(['command', 'resync'], event => {
+      if (event.topic === 'resync') commandMessages.clear(event.domain);
+      else commandMessages.ingest(event.domain, event.resource);
+    });
+    return () => { clearTimeout(warning); connection(); unsubscribe(); unwatch(); commandMessages.clear(); };
+  });
   const COUNT_INTERVAL_MS = 60_000;
   onMount(() => {
     let alive=true, reading=false, timer:ReturnType<typeof setTimeout>;
@@ -26,8 +48,9 @@
       if(!document.hidden)timer=setTimeout(refresh,COUNT_INTERVAL_MS);
     }
     void refresh();
+    const unsubscribe = refreshOn(['queue', 'queue/status', 'queue/details', 'health'], refresh);
     document.addEventListener('visibilitychange',refresh);
-    return ()=>{alive=false;clearTimeout(timer);document.removeEventListener('visibilitychange',refresh);};
+    return ()=>{unsubscribe(); alive=false;clearTimeout(timer);document.removeEventListener('visibilitychange',refresh);};
   });
   onMount(() => {
     const breakpoint = matchMedia('(max-width: 800px)');
@@ -94,9 +117,28 @@
       </div>
     </div>
   </details>
+  <div class="messages" aria-live="polite" aria-relevant="additions text">
+    {#if stale}
+      <div class="toast">{translate('Live updates disconnected. Polling and reconnection attempts continue.')}
+        <button onclick={() => window.location.reload()}>{translate('Reload page')}</button>
+      </div>
+    {/if}
+    {#each messages.items as item (item.key)}
+      <div class="toast" class:failed={item.tone === 'failed'}>
+        <button aria-label={translate('Dismiss') + ' ' + item.title} onclick={() => commandMessages.dismiss(item.key)}>×</button>
+        <strong>{item.domain === 'tv' ? 'TV' : translate('Movies')} · {item.title}</strong>
+        {translate(item.statusLabel)} {item.detail}
+      </div>
+    {/each}
+  </div>
 </nav>
 
 <style>
+  .messages { position:fixed; z-index:20; bottom:1rem; left:.5rem; width:min(14rem,95vw); max-height:40vh; overflow:auto }
+  .toast { background:var(--panel,white); color:var(--ink,#192632); border:1px solid var(--line,#52606d); border-inline-start:5px solid var(--link,#245ba8); border-radius:.3rem; padding:.6rem; margin-top:.4rem; overflow-wrap:anywhere }
+  .toast.failed { border-inline-start-color:var(--danger,#9b281d) }
+  .toast strong { padding:0 }
+  .toast button { float:right; margin-left:.3rem }
   nav { background:#fff; border-right:1px solid #d7e0e7; min-width:0; }
   details { position:sticky; top:0; max-height:100dvh; overflow:auto; padding:1rem .75rem; }
   summary { display:none; font-weight:650; padding:.65rem; cursor:pointer; }

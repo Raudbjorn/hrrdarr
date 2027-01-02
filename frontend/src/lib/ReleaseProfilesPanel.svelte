@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { confirmAction } from './confirm-dialog.ts';
   import { useTranslation } from './i18n';
   const tr = useTranslation();
  import { confirmUnload, confirmation } from './confirmation';
@@ -22,7 +23,7 @@
  $effect(()=>{const version=tagVersions[domain];untrack(()=>{if(catalog&&version!==tagVersion){deleting=null;if(draft)stale=true;}});});
  $effect(()=>{if(relatedWrites[domain]!=='idle')deleting=null;});
  onMount(()=>()=>{alive=false;++epoch;});
- function discard(){return !dirty||window.confirm('Discard unsaved release profile changes?');}
+ async function discard(){return !dirty||await confirmAction('Discard unsaved release profile changes?');}
  function changed(){dirty=true;problem=null;deleting=null;notice='';}
  async function load(reset=false){
   if(busy||loading||relatedWrites[domain]!=='idle')return false;
@@ -37,12 +38,12 @@
  }
  async function open(scope:MediaDomain,profileId?:number){
   if(busy||uncertain||relatedWrites[domain]!=='idle'||relatedWrites[scope]!=='idle'){error='Finish or reconcile the current settings write first.';return;}
-  if(!discard())return;++epoch;loading=false;referenceLoading=false;domain=scope;catalog=null;schema=null;providers=null;tags=[];known={};draft=null;id=null;dirty=false;stale=false;referenceError=false;notice='';deleting=null;
+  if(!await discard())return;++epoch;loading=false;referenceLoading=false;domain=scope;catalog=null;schema=null;providers=null;tags=[];known={};draft=null;id=null;dirty=false;stale=false;referenceError=false;notice='';deleting=null;
   const token=epoch;if(await load(true)&&alive&&epoch===token+1&&domain===scope&&profileId!==undefined)await edit(profileId);
  }
  $effect(()=>{const target=request;untrack(()=>{if(!initialized){initialized=true;seenRequest=target?.nonce??0;void open(target?.domain??'tv',target?.id);}else if(target&&target.nonce!==seenRequest){seenRequest=target.nonce;void open(target.domain,target.id);}});});
  async function edit(profileId:number|null){
-  if(blocked||!catalog||!schema||!discard())return;
+  if(blocked||!catalog||!schema||!await discard())return;
   const value=profileId===null?schema:catalog.profiles.find(p=>p.id===profileId);if(!value){error='Profile no longer exists. Reload the catalog.';return;}
   draft=fromInput(domain,value);problem=null;id=profileId;baseline=catalog.revision;dirty=false;stale=false;deleting=null;replacement=null;error='';notice='';referenceError=false;
   const ids=draft.value.indexers.flatMap(r=>r.kind==='provider'?[r.id]:[]);if(!ids.length)return;
@@ -52,7 +53,7 @@
   known={...known,...resolved};referenceLoading=false;
  }
  async function providerPage(offset:number){if(blocked)return;const token=++epoch;referenceLoading=true;error='';const result=await listProviders(offset);if(!alive||token!==epoch)return;referenceLoading=false;if(!result.ok){error=result.error;return;}providers=result.data;known={...known,...Object.fromEntries(result.data.items.map(p=>[p.id,p]))};}
- function removeReference(key:string){if(!draft)return;const next=draft.value.indexers.filter(r=>referenceKey(r)!==key);if(!next.length&&!window.confirm('Remove the last indexer restriction? This profile will apply to all indexers.'))return;draft.value.indexers=next;replacement=null;referenceError=next.some(r=>r.kind==='provider'&&(!known[r.id]||!eligible(known[r.id],domain)));changed();}
+ async function removeReference(key:string){if(!draft)return;const next=draft.value.indexers.filter(r=>referenceKey(r)!==key);if(!next.length&&!await confirmAction('Remove the last indexer restriction? This profile will apply to all indexers.'))return;draft.value.indexers=next;replacement=null;referenceError=next.some(r=>r.kind==='provider'&&(!known[r.id]||!eligible(known[r.id],domain)));changed();}
  function chooseProvider(p:Provider){if(!draft||!eligible(p,domain))return;const refs=draft.value.indexers;if(refs.some(r=>r.kind==='provider'&&r.id===p.id)){error='This indexer is already selected.';return;}if(replacement){draft.value.indexers=refs.map(r=>referenceKey(r)===replacement?{kind:'provider',id:p.id}:r);replacement=null;}else if(domain==='movies'&&refs.length){error='Remove or replace the selected movie indexer first.';return;}else draft.value.indexers=[...refs,{kind:'provider',id:p.id}];referenceError=draft.value.indexers.some(r=>r.kind==='provider'&&(!known[r.id]||!eligible(known[r.id],domain)));changed();}
  async function mutate(action:()=>Promise<Result<ReleaseProfileCatalog>>,message:string){if(blocked)return;const scope=domain,token=++epoch;busy=true;deleting=null;error='';notice='';onwrite(scope,'busy');const result=await action();if(!alive||token!==epoch)return;busy=false;if(!result.ok){if(result.term){stale=false;onwrite(scope,'idle');void showProblem({...result.term,message:result.error});return;}error=result.code?`${result.error} (${result.code})`:result.error;uncertain=result.status===undefined||result.status>=500;stale=result.status===409||uncertain;onwrite(scope,uncertain?'uncertain':'idle');if(uncertain)onchange(scope);return;}catalog=result.data;draft=null;id=null;dirty=false;stale=false;replacement=null;onwrite(scope,'idle');onchange(scope);notice=message;}
  async function save(){if(blocked||stale||referenceError||!draft)return;const found=termProblem(draft);if(found){void showProblem(found);return;}problem=null;error=validate(draft,tags);if(error)return;const body={revision:baseline,profile:toInput(draft)};await mutate(()=>id===null?createReleaseProfile(domain,body):updateReleaseProfile(domain,id!,body),'Release profile saved.');}
@@ -68,7 +69,7 @@
 {#if stale||labelsStale}<p role="alert">{tr("Draft is stale. Reload, review and explicitly reopen before saving.")}</p>{/if}
 {#if relatedWrites[domain]!=='idle'}<p role="status">{tr("Finish or reconcile the tag write before changing release profiles.")}</p>{/if}
 <button disabled={busy||loading||relatedWrites[domain]!=='idle'} onclick={()=>load()}>{tr("Reload release catalog")}</button><button disabled={blocked||!catalog} onclick={()=>edit(null)}>{tr("New release profile")}</button>
-{#if catalog}<ul>{#each catalog.profiles as p(p.id)}<li data-profile={p.id}><strong>{label(p)}</strong> · {p.enabled?tr('Enabled'):tr('Disabled')} · {p.required.length} {tr("required /")} {p.ignored.length} {tr("ignored terms")} <button disabled={blocked} onclick={()=>edit(p.id)}>{tr("Edit")} {label(p)}</button><button disabled={blocked} onclick={()=>{if(discard())deleting=p;}}>{tr("Delete")} {label(p)}</button></li>{:else}<li>{tr("No release profiles in this media type.")}</li>{/each}</ul>{/if}
+{#if catalog}<ul>{#each catalog.profiles as p(p.id)}<li data-profile={p.id}><strong>{label(p)}</strong> · {p.enabled?tr('Enabled'):tr('Disabled')} · {p.required.length} {tr("required /")} {p.ignored.length} {tr("ignored terms")} <button disabled={blocked} onclick={()=>edit(p.id)}>{tr("Edit")} {label(p)}</button><button disabled={blocked} onclick={async ()=>{if(await discard())deleting=p;}}>{tr("Delete")} {label(p)}</button></li>{:else}<li>{tr("No release profiles in this media type.")}</li>{/each}</ul>{/if}
 {#if draft}<form onsubmit={event=>{event.preventDefault();void save();}} oninput={changed}><fieldset disabled={blocked||stale}><legend>{id===null?tr('New release profile'):`Release profile ${id}`}</legend>
 <label>{tr("Profile name")}<input bind:value={draft.name} placeholder={tr("Optional")}/></label>
 <label><input type="checkbox" bind:checked={draft.value.enabled} disabled={draft.value.indexers.some(r=>r.kind==='unresolved_source')}/>{tr("Enabled")}</label>
@@ -79,7 +80,7 @@
 <fieldset><legend>{tr("Indexer references")}</legend>{#each draft.value.indexers as ref(referenceKey(ref))}<div>{#if ref.kind==='provider'}<span>{known[ref.id]?.name??`Unavailable indexer ${ref.id}`} {known[ref.id]&&!known[ref.id].enabled?'(disabled)':''}</span>{:else}<p>Unavailable source indexer: {ref.application} #{ref.source_id}{tr(". Keep disabled until explicitly resolved or removed.")}</p><details><summary>{tr("Source identity")}</summary><code>{ref.fingerprint}</code></details>{/if}<button type="button" onclick={()=>removeReference(referenceKey(ref))}>{tr("Remove indexer")} {ref.kind==='provider'?ref.id:ref.source_id}</button><button type="button" onclick={()=>replacement=referenceKey(ref)}>{tr("Replace indexer")} {ref.kind==='provider'?ref.id:ref.source_id}</button></div>{:else}<p>{tr("All indexers.")}</p>{/each}
 {#if replacement}<p role="status">{tr("Choose a native indexer below to replace this reference.")}</p><button type="button" onclick={()=>replacement=null}>{tr("Cancel replacement")}</button>{/if}
 {#if providers}{#if providers.total>0}<p>{tr("Indexer choices from provider records")} {formatPageRange(providers.offset,providers.items.length,providers.total)}.</p>{/if}{#each providers.items.filter(p=>eligible(p,domain)) as p(p.id)}<button type="button" disabled={draft.value.indexers.some(r=>r.kind==='provider'&&r.id===p.id)} onclick={()=>chooseProvider(p)}>{tr("Choose indexer")} {p.name}{p.enabled?'':' (disabled)'}</button>{:else}<p>{tr("No scoped indexers on this page.")}</p>{/each}<button type="button" disabled={providers.offset===0} onclick={()=>providerPage(Math.max(0,providers!.offset-25))}>{tr("Previous indexers")}</button><button type="button" disabled={providers.offset+providers.limit>=providers.total} onclick={()=>providerPage(providers!.offset+providers!.limit)}>{tr("Next indexers")}</button>{/if}
-</fieldset><button disabled={referenceError}>{tr("Save release profile")}</button><button type="button" onclick={()=>{if(discard()){draft=null;id=null;dirty=false;replacement=null;}}}>{tr("Cancel release edit")}</button>
+</fieldset><button aria-keyshortcuts="Control+s Meta+s" disabled={referenceError}>{tr("Save release profile")}</button><button type="button" onclick={async ()=>{if(await discard()){draft=null;id=null;dirty=false;replacement=null;}}}>{tr("Cancel release edit")}</button>
 </fieldset></form>{/if}
 {#if referenceLoading}<p role="status">{tr("Loading indexer references…")}</p>{/if}
 {#if deleting}<div role="group" aria-label={tr("Confirm release profile deletion")} {@attach confirmation(()=>{if(!busy)deleting=null;})}><p>Delete “{label(deleting)}{tr("”? Its restrictions will no longer apply.")}</p><button disabled={blocked} onclick={remove}>{tr("Confirm delete release profile")}</button><button disabled={busy} onclick={()=>deleting=null}>{tr("Cancel release deletion")}</button></div>{/if}

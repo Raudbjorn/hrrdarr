@@ -1,3 +1,4 @@
+import { watchConfirms } from './playwright.mjs';
 // Owned temporary API/worker + browser. Response overlays below test UI rendering, not detector truth.
 import { identities, identity, readHealth, checkAdmission, assertIssue, assertCoverage } from './health-inventory.mjs';
 import assert from 'node:assert/strict';
@@ -11,7 +12,7 @@ const origin=process.env.UI_URL,remote=process.env.UI_PROVIDER_ORIGIN;
 assert.equal(new URL(origin).hostname,'127.0.0.1');assert.equal(new URL(remote).hostname,'127.0.0.1');
 const browser=await launchChromium(),page=await browser.newPage();page.setDefaultTimeout(20000);
 const errors=[],posts=[],held=[];page.on('pageerror',error=>errors.push(error.message));page.on('request',request=>{if(request.method()!=='GET')posts.push(request.url());});
-let acceptDialogs=true;page.on('dialog',dialog=>acceptDialogs?dialog.accept():dialog.dismiss());
+let acceptDialogs=true;void watchConfirms(page, () => acceptDialogs);
 // Reasoning: #907 moved Completed-download handling and refresh settings from Activity Queue to Settings -> Providers (#908).
 const health=page.getByRole('region',{name:'Health',exact:true}),activity=page.getByRole('region',{name:'Download client handling and refresh settings',exact:true}),master=page.getByRole('region',{name:'Completed-download handling',exact:true});
 const until=async(fn,accept,label)=>{const end=Date.now()+25000;while(Date.now()<end){const result=await fn();if(accept(result))return result;await page.waitForTimeout(100);}assert.fail(label);};
