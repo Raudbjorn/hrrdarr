@@ -385,7 +385,12 @@ async fn access(tv: bool) -> Result<(), Error> {
     assert_eq!(files[0]["name"], published.backup.name);
     assert_eq!(files[0]["size"], published.backup.size_bytes);
     assert!(!files.to_string().contains(&published.backup.id));
-    assert!(files[0].get("path").is_none());
+    // Reasoning: #894 exposes the standard Sonarr/Radarr relative V3 archive download
+    // path (`/backup/{type}/{name}`) without revealing host paths or native opaque IDs.
+    assert_eq!(
+        files[0]["path"],
+        format!("/backup/manual/{}", published.backup.name)
+    );
     assert_eq!(response(&client, &route, 200).await, files);
     let shared = response(&client, &format!("{peer}/system/backup"), 200).await;
     assert_eq!(shared[0]["name"], files[0]["name"]);

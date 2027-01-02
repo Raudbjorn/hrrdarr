@@ -5,6 +5,7 @@ mod file_snapshots;
 mod housekeeping_parity;
 mod library_snapshots;
 mod libsql_capabilities;
+mod metadata_parity_schema;
 mod path_diagnostics_schema;
 mod premerge_conversion_cli;
 mod profile_snapshots;

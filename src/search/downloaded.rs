@@ -134,6 +134,7 @@ impl Waiver {
                         | "not_custom_format_upgrade"
                         | "not_custom_format_upgrade_after_rename"
                         | "custom_format_upgrade_increment"
+                        | "episode_file_contains_more_episodes"
                 )
             }
         }
@@ -227,7 +228,11 @@ fn video_refusal(basename: &str, tv: bool) -> Option<&'static str> {
         return Some("unsupported_file_type");
     };
     if !scan_extension_supported(extension, tv) {
-        return Some("unsupported_file_type");
+        return Some(if crate::media_files::is_archive_extension(extension) {
+            "archive_file"
+        } else {
+            "unsupported_file_type"
+        });
     }
     stem.split(|c: char| !c.is_alphanumeric())
         .any(|v| v.eq_ignore_ascii_case("sample"))
@@ -324,16 +329,25 @@ async fn evaluate_bound(
                     if scene {
                         // This path owns one episode. A shared scene number needs a multi-file scan.
                         if let [number] = episodes.as_slice() {
-                            let mut hits = c.query("SELECT id,unverified_scene_numbering FROM episodes WHERE series_id=? AND scene_season_number=? AND scene_episode_number=? LIMIT 2",params![series_id,*season,*number]).await?;
-                            // libSQL row values are valid only until the next step.
-                            let row = hits.next().await?;
-                            match row {
-                                None => {
+                            let hits = crate::metadata::scene_cloud::resolve_scene_episodes(
+                                c, series_id, *season, *number,
+                            )
+                            .await?;
+                            match hits.as_slice() {
+                                [] => {
                                     // An episode without any scene mapping imports by its ordinary
                                     // numbers, the same fallback search and decision use; a known
                                     // mapping is never overridden.
+                                    let has_alt =
+                                        !crate::metadata::scene_cloud::series_scene_coordinate_map(
+                                            c, series_id,
+                                        )
+                                        .await?
+                                        .get(&(target_season, target_number))
+                                        .is_none_or(Vec::is_empty);
                                     if r.get::<Option<i64>>(13)?.is_none()
                                         && r.get::<Option<i64>>(14)?.is_none()
+                                        && !has_alt
                                     {
                                         (*season != target_season
                                             || episodes.as_slice() != [target_number])
@@ -342,19 +356,16 @@ async fn evaluate_bound(
                                         Some("numbering_unsupported")
                                     }
                                 }
-                                Some(row) => {
-                                    let matched_id = row.get::<i64>(0)?;
-                                    let unverified = row.get::<Option<i64>>(1)?;
-                                    if hits.next().await?.is_some() {
-                                        Some("ambiguous_scene_number")
-                                    } else if matched_id != *id {
+                                [(matched_id, _, _, is_unverified)] => {
+                                    if *matched_id != *id {
                                         Some("filename_target_mismatch")
-                                    } else if unverified == Some(1) {
+                                    } else if *is_unverified {
                                         Some("scene_mapping_unverified")
                                     } else {
                                         None
                                     }
                                 }
+                                _ => Some("ambiguous_scene_number"),
                             }
                         } else {
                             Some("filename_target_mismatch")
@@ -393,6 +404,19 @@ async fn evaluate_bound(
             };
             if let Some(reason) = mismatch {
                 return Ok(rejected(reason));
+            }
+            if super::downloaded_specs::missing_required_absolute_single(
+                c,
+                series_id,
+                &series_type,
+                *id,
+                target_season,
+                r.get::<Option<i64>>(11)?,
+                chrono::Utc::now().timestamp(),
+            )
+            .await?
+            {
+                return Ok(rejected("episode_absolute_number_unknown"));
             }
             (
                 ReleaseTarget::Tv {
@@ -557,6 +581,11 @@ async fn evaluate_bound(
         &mut result,
     )
     .await?;
+    if let MediaTarget::Episode(id) = target
+        && super::downloaded_specs::has_more_episodes_on_disk(c, &[old_file], &[*id]).await?
+    {
+        result.deny("episode_file_contains_more_episodes");
+    }
     result.reasons.retain(|reason| !waiver.covers(reason));
     if !result.reasons.is_empty() {
         return Ok(DownloadedDecision {
@@ -1335,6 +1364,17 @@ mod tests {
             ["filename_target_mismatch"]
         );
         c.execute_batch("UPDATE episodes SET scene_season_number=3,scene_episode_number=8,unverified_scene_numbering=0 WHERE id=1;").await.unwrap();
+        c.execute_batch("INSERT INTO series_scene_coordinates(series_id,tvdb_season,tvdb_episode,scene_season,scene_episode,slot)
+            VALUES(1,1,1,5,7,'scene_2');").await.unwrap();
+        let alternate = evaluate_fresh_release(
+            &c,
+            &MediaTarget::Episode(1),
+            "Harbor.S05E07.1080p.WEB-DL.mkv",
+            1073741824,
+        )
+        .await
+        .unwrap();
+        assert!(alternate.accepted.is_some(), "{:?}", alternate.reasons);
         // A known mapping is never overridden: the ordinary coordinate no longer imports.
         assert_eq!(
             evaluate_fresh_release(
@@ -1666,6 +1706,8 @@ pub(crate) struct ScanMember {
     pub scene_episode: Option<i64>,
     pub scene_absolute: Option<i64>,
     pub unverified_scene: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scene_coordinates: Vec<(i64, i64)>,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -2197,6 +2239,7 @@ async fn scan_receipt(c: &Connection, authority: &ScanAuthority) -> super::Resul
 }
 
 async fn scan_catalog(c: &Connection, series_id: i64) -> super::Result<Vec<ScanMember>> {
+    let coord_map = crate::metadata::scene_cloud::series_scene_coordinate_map(c, series_id).await?;
     let mut rows=c.query("SELECT id,season,number,substr(CAST(title AS BLOB),1,4097),runtime,episode_file_id,substr(CAST(air_date AS BLOB),1,65),absolute_episode_number,scene_season_number,scene_episode_number,scene_absolute_episode_number,unverified_scene_numbering FROM episodes WHERE series_id=? ORDER BY id LIMIT 20001",[series_id]).await?;
     let mut catalog = Vec::new();
     let mut bytes = 0usize;
@@ -2204,10 +2247,16 @@ async fn scan_catalog(c: &Connection, series_id: i64) -> super::Result<Vec<ScanM
         if catalog.len() == parser::MAX_DOWNLOADED_MEMBERS {
             return Err(SearchError("episode_match_limit"));
         }
+        let season: i64 = row.get(1)?;
+        let number: i64 = row.get(2)?;
+        let scene_coordinates = coord_map
+            .get(&(season, number))
+            .cloned()
+            .unwrap_or_default();
         let member = ScanMember {
             episode_id: scan_id(row.get(0)?)?,
-            season: row.get(1)?,
-            number: row.get(2)?,
+            season,
+            number,
             title: scan_text(&row, 3, 4096)?.unwrap_or_default(),
             runtime: row.get(4)?,
             old_file_id: row.get(5)?,
@@ -2217,6 +2266,7 @@ async fn scan_catalog(c: &Connection, series_id: i64) -> super::Result<Vec<ScanM
             scene_episode: row.get(9)?,
             scene_absolute: row.get(10)?,
             unverified_scene: row.get::<Option<i64>>(11)? == Some(1),
+            scene_coordinates,
         };
         bytes = bytes.saturating_add(
             member.title.len() + member.air_date.as_ref().map_or(0, String::len) + 128,
@@ -2246,6 +2296,12 @@ fn scan_members(
         ordinary.entry((m.season, m.number)).or_default().push(i);
         if let (Some(s), Some(e)) = (m.scene_season, m.scene_episode) {
             scene_numbers.entry((s, e)).or_default().push(i);
+        }
+        for &(s, e) in &m.scene_coordinates {
+            let entry = scene_numbers.entry((s, e)).or_default();
+            if !entry.contains(&i) {
+                entry.push(i);
+            }
         }
         if let Some(n) = m.absolute {
             absolute.entry(n).or_default().push(i);
@@ -2330,19 +2386,20 @@ fn scan_members(
         N::Season { season } if folder => {
             // Without a scene mapping for the folder's season, an unmapped pack selects
             // only unmapped episodes by ordinary season, the same fallback search uses.
-            let scene_season_exists = catalog.iter().any(|m| m.scene_season == Some(*season));
+            let scene_season_exists = scene && catalog.iter().any(|m| m.in_scene_season(*season));
             let hits: Vec<_> = catalog
                 .iter()
                 .enumerate()
                 .filter(|(_, m)| {
-                    m.season == *season
-                        && (!scene
-                            || scene_season_exists
-                            || (m.scene_season.is_none() && m.scene_episode.is_none()))
+                    if scene_season_exists {
+                        m.in_scene_season(*season)
+                    } else {
+                        m.season == *season && (!scene || !m.has_scene_mapping())
+                    }
                 })
                 .map(|(i, _)| i)
                 .collect();
-            add(&hits, false, true)?;
+            add(&hits, scene_season_exists, true)?;
         }
         N::Season { .. } => return Err(SearchError("file_numbering_incomplete")),
         N::PartialSeason { .. } => return Err(SearchError("partial_season_pack")),
@@ -2360,6 +2417,18 @@ fn scan_members(
     }
     Ok(result)
 }
+impl ScanMember {
+    fn has_scene_mapping(&self) -> bool {
+        self.scene_season.is_some()
+            || self.scene_episode.is_some()
+            || !self.scene_coordinates.is_empty()
+    }
+    fn in_scene_season(&self, season: i64) -> bool {
+        self.scene_season == Some(season)
+            || self.scene_coordinates.iter().any(|&(s, _)| s == season)
+    }
+}
+
 fn scene_season_allows(
     catalog: &[ScanMember],
     season: i64,
@@ -2369,12 +2438,25 @@ fn scene_season_allows(
     let mut numbers = BTreeSet::new();
     let mut duplicate = false;
     let mut unverified = false;
-    for m in catalog.iter().filter(|m| m.scene_season == Some(season)) {
-        let number = m
-            .scene_episode
-            .filter(|n| *n > 0)
-            .ok_or(SearchError("scene_mapping_incomplete"))?;
-        duplicate |= !numbers.insert(number);
+    for m in catalog.iter().filter(|m| m.in_scene_season(season)) {
+        // The primary pair is normally also present in the coordinate table.
+        // Only reuse by another episode makes a scene number ambiguous.
+        let mut own = BTreeSet::new();
+        if m.scene_season == Some(season) {
+            own.insert(
+                m.scene_episode
+                    .filter(|n| *n > 0)
+                    .ok_or(SearchError("scene_mapping_incomplete"))?,
+            );
+        }
+        own.extend(
+            m.scene_coordinates
+                .iter()
+                .filter_map(|&(s, n)| (s == season).then_some(n)),
+        );
+        for number in own {
+            duplicate |= !numbers.insert(number);
+        }
         unverified |= m.unverified_scene;
     }
     if numbers.is_empty() {
@@ -2383,7 +2465,7 @@ fn scene_season_allows(
         // sit in the folder's ordinary season; a known mapping is never overridden.
         if members
             .iter()
-            .all(|m| m.scene_season.is_none() && m.scene_episode.is_none() && m.season == season)
+            .all(|m| !m.has_scene_mapping() && m.season == season)
         {
             if let parser::DownloadedNumbering::Episodes {
                 season: s,
@@ -2414,7 +2496,7 @@ fn scene_season_allows(
     {
         return Ok(false);
     }
-    Ok(members.iter().all(|m| m.scene_season == Some(season)))
+    Ok(members.iter().all(|m| m.in_scene_season(season)))
 }
 
 fn scan_runtime(members: &[ScanMember], series_runtime: Option<i64>) -> super::Result<Option<i64>> {
@@ -2630,7 +2712,13 @@ async fn evaluate_scan_inner(
         return Ok(scan_rejected("unsupported_file_type"));
     };
     if !scan_extension_supported(extension, tv) {
-        return Ok(scan_rejected("unsupported_file_type"));
+        return Ok(scan_rejected(
+            if crate::media_files::is_archive_extension(extension) {
+                "archive_file"
+            } else {
+                "unsupported_file_type"
+            },
+        ));
     }
     if scan_path_excluded(file, tv) {
         return Ok(scan_rejected("excluded_media_path"));
@@ -2735,6 +2823,19 @@ async fn evaluate_scan_inner(
     }
     let (members, target, runtime, files) = match owner {
         ScanOwner::Tv { series_id } => {
+            for candidate_numbering in [
+                parsed.numbering.as_ref(),
+                folder.as_ref().and_then(|f| f.numbering.as_ref()),
+                pack.as_ref().and_then(|p| p.numbering.as_ref()),
+                download.as_ref().and_then(|d| d.numbering.as_ref()),
+                receipt_parsed.as_ref().and_then(|r| r.numbering.as_ref()),
+            ] {
+                if let Some(reason) =
+                    super::downloaded_specs::unsupported_pack_or_split_reason(candidate_numbering)
+                {
+                    return Ok(scan_rejected(reason));
+                }
+            }
             let catalog = scan_catalog(c, series_id).await?;
             let series_type = facts
                 .series_type
@@ -2769,9 +2870,23 @@ async fn evaluate_scan_inner(
             {
                 return Ok(scan_rejected("release_target_mismatch"));
             }
+            if super::downloaded_specs::missing_required_absolute_number(
+                c,
+                series_id,
+                series_type,
+                &members,
+                chrono::Utc::now().timestamp(),
+            )
+            .await?
+            {
+                return Ok(scan_rejected("episode_absolute_number_unknown"));
+            }
             let runtime = scan_runtime(&members, facts.runtime)?;
             let files = members.iter().map(|m| m.old_file_id).collect::<Vec<_>>();
-            let ids = members.iter().map(|m| m.episode_id).collect();
+            let ids: Vec<i64> = members.iter().map(|m| m.episode_id).collect();
+            if super::downloaded_specs::has_more_episodes_on_disk(c, &files, &ids).await? {
+                return Ok(scan_rejected("episode_file_contains_more_episodes"));
+            }
             (
                 members,
                 ReleaseTarget::Tv {
@@ -3878,6 +3993,20 @@ mod scan_tests {
             folder_name: Some("Harbor.S01.1080p.WEB-DL"),
             ..input("Harbor.S01E07.1080p.WEB-DL.mkv")
         };
+        // A scene_2 season differs from both the primary and ordinary seasons.
+        c.execute_batch("INSERT INTO series_scene_coordinates(series_id,tvdb_season,tvdb_episode,scene_season,scene_episode,slot)
+            VALUES(1,1,1,5,7,'scene_2');").await.unwrap();
+        eligible(
+            assess(
+                &c,
+                &tv,
+                ScanFileInput {
+                    folder_name: Some("Harbor.S05.1080p.WEB-DL"),
+                    ..input("Harbor.S05E07.1080p.WEB-DL.mkv")
+                },
+            )
+            .await,
+        );
         // Ordinary 1x01 is mapped to scene 1x07. Falling back would claim the same ID.
         let wrong = ScanFileInput {
             folder_name: file.folder_name,

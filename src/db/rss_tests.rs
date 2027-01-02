@@ -66,7 +66,7 @@ async fn rss_schema23_upgrade_rollback_intent_ownership_and_caps() -> Result<(),
         )
         .await?;
     }
-    c.execute_batch("INSERT INTO series(id,tvdb_id,title,path) VALUES(1,101,'TV','/tv');INSERT INTO seasons VALUES(1,1,1);INSERT INTO episodes(id,series_id,season,number,title) VALUES(1,1,1,1,'One');INSERT INTO movie_metadata(id,tmdb_id,title,year) VALUES(1,101,'Film',2020);INSERT INTO movies(id,metadata_id,path) VALUES(1,1,'/movie');").await?;
+    c.execute_batch("INSERT INTO series(id,tvdb_id,title,path) VALUES(1,101,'TV','/tv');INSERT INTO seasons(series_id,number,monitored) VALUES(1,1,1);INSERT INTO episodes(id,series_id,season,number,title) VALUES(1,1,1,1,'One');INSERT INTO movie_metadata(id,tmdb_id,title,year) VALUES(1,101,'Film',2020);INSERT INTO movies(id,metadata_id,path) VALUES(1,1,'/movie');").await?;
     let client = super::refresh_tests::provider(&c).await?;
     let old = super::refresh_tests::enqueue(&c, &client, "tv").await?;
     let clear = uuid::Uuid::new_v4().to_string();
@@ -131,14 +131,14 @@ async fn rss_schema23_upgrade_rollback_intent_ownership_and_caps() -> Result<(),
     );
     for n in 0..64 {
         c.execute(
-            "INSERT INTO movie_alternative_titles VALUES(1,?)",
+            "INSERT INTO movie_alternative_titles(metadata_id,title) VALUES(1,?)",
             [format!("Alias{n}")],
         )
         .await?;
     }
     assert!(
         c.execute(
-            "INSERT INTO movie_alternative_titles VALUES(1,'Overflow')",
+            "INSERT INTO movie_alternative_titles(metadata_id,title) VALUES(1,'Overflow')",
             ()
         )
         .await

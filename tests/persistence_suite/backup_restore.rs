@@ -319,7 +319,7 @@ async fn seed(db: &Database) {
         .execute_batch(
             r#"
         INSERT INTO series(id,tvdb_id,title,path,monitored) VALUES(1,4401,'Backup Harbor','/fictional/tv/Backup Harbor',1);
-        INSERT INTO seasons VALUES(1,1,1);
+        INSERT INTO seasons(series_id,number,monitored) VALUES(1,1,1);
         INSERT INTO episode_files VALUES(7,1,'/fictional/tv/Backup Harbor/S01E01.mkv');
         INSERT INTO episodes(id,series_id,season,number,title,episode_file_id,monitored) VALUES(1,1,1,1,'Backup pilot',7,1);
         INSERT INTO movie_metadata(id,tmdb_id,title,year) VALUES(1,9901,'Backup Movie',2021);
@@ -2077,6 +2077,7 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
         let live_triggers;
         let signalr_triggers;
         let previous_manual_receipts;
+        let previous_v3_companion;
         let previous_indexer_policies;
         let previous_download_client_parity;
         let undo = match name.as_str() {
@@ -2089,24 +2090,16 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
                  DROP TABLE other_extra_files;
                  DROP TABLE subtitle_files;
                  DROP TABLE movie_translations;
-                 DROP TABLE series_translations;
+                 DROP TABLE snapshot_series_translations;
                  ALTER TABLE snapshot_imports DROP COLUMN extended_snapshot_version;
-                 ALTER TABLE movie_alternative_titles DROP COLUMN source_id;
-                 ALTER TABLE movie_alternative_titles DROP COLUMN source_type;
                  ALTER TABLE movie_alternative_titles DROP COLUMN clean_title;
                  ALTER TABLE movie_collections DROP COLUMN clean_title;
                  ALTER TABLE movie_metadata DROP COLUMN images_json;
                  ALTER TABLE movie_metadata DROP COLUMN last_info_sync;
-                 ALTER TABLE movie_metadata DROP COLUMN popularity;
-                 ALTER TABLE movie_metadata DROP COLUMN youtube_trailer_id;
-                 ALTER TABLE movie_metadata DROP COLUMN website;
                  ALTER TABLE movie_metadata DROP COLUMN sort_title;
                  ALTER TABLE movie_metadata DROP COLUMN clean_title;
                  ALTER TABLE series DROP COLUMN images_json;
-                 ALTER TABLE series DROP COLUMN ratings_votes;
                  ALTER TABLE series DROP COLUMN last_info_sync;
-                 ALTER TABLE series DROP COLUMN air_time;
-                 ALTER TABLE series DROP COLUMN tv_rage_id;
                  ALTER TABLE series DROP COLUMN title_slug;
                  ALTER TABLE series DROP COLUMN sort_title;
                  ALTER TABLE series DROP COLUMN clean_title;
@@ -2128,12 +2121,13 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
                      release_type INTEGER CHECK (release_type BETWEEN 0 AND 3),
                      original_release_title TEXT CHECK(original_release_title IS NULL OR (typeof(original_release_title)='text' AND length(CAST(original_release_title AS BLOB)) BETWEEN 1 AND 4096 AND instr(original_release_title,char(0))=0)),
                      scene_name TEXT CHECK(scene_name IS NULL OR (typeof(scene_name)='text' AND length(CAST(scene_name AS BLOB)) BETWEEN 1 AND 4096 AND instr(scene_name,char(0))=0)),
+                     release_hash TEXT CHECK(release_hash IS NULL OR (typeof(release_hash)='text' AND length(CAST(release_hash AS BLOB)) BETWEEN 1 AND 128 AND instr(release_hash,char(0))=0)),
                      CHECK ((media_type='tv' AND episode_file_id IS NOT NULL AND movie_file_id IS NULL AND original_file_path IS NULL) OR
                             (media_type='movies' AND movie_file_id IS NOT NULL AND episode_file_id IS NULL AND season_number IS NULL AND release_type IS NULL)),
                      FOREIGN KEY(media_type,quality_id) REFERENCES quality_definitions(media_type,quality_id)
                  );
-                 INSERT INTO file_metadata_prev(id,media_type,episode_file_id,movie_file_id,quality_id,revision_json,languages_json,media_info_json,size,date_added,season_number,original_file_path,release_group,indexer_flags,release_type,original_release_title,scene_name)
-                 SELECT id,media_type,episode_file_id,movie_file_id,quality_id,revision_json,languages_json,media_info_json,size,date_added,season_number,CASE WHEN media_type='movies' THEN original_file_path ELSE NULL END,release_group,indexer_flags,release_type,original_release_title,scene_name FROM file_metadata;
+                 INSERT INTO file_metadata_prev(id,media_type,episode_file_id,movie_file_id,quality_id,revision_json,languages_json,media_info_json,size,date_added,season_number,original_file_path,release_group,indexer_flags,release_type,original_release_title,scene_name,release_hash)
+                 SELECT id,media_type,episode_file_id,movie_file_id,quality_id,revision_json,languages_json,media_info_json,size,date_added,season_number,CASE WHEN media_type='movies' THEN original_file_path ELSE NULL END,release_group,indexer_flags,release_type,original_release_title,scene_name,release_hash FROM file_metadata;
                  DROP TABLE file_metadata;
                  ALTER TABLE file_metadata_prev RENAME TO file_metadata;
                  CREATE TRIGGER notification_quality_unlink AFTER DELETE ON file_metadata
@@ -2166,6 +2160,30 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
                   INSERT INTO live_changes(scope,entity,action,resource_id)
                   VALUES(OLD.media_type,CASE OLD.media_type WHEN 'tv' THEN 'episodefile' ELSE 'moviefile' END,'updated',coalesce(OLD.episode_file_id,OLD.movie_file_id));
                  END;"
+            }
+            "v3_companion_roundtrips" => {
+                let prev = include_str!("../../migrations/0262_queue_actions.sql");
+                let start = prev.find("CREATE TRIGGER failed_receipt_only ").unwrap();
+                let end = start + prev[start..].find("END;").unwrap() + 4;
+                previous_v3_companion = format!(
+                    "DROP TABLE snapshot_history_failures;
+                     DROP TRIGGER failed_receipt_only;
+                     {}
+                     ALTER TABLE import_lists DROP COLUMN tag_existing;",
+                    &prev[start..end]
+                );
+                &previous_v3_companion
+            }
+            "discovery_candidate_metadata" => {
+                "ALTER TABLE movie_discovery_candidates DROP COLUMN overview;
+                 ALTER TABLE movie_discovery_candidates DROP COLUMN runtime;
+                 ALTER TABLE movie_discovery_candidates DROP COLUMN in_cinemas;
+                 ALTER TABLE movie_discovery_candidates DROP COLUMN status;
+                 ALTER TABLE movie_discovery_candidates DROP COLUMN certification;
+                 ALTER TABLE movie_discovery_candidates DROP COLUMN certification_country;
+                 ALTER TABLE movie_discovery_candidates DROP COLUMN studio;
+                 ALTER TABLE movie_discovery_candidates DROP COLUMN genres_json;
+                 ALTER TABLE movie_discovery_candidates DROP COLUMN ratings_json;"
             }
             "indexer_policies_and_rss_detection" => {
                 let src = include_str!("../../migrations/0291_indexer_policies_and_rss_detection.sql");
@@ -3475,6 +3493,41 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
                  DROP TRIGGER manual_import_receipt_admit;
                  DROP INDEX manual_import_receipts_operation;
                  DROP TABLE manual_import_receipts;"
+            }
+            // 0294_metadata_parity.sql adds metadata parity tables and columns.
+            "metadata_parity" => {
+                "DROP TRIGGER library_refresh_movie_filter;
+                 DROP TABLE library_refresh_changed_movies;
+                 DROP TABLE daily_series_catalog;
+                 DROP INDEX sonarr_scene_mappings_norm;
+                 DROP INDEX sonarr_scene_mappings_tvdb;
+                 DROP TABLE sonarr_scene_mappings;
+                 DROP INDEX series_scene_coordinates_scene;
+                 DROP TABLE series_scene_coordinates;
+                 DROP TABLE series_translations;
+                 ALTER TABLE library_refresh_schedules DROP COLUMN changed_checked_at;
+                 ALTER TABLE library_refresh_schedules DROP COLUMN changed_ids_json;
+                 ALTER TABLE library_refresh_schedules DROP COLUMN last_changed_sync_at;
+                 ALTER TABLE movie_alternative_titles DROP COLUMN year;
+                 ALTER TABLE movie_alternative_titles DROP COLUMN source_id;
+                 ALTER TABLE movie_alternative_titles DROP COLUMN source_type;
+                 ALTER TABLE movie_metadata DROP COLUMN popularity;
+                 ALTER TABLE movie_metadata DROP COLUMN youtube_trailer_id;
+                 ALTER TABLE movie_metadata DROP COLUMN website;
+                 ALTER TABLE file_metadata DROP COLUMN release_hash;
+                 ALTER TABLE episodes DROP COLUMN aired_before_episode_number;
+                 ALTER TABLE episodes DROP COLUMN aired_before_season_number;
+                 ALTER TABLE episodes DROP COLUMN aired_after_season_number;
+                 ALTER TABLE seasons DROP COLUMN title;
+                 ALTER TABLE series DROP COLUMN season_types_json;
+                 ALTER TABLE series DROP COLUMN ratings_votes;
+                 ALTER TABLE series DROP COLUMN original_title;
+                 ALTER TABLE series DROP COLUMN last_aired;
+                 ALTER TABLE series DROP COLUMN air_time;
+                 ALTER TABLE series DROP COLUMN anilist_ids;
+                 ALTER TABLE series DROP COLUMN mal_ids;
+                 ALTER TABLE series DROP COLUMN tv_rage_id;
+                 ALTER TABLE series DROP COLUMN season_type;"
             }
             other => panic!(
                 "latest migration {other:?} has no undo SQL in this fixture; add the statements \

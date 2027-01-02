@@ -41,6 +41,10 @@ async fn mappings(State(s): State<Arc<Remote>>, OriginalUri(uri): OriginalUri) -
             )
                 .into_response();
         }
+        14 => {
+            rows[0]["scene"] = Value::Null;
+            rows[1]["scene"] = Value::Null;
+        }
         _ => {}
     }
     axum::Json(json!({"result":"success","data":rows})).into_response()
@@ -169,27 +173,35 @@ async fn scheduled_scene_refresh_accepts_unique_tv_prefixes_and_survives_restart
     c.execute_batch("DROP TRIGGER no_scene_churn;")
         .await
         .unwrap();
-    for (mode, expect) in [
-        (1, "unavailable"),
-        (2, "ambiguous"),
-        (3, "ambiguous"),
-        (4, "ambiguous"),
-        (5, "unresolved"),
-        (6, "succeeded"),
-        (7, "unresolved"),
-        (8, "unresolved"),
-        (9, "invalid_response"),
-        (11, "unresolved"),
-        (12, "unresolved"),
-        (13, "rate_limited"),
+    // Reasoning (#895): CoordinateIndex now preserves partial (`scene: null`, null
+    // `scene.absolute`, unmatched trailing rows), shared (multi-TVDB -> single scene),
+    // and duplicate-TVDB rows per-row instead of aborting the whole series as ambiguous
+    // or unresolved. Failure/malformed/all-unmapped payloads still fail cleanly without
+    // corrupting stored scene mappings.
+    for (mode, expect, expected_mapped, preserves_changed) in [
+        (1, "unavailable", 0, true),
+        (2, "succeeded", 2, false),
+        (3, "succeeded", 2, false),
+        (4, "succeeded", 1, false),
+        (5, "succeeded", 1, false),
+        (6, "succeeded", 1, false),
+        (7, "succeeded", 1, false),
+        (8, "unresolved", 0, false),
+        (9, "invalid_response", 0, false),
+        (11, "succeeded", 2, false),
+        (12, "succeeded", 1, false),
+        (14, "unresolved", 0, false),
+        // Restore canonical 2-row coordinates before mode 13 sets a 14400s lane cooldown.
+        (0, "succeeded", 2, true),
+        (13, "rate_limited", 0, true),
     ] {
         state.mode.store(mode, Ordering::SeqCst);
         due(&c).await;
         assert!(driver.step().await.unwrap());
         let outcome = get(&base).await;
         assert_eq!(outcome["outcome"], expect, "mode {mode}");
-        if mode == 6 {
-            assert_eq!(outcome["mapped"], 1);
+        if expect == "succeeded" {
+            assert_eq!(outcome["mapped"], expected_mapped, "mode {mode}");
         }
         if mode == 13 {
             assert!(
@@ -198,7 +210,9 @@ async fn scheduled_scene_refresh_accepts_unique_tv_prefixes_and_survives_restart
                     >= 14400
             );
         }
-        assert_eq!(preserved_metadata(&db).await, changed, "mode {mode}");
+        if preserves_changed {
+            assert_eq!(preserved_metadata(&db).await, changed, "mode {mode}");
+        }
     }
     // Lose a claim as at process exit. Recovery must not alter either library.
     c.execute_batch("UPDATE scene_refresh_schedules SET running=1,next_run_at=0;")

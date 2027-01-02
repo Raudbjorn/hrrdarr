@@ -16,15 +16,42 @@ pub(crate) fn provider_scopes(rows: &mut [Vec<Value>]) {
 
 /// 0268: episodes keep the aired order and have no DVD mapping.
 /// 0271: cast remains unknown until the next metadata refresh.
-/// 0289: rich series metadata and clean_title remain unknown until populated.
+/// 0294/0295: season_type defaults to 'official'; extended TV metadata columns stay NULL until refresh.
 pub(crate) fn series(rows: &mut [Vec<Value>]) {
     for row in rows {
-        row.extend([Value::Text("aired".into()), Value::Null, Value::Null]);
-        row.extend(std::iter::repeat_n(Value::Null, 8));
+        row.extend([
+            Value::Text("aired".into()),
+            Value::Null,
+            Value::Null,
+            Value::Text("official".into()),
+            Value::Null,
+            Value::Null,
+            Value::Null,
+            Value::Null,
+            Value::Null,
+            Value::Null,
+            Value::Null,
+            Value::Null,
+        ]);
+        row.extend(std::iter::repeat_n(Value::Null, 5));
     }
 }
 
-/// 0289: rich movie metadata and clean_title remain unknown until populated.
+/// 0294: season title stays NULL until refreshed.
+pub(crate) fn seasons(rows: &mut [Vec<Value>]) {
+    for row in rows {
+        row.push(Value::Null);
+    }
+}
+
+/// 0294: special-placement episode columns stay NULL until refreshed.
+pub(crate) fn episodes(rows: &mut [Vec<Value>]) {
+    for row in rows {
+        row.extend(std::iter::repeat_n(Value::Null, 3));
+    }
+}
+
+/// 0294/0295: the seven additional movie catalog fields stay NULL until refreshed.
 pub(crate) fn movie_metadata(rows: &mut [Vec<Value>]) {
     for row in rows {
         row.extend(std::iter::repeat_n(Value::Null, 7));

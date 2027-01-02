@@ -249,7 +249,7 @@ fn read_alt_titles(
         };
         let external_source_id = match row.get("SourceId") {
             None | Some(Value::Null) => None,
-            Some(Value::Integer(n)) if *n >= 0 => Some(*n),
+            Some(Value::Integer(n)) if (0..=9_007_199_254_740_991).contains(n) => Some(*n),
             _ => {
                 profiles::issue(unsupported, ALT_TITLES, "SourceId.unsupported");
                 None
@@ -427,7 +427,7 @@ async fn write_translations(
     let app = report.application.name();
     let tv = matches!(report.application, Application::Sonarr);
     let (dest_table, owner_table, owner_col) = if tv {
-        ("series_translations", "series", "series_id")
+        ("snapshot_series_translations", "series", "series_id")
     } else {
         ("movie_translations", "movie_metadata", "metadata_id")
     };
@@ -511,6 +511,13 @@ async fn write_alt_titles(
             report.conflicts += 1;
             continue;
         };
+        // 0294 stores provenance as a non-null text key and integer ID.
+        // Keep numeric Radarr codes lossless without guessing a provider name.
+        let source_type = item
+            .source_type
+            .map(|v| v.to_string())
+            .unwrap_or_else(|| "tmdb".into());
+        let source_id = item.external_source_id.unwrap_or_default();
         let existing = conn
             .query(
                 "SELECT clean_title,source_type,source_id FROM movie_alternative_titles
@@ -522,21 +529,18 @@ async fn write_alt_titles(
             .await?;
         if let Some(row) = existing {
             let cur_clean: Option<String> = row.get(0)?;
-            let cur_type: Option<i64> = row.get(1)?;
-            let cur_src: Option<i64> = row.get(2)?;
-            if cur_clean == item.clean_title
-                && cur_type == item.source_type
-                && cur_src == item.external_source_id
-            {
+            let cur_type: String = row.get(1)?;
+            let cur_src: i64 = row.get(2)?;
+            if cur_clean == item.clean_title && cur_type == source_type && cur_src == source_id {
                 report.duplicates += 1;
-            } else if cur_clean.is_none() && cur_type.is_none() && cur_src.is_none() {
+            } else if cur_clean.is_none() && cur_type == "tmdb" && cur_src == 0 {
                 conn.execute(
                     "UPDATE movie_alternative_titles SET clean_title=?1,source_type=?2,source_id=?3
                      WHERE metadata_id=?4 AND title=?5",
                     params![
                         item.clean_title.clone(),
-                        item.source_type,
-                        item.external_source_id,
+                        source_type.clone(),
+                        source_id,
                         metadata_id,
                         item.title.clone()
                     ],
@@ -555,8 +559,8 @@ async fn write_alt_titles(
                     metadata_id,
                     item.title.clone(),
                     item.clean_title.clone(),
-                    item.source_type,
-                    item.external_source_id
+                    source_type,
+                    source_id
                 ],
             )
             .await?;

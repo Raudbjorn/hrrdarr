@@ -27,7 +27,7 @@ async fn candidate_comparison_facts_upgrade_rollback_submission_freeze_and_reope
         )
         .await?;
     }
-    c.execute_batch("INSERT INTO series(id,tvdb_id,title,path,original_language) VALUES(1,101,'TV','/tv',26);INSERT INTO seasons VALUES(1,1,1);INSERT INTO episodes(id,series_id,season,number,title) VALUES(1,1,1,1,'One');INSERT INTO movie_metadata(id,tmdb_id,title,year) VALUES(1,101,'Film',2020);INSERT INTO movies(id,metadata_id,path) VALUES(1,1,'/movie');").await?;
+    c.execute_batch("INSERT INTO series(id,tvdb_id,title,path,original_language) VALUES(1,101,'TV','/tv',26);INSERT INTO seasons(series_id,number,monitored) VALUES(1,1,1);INSERT INTO episodes(id,series_id,season,number,title) VALUES(1,1,1,1,'One');INSERT INTO movie_metadata(id,tmdb_id,title,year) VALUES(1,101,'Film',2020);INSERT INTO movies(id,metadata_id,path) VALUES(1,1,'/movie');").await?;
     let client = super::refresh_tests::provider(&c).await?;
     let indexer = uuid::Uuid::new_v4().to_string();
     c.execute("INSERT INTO providers(id,implementation,name,enabled,priority,revision,settings_version,endpoint) VALUES(?,'torznab','Indexer',1,1,1,1,'http://127.0.0.1:1/')",[indexer.clone()]).await?;

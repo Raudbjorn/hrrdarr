@@ -341,19 +341,27 @@ pub(crate) async fn evaluate_with_pending(
     if tv {
         match parsed.numbering.as_ref() {
             Some(parser::Numbering::MultiSeason { .. }) => {
-                return Ok(ReleaseDecision::reject("multi_season_pack"));
+                let mut decision = ReleaseDecision::reject("multi_season_pack");
+                decision.parsed = Some(parsed);
+                return Ok(decision);
             }
             Some(parser::Numbering::PartialSeason { .. }) => {
-                return Ok(ReleaseDecision::reject("partial_season_pack"));
+                let mut decision = ReleaseDecision::reject("partial_season_pack");
+                decision.parsed = Some(parsed);
+                return Ok(decision);
             }
             Some(parser::Numbering::SplitEpisode { .. }) => {
-                return Ok(ReleaseDecision::reject("split_episode"));
+                let mut decision = ReleaseDecision::reject("split_episode");
+                decision.parsed = Some(parsed);
+                return Ok(decision);
             }
             Some(parser::Numbering::Absolute {
                 episodes,
                 special_episode,
             }) if episodes.is_empty() && special_episode.is_some() => {
-                return Ok(ReleaseDecision::reject("unsupported_numbering"));
+                let mut decision = ReleaseDecision::reject("unsupported_numbering");
+                decision.parsed = Some(parsed);
+                return Ok(decision);
             }
             _ => {}
         }
@@ -460,6 +468,14 @@ pub(crate) async fn evaluate_with_pending(
             let mut unverified = false;
             let mut incomplete_scene = false;
             let mut matched_via_scene = scene;
+            // Load persisted scene coordinates (`scene` + `scene_2`) once per candidate series
+            // when scene numbering is active so release decisions share the same coordinate model
+            // as `/parse` and downloaded-file scanning.
+            let scene_coords = if scene {
+                crate::metadata::scene_cloud::series_scene_coordinate_map(c, id).await?
+            } else {
+                std::collections::BTreeMap::new()
+            };
             // Scene coordinates are authoritative. Only when nothing matches by scene does
             // an unmapped episode fall back to its ordinary numbers, as in the reference;
             // an ordinary collision must never invalidate a unique scene match.
@@ -484,24 +500,72 @@ pub(crate) async fn evaluate_with_pending(
                     if scanned_episodes > 10000 {
                         return Err(SearchError("episode_match_limit"));
                     }
-                    let (season, number) = if pass_scene {
-                        (e.get::<Option<i64>>(8)?, e.get::<Option<i64>>(9)?)
-                    } else {
+                    let tvdb_season = e.get::<i64>(1)?;
+                    let tvdb_number = e.get::<i64>(2)?;
+                    let primary_scene_season = e.get::<Option<i64>>(8)?;
+                    let primary_scene_number = e.get::<Option<i64>>(9)?;
+                    let alt_coords = scene_coords
+                        .get(&(tvdb_season, tvdb_number))
+                        .map(Vec::as_slice)
+                        .unwrap_or(&[]);
+                    let has_any_scene = primary_scene_season.is_some()
+                        || primary_scene_number.is_some()
+                        || !alt_coords.is_empty();
+                    if !pass_scene && scene && has_any_scene {
                         // The fallback pass admits only episodes without any scene mapping.
-                        if scene
-                            && (e.get::<Option<i64>>(8)?.is_some()
-                                || e.get::<Option<i64>>(9)?.is_some())
-                        {
-                            continue;
-                        }
-                        (Some(e.get(1)?), Some(e.get(2)?))
-                    };
+                        continue;
+                    }
+                    let mut matched_ep_numbers: Vec<i64> = Vec::new();
                     let matches = match parsed.numbering.as_ref().unwrap() {
                         parser::Numbering::Episodes {
                             season: s,
                             episodes,
-                        } => season == Some(*s) && number.is_some_and(|n| episodes.contains(&n)),
-                        parser::Numbering::Season { season: s } => season == Some(*s),
+                        } => {
+                            if pass_scene {
+                                if primary_scene_season == Some(*s)
+                                    && let Some(n) = primary_scene_number
+                                    && episodes.contains(&n)
+                                {
+                                    matched_ep_numbers.push(n);
+                                }
+                                for &(cs, ce) in alt_coords {
+                                    if cs == *s
+                                        && episodes.contains(&ce)
+                                        && !matched_ep_numbers.contains(&ce)
+                                    {
+                                        matched_ep_numbers.push(ce);
+                                    }
+                                }
+                                !matched_ep_numbers.is_empty()
+                            } else if tvdb_season == *s && episodes.contains(&tvdb_number) {
+                                matched_ep_numbers.push(tvdb_number);
+                                true
+                            } else {
+                                false
+                            }
+                        }
+                        parser::Numbering::Season { season: s } => {
+                            if pass_scene {
+                                if primary_scene_season == Some(*s) {
+                                    if let Some(n) = primary_scene_number {
+                                        matched_ep_numbers.push(n);
+                                    }
+                                    true
+                                } else {
+                                    for &(cs, ce) in alt_coords {
+                                        if cs == *s && !matched_ep_numbers.contains(&ce) {
+                                            matched_ep_numbers.push(ce);
+                                        }
+                                    }
+                                    !matched_ep_numbers.is_empty()
+                                }
+                            } else if tvdb_season == *s {
+                                matched_ep_numbers.push(tvdb_number);
+                                true
+                            } else {
+                                false
+                            }
+                        }
                         parser::Numbering::Daily { .. } | parser::Numbering::Absolute { .. } => {
                             resolved
                                 .as_ref()
@@ -515,10 +579,10 @@ pub(crate) async fn evaluate_with_pending(
                         if pass_scene && resolved.is_none() {
                             unverified |= e.get::<Option<i64>>(12)? == Some(1);
                             // A scene season alone cannot establish episode membership.
-                            incomplete_scene |= number.is_none();
+                            incomplete_scene |= matched_ep_numbers.is_empty();
                         }
                         ids.push(e.get(0)?);
-                        if let Some(n) = number {
+                        for n in matched_ep_numbers {
                             matched_numbers.insert(n);
                         }
                         air_dates.push(
@@ -764,6 +828,24 @@ pub(crate) async fn evaluate_with_pending(
     if candidate.status.as_deref() == Some("deleted") {
         result.deny("movie_deleted")
     }
+    super::decision_specs::apply_blocked_indexer(c, media, indexer, now, &mut result).await?;
+    super::decision_specs::apply_same_episodes_grab(
+        c,
+        &candidate.target,
+        &candidate.files,
+        &mut result,
+    )
+    .await?;
+    super::decision_specs::apply_already_imported(
+        c,
+        media,
+        &candidate.target,
+        &candidate.files,
+        indexer,
+        release,
+        &mut result,
+    )
+    .await?;
     // Publication/grace and full-season rules replace the former blanket now-based
     // veto: negative grace and the explicit 24-hour pack window must remain usable.
     super::restrictions::apply(
@@ -1172,6 +1254,24 @@ pub(crate) async fn evaluate_with_override(
     if candidate.status.as_deref() == Some("deleted") {
         result.deny("movie_deleted")
     }
+    super::decision_specs::apply_blocked_indexer(c, media, indexer, now, &mut result).await?;
+    super::decision_specs::apply_same_episodes_grab(
+        c,
+        &candidate.target,
+        &candidate.files,
+        &mut result,
+    )
+    .await?;
+    super::decision_specs::apply_already_imported(
+        c,
+        media,
+        &candidate.target,
+        &candidate.files,
+        indexer,
+        release,
+        &mut result,
+    )
+    .await?;
     super::restrictions::apply(
         c,
         media,
@@ -1695,6 +1795,7 @@ pub(super) async fn apply_quality(
                         && import.is_none()
                         && matches!(parsed.numbering, Some(parser::Numbering::Season { .. }));
                     let mut blocked = 0;
+                    let mut disk_blocked_episodes = std::collections::BTreeSet::new();
                     let mut pack_reasons = Vec::new();
                     for (file, episode_count) in unique_files {
                         let column = if tv {
@@ -1769,6 +1870,15 @@ pub(super) async fn apply_quality(
                         if pack && !comparison.reasons.is_empty() {
                             blocked += episode_count;
                             pack_reasons.extend(comparison.reasons);
+                            if let Some(ReleaseTarget::Tv { episode_ids, .. }) = &result.target {
+                                for (&episode_id, episode_file) in
+                                    episode_ids.iter().zip(files.iter())
+                                {
+                                    if *episode_file == Some(file) {
+                                        disk_blocked_episodes.insert(episode_id);
+                                    }
+                                }
+                            }
                         } else {
                             for reason in comparison.reasons {
                                 result.deny(reason);
@@ -1785,6 +1895,28 @@ pub(super) async fn apply_quality(
                         for reason in pack_reasons {
                             result.deny(reason);
                         }
+                    }
+                    if import.is_none()
+                        && let Some(target) = result.target.clone()
+                    {
+                        let history_check = super::decision_specs::HistoryCheck {
+                            media,
+                            target: &target,
+                            title: &evidence.title,
+                            context: search_context,
+                            now,
+                            pack,
+                            disk_blocked_episodes: &disk_blocked_episodes,
+                            ranked: &ranked,
+                            formats: &formats,
+                            format_items: &policy.format_items,
+                            original_language,
+                            incoming: &incoming,
+                            comparison_policy: &comparison_policy,
+                            rev_context: &context,
+                        };
+                        super::decision_specs::apply_history_guard(c, &history_check, result)
+                            .await?;
                     }
                 } else {
                     result.deny("quality_policy_unconfigured")
@@ -2197,6 +2329,7 @@ pub(crate) async fn target_ranks(
 fn blocklist_query(column: &str) -> String {
     format!(
         "SELECT 1 FROM blocklist_entries WHERE {column}=?1 AND source_title=?2
+         UNION ALL SELECT 1 FROM snapshot_history_failures WHERE {column}=?1 AND source_title=?2 AND allowed_at IS NULL
          UNION ALL SELECT 1 FROM rss_candidates r JOIN download_failures f ON f.candidate_id=r.id
          LEFT JOIN search_release_identities i ON i.candidate_id=r.id
          WHERE r.{column}=?1 AND r.media_type=?3 AND f.allowed_at IS NULL AND
@@ -2216,6 +2349,7 @@ async fn a_default_title_block_applies_only_to_its_own_indexer() {
     let c = db.connect().unwrap();
     c.execute_batch(
         "CREATE TABLE blocklist_entries(series_id,movie_id,source_title);
+         CREATE TABLE snapshot_history_failures(series_id,movie_id,source_title,allowed_at);
          CREATE TABLE rss_candidates(id,series_id,movie_id,media_type,indexer_id,fingerprint,title);
          CREATE TABLE search_release_identities(candidate_id,digest);
          CREATE TABLE download_failures(candidate_id,blocklisted,policy_revision,allowed_at);
@@ -2256,6 +2390,7 @@ async fn failed_search_release_stays_excluded_across_request_ids() {
     let c = db.connect().unwrap();
     c.execute_batch(
         "CREATE TABLE blocklist_entries(series_id,movie_id,source_title);
+         CREATE TABLE snapshot_history_failures(series_id,movie_id,source_title,allowed_at);
          CREATE TABLE rss_candidates(id,series_id,movie_id,media_type,indexer_id,fingerprint,title);
          CREATE TABLE search_release_identities(candidate_id,digest);
          CREATE TABLE download_failures(candidate_id,blocklisted,policy_revision,allowed_at);",

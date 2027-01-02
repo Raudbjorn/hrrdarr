@@ -28,7 +28,7 @@ async fn typed_file_edits_and_shared_episode_links_survive_reopen() -> Result<()
     )
     .await?;
     c.execute_batch(
-        "INSERT INTO seasons VALUES(7,1,1);
+        "INSERT INTO seasons(series_id,number,monitored) VALUES(7,1,1);
          INSERT INTO episodes(id,series_id,season,number,title,episode_file_id)
            VALUES(7,7,1,1,'One',3),(8,7,1,2,'Two',3);
          INSERT INTO movie_metadata(id,tmdb_id,title) VALUES(81,777,'Film');",

@@ -119,7 +119,7 @@ async fn seed_core_library_and_orphans(db: &Database, now: i64) -> Result<(), Er
          INSERT INTO release_profile_tags(profile_id,media_type,tag_id,kind) VALUES(1,'tv',2,'include');
          INSERT INTO movie_tags(movie_id,tag_id) VALUES(1,4);
          INSERT INTO movie_collection_tags(collection_id,tag_id) VALUES(1,5);
-         INSERT INTO series_translations(id,series_id,language_id,title,clean_title,overview) VALUES
+         INSERT INTO snapshot_series_translations(id,series_id,language_id,title,clean_title,overview) VALUES
            (1,1,2,'Caf\u{00e9} FR','wrong_fr','Bonjour'),
            (2,1,3,'   ',NULL,'   ');
          INSERT INTO series_scene_aliases(id,series_id,alias,normalized_alias,source)
@@ -357,7 +357,7 @@ async fn housekeeping_cleans_unused_tags_orphans_cf_profiles_and_recomputes_clea
 
     // Metadata aux & CF-profile consistency.
     assert_eq!(
-        scalar_i64(&db, "SELECT count(*) FROM series_translations").await,
+        scalar_i64(&db, "SELECT count(*) FROM snapshot_series_translations").await,
         1
     );
     assert_eq!(
@@ -395,7 +395,7 @@ async fn housekeeping_cleans_unused_tags_orphans_cf_profiles_and_recomputes_clea
     assert_eq!(
         scalar_opt_text(
             &db,
-            "SELECT clean_title FROM series_translations WHERE id=1"
+            "SELECT clean_title FROM snapshot_series_translations WHERE id=1"
         )
         .await
         .as_deref(),

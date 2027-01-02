@@ -767,7 +767,10 @@ pub(crate) async fn delete_one(
     .await
 }
 
-async fn download(State(state): State<ApiState>, Path(id): Path<String>) -> Result<Response> {
+pub(crate) async fn download(
+    State(state): State<ApiState>,
+    Path(id): Path<String>,
+) -> Result<Response> {
     let (backup, path) = bounded(find(&state.db, id)).await?;
     let response = tower_http::services::ServeFile::new(&path)
         .try_call(axum::http::Request::new(Body::empty()))

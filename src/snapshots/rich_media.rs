@@ -383,7 +383,12 @@ pub(super) fn series_rich_fields(
         push(&mut fields, "tvmaze_id", opt_positive_id(row, "TvMazeId")?);
     }
     if row.contains_key("TvRageId") {
-        push(&mut fields, "tv_rage_id", opt_positive_id(row, "TvRageId")?);
+        let mut id = opt_positive_id(row, "TvRageId")?;
+        if matches!(id, Value::Integer(n) if n > i64::from(i32::MAX)) {
+            issues.push("TvRageId".into());
+            id = Value::Null;
+        }
+        push(&mut fields, "tv_rage_id", id);
     }
     if row.contains_key("Genres") {
         let v = opt_genres(row, &mut issues)?;
@@ -442,7 +447,7 @@ fn series_ratings(row: &Record, issues: &mut Vec<String>) -> Result<(Value, Valu
         }
     };
     let votes = match obj.get("votes").and_then(Json::as_i64) {
-        Some(v) if v >= 0 => Value::Integer(v),
+        Some(v) if (0..=9_007_199_254_740_991).contains(&v) => Value::Integer(v),
         None => Value::Null,
         Some(_) => {
             issues.push("Ratings".into());
@@ -656,8 +661,10 @@ pub(super) fn movie_metadata_rich_fields(
     if row.contains_key("Popularity") {
         let v = match row.get("Popularity") {
             None | Some(Value::Null) => Value::Null,
-            Some(Value::Real(n)) if n.is_finite() && *n >= 0.0 => Value::Real(*n),
-            Some(Value::Integer(n)) if *n >= 0 => Value::Real(*n as f64),
+            Some(Value::Real(n)) if (0.0..=1_000_000_000_000.0).contains(n) => Value::Real(*n),
+            Some(Value::Integer(n)) if (0..=1_000_000_000_000).contains(n) => {
+                Value::Real(*n as f64)
+            }
             _ => {
                 issues.push("Popularity".into());
                 Value::Null
@@ -770,7 +777,7 @@ pub(super) fn release_hash(raw: &Value) -> Result<Value> {
             if trimmed.is_empty() {
                 return Ok(Value::Null);
             }
-            if trimmed.len() > 64 || trimmed.chars().any(char::is_control) {
+            if trimmed.len() > 128 || trimmed.chars().any(char::is_control) {
                 return Err(ImportError("invalid source release hash"));
             }
             Ok(Value::Text(trimmed.to_owned()))

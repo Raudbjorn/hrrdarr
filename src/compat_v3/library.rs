@@ -530,6 +530,7 @@ pub(super) fn title_revision(app: &Application, value: &Value) -> Result<String>
         for key in [
             "tvdbId",
             "seriesType",
+            "seasonType",
             "seasonFolder",
             "useSceneNumbering",
             "monitorNewItems",
@@ -723,6 +724,9 @@ async fn membership_page(
                 .into_iter()
                 .map(|season| {
                     let mut entry = json!({"seasonNumber":season.number,"monitored":season.monitored,"statistics":stats(&season.statistics)});
+                    if let Some(title) = season.title {
+                        entry["title"] = json!(title);
+                    }
                     if options.include_season_images {
                         let season_images = season_posters
                             .get(&(item.id, season.number))
@@ -736,7 +740,7 @@ async fn membership_page(
             // Sonarr always reports a boolean. An unset choice puts nothing in season folders.
             // Writing the reported value back is no change, so it stays unset.
             // Emit compatibility languageProfileId 1 matching /sonarr/api/v3/languageprofile.
-            json!({"tvdbId":item.tvdb_id.map(wire_id).transpose()?,"languageProfileId":1,"seriesType":s.series_type,"seasonFolder":s.season_folder.unwrap_or(false),"profileName":s.profile_name,"useSceneNumbering":s.use_scene_numbering,"monitorNewItems":s.monitor_new_items,"seasons":seasons,"statistics":stats(&item.statistics)})
+            json!({"tvdbId":item.tvdb_id.map(wire_id).transpose()?,"languageProfileId":1,"seriesType":s.series_type,"seasonType":s.season_type.as_deref().unwrap_or("official"),"seasonFolder":s.season_folder.unwrap_or(false),"profileName":s.profile_name,"useSceneNumbering":s.use_scene_numbering,"monitorNewItems":s.monitor_new_items,"seasons":seasons,"statistics":stats(&item.statistics)})
         } else {
             let file = movies.remove(&item.id);
             let [
@@ -1375,6 +1379,15 @@ fn settings(mut fields: Fields, editor: bool) -> Result<native::Patch> {
             patch.insert(key.into(), value);
         }
     }
+    if let Some(value) = fields.remove("seasonType") {
+        match value {
+            Value::Null => {}
+            Value::String(order) if crate::metadata::valid_order(&order) => {
+                patch.insert("season_type".into(), Value::String(order));
+            }
+            _ => return Err(invalid().on("seasonType")),
+        }
+    }
     if let Some(value) = fields.remove("qualityProfileId") {
         patch.insert("quality_profile_id".into(), json!(id_field(value)?));
     }
@@ -1439,6 +1452,14 @@ const READ_ONLY: [&str; 24] = [
     "titleSlug",
     "website",
 ];
+const TV_V4_ECHOED: [&str; 6] = [
+    "cleanOriginalTitle",
+    "folders",
+    "isExisting",
+    "language",
+    "pendingPath",
+    "translations",
+];
 const TV_READ_ONLY: [&str; 15] = [
     "airTime",
     "aniListIds",
@@ -1476,13 +1497,6 @@ const MOVIE_READ_ONLY: [&str; 16] = [
 ];
 
 fn drop_read_only(app: &Application, fields: &mut Fields) -> Result<()> {
-    if app.is_tv()
-        && fields
-            .remove("seasonType")
-            .is_some_and(|v| !v.is_null() && v != "official")
-    {
-        return Err(invalid().on("seasonType"));
-    }
     let own: &[&str] = if app.is_tv() {
         &TV_READ_ONLY
     } else {
@@ -1490,6 +1504,11 @@ fn drop_read_only(app: &Application, fields: &mut Fields) -> Result<()> {
     };
     for key in READ_ONLY.iter().chain(own) {
         fields.remove(*key);
+    }
+    if app.is_tv() {
+        for key in TV_V4_ECHOED {
+            fields.remove(key);
+        }
     }
     Ok(())
 }
@@ -1828,6 +1847,11 @@ async fn edit_many(
 ) -> Result<(StatusCode, Json<Value>)> {
     Selectors::new(raw)?.finish()?;
     let mut fields = body(input)?;
+    if app.is_tv() {
+        for key in TV_V4_ECHOED {
+            fields.remove(key);
+        }
+    }
     let move_files = match fields.remove("moveFiles") {
         None => false,
         Some(v) => v.as_bool().ok_or_else(invalid)?,

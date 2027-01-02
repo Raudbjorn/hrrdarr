@@ -318,6 +318,12 @@ async fn upgrade_from_the_previous_head_preserves_data_and_survives_reopen() -> 
                     row.push(libsql::Value::Null);
                 }
             }
+            // Reasoning (#895): 0290 appends nullable website, youtube_trailer_id, popularity.
+            crate::db::upgrade_defaults::movie_metadata(&mut expected);
+        }
+        if table == "episodes" {
+            // Reasoning (#895): 0290 appends three nullable special-placement columns.
+            crate::db::upgrade_defaults::episodes(&mut expected);
         }
         if table == "provider_scopes" {
             crate::db::upgrade_defaults::provider_scopes(&mut expected);

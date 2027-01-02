@@ -43,7 +43,7 @@ async fn seed51(path: &Path) -> Result<(libsql::Database, Connection), Error> {
     Ok((db, c))
 }
 async fn library(c: &Connection) -> Result<(), Error> {
-    c.execute_batch("INSERT INTO series(id,tvdb_id,title,path) VALUES(1,101,'TV','/tv'); INSERT INTO seasons VALUES(1,1,1); INSERT INTO episodes(id,series_id,season,number,title) VALUES(1,1,1,1,'One'); INSERT INTO movie_metadata(id,tmdb_id,title,year) VALUES(1,101,'Movie',2020); INSERT INTO movies(id,metadata_id,path) VALUES(1,1,'/movies');").await?;
+    c.execute_batch("INSERT INTO series(id,tvdb_id,title,path) VALUES(1,101,'TV','/tv'); INSERT INTO seasons(series_id,number,monitored) VALUES(1,1,1); INSERT INTO episodes(id,series_id,season,number,title) VALUES(1,1,1,1,'One'); INSERT INTO movie_metadata(id,tmdb_id,title,year) VALUES(1,101,'Movie',2020); INSERT INTO movies(id,metadata_id,path) VALUES(1,1,'/movies');").await?;
     Ok(())
 }
 

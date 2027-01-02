@@ -80,7 +80,7 @@ async fn registry_upgrade58_preserves_provider_rows_rolls_back_and_enforces_prot
     c.execute("PRAGMA foreign_keys=ON", ()).await?;
     // Schema 58 cannot store SABnzbd: the old implementation CHECK rejects it.
     assert!(sabnzbd(&c).await.is_err());
-    c.execute_batch("INSERT INTO series(id,tvdb_id,title,path) VALUES(1,101,'TV','/tv'); INSERT INTO seasons VALUES(1,1,1); INSERT INTO episodes(id,series_id,season,number,title) VALUES(1,1,1,1,'One'); INSERT INTO movie_metadata(id,tmdb_id,title,year) VALUES(1,101,'Movie',2020); INSERT INTO movies(id,metadata_id,path) VALUES(1,1,'/movies');").await?;
+    c.execute_batch("INSERT INTO series(id,tvdb_id,title,path) VALUES(1,101,'TV','/tv'); INSERT INTO seasons(series_id,number,monitored) VALUES(1,1,1); INSERT INTO episodes(id,series_id,season,number,title) VALUES(1,1,1,1,'One'); INSERT INTO movie_metadata(id,tmdb_id,title,year) VALUES(1,101,'Movie',2020); INSERT INTO movies(id,metadata_id,path) VALUES(1,1,'/movies');").await?;
     let client = super::refresh_tests::provider(&c).await?;
     let torznab = indexer(&c, "torznab", Some(&client)).await?;
     let newznab = indexer(&c, "newznab", None).await?;

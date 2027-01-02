@@ -142,7 +142,7 @@ async fn blocklist_schema21_backfill_rollback_reopen_and_complete_target_constra
             .is_err()
     );
     let tx = c.transaction().await?;
-    tx.execute_batch("INSERT INTO series(id,title,path) VALUES(999,'Other','/other');INSERT INTO seasons VALUES(999,1,1);INSERT INTO episodes(id,series_id,season,number,title) VALUES(999,999,1,1,'Other');").await?;
+    tx.execute_batch("INSERT INTO series(id,title,path) VALUES(999,'Other','/other');INSERT INTO seasons(series_id,number,monitored) VALUES(999,1,1);INSERT INTO episodes(id,series_id,season,number,title) VALUES(999,999,1,1,'Other');").await?;
     assert!(tx.execute("INSERT INTO blocklist_episodes SELECT application,fingerprint,source_id,series_id,999 FROM blocklist_entries WHERE media_type='tv'",()).await.is_err());
     tx.rollback().await?;
     for (sort, direction, index) in [

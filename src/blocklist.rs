@@ -345,12 +345,17 @@ fn timestamp(raw: String) -> Result<String> {
 const SOURCE: &str = "(SELECT application,fingerprint,source_id,media_type,series_id,movie_id,occurred_at,source_title,protocol FROM blocklist_entries
  UNION ALL SELECT CAST('native' AS TEXT),r.id,CAST(0 AS INTEGER),r.media_type,r.series_id,r.movie_id,CAST(datetime(f.failed_at,'unixepoch') AS TEXT),r.title,
   CAST((SELECT CASE i.protocol WHEN 'usenet' THEN 1 ELSE 2 END FROM providers p JOIN provider_implementations i ON i.implementation=p.implementation WHERE p.id=r.client_id) AS INTEGER)
- FROM download_failures f JOIN rss_candidates r ON r.id=f.candidate_id WHERE f.allowed_at IS NULL)";
+ FROM download_failures f JOIN rss_candidates r ON r.id=f.candidate_id WHERE f.allowed_at IS NULL
+ UNION ALL SELECT CAST('history' AS TEXT),sf.id,CAST(0 AS INTEGER),sf.media_type,sf.series_id,sf.movie_id,CAST(datetime(sf.failed_at,'unixepoch') AS TEXT),sf.source_title,CAST(0 AS INTEGER)
+ FROM snapshot_history_failures sf WHERE sf.allowed_at IS NULL)";
 const SOURCE_FIELDS: &str = "(SELECT application,fingerprint,source_id,media_type,series_id,movie_id,occurred_at,source_title,protocol,quality_id,languages_json,size,published_at FROM blocklist_entries
  UNION ALL SELECT CAST('native' AS TEXT),r.id,CAST(0 AS INTEGER),r.media_type,r.series_id,r.movie_id,CAST(datetime(f.failed_at,'unixepoch') AS TEXT),r.title,
   CAST((SELECT CASE i.protocol WHEN 'usenet' THEN 1 ELSE 2 END FROM providers p JOIN provider_implementations i ON i.implementation=p.implementation WHERE p.id=r.client_id) AS INTEGER),
   r.release_quality_id,json_extract(r.comparison_facts_json,'$.languages'),coalesce(r.size_bytes,json_extract(r.comparison_facts_json,'$.size')),r.release_published_at
- FROM download_failures f JOIN rss_candidates r ON r.id=f.candidate_id WHERE f.allowed_at IS NULL)";
+ FROM download_failures f JOIN rss_candidates r ON r.id=f.candidate_id WHERE f.allowed_at IS NULL
+ UNION ALL SELECT CAST('history' AS TEXT),sf.id,CAST(0 AS INTEGER),sf.media_type,sf.series_id,sf.movie_id,CAST(datetime(sf.failed_at,'unixepoch') AS TEXT),sf.source_title,CAST(0 AS INTEGER),
+  sf.quality_id,sf.languages_json,NULL,NULL
+ FROM snapshot_history_failures sf WHERE sf.allowed_at IS NULL)";
 
 async fn failure(
     c: &Connection,
@@ -361,16 +366,17 @@ async fn failure(
     BlocklistFailure,
     Vec<String>,
 )> {
+    let source = row.get::<String>(0)?;
     let receipt = row.get::<String>(1)?;
     let mut episode_titles = vec![];
     let target = match row.get::<String>(3)?.as_str() {
         "tv" => {
-            let mut episodes = c
-                .query(
-                    "SELECT episode_id,e.title FROM rss_candidate_episodes r JOIN episodes e ON e.id=r.episode_id WHERE candidate_id=? ORDER BY episode_id LIMIT 10001",
-                    [receipt.as_str()],
-                )
-                .await?;
+            let sql = if source == "history" {
+                "SELECT sf.episode_id,e.title FROM snapshot_history_failures sf JOIN episodes e ON e.id=sf.episode_id WHERE sf.id=? ORDER BY sf.episode_id LIMIT 10001"
+            } else {
+                "SELECT episode_id,e.title FROM rss_candidate_episodes r JOIN episodes e ON e.id=r.episode_id WHERE candidate_id=? ORDER BY episode_id LIMIT 10001"
+            };
+            let mut episodes = c.query(sql, [receipt.as_str()]).await?;
             let mut episode_ids = vec![];
             while let Some(row) = episodes.next().await? {
                 if episode_ids.len() == 10000 {
@@ -449,19 +455,20 @@ async fn snapshot(
 }
 
 async fn entry(c: &Connection, row: libsql::Row) -> Result<BlocklistEntry> {
-    let (id, target, origin, failure, episode_titles) = if row.get::<String>(0)? == "native" {
-        let (id, target, details, titles) = failure(c, &row).await?;
-        (
-            id,
-            target,
-            BlocklistOrigin::FailedDownload,
-            Some(details),
-            titles,
-        )
-    } else {
-        let (id, target, titles) = snapshot(c, &row).await?;
-        (id, target, BlocklistOrigin::SourceSnapshot, None, titles)
-    };
+    let (id, target, origin, failure, episode_titles) =
+        if matches!(row.get::<String>(0)?.as_str(), "native" | "history") {
+            let (id, target, details, titles) = failure(c, &row).await?;
+            (
+                id,
+                target,
+                BlocklistOrigin::FailedDownload,
+                Some(details),
+                titles,
+            )
+        } else {
+            let (id, target, titles) = snapshot(c, &row).await?;
+            (id, target, BlocklistOrigin::SourceSnapshot, None, titles)
+        };
     let revision = row
         .get::<Option<String>>(12)?
         .map(|s| serde_json::from_str(&s).map_err(|_| storage()))
@@ -658,6 +665,10 @@ pub(crate) fn page_sql(
          coalesce(r.size_bytes,json_extract(r.comparison_facts_json,'$.size')),r.release_quality_id,json_extract(r.comparison_facts_json,'$.revision.value'),json_extract(r.comparison_facts_json,'$.languages'),
          f.manual,f.blocklisted*(1+(f.policy_revision IS NOT NULL)),(SELECT name FROM providers WHERE id=r.indexer_id),s.sort_key,r.comparison_facts_json
          FROM selected s CROSS JOIN download_failures f ON f.candidate_id=s.fingerprint CROSS JOIN rss_candidates r ON r.id=f.candidate_id WHERE s.application='native'
+        UNION ALL SELECT s.application,s.fingerprint,s.source_id,sf.media_type,sf.series_id,sf.movie_id,s.occurred_at,NULL,sf.source_title,s.protocol,
+         NULL,sf.quality_id,sf.quality_revision_json,sf.languages_json,
+         1,2,NULL,s.sort_key,NULL
+         FROM selected s CROSS JOIN snapshot_history_failures sf ON sf.id=s.fingerprint WHERE s.application='history'
          {page}"
     )
 }
@@ -793,13 +804,23 @@ pub(crate) async fn allow(
     media: Option<&str>,
     receipt: Option<&str>,
 ) -> libsql::Result<u64> {
-    c.execute(
-        "UPDATE download_failures SET allowed_at=unixepoch()
-         WHERE allowed_at IS NULL AND (?2 IS NULL OR candidate_id=?2)
-         AND (?1 IS NULL OR candidate_id IN (SELECT id FROM rss_candidates WHERE media_type=?1))",
-        params![media, receipt],
-    )
-    .await
+    let native = c
+        .execute(
+            "UPDATE download_failures SET allowed_at=unixepoch()
+             WHERE allowed_at IS NULL AND (?2 IS NULL OR candidate_id=?2)
+             AND (?1 IS NULL OR candidate_id IN (SELECT id FROM rss_candidates WHERE media_type=?1))",
+            params![media, receipt],
+        )
+        .await?;
+    let snapshot = c
+        .execute(
+            "UPDATE snapshot_history_failures SET allowed_at=unixepoch()
+             WHERE allowed_at IS NULL AND (?2 IS NULL OR id=?2)
+             AND (?1 IS NULL OR media_type=?1)",
+            params![media, receipt],
+        )
+        .await?;
+    Ok(native + snapshot)
 }
 async fn remove_bulk(
     State(db): State<Arc<Database>>,
@@ -852,8 +873,20 @@ async fn remove(db: &Database, ids: Vec<BlocklistIdentity>) -> Result<StatusCode
         let outcome=async{
             let mut removed=0;
             for id in &failures {
-                if tx.query("SELECT 1 FROM download_failures WHERE candidate_id=?",[id.as_str()]).await?.next().await?.is_none(){return Err(Error(StatusCode::NOT_FOUND,"blocklist_not_found"))}
-                removed+=allow(&tx,None,Some(id)).await?;
+                let exists = tx
+                    .query(
+                        "SELECT 1 FROM download_failures WHERE candidate_id=?1
+                         UNION ALL SELECT 1 FROM snapshot_history_failures WHERE id=?1 LIMIT 1",
+                        [id.as_str()],
+                    )
+                    .await?
+                    .next()
+                    .await?
+                    .is_some();
+                if !exists {
+                    return Err(Error(StatusCode::NOT_FOUND, "blocklist_not_found"));
+                }
+                removed += allow(&tx, None, Some(id)).await?;
             }
             let mut active=vec![];
             for id in snapshots {

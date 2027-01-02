@@ -3,7 +3,7 @@
 use super::{edits::*, *};
 use crate::library::{Availability, SeriesType};
 use lists::{
-    model::{ImportListInput, SettingValue as Setting},
+    model::{ImportListInput, SettingValue as Setting, TagExisting},
     store::Store,
 };
 use serde::Deserialize;
@@ -40,12 +40,14 @@ pub(super) async fn owned(app: &Application, store: &Store, id: i32) -> Result<I
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Options {
     list_type: Option<String>,
+    list_order: Option<i32>,
     min_refresh_interval: Option<String>,
     enable_automatic_add: Option<bool>,
     search_for_missing_episodes: Option<bool>,
     should_monitor: Option<String>,
     monitor_new_items: Option<crate::library::NewItems>,
     tag_existing: Option<String>,
+    language: Option<Value>,
     series_type: Option<SeriesType>,
     season_folder: Option<bool>,
     enabled: Option<bool>,
@@ -117,6 +119,19 @@ fn parse_language_profile_ids(value: Value) -> Result<Option<String>> {
                 .join(","),
         ))
     }
+}
+
+fn bound_fields(implementation: &str) -> &'static [&'static str] {
+    match implementation {
+        "tmdb_tv_account" | "tmdb_movie_user" => &["account_id"],
+        "couchpotato" => &["link", "port", "url_base"],
+        "sonarr" | "radarr" | "custom" | "radarr_custom" | "rss" | "stevenlu" => &["url"],
+        _ => &[],
+    }
+}
+
+fn parse_tag_existing(raw: &str) -> Result<TagExisting> {
+    TagExisting::parse(raw).ok_or_else(invalid)
 }
 async fn root(app: &Application, path: &str) -> Result<i64> {
     Ok(app
@@ -218,17 +233,7 @@ pub(super) async fn draft(
             return Err(invalid());
         }
         if definition.secret {
-            if matches!(
-                schema.implementation,
-                "plex_rss"
-                    | "couchpotato"
-                    | "tmdb_tv_account"
-                    | "tmdb_movie_user"
-                    | "sonarr"
-                    | "radarr"
-            ) && field.value.is_null()
-                && old.is_some()
-            {
+            if old.is_some() && (field.value.is_null() || is_masked(&field.value)) {
                 continue;
             }
             secrets.insert(definition.name.to_string(), secret(field.value)?);
@@ -253,22 +258,27 @@ pub(super) async fn draft(
             continue;
         }
         let v: Setting = serde_json::from_value(field.value).map_err(Failure::value)?;
-        if old.is_some()
-            && !matches!(
-                definition.name,
-                "sync_season_monitoring" | "language_profile_ids"
-            )
-            && settings.get(definition.name) != Some(&v)
+        settings.insert(definition.name.into(), v);
+    }
+    if let Some(old) = old {
+        let reused_secret = old
+            .secrets_configured
+            .iter()
+            .any(|name| !secrets.contains_key(name));
+        if reused_secret
+            && bound_fields(schema.implementation)
+                .iter()
+                .any(|name| old.settings.get(*name) != settings.get(*name))
         {
             return Err(Failure::conflict(
                 "This setting is tied to the stored credentials and cannot be changed here; edit the list in hrrdarr",
             ));
         }
-        settings.insert(definition.name.into(), v);
     }
-    let (enabled, automatic, search, monitor) = if app.is_tv() {
-        if options.tag_existing.as_deref().is_some_and(|v| v != "none")
-            || options.enabled.is_some()
+    let _ = options.list_order;
+    let (enabled, automatic, search, monitor, tag_existing) = if app.is_tv() {
+        let _ = options.language;
+        if options.enabled.is_some()
             || options.enable_auto.is_some()
             || options.search_on_add.is_some()
             || options.monitor.is_some()
@@ -276,6 +286,10 @@ pub(super) async fn draft(
         {
             return Err(invalid());
         }
+        let tag_existing = match options.tag_existing.as_deref() {
+            Some(raw) => Some(parse_tag_existing(raw)?),
+            None => old.and_then(|l| l.tag_existing).or(Some(TagExisting::None)),
+        };
         let monitor = match options.should_monitor.as_deref().unwrap_or("all") {
             "all" => Monitor::All,
             "none" => Monitor::None,
@@ -296,10 +310,12 @@ pub(super) async fn draft(
             automatic,
             options.search_for_missing_episodes.unwrap_or(false),
             monitor,
+            tag_existing,
         )
     } else {
         if options.monitor_new_items.is_some()
             || options.tag_existing.is_some()
+            || options.language.is_some()
             || options.enable_automatic_add.is_some()
             || options.search_for_missing_episodes.is_some()
             || options.should_monitor.is_some()
@@ -319,6 +335,7 @@ pub(super) async fn draft(
             options.enable_auto.unwrap_or(false),
             options.search_on_add.unwrap_or(false),
             monitor,
+            None,
         )
     };
     let root_folder_id = if let Some(path) = options.root_folder_path {
@@ -335,6 +352,7 @@ pub(super) async fn draft(
         search_on_add: search,
         monitor,
         monitor_new_items: options.monitor_new_items,
+        tag_existing,
         quality_profile_id: options
             .quality_profile_id
             .filter(|n| *n != 0)
@@ -499,6 +517,12 @@ impl Bulk {
             search_on_add: old.search_on_add,
             monitor: old.monitor,
             monitor_new_items: old.monitor_new_items,
+            tag_existing: self
+                .tag_existing
+                .as_deref()
+                .map(parse_tag_existing)
+                .transpose()?
+                .or(old.tag_existing),
             quality_profile_id: self
                 .quality_profile_id
                 .map(i64::from)
@@ -542,13 +566,14 @@ pub(super) async fn bulk(
         || body.enable_automatic_add.is_some()
         || body.quality_profile_id.is_some()
         || body.root_folder_path.is_some()
-        || body.minimum_availability.is_some();
+        || body.minimum_availability.is_some()
+        || body.tag_existing.is_some();
     if body.ids.is_empty()
         || body.ids.len() > lists::model::MAX_LISTS as usize
         || body
             .tag_existing
             .as_deref()
-            .is_some_and(|v| !app.is_tv() || deleting || v != "none")
+            .is_some_and(|v| !app.is_tv() || deleting || TagExisting::parse(v).is_none())
         || deleting == changes
         || body.tags.is_none() && body.apply_tags.is_some()
         || app.is_tv()

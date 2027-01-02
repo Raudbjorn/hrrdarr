@@ -220,8 +220,8 @@ pub(super) async fn orphaned_metadata_aux(c: &Connection, media: &str, limit: i6
     if media == "tv" {
         let mut removed = c
             .execute(
-                "DELETE FROM series_translations WHERE id IN (
-                    SELECT id FROM series_translations
+                "DELETE FROM snapshot_series_translations WHERE id IN (
+                    SELECT id FROM snapshot_series_translations
                     WHERE NOT EXISTS (SELECT 1 FROM series WHERE id=series_id)
                        OR (COALESCE(trim(title),'')='' AND COALESCE(trim(overview),'')='')
                     ORDER BY id LIMIT ?1
@@ -229,6 +229,20 @@ pub(super) async fn orphaned_metadata_aux(c: &Connection, media: &str, limit: i6
                 [limit],
             )
             .await?;
+        // Catalog language codes and snapshot language IDs have independent ownership.
+        let remaining = limit.saturating_sub(removed as i64);
+        if remaining > 0 {
+            removed += c
+                .execute(
+                    "DELETE FROM series_translations WHERE rowid IN (
+                    SELECT t.rowid FROM series_translations t
+                    WHERE NOT EXISTS (SELECT 1 FROM series s WHERE s.id=t.series_id)
+                    ORDER BY t.rowid LIMIT ?1
+                )",
+                    [remaining],
+                )
+                .await?;
+        }
         let remaining = limit.saturating_sub(removed as i64);
         if remaining > 0 {
             removed += c
@@ -453,8 +467,8 @@ pub(super) async fn recompute_clean_titles(
         &[
             ("tv:series", "series", "id", "title", "clean_title"),
             (
-                "tv:series_translations",
-                "series_translations",
+                "tv:snapshot_series_translations",
+                "snapshot_series_translations",
                 "id",
                 "title",
                 "clean_title",

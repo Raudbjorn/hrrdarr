@@ -2169,6 +2169,11 @@ async fn discover(
             continue;
         };
         if !scan_extension_supported(extension, tv) {
+            if crate::media_files::is_archive_extension(extension) {
+                item.state = Verdict::Rejected(vec!["archive_file".into()]);
+                items.push(item);
+                continue;
+            }
             // An extra file is no import of its own: it follows the video that it belongs to.
             let extra = policy
                 .extra_extensions()

@@ -130,7 +130,7 @@ async fn edition_phrase_in_movie_title_prefers_the_longest_matching_identity() {
     // Prefer the complete identity, including when it is a catalogue alias.
     c.execute_batch(
         "UPDATE movie_metadata SET title='Cutter' WHERE id=1;
-      INSERT INTO movie_alternative_titles VALUES(1,'The Final Cut');
+      INSERT INTO movie_alternative_titles(metadata_id,title) VALUES(1,'The Final Cut');
       INSERT INTO movie_metadata(id,tmdb_id,title,year,runtime) VALUES(2,202,'The',2004,100);
       INSERT INTO movies(id,metadata_id,path) VALUES(2,2,'/synthetic/short');",
     )
@@ -182,7 +182,7 @@ async fn edition_phrase_in_movie_title_prefers_the_longest_matching_identity() {
     assert_eq!(result.parsed.unwrap().edition.as_deref(), Some("Final Cut"));
     // Equal identities still require disambiguation rather than a first-row win.
     c.execute(
-        "INSERT INTO movie_alternative_titles VALUES(2,'The Final Cut')",
+        "INSERT INTO movie_alternative_titles(metadata_id,title) VALUES(2,'The Final Cut')",
         (),
     )
     .await
@@ -205,7 +205,7 @@ async fn movie_remakes_require_consistent_ids_and_years_in_both_search_contexts(
         "INSERT INTO movie_metadata(id,tmdb_id,imdb_id,title,year,secondary_year,runtime)
             VALUES(1,201,'tt1000001','Harbor',1980,1981,100),(2,202,'tt1000002','Harbor',2020,NULL,100);
          INSERT INTO movies(id,metadata_id,path) VALUES(1,1,'/original'),(2,2,'/remake');
-         INSERT INTO movie_alternative_titles VALUES(1,'Le Port'),(2,'Le Port');
+         INSERT INTO movie_alternative_titles(metadata_id,title) VALUES(1,'Le Port'),(2,'Le Port');
          INSERT INTO quality_profiles VALUES(1,'movies','Web');
          INSERT INTO quality_profile_items(profile_id,media_type,quality_id,position,allowed) VALUES(1,'movies',3,0,1);
          INSERT INTO quality_profile_policies(profile_id,media_type,upgrade_allowed,cutoff_quality_id,min_format_score,cutoff_format_score,min_upgrade_format_score,language_id)
@@ -282,7 +282,7 @@ async fn both_domain_decisions_and_real_search_consumer() {
     let c = db.connect().await.unwrap();
     let fixture_indexer_id = fixture_indexer(&c).await;
     // Any (-1) keeps this fixture language-unrestricted; Original (-2) requires audio matching.
-    c.execute_batch("INSERT INTO series(id,tvdb_id,title,path) VALUES(1,101,'Harbor','/synthetic/tv'); INSERT INTO seasons(series_id,number) VALUES(1,1); INSERT INTO episodes(id,series_id,season,number,title,runtime) VALUES(1,1,1,1,'Pilot',45),(2,1,1,2,'Second',45); UPDATE episodes SET air_date_utc='2026-09-23 12:00:00'; INSERT INTO movie_metadata(id,tmdb_id,title,year,runtime,digital_release) VALUES(1,201,'Harbor',2026,100,'2026-09-25 12:00:00'); INSERT INTO movies(id,metadata_id,path) VALUES(1,1,'/synthetic/movie'); INSERT INTO movie_alternative_titles VALUES(1,'Safe Harbor'); INSERT INTO quality_profiles VALUES(1,'tv','HD'),(2,'movies','HD'); INSERT INTO quality_profile_items(profile_id,media_type,quality_id,position,allowed) VALUES(1,'tv',5,0,1),(1,'tv',3,1,1),(2,'movies',5,0,1),(2,'movies',3,1,1); INSERT INTO quality_profile_policies(profile_id,media_type,upgrade_allowed,cutoff_quality_id,min_format_score,cutoff_format_score,min_upgrade_format_score,language_id) VALUES(1,'tv',1,3,0,0,1,NULL),(2,'movies',1,3,0,0,1,-1); INSERT INTO library_settings(media_type,series_id,quality_profile_id,series_type,use_scene_numbering) VALUES('tv',1,1,'standard',0); INSERT INTO library_settings(media_type,movie_id,quality_profile_id,minimum_availability) VALUES('movies',1,2,'released'); INSERT INTO release_delay_policies VALUES('tv',60,60,0),('movies',60,60,0);").await.unwrap();
+    c.execute_batch("INSERT INTO series(id,tvdb_id,title,path) VALUES(1,101,'Harbor','/synthetic/tv'); INSERT INTO seasons(series_id,number) VALUES(1,1); INSERT INTO episodes(id,series_id,season,number,title,runtime) VALUES(1,1,1,1,'Pilot',45),(2,1,1,2,'Second',45); UPDATE episodes SET air_date_utc='2026-09-23 12:00:00'; INSERT INTO movie_metadata(id,tmdb_id,title,year,runtime,digital_release) VALUES(1,201,'Harbor',2026,100,'2026-09-25 12:00:00'); INSERT INTO movies(id,metadata_id,path) VALUES(1,1,'/synthetic/movie'); INSERT INTO movie_alternative_titles(metadata_id,title) VALUES(1,'Safe Harbor'); INSERT INTO quality_profiles VALUES(1,'tv','HD'),(2,'movies','HD'); INSERT INTO quality_profile_items(profile_id,media_type,quality_id,position,allowed) VALUES(1,'tv',5,0,1),(1,'tv',3,1,1),(2,'movies',5,0,1),(2,'movies',3,1,1); INSERT INTO quality_profile_policies(profile_id,media_type,upgrade_allowed,cutoff_quality_id,min_format_score,cutoff_format_score,min_upgrade_format_score,language_id) VALUES(1,'tv',1,3,0,0,1,NULL),(2,'movies',1,3,0,0,1,-1); INSERT INTO library_settings(media_type,series_id,quality_profile_id,series_type,use_scene_numbering) VALUES('tv',1,1,'standard',0); INSERT INTO library_settings(media_type,movie_id,quality_profile_id,minimum_availability) VALUES('movies',1,2,'released'); INSERT INTO release_delay_policies VALUES('tv',60,60,0),('movies',60,60,0);").await.unwrap();
     // Feed requests are shared. Block unrelated titles once RSS identifies their owners.
     c.execute_batch("INSERT INTO tags(id,media_type,label) VALUES(91,'tv','private-tv'),(92,'movies','private-film');
         INSERT INTO provider_scope_tags SELECT p.id,t.media_type,t.id FROM providers p CROSS JOIN tags t;").await.unwrap();
@@ -970,6 +970,26 @@ async fn both_domain_decisions_and_real_search_consumer() {
         .unwrap()
         .reasons,
         vec!["no_library_match"]
+    );
+    // An alternate scene coordinate in another season is a valid automation target.
+    c.execute_batch("INSERT INTO series_scene_coordinates(series_id,tvdb_season,tvdb_episode,scene_season,scene_episode,slot)
+        VALUES(1,1,1,5,7,'scene_2');").await.unwrap();
+    let alternate = search::evaluate(
+        &c,
+        MediaDomain::Tv,
+        fixture_indexer_id,
+        &release("Harbor.S05E07.1080p.WEB-DL", true),
+        SearchContext::UserSearch,
+        now,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        alternate.target,
+        Some(ReleaseTarget::Tv {
+            series_id: 1,
+            episode_ids: vec![1]
+        })
     );
     c.execute(
         "UPDATE library_settings SET use_scene_numbering=0 WHERE media_type='tv'",
@@ -2602,7 +2622,7 @@ async fn tv_numbering_corpus_keeps_scene_identity_pack_policy_and_movie_ownershi
         UPDATE episodes SET absolute_episode_number=99 WHERE id=32;
         INSERT INTO movie_metadata(id,tmdb_id,title,year,runtime,digital_release) VALUES(1,101,'Harbor',2026,90,'2026-01-01 00:00:00');
         INSERT INTO movies(id,metadata_id,path) VALUES(1,1,'/movies/harbor');
-        INSERT INTO movie_alternative_titles VALUES(1,'Port');
+        INSERT INTO movie_alternative_titles(metadata_id,title) VALUES(1,'Port');
         INSERT INTO quality_profiles VALUES(1,'tv','HD'),(2,'movies','HD');
         INSERT INTO quality_profile_items(profile_id,media_type,quality_id,position,allowed)
             VALUES(1,'tv',3,0,1),(2,'movies',3,0,1);

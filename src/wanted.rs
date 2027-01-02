@@ -588,6 +588,14 @@ fn domain_name(media: MediaDomain) -> &'static str {
         MediaDomain::Movies => "movies",
     }
 }
+pub(crate) async fn tv_cutoff_ranks(
+    c: &Connection,
+) -> std::result::Result<String, crate::library::Error> {
+    ranks_cte(c, MediaDomain::Tv, WantedKind::Cutoff)
+        .await
+        .map_err(|e| crate::library::Error(e.0, e.1, e.2))
+}
+
 pub(crate) async fn movie_cutoff_ranks(
     c: &Connection,
 ) -> std::result::Result<String, crate::library::Error> {

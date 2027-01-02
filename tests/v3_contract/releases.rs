@@ -312,9 +312,12 @@ async fn interactive_offer_and_replay_are_scoped_to_the_requested_library() {
             .0,
             404
         );
-        let mut forged = chosen.clone();
-        forged["downloadUrl"] = json!("http://127.0.0.1:1/PRIVATE_RSS_LOCATOR");
-        assert_eq!(request(&wire, "POST", &path, forged).await.0, 400);
+        // Reasoning: #894 accepts full upstream ReleaseResource fields (including
+        // downloadUrl/magnetUrl) on POST /release while ignoring submitted locators
+        // and still rejecting unknown fields with 400.
+        let mut unknown = chosen.clone();
+        unknown["unknownReleaseField"] = json!("rejected");
+        assert_eq!(request(&wire, "POST", &path, unknown).await.0, 400);
         assert!(chosen["languages"].is_array());
         if app == "sonarr" {
             assert_eq!(chosen["seasonNumber"], 1);
@@ -336,6 +339,11 @@ async fn interactive_offer_and_replay_are_scoped_to_the_requested_library() {
         explicit["downloadClientId"] = json!(client);
         let mut relabeled = explicit.clone();
         relabeled["title"] = json!("not the selected title");
+        relabeled["downloadUrl"] = json!("http://127.0.0.1:1/PRIVATE_RSS_LOCATOR");
+        relabeled["magnetUrl"] =
+            json!("magnet:?xt=urn:btih:0000000000000000000000000000000000000000");
+        relabeled["downloadProtocol"] = json!("torrent");
+        relabeled["sceneSource"] = json!(false);
         let (first, replay) = tokio::join!(
             request(&wire, "POST", &path, relabeled),
             request(&wire, "POST", &path, explicit.clone())

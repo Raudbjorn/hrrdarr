@@ -66,7 +66,7 @@ async fn media_file_http_domains_patch_semantics_and_atomicity() -> Result<(), E
     let db = Arc::new(Database::open_local(&db_path).await?);
     let conn = db.connect().await?;
     conn.execute_batch("INSERT INTO series(id,title,path) VALUES(1,'TV','/tv'),(2,'Other','/other');
-        INSERT INTO seasons VALUES(1,0,1);
+        INSERT INTO seasons(series_id,number,monitored) VALUES(1,0,1);
         INSERT INTO episode_files VALUES(7,1,'/tv/pack.mkv'),(8,2,'/outside/file.mkv');
         INSERT INTO episodes(id,series_id,season,number,title,episode_file_id) VALUES(1,1,0,1,'First',7),(2,1,0,2,'Second',7);
         INSERT INTO movie_metadata(id,title) VALUES(1,'Movie'),(2,'Other movie');

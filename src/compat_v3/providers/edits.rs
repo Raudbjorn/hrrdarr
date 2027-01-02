@@ -20,6 +20,16 @@ pub(super) struct Resource {
     pub config_contract: Option<String>,
     #[serde(rename = "implementationName")]
     _display: Option<String>,
+    #[serde(default, rename = "infoLink")]
+    _info_link: Option<serde::de::IgnoredAny>,
+    #[serde(default, rename = "link")]
+    _link: Option<serde::de::IgnoredAny>,
+    #[serde(default, rename = "message")]
+    _message: Option<serde::de::IgnoredAny>,
+    #[serde(default, rename = "presets")]
+    _presets: Option<serde::de::IgnoredAny>,
+    #[serde(default, rename = "testCommand")]
+    _test_command: Option<serde::de::IgnoredAny>,
     #[serde(default)]
     pub tags: Vec<i64>,
     #[serde(default)]
@@ -84,6 +94,9 @@ pub(super) fn secret(v: Value) -> Result<Option<String>> {
         .filter(|s| !s.is_empty() && *s != "********")
         .ok_or_else(invalid)?;
     Ok(Some(s.to_owned()))
+}
+pub(super) fn is_masked(v: &Value) -> bool {
+    v.as_str() == Some("********")
 }
 pub(super) async fn item_id(app: &Application, family: &str, id: Uuid) -> Result<i32> {
     let ids = ids::resolve(app, ids::Resource::Provider, &[ids::digest(&(family, id))?]).await?;

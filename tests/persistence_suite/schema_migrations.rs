@@ -78,7 +78,7 @@ async fn fresh_relations_enforce_domain_ownership_and_catalog_membership() -> Re
         serde_json::to_value(MediaTarget::Movie(1))?
     );
     for sql in [
-        "INSERT INTO seasons VALUES (999,1,1)",
+        "INSERT INTO seasons(series_id,number,monitored) VALUES (999,1,1)",
         "INSERT INTO episodes (id,series_id,season,number,title) VALUES (3,1,1,3,'Wrong season')",
         "INSERT INTO episodes (id,series_id,season,number,title,episode_file_id) VALUES (3,2,1,3,'Wrong series file',8)",
         "INSERT INTO episodes (id,series_id,season,number,title) VALUES (3,1,0,1,'Duplicate number')",
@@ -393,9 +393,12 @@ async fn each_migration_ddl_and_writes_rollback_on_failure() -> Result<(), Error
     tx.execute_batch(include_str!("../../migrations/0002_media_relations.sql"))
         .await?;
     assert!(
-        tx.execute("INSERT INTO seasons VALUES (999,1,1)", ())
-            .await
-            .is_err()
+        tx.execute(
+            "INSERT INTO seasons(series_id,number,monitored) VALUES (999,1,1)",
+            ()
+        )
+        .await
+        .is_err()
     );
     tx.rollback().await?;
     assert_eq!(
@@ -471,7 +474,7 @@ async fn import_journal_upgrade_rollback_domain_history_and_reopen() -> Result<(
         .await?;
     }
     c.execute_batch("INSERT INTO series(id,title,path) VALUES(1,'TV','/tv'),(2,'Other','/other');
-        INSERT INTO seasons VALUES(1,1,1),(2,1,1);
+        INSERT INTO seasons(series_id,number,monitored) VALUES(1,1,1),(2,1,1);
         INSERT INTO episodes(id,series_id,season,number,title) VALUES(1,1,1,1,'Pilot'),(2,2,1,1,'Other');
         INSERT INTO episode_files VALUES(9,2,'/other/file');
         INSERT INTO movie_metadata(id,title) VALUES(1,'Movie');
@@ -740,7 +743,7 @@ async fn provider_configuration_upgrade_constraints_and_atomic_replacement() -> 
         .await?;
     }
     c.execute_batch("INSERT INTO series(id,title,path) VALUES(1,'TV','/tv');
-        INSERT INTO seasons VALUES(1,1,1); INSERT INTO episode_files VALUES(7,1,'/tv/file');
+        INSERT INTO seasons(series_id,number,monitored) VALUES(1,1,1); INSERT INTO episode_files VALUES(7,1,'/tv/file');
         INSERT INTO episodes(id,series_id,season,number,title,episode_file_id) VALUES(1,1,1,1,'Episode',7);
         INSERT INTO operations VALUES('kept','episode',1,NULL,'/source','copy','/tv/file','complete','');
         INSERT INTO import_journal(operation_id,plan_json,stage_json,phase) VALUES('kept','{}','{}','staging');
@@ -4685,7 +4688,7 @@ async fn command_capacity_migration33_active_only_upgrade_rollback_and_boundary(
     // Separately, active rows still enforce the exact 1024-row boundary: seed 1023 active rows
     // (search_commands has no per-target uniqueness, so one indexer/episode pair is enough), admit
     // the 1024th in a different pool table, reject the 1025th outright, then free exactly one slot.
-    c.execute_batch("INSERT INTO series(id,tvdb_id,title,path) VALUES(1,101,'TV','/tv');INSERT INTO seasons VALUES(1,1,1);INSERT INTO episodes(id,series_id,season,number,title) VALUES(1,1,1,1,'One');").await?;
+    c.execute_batch("INSERT INTO series(id,tvdb_id,title,path) VALUES(1,101,'TV','/tv');INSERT INTO seasons(series_id,number,monitored) VALUES(1,1,1);INSERT INTO episodes(id,series_id,season,number,title) VALUES(1,1,1,1,'One');").await?;
     let search_indexer = uuid::Uuid::new_v4().to_string();
     c.execute("INSERT INTO providers(id,implementation,name,enabled,priority,revision,settings_version,endpoint) VALUES(?,'torznab','Indexer',1,1,1,1,'http://127.0.0.1:1/')",[search_indexer.clone()]).await?;
     c.execute("INSERT INTO provider_scopes(provider_id,implementation,media_type,categories,anime_categories,anime_standard_format_search,remove_year) VALUES(?,'torznab','tv','[5000]','[]',0,NULL)",[search_indexer.clone()]).await?;

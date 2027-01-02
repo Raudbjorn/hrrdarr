@@ -151,7 +151,7 @@ async fn both_domains_report_source_loss_and_recover_only_after_actual_import() 
     )
     .await
     .unwrap();
-    c.execute_batch("INSERT INTO seasons VALUES(1,1,1); INSERT INTO episodes(id,series_id,season,number,title) VALUES(1,1,1,1,'Episode'); INSERT INTO movie_metadata(id,title) VALUES(1,'Movie');").await.unwrap();
+    c.execute_batch("INSERT INTO seasons(series_id,number,monitored) VALUES(1,1,1); INSERT INTO episodes(id,series_id,season,number,title) VALUES(1,1,1,1,'Episode'); INSERT INTO movie_metadata(id,title) VALUES(1,'Movie');").await.unwrap();
     c.execute(
         "INSERT INTO movies(id,metadata_id,path) VALUES(1,1,?)",
         [path.join("movies").to_str().unwrap()],

@@ -473,9 +473,13 @@ async fn removed_health_real45_upgrade_backup_late_failure_reopen() -> Result<()
         row.push(Value::Null);
     }
     crate::db::upgrade_defaults::series(&mut upgraded[0]);
+    // Reasoning (#895): 0294_metadata_parity appends nullable seasons.title, three episode
+    // special-placement columns, and three movie_metadata columns (website, youtube_trailer_id,
+    // popularity); all stay NULL on upgraded rows until refreshed.
+    crate::db::upgrade_defaults::seasons(&mut upgraded[1]);
     // 0166 appends movie original title, overview, ratings and translations,
     // all unknown until the next movie refresh. So are the regional certifications and localized
-    // plots that 0189 appends, and the 0289 rich movie metadata fields.
+    // plots that 0189 appends, and the 0294/0295 rich movie metadata fields.
     for row in &mut upgraded[4] {
         row.extend(std::iter::repeat_n(Value::Null, 6));
     }
@@ -487,6 +491,7 @@ async fn removed_health_real45_upgrade_backup_late_failure_reopen() -> Result<()
             row.push(Value::Null);
         }
     }
+    crate::db::upgrade_defaults::episodes(&mut upgraded[2]);
     // snapshot_imports is witnessed through an explicit column projection, so later inactive
     // markers (0055/56 and 0077/78 authority markers) never enter the comparison.
     assert_eq!(witness(&c).await?, upgraded);

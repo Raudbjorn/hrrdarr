@@ -169,7 +169,7 @@ pub(crate) async fn movie_facts(
     replace: bool,
 ) -> Result<bool> {
     let detail = detail.clone().validated().map_err(|_| Error::Conflict)?;
-    const FIELDS: &str = "runtime,status,in_cinemas,digital_release,physical_release,secondary_year,original_language,studio,certification,genres_json,keywords_json";
+    const FIELDS: &str = "runtime,status,in_cinemas,digital_release,physical_release,secondary_year,original_language,studio,certification,website,youtube_trailer_id,popularity,genres_json,keywords_json";
     let supplied: Vec<Value> = vec![
         detail.runtime.into(),
         detail.status.clone().into(),
@@ -180,6 +180,9 @@ pub(crate) async fn movie_facts(
         detail.original_language.into(),
         detail.studio.clone().into(),
         detail.certification.clone().into(),
+        detail.website.clone().into(),
+        detail.youtube_trailer_id.clone().into(),
+        detail.popularity.into(),
         set_json(&detail.genres)?,
         set_json(&detail.keywords)?,
     ];
@@ -210,15 +213,45 @@ pub(crate) async fn movie_facts(
     }
     drop(row);
     let mut aliases_changed = false;
-    let aliases = if let Some(titles) = &detail.alternative_titles {
-        if titles.len() > 64 {
+    let alias_records = detail.alternative_title_records.clone().or_else(|| {
+        detail.alternative_titles.as_ref().map(|titles| {
+            titles
+                .iter()
+                .map(|title| crate::metadata::MovieAlternativeTitle {
+                    title: title.clone(),
+                    source_type: "tmdb".into(),
+                    source_id: 0,
+                    year: None,
+                })
+                .collect()
+        })
+    });
+    let aliases = if let Some(records) = alias_records {
+        if records.len() > 64 {
             return Err(Error::Conflict);
         }
-        let desired = titles.iter().cloned().collect::<BTreeSet<_>>();
-        let mut rows=c.query("SELECT title FROM movie_alternative_titles WHERE metadata_id=? ORDER BY title LIMIT 65",[id]).await?;
-        let mut prior = BTreeSet::new();
+        let mut desired: BTreeMap<String, (String, i64, Option<i64>)> = BTreeMap::new();
+        for item in records {
+            desired
+                .entry(item.title)
+                .or_insert((item.source_type, item.source_id, item.year));
+        }
+        let mut rows = c
+            .query(
+                "SELECT title,source_type,source_id,year FROM movie_alternative_titles WHERE metadata_id=? ORDER BY title LIMIT 65",
+                [id],
+            )
+            .await?;
+        let mut prior = BTreeMap::new();
         while let Some(row) = rows.next().await? {
-            prior.insert(row.get::<String>(0)?);
+            prior.insert(
+                row.get::<String>(0)?,
+                (
+                    row.get::<String>(1)?,
+                    row.get::<i64>(2)?,
+                    row.get::<Option<i64>>(3)?,
+                ),
+            );
         }
         if prior.len() > 64 {
             return Err(Error::Conflict);
@@ -251,7 +284,7 @@ pub(crate) async fn movie_facts(
     };
     if changed {
         values.push(id.into());
-        c.execute("UPDATE movie_metadata SET runtime=?,status=?,in_cinemas=?,digital_release=?,physical_release=?,secondary_year=?,original_language=?,studio=?,certification=?,genres_json=?,keywords_json=? WHERE id=?",values).await?;
+        c.execute("UPDATE movie_metadata SET runtime=?,status=?,in_cinemas=?,digital_release=?,physical_release=?,secondary_year=?,original_language=?,studio=?,certification=?,website=?,youtube_trailer_id=?,popularity=?,genres_json=?,keywords_json=? WHERE id=?",values).await?;
     }
     if aliases_changed {
         c.execute(
@@ -259,10 +292,10 @@ pub(crate) async fn movie_facts(
             [id],
         )
         .await?;
-        for title in aliases.unwrap_or_default() {
+        for (title, (source_type, source_id, year)) in aliases.unwrap_or_default() {
             c.execute(
-                "INSERT INTO movie_alternative_titles(metadata_id,title) VALUES(?,?)",
-                params![id, title],
+                "INSERT INTO movie_alternative_titles(metadata_id,title,source_type,source_id,year) VALUES(?,?,?,?,?)",
+                params![id, title, source_type, source_id, year],
             )
             .await?;
         }
@@ -543,6 +576,53 @@ fn same_set(left: &Value, right: &Value) -> Result<bool> {
     };
     Ok(keys(left)? == keys(right)?)
 }
+async fn series_translations_replace(
+    c: &Connection,
+    series_id: i64,
+    translations: &[crate::metadata::SeriesTranslation],
+) -> Result<bool> {
+    if translations.len() > 64 {
+        return Err(Error::Conflict);
+    }
+    let mut desired = BTreeMap::new();
+    for item in translations {
+        desired.insert(
+            item.language.clone(),
+            (item.title.clone(), item.overview.clone()),
+        );
+    }
+    let mut rows = c
+        .query(
+            "SELECT language,title,overview FROM series_translations WHERE series_id=? ORDER BY language LIMIT 65",
+            [series_id],
+        )
+        .await?;
+    let mut prior = BTreeMap::new();
+    while let Some(row) = rows.next().await? {
+        prior.insert(
+            row.get::<String>(0)?,
+            (row.get::<String>(1)?, row.get::<Option<String>>(2)?),
+        );
+    }
+    drop(rows);
+    if prior == desired {
+        return Ok(false);
+    }
+    c.execute(
+        "DELETE FROM series_translations WHERE series_id=?",
+        [series_id],
+    )
+    .await?;
+    for (language, (title, overview)) in desired {
+        c.execute(
+            "INSERT INTO series_translations(series_id,language,title,overview) VALUES(?,?,?,?)",
+            params![series_id, language, title, overview],
+        )
+        .await?;
+    }
+    Ok(true)
+}
+
 /// Facts only: shared by catalog add and refresh, without touching the episode graph.
 /// All validation and adoption conflicts precede the single write.
 pub(crate) async fn series_facts(
@@ -567,6 +647,7 @@ pub(crate) async fn series_facts(
     {
         return Err(Error::Conflict);
     }
+    let json_opt = |value: Result<Option<String>>| value.map(Value::from);
     let supplied: Vec<Value> = vec![
         detail.original_language.into(),
         canonical_scalar(detail.network.clone())
@@ -591,8 +672,38 @@ pub(crate) async fn series_facts(
             .transpose()
             .map_err(|_| Error::Conflict)?
             .into(),
+        detail.tv_rage_id.into(),
+        detail.tvmaze_id.into(),
+        json_opt(
+            detail
+                .mal_ids
+                .as_ref()
+                .map(serde_json::to_string)
+                .transpose()
+                .map_err(|_| Error::Conflict),
+        )?,
+        json_opt(
+            detail
+                .anilist_ids
+                .as_ref()
+                .map(serde_json::to_string)
+                .transpose()
+                .map_err(|_| Error::Conflict),
+        )?,
+        detail.air_time.clone().into(),
+        detail.last_aired.clone().into(),
+        detail.original_title.clone().into(),
+        detail.ratings_votes.into(),
+        json_opt(
+            detail
+                .season_types
+                .as_ref()
+                .map(serde_json::to_string)
+                .transpose()
+                .map_err(|_| Error::Conflict),
+        )?,
     ];
-    let row = c.query("SELECT original_language,network,original_country,status,genres_json,runtime,imdb_id,overview,first_aired,certification,rating,tmdb_id,actors_json FROM series WHERE id=?", [id]).await?.next().await?.ok_or(Error::TargetChanged)?;
+    let row = c.query("SELECT original_language,network,original_country,status,genres_json,runtime,imdb_id,overview,first_aired,certification,rating,tmdb_id,actors_json,tv_rage_id,tvmaze_id,mal_ids,anilist_ids,air_time,last_aired,original_title,ratings_votes,season_types_json FROM series WHERE id=?", [id]).await?.next().await?.ok_or(Error::TargetChanged)?;
     let mut changed = false;
     let mut values = Vec::with_capacity(supplied.len() + 1);
     for (i, incoming) in supplied.into_iter().enumerate() {
@@ -610,15 +721,19 @@ pub(crate) async fn series_facts(
     }
     if changed {
         values.push(id.into());
-        c.execute("UPDATE series SET original_language=?,network=?,original_country=?,status=?,genres_json=?,runtime=?,imdb_id=?,overview=?,first_aired=?,certification=?,rating=?,tmdb_id=?,actors_json=? WHERE id=?",values).await?;
+        c.execute("UPDATE series SET original_language=?,network=?,original_country=?,status=?,genres_json=?,runtime=?,imdb_id=?,overview=?,first_aired=?,certification=?,rating=?,tmdb_id=?,actors_json=?,tv_rage_id=?,tvmaze_id=?,mal_ids=?,anilist_ids=?,air_time=?,last_aired=?,original_title=?,ratings_votes=?,season_types_json=? WHERE id=?",values).await?;
     }
+    let translations_changed = match &detail.translations {
+        Some(items) => series_translations_replace(c, id, items).await?,
+        None => false,
+    };
     if let (Some(images), Some(owner)) = (
         &detail.images,
         crate::artwork::ArtworkOwner::series(detail.tvdb_id),
     ) {
         crate::artwork::record_sources(c, owner, images).await?;
     }
-    Ok(changed)
+    Ok(changed || translations_changed)
 }
 
 struct StoredEpisode {
@@ -635,15 +750,25 @@ fn episode_facts(episode: &EpisodeDetails) -> Vec<Value> {
         episode.runtime.into(),
         episode.overview.clone().into(),
         episode.finale_type.clone().into(),
+        episode.aired_after_season_number.into(),
+        episode.aired_before_season_number.into(),
+        episode.aired_before_episode_number.into(),
     ]
 }
 async fn series(c: &Connection, id: i64, detail: SeriesDetails) -> Result<u16> {
     let mut detail = detail.validated().map_err(|_| Error::Conflict)?;
-    let row=c.query("SELECT l.monitor_new_items,s.episode_order FROM series s LEFT JOIN library_settings l ON l.series_id=s.id AND l.media_type='tv' WHERE s.id=?",[id]).await?.next().await?.ok_or(Error::TargetChanged)?;
+    let row=c.query("SELECT l.monitor_new_items,s.episode_order,s.season_type FROM series s LEFT JOIN library_settings l ON l.series_id=s.id AND l.media_type='tv' WHERE s.id=?",[id]).await?.next().await?.ok_or(Error::TargetChanged)?;
     let new_policy = row.get::<Option<String>>(0)?;
-    let dvd = row.get::<String>(1)? == "dvd";
+    let stored_order = row.get::<String>(1)?;
+    let stored_season_type = row.get::<String>(2)?;
     drop(row);
-    if dvd {
+    let effective_season_type = if stored_season_type == "official" && stored_order == "dvd" {
+        "dvd".to_owned()
+    } else {
+        stored_season_type
+    };
+    let dvd = effective_season_type == "dvd";
+    if dvd && !detail.order_from_provider {
         detail.use_dvd().map_err(|_| Error::Conflict)?;
     }
     let incoming_seasons = detail.seasons.iter().copied().collect::<BTreeSet<_>>();
@@ -751,20 +876,36 @@ async fn series(c: &Connection, id: i64, detail: SeriesDetails) -> Result<u16> {
         }
     }
     // All ambiguous identities and monitoring policy are checked before modifying any row.
-    super::episode_order::record(c, id, &detail, dvd).await?;
+    super::episode_order::record(c, id, &detail, &effective_season_type, dvd).await?;
     let facts_changed = series_facts(c, id, &detail, true).await?;
     let title_changed=c.execute("UPDATE series SET title=?1,year=COALESCE(?2,year) WHERE id=?3 AND (title IS NOT ?1 OR year IS NOT COALESCE(?2,year))",params![detail.title,detail.year,id]).await?;
     let mut changed = u16::from(facts_changed || title_changed > 0);
     for (number, monitored) in additions {
+        let title = detail.season_titles.get(&number).and_then(Option::as_deref);
         c.execute(
-            "INSERT INTO seasons(series_id,number,monitored) VALUES(?,?,?)",
-            params![id, number, monitored],
+            "INSERT INTO seasons(series_id,number,monitored,title) VALUES(?,?,?,?)",
+            params![id, number, monitored, title],
         )
         .await?;
         changed += 1;
     }
+    for (&number, title) in &detail.season_titles {
+        if let Some(title) = title.as_deref() {
+            changed += c
+                .execute(
+                    "UPDATE seasons SET title=?1 WHERE series_id=?2 AND number=?3 AND title IS NOT ?1",
+                    params![title, id, number],
+                )
+                .await? as u16;
+        }
+    }
     // Delete only catalog rows. Shared and detached files stay with their owner.
     for episode_id in removed {
+        c.execute(
+            "UPDATE snapshot_history_failures SET allowed_at=unixepoch() WHERE allowed_at IS NULL AND episode_id=?",
+            [episode_id],
+        )
+        .await?;
         changed += c
             .execute("DELETE FROM episodes WHERE id=?", [episode_id])
             .await? as u16;
@@ -782,7 +923,7 @@ async fn series(c: &Connection, id: i64, detail: SeriesDetails) -> Result<u16> {
         let mut facts = episode_facts(&episode);
         if let Some(stored) = old.get(&episode.tvdb_id) {
             facts.extend([stored.id, episode.season, episode.number].map(Value::Integer));
-            changed+=c.execute("UPDATE episodes SET season=?9,number=?10,title=?1,air_date=COALESCE(?2,air_date),air_date_utc=COALESCE(?3,air_date_utc),absolute_episode_number=COALESCE(?4,absolute_episode_number),runtime=COALESCE(?5,runtime),overview=COALESCE(?6,overview),finale_type=COALESCE(?7,finale_type) WHERE id=?8 AND (season IS NOT ?9 OR number IS NOT ?10 OR title IS NOT ?1 OR air_date IS NOT COALESCE(?2,air_date) OR air_date_utc IS NOT COALESCE(?3,air_date_utc) OR absolute_episode_number IS NOT COALESCE(?4,absolute_episode_number) OR runtime IS NOT COALESCE(?5,runtime) OR overview IS NOT COALESCE(?6,overview) OR finale_type IS NOT COALESCE(?7,finale_type))",facts).await? as u16;
+            changed+=c.execute("UPDATE episodes SET season=?12,number=?13,title=?1,air_date=COALESCE(?2,air_date),air_date_utc=COALESCE(?3,air_date_utc),absolute_episode_number=COALESCE(?4,absolute_episode_number),runtime=COALESCE(?5,runtime),overview=COALESCE(?6,overview),finale_type=COALESCE(?7,finale_type),aired_after_season_number=COALESCE(?8,aired_after_season_number),aired_before_season_number=COALESCE(?9,aired_before_season_number),aired_before_episode_number=COALESCE(?10,aired_before_episode_number) WHERE id=?11 AND (season IS NOT ?12 OR number IS NOT ?13 OR title IS NOT ?1 OR air_date IS NOT COALESCE(?2,air_date) OR air_date_utc IS NOT COALESCE(?3,air_date_utc) OR absolute_episode_number IS NOT COALESCE(?4,absolute_episode_number) OR runtime IS NOT COALESCE(?5,runtime) OR overview IS NOT COALESCE(?6,overview) OR finale_type IS NOT COALESCE(?7,finale_type) OR aired_after_season_number IS NOT COALESCE(?8,aired_after_season_number) OR aired_before_season_number IS NOT COALESCE(?9,aired_before_season_number) OR aired_before_episode_number IS NOT COALESCE(?10,aired_before_episode_number))",facts).await? as u16;
         } else {
             let monitored = if episode.number == 0 && episode.season != 1 {
                 0
@@ -797,7 +938,7 @@ async fn series(c: &Connection, id: i64, detail: SeriesDetails) -> Result<u16> {
                 monitored.into(),
             ];
             values.extend(facts);
-            c.execute(&crate::db::resource_ids::insert_sql("episodes", "series_id,tvdb_id,season,number,monitored,title,air_date,air_date_utc,absolute_episode_number,runtime,overview,finale_type", "?,?,?,?,?,?,?,?,?,?,?,?"),values).await?;
+            c.execute(&crate::db::resource_ids::insert_sql("episodes", "series_id,tvdb_id,season,number,monitored,title,air_date,air_date_utc,absolute_episode_number,runtime,overview,finale_type,aired_after_season_number,aired_before_season_number,aired_before_episode_number", "?,?,?,?,?,?,?,?,?,?,?,?,?,?,?"),values).await?;
             changed += 1;
         }
     }

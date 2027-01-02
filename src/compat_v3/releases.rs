@@ -245,6 +245,18 @@ fn rejection(code: &str) -> String {
         "target_conflict" => "Another download of this title is not finished yet.".into(),
         "cutoff_met" => "The current file meets the cutoff.".into(),
         "size_outside_profile" => "The size is outside the profile limits.".into(),
+        "already_imported" => "This release has already been imported.".into(),
+        "grabbed_recently" => "A similar or better release was grabbed recently.".into(),
+        "episode_file_contains_more_episodes" => {
+            "The existing file covers additional episodes not included in this release.".into()
+        }
+        "full_season_release" => {
+            "Full season releases are not accepted for single-episode searches.".into()
+        }
+        "multi_season_pack" => "Multi-season packs are not supported.".into(),
+        "partial_season_pack" => "Partial season packs are not supported.".into(),
+        "split_episode" => "Split-episode releases are not supported.".into(),
+        "indexer_blocked" => "The indexer is temporarily disabled due to recent failures.".into(),
         _ => format!("Release rejected because of {}.", code.replace('_', " ")),
     }
 }
@@ -362,13 +374,21 @@ fn wire(
 }
 
 /// Retry backoff on one source must not hold up completed results from another.
+/// When `include_retry` is true (no results have arrived from any source yet),
+/// also wait for `retry_wait` commands until the deadline.
 async fn wait_for_searches(
     app: &Application,
     ids: &[String],
     deadline: tokio::time::Instant,
+    include_retry: bool,
 ) -> Result<()> {
+    let statuses = if include_retry {
+        "'queued','running','retry_wait'"
+    } else {
+        "'queued','running'"
+    };
     let sql = format!(
-        "SELECT 1 FROM search_commands WHERE id IN ({}) AND status IN ('queued','running') LIMIT 1",
+        "SELECT 1 FROM search_commands WHERE id IN ({}) AND status IN ({statuses}) LIMIT 1",
         vec!["?"; ids.len()].join(",")
     );
     let c = app.db.connect().await?;
@@ -481,47 +501,89 @@ pub(super) async fn list(
         .collect::<Result<Vec<_>>>()?;
     let ids = ids::resolve(&app, ids::Resource::Provider, &keys).await?;
     // The pinned clients expect one answer with the results. `Prefer: respond-async` (RFC 7240)
-    // keeps the immediate 202 for clients that poll.
-    let respond_async = headers.get_all("prefer").iter().any(|value| {
-        value.to_str().is_ok_and(|v| {
-            v.split(',')
-                .any(|p| p.trim().eq_ignore_ascii_case("respond-async"))
-        })
-    });
-    let deadline = tokio::time::Instant::now() + WAIT;
-    let slot = (!respond_async).then(|| WAITS.try_acquire().ok()).flatten();
+    // keeps the immediate 202 for clients that poll; `Prefer: wait=N` bounds synchronous wait.
+    let mut respond_async = false;
+    let mut wait_budget = WAIT;
+    for value in headers.get_all("prefer") {
+        if let Ok(raw) = value.to_str() {
+            for part in raw.split(',') {
+                let token = part.trim();
+                if token.eq_ignore_ascii_case("respond-async") {
+                    respond_async = true;
+                } else if let Some((k, v)) = token.split_once('=')
+                    && k.trim().eq_ignore_ascii_case("wait")
+                    && let Ok(secs) = v.trim().parse::<u64>()
+                {
+                    wait_budget = Duration::from_secs(secs.clamp(1, WAIT.as_secs()));
+                }
+            }
+        }
+    }
+    let deadline = tokio::time::Instant::now() + wait_budget;
+    let slot = if respond_async {
+        None
+    } else {
+        match tokio::time::timeout_at(deadline, WAITS.acquire()).await {
+            Ok(Ok(permit)) => Some(permit),
+            _ => {
+                return Ok((
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    [(axum::http::header::RETRY_AFTER, "1")],
+                    Json(json!({
+                        "errorCode": "search_busy",
+                        "message": "Interactive release search is busy; retry shortly"
+                    })),
+                )
+                    .into_response());
+            }
+        }
+    };
     let mut now;
     let mut commands = vec![];
-    let mut waited = false;
     let pending = loop {
         now = chrono::Utc::now().timestamp();
         commands.clear();
         let mut waiting = vec![];
-        let mut retrying = false;
+        let mut retrying = vec![];
         for (source, &indexer) in sources.iter().zip(&ids) {
             for &target in &targets {
                 let command = admit(&app, state.clone(), source, target, &policy, now).await?;
                 match command.status {
                     CommandStatus::Succeeded => commands.push((command, source, indexer, target)),
                     CommandStatus::Failed | CommandStatus::Cancelled => continue,
-                    CommandStatus::RetryWait => retrying = true,
+                    CommandStatus::RetryWait => retrying.push(command.id.to_string()),
                     _ => waiting.push(command.id.to_string()),
                 }
             }
         }
-        // Admission takes the write lock, so only its first and last rounds go through it.
-        if waiting.is_empty() || slot.is_none() || waited {
-            break commands.is_empty() && (retrying || !waiting.is_empty());
+        // Admission takes the write lock, so only its first and post-wait rounds go through it.
+        let need_wait = !waiting.is_empty() || (commands.is_empty() && !retrying.is_empty());
+        if !need_wait || slot.is_none() || tokio::time::Instant::now() + POLL > deadline {
+            break commands.is_empty() && (!waiting.is_empty() || !retrying.is_empty());
         }
-        wait_for_searches(&app, &waiting, deadline).await?;
-        waited = true;
+        if !waiting.is_empty() {
+            wait_for_searches(&app, &waiting, deadline, false).await?;
+        } else {
+            wait_for_searches(&app, &retrying, deadline, true).await?;
+        }
     };
     drop(slot);
     if pending {
+        if respond_async {
+            return Ok((
+                StatusCode::ACCEPTED,
+                [(axum::http::header::RETRY_AFTER, "1")],
+                Json(json!([])),
+            )
+                .into_response());
+        }
         return Ok((
-            StatusCode::ACCEPTED,
+            StatusCode::SERVICE_UNAVAILABLE,
             [(axum::http::header::RETRY_AFTER, "1")],
-            Json(json!([])),
+            Json(json!({
+                "errorCode": "search_in_progress",
+                "message": "Interactive release search is still running; retry shortly"
+            })),
         )
             .into_response());
     }
@@ -677,17 +739,23 @@ pub(super) async fn grab(
     if body.other.keys().any(|name| {
         !matches!(
             name.as_str(),
-            "indexer"
+            "id" | "indexer"
                 | "protocol"
+                | "downloadProtocol"
+                | "downloadClient"
+                | "downloadUrl"
+                | "magnetUrl"
                 | "title"
                 | "age"
                 | "ageHours"
                 | "ageMinutes"
                 | "releaseGroup"
                 | "releaseHash"
+                | "subGroup"
                 | "seriesId"
                 | "episodeIds"
                 | "seriesTitle"
+                | "episodeTitle"
                 | "customFormats"
                 | "indexerFlags"
                 | "rejectionCodes"
@@ -701,6 +769,9 @@ pub(super) async fn grab(
                 | "rejected"
                 | "rejections"
                 | "customFormatScore"
+                | "customFormatWeight"
+                | "preferredWordScore"
+                | "languageWeight"
                 | "quality"
                 | "languages"
                 | "episodeRequested"
@@ -708,16 +779,35 @@ pub(super) async fn grab(
                 | "seasonNumber"
                 | "seasonNumbers"
                 | "fullSeason"
+                | "isSeasonFolder"
+                | "special"
+                | "isProper"
+                | "isRepack"
                 | "releaseType"
                 | "airDate"
+                | "airDateUtc"
                 | "isDaily"
                 | "isAbsoluteNumbering"
                 | "absoluteEpisodeNumbers"
+                | "mappedSeriesId"
+                | "mappedSeasonNumber"
+                | "mappedEpisodeNumbers"
+                | "mappedAbsoluteEpisodeNumbers"
+                | "mappedEpisodeInfo"
+                | "mappedMovieId"
+                | "mappedAirDate"
+                | "sceneSource"
+                | "sceneMapping"
                 | "edition"
                 | "movieRequested"
+                | "movieTitle"
+                | "year"
                 | "infoUrl"
                 | "commentUrl"
                 | "infoHash"
+                | "tvdbId"
+                | "tvRageId"
+                | "tvMazeId"
                 | "tmdbId"
                 | "imdbId"
                 | "movieTitles"

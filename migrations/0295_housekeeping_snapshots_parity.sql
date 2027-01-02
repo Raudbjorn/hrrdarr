@@ -1,6 +1,6 @@
 -- Housekeeping full coverage and expanded Sonarr/Radarr snapshot import schema.
 
--- Allow original_file_path on TV episode files and persist release_hash on file_metadata.
+-- Allow original_file_path on TV episode files and preserve the 0294 release_hash on file_metadata.
 CREATE TABLE file_metadata_next (
     id INTEGER PRIMARY KEY,
     media_type TEXT NOT NULL CHECK (media_type IN ('tv','movies')),
@@ -19,7 +19,7 @@ CREATE TABLE file_metadata_next (
     release_type INTEGER CHECK (release_type BETWEEN 0 AND 3),
     original_release_title TEXT CHECK(original_release_title IS NULL OR (typeof(original_release_title)='text' AND length(CAST(original_release_title AS BLOB)) BETWEEN 1 AND 4096 AND instr(original_release_title,char(0))=0)),
     scene_name TEXT CHECK(scene_name IS NULL OR (typeof(scene_name)='text' AND length(CAST(scene_name AS BLOB)) BETWEEN 1 AND 4096 AND instr(scene_name,char(0))=0)),
-    release_hash TEXT CHECK(release_hash IS NULL OR (typeof(release_hash)='text' AND length(CAST(release_hash AS BLOB)) BETWEEN 1 AND 64 AND instr(release_hash,char(0))=0)),
+    release_hash TEXT CHECK(release_hash IS NULL OR (typeof(release_hash)='text' AND length(CAST(release_hash AS BLOB)) BETWEEN 1 AND 128 AND instr(release_hash,char(0))=0)),
     CHECK ((media_type='tv' AND episode_file_id IS NOT NULL AND movie_file_id IS NULL) OR
            (media_type='movies' AND movie_file_id IS NOT NULL AND episode_file_id IS NULL AND season_number IS NULL AND release_type IS NULL)),
     FOREIGN KEY(media_type,quality_id) REFERENCES quality_definitions(media_type,quality_id)
@@ -27,12 +27,12 @@ CREATE TABLE file_metadata_next (
 INSERT INTO file_metadata_next(
     id,media_type,episode_file_id,movie_file_id,quality_id,revision_json,languages_json,
     media_info_json,size,date_added,season_number,original_file_path,release_group,
-    indexer_flags,release_type,original_release_title,scene_name
+    indexer_flags,release_type,original_release_title,scene_name,release_hash
 )
 SELECT
     id,media_type,episode_file_id,movie_file_id,quality_id,revision_json,languages_json,
     media_info_json,size,date_added,season_number,original_file_path,release_group,
-    indexer_flags,release_type,original_release_title,scene_name
+    indexer_flags,release_type,original_release_title,scene_name,release_hash
 FROM file_metadata;
 DROP TABLE file_metadata;
 ALTER TABLE file_metadata_next RENAME TO file_metadata;
@@ -74,14 +74,8 @@ ALTER TABLE series ADD COLUMN sort_title TEXT
  CHECK(sort_title IS NULL OR (typeof(sort_title)='text' AND length(CAST(sort_title AS BLOB))<=1024 AND instr(sort_title,char(0))=0));
 ALTER TABLE series ADD COLUMN title_slug TEXT
  CHECK(title_slug IS NULL OR (typeof(title_slug)='text' AND length(CAST(title_slug AS BLOB))<=1024 AND instr(title_slug,char(0))=0));
-ALTER TABLE series ADD COLUMN tv_rage_id INTEGER
- CHECK(tv_rage_id IS NULL OR (typeof(tv_rage_id)='integer' AND tv_rage_id BETWEEN 1 AND 9007199254740991));
-ALTER TABLE series ADD COLUMN air_time TEXT
- CHECK(air_time IS NULL OR (typeof(air_time)='text' AND length(CAST(air_time AS BLOB)) BETWEEN 1 AND 32 AND instr(air_time,char(0))=0));
 ALTER TABLE series ADD COLUMN last_info_sync TEXT
  CHECK(last_info_sync IS NULL OR (typeof(last_info_sync)='text' AND length(CAST(last_info_sync AS BLOB)) BETWEEN 19 AND 29));
-ALTER TABLE series ADD COLUMN ratings_votes INTEGER
- CHECK(ratings_votes IS NULL OR (typeof(ratings_votes)='integer' AND ratings_votes >= 0));
 ALTER TABLE series ADD COLUMN images_json TEXT
  CHECK(images_json IS NULL OR (length(CAST(images_json AS BLOB))<=65536 AND json_valid(images_json) AND json_type(images_json)='array' AND json_array_length(images_json)<=32));
 
@@ -90,12 +84,6 @@ ALTER TABLE movie_metadata ADD COLUMN clean_title TEXT
  CHECK(clean_title IS NULL OR (typeof(clean_title)='text' AND length(CAST(clean_title AS BLOB))<=1024 AND instr(clean_title,char(0))=0));
 ALTER TABLE movie_metadata ADD COLUMN sort_title TEXT
  CHECK(sort_title IS NULL OR (typeof(sort_title)='text' AND length(CAST(sort_title AS BLOB))<=1024 AND instr(sort_title,char(0))=0));
-ALTER TABLE movie_metadata ADD COLUMN website TEXT
- CHECK(website IS NULL OR (typeof(website)='text' AND length(CAST(website AS BLOB)) BETWEEN 1 AND 2048 AND instr(website,char(0))=0));
-ALTER TABLE movie_metadata ADD COLUMN youtube_trailer_id TEXT
- CHECK(youtube_trailer_id IS NULL OR (typeof(youtube_trailer_id)='text' AND length(CAST(youtube_trailer_id AS BLOB)) BETWEEN 1 AND 128 AND instr(youtube_trailer_id,char(0))=0));
-ALTER TABLE movie_metadata ADD COLUMN popularity REAL
- CHECK(popularity IS NULL OR (typeof(popularity)='real' AND popularity >= 0));
 ALTER TABLE movie_metadata ADD COLUMN last_info_sync TEXT
  CHECK(last_info_sync IS NULL OR (typeof(last_info_sync)='text' AND length(CAST(last_info_sync AS BLOB)) BETWEEN 19 AND 29));
 ALTER TABLE movie_metadata ADD COLUMN images_json TEXT
@@ -106,17 +94,14 @@ ALTER TABLE movie_collections ADD COLUMN clean_title TEXT
  CHECK(clean_title IS NULL OR (typeof(clean_title)='text' AND length(CAST(clean_title AS BLOB))<=1024 AND instr(clean_title,char(0))=0));
 ALTER TABLE movie_alternative_titles ADD COLUMN clean_title TEXT
  CHECK(clean_title IS NULL OR (typeof(clean_title)='text' AND length(CAST(clean_title AS BLOB))<=1024 AND instr(clean_title,char(0))=0));
-ALTER TABLE movie_alternative_titles ADD COLUMN source_type INTEGER
- CHECK(source_type IS NULL OR (typeof(source_type)='integer' AND source_type BETWEEN 0 AND 10));
-ALTER TABLE movie_alternative_titles ADD COLUMN source_id INTEGER
- CHECK(source_id IS NULL OR (typeof(source_id)='integer' AND source_id >= 0));
 
 -- Snapshot provenance version for expanded entity adapters.
 ALTER TABLE snapshot_imports ADD COLUMN extended_snapshot_version INTEGER NOT NULL DEFAULT 0
  CHECK(typeof(extended_snapshot_version)='integer' AND extended_snapshot_version IN (0,1));
 
 -- Translations for TV series and Movie metadata.
-CREATE TABLE series_translations (
+-- Snapshot language IDs and optional titles are independent of catalog language codes.
+CREATE TABLE snapshot_series_translations (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     series_id INTEGER NOT NULL REFERENCES series(id) ON DELETE CASCADE,
     language_id INTEGER NOT NULL CHECK(typeof(language_id)='integer' AND language_id BETWEEN 0 AND 256),

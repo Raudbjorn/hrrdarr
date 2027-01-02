@@ -109,7 +109,7 @@ async fn schema5_file_metadata_activation_is_private_atomic_and_idempotent() -> 
         )
         .await?;
     }
-    c.execute_batch("INSERT INTO series(id,tvdb_id,title,year,path,monitored)VALUES(10,777,'TV',2020,'/tv/TV',1);INSERT INTO seasons VALUES(10,1,1);INSERT INTO episode_files VALUES(30,10,'/tv/TV/pilot.mkv');INSERT INTO episodes(id,series_id,season,number,title,episode_file_id,monitored)VALUES(20,10,1,1,'Pilot',30,1);INSERT INTO movie_metadata(id,tmdb_id,imdb_id,title,year)VALUES(10,1001,'tt1001','Film',2024);INSERT INTO movies VALUES(20,10,'/movies/Film',1);INSERT INTO movie_files VALUES(30,20,'/movies/Film/film.mkv','Extended');").await?;
+    c.execute_batch("INSERT INTO series(id,tvdb_id,title,year,path,monitored)VALUES(10,777,'TV',2020,'/tv/TV',1);INSERT INTO seasons(series_id,number,monitored) VALUES(10,1,1);INSERT INTO episode_files VALUES(30,10,'/tv/TV/pilot.mkv');INSERT INTO episodes(id,series_id,season,number,title,episode_file_id,monitored)VALUES(20,10,1,1,'Pilot',30,1);INSERT INTO movie_metadata(id,tmdb_id,imdb_id,title,year)VALUES(10,1001,'tt1001','Film',2024);INSERT INTO movies VALUES(20,10,'/movies/Film',1);INSERT INTO movie_files VALUES(30,20,'/movies/Film/film.mkv','Extended');").await?;
     for (app, bytes, version, mappings) in [
         (
             "sonarr",

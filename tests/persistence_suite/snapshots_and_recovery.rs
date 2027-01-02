@@ -272,7 +272,7 @@ async fn assert_sonarr_state(db: &Database) {
         1
     );
     assert_eq!(
-        scalar_i64(db, "SELECT count(*) FROM series_translations").await,
+        scalar_i64(db, "SELECT count(*) FROM snapshot_series_translations").await,
         1
     );
     assert_eq!(
@@ -408,7 +408,8 @@ async fn assert_radarr_state(db: &Database) {
         scalar_i64(db, "SELECT count(*) FROM movie_translations").await,
         1
     );
-    assert_eq!(scalar_i64(db, "SELECT count(*) FROM movie_alternative_titles WHERE clean_title='orbital' AND source_type=1 AND source_id=55").await, 1);
+    // 0294 stores provider keys as text. Preserve the numeric snapshot code verbatim.
+    assert_eq!(scalar_i64(db, "SELECT count(*) FROM movie_alternative_titles WHERE clean_title='orbital' AND source_type='1' AND source_id=55").await, 1);
     assert_eq!(
         scalar_i64(
             db,

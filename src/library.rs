@@ -246,6 +246,13 @@ pub struct Patch {
     )]
     #[ts(as = "Option<String>", optional)]
     pub episode_order: Change<String>,
+    #[serde(
+        default,
+        deserialize_with = "change",
+        skip_serializing_if = "Change::is_missing"
+    )]
+    #[ts(as = "Option<String>", optional)]
+    pub season_type: Change<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional=nullable)]
     pub episode_monitor: Option<EpisodeMonitor>,
@@ -363,6 +370,79 @@ pub struct Editor {
     ids: Vec<i64>,
     patch: Patch,
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
+#[serde(rename_all = "snake_case")]
+pub enum LibraryFilterPreset {
+    All,
+    Monitored,
+    Unmonitored,
+    Continuing,
+    Ended,
+    Missing,
+    Cutoff,
+    Wanted,
+    Released,
+    InCinemas,
+    Announced,
+}
+
+impl LibraryFilterPreset {
+    fn validate(self, d: Domain) -> Result<()> {
+        let valid = match self {
+            Self::All | Self::Monitored | Self::Unmonitored | Self::Missing | Self::Cutoff => true,
+            Self::Continuing | Self::Ended => d == Domain::Tv,
+            Self::Wanted | Self::Released | Self::InCinemas | Self::Announced => {
+                d == Domain::Movies
+            }
+        };
+        valid
+            .then_some(())
+            .ok_or_else(|| bad("Filter preset unavailable in this library"))
+    }
+
+    async fn apply(self, c: &Connection, d: Domain, filter: &mut String) -> Result<()> {
+        self.validate(d)?;
+        let clause = match (d, self) {
+            (_, Self::All) => return Ok(()),
+            (_, Self::Monitored) => "r.monitored=1".to_owned(),
+            (_, Self::Unmonitored) => "r.monitored=0".to_owned(),
+            (Domain::Tv, Self::Continuing) => {
+                "lower(coalesce(r.status,''))='continuing'".to_owned()
+            }
+            (Domain::Tv, Self::Ended) => "lower(coalesce(r.status,''))='ended'".to_owned(),
+            (Domain::Tv, Self::Missing) => {
+                let sql = LibrarySort::Missing.sql(c, Domain::Tv).await?;
+                format!("({sql}>0)")
+            }
+            (Domain::Movies, Self::Missing) => LibrarySort::Missing.sql(c, Domain::Movies).await?,
+            (Domain::Tv, Self::Cutoff) => {
+                let ranks = crate::wanted::tv_cutoff_ranks(c).await?;
+                let active = crate::media_files::active_file_sql("tv");
+                format!(
+                    "EXISTS({ranks} SELECT 1 FROM episodes e JOIN episode_files f ON f.id=e.episode_file_id AND f.series_id=r.id AND {active} JOIN file_metadata fm ON fm.episode_file_id=f.id AND fm.media_type='tv' JOIN ranks k ON k.profile_id=s.quality_profile_id AND k.quality_id=fm.quality_id WHERE e.series_id=r.id AND k.rank<k.threshold)"
+                )
+            }
+            (Domain::Movies, Self::Cutoff) => {
+                LibrarySort::CutoffUnmet.sql(c, Domain::Movies).await?
+            }
+            (Domain::Movies, Self::Wanted) => LibrarySort::Wanted.sql(c, Domain::Movies).await?,
+            (Domain::Movies, Self::Released) => {
+                "lower(coalesce(m.status,''))='released'".to_owned()
+            }
+            (Domain::Movies, Self::InCinemas) => {
+                "lower(coalesce(m.status,''))='in_cinemas'".to_owned()
+            }
+            (Domain::Movies, Self::Announced) => {
+                "lower(coalesce(m.status,''))='announced'".to_owned()
+            }
+            _ => unreachable!(),
+        };
+        filter.push_str(" AND ");
+        filter.push_str(&clause);
+        Ok(())
+    }
+}
+
 #[derive(Deserialize, ts_rs::TS)]
 #[serde(deny_unknown_fields)]
 #[ts(rename = "LibraryQuery", optional_fields)]
@@ -374,6 +454,7 @@ pub struct Page {
     tvdb_id: Option<i64>,
     tmdb_id: Option<i64>,
     q: Option<String>,
+    preset: Option<LibraryFilterPreset>,
     saved_filter: Option<i32>,
     filter_revision: Option<String>,
     path: Option<String>,
@@ -385,6 +466,9 @@ pub struct Page {
 #[ts(rename = "LibrarySettings")]
 pub struct Settings {
     pub episode_order: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub season_type: Option<String>,
     pub dvd_available: bool,
     pub quality_profile_id: Option<i64>,
     pub profile_name: Option<String>,
@@ -425,6 +509,9 @@ impl Statistics {
 pub struct Season {
     pub number: i64,
     pub monitored: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub title: Option<String>,
     pub statistics: Statistics,
 }
 #[derive(Debug, Serialize, ts_rs::TS)]
@@ -479,6 +566,9 @@ pub struct LibraryItem {
     pub poster: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
+    pub overview: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
     pub fanart: Option<String>,
     pub monitored: bool,
     pub settings: Settings,
@@ -498,6 +588,9 @@ pub struct LibraryPage {
     pub total: i64,
     pub limit: u16,
     pub offset: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub letter_offsets: Option<BTreeMap<String, u32>>,
 }
 #[derive(Serialize, ts_rs::TS)]
 #[ts(rename = "LegacySeries")]
@@ -574,6 +667,7 @@ pub fn router(db: Arc<Database>) -> Router {
 enum LibraryLayout {
     Table,
     Posters,
+    Overview,
 }
 #[derive(Serialize, Deserialize, ts_rs::TS)]
 #[serde(deny_unknown_fields)]
@@ -961,6 +1055,8 @@ pub struct LibraryBreakdown {
 #[serde(deny_unknown_fields)]
 pub struct LibraryTotalsQuery {
     #[ts(optional)]
+    preset: Option<LibraryFilterPreset>,
+    #[ts(optional)]
     saved_filter: Option<i32>,
     #[ts(optional)]
     filter_revision: Option<String>,
@@ -1027,6 +1123,9 @@ async fn statistics(
         query.q.map_or(Value::Null, Value::Text),
         Value::Text(d.name().to_owned()),
     ];
+    if let Some(preset) = query.preset {
+        preset.apply(&tx, d, &mut filter).await?;
+    }
     filters::apply(
         &tx,
         d,
@@ -1197,6 +1296,8 @@ async fn list<const STATISTICS: bool>(
     if include_seasons && (ctx.domain != Domain::Tv || q.ids.is_none()) {
         return Err(bad("Select TV series IDs to include seasons"));
     }
+    let has_direct_selector =
+        q.ids.is_some() || q.tvdb_id.is_some() || q.tmdb_id.is_some() || q.path.is_some();
     let (mut filter, mut values) = if let Some(raw) = q.ids {
         if raw.len() > 4200 || raw.split(',').count() > MAX_IDS {
             return Err(bad("Too many library ids"));
@@ -1241,6 +1342,9 @@ async fn list<const STATISTICS: bool>(
         }
         None => format!("r.id {direction}"),
     };
+    if let Some(preset) = q.preset {
+        preset.apply(&tx, ctx.domain, &mut filter).await?;
+    }
     filters::apply(
         &tx,
         ctx.domain,
@@ -1251,14 +1355,14 @@ async fn list<const STATISTICS: bool>(
         &mut values,
     )
     .await?;
+    let join_meta = if ctx.domain == Domain::Movies {
+        "JOIN movie_metadata m ON m.id=r.metadata_id"
+    } else {
+        ""
+    };
     let count_sql = format!(
-        "SELECT count(*) FROM {} r {} LEFT JOIN library_settings s ON s.{}=r.id AND s.media_type='{}' WHERE {filter}",
+        "SELECT count(*) FROM {} r {join_meta} LEFT JOIN library_settings s ON s.{}=r.id AND s.media_type='{}' WHERE {filter}",
         ctx.domain.table(),
-        if ctx.domain == Domain::Movies {
-            "JOIN movie_metadata m ON m.id=r.metadata_id"
-        } else {
-            ""
-        },
         ctx.domain.target(),
         ctx.domain.name()
     );
@@ -1269,6 +1373,37 @@ async fn list<const STATISTICS: bool>(
         .await?
         .ok_or_else(missing)?
         .get(0)?;
+    let letter_offsets = if q.sort == Some(LibrarySort::Title) && total > 0 && !has_direct_selector
+    {
+        let title_col = LibrarySort::Title.sql(&tx, ctx.domain).await?;
+        let normalized = sort_title_sql(&title_col);
+        let jump_sql = format!(
+            "WITH ordered AS (
+                SELECT CASE WHEN substr(upper({normalized}),1,1) BETWEEN 'A' AND 'Z' THEN substr(upper({normalized}),1,1) ELSE '#' END AS bucket,
+                       row_number() OVER (ORDER BY {order}) - 1 AS pos
+                FROM {} r {join_meta}
+                LEFT JOIN library_settings s ON s.{}=r.id AND s.media_type='{}'
+                LEFT JOIN quality_profiles p ON p.id=s.quality_profile_id AND p.media_type=s.media_type
+                WHERE {filter}
+            )
+            SELECT bucket, min(pos) FROM ordered GROUP BY bucket ORDER BY bucket",
+            ctx.domain.table(),
+            ctx.domain.target(),
+            ctx.domain.name()
+        );
+        let mut jump_rows = tx.query(&jump_sql, values.clone()).await?;
+        let mut map = BTreeMap::new();
+        while let Some(row) = jump_rows.next().await? {
+            let bucket: String = row.get(0)?;
+            let pos: i64 = row.get(1)?;
+            if let Ok(offset) = u32::try_from(pos) {
+                map.insert(bucket, offset);
+            }
+        }
+        (!map.is_empty()).then_some(map)
+    } else {
+        None
+    };
     let mut items = fetch(
         &tx,
         ctx.domain,
@@ -1296,6 +1431,7 @@ async fn list<const STATISTICS: bool>(
         total,
         limit,
         offset,
+        letter_offsets,
     };
     budget(&result)?;
     Ok(Json(result))
@@ -1487,9 +1623,9 @@ pub(crate) async fn fetch(
         "r.id,r.metadata_id,m.title,m.year,NULL,m.tmdb_id,m.imdb_id,r.path,EXISTS(SELECT 1 FROM artwork_sources a WHERE a.domain='movie' AND a.owner_id=m.tmdb_id AND a.cover_type='poster'),r.monitored"
     };
     let runtime = if d == Domain::Tv {
-        "r.runtime,NULL,r.tvmaze_id,r.episode_order,r.dvd_mapping IS NOT NULL"
+        "r.runtime,NULL,r.tvmaze_id,r.episode_order,r.dvd_mapping IS NOT NULL,r.overview,r.season_type,r.season_types_json"
     } else {
-        "m.runtime,EXISTS(SELECT 1 FROM collection_movie_refreshes f WHERE f.movie_id=r.id),NULL,m.translations_json"
+        "m.runtime,EXISTS(SELECT 1 FROM collection_movie_refreshes f WHERE f.movie_id=r.id),NULL,m.translations_json,NULL,m.overview"
     };
     let sql = format!(
         "SELECT {core},s.quality_profile_id,p.name,s.series_type,s.season_folder,s.use_scene_numbering,s.monitor_new_items,s.minimum_availability,s.added,{runtime} FROM {} r {} LEFT JOIN library_settings s ON s.{}=r.id AND s.media_type='{}' LEFT JOIN quality_profiles p ON p.id=s.quality_profile_id AND p.media_type=s.media_type WHERE {filter} ORDER BY {order} LIMIT ? OFFSET ?",
@@ -1550,11 +1686,17 @@ pub(crate) async fn fetch(
             imdb_id: r.get(6)?,
             path: r.get(7)?,
             poster,
+            overview: r
+                .get::<Option<String>>(23)?
+                .filter(|s| !s.trim().is_empty()),
             fanart: None,
             monitored: r.get::<i64>(9)? != 0,
             settings: Settings {
                 episode_order: if d == Domain::Tv { r.get(21)? } else { None },
-                dvd_available: d == Domain::Tv && r.get::<i64>(22)? != 0,
+                season_type: if d == Domain::Tv { r.get(24)? } else { None },
+                dvd_available: d == Domain::Tv
+                    && (r.get::<i64>(22)? != 0
+                        || episode_order::dvd_advertised(r.get::<Option<String>>(25)?.as_deref())),
                 quality_profile_id: r.get(10)?,
                 profile_name: r.get(11)?,
                 series_type: r.get(12)?,
@@ -1624,7 +1766,7 @@ pub(crate) async fn fetch(
         stats.size_on_disk = r.get(3)?;
     }
     if include_seasons && d == Domain::Tv {
-        let mut rows=c.query(&format!("SELECT s.series_id,s.number,s.monitored,count(e.id),count(e.episode_file_id),coalesce(sum(e.episode_file_id IS NOT NULL OR (e.monitored=1 AND julianday(e.air_date_utc)<=julianday('now'))),0) FROM seasons s LEFT JOIN episodes e ON e.series_id=s.series_id AND e.season=s.number WHERE s.series_id IN ({placeholders}) GROUP BY s.series_id,s.number ORDER BY s.series_id,s.number"),selected.clone()).await?;
+        let mut rows=c.query(&format!("SELECT s.series_id,s.number,s.monitored,s.title,count(e.id),count(e.episode_file_id),coalesce(sum(e.episode_file_id IS NOT NULL OR (e.monitored=1 AND julianday(e.air_date_utc)<=julianday('now'))),0) FROM seasons s LEFT JOIN episodes e ON e.series_id=s.series_id AND e.season=s.number WHERE s.series_id IN ({placeholders}) GROUP BY s.series_id,s.number ORDER BY s.series_id,s.number"),selected.clone()).await?;
         while let Some(r) = rows.next().await? {
             let seasons = items[positions[&r.get::<i64>(0)?]]
                 .seasons
@@ -1638,13 +1780,14 @@ pub(crate) async fn fetch(
                 ));
             }
             let mut statistics = Statistics::empty(d);
-            statistics.total_episode_count = Some(r.get(3)?);
-            statistics.episode_file_count = Some(r.get(4)?);
-            statistics.episode_count = Some(r.get(5)?);
+            statistics.total_episode_count = Some(r.get(4)?);
+            statistics.episode_file_count = Some(r.get(5)?);
+            statistics.episode_count = Some(r.get(6)?);
             statistics.season_count = None;
             seasons.push(Season {
                 number: r.get(1)?,
                 monitored: r.get::<i64>(2)? != 0,
+                title: r.get(3)?,
                 statistics,
             });
         }
@@ -1717,6 +1860,17 @@ fn patch_fields(d: Domain, p: &Patch) -> Result<Vec<(&'static str, Value)>> {
         Change::Value(order) if d == Domain::Tv && matches!(order.as_str(), "aired" | "dvd") => {}
         _ => return Err(bad("Episode order must be aired or dvd for a TV series")),
     }
+    match &p.season_type {
+        Change::Missing => {}
+        Change::Value(order) if d == Domain::Tv && crate::metadata::valid_order(order) => {}
+        _ => return Err(bad("Season type must be a valid TV order identifier")),
+    }
+    if let (Change::Value(ep_order), Change::Value(st)) = (&p.episode_order, &p.season_type) {
+        let expected = if st == "dvd" { "dvd" } else { "aired" };
+        if ep_order != expected {
+            return Err(bad("Conflicting episode_order and season_type"));
+        }
+    }
     if p.episode_monitor.is_some() && (d != Domain::Tv || p.seasons.is_some()) {
         return Err(bad(
             "An episode preset requires TV and cannot override explicit seasons",
@@ -1772,7 +1926,9 @@ fn patch_fields(d: Domain, p: &Patch) -> Result<Vec<(&'static str, Value)>> {
 }
 async fn patch(c: &Connection, d: Domain, id: i64, p: &Patch, creating: bool) -> Result<()> {
     let fields = patch_fields(d, p)?;
-    if let Change::Value(order) = &p.episode_order {
+    if let Change::Value(season_type) = &p.season_type {
+        episode_order::select_season_type(c, id, season_type).await?;
+    } else if let Change::Value(order) = &p.episode_order {
         episode_order::select(c, id, order).await?;
     }
     if let Change::Value(a) = &p.tags {
@@ -1808,6 +1964,7 @@ async fn patch(c: &Connection, d: Domain, id: i64, p: &Patch, creating: bool) ->
     if !creating
         && fields.is_empty()
         && !changed(&p.episode_order)
+        && !changed(&p.season_type)
         && !changed(&p.monitored)
         && p.episode_monitor.is_none()
         && !changed(&p.tags)
@@ -2183,11 +2340,7 @@ async fn queue_refresh(c: &Connection, d: Domain, id: i64) -> Result<()> {
     let queued =
         async { metadata::enqueue(c, target, CommandPriority::Normal, commands::now()?).await };
     queued.await.map(|_| ()).map_err(|error: commands::Error| {
-        Error(
-            error.0,
-            error.1,
-            "The metadata refresh of an imported title could not be queued",
-        )
+        Error(error.0, error.1, "The metadata refresh could not be queued")
     })
 }
 
@@ -2434,7 +2587,17 @@ async fn create_record_with_tvmaze(
     // Explicit native creation defaults apply only to newly created membership, never upgrades.
     if d == Domain::Tv {
         if matches!(req.settings.series_type, Change::Missing) {
-            req.settings.series_type = Change::Value(SeriesType::Standard);
+            let daily = match req.tvdb_id {
+                Some(tvdb_id) => crate::metadata::scene_cloud::is_daily_series(c, tvdb_id)
+                    .await
+                    .unwrap_or(false),
+                None => false,
+            };
+            req.settings.series_type = Change::Value(if daily {
+                SeriesType::Daily
+            } else {
+                SeriesType::Standard
+            });
         }
         if matches!(req.settings.season_folder, Change::Missing) {
             req.settings.season_folder = Change::Value(true);
@@ -2493,6 +2656,15 @@ struct MetadataContext {
 #[ts(rename = "MetadataLookupQuery")]
 pub struct LookupQuery {
     pub term: String,
+    #[serde(default)]
+    #[ts(optional)]
+    pub season_type: Option<String>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DetailOrderQuery {
+    #[serde(default)]
+    season_type: Option<String>,
 }
 #[derive(Deserialize, Serialize, ts_rs::TS)]
 #[serde(deny_unknown_fields)]
@@ -2557,6 +2729,7 @@ type LookupHttp<T> = std::result::Result<T, Response>;
 /// Inject one bounded metadata client; fixed production origins or owned loopback test origins.
 pub fn metadata_router(db: Arc<Database>, client: Arc<crate::metadata::MetadataClient>) -> Router {
     Router::new()
+        .route("/api/v1/metadata/origins", get(metadata_origins))
         .route(
             "/api/v1/tv/series/lookup",
             get(metadata_search).post(selected_tv),
@@ -2590,6 +2763,13 @@ pub fn metadata_router(db: Arc<Database>, client: Arc<crate::metadata::MetadataC
         )
         .layer(DefaultBodyLimit::max(256 * 1024))
 }
+async fn metadata_origins(
+    State(ctx): State<MetadataContext>,
+    query: RawQuery,
+) -> LookupHttp<Json<crate::metadata::MetadataOriginStatus>> {
+    no_query(query).map_err(IntoResponse::into_response)?;
+    Ok(Json(ctx.client.config_status()))
+}
 async fn metadata_search(
     State(ctx): State<MetadataContext>,
     query: std::result::Result<Query<LookupQuery>, QueryRejection>,
@@ -2598,8 +2778,21 @@ async fn metadata_search(
         .map_err(|_| bad("Expected one bounded metadata lookup term").into_response())?
         .0;
     let result = match ctx.domain {
-        Domain::Tv => ctx.client.lookup_tv_configured(&ctx.db, &query.term).await,
-        Domain::Movies => ctx.client.lookup_movie(&query.term).await,
+        Domain::Tv => {
+            ctx.client
+                .lookup_tv_order(
+                    &ctx.db,
+                    &query.term,
+                    query.season_type.as_deref().unwrap_or("official"),
+                )
+                .await
+        }
+        Domain::Movies => {
+            if query.season_type.is_some() {
+                return Err(bad("season_type applies only to TV lookups").into_response());
+            }
+            ctx.client.lookup_movie(&query.term).await
+        }
     };
     let mut results = result.map_err(IntoResponse::into_response)?;
     // The catalogue answered. A storage problem here must not hide its results.
@@ -2710,9 +2903,12 @@ async fn identify_results(
 async fn metadata_detail(
     State(ctx): State<MetadataContext>,
     Path(raw): Path<String>,
-    query: RawQuery,
+    query: std::result::Result<Query<DetailOrderQuery>, QueryRejection>,
 ) -> LookupHttp<Response> {
-    no_query(query).map_err(IntoResponse::into_response)?;
+    let order = query
+        .map_err(|_| bad("Invalid metadata detail query").into_response())?
+        .0
+        .season_type;
     let id = raw
         .parse::<i64>()
         .ok()
@@ -2721,16 +2917,20 @@ async fn metadata_detail(
     match ctx.domain {
         Domain::Tv => ctx
             .client
-            .series_configured(&ctx.db, id)
+            .series_configured_order(&ctx.db, id, order.as_deref().unwrap_or("official"))
             .await
             .map(|detail| Json(detail).into_response())
             .map_err(IntoResponse::into_response),
-        Domain::Movies => ctx
-            .client
-            .configured_movie(&ctx.db, id)
-            .await
-            .map(|detail| Json(detail).into_response())
-            .map_err(IntoResponse::into_response),
+        Domain::Movies => {
+            if order.is_some() {
+                return Err(bad("season_type applies only to TV lookups").into_response());
+            }
+            ctx.client
+                .configured_movie(&ctx.db, id)
+                .await
+                .map(|detail| Json(detail).into_response())
+                .map_err(IntoResponse::into_response)
+        }
     }
 }
 async fn selected_tv(
@@ -2993,15 +3193,46 @@ async fn add_inner(
     let mut movie_facts = None;
     let mut collection = crate::metadata::CollectionAssociation::Absent;
     let mut tv_facts = None;
-    let dvd = matches!(&req.settings.episode_order, Change::Value(order) if order == "dvd");
+    let requested_season_type =
+        match std::mem::replace(&mut req.settings.season_type, Change::Missing) {
+            Change::Value(order) => {
+                if domain != Domain::Tv || !crate::metadata::valid_order(&order) {
+                    return Err(
+                        bad("Season type must be a valid TV order identifier").into_response()
+                    );
+                }
+                Some(order)
+            }
+            Change::Null => {
+                return Err(bad("Season type cannot be null").into_response());
+            }
+            Change::Missing => None,
+        };
+    let legacy_dvd = matches!(&req.settings.episode_order, Change::Value(order) if order == "dvd");
+    if let (Some(st), Change::Value(ep_order)) =
+        (&requested_season_type, &req.settings.episode_order)
+    {
+        let expected = if st == "dvd" { "dvd" } else { "aired" };
+        if ep_order != expected {
+            return Err(bad("Conflicting episode_order and season_type").into_response());
+        }
+    }
     req.settings.episode_order = Change::Missing;
+    let season_type = requested_season_type.unwrap_or_else(|| {
+        if legacy_dvd {
+            "dvd".to_owned()
+        } else {
+            "official".to_owned()
+        }
+    });
+    let dvd = season_type == "dvd";
     match domain {
         Domain::Tv => {
             let mut detail = client
-                .series_configured(db, external_id)
+                .series_configured_order(db, external_id, &season_type)
                 .await
                 .map_err(IntoResponse::into_response)?;
-            if dvd {
+            if dvd && !detail.order_from_provider {
                 detail
                     .use_dvd()
                     .map_err(|_| bad(episode_order::UNAVAILABLE).into_response())?;
@@ -3160,7 +3391,16 @@ async fn add_inner(
             crate::import_lists::record_addition(&tx, domain, item.id, external_id, list).await?;
         }
         if let Some(detail) = &tv_facts {
-            episode_order::record(tx, item.id, detail, dvd).await?;
+            episode_order::record(tx, item.id, detail, &season_type, dvd).await?;
+            for (&number, title) in &detail.season_titles {
+                if let Some(title) = title.as_deref() {
+                    tx.execute(
+                        "UPDATE seasons SET title=? WHERE series_id=? AND number=?",
+                        params![title, item.id, number],
+                    )
+                    .await?;
+                }
+            }
             refresh::series_facts(tx, item.id, detail, false)
                 .await
                 .map_err(|error| match error {
@@ -3263,7 +3503,7 @@ async fn add_inner(
         let item = admit(&tx, collection, &episodes).await?;
         for episode in episodes {
             let monitored=monitoring.get(&episode.season).ok_or_else(||bad("Episode season is absent from selected catalog"))?;
-            tx.execute(&crate::db::resource_ids::insert_sql("episodes", "series_id,season,number,title,monitored,tvdb_id,air_date,air_date_utc,absolute_episode_number,runtime,overview,finale_type", "?,?,?,?,?,?,?,?,?,?,?,?"),params![item.id,episode.season,episode.number,episode.title,i64::from(*monitored),episode.tvdb_id,episode.air_date,episode.air_date_utc,episode.absolute_episode_number,episode.runtime,episode.overview,episode.finale_type]).await?;
+            tx.execute(&crate::db::resource_ids::insert_sql("episodes", "series_id,season,number,title,monitored,tvdb_id,air_date,air_date_utc,absolute_episode_number,runtime,overview,finale_type,aired_after_season_number,aired_before_season_number,aired_before_episode_number", "?,?,?,?,?,?,?,?,?,?,?,?,?,?,?"),params![item.id,episode.season,episode.number,episode.title,i64::from(*monitored),episode.tvdb_id,episode.air_date,episode.air_date_utc,episode.absolute_episode_number,episode.runtime,episode.overview,episode.finale_type,episode.aired_after_season_number,episode.aired_before_season_number,episode.aired_before_episode_number]).await?;
             if selection.as_ref().is_some_and(|expected| tx.last_insert_rowid() > expected.max_id) {
                 return Err(conflict());
             }

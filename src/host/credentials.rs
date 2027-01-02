@@ -17,7 +17,7 @@ use axum::{
 use libsql::params;
 use ring::rand::{SecureRandom, SystemRandom};
 use serde::{Deserialize, Serialize};
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 use subtle::ConstantTimeEq;
 use ts_rs::TS;
 
@@ -281,48 +281,95 @@ async fn revoke(
     }))
 }
 
-/// The V3 `ResetApiKey` command, available only when the operator is signed in alongside the
-/// application's key. The key is stored as a digest, so the command's reply is the only place
+/// The V3 `ResetApiKey` command (and operator capability marker for privileged
+/// V3 commands), granted either when the operator is signed in alongside the
+/// application's key or when `HRRDARR_V3_API_KEY_ADMIN=true` is enabled.
+/// The key is stored as a digest, so the command's reply is the only place
 /// the new key ever appears, as with native rotation.
 #[derive(Clone)]
 pub(crate) struct OperatorKeyReset {
-    auth: Auth,
+    mode: ResetMode,
     application: KeyApplication,
-    ctx: EffectiveRequestContext,
-    proxied: Forwarded,
 }
+
+#[derive(Clone)]
+enum ResetMode {
+    Installed {
+        auth: Auth,
+        ctx: EffectiveRequestContext,
+        proxied: Forwarded,
+        api_key_admin: bool,
+    },
+    ApiOnly {
+        db: Arc<Database>,
+        env_keys: EnvKeys,
+    },
+}
+
+fn command_application(path: &str) -> Option<KeyApplication> {
+    match path.trim_end_matches('/') {
+        "/sonarr/api/v3/command" => Some(KeyApplication::Sonarr),
+        "/radarr/api/v3/command" => Some(KeyApplication::Radarr),
+        _ => None,
+    }
+}
+
 impl OperatorKeyReset {
     pub(super) fn for_path(
         auth: &Auth,
         ctx: &EffectiveRequestContext,
         proxied: Forwarded,
         path: &str,
+        api_key_admin: bool,
     ) -> Option<Self> {
-        let application = match path {
-            "/sonarr/api/v3/command" => KeyApplication::Sonarr,
-            "/radarr/api/v3/command" => KeyApplication::Radarr,
-            _ => return None,
-        };
+        let application = command_application(path)?;
         Some(Self {
-            auth: auth.clone(),
+            mode: ResetMode::Installed {
+                auth: auth.clone(),
+                ctx: ctx.clone(),
+                proxied,
+                api_key_admin,
+            },
             application,
-            ctx: ctx.clone(),
-            proxied,
         })
     }
+
+    pub(super) fn for_api_only(db: Arc<Database>, env_keys: EnvKeys, path: &str) -> Option<Self> {
+        let application = command_application(path)?;
+        Some(Self {
+            mode: ResetMode::ApiOnly { db, env_keys },
+            application,
+        })
+    }
+
     /// Replaces this application's key whatever its revision, like the pinned command. The
     /// operator is rechecked after the body is read, under the same lock as account recovery.
     pub(crate) async fn reset(&self, headers: &HeaderMap) -> Result<(i64, String), Response> {
         let key = new_key()?;
         let digest = self.application.digest(&key);
-        let _guard = self
-            .auth
-            .key_write(&self.ctx, self.proxied, headers)
-            .await?;
-        if self.auth.env_keys().has(self.application) {
-            return Err(managed_by_environment());
-        }
-        let sql = if self.auth.requires_local_admin() {
+        let (db, require_admin, _guard) = match &self.mode {
+            ResetMode::Installed {
+                auth,
+                ctx,
+                proxied,
+                api_key_admin,
+            } => {
+                let guard = auth
+                    .key_write_with_admin(ctx, *proxied, headers, *api_key_admin)
+                    .await?;
+                if auth.env_keys().has(self.application) {
+                    return Err(managed_by_environment());
+                }
+                (auth.database(), auth.requires_local_admin(), Some(guard))
+            }
+            ResetMode::ApiOnly { db, env_keys } => {
+                if env_keys.has(self.application) {
+                    return Err(managed_by_environment());
+                }
+                (db.as_ref(), false, None)
+            }
+        };
+        let sql = if require_admin {
             "UPDATE application_credentials SET revision=revision+1,key_digest=?1
              WHERE application=?2 AND revision<?3
              AND EXISTS(SELECT 1 FROM administrator WHERE singleton=1 AND password_hash IS NOT NULL)
@@ -333,7 +380,7 @@ impl OperatorKeyReset {
              RETURNING revision"
         };
         let revision = tokio::time::timeout(DB_TIMEOUT, async {
-            let c = self.auth.database().connect().await?;
+            let c = db.connect().await?;
             let mut rows = c
                 .query(sql, params![digest, self.application.name(), MAX_REVISION])
                 .await?;
@@ -410,6 +457,7 @@ fn application_for(path: &str) -> Option<KeyApplication> {
             && (matches!(rest, "/api" | "/api/v3")
                 || rest.starts_with("/api/v3/")
                 || rest.starts_with("/MediaCover/")
+                || rest.starts_with("/backup/")
                 || rest.starts_with("/logfile/")
                 || rest.starts_with("/updatelogfile/")
                 || is_signalr_rest(rest)
