@@ -561,7 +561,11 @@
               target: entry.target,
               provider_revision: entry.provider_revision,
             };
-            const qParam =
+            // Direct single-scope paging delegates `q` to the server (which searches name, category,
+            // and raw download status). Unified multi-scope retrieval omits `q` on the wire so
+            // `matchesQueueRow` can also match derived fields (processing state, failed flag,
+            // associated library title, client name, domain, and protocol) without server prefiltering.
+            const directQParam =
               entry.client.name.toLowerCase().includes(query) ||
               entry.media.toLowerCase().includes(query) ||
               entry.protocol.includes(query)
@@ -570,7 +574,7 @@
 
             if (isDirect) {
               const response = await getQueueSnapshot(entry.target, directOffset, {
-                q: qParam,
+                q: directQParam,
                 sort: backendSort,
                 descending: filters.descending,
               });
@@ -590,7 +594,6 @@
 
             for (let attempt = 0; attempt < 2; attempt++) {
               const response = await getQueueSnapshot(entry.target, 0, {
-                q: qParam,
                 sort: backendSort,
                 descending: filters.descending,
               });
@@ -614,7 +617,6 @@
                 let pageCount = 1;
                 while (nextOffset < snapshot.total && pageCount < MAX_UNIFIED_PAGES_PER_SCOPE) {
                   const more = await getQueueSnapshot(entry.target, nextOffset, {
-                    q: qParam,
                     sort: backendSort,
                     descending: filters.descending,
                   });

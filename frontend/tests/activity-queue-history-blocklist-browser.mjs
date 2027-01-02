@@ -562,10 +562,20 @@ await withMockApp(
     await page.getByLabel('Queue media').selectOption('');
     await page.waitForFunction(() => document.querySelectorAll('table[aria-label="Activity queue"] tbody tr').length === 6);
 
-    // Unified status search matches rows by download status even when titles omit the status term.
+    // Unified search matches download status, derived processing/failed state, and library titles
+    // even when those terms are absent from the release filename (without server q prefiltering).
     const queueSearch = page.getByLabel('Search client downloads', { exact: true });
     await queueSearch.fill('downloading');
     await page.waitForFunction(() => document.querySelectorAll('table[aria-label="Activity queue"] tbody tr').length === 2);
+    await queueSearch.fill('blocked');
+    await page.waitForFunction(() => document.querySelectorAll('table[aria-label="Activity queue"] tbody tr').length === 1);
+    await queueTable.getByText('Arrival.2016.2160p.REMUX-GRP').waitFor();
+    await queueSearch.fill('Pilot');
+    await page.waitForFunction(() => document.querySelectorAll('table[aria-label="Activity queue"] tbody tr').length === 1);
+    await queueTable.getByText('Harbor.S01E01.1080p.BAD-NZB').waitFor();
+    await queueSearch.fill('failed');
+    await page.waitForFunction(() => document.querySelectorAll('table[aria-label="Activity queue"] tbody tr').length === 1);
+    await queueTable.getByText('Harbor.S01E01.1080p.BAD-NZB').waitFor();
     await queueSearch.fill('');
     await page.waitForFunction(() => document.querySelectorAll('table[aria-label="Activity queue"] tbody tr').length === 6);
 
