@@ -188,6 +188,7 @@ pub struct BlocklistQuery {
     pub series_ids: Option<String>,
     pub movie_ids: Option<String>,
     pub protocols: Option<String>,
+    pub q: Option<String>,
     #[serde(default)]
     #[ts(as = "Option<BlocklistSort>", optional)]
     pub sort: BlocklistSort,
@@ -294,6 +295,31 @@ fn predicate(q: &BlocklistQuery) -> Result<(String, Vec<Value>)> {
             vec!["?"; protocols.len()].join(",")
         ));
         values.extend(protocols.into_iter().map(Value::Integer));
+    }
+    if let Some(raw) = &q.q {
+        if raw.chars().count() > 120 || raw.chars().any(char::is_control) {
+            return Err(bad());
+        }
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() {
+            // libSQL LOWER folds ASCII only. Preserve non-ASCII case on both sides.
+            let escaped = trimmed
+                .to_ascii_lowercase()
+                .replace('\\', "\\\\")
+                .replace('%', "\\%")
+                .replace('_', "\\_");
+            let pattern = format!("%{escaped}%");
+            conditions.push(
+                "(LOWER(b.source_title) LIKE ? ESCAPE '\\' \
+                 OR (b.media_type='tv' AND EXISTS (SELECT 1 FROM series s WHERE s.id=b.series_id AND LOWER(s.title) LIKE ? ESCAPE '\\')) \
+                 OR (b.media_type='movies' AND EXISTS (SELECT 1 FROM movies m JOIN movie_metadata md ON md.id=m.metadata_id WHERE m.id=b.movie_id AND LOWER(md.title) LIKE ? ESCAPE '\\')) \
+                 OR (b.application='native' AND EXISTS (SELECT 1 FROM rss_candidates rc JOIN providers p ON p.id=rc.indexer_id WHERE rc.id=b.fingerprint AND LOWER(p.name) LIKE ? ESCAPE '\\')))"
+                    .into(),
+            );
+            for _ in 0..4 {
+                values.push(Value::Text(pattern.clone()));
+            }
+        }
     }
     Ok((
         if conditions.is_empty() {
@@ -684,7 +710,7 @@ async fn read(
             .await?;
         let total = tx
             .query(
-                &format!("SELECT count(*) FROM {SOURCE} {predicate}"),
+                &format!("SELECT count(*) FROM {SOURCE} b {predicate}"),
                 values.clone(),
             )
             .await?

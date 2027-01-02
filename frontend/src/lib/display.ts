@@ -1,4 +1,5 @@
 import type { LibrarySort, LibraryDisplay, MediaDomain } from './api.generated';
+import { isInterfaceLanguage } from './i18n.ts';
 
 const tv = {
   network:'Network', next_airing:'Next airing', previous_airing:'Previous airing',
@@ -52,7 +53,7 @@ export const zones = ['local', 'UTC', ...Intl.supportedValuesOf('timeZone')];
 // An older browser can have older time-zone data than the editor that saved the choice.
 export function validDisplay(d: LibraryDisplay | undefined, domain: MediaDomain) {
   if (d === undefined) return true;
-  if (!d || !['en', 'is'].includes(d.language) || typeof d.locale !== 'string' ||
+  if (!d || !isInterfaceLanguage(d.language) || typeof d.locale !== 'string' ||
       !/^[a-z]{2}-[A-Z]{2}$/.test(d.locale) || typeof d.time_zone !== 'string' || d.time_zone.length > 64 ||
       !['short', 'medium', 'long', 'full'].includes(d.date_style) ||
       (d.first_day_of_week !== undefined && (!Number.isInteger(d.first_day_of_week) || d.first_day_of_week < 0 || d.first_day_of_week > 6)) ||

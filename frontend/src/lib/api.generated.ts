@@ -124,7 +124,7 @@ export type BlocklistOrigin = "source_snapshot" | "failed_download";
 
 export type BlocklistProtocol = "unknown" | "usenet" | "torrent";
 
-export type BlocklistQuery = { media_type?: MediaDomain, series_ids?: string, movie_ids?: string, protocols?: string, sort?: BlocklistSort, sort_direction?: BlocklistSortDirection, limit?: number, offset?: number, };
+export type BlocklistQuery = { media_type?: MediaDomain, series_ids?: string, movie_ids?: string, protocols?: string, q?: string, sort?: BlocklistSort, sort_direction?: BlocklistSortDirection, limit?: number, offset?: number, };
 
 export type BlocklistRemoval = { ids: Array<BlocklistIdentity>, };
 
@@ -1104,7 +1104,7 @@ export type IndexerTest = { capabilities: Capabilities, domains: Array<MediaDoma
 
 export type InstallationState = "pending" | "failed" | "restored" | "installed";
 
-export type InterfaceLanguage = "en" | "is";
+export type InterfaceLanguage = "en" | "is" | "da" | "nb" | "sv" | "fi" | "de" | "es" | "fr" | "it" | "nl" | "pl" | "pt-br" | "ja" | "ko" | "zh-cn";
 
 export type KeyApplication = "native" | "sonarr" | "radarr";
 

@@ -655,28 +655,26 @@ async fn oauth_env_set_child() {
         assert_eq!(code, 200, "{name}: {tested}");
         assert_eq!(tested["ok"], true, "{name}: {tested}");
         assert_eq!(tested["item_count"], 1, "{name}: {tested}");
-        // Verify env defaults are never persisted in import_lists.credentials or secret_names.
-        let got_secret_names: Vec<String> = created["secret_names"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|v| v.as_str().unwrap().to_owned())
-            .collect();
-        assert_eq!(
-            got_secret_names, expected_secret_names,
-            "{name}: secret_names must reflect only explicitly supplied secrets"
-        );
+        // The public DTO omits secret_names. Check both persisted columns directly.
         let conn = h.db.connect().await.unwrap();
-        let stored_creds: Option<Vec<u8>> = conn
-            .query("SELECT credentials FROM import_lists WHERE id=?", [id])
+        let stored = conn
+            .query(
+                "SELECT secret_names,credentials FROM import_lists WHERE id=?",
+                [id],
+            )
             .await
             .unwrap()
             .next()
             .await
             .unwrap()
-            .unwrap()
-            .get(0)
             .unwrap();
+        let got_secret_names: Vec<String> =
+            serde_json::from_str(&stored.get::<String>(0).unwrap()).unwrap();
+        let stored_creds: Option<Vec<u8>> = stored.get(1).unwrap();
+        assert_eq!(
+            got_secret_names, expected_secret_names,
+            "{name}: secret_names must reflect only explicitly supplied secrets"
+        );
         if expected_secret_names.is_empty() {
             assert!(
                 stored_creds.is_none(),

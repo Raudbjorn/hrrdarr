@@ -837,6 +837,7 @@ async fn blocked(State(app): State<Application>, path: MatchedPath, query: Filte
         series_ids: None,
         movie_ids: None,
         protocols: None,
+        q: None,
         sort: match page.sort.as_str() {
             "date" => BlocklistSort::Date,
             "indexer" => BlocklistSort::Indexer,
