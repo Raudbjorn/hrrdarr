@@ -1,4 +1,4 @@
-import type { DownloadStatus, MediaDomain, Provider, QueueObservation, QueueSnapshot, QueueSort } from './api.generated';
+import type { DownloadDiagnostic, DownloadStatus, MediaDomain, Provider, QueueObservation, QueueSnapshot, QueueSort } from './api.generated';
 import { protocolOf, type TransferProtocol } from './provider-draft.ts';
 import { targetLabel } from './target-label.ts';
 
@@ -44,6 +44,7 @@ export const QUEUE_COLUMN_LABELS: Readonly<Record<QueueColumnKey, string>> = {
 export const QUEUE_COLUMN_KEYS = Object.keys(QUEUE_COLUMN_LABELS) as QueueColumnKey[];
 
 export const QUEUE_OPTIONS_KEY = 'hrrdarr.queue.options.v1';
+export const MAX_QUEUE_CUSTOM_FILTERS = 32;
 export const QUEUE_CUSTOM_FILTERS_KEY = 'hrrdarr.queue.custom-filters.v1';
 
 export function defaultQueueTableOptions(): QueueTableOptions {
@@ -187,7 +188,7 @@ export function sanitizeQueueCustomFilters(raw: unknown): QueueCustomFilter[] {
   if (!Array.isArray(raw)) return [];
   const out: QueueCustomFilter[] = [];
   const seen = new Set<string>();
-  for (const item of raw.slice(0, 32)) {
+  for (const item of raw.slice(0, MAX_QUEUE_CUSTOM_FILTERS)) {
     if (!item || typeof item !== 'object') continue;
     const obj = item as Record<string, unknown>;
     const id = typeof obj.id === 'string' && obj.id.trim().length > 0 && obj.id.length <= 64 ? obj.id.trim() : '';
@@ -267,11 +268,16 @@ export type QueueStatusPresentation = {
   hasError: boolean;
 };
 
+// Normal client stages (e.g. extracting) can include a descriptive message.
+const WARNING_DIAGNOSTICS = new Set<DownloadDiagnostic>([
+  'error', 'missing_files', 'stalled', 'dht_disabled', 'unknown_state', 'disk_full',
+]);
+
 export function classifyQueueStatus(item: QueueObservation): QueueStatusPresentation {
   const status = item.download.status;
   const blocked = item.processing === 'blocked';
   const importing = item.processing === 'importing' || item.processing === 'checking' || item.processing === 'queued';
-  const hasDiagnosticWarning = !!item.download.diagnostic || !!item.download.message;
+  const hasDiagnosticWarning = !!item.download.diagnostic && WARNING_DIAGNOSTICS.has(item.download.diagnostic);
 
   if (item.failed || status === 'failed') {
     return { icon: 'failed', severity: 'danger', label: 'Failed', hasWarning: false, hasError: true };

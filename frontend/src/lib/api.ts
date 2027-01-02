@@ -663,9 +663,9 @@ export const deleteRefreshSchedule = (input: RefreshScheduleDelete) => validOper
 export const getWorkspaceCounts = () =>
   request<import('./api.generated').WorkspaceCounts>('/api/v1/workspace-counts', undefined, undefined, true);
 
-export function getQueueSnapshot(target:RefreshTarget, offset=0, filter: Pick<import('./api.generated').QueueQuery, 'q'|'sort'|'descending'> = {}) {
+export function getQueueSnapshot(target:RefreshTarget, offset=0, filter: Pick<import('./api.generated').QueueQuery, 'q'|'sort'|'descending'> & { limit?: 25 | 100 } = {}) {
   if(!validOperation(target.provider_id))return invalidProvider<QueueSnapshot>();
-  const params=new URLSearchParams({provider_id:target.provider_id,media_type:target.media_type,limit:'25',offset:String(offset)});
+  const params=new URLSearchParams({provider_id:target.provider_id,media_type:target.media_type,limit:String(filter.limit ?? 25),offset:String(offset)});
   if(filter.q)params.set('q',filter.q);
   if(filter.sort)params.set('sort',filter.sort);
   if(filter.descending!==undefined)params.set('descending',String(filter.descending));

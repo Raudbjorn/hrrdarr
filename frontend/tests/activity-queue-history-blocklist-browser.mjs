@@ -63,6 +63,8 @@ const sabProvider = {
   },
 };
 
+let singleQueueScope = false;
+let refreshRequests = 0;
 const queueSnapshots = {
   [`${qbitId}:tv`]: {
     target: { provider_id: qbitId, media_type: 'tv' },
@@ -412,8 +414,14 @@ await withMockApp(
     if (pathname === '/api/v1/workspace-counts') return fulfillJson(route, { downloads: 6, health_issues: 0 });
     if (pathname === '/api/v1/providers/schema') return fulfillJson(route, { templates: [] });
     if (pathname === '/api/v1/providers') {
-      const items = [qbitProvider, sabProvider];
+      const items = singleQueueScope
+        ? [{ ...sabProvider, settings: { ...sabProvider.settings, movies: null } }]
+        : [qbitProvider, sabProvider];
       return fulfillJson(route, { items, total: items.length, limit: 25, offset: 0 });
+    }
+    if (pathname === '/api/v1/commands' && method === 'POST') {
+      if (++refreshRequests === 1) return fulfillJson(route, { error: { code: 'revision_conflict', message: 'Stale settings' } }, 409);
+      return fulfillJson(route, { id: uuid(400 + refreshRequests) });
     }
     if (pathname === '/api/v1/queue') {
       const providerId = url.searchParams.get('provider_id');
@@ -428,7 +436,9 @@ await withMockApp(
           (row.download.category || '').toLowerCase().includes(q) ||
           (row.download.status || '').toLowerCase().includes(q),
       );
-      return fulfillJson(route, { ...base, items: filtered, total: filtered.length, limit: 25, offset: 0 });
+      const offset = Number(url.searchParams.get('offset') || 0);
+      const limit = Number(url.searchParams.get('limit') || 25);
+      return fulfillJson(route, { ...base, items: filtered.slice(offset, offset + limit), total: filtered.length, limit, offset });
     }
     if (pathname.endsWith('/parse')) {
       const title = url.searchParams.get('title') || '';
@@ -646,6 +656,59 @@ await withMockApp(
     await tvImportDialog.getByRole('button', { name: 'Close', exact: true }).click();
     await tvImportDialog.waitFor({ state: 'hidden' });
 
+    // Both header and dropdown sorts survive a round trip through the saved view.
+    const queueSort = page.getByLabel('Sort downloads by');
+    await page.getByText('Saved Queue filters', { exact: true }).click();
+    await queueTable.getByRole('button', { name: 'Download client', exact: true }).click();
+    await page.getByRole('button', { name: 'Save filters', exact: true }).click();
+    await queueSort.selectOption('eta');
+    await page.getByRole('button', { name: 'Apply saved filters', exact: true }).click();
+    assert.equal(await queueSort.inputValue(), 'client');
+    await queueSort.selectOption('eta');
+    await page.getByRole('button', { name: 'Update saved filter', exact: true }).click();
+    await queueSort.selectOption('name');
+    await page.getByRole('button', { name: 'Apply saved filters', exact: true }).click();
+    assert.equal(await queueSort.inputValue(), 'eta');
+
+    await page.getByRole('button', { name: 'Refresh queue', exact: true }).click();
+    await page.getByText(/3 of 4 refresh commands accepted/).waitFor();
+    await page.getByRole('alert').filter({ hasText: 'qBit Torrent · TV: Stale settings' }).waitFor();
+
+    // Place Pilot on page five even with the maximum 100-row API page size.
+    const sabTv = queueSnapshots[`${sabId}:tv`];
+    const [pilot] = sabTv.items;
+    sabTv.items = Array.from({ length: 400 }, (_, i) => ({
+      ...pilot, association: null, association_name: null, receipt_id: null,
+      download: { ...pilot.download, hash: String(i).padStart(40, '0'), name: 'Extra.' + i },
+    })).concat(pilot);
+    await page.evaluate(() => localStorage.setItem('hrrdarr.queue.custom-filters.v1', JSON.stringify(
+      Array.from({ length: 32 }, (_, i) => ({
+        id: String(i), name: 'Rule ' + i, conditions: [{ field: 'name', operator: 'contains', value: 'Extra' }],
+      })),
+    )));
+    for (const single of [false, true]) {
+      singleQueueScope = single;
+      await page.reload();
+      await queueTable.waitFor();
+      await queueSearch.fill('Pilot');
+      await queueTable.getByText('Harbor.S01E01.1080p.BAD-NZB').waitFor();
+      assert.equal(await queueTable.locator('tbody tr').count(), 1);
+    }
+    await filterBtn.click();
+    await filterDialog.getByLabel('Custom filter name').fill('Rule 33');
+    await filterDialog.getByLabel('Value').fill('Hidden');
+    await filterDialog.getByRole('button', { name: 'Save custom filter' }).click();
+    await filterDialog.getByRole('alert').filter({ hasText: 'up to 32 queue filters' }).waitFor();
+    await filterDialog.getByRole('button', { name: 'Edit', exact: true }).first().click();
+    await filterDialog.getByLabel('Custom filter name').fill('Renamed');
+    await filterDialog.getByRole('button', { name: 'Update custom filter' }).click();
+    const persisted = await page.evaluate(() => JSON.parse(localStorage.getItem('hrrdarr.queue.custom-filters.v1')));
+    assert.equal(persisted.length, 32);
+    assert.equal(persisted[0].name, 'Renamed');
+    await filterDialog.getByRole('button', { name: 'Apply filters' }).click();
+    singleQueueScope = false;
+    sabTv.items = [pilot];
+
     // Verify CDH & Refresh settings live under Settings -> Providers.
     await page.goto(`${origin}/#/settings/providers`);
     await page.getByRole('heading', { name: 'Completed-download handling', exact: true }).waitFor();
@@ -686,6 +749,23 @@ await withMockApp(
     await mvHistoryDialog.getByText('DuneGrp', { exact: true }).waitFor();
     await mvHistoryDialog.getByRole('button', { name: 'Close', exact: true }).click();
     await mvHistoryDialog.waitFor({ state: 'hidden' });
+
+    // A pending filter request can replace the page with no events. The old
+    // grab must not open a dialog whose failure confirmation would disappear.
+    const refresh = Promise.withResolvers();
+    await page.route(url => url.pathname === '/api/v1/history', async route => {
+      await refresh.promise;
+      await fulfillJson(route, emptyPage(50));
+    }, { times: 1 });
+    try {
+      await page.getByRole('button', { name: 'Apply filters', exact: true }).click();
+      await page.getByText('Loading history…', { exact: true }).waitFor();
+      assert.equal(await mvDetailsBtn.isDisabled(), true);
+    } finally {
+      refresh.resolve();
+    }
+    await historyTable.waitFor({ state: 'hidden' });
+    assert.equal(await mvHistoryDialog.count(), 0);
 
     // 3. Blocklist (/activity/blocklist): search, quick delete, custom filters, Table Options, Details modal
     await page.goto(`${origin}/#/activity/blocklist`);

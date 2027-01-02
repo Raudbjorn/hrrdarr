@@ -231,7 +231,8 @@ try{
   assert.equal(snapshot.total,2);
   assert.deepEqual(snapshot.items.map(i=>[i.download.domain,i.download.category,i.download.name,i.download.status,i.association]).sort(),[[domain,category,names[domain].active,'downloading',null],[domain,category,names[domain].done,'completed',null]].sort());
   await activity.getByRole('button',{name:'Reload download handling',exact:true}).click();await idle(activity);
-  await activity.getByText(command.id,{exact:true}).waitFor();
+  // The selected command also appears in the detail panel. Verify its history entry.
+  await activity.getByRole('region',{name:'Refresh command history',exact:true}).getByText(command.id,{exact:true}).waitFor();
   assert.equal(await activity.locator('p.error').count(),0,'Download handling must render without errors');
   await navigate(page, 'Queue');
   await page.getByLabel('Queue media').selectOption(domain);

@@ -98,6 +98,10 @@
   const cols = $derived(tableOptions.columns);
   const activeCustomFilter = $derived(customFilters.find(f => f.id === customFilterId) ?? null);
   const activeCustomCount = $derived((filterPreset !== 'all' ? 1 : 0) + (activeCustomFilter ? 1 : 0));
+  const pageFiltered = $derived(
+    !!activeCustomFilter || filterPreset === 'failed_download' || filterPreset === 'source_snapshot'
+    || ((filterPreset === 'torrent' || filterPreset === 'usenet') && !!protocol && protocol !== filterPreset),
+  );
   const visibleItems = $derived.by(() => {
     const items = page?.items ?? [];
     return items.filter(entry => matchesBlocklistEntry(entry, appliedSearch, filterPreset, activeCustomFilter));
@@ -256,14 +260,13 @@
     const ids = libraryIds.join(',');
     const effectiveProtocol =
       protocol || (filterPreset === 'torrent' || filterPreset === 'usenet' ? filterPreset : '');
-    const trimmedSearch = searchText.trim();
     return {
       limit: tableOptions.pageSize,
       offset,
       ...(media ? { media_type: media as MediaDomain } : {}),
       ...(ids ? (media === 'tv' ? { series_ids: ids } : { movie_ids: ids }) : {}),
       ...(effectiveProtocol ? { protocols: effectiveProtocol } : {}),
-      ...(trimmedSearch ? { q: trimmedSearch } : {}),
+      ...(appliedSearch ? { q: appliedSearch } : {}),
       sort,
       sort_direction: direction,
     };
@@ -365,7 +368,7 @@
 
   $effect(() => {
     const trimmed = searchText.trim();
-    if (trimmed === appliedSearch) return;
+    if (trimmed === appliedSearch || busy || uncertain || confirmation) return;
     const timer = setTimeout(() => {
       if (!busy && !uncertain && !confirmation) void apply();
     }, 250);
@@ -431,7 +434,7 @@
   {#if notice}<p role="status">{tr(notice)}</p>{/if}
 
   <form class="filters" onsubmit={event => { event.preventDefault(); void apply(); }}>
-    <fieldset disabled={busy || uncertain || !!confirmation}>
+    <fieldset disabled={uncertain || !!confirmation}>
       <legend>{tr('Blocklist filters')}</legend>
       <label>
         {tr('Search blocklist')}
@@ -444,7 +447,7 @@
       </label>
       <label>
         {tr('Blocklist media')}
-        <select value={media} disabled={loadingTitles} onchange={changeMedia}>
+        <select value={media} disabled={busy || loadingTitles} onchange={changeMedia}>
           <option value="">{tr('All media')}</option>
           <option value="tv">{tr('TV')}</option>
           <option value="movies">{tr('Movies')}</option>
@@ -453,18 +456,18 @@
       {#if media}
         <label>
           {tr('Library titles')}
-          <select multiple bind:value={libraryIds}>
+          <select multiple disabled={busy} bind:value={libraryIds}>
             {#each titles as item (item.id)}<option value={String(item.id)}>{item.label}</option>{/each}
           </select>
         </label>
         {#if loadingTitles}<span role="status">{tr('Loading titles…')}</span>
-        {:else if titleError}<span role="alert">{titleError}</span><button type="button" onclick={loadTitles}>{tr('Retry titles')}</button>
-        {:else if titles.length < totalTitles}<button type="button" onclick={loadTitles}>{tr('Load more titles')}</button>{/if}
-        {#if libraryIds.length}<button type="button" onclick={() => (libraryIds = [])}>{tr('All titles')}</button>{/if}
+        {:else if titleError}<span role="alert">{titleError}</span><button type="button" disabled={busy} onclick={loadTitles}>{tr('Retry titles')}</button>
+        {:else if titles.length < totalTitles}<button type="button" disabled={busy} onclick={loadTitles}>{tr('Load more titles')}</button>{/if}
+        {#if libraryIds.length}<button type="button" disabled={busy} onclick={() => (libraryIds = [])}>{tr('All titles')}</button>{/if}
       {/if}
       <label>
         {tr('Blocklist protocol')}
-        <select bind:value={protocol}>
+        <select disabled={busy} bind:value={protocol}>
           <option value="">{tr('All protocols, including absent')}</option>
           <option value="torrent">{tr('Torrent')}</option>
           <option value="usenet">{tr('Usenet')}</option>
@@ -473,7 +476,7 @@
       </label>
       <label>
         {tr('Sort blocklist by')}
-        <select bind:value={sort}>
+        <select disabled={busy} bind:value={sort}>
           {#each BLOCKLIST_SORT_OPTIONS as opt (opt.value)}
             <option value={opt.value}>{tr(opt.label)}</option>
           {/each}
@@ -481,13 +484,13 @@
       </label>
       <label>
         {tr('Blocklist sort direction')}
-        <select bind:value={direction}>
+        <select disabled={busy} bind:value={direction}>
           <option value="desc">{tr('Descending')}</option>
           <option value="asc">{tr('Ascending')}</option>
         </select>
       </label>
-      <button type="submit">{tr('Apply blocklist filters')}</button>
-      <button type="button" onclick={resetFilters}>{tr('Clear filters')}</button>
+      <button type="submit" disabled={busy}>{tr('Apply blocklist filters')}</button>
+      <button type="button" disabled={busy} onclick={resetFilters}>{tr('Clear filters')}</button>
     </fieldset>
   </form>
 
@@ -503,10 +506,13 @@
     {#if page}
       <div class="table-toolbar">
         <p>
-          {page.total} {tr('matching entries. Selection applies only to the current page.')}
-          {#if visibleItems.length !== page.items.length}
-            ({visibleItems.length} {tr('of')} {page.items.length} {tr('shown after custom filter')})
+          {#if pageFiltered}
+            {page.total} {tr('entries before page filters.')}
+            {visibleItems.length} {tr('of')} {page.items.length} {tr('shown on this page.')}
+          {:else}
+            {page.total} {tr('matching entries.')}
           {/if}
+          {tr('Selection applies only to the current page.')}
         </p>
         <button
           type="button"
@@ -636,7 +642,7 @@
                 </td>
               </tr>
             {:else}
-              <tr><td colspan={visibleColumnCount}>{tr('No matching blocklist entries.')}</td></tr>
+              <tr><td colspan={visibleColumnCount}>{pageFiltered && page.total > page.items.length ? tr('No matching entries on this page.') : tr('No matching blocklist entries.')}</td></tr>
             {/each}
           </tbody>
         </table>
@@ -811,6 +817,7 @@
       {customFilters}
       onapply={next => {
         const presetChanged = next.preset !== filterPreset;
+        if (customFilterId !== next.customFilterId) selected = [];
         filterPreset = next.preset;
         customFilterId = next.customFilterId;
         if (presetChanged) {
@@ -819,6 +826,11 @@
         }
       }}
       onsavecustom={next => {
+        if (customFilterId) {
+          const updated = next.find(item => item.id === customFilterId);
+          if (JSON.stringify(updated?.conditions) !== JSON.stringify(activeCustomFilter?.conditions)) selected = [];
+          if (!updated) customFilterId = '';
+        }
         customFilters = next;
         saveBlocklistCustomFilters(next);
       }}

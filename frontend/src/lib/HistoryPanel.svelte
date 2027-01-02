@@ -237,6 +237,9 @@
       failure = describeHistoryFailure(result);
       return;
     }
+    // Details belong to the current page. A replacement can remove the
+    // confirmation controls for the old event, including on an empty result.
+    activeDetail = null;
     const described = describeHistoryPage(result.data);
     if (described.kind === 'error') {
       page = null;
@@ -514,6 +517,7 @@
                     <button
                       type="button"
                       class="details-btn"
+                      disabled={loading}
                       aria-haspopup="dialog"
                       aria-label={tr('Details for {0}: {1}', { 0: event.eventLabel, 1: event.target })}
                       onclick={e => { activeDetail = { event, opener: e.currentTarget }; }}

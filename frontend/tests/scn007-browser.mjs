@@ -135,8 +135,6 @@ const searchRow=id=>searches.getByRole('table',{name:'Search command history',ex
 async function searchState(id){const row=searchRow(id);if(!(await row.count()))return null;return {status:await row.getAttribute('data-status'),text:await row.innerText()};}
 // Reasoning: #907 moved Download refresh and Refresh command history to Settings -> Providers (#908);
 // Activity Queue retains Search commands and unified per-client queue refresh controls.
-const handling=page.getByRole('region',{name:'Download client handling and refresh settings',exact:true});
-const refreshRow=id=>handling.getByRole('region',{name:'Commands',exact:true}).getByRole('row').filter({hasText:id});
 
 const STATUS_TEXT={queued:'Queued',running:'Running',retry_wait:'Waiting to retry',succeeded:'Succeeded',failed:'Failed',cancelled:'Cancelled'};
 let stoppedWorker=false;

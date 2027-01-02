@@ -482,7 +482,8 @@ async function verifyDownloadProcessing() {
     const receipts=await poll(async(timeout)=>(await (await page.request.get(`${origin}/api/v1/rss/candidates?media_type=${domain}`,{timeout})).json()).items,items=>items.some(r=>r.status==='observed'&&r.source.client_id===client.id),`observed ${domain} receipt`);
     const receipt=receipts.find(r=>r.status==='observed'&&r.source.client_id===client.id);
     assert.equal(receipt.target.media_type,domain);
-    await navigate(page, 'Queue');
+    // Both the client selector and the completed-download policy live under Providers.
+    await navigate(page, 'Providers');
     await page.getByRole('combobox',{name:'Download client',exact:true}).selectOption(client.id);await page.getByLabel('Refresh media').selectOption(domain);
     const panel=page.getByRole('region',{name:'Completed downloads',exact:true});
     await panel.getByRole('button',{name:'Save import policy',exact:true}).waitFor();
@@ -518,7 +519,6 @@ async function verifyDownloadProcessing() {
       await saveMapping();
     } else {
       // Import buttons name the title instead of a receipt or operation ID (#326).
-      await navigate(page, 'Providers');
       const retryImport=panel.getByRole('listitem').filter({hasText:`Receipt ${receipt.id}`}).getByRole('button',{name:/^Retry import of /});
       await retryImport.click();
       await panel.getByText('Write accepted; related settings or processing status readback incomplete. Check processing status.',{exact:true}).waitFor();assert.equal(await retryImport.isDisabled(),true,'An old blocked row cannot retry after accepted write with failed status readback');

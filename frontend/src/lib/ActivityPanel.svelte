@@ -189,36 +189,52 @@
     schedulePoll();
   }
 
-  async function refreshScope(scope: Pick<QueueSnapshot, 'target' | 'provider_revision'>) {
-    if (reading || locked) return;
+  type RefreshScope = Pick<QueueSnapshot, 'target' | 'provider_revision'> & { name: string; media: string };
+
+  async function refreshScopes(scopes: readonly RefreshScope[]) {
+    if (reading || locked || !scopes.length) return;
     const token = version;
     mutating = true;
     clearTimeout(timer);
     error = '';
     notice = '';
-    const result = await createCommand({
-      name: 'refresh_downloads',
-      target: scope.target,
-      provider_revision: scope.provider_revision,
-      priority: 'normal',
-    });
-    if (!alive || token !== version) {
-      mutating = false;
-      return;
-    }
-    mutating = false;
-    if (!result.ok) {
-      error = `${result.error}${result.code ? ` (${result.code})` : ''}`;
+    const failures: string[] = [];
+    let accepted = 0;
+    // Keep one write lock and one summary across the batch. A later success
+    // cannot erase an earlier failure or unlock an ambiguous submission.
+    for (const scope of scopes) {
+      const result = await createCommand({
+        name: 'refresh_downloads',
+        target: scope.target,
+        provider_revision: scope.provider_revision,
+        priority: 'normal',
+      });
+      if (!alive || token !== version) {
+        mutating = false;
+        schedulePoll();
+        return;
+      }
+      if (result.ok) {
+        accepted++;
+        continue;
+      }
+      failures.push(`${scope.name} · ${scope.media}: ${result.error}${result.code ? ` (${result.code})` : ''}`);
       uncertain = result.status === undefined || result.status >= 500;
       if (uncertain) {
         pendingRefreshTarget = scope.target;
-        error += ' The request may have committed. Reload activity to inspect saved command state before another action.';
+        const remaining = scopes.length - accepted - failures.length;
+        if (remaining) failures.push(`${remaining} remaining scopes were skipped.`);
+        break;
       }
-    } else {
-      pendingRefreshTarget = null;
-      notice = 'Refresh command accepted. Enabled import policies can process confirmed completed downloads.';
+    }
+    error = failures.join(' ');
+    if (accepted) {
+      notice = scopes.length === 1
+        ? 'Refresh command accepted. Enabled import policies can process confirmed completed downloads.'
+        : `${accepted} of ${scopes.length} refresh commands accepted. Enabled import policies can process confirmed completed downloads.`;
       refreshNonce++;
     }
+    mutating = false;
     schedulePoll();
   }
 
@@ -290,7 +306,7 @@
       providerVersion={providerVersion + refreshNonce}
       {clientControls}
       disabled={reading || locked}
-      onrefresh={refreshScope}
+      onrefresh={refreshScopes}
     />
   {/if}
 

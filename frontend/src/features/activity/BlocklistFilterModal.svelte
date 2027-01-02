@@ -4,6 +4,7 @@
   import {
     BLOCKLIST_FILTER_FIELD_LABELS,
     BLOCKLIST_FILTER_PRESETS,
+    MAX_BLOCKLIST_CUSTOM_FILTERS,
     type BlocklistCustomFilter,
     type BlocklistCustomFilterField,
     type BlocklistFilterCondition,
@@ -76,6 +77,10 @@
 
   function saveCustom() {
     builderError = '';
+    if (editingId === null && filters.length >= MAX_BLOCKLIST_CUSTOM_FILTERS) {
+      builderError = `You can save up to ${MAX_BLOCKLIST_CUSTOM_FILTERS} filters. Delete a filter before adding another.`;
+      return;
+    }
     const cleanName = builderName.trim();
     if (!cleanName || cleanName.length > 64) {
       builderError = 'Enter a filter name between 1 and 64 characters.';

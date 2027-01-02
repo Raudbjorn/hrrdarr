@@ -4,6 +4,7 @@
   import type { DownloadStatus } from '../../lib/api.generated';
   import {
     FILTER_OPERATOR_LABELS,
+    MAX_QUEUE_CUSTOM_FILTERS,
     QUEUE_FILTER_FIELD_LABELS,
     QUEUE_FILTER_PRESETS,
     defaultQueueActiveFilter,
@@ -82,6 +83,10 @@
 
   function saveCustom() {
     builderError = '';
+    if (!editingId && filters.length >= MAX_QUEUE_CUSTOM_FILTERS) {
+      builderError = `Remove a filter before adding another. You can save up to ${MAX_QUEUE_CUSTOM_FILTERS} queue filters.`;
+      return;
+    }
     const cleanName = builderName.trim();
     if (!cleanName || cleanName.length > 64) {
       builderError = 'Enter a filter name between 1 and 64 characters.';

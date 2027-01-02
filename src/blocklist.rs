@@ -302,8 +302,9 @@ fn predicate(q: &BlocklistQuery) -> Result<(String, Vec<Value>)> {
         }
         let trimmed = raw.trim();
         if !trimmed.is_empty() {
+            // libSQL LOWER folds ASCII only. Preserve non-ASCII case on both sides.
             let escaped = trimmed
-                .to_lowercase()
+                .to_ascii_lowercase()
                 .replace('\\', "\\\\")
                 .replace('%', "\\%")
                 .replace('_', "\\_");

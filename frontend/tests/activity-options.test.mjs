@@ -118,6 +118,19 @@ test('queue status classification distinguishes errors, blocked imports, warning
   assert.equal(classifyQueueStatus(sampleRow({ item: { processing: 'importing' } }).item).icon, 'importing');
 });
 
+test('queue warnings exclude normal client stages even with a descriptive message', () => {
+  const warnings = { ...defaultQueueActiveFilter(), preset: 'warnings' };
+  for (const diagnostic of ['metadata', 'verifying', 'repairing', 'extracting', 'moving', 'post_processing']) {
+    const row = sampleRow({ download: { diagnostic, message: 'Processing' } });
+    assert.equal(classifyQueueStatus(row.item).hasWarning, false, diagnostic);
+    assert.equal(matchesQueueRow(row, defaultQueueTableOptions(), warnings, [], ''), false, diagnostic);
+  }
+  for (const diagnostic of ['error', 'missing_files', 'stalled', 'dht_disabled', 'unknown_state', 'disk_full']) {
+    const row = sampleRow({ download: { diagnostic } });
+    assert.equal(matchesQueueRow(row, defaultQueueTableOptions(), warnings, [], ''), true, diagnostic);
+  }
+});
+
 test('queue filtering respects showUnknownSeriesItems, showUnknownMovieItems, presets, and custom rules', () => {
   const tvKnown = sampleRow({ domain: 'tv' });
   const tvUnknown = sampleRow({ domain: 'tv', item: { receipt_id: null, association: null }, download: { name: 'Unknown.Show.S01E01', hash: 'b'.repeat(40) } });
@@ -218,6 +231,11 @@ test('blocklist options, custom filters, quality description, and matching work 
   assert.equal(matchesBlocklistEntry(tvEntry, 'torznab', 'failed_download', filters[0]), true);
   assert.equal(matchesBlocklistEntry(tvEntry, 'torznab', 'source_snapshot', filters[0]), false);
   assert.equal(matchesBlocklistEntry(tvEntry, 'absent', 'all', null), false);
+  // Episode names are searchable, but must not change exact library-title comparisons.
+  assert.equal(matchesBlocklistEntry(tvEntry, 'Pilot', 'all', {
+    id: 'library', name: 'Harbor only',
+    conditions: [{ field: 'library_title', operator: 'equals', value: 'Harbor' }],
+  }), true);
 });
 
 test('historyEventIcon maps native and backup events to semantic icon specs', () => {

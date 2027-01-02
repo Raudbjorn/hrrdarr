@@ -46,6 +46,7 @@ export const BLOCKLIST_SORT_OPTIONS: ReadonlyArray<{ value: BlocklistSort; label
 ];
 
 export const BLOCKLIST_OPTIONS_KEY = 'hrrdarr.blocklist.options.v1';
+export const MAX_BLOCKLIST_CUSTOM_FILTERS = 32;
 export const BLOCKLIST_CUSTOM_FILTERS_KEY = 'hrrdarr.blocklist.custom-filters.v1';
 
 export function defaultBlocklistTableOptions(): BlocklistTableOptions {
@@ -151,7 +152,7 @@ export function sanitizeBlocklistCustomFilters(raw: unknown): BlocklistCustomFil
   if (!Array.isArray(raw)) return [];
   const out: BlocklistCustomFilter[] = [];
   const seen = new Set<string>();
-  for (const item of raw.slice(0, 32)) {
+  for (const item of raw.slice(0, MAX_BLOCKLIST_CUSTOM_FILTERS)) {
     if (!item || typeof item !== 'object') continue;
     const obj = item as Record<string, unknown>;
     const id = typeof obj.id === 'string' && obj.id.trim().length > 0 && obj.id.length <= 64 ? obj.id.trim() : '';
@@ -219,7 +220,7 @@ export function describeBlocklistQuality(quality: FileQuality | null): string {
 function entryFieldValue(entry: BlocklistEntry, field: BlocklistCustomFilterField): string {
   switch (field) {
     case 'source_title': return entry.source_title;
-    case 'library_title': return [entry.library_title, ...entry.episode_titles].join(' ');
+    case 'library_title': return entry.library_title;
     case 'protocol': return entry.protocol ?? 'unknown';
     case 'media_type': return entry.target.media_type;
     case 'origin': return `${entry.origin ?? (entry.failure ? 'failed_download' : 'source_snapshot')} ${blocklistOriginLabel(entry)}`;

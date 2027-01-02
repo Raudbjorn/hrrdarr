@@ -63,7 +63,6 @@
     protocol: QueueProtocol;
     snapshot?: QueueSnapshot;
     items?: QueueObservation[];
-    truncated?: boolean;
     error?: string;
   };
 
@@ -78,14 +77,16 @@
     providerVersion: number;
     clientControls: Snippet<[QueueSnapshot, QueueObservation, string, boolean]>;
     disabled: boolean;
-    onrefresh: (scope: RefreshScope) => void | Promise<void>;
+    onrefresh: (scopes: readonly Scope[]) => Promise<void>;
   } = $props();
 
   const MAX_CLIENT_PAGES = 8;
-  const MAX_UNIFIED_PAGES_PER_SCOPE = 4;
+  // Server MAX_REFRESH_ITEMS and QueueQuery's maximum page size.
+  const MAX_SNAPSHOT_ITEMS = 10_000;
+  const SNAPSHOT_PAGE_SIZE = 100;
   const DOMAINS: readonly MediaDomain[] = ['tv', 'movies'];
 
-  let scopes = $state<Scope[]>([]);
+  let scopes = $state.raw<Scope[]>([]);
   let error = $state('');
   let busy = $state(false);
   let refresh = $state(0);
@@ -115,7 +116,7 @@
     return { media: '', search: '', sort: 'name', descending: false };
   }
   let view = $state<QueueView>(defaults());
-  let sortKey = $state<UnifiedQueueSort>('name');
+  const sortKey = $derived(view.sort);
   let search = $state('');
 
   const media = $derived(view.media);
@@ -134,7 +135,6 @@
     directOffset = 0;
     if (next.media !== view.media) clientWindowOffset = 0;
     view = next;
-    sortKey = next.sort;
     search = next.search;
   }
 
@@ -148,10 +148,9 @@
     pageOffset = 0;
     directOffset = 0;
     selected = [];
-    sortKey = column;
     view = {
       ...view,
-      sort: isNativeQueueSort(column) ? column : view.sort,
+      sort: column,
       descending: nextDescending,
       search: search.trim(),
     };
@@ -380,9 +379,7 @@
 
   async function refreshAllScopes() {
     if (disabled || busy || marking || !scopes.length) return;
-    for (const scope of scopes) {
-      await onrefresh(scope);
-    }
+    await onrefresh(scopes);
   }
 
   const directSingleScope = $derived(
@@ -393,7 +390,7 @@
     isNativeQueueSort(sortKey) &&
     tableOptions.showUnknownSeriesItems &&
     tableOptions.showUnknownMovieItems &&
-    filterCount === 0,
+    !view.search && filterCount === 0,
   );
 
   const allUnifiedRows = $derived.by((): UnifiedQueueRow[] => {
@@ -433,7 +430,6 @@
   const visibleRows = $derived(
     directSnapshot ? filteredRows : filteredRows.slice(effectiveOffset, effectiveOffset + pageLimit),
   );
-  const anyTruncated = $derived(scopes.some(s => s.truncated));
   const uniqueClients = $derived.by(() => {
     const seen = new Map<string, string>();
     for (const scope of scopes) seen.set(scope.target.provider_id, scope.name);
@@ -466,7 +462,6 @@
 
   $effect(() => {
     const filters = view;
-    const query = term;
     const activeSort = sortKey;
     const opts = tableOptions;
     const queueFilter = activeFilter;
@@ -547,7 +542,7 @@
           isNativeQueueSort(activeSort) &&
           opts.showUnknownSeriesItems &&
           opts.showUnknownMovieItems &&
-          activeQueueFilterCount(queueFilter) === 0;
+          !filters.search && activeQueueFilterCount(queueFilter) === 0;
         const backendSort = isNativeQueueSort(activeSort) ? activeSort : 'name';
 
         const observations = await Promise.all(
@@ -561,20 +556,10 @@
               target: entry.target,
               provider_revision: entry.provider_revision,
             };
-            // Direct single-scope paging delegates `q` to the server (which searches name, category,
-            // and raw download status). Unified multi-scope retrieval omits `q` on the wire so
-            // `matchesQueueRow` can also match derived fields (processing state, failed flag,
-            // associated library title, client name, domain, and protocol) without server prefiltering.
-            const directQParam =
-              entry.client.name.toLowerCase().includes(query) ||
-              entry.media.toLowerCase().includes(query) ||
-              entry.protocol.includes(query)
-                ? undefined
-                : filters.search || undefined;
-
+            // A search needs the complete snapshot even for one client. Server q
+            // omits associated titles, processing states and other derived fields.
             if (isDirect) {
               const response = await getQueueSnapshot(entry.target, directOffset, {
-                q: directQParam,
                 sort: backendSort,
                 descending: filters.descending,
               });
@@ -589,11 +574,12 @@
               ) {
                 return { ...base, error: 'The client or scope changed. Refresh downloads for the current settings.' };
               }
-              return { ...base, snapshot, items: snapshot.items, truncated: false };
+              return { ...base, snapshot, items: snapshot.items };
             }
 
             for (let attempt = 0; attempt < 2; attempt++) {
               const response = await getQueueSnapshot(entry.target, 0, {
+                limit: SNAPSHOT_PAGE_SIZE,
                 sort: backendSort,
                 descending: filters.descending,
               });
@@ -609,41 +595,32 @@
               ) {
                 return { ...base, error: 'The client or scope changed. Refresh downloads for the current settings.' };
               }
+              if (!Number.isInteger(snapshot.total) || snapshot.total < 0 || snapshot.total > MAX_SNAPSHOT_ITEMS || snapshot.offset !== 0 || snapshot.limit <= 0) {
+                return { ...base, error: 'Invalid queue snapshot bounds. Reload client downloads.' };
+              }
               const merged: QueueObservation[] = [...snapshot.items];
               const seenHashes = new Set(snapshot.items.map(row => row.download.hash));
-              let generationChanged = false;
-              if (snapshot.total > merged.length && snapshot.limit > 0) {
-                let nextOffset = snapshot.offset + snapshot.items.length;
-                let pageCount = 1;
-                while (nextOffset < snapshot.total && pageCount < MAX_UNIFIED_PAGES_PER_SCOPE) {
-                  const more = await getQueueSnapshot(entry.target, nextOffset, {
-                    sort: backendSort,
-                    descending: filters.descending,
-                  });
-                  if (stopped) return base;
-                  if (!more.ok) {
-                    return { ...base, error: more.error };
-                  }
-                  if (!sameQueueSnapshotGeneration(snapshot, more.data)) {
-                    generationChanged = true;
-                    break;
-                  }
-                  if (!more.data.items.length) {
-                    generationChanged = merged.length < snapshot.total;
-                    break;
-                  }
-                  for (const item of more.data.items) {
-                    if (!seenHashes.has(item.download.hash)) {
-                      seenHashes.add(item.download.hash);
-                      merged.push(item);
-                    }
-                  }
-                  nextOffset += more.data.items.length;
-                  pageCount++;
-                }
+              while (merged.length < snapshot.total) {
+                const nextOffset = merged.length;
+                const more = await getQueueSnapshot(entry.target, nextOffset, {
+                  limit: SNAPSHOT_PAGE_SIZE,
+                  sort: backendSort,
+                  descending: filters.descending,
+                });
+                if (stopped) return base;
+                if (!more.ok) return { ...base, error: more.error };
+                if (
+                  !sameQueueSnapshotGeneration(snapshot, more.data) ||
+                  more.data.offset !== nextOffset ||
+                  !more.data.items.length
+                ) break;
+                for (const item of more.data.items) seenHashes.add(item.download.hash);
+                merged.push(...more.data.items);
+                // A duplicate can indicate the page boundary shifted. Retry the entire snapshot.
+                if (seenHashes.size !== merged.length) break;
               }
-              if (!generationChanged) {
-                return { ...base, snapshot, items: merged, truncated: merged.length < snapshot.total };
+              if (merged.length === snapshot.total && seenHashes.size === snapshot.total) {
+                return { ...base, snapshot, items: merged };
               }
             }
             return { ...base, error: 'Queue snapshot changed while reading pages. Reload client downloads.' };
@@ -752,10 +729,10 @@
         value={sortKey}
         onchange={event => {
           const next = event.currentTarget.value as UnifiedQueueSort;
-          sortKey = next;
+          selected = [];
           pageOffset = 0;
           directOffset = 0;
-          if (isNativeQueueSort(next)) view = { ...view, sort: next, search: search.trim() };
+          view = { ...view, sort: next, search: search.trim() };
         }}
       >
         <option value="name">{tr('Name')}</option>
@@ -766,6 +743,7 @@
         <option value="protocol">{tr('Protocol')}</option>
         <option value="eta">{tr('Time left')}</option>
         <option value="size">{tr('Size')}</option>
+        <option value="observed">{tr('Observed')}</option>
       </select>
     </label>
     <label>
@@ -851,7 +829,7 @@
             type="button"
             disabled={disabled || busy || marking}
             aria-label={tr('Refresh {0} downloads for {1}', { 0: scope.media, 1: scope.name })}
-            onclick={() => onrefresh(scope)}
+            onclick={() => onrefresh([scope])}
           >
             {tr('Refresh')} {scope.media}
           </button>
@@ -873,10 +851,6 @@
         {#if warning}<p role="alert">{label} · {tr(warning)}</p>{/if}
       {/if}
     {/each}
-
-    {#if anyTruncated}
-      <p role="status">{tr('Showing up to 100 items per download client scope. Narrow the domain or search filter to inspect more.')}</p>
-    {/if}
 
     {#if visibleRows.length}
       <p role="status">

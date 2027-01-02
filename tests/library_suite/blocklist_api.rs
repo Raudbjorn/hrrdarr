@@ -125,7 +125,7 @@ async fn backup(path: &Path, root: &Path, version: i64) -> Vec<u8> {
     for (id, title, date, protocol, quality) in [
         (
             1,
-            "Zeta pack",
+            "Zeta pack Élite",
             "2020-01-01T00:00:00.1000Z",
             2,
             match version {
@@ -265,6 +265,9 @@ async fn source_blocklist_pages_and_atomic_removals_survive_reopen_and_reupload(
         page(&base, "?sort=source_title&sort_direction=asc").await["items"][0]["source_title"],
         "Alpha release"
     );
+    // Match the exact accented letter while folding ASCII on both sides of LIKE.
+    assert_eq!(page(&base, "?q=%C3%89lite").await["total"], 3);
+    assert_eq!(page(&base, "?q=%C3%A9lite").await["total"], 0);
     let searched = page(&base, "?q=alpha").await;
     assert_eq!(searched["total"], 3);
     assert!(

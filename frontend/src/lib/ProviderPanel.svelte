@@ -660,7 +660,7 @@
   <IndexerOptionsPanel locked={providerLocked||mappingWrite!=='idle'} onwrite={state=>optionsWrite=state}/>
   <RemotePathMappings locked={providerLocked||optionsWrite!=='idle'} onwrite={state=>mappingWrite=state}/>
   <ClientBatchActions items={page?.items??[]} {tagVersions} onwrite={state=>batchWrite=state} onrefresh={refreshAfterBatch}
-    locked={busy||loading||uncertain||dirty||conflict||confirmingDelete||relatedWrite!=='idle'||mappingWrite!=='idle'||optionsWrite!=='idle'}/>
+    locked={busy||loading||uncertain||dirty||conflict||confirmingDelete||relatedWrite!=='idle'||mappingWrite!=='idle'||optionsWrite!=='idle'||cdhWrite!=='idle'}/>
   <div class="providers-workspace">
     <aside aria-label={tr("Saved providers")}>
       <button disabled={loading||busy||batchWrite!=='idle'} onclick={() => load(page?.offset??0,true)}>{tr("Refresh providers")}</button>
