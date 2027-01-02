@@ -1840,7 +1840,7 @@ fn video_exclusions_do_not_hide_companions() {
     ] {
         write_file(&scratch.path(name), b"x");
     }
-    let ScanOutcome::Files(videos, mut extras) = blocking_scan(
+    let ScanOutcome::Files(videos, mut extras, _) = blocking_scan(
         scratch.0.clone(),
         scratch.0.clone(),
         Instant::now() + Duration::from_secs(5),

@@ -1,3 +1,4 @@
+import { answerConfirm } from './playwright.mjs';
 // Fresh library_ui_fixture only. Real search, queue, import and control endpoints;
 // only the fixture's loopback qBittorrent peer simulates transfer and file removal.
 import assert from 'node:assert/strict';
@@ -107,14 +108,10 @@ try {
     item.command = command.id;
   }
   async function confirm(item, label, accept = true) {
-    let message;
-    page.once('dialog', async dialog => {
-      message = dialog.message();
-      await (accept ? dialog.accept() : dialog.dismiss());
-    });
     const trigger = button(row(item), label);
     await until(() => trigger.isEnabled(), Boolean, 'Client control stayed disabled');
     await trigger.press('Enter');
+    const message = await answerConfirm(page, accept);
     // Names replace the internal IDs here (#326); the queue row links to the receipt that has them.
     assert.ok(!message.includes(item.receipt) && !message.includes(item.hash));
     for (const detail of [client.name, item.name, item.label]) {

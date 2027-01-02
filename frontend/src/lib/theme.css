@@ -29,3 +29,33 @@ html[data-theme="dark"] #app :is(button:not(:disabled):hover, a:hover, td[aria-s
 }
 html[data-theme="dark"] #app :is(.error,[role="alert"]) { color: var(--danger); background-color: #44292a }
 html[data-theme="dark"] #app :focus-visible { outline: 3px solid #86c9ff; outline-offset: 2px }
+
+/* High contrast keeps status labels and adds shape or texture as a second cue. */
+.chart-symbol { display:none }
+#app .color-impaired { --positive:#005a9c; --negative:#a23900 }
+html[data-theme="dark"] #app .color-impaired { --positive:#86ceff; --negative:#ffb174 }
+#app .color-impaired :is(.badge,.status-pill,.event-badge,.pill,.hero-pill) {
+  background:var(--panel,white); color:var(--positive); border:2px solid currentColor;
+}
+#app .color-impaired :is(.tone-warning,.tone-danger,.tone-error,.pill-missing,[data-status="failed"].status-pill) {
+  color:var(--negative); border-style:double; border-width:3px;
+}
+#app .color-impaired :is(.pill-ended,.pill-unmonitored,.badge-unmonitored,.tone-neutral) { border-style:dashed }
+#app .color-impaired progress { appearance:none; accent-color:var(--positive); border:1px solid currentColor }
+#app .color-impaired progress::-webkit-progress-bar { background:var(--panel,white) }
+#app .color-impaired progress::-webkit-progress-value { background:var(--positive) }
+#app .color-impaired progress::-moz-progress-bar { background:var(--positive) }
+#app .color-impaired progress:is([data-tone="missing"],[data-tone="warning"],.bar-missing) { --positive:var(--negative) }
+#app .color-impaired :is(.bar-fill,.swatch,.slice) { --series:var(--light) }
+html[data-theme="dark"] #app .color-impaired :is(.bar-fill,.swatch,.slice) { --series:var(--dark) }
+#app .color-impaired .slice { stroke:var(--series) }
+#app .color-impaired .chart-symbol { display:inline }
+#app .color-impaired :is(.bar-fill,.swatch) { background-color:var(--series) }
+#app .color-impaired .bar-fill[data-pattern="diagonal"],
+#app .color-impaired progress:is(.bar-partial,[data-tone="info"])::-webkit-progress-value {
+  background-image:repeating-linear-gradient(45deg,transparent 0 4px,var(--panel,white) 4px 5px);
+}
+#app .color-impaired .bar-fill[data-pattern="vertical"] { background-image:repeating-linear-gradient(90deg,transparent 0 5px,var(--panel,white) 5px 6px) }
+#app .color-impaired .bar-fill[data-pattern="horizontal"] { background-image:repeating-linear-gradient(transparent 0 4px,var(--panel,white) 4px 5px) }
+#app .color-impaired .bar-fill[data-pattern="cross"] { background-image:repeating-linear-gradient(-45deg,transparent 0 4px,var(--panel,white) 4px 5px) }
+#app .color-impaired .bar-fill[data-pattern="dots"] { background-image:radial-gradient(var(--panel,white) 1px,transparent 1px); background-size:6px 6px }

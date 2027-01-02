@@ -113,3 +113,53 @@ grants permission to delete a file from disk.
 Both native file extras endpoints and Radarr V3 `GET extrafile` supplement the stored inventory
 with live discovery. A stored entry can outlast a disk change until the next successful rescan.
 An ambiguous or unreadable import directory needs a later rescan to establish its inventory.
+
+## Media management at runtime
+
+Native and V3 settings share one policy per domain. A successful metadata refresh
+queues a title rescan for `always` (default). `after_manual` skips scheduled library
+children but includes user-started library passes and individual refreshes.
+A busy target or full command queue leaves a durable request for the worker to retry.
+`never` skips that automatic step. Explicit disk scans remain available.
+
+`create_empty_folders` creates missing title folders during refresh and rescan.
+The configured root or, for a legacy title, the parent directory must already
+exist. An empty root with recorded files in either domain is treated as potentially unmounted.
+`delete_empty_folders` removes empty title folders and vacated subdirectories after
+deletion or file rename. Committed removals leave a durable cleanup request until
+the worker checks the folder. Rescans also check visible TV season folders. Cleanup uses
+directory removal only, so a retained subtitle, hidden file or other entry protects
+the folder. Enabling both options keeps the title directory and prunes empty
+subdirectories. Movie `auto_rename_folders` applies the current movie folder format
+after file renames using the same no-overwrite journal as explicit folder renames.
+
+TV `user_rejected_extensions` applies to manual imports, completed downloads,
+downloaded-folder scans and accompanying extras. Enter comma-separated extensions
+with or without a leading dot. Matching ignores case. A rejected scan entry shows
+`rejected_extension`.
+
+### Import scripts
+
+Set `use_script_import` and an absolute `script_import_path`. The executable
+must be explicitly trusted in the deployment's comma-separated
+`HRRDARR_ALLOWED_SCRIPT_PATHS` list. This list is shared with custom notifications.
+Keep scripts and their parent directories out of writable media/download folders.
+Scripts run as the service user and can perform independent actions outside
+hrrdarr's recovery journal. Use idempotent decision scripts that leave files intact.
+
+The executable receives source and destination as two arguments, without shell
+expansion, before staging. Its environment contains a fixed `PATH` and variables
+prefixed with `Sonarr_` for TV or `Radarr_` for movies. Both include `SourcePath`,
+`DestinationPath`, `TransferMode` and `Download_Id` when known. TV includes
+`Series_Id`, `Series_Title`, `Series_Path`, `Series_TvdbId` and episode file details.
+Movies include `Movie_Id`, `Movie_Title`, `Movie_Year`, `Movie_Path`, `Movie_TmdbId`,
+`Movie_ImdbId` and movie file paths.
+
+Exit zero to approve. Print `import`, `defer` or `reject` on its own line for an
+explicit decision. `[MoveStatus] DeferMove` defers and `MoveComplete` or
+`RenameRequested` under the same prefix approves the planned native transfer.
+Nonzero exit, timeout (30 seconds), stdout reaching 8 KiB or unsupported bracketed
+directives block admission. A deferred or rejected operation remains in preview.
+Retry explicitly after addressing the cause. Once staging starts, recovery uses
+the recorded plan without rerunning the script. Scripts cannot replace the planned
+path or declare success on behalf of the transfer engine.

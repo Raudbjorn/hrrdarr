@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { confirmAction } from './confirm-dialog.ts';
   import PathPicker from './PathPicker.svelte';
   import { useTranslation } from './i18n';
   import {onMount} from 'svelte';
@@ -33,7 +34,7 @@
     cleanup=history.ok?history.data.items[0]??null:null;
   }
   async function change(next:MediaDomain) {
-    if(next===domain||busy||loading||uncertain||cleaning||dirty&&!window.confirm('Discard unsaved recycle bin changes?'))return;
+    if(next===domain||busy||loading||uncertain||cleaning||dirty&&!await confirmAction('Discard unsaved recycle bin changes?'))return;
     domain=next;saved=null;dirty=false;stale=false;notice='';cleanup=null;cleanupError='';await load();
   }
   async function save() {
@@ -45,7 +46,7 @@
     let result=await updateRecycleBin(scope,input.data);
     if(!alive||version!==epoch)return;
     if(!result.ok&&result.code==='recycle_bin_not_empty') {
-      if(!window.confirm(`${input.data.path} already contains files. ${input.data.cleanup_days===0?'If you turn on automatic cleanup later, it':'Automatic cleanup'} will permanently delete them once they are old enough. Use this folder anyway?`)) {
+      if(!await confirmAction(`${input.data.path} already contains files. ${input.data.cleanup_days===0?'If you turn on automatic cleanup later, it':'Automatic cleanup'} will permanently delete them once they are old enough. Use this folder anyway?`)) {
         write='idle';error=result.error;return;
       }
       result=await updateRecycleBin(scope,{...input.data,accept_existing_files:true});
@@ -84,7 +85,7 @@
   {#if error}<p role="alert">{tr(error)}</p>{/if}
   {#if notice}<p role="status">{tr(notice)}</p>{/if}
   {#if uncertain||stale}<p role="alert">{uncertain?tr('Write outcome unknown.'):'Recycle bin settings changed in another request.'} {tr("Your draft is retained. Reload saved settings before another write.")}</p>{/if}
-  <button disabled={busy||loading} onclick={()=>{if(!dirty||window.confirm('Replace this draft with the saved recycle bin settings?'))void load();}}>{tr("Reload recycle bin settings")}</button>
+  <button disabled={busy||loading} onclick={async ()=>{if(!dirty||await confirmAction('Replace this draft with the saved recycle bin settings?'))void load();}}>{tr("Reload recycle bin settings")}</button>
   <form onsubmit={event=>{event.preventDefault();void save();}} oninput={()=>dirty=true} onchange={()=>dirty=true}>
     <fieldset disabled={!saved||busy||loading||uncertain||stale}>
       <legend>{domain==='tv'?tr('TV'):tr('Movie')} {tr("recycle bin")}</legend>
@@ -93,7 +94,7 @@
       <p id="recycle-path-hint">{tr("An absolute folder outside every root folder and library folder (TV and movies). It must already exist, and it cannot hold hrrdarr's data, backups or a download client's folder. TV and movies may share one folder but cannot nest. A shared folder uses the longer cleanup period; 0 in either domain disables cleanup for both.")}</p>
       <label>{tr("Cleanup after (days)")}<input type="number" required min="0" max={MAX_CLEANUP_DAYS} step="1" bind:value={draft.cleanup_days} aria-describedby="recycle-days-hint"/></label>
       <p id="recycle-days-hint">{tr("Once a day, files in this folder older than this many days are permanently removed, then empty subfolders. Anything already in the folder counts, not only files hrrdarr moved there. 0 disables automatic cleanup. The first scheduled run is one day after choosing a folder.")}</p>
-      <button>{tr("Save recycle bin settings")}</button>
+      <button aria-keyshortcuts="Control+s Meta+s">{tr("Save recycle bin settings")}</button>
     </fieldset>
   </form>
   <section aria-label={tr("Recycle bin cleanup")}>

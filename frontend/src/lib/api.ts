@@ -192,6 +192,65 @@ async function fetchOnce(path: string, init: RequestInit, timeout: number): Prom
 // Native image and download links cannot send the session proof.
 export function installedFiles() { return !!installedSession; }
 
+export type SignalRApplication = 'sonarr' | 'radarr';
+export type SignalRNegotiation = {
+  connectionId: string;
+  connectionToken?: string;
+  negotiateVersion?: number;
+};
+
+/**
+ * Negotiate a SignalR WebSocket connection ticket for `/sonarr` or `/radarr`.
+ * Attaches same-origin admin session proof when installed, and fails closed without expiring
+ * the session if SignalR is absent or returns a non-JSON response in dev/mock environments.
+ */
+export async function negotiateSignalR(
+  app: SignalRApplication,
+  signal?: AbortSignal,
+): Promise<Result<SignalRNegotiation>> {
+  const session = installedSession;
+  const csrf = session?.csrf ? (sharedProof() ?? session.csrf) : null;
+  if (session && !csrf) return { ok: false, status: 401, error: 'Sign in to continue.' };
+  const headers = new Headers();
+  if (csrf) headers.set('X-CSRF-Token', csrf);
+  const deadline = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
+  const combined = signal ? AbortSignal.any([signal, deadline]) : deadline;
+  try {
+    const response = await fetch(`${appBase()}/${app}/signalr/messages/negotiate?negotiateVersion=1`, {
+      method: 'POST',
+      headers,
+      mode: 'same-origin',
+      credentials: 'same-origin',
+      redirect: 'error',
+      cache: 'no-store',
+      signal: combined,
+    });
+    const contentType = response.headers.get('content-type') ?? '';
+    if (!response.ok || !contentType.toLowerCase().includes('application/json')) {
+      return { ok: false, status: response.status, error: `SignalR negotiate unavailable (${response.status}).` };
+    }
+    const data = await response.json() as Partial<SignalRNegotiation> | null;
+    if (!data || typeof data.connectionId !== 'string' || !data.connectionId) {
+      return { ok: false, status: response.status, error: 'Invalid SignalR negotiate payload.' };
+    }
+    return {
+      ok: true,
+      data: {
+        connectionId: data.connectionId,
+        ...(typeof data.connectionToken === 'string' && data.connectionToken ? { connectionToken: data.connectionToken } : {}),
+        ...(typeof data.negotiateVersion === 'number' ? { negotiateVersion: data.negotiateVersion } : {}),
+      },
+    };
+  } catch (error) {
+    return { ok: false, error: failureText(error, true) };
+  }
+}
+
+export function signalrWebSocketUrl(app: SignalRApplication, ticket: string): string {
+  const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+  return `${proto}//${location.host}${appBase()}/${app}/signalr/messages?id=${encodeURIComponent(ticket)}`;
+}
+
 export async function fileBlob(path: string, signal?: AbortSignal, wait = true): Promise<Blob | null> {
   if (!path.startsWith('/api/v1/') && !/^\/feed\/v1\/calendar\/(tv|movies)\.ics(?:\?|$)/.test(path)) return null;
   const session = installedSession;

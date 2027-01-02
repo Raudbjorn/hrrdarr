@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { confirmAction } from './confirm-dialog.ts';
   import { useTranslation } from './i18n';
   const tr = useTranslation();
   // Bulk edit and delete of the selected import lists (api.014). The server applies the change to every
@@ -69,7 +70,7 @@
     const targets=[...lists];
     if(targets.length<1||targets.length>IMPORT_LIST_MAX_BULK){error=`Select 1 to ${IMPORT_LIST_MAX_BULK} import lists.`;return;}
     const names=targets.map(l=>`"${l.name}"`).join(', ');
-    if(!window.confirm(`Delete ${targets.length} import ${targets.length===1?'list':'lists'} (${names})? Their sync history is discarded; series and movies they added stay in the library.`))return;
+    if(!await confirmAction(`Delete ${targets.length} import ${targets.length===1?'list':'lists'} (${names})? Their sync history is discarded; series and movies they added stay in the library.`))return;
     error='';status='';setBusy(true);
     try{
       const r=await bulkDeleteImportLists(refsOf(targets));

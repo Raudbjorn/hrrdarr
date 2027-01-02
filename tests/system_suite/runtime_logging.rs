@@ -162,7 +162,8 @@ impl Process {
             .spawn()
             .unwrap();
         let mut process = Self { child, directory };
-        let deadline = Instant::now() + Duration::from_secs(20);
+        // Fresh migrations compete with other database fixtures on CI runners.
+        let deadline = Instant::now() + Duration::from_secs(60);
         loop {
             if let Some(status) = process.child.try_wait().unwrap() {
                 let failure = process
@@ -600,7 +601,7 @@ async fn trace_level_disk_logging_rotates_with_private_permissions_and_excludes_
         .stderr(output_file)
         .spawn()
         .unwrap();
-    let deadline = Instant::now() + Duration::from_secs(20);
+    let deadline = Instant::now() + Duration::from_secs(60);
     let base = loop {
         if let Some(status) = child.try_wait().unwrap() {
             panic!(

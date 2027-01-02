@@ -481,7 +481,7 @@
                 <label><input type="checkbox" checked={draft.tagIds.includes(t.id)} onchange={e => { draft.tagIds = toggleId(draft.tagIds, t.id, e.currentTarget.checked); }} /> {t.label}</label>
               {:else}<span>{tr("No movie tags exist.")}</span>{/each}
             </fieldset>
-            <button disabled={!dirty}>{tr("Save settings")}</button>
+            <button aria-keyshortcuts="Control+s Meta+s" disabled={!dirty}>{tr("Save settings")}</button>
             {#if dirty}<span role="status">{tr("Unsaved changes")}</span>{/if}
           </fieldset>
         </form>

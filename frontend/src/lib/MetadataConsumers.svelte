@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { confirmAction } from './confirm-dialog.ts';
   import { useTranslation } from './i18n';
   import { onMount } from 'svelte';
   import type {
@@ -226,7 +227,7 @@
     rootOffset = 0,
     nextWriter = next === domain ? writer : consumerName(next),
   ) {
-    if (locked || (dirty && !window.confirm('Discard your unsaved metadata settings?'))) return;
+    if (locked || (dirty && !await confirmAction('Discard your unsaved metadata settings?'))) return;
     domain = next;
     writer = nextWriter;
     episodePage = null;
@@ -376,7 +377,7 @@
     )
       return;
     if (
-      !window.confirm('Create ' + fileName + ' in ' + title.path + '? Existing files will not be replaced.')
+      !await confirmAction('Create ' + fileName + ' in ' + title.path + '? Existing files will not be replaced.')
     )
       return;
     busy = 'Writing metadata file…';
@@ -425,7 +426,7 @@
             return;
           }
           if (
-            !window.confirm(
+            !await confirmAction(
               'The original preview can no longer be checked. The write is unconfirmed. Clear this preview and review the file on disk?',
             )
           )
@@ -543,7 +544,7 @@
           {/if}
         </fieldset>
       {/if}
-      <button disabled={!dirty} onclick={save}>{tr("Save metadata settings")}</button>
+      <button aria-keyshortcuts="Control+s Meta+s" disabled={!dirty} onclick={save}>{tr("Save metadata settings")}</button>
     </fieldset>
     {#if saved.enabled&&titles&&roots}
       <fieldset disabled={locked||dirty}>

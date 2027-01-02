@@ -1,3 +1,4 @@
+import { answerConfirm } from './playwright.mjs';
 // Parent-owned library_ui_fixture + Vite proxy. This script only reads its owned scratch files.
 import assert from 'node:assert/strict';
 import {readFile,stat} from 'node:fs/promises';
@@ -56,14 +57,13 @@ try{
  // retain both that draft and its original bookmark before we explicitly discard it.
  const draftUrl=page.url();
  const discard=[];
- page.once('dialog',dialog=>{discard.push(dialog.message());return dialog.dismiss();});
  await collection.getByRole('link',{name:/^Unchanged Preview/}).click();
+ discard.push(await answerConfirm(page, false));
  assert.deepEqual(discard,['Discard unsaved library settings?']);
  assert.equal(page.url(),draftUrl);
  assert.equal(await detail.getByLabel('Minimum availability',{exact:true}).inputValue(),'announced');
- page.once('dialog',dialog=>dialog.accept());
  // Natural unchanged results are separate from a movie with no file.
- await configure(true,'Exact');await choose('Unchanged Preview');await panel.getByRole('button',{name:'Preview filenames',exact:true}).click();await panel.getByText('No filename changes.',{exact:true}).waitFor();await panel.getByText('1 files considered; 1 unchanged; 0 unavailable.',{exact:true}).waitFor();
+ await configure(true,'Exact');await Promise.all([choose('Unchanged Preview'), answerConfirm(page)]);await panel.getByRole('button',{name:'Preview filenames',exact:true}).click();await panel.getByText('No filename changes.',{exact:true}).waitFor();await panel.getByText('1 files considered; 1 unchanged; 0 unavailable.',{exact:true}).waitFor();
  await configure(true,'{Movie Title}');
  await choose('Empty Preview');await panel.getByRole('button',{name:'Preview filenames',exact:true}).click();await panel.getByText('No movie files to preview.',{exact:true}).waitFor();
  await choose('Preview Film');await panel.getByRole('button',{name:'Preview filenames',exact:true}).click();await panel.getByText('Preview Film.mkv',{exact:true}).waitFor();

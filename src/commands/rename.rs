@@ -765,6 +765,14 @@ async fn drive(
     };
     match result {
         Ok(event) => {
+            if j.kind == Kind::File {
+                let (media, id) = match (j.series_id, j.movie_id) {
+                    (Some(id), None) => (MediaDomain::Tv, id),
+                    (None, Some(id)) => (MediaDomain::Movies, id),
+                    _ => return Err(bad()),
+                };
+                crate::import::folders::after_removal(db, guard, media, id, &j.old).await;
+            }
             events::notify(&event);
             Ok(true)
         }
@@ -1032,6 +1040,10 @@ async fn plan_work(db: &Arc<Database>, command: &RenameCommand) -> Result<(Vec<W
     let only: BTreeSet<i64> = t.file_ids.iter().copied().collect();
     let mut unchanged = 0;
     let mut work = vec![];
+    let mut rename_folder = matches!(
+        command.name,
+        RenameName::RenameSeriesFolder | RenameName::RenameMovieFolder
+    );
     match command.name {
         RenameName::RenameFiles | RenameName::RenameSeries if t.media_type == MediaDomain::Tv => {
             let r = plan::compute_tv(
@@ -1057,6 +1069,20 @@ async fn plan_work(db: &Arc<Database>, command: &RenameCommand) -> Result<(Vec<W
             let r = movie_preview::compute(db, ids).await.map_err(plan_error)?;
             unchanged += r.unchanged_count as i64;
             let c = connection(db).await?;
+            let policy = crate::import_policy::read(&c, MediaDomain::Movies)
+                .await
+                .map_err(|_| {
+                    Error(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "import_policy_unavailable",
+                    )
+                })?;
+            rename_folder = matches!(
+                policy.media_management.scope,
+                crate::import_policy::MediaManagementScope::Movies {
+                    auto_rename_folders: true
+                }
+            );
             for item in r.items {
                 if command.name == RenameName::RenameFiles && !only.contains(&item.movie_file_id) {
                     continue;
@@ -1091,24 +1117,26 @@ async fn plan_work(db: &Arc<Database>, command: &RenameCommand) -> Result<(Vec<W
                 });
             }
         }
-        RenameName::RenameSeriesFolder | RenameName::RenameMovieFolder => {
-            let ids = if t.media_type == MediaDomain::Tv {
-                t.series_ids.clone()
+        RenameName::RenameSeriesFolder | RenameName::RenameMovieFolder => (),
+        _ => return Err(bad()),
+    }
+    // File paths are relative to the old folder. Move the entire folder last.
+    if rename_folder {
+        let ids = if t.media_type == MediaDomain::Tv {
+            t.series_ids.clone()
+        } else {
+            t.movie_ids.clone()
+        };
+        let r = plan::compute_folders(db, t.media_type, ids, false)
+            .await
+            .map_err(plan_error)?;
+        for f in r.folders {
+            if f.unchanged {
+                unchanged += 1
             } else {
-                t.movie_ids.clone()
-            };
-            let r = plan::compute_folders(db, t.media_type, ids, false)
-                .await
-                .map_err(plan_error)?;
-            for f in r.folders {
-                if f.unchanged {
-                    unchanged += 1
-                } else {
-                    work.push(from_folder(f))
-                }
+                work.push(from_folder(f))
             }
         }
-        _ => return Err(bad()),
     }
     Ok((work, unchanged))
 }

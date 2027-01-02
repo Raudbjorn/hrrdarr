@@ -1,3 +1,4 @@
+import { watchConfirms } from './playwright.mjs';
 // Self-contained Playwright browser test covering:
 // - ui.005 (Movie add defaults + TV individual per-season monitoring checkboxes)
 // - ui.031 (TV) & ui.040 (Movie): multi-page selection & bulk editing across pages
@@ -209,7 +210,7 @@ await withMockApp('library-workflows', () => launchChromium(), ({ route, req, ur
   }
   return false;
 }, async ({ page, origin, errors }) => {
-  page.on('dialog', d => d.accept());
+  void watchConfirms(page);
 
   // 1. ui.005 (Movie defaults): saved default root (/movies) & quality profile (UHD-2160p)
   await page.goto(`${origin}/#/add/movies`);

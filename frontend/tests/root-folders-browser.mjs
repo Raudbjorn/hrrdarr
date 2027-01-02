@@ -1,3 +1,4 @@
+import { watchConfirms } from './playwright.mjs';
 // Real endpoints on the owned UI fixture: list, warn, add and remove root folders in both libraries.
 import assert from 'node:assert/strict';
 import { mkdir, readdir, writeFile } from 'node:fs/promises';
@@ -15,7 +16,7 @@ try {
   page.on('pageerror', error => errors.push(error.message));
   const dialogs = [];
   let accept = false;
-  page.on('dialog', dialog => { dialogs.push(dialog.message()); return accept ? dialog.accept() : dialog.dismiss(); });
+  void watchConfirms(page, message => { dialogs.push(message); return accept; });
   const saved = async domain => (await (await page.request.get(`${origin}/api/v1/${domain}/root-folders`)).json()).items.map(root => root.path);
 
   await page.goto(`${origin}/#/settings/mediamanagement`);

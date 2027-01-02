@@ -625,7 +625,7 @@ struct WalkFile {
 }
 enum ScanOutcome {
     Skip(&'static str),
-    Files(Vec<WalkFile>, Vec<(String, i64)>),
+    Files(Vec<WalkFile>, Vec<(String, i64)>, Vec<PathBuf>),
 }
 async fn target_info(c: &Connection, command: &RescanCommand) -> Result<Option<PathBuf>> {
     Ok(match (command.series_id, command.movie_id) {
@@ -771,6 +771,7 @@ fn skip_video(name: &str) -> bool {
 }
 struct WalkState {
     companions: Vec<(String, i64)>,
+    folders: Vec<PathBuf>,
     visited: usize,
     deadline: Instant,
 }
@@ -829,6 +830,18 @@ fn walk_dir(
                 ancestors.push(id);
                 walk_dir(&child, base, &relative.join(name), state, ancestors, out)?;
                 ancestors.pop();
+                // Only recognized season directories are candidates. Leave arbitrary empty folders.
+                let lower = name.to_ascii_lowercase();
+                let number = lower
+                    .strip_prefix("season")
+                    .or_else(|| lower.strip_prefix('s'))
+                    .unwrap_or(&lower)
+                    .trim();
+                if relative.as_os_str().is_empty()
+                    && (lower == "specials" || number.parse::<u32>().is_ok())
+                {
+                    state.folders.push(base.join(name));
+                }
             }
             fs::FileType::RegularFile => {
                 if name.starts_with('.') {
@@ -877,7 +890,7 @@ fn blocking_scan(
         if io_folder_empty(&root)? {
             return Ok(ScanOutcome::Skip("root_empty"));
         }
-        return Ok(ScanOutcome::Files(Vec::new(), vec![]));
+        return Ok(ScanOutcome::Files(Vec::new(), vec![], vec![]));
     }
     let fd = crate::import::filesystem_directory(&target).map_err(|_| "storage_error")?;
     let root_stat = fs::fstat(&fd).map_err(|_| "storage_error")?;
@@ -885,6 +898,7 @@ fn blocking_scan(
     let mut out = Vec::new();
     let mut state = WalkState {
         companions: vec![],
+        folders: vec![],
         visited: 0,
         deadline,
     };
@@ -896,7 +910,7 @@ fn blocking_scan(
         &mut ancestors,
         &mut out,
     )?;
-    Ok(ScanOutcome::Files(out, state.companions))
+    Ok(ScanOutcome::Files(out, state.companions, state.folders))
 }
 async fn quality_for(c: &Connection, media: &str, name: Option<&str>) -> Result<Option<i64>> {
     let Some(name) = name else { return Ok(None) };
@@ -1586,7 +1600,7 @@ async fn reconcile_movie(
         unmatched,
     })
 }
-async fn scan(db: &Database, command: &RescanCommand) -> Settlement {
+async fn scan(db: &Arc<Database>, command: &RescanCommand) -> Settlement {
     let c = match connection(db).await {
         Ok(c) => c,
         Err(_) => return Settlement::Failed("storage_error"),
@@ -1619,6 +1633,17 @@ async fn scan(db: &Database, command: &RescanCommand) -> Settlement {
         Ok(None) => return Settlement::Failed("target_changed"),
         Err(_) => return Settlement::Failed("storage_error"),
     };
+    let Some(id) = command.series_id.or(command.movie_id) else {
+        return Settlement::Failed("target_changed");
+    };
+    // Create only under a mounted root, before deciding an empty fresh library should be skipped.
+    if let Err(e) = crate::import::folders::maintain(db, &c, media, id, None).await {
+        eprintln!(
+            "event=rescan_folder_failed command_id={} code={}",
+            command.id,
+            e.code()
+        );
+    }
     let root = match root_for_failsafe(&c, media, &target).await {
         Ok(v) => v,
         Err(_) => return Settlement::Failed("storage_error"),
@@ -1626,9 +1651,9 @@ async fn scan(db: &Database, command: &RescanCommand) -> Settlement {
     let expected_path = target.to_string_lossy().into_owned();
     let deadline = Instant::now() + SCAN_BUDGET;
     let outcome = tokio::task::spawn_blocking(move || blocking_scan(root, target, deadline)).await;
-    let (files, companions) = match outcome {
+    let (files, companions, mut folders) = match outcome {
         Ok(Ok(ScanOutcome::Skip(reason))) => return Settlement::Skipped(reason),
-        Ok(Ok(ScanOutcome::Files(files, companions))) => (files, companions),
+        Ok(Ok(ScanOutcome::Files(files, companions, folders))) => (files, companions, folders),
         Ok(Err(code)) => return Settlement::Failed(code),
         Err(_) => return Settlement::Failed("storage_error"),
     };
@@ -1639,9 +1664,6 @@ async fn scan(db: &Database, command: &RescanCommand) -> Settlement {
     };
     match result {
         Ok(found) => {
-            let Some(id) = command.series_id.or(command.movie_id) else {
-                return Settlement::Failed("target_changed");
-            };
             if crate::media_files::extras::inventory::rescanned(
                 &c,
                 media,
@@ -1653,6 +1675,17 @@ async fn scan(db: &Database, command: &RescanCommand) -> Settlement {
             .is_err()
             {
                 return Settlement::Failed("storage_error");
+            }
+            if media == MediaDomain::Movies {
+                folders.clear()
+            }
+            if let Err(e) = crate::import::folders::maintain(db, &c, media, id, Some(folders)).await
+            {
+                eprintln!(
+                    "event=rescan_folder_failed command_id={} code={}",
+                    command.id,
+                    e.code()
+                );
             }
             Settlement::Succeeded(found)
         }

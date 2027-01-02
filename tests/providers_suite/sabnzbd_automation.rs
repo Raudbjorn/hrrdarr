@@ -1352,7 +1352,9 @@ async fn sabnzbd_failed_twice_across_restarts_blocklists_both_and_enforces_negat
         );
     }
 
-    // 1) Initial grab for both TV and Movies -> both original downloads fail in SABnzbd.
+    // A scheduled refresh can run between grabs. Keep both jobs nonterminal
+    // until the negative status and cross-domain checks have finished.
+    *state.hold_queue_status.lock().unwrap() = Some("Paused".to_owned());
     for media in ["tv", "movies"] {
         assert_eq!(
             enqueue(&inst.base, target(&indexer, &sab, media)).await.0,
@@ -1401,7 +1403,6 @@ async fn sabnzbd_failed_twice_across_restarts_blocklists_both_and_enforces_negat
             "{queue_page}"
         );
     }
-    *state.hold_queue_status.lock().unwrap() = None;
 
     // DiskFull warning check: SABnzbd history status=Failed with "Unpacking failed, write error or disk is full?"
     // maps to DownloadStatus::Warning/DiskFull (non-terminal) and must NOT trigger failure/retry.

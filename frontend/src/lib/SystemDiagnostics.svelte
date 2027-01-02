@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { confirmAction } from './confirm-dialog.ts';
   import { useTranslation } from './i18n';
   import { formatSeconds } from './instant';
   import {onMount} from 'svelte';
@@ -74,7 +75,7 @@
     const through=page?.through??log?.through;
     if(!through||busy||view==='updates'||(view==='events'&&filtered))return;
     const label=view==='events'?'all system events across all pages and both libraries':view==='logs'?'the application log':'the update log';
-    if(!window.confirm('Clear '+label+'? Other diagnostic views will be kept.'))return;
+    if(!await confirmAction('Clear '+label+'? Other diagnostic views will be kept.'))return;
     saving=true;
     error=message='';
     const result=await clearDiagnostics(view==='events'?'events':stream,{through,confirm:true});

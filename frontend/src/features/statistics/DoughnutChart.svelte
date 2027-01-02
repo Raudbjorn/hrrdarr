@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { chartSeriesStyle } from '../../lib/color-impaired';
   import { useTranslation } from '../../lib/i18n';
 
   const tr = useTranslation();
@@ -51,6 +52,7 @@
         ...slice,
         key: slice.id !== undefined ? `id:${slice.id}` : `idx:${index}:${slice.label}`,
         index,
+        style: chartSeriesStyle(index),
         color: PALETTE[index % PALETTE.length],
         fraction,
         pct: Math.round(fraction * 1000) / 10,
@@ -95,7 +97,7 @@
             stroke-dasharray={seg.dashArray}
             stroke-dashoffset={seg.dashOffset}
             transform="rotate(-90 80 80)"
-            class="slice"
+            class="slice" style:--light={seg.style.impairedLight} style:--dark={seg.style.impairedDark}
           />
         {/each}
         <text x="80" y="76" text-anchor="middle" class="center-total">
@@ -119,7 +121,8 @@
               onblur={() => (activeIndex = null)}
               onclick={() => (activeIndex = activeIndex === seg.index ? null : seg.index)}
             >
-              <span class="swatch" style={`background:${seg.color}`} aria-hidden="true"></span>
+              <span class="swatch" style:--light={seg.style.impairedLight} style:--dark={seg.style.impairedDark} style:--normal={seg.color} aria-hidden="true"></span>
+              <span class="chart-symbol" aria-hidden="true">{seg.style.symbol}</span>
               <span class="legend-label">{seg.label}</span>
               <span class="legend-value">
                 {seg.value} ({seg.pct}%){seg.detail ? ` · ${seg.detail}` : ''}
@@ -217,6 +220,7 @@
     font-size: 0.88rem;
   }
   .swatch {
+    background:var(--normal);
     width: 0.8rem;
     height: 0.8rem;
     border-radius: 2px;

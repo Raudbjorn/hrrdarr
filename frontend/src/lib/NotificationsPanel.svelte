@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { confirmAction } from './confirm-dialog.ts';
   import { useTranslation } from './i18n';
   import { formatSeconds } from './instant';
   import {onMount} from 'svelte';
@@ -145,7 +146,7 @@
   }
   async function disconnectAuth(n:Notification) {
     const label=notificationGrantLabel(n.implementation);
-    if(authBusy||!window.confirm(`Disconnect "${n.name}" from ${label}? Its stored tokens are forgotten here (revoke the app on ${label} to end the grant there).`))return;
+    if(authBusy||!await confirmAction(`Disconnect "${n.name}" from ${label}? Its stored tokens are forgotten here (revoke the app on ${label} to end the grant there).`))return;
     authBusy=true;authError='';
     const token=++authToken;
     const r=await disconnectNotificationAuthorization(n.id);
@@ -338,7 +339,7 @@
     notice=`${n.name}: ${describeTest(result.data)}`;
   }
   async function remove(n:Notification) {
-    if(writeLocked||!window.confirm(`Delete notification "${n.name}"? Pending deliveries for it are discarded.`))return;
+    if(writeLocked||!await confirmAction(`Delete notification "${n.name}"? Pending deliveries for it are discarded.`))return;
     write='busy';error='';notice='';
     const result=await deleteNotification(n.id);
     if(!alive)return;
@@ -622,7 +623,7 @@
           {/if}
         {/each}
         <div class="actions">
-          <button type="submit" disabled={draftBlocked}>{tr("Save")}</button>
+          <button aria-keyshortcuts="Control+s Meta+s" type="submit" disabled={draftBlocked}>{tr("Save")}</button>
           <button type="button" disabled={draftBlocked} onclick={runTest}>{tr("Test")}</button>
           <button type="button" onclick={cancel}>{tr("Cancel")}</button>
         </div>

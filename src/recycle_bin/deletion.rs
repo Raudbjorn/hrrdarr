@@ -450,6 +450,9 @@ async fn run_batch(
 ) -> Result<Batch> {
     // The caller holds the permit, so any unfinished row belongs to an interrupted attempt.
     recover_unfinished(db, guard).await?;
+    if let Err(error) = crate::import::folders::recover(db, guard).await {
+        eprintln!("event=folder_cleanup_recovery_failed code={}", error.code());
+    }
     let t = tables(media);
     let c = db.connect().await?;
     if let Some(check) = precondition
@@ -644,7 +647,7 @@ async fn delete_file(
     } else {
         "complete"
     };
-    let targets = match commit(db, &journal, transfer, final_phase).await {
+    let targets = match commit(db, guard, &journal, transfer, final_phase).await {
         Ok(targets) => targets,
         Err(error) => {
             eprintln!(
@@ -858,6 +861,7 @@ async fn checkpoint_copied(db: &Database, j: &Journal) -> Result<()> {
 /// Removes the record and every association and records history in one transaction.
 async fn commit(
     db: &Database,
+    guard: &DeletionGuard,
     j: &Journal,
     transfer: &str,
     final_phase: &str,
@@ -971,6 +975,10 @@ async fn commit(
     match result {
         Ok(targets) => {
             tx.commit().await?;
+            if final_phase == "complete" {
+                crate::import::folders::after_removal(db, guard, j.media, j.owner_id, &j.path)
+                    .await;
+            }
             eprintln!(
                 "event=file_deleted deletion_id={} media_type={} file_id={} transfer={transfer} targets={}",
                 j.id,
@@ -1012,6 +1020,9 @@ async fn finish_source(db: &Database, guard: &DeletionGuard, j: &Journal) -> Res
             params![phase, code, now()?, j.id.to_string()],
         )
         .await?;
+    if phase == "complete" && code.is_none() {
+        crate::import::folders::after_removal(db, guard, j.media, j.owner_id, &j.path).await;
+    }
     Ok(())
 }
 
@@ -1198,14 +1209,14 @@ async fn run_owned_pass(
 /// Follow-up pass for journals an earlier pass deferred: runs the same bounded deletion and
 /// upgrade-recycle recovery as startup when some unfinished row's backoff has expired, so a row
 /// deferred at its only trigger (a startup or deletion pass) is retried without another one. The
-/// command worker calls this every step; with nothing due it is two indexed `EXISTS` reads. Rows
+/// command worker calls this every step; with nothing due it is three indexed `EXISTS` reads. Rows
 /// never attempted keep their existing triggers (startup, each deletion batch). A busy permit
 /// skips the pass; the next step checks again. Returns whether a pass ran.
 pub(crate) async fn recover_due(db: &Arc<Database>) -> Result<bool> {
     let c = db.connect().await?;
     let due = c
         .query(
-            "SELECT EXISTS(SELECT 1 FROM file_deletions WHERE phase IN ('admitted','copied','committed') AND recovery_next_at<=?1) OR EXISTS(SELECT 1 FROM upgrade_recycles WHERE phase IN ('admitted','copied') AND recovery_next_at<=?1)",
+            "SELECT EXISTS(SELECT 1 FROM pending_folder_cleanup WHERE retry_at<=?1) OR EXISTS(SELECT 1 FROM file_deletions WHERE phase IN ('admitted','copied','committed') AND recovery_next_at<=?1) OR EXISTS(SELECT 1 FROM upgrade_recycles WHERE phase IN ('admitted','copied') AND recovery_next_at<=?1)",
             [now()?],
         )
         .await?
@@ -1226,6 +1237,9 @@ pub(crate) async fn recover_due(db: &Arc<Database>) -> Result<bool> {
 }
 async fn startup_recovery(db: &Database, guard: &DeletionGuard) -> Result<()> {
     recover_unfinished(db, guard).await?;
+    if let Err(error) = crate::import::folders::recover(db, guard).await {
+        eprintln!("event=folder_cleanup_recovery_failed code={}", error.code());
+    }
     // Upgrade recycles share the permit; a failure here is retried by the import's own resume,
     // so it is reported but never blocks worker startup.
     if let Err(error) = crate::import::recover_upgrade_recycles(db, guard).await {
@@ -1256,7 +1270,7 @@ async fn reconcile(
             let observed = blocking(guard, move || fsops::observe(&destination)).await?;
             return match observed {
                 Ok(Some(found)) if found.same_inode(dev, ino) => {
-                    commit(db, &j, "copy", "committed").await?;
+                    commit(db, guard, &j, "copy", "committed").await?;
                     let mut j = j;
                     j.phase = "committed".into();
                     finish_source(db, guard, &j).await
@@ -1276,13 +1290,13 @@ async fn reconcile(
     };
     match j.mode.as_str() {
         "absent" => match source_now {
-            None => commit(db, &j, "none", "complete").await.map(drop),
+            None => commit(db, guard, &j, "none", "complete").await.map(drop),
             Some(_) => abort(db, id, "source_reappeared").await,
         },
         "permanent" => {
             let recorded = j.source.ok_or_else(internal)?;
             match source_now {
-                None => commit(db, &j, "unlink", "complete").await.map(drop),
+                None => commit(db, guard, &j, "unlink", "complete").await.map(drop),
                 Some(found) if found.same_inode(recorded.dev, recorded.ino) => {
                     abort(db, id, interrupted).await
                 }
@@ -1299,7 +1313,7 @@ async fn reconcile(
             };
             let ours = dest_now.is_some_and(|d| d.same_inode(recorded.dev, recorded.ino));
             match (source_now, ours) {
-                (None, true) => commit(db, &j, "rename", "complete").await.map(drop),
+                (None, true) => commit(db, guard, &j, "rename", "complete").await.map(drop),
                 (Some(found), true) if found.same_inode(recorded.dev, recorded.ino) => {
                     // Interrupted no-replace link fallback: both names are the same inode.
                     let path = j.path.clone();
@@ -1310,7 +1324,7 @@ async fn reconcile(
                     })
                     .await?
                     {
-                        Ok(_) => commit(db, &j, "link", "complete").await.map(drop),
+                        Ok(_) => commit(db, guard, &j, "link", "complete").await.map(drop),
                         Err(error) => note(db, id, error.code()).await,
                     }
                 }

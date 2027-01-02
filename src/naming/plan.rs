@@ -1059,6 +1059,33 @@ pub(crate) async fn folder_destination_in_use(
     if fold {
         path.make_ascii_lowercase();
     }
+    if !fold {
+        // Use the normalized path indexes for exact ancestors and the byte range
+        // [path + '/', path + '0') for descendants. Include the normalized root.
+        let ancestors: Vec<_> = path
+            .match_indices('/')
+            .map(|(i, _)| &path[..i])
+            .chain(std::iter::once(path.as_str()))
+            .collect();
+        let json =
+            serde_json::to_string(&ancestors).map_err(|_| libsql::Error::InvalidColumnType)?;
+        for (table, excluded) in [("series", series_id), ("movies", movie_id)] {
+            let sql=format!("SELECT 1 FROM {table} r WHERE r.id IS NOT ?3 AND
+             (({stored}) IN (SELECT value FROM json_each(?1)) OR (({stored})>=?2||'/' AND ({stored})<?2||'0')) LIMIT 1");
+            if c.query(
+                &sql,
+                libsql::params![json.as_str(), path.as_str(), excluded],
+            )
+            .await?
+            .next()
+            .await?
+            .is_some()
+            {
+                return Ok(true);
+            }
+        }
+        return Ok(false);
+    }
     let sql = format!(
         "SELECT 1 FROM (SELECT {stored} AS path FROM (SELECT path FROM series WHERE id IS NOT ?2 UNION ALL SELECT path FROM movies WHERE id IS NOT ?3) r)
          WHERE path=?1 OR substr(path,1,length(?1)+1)=?1||'/' OR substr(?1,1,length(path)+1)=path||'/' LIMIT 1"

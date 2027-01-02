@@ -319,7 +319,7 @@
           <label>{tr("Password")}<input type="password" autocomplete="off" bind:value={password} disabled={!!busy} /></label>
         {/if}
         <p class="hint">{spec.note}</p>
-        <div class="actions"><button class:primary={!clients.length} disabled={!!busy}>{tr("Test and save")}</button></div>
+        <div class="actions"><button aria-keyshortcuts="Control+s Meta+s" class:primary={!clients.length} disabled={!!busy}>{tr("Test and save")}</button></div>
       </form>
     </details>
     <p class="hint">{tr("Using something else, or a client on another machine?")} <a href={hashFor('download-clients')}>{tr("Download clients")}</a> {tr("has every supported client and path mappings.")}</p>
@@ -343,7 +343,7 @@
           placeholder={indexerKind === 'torznab' ? 'http://127.0.0.1:9696/1/api' : 'https://indexer.example/api'} /></label>
         <label>{tr("API key")}<input type="password" autocomplete="off" bind:value={indexerKey} disabled={!!busy} /></label>
         {#if indexerKind === 'torznab'}<p class="hint">{tr("In Prowlarr, open the indexer and copy its Torznab URL. In Jackett, use “Copy Torznab Feed”. The API key is shown in each app’s settings.")}</p>{/if}
-        <div class="actions"><button class:primary={!indexers.length} disabled={!!busy}>{tr("Test and save")}</button></div>
+        <div class="actions"><button aria-keyshortcuts="Control+s Meta+s" class:primary={!indexers.length} disabled={!!busy}>{tr("Test and save")}</button></div>
       </form>
     </details>
     <p class="hint">hrrdarr checks each indexer for new releases every 15 minutes.</p>

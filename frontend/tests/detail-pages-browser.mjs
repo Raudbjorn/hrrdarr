@@ -1,3 +1,4 @@
+import { answerConfirm } from './playwright.mjs';
 // Self-contained Playwright + axe-core browser test for issue #904:
 // - Series detail: complete per-season collapsible accordions (multi-season + specials, >25 eps),
 //   per-season monitor toggle, episode file progress bar, per-season auto-search and interactive
@@ -578,8 +579,8 @@ await withMockApp(
     await tvFiles.getByLabel('Release group action', { exact: true }).selectOption('clear');
     assert.equal(await episodeRegion.getByRole('button', { name: 'Search Season 1', exact: true }).isDisabled(), true);
     assert.equal(await episodeRegion.getByRole('button', { name: 'Interactive search Season 2', exact: true }).isDisabled(), true);
-    page.once('dialog', d => d.accept());
     await tvFiles.getByRole('button', { name: 'Close metadata edit', exact: true }).click();
+    await answerConfirm(page);
     assert.equal(await episodeRegion.getByRole('button', { name: 'Search Season 1', exact: true }).isDisabled(), false);
 
     // Per-season monitor toggle in season header.

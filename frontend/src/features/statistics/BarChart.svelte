@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { chartSeriesStyle } from '../../lib/color-impaired';
   import { useTranslation } from '../../lib/i18n';
 
   const tr = useTranslation();
@@ -57,7 +58,8 @@
     <p class="empty">{tr('No chart data recorded.')}</p>
   {:else}
     <ul class="bars" aria-label={`${title} ${tr('bar chart')}`}>
-      {#each visible as item (item.key)}
+      {#each visible as item, index (item.key)}
+        {@const style = chartSeriesStyle(index)}
         {@const pct = maxVal > 0 ? Math.max(2, Math.round((item.value / maxVal) * 100)) : 0}
         {@const share = totalVal > 0 ? Math.round((item.value / totalVal) * 1000) / 10 : 0}
         <li class="bar-row">
@@ -68,7 +70,7 @@
             </span>
           </div>
           <div class="bar-track" aria-hidden="true">
-            <div class="bar-fill" style={`width:${pct}%`}></div>
+            <div class="bar-fill" data-pattern={style.pattern} style:--light={style.impairedLight} style:--dark={style.impairedDark} style={`width:${pct}%`}></div>
           </div>
         </li>
       {/each}
