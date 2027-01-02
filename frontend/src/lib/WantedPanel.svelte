@@ -128,6 +128,7 @@
   const clients = $derived(knownProviders.filter((p) => eligibleDownloadClient(p, domain, indexer)));
   const currentQuery = $derived(wantedQuery(domain, kind, options));
   const busy = $derived(loading || searching || monitoring || choosing);
+  let refreshDue = $state(false);
   const currentResults = $derived(!!page && !loadError && currentQuery === loadedQuery);
   const searchReady = $derived(
     (allIndexers ? indexers.length > 0 : !!indexer) && (!clientId || !!client) && !busy && !uncertain && pending === null && currentResults,
@@ -180,6 +181,7 @@
   }
 
   async function load() {
+    refreshDue = false;
     const version = ++readVersion, scope = domain, list = kind, query = wantedQuery(scope, list, options);
     loading = true;
     loadError = '';
@@ -445,11 +447,21 @@
     });
   });
 
+  $effect(() => {
+    if (refreshDue && !busy && !pending && !document.hidden) untrack(() => void load());
+  });
+
   onMount(() => {
     alive = true;
-    const unsubscribe = refreshOn(['wanted/missing', 'wanted/cutoff', 'series', 'movie', 'episode', 'episodefile', 'moviefile'], () => { if (!busy && !loading && !pending) void load(); }, 30_000);
+    const invalidate = () => {
+      if (document.hidden) return;
+      if (busy || pending) refreshDue = true;
+      else void load();
+    };
+    document.addEventListener('visibilitychange', invalidate);
+    const unsubscribe = refreshOn(['wanted/missing', 'wanted/cutoff', 'series', 'movie', 'episode', 'episodefile', 'moviefile'], invalidate, 30_000);
     void loadProviders();
-    return () => { unsubscribe(); alive = false; ++readVersion; ++episodeEpoch; };
+    return () => { document.removeEventListener('visibilitychange', invalidate); unsubscribe(); alive = false; ++readVersion; ++episodeEpoch; };
   });
 </script>
 

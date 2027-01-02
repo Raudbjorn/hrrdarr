@@ -92,6 +92,17 @@ async function exercise(page, origin) {
   phase = 'save shortcut';
   const contrast = page.getByLabel('Show high-contrast Calendar labels for movies');
   await contrast.check();
+  // The focused form must not borrow a save action from another form in the section.
+  assert.equal(await page.evaluate(() => {
+    const section = document.createElement('section');
+    section.innerHTML = '<form><input></form><form><button type="button" aria-keyshortcuts="Control+s Meta+s">Save</button></form>';
+    document.querySelector('main').append(section);
+    let saved = false;
+    section.querySelector('button').onclick = () => { saved = true; };
+    section.querySelector('input').dispatchEvent(new KeyboardEvent('keydown',{key:'s',ctrlKey:true,bubbles:true}));
+    section.remove();
+    return saved;
+  }), false);
   await contrast.press('Control+s');
   await page.getByText('Library preferences saved.').waitFor();
   await page.locator('.color-impaired').waitFor();
@@ -159,6 +170,51 @@ async function exercise(page, origin) {
   await search.fill('Test');
   await page.getByRole('option',{name:/Add New · TV/}).click();
   await page.waitForURL('**/#/add/tv');
+  phase = 'stale discard after newer navigation';
+  await button('Close add form').click();
+  await modal.waitFor();
+  await page.evaluate(() => { location.hash = '#/settings/ui'; });
+  await contrast.waitFor();
+  await modal.locator('button').last().click();
+  await modal.waitFor({state:'hidden'});
+  assert.equal(new URL(page.url()).hash,'#/settings/ui');
+
+  // Hold one read across live updates. Admit one follow-up after the snapshot is published.
+  for (const [path, topic, pattern] of [
+    ['activity/queue','command','**/api/v1/search/commands?*'],
+    ['wanted/missing','wanted/missing','**/api/v1/tv/wanted/missing?*'],
+  ]) {
+    phase = 'coalesce ' + topic;
+    const held = Promise.withResolvers(), first = Promise.withResolvers(), next = Promise.withResolvers();
+    let count = 0;
+    await page.route(pattern, async route => {
+      if (++count === 1) { first.resolve(); await held.promise; }
+      else next.resolve();
+      await route.continue();
+    });
+    const received = async promise => {
+      let timer;
+      try { await Promise.race([promise, new Promise((_,reject) => { timer = setTimeout(() => reject(Error('missing request')),8000); })]); }
+      finally { clearTimeout(timer); }
+    };
+    await page.goto(origin+'/#/'+path);
+    await received(first.promise);
+    await page.evaluate(topic => {
+      const frame = {type:1,target:'receiveMessage',arguments:[{name:topic,body:{action:'sync'}}]};
+      window.hubs['/sonarr/signalr/messages'].dispatchEvent(new MessageEvent('message',{data:JSON.stringify(frame)+'\x1e'}));
+    },topic);
+    await page.waitForTimeout(250);
+    assert.equal(count,1);
+    held.resolve();
+    await received(next.promise);
+    if (topic === 'wanted/missing') {
+      await button('Reload list').waitFor();
+      await page.waitForFunction(() => document.querySelector('table[aria-busy="false"]'));
+      const resumed = page.waitForRequest(pattern);
+      await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+      await resumed;
+    }
+  }
   assert.deepEqual(errors,[]);
 }
 try {

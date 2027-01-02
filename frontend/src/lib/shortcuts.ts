@@ -72,7 +72,9 @@ export function findSaveButton(target: EventTarget | null, mainRoot: HTMLElement
   const element = target instanceof HTMLElement ? target : null;
   const modal = element?.closest('dialog[open], [role="alertdialog"]') ??
     document.querySelector('dialog[open], [role="alertdialog"]');
-  const scopes = modal ? [modal] : [element?.closest('form'), element?.closest('fieldset,section,article'), mainRoot];
+  const form = element?.closest('form');
+  const scopes = form && (!modal || modal.contains(form)) ? [form] :
+    modal ? [modal] : [element?.closest('fieldset,section,article'), mainRoot];
   for (const scope of scopes) {
     if (!scope) continue;
     const candidates = Array.from(scope.querySelectorAll<HTMLButtonElement>(SAVE_SELECTOR))

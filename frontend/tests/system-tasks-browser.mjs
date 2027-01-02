@@ -120,7 +120,11 @@ async function exercise(page, origin) {
   await details.getByText('1 day').waitFor();
   const cleanup = /permanently removes eligible files/;
   await button('Run now').click();
+  // A live refresh cannot acquire the slot while a write is being confirmed.
+  await page.locator('dialog[open]:has(#confirm-title)').waitFor();
+  assert.ok(await page.locator('button').filter({hasText:/^Refresh tasks$/}).isDisabled());
   await confirm(false, cleanup);
+  assert.ok(await button('Refresh tasks').isEnabled());
   assert.equal(writes.length, 1);
   await button('Run now').click();
   await confirm(true, cleanup);

@@ -125,10 +125,19 @@
     if (mounted) heading?.focus();
   }
 
+  async function confirmWrite(question: string) {
+    // Reserve the reader/writer slot while the dialog is open, including during a poll.
+    busy = true;
+    window.clearTimeout(timer);
+    if (await confirmAction(question) && mounted && canManageProcess()) return true;
+    busy = false;
+    if (mounted) schedule();
+    return false;
+  }
+
   async function cancelQueuedCommand(id: string) {
     if (busy || !canManageProcess()) return;
-    if (!await confirmAction('Cancel queued command ' + id + '?')) return;
-    busy = true;
+    if (!await confirmWrite('Cancel queued command ' + id + '?')) return;
     notice = '';
     const result = await cancelCommand(id);
     if (!mounted) return;
@@ -140,10 +149,8 @@
   async function submit(row: SystemTask, cancel?: SystemTaskRun) {
     if (busy || !canManageProcess() || (cancel ? !cancel.cancellable || cancel.completed_at !== null : !row.can_run)) return;
     const question = cancel ? 'Cancel ' + row.name + ' command ' + cancel.id + '? Work already completed will be kept.' : confirmation(row);
-    if (!await confirmAction(question)) return;
-    busy = true;
+    if (!await confirmWrite(question)) return;
     notice = '';
-    window.clearTimeout(timer);
     track(row.key, cancel);
     const result = await (cancel ? cancelSystemTask(row.key, cancel) : runSystemTask(row));
     if (result.ok) track(row.key, result.data);

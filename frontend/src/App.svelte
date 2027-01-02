@@ -155,7 +155,7 @@
   let searchTarget: MediaTarget | null = $state(null);
   let view = $state<ViewId | 'settings-index' | 'not-found'>('library'), notFoundPath = $state('');
   let route = $state<Route>({kind:'view',view:'library'});
-  let acceptedHash = '';
+  let acceptedHash = '', navigation = 0;
   let importPanel = $state<ReturnType<typeof ImportExistingLibraryPanel>>();
   let importHref = $state(hashFor('import-existing'));
   let content: HTMLElement;
@@ -207,8 +207,7 @@
   let singleKeys = $state(true);
   let quick: TitlePicker;
   async function quickAdd(scope: MediaDomain, query: string) {
-    if (libraryLocked || (adding && domain === scope && (choice || term) && !await confirmAction('Discard the current add form?'))) return;
-    if (!await transition('#/add/' + scope)) return;
+    if (libraryLocked || !await transition('#/add/' + scope, true)) return;
     term = query;
     await search();
   }
@@ -234,7 +233,10 @@
       if (item) void transition(libraryHash(domain, item.id));
     }
   }
-  async function transition(hash: string): Promise<boolean> {
+  async function transition(hash: string, replaceAdd = false): Promise<boolean> {
+    const request = ++navigation;
+    const owner = selectionOwner, sourceDomain = domain, sourceAdd = adding;
+    const current = () => request === navigation && owner === selectionOwner && sourceDomain === domain && sourceAdd === adding;
     const parsed = parseHash(hash);
     // Returning from another workspace resumes its draft. Home within Library closes the detail.
     const next:Route = view==='library' && parsed.kind==='view' && parsed.view==='library' ? {kind:'collection',domain} : parsed;
@@ -242,15 +244,16 @@
       const returning = next.kind==='collection' && next.domain===domain && (selectionOwner || view!=='library');
       const nextId = next.kind==='detail' ? next.id : null;
       const changesOwner = next.kind==='detail-slug' || next.domain!==domain || nextId!==(selectionOwner?.id??null);
-      const closeAdd = adding && (next.kind!=='add'||next.domain!==domain);
+      const closeAdd = adding && (replaceAdd || next.kind!=='add' || next.domain!==domain);
       if ((changesOwner || closeAdd || (next.kind==='add' && !adding)) && libraryLocked) {
         notice='A library change was still in progress, so this page stayed open. Try again when it has finished.';
         return false;
       }
-      if (closeAdd && (choice || term) && !await confirmAction('Discard the current add form?')) return false;
-      if (changesOwner && settingsDirty && !await confirmAction('Discard unsaved library settings?')) return false;
-      if (changesOwner && seasonDirty && !await confirmAction('Discard unsaved season changes?')) return false;
+      if (closeAdd && (choice || term) && (!await confirmAction('Discard the current add form?') || !current())) return false;
+      if (changesOwner && settingsDirty && (!await confirmAction('Discard unsaved library settings?') || !current())) return false;
+      if (changesOwner && seasonDirty && (!await confirmAction('Discard unsaved season changes?') || !current())) return false;
       if (changesOwner && !await admitFileOwner(next.domain,nextId)) return false;
+      if (!current() || ((changesOwner || closeAdd) && libraryLocked)) return false;
       if (changesOwner) {
         settingsDirty=false; seasonChoices={}; episodeDescending=false; detailTab='overview';
         movieTab='files'; movieSearchRequest=null; movieFacts=null;
@@ -272,6 +275,7 @@
       if (next.kind==='detail-slug') void selectBySlug(next.domain, next.slug);
     } else if (next.kind==='import-root' || (next.kind==='view' && next.view==='import-existing')) {
       if (importPanel && !await importPanel.openRoot(next.kind==='import-root' ? next : null)) return false;
+      if (request !== navigation) return false;
       importHref=next.kind==='import-root' ? importRootHash(next.domain, next.id) : hashFor('import-existing');
       showView('import-existing');
     } else if (next.kind==='receipt') {
@@ -299,7 +303,9 @@
     return true;
   }
   async function applyHash() {
-    if (!await transition(location.hash)) history.replaceState(null,'',acceptedHash || '#/');
+    const result = transition(location.hash);
+    const request = navigation;
+    if (!await result && request === navigation) history.replaceState(null,'',acceptedHash || '#/');
   }
   function follow(event: MouseEvent) {
     if (event.defaultPrevented || event.button!==0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
@@ -564,7 +570,7 @@
   let manualOpen=$state(false), scanOpen=$state(false), tagsOpen=$state(false);
   let memberPolicy = $state<MovieCollection|null>(null), memberSearch = $state(false);
   async function addMember(policy: MovieCollection, movie: CollectionMovie) {
-    if (!movie.tmdb_id || libraryLocked || (adding && (choice || term) && !await confirmAction('Discard the current add form?')) || !await transition('#/add/movies')) return;
+    if (!movie.tmdb_id || libraryLocked || !await transition('#/add/movies', true)) return;
     ++searchVersion; searching=false; results=[]; term=''; searched=false; error=''; notice='';
     void choose({media_type:'movies',external_id:movie.tmdb_id,title:movie.title,year:movie.year,
       imdb_id:null,overview:movie.overview,studio:null,status:movie.release_status,poster:movie.poster,library_id:null});
@@ -658,7 +664,9 @@
   async function admitFileOwner(scope:MediaDomain,id:number|null): Promise<boolean> {
     if(fileWrite!=='idle')return false;
     if(!fileTarget || (fileTarget.domain===scope && fileTarget.id===id))return true;
+    const request = navigation, target = fileTarget;
     if(fileDirty && !await confirmAction('Discard unsaved file metadata changes?'))return false;
+    if(request !== navigation || target !== fileTarget || fileWrite !== 'idle')return false;
     ++fileDiscardVersion;fileDirty=false;return true;
   }
   function filesSaved(owner:{domain:MediaDomain;id:number}) {
