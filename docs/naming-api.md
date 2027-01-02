@@ -226,20 +226,29 @@ the other domain is a distinct, separately coded error
 | `{Series Year}`, `{Release Year}` | The first year of a series; the year of a movie |
 | `{TvdbId}` (TV), `{TmdbId}` (movies), `{ImdbId}` | Catalog IDs |
 | `{season:00}`, `{episode:00}`, `{absolute:000}` | Numbers, padded to as many digits as there are zeros (1 to 4). `{season}` does not pad |
+| `{Season Title}`, `{Season CleanTitle}` (TV) | Stored season name in file and season folder formats, optionally without punctuation |
 | `{Episode Title}`, `{Episode CleanTitle}`, `{Air-Date}` | Episode facts. `{Air Date}` writes `2024 05 14` |
 | `{Edition Tags}` | The movie's edition |
 | `{Quality Full}`, `{Quality Title}`, `{Quality Proper}`, `{Quality Real}` | Quality with and without its revision, and the revision on its own |
-| `{Release Group}`, `{Release Hash}`, `{Original Title}` | Facts of the release the file came from. `{Original Filename}` means the same as `{Original Title}`: a renamed file's earlier name is not kept |
+| `{Release Group}`, `{Release Hash}`, `{Original Title}` | The stored release hash takes precedence over a hash in the original release title. `{Original Filename}` uses the original file path when available |
 | `{MediaInfo VideoCodec}`, `{MediaInfo VideoBitDepth}`, `{MediaInfo VideoDynamicRange}`, `{MediaInfo VideoDynamicRangeType}` | `x264`, `10`, `HDR`, `DV HDR10`. The encoder names `x264` and `x265` are used when the release name contains them, otherwise `h264` and `h265` |
 | `{MediaInfo AudioCodec}`, `{MediaInfo AudioChannels}` | `DTS-HD MA`, `5.1`, from the first audio stream |
 | `{MediaInfo AudioLanguages}`, `{MediaInfo AudioLanguagesAll}`, `{MediaInfo SubtitleLanguages}` | `[EN+DE]`. The first leaves out English when it is the only language |
 | `{MediaInfo Simple}`, `{MediaInfo Full}` | `x264 DTS`, and `x264 DTS [EN+DE]` |
-| `{MediaInfo 3D}` (movies) | `3D` when the release name says so |
+| `{MediaInfo 3D}` (movies) | `3D` for more than one measured view. With no view count, the release name supplies the fallback |
 | `{Custom Formats}`, `{Custom Format:A}` | See below |
 
 Missing original titles, collections and certifications contribute no text. For a new folder,
 only catalog facts already stored for the TMDB ID are available. The settings example includes
 a German translation. Series do not support `{TmdbId}` or `{TvMazeId}`.
+
+When several episodes share one file, the renderer strips trailing part labels such as
+`Pilot (1)` and `Pilot Part 2` before joining distinct titles. Single episodes retain their labels.
+
+An incomplete stream inventory gets one retry with a 150 MB probe size within the same deadline.
+Measurements include stream and container titles, view count, colour primaries and transfer
+characteristics. Matroska BPS tags supply missing bit rates. Without a container duration the
+longest measured non-cover video or audio duration supplies runtime.
 
 `MediaInfo` tokens describe the file itself. An import measures the file with `ffprobe` before it is
 named, and stores the result, so a later rename gives the same name. Without a measurement the

@@ -117,10 +117,7 @@ fn explicit_capture_numbering_names_backrefs_and_scopes() {
         r"/(?<2>A)\2/",
         r"/(?<x-y>A)/",
         r"/[a-z-[ae]]/",
-        r"/\p{L}/",
         r"/\P{IsGreek}/",
-        r"/[\p{L}]/",
-        r"/[\P{L}]/",
         r"/[\R]/",
         r"/\u{40}/",
         r"/\uD800/",
@@ -472,4 +469,20 @@ fn a_refusal_names_the_term_unless_the_worker_was_at_fault() {
             place: place(1, TermList::Ignored, 1)
         }
     );
+}
+
+#[test]
+fn release_dialect_unicode_and_scene_patterns() {
+    // General categories now use the same bounded translation inside and outside classes.
+    for (term, title) in [
+        (r"/\p{L}+[\P{L}]\p{Nd}+/", "Þáttur.23"),
+        (r"/[\p{L}]+/", "Þáttur"),
+        (
+            r"/(?<![a-z])(?:web[- .]?dl|webrip)(?![a-z])/i",
+            "Show.WEB-DL.1080p",
+        ),
+        (r"/^(?=.*\bDV\b)(?!.*HDR10)/i", "Film.DV.2160p"),
+    ] {
+        assert_eq!(matched(term, title), Ok(true), "{term}");
+    }
 }

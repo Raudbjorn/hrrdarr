@@ -4,10 +4,10 @@
 //! inputs and use OperationEvidence for batches; a cache miss is never a negative result.
 //! Dialect limits are explicit errors. This adapter does not claim full .NET/culture
 //! equivalence: duplicate/numbered captures, balancing groups, class subtraction,
-//! ambiguous octal escapes, explicit Unicode properties and unsupported engine constructs
+//! ambiguous octal escapes, Unicode block names and unsupported engine constructs
 //! remain unsupported. Unicode case/class behavior follows the native engine and is
 //! not evidence of deployment-specific .NET culture equivalence.
-mod dialect;
+pub(crate) mod dialect;
 
 use crate::api::MediaDomain;
 use fancy_regex::{Expr, Regex, RegexBuilder};
@@ -23,7 +23,7 @@ pub const MAX_TERM_BYTES: usize = 2048;
 pub const MAX_TOTAL_TERMS: usize = 4096;
 pub const MAX_TOTAL_TERM_BYTES: usize = 1024 * 1024;
 pub const MAX_TITLE_BYTES: usize = 4096;
-const SEMANTIC_VERSION: u32 = 1;
+const SEMANTIC_VERSION: u32 = 3;
 const WORKER_SLOTS: usize = 2;
 const CALL_TIMEOUT: Duration = Duration::from_secs(10);
 const ADMISSION_WAIT: Duration = Duration::from_secs(1);
@@ -33,7 +33,7 @@ const MAX_REPEAT: usize = 4096;
 const MAX_TERM_AST_WORK: usize = 262_144;
 const MAX_CATALOG_AST_WORK: usize = 1_048_576;
 const MAX_BACKTRACKS: usize = 100_000;
-const DELEGATE_BYTES: usize = 65_536;
+const DELEGATE_BYTES: usize = 262_144; // Unicode category automata can exceed 64 KiB.
 const CACHE_ENTRIES: usize = 128;
 const CACHE_BYTES: usize = 8 * 1024 * 1024;
 

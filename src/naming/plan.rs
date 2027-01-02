@@ -356,7 +356,7 @@ async fn capture_tv(c: &Connection, ids: &[i64], season: Option<i64>) -> Result<
             tracked: BTreeMap::new(),
         };
         // A retired original keeps its row as a receipt; it is no longer a file to rename.
-        let mut rows=c.query(&format!("SELECT f.id,f.path,fm.original_release_title,fm.quality_id,fm.revision_json,q.title,fm.release_group,CASE WHEN ?2 THEN fm.media_info_json END FROM episode_files f LEFT JOIN file_metadata fm ON fm.episode_file_id=f.id AND fm.media_type='tv' LEFT JOIN quality_definitions q ON q.media_type='tv' AND q.quality_id=fm.quality_id WHERE f.series_id=?1 AND {} ORDER BY f.id",crate::media_files::active_file_sql("tv")),libsql::params![id,uses_media]).await?;
+        let mut rows=c.query(&format!("SELECT f.id,f.path,fm.original_release_title,fm.quality_id,fm.revision_json,q.title,fm.release_group,CASE WHEN ?2 THEN fm.media_info_json END,fm.release_hash,fm.original_file_path FROM episode_files f LEFT JOIN file_metadata fm ON fm.episode_file_id=f.id AND fm.media_type='tv' LEFT JOIN quality_definitions q ON q.media_type='tv' AND q.quality_id=fm.quality_id WHERE f.series_id=?1 AND {} ORDER BY f.id",crate::media_files::active_file_sql("tv")),libsql::params![id,uses_media]).await?;
         let mut by_id: BTreeMap<i64, usize> = BTreeMap::new();
         while let Some(r) = rows.next().await? {
             total_files += 1;
@@ -387,10 +387,17 @@ async fn capture_tv(c: &Connection, ids: &[i64], season: Option<i64>) -> Result<
             let info = r.get::<Option<String>>(7)?;
             let media = info.as_deref().and_then(MediaNamingFacts::read);
             invalid |= info.is_some() && media.is_none();
-            let release = ReleaseNamingFacts::new(original.clone(), r.get(6)?, media)
-                .with_filename(&path)
+            let mut release = ReleaseNamingFacts::new(original.clone(), r.get(6)?, media)
+                .with_filename(
+                    r.get::<Option<String>>(9)?
+                        .as_deref()
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or(&path),
+                )
                 .with_tvmaze_id(series.tvmaze_id);
+            release.release_hash = r.get(8)?;
             budget += path.len()
+                + release.filename.as_ref().map_or(0, String::len)
                 + info.as_ref().map_or(0, String::len)
                 + quality_title.len()
                 + 2 * original.as_ref().map_or(0, String::len)
@@ -410,11 +417,14 @@ async fn capture_tv(c: &Connection, ids: &[i64], season: Option<i64>) -> Result<
             });
         }
         drop(rows);
-        let mut rows=c.query("SELECT e.episode_file_id,e.id,e.season,e.number,e.title,e.air_date,e.absolute_episode_number FROM episodes e WHERE e.series_id=? AND e.episode_file_id IS NOT NULL ORDER BY e.season,e.number,e.id",[id]).await?;
+        let mut rows=c.query("SELECT e.episode_file_id,e.id,e.season,e.number,e.title,e.air_date,e.absolute_episode_number,(SELECT title FROM seasons WHERE series_id=e.series_id AND number=e.season) FROM episodes e WHERE e.series_id=? AND e.episode_file_id IS NOT NULL ORDER BY e.season,e.number,e.id",[id]).await?;
         while let Some(r) = rows.next().await? {
             let Some(&index) = by_id.get(&r.get::<i64>(0)?) else {
                 continue;
             };
+            if series.files[index].members.is_empty() {
+                series.files[index].release.season_title = r.get(7)?;
+            }
             let member = Member {
                 id: r.get(1)?,
                 season: r.get(2)?,
@@ -488,6 +498,7 @@ fn season_dir(
     settings: &TvSettings,
     series: &Series,
     season: i64,
+    title: Option<String>,
     current: &str,
 ) -> std::result::Result<String, Fail> {
     match series.season_folder {
@@ -513,7 +524,9 @@ fn season_dir(
                 custom_formats: vec![],
                 air_date: None,
                 item: series.item.clone(),
-                release: ReleaseNamingFacts::default().with_tvmaze_id(series.tvmaze_id),
+                release: ReleaseNamingFacts::default()
+                    .with_tvmaze_id(series.tvmaze_id)
+                    .with_season(title),
             };
             let name = render::render(template, RenderFacts::Episode(&facts), &settings.config())
                 .map_err(|_| unavailable(RenameReason::FolderFormatUnavailable))?;
@@ -606,7 +619,13 @@ fn plan_file(
         return Err(unavailable(RenameReason::NamingRenderFailed));
     }
     let season = first.season;
-    let new_dir = season_dir(settings, series, season, dir)?;
+    let new_dir = season_dir(
+        settings,
+        series,
+        season,
+        file.release.season_title.clone(),
+        dir,
+    )?;
     let name = format!("{stem}.{extension}");
     Ok((
         Some(season),

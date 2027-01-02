@@ -14,6 +14,10 @@ Explicit manual target mappings retain their existing override behavior, includi
 
 Matching uses pinned fancy-regex 0.19.2 with lookaround/backreferences, case-insensitive matching, bounded pattern/input/catalog sizes, AST depth/repetition work limits, 100,000 backtracks, bounded delegated expression memory, and two admitted blocking workers. Absent expressions and recursive calls are rejected. Runtime regex failure is an explicit error, never a no-match. A ten-second caller deadline does not forcibly terminate a blocking worker; admission remains held until it finishes, with elapsed checks between specifications. This is a supported bounded subset, not universal .NET regex compatibility.
 
+Custom format validation reports unsupported .NET constructs with the condition number,
+name and `custom_format_regex_unsupported_dialect`. The shared [pattern syntax](release-profiles.md)
+includes common Unicode general categories and named backreferences.
+
 ## Editor and presets
 
 The Custom formats workspace provides separate TV/movie lists and typed create/edit/delete forms. Pick a condition kind, add its default template or copy a preset, then edit its parameters, name, Required and Negate flags. Every supported condition kind has typed controls; available numeric choices come from the same domain schema as the API. Clone format and Clone condition produce independent editable copies. Native JSON import/export preserves names, flags and typed conditions; import checks the bounded document structure before explicitly applying a new draft, and Save validates expressions before persistence. A refused expression returns 400 `custom_format_regex_invalid` or `custom_format_regex_complexity` with a message that names the condition by position and name. No JSON import writes automatically. Delete requires explicit confirmation and removes that format's scores, never media. Bulk mutations remain available through the API; the editor handles one definition at a time. Quality-profile score editing is a separate workflow.

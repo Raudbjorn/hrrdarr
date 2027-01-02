@@ -248,7 +248,7 @@
   <details class="token-reference">
     <summary>{tr("Naming token reference")}</summary>
     <h2>{tr("TV tokens")}</h2>
-    <p><code>{'{Series Title}'}</code>, <code>{'{Series Year}'}</code>, <code>{'{Series TitleFirstCharacter}'}</code>, <code>{'{TvdbId}'}</code>, <code>{'{ImdbId}'}</code>, <code>{'{season:00}'}</code>, <code>{'{episode:00}'}</code>, <code>{'{Episode Title}'}</code>, <code>{'{Episode CleanTitle}'}</code>, <code>{'{Air-Date}'}</code>{tr(". Anime filename formats also accept")} <code>{'{absolute:000}'}</code>{tr(". The zeros set how many digits a number has;")} <code>{'{season}'}</code> {tr("does not pad.")}</p>
+    <p><code>{'{Series Title}'}</code>, <code>{'{Series Year}'}</code>, <code>{'{Series TitleFirstCharacter}'}</code>, <code>{'{TvdbId}'}</code>, <code>{'{ImdbId}'}</code>, <code>{'{season:00}'}</code>, <code>{'{episode:00}'}</code>, <code>{'{Season Title}'}</code>, <code>{'{Season CleanTitle}'}</code>, <code>{'{Episode Title}'}</code>, <code>{'{Episode CleanTitle}'}</code>, <code>{'{Air-Date}'}</code>{tr(". Anime filename formats also accept")} <code>{'{absolute:000}'}</code>{tr(". The zeros set how many digits a number has;")} <code>{'{season}'}</code> {tr("does not pad.")}</p>
     <h2>{tr("Movie tokens")}</h2>
     <p><code>{'{Movie Title}'}</code>, <code>{'{Release Year}'}</code>, <code>{'{Movie TitleFirstCharacter}'}</code>, <code>{'{TmdbId}'}</code>, <code>{'{ImdbId}'}</code>, <code>{'{Edition Tags}'}</code>.</p>
     <p>{tr("Use")} <code>{'{Movie Title:DE}'}</code> {tr("for German, or replace DE with another language code. If no translation is saved, the movie title is used.")}</p>

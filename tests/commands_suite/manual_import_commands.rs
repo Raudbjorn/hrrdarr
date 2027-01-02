@@ -579,6 +579,9 @@ async fn restart_mid_batch_preserves_completed_and_resumes_rest() {
         "r3.en.srt"
     );
     assert!(!mroot.join("m.2.en.srt").exists());
+    // Recovery must journal the installed name, including the actual final file association.
+    let count:i64=db2.connect().await.unwrap().query("SELECT count(*) FROM subtitle_files s JOIN movie_files f ON f.id=s.movie_file_id WHERE s.relative_path='m.en.srt' AND s.size>0",()).await.unwrap().next().await.unwrap().unwrap().get(0).unwrap();
+    assert_eq!(count, 1);
     let (_, final_list) =
         request(&base2, "GET", "/api/v1/manual-import/commands", Value::Null).await;
     assert!(

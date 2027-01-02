@@ -877,7 +877,7 @@ async fn manual_import_creates_missing_title_folder_and_applies_permissions_file
             "minimum_free_space_mib": 100,
             "download_client_working_folders": "_UNPACK_|_FAILED_",
             "use_hardlinks": false,
-            "import_extra_files": false,
+            "import_extra_files": true,
             "extra_file_extensions": "srt",
             "set_permissions_linux": true,
             "chmod_folder": "0750",
@@ -915,6 +915,7 @@ async fn manual_import_creates_missing_title_folder_and_applies_permissions_file
     // 1) TV import creates Missing Show/Season 01 automatically, sets 0640/0750 modes, and sets UTC air-date mtime.
     let tv_src = incoming_tv.join("ep1.mkv");
     std::fs::write(&tv_src, b"tv-pilot-bytes")?;
+    std::fs::write(incoming_tv.join("ep1.en.srt"), b"tv subtitles")?;
     let tv_dst = series_folder.join("Season 01/ep1.mkv");
     assert!(!series_folder.exists());
     let (st, p) = request(
@@ -1028,6 +1029,15 @@ async fn manual_import_creates_missing_title_folder_and_applies_permissions_file
         std::fs::read(movie_folder.join("poster.jpg"))?,
         b"poster-bytes"
     );
+
+    // Both configured roots contain nested titles. Inventory paths start at the title.
+    for (media, expected) in [
+        ("tv", "Season 01/ep1.en.srt"),
+        ("movies", "Missing Film (2022).en.srt"),
+    ] {
+        let row = c.query("SELECT relative_path FROM subtitle_files WHERE media_type=? AND locally_discovered=1",[media]).await?.next().await?.unwrap();
+        assert_eq!(row.get::<String>(0)?, expected);
+    }
 
     // Switch Movies file_date to cinemas and replace movie 1 -> mtime becomes in_cinemas (2022-03-10T00:00:00Z = 1646870400).
     let (st, _) = request(

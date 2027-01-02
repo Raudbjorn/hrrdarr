@@ -102,6 +102,18 @@ or Sonarr/Radarr runtime equivalence. Browser tests use isolated local state, no
 production providers or media. Adding tests does not itself establish that they ran;
 record execution results separately.
 
+### Tracking companion files
+
+Imports record companions after the transfer and before journal cleanup. A completed rescan
+reconciles local records by title-relative path. The longest matching video stem wins within a
+directory. Rename commits the moved paths with the file record. Removing a video retires its
+locally discovered records and detaches imported snapshot records. The inventory itself never
+grants permission to delete a file from disk.
+
+Both native file extras endpoints and Radarr V3 `GET extrafile` supplement the stored inventory
+with live discovery. A stored entry can outlast a disk change until the next successful rescan.
+An ambiguous or unreadable import directory needs a later rescan to establish its inventory.
+
 ## Media management at runtime
 
 Native and V3 settings share one policy per domain. A successful metadata refresh

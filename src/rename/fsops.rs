@@ -33,6 +33,17 @@ const SIDECAR_EXTENSIONS: &[&str] = &[
     "png",
     "tbn",
     "metathumb",
+    "sfv",
+    "md5",
+    "cue",
+    "smi",
+    "rt",
+    "aqt",
+    "txt",
+    "utf",
+    "utf8",
+    "jss",
+    "psb",
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -625,7 +625,7 @@ struct WalkFile {
 }
 enum ScanOutcome {
     Skip(&'static str),
-    Files(Vec<WalkFile>, Vec<PathBuf>),
+    Files(Vec<WalkFile>, Vec<(String, i64)>, Vec<PathBuf>),
 }
 async fn target_info(c: &Connection, command: &RescanCommand) -> Result<Option<PathBuf>> {
     Ok(match (command.series_id, command.movie_id) {
@@ -747,10 +747,7 @@ fn hidden_or_special_dir(name: &str) -> bool {
             | "plex versions"
     )
 }
-fn skip_file(name: &str) -> bool {
-    if name.starts_with('.') {
-        return true;
-    }
+fn skip_video(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
     if lower
         .split(|c: char| !c.is_alphanumeric())
@@ -773,6 +770,7 @@ fn skip_file(name: &str) -> bool {
     .any(|suffix| stem.ends_with(&format!("-{suffix}")))
 }
 struct WalkState {
+    companions: Vec<(String, i64)>,
     folders: Vec<PathBuf>,
     visited: usize,
     deadline: Instant,
@@ -846,15 +844,26 @@ fn walk_dir(
                 }
             }
             fs::FileType::RegularFile => {
-                if skip_file(name) {
+                if name.starts_with('.') {
                     continue;
                 }
                 let Some(format) = name
                     .rsplit_once('.')
                     .and_then(|(_, ext)| crate::media_files::video_extension(ext))
                 else {
+                    state.companions.push((
+                        relative
+                            .join(name)
+                            .to_str()
+                            .ok_or("storage_error")?
+                            .to_owned(),
+                        stat.st_size,
+                    ));
                     continue;
                 };
+                if skip_video(name) {
+                    continue;
+                }
                 let rel = relative.join(name);
                 let full = base.join(&rel);
                 out.push(WalkFile {
@@ -881,13 +890,14 @@ fn blocking_scan(
         if io_folder_empty(&root)? {
             return Ok(ScanOutcome::Skip("root_empty"));
         }
-        return Ok(ScanOutcome::Files(Vec::new(), Vec::new()));
+        return Ok(ScanOutcome::Files(Vec::new(), vec![], vec![]));
     }
     let fd = crate::import::filesystem_directory(&target).map_err(|_| "storage_error")?;
     let root_stat = fs::fstat(&fd).map_err(|_| "storage_error")?;
     let mut ancestors = vec![(root_stat.st_dev, root_stat.st_ino)];
     let mut out = Vec::new();
     let mut state = WalkState {
+        companions: vec![],
         folders: vec![],
         visited: 0,
         deadline,
@@ -900,7 +910,7 @@ fn blocking_scan(
         &mut ancestors,
         &mut out,
     )?;
-    Ok(ScanOutcome::Files(out, state.folders))
+    Ok(ScanOutcome::Files(out, state.companions, state.folders))
 }
 async fn quality_for(c: &Connection, media: &str, name: Option<&str>) -> Result<Option<i64>> {
     let Some(name) = name else { return Ok(None) };
@@ -1641,9 +1651,9 @@ async fn scan(db: &Arc<Database>, command: &RescanCommand) -> Settlement {
     let expected_path = target.to_string_lossy().into_owned();
     let deadline = Instant::now() + SCAN_BUDGET;
     let outcome = tokio::task::spawn_blocking(move || blocking_scan(root, target, deadline)).await;
-    let (files, mut folders) = match outcome {
+    let (files, companions, mut folders) = match outcome {
         Ok(Ok(ScanOutcome::Skip(reason))) => return Settlement::Skipped(reason),
-        Ok(Ok(ScanOutcome::Files(files, folders))) => (files, folders),
+        Ok(Ok(ScanOutcome::Files(files, companions, folders))) => (files, companions, folders),
         Ok(Err(code)) => return Settlement::Failed(code),
         Err(_) => return Settlement::Failed("storage_error"),
     };
@@ -1654,6 +1664,18 @@ async fn scan(db: &Arc<Database>, command: &RescanCommand) -> Settlement {
     };
     match result {
         Ok(found) => {
+            if crate::media_files::extras::inventory::rescanned(
+                &c,
+                media,
+                id,
+                &expected_path,
+                companions,
+            )
+            .await
+            .is_err()
+            {
+                return Settlement::Failed("storage_error");
+            }
             if media == MediaDomain::Movies {
                 folders.clear()
             }

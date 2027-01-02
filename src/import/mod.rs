@@ -1747,6 +1747,15 @@ async fn run_inner(
     if rec.phase == "committed" {
         committed_owner(&c, opid, &rec.target, &plan).await?;
         import_extras(&c, opid, &rec.target, &plan, &stage, lease).await?;
+        crate::media_files::extras::inventory::imported(
+            &db,
+            &c,
+            media(&rec.target),
+            &plan.root,
+            &plan.destination,
+        )
+        .await
+        .map_err(|_| Error::internal())?;
         let p = plan.clone();
         stage = leased(lease, move || p.prepare_cleanup(stage))
             .await

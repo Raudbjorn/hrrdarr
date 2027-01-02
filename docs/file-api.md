@@ -159,8 +159,9 @@ UTF-8 bytes without control characters; stream/language arrays to 64 entries.
 Bitrates fit nonnegative signed 64-bit integers; counts/dimensions/depth/revision
 fit nonnegative signed 32-bit integers. FPS must be finite, nonnegative and no
 larger than the signed 32-bit maximum. Malformed known fields reject the whole
-snapshot. `RawStreamData`, `RawFrameData`, stream titles, unknown nested keys and
-unmapped ancillary facts remain in the private raw archive; reports use a static
+snapshot. Local probes can publish bounded titles. Snapshot imports keep container,
+video, audio and subtitle titles, `RawStreamData`, `RawFrameData`, unknown nested
+keys and unmapped ancillary facts in the private raw archive. Reports use a static
 `MediaInfo.unsupported_fields_or_values` label without their contents. Public
 reads deserialize the normalized typed contract and fail closed for unknown stored
 fields. No probe process, external URL or media file is accessed.

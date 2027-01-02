@@ -650,6 +650,8 @@ async fn commit(db: &Database, j: &Journal) -> std::result::Result<RenameEvent, 
             if n != 1 {
                 return Err("target_changed");
             }
+            let domain=if tv {MediaDomain::Tv} else {MediaDomain::Movies};
+            crate::media_files::extras::inventory::renamed(&tx,domain,j.file_id.ok_or("target_changed")?,&j.root,&j.sidecars).await.map_err(owned)?;
         } else if tv {
             let id = j.series_id.unwrap_or(0);
             let n = tx.execute("UPDATE series SET path=? WHERE id=? AND path=?", params![j.new.clone(), id, j.old.clone()]).await.map_err(owned)?;

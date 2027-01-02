@@ -104,6 +104,15 @@ pub(super) async fn extras(State(app): State<Application>, raw: RawQuery) -> Res
         }
     }
     drop(rows);
+    if let Some(id) = file {
+        for item in crate::media_files::extras::inventory::read(&c, app.domain, i64::from(id))
+            .await
+            .map_err(|_| unavailable())?
+        {
+            let path = std::path::Path::new(&root).join(&item.relative_path);
+            extras.insert(path.to_str().ok_or_else(unavailable)?.to_owned(), item);
+        }
+    }
     drop(c);
     // Disk discovery supplements the persisted inventory; it cannot invalidate it.
     if app.db.permits_local_imports()

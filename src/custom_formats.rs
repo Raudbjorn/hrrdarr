@@ -203,7 +203,9 @@ pub(crate) async fn validate(media: MediaDomain, input: &Input) -> SaveResult<St
         )
     })?;
     if let Some((index, code)) = refused {
-        let reason = if code == "custom_format_regex_complexity" {
+        let reason = if code == "custom_format_regex_unsupported_dialect" {
+            "uses unsupported .NET regular expression syntax"
+        } else if code == "custom_format_regex_complexity" {
             "is too complex or uses recursion, which is not supported"
         } else {
             "is not a valid regular expression"

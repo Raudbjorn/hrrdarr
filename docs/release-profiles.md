@@ -6,6 +6,13 @@ GET returns a catalog with a domain revision and profiles. GET `/schema` returns
 
 Both domains support nullable names, enabled state, ordered required/ignored term lists, include-any tags, and indexer references. Empty tags or indexers mean all. TV additionally supports excluded tags, publication/air-date restriction and grace days, and a season-pack allowance. Movies reject these TV fields and permit at most one indexer. Excluded tags veto inclusion. Provider references require an indexer with a scope in the profile domain, including when the profile is disabled. Referenced tags cannot be deleted; referenced providers cannot be deleted or lose that domain scope. Ordinary same-scope provider edits remain allowed. Provider credential authentication runs before reference-conflict disclosure.
 
+Custom formats and release profiles share syntax translation for lookarounds, named captures,
+backreferences and Unicode general categories such as `\p{L}` and `\p{Nd}`. Custom formats still
+default to case-insensitive matching. Unicode block names, balancing groups and character class
+subtraction produce a dialect diagnostic (`custom_format_regex_unsupported_dialect` for custom formats).
+The bounded corpus in `src/release_profile_terms/tests.rs` and `src/custom_formats/matching.rs`
+covers positive and negative matches. Large patterns can still exceed the engine's compilation limit.
+
 The matcher prepares all terms before opening a write transaction. The writer rechecks the domain revision and exact prepared content before committing. Literal and regex terms use the independent release-term matcher, not custom-format regex defaults. Invalid syntax rejects the write. Explicit unsupported dialect, limits and temporary matcher failures have distinct static error codes. When one term of the submitted profile is refused, the 400 error also has `term: {list, index}` (`required` or `ignored`, counted from zero) and a message such as `Required term 2 is not a valid regular expression.` Errors about no single term, and temporary failures, have no `term`. Temporary admission, timeout, worker and state-change failures return 503. No matching runs inside a writer transaction.
 
 Limits: 1024 profiles per domain, 200 terms per list, 2048 UTF-8 bytes per term, 4096 total term occurrences and 1 MiB term bytes per catalog, 8192 total tag/indexer memberships, 200 combined include/exclude tags per profile, 200 TV indexers or one movie indexer, 256 UTF-8 bytes per name, 128 KiB request bodies and 4 MiB catalog responses. These are native resource bounds, not claims that upstream has identical ceilings.

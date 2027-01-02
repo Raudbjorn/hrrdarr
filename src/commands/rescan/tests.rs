@@ -1826,3 +1826,35 @@ async fn movie_rescan_rejects_unrelated_yearless_and_conflicting_id_files() {
         ]
     );
 }
+
+#[test]
+fn video_exclusions_do_not_hide_companions() {
+    let scratch = Scratch::new();
+    for name in [
+        "One.mkv",
+        "One.sample.srt",
+        "One.en-trailer.srt",
+        "One.sample.mkv",
+        "One-trailer.mkv",
+        ".hidden.srt",
+    ] {
+        write_file(&scratch.path(name), b"x");
+    }
+    let ScanOutcome::Files(videos, mut extras, _) = blocking_scan(
+        scratch.0.clone(),
+        scratch.0.clone(),
+        Instant::now() + Duration::from_secs(5),
+    )
+    .unwrap() else {
+        panic!("skipped populated title")
+    };
+    assert_eq!(videos.len(), 1);
+    extras.sort();
+    assert_eq!(
+        extras,
+        vec![
+            ("One.en-trailer.srt".into(), 1),
+            ("One.sample.srt".into(), 1)
+        ]
+    );
+}

@@ -97,8 +97,17 @@ async fn movie_companions_are_read_only_and_scoped_to_the_movie_mount() -> Resul
                 .any(|row| row["relativePath"] == path)
         );
     }
+    // Offline reads also return companion records without a supporting rename receipt.
+    conn.execute("INSERT INTO subtitle_files(media_type,movie_id,movie_file_id,relative_path,extension) VALUES('movies',999,77,'film.is.srt','.srt')",()).await?;
     std::fs::remove_file(folder.join("film.mkv"))?;
     let offline = response(&client, &endpoint, 200).await;
+    assert!(
+        offline
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["relativePath"] == "film.is.srt" && row["type"] == "subtitle")
+    );
     assert!(
         offline
             .as_array()

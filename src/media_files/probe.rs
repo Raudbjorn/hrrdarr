@@ -14,6 +14,7 @@ pub(crate) struct ProbedMedia {
     pub runtime_ticks: Option<i64>,
     /// Available only after a complete, typed stream inventory was parsed.
     pub audio_stream_count: usize,
+    pub video_seen: bool,
     pub video_width: Option<i64>,
     pub video_height: Option<i64>,
     common: Map<String, Value>,
@@ -284,6 +285,43 @@ fn disposition(stream: &Map<String, Value>, key: &str) -> Result<Option<bool>> {
     let o = object(disposition)?;
     integer(o, key, 1).map(|v| v.map(|v| v == 1))
 }
+fn tag<'a>(stream: &'a Map<String, Value>, name: &str) -> Result<Option<&'a str>> {
+    let Some(tags) = present(stream, "tags") else {
+        return Ok(None);
+    };
+    measured_text(object(tags)?, name)
+}
+fn bitrate(stream: &Map<String, Value>) -> Result<Option<i64>> {
+    let rate = integer(stream, "bit_rate", i64::MAX)?;
+    if rate.is_some_and(|n| n > 0) {
+        return Ok(rate);
+    }
+    if let Some(tags) = present(stream, "tags") {
+        for key in ["BPS", "BPS-eng"] {
+            if let Some(n) = integer(object(tags)?, key, i64::MAX)? {
+                return Ok(Some(n));
+            }
+        }
+    }
+    Ok(rate)
+}
+fn views(stream: &Map<String, Value>) -> Result<Option<i64>> {
+    for key in ["nb_views", "view_count", "views"] {
+        if let Some(n) = integer(stream, key, i32::MAX.into())? {
+            return Ok(Some(n));
+        }
+    }
+    if let Some(list) = stream.get("side_data_list").and_then(Value::as_array) {
+        for data in list {
+            if data["side_data_type"] == "Stereo 3D"
+                && let Some(layout) = data["type"].as_str()
+            {
+                return Ok(Some(if layout == "2D" { 1 } else { 2 }));
+            }
+        }
+    }
+    Ok(None)
+}
 fn language(stream: &Map<String, Value>) -> Result<Option<&str>> {
     let Some(tags) = present(stream, "tags") else {
         return Ok(None);
@@ -358,7 +396,7 @@ pub(crate) fn parse_with_frame(
         return Err("probe_stream_limit");
     }
     let format = present(root, "format").map(object).transpose()?;
-    let runtime_ticks = format
+    let mut runtime_ticks = format
         .and_then(|f| present(f, "duration"))
         .map(duration)
         .transpose()?
@@ -370,14 +408,13 @@ pub(crate) fn parse_with_frame(
             "containerFormat",
             measured_text(format, "format_name")?,
         );
+        put_text(&mut common, "containerTitle", tag(format, "title")?);
         // Size is descriptor-owned in the import inventory, not part of MediaInfo.
         // If a broader runner requests it, reject invalid numeric observations.
         integer(format, "size", i64::MAX)?;
         integer(format, "bit_rate", i64::MAX)?;
     }
-    if let Some(ticks) = runtime_ticks {
-        common.insert("runTime".into(), duration_text(ticks).into());
-    }
+    let mut stream_duration = None;
     let mut audio = Vec::new();
     let mut subtitles = Vec::new();
     let mut video_seen = false;
@@ -386,11 +423,17 @@ pub(crate) fn parse_with_frame(
     for stream in streams {
         let stream = object(stream)?;
         let kind = text(stream, "codec_type")?.ok_or("probe_stream_type_missing")?;
+        if matches!(kind, "video" | "audio")
+            && !disposition(stream, "attached_pic")?.unwrap_or(false)
+            && let Some(raw) = present(stream, "duration")
+        {
+            stream_duration = stream_duration.max(duration(raw)?);
+        }
         match kind {
             "video" => {
                 let width = integer(stream, "width", i32::MAX.into())?;
                 let height = integer(stream, "height", i32::MAX.into())?;
-                let bitrate = integer(stream, "bit_rate", i64::MAX)?;
+                let bitrate = bitrate(stream)?;
                 // ffprobe names the sample size for H.264, but not for HEVC and AV1.
                 let bit_depth = match integer(stream, "bits_per_raw_sample", i32::MAX.into())? {
                     None => measured_text(stream, "pix_fmt")?.and_then(pixel_depth),
@@ -404,6 +447,18 @@ pub(crate) fn parse_with_frame(
                     continue;
                 }
                 video_seen = true;
+                put_integer(&mut common, "videoMultiViewCount", views(stream)?);
+                put_text(&mut common, "videoTitle", tag(stream, "title")?);
+                put_text(
+                    &mut common,
+                    "videoColourPrimaries",
+                    measured_text(stream, "color_primaries")?,
+                );
+                put_text(
+                    &mut common,
+                    "videoTransferCharacteristics",
+                    measured_text(stream, "color_transfer")?,
+                );
                 video_width = width;
                 video_height = height;
                 put_integer(&mut common, "width", width);
@@ -450,6 +505,7 @@ pub(crate) fn parse_with_frame(
             }
             "audio" => {
                 let mut item = Map::new();
+                put_text(&mut item, "title", tag(stream, "title")?);
                 put_text(&mut item, "language", language(stream)?);
                 put_text(&mut item, "format", measured_text(stream, "codec_name")?);
                 put_text(
@@ -458,7 +514,7 @@ pub(crate) fn parse_with_frame(
                     measured_text(stream, "codec_tag_string")?,
                 );
                 put_text(&mut item, "profile", measured_text(stream, "profile")?);
-                put_integer(&mut item, "bitrate", integer(stream, "bit_rate", i64::MAX)?);
+                put_integer(&mut item, "bitrate", bitrate(stream)?);
                 put_integer(
                     &mut item,
                     "channels",
@@ -473,6 +529,7 @@ pub(crate) fn parse_with_frame(
             }
             "subtitle" => {
                 let mut item = Map::new();
+                put_text(&mut item, "title", tag(stream, "title")?);
                 put_text(&mut item, "language", language(stream)?);
                 put_text(&mut item, "format", measured_text(stream, "codec_name")?);
                 for (from, to) in [
@@ -489,9 +546,14 @@ pub(crate) fn parse_with_frame(
             _ => return Err("probe_stream_type_invalid"),
         }
     }
+    runtime_ticks = runtime_ticks.or(stream_duration);
+    if let Some(ticks) = runtime_ticks {
+        common.insert("runTime".into(), duration_text(ticks).into());
+    }
     Ok(ProbedMedia {
         runtime_ticks,
         audio_stream_count: audio.len(),
+        video_seen,
         video_width,
         video_height,
         common,
@@ -577,6 +639,27 @@ mod tests {
             probe(json!({"streams":[],"format":{"duration":1.5}})).runtime_ticks,
             Some(15_000_000)
         );
+    }
+    #[test]
+    fn multiview_titles_and_matroska_fallbacks_survive_normalization() {
+        let p = probe(json!({"format":{"tags":{"title":"Feature"}},"streams":[
+            {"codec_type":"video","side_data_list":[{"side_data_type":"Stereo 3D","type":"side by side"}],"duration":"2.125","color_primaries":"bt2020","color_transfer":"smpte2084","tags":{"title":"Left","BPS":"3000000"}},
+            {"codec_type":"audio","duration":"2","tags":{"title":"Commentary","BPS-eng":"192000"}},
+            {"codec_type":"subtitle","tags":{"title":"CC"}}
+        ]}));
+        for media in ["tv", "movies"] {
+            let v = info(&p, media);
+            assert_eq!(v["runtime_ticks"], 21_250_000);
+            assert_eq!(v["video_multi_view_count"], 2);
+            assert_eq!(v["video_bitrate"], 3_000_000);
+            assert_eq!(v["audio_bitrate"], 192000);
+            assert_eq!(v["video_colour_primaries"], "bt2020");
+            assert_eq!(v["video_transfer_characteristics"], "smpte2084");
+            assert_eq!(v["container_title"], "Feature");
+            assert_eq!(v["video_title"], "Left");
+            assert_eq!(v["audio_streams"][0]["title"], "Commentary");
+            assert_eq!(v["subtitle_streams"][0]["title"], "CC");
+        }
     }
     #[test]
     fn real_stream_projection_preserves_both_domain_facts() {

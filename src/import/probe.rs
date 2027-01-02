@@ -82,7 +82,15 @@ pub(crate) fn measure(
     deadline: Instant,
     cancel: &AtomicBool,
 ) -> std::result::Result<ProbedMedia, &'static str> {
-    measure_with(&mut command(), file, deadline, cancel)
+    measure_with(&mut command(), file, deadline, cancel, run)
+}
+
+fn retry_inventory(first: &std::result::Result<ProbedMedia, &'static str>) -> Option<Command> {
+    let incomplete = match first {
+        Ok(info) => !info.video_seen,
+        Err(reason) => *reason == "probe_streams_missing",
+    };
+    incomplete.then(|| inventory_command("150000000"))
 }
 
 fn measure_with(
@@ -90,27 +98,50 @@ fn measure_with(
     file: &File,
     deadline: Instant,
     cancel: &AtomicBool,
+    mut inventory: impl FnMut(
+        &mut Command,
+        &File,
+        Instant,
+        &AtomicBool,
+    ) -> std::result::Result<Vec<u8>, &'static str>,
 ) -> std::result::Result<ProbedMedia, &'static str> {
     let deadline = deadline.min(Instant::now() + MAX_WALL_TIME);
-    let raw = run(command, file, deadline, cancel)?;
-    parse_with_frame(&raw, |index| {
-        let mut frame = probe_command();
-        frame.args([
-            "-select_streams",
-            &index.to_string(),
-            "-read_intervals",
-            "%+#1",
-            "-show_entries",
-            "frame=stream_index:frame_side_data=side_data_type",
-            "-i",
-            "/proc/self/fd/0",
-        ]);
-        match run(&mut frame, file, deadline, cancel) {
-            // An unavailable decoder must not invalidate an otherwise complete inventory.
-            Err("probe_failed") => Ok(None),
-            result => result.map(Some),
+    let raw = inventory(command, file, deadline, cancel)?;
+    let parse = |raw: &[u8]| {
+        parse_with_frame(raw, |index| {
+            let mut frame = probe_command("32000000");
+            frame.args([
+                "-select_streams",
+                &index.to_string(),
+                "-read_intervals",
+                "%+#1",
+                "-show_entries",
+                "frame=stream_index:frame_side_data=side_data_type",
+                "-i",
+                "/proc/self/fd/0",
+            ]);
+            match run(&mut frame, file, deadline, cancel) {
+                // An unavailable decoder must not invalidate an otherwise complete inventory.
+                Err("probe_failed") => Ok(None),
+                result => result.map(Some),
+            }
+        })
+    };
+    let first = parse(&raw);
+    // Retry incomplete inventories once, under the original wall-clock and output budgets.
+    if command.get_program() == "ffprobe"
+        && let Some(mut deeper) = retry_inventory(&first)
+    {
+        let retry = inventory(&mut deeper, file, deadline, cancel).and_then(|raw| parse(&raw));
+        match check_budget(deadline, cancel) {
+            Err("probe_timeout") => return first,
+            result => result?,
         }
-    })
+        if retry.as_ref().is_ok_and(|info| info.video_seen) {
+            return retry;
+        }
+    }
+    first
 }
 
 fn observe_with(
@@ -125,7 +156,7 @@ fn observe_with(
         return Ok(Observation::Unavailable(reason));
     }
     let held = inventory.open_file(index)?;
-    let measured = measure_with(command, &held, deadline, cancel).map_err(persisted_reason);
+    let measured = measure_with(command, &held, deadline, cancel, run).map_err(persisted_reason);
     // A probe failure cannot hide a replaced path or modified inode.
     inventory.verify_open_file(index, &held)?;
     // Descriptor syscalls cannot be interrupted, but late observations are never published.
@@ -186,7 +217,7 @@ fn capability_with(command: &mut Command, deadline: Instant, cancel: &AtomicBool
     }
 }
 
-fn probe_command() -> Command {
+fn probe_command(size: &str) -> Command {
     let mut command = Command::new("ffprobe");
     command.args([
         "-v",
@@ -194,7 +225,7 @@ fn probe_command() -> Command {
         "-max_alloc",
         "67108864",
         "-probesize",
-        "32000000",
+        size,
         "-analyzeduration",
         "5000000",
         "-max_probe_packets",
@@ -218,10 +249,13 @@ fn probe_command() -> Command {
 }
 
 fn command() -> Command {
-    let mut command = probe_command();
+    inventory_command("32000000")
+}
+fn inventory_command(size: &str) -> Command {
+    let mut command = probe_command(size);
     command.args([
         "-show_entries",
-        "format=format_name,duration:stream=index,codec_type,codec_name,codec_tag_string,profile,width,height,bit_rate,bits_per_raw_sample,pix_fmt,avg_frame_rate,r_frame_rate,channels,channel_layout,field_order,color_transfer,color_primaries,color_space:stream_tags=language:stream_disposition=attached_pic,forced,hearing_impaired:stream_side_data",
+        "format=format_name,duration:format_tags=title:stream=index,duration,nb_views,views,view_count,codec_type,codec_name,codec_tag_string,profile,width,height,bit_rate,bits_per_raw_sample,pix_fmt,avg_frame_rate,r_frame_rate,channels,channel_layout,field_order,color_transfer,color_primaries,color_space:stream_tags=language,title,BPS,BPS-eng:stream_disposition=attached_pic,forced,hearing_impaired:stream_side_data",
         "-i", "/proc/self/fd/0",
     ]);
     command
@@ -391,6 +425,62 @@ mod tests {
         Instant::now() + Duration::from_secs(5)
     }
 
+    #[test]
+    fn incomplete_stream_inventory_requests_one_deeper_probe() {
+        let file = File::open("/dev/null").unwrap();
+        let cancel = AtomicBool::new(false);
+        let video = br#"{"streams":[{"codec_type":"video"}]}"#;
+        let audio = br#"{"streams":[{"codec_type":"audio"}]}"#;
+        let full = br#"{"streams":[{"codec_type":"video"},{"codec_type":"audio"}]}"#;
+        for (raw, expected) in [
+            (video.as_slice(), 1),
+            (full.as_slice(), 1),
+            (audio.as_slice(), 2),
+            (b"{}", 2),
+        ] {
+            let mut calls = 0;
+            let until = deadline();
+            let info = measure_with(&mut command(), &file, until, &cancel, |cmd, _, limit, _| {
+                calls += 1;
+                assert_eq!(limit, until);
+                if calls == 1 {
+                    return Ok(raw.to_vec());
+                }
+                assert!(
+                    cmd.get_args()
+                        .collect::<Vec<_>>()
+                        .windows(2)
+                        .any(|a| a == ["-probesize", "150000000"])
+                );
+                Ok(full.to_vec())
+            })
+            .unwrap();
+            assert_eq!(calls, expected);
+            assert!(info.video_seen);
+            assert_eq!(info.audio_stream_count, if raw == video { 0 } else { 1 });
+        }
+        let mut calls = 0;
+        // Inject an expired budget so the post-retry check observes a real timeout
+        // without sleeping or relying on process scheduling.
+        let first = measure_with(
+            &mut command(),
+            &file,
+            Instant::now(),
+            &cancel,
+            |_, _, _, _| {
+                calls += 1;
+                if calls == 1 {
+                    Ok(audio.to_vec())
+                } else {
+                    Err("probe_timeout")
+                }
+            },
+        )
+        .unwrap();
+        assert_eq!(calls, 2);
+        assert_eq!(first.audio_stream_count, 1);
+        assert!(retry_inventory(&Err("probe_stream_limit")).is_none());
+    }
     #[test]
     fn failures_are_unavailable_and_changed_sources_remain_errors() {
         let fixture = Fixture::new();
