@@ -17,6 +17,7 @@ use std::{
 };
 
 mod management;
+pub(crate) use management::file_extension;
 pub use management::{
     EpisodeTitleRequired, MediaManagement, MediaManagementScope, RescanAfterRefresh,
     SeasonPackUpgrade,

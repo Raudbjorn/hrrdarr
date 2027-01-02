@@ -335,7 +335,7 @@ response. Reload the site and sign in again after a restart.
 
 | Variable | Default | Supported values |
 | --- | --- | --- |
-| `HRRDARR_ALLOWED_SCRIPT_PATHS` | Absent: no custom script may execute | Comma-separated exact absolute paths of executables that `custom_script` notifications may run. Empty or only spaces: none. |
+| `HRRDARR_ALLOWED_SCRIPT_PATHS` | Absent: no custom script may execute | Comma-separated exact absolute paths of executables for `custom_script` notifications and [import decisions](import-policy.md#import-scripts). Empty or only spaces: none. |
 
 The list is **fail-closed**: absent, empty or only spaces means no custom script
 runs. It is read once at startup, right after the host configuration and before

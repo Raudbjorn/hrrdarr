@@ -223,6 +223,9 @@ pub(crate) async fn policy_reasons(
 ) -> Result<Vec<&'static str>> {
     super::blocking(move || {
         let mut reasons = Vec::new();
+        if policy.media_management.rejects_extension(&source) {
+            reasons.push("rejected_extension");
+        }
         if policy
             .source_ancestor_matches(Path::new(&source))
             .map_err(|_| Error::bad("Import source path is invalid"))?

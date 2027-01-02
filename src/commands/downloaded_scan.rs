@@ -2168,6 +2168,11 @@ async fn discover(
             items.push(item);
             continue;
         };
+        if policy.media_management.rejects_extension(&basename) {
+            item.state = Verdict::Rejected(vec!["rejected_extension".into()]);
+            items.push(item);
+            continue;
+        }
         if !scan_extension_supported(extension, tv) {
             if crate::media_files::is_archive_extension(extension) {
                 item.state = Verdict::Rejected(vec!["archive_file".into()]);

@@ -91,7 +91,7 @@
         {#if management.scope.media_type==='tv'}
           <label class="check"><input type="checkbox" bind:checked={management.scope.skip_free_space_check_when_grabbing}/>Skip free-space check when grabbing</label>
           <label>{tr("Rejected extensions")}<input maxlength="1024" bind:value={management.scope.user_rejected_extensions}/></label>
-          <p>{tr("Separate extensions with commas. Applies to indexers that reject the custom extension list.")}</p>
+          <p>{tr("Separate extensions with commas. TV imports and indexers that use this list reject matching files.")}</p>
           <label>{tr("Episode title required")}<select bind:value={management.scope.episode_title_required}>
             <option value="always">{tr("Always")}</option><option value="bulk_season_releases">{tr("Bulk season releases only")}</option><option value="never">{tr("Never")}</option>
           </select></label>
@@ -105,7 +105,7 @@
         {/if}
         <fieldset>
           <legend>{tr("Folder management and custom import scripts")}</legend>
-          <p class="muted">{tr("These preferences are validated and saved across native and V3 APIs. Runtime folder creation/cleanup, post-refresh rescans, automatic movie folder renames, and script execution are tracked separately until backend runtime wiring lands.")}</p>
+          <p class="muted">{tr("Only allowlisted scripts can approve, defer or reject an import. hrrdarr handles the file transfer.")}</p>
           <label class="check"><input type="checkbox" bind:checked={management.create_empty_folders}/>{tr("Create empty")} {domain==='tv'?'series':'movie'} folders</label>
           <label class="check"><input type="checkbox" bind:checked={management.delete_empty_folders}/>{tr("Delete empty folders")}</label>
           {#if management.scope.media_type==='movies'}

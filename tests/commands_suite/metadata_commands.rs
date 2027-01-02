@@ -885,6 +885,18 @@ async fn cancellation_stale_identity_and_remote_failures_never_publish_partial_m
 }
 
 // Read every stored column except the two lifecycle facts this command may change.
+async fn seed_clean_titles(db: &Database) {
+    let c = db.connect().await.unwrap();
+    // Precompute the same titles as the concurrent housekeeping pass so the
+    // full-row comparison still catches any writes from a refresh.
+    c.execute_batch(
+        "UPDATE series SET clean_title='series0' WHERE id=1;
+        UPDATE movie_metadata SET clean_title='movie0' WHERE id=1;",
+    )
+    .await
+    .unwrap();
+}
+
 async fn preserved_metadata(db: &Database) -> Vec<Vec<Vec<libsql::Value>>> {
     let c = db.connect().await.unwrap();
     let mut snapshot = vec![];
@@ -971,14 +983,7 @@ async fn actual_404_publication_is_captured_atomic_and_preserves_library_rows() 
     let (base, server, refresh) = app(db.clone(), client.clone()).await;
     let targets = seed(&base, &scratch).await;
     let c = db.connect().await.unwrap();
-    // Precompute the same titles as the concurrent housekeeping pass so the
-    // full-row comparison still catches any writes from a failed refresh.
-    c.execute_batch(
-        "UPDATE series SET clean_title='series0' WHERE id=1;
-        UPDATE movie_metadata SET clean_title='movie0' WHERE id=1;",
-    )
-    .await
-    .unwrap();
+    seed_clean_titles(&db).await;
     // Movie library ID collides with TV ID, but its metadata ID deliberately differs.
     // Keep metadata 1 as a decoy: updating movie.id instead of captured metadata_id must fail.
     c.execute_batch("UPDATE movie_metadata SET tmdb_id=103,status='announced' WHERE id=1;
@@ -1114,6 +1119,7 @@ async fn successful_refresh_after_actual_404_restores_both_lifecycles() {
     let db = Arc::new(Database::open_local(scratch.0.join("db")).await.unwrap());
     let (base, server, refresh) = app(db.clone(), client.clone()).await;
     let targets = seed(&base, &scratch).await;
+    seed_clean_titles(&db).await;
     let runtime = commands::start_with_metadata(db.clone(), refresh, client.clone())
         .await
         .unwrap();
@@ -2033,3 +2039,201 @@ async fn scheduled_refresh_coalesces_missed_runs_and_resumes_both_libraries() {
 
 #[path = "../metadata_commands/scene.rs"]
 mod scene;
+
+#[tokio::test]
+async fn media_management_refresh_rescan_and_empty_folders() {
+    use hrrdarr::{
+        api::MediaDomain,
+        import_policy::{self, RescanAfterRefresh},
+    };
+    let _lock = crate::IMPORT_LOCK.lock().await;
+    let scratch = Scratch::new();
+    let (endpoint, upstream) = serve(
+        axum::Router::new()
+            .fallback(remote)
+            .with_state(Arc::new(Remote::default())),
+    )
+    .await;
+    let client = Arc::new(
+        MetadataClient::with_origins(&format!("{endpoint}/"), &format!("{endpoint}/")).unwrap(),
+    );
+    let db = Arc::new(Database::open_local(scratch.0.join("db")).await.unwrap());
+    let (base, server, refresh) = app(db.clone(), client.clone()).await;
+    let targets = seed(&base, &scratch).await;
+    defer_backup_and_health(&db).await;
+    let c = db.connect().await.unwrap();
+    let driver = commands::start_driven_with_metadata(db.clone(), refresh, client)
+        .await
+        .unwrap();
+    for (target, domain, media) in [
+        (&targets[0], MediaDomain::Tv, "tv"),
+        (&targets[1], MediaDomain::Movies, "movies"),
+    ] {
+        let path = scratch.0.join(media);
+        std::fs::remove_dir(&path).unwrap();
+        let mut m = import_policy::read(&c, domain)
+            .await
+            .unwrap()
+            .media_management;
+        m.create_empty_folders = true;
+        m.rescan_after_refresh = RescanAfterRefresh::Never;
+        c.execute(
+            "UPDATE import_policies SET media_management_json=? WHERE media_type=?",
+            libsql::params![serde_json::to_string(&m).unwrap(), media],
+        )
+        .await
+        .unwrap();
+        let refresh = enqueue(&base, target, "high").await;
+        assert!(driver.step().await.unwrap());
+        until(&base, &refresh["id"], "succeeded").await;
+        assert!(path.is_dir());
+        let count = || async {
+            c.query(
+                "SELECT count(*) FROM rescan_commands WHERE media_type=?",
+                [media],
+            )
+            .await
+            .unwrap()
+            .next()
+            .await
+            .unwrap()
+            .unwrap()
+            .get::<i64>(0)
+            .unwrap()
+        };
+        assert_eq!(count().await, 0);
+        m.rescan_after_refresh = RescanAfterRefresh::AfterManual;
+        c.execute(
+            "UPDATE import_policies SET media_management_json=? WHERE media_type=?",
+            libsql::params![serde_json::to_string(&m).unwrap(), media],
+        )
+        .await
+        .unwrap();
+        let scheduled = enqueue(&base, target, "high").await;
+        c.execute(
+            "INSERT INTO library_refresh_children(command_id) VALUES(?)",
+            [scheduled["id"].as_str().unwrap()],
+        )
+        .await
+        .unwrap();
+        assert!(driver.step().await.unwrap());
+        until(&base, &scheduled["id"], "succeeded").await;
+        assert_eq!(count().await, 0);
+        // A manual library pass also owns private children. Its origin must survive until settlement.
+        let manual = enqueue(&base, target, "high").await;
+        let child = manual["id"].as_str().unwrap();
+        c.execute(
+            "INSERT INTO library_refresh_children(command_id) VALUES(?)",
+            [child],
+        )
+        .await
+        .unwrap();
+        c.execute("UPDATE library_refresh_schedules SET run_id=?,upper_id=1,cursor_id=1,started_at=unixepoch(),command_id=?,manual_pass=1 WHERE media_type=?",libsql::params![uuid::Uuid::new_v4().to_string(),child,media]).await.unwrap();
+        assert!(driver.step().await.unwrap());
+        until(&base, &manual["id"], "succeeded").await;
+        assert_eq!(count().await, 1);
+        c.execute(
+            "UPDATE library_refresh_schedules SET next_run_at=0 WHERE media_type=?",
+            [media],
+        )
+        .await
+        .unwrap();
+        std::fs::remove_dir(&path).unwrap();
+        // Normal-priority scans can queue behind other worker maintenance.
+        for _ in 0..12 {
+            if path.is_dir() {
+                break;
+            }
+            if !driver.step().await.unwrap() {
+                break;
+            }
+        }
+        let scan = c
+            .query(
+                "SELECT status,skip_reason,error_code FROM rescan_commands WHERE media_type=?",
+                [media],
+            )
+            .await
+            .unwrap()
+            .next()
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            scan.get::<String>(0).unwrap(),
+            "succeeded",
+            "{:?} {:?}",
+            scan.get_value(1),
+            scan.get_value(2)
+        );
+        // A retained libSQL row keeps this observer on the previous read snapshot.
+        // Release it before checking the next scan committed by the worker connection.
+        drop(scan);
+        assert!(path.is_dir());
+        m.create_empty_folders = false;
+        m.delete_empty_folders = true;
+        c.execute(
+            "UPDATE import_policies SET media_management_json=? WHERE media_type=?",
+            libsql::params![serde_json::to_string(&m).unwrap(), media],
+        )
+        .await
+        .unwrap();
+        if media == "tv" {
+            std::fs::create_dir(path.join("Season 01")).unwrap();
+            std::fs::create_dir(path.join("unrelated")).unwrap();
+            std::fs::write(path.join("keep.txt"), b"keep").unwrap();
+        }
+        // Retry a refresh that found the target busy before this worker turn.
+        let column = if media == "tv" {
+            "series_id"
+        } else {
+            "movie_id"
+        };
+        c.execute(
+            &format!("INSERT INTO pending_refresh_rescans({column},retry_at) VALUES(1,0)"),
+            (),
+        )
+        .await
+        .unwrap();
+        // The worker may first run housekeeping or pass settlement. Wait for
+        // both normal-priority scans to finish, not just a non-idle iteration.
+        let completed = || async {
+            c.query(
+                "SELECT count(*) FROM rescan_commands WHERE media_type=? AND status='succeeded'",
+                [media],
+            )
+            .await
+            .unwrap()
+            .next()
+            .await
+            .unwrap()
+            .unwrap()
+            .get::<i64>(0)
+            .unwrap()
+        };
+        for _ in 0..12 {
+            if completed().await == 2 || !driver.step().await.unwrap() {
+                break;
+            }
+        }
+        assert_eq!(completed().await, 2);
+        assert!(
+            c.query("SELECT 1 FROM pending_refresh_rescans", ())
+                .await
+                .unwrap()
+                .next()
+                .await
+                .unwrap()
+                .is_none()
+        );
+        if media == "tv" {
+            assert!(!path.join("Season 01").exists());
+            assert!(path.join("unrelated").is_dir());
+            assert!(path.join("keep.txt").exists());
+        } else {
+            assert!(!path.exists())
+        }
+    }
+    stop(server).await;
+    stop(upstream).await;
+}
