@@ -4,6 +4,7 @@ import json
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 import verify_release as runner
@@ -23,6 +24,20 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(report["parity"], "unverified")
         with self.assertRaises(ValueError):
             runner.tracker_report(body.split("\n", 1)[1], data, "")
+
+    def test_tracker_additions_and_concurrent_edits(self) -> None:
+        body = "\n".join(f"- [x] **P1** #{n}" for n in range(888, 914))
+        linked = "- [ ] **P1**  [#930](https://github.com/Raudbjorn/hrrdarr/issues/930)"
+        self.assertEqual(runner.tracker_children(body + "\n" + linked)[930], ("P1", True))
+        for bad in ("- [ ] **P3** #915", "- [ ] P1 #915", linked.replace("/930)", "/931)")):
+            with self.assertRaises(ValueError):
+                runner.tracker_children(body + "\n" + bad)
+        added = "\n### Localization\n- [ ] **P2** #915"
+        self.assertTrue(runner.tracker_children(body + added)[915][1])
+        reply = json.dumps({"data": {"repository": {"main": {"target": {"oid": "abc"}}}}})
+        with patch.object(runner, "capture", side_effect=[body, reply, "", body + added]):
+            with self.assertRaisesRegex(ValueError, "Tracker changed"):
+                runner.check_tracker()
 
     def test_serial_child_diagnostics_do_not_split_a_rust_result(self) -> None:
         case = runner.SCENARIOS["scn.004"][0]

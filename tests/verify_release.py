@@ -580,22 +580,50 @@ def verify(mode: str, destination: Path) -> int:
     return 0
 
 
-def tracker_report(body: str, repository: dict, readme: str) -> dict:
-    """Report the issue gate separately from evidence that requires human review."""
+def tracker_children(body: str) -> dict[int, tuple[str, bool]]:
+    """Reject unfamiliar rows instead of losing requirements to Markdown drift."""
     children = {}
-    for priority, number in re.findall(r"^- \[[ xX]\] \*\*(P[012])\*\* #(\d+)\b", body, re.M):
-        number = int(number)
+    localization = False
+    workstreams = False
+    for raw in body.splitlines():
+        line = raw.strip()
+        if line.startswith("## "):
+            workstreams = line.startswith("## Workstream checklists")
+            localization = False
+            continue
+        if line.startswith("### "):
+            localization = bool(re.search(r"locali[sz]ation|i18n", line, re.I))
+            continue
+        if not line or line == "---":
+            continue
+        if not workstreams and not re.match(r"^(?:[-*+]|\d+[.)])\s*(?:\[|\*\*P\d)", line):
+            continue
+        match = re.fullmatch(
+            r"[-*+]\s+\[[ xX]\]\s+\*\*(P[012])\*\*\s+"
+            r"(?:#([1-9]\d*)|\[#([1-9]\d*)\]\(https://github.com/Raudbjorn/hrrdarr/issues/\3\))"
+            r"(?:\s+.*)?", line)
+        if not match:
+            raise ValueError("Unrecognized #914 checklist row")
+        priority, bare, linked = match.groups()
+        number = int(bare or linked)
         if number in children:
             raise ValueError(f"Duplicate tracker entry #{number}")
-        children[number] = priority
-    # Losing a row to Markdown drift must never make a release look more complete.
-    if not set(range(888, 914)).issubset(children):
-        raise ValueError("Incomplete #914 inventory")
+        blocks = priority != "P2" or number == 888 or localization or bool(
+            re.search(r"\b(?:locali[sz]ation|i18n)\b", line, re.I))
+        children[number] = (priority, blocks)
+    if not set(range(888, 914)).issubset(children) or len(children) > 100:
+        raise ValueError("Incomplete or oversized #914 inventory")
+    return children
+
+
+def tracker_report(body: str, repository: dict, readme: str) -> dict:
+    """Report the issue gate separately from evidence that requires human review."""
+    children = tracker_children(body)
     blocking, remaining = [], []
-    for number, priority in sorted(children.items()):
+    for number, (priority, blocks) in sorted(children.items()):
         issue = repository[f"i{number}"]
         if issue["state"] != "CLOSED" or issue["stateReason"] != "COMPLETED":
-            target = remaining if priority == "P2" and number != 888 else blocking
+            target = blocking if blocks else remaining
             target.append({"issue": number, "priority": priority, "url": issue["url"]})
     return {
         "main": repository["main"]["target"]["oid"],
@@ -615,10 +643,9 @@ def tracker_report(body: str, repository: dict, readme: str) -> dict:
 
 def check_tracker() -> int:
     repo = "Raudbjorn/hrrdarr"
-    body = capture("gh", "issue", "view", "914", "--repo", repo, "--json", "body", "--jq", ".body")
-    numbers = set(re.findall(r"^- \[[ xX]\] \*\*P[012]\*\* #(\d+)\b", body, re.M))
-    if not 26 <= len(numbers) <= 100:
-        raise ValueError("Unexpected #914 inventory size")
+    command = ("gh", "issue", "view", "914", "--repo", repo, "--json", "body", "--jq", ".body")
+    body = capture(*command)
+    numbers = tracker_children(body)
     fields = " ".join(f"i{int(n)}: issue(number:{int(n)}){{state stateReason url}}" for n in numbers)
     query = ('{repository(owner:"Raudbjorn",name:"hrrdarr"){'
              'main:ref(qualifiedName:"refs/heads/main"){target{oid}} ' + fields + '}}')
@@ -627,6 +654,8 @@ def check_tracker() -> int:
     revision = repository["main"]["target"]["oid"]
     readme = capture("gh", "api", f"repos/{repo}/contents/README.md?ref={revision}",
                      "-H", "Accept: application/vnd.github.raw+json")
+    if capture(*command) != body:
+        raise ValueError("Tracker changed during verification. Run again.")
     report = tracker_report(body, repository, readme)
     print(json.dumps(report, indent=2))
     return int(bool(report["blocking_issues"]))
