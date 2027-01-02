@@ -207,7 +207,11 @@ try{
  assert.equal(reconciled.selected_candidate_error_code,null);
  assert.equal(reconciled.selected_candidate_id,unknown.selected_candidate_id);assert.equal(reconciled.selected_client_id,primary.id);assert.equal(reconciled.selected_client_attempts.length,1);assert.equal(reconciled.selected_client_attempts[0].state,'observed');
  await rss.getByRole('button',{name:'Check RSS status',exact:true}).click();await uncertainReceipt.getByText(new RegExp(`^Client ${primary.id}: Confirmed in client`)).waitFor();
- await openSearch('movies',indexer,'',203);await showAttempts(reconciled,[[primary.id,'observed','Confirmed in client']]);
+ await openSearch('movies',indexer,'',203);
+ // Opening the panel starts a new interactive search. Inspect the original reconciled command.
+ await search.locator('summary').filter({hasText:/^Search history/}).click();
+ await search.locator('li').filter({hasText:reconciled.id}).getByRole('button',{name:/^automatic search/}).click();
+ await showAttempts(reconciled,[[primary.id,'observed','Confirmed in client']]);
  assert.equal(addCount(await observations(primaryOrigin)),unknownPrimary+1);assert.equal(addCount(await observations(alternateOrigin)),unknownAlternate);
  assert.deepEqual(errors,[]);
  console.log('PASS real scoped client tags/editor/TagDetail usage and explicit clearing; both-domain default schedules; movie default first-failure stop; TV safe fallback with attempts/winner; explicit movie choice overrides bound primary; actual add observations; unavailable receipt UI, safe exhaustion and same-client round2 recovery on real deadlines; ambiguous real add is shown as uncertain, then confirmed by same-client reconciliation without resubmission.');
