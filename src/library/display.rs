@@ -102,6 +102,7 @@ impl LibraryDisplay {
         Self {
             language,
             movie_info_language: None,
+            movie_runtime_format: None,
             locale: language.default_locale().into(),
             time_zone: "local".into(),
             date_style: DateStyle::Full,
