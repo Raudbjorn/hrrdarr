@@ -2,6 +2,10 @@
 
 This is the maintained, public scope and status source for hrrdarr's parity with **Sonarr** (TV) and **Radarr** (movies). Each row is one requirement: a workflow, controller capability, command, provider, view, recovery property or health check. It records the domain, the pinned upstream reference, the delivery slice, the current status, the evidence for that status and the remaining work, with links to open issues.
 
+[Check the release blockers](release-verification.md#check-the-release-blockers) for
+[tracker #914](https://github.com/Raudbjorn/hrrdarr/issues/914) before assessing the WIP banner.
+Issue closure alone leaves the TV, movie, V3 and live-service evidence gates open.
+
 ## December scope override
 
 The approved December 2026 scope is the union of [Sonarr TV at `5c6c271`](https://github.com/Sonarr/Sonarr/tree/5c6c271fdabaf3f6dda17511672f1f2ad7596ec5) (S) and [Radarr movies at `6aaf5d3`](https://github.com/Radarr/Radarr/tree/6aaf5d3880c5a8bf090c00e437ac3b313c8f2425) (R). Paths are relative to the named tree; S+R denotes the same path in both. The [source-of-truth guidance](../AGENTS.md#scope-and-source-of-truth) retains slices 0–6. Delivery releases do not renumber them.

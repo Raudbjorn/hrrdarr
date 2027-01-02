@@ -2,6 +2,24 @@
 
 [Issue #139](https://github.com/Raudbjorn/hrrdarr/issues/139) covers eight scenarios with separate evidence for TV, movies, the native application and both V3 clients. The [parity ledger](parity-ledger.md#december-native-checks) records the current assessment of each requirement.
 
+## Check the release blockers
+
+Run `python3 -B tests/verify_release.py tracker` with GitHub CLI read access to
+[the master tracker](https://github.com/Raudbjorn/hrrdarr/issues/914).
+The command reads GitHub and writes JSON to stdout. It checks the README at the
+reported main commit and groups incomplete children by the tracker's release criteria.
+Issue state comes from GitHub. A checked box, an open pull request or an issue
+closed as unplanned does not count as completion.
+
+Exit code 1 with a report means a P0, P1 or localization requirement remains open.
+A missing report means verification failed. A zero exit clears only the issue
+check. P2 work remains in scope for full parity. Keep the WIP banner until all
+three evidence checks in `requires_review` have passed on main. Record the tested
+revision, both native domains, each V3 mount, Playwright and axe results, links
+to published architecture-specific artifacts, and separate results for live
+indexers, download clients and companion applications. Identify every loopback
+fixture in the evidence.
+
 ## Browser checks in CI
 
 [Release browser journeys](../.github/workflows/ci.yml) runs on pull requests, pushes to

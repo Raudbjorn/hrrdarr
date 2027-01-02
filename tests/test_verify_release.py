@@ -10,6 +10,20 @@ import verify_release as runner
 
 
 class ReportTests(unittest.TestCase):
+    def test_tracker_separates_issue_closure_from_runtime_evidence(self) -> None:
+        body = "\n".join(f"- [x] **P{2 if n > 910 else 1}** #{n}" for n in range(888, 914))
+        data = {f"i{n}": {"state": "CLOSED", "stateReason": "COMPLETED", "url": str(n)}
+                for n in range(888, 914)}
+        data["main"] = {"target": {"oid": "abcd"}}
+        data["i888"]["stateReason"] = "NOT_PLANNED"
+        data["i913"]["state"] = "OPEN"
+        report = runner.tracker_report(body, data, "")
+        self.assertEqual([i["issue"] for i in report["blocking_issues"]], [888])
+        self.assertEqual([i["issue"] for i in report["other_incomplete"]], [913])
+        self.assertEqual(report["parity"], "unverified")
+        with self.assertRaises(ValueError):
+            runner.tracker_report(body.split("\n", 1)[1], data, "")
+
     def test_serial_child_diagnostics_do_not_split_a_rust_result(self) -> None:
         case = runner.SCENARIOS["scn.004"][0]
         script = (

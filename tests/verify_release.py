@@ -580,14 +580,72 @@ def verify(mode: str, destination: Path) -> int:
     return 0
 
 
+def tracker_report(body: str, repository: dict, readme: str) -> dict:
+    """Report the issue gate separately from evidence that requires human review."""
+    children = {}
+    for priority, number in re.findall(r"^- \[[ xX]\] \*\*(P[012])\*\* #(\d+)\b", body, re.M):
+        number = int(number)
+        if number in children:
+            raise ValueError(f"Duplicate tracker entry #{number}")
+        children[number] = priority
+    # Losing a row to Markdown drift must never make a release look more complete.
+    if not set(range(888, 914)).issubset(children):
+        raise ValueError("Incomplete #914 inventory")
+    blocking, remaining = [], []
+    for number, priority in sorted(children.items()):
+        issue = repository[f"i{number}"]
+        if issue["state"] != "CLOSED" or issue["stateReason"] != "COMPLETED":
+            target = remaining if priority == "P2" and number != 888 else blocking
+            target.append({"issue": number, "priority": priority, "url": issue["url"]})
+    return {
+        "main": repository["main"]["target"]["oid"],
+        "tracker": 914,
+        "children": len(children),
+        "blocking_issues": blocking,
+        "other_incomplete": remaining,
+        "wip_banner": "Status: work in progress, not usable as a Sonarr/Radarr replacement." in readme,
+        "parity": "unverified",
+        "requires_review": [
+            "TV and movie regression results, both V3 mounts and browser accessibility",
+            "Ledger links and row evidence, including test_verify_release.py",
+            "Published multi-architecture artifacts and live external service smoke results",
+        ],
+    }
+
+
+def check_tracker() -> int:
+    repo = "Raudbjorn/hrrdarr"
+    body = capture("gh", "issue", "view", "914", "--repo", repo, "--json", "body", "--jq", ".body")
+    numbers = set(re.findall(r"^- \[[ xX]\] \*\*P[012]\*\* #(\d+)\b", body, re.M))
+    if not 26 <= len(numbers) <= 100:
+        raise ValueError("Unexpected #914 inventory size")
+    fields = " ".join(f"i{int(n)}: issue(number:{int(n)}){{state stateReason url}}" for n in numbers)
+    query = ('{repository(owner:"Raudbjorn",name:"hrrdarr"){'
+             'main:ref(qualifiedName:"refs/heads/main"){target{oid}} ' + fields + '}}')
+    data = json.loads(capture("gh", "api", "graphql", "-f", "query=" + query))
+    repository = data["data"]["repository"]
+    revision = repository["main"]["target"]["oid"]
+    readme = capture("gh", "api", f"repos/{repo}/contents/README.md?ref={revision}",
+                     "-H", "Accept: application/vnd.github.raw+json")
+    report = tracker_report(body, repository, readme)
+    print(json.dumps(report, indent=2))
+    return int(bool(report["blocking_issues"]))
+
+
 if __name__ == "__main__":
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=["installed", "full"])
+    parser.add_argument("mode", choices=["installed", "full", "tracker"])
     parser.add_argument(
-        "destination", type=Path, help="New private directory outside the checkout"
+        "destination", type=Path, nargs="?", help="New private directory outside the checkout"
     )
     args = parser.parse_args()
+    if args.mode == "tracker":
+        if args.destination:
+            parser.error("Tracker mode writes JSON to stdout.")
+        raise SystemExit(check_tracker())
+    if args.destination is None:
+        parser.error("Choose a private evidence directory.")
     path = args.destination.resolve()
     if path.is_relative_to(ROOT):
         parser.error("Choose an evidence directory outside the checkout.")
