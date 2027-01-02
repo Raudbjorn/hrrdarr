@@ -1,3 +1,4 @@
+import { answerConfirm } from './playwright.mjs';
 // Owned library_ui_fixture only. Clients stay disabled, all reads and writes use the native API.
 import assert from 'node:assert/strict';
 import { launchChromium } from './playwright.mjs';
@@ -40,12 +41,8 @@ try {
     };
     await open({TV: ['on', 'on'], Movie: ['on', 'on']});
     for (const [scope, label] of [['TV', 'Automatic replacement'], ['Movie', 'Blocklist title']]) {
-      let prompt;
-      page.once('dialog', async dialog => {
-        prompt = dialog.message();
-        await dialog.accept();
-      });
       await button(scope, label + ' on').click();
+      const prompt = await answerConfirm(page);
       await button(scope, label + ' off').waitFor();
       assert.ok(prompt.includes(provider.name) && prompt.includes(scope === 'Movie' ? 'movie' : 'TV'));
     }
@@ -55,8 +52,8 @@ try {
     // Saved choices survive an edit to the client. A tab with the old revision still cannot save.
     const edited = await api('put', 'providers/' + provider.id, {...input, revision: provider.revision, priority: 2});
     assert.equal(edited.revision, provider.revision + 1);
-    page.once('dialog', dialog => dialog.accept());
     await button('TV', 'Blocklist title on').click();
+    await answerConfirm(page);
     await group('TV').getByRole('alert').filter({hasText: 'Reload failure settings'}).waitFor();
     await open({TV: ['off', 'on'], Movie: ['on', 'off']});
     assert.deepEqual(await policy('tv'), {...expected(false, true), provider_revision: edited.revision});

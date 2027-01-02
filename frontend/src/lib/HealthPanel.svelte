@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { refreshOn } from './realtime';
+  import { confirmAction } from './confirm-dialog.ts';
   import { useTranslation } from './i18n';
   import { formatSeconds } from './instant';
   import {onMount,untrack,tick} from 'svelte';
@@ -144,7 +146,7 @@
   }
   async function cancel(command:HealthCommand){
     if(reading||mutating||unknown)return;
-    if(!window.confirm(`Cancel entire health batch ${command.id}?\nMembers: ${command.members.map(member=>identity(member.identity)).join(', ')}.\nThis also cancels coalesced requests and automatic work, including any members added before cancellation. Previous observations and newer pending generations remain. Choose Cancel to keep running.`))return;
+    if(!await confirmAction(`Cancel entire health batch ${command.id}?\nMembers: ${command.members.map(member=>identity(member.identity)).join(', ')}.\nThis also cancels coalesced requests and automatic work, including any members added before cancellation. Previous observations and newer pending generations remain. Choose Cancel to keep running.`))return;
     mutating=true;clearTimeout(timer);mutationError='';notice='';detailId=command.id;
     const result=await cancelHealthCommand(command.id);mutating=false;if(!alive)return;
     if(result.ok){detail=result.data;notice=result.data.status==='cancelled'?'The health run was cancelled. Checks keep their earlier results.':`Batch ${command.id}: ${result.data.status}. Previous observations and newer pending generations remain.`;}
@@ -156,8 +158,9 @@
     alive=true;
     void refresh();
     const visibility=()=>{stopReading();if(!document.hidden&&active)void refresh();};
+    const unsubscribe = refreshOn(['health'], refresh);
     document.addEventListener('visibilitychange',visibility);
-    return()=>{alive=false;stopReading();document.removeEventListener('visibilitychange',visibility);};
+    return()=>{unsubscribe(); alive=false;stopReading();document.removeEventListener('visibilitychange',visibility);};
   });
 </script>
 

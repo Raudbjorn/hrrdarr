@@ -1,3 +1,4 @@
+import { watchConfirms } from './playwright.mjs';
 // Self-contained Playwright browser test covering per-domain inline workflows (TV & Movies):
 // - ui.026-027 & ui.042: Wanted per-row interactive search + interactive match overrides (target/quality/language)
 // - ui.043: Manual import multi-episode selection & explicit replacement confirmation
@@ -274,7 +275,7 @@ await withMockApp('inline-domains', () => launchChromium(), ({ route, req, url, 
   }
   return false;
 }, async ({ page, origin, errors }) => {
-  page.on('dialog', d => d.accept());
+  void watchConfirms(page);
 
   // 1. ui.026-027 & ui.042: Wanted per-row interactive search + interactive match overrides (TV & Movies)
   await page.goto(`${origin}/#/wanted/missing`);

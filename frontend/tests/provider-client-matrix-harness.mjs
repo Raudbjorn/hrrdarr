@@ -1,3 +1,4 @@
+import { watchConfirms } from './playwright.mjs';
 // Shared loopback Vite + stateful mock API harness for per-client ProviderPanel browser tests.
 // Supports both external `UI_URL` (fixture/harness) and standalone self-started loopback Vite.
 import assert from 'node:assert/strict';
@@ -94,13 +95,12 @@ export async function runProviderClientJourney(spec, { launch, origin: externalO
     const errors = [];
     const leaks = [];
     page.on('pageerror', (err) => errors.push(err.message));
-    page.on('dialog', (dialog) => {
-      if (dialog.message().includes('Discard unsaved provider changes')) {
-        void dialog.accept();
-        return;
+    void watchConfirms(page, message => {
+      if (message.includes('Discard unsaved provider changes')) {
+        return true;
       }
-      errors.push(`Unexpected dialog: ${dialog.message()}`);
-      void dialog.dismiss();
+      errors.push(`Unexpected dialog: ${message}`);
+      return false;
     });
 
     const secrets = spec.secrets ?? [];

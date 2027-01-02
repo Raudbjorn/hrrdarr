@@ -1,3 +1,4 @@
+import { watchConfirms } from './playwright.mjs';
 // Self-contained: the real App served by an owned Vite server, with every /api request answered
 // here. Covers choosing a title among many catalogue results (#436): the form must open in view
 // with focus, and the results must say enough to tell titles apart.
@@ -27,7 +28,7 @@ try {
   page.setDefaultTimeout(15_000);
   const errors = [];
   // Leaving a used add form asks first; that prompt is not under test here.
-  page.on('dialog', dialog => dialog.accept());
+  void watchConfirms(page);
   page.on('pageerror', error => errors.push(error.message));
   await page.route(url => url.pathname.startsWith('/api/'), route => {
     const { pathname } = new URL(route.request().url());

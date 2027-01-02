@@ -1,9 +1,10 @@
+import { watchConfirms } from './playwright.mjs';
 import assert from 'node:assert/strict';
 import { navigate } from './workspace.mjs';
 const { launchChromium } = await import('./playwright.mjs');
 const origin=process.env.UI_URL;assert.ok(origin);assert.equal(new URL(origin).hostname,'127.0.0.1');
 const browser=await launchChromium(),page=await browser.newPage();page.setDefaultTimeout(15000);
-let acceptDialogs=true;page.on('dialog',dialog=>acceptDialogs?dialog.accept():dialog.dismiss());
+let acceptDialogs=true;void watchConfirms(page, () => acceptDialogs);
 const errors=[];page.on('pageerror',error=>errors.push(error.message));
 const panel=page.getByRole('region',{name:'Import policy',exact:true});
 const save=panel.getByRole('button',{name:'Save import policy',exact:true}),reload=panel.getByRole('button',{name:'Reload import policy',exact:true});

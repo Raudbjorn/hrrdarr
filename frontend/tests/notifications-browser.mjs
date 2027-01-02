@@ -1,3 +1,4 @@
+import { answerConfirm } from './playwright.mjs';
 // Real endpoints on the owned library_ui_fixture; a local node receiver stands in for the remote
 // webhook so delivery through the real outbox worker is observable.
 import assert from "node:assert/strict";
@@ -133,8 +134,8 @@ try {
 	// Saved-notification test and deletion.
 	await panel.getByRole("button", { name: "Test Hook", exact: true }).click();
 	await panel.getByText("Hook: TV: delivered").waitFor();
-	page.once("dialog", (d) => d.accept());
 	await panel.getByRole("button", { name: "Delete Hook", exact: true }).click();
+	await answerConfirm(page);
 	await panel.getByText("No notifications are configured.").waitFor();
 	assert.equal((await api("/api/v1/notifications")).items.length, 0);
 	// Movie scope: the same flow for a movie-only webhook. Its triggers live in the Movies scope
@@ -188,8 +189,8 @@ try {
 	await panel.getByText(/add \(movies\): delivered/).waitFor();
 	await panel.getByRole("button", { name: "Test Movie hook", exact: true }).click();
 	await panel.getByText("Movie hook: Movies: delivered").waitFor();
-	page.once("dialog", (d) => d.accept());
 	await panel.getByRole("button", { name: "Delete Movie hook", exact: true }).click();
+	await answerConfirm(page);
 	await panel.getByText("No notifications are configured.").waitFor();
 	// A tag created in Settings -> Tags reaches the scope choices without a page reload, and the
 	// draft in progress survives that catalog refresh.
@@ -268,8 +269,7 @@ try {
 	const updated = (await api(collection)).items;
 	assert.deepEqual(updated.map(n => [n.id, n.revision, n.name]), [[id, revision + 1, renamed]]);
 	assert.deepEqual(updated[0].secrets_configured, ["password"]);
-	page.once("dialog", (d) => d.accept());
-	await probe({ method: "DELETE", id, name: renamed, notice: `Notification "${renamed}" was deleted.` });
+	await Promise.all([probe({ method: "DELETE", id, name: renamed, notice: `Notification "${renamed}" was deleted.` }), answerConfirm(page)]);
 	await panel.getByText("No notifications are configured.").waitFor();
 	assert.deepEqual((await api(collection)).items, [], "the deleted notification is absent");
 

@@ -490,3 +490,136 @@ fn per_006_no_sql_like_queries_against_json_columns_in_production_src() {
         violations.join("\n")
     );
 }
+
+#[tokio::test]
+async fn media_management_import_decisions() {
+    use hrrdarr::{
+        db::MediaTarget,
+        import::{self, ImportInput, ManualImportRequest, Mode},
+    };
+    use std::os::unix::fs::PermissionsExt;
+    // Isolate the deployment allowlist from parallel tests without mutating the process environment.
+    let Ok(root) = std::env::var("HRRDARR_TEST_IMPORT_ROOT") else {
+        let scratch = Scratch::new();
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "import_policy_api::media_management_import_decisions",
+                "--nocapture",
+            ])
+            .env("HRRDARR_TEST_IMPORT_ROOT", &scratch.0)
+            .env("HRRDARR_ALLOWED_SCRIPT_PATHS", scratch.0.join("decide"))
+            .status()
+            .unwrap();
+        assert!(status.success() && scratch.0.join("db").exists());
+        return;
+    };
+    let db = Arc::new(Database::open_local(format!("{root}/db")).await.unwrap());
+    let c = db.connect().await.unwrap();
+    c.execute_batch(&format!(
+        "INSERT INTO series(id,title,path) VALUES(1,'Harbor','{root}/tv');
+        INSERT INTO seasons(series_id,number) VALUES(1,1);
+        INSERT INTO episodes(id,series_id,season,number,title) VALUES(1,1,1,1,'Pilot');
+        INSERT INTO movie_metadata(id,title,year) VALUES(1,'Film',2020);
+        INSERT INTO movies(id,metadata_id,path) VALUES(1,1,'{root}/movies');"
+    ))
+    .await
+    .unwrap();
+    let (base, _server) = server(db.clone()).await;
+    for media in ["tv", "movies"] {
+        let source = format!("{root}/{media} source.mkv");
+        let destination = format!("{root}/{media}/video.mkv");
+        std::fs::create_dir(format!("{root}/{media}")).unwrap();
+        std::fs::write(&source, b"media").unwrap();
+        let request_body = || {
+            ImportInput::Typed(ManualImportRequest {
+                quality_id: None,
+                languages: None,
+                target: if media == "tv" {
+                    MediaTarget::Episode(1)
+                } else {
+                    MediaTarget::Movie(1)
+                },
+                source: source.clone(),
+                mode: Mode::Copy,
+                destination: destination.clone(),
+            })
+        };
+        let mut update = input(1);
+        update["media_management"] = get(&base, media).await["media_management"].take();
+        update["media_management"]["use_script_import"] = json!(true);
+        update["media_management"]["script_import_path"] = json!(format!("{root}/decide"));
+        if media == "tv" {
+            update["media_management"]["scope"]["user_rejected_extensions"] = json!(" .MKV,foo");
+        }
+        let (status, response) = request(
+            &base,
+            "PUT",
+            &format!("/api/v1/{media}/import-policy"),
+            update,
+        )
+        .await;
+        assert_eq!(status, 200, "{response}");
+        if media == "tv" {
+            assert!(import::preview(db.clone(), request_body()).await.is_err());
+            c.execute("UPDATE tv_rejected_extensions SET extensions='foo'", ())
+                .await
+                .unwrap();
+        }
+        let op = import::preview(db.clone(), request_body())
+            .await
+            .unwrap()
+            .id
+            .to_string();
+        let script = format!("{root}/decide");
+        let denied = format!("{root}/unlisted");
+        c.execute("UPDATE import_policies SET media_management_json=json_set(media_management_json,'$.script_import_path',?) WHERE media_type=?",libsql::params![denied,media]).await.unwrap();
+        assert!(import::execute(db.clone(), &op).await.is_err());
+        assert_eq!(
+            import::status(db.clone(), &op)
+                .await
+                .unwrap()
+                .error_code
+                .as_deref(),
+            Some("script_not_allowed")
+        );
+        c.execute("UPDATE import_policies SET media_management_json=json_set(media_management_json,'$.script_import_path',?) WHERE media_type=?",libsql::params![script.clone(),media]).await.unwrap();
+        let check = if media == "tv" {
+            r#"[ "$Sonarr_SourcePath" = "$1" ] && [ "$Sonarr_DestinationPath" = "$2" ] && [ "$Sonarr_Series_Title" = Harbor ] && [ "$Sonarr_EpisodeFile_EpisodeNumbers" = 1 ]"#
+        } else {
+            r#"[ "$Radarr_SourcePath" = "$1" ] && [ "$Radarr_DestinationPath" = "$2" ] && [ "$Radarr_Movie_Title" = Film ] && [ "$Radarr_Movie_Year" = 2020 ]"#
+        };
+        for (body, code) in [
+            ("echo '[MoveStatus] DeferMove'", "script_import_deferred"),
+            ("echo reject", "script_import_rejected"),
+            ("exit 1", "script_failed"),
+            ("printf '%09000d' 0; echo reject", "script_output_invalid"),
+        ] {
+            std::fs::write(&script, format!("#!/bin/sh\n{check} || exit 1\n{body}\n")).unwrap();
+            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
+            assert!(import::execute(db.clone(), &op).await.is_err());
+            let current = import::status(db.clone(), &op).await.unwrap();
+            assert_eq!(current.status, "preview");
+            assert_eq!(current.error_code.as_deref(), Some(code));
+            assert!(!std::path::Path::new(&destination).exists());
+            assert_eq!(std::fs::read(&source).unwrap(), b"media");
+        }
+        let calls = format!("{root}/{media}-calls");
+        std::fs::write(
+            &script,
+            format!("#!/bin/sh\necho called >> '{calls}'\necho import\n"),
+        )
+        .unwrap();
+        let (first, second) = tokio::join!(
+            import::execute(db.clone(), &op),
+            import::execute(db.clone(), &op)
+        );
+        assert!(first.is_ok() || second.is_ok());
+        assert_eq!(std::fs::read_to_string(calls).unwrap(), "called\n");
+        assert_eq!(
+            import::status(db.clone(), &op).await.unwrap().status,
+            "complete"
+        );
+        assert_eq!(std::fs::read(&destination).unwrap(), b"media");
+    }
+}

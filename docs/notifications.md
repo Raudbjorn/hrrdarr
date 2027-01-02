@@ -295,6 +295,8 @@ Synology device.
 
 ## Custom script contract
 
+The executable allowlist also covers [import decision scripts](import-policy.md#import-scripts). Listing an executable trusts it for both uses.
+
 `custom_script` runs `path` only when it equals, byte for byte, an entry of the deployment-owned
 `HRRDARR_ALLOWED_SCRIPT_PATHS` comma-separated allowlist (no canonicalization; validated and read
 once at startup, see [host settings](host-api.md#custom-script-executable-allowlist)). The

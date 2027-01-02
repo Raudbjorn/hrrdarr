@@ -1,3 +1,4 @@
+import { answerConfirm, watchConfirms } from './playwright.mjs';
 // Installed app shell and session with scoped queue fixtures.
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
@@ -87,12 +88,12 @@ try {
     const movies = page.getByRole('region', { name: 'Movie pending releases' });
     await tv.getByText('tv release 3').waitFor();
     assert.equal(await tv.getByRole('checkbox').count(), 2);
-    page.once('dialog', dialog => dialog.dismiss());
     await tv.getByRole('button', { name: 'Grab now' }).first().click();
+    await answerConfirm(page, false);
     assert.deepEqual(calls, []);
 
     phase = 'block delayed releases';
-    page.on('dialog', dialog => dialog.accept());
+    void watchConfirms(page);
     await tv.getByLabel('tv release 1').check();
     await tv.getByLabel('tv release 2').check();
     await tv.getByRole('button', {name:'Remove and blocklist selected'}).click();

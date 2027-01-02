@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { confirmAction } from './confirm-dialog.ts';
   import { useTranslation } from './i18n';
   import { formatSeconds } from './instant';
   import { onMount } from 'svelte';
@@ -40,7 +41,7 @@
     if (!policy || locked || reading || writing || item.provider_revision !== provider.revision ||
         policy.provider_revision !== provider.revision || !item.snapshot_command_id) return;
     const description = 'Request one background replacement search on the original indexer and client';
-    if (!window.confirm(`${description} for ${item.title} (${targetLabel(item.target, item.target_name)}) on ${provider.name}? This is a one-time choice. Blocking, client jobs and files will stay unchanged.`)) return;
+    if (!await confirmAction(`${description} for ${item.title} (${targetLabel(item.target, item.target_name)}) on ${provider.name}? This is a one-time choice. Blocking, client jobs and files will stay unchanged.`)) return;
     const offset = page?.offset ?? 0;
     writing = true;
     onbusy(true);
@@ -69,7 +70,7 @@
     const widens = policy.revision === null && (key === 'blocklist' ? !policy.blocklist : policy.blocklist)
       ? ' From then on, a failed title is blocked at every indexer, not only at the one it came from.' : '';
     const action = key === 'retry' ? 'automatic replacement searches' : 'title blocklisting';
-    if (!window.confirm(`${policy[key] ? 'Disable' : 'Enable'} ${action} for future ${media === 'tv' ? 'TV' : 'movie'} failures on ${provider.name}?${widens}`)) return;
+    if (!await confirmAction(`${policy[key] ? 'Disable' : 'Enable'} ${action} for future ${media === 'tv' ? 'TV' : 'movie'} failures on ${provider.name}?${widens}`)) return;
     writing = true;
     onbusy(true);
     notice = error = '';

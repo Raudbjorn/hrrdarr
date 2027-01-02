@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { confirmAction } from './confirm-dialog.ts';
   import { useTranslation } from './i18n';
   import type { IndexerOptions, MediaDomain, RssSchedule } from './api.generated';
   import { getIndexerOptions, saveIndexerOptions, listRssSchedules, saveRssSchedule, type SettingsWriteState } from './api';
@@ -36,7 +37,7 @@
   $effect(() => onwrite(combinedWrite));
 
   async function load(next = domain) {
-    if (busy || ((dirty || rssDirty) && !window.confirm('Discard unsaved indexer options and load the saved settings?'))) return;
+    if (busy || ((dirty || rssDirty) && !await confirmAction('Discard unsaved indexer options and load the saved settings?'))) return;
     if (next !== domain) {
       domain = next;
       draft = null;
@@ -161,7 +162,7 @@
             <label>{tr("Allowed hardcoded subtitle tags")}<input maxlength="1024" bind:value={draft.whitelisted_hardcoded_subs} aria-describedby="subtitle-tag-help" /></label>
             <p id="subtitle-tag-help">{tr("When hardcoded subtitles are blocked, allow exceptions by entering comma-separated tags such as KORSUB.")}</p>
           {/if}
-          <button class="primary" disabled={!dirty}>{tr("Save indexer options")}</button>
+          <button aria-keyshortcuts="Control+s Meta+s" class="primary" disabled={!dirty}>{tr("Save indexer options")}</button>
         </fieldset>
       </form>
     {/if}
@@ -183,7 +184,7 @@
           {/if}
           <label>{tr("RSS sync interval (minutes)")}<input type="number" required min={RSS_MIN_INTERVAL_MINUTES} max={RSS_MAX_INTERVAL_MINUTES} step="1" bind:value={rssMinutes} /></label>
           <p>{tr("Allowed range: 10 to 1,440 minutes. For per-indexer schedules and manual runs, open")} <a href={hashFor('rss')}>{tr("System → RSS")}</a>.</p>
-          <button class="primary" disabled={!rssDirty || rssSummary.schedules.length === 0}>{tr("Save RSS sync interval")}</button>
+          <button aria-keyshortcuts="Control+s Meta+s" class="primary" disabled={!rssDirty || rssSummary.schedules.length === 0}>{tr("Save RSS sync interval")}</button>
         </fieldset>
       </form>
     {/if}

@@ -1,3 +1,4 @@
+import { watchConfirms } from './playwright.mjs';
 // Owned library_ui_fixture only: real HTTP and real clicks against the real import-list router and
 // scheduler. The fixture serves JSON feeds at ${list_origin}/feed/{tv,movies,broken}; every claim is
 // read back through the production library and import-list APIs.
@@ -15,7 +16,7 @@ const TOKEN='bearer-secret-token-9f3a';
 const browser=await launchChromium();
 const page=await (await browser.newContext({viewport:{width:1280,height:1000}})).newPage();page.setDefaultTimeout(20000);
 const errors=[];page.on('pageerror',e=>errors.push(e.message));
-page.on('dialog',d=>{void d.accept();});
+void watchConfirms(page);
 const panel=page.getByRole('region',{name:'Import lists',exact:true});
 const exclusions=page.getByRole('region',{name:'Import list exclusions',exact:true});
 async function api(method,path,data,status=200){

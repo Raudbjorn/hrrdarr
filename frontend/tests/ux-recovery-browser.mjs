@@ -1,3 +1,4 @@
+import { watchConfirms } from './playwright.mjs';
 // Self-contained browser regression: starts its own loopback Vite server and answers every
 // /api request from an in-process stateful mock, so it needs no backend fixture.
 // Covers ambiguous-write locking and explicit readback in Connect (#53) and Import lists (#72),
@@ -211,7 +212,7 @@ try {
   browser = await launchChromium();
   const page = await browser.newPage();
   page.setDefaultTimeout(15_000);
-  page.on('dialog', (d) => d.accept());
+  void watchConfirms(page);
   const pageErrors = [];
   page.on('pageerror', (e) => pageErrors.push(e.message));
   await page.route((u) => new URL(u).pathname.startsWith('/api/'), handle);

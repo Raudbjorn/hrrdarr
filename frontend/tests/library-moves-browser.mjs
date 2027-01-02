@@ -1,3 +1,4 @@
+import { answerConfirm } from './playwright.mjs';
 import assert from 'node:assert/strict';
 import {launchChromium} from './playwright.mjs';
 
@@ -104,11 +105,11 @@ try {
       await panel.getByText(/Check this receipt/).waitFor();
       await button('Refresh receipt').click();
       await panel.getByText(/Preserve existing copies/).waitFor();
-      page.once('dialog',d=>d.dismiss());
       await button('Retry folders needing attention').click();
+      await answerConfirm(page, false);
       assert.equal(writes.length,3);
-      page.once('dialog',d=>d.accept());
       await button('Retry folders needing attention').click();
+      await answerConfirm(page);
       await panel.getByText(/#1 · moving/).waitFor();
       const before=readCount;
       const refreshed=page.waitForResponse(r=>new URL(r.url()).pathname==='/api/v1/'+collection);
@@ -118,8 +119,8 @@ try {
       await refreshed;
       assert.ok(readCount>before);
     }else{
-      page.once('dialog',d=>d.accept());
       await button('Cancel queued folders').click();
+      await answerConfirm(page);
       await panel.getByText(/#1 · cancelled/).waitFor();
     }
     assert.deepEqual(writes.slice(2),[{preview_id:key,confirm:true},base+'/'+key+(tv?'/retry':'/cancel')]);

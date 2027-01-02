@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { confirmAction } from './confirm-dialog.ts';
   import { useTranslation } from './i18n';
   import PathPicker from './PathPicker.svelte';
   import SnapshotPreview from './SnapshotPreview.svelte';
@@ -17,7 +18,7 @@
   const tr = useTranslation();
 
   type ImportRoot = Extract<Route, { kind: 'import-root' }>;
-  let { initial, onroute, preferredProfiles = {} }: { initial: ImportRoot | null; onroute: (hash: string) => boolean; preferredProfiles?: Partial<Record<MediaDomain, number>> } = $props();
+  let { initial, onroute, preferredProfiles = {} }: { initial: ImportRoot | null; onroute: (hash: string) => Promise<boolean>; preferredProfiles?: Partial<Record<MediaDomain, number>> } = $props();
 
   type Phase = 'idle' | 'creating' | 'create_failed' | 'create_uncertain' | 'created' | 'rescanning' | 'rescan_failed' | 'succeeded';
   type Row = {
@@ -128,9 +129,9 @@
     else (rootRetry ?? rootPager?.querySelector<HTMLButtonElement>('button:enabled') ?? rootList)?.focus();
   }
   const switchingLocked = $derived(batchRunning || rootLocked || rows.some(row => row.phase === 'rescanning'));
-  function changeDomain(next: MediaDomain) {
+  async function changeDomain(next: MediaDomain) {
     if (switchingLocked || domain === next) return;
-    if (rootId !== null && !onroute(hashFor('import-existing'))) return;
+    if (rootId !== null && !await onroute(hashFor('import-existing'))) return;
     resetDomain(next);
     void loadRoots(0);
   }
@@ -138,11 +139,11 @@
     domain = next; rootNotice = ''; rootsError = ''; addRootError = ''; newRootPath = '';
     roots = []; rootsOffset = 0; rootsTotal = 0; rootsLoaded = false; addedRoot = null;
   }
-  export function openRoot(next: ImportRoot | null): boolean {
+  export async function openRoot(next: ImportRoot | null): Promise<boolean> {
     if (next ? domain === next.domain && rootId === next.id : rootId === null) return true;
     if (switchingLocked) return false;
     if (rows.some(row => row.phase === 'create_uncertain' || (row.phase === 'idle' && row.choice && !row.matchedByName)) &&
-        !window.confirm('Leave this root and discard the current matches and recovery details?')) return false;
+        !await confirmAction('Leave this root and discard the current matches and recovery details?')) return false;
     ++rootsVersion; ++foldersVersion; stopMatching();
     rootsLoading = false; foldersLoading = false; foldersError = '';
     selectedRoot = null; rows = [];

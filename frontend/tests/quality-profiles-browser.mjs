@@ -1,3 +1,4 @@
+import { watchConfirms } from './playwright.mjs';
 // Run against an owned library_ui_fixture with profile schema/delete routes and the Vite proxy.
 // UI_URL must be the printed loopback Vite URL. No real providers or media are used.
 import assert from 'node:assert/strict';
@@ -7,7 +8,7 @@ const origin=process.env.UI_URL;assert.ok(origin);assert.equal(new URL(origin).h
 const browser=await launchChromium();
 const page=await browser.newPage();page.setDefaultTimeout(15000);
 const roots={tv:process.env.UI_TV_ROOT,movies:process.env.UI_MOVIE_ROOT};assert.ok(roots.tv && roots.movies,'Use roots printed by the owned fixture');
-const errors=[];page.on('pageerror',e=>errors.push(e.message));page.on('dialog',d=>d.accept());
+const errors=[];page.on('pageerror',e=>errors.push(e.message));void watchConfirms(page);
 const panel=page.getByRole('region',{name:'Quality profiles',exact:true});
 async function read(path) {const r=await page.request.get(`${origin}/api/v1/${path}`);assert.equal(r.status(),200);return r.json();}
 try {
