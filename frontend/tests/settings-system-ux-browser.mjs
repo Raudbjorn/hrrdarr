@@ -234,6 +234,7 @@ const apiHandler = ({ route, req, url, pathname, method }) => {
   const cdhMatch = pathname.match(/^\/api\/v1\/(tv|movies)\/completed-download-handling$/);
   if (cdhMatch) {
     const d = cdhMatch[1];
+    if (state.failMovieHandling && d === 'movies') return fulfillJson(route, { error: 'unavailable' }, 503);
     if (method === 'PUT') {
       const body = req.postDataJSON();
       state.cdhSaves.push({ domain: d, body });
@@ -276,6 +277,7 @@ const apiHandler = ({ route, req, url, pathname, method }) => {
   }
 
   // Providers & schema (respect server-side kind filter + pagination)
+  if (pathname === `/api/v1/providers/${uuid(10)}`) return fulfillJson(route, state.providers[0]);
   if (pathname === '/api/v1/providers') {
     const kind = url.searchParams.get('kind');
     const offset = Number(url.searchParams.get('offset') ?? 0);
@@ -368,6 +370,7 @@ const apiHandler = ({ route, req, url, pathname, method }) => {
     });
   }
   if (pathname === '/api/v1/commands') {
+    if (state.failCommands) return fulfillJson(route, { error: 'unavailable' }, 503);
     return fulfillJson(route, {
       items: [{
         id: uuid(51), name: 'refresh_downloads', target: { provider_id: uuid(20), media_type: 'tv' },
@@ -560,6 +563,11 @@ await withMockApp('settings-system-ux', () => launchChromium(), apiHandler, asyn
   await page.getByText('Global indexer options', { exact: true }).filter({ visible: true }).waitFor();
   assert.equal(await page.getByText('Remote path mappings', { exact: true }).filter({ visible: true }).count(), 0);
   await assertAxeClean(page, 'Settings Indexers');
+  // Kind-filtered indexer pages need a separate client query for both binding selectors.
+  await indexersAside.getByText('Torznab Main', { exact: true }).click();
+  for (const domain of ['TV', 'Movie']) {
+    await page.getByLabel(`${domain} bound download client`).locator('option').filter({ hasText: 'qBit Main' }).waitFor({ state: 'attached' });
+  }
 
   await page.goto(`${origin}/#/settings/downloadclients`);
   const clientsAside = page.getByRole('complementary', { name: 'Saved download clients', exact: true });
@@ -575,6 +583,16 @@ await withMockApp('settings-system-ux', () => launchChromium(), apiHandler, asyn
   await page.getByText('TV completed-download handling saved.', { exact: true }).waitFor();
   assert.equal(state.cdhSaves[0].body.enabled, false);
   await assertAxeClean(page, 'Settings Download clients');
+  // A failed domain switch must not allow the discarded TV draft to be saved as a movie policy.
+  await cdhBox.check();
+  state.failMovieHandling = true;
+  await page.getByLabel('Completed-download library').selectOption('movies');
+  await page.getByRole('region', { name: 'Completed download handling' }).getByRole('alert').waitFor();
+  assert.ok(await cdhBox.isDisabled());
+  assert.equal(state.cdhSaves.length, 1);
+  state.failMovieHandling = false;
+  await page.getByRole('button', { name: 'Reload completed-download handling' }).click();
+  await page.getByRole('region', { name: 'Completed download handling' }).getByRole('alert').waitFor({ state: 'hidden' });
 
   await page.goto(`${origin}/#/settings/providers`);
   const providersAside = page.getByRole('complementary', { name: 'Saved providers', exact: true });
@@ -647,6 +665,10 @@ await withMockApp('settings-system-ux', () => launchChromium(), apiHandler, asyn
   assert.equal(await queued.locator('tbody tr').count(), 1);
   await page.getByRole('button', { name: /^All \(2\)$/ }).click();
   await assertAxeClean(page, 'System Tasks');
+  state.failCommands = true;
+  await page.getByRole('button', { name: 'Refresh tasks', exact: true }).click();
+  await page.getByRole('alert').filter({ hasText: /Displayed commands may be stale/ }).waitFor();
+  state.failCommands = false;
 
   await page.goto(`${origin}/#/system/updates`);
   const notes = page.getByRole('region', { name: 'Release changes for 0.2.0', exact: true });

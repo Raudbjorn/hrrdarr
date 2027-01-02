@@ -227,7 +227,7 @@ export const HOST_FIELDS: Record<HostField, Field> = {
   },
   oidc_client_id: {
     label: 'OIDC client ID', max: 512, envVar: 'HRRDARR_OIDC_CLIENT_ID', group: 'security',
-    hint: 'Client identifier registered with your OpenID Connect provider. Set the client secret via HRRDARR_OIDC_CLIENT_SECRET.',
+    hint: 'Client identifier registered with your OpenID Connect provider. Save all four OIDC fields, then set HRRDARR_OIDC_CLIENT_SECRET before restarting. Change a provisioned registration through deployment overrides.',
   },
   oidc_subject: {
     label: 'OIDC administrator subject', max: 512, envVar: 'HRRDARR_OIDC_SUBJECT', group: 'security',
@@ -239,7 +239,7 @@ export const HOST_FIELDS: Record<HostField, Field> = {
   },
   proxy_username: {
     label: 'Proxy username', max: 255, envVar: 'HRRDARR_PROXY_USERNAME', group: 'proxy',
-    hint: 'Optional username for authenticated outbound proxies (no colons). Requires HRRDARR_PROXY and HRRDARR_PROXY_PASSWORD on the server.',
+    hint: 'Optional username for authenticated outbound proxies (no colons). Set HRRDARR_PROXY first, then supply HRRDARR_PROXY_PASSWORD before restarting.',
   },
   proxy_bypass_filter: {
     label: 'Proxy bypass filter', max: 4096, envVar: 'HRRDARR_PROXY_BYPASS', group: 'proxy',

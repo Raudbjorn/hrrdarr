@@ -243,6 +243,24 @@
     }
     return !bindingError;
   }
+  let clientOffset = $state<number | null>(null);
+  let clientLoadError = $state('');
+  let loadingClients = $state(false);
+  async function loadClientChoices(offset: number, version = listVersion) {
+    loadingClients = true;
+    clientLoadError = '';
+    const result = await listProviders(offset, undefined, 'download_client');
+    if (!alive || version !== listVersion) return;
+    loadingClients = false;
+    if (!result.ok) {
+      clientOffset = offset;
+      clientLoadError = result.error;
+      return;
+    }
+    const next = result.data;
+    clientOffset = next.offset + next.limit < next.total ? next.offset + next.limit : null;
+    await refreshClients(next.items, offset === 0);
+  }
   async function load(offset=0,refresh=false):Promise<void> {
     const version=++listVersion;
     loading=true;listError='';requestedOffset=offset;
@@ -267,7 +285,8 @@
         else{selected=null;editing=false;clearSecrets();notice='Provider is no longer present.';onchange();}
       }else if(current?.ok&&!dirty)selected=current.data;
     }
-    await refreshClients(next.items,refresh);
+    if (mode === 'indexers') await loadClientChoices(0, version);
+    else await refreshClients(next.items,refresh);
     if(alive&&version===listVersion)loading=false;
   }
   async function checkBackoff(){
@@ -549,12 +568,20 @@
       {#each eligible as client(client.id)}<option value={client.id}>{client.name} {tr("· revision")} {client.revision}</option>{/each}
     </select>
   </label>
+  {#if mode === 'indexers'}
+    {#if clientLoadError}<p role="alert">{clientLoadError}</p>{/if}
+    {#if clientOffset !== null}
+      <button type="button" disabled={busy || loading || loadingClients} onclick={() => loadClientChoices(clientOffset ?? 0)}>
+        {clientLoadError ? tr('Retry download client choices') : tr('Load more download client choices')}
+      </button>
+    {/if}
+  {/if}
   {#if bound&&eligible.some(client=>client.id===bound.id)}
     <p>{scopeSummary(bound,domain)}</p>
   {:else if options.download_client_id}
     <p>{tr("Default downloads need this saved client. Choose a compatible")} {protocol} {tr("client or clear the binding.")}</p>
   {:else if !eligible.length&&!loading&&!listError}
-    <p>{#if !clients.length}{tr("No download clients in the loaded providers.")}{:else if !clients.some(client=>client.settings[domain])}{tr("No client has a")} {label} {tr("scope.")}{:else if !clients.some(client=>client.settings[domain]&&client.enabled)}{tr("All")} {label} {tr("clients are disabled.")}{:else}{tr("No enabled")} {label} {tr("client matches the")} {protocol} {tr("protocol.")}{/if}{#if page&&page.total>page.limit} Browse other provider pages for more choices.{/if}</p>
+    <p>{#if !clients.length}{tr("No download clients in the loaded providers.")}{:else if !clients.some(client=>client.settings[domain])}{tr("No client has a")} {label} {tr("scope.")}{:else if !clients.some(client=>client.settings[domain]&&client.enabled)}{tr("All")} {label} {tr("clients are disabled.")}{:else}{tr("No enabled")} {label} {tr("client matches the")} {protocol} {tr("protocol.")}{/if}{#if mode!=='indexers'&&page&&page.total>page.limit} Browse other provider pages for more choices.{/if}</p>
   {/if}
 {/snippet}
 
@@ -804,7 +831,7 @@
             {:else if tracker}
               <p>{tr("Each media scope keeps its own RSS and search policy. Search flags default on only for trackers that have a search API.")}</p>
             {:else}
-              <p>{tr("Enter the numeric category IDs advertised by your indexer, separated by commas. Use provider-list pages to browse client choices. A saved client binding is preserved even when unavailable; default selection requires that client to be eligible for this scope; an explicit client choice overrides the preference. Other search options are preserved.")}</p>
+              <p>{tr("Enter the numeric category IDs advertised by your indexer, separated by commas. Use the client choices for each media type. A saved client binding is preserved even when unavailable; default selection requires that client to be eligible for this scope; an explicit client choice overrides the preference. Other search options are preserved.")}</p>
             {/if}
             <p>{tr("Disabling a scope removes its saved settings.")}</p>
           </fieldset>

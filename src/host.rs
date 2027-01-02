@@ -160,19 +160,9 @@ impl HostConfig {
             rotation.max_archive_files = raw.parse().map_err(|_| "invalid_log_max_files")?;
         }
         config.log_rotation = rotation.validate()?;
-        // Only load OIDC from environment when all five fields are present or when
-        // non-secret OIDC fields are provided in env; a standalone secret may pair
-        // with stored OIDC preferences loaded in `HostConfig::load_preferences()`.
-        let env_oidc_fields = [
-            environment_value("HRRDARR_OIDC_ISSUER")?,
-            environment_value("HRRDARR_OIDC_ORIGIN")?,
-            environment_value("HRRDARR_OIDC_CLIENT_ID")?,
-            environment_value("HRRDARR_OIDC_SUBJECT")?,
-        ];
-        let env_oidc_secret = environment_value("HRRDARR_OIDC_CLIENT_SECRET")?;
-        let defer_oidc_to_preferences =
-            env_oidc_secret.is_some() && env_oidc_fields.iter().all(Option::is_none);
-        config.sign_in = auth::SignIn::from_env_with_deferred_oidc(defer_oidc_to_preferences)?;
+        // The remaining OIDC fields may be stored in host preferences. Validate the
+        // complete configuration after resolving environment overrides against that row.
+        config.sign_in = auth::SignIn::from_env()?;
         config.sign_in.set_url_base(&config.choices.active.url_base);
         config.deployment = Some(Arc::new(crate::health::deployment::Settings::from_env(
             config.sign_in.clone(),

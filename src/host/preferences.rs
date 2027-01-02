@@ -233,23 +233,14 @@ fn validate(values: &HostValues, stored: bool, probe: bool, native_tls: bool) ->
         if values.authentication_method == "external" && any_oidc {
             return Err("invalid_auth_configuration");
         }
-        if any_oidc
-            && environment_value("HRRDARR_OIDC_CLIENT_SECRET")
-                .map_err(|_| "invalid_oidc_configuration")?
-                .is_none_or(|v| v.trim().is_empty())
+        // Allow the operator to stage non-secret settings before provisioning
+        // credentials. Startup validates complete pairs before installing either service.
+        if !values.proxy_username.is_empty()
+            && environment_value("HRRDARR_PROXY")
+                .map_err(|_| "invalid_proxy_configuration")?
+                .is_none_or(|v| v.is_empty())
         {
-            return Err("invalid_oidc_configuration");
-        }
-        if !values.proxy_username.is_empty() {
-            let env_proxy = environment_value("HRRDARR_PROXY")
-                .map_err(|_| "invalid_proxy_configuration")?
-                .is_some_and(|v| !v.is_empty());
-            let env_password = environment_value("HRRDARR_PROXY_PASSWORD")
-                .map_err(|_| "invalid_proxy_configuration")?
-                .is_some_and(|v| !v.is_empty());
-            if !env_proxy || !env_password {
-                return Err("invalid_proxy_configuration");
-            }
+            return Err("invalid_proxy_configuration");
         }
     }
     for (flag, code) in [
@@ -510,10 +501,27 @@ impl HostConfig {
         self.bind_source = next.sources.bind;
         self.allowed_hosts_source = next.sources.allowed_hosts;
         self.trusted_networks_source = next.sources.trusted_networks;
+        // The forms display default must not opt an API-only host into interactive setup.
+        let method_default = matches!(
+            next.sources.authentication_method,
+            HostSettingSource::Default
+        );
+        let required_default = matches!(
+            next.sources.authentication_required,
+            HostSettingSource::Default
+        );
         self.choices.active = next.effective;
         self.sign_in.apply_preferences(
-            &self.choices.active.authentication_method,
-            &self.choices.active.authentication_required,
+            if method_default {
+                ""
+            } else {
+                &self.choices.active.authentication_method
+            },
+            if required_default {
+                ""
+            } else {
+                &self.choices.active.authentication_required
+            },
             &self.choices.active.oidc_issuer,
             &self.choices.active.oidc_origin,
             &self.choices.active.oidc_client_id,
@@ -523,7 +531,10 @@ impl HostConfig {
         if let Some(settings) = &mut self.deployment {
             let dep = Arc::make_mut(settings);
             dep.set_sign_in(self.sign_in.clone());
-            dep.set_proxy(&self.choices.active.proxy)?;
+            dep.set_proxy(
+                &self.choices.active.proxy,
+                &self.choices.active.proxy_username,
+            )?;
         }
         Ok(())
     }
@@ -623,6 +634,17 @@ async fn save(
         .choices
         .view(write.revision + 1, write.stored)
         .map_err(invalid)?;
+    // An API write must not redirect a provisioned client secret to another
+    // issuer. Rotate an active registration through deployment overrides.
+    if environment_value("HRRDARR_OIDC_CLIENT_SECRET")
+        .map_err(invalid)?
+        .is_some()
+        && (next.effective.oidc_issuer != next.active.oidc_issuer
+            || next.effective.oidc_origin != next.active.oidc_origin
+            || next.effective.oidc_client_id != next.active.oidc_client_id)
+    {
+        return Err(invalid("invalid_oidc_configuration"));
+    }
     let data = serde_json::to_string(&next.stored).map_err(|_| unavailable())?;
     let c = store.db.connect().await.map_err(|_| unavailable())?;
     let changed = c

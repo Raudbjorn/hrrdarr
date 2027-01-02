@@ -27,6 +27,7 @@ pub(crate) struct Settings {
     built_at: Option<i64>,
     ping: Option<Url>,
     proxy: Option<Url>,
+    proxy_username: String,
 }
 
 impl std::fmt::Debug for Settings {
@@ -71,7 +72,8 @@ impl Settings {
     pub(crate) fn set_sign_in(&mut self, sign_in: SignIn) {
         self.sign_in = sign_in;
     }
-    pub(crate) fn set_proxy(&mut self, value: &str) -> Result<(), &'static str> {
+    pub(crate) fn set_proxy(&mut self, value: &str, username: &str) -> Result<(), &'static str> {
+        self.proxy_username = username.to_owned();
         self.proxy = if value.is_empty() {
             None
         } else {
@@ -114,6 +116,7 @@ impl Settings {
             built_at: Some(built_at),
             ping,
             proxy,
+            proxy_username: String::new(),
         })
     }
 }
@@ -317,13 +320,13 @@ fn skewed(now: i64, date: i64) -> bool {
     now.abs_diff(date) >= DAY as u64
 }
 
-async fn ping(url: &Url, proxy: Option<&Url>) -> Result<(u16, Option<i64>), ()> {
+async fn ping(url: &Url, proxy: Option<&Url>, username: &str) -> Result<(u16, Option<i64>), ()> {
     let mut client = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .no_proxy()
         .timeout(Duration::from_secs(4));
     if let Some(proxy) = proxy {
-        client = client.proxy(crate::proxy::probe(proxy).map_err(|_| ())?);
+        client = client.proxy(crate::proxy::probe(proxy, username).map_err(|_| ())?);
     }
     let response = client
         .build()
@@ -438,7 +441,7 @@ impl Probes {
                 }
                 let reply = *self
                     .ping
-                    .get_or_init(|| ping(url, settings.proxy.as_ref()))
+                    .get_or_init(|| ping(url, settings.proxy.as_ref(), &settings.proxy_username))
                     .await;
                 if proxy {
                     matches!(reply, Err(()) | Ok((400, _))).then(|| {
@@ -564,9 +567,9 @@ mod tests {
             )
         });
         let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        assert_eq!(ping(&target, Some(&proxy)).await, Ok((400, Some(2))));
+        assert_eq!(ping(&target, Some(&proxy), "").await, Ok((400, Some(2))));
         task.abort();
         let _ = task.await;
-        assert_eq!(ping(&target, Some(&proxy)).await, Err(()));
+        assert_eq!(ping(&target, Some(&proxy), "").await, Err(()));
     }
 }

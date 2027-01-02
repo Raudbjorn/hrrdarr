@@ -1736,7 +1736,7 @@ export type ProviderQuery = {
 /**
  * Episode (tv) or movie ID for indexer tag filtering.
  */
-search_target_id?: number, enabled_clients?: boolean, limit?: number, offset?: number, media_type?: MediaDomain, };
+search_target_id?: number, enabled_clients?: boolean, kind?: ProviderKind, limit?: number, offset?: number, media_type?: MediaDomain, };
 
 export type ProviderRevision = { revision: number, };
 

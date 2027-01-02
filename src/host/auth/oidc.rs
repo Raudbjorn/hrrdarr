@@ -87,13 +87,20 @@ fn secure(url: &Url) -> bool {
 impl Config {
     pub(super) fn from_env() -> Result<Option<Self>, &'static str> {
         let read = super::super::environment_value;
-        Self::parse([
+        let fields = [
             read("HRRDARR_OIDC_ISSUER")?,
             read("HRRDARR_OIDC_ORIGIN")?,
             read("HRRDARR_OIDC_CLIENT_ID")?,
             read("HRRDARR_OIDC_CLIENT_SECRET")?,
             read("HRRDARR_OIDC_SUBJECT")?,
-        ])
+        ];
+        // An incomplete environment is resolved against stored non-secret fields
+        // before authentication is initialized. A complete environment still takes precedence.
+        if fields.iter().all(Option::is_some) {
+            Self::parse(fields)
+        } else {
+            Ok(None)
+        }
     }
 
     pub(super) fn from_resolved(

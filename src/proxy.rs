@@ -6,8 +6,7 @@ use url::Url;
 
 const INVALID: &str = "invalid_proxy_configuration";
 static ROUTE: OnceLock<Option<ConfiguredRoute>> = OnceLock::new();
-pub(crate) const LOCAL_BYPASS_ENTRIES: &str =
-    "localhost,.localhost,127.0.0.0/8,::1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,169.254.0.0/16,fc00::/7,fe80::/10";
+pub(crate) const LOCAL_BYPASS_ENTRIES: &str = "localhost,.localhost,127.0.0.0/8,::1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,169.254.0.0/16,fc00::/7,fe80::/10";
 
 struct ConfiguredRoute {
     proxy: Proxy,
@@ -211,9 +210,9 @@ pub(crate) fn install_with(
 ) -> Result<(), &'static str> {
     let (user, password) = login(resolved_user)?;
     let env_bypass = environment_value("HRRDARR_PROXY_BYPASS")?;
-    let base_bypass = env_bypass.as_deref().or_else(|| {
-        resolved_bypass.filter(|s| !s.is_empty())
-    });
+    let base_bypass = env_bypass
+        .as_deref()
+        .or_else(|| resolved_bypass.filter(|s| !s.is_empty()));
     let effective_bypass = merge_bypass_rules(base_bypass, bypass_local);
     let route = if raw.is_empty() {
         None
@@ -231,10 +230,6 @@ pub(crate) fn install_with(
     ROUTE.set(route).map_err(|_| INVALID)
 }
 
-pub(crate) fn install(raw: &str) -> Result<(), &'static str> {
-    install_with(raw, None, None, false)
-}
-
 pub(crate) fn builder() -> ClientBuilder {
     let client = Client::builder().no_proxy();
     match ROUTE.get() {
@@ -250,8 +245,8 @@ pub(crate) fn dns_delegation() -> DnsDelegation {
         .unwrap_or_default()
 }
 
-pub(crate) fn probe(url: &Url) -> Result<Proxy, &'static str> {
-    let (user, password) = login(None)?;
+pub(crate) fn probe(url: &Url, username: &str) -> Result<Proxy, &'static str> {
+    let (user, password) = login(Some(username))?;
     configured(url.clone(), user.as_deref(), password.as_deref(), None)
 }
 
@@ -259,6 +254,20 @@ pub(crate) fn probe(url: &Url) -> Result<Proxy, &'static str> {
 mod tests {
     use super::*;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[test]
+    fn local_bypass_extends_configured_domains_and_preserves_opt_out() {
+        let list = merge_bypass_rules(Some(".direct.example"), true).unwrap();
+        validate_bypass_list(&list).unwrap();
+        assert!(list.starts_with(".direct.example,"));
+        assert!(list.contains("10.0.0.0/8"));
+        let delegation =
+            DnsDelegation::from_proxy(&origin("http://proxy.example").unwrap(), Some(&list));
+        assert!(!delegation.delegates_dns(&Url::parse("https://cdn.direct.example").unwrap()));
+        assert!(!delegation.delegates_dns(&Url::parse("http://localhost").unwrap()));
+        assert!(delegation.delegates_dns(&Url::parse("https://public.example").unwrap()));
+        assert_eq!(merge_bypass_rules(None, false), None);
+    }
 
     #[tokio::test]
     async fn authenticated_proxy_bypass_and_refusal() {

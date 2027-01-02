@@ -253,7 +253,7 @@
                   {:else if row.source === 'command'}
                     <button
                       type="button"
-                      disabled={busy}
+                      disabled={busy || !!commandsError}
                       aria-label={tr('Cancel queued command {0}', { 0: row.name })}
                       onclick={() => oncancelcommand(row.id)}
                     >
@@ -269,7 +269,7 @@
         </tbody>
       </table>
     </div>
-  {:else}
+  {:else if !commandsError}
     <p>{tr('No commands match the selected filter.')}</p>
   {/if}
 </section>

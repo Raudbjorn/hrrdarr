@@ -3639,8 +3639,8 @@ async fn list(
         (_, None) => (None, "?2 IS NULL".to_owned()),
     };
     let kind_filter = query.kind.map(|k| match k {
-        ProviderKind::Indexer => "indexer",
-        ProviderKind::DownloadClient => "download_client",
+        administration::ProviderKind::Indexer => "indexer",
+        administration::ProviderKind::DownloadClient => "download_client",
     });
     let filter = format!("FROM providers p WHERE {tags} AND
         (?1 IS NULL OR EXISTS(SELECT 1 FROM provider_scopes s WHERE s.provider_id=p.id AND s.media_type=?1))

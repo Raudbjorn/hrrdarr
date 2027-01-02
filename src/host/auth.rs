@@ -117,10 +117,6 @@ impl SignIn {
     }
 
     pub(super) fn from_env() -> Result<Self, &'static str> {
-        Self::from_env_with_deferred_oidc(false)
-    }
-
-    pub(super) fn from_env_with_deferred_oidc(defer_oidc: bool) -> Result<Self, &'static str> {
         let method = match super::environment_value("HRRDARR_AUTH_METHOD")?.as_deref() {
             None => AuthMethod::Default,
             Some("forms") => AuthMethod::Forms,
@@ -143,11 +139,7 @@ impl SignIn {
             Some("true") => true,
             _ => return Err("invalid_basic_login_configuration"),
         };
-        let oidc = if defer_oidc {
-            None
-        } else {
-            oidc::Config::from_env()?
-        };
+        let oidc = oidc::Config::from_env()?;
         let api_keys = credentials::EnvKeys::from_env()?;
         if method == AuthMethod::Basic {
             basic = true;
@@ -161,9 +153,6 @@ impl SignIn {
             session_limits: None,
             url_base: String::new(),
         };
-        if !defer_oidc {
-            sign_in.validate()?;
-        }
         Ok(sign_in)
     }
 
@@ -177,13 +166,8 @@ impl SignIn {
         oidc_subject: &str,
         url_base: &str,
     ) -> Result<(), &'static str> {
-        let env_basic = match super::environment_value("HRRDARR_BASIC_LOGIN")?.as_deref() {
-            None | Some("false") => false,
-            Some("true") => true,
-            _ => return Err("invalid_basic_login_configuration"),
-        };
         let method = match method_str {
-            "" => AuthMethod::Default,
+            "" => self.method,
             "forms" => AuthMethod::Forms,
             "basic" => AuthMethod::Basic,
             "oidc" => AuthMethod::Oidc,
@@ -191,11 +175,12 @@ impl SignIn {
             _ => return Err("invalid_auth_configuration"),
         };
         let required = match required_str {
-            "" | "enabled" => AuthRequired::Enabled,
+            "" => self.required,
+            "enabled" => AuthRequired::Enabled,
             "disabled_for_local_addresses" => AuthRequired::DisabledForLocalAddresses,
             _ => return Err("invalid_auth_configuration"),
         };
-        let basic = env_basic || method == AuthMethod::Basic;
+        let basic = self.basic || method == AuthMethod::Basic;
         let has_resolved_oidc = !oidc_issuer.is_empty()
             || !oidc_origin.is_empty()
             || !oidc_client_id.is_empty()

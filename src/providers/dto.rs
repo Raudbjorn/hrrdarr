@@ -668,7 +668,7 @@ pub struct ProviderQuery {
     #[ts(as = "Option<bool>", optional)]
     pub enabled_clients: bool,
     #[ts(optional)]
-    pub kind: Option<ProviderKind>,
+    pub kind: Option<super::administration::ProviderKind>,
     #[serde(default = "default_limit")]
     #[ts(as = "Option<u16>", optional)]
     pub limit: u16,
