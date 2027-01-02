@@ -29,7 +29,9 @@ class ReportTests(unittest.TestCase):
         body = "\n".join(f"- [x] **P1** #{n}" for n in range(888, 914))
         linked = "- [ ] **P1**  [#930](https://github.com/Raudbjorn/hrrdarr/issues/930)"
         self.assertEqual(runner.tracker_children(body + "\n" + linked)[930], ("P1", True))
-        for bad in ("- [ ] **P3** #915", "- [ ] P1 #915", linked.replace("/930)", "/931)")):
+        # A complete baseline cannot mask a malformed new blocker.
+        self.assertEqual(len(runner.tracker_children(body + "\n- Earlier fixes (`#880`)")), 26)
+        for bad in ("## Added work\n- P1 #915", "1. #915", "- [ ] **P3** #915", "- [ ] P1 #915", linked.replace("/930)", "/931)")):
             with self.assertRaises(ValueError):
                 runner.tracker_children(body + "\n" + bad)
         added = "\n### Localization\n- [ ] **P2** #915"

@@ -597,8 +597,12 @@ def tracker_children(body: str) -> dict[int, tuple[str, bool]]:
             continue
         if not line or line == "---":
             continue
-        if not workstreams and not re.match(r"^(?:[-*+]|\d+[.)])\s*(?:\[|\*\*P\d)", line):
-            continue
+        if not workstreams:
+            # Prose cites earlier issues in backticks. Bare issue references in
+            # list rows must still pass the full child grammar, even under new headings.
+            item = re.match(r"^(?:[-*+]|\d+[.)])\s*(.*)", line)
+            if not item or not re.search(r"^(?:\[|\*\*P\d)|(?<!`)#\d+|/issues/\d+", item[1]):
+                continue
         match = re.fullmatch(
             r"[-*+]\s+\[[ xX]\]\s+\*\*(P[012])\*\*\s+"
             r"(?:#([1-9]\d*)|\[#([1-9]\d*)\]\(https://github.com/Raudbjorn/hrrdarr/issues/\3\))"
