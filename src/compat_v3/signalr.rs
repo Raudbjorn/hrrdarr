@@ -244,10 +244,11 @@ async fn serve(app: &Application, auth: &HubAuth, socket: &mut WebSocket) -> Hub
                 let batch = timeout(IO, changes(app, auth, cursor)).await??;
                 session.last_auth = Instant::now();
                 if let Some(last) = batch.last() {
-                    cursor = last.sequence;
+                    let next_cursor = last.sequence;
                     if !dispatch_batch(app, auth, socket, &mut session, batch).await? {
                         return Ok(());
                     }
+                    cursor = next_cursor;
                 }
             }
         }
@@ -392,7 +393,8 @@ async fn dispatch_batch(
                     Ok(KeyMatch::FallbackSync) => {
                         sync.fallback_sync.insert(change.entity);
                     }
-                    Ok(KeyMatch::Skip) | Err(_) => {}
+                    Ok(KeyMatch::Skip) => {}
+                    Err(err) => record_resolution_error(&mut sync, change.entity, &err),
                 }
             }
             (None, None) => upsert(change.entity, None, change.action),
@@ -412,10 +414,13 @@ async fn dispatch_batch(
             let value = if action == "deleted" {
                 json!({"id": id})
             } else {
-                let Ok(Json(value)) = timeout(IO, resource(app, &entity, id)).await? else {
-                    continue;
-                };
-                value
+                match timeout(IO, resource(app, &entity, id)).await? {
+                    Ok(Json(value)) => value,
+                    Err(err) => {
+                        record_resolution_error(&mut sync, entity, &err);
+                        continue;
+                    }
+                }
             };
             body["resource"] = value;
         }
@@ -431,11 +436,17 @@ async fn dispatch_batch(
     Ok(true)
 }
 
-async fn emit_sync(app: &Application, socket: &mut WebSocket, sync: BatchSync) -> HubResult<()> {
-    for entity in sync.fallback_sync {
-        send(socket, invocation(&entity, json!({"action": "sync"}))).await?;
+fn record_resolution_error(sync: &mut BatchSync, entity: String, err: &Failure) {
+    if err.status() != StatusCode::NOT_FOUND {
+        sync.fallback_sync.insert(entity);
     }
-    if sync.command_sync && !sync.command_updated {
+}
+
+async fn emit_sync(app: &Application, socket: &mut WebSocket, sync: BatchSync) -> HubResult<()> {
+    for entity in &sync.fallback_sync {
+        send(socket, invocation(entity, json!({"action": "sync"}))).await?;
+    }
+    if sync.command_sync && !sync.command_updated && !sync.fallback_sync.contains("command") {
         send(socket, invocation("command", json!({"action": "sync"}))).await?;
     }
     if sync.queue {
@@ -715,5 +726,30 @@ async fn resource(app: &Application, entity: &str, id: i32) -> Result {
             providers::metadata_consumers(State(app.clone()), Some(Path(raw)), RawQuery(None)).await
         }
         _ => Err(missing()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolution_error_records_fallback_sync_only_for_non_404_failures() {
+        let mut sync = BatchSync::default();
+        record_resolution_error(&mut sync, "indexer".into(), &missing());
+        assert!(sync.fallback_sync.is_empty());
+
+        record_resolution_error(
+            &mut sync,
+            "indexer".into(),
+            &Failure::new(StatusCode::SERVICE_UNAVAILABLE),
+        );
+        record_resolution_error(
+            &mut sync,
+            "command".into(),
+            &Failure::new(StatusCode::INTERNAL_SERVER_ERROR),
+        );
+        assert!(sync.fallback_sync.contains("indexer"));
+        assert!(sync.fallback_sync.contains("command"));
     }
 }

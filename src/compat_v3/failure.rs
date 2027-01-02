@@ -20,6 +20,9 @@ struct Reason {
     property: Option<String>,
 }
 impl Failure {
+    pub(super) fn status(&self) -> StatusCode {
+        self.status
+    }
     pub(super) fn new(status: StatusCode) -> Self {
         Self {
             status,

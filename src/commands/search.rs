@@ -535,7 +535,20 @@ pub(super) async fn season_pack_rule(
          JOIN tv_search_members sibling ON sibling.group_id=m.group_id
          JOIN episodes e ON e.id=sibling.episode_id AND e.season=requested.season
          WHERE m.command_id=?1 AND EXISTS (SELECT 1 FROM tv_search_members other
-             WHERE other.group_id=m.group_id AND other.episode_id!=m.episode_id)",
+             WHERE other.group_id=m.group_id AND other.episode_id!=m.episode_id)
+         UNION ALL
+         SELECT p.season_search_age,e.air_date_utc FROM wanted_search_receipt_targets m
+         JOIN wanted_search_receipts wr ON wr.request_id=m.request_id AND wr.media_type='tv'
+         JOIN episodes requested ON requested.id=m.target_id
+         JOIN library_settings l ON l.series_id=requested.series_id AND l.series_type='standard'
+         JOIN transport_preferences p ON p.provider_id=?2 AND p.media_type='tv' AND p.season_search_age>0
+         JOIN wanted_search_receipt_targets sibling ON sibling.request_id=m.request_id
+         JOIN episodes e ON e.id=sibling.target_id AND e.series_id=requested.series_id AND e.season=requested.season
+         WHERE m.command_id=?1 AND requested.season>=1 AND EXISTS (
+             SELECT 1 FROM wanted_search_receipt_targets other
+             JOIN episodes oe ON oe.id=other.target_id
+             WHERE other.request_id=m.request_id AND other.target_id!=m.target_id
+               AND oe.series_id=requested.series_id AND oe.season=requested.season)",
         params![command.to_string(), indexer.to_string()],
     ).await?;
     let mut old = false;
