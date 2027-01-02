@@ -156,6 +156,12 @@ async fn health_schema41_upgrade_rollback_preserves_rows_and_admission_predicate
                 row.push(libsql::Value::Text("copy".into()));
             }
         }
+        if *table == "completed_download_handling_settings" {
+            // 0310 appends both retry flags and the polling interval, all defaulting to 1.
+            for row in &mut expected {
+                row.extend(std::iter::repeat_n(libsql::Value::Integer(1), 3));
+            }
+        }
         assert_eq!(&rows(&c, table).await?, &expected);
     }
     // Remove only the later selection-default exception and exact Health/scan
