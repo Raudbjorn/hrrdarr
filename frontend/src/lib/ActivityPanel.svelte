@@ -8,6 +8,7 @@
   import type {
     ClientControlInput,
     ClientControlResult,
+    MediaDomain,
     QueueObservation,
     QueueSnapshot,
     RefreshSchedule,
@@ -15,6 +16,7 @@
   import {
     controlDownload,
     createCommand,
+    listCommands,
     listRefreshSchedules,
     type Result,
     type SettingsWriteState,
@@ -43,6 +45,7 @@
   let readError = $state('');
   let notice = $state('');
   let refreshNonce = $state(0);
+  let pendingRefreshTarget = $state<{ provider_id: string; media_type: MediaDomain } | null>(null);
 
   const locked = $derived(mutating || uncertain || relatedWrite !== 'idle');
   let alive = true;
@@ -76,10 +79,21 @@
       return false;
     }
     const token = version;
+    const mustVerifyCommand = reconcile && uncertain;
+    const targetToCheck = pendingRefreshTarget;
     reading = true;
     clearTimeout(timer);
     readError = '';
-    const saved = await listRefreshSchedules();
+    const [saved, commandsResult] = await Promise.all([
+      listRefreshSchedules(),
+      mustVerifyCommand
+        ? listCommands({
+            limit: 25,
+            offset: 0,
+            ...(targetToCheck ? { media_type: targetToCheck.media_type } : {}),
+          })
+        : Promise.resolve(null),
+    ]);
     if (!alive || token !== version || document.hidden) {
       reading = false;
       schedulePoll();
@@ -88,16 +102,33 @@
     reading = false;
     if (saved.ok) {
       schedules = saved.data;
-      if (reconcile) {
-        uncertain = false;
-        error = '';
-        notice = 'Activity refreshed. Inspect the current queue before issuing another request.';
-      }
     } else {
       readError = saved.error;
     }
+    if (mustVerifyCommand) {
+      if (saved.ok && commandsResult?.ok) {
+        const latest = targetToCheck
+          ? commandsResult.data.items.find(
+              item =>
+                item.target.provider_id === targetToCheck.provider_id &&
+                item.target.media_type === targetToCheck.media_type,
+            )
+          : commandsResult.data.items[0];
+        uncertain = false;
+        pendingRefreshTarget = null;
+        error = '';
+        notice = latest
+          ? `Readback complete. Latest refresh command ${latest.id} is ${latest.status}. Inspect the queue before issuing another request.`
+          : 'Readback complete. No matching refresh command was found in recent history. Inspect the queue before retrying.';
+      } else if (commandsResult && !commandsResult.ok) {
+        readError = readError ? `${readError} ${commandsResult.error}` : commandsResult.error;
+      }
+    } else if (reconcile && saved.ok) {
+      error = '';
+      notice = 'Activity refreshed. Inspect the current queue before issuing another request.';
+    }
     schedulePoll();
-    return saved.ok;
+    return saved.ok && (!mustVerifyCommand || Boolean(commandsResult?.ok));
   }
 
   async function reloadActivity() {
@@ -180,9 +211,11 @@
       error = `${result.error}${result.code ? ` (${result.code})` : ''}`;
       uncertain = result.status === undefined || result.status >= 500;
       if (uncertain) {
-        error += ' The request may have committed. Reload activity to inspect saved state before another action.';
+        pendingRefreshTarget = scope.target;
+        error += ' The request may have committed. Reload activity to inspect saved command state before another action.';
       }
     } else {
+      pendingRefreshTarget = null;
       notice = 'Refresh command accepted. Enabled import policies can process confirmed completed downloads.';
       refreshNonce++;
     }

@@ -37,6 +37,7 @@
     loadQueueTableOptions,
     matchesQueueRow,
     queueClientProtocol,
+    sameQueueSnapshotGeneration,
     saveQueueCustomFilters,
     saveQueueTableOptions,
     sortQueueRows,
@@ -90,6 +91,10 @@
   let refresh = $state(0);
   let pageOffset = $state(0);
   let directOffset = 0;
+  let clientWindowOffset = $state(0);
+  let clientTotal = $state(0);
+  let clientWindowCount = $state(0);
+  let clientWindowSize = $state(32);
   let marking = $state(false);
   let markError = $state('');
   let markNotice = $state('');
@@ -127,6 +132,7 @@
     paths = {};
     pageOffset = 0;
     directOffset = 0;
+    if (next.media !== view.media) clientWindowOffset = 0;
     view = next;
     sortKey = next.sort;
     search = next.search;
@@ -380,6 +386,8 @@
   }
 
   const directSingleScope = $derived(
+    clientTotal <= 1 &&
+    clientWindowOffset === 0 &&
     scopes.length === 1 &&
     tableOptions.pageSize === 25 &&
     isNativeQueueSort(sortKey) &&
@@ -462,18 +470,29 @@
     const activeSort = sortKey;
     const opts = tableOptions;
     const queueFilter = activeFilter;
+    const windowStart = clientWindowOffset;
     refresh;
     providerVersion;
     let stopped = false;
     let reading = false;
     let timer: ReturnType<typeof setTimeout>;
 
-    async function loadAllClients(domainFilter: MediaDomain | undefined): Promise<{ ok: true; items: Provider[] } | { ok: false; error: string }> {
+    async function loadClientWindow(
+      domainFilter: MediaDomain | undefined,
+      startOffset: number,
+    ): Promise<
+      | { ok: true; items: Provider[]; total: number; windowSize: number }
+      | { ok: false; error: string }
+    > {
       const collected: Provider[] = [];
-      let clientOffset = 0;
+      let clientOffset = startOffset;
+      let totalClients = 0;
+      let pageSize = 4;
       for (let pageIndex = 0; pageIndex < MAX_CLIENT_PAGES; pageIndex++) {
         const res = await listQueueClients(clientOffset, domainFilter);
         if (!res.ok) return res;
+        totalClients = res.data.total;
+        if (res.data.limit > 0) pageSize = res.data.limit;
         collected.push(...res.data.items);
         if (
           res.data.items.length === 0 ||
@@ -484,19 +503,29 @@
         }
         clientOffset += res.data.limit;
       }
-      return { ok: true, items: collected };
+      return { ok: true, items: collected, total: totalClients, windowSize: MAX_CLIENT_PAGES * pageSize };
     }
 
     async function read() {
       if (reading || stopped || document.hidden) return;
       reading = busy = true;
-      const clients = await loadAllClients(filters.media || undefined);
+      const clients = await loadClientWindow(filters.media || undefined, windowStart);
       if (stopped) return;
       if (!clients.ok) {
         error = clients.error;
         scopes = [];
+        clientTotal = 0;
+        clientWindowCount = 0;
       } else {
+        if (windowStart > 0 && clients.items.length === 0 && clients.total > 0) {
+          clientWindowOffset = 0;
+          reading = busy = false;
+          return;
+        }
         error = '';
+        clientTotal = clients.total;
+        clientWindowCount = clients.items.length;
+        clientWindowSize = clients.windowSize;
         const targets = clients.items.flatMap(client =>
           DOMAINS.filter(domain => (!filters.media || domain === filters.media) && client.settings[domain]).map(
             domain => ({
@@ -511,6 +540,8 @@
           ),
         );
         const isDirect =
+          clients.total <= 1 &&
+          windowStart === 0 &&
           targets.length === 1 &&
           opts.pageSize === 25 &&
           isNativeQueueSort(activeSort) &&
@@ -537,46 +568,83 @@
                 ? undefined
                 : filters.search || undefined;
 
-            const firstOffset = isDirect ? directOffset : 0;
-            const response = await getQueueSnapshot(entry.target, firstOffset, {
-              q: qParam,
-              sort: backendSort,
-              descending: filters.descending,
-            });
-            if (!response.ok) {
-              return response.code === 'queue_snapshot_unavailable' ? base : { ...base, error: response.error };
-            }
-            const snapshot = response.data;
-            if (
-              snapshot.provider_revision !== entry.client.revision ||
-              snapshot.target.provider_id !== entry.client.id ||
-              snapshot.target.media_type !== entry.domain
-            ) {
-              return { ...base, error: 'The client or scope changed. Refresh downloads for the current settings.' };
-            }
             if (isDirect) {
+              const response = await getQueueSnapshot(entry.target, directOffset, {
+                q: qParam,
+                sort: backendSort,
+                descending: filters.descending,
+              });
+              if (!response.ok) {
+                return response.code === 'queue_snapshot_unavailable' ? base : { ...base, error: response.error };
+              }
+              const snapshot = response.data;
+              if (
+                snapshot.provider_revision !== entry.client.revision ||
+                snapshot.target.provider_id !== entry.client.id ||
+                snapshot.target.media_type !== entry.domain
+              ) {
+                return { ...base, error: 'The client or scope changed. Refresh downloads for the current settings.' };
+              }
               return { ...base, snapshot, items: snapshot.items, truncated: false };
             }
-            const merged = [...snapshot.items];
-            let truncated = false;
-            if (snapshot.total > merged.length && snapshot.limit > 0) {
-              let nextOffset = snapshot.offset + snapshot.items.length;
-              let pageCount = 1;
-              while (nextOffset < snapshot.total && pageCount < MAX_UNIFIED_PAGES_PER_SCOPE) {
-                const more = await getQueueSnapshot(entry.target, nextOffset, {
-                  q: qParam,
-                  sort: backendSort,
-                  descending: filters.descending,
-                });
-                if (stopped) return base;
-                if (!more.ok || !more.data.items.length) break;
-                merged.push(...more.data.items);
-                nextOffset += more.data.items.length;
-                pageCount++;
+
+            for (let attempt = 0; attempt < 2; attempt++) {
+              const response = await getQueueSnapshot(entry.target, 0, {
+                q: qParam,
+                sort: backendSort,
+                descending: filters.descending,
+              });
+              if (stopped) return base;
+              if (!response.ok) {
+                return response.code === 'queue_snapshot_unavailable' ? base : { ...base, error: response.error };
               }
-              if (merged.length < snapshot.total) truncated = true;
+              const snapshot = response.data;
+              if (
+                snapshot.provider_revision !== entry.client.revision ||
+                snapshot.target.provider_id !== entry.client.id ||
+                snapshot.target.media_type !== entry.domain
+              ) {
+                return { ...base, error: 'The client or scope changed. Refresh downloads for the current settings.' };
+              }
+              const merged: QueueObservation[] = [...snapshot.items];
+              const seenHashes = new Set(snapshot.items.map(row => row.download.hash));
+              let generationChanged = false;
+              if (snapshot.total > merged.length && snapshot.limit > 0) {
+                let nextOffset = snapshot.offset + snapshot.items.length;
+                let pageCount = 1;
+                while (nextOffset < snapshot.total && pageCount < MAX_UNIFIED_PAGES_PER_SCOPE) {
+                  const more = await getQueueSnapshot(entry.target, nextOffset, {
+                    q: qParam,
+                    sort: backendSort,
+                    descending: filters.descending,
+                  });
+                  if (stopped) return base;
+                  if (!more.ok) {
+                    return { ...base, error: more.error };
+                  }
+                  if (!sameQueueSnapshotGeneration(snapshot, more.data)) {
+                    generationChanged = true;
+                    break;
+                  }
+                  if (!more.data.items.length) {
+                    generationChanged = merged.length < snapshot.total;
+                    break;
+                  }
+                  for (const item of more.data.items) {
+                    if (!seenHashes.has(item.download.hash)) {
+                      seenHashes.add(item.download.hash);
+                      merged.push(item);
+                    }
+                  }
+                  nextOffset += more.data.items.length;
+                  pageCount++;
+                }
+              }
+              if (!generationChanged) {
+                return { ...base, snapshot, items: merged, truncated: merged.length < snapshot.total };
+              }
             }
-            return { ...base, snapshot, items: merged, truncated };
+            return { ...base, error: 'Queue snapshot changed while reading pages. Reload client downloads.' };
           }),
         );
         if (stopped) return;
@@ -684,6 +752,7 @@
           const next = event.currentTarget.value as UnifiedQueueSort;
           sortKey = next;
           pageOffset = 0;
+          directOffset = 0;
           if (isNativeQueueSort(next)) view = { ...view, sort: next, search: search.trim() };
         }}
       >
@@ -703,6 +772,7 @@
         value={view.descending ? 'desc' : 'asc'}
         onchange={event => {
           pageOffset = 0;
+          directOffset = 0;
           view = { ...view, descending: event.currentTarget.value === 'desc', search: search.trim() };
         }}
       >
@@ -1100,6 +1170,35 @@
       {:else}
         <p>{tr('No downloads observed.')}</p>
       {/if}
+    {/if}
+    {#if clientTotal > clientWindowCount || clientWindowOffset > 0}
+      <div class="pager" role="group" aria-label={tr('Download client pages')}>
+        <button
+          type="button"
+          disabled={busy || clientWindowOffset === 0}
+          onclick={() => {
+            pageOffset = 0;
+            directOffset = 0;
+            clientWindowOffset = Math.max(0, clientWindowOffset - clientWindowSize);
+          }}
+        >
+          {tr('Previous queue clients')}
+        </button>
+        <span>
+          {tr('Clients')} {clientWindowCount > 0 ? `${clientWindowOffset + 1}–${clientWindowOffset + clientWindowCount}` : 0} of {clientTotal}
+        </span>
+        <button
+          type="button"
+          disabled={busy || clientWindowOffset + clientWindowCount >= clientTotal}
+          onclick={() => {
+            pageOffset = 0;
+            directOffset = 0;
+            clientWindowOffset = clientWindowOffset + clientWindowSize;
+          }}
+        >
+          {tr('Next queue clients')}
+        </button>
+      </div>
     {/if}
   {/if}
 

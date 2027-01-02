@@ -421,7 +421,13 @@ await withMockApp(
       const q = (url.searchParams.get('q') || '').toLowerCase();
       const base = queueSnapshots[`${providerId}:${domain}`];
       if (!base) return fulfillJson(route, { error: { code: 'queue_snapshot_unavailable', message: 'None' } }, 404);
-      const filtered = base.items.filter(row => !q || row.download.name.toLowerCase().includes(q));
+      const filtered = base.items.filter(
+        row =>
+          !q ||
+          row.download.name.toLowerCase().includes(q) ||
+          (row.download.category || '').toLowerCase().includes(q) ||
+          (row.download.status || '').toLowerCase().includes(q),
+      );
       return fulfillJson(route, { ...base, items: filtered, total: filtered.length, limit: 25, offset: 0 });
     }
     if (pathname.endsWith('/parse')) {
@@ -554,6 +560,13 @@ await withMockApp(
     await page.waitForFunction(() => document.querySelectorAll('table[aria-label="Activity queue"] tbody tr[data-domain="movies"]').length === 3);
     assert.equal(await queueTable.locator('tbody tr[data-domain="tv"]').count(), 0);
     await page.getByLabel('Queue media').selectOption('');
+    await page.waitForFunction(() => document.querySelectorAll('table[aria-label="Activity queue"] tbody tr').length === 6);
+
+    // Unified status search matches rows by download status even when titles omit the status term.
+    const queueSearch = page.getByLabel('Search client downloads', { exact: true });
+    await queueSearch.fill('downloading');
+    await page.waitForFunction(() => document.querySelectorAll('table[aria-label="Activity queue"] tbody tr').length === 2);
+    await queueSearch.fill('');
     await page.waitForFunction(() => document.querySelectorAll('table[aria-label="Activity queue"] tbody tr').length === 6);
 
     // Queue Table Options modal: toggle unknown TV/Movie items + Size column + persistence across reload.

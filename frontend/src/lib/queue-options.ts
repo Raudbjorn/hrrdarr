@@ -356,6 +356,17 @@ function queueFieldValue(row: UnifiedQueueRow, field: QueueCustomFilterField): s
   }
 }
 
+export function sameQueueSnapshotGeneration(a: QueueSnapshot, b: QueueSnapshot): boolean {
+  return (
+    a.target.provider_id === b.target.provider_id &&
+    a.target.media_type === b.target.media_type &&
+    a.provider_revision === b.provider_revision &&
+    a.command_id === b.command_id &&
+    a.observed_at === b.observed_at &&
+    a.total === b.total
+  );
+}
+
 export function matchesQueueRow(
   row: UnifiedQueueRow,
   options: QueueTableOptions,
@@ -398,6 +409,10 @@ export function matchesQueueRow(
     const haystack = [
       row.item.download.name,
       row.item.download.category,
+      row.item.download.status,
+      status.label,
+      row.item.processing ?? '',
+      row.item.failed ? 'failed' : '',
       row.clientName,
       row.mediaLabel,
       row.protocol,

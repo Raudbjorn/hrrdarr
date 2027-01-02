@@ -8,6 +8,7 @@ import {
   matchesQueueRow,
   normalizeQueueTableOptions,
   queueClientProtocol,
+  sameQueueSnapshotGeneration,
   sanitizeQueueCustomFilters,
   sortQueueRows,
 } from '../src/lib/queue-options.ts';
@@ -141,6 +142,35 @@ test('queue filtering respects showUnknownSeriesItems, showUnknownMovieItems, pr
   assert.equal(activeQueueFilterCount(withCustom), 1);
   assert.equal(matchesQueueRow(mvUnknown, defaultQueueTableOptions(), withCustom, custom, ''), true);
   assert.equal(matchesQueueRow(tvKnown, defaultQueueTableOptions(), withCustom, custom, ''), false);
+
+  // Free-text search preserves API status matches (paused, downloading, stalled, failed) across unified scopes.
+  const pausedRow = sampleRow({ download: { name: 'Quiet.S01E01', category: 'tv', status: 'paused', hash: 'e'.repeat(40) } });
+  const failedRow = sampleRow({ item: { failed: true }, download: { name: 'Broken.S01E01', category: 'tv', status: 'completed', hash: 'f'.repeat(40) } });
+  assert.equal(matchesQueueRow(pausedRow, defaultQueueTableOptions(), baseFilter, [], 'paused'), true);
+  assert.equal(matchesQueueRow(tvKnown, defaultQueueTableOptions(), baseFilter, [], 'downloading'), true);
+  assert.equal(matchesQueueRow(tvKnown, defaultQueueTableOptions(), baseFilter, [], 'paused'), false);
+  assert.equal(matchesQueueRow(failedRow, defaultQueueTableOptions(), baseFilter, [], 'failed'), true);
+});
+
+test('sameQueueSnapshotGeneration detects snapshot replacement across pages', () => {
+  const base = {
+    target: { provider_id: 'c1', media_type: 'tv' },
+    provider_revision: 3,
+    observed_at: 1700000000,
+    command_id: 'cmd-1',
+    failed_at: null,
+    refresh_error: null,
+    items: [],
+    total: 40,
+    limit: 25,
+    offset: 0,
+  };
+  assert.equal(sameQueueSnapshotGeneration(base, { ...base, offset: 25 }), true);
+  assert.equal(sameQueueSnapshotGeneration(base, { ...base, command_id: 'cmd-2', offset: 25 }), false);
+  assert.equal(sameQueueSnapshotGeneration(base, { ...base, observed_at: 1700000060, offset: 25 }), false);
+  assert.equal(sameQueueSnapshotGeneration(base, { ...base, provider_revision: 4, offset: 25 }), false);
+  assert.equal(sameQueueSnapshotGeneration(base, { ...base, total: 39, offset: 25 }), false);
+  assert.equal(sameQueueSnapshotGeneration(base, { ...base, target: { provider_id: 'c1', media_type: 'movies' } }), false);
 });
 
 test('unified queue sorting orders across clients and domains cleanly', () => {
