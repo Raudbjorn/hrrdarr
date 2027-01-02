@@ -3,10 +3,11 @@ use super::error::{
     bad_category, bad_endpoint, bad_label, bad_tags, invalid, no_scope, same_category,
 };
 use super::{
-    Credentials, MAX_MINIMUM_SEEDERS, ProviderSettings, Result, TorrentPlacement,
-    TorrentQueuePriority, TrackerKind, UsenetPriority, bad, blackhole, freebox, indexer,
+    Credentials, MAX_MINIMUM_SEEDERS, Protocol, ProviderSettings, Result, SeedCriteria,
+    TorrentPlacement, TrackerKind, UsenetPriority, bad, blackhole, freebox, indexer,
     indexer_options, label_client, nzbget, nzbvortex, qbittorrent, rqbit, sabnzbd, transmission,
-    valid_remote_directory, valid_selection, valid_torrent_category, valid_torrent_label,
+    valid_remote_directory, valid_selection, valid_size_element_name, valid_torrent_category,
+    valid_torrent_label,
 };
 use crate::api::{Change, MediaDomain, change};
 use serde::{Deserialize, Serialize};
@@ -76,14 +77,25 @@ impl ProviderSettings {
                 if tv.is_none() && movies.is_none() {
                     return Err(no_scope());
                 }
-                if tv.as_ref().is_some_and(|s| !s.required_flags.is_empty())
-                    || movies
-                        .as_ref()
-                        .is_some_and(|s| !valid_flags(&s.required_flags))
-                    || tv
-                        .iter()
-                        .chain(movies.iter())
-                        .any(|s| s.minimum_seeders.is_some_and(|n| n > MAX_MINIMUM_SEEDERS))
+                if tv.as_ref().is_some_and(|s| {
+                    !s.required_flags.is_empty()
+                        || !valid_selection(&s.multi_languages, true, true)
+                        || !valid_selection(&s.fail_downloads, true, false)
+                        || s.size_element_name
+                            .as_deref()
+                            .is_some_and(|name| !valid_size_element_name(name))
+                }) || movies.as_ref().is_some_and(|s| {
+                    !valid_flags(&s.required_flags)
+                        || !valid_selection(&s.multi_languages, false, true)
+                        || !valid_selection(&s.fail_downloads, false, false)
+                        || s.reject_blocked_extensions
+                        || s.size_element_name
+                            .as_deref()
+                            .is_some_and(|name| !valid_size_element_name(name))
+                }) || tv
+                    .iter()
+                    .chain(movies.iter())
+                    .any(|s| s.minimum_seeders.is_some_and(|n| n > MAX_MINIMUM_SEEDERS))
                 {
                     return Err(bad());
                 }
@@ -98,6 +110,7 @@ impl ProviderSettings {
             | Self::Passthepopcorn { .. }
             | Self::Torrentpotato { .. } => {
                 let (kind, tv, movies) = self.tracker_parts().ok_or_else(bad)?;
+                let torrent = self.protocol() == Protocol::Torrent;
                 let (serves_tv, serves_movies) = kind.domains();
                 if (tv.is_none() && movies.is_none())
                     || (tv.is_some() && !serves_tv)
@@ -107,11 +120,19 @@ impl ProviderSettings {
                 }
                 if tv.as_ref().is_some_and(|s| {
                     !s.required_flags.is_empty()
+                        || !valid_selection(&s.multi_languages, true, true)
+                        || !valid_selection(&s.fail_downloads, true, false)
+                        || (!torrent
+                            && (s.reject_blocklisted_hashes || s.reject_blocked_extensions))
                         || (s.anime_standard_format_search
                             && !matches!(kind, TrackerKind::Nyaa | TrackerKind::Fanzub))
                         || (!s.anime_categories.is_empty() && kind != TrackerKind::Filelist)
                 }) || movies.as_ref().is_some_and(|s| {
                     !valid_flags(&s.required_flags)
+                        || !valid_selection(&s.multi_languages, false, true)
+                        || !valid_selection(&s.fail_downloads, false, false)
+                        || s.reject_blocked_extensions
+                        || (!torrent && s.reject_blocklisted_hashes)
                         || s.anime_standard_format_search
                         || !s.anime_categories.is_empty()
                 }) {
@@ -364,15 +385,14 @@ impl ProviderSettings {
                                 .as_ref()
                                 .is_some_and(|d| !rqbit::valid_root(d) || s.category != "tribler")
                             || movies.is_some()
-                            || s.add_paused
-                            || s.recent_priority != TorrentQueuePriority::Last
-                            || s.older_priority != TorrentQueuePriority::Last
                             || matches!(s.category.as_str(), "." | ".."))
                     {
                         return Err(bad());
                     }
                     if let Self::Rqbit { download_root, .. } = self
-                        && !rqbit::valid_root(download_root)
+                        && download_root
+                            .as_deref()
+                            .is_some_and(|r| !rqbit::valid_root(r))
                     {
                         return Err(bad());
                     }
@@ -469,12 +489,55 @@ pub struct ProviderInput {
     #[serde(default, deserialize_with = "change")]
     #[ts(as = "Option<u16>", optional = nullable)]
     pub http_timeout_seconds: Change<u16>,
+    #[serde(default, alias = "removeCompletedDownloads")]
+    #[ts(optional = nullable)]
+    pub remove_completed_downloads: Option<bool>,
+    #[serde(default, alias = "removeFailedDownloads")]
+    #[ts(optional = nullable)]
+    pub remove_failed_downloads: Option<bool>,
+    #[serde(default, alias = "seasonSearchMaximumSingleEpisodeAge")]
+    #[ts(optional = nullable)]
+    pub season_search_maximum_single_episode_age: Option<i32>,
+    #[serde(default, deserialize_with = "change", alias = "seedCriteria")]
+    #[ts(as = "Option<SeedCriteria>", optional = nullable)]
+    pub seed_criteria: Change<SeedCriteria>,
     pub settings: ProviderSettings,
     #[serde(default, deserialize_with = "change")]
     #[ts(as="Option<Credentials>",optional=nullable)]
     pub credentials: Change<Credentials>,
 }
 impl ProviderInput {
+    pub(crate) fn validate_transport_preferences(&self) -> Result<()> {
+        let is_client = self.settings.is_download_client();
+        if !is_client
+            && (self.remove_completed_downloads.is_some() || self.remove_failed_downloads.is_some())
+        {
+            return Err(bad());
+        }
+        let (serves_tv, _) = self.settings.indexer_domains();
+        if let Some(age) = self.season_search_maximum_single_episode_age
+            && (is_client || !serves_tv || age < 0)
+        {
+            return Err(bad());
+        }
+        let torrent_indexer = !is_client && self.settings.protocol() == Protocol::Torrent;
+        match self.seed_criteria {
+            Change::Missing => {}
+            Change::Null => {
+                if !torrent_indexer {
+                    return Err(bad());
+                }
+            }
+            Change::Value(seed) => {
+                if !torrent_indexer {
+                    return Err(bad());
+                }
+                seed.validate(serves_tv)?;
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn resolved_http_timeout_seconds(&self, existing: Option<u16>) -> Option<u16> {
         match self.http_timeout_seconds {
             Change::Missing => existing,
@@ -505,6 +568,18 @@ pub struct Provider {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional = nullable)]
     pub http_timeout_seconds: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub remove_completed_downloads: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub remove_failed_downloads: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub season_search_maximum_single_episode_age: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub seed_criteria: Option<SeedCriteria>,
     pub settings: ProviderSettings,
     pub has_credentials: bool,
     pub test_supported: bool,

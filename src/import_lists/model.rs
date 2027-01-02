@@ -194,6 +194,16 @@ pub struct Field {
 }
 
 #[derive(Debug, Clone, Serialize, ts_rs::TS)]
+#[ts(rename = "ImportListOAuthSetupGuide")]
+pub struct OAuthSetupGuide {
+    pub provider: &'static str,
+    pub registration_url: &'static str,
+    pub env_vars: Vec<&'static str>,
+    pub env_configured: bool,
+    pub instructions: &'static str,
+}
+
+#[derive(Debug, Clone, Serialize, ts_rs::TS)]
 #[ts(rename = "ImportListImplementation")]
 pub struct ImplementationSchema {
     pub implementation: &'static str,
@@ -209,6 +219,10 @@ pub struct ImplementationSchema {
     /// Trakt, Simkl), `pin` (sign in on a page that carries the code: plex.tv) or `redirect`
     /// (approve, then the service redirects back: MyAnimeList); null without a grant flow.
     pub authorization: Option<&'static str>,
+    /// Developer-application registration guidance and environment-variable default status.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub oauth_setup: Option<OAuthSetupGuide>,
     /// Why the service can no longer be read. A saved list stays, but no new one can be added.
     pub discontinued: Option<&'static str>,
 }

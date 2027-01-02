@@ -2123,24 +2123,13 @@ mod tests {
         std::fs::create_dir(&dir).unwrap();
         let path = dir.join("db");
         {
-            let db = Database::open_local(&path).await.unwrap();
-            let c = db.connect().await.unwrap();
-            // Simulate a 0287 database with one kept local session and one kept OIDC session.
-            let drop_signalr = include_str!("../../migrations/0289_signalr_broadcasters.sql")
-                .lines()
-                .filter_map(|line| line.strip_prefix("CREATE TRIGGER "))
-                .map(|sql| format!("DROP TRIGGER {};", sql.split_whitespace().next().unwrap()))
-                .collect::<String>();
-            c.execute_batch(&format!(
-                "{drop_signalr}
-                 DROP INDEX v3_command_batch_members_command;
-                 ALTER TABLE live_changes DROP COLUMN resource_key;
-                 DROP TABLE oidc_logout_jti;
-                 ALTER TABLE administrator_sessions DROP COLUMN oidc_sid_digest;
-                 DELETE FROM schema_migrations WHERE name IN ('oidc_session_sid', 'signalr_broadcasters');"
-            ))
-            .await
-            .unwrap();
+            // Reasoning: seed a real pre-0288 prefix via open_local_before so subsequent
+            // migrations (0289_signalr_broadcasters, 0290_download_client_parity, etc.)
+            // do not leave later rows in schema_migrations and trigger a history mismatch.
+            let db = crate::db::open_local_before(&path, "oidc_session_sid")
+                .await
+                .unwrap();
+            let c = db.connect().unwrap();
             let local_tok = sha256_hex(b"local-tok");
             let local_proof = sha256_hex(b"local-proof");
             let oidc_tok = sha256_hex(b"oidc-tok");

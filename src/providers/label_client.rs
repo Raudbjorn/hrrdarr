@@ -93,12 +93,15 @@ pub(crate) struct AddRequest<'a> {
     /// The release's minimum seed ratio as a fraction (0.2 means 20%). Clients that can stop a
     /// task at a ratio use it; clients that cannot ignore it.
     pub ratio_limit: Option<f64>,
+    pub seeding_minutes: Option<i64>,
+    pub tags: &'a [String],
     pub source: &'a AddSource,
     pub hash: &'a str,
     pub label: &'a str,
     pub paused: bool,
     /// Move to the top of the queue after adding.
     pub first: bool,
+    pub priority: TorrentQueuePriority,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum AddReply {
@@ -204,7 +207,7 @@ pub struct PreparedTorrent {
     identity: SubmissionIdentity,
     pub(super) source: AddSource,
     first: bool,
-    #[allow(dead_code)]
+    priority: TorrentQueuePriority,
     options: QbitOptions,
 }
 impl PreparedTorrent {
@@ -372,10 +375,13 @@ fn owned_path(wire: &impl Wire, scope: &TorrentLabelScope, torrent: &RawTorrent)
     matches_path(scope, torrent)
         || wire.nested_directory()
             && validate_remote_path(&torrent.save_path).is_ok()
-            && scope
-                .directory
-                .as_ref()
-                .is_some_and(|root| super::transmission::within(&torrent.save_path, root))
+            && scope.directory.as_ref().is_some_and(|root| {
+                if rooted(root) {
+                    super::transmission::within(&torrent.save_path, root)
+                } else {
+                    super::transmission::within(&torrent.save_path, &format!("/{root}"))
+                }
+            })
 }
 
 async fn observe<W: Wire>(
@@ -553,15 +559,15 @@ pub async fn prepare(
     if !supports_priorities(settings) {
         return Err(QbitError::UnsupportedFeature);
     }
-    // The Tribler REST contract accepts magnets only. Reject unsupported input
-    // before fetching a release URL or journaling a potentially submitted add.
-    // Hadouken cannot configure a seed limit or a seed time; Freebox configures a
-    // stop ratio only. A release that demands more is refused here instead of being
-    // accepted and silently ignored.
-    if matches!(settings, ProviderSettings::Hadouken { .. })
-        && (options.ratio_limit.is_some()
-            || options.seeding_minutes.is_some()
-            || options.inactive_seeding_minutes.is_some())
+    // Hadouken webui.addTorrent and Flood v4.9.5 strict add schemas expose no per-torrent
+    // seed-limit fields; Freebox configures a stop ratio only. A release that demands more
+    // is refused here instead of being silently ignored.
+    if matches!(
+        settings,
+        ProviderSettings::Hadouken { .. } | ProviderSettings::Flood { .. }
+    ) && (options.ratio_limit.is_some()
+        || options.seeding_minutes.is_some()
+        || options.inactive_seeding_minutes.is_some())
     {
         return Err(QbitError::UnsupportedFeature);
     }
@@ -570,10 +576,14 @@ pub async fn prepare(
     {
         return Err(QbitError::UnsupportedFeature);
     }
-    if matches!(settings, ProviderSettings::Tribler { .. })
-        && !matches!(&source, AddSource::Magnet(_))
+    if options
+        .ratio_limit
+        .is_some_and(|n| !n.is_finite() || !(0.0..=MAX_RATIO).contains(&n))
+        || options
+            .seeding_minutes
+            .is_some_and(|n| !(0..=i32::MAX as i64).contains(&n))
     {
-        return Err(QbitError::UnsupportedFeature);
+        return Err(QbitError::InvalidRequest);
     }
     let (source, identities) = qbittorrent::resolve_source(operation, source).await?;
     let hash = identities
@@ -586,11 +596,12 @@ pub async fn prepare(
         AddSource::Torrent { bytes, .. } => bytes,
         AddSource::Url(_) => return Err(QbitError::InvalidRequest),
     };
-    let first = if recent {
+    let priority = if recent {
         configured.recent_priority
     } else {
         configured.older_priority
-    } == TorrentQueuePriority::First;
+    };
+    let first = priority == TorrentQueuePriority::First;
     let mut identity = SubmissionIdentity::tokenized(
         target,
         hash,
@@ -599,15 +610,15 @@ pub async fn prepare(
     );
     if matches!(settings, ProviderSettings::Freebox { .. }) {
         identity.freebox_first = Some(first);
-    }
-    if matches!(settings, ProviderSettings::Freebox { .. }) {
-        identity.freebox_first = Some(first);
         identity.freebox_stop_ratio = super::freebox::stop_ratio(options.ratio_limit)?;
+    } else if matches!(settings, ProviderSettings::Tribler { .. }) {
+        identity.tribler_first = Some(first);
     }
     Ok(PreparedTorrent {
         identity,
         source,
         first,
+        priority,
         options,
     })
 }
@@ -648,6 +659,15 @@ pub(crate) async fn reconcile_with<W: Wire>(
                 let first = identity.freebox_first.ok_or(QbitError::MutationUnknown)?;
                 wire.recover_add(&observed, configured, first, identity.freebox_stop_ratio)
                     .await?;
+            } else if matches!(settings, ProviderSettings::Tribler { .. }) {
+                let requires_first_fact = configured.recent_priority == TorrentQueuePriority::First
+                    || configured.older_priority == TorrentQueuePriority::First;
+                let first = match identity.tribler_first {
+                    Some(v) => v,
+                    None if requires_first_fact => return Err(QbitError::MutationUnknown),
+                    None => false,
+                };
+                wire.recover_add(&observed, configured, first, None).await?;
             }
             Reconciliation::Observed { hash }
         }
@@ -702,7 +722,8 @@ async fn submit_inner<W: Wire>(
         identity,
         source,
         first,
-        ..
+        priority,
+        options,
     } = prepared;
     let payload = match &source {
         AddSource::Magnet(value) => value.as_bytes(),
@@ -732,12 +753,15 @@ async fn submit_inner<W: Wire>(
     let reply = wire
         .add(&AddRequest {
             scope: configured,
-            ratio_limit: prepared.options.ratio_limit,
+            ratio_limit: options.ratio_limit,
+            seeding_minutes: options.seeding_minutes,
+            tags: &options.tags,
             source: &source,
             hash: &hash,
             label: &configured.category,
             paused: configured.add_paused,
             first,
+            priority,
         })
         .await;
     let reply = match reply {
@@ -1011,11 +1035,21 @@ macro_rules! with_wire {
                 )?;
                 $body
             }
-            ProviderSettings::Aria2 { endpoint, .. } => {
+            ProviderSettings::Aria2 {
+                endpoint,
+                tv,
+                movies,
+            } => {
+                let scopes = [tv, movies]
+                    .into_iter()
+                    .flatten()
+                    .map(|scope| (scope.category.clone(), scope.directory.clone()))
+                    .collect();
                 let mut $wire = $crate::providers::label_client::aria2::Aria2Wire::new(
                     $operation,
                     endpoint,
                     $credentials,
+                    scopes,
                 )?;
                 $body
             }
@@ -1027,7 +1061,14 @@ macro_rules! with_wire {
                 let labels = [tv, movies]
                     .into_iter()
                     .flatten()
-                    .map(|scope| (scope.category.clone(), scope.imported_category.clone()))
+                    .map(
+                        |scope| $crate::providers::label_client::flood::FloodScopeLabels {
+                            active: scope.category.clone(),
+                            extra: scope.extra_tags.clone(),
+                            imported: scope.imported_category.clone(),
+                            extra_imported: scope.extra_imported_tags.clone(),
+                        },
+                    )
                     .collect();
                 let mut $wire = $crate::providers::label_client::flood::FloodWire::new(
                     $operation,
@@ -1045,7 +1086,7 @@ macro_rules! with_wire {
                 let mut $wire = $crate::providers::rqbit::RqbitWire::new(
                     $operation,
                     endpoint,
-                    download_root,
+                    download_root.as_deref(),
                     $credentials,
                 )?;
                 $body
@@ -1090,13 +1131,23 @@ macro_rules! with_wire {
                 )?;
                 $body
             }
-            ProviderSettings::Downloadstation { endpoint, .. } => {
+            ProviderSettings::Downloadstation {
+                endpoint,
+                tv,
+                movies,
+            } => {
+                let scopes = [tv, movies]
+                    .into_iter()
+                    .flatten()
+                    .map(|scope| (scope.category.clone(), scope.directory.clone()))
+                    .collect();
                 let mut $wire =
                     $crate::providers::label_client::downloadstation::DownloadStationWire::new(
                         $operation,
                         endpoint,
                         $credentials,
-                    )?;
+                    )?
+                    .with_scopes(scopes);
                 let result = $body;
                 $wire.finish().await;
                 result

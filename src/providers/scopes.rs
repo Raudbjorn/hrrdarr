@@ -178,6 +178,9 @@ pub struct FeedScope {
     #[serde(default = "enabled_by_default")]
     #[ts(as = "Option<bool>", optional)]
     pub enable_rss: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub download_client_id: Option<Uuid>,
     // Releases that report fewer seeders are skipped; releases that report none are kept.
     #[serde(default)]
     #[ts(optional = nullable)]
@@ -186,9 +189,41 @@ pub struct FeedScope {
     #[serde(default = "enabled_by_default")]
     #[ts(as = "Option<bool>", optional)]
     pub allow_zero_size: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub parse_seeders_in_description: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub size_element_name: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[ts(as = "Option<Vec<u32>>", optional)]
     pub required_flags: Vec<u32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<u32>>", optional)]
+    pub multi_languages: Vec<u32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<u32>>", optional)]
+    pub fail_downloads: Vec<u32>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub reject_blocklisted_hashes: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub reject_blocked_extensions: bool,
+}
+impl FeedScope {
+    pub fn valid_size_element_name(value: &str) -> bool {
+        valid_size_element_name(value)
+    }
+}
+pub(super) fn valid_size_element_name(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    !bytes.is_empty()
+        && bytes.len() <= 64
+        && (bytes[0].is_ascii_alphabetic() || bytes[0] == b'_')
+        && bytes[1..]
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
 }
 pub(crate) const MAX_MINIMUM_SEEDERS: u32 = 1_000_000;
 /// A tracker scope (`nyaa`, `fanzub`, `iptorrents`, `torrentleech`, `broadcasthenet`, `filelist`,
@@ -207,6 +242,9 @@ pub struct TrackerScope {
     #[serde(default)]
     #[ts(optional = nullable)]
     pub enable_interactive_search: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub download_client_id: Option<Uuid>,
     // Releases that report fewer seeders are skipped; releases that report none are kept.
     #[serde(default)]
     #[ts(optional = nullable)]
@@ -231,6 +269,18 @@ pub struct TrackerScope {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[ts(as = "Option<bool>", optional)]
     pub anime_standard_format_search: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<u32>>", optional)]
+    pub multi_languages: Vec<u32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<u32>>", optional)]
+    pub fail_downloads: Vec<u32>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub reject_blocklisted_hashes: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub reject_blocked_extensions: bool,
 }
 /// The tracker implementations of the indexer-breadth family, in registry order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -473,25 +523,32 @@ pub struct NzbgetScope {
     #[ts(optional, as = "Option<Vec<i64>>")]
     pub tags: Option<Vec<i64>>,
 }
-/// Transmission queue placement for a new torrent; `first` moves it to the top of the queue.
+/// Queue placement or rTorrent priority for a new torrent; `first` moves it to the top of the queue
+/// (or sets High priority in rTorrent). `very_low` and `low` are valid only for rTorrent.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize, ts_rs::TS)]
 #[serde(rename_all = "snake_case")]
 pub enum TorrentQueuePriority {
     #[default]
     Last,
     First,
+    VeryLow,
+    Low,
 }
 impl TorrentQueuePriority {
     pub(crate) fn wire(self) -> i64 {
         match self {
             Self::Last => 0,
             Self::First => 1,
+            Self::VeryLow => -2,
+            Self::Low => -1,
         }
     }
     pub(super) fn stored(value: i64) -> Result<Self> {
         match value {
             0 => Ok(Self::Last),
             1 => Ok(Self::First),
+            -2 => Ok(Self::VeryLow),
+            -1 => Ok(Self::Low),
             _ => Err(corrupt()),
         }
     }
@@ -516,6 +573,15 @@ pub struct TorrentLabelScope {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub seed_ratio_percent: Option<u32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<String>>", optional)]
+    pub extra_tags: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<String>>", optional)]
+    pub extra_imported_tags: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<u8>>", optional)]
+    pub additional_tags: Vec<u8>,
     pub category: String,
     #[serde(default)]
     #[ts(as = "Option<TorrentQueuePriority>", optional)]

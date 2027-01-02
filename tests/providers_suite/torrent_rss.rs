@@ -867,12 +867,22 @@ async fn test_route_reports_stats_and_typed_failures_bound_to_the_revision() {
     }
     state.feed_mode.store(RATE_LIMITED, Ordering::SeqCst);
     assert_eq!(request(&base, "POST", &path, Value::Null).await.0, 429);
-    // The rate-limit cooldown is shared provider state: a normal feed is not even requested yet.
+    // Reasoning: #899 enabled durable indexer_status backoff for TorrentRssIndexer (matching
+    // all other indexers): saved-provider /search enforces durable cooldown without contacting
+    // remote, while explicit POST /test deliberately bypasses cooldown and clears backoff on 200.
     state.feed_mode.store(NORMAL, Ordering::SeqCst);
     let hits = feed_hits(&state);
-    let (code, cooling) = request(&base, "POST", &path, Value::Null).await;
+    let (code, cooling) = request(
+        &base,
+        "POST",
+        &format!("/api/v1/providers/{id}/search"),
+        json!({"kind":"rss","media_type":"tv","limit":5}),
+    )
+    .await;
     assert_eq!(code, 429, "{cooling}");
     assert_eq!(feed_hits(&state), hits, "no hammering during cooldown");
+    let (code, recovered) = request(&base, "POST", &path, Value::Null).await;
+    assert_eq!(code, 200, "{recovered}");
     // A configuration change invalidates the observation (revision-bound).
     let mut update = feed_body(&remote_base, Some(scope(Some(3))), Some(scope(None)));
     update.as_object_mut().unwrap().remove("credentials");
@@ -1062,6 +1072,17 @@ async fn zero_or_unreported_size_requires_the_selected_scope_to_allow_it() {
             let (code, error) = request(&base, "POST", &format!("{path}/test"), Value::Null).await;
             assert_eq!(code, 502, "{error}");
             assert_eq!(error["error"]["code"], "invalid_response");
+            // Reasoning: #899 records durable indexer_status backoff on failed TorrentRssIndexer
+            // probes; clear the backoff row before exercising /search directly for the next strict check.
+            _db.connect()
+                .await
+                .unwrap()
+                .execute(
+                    "DELETE FROM indexer_status WHERE provider_id=?",
+                    [feed["id"].as_str().unwrap()],
+                )
+                .await
+                .unwrap();
             for (media, expected) in [(strict, 502), (lenient, 200)] {
                 let (code, result) = request(
                     &base,
@@ -1090,6 +1111,9 @@ async fn zero_or_unreported_size_requires_the_selected_scope_to_allow_it() {
             }
         }
         state.feed_mode.store(DESCRIBED_SIZE, Ordering::SeqCst);
+        // Explicit /test clears the strict scope's durable backoff once the feed supplies sizes.
+        let (code, recovered) = request(&base, "POST", &format!("{path}/test"), Value::Null).await;
+        assert_eq!(code, 200, "{recovered}");
         let (code, result) = request(
             &base,
             "POST",
@@ -2004,4 +2028,223 @@ async fn release_profile_references_allow_feed_updates_but_block_scope_removal()
     let (code, error) = request(&base, "PUT", &path, change).await;
     assert_eq!(code, 409, "{error}");
     assert_eq!(error["error"]["code"], "provider_in_use");
+}
+
+#[tokio::test]
+async fn opt_in_description_seeders_and_partial_domain_backoff_recovery() {
+    use axum::routing::get;
+    use hrrdarr::{api::MediaDomain, v3};
+
+    let scratch =
+        Scratch(std::env::temp_dir().join(format!("hrrdarr-rss-optin-{}", uuid::Uuid::new_v4())));
+    std::fs::create_dir(&scratch.0).unwrap();
+    let db = Arc::new(Database::open_local(scratch.0.join("db")).await.unwrap());
+    let fail_movies = Arc::new(AtomicBool::new(false));
+    let fm = fail_movies.clone();
+    let remote_app = axum::Router::new().route(
+        "/feed",
+        get(move |OriginalUri(uri): OriginalUri| {
+            let fm = fm.clone();
+            async move {
+                if uri.query().unwrap_or("").contains("scope=movies") && fm.load(Ordering::SeqCst) {
+                    return (StatusCode::SERVICE_UNAVAILABLE, "movies down".to_owned())
+                        .into_response();
+                }
+                (
+                    StatusCode::OK,
+                    [("content-type", "application/rss+xml")],
+                    r#"<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0"><channel><title>Opt-in Feed</title>
+  <item>
+    <title>Show.S01E01.1080p.WEB-DL</title>
+    <guid>opt-1</guid>
+    <pubDate>Mon, 01 Jan 2024 12:00:00 +0000</pubDate>
+    <link>magnet:?xt=urn:btih:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa</link>
+    <size>1073741824</size>
+    <description>Plot line&#10;Seeders: 1</description>
+  </item>
+</channel></rss>"#,
+                )
+                    .into_response()
+            }
+        }),
+    );
+    let (remote_base, _remote) = serve(remote_app).await;
+    let key = Arc::new(providers::CredentialKey::from_hex(&"42".repeat(32)).unwrap());
+    let (provider_router, refresh) = providers::router_with_refresh(db.clone(), Some(key));
+    let (base, _server) = serve(
+        provider_router
+            .nest("/sonarr", v3::router(db.clone(), MediaDomain::Tv))
+            .layer(axum::Extension(refresh)),
+    )
+    .await;
+
+    // 1. parse_seeders_in_description=false preserves unknown seeders at runtime while /test still advertises hint.
+    let (code, created) = request(
+        &base,
+        "POST",
+        "/api/v1/providers",
+        json!({
+            "name": "OptIn RSS",
+            "enabled": true,
+            "priority": 1,
+            "settings": {
+                "implementation": "torrentrss",
+                "endpoint": format!("{remote_base}/feed"),
+                "tv": {"enable_rss": true, "minimum_seeders": 5, "allow_zero_size": false, "parse_seeders_in_description": false},
+                "movies": {"enable_rss": true, "minimum_seeders": 5, "allow_zero_size": false, "parse_seeders_in_description": false}
+            },
+            "credentials": {
+                "kind": "feed",
+                "tv_parameters": [{"name": "scope", "value": "tv"}],
+                "movie_parameters": [{"name": "scope", "value": "movies"}]
+            }
+        }),
+    )
+    .await;
+    assert_eq!(code, 201, "{created}");
+    let id = created["id"].as_str().unwrap().to_owned();
+    let (code, tested) = request(
+        &base,
+        "POST",
+        &format!("/api/v1/providers/{id}/test"),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(code, 200, "{tested}");
+    for domain in tested["result"]["domains"].as_array().unwrap() {
+        assert_eq!(domain["detected_seeders_in_description"], true, "{domain}");
+        assert_eq!(
+            domain["below_minimum_seeders"], 0,
+            "opt-in false must not filter: {domain}"
+        );
+    }
+    let (code, page) = request(
+        &base,
+        "POST",
+        &format!("/api/v1/providers/{id}/search"),
+        json!({"kind": "rss", "media_type": "tv", "limit": 10}),
+    )
+    .await;
+    assert_eq!(code, 200, "{page}");
+    assert_eq!(page["page"]["items"].as_array().unwrap().len(), 1);
+    assert!(page["page"]["items"][0]["seeders"].is_null());
+
+    // 2. Native POST /test clears a recovered TV cooldown even when Movies fails.
+    let conn = db.connect().await.unwrap();
+    let future = i64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs(),
+    )
+    .unwrap()
+        + 600;
+    conn.execute(
+        "INSERT INTO indexer_status(provider_id,media_type,config_revision,initial_failure_at,last_failure_at,failure_count,disabled_until,last_error_code) VALUES (?,'tv',1,?,?,1,?,NULL)",
+        libsql::params![id.as_str(), future - 600, future - 600, future],
+    )
+    .await
+    .unwrap();
+    fail_movies.store(true, Ordering::SeqCst);
+    let (code, _) = request(
+        &base,
+        "POST",
+        &format!("/api/v1/providers/{id}/test"),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(code, 502);
+    let tv_rows: i64 = conn
+        .query(
+            "SELECT count(*) FROM indexer_status WHERE provider_id=? AND media_type='tv'",
+            [id.as_str()],
+        )
+        .await
+        .unwrap()
+        .next()
+        .await
+        .unwrap()
+        .unwrap()
+        .get(0)
+        .unwrap();
+    // A row count would miss a TV probe that accidentally extends the Movies cooldown.
+    let movies_cooldown = async || {
+        conn.query(
+            "SELECT json_array(config_revision, failure_count, initial_failure_at, last_failure_at,
+                               disabled_until, next_health_at, last_error_code)
+             FROM indexer_status WHERE provider_id=? AND media_type='movies'",
+            [id.as_str()],
+        )
+        .await
+        .unwrap()
+        .next()
+        .await
+        .unwrap()
+        .expect("failing Movies scope must record durable cooldown")
+        .get::<String>(0)
+        .unwrap()
+    };
+    let movies_before = movies_cooldown().await;
+    assert_eq!(
+        tv_rows, 0,
+        "recovered TV scope must clear its durable cooldown"
+    );
+
+    // 3. Scoped V3 /sonarr/api/v3/indexer/testall clears TV's cooldown without altering Movies or provider_tests.
+    conn.execute(
+        "INSERT INTO indexer_status(provider_id,media_type,config_revision,initial_failure_at,last_failure_at,failure_count,disabled_until,last_error_code) VALUES (?,'tv',1,?,?,1,?,NULL)",
+        libsql::params![id.as_str(), future - 600, future - 600, future],
+    )
+    .await
+    .unwrap();
+    let (code, testall) = {
+        let mut last = (0u16, Value::Null);
+        for _ in 0..40 {
+            last = request(&base, "POST", "/sonarr/api/v3/indexer/testall", Value::Null).await;
+            if last.0 != 429 || last.1["errorCode"] != "provider_busy" {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        last
+    };
+    assert_eq!(code, 200, "{testall}");
+    assert_eq!(testall[0]["isValid"], true, "{testall}");
+    let tv_after: i64 = conn
+        .query(
+            "SELECT count(*) FROM indexer_status WHERE provider_id=? AND media_type='tv'",
+            [id.as_str()],
+        )
+        .await
+        .unwrap()
+        .next()
+        .await
+        .unwrap()
+        .unwrap()
+        .get(0)
+        .unwrap();
+    let whole_status: String = conn
+        .query(
+            "SELECT status FROM provider_tests WHERE provider_id=?",
+            [id.as_str()],
+        )
+        .await
+        .unwrap()
+        .next()
+        .await
+        .unwrap()
+        .unwrap()
+        .get(0)
+        .unwrap();
+    assert_eq!(tv_after, 0, "V3 TV testall must clear TV cooldown");
+    assert_eq!(
+        movies_cooldown().await,
+        movies_before,
+        "V3 TV testall must leave Movies cooldown untouched"
+    );
+    assert_eq!(
+        whole_status, "failure",
+        "partial V3 probe must not overwrite whole-provider test status"
+    );
 }

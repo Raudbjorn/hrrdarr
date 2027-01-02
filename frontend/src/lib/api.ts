@@ -1396,10 +1396,10 @@ const AUTHORIZATION_TIMEOUT_MS = 30_000;
 export type TmdbListChoice = { id: number; name: string; item_count: number };
 export const loadTmdbLists = (account_id: string, access_token: string) =>
   request<TmdbListChoice[]>(`${IL}/tmdb/lists`, { account_id, access_token }, 'POST', true, 100_000);
-export const startTmdbGrant = (app_token: string) =>
-  request<string>(`${IL}/tmdb/request`, { app_token }, 'POST', true, AUTHORIZATION_TIMEOUT_MS);
-export const createTmdbList = (app_token: string, request_token: string, draft: ImportListInput) =>
-  request<ImportList>(`${IL}/tmdb/complete`, { app_token, request_token, draft }, 'POST', true, AUTHORIZATION_TIMEOUT_MS);
+export const startTmdbGrant = (app_token?: string) =>
+  request<string>(`${IL}/tmdb/request`, app_token ? { app_token } : {}, 'POST', true, AUTHORIZATION_TIMEOUT_MS);
+export const createTmdbList = (app_token: string | undefined, request_token: string, draft: ImportListInput) =>
+  request<ImportList>(`${IL}/tmdb/complete`, { ...(app_token ? { app_token } : {}), request_token, draft }, 'POST', true, AUTHORIZATION_TIMEOUT_MS);
 const ilAuth = (id: string, suffix = '') => `${IL}/${id}/authorization${suffix}`;
 export const getImportListAuthorization = (id: string) => validUuid(id) ? request<ImportListAuthorization>(ilAuth(id), undefined, undefined, true) : badListId<ImportListAuthorization>();
 export const startImportListAuthorization = (id: string) => validUuid(id) ? request<ImportListAuthorization>(ilAuth(id), undefined, 'POST', true, AUTHORIZATION_TIMEOUT_MS) : badListId<ImportListAuthorization>();

@@ -53,22 +53,30 @@ fn check_schema(template: &Value, tv: bool) {
         "FileList" => {
             if tv {
                 assert_eq!(field(template, "categories"), &json!([23, 21, 27]));
-                "username passkey baseUrl categories animeCategories"
+                "username passkey baseUrl categories animeCategories multiLanguages failDownloads"
             } else {
                 assert_eq!(template["implementationName"], "FileList.io");
                 assert_eq!(field(template, "categories"), &json!([1, 4, 19, 6]));
-                "username passkey baseUrl categories"
+                "username passkey baseUrl categories multiLanguages failDownloads"
             }
         }
-        "HDBits" => "baseUrl username apiKey categories codecs mediums",
-        "TorrentRssIndexer" => "baseUrl cookie allowZeroSize",
-        "IPTorrents" => "baseUrl",
-        "Nyaa" if tv => "baseUrl animeStandardFormatSearch additionalParameters",
-        "Nyaa" => "baseUrl additionalParameters",
-        "BroadcastheNet" | "Torrentleech" if tv => "baseUrl apiKey",
-        "Fanzub" if tv => "baseUrl animeStandardFormatSearch",
-        "PassThePopcorn" if !tv => "baseUrl aPIUser aPIKey",
-        "TorrentPotato" if !tv => "baseUrl user passkey",
+        "HDBits" => {
+            "baseUrl username apiKey categories codecs mediums multiLanguages failDownloads"
+        }
+        // Reasoning: #899 added TorrentRssIndexer detection fields (parseSeedersInDescription,
+        // sizeElementName) and extended multiLanguages/failDownloads across all 12 indexers.
+        "TorrentRssIndexer" => {
+            "baseUrl cookie allowZeroSize parseSeedersInDescription sizeElementName multiLanguages failDownloads"
+        }
+        "IPTorrents" => "baseUrl multiLanguages failDownloads",
+        "Nyaa" if tv => {
+            "baseUrl animeStandardFormatSearch additionalParameters multiLanguages failDownloads"
+        }
+        "Nyaa" => "baseUrl additionalParameters multiLanguages failDownloads",
+        "BroadcastheNet" | "Torrentleech" if tv => "baseUrl apiKey multiLanguages failDownloads",
+        "Fanzub" if tv => "baseUrl animeStandardFormatSearch multiLanguages failDownloads",
+        "PassThePopcorn" if !tv => "baseUrl aPIUser aPIKey multiLanguages failDownloads",
+        "TorrentPotato" if !tv => "baseUrl user passkey multiLanguages failDownloads",
         _ => panic!("unexpected indexer {key}"),
     };
     let mut expected: Vec<_> = prefix.split_whitespace().collect();
@@ -82,12 +90,15 @@ fn check_schema(template: &Value, tv: bool) {
                 "seedCriteria.seasonPackSeedGoal",
                 "seedCriteria.seasonPackSeedRatio",
                 "seedCriteria.seasonPackSeedTime",
+                // Reasoning: #899 extended torrent grab-time hash/extension policies to all 10 torrent indexers.
+                "rejectBlocklistedTorrentHashesWhileGrabbing",
+                "rejectTorrentFilesWithBlockedExtensionsWhileGrabbing",
             ]);
         } else {
-            if key == "Torznab" {
-                expected.push("rejectBlocklistedTorrentHashesWhileGrabbing");
-            }
-            expected.push("requiredFlags");
+            expected.extend([
+                "rejectBlocklistedTorrentHashesWhileGrabbing",
+                "requiredFlags",
+            ]);
             let flags = template["fields"].as_array().unwrap().last().unwrap();
             let ids: Vec<_> = flags["selectOptions"]
                 .as_array()
@@ -96,12 +107,6 @@ fn check_schema(template: &Value, tv: bool) {
                 .map(|v| v["value"].as_i64().unwrap())
                 .collect();
             assert_eq!(ids, [1, 2, 4, 8, 16, 32, 128, 256, 512, 2048]);
-        }
-        if tv && key == "Torznab" {
-            expected.extend([
-                "rejectBlocklistedTorrentHashesWhileGrabbing",
-                "rejectTorrentFilesWithBlockedExtensionsWhileGrabbing",
-            ]);
         }
     }
     let fields = template["fields"].as_array().unwrap();
@@ -202,6 +207,24 @@ pub(super) async fn check(client: &reqwest::Client, base: &str, api: &str, tv: b
         // a native read, including the fields which native serde omits when empty.
         let updates = [
             ("allowZeroSize", "allow_zero_size", json!(true)),
+            (
+                "parseSeedersInDescription",
+                "parse_seeders_in_description",
+                json!(true),
+            ),
+            ("sizeElementName", "size_element_name", json!("customSize")),
+            ("multiLanguages", "multi_languages", json!([1, 2])),
+            ("failDownloads", "fail_downloads", json!([0, 1])),
+            (
+                "rejectBlocklistedTorrentHashesWhileGrabbing",
+                "reject_blocklisted_hashes",
+                json!(true),
+            ),
+            (
+                "rejectTorrentFilesWithBlockedExtensionsWhileGrabbing",
+                "reject_blocked_extensions",
+                json!(true),
+            ),
             (
                 "animeCategories",
                 "anime_categories",

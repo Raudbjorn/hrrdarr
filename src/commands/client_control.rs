@@ -91,8 +91,8 @@ impl Owner {
     fn actions(&self, item: &DownloadItem) -> Vec<ClientControlAction> {
         use ClientControlAction::*;
         let kind = self.implementation.as_str();
-        // Each client owns its own control surface: Tribler can only forget a download,
-        // and the peers that cannot delete remote data refuse that action.
+        // Each client owns its own control surface: peers that cannot delete remote data
+        // refuse RemoveDelete, and only clients exposing pause/resume accept those actions.
         const REMOVABLE: [&str; 17] = [
             "qbittorrent",
             "transmission",
@@ -112,7 +112,7 @@ impl Owner {
             "nzbvortex",
             "usenetdownloadstation",
         ];
-        const PAUSABLE: [&str; 14] = [
+        const PAUSABLE: [&str; 15] = [
             "qbittorrent",
             "transmission",
             "vuze",
@@ -127,6 +127,7 @@ impl Owner {
             "rqbit",
             "freebox",
             "hadouken",
+            "tribler",
         ];
         if item.domain != self.media || item.hash != self.hash || !REMOVABLE.contains(&kind) {
             return vec![];
