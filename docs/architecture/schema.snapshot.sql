@@ -2724,6 +2724,7 @@ CREATE TABLE series_scene_aliases (
  source TEXT NOT NULL DEFAULT 'xem' CHECK(length(CAST(source AS BLOB)) BETWEEN 1 AND 64 AND source NOT GLOB '*[^a-z0-9_-]*')
 ) STRICT;
 CREATE TABLE series_scene_coordinates (
+    episode_id INTEGER NOT NULL,
     series_id INTEGER NOT NULL REFERENCES series(id) ON DELETE CASCADE,
     tvdb_season INTEGER NOT NULL CHECK (typeof(tvdb_season)='integer' AND tvdb_season BETWEEN 0 AND 65535),
     tvdb_episode INTEGER NOT NULL CHECK (typeof(tvdb_episode)='integer' AND tvdb_episode BETWEEN 1 AND 65535),
@@ -2733,6 +2734,7 @@ CREATE TABLE series_scene_coordinates (
     scene_absolute INTEGER CHECK (scene_absolute IS NULL OR (typeof(scene_absolute)='integer' AND scene_absolute BETWEEN 1 AND 2147483647)),
     slot TEXT NOT NULL CHECK (slot IN ('scene','scene_2')),
     source TEXT NOT NULL DEFAULT 'xem' CHECK (source IN ('xem','sonarr')),
+    FOREIGN KEY (episode_id, series_id) REFERENCES episodes(id, series_id) ON DELETE CASCADE,
     PRIMARY KEY (series_id, tvdb_season, tvdb_episode, scene_season, scene_episode, slot, source)
 ) STRICT;
 CREATE TABLE series_tags (
