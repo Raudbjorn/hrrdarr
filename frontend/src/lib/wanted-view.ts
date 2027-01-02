@@ -137,3 +137,49 @@ export function savedWantedOptions(raw: string, domain: MediaDomain, kind: Wante
   const {limit, monitored, sort, direction, availability} = view as WantedOptions;
   return {limit, monitored, sort, direction, availability, offset:0};
 }
+
+export type SeasonPackGroup = {
+  seriesId: number;
+  seriesTitle: string;
+  season: number;
+  episodeIds: number[];
+};
+
+/**
+ * Identifies multi-episode (2+) same-series, same-season (non-special) groups within a TV
+ * Wanted selection that the backend coordinates for season-pack search and sibling dedup.
+ */
+export function seasonPackGroups(
+  items: readonly TvWantedItem[],
+  selection: ReadonlySet<number>,
+): SeasonPackGroup[] {
+  const buckets = new Map<string, SeasonPackGroup>();
+  for (const item of items) {
+    if (
+      !selection.has(item.target.id) ||
+      !Number.isSafeInteger(item.series_id) ||
+      item.series_id <= 0 ||
+      item.season < 1
+    ) {
+      continue;
+    }
+    const key = `${item.series_id}:${item.season}`;
+    const existing = buckets.get(key);
+    if (existing) {
+      if (!existing.episodeIds.includes(item.target.id)) {
+        existing.episodeIds.push(item.target.id);
+      }
+    } else {
+      buckets.set(key, {
+        seriesId: item.series_id,
+        seriesTitle: item.series_title,
+        season: item.season,
+        episodeIds: [item.target.id],
+      });
+    }
+  }
+  return [...buckets.values()]
+    .filter((group) => group.episodeIds.length >= 2)
+    .map((group) => ({ ...group, episodeIds: [...group.episodeIds].sort((a, b) => a - b) }))
+    .sort((a, b) => a.seriesTitle.localeCompare(b.seriesTitle) || a.season - b.season);
+}

@@ -472,6 +472,7 @@ export const listSeasonEpisodes = (seriesId: number, season: number, offset = 0)
         true,
       )
     : invalid<ApiPage<Episode>>();
+export const getEpisode = (id: number) => validId(id) ? request<Episode>(`/api/v1/episodes/${id}`, undefined, undefined, true) : invalid<Episode>();
 export const monitorEpisode = (id: number, monitored: boolean) => validId(id) ? request<Episode>(`/api/v1/episodes/${id}`, {monitored}, 'PUT', true) : invalid<Episode>();
 export const listImportFolder = (media_type: MediaDomain, path: string) =>
   request<FilesystemMediaFiles>(`/api/v1/filesystem/media-files?${new URLSearchParams({path, media_type})}`, undefined, undefined, true);

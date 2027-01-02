@@ -11,7 +11,7 @@ import type {
 	TvCalendarEntry,
 } from "./api.generated";
 
-export type CalendarView = "month" | "week" | "agenda";
+export type CalendarView = "day" | "week" | "forecast" | "month" | "agenda";
 export type CalendarScope = MediaDomain | "both";
 export type LocalDate = string;
 export type DateRange = { first: LocalDate; end: LocalDate };
@@ -23,6 +23,8 @@ export type CalendarOptions = {
 	allDay?: boolean;
 	specials: boolean;
 	releaseTypes: MovieReleaseType[];
+	pastDays?: number;
+	futureDays?: number;
 };
 export type CalendarStatus =
 	| "downloaded"
@@ -45,6 +47,18 @@ export type CalendarItem = {
 	targetId: number;
 	libraryId: number;
 	marker: string | null;
+	season: number | null;
+	episodeNumber: number | null;
+	tvdbId: number | null;
+	tmdbId: number | null;
+	overview: string | null;
+	network: string | null;
+	studio: string | null;
+	seriesStatus: string | null;
+	cutoffUnmet: boolean;
+	finaleType: string | null;
+	isPremiere: boolean;
+	isSpecial: boolean;
 };
 
 /** Sunday-first weeks, as in the reference default. */
@@ -121,7 +135,7 @@ export function readCalendarDefaults(raw: string): CalendarDefaults | null {
 	} catch {
 		return null;
 	}
-	if (!value || !["agenda","month","week"].includes(value.mode) ||
+	if (!value || !["day","week","forecast","month","agenda"].includes(value.mode) ||
 		!["tv","movies","both"].includes(value.scope) ||
 		typeof value.unmonitored !== "boolean" || typeof value.specials !== "boolean" ||
 		!Array.isArray(value.releaseTypes) || value.releaseTypes.length > RELEASE_TYPES.length ||
@@ -135,7 +149,28 @@ export function readCalendarDefaults(raw: string): CalendarDefaults | null {
 			result[name] = value[name];
 		}
 	}
+	if (value.pastDays !== undefined || value.futureDays !== undefined) {
+		const past = value.pastDays ?? FEED_PAST_DAYS;
+		const future = value.futureDays ?? FEED_FUTURE_DAYS;
+		if (validateFeedWindow(past, future) !== null) return null;
+		if (value.pastDays !== undefined) result.pastDays = value.pastDays;
+		if (value.futureDays !== undefined) result.futureDays = value.futureDays;
+	}
 	return result;
+}
+
+/** Validates iCal feed day window against the backend's 366-date maximum. */
+export function validateFeedWindow(pastDays: number, futureDays: number): string | null {
+	if (!Number.isInteger(pastDays) || pastDays < 0 || pastDays >= MAX_RANGE_DAYS) {
+		return "Past days must be a whole number from 0 to 365.";
+	}
+	if (!Number.isInteger(futureDays) || futureDays < 0 || futureDays >= MAX_RANGE_DAYS) {
+		return "Future days must be a whole number from 0 to 365.";
+	}
+	if (pastDays + futureDays + 1 > MAX_RANGE_DAYS) {
+		return "Past days plus future days cannot exceed 365 days total (366 dates including today).";
+	}
+	return null;
 }
 
 /** Strict `YYYY-MM-DD` (years 1–9999, real calendar day). */
@@ -288,8 +323,15 @@ export function localDateOf(instant: Date): LocalDate {
 
 /** Visible dates `[first, end)`: month grids include adjacent days to complete their weeks. */
 export function rangeFor(view: CalendarView, anchor: LocalDate, firstDay = WEEK_START): DateRange {
+	if (view === "day") {
+		return { first: anchor, end: addDays(anchor, 1) };
+	}
 	if (view === "week") {
 		const first = startOfWeek(anchor, firstDay);
+		return { first, end: addDays(first, 7) };
+	}
+	if (view === "forecast") {
+		const first = addDays(anchor, -1);
 		return { first, end: addDays(first, 7) };
 	}
 	const monthStart = startOfMonth(anchor),
@@ -310,13 +352,14 @@ export function weeksOf(range: DateRange): LocalDate[][] {
 	}
 	return weeks;
 }
-/** Previous/next step for the view: one week, or one month for month and agenda views. */
+/** Previous/next step for the view: one day for day view, one week for week/forecast, or one month for month/agenda. */
 export function step(
 	view: CalendarView,
 	anchor: LocalDate,
 	direction: -1 | 1,
 ): LocalDate {
-	return view === "week"
+	if (view === "day") return addDays(anchor, direction);
+	return view === "week" || view === "forecast"
 		? addDays(anchor, 7 * direction)
 		: addMonths(anchor, direction);
 }
@@ -327,12 +370,13 @@ export function dateLabel(date: LocalDate): string {
 	return `${WEEKDAYS[weekday(date)]}, ${MONTHS[Number(date.slice(5, 7)) - 1]} ${Number(date.slice(8))}, ${Number(date.slice(0, 4))}`;
 }
 export function rangeTitle(view: CalendarView, anchor: LocalDate): string {
-	if (view !== "week") return monthName(anchor);
-	const { first, end } = rangeFor("week", anchor),
+	if (view === "day") return dateLabel(anchor);
+	if (view !== "week" && view !== "forecast") return monthName(anchor);
+	const { first, end } = rangeFor(view, anchor),
 		last = addDays(end, -1);
 	const short = (d: LocalDate) =>
 		`${MONTHS[Number(d.slice(5, 7)) - 1].slice(0, 3)} ${Number(d.slice(8))}`;
-	return `Week of ${short(first)} – ${short(last)}, ${Number(last.slice(0, 4))}`;
+	return `${view === "forecast" ? "Forecast" : "Week of"} ${short(first)} – ${short(last)}, ${Number(last.slice(0, 4))}`;
 }
 
 /** Local midnight of `date` as an RFC 3339 instant with the viewer's offset at that moment. */
@@ -381,9 +425,12 @@ export function feedPath(
 	domain: MediaDomain,
 	options: CalendarOptions,
 ): string | null {
+	const pastDays = options.pastDays ?? FEED_PAST_DAYS;
+	const futureDays = options.futureDays ?? FEED_FUTURE_DAYS;
+	if (validateFeedWindow(pastDays, futureDays) !== null) return null;
 	const params = new URLSearchParams({
-		past_days: String(FEED_PAST_DAYS),
-		future_days: String(FEED_FUTURE_DAYS),
+		past_days: String(pastDays),
+		future_days: String(futureDays),
 	});
 	const tags = options.tags[domain];
 	if (tags.length) params.set("tags", tags.join(","));
@@ -413,7 +460,8 @@ const APPLICATION_RELEASES: Record<MovieReleaseType, string> = {
 };
 /**
  * The live feed a calendar app can read without signing in: its application key travels in the
- * URL. `base` is this app's own address without a trailing slash. Null when no release type is on.
+ * URL. `base` is this app's own address without a trailing slash. Null when no release type is on
+ * or the configured day window is invalid.
  */
 export function subscriptionUrl(
 	domain: MediaDomain,
@@ -421,9 +469,12 @@ export function subscriptionUrl(
 	base: string,
 	key: string,
 ): string | null {
+	const pastDays = options.pastDays ?? FEED_PAST_DAYS;
+	const futureDays = options.futureDays ?? FEED_FUTURE_DAYS;
+	if (validateFeedWindow(pastDays, futureDays) !== null) return null;
 	const params = new URLSearchParams({
-		pastDays: String(FEED_PAST_DAYS),
-		futureDays: String(FEED_FUTURE_DAYS),
+		pastDays: String(pastDays),
+		futureDays: String(futureDays),
 	});
 	const tags = options.tags[domain];
 	if (tags.length) params.set("tags", tags.join(","));
@@ -488,6 +539,8 @@ export function episodeMarker(entry: TvCalendarEntry): string | null {
 export function tvItem(entry: TvCalendarEntry, now: number, clock?: CalendarClock): CalendarItem {
 	const at = new Date(entry.starts_at),
 		status = tvStatus(entry, now);
+	const finale = entry.finale_type?.trim().toLowerCase() || null;
+	const finaleType = finale === "season" || finale === "series" || finale === "midseason" ? finale : null;
 	return {
 		key: `tv:${entry.event_id}`,
 		domain: "tv",
@@ -502,6 +555,18 @@ export function tvItem(entry: TvCalendarEntry, now: number, clock?: CalendarCloc
 		status,
 		statusLabel: STATUS_LABELS[status],
 		targetId: entry.target.id,
+		season: entry.season,
+		episodeNumber: entry.number,
+		tvdbId: entry.tvdb_id ?? null,
+		tmdbId: null,
+		overview: entry.overview ?? null,
+		network: entry.network ?? null,
+		studio: null,
+		seriesStatus: entry.series_status ?? null,
+		cutoffUnmet: Boolean(entry.cutoff_unmet),
+		finaleType,
+		isPremiere: entry.season > 0 && entry.number === 1,
+		isSpecial: entry.season === 0,
 	};
 }
 export function movieItem(
@@ -526,6 +591,18 @@ export function movieItem(
 		statusLabel:
 			status === "missing" ? "Released, no file" : STATUS_LABELS[status],
 		targetId: entry.target.id,
+		season: null,
+		episodeNumber: null,
+		tvdbId: null,
+		tmdbId: entry.tmdb_id ?? null,
+		overview: entry.overview ?? null,
+		network: null,
+		studio: entry.studio ?? null,
+		seriesStatus: null,
+		cutoffUnmet: Boolean(entry.cutoff_unmet),
+		finaleType: null,
+		isPremiere: false,
+		isSpecial: false,
 	};
 }
 /** Items grouped by local date, each day sorted by time then key; only dates in range. */
