@@ -869,4 +869,83 @@ fn multiline_descriptions_and_inferred_vs_configured_size_priority() {
     .unwrap();
     assert_eq!(configured_parsed.items[0].metadata.size_bytes, Some(1024));
     assert_eq!(configured_parsed.items[1].metadata.size_bytes, Some(2048));
+
+    // Malformed or duplicate inferred size elements degrade to absent so description fallback
+    // or permitted unknown size still succeeds, while explicit size_element_name stays strict.
+    let malformed_inferred_xml = wrap(
+        r#"<item><title>Movie.C.2024</title><pubDate>2024-01-01T12:00:00Z</pubDate>
+        <link>https://tracker.example/dl/c.torrent</link>
+        <fileSize>1024</fileSize></item>
+        <item><title>Movie.D.2024</title><pubDate>2024-01-01T12:01:00Z</pubDate>
+        <link>https://tracker.example/dl/d.torrent</link>
+        <fileSize>N/A</fileSize>
+        <description>Size: 1 GiB</description></item>
+        <item><title>Movie.E.2024</title><pubDate>2024-01-01T12:02:00Z</pubDate>
+        <link>https://tracker.example/dl/e.torrent</link>
+        <fileSize>512</fileSize><fileSize>1024</fileSize>
+        <description>Size: 2 GiB</description></item>"#,
+    );
+    let inferred_soft = parse_feed_with(
+        &malformed_inferred_xml,
+        &base,
+        MediaDomain::Movies,
+        FeedOptions {
+            description_size: true,
+            fallback_size_element_name: Some("fileSize"),
+            ..FeedOptions::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(inferred_soft.items.len(), 3);
+    assert!(inferred_soft.warnings.is_empty());
+    assert_eq!(inferred_soft.items[0].metadata.size_bytes, Some(1024));
+    assert_eq!(
+        inferred_soft.items[1].metadata.size_bytes,
+        Some(1_073_741_824)
+    );
+    assert_eq!(
+        inferred_soft.items[2].metadata.size_bytes,
+        Some(2_147_483_648)
+    );
+    let explicit_strict = parse_feed_with(
+        &malformed_inferred_xml,
+        &base,
+        MediaDomain::Movies,
+        FeedOptions {
+            description_size: true,
+            size_element_name: Some("fileSize"),
+            ..FeedOptions::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(explicit_strict.items.len(), 1);
+    assert_eq!(explicit_strict.warnings.len(), 2);
+
+    // Structured leechers take precedence before deriving missing peers from description seeders.
+    let merged_peers_xml = wrap(
+        r#"<item><title>Show.S02E01</title><pubDate>2024-01-01T12:00:00Z</pubDate>
+        <link>https://tracker.example/dl/p1.torrent</link>
+        <leechers>2</leechers>
+        <description>Seeders: 10 / Leechers: 5</description></item>
+        <item><title>Show.S02E02</title><pubDate>2024-01-01T12:01:00Z</pubDate>
+        <link>https://tracker.example/dl/p2.torrent</link>
+        <leechers>2</leechers>
+        <description>Seeders: 10 | Peers: 17</description></item>"#,
+    );
+    let merged_peers = parse_feed_with(
+        &merged_peers_xml,
+        &base,
+        MediaDomain::Tv,
+        FeedOptions {
+            parse_seeders_in_description: true,
+            ..FeedOptions::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(merged_peers.items[0].metadata.seeders, Some(10));
+    assert_eq!(merged_peers.items[0].metadata.leechers, Some(2));
+    assert_eq!(merged_peers.items[0].metadata.peers, Some(12));
+    assert_eq!(merged_peers.items[1].metadata.seeders, Some(10));
+    assert_eq!(merged_peers.items[1].metadata.leechers, Some(2));
+    assert_eq!(merged_peers.items[1].metadata.peers, Some(17));
 }

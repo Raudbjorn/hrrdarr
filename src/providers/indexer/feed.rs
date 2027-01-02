@@ -355,12 +355,8 @@ fn parse_item(
     let fallback_size = if configured_size.is_none() && standard_size.is_none() {
         options
             .fallback_size_element_name
-            .map(|name| detector::size_element_text(item, name))
-            .transpose()?
-            .flatten()
-            .as_deref()
-            .map(byte_size)
-            .transpose()?
+            .and_then(|name| detector::size_element_text(item, name).ok().flatten())
+            .and_then(|raw| byte_size(&raw).ok())
             .filter(|n| *n > 0)
     } else {
         None

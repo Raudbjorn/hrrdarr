@@ -636,6 +636,12 @@ async fn oauth_env_set_child() {
         ),
     ] {
         h.feed.clear();
+        let expected_secret_names: Vec<String> = secrets
+            .as_object()
+            .unwrap()
+            .keys()
+            .cloned()
+            .collect();
         let mut input = h.input(name, imp, media, settings);
         input["enable_automatic_add"] = json!(false);
         input["secrets"] = secrets;
@@ -653,6 +659,39 @@ async fn oauth_env_set_child() {
         assert_eq!(code, 200, "{name}: {tested}");
         assert_eq!(tested["ok"], true, "{name}: {tested}");
         assert_eq!(tested["item_count"], 1, "{name}: {tested}");
+        // Verify env defaults are never persisted in import_lists.credentials or secret_names.
+        let got_secret_names: Vec<String> = created["secret_names"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap().to_owned())
+            .collect();
+        assert_eq!(
+            got_secret_names, expected_secret_names,
+            "{name}: secret_names must reflect only explicitly supplied secrets"
+        );
+        let conn = h.db.connect().await.unwrap();
+        let stored_creds: Option<Vec<u8>> = conn
+            .query("SELECT credentials FROM import_lists WHERE id=?", [id])
+            .await
+            .unwrap()
+            .next()
+            .await
+            .unwrap()
+            .unwrap()
+            .get(0)
+            .unwrap();
+        if expected_secret_names.is_empty() {
+            assert!(
+                stored_creds.is_none(),
+                "{name}: env-only list must keep import_lists.credentials NULL"
+            );
+        } else {
+            assert!(
+                stored_creds.is_some(),
+                "{name}: explicitly supplied secret must be stored encrypted"
+            );
+        }
         let reqs = h.feed.requests();
         assert_eq!(
             reqs.last().unwrap().header(expected_header),

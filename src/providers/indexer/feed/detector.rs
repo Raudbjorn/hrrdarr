@@ -533,19 +533,15 @@ fn find_sl_pair(lower: &str) -> Option<(u32, u32)> {
 }
 
 /// Extracts optional seeder, leecher, and peer counts from a human-readable RSS description.
+/// Returns only raw counts reported by the description so callers can apply structured-tag
+/// precedence before deriving missing peer or leecher totals.
 pub(super) fn description_seeders(description: &str) -> DescriptionPeers {
     let plain = plain_description(description);
     let lower = plain.to_ascii_lowercase();
     let sl = find_sl_pair(&lower);
-    let (tok_seeders, tok_leechers, peers_raw) = parse_token_metrics(&lower);
+    let (tok_seeders, tok_leechers, peers) = parse_token_metrics(&lower);
     let seeders = sl.map(|(s, _)| s).or(tok_seeders);
-    let leechers_raw = sl.map(|(_, l)| l).or(tok_leechers);
-    let peers = peers_raw.or_else(|| {
-        seeders
-            .zip(leechers_raw)
-            .and_then(|(s, l)| s.checked_add(l))
-    });
-    let leechers = leechers_raw.or_else(|| peers.zip(seeders).and_then(|(p, s)| p.checked_sub(s)));
+    let leechers = sl.map(|(_, l)| l).or(tok_leechers);
     DescriptionPeers {
         seeders,
         leechers,

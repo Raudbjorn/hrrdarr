@@ -2191,6 +2191,23 @@ async fn opt_in_description_seeders_and_partial_domain_backoff_recovery() {
     );
 
     // 3. Scoped V3 /sonarr/api/v3/indexer/testall clears TV's cooldown without altering Movies or provider_tests.
+    let mv_before: (i64, i64, i64, i64, Option<String>) = {
+        let mut rows = conn
+            .query(
+                "SELECT initial_failure_at,last_failure_at,failure_count,disabled_until,last_error_code FROM indexer_status WHERE provider_id=? AND media_type='movies'",
+                [id.as_str()],
+            )
+            .await
+            .unwrap();
+        let row = rows.next().await.unwrap().unwrap();
+        (
+            row.get(0).unwrap(),
+            row.get(1).unwrap(),
+            row.get(2).unwrap(),
+            row.get(3).unwrap(),
+            row.get(4).unwrap(),
+        )
+    };
     conn.execute(
         "INSERT INTO indexer_status(provider_id,media_type,config_revision,initial_failure_at,last_failure_at,failure_count,disabled_until,last_error_code) VALUES (?,'tv',1,?,?,1,?,NULL)",
         libsql::params![id.as_str(), future - 600, future - 600, future],
@@ -2223,19 +2240,24 @@ async fn opt_in_description_seeders_and_partial_domain_backoff_recovery() {
         .unwrap()
         .get(0)
         .unwrap();
-    let mv_after: i64 = conn
-        .query(
-            "SELECT count(*) FROM indexer_status WHERE provider_id=? AND media_type='movies'",
-            [id.as_str()],
+    let mv_after: (i64, i64, i64, i64, Option<String>) = {
+        let mut rows = conn
+            .query(
+                "SELECT initial_failure_at,last_failure_at,failure_count,disabled_until,last_error_code FROM indexer_status WHERE provider_id=? AND media_type='movies'",
+                [id.as_str()],
+            )
+            .await
+            .unwrap();
+        let row = rows.next().await.unwrap().unwrap();
+        assert!(rows.next().await.unwrap().is_none());
+        (
+            row.get(0).unwrap(),
+            row.get(1).unwrap(),
+            row.get(2).unwrap(),
+            row.get(3).unwrap(),
+            row.get(4).unwrap(),
         )
-        .await
-        .unwrap()
-        .next()
-        .await
-        .unwrap()
-        .unwrap()
-        .get(0)
-        .unwrap();
+    };
     let whole_status: String = conn
         .query(
             "SELECT status FROM provider_tests WHERE provider_id=?",
@@ -2251,8 +2273,8 @@ async fn opt_in_description_seeders_and_partial_domain_backoff_recovery() {
         .unwrap();
     assert_eq!(tv_after, 0, "V3 TV testall must clear TV cooldown");
     assert_eq!(
-        mv_after, 1,
-        "V3 TV testall must leave Movies cooldown untouched"
+        mv_after, mv_before,
+        "V3 TV testall must leave Movies cooldown row untouched"
     );
     assert_eq!(
         whole_status, "failure",
