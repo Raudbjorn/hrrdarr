@@ -162,12 +162,26 @@ async fn run() -> Result<(), ProcessFailure> {
         let [_, path] = args.as_slice() else {
             return Err(ProcessFailure::at(
                 "administrator_reset",
-                "expected an explicit local database path",
+                "expected a local database path or --managed",
             ));
         };
-        hrrdarr::host::auth::issue_reset(std::path::Path::new(path))
-            .await
-            .map_err(|e| ProcessFailure::at("administrator_reset", e))?;
+        if path == "--managed" {
+            let (Some(worker), Ok(url), Ok(token)) = (
+                env::var_os("HRRDARR_REMOTE_WORKER_FILE"),
+                env::var("TURSO_DATABASE_URL"),
+                env::var("TURSO_AUTH_TOKEN"),
+            ) else {
+                return Err(ProcessFailure::at(
+                    "administrator_reset",
+                    "managed reset requires worker identity and both Turso settings",
+                ));
+            };
+            hrrdarr::host::auth::issue_managed_reset(std::path::Path::new(&worker), url, token)
+                .await
+        } else {
+            hrrdarr::host::auth::issue_reset(std::path::Path::new(path)).await
+        }
+        .map_err(|e| ProcessFailure::at("administrator_reset", e))?;
         println!("event=administrator_reset_issued");
         return Ok(());
     }
@@ -223,12 +237,23 @@ async fn run() -> Result<(), ProcessFailure> {
             ));
         }
     };
+    if env::var_os("HRRDARR_REMOTE_WORKER_FILE").is_some()
+        && (env::var("TURSO_DATABASE_URL").is_err() || env::var("TURSO_AUTH_TOKEN").is_err())
+    {
+        return Err(ProcessFailure::at(
+            "database_open",
+            "managed remote storage requires both Turso settings",
+        ));
+    }
     let db = if let (Ok(url), Ok(token)) =
         (env::var("TURSO_DATABASE_URL"), env::var("TURSO_AUTH_TOKEN"))
     {
-        Database::open_remote(url, token)
-            .await
-            .map_err(|e| ProcessFailure::at("database_open", e))?
+        if let Some(identity) = env::var_os("HRRDARR_REMOTE_WORKER_FILE") {
+            Database::open_managed_remote(url, token, identity.into()).await
+        } else {
+            Database::open_remote(url, token).await
+        }
+        .map_err(|error| ProcessFailure::at("database_open", error))?
     } else {
         let path = env::var("HRRDARR_DATABASE_PATH").unwrap_or_else(|_| "hrrdarr.db".into());
         // A validated pending restore replaces the database before it is opened; the replaced

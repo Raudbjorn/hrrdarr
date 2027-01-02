@@ -15,6 +15,7 @@ pub(crate) mod archive;
 mod engine;
 pub mod recovery_kit;
 mod restore;
+pub(crate) use restore::{cancel_pending as finish_remote_restore, remote_restore};
 pub mod upgrade;
 
 use crate::{api::ApiPage, db::Database};
@@ -530,7 +531,7 @@ fn alias_error(refusal: AliasRefusal) -> Error {
 }
 
 fn settings_view(db: &Database, stored: Stored) -> BackupSettings {
-    let effective_folder = db.local_path().and_then(|path| {
+    let effective_folder = db.backup_path().and_then(|path| {
         resolve_folder(path, stored.folder.as_deref())
             .ok()
             .and_then(|p| p.to_str().map(str::to_owned))
@@ -627,7 +628,7 @@ pub fn router_with_limits_and_recovery_key(
 }
 
 fn db_path(db: &Database) -> Result<std::path::PathBuf> {
-    db.local_path()
+    db.backup_path()
         .map(|p| p.to_path_buf())
         .ok_or_else(local_only)
 }
@@ -678,7 +679,7 @@ async fn inventory<T: Send + 'static>(
 
 /// Resolves the configured folder and lists it (blocking I/O off the executor).
 async fn folder(db: &Database) -> Result<std::path::PathBuf> {
-    let path = db_path(db)?;
+    let path = db.backup_path().ok_or_else(local_only)?;
     let stored = read_settings(&*db.connect().await?).await?;
     resolve_folder(&path, stored.folder.as_deref()).map_err(|_| io_error())
 }

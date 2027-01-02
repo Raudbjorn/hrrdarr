@@ -2229,7 +2229,7 @@ export type SystemRoute = { method: string, path: string, };
 
 export type SystemRoutes = { items: Array<SystemRoute>, duplicates: Array<DuplicateRoute>, };
 
-export type SystemStatus = { version: string, os: string, architecture: string, uptime_seconds: number, database: 'local' | 'remote', branch?: string, runtime_name?: string, runtime_version?: string, database_version?: string, migration_version?: number, is_docker?: boolean, app_data?: string, startup_path?: string, disks: Array<SystemDisk>, unavailable: Array<SystemRoot>, truncated: boolean, routes: SystemRoutes | null, };
+export type SystemStatus = { version: string, os: string, architecture: string, uptime_seconds: number, database: 'local' | 'remote', database_type: string, branch?: string, runtime_name?: string, runtime_version?: string, database_version?: string, migration_version?: number, is_docker?: boolean, app_data?: string, startup_path?: string, disks: Array<SystemDisk>, unavailable: Array<SystemRoot>, truncated: boolean, routes: SystemRoutes | null, };
 
 export type SystemTask = { key: string, name: string, media_type: MediaDomain | null, interval_seconds: number, next_run_at: number | null, last_run_at: number | null, result: string | null, command: SystemTaskRun | null, can_run: boolean, revision: string, };
 

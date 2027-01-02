@@ -238,9 +238,17 @@ Resolve any staged restore first. A pending restore blocks both issuing and
 using a reset token. If a restore starts after issuance, recovery leaves the
 token file and staged archive intact. Review the pending restore before
 restarting. If you cancel the restore, retry with the same unexpired token.
-Stop the service and run `hrrdarr issue-admin-reset /absolute/path/to/library.db` as
-the database owner. Use the path to the existing local installation. This creates
-a private `library.db.reset` file and leaves the current login and API keys active.
+Stop the service and run the recovery command as the service account.
+
+- For local storage, run `hrrdarr issue-admin-reset /absolute/path/to/library.db`
+  with the existing database path. The private token file is `library.db.reset`.
+- For [managed remote storage](docs/storage-engine.md#managed-remote-libsql), run
+  `hrrdarr issue-admin-reset --managed` with the service's existing
+  `HRRDARR_REMOTE_WORKER_FILE`, `TURSO_DATABASE_URL` and `TURSO_AUTH_TOKEN`
+  environment settings. The command locks the existing worker identity and
+  writes a private token beside it with `.reset` appended to its filename.
+
+Issuing a token leaves the current login and API keys active.
 Restart on loopback with [direct local access](docs/host-api.md#general-settings).
 If you use proxy TLS, disconnect the proxy first. Temporarily set `HRRDARR_TLS=off`
 and allow the loopback host for this restart. Include the configured URL base.
@@ -263,6 +271,7 @@ existing file. Never send recovery tokens in a URL or include them in support lo
 | Variable | Purpose |
 | --- | --- |
 | `HRRDARR_DATABASE_PATH` | Embedded database file (default `hrrdarr.db` in the working directory). |
+| `HRRDARR_REMOTE_WORKER_FILE` | Opt into [managed remote libSQL](docs/storage-engine.md#managed-remote-libsql) with a private local worker identity. |
 | `TURSO_DATABASE_URL`, `TURSO_AUTH_TOKEN` | Use a Turso/libSQL endpoint instead (both required). |
 | `HRRDARR_BIND` | Listen address (default `127.0.0.1:8760`). |
 | `HRRDARR_ALLOWED_HOSTS`, `HRRDARR_TRUSTED_NETWORKS` | Host allowlist (installed UI defaults above) and trusted proxies (off by default). |

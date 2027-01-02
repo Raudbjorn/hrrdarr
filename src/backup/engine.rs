@@ -681,7 +681,7 @@ async fn destination(
     db: &Database,
     deadline: Instant,
 ) -> Result<(PathBuf, i64, FolderAliases), BackupFailure> {
-    let path = db.local_path().ok_or(LOCAL_ONLY)?.to_path_buf();
+    let path = db.backup_path().ok_or(LOCAL_ONLY)?.to_path_buf();
     let c = db.connect().await.map_err(|_| STORAGE)?;
     let stored = super::read_settings(&c).await.map_err(|_| STORAGE)?;
     let folder = super::resolve_folder(&path, stored.folder.as_deref()).map_err(|_| FOLDER)?;
@@ -723,7 +723,10 @@ async fn run(
     let started = Instant::now();
     let deadline = started + limits.budget;
     let created_at = now();
-    let (folder, retention_days, aliases) = destination(db, deadline).await?;
+    let (folder, retention_days, aliases) =
+        tokio::time::timeout_at(deadline.into(), destination(db, deadline))
+            .await
+            .map_err(|_| TIMEOUT)??;
     let prepare_folder = folder.clone();
     let (type_dir, staging) =
         tokio::task::spawn_blocking(move || prepare(&prepare_folder, backup_type))
@@ -733,41 +736,65 @@ async fn run(
     let snapshot = staging.path().join(DATABASE_NAME);
     match source {
         Source::Live => {
-            let conn = db.open().await.map_err(|_| STORAGE)?;
-            let pages = |sql: &'static str| {
-                let conn = conn.clone();
-                async move {
-                    conn.query(sql, ())
-                        .await?
-                        .next()
-                        .await?
-                        .ok_or(libsql::Error::QueryReturnedNoRows)?
-                        .get::<i64>(0)
-                }
-            };
-            let bytes = pages("PRAGMA page_count").await.map_err(|_| SNAPSHOT)?
-                * pages("PRAGMA page_size").await.map_err(|_| SNAPSHOT)?;
+            let (conn, bytes) = tokio::time::timeout_at(deadline.into(), async {
+                let conn = db.open().await.map_err(|_| STORAGE)?;
+                let pages = |sql: &'static str| {
+                    let conn = conn.clone();
+                    async move {
+                        conn.query(sql, ())
+                            .await?
+                            .next()
+                            .await?
+                            .ok_or(libsql::Error::QueryReturnedNoRows)?
+                            .get::<i64>(0)
+                    }
+                };
+                let bytes = pages("PRAGMA page_count").await.map_err(|_| SNAPSHOT)?
+                    * pages("PRAGMA page_size").await.map_err(|_| SNAPSHOT)?;
+                Ok::<_, BackupFailure>((conn, bytes))
+            })
+            .await
+            .map_err(|_| TIMEOUT)??;
             if bytes.max(0) as u64 > limits.max_database_bytes {
                 return Err(TOO_LARGE);
             }
-            // A stuck or oversized VACUUM is interrupted at the deadline instead of outliving
-            // the worker iteration.
-            let interrupter = conn.clone();
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            let timer = tokio::spawn(async move {
-                tokio::time::sleep(remaining).await;
-                let _ = interrupter.interrupt();
-            });
-            let target = snapshot.clone();
-            let result = off_executor(move |handle| {
-                handle.block_on(async move { db::vacuum_into(&conn, &target).await })
-            })
-            .await;
-            timer.abort();
-            if Instant::now() > deadline {
-                return Err(TIMEOUT);
+            if db.local_path().is_none() {
+                let target = snapshot.clone();
+                off_executor(move |handle| {
+                    handle.block_on(async move {
+                        tokio::time::timeout_at(
+                            deadline.into(),
+                            db::remote_snapshot(&conn, &target),
+                        )
+                        .await
+                    })
+                })
+                .await?
+                .map_err(|_| TIMEOUT)?
+                .map_err(|_| SNAPSHOT)?;
+                if Instant::now() > deadline {
+                    return Err(TIMEOUT);
+                }
+            } else {
+                // A stuck or oversized VACUUM is interrupted at the deadline instead of outliving
+                // the worker iteration.
+                let interrupter = conn.clone();
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                let timer = tokio::spawn(async move {
+                    tokio::time::sleep(remaining).await;
+                    let _ = interrupter.interrupt();
+                });
+                let target = snapshot.clone();
+                let result = off_executor(move |handle| {
+                    handle.block_on(async move { db::vacuum_into(&conn, &target).await })
+                })
+                .await;
+                timer.abort();
+                if Instant::now() > deadline {
+                    return Err(TIMEOUT);
+                }
+                result?.map_err(|_| SNAPSHOT)?;
             }
-            result?.map_err(|_| SNAPSHOT)?;
         }
         Source::Copy(path) => {
             let target = snapshot.clone();
@@ -808,6 +835,7 @@ async fn run(
     let work_snapshot = snapshot.clone();
     let staging_dir = staging.path().to_path_buf();
     let publish_folder = folder.clone();
+    let remote = db.local_path().is_none();
     let (staging, partial, size) = tokio::task::spawn_blocking(move || {
         // `staging` is returned on success and removed here, on this thread, on every failure.
         let archive = || {
@@ -816,7 +844,10 @@ async fn run(
             if digest.size > limits.max_database_bytes {
                 return Err(TOO_LARGE);
             }
-            let manifest = manifest(backup_type, created_at, &facts, &digest, encrypted);
+            let mut manifest = manifest(backup_type, created_at, &facts, &digest, encrypted);
+            if remote {
+                manifest.backend = "remote-libsql".into();
+            }
             let (partial, size) = write_archive(
                 &staging_dir,
                 &manifest,

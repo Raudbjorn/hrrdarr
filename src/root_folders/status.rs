@@ -30,6 +30,7 @@ pub struct SystemStatus {
     uptime_seconds: u64,
     #[ts(type = "'local' | 'remote'")]
     database: &'static str,
+    database_type: &'static str,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     branch: Option<String>,
@@ -217,6 +218,7 @@ async fn inventory(
             architecture: std::env::consts::ARCH,
             uptime_seconds: started.elapsed().as_secs(),
             database,
+            database_type: db.database_type(),
             branch: Some(branch),
             runtime_name: Some("Rust"),
             runtime_version: Some(env!("HRRDARR_RUST_VERSION")),

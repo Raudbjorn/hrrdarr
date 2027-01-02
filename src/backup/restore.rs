@@ -148,7 +148,7 @@ fn sync_dir(path: &Path) -> io::Result<()> {
 fn check_manifest(manifest: &BackupManifest) -> Result<(), Error> {
     if manifest.format != MANIFEST_FORMAT
         || manifest.application != super::APPLICATION
-        || manifest.backend != super::BACKEND
+        || !matches!(manifest.backend.as_str(), super::BACKEND | "remote-libsql")
         || manifest.files.len() != 1
         || manifest.files[0].name != DATABASE_NAME
         || manifest.files[0].sha256.len() != 64
@@ -589,10 +589,15 @@ pub(crate) async fn stage(
     source: Source,
     limits: super::ApiLimits,
 ) -> Result<PendingRestore, Error> {
-    let db_path = db.local_path().ok_or_else(super::local_only)?.to_path_buf();
+    let db_path = db
+        .backup_path()
+        .ok_or_else(super::local_only)?
+        .to_path_buf();
     let paths = Paths::new(&db_path).map_err(|_| io_failure())?;
     let deadline = Instant::now() + limits.restore_budget;
-    let _guard = RESTORE_LOCK.lock().await;
+    let _guard = tokio::time::timeout_at(deadline.into(), RESTORE_LOCK.lock())
+        .await
+        .map_err(|_| budget())?;
     let _process_lock = paths.lock().map_err(|_| io_failure())?;
     let pending = paths.pending();
     if fs::symlink_metadata(&pending).is_ok() {
@@ -684,6 +689,25 @@ pub(crate) async fn stage(
         SnapshotError::Integrity => integrity(),
         SnapshotError::Unreadable => invalid_archive("The backup database cannot be opened"),
     })?;
+    if db.local_path().is_none() {
+        let (version, history_sql) = tokio::time::timeout_at(deadline.into(), async {
+            let conn = db.open().await.map_err(|_| io_failure())?;
+            db::migration_history(&conn).await.map_err(|_| history())
+        })
+        .await
+        .map_err(|_| budget())??;
+        if version != history_sql.len()
+            || version != facts.schema_version
+            || history_sql
+                .iter()
+                .zip(&facts.migrations)
+                .any(|((name, sql), (_, actual, hash))| {
+                    name != actual || db::checksum(sql) != *hash
+                })
+        {
+            return Err(history());
+        }
+    }
     if !snapshot_matches_manifest(&facts, &manifest) {
         return Err(history());
     }
@@ -719,7 +743,13 @@ pub(crate) async fn stage(
         File::open(&settle)
             .and_then(|file| file.sync_all())
             .map_err(|_| io_failure())?;
-        file_sha256(&settle).map_err(|_| io_failure())
+        file_sha256(&settle, Some(deadline)).map_err(|e| {
+            if e.kind() == io::ErrorKind::TimedOut {
+                budget()
+            } else {
+                io_failure()
+            }
+        })
     })
     .await
     .map_err(|_| io_failure())??;
@@ -805,6 +835,54 @@ pub(crate) fn lock_for_reset(db_path: &Path) -> io::Result<ExclusiveFileLock> {
     }
 }
 
+pub(crate) async fn remote_restore(
+    path: &Path,
+    live: &libsql::Connection,
+    id: &str,
+    deadline: Instant,
+) -> Result<Option<(libsql::Connection, &'static [db::Migration])>, db::Error> {
+    let paths = Paths::new(path)?;
+    let pending = paths.pending();
+    if !pending.try_exists()? {
+        return Ok(None);
+    }
+    db::require_remote_owner(live, id).await?;
+    let (current, migrations) = db::migration_history(live).await?;
+    let _lock = paths.lock()?;
+    let reject = |reason| {
+        quarantine(&paths, reason)?;
+        eprintln!("event=remote_restore_rejected reason={reason}");
+        Ok(None)
+    };
+    let Ok(record) = read_marker(&pending.join("restore.json")) else {
+        return reject("marker_invalid");
+    };
+    let file = pending.join(DATABASE_NAME);
+    if !file.try_exists()? {
+        return reject("staged_database_missing");
+    }
+    let staged = file.clone();
+    let digest =
+        tokio::task::spawn_blocking(move || file_sha256(&staged, Some(deadline))).await??;
+    if digest != (record.database_bytes, record.database_sha256) {
+        return reject("staged_checksum_mismatch");
+    }
+    if current != migrations.len() || record.schema_version as usize != migrations.len() {
+        return reject("schema_version_mismatch");
+    }
+    let source = libsql::Builder::new_local(file)
+        .flags(libsql::OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .build()
+        .await?;
+    let read = source.connect()?;
+    if !matches!(db::migration_history(&read).await, Ok((n, history)) if n == migrations.len() && history == migrations)
+    {
+        return reject("schema_history_mismatch");
+    }
+    db::integrity(&read).await?;
+    Ok(Some((read, migrations)))
+}
+
 pub(crate) fn read_pending(db_path: &Path) -> Result<Option<PendingRestore>, Error> {
     let paths = Paths::new(db_path).map_err(|_| io_failure())?;
     let _process_lock = paths.lock().map_err(|_| io_failure())?;
@@ -834,7 +912,13 @@ pub(crate) fn cancel_pending(db_path: &Path) -> Result<bool, Error> {
                     "A restore apply is in progress and will finish at the next startup",
                 ));
             }
-            fs::remove_dir_all(&pending).map_err(|_| io_failure())?;
+            // Retire the marker and candidate together before interruptible cleanup.
+            let retired = paths
+                .dir
+                .join(format!(".hrrdarr-retired-{}", uuid::Uuid::new_v4()));
+            fs::rename(&pending, &retired).map_err(|_| io_failure())?;
+            sync_dir(&paths.dir).map_err(|_| io_failure())?;
+            fs::remove_dir_all(retired).map_err(|_| io_failure())?;
             sync_dir(&paths.dir).map_err(|_| io_failure())?;
             Ok(true)
         }
@@ -860,12 +944,15 @@ pub enum RestoreOutcome {
     },
 }
 
-fn file_sha256(path: &Path) -> io::Result<(u64, String)> {
+fn file_sha256(path: &Path, deadline: Option<Instant>) -> io::Result<(u64, String)> {
     let mut file = open_untrusted(path)?;
     let mut sha = ring::digest::Context::new(&ring::digest::SHA256);
     let mut buffer = vec![0u8; CHUNK];
     let mut size = 0u64;
     loop {
+        if deadline.is_some_and(|limit| Instant::now() >= limit) {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
         let n = file.read(&mut buffer)?;
         if n == 0 {
             break;
@@ -952,7 +1039,7 @@ fn apply(db_path: &Path) -> Result<RestoreOutcome, crate::db::Error> {
     };
     let staged = pending.join(DATABASE_NAME);
     let original = if fs::symlink_metadata(&staged).is_ok() {
-        let (size, sha) = file_sha256(&staged)?;
+        let (size, sha) = file_sha256(&staged, None)?;
         if size != record.database_bytes || sha != record.database_sha256 {
             if resumed.is_none() {
                 return quarantine(&paths, "staged_checksum_mismatch");
@@ -1020,7 +1107,7 @@ fn apply(db_path: &Path) -> Result<RestoreOutcome, crate::db::Error> {
             // Nothing has moved yet: set the incomplete candidate aside and keep the live database.
             return quarantine(&paths, "staged_database_missing");
         };
-        let (size, sha) = file_sha256(&live).map_err(
+        let (size, sha) = file_sha256(&live, None).map_err(
             |_| "restored database missing mid-apply; recover from the retained original",
         )?;
         if size != record.database_bytes || sha != record.database_sha256 {
@@ -1162,6 +1249,18 @@ mod tests {
                 1
             );
         }
+    }
+
+    #[test]
+    fn expired_digest_budget_preserves_candidate() {
+        let fixture = RecoveryFixture::new();
+        fixture.stage();
+        let path = fixture.paths().pending().join(DATABASE_NAME);
+        assert_eq!(
+            file_sha256(&path, Some(Instant::now())).unwrap_err().kind(),
+            io::ErrorKind::TimedOut
+        );
+        assert_eq!(fs::read(path).unwrap(), b"validated candidate");
     }
 
     #[test]

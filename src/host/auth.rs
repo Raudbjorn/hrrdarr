@@ -437,13 +437,13 @@ fn token() -> String {
 }
 fn setup_path(db: &Database) -> Result<PathBuf, crate::db::Error> {
     Ok(db
-        .local_path()
+        .backup_path()
         .ok_or("local data required for setup")?
         .with_added_extension("setup"))
 }
 // An older database restore must not silently return an installed host to API-only access.
 async fn identity_required(db: &Database, required: bool) -> Result<bool, crate::db::Error> {
-    let Some(db_path) = db.local_path() else {
+    let Some(db_path) = db.backup_path() else {
         return Ok(required);
     };
     let marker = db_path.with_added_extension("identity-required");
@@ -569,14 +569,45 @@ const RESET_SECONDS: i64 = 15 * 60;
 /// Only the offline operator command can issue a local reset. The database lock
 /// prevents a running server from accepting a partially published request.
 pub async fn issue_reset(path: &Path) -> Result<(), crate::db::Error> {
+    issue_reset_for(path, None).await
+}
+
+/// Use the installed worker binding. Recovery must never bootstrap an empty identity.
+pub async fn issue_managed_reset(
+    identity: &Path,
+    url: String,
+    token: String,
+) -> Result<(), crate::db::Error> {
+    tokio::time::timeout(
+        std::time::Duration::from_secs(60),
+        issue_reset_for(identity, Some((url, token))),
+    )
+    .await?
+}
+
+async fn issue_reset_for(
+    path: &Path,
+    managed: Option<(String, String)>,
+) -> Result<(), crate::db::Error> {
     let meta = tokio::fs::symlink_metadata(path).await?;
-    if !meta.is_file() || meta.uid() != rustix::process::geteuid().as_raw() || meta.nlink() != 1 {
-        return Err("expected an existing locally owned database".into());
+    if !meta.is_file()
+        || meta.uid() != rustix::process::geteuid().as_raw()
+        || meta.nlink() != 1
+        || (managed.is_some() && meta.len() == 0)
+    {
+        return Err("expected an existing locally owned database or worker identity".into());
     }
     let db_path = path.to_path_buf();
     let _restore =
         tokio::task::spawn_blocking(move || crate::backup::lock_for_reset(&db_path)).await??;
-    let db = Database::open_local(path).await?;
+    // Recovery never bootstraps or migrates a remote. Check the binding in the reset transaction.
+    let (db, owner) = match managed {
+        Some((url, token)) => {
+            let (db, id) = Database::remote_for_reset(url, token, path.to_owned()).await?;
+            (db, Some(id))
+        }
+        None => (Database::open_local(path).await?, None),
+    };
     let c = db.connect().await?;
     let target = path.with_added_extension("reset");
     let secret = token();
@@ -584,6 +615,9 @@ pub async fn issue_reset(path: &Path) -> Result<(), crate::db::Error> {
     let tx = c
         .transaction_with_behavior(libsql::TransactionBehavior::Immediate)
         .await?;
+    if let Some(id) = owner {
+        crate::db::require_remote_owner(&tx, &id).await?;
+    }
     let updated=tx.execute(
         "INSERT INTO administrator_reset(singleton,digest,expires_at)
          SELECT singleton,?,unixepoch()+? FROM administrator WHERE singleton=1 AND password_hash IS NOT NULL
@@ -1888,7 +1922,7 @@ async fn setup(
     let db_path = auth
         .0
         .db
-        .local_path()
+        .backup_path()
         .ok_or_else(unavailable)?
         .to_path_buf();
     let path = db_path.with_added_extension(if reset { "reset" } else { "setup" });
