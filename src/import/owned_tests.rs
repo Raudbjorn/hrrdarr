@@ -45,6 +45,15 @@ pub(super) async fn fixture(
     if !movie {
         if shared {
             c.execute("INSERT INTO episodes(id,series_id,season,number,title,episode_file_id)VALUES(2,1,1,2,'Second',1)",()).await.unwrap();
+            // SameEpisodesImportSpecification rejects automatic single-episode replacement of a
+            // shared multi-episode file; this fixture exercises owned::retire's shared_retained
+            // safety fallback under an explicit import_anyway waiver.
+            c.execute(
+                "UPDATE download_processing SET import_anyway=1 WHERE candidate_id=?",
+                [input.candidate_id.clone()],
+            )
+            .await
+            .unwrap();
         }
         c.execute(
             "INSERT INTO episode_files(id,series_id,path)VALUES(99,1,?)",

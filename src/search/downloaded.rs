@@ -134,6 +134,7 @@ impl Waiver {
                         | "not_custom_format_upgrade"
                         | "not_custom_format_upgrade_after_rename"
                         | "custom_format_upgrade_increment"
+                        | "episode_file_contains_more_episodes"
                 )
             }
         }
@@ -227,7 +228,11 @@ fn video_refusal(basename: &str, tv: bool) -> Option<&'static str> {
         return Some("unsupported_file_type");
     };
     if !scan_extension_supported(extension, tv) {
-        return Some("unsupported_file_type");
+        return Some(if crate::media_files::is_archive_extension(extension) {
+            "archive_file"
+        } else {
+            "unsupported_file_type"
+        });
     }
     stem.split(|c: char| !c.is_alphanumeric())
         .any(|v| v.eq_ignore_ascii_case("sample"))
@@ -394,6 +399,19 @@ async fn evaluate_bound(
             if let Some(reason) = mismatch {
                 return Ok(rejected(reason));
             }
+            if super::downloaded_specs::missing_required_absolute_single(
+                c,
+                series_id,
+                &series_type,
+                *id,
+                target_season,
+                r.get::<Option<i64>>(11)?,
+                chrono::Utc::now().timestamp(),
+            )
+            .await?
+            {
+                return Ok(rejected("episode_absolute_number_unknown"));
+            }
             (
                 ReleaseTarget::Tv {
                     series_id,
@@ -557,6 +575,11 @@ async fn evaluate_bound(
         &mut result,
     )
     .await?;
+    if let MediaTarget::Episode(id) = target
+        && super::downloaded_specs::has_more_episodes_on_disk(c, &[old_file], &[*id]).await?
+    {
+        result.deny("episode_file_contains_more_episodes");
+    }
     result.reasons.retain(|reason| !waiver.covers(reason));
     if !result.reasons.is_empty() {
         return Ok(DownloadedDecision {
@@ -2630,7 +2653,13 @@ async fn evaluate_scan_inner(
         return Ok(scan_rejected("unsupported_file_type"));
     };
     if !scan_extension_supported(extension, tv) {
-        return Ok(scan_rejected("unsupported_file_type"));
+        return Ok(scan_rejected(
+            if crate::media_files::is_archive_extension(extension) {
+                "archive_file"
+            } else {
+                "unsupported_file_type"
+            },
+        ));
     }
     if scan_path_excluded(file, tv) {
         return Ok(scan_rejected("excluded_media_path"));
@@ -2735,6 +2764,19 @@ async fn evaluate_scan_inner(
     }
     let (members, target, runtime, files) = match owner {
         ScanOwner::Tv { series_id } => {
+            for candidate_numbering in [
+                parsed.numbering.as_ref(),
+                folder.as_ref().and_then(|f| f.numbering.as_ref()),
+                pack.as_ref().and_then(|p| p.numbering.as_ref()),
+                download.as_ref().and_then(|d| d.numbering.as_ref()),
+                receipt_parsed.as_ref().and_then(|r| r.numbering.as_ref()),
+            ] {
+                if let Some(reason) =
+                    super::downloaded_specs::unsupported_pack_or_split_reason(candidate_numbering)
+                {
+                    return Ok(scan_rejected(reason));
+                }
+            }
             let catalog = scan_catalog(c, series_id).await?;
             let series_type = facts
                 .series_type
@@ -2769,9 +2811,23 @@ async fn evaluate_scan_inner(
             {
                 return Ok(scan_rejected("release_target_mismatch"));
             }
+            if super::downloaded_specs::missing_required_absolute_number(
+                c,
+                series_id,
+                series_type,
+                &members,
+                chrono::Utc::now().timestamp(),
+            )
+            .await?
+            {
+                return Ok(scan_rejected("episode_absolute_number_unknown"));
+            }
             let runtime = scan_runtime(&members, facts.runtime)?;
             let files = members.iter().map(|m| m.old_file_id).collect::<Vec<_>>();
-            let ids = members.iter().map(|m| m.episode_id).collect();
+            let ids: Vec<i64> = members.iter().map(|m| m.episode_id).collect();
+            if super::downloaded_specs::has_more_episodes_on_disk(c, &files, &ids).await? {
+                return Ok(scan_rejected("episode_file_contains_more_episodes"));
+            }
             (
                 members,
                 ReleaseTarget::Tv {

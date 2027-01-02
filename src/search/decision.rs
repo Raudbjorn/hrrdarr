@@ -341,19 +341,27 @@ pub(crate) async fn evaluate_with_pending(
     if tv {
         match parsed.numbering.as_ref() {
             Some(parser::Numbering::MultiSeason { .. }) => {
-                return Ok(ReleaseDecision::reject("multi_season_pack"));
+                let mut decision = ReleaseDecision::reject("multi_season_pack");
+                decision.parsed = Some(parsed);
+                return Ok(decision);
             }
             Some(parser::Numbering::PartialSeason { .. }) => {
-                return Ok(ReleaseDecision::reject("partial_season_pack"));
+                let mut decision = ReleaseDecision::reject("partial_season_pack");
+                decision.parsed = Some(parsed);
+                return Ok(decision);
             }
             Some(parser::Numbering::SplitEpisode { .. }) => {
-                return Ok(ReleaseDecision::reject("split_episode"));
+                let mut decision = ReleaseDecision::reject("split_episode");
+                decision.parsed = Some(parsed);
+                return Ok(decision);
             }
             Some(parser::Numbering::Absolute {
                 episodes,
                 special_episode,
             }) if episodes.is_empty() && special_episode.is_some() => {
-                return Ok(ReleaseDecision::reject("unsupported_numbering"));
+                let mut decision = ReleaseDecision::reject("unsupported_numbering");
+                decision.parsed = Some(parsed);
+                return Ok(decision);
             }
             _ => {}
         }
@@ -764,6 +772,24 @@ pub(crate) async fn evaluate_with_pending(
     if candidate.status.as_deref() == Some("deleted") {
         result.deny("movie_deleted")
     }
+    super::decision_specs::apply_blocked_indexer(c, media, indexer, now, &mut result).await?;
+    super::decision_specs::apply_same_episodes_grab(
+        c,
+        &candidate.target,
+        &candidate.files,
+        &mut result,
+    )
+    .await?;
+    super::decision_specs::apply_already_imported(
+        c,
+        media,
+        &candidate.target,
+        &candidate.files,
+        indexer,
+        release,
+        &mut result,
+    )
+    .await?;
     // Publication/grace and full-season rules replace the former blanket now-based
     // veto: negative grace and the explicit 24-hour pack window must remain usable.
     super::restrictions::apply(
@@ -1172,6 +1198,24 @@ pub(crate) async fn evaluate_with_override(
     if candidate.status.as_deref() == Some("deleted") {
         result.deny("movie_deleted")
     }
+    super::decision_specs::apply_blocked_indexer(c, media, indexer, now, &mut result).await?;
+    super::decision_specs::apply_same_episodes_grab(
+        c,
+        &candidate.target,
+        &candidate.files,
+        &mut result,
+    )
+    .await?;
+    super::decision_specs::apply_already_imported(
+        c,
+        media,
+        &candidate.target,
+        &candidate.files,
+        indexer,
+        release,
+        &mut result,
+    )
+    .await?;
     super::restrictions::apply(
         c,
         media,
@@ -1785,6 +1829,27 @@ pub(super) async fn apply_quality(
                         for reason in pack_reasons {
                             result.deny(reason);
                         }
+                    }
+                    if import.is_none()
+                        && let Some(target) = result.target.clone()
+                    {
+                        let history_check = super::decision_specs::HistoryCheck {
+                            media,
+                            target: &target,
+                            title: &evidence.title,
+                            context: search_context,
+                            now,
+                            pack,
+                            ranked: &ranked,
+                            formats: &formats,
+                            format_items: &policy.format_items,
+                            original_language,
+                            incoming: &incoming,
+                            comparison_policy: &comparison_policy,
+                            rev_context: &context,
+                        };
+                        super::decision_specs::apply_history_guard(c, &history_check, result)
+                            .await?;
                     }
                 } else {
                     result.deny("quality_policy_unconfigured")
