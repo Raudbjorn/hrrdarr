@@ -14,7 +14,7 @@ use ring::{
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
-    io::{self, BufRead, Read, Write},
+    io::{self, BufRead, IsTerminal, Read, Write},
     path::Path,
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -367,6 +367,23 @@ pub async fn verify_database_credentials(
     verify_connection_credentials(&c, key).await
 }
 
+async fn table_exists(c: &libsql::Connection, table: &str) -> Result<bool, &'static str> {
+    let exists: i64 = c
+        .query(
+            "SELECT count(*) FROM sqlite_schema WHERE type='table' AND name=?1",
+            [table],
+        )
+        .await
+        .map_err(|_| "Credential verification query failed")?
+        .next()
+        .await
+        .map_err(|_| "Credential verification query failed")?
+        .ok_or("Credential verification query failed")?
+        .get(0)
+        .map_err(|_| "Credential verification query failed")?;
+    Ok(exists > 0)
+}
+
 pub(crate) async fn verify_connection_credentials(
     c: &libsql::Connection,
     key: &CredentialKey,
@@ -379,20 +396,7 @@ pub(crate) async fn verify_connection_credentials(
         ("import_lists", CredentialKey::can_open_import_list),
     ];
     for (table, check) in specs {
-        let exists: i64 = c
-            .query(
-                "SELECT count(*) FROM sqlite_schema WHERE type='table' AND name=?1",
-                [table],
-            )
-            .await
-            .map_err(|_| "Credential verification query failed")?
-            .next()
-            .await
-            .map_err(|_| "Credential verification query failed")?
-            .ok_or("Credential verification query failed")?
-            .get(0)
-            .map_err(|_| "Credential verification query failed")?;
-        if exists == 0 {
+        if !table_exists(c, table).await? {
             continue;
         }
         let mut rows = c
@@ -418,7 +422,97 @@ pub(crate) async fn verify_connection_credentials(
             verified += 1;
         }
     }
+    if table_exists(c, "import_list_oauth_connections").await? {
+        let mut rows = c
+            .query(
+                "SELECT conn.list_id, list.implementation, conn.credentials
+                 FROM import_list_oauth_connections conn
+                 LEFT JOIN import_lists list ON list.id = conn.list_id
+                 WHERE conn.credentials IS NOT NULL",
+                (),
+            )
+            .await
+            .map_err(|_| "Credential verification query failed")?;
+        while let Some(row) = rows
+            .next()
+            .await
+            .map_err(|_| "Credential verification query failed")?
+        {
+            let id: String = row.get(0).map_err(|_| "Invalid OAuth credential row")?;
+            let implementation: Option<String> =
+                row.get(1).map_err(|_| "Invalid OAuth credential row")?;
+            let blob: Vec<u8> = row.get(2).map_err(|_| "Invalid OAuth credential row")?;
+            let provider = implementation
+                .as_deref()
+                .and_then(crate::import_lists::authorization::Provider::of)
+                .ok_or("Recovery key cannot verify unknown import-list OAuth credential")?;
+            if !key.can_open_import_list(&id, provider.token_context(), &blob) {
+                return Err("Recovery key cannot unlock stored import-list OAuth credentials");
+            }
+            verified += 1;
+        }
+    }
+    if table_exists(c, "notification_oauth_connections").await? {
+        let mut rows = c
+            .query(
+                "SELECT conn.notification_id, notif.implementation, conn.credentials
+                 FROM notification_oauth_connections conn
+                 LEFT JOIN notifications notif ON notif.id = conn.notification_id
+                 WHERE conn.credentials IS NOT NULL",
+                (),
+            )
+            .await
+            .map_err(|_| "Credential verification query failed")?;
+        while let Some(row) = rows
+            .next()
+            .await
+            .map_err(|_| "Credential verification query failed")?
+        {
+            let id: String = row.get(0).map_err(|_| "Invalid OAuth credential row")?;
+            let implementation: Option<String> =
+                row.get(1).map_err(|_| "Invalid OAuth credential row")?;
+            let blob: Vec<u8> = row.get(2).map_err(|_| "Invalid OAuth credential row")?;
+            let provider = implementation
+                .as_deref()
+                .and_then(crate::notifications::authorization::Provider::of)
+                .ok_or("Recovery key cannot verify unknown notification OAuth credential")?;
+            if !key.can_open_notification(&id, provider.token_context(), &blob) {
+                return Err("Recovery key cannot unlock stored notification OAuth credentials");
+            }
+            verified += 1;
+        }
+    }
     Ok(verified)
+}
+
+#[cfg(unix)]
+struct EchoGuard {
+    original: rustix::termios::Termios,
+}
+
+#[cfg(unix)]
+impl EchoGuard {
+    fn disable_echo() -> Result<Self, &'static str> {
+        let stdin = io::stdin();
+        let original = rustix::termios::tcgetattr(&stdin)
+            .map_err(|_| "Cannot configure terminal to hide passphrase input")?;
+        let mut hidden = original.clone();
+        hidden.local_modes.remove(rustix::termios::LocalFlags::ECHO);
+        rustix::termios::tcsetattr(&stdin, rustix::termios::OptionalActions::Now, &hidden)
+            .map_err(|_| "Cannot disable terminal echo for passphrase input")?;
+        Ok(Self { original })
+    }
+}
+
+#[cfg(unix)]
+impl Drop for EchoGuard {
+    fn drop(&mut self) {
+        let _ = rustix::termios::tcsetattr(
+            io::stdin(),
+            rustix::termios::OptionalActions::Now,
+            &self.original,
+        );
+    }
 }
 
 fn read_passphrase_env_or_stdin() -> Result<String, &'static str> {
@@ -426,11 +520,29 @@ fn read_passphrase_env_or_stdin() -> Result<String, &'static str> {
         validate_passphrase(&value)?;
         return Ok(value);
     }
+    let stdin = io::stdin();
+    let is_tty = stdin.is_terminal();
+    #[cfg(unix)]
+    let _echo_guard = if is_tty {
+        let guard = EchoGuard::disable_echo()?;
+        let _ = write!(io::stderr(), "Recovery passphrase: ");
+        let _ = io::stderr().flush();
+        Some(guard)
+    } else {
+        None
+    };
+    #[cfg(not(unix))]
+    if is_tty {
+        return Err(
+            "Refusing to read passphrase with echo enabled on an interactive terminal; set HRRDARR_RECOVERY_PASSPHRASE or pipe via stdin",
+        );
+    }
     let mut line = String::new();
-    io::stdin()
-        .lock()
-        .read_line(&mut line)
-        .map_err(|_| "Failed to read passphrase")?;
+    let read_res = stdin.lock().read_line(&mut line);
+    if is_tty {
+        let _ = writeln!(io::stderr());
+    }
+    read_res.map_err(|_| "Failed to read passphrase")?;
     while line.ends_with('\n') || line.ends_with('\r') {
         line.pop();
     }

@@ -713,6 +713,27 @@ fn optional_id(row: &Record, col: &str) -> Result<Option<i64>> {
     }
 }
 
+fn is_extended_column(table: &str, col: &str) -> bool {
+    match table {
+        "series" => rich_media::EXTENDED_SERIES_COLUMNS.contains(&col),
+        "movie_metadata" => rich_media::EXTENDED_MOVIE_METADATA_COLUMNS.contains(&col),
+        "file_metadata" => matches!(col, "original_file_path" | "release_hash"),
+        _ => false,
+    }
+}
+
+fn is_backfillable_column(
+    table: &str,
+    col: &str,
+    old_metadata: bool,
+    old_series_runtime: bool,
+    old_extended: bool,
+) -> bool {
+    (old_metadata && table == "episodes" && crate::episodes::METADATA_COLUMNS.contains(&col))
+        || (old_series_runtime && table == "series" && col == "runtime")
+        || (old_extended && is_extended_column(table, col))
+}
+
 async fn write(
     conn: &Connection,
     source: &Source,
@@ -722,15 +743,38 @@ async fn write(
     series_runtime_supported: bool,
 ) -> Result<()> {
     let app = report.application.name();
-    // Production always requires 0055. Only the historical fixture entrypoint
-    // explicitly disables the new field when constructing a predecessor schema.
-    if series_runtime_supported {
+    let has_extended_snapshot = conn
+        .query(
+            "SELECT 1 FROM pragma_table_info('snapshot_imports') WHERE name='extended_snapshot_version'",
+            (),
+        )
+        .await?
+        .next()
+        .await?
+        .is_some();
+    // Production always requires 0055 and 0290. Only historical fixture entrypoints
+    // construct predecessor schemas without these provenance columns.
+    if series_runtime_supported && has_extended_snapshot {
+        conn.execute("INSERT INTO snapshot_imports (application,fingerprint,schema_version,episode_metadata_version,series_runtime_version,extended_snapshot_version) VALUES (?1,?2,?3,1,1,1) ON CONFLICT DO NOTHING", params![app, report.fingerprint.clone(), source.version]).await?;
+    } else if series_runtime_supported {
         conn.execute("INSERT INTO snapshot_imports (application,fingerprint,schema_version,episode_metadata_version,series_runtime_version) VALUES (?1,?2,?3,1,1) ON CONFLICT DO NOTHING", params![app, report.fingerprint.clone(), source.version]).await?;
     } else {
         conn.execute("INSERT INTO snapshot_imports (application,fingerprint,schema_version,episode_metadata_version) VALUES (?1,?2,?3,1) ON CONFLICT DO NOTHING", params![app, report.fingerprint.clone(), source.version]).await?;
     }
     let old_series_runtime = series_runtime_supported && conn.query("SELECT series_runtime_version FROM snapshot_imports WHERE application=?1 AND fingerprint=?2",params![app,report.fingerprint.clone()]).await?.next().await?.ok_or(ImportError("snapshot mapping disappeared"))?.get::<i64>(0)?==0;
     let old_metadata=conn.query("SELECT episode_metadata_version FROM snapshot_imports WHERE application=?1 AND fingerprint=?2",params![app,report.fingerprint.clone()]).await?.next().await?.ok_or(ImportError("snapshot mapping disappeared"))?.get::<i64>(0)?==0;
+    let old_extended = has_extended_snapshot
+        && conn
+            .query(
+                "SELECT extended_snapshot_version FROM snapshot_imports WHERE application=?1 AND fingerprint=?2",
+                params![app, report.fingerprint.clone()],
+            )
+            .await?
+            .next()
+            .await?
+            .ok_or(ImportError("snapshot mapping disappeared"))?
+            .get::<i64>(0)?
+            == 0;
     let mut ids = BTreeMap::new();
     let mut seasons_done = false;
     let mut roots_changed = false;
@@ -758,6 +802,14 @@ async fn write(
         let mut unresolved = false;
         for (col, field) in &entity.fields {
             if entity.table == "series" && *col == "runtime" && !series_runtime_supported {
+                continue;
+            }
+            if !has_extended_snapshot
+                && is_extended_column(entity.table, col)
+                && !(entity.table == "file_metadata"
+                    && *col == "original_file_path"
+                    && matches!(report.application, Application::Radarr))
+            {
                 continue;
             }
             let value = match field {
@@ -797,27 +849,42 @@ async fn write(
                 row.get_value((i + 1) as i32)
                     .is_ok_and(|actual| actual == *v)
             });
-            let can_backfill = ((old_metadata && entity.table == "episodes")
-                || (old_series_runtime && entity.table == "series"))
-                && fields.iter().enumerate().all(|(i, (col, value))| {
-                    row.get_value((i + 1) as i32).is_ok_and(|actual| {
-                        if (entity.table == "episodes"
-                            && crate::episodes::METADATA_COLUMNS.contains(col))
-                            || (entity.table == "series" && *col == "runtime")
-                        {
-                            actual == Value::Null
-                        } else {
-                            actual == *value
-                        }
-                    })
-                });
-            matches.push((row.get::<i64>(0)?, equal, can_backfill));
+            let mut backfill_cols = Vec::new();
+            let mut can_backfill = old_metadata || old_series_runtime || old_extended;
+            if can_backfill && !equal {
+                for (i, (col, value)) in fields.iter().enumerate() {
+                    let Ok(actual) = row.get_value((i + 1) as i32) else {
+                        can_backfill = false;
+                        break;
+                    };
+                    if actual == *value {
+                        continue;
+                    }
+                    if actual == Value::Null
+                        && is_backfillable_column(
+                            entity.table,
+                            col,
+                            old_metadata,
+                            old_series_runtime,
+                            old_extended,
+                        )
+                    {
+                        backfill_cols.push((*col, value.clone()));
+                    } else {
+                        can_backfill = false;
+                        break;
+                    }
+                }
+            } else {
+                can_backfill = false;
+            }
+            matches.push((row.get::<i64>(0)?, equal, can_backfill, backfill_cols));
         }
         let mapped = conn.query("SELECT destination_id FROM snapshot_mappings WHERE application=?1 AND fingerprint=?2 AND destination_table=?3 AND source_id=?4", params![app, report.fingerprint.clone(), entity.table, entity.source_id]).await?.next().await?;
         // A replacement archive is not an active snapshot file candidate, even when
         // an old provenance mapping survives or the source path now matches its archive.
         if has_retirement && entity.table == "episode_files" {
-            let mut ids = matches.iter().map(|(id, _, _)| *id).collect::<Vec<_>>();
+            let mut ids = matches.iter().map(|(id, _, _, _)| *id).collect::<Vec<_>>();
             if let Some(row) = &mapped {
                 ids.push(row.get::<i64>(0)?);
             }
@@ -834,7 +901,7 @@ async fn write(
             }
         }
         let id = match matches.as_slice() {
-            [(id, true, _)]
+            [(id, true, _, _)]
                 if mapped
                     .as_ref()
                     .is_none_or(|r| r.get::<i64>(0).ok() == Some(*id)) =>
@@ -842,26 +909,22 @@ async fn write(
                 report.duplicates += 1;
                 *id
             }
-            [(id, false, true)]
-                if mapped
-                    .as_ref()
-                    .is_some_and(|r| r.get::<i64>(0).ok() == Some(*id)) =>
+            [(id, false, true, backfill_cols)]
+                if !backfill_cols.is_empty()
+                    && mapped
+                        .as_ref()
+                        .is_some_and(|r| r.get::<i64>(0).ok() == Some(*id)) =>
             {
-                let metadata = fields
+                let mut values = backfill_cols
                     .iter()
-                    .filter(|(c, _)| {
-                        (entity.table == "episodes"
-                            && crate::episodes::METADATA_COLUMNS.contains(c))
-                            || (entity.table == "series" && *c == "runtime")
-                    })
+                    .map(|(_, v)| v.clone())
                     .collect::<Vec<_>>();
-                let mut values = metadata.iter().map(|(_, v)| v.clone()).collect::<Vec<_>>();
                 values.push(Value::Integer(*id));
                 conn.execute(
                     &format!(
                         "UPDATE {} SET {} WHERE id=?",
                         entity.table,
-                        metadata
+                        backfill_cols
                             .iter()
                             .map(|(c, _)| format!("{c}=?"))
                             .collect::<Vec<_>>()

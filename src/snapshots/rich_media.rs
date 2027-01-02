@@ -208,6 +208,52 @@ fn opt_utc(row: &Record, col: &str, unsupported: &mut Vec<String>) -> Result<Val
     }
 }
 
+pub(super) const EXTENDED_SERIES_COLUMNS: &[&str] = &[
+    "clean_title",
+    "sort_title",
+    "title_slug",
+    "status",
+    "overview",
+    "network",
+    "air_time",
+    "first_aired",
+    "certification",
+    "imdb_id",
+    "tmdb_id",
+    "tvmaze_id",
+    "tv_rage_id",
+    "genres_json",
+    "original_language",
+    "rating",
+    "ratings_votes",
+    "actors_json",
+    "images_json",
+    "last_info_sync",
+];
+
+pub(super) const EXTENDED_MOVIE_METADATA_COLUMNS: &[&str] = &[
+    "clean_title",
+    "sort_title",
+    "original_title",
+    "status",
+    "in_cinemas",
+    "digital_release",
+    "physical_release",
+    "secondary_year",
+    "runtime",
+    "studio",
+    "genres_json",
+    "original_language",
+    "certification",
+    "overview",
+    "ratings_json",
+    "website",
+    "youtube_trailer_id",
+    "popularity",
+    "last_info_sync",
+    "images_json",
+];
+
 pub(super) const RICH_SERIES_SOURCE_COLUMNS: &[&str] = &[
     "CleanTitle",
     "SortTitle",
@@ -425,24 +471,42 @@ fn series_actors(row: &Record, issues: &mut Vec<String>) -> Result<Value> {
     }
     let mut out = Vec::with_capacity(arr.len());
     for actor in arr {
-        let Some(obj) = actor.as_object() else {
+        let (name, character) = if let Some(obj) = actor.as_object() {
+            let Some(name) = obj
+                .get("name")
+                .and_then(Json::as_str)
+                .filter(|s| !s.trim().is_empty() && s.len() <= 256 && !s.contains('\0'))
+            else {
+                issues.push("Actors".into());
+                return Ok(Value::Null);
+            };
+            let character = obj
+                .get("character")
+                .and_then(Json::as_str)
+                .filter(|s| s.len() <= 256 && !s.contains('\0'))
+                .unwrap_or("");
+            (name, character)
+        } else if let Some(pair) = actor.as_array()
+            && pair.len() == 2
+        {
+            let Some(name) = pair[0]
+                .as_str()
+                .filter(|s| !s.trim().is_empty() && s.len() <= 256 && !s.contains('\0'))
+            else {
+                issues.push("Actors".into());
+                return Ok(Value::Null);
+            };
+            let character = pair[1]
+                .as_str()
+                .filter(|s| s.len() <= 256 && !s.contains('\0'))
+                .unwrap_or("");
+            (name, character)
+        } else {
             issues.push("Actors".into());
             return Ok(Value::Null);
         };
-        let Some(name) = obj
-            .get("name")
-            .and_then(Json::as_str)
-            .filter(|s| !s.trim().is_empty() && s.len() <= 256 && !s.contains('\0'))
-        else {
-            issues.push("Actors".into());
-            return Ok(Value::Null);
-        };
-        let character = obj
-            .get("character")
-            .and_then(Json::as_str)
-            .filter(|s| s.len() <= 256 && !s.contains('\0'))
-            .unwrap_or("");
-        out.push(serde_json::json!({"name": name, "character": character}));
+        // Match `src/library/refresh.rs` and `src/metadata_consumers/formats.rs` (`Vec<(String, String)>`).
+        out.push(serde_json::json!([name, character]));
     }
     let encoded = Json::Array(out).to_string();
     if encoded.len() > 2_097_152 {

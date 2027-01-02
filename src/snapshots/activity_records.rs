@@ -50,6 +50,18 @@ fn sanitize_json_payload(raw: &str) -> Option<String> {
     (encoded.len() <= 65_536).then_some(encoded)
 }
 
+fn strip_url_query(s: &str, force_url_field: bool) -> String {
+    let lower_prefix = s.get(..8).unwrap_or(s).to_ascii_lowercase();
+    let looks_like_http_url =
+        lower_prefix.starts_with("http://") || lower_prefix.starts_with("https://");
+    if (force_url_field || looks_like_http_url)
+        && let Some((prefix, _)) = s.split_once('?')
+    {
+        return prefix.to_owned();
+    }
+    s.to_owned()
+}
+
 fn scrub_json(val: Json) -> Json {
     match val {
         Json::Object(map) => {
@@ -66,18 +78,20 @@ fn scrub_json(val: Json) -> Json {
                 {
                     continue;
                 }
-                if (lower.ends_with("url") || lower == "guid")
-                    && let Json::String(s) = &v
-                    && let Some((prefix, _)) = s.split_once('?')
-                {
-                    clean.insert(k, Json::String(prefix.to_owned()));
-                    continue;
-                }
-                clean.insert(k, scrub_json(v));
+                let is_url_field = lower.ends_with("url")
+                    || lower.ends_with("uri")
+                    || lower == "guid"
+                    || lower == "link";
+                let next = match v {
+                    Json::String(s) => Json::String(strip_url_query(&s, is_url_field)),
+                    other => scrub_json(other),
+                };
+                clean.insert(k, next);
             }
             Json::Object(clean)
         }
         Json::Array(arr) => Json::Array(arr.into_iter().map(scrub_json).collect()),
+        Json::String(s) => Json::String(strip_url_query(&s, false)),
         other => other,
     }
 }

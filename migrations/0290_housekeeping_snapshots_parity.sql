@@ -256,3 +256,9 @@ CREATE TABLE download_history (
 ) STRICT;
 CREATE UNIQUE INDEX download_history_snapshot_identity
  ON download_history(application, fingerprint, source_id) WHERE application IS NOT NULL;
+
+-- Persisted keyset cursors for bounded housekeeping scans across batches and passes.
+CREATE TABLE housekeeping_cursors (
+    scope TEXT PRIMARY KEY CHECK(length(CAST(scope AS BLOB)) BETWEEN 1 AND 64 AND instr(scope,char(0))=0),
+    last_id INTEGER NOT NULL DEFAULT 0 CHECK(last_id >= 0)
+) STRICT;

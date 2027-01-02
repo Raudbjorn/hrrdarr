@@ -57,6 +57,10 @@ const MAX_REVISION: i64 = 9_007_199_254_740_991;
 const MAX_PATH_BYTES: usize = 4096;
 const REQUEST_SECONDS: u64 = 10;
 static INVENTORY_WORK: Semaphore = Semaphore::const_new(1);
+/// Process-wide bound on Argon2id recovery-kit derivations across both export and verify
+/// endpoints. The permit moves into `spawn_blocking` and stays held until Argon2 finishes,
+/// even if the HTTP caller disconnects or times out.
+static RECOVERY_KDF_WORK: Semaphore = Semaphore::const_new(1);
 /// Resolved-ancestry checks in flight, process-wide. A resolution blocked on a stalled mount keeps
 /// its permit until the syscall returns, so later saves and backups wait (until their deadline)
 /// instead of each stranding another blocking thread.
@@ -842,10 +846,35 @@ pub(crate) async fn restore_upload(
     Ok((StatusCode::ACCEPTED, Json(staged)))
 }
 
+async fn acquire_recovery_kdf_permit() -> Result<tokio::sync::SemaphorePermit<'static>> {
+    RECOVERY_KDF_WORK.try_acquire().map_err(|_| {
+        Error(
+            StatusCode::TOO_MANY_REQUESTS,
+            "recovery_kit_busy",
+            "Another recovery kit key derivation is in progress; retry shortly",
+        )
+    })
+}
+
+fn require_recovery_operator(
+    operator: Option<axum::Extension<crate::import_lists::cleanup::AuthenticatedOperator>>,
+) -> Result<()> {
+    if operator.is_none() {
+        return Err(Error(
+            StatusCode::FORBIDDEN,
+            "operator_authentication_required",
+            "Recovery kit HTTP endpoints require an authenticated administrator session; use the offline CLI in API-only mode",
+        ));
+    }
+    Ok(())
+}
+
 async fn export_recovery_kit(
     State(state): State<ApiState>,
+    operator: Option<axum::Extension<crate::import_lists::cleanup::AuthenticatedOperator>>,
     body: std::result::Result<Json<RecoveryKitExportRequest>, JsonRejection>,
 ) -> Result<Response> {
+    require_recovery_operator(operator)?;
     let Json(mut input) =
         body.map_err(|_| invalid("Body must contain a valid passphrase for the recovery kit"))?;
     let Some(key) = state.recovery_key.clone() else {
@@ -862,6 +891,7 @@ async fn export_recovery_kit(
             "Passphrase must be 12 to 1024 non-NUL bytes and not blank",
         ));
     }
+    let permit = acquire_recovery_kdf_permit().await?;
     let c = state.db.connect().await?;
     let stored = read_settings(&c).await?;
     let encrypted_credentials = engine::count_encrypted_credentials(&c).await?;
@@ -878,6 +908,7 @@ async fn export_recovery_kit(
     };
     let passphrase = std::mem::take(&mut input.passphrase);
     let kit = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
         let mut passphrase = passphrase;
         let result = recovery_kit::seal_recovery_kit(&key, &passphrase, config);
         // Zeroize passphrase bytes after Argon2 derivation.
@@ -913,8 +944,10 @@ async fn export_recovery_kit(
 
 async fn verify_recovery_kit(
     State(state): State<ApiState>,
+    operator: Option<axum::Extension<crate::import_lists::cleanup::AuthenticatedOperator>>,
     body: std::result::Result<Json<RecoveryKitVerifyRequest>, JsonRejection>,
 ) -> Result<Response> {
+    require_recovery_operator(operator)?;
     let Json(mut input) =
         body.map_err(|_| invalid("Body must contain a recovery kit and passphrase"))?;
     if recovery_kit::validate_passphrase(&input.passphrase).is_err() {
@@ -924,9 +957,11 @@ async fn verify_recovery_kit(
             "Passphrase must be 12 to 1024 non-NUL bytes and not blank",
         ));
     }
+    let permit = acquire_recovery_kdf_permit().await?;
     let kit = input.kit;
     let passphrase = std::mem::take(&mut input.passphrase);
     let recovered = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
         let mut passphrase = passphrase;
         let result = recovery_kit::open_recovery_kit(&kit, &passphrase);
         for b in unsafe { passphrase.as_bytes_mut() } {

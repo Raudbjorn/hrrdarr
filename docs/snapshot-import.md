@@ -471,7 +471,8 @@ adapters for both Sonarr and Radarr so reruns remain idempotent while reporting 
 or fields cleanly without leaking source secrets:
 
 - `QualityDefinitions`: updates matching domain quality definitions (custom title, min, max, and
-  preferred sizes) when untouched or equal, and reports conflicts if locally modified.
+  preferred sizes) when untouched or equal, without altering independently configured TV profile
+  limits, and reports conflicts if locally modified.
 - Sonarr `ImportListExclusions`: imports TVDB exclusions (`TvdbId`, `Title`, optional `Year`)
   alongside existing Radarr `ImportExclusions`.
 - `Metadata` consumers: reconstructs supported metadata writers (`XbmcMetadata`/`KodiMetadata`,
@@ -482,14 +483,18 @@ or fields cleanly without leaking source secrets:
   matching series).
 - Sidecar and activity tables: `SubtitleFiles`, `ExtraFiles`, `MetadataFiles`, `PendingReleases`,
   and `DownloadHistory`. JSON payloads in `PendingReleases` and `DownloadHistory` strip
-  credential-like keys (`apiKey`, `passkey`, `password`, `secret`, `token`, `cookie`) and URL
-  query strings before persistence into active tables; full raw source rows remain private in
-  `snapshot_records`.
+  credential-like keys (`apiKey`, `passkey`, `password`, `secret`, `token`, `cookie`) and strip
+  query strings from `http://`/`https://` URL strings (across object properties and arrays) as well
+  as `*url`, `*uri`, `link`, and `guid` properties before persistence into active tables; full raw
+  source rows remain private in `snapshot_records`.
 - File and rich media columns: TV `EpisodeFiles.OriginalFilePath`, TV and Movie `ReleaseHash`,
   rich `Series` columns (`clean_title`, `sort_title`, `title_slug`, `tv_rage_id`, `air_time`,
-  `last_info_sync`, `ratings_votes`, `images_json`, overview/status/runtime/network/genres/etc.),
-  and rich `MovieMetadata` columns (`clean_title`, `sort_title`, `website`, `youtube_trailer_id`,
-  `popularity`, `last_info_sync`, `images_json`, studio/certification/genres/etc.).
+  `last_info_sync`, `ratings_votes`, `images_json`, `actors_json` in `[name, character]` tuple
+  form, overview/status/runtime/network/genres/etc.), and rich `MovieMetadata` columns
+  (`clean_title`, `sort_title`, `website`, `youtube_trailer_id`, `popularity`, `last_info_sync`,
+  `images_json`, studio/certification/genres/etc.). Replaying a snapshot originally imported prior
+  to migration `0290` (`extended_snapshot_version = 0`) backfills NULL newly supported columns on
+  existing mapped entities while conflicting on any locally modified non-NULL column.
 
 Evidence: `tests/persistence_suite/snapshots_and_recovery.rs` covers Sonarr-only, Radarr-only,
 and combined colliding-ID imports, dry-run rollback, exact idempotent replay, local-edit conflict

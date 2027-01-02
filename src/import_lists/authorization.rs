@@ -97,7 +97,7 @@ impl Provider {
     }
     /// Sealing contexts, distinct per provider and from the list's own secrets, so blobs cannot be
     /// swapped between providers or into the list's static credentials.
-    fn token_context(self) -> &'static str {
+    pub(crate) fn token_context(self) -> &'static str {
         match self {
             Self::Trakt => "trakt-oauth-tokens",
             Self::Plex => "plex-oauth-tokens",

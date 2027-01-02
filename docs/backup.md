@@ -70,21 +70,28 @@ AES-256-GCM bound to the key fingerprint and KDF parameters:
 - `POST /api/v1/system/backups/recovery-kit/export`: accepts `{"passphrase": "..."}` (12 to 1024
   non-NUL bytes, non-blank), seals the configured `HRRDARR_PROVIDER_KEY` alongside non-secret
   database metadata (`database_name`, `backup_folder`, `encrypted_credentials`), and returns
-  `{kit, encrypted_credentials}` with `Cache-Control: no-store`. Requires the signed-in
-  administrator session, `X-CSRF-Token`, and same-origin `Origin` when authentication is enabled
-  (an API key alone receives 403). Plaintext keys and passphrases are never logged or returned.
-- `POST /api/v1/system/backups/recovery-kit/verify`: decrypts a recovery kit with the supplied
-  passphrase, checks whether its fingerprint matches the active instance key, and verifies that
-  the recovered key unlocks every sealed row in `providers`, `notifications`, and `import_lists`
-  without returning or logging plaintext credentials or key bytes.
+  `{kit, encrypted_credentials}` with `Cache-Control: no-store`. Always requires an authenticated
+  administrator session (plus `X-CSRF-Token` and same-origin `Origin`); API keys alone and
+  unauthenticated API-only listeners receive 403 (`operator_authentication_required`), directing
+  API-only deployments to the offline CLI. Plaintext keys and passphrases are never logged or
+  returned.
+- `POST /api/v1/system/backups/recovery-kit/verify`: requires an authenticated administrator
+  session, decrypts a recovery kit with the supplied passphrase, checks whether its fingerprint
+  matches the active instance key, and verifies that the recovered key unlocks every sealed row in
+  `providers`, `notifications`, `import_lists`, `import_list_oauth_connections`, and
+  `notification_oauth_connections` without returning or logging plaintext credentials or key bytes.
+  Both export and verify share one process-wide Argon2id derivation permit (held until the blocking
+  KDF finishes, even if the caller disconnects), returning 429 `recovery_kit_busy` under contention.
 - Offline CLI `hrrdarr export-provider-key <output-kit.json> [--database <db>]`: reads
   `HRRDARR_PROVIDER_KEY` from the environment and the passphrase from `HRRDARR_RECOVERY_PASSPHRASE`
-  (or stdin), optionally verifies database credentials, and creates `<output-kit.json>` with mode
-  `0600` (`O_CREAT | O_EXCL | O_NOFOLLOW`).
+  (or stdin with terminal echo disabled on interactive Unix terminals), optionally verifies all
+  sealed database credentials (including OAuth connections), and creates `<output-kit.json>` with
+  mode `0600` (`O_CREAT | O_EXCL | O_NOFOLLOW`).
 - Offline CLI `hrrdarr recover-provider-key <kit.json> [--env-out <env-file>] [--verify-db <db>]`:
-  decrypts `<kit.json>` offline, optionally verifies all sealed credentials in a restored database,
-  and writes `HRRDARR_PROVIDER_KEY=<hex>` to `<env-file>` (`0600`, `O_EXCL | O_NOFOLLOW`) without
-  printing the plaintext key or passphrase to stdout or stderr.
+  decrypts `<kit.json>` offline, optionally verifies all sealed credentials (including OAuth
+  connections) in a restored database, and writes `HRRDARR_PROVIDER_KEY=<hex>` to `<env-file>`
+  (`0600`, `O_EXCL | O_NOFOLLOW`) without printing the plaintext key or passphrase to stdout or
+  stderr.
 
 ## Creating a backup
 
@@ -391,8 +398,9 @@ uploads, cancellation and deletion on an installed scratch instance.
 - Restores were applied by restarting the process in tests, never by a supervisor or service
   manager; hrrdarr does not restart itself after staging.
 - Provider-key recovery tests prove a key recovered from an encrypted recovery kit unlocks sealed
-  `providers`, `notifications`, and `import_lists` rows in a restored database, without making
-  live outbound calls to external indexers, download clients, or notification targets.
+  `providers`, `notifications`, `import_lists`, `import_list_oauth_connections`, and
+  `notification_oauth_connections` rows in a restored database, without making live outbound calls
+  to external indexers, download clients, or notification targets.
 - Backup authenticity: checksums detect corruption and inconsistent edits, but an attacker who can
   rewrite both the database and the manifest can produce an archive that validates. Database ZIP
   archives themselves remain unencrypted (protect the backup folder; `0700`/`0600` are applied to

@@ -188,23 +188,6 @@ pub(super) async fn write(
                 ],
             )
             .await?;
-            if media == "tv"
-                && [entry.min_size, entry.max_size, entry.preferred_size]
-                    .iter()
-                    .any(Option::is_some)
-            {
-                conn.execute(
-                    "UPDATE quality_profile_items SET min_size=?1,max_size=?2,preferred_size=?3
-                     WHERE media_type='tv' AND quality_id=?4",
-                    params![
-                        entry.min_size,
-                        entry.max_size,
-                        entry.preferred_size,
-                        entry.quality_id
-                    ],
-                )
-                .await?;
-            }
             report.mapped += 1;
         } else {
             report.conflicts += 1;
