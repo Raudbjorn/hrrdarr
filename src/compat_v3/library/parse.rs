@@ -95,6 +95,12 @@ impl Diagnostics {
             );
             if let Some(parsed) = matched.parsed {
                 let mut info = json!({"releaseTitle":title,"movieTitle":parsed.title,"movieTitles":[parsed.title],"primaryMovieTitle":parsed.title,"year":parsed.year,"edition":parsed.edition});
+                if let Some(imdb_id) = &parsed.imdb_id {
+                    info["imdbId"] = json!(imdb_id);
+                }
+                if let Some(tmdb_id) = parsed.tmdb_id {
+                    info["tmdbId"] = json!(wire_id(i64::from(tmdb_id))?);
+                }
                 if let Some(group) = parser::release_group(&title, false) {
                     info["releaseGroup"] = json!(group);
                 }
@@ -158,19 +164,78 @@ pub(in crate::v3) fn episode_numbers(info: &mut Value, numbering: Option<Numberi
             });
             info["fullSeason"] = json!(false);
         }
+        Some(Numbering::SplitEpisode {
+            season,
+            episode,
+            part,
+        }) => {
+            info["seasonNumber"] = json!(wire_id(season)?);
+            info["seasonNumbers"] = json!([wire_id(season)?]);
+            info["episodeNumbers"] = json!([wire_id(episode)?]);
+            info["isSplitEpisode"] = json!(true);
+            info["splitPart"] = json!(part);
+            info["releaseType"] = json!("singleEpisode");
+            info["fullSeason"] = json!(false);
+        }
         Some(Numbering::Season { season }) => {
             info["seasonNumber"] = json!(wire_id(season)?);
             info["seasonNumbers"] = json!([wire_id(season)?]);
             info["fullSeason"] = json!(true);
             info["releaseType"] = json!("seasonPack");
         }
-        Some(Numbering::Daily { date }) => {
+        Some(Numbering::PartialSeason { season, part }) => {
+            info["seasonNumber"] = json!(wire_id(season)?);
+            info["seasonNumbers"] = json!([wire_id(season)?]);
+            info["seasonPart"] = json!(wire_id(part)?);
+            info["isPartialSeason"] = json!(true);
+            info["fullSeason"] = json!(false);
+            info["releaseType"] = json!("seasonPack");
+        }
+        Some(Numbering::MultiSeason {
+            seasons,
+            is_multi_season,
+        }) => {
+            let wire_seasons = seasons
+                .iter()
+                .copied()
+                .map(wire_id)
+                .collect::<Result<Vec<_>>>()?;
+            if let Some(&first) = wire_seasons.first() {
+                info["seasonNumber"] = json!(first);
+            }
+            info["seasonNumbers"] = json!(wire_seasons);
+            info["isMultiSeason"] = json!(is_multi_season);
+            info["fullSeason"] = json!(true);
+            info["releaseType"] = json!("seasonPack");
+        }
+        Some(Numbering::Daily { date, part }) => {
             info["airDate"] = json!(date);
             info["isDaily"] = json!(true);
+            if let Some(part) = part {
+                info["dailyPart"] = json!(wire_id(part)?);
+            }
         }
-        Some(Numbering::Absolute { episode }) => {
-            info["absoluteEpisodeNumbers"] = json!([wire_id(episode)?]);
+        Some(Numbering::Absolute {
+            episodes,
+            special_episode,
+        }) => {
+            info["absoluteEpisodeNumbers"] = json!(
+                episodes
+                    .iter()
+                    .copied()
+                    .map(wire_id)
+                    .collect::<Result<Vec<_>>>()?
+            );
             info["isAbsoluteNumbering"] = json!(true);
+            if let Some(special) = special_episode {
+                info["specialAbsoluteEpisodeNumber"] = json!(special);
+                info["special"] = json!(true);
+            }
+            info["releaseType"] = json!(if episodes.len() > 1 {
+                "multiEpisode"
+            } else {
+                "singleEpisode"
+            });
         }
         None => {}
     }

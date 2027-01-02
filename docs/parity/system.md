@@ -270,7 +270,7 @@ Routes below are relative to `/api/v1/`. Substitute `tv` or `movies` for `{domai
 | api.019 | Cached posters and covers | 5 | Verified | Verified | `tv/series/{id}/artwork/{filename}`, `movies/{id}/artwork/{filename}`, `artwork/{kind}/{id}/{cover}` | [#122][i122] |
 | api.020 | Metadata writer settings | 5 | Verified | Verified | `metadata-consumers`, `tests/system_suite/metadata_consumers.rs` | [#126][i126] |
 | api.021 | Notification settings and routing | 5 | Verified | Verified | `notifications` | [#125][i125] |
-| api.022 | Release parsing, aliases, languages and custom-format scoring | 3 | Verified | Verified | `{domain}/parse` | [#113][i113] |
+| api.022 | Release parsing, aliases, languages and custom-format scoring | 3 | Verified | Verified | `{domain}/parse` (`tests/policies_suite/parse_api.rs`, `tests/v3_contract/library/parse.rs`) | [#113][i113] [#896][i896] |
 | api.023 | Quality profiles | 3 | Verified | Verified | `{domain}/quality-profiles` | [#113][i113] |
 | api.024 | Quality definitions and reset | 0 | Verified | Verified | `{domain}/quality-definitions` | [#113][i113] |
 | api.025 | Queue and removal actions | 2 | Verified | Verified | `queue` | [#115][i115] |
@@ -1214,6 +1214,7 @@ Open dependency advisories without an upstream fix: Dependabot Alert `#1` (`libs
 [i463]: https://github.com/Raudbjorn/hrrdarr/issues/463
 [i650]: https://github.com/Raudbjorn/hrrdarr/issues/650
 [i655]: https://github.com/Raudbjorn/hrrdarr/issues/655
+[i896]: https://github.com/Raudbjorn/hrrdarr/issues/896
 
 [ci-proof]: https://github.com/Raudbjorn/hrrdarr/actions/runs/49176825005
 [pr100]: https://github.com/Raudbjorn/hrrdarr/pull/100
@@ -1312,3 +1313,4 @@ Open dependency advisories without an upstream fix: Dependabot Alert `#1` (`libs
 [i463]: https://github.com/Raudbjorn/hrrdarr/issues/463
 [i650]: https://github.com/Raudbjorn/hrrdarr/issues/650
 [i655]: https://github.com/Raudbjorn/hrrdarr/issues/655
+[i896]: https://github.com/Raudbjorn/hrrdarr/issues/896

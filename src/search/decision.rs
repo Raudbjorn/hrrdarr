@@ -339,6 +339,24 @@ pub(crate) async fn evaluate_with_pending(
     let mut candidates = Vec::new();
     let mut scene_refusal = None;
     if tv {
+        match parsed.numbering.as_ref() {
+            Some(parser::Numbering::MultiSeason { .. }) => {
+                return Ok(ReleaseDecision::reject("multi_season_pack"));
+            }
+            Some(parser::Numbering::PartialSeason { .. }) => {
+                return Ok(ReleaseDecision::reject("partial_season_pack"));
+            }
+            Some(parser::Numbering::SplitEpisode { .. }) => {
+                return Ok(ReleaseDecision::reject("split_episode"));
+            }
+            Some(parser::Numbering::Absolute {
+                episodes,
+                special_episode,
+            }) if episodes.is_empty() && special_episode.is_some() => {
+                return Ok(ReleaseDecision::reject("unsupported_numbering"));
+            }
+            _ => {}
+        }
         let ReleaseIdentifiers::Tv {
             tvdb_id,
             tvmaze_id: _,
@@ -389,25 +407,47 @@ pub(crate) async fn evaluate_with_pending(
             let Some(series_type) = r.get::<Option<String>>(5)? else {
                 return Ok(ReleaseDecision::reject("series_type_unconfigured"));
             };
-            // A release and its eventual downloaded file must select the same unique episode.
+            // A release and its eventual downloaded file must select the same unique episode(s).
             // Daily-on-anime and ordinary absolute numbering are admitted by source policy;
             // query-family construction remains independently driven by the configured type.
-            let resolved = match parsed.numbering.as_ref().unwrap() {
-                parser::Numbering::Daily { date } if series_type != "standard" => {
-                    Some(downloaded::daily_candidates(c, id, date).await?)
-                }
+            let (resolved, expected_resolved) = match parsed.numbering.as_ref().unwrap() {
+                parser::Numbering::Daily { date, .. } if series_type != "standard" => (
+                    Some(downloaded::daily_candidates(c, id, date).await?),
+                    1usize,
+                ),
                 parser::Numbering::Daily { .. } => continue,
-                parser::Numbering::Absolute { episode } => {
-                    let hits = downloaded::absolute_candidates(c, id, scene, *episode).await?;
-                    if hits.unverified_scene {
-                        scene_refusal.get_or_insert("scene_mapping_unverified");
+                parser::Numbering::Absolute { episodes, .. } => {
+                    let by_ep =
+                        downloaded::absolute_range_candidates(c, id, scene, episodes).await?;
+                    let mut all_ids = Vec::with_capacity(episodes.len());
+                    let mut ok = true;
+                    for ep in episodes {
+                        let Some(hits) = by_ep.get(ep) else {
+                            ok = false;
+                            break;
+                        };
+                        if hits.unverified_scene {
+                            scene_refusal.get_or_insert("scene_mapping_unverified");
+                            ok = false;
+                            break;
+                        }
+                        if hits.ids.len() != 1 || all_ids.contains(&hits.ids[0]) {
+                            ok = false;
+                            break;
+                        }
+                        all_ids.push(hits.ids[0]);
+                    }
+                    if !ok {
                         continue;
                     }
-                    Some(hits.ids)
+                    (Some(all_ids), episodes.len())
                 }
-                _ => None,
+                _ => (None, 0),
             };
-            if resolved.as_ref().is_some_and(|ids| ids.len() != 1) {
+            if resolved
+                .as_ref()
+                .is_some_and(|ids| ids.len() != expected_resolved)
+            {
                 continue;
             }
             let mut ids = Vec::new();
@@ -467,6 +507,9 @@ pub(crate) async fn evaluate_with_pending(
                                 .as_ref()
                                 .is_some_and(|ids| ids.contains(&episode_id))
                         }
+                        parser::Numbering::SplitEpisode { .. }
+                        | parser::Numbering::PartialSeason { .. }
+                        | parser::Numbering::MultiSeason { .. } => false,
                     };
                     if matches {
                         if pass_scene && resolved.is_none() {
@@ -512,9 +555,8 @@ pub(crate) async fn evaluate_with_pending(
                     episodes.len() == ids.len()
                         && episodes.iter().all(|n| matched_numbers.contains(n))
                 }
-                parser::Numbering::Daily { .. } | parser::Numbering::Absolute { .. } => {
-                    ids.len() == 1
-                }
+                parser::Numbering::Daily { .. } => ids.len() == 1,
+                parser::Numbering::Absolute { episodes, .. } => ids.len() == episodes.len(),
                 parser::Numbering::Season { .. } => {
                     if matched_via_scene && !incomplete_scene && matched_numbers.len() < ids.len() {
                         scene_refusal.get_or_insert("ambiguous_scene_number");
@@ -522,6 +564,9 @@ pub(crate) async fn evaluate_with_pending(
                     }
                     !ids.is_empty()
                 }
+                parser::Numbering::SplitEpisode { .. }
+                | parser::Numbering::PartialSeason { .. }
+                | parser::Numbering::MultiSeason { .. } => false,
             };
             if !complete {
                 continue;
@@ -556,9 +601,24 @@ pub(crate) async fn evaluate_with_pending(
         let ReleaseIdentifiers::Movie { tmdb_id, imdb_id } = &release.facts.identifiers else {
             unreachable!()
         };
+        if let (Some(a), Some(b)) = (*tmdb_id, parsed.tmdb_id)
+            && a != b
+        {
+            return Ok(ReleaseDecision::reject("no_library_match"));
+        }
+        if let (Some(a), Some(b)) = (imdb_id.as_deref(), parsed.imdb_id.as_deref())
+            && !a.eq_ignore_ascii_case(b)
+        {
+            return Ok(ReleaseDecision::reject("no_library_match"));
+        }
+        let indexer_identified = tmdb_id.is_some() || imdb_id.is_some();
+        let parsed_tmdb = parsed.tmdb_id;
+        let parsed_imdb = parsed.imdb_id.as_deref();
         let titles = parser::TitleChoices::new(title, Some(&parsed));
         let mut best = 0;
-        let identified = tmdb_id.is_some() || imdb_id.is_some();
+        let mut id_candidates: Vec<(usize, bool, bool, Candidate)> = Vec::new();
+        let mut parsed_tmdb_known = false;
+        let mut parsed_imdb_known = false;
         let mut rows=c.query("SELECT m.id,d.id,d.title,d.year,d.secondary_year,d.tmdb_id,d.imdb_id,m.monitored,l.quality_profile_id,l.minimum_availability,d.runtime,d.status,d.in_cinemas,d.digital_release,d.physical_release,d.original_language,f.id FROM movies m JOIN movie_metadata d ON d.id=m.metadata_id LEFT JOIN library_settings l ON l.movie_id=m.id LEFT JOIN movie_files f ON f.movie_id=m.id ORDER BY m.id LIMIT 10001",()).await?;
         let mut scanned = 0;
         while let Some(r) = rows.next().await? {
@@ -566,19 +626,44 @@ pub(crate) async fn evaluate_with_pending(
             if scanned > 10000 {
                 return Err(SearchError("library_match_limit"));
             }
+            let stored_tmdb = r.get::<Option<i64>>(5)?;
             let stored_imdb = r.get::<Option<String>>(6)?;
-            if !id_agrees(r.get(5)?, *tmdb_id)
-                || imdb_id
-                    .as_ref()
-                    .is_some_and(|v| stored_imdb.as_ref() != Some(v))
+            // Track whether a title-parsed ID belongs to any movie in the library so an ID
+            // owned by another movie never falls back to an ID-less movie by title.
+            let parsed_tmdb_hit = parsed_tmdb.is_some_and(|t| stored_tmdb == Some(i64::from(t)));
+            let parsed_imdb_hit = parsed_imdb.is_some_and(|v| {
+                stored_imdb
+                    .as_deref()
+                    .is_some_and(|s| s.eq_ignore_ascii_case(v))
+            });
+            parsed_tmdb_known |= parsed_tmdb_hit;
+            parsed_imdb_known |= parsed_imdb_hit;
+            // Indexer-supplied IDs stay strict; title-parsed IDs treat missing stored IDs as
+            // unknown and only reject an explicit stored conflict.
+            if !id_agrees(stored_tmdb, *tmdb_id)
+                || imdb_id.as_deref().is_some_and(|v| {
+                    stored_imdb
+                        .as_deref()
+                        .is_none_or(|s| !s.eq_ignore_ascii_case(v))
+                })
+                || parsed_tmdb.is_some_and(|t| stored_tmdb.is_some_and(|s| s != i64::from(t)))
+                || parsed_imdb.is_some_and(|v| {
+                    stored_imdb
+                        .as_deref()
+                        .is_some_and(|s| !s.eq_ignore_ascii_case(v))
+                })
             {
                 continue;
             }
-            if parsed.year != r.get::<Option<i64>>(3)? && parsed.year != r.get::<Option<i64>>(4)? {
+            if let Some(y) = parsed.year
+                && Some(y) != r.get::<Option<i64>>(3)?
+                && Some(y) != r.get::<Option<i64>>(4)?
+            {
                 continue;
             }
+            let row_identified = indexer_identified || parsed_tmdb_hit || parsed_imdb_hit;
             let mut rank = titles.rank(&r.get::<String>(2)?);
-            if !identified || (titles.full_rank() > 0 && rank != Some(titles.full_rank())) {
+            if !row_identified || (titles.full_rank() > 0 && rank != Some(titles.full_rank())) {
                 let mut aliases = c
                     .query(
                         "SELECT title FROM movie_alternative_titles WHERE metadata_id=? LIMIT 65",
@@ -591,7 +676,7 @@ pub(crate) async fn evaluate_with_pending(
                     if count > 64 {
                         // The extra row detects overflow. An external ID still
                         // identifies the movie without relying on more aliases.
-                        if identified {
+                        if row_identified {
                             break;
                         }
                         return Err(SearchError("movie_alias_limit"));
@@ -599,19 +684,10 @@ pub(crate) async fn evaluate_with_pending(
                     rank = rank.max(titles.rank(&a.get::<String>(0)?));
                 }
             }
-            // IDs remain authoritative. Without one, only compare candidates
-            // matching the longest library title or alias, preserving ties.
-            let Some(rank) = rank.or(identified.then_some(0)) else {
+            let Some(rank) = rank.or(row_identified.then_some(0)) else {
                 continue;
             };
-            if !identified && rank < best {
-                continue;
-            }
-            if !identified && rank > best {
-                candidates.clear();
-            }
-            best = rank;
-            candidates.push(Candidate {
+            let entry = Candidate {
                 target: ReleaseTarget::Movies {
                     movie_id: r.get(0)?,
                 },
@@ -626,7 +702,29 @@ pub(crate) async fn evaluate_with_pending(
                 monitored: r.get::<i64>(7)? == 1,
                 files: vec![r.get(16)?],
                 air_dates: Vec::new(),
-            });
+            };
+            if row_identified {
+                id_candidates.push((rank, parsed_tmdb_hit, parsed_imdb_hit, entry));
+            } else {
+                if rank < best {
+                    continue;
+                }
+                if rank > best {
+                    candidates.clear();
+                }
+                best = rank;
+                candidates.push(entry);
+            }
+        }
+        if indexer_identified || parsed_tmdb_known || parsed_imdb_known {
+            candidates = id_candidates
+                .into_iter()
+                .filter(|&(_, th, ih, _)| (!parsed_tmdb_known || th) && (!parsed_imdb_known || ih))
+                .map(|(rank, _, _, candidate)| {
+                    best = rank;
+                    candidate
+                })
+                .collect();
         }
         titles.apply(best, &mut parsed);
     }
@@ -1023,6 +1121,8 @@ pub(crate) async fn evaluate_with_override(
                     video_codec: None,
                     audio_codec: None,
                     languages: Vec::new(),
+                    imdb_id: None,
+                    tmdb_id: None,
                 }
             }
         }

@@ -1611,7 +1611,7 @@ export type NotificationTestResult = { id: string | null, name: string, results:
 
 export type NotificationTestStatus = "delivered" | "failed" | "skipped";
 
-export type Numbering = { "kind": "episodes", season: number, episodes: Array<number>, } | { "kind": "season", season: number, } | { "kind": "daily", date: string, } | { "kind": "absolute", episode: number, };
+export type Numbering = { "kind": "episodes", season: number, episodes: Array<number>, } | { "kind": "split_episode", season: number, episode: number, part: string, } | { "kind": "season", season: number, } | { "kind": "partial_season", season: number, part: number, } | { "kind": "multi_season", seasons: Array<number>, is_multi_season: boolean, } | { "kind": "daily", date: string, part?: number, } | { "kind": "absolute", episodes: Array<number>, special_episode?: number, };
 
 export type NzbgetPriority = "very_low" | "low" | "normal" | "high" | "very_high" | "force";
 
@@ -1631,7 +1631,7 @@ export type Operation = { id: string, target: MediaTarget, status: string, messa
 
 export type ParseQuery = { title?: string, path?: string, };
 
-export type ParsedRelease = { title: string, year: number | null, numbering: Numbering | null, quality_name: string | null, edition: string | null, revision: FileRevision | null, revision_marker: boolean, technical_start: number | null, video_codec?: string, audio_codec?: string, languages: Array<string>, };
+export type ParsedRelease = { title: string, year: number | null, numbering: Numbering | null, quality_name: string | null, edition: string | null, revision: FileRevision | null, revision_marker: boolean, technical_start: number | null, video_codec?: string, audio_codec?: string, languages: Array<string>, imdb_id?: string, tmdb_id?: number, };
 
 export type PendingRemoval = { ids: Array<string>, blocklist: boolean, };
 

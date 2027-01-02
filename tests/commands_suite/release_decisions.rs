@@ -3360,3 +3360,180 @@ async fn movie_availability_matches_radarr_boundaries_and_user_search_bypass_is_
         "{blocklisted:?}"
     );
 }
+
+#[tokio::test]
+async fn expanded_tv_parser_forms_drive_typed_decisions() {
+    let _serial = TERM_ADMISSION.lock().await;
+    let scratch =
+        Scratch(std::env::temp_dir().join(format!("hrrdarr-p896-tv-{}", uuid::Uuid::new_v4())));
+    std::fs::create_dir(&scratch.0).unwrap();
+    let db = Database::open_local(scratch.0.join("test.db"))
+        .await
+        .unwrap();
+    let c = db.connect().await.unwrap();
+    let provider = fixture_indexer(&c).await;
+    c.execute_batch(
+        "INSERT INTO quality_profiles VALUES(1,'tv','HD');
+         INSERT INTO quality_profile_items(profile_id,media_type,quality_id,position,allowed) VALUES(1,'tv',3,0,1);
+         INSERT INTO quality_profile_policies(profile_id,media_type,upgrade_allowed,cutoff_quality_id,min_format_score,cutoff_format_score,min_upgrade_format_score,language_id) VALUES
+            (1,'tv',1,3,0,0,1,NULL);
+         INSERT INTO series(id,tvdb_id,title,path) VALUES(1,101,'Harbor','/synthetic/tv');
+         INSERT INTO seasons(series_id,number) VALUES(1,1),(1,2);
+         INSERT INTO episodes(id,series_id,season,number,title,runtime,air_date,absolute_episode_number) VALUES
+            (1,1,1,1,'One',45,'2024-02-29',1),
+            (2,1,1,2,'Two',45,NULL,2),
+            (3,1,1,3,'Three',45,NULL,3);
+         INSERT INTO library_settings(media_type,series_id,quality_profile_id,series_type,use_scene_numbering) VALUES
+            ('tv',1,1,'anime',0);",
+    )
+    .await
+    .unwrap();
+
+    // TV typed refusals for multi-season, partial-season, and split-episode releases.
+    for (title, expected_reason) in [
+        ("Harbor.S01-S05.1080p.WEB-DL", "multi_season_pack"),
+        ("Harbor.Complete.Series.1080p.WEB-DL", "multi_season_pack"),
+        ("Harbor.S01.Part.1.1080p.WEB-DL", "partial_season_pack"),
+        ("Harbor.S01E01a.1080p.WEB-DL", "split_episode"),
+    ] {
+        let d = search::evaluate(
+            &c,
+            MediaDomain::Tv,
+            provider,
+            &release(title, true),
+            SearchContext::UserSearch,
+            1790253000,
+        )
+        .await
+        .unwrap();
+        assert_eq!(d.disposition, Disposition::Reject, "{title}: {d:?}");
+        assert_eq!(d.reasons, [expected_reason], "{title}: {d:?}");
+    }
+
+    // TV anime multi-episode range, dashless title, Ep 03, and compact/DMY daily resolve cleanly.
+    let range = search::evaluate(
+        &c,
+        MediaDomain::Tv,
+        provider,
+        &release("[Sub] Harbor - 01-03 [1080p] WEB-DL", true),
+        SearchContext::UserSearch,
+        1790253000,
+    )
+    .await
+    .unwrap();
+    assert_eq!(range.disposition, Disposition::Accept, "{range:?}");
+    assert_eq!(
+        range.target,
+        Some(ReleaseTarget::Tv {
+            series_id: 1,
+            episode_ids: vec![1, 2, 3],
+        })
+    );
+
+    for (title, ep_id) in [
+        ("[Sub] Harbor 02 [1080p] WEB-DL", 2),
+        ("Harbor Ep 03 1080p WEB-DL", 3),
+        ("Harbor.20240229.1080p.WEB-DL", 1),
+        ("Harbor.29.02.2024.Part.1.1080p.WEB-DL", 1),
+    ] {
+        let d = search::evaluate(
+            &c,
+            MediaDomain::Tv,
+            provider,
+            &release(title, true),
+            SearchContext::UserSearch,
+            1790253000,
+        )
+        .await
+        .unwrap();
+        assert_eq!(d.disposition, Disposition::Accept, "{title}: {d:?}");
+        assert_eq!(
+            d.target,
+            Some(ReleaseTarget::Tv {
+                series_id: 1,
+                episode_ids: vec![ep_id],
+            }),
+            "{title}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn expanded_movie_parser_ids_and_yearless_drive_decisions() {
+    let _serial = TERM_ADMISSION.lock().await;
+    let scratch =
+        Scratch(std::env::temp_dir().join(format!("hrrdarr-p896-mv-{}", uuid::Uuid::new_v4())));
+    std::fs::create_dir(&scratch.0).unwrap();
+    let db = Database::open_local(scratch.0.join("test.db"))
+        .await
+        .unwrap();
+    let c = db.connect().await.unwrap();
+    let provider = fixture_indexer(&c).await;
+    c.execute_batch(
+        "INSERT INTO quality_profiles VALUES(2,'movies','HD');
+         INSERT INTO quality_profile_items(profile_id,media_type,quality_id,position,allowed) VALUES(2,'movies',3,0,1);
+         INSERT INTO quality_profile_policies(profile_id,media_type,upgrade_allowed,cutoff_quality_id,min_format_score,cutoff_format_score,min_upgrade_format_score,language_id) VALUES
+            (2,'movies',1,3,0,0,1,-1);
+         INSERT INTO movie_metadata(id,tmdb_id,imdb_id,title,year,runtime) VALUES
+            (1,201,'tt1000001','Harbor',1980,100),
+            (2,202,'tt1000002','Harbor',2020,100),
+            (3,203,'tt1000003','Solo',2018,100);
+         INSERT INTO movies(id,metadata_id,path) VALUES
+            (1,1,'/synthetic/m1'),(2,2,'/synthetic/m2'),(3,3,'/synthetic/m3');
+         INSERT INTO library_settings(media_type,movie_id,quality_profile_id,minimum_availability) VALUES
+            ('movies',1,2,'released'),('movies',2,2,'released'),('movies',3,2,'released');",
+    )
+    .await
+    .unwrap();
+
+    // Movie yearless ID tags disambiguate remakes; yearless unique title accepts;
+    // yearless ambiguous remake rejects with ambiguous_library_match; wrong year still rejects.
+    for (title, expected_movie) in [
+        ("Harbor.tmdb-202.1080p.WEB-DL", Some(2)),
+        ("Harbor.tt1000001.1080p.WEB-DL", Some(1)),
+        ("Solo.1080p.WEB-DL", Some(3)),
+    ] {
+        let d = search::evaluate(
+            &c,
+            MediaDomain::Movies,
+            provider,
+            &release(title, false),
+            SearchContext::UserSearch,
+            1790253000,
+        )
+        .await
+        .unwrap();
+        assert_eq!(d.disposition, Disposition::Accept, "{title}: {d:?}");
+        assert_eq!(
+            d.target,
+            expected_movie.map(|movie_id| ReleaseTarget::Movies { movie_id }),
+            "{title}"
+        );
+    }
+
+    let amb = search::evaluate(
+        &c,
+        MediaDomain::Movies,
+        provider,
+        &release("Harbor.1080p.WEB-DL", false),
+        SearchContext::UserSearch,
+        1790253000,
+    )
+    .await
+    .unwrap();
+    assert_eq!(amb.disposition, Disposition::Reject);
+    assert_eq!(amb.reasons, ["ambiguous_library_match"]);
+
+    let wrong_year = search::evaluate(
+        &c,
+        MediaDomain::Movies,
+        provider,
+        &release("Solo.1999.1080p.WEB-DL", false),
+        SearchContext::UserSearch,
+        1790253000,
+    )
+    .await
+    .unwrap();
+    assert_eq!(wrong_year.disposition, Disposition::Reject);
+    assert_eq!(wrong_year.reasons, ["no_library_match"]);
+}

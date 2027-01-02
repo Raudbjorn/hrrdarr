@@ -9,7 +9,14 @@ pub(super) fn validate_title(title: &str, domain: MediaDomain) -> Result<()> {
     naming_title(title)?;
     if domain == MediaDomain::Tv {
         let release = parser::parse(title, true).map_err(|_| Error::UnsupportedFeature)?;
-        if matches!(release.numbering, None | Some(Numbering::Season { .. })) {
+        if matches!(
+            release.numbering,
+            None | Some(
+                Numbering::Season { .. }
+                    | Numbering::PartialSeason { .. }
+                    | Numbering::MultiSeason { .. }
+            )
+        ) {
             return Err(Error::UnsupportedFeature);
         }
     }
