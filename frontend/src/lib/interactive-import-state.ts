@@ -51,6 +51,7 @@ export interface InteractiveImportRow {
   selectionGen: number;
   status: 'ready' | 'previewing' | 'queued' | 'imported' | 'uncertain' | 'failed';
   operationId: string | null;
+  previewRequestKey: string | null;
   statusMessage: string;
 }
 
@@ -59,6 +60,7 @@ export interface PendingInteractiveOperation {
   key: string;
   fileName: string;
   destination: string;
+  requestKey?: string;
 }
 
 export interface PendingInteractiveBatch {
@@ -236,6 +238,7 @@ export function decodePendingBatch(raw: string | null): PendingInteractiveBatch 
       key: row.key,
       fileName: row.fileName,
       destination: typeof row.destination === 'string' ? row.destination : '',
+      ...(typeof row.requestKey === 'string' && row.requestKey ? { requestKey: row.requestKey } : {}),
     });
     if (ops.length >= MAX_INTERACTIVE_IMPORT_BATCH) break;
   }
@@ -264,10 +267,27 @@ export interface ReconciledRowOutcome {
   selected: boolean;
   statusMessage: string;
   keepOperationId: boolean;
-  category: 'complete' | 'active' | 'recovery' | 'not_admitted' | 'inconclusive';
+  category: 'complete' | 'active' | 'recovery' | 'not_found' | 'preview_only' | 'inconclusive';
 }
 
 const KNOWN_OPERATION_PHASES = new Set(['preview', 'staging', 'staged', 'published', 'committed', 'complete']);
+
+export function canonicalImportRequestKey(req: ExtendedManualImportRequest): string {
+  return JSON.stringify({
+    target: req.target,
+    source: req.source,
+    destination: req.destination,
+    mode: req.mode,
+    episode_ids: req.episode_ids ? [...req.episode_ids].sort((a, b) => a - b) : null,
+    quality_id: req.quality_id ?? null,
+    languages: req.languages ? [...req.languages].sort((a, b) => a - b) : null,
+    release_group: req.release_group ?? null,
+    indexer_flags: req.indexer_flags ?? null,
+    release_type: req.release_type ?? null,
+    replace: !!req.replace,
+    download_id: req.download_id ?? null,
+  });
+}
 
 export function classifyReconciliation(
   batch: PendingInteractiveBatch,
@@ -317,8 +337,61 @@ export function classifyReconciliation(
       const code = rec.operation.path_failure_code ?? rec.operation.error_code ?? 'recovery_required';
       return { key: op.key, operationId: op.operationId, status: 'failed', selected: false, statusMessage: `Needs recovery (${code})`, keepOperationId: true, category: 'recovery' };
     }
-    return { key: op.key, operationId: op.operationId, status: 'ready', selected: true, statusMessage: 'Not queued on server; ready for explicit re-authorization', keepOperationId: !!rec.operation, category: 'not_admitted' };
+    if (!rec.operation) {
+      return { key: op.key, operationId: op.operationId, status: 'ready', selected: false, statusMessage: 'Operation not found on server; review before authorizing.', keepOperationId: false, category: 'not_found' };
+    }
+    // A read snapshot showing preview with no active command does not settle an in-flight admission HTTP request.
+    return {
+      key: op.key,
+      operationId: op.operationId,
+      status: 'uncertain',
+      selected: false,
+      statusMessage: 'Server still shows preview without an active command; re-check or confirm the earlier request finished before unlocking.',
+      keepOperationId: true,
+      category: 'preview_only',
+    };
   });
+}
+
+export interface ReconciliationSummary {
+  activeCount: number;
+  completeCount: number;
+  notFoundCount: number;
+  recoveryCount: number;
+  previewOnlyCount: number;
+  inconclusiveCount: number;
+  completedIds: string[];
+  retainedOps: PendingInteractiveOperation[];
+  canConfirmPreviewOnly: boolean;
+  message: string;
+}
+
+export function summarizeReconciliation(
+  batch: PendingInteractiveBatch,
+  outcomes: readonly ReconciledRowOutcome[],
+): ReconciliationSummary {
+  let activeCount = 0, completeCount = 0, notFoundCount = 0, recoveryCount = 0, previewOnlyCount = 0, inconclusiveCount = 0;
+  const completedIds: string[] = [];
+  const retainedIds = new Set<string>();
+  for (const out of outcomes) {
+    if (out.category === 'complete') { completeCount++; completedIds.push(out.operationId); }
+    else if (out.category === 'active') activeCount++;
+    else if (out.category === 'recovery') recoveryCount++;
+    else if (out.category === 'not_found') notFoundCount++;
+    else if (out.category === 'preview_only') { previewOnlyCount++; retainedIds.add(out.operationId); }
+    else { inconclusiveCount++; retainedIds.add(out.operationId); }
+  }
+  const retainedOps = batch.operations.filter(op => retainedIds.has(op.operationId));
+  const canConfirmPreviewOnly = retainedOps.length > 0 && inconclusiveCount === 0 && previewOnlyCount > 0;
+  const message = inconclusiveCount > 0
+    ? `Reconciliation was inconclusive for ${inconclusiveCount} operation(s); pending IDs remain retained. Retry reconciliation before authorizing another import.`
+    : previewOnlyCount > 0
+      ? `${previewOnlyCount} operation(s) still show preview without an active command; the earlier admission request may still be in flight. Re-check or confirm it has finished before unlocking.`
+      : `Reconciled ${batch.operations.length} operation(s): ${completeCount} complete, ${activeCount} queued/running, ${notFoundCount} not found, ${recoveryCount} needing recovery.`;
+  return {
+    activeCount, completeCount, notFoundCount, recoveryCount, previewOnlyCount, inconclusiveCount,
+    completedIds, retainedOps, canConfirmPreviewOnly, message,
+  };
 }
 
 export function persistPendingBatch(batch: PendingInteractiveBatch | null): boolean {
@@ -514,6 +587,7 @@ export function buildParsedImportRow(args: {
     selectionGen: 0,
     status: retainedOp ? 'uncertain' : 'ready',
     operationId: retainedOp?.operationId ?? null,
+    previewRequestKey: retainedOp?.requestKey ?? null,
     statusMessage: retainedOp ? 'Admission outcome unknown. Reconcile before re-authorizing.' : '',
   };
 }

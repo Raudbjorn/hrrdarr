@@ -31,6 +31,7 @@
     addRecentFolder,
     buildInteractiveImportRequest,
     buildParsedImportRow,
+    canonicalImportRequestKey,
     classifyReconciliation,
     deleteRecentFolder,
     fetchAllSeasonEpisodes,
@@ -41,6 +42,7 @@
     persistPendingBatch,
     persistSavedFolders,
     rowValidationErrors,
+    summarizeReconciliation,
     toggleFavorite,
     type InteractiveImportOwnerContext,
     type InteractiveImportRow,
@@ -89,6 +91,7 @@
   let transferMode = $state<Mode>('copy');
   let priority = $state<CommandPriority>('normal');
   let pendingBatch = $state<PendingInteractiveBatch | null>(null);
+  let previewOnlyReconciled = $state(false);
 
   let catalogs = $state.raw<FileMetadataCatalogs | null>(null);
   let libraryItems = $state.raw<LibraryItem[]>([]);
@@ -136,6 +139,7 @@
   }
 
   function setPendingBatch(next: PendingInteractiveBatch | null): boolean {
+    previewOnlyReconciled = false;
     if (next && next.operations.length) {
       if (!persistPendingBatch(next)) return false;
       pendingBatch = next;
@@ -308,7 +312,11 @@
   ];
   function updateRow(key: string, patch: Partial<InteractiveImportRow>) {
     const clearsPreview = !('operationId' in patch) && EDIT_FIELDS.some(f => f in patch);
-    rows = rows.map(row => (row.key === key ? { ...row, ...patch, ...(clearsPreview ? { operationId: null } : {}) } : row));
+    rows = rows.map(row =>
+      row.key === key
+        ? { ...row, ...patch, ...(clearsPreview ? { operationId: null, previewRequestKey: null } : {}) }
+        : row,
+    );
   }
 
   async function pickOwner(key: string, ownerId: number | null) {
@@ -386,32 +394,52 @@
       return;
     }
     const outcomes = classifyReconciliation(batch, response.data);
-    let activeCount = 0, completeCount = 0, notAdmittedCount = 0, recoveryCount = 0, inconclusiveCount = 0;
-    const completedIds: string[] = [];
-    const inconclusiveIds = new Set<string>();
+    const requestKeyByOp = new Map(batch.operations.map(op => [op.operationId, op.requestKey ?? null]));
     for (const out of outcomes) {
-      if (out.category === 'complete') { completeCount++; completedIds.push(out.operationId); }
-      else if (out.category === 'active') activeCount++;
-      else if (out.category === 'recovery') recoveryCount++;
-      else if (out.category === 'inconclusive') { inconclusiveCount++; inconclusiveIds.add(out.operationId); }
-      else notAdmittedCount++;
       updateRow(out.key, {
         status: out.status,
         selected: out.selected,
         operationId: out.keepOperationId ? out.operationId : null,
+        previewRequestKey: out.keepOperationId ? (requestKeyByOp.get(out.operationId) ?? null) : null,
         statusMessage: out.statusMessage,
       });
     }
-    if (inconclusiveCount > 0) {
-      setPendingBatch({ ...batch, operations: batch.operations.filter(op => inconclusiveIds.has(op.operationId)) });
-      error = `Reconciliation was inconclusive for ${inconclusiveCount} operation(s); pending IDs remain retained. Retry reconciliation before authorizing another import.`;
+    const summary = summarizeReconciliation(batch, outcomes);
+    if (summary.retainedOps.length > 0) {
+      setPendingBatch({ ...batch, operations: summary.retainedOps });
+      previewOnlyReconciled = summary.canConfirmPreviewOnly;
+      error = summary.message;
     } else {
       setPendingBatch(null);
-      notice = `Reconciled ${batch.operations.length} operation(s): ${completeCount} complete, ${activeCount} queued/running, ${notAdmittedCount} not queued, ${recoveryCount} needing recovery.`;
+      notice = summary.message;
     }
-    if (completeCount > 0 || activeCount > 0) {
-      oncomplete({ domain: batch.domain, count: completeCount + activeCount, operationIds: completedIds });
+    if (summary.completeCount > 0 || summary.activeCount > 0) {
+      oncomplete({ domain: batch.domain, count: summary.completeCount + summary.activeCount, operationIds: summary.completedIds });
     }
+  }
+
+  function confirmPreviewOnlySettled() {
+    if (!pendingBatch || !previewOnlyReconciled || importing || reconciling) return;
+    if (
+      !window.confirm(
+        'Confirm that the earlier import request has finished without queueing on the server and unlock this batch for explicit re-authorization?',
+      )
+    ) {
+      return;
+    }
+    const batch = pendingBatch;
+    setPendingBatch(null);
+    error = '';
+    for (const op of batch.operations) {
+      updateRow(op.key, {
+        status: 'ready',
+        selected: true,
+        operationId: op.operationId,
+        previewRequestKey: op.requestKey ?? null,
+        statusMessage: 'Unlocked after preview-only reconciliation; review settings before importing.',
+      });
+    }
+    notice = `Unlocked ${batch.operations.length} preview operation(s) for explicit re-authorization.`;
   }
 
   async function submitBatch() {
@@ -444,21 +472,22 @@
     for (const row of selectedRows) {
       const request = buildInteractiveImportRequest(domain, row, transferMode, downloadId);
       if (!request) continue;
-      let opId = row.operationId;
+      const requestKey = canonicalImportRequestKey(request);
+      let opId = row.operationId && row.previewRequestKey === requestKey ? row.operationId : null;
       if (!opId) {
-        updateRow(row.key, { status: 'previewing', statusMessage: 'Creating preview…' });
+        updateRow(row.key, { status: 'previewing', operationId: null, previewRequestKey: null, statusMessage: 'Creating preview…' });
         const preview = await previewManualImport(request);
         if (!alive) {
           importing = false;
           return;
         }
         if (!preview.ok) {
-          updateRow(row.key, { status: 'failed', statusMessage: preview.error });
+          updateRow(row.key, { status: 'failed', operationId: null, previewRequestKey: null, statusMessage: preview.error });
           failedMessages.push(`${row.file.name}: ${preview.error}`);
           continue;
         }
         opId = preview.data.id;
-        updateRow(row.key, { operationId: opId, statusMessage: 'Preview ready' });
+        updateRow(row.key, { operationId: opId, previewRequestKey: requestKey, statusMessage: 'Preview ready' });
       }
       operationIds.push(opId);
       previewedOps.push({
@@ -466,6 +495,7 @@
         key: row.key,
         fileName: row.file.name,
         destination: request.destination,
+        requestKey,
       });
     }
 
@@ -566,9 +596,16 @@
         {tr('Previous interactive import admission outcome is unknown')} ({pendingBatch.operations.length} {pendingBatch.operations.length === 1 ? tr('operation') : tr('operations')} in <code>{pendingBatch.folder}</code>).
         {tr('Reconcile before authorizing another import.')}
       </p>
-      <button type="button" disabled={reconciling || importing} onclick={() => void reconcilePending()}>
-        {reconciling ? tr('Reconciling queued imports…') : tr('Reconcile queued imports')}
-      </button>
+      <div class="folder-banner">
+        <button type="button" disabled={reconciling || importing} onclick={() => void reconcilePending()}>
+          {reconciling ? tr('Reconciling queued imports…') : tr('Reconcile queued imports')}
+        </button>
+        {#if previewOnlyReconciled}
+          <button type="button" disabled={reconciling || importing} onclick={confirmPreviewOnlySettled}>
+            {tr('Confirm earlier request settled & unlock')}
+          </button>
+        {/if}
+      </div>
     </div>
   {/if}
 
@@ -694,7 +731,7 @@
         <footer class="modal-footer">
           <label>
             {tr('Import mode')}
-            <select bind:value={transferMode} disabled={importing} onchange={() => { rows = rows.map(r => (r.status === 'ready' ? { ...r, operationId: null } : r)); }}>
+            <select bind:value={transferMode} disabled={importing} onchange={() => { rows = rows.map(r => (r.status !== 'queued' && r.status !== 'imported' && r.status !== 'uncertain' ? { ...r, operationId: null, previewRequestKey: null } : r)); }}>
               <option value="copy">{tr('Copy (keep source)')}</option>
               <option value="move">{tr('Move (retire source after import)')}</option>
               <option value="hardlink">{tr('Hardlink (same filesystem)')}</option>
