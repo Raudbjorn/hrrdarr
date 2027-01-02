@@ -450,6 +450,9 @@ async fn run_batch(
 ) -> Result<Batch> {
     // The caller holds the permit, so any unfinished row belongs to an interrupted attempt.
     recover_unfinished(db, guard).await?;
+    if let Err(error) = crate::import::folders::recover(db, guard).await {
+        eprintln!("event=folder_cleanup_recovery_failed code={}", error.code());
+    }
     let t = tables(media);
     let c = db.connect().await?;
     if let Some(check) = precondition
@@ -1206,14 +1209,14 @@ async fn run_owned_pass(
 /// Follow-up pass for journals an earlier pass deferred: runs the same bounded deletion and
 /// upgrade-recycle recovery as startup when some unfinished row's backoff has expired, so a row
 /// deferred at its only trigger (a startup or deletion pass) is retried without another one. The
-/// command worker calls this every step; with nothing due it is two indexed `EXISTS` reads. Rows
+/// command worker calls this every step; with nothing due it is three indexed `EXISTS` reads. Rows
 /// never attempted keep their existing triggers (startup, each deletion batch). A busy permit
 /// skips the pass; the next step checks again. Returns whether a pass ran.
 pub(crate) async fn recover_due(db: &Arc<Database>) -> Result<bool> {
     let c = db.connect().await?;
     let due = c
         .query(
-            "SELECT EXISTS(SELECT 1 FROM file_deletions WHERE phase IN ('admitted','copied','committed') AND recovery_next_at<=?1) OR EXISTS(SELECT 1 FROM upgrade_recycles WHERE phase IN ('admitted','copied') AND recovery_next_at<=?1)",
+            "SELECT EXISTS(SELECT 1 FROM pending_folder_cleanup WHERE retry_at<=?1) OR EXISTS(SELECT 1 FROM file_deletions WHERE phase IN ('admitted','copied','committed') AND recovery_next_at<=?1) OR EXISTS(SELECT 1 FROM upgrade_recycles WHERE phase IN ('admitted','copied') AND recovery_next_at<=?1)",
             [now()?],
         )
         .await?
@@ -1234,6 +1237,9 @@ pub(crate) async fn recover_due(db: &Arc<Database>) -> Result<bool> {
 }
 async fn startup_recovery(db: &Database, guard: &DeletionGuard) -> Result<()> {
     recover_unfinished(db, guard).await?;
+    if let Err(error) = crate::import::folders::recover(db, guard).await {
+        eprintln!("event=folder_cleanup_recovery_failed code={}", error.code());
+    }
     // Upgrade recycles share the permit; a failure here is retried by the import's own resume,
     // so it is reported but never blocks worker startup.
     if let Err(error) = crate::import::recover_upgrade_recycles(db, guard).await {

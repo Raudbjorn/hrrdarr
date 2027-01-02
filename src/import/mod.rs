@@ -576,13 +576,8 @@ async fn destination_usable(
         ));
     }
     // Taken from the last dot, so that a file named only ".mkv" still counts as a video.
-    let extension = |path: &str| {
-        Path::new(path)
-            .file_name()
-            .and_then(|name| name.to_str())
-            .and_then(|name| name.rsplit_once('.'))
-            .map(|(_, extension)| extension.to_ascii_lowercase())
-    };
+    let extension =
+        |path: &str| crate::import_policy::file_extension(path).map(str::to_ascii_lowercase);
     let (from, to) = (extension(&req.source), extension(&req.destination));
     let tv = matches!(req.target, MediaTarget::Episode(_));
     if !from

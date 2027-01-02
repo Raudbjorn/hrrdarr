@@ -2308,5 +2308,29 @@ async fn media_management_tv_extension_gate_and_deletion_cleanup() {
         assert_eq!(status, 200, "{result}");
         assert!(!file.parent().unwrap().exists());
     }
+    // Recreate the durable state seen on restart between commit and cleanup.
+    for (media, file) in [
+        ("tv", tv.join("Season 01/Pilot.mkv")),
+        ("movies", movie.join("Film.mkv")),
+    ] {
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        c.execute(
+            "INSERT INTO pending_folder_cleanup(media_type,owner_id,path) VALUES(?,1,?)",
+            libsql::params![media, file.to_str().unwrap()],
+        )
+        .await
+        .unwrap();
+    }
+    h.start_worker().await;
+    h.stop_worker().await;
+    assert!(
+        c.query("SELECT 1 FROM pending_folder_cleanup", ())
+            .await
+            .unwrap()
+            .next()
+            .await
+            .unwrap()
+            .is_none()
+    );
     assert!(!tv.exists() && !movie.exists());
 }

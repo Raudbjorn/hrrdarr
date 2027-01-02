@@ -604,9 +604,20 @@ async fn media_management_import_decisions() {
             assert!(!std::path::Path::new(&destination).exists());
             assert_eq!(std::fs::read(&source).unwrap(), b"media");
         }
-        std::fs::write(&script, "#!/bin/sh\necho import\n").unwrap();
+        let calls = format!("{root}/{media}-calls");
+        std::fs::write(
+            &script,
+            format!("#!/bin/sh\necho called >> '{calls}'\necho import\n"),
+        )
+        .unwrap();
+        let (first, second) = tokio::join!(
+            import::execute(db.clone(), &op),
+            import::execute(db.clone(), &op)
+        );
+        assert!(first.is_ok() || second.is_ok());
+        assert_eq!(std::fs::read_to_string(calls).unwrap(), "called\n");
         assert_eq!(
-            import::execute(db.clone(), &op).await.unwrap().status,
+            import::status(db.clone(), &op).await.unwrap().status,
             "complete"
         );
         assert_eq!(std::fs::read(&destination).unwrap(), b"media");

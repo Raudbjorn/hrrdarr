@@ -106,13 +106,16 @@ record execution results separately.
 
 Native and V3 settings share one policy per domain. A successful metadata refresh
 queues a title rescan for `always` (default). `after_manual` skips scheduled library
-children. `never` skips that automatic step. Explicit disk scans remain available.
+children but includes user-started library passes and individual refreshes.
+A busy target or full command queue leaves a durable request for the worker to retry.
+`never` skips that automatic step. Explicit disk scans remain available.
 
 `create_empty_folders` creates missing title folders during refresh and rescan.
 The configured root or, for a legacy title, the parent directory must already
-exist. An empty root with recorded files is treated as potentially unmounted.
+exist. An empty root with recorded files in either domain is treated as potentially unmounted.
 `delete_empty_folders` removes empty title folders and vacated subdirectories after
-deletion or file rename. Rescans also check visible TV season folders. Cleanup uses
+deletion or file rename. Committed removals leave a durable cleanup request until
+the worker checks the folder. Rescans also check visible TV season folders. Cleanup uses
 directory removal only, so a retained subtitle, hidden file or other entry protects
 the folder. Enabling both options keeps the title directory and prunes empty
 subdirectories. Movie `auto_rename_folders` applies the current movie folder format

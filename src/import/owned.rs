@@ -118,21 +118,19 @@ pub(super) async fn library_root(
     domain: crate::api::MediaDomain,
     title: &str,
 ) -> Result<Option<LibraryRoot>> {
-    let (media, files) = match domain {
-        crate::api::MediaDomain::Tv => ("tv", "episode_files"),
-        crate::api::MediaDomain::Movies => ("movies", "movie_files"),
+    let media = match domain {
+        crate::api::MediaDomain::Tv => "tv",
+        crate::api::MediaDomain::Movies => "movies",
     };
-    let sql = format!(
-        "SELECT r.path,EXISTS(SELECT 1 FROM {files} f WHERE substr(f.path,1,length(r.path)+1)=r.path||'/') FROM root_folders r WHERE r.media_type=? AND substr(?,1,length(r.path)+1)=r.path||'/' ORDER BY length(r.path) DESC LIMIT 1"
-    );
-    let row = c.query(&sql, params![media, title]).await?.next().await?;
-    row.map(|r| {
-        Ok(LibraryRoot {
-            path: r.get(0)?,
-            has_files: r.get::<i64>(1)? == 1,
-        })
-    })
-    .transpose()
+    let row = c.query("SELECT path FROM root_folders WHERE media_type=? AND substr(?,1,length(path)+1)=path||'/' ORDER BY length(path) DESC LIMIT 1",params![media,title]).await?.next().await?;
+    let Some(row) = row else { return Ok(None) };
+    root_with_files(c, row.get(0)?).await.map(Some)
+}
+
+/// Empty mount detection must include the sibling domain on shared roots.
+pub(super) async fn root_with_files(c: &Connection, path: String) -> Result<LibraryRoot> {
+    let has_files=c.query("SELECT 1 FROM (SELECT path FROM episode_files UNION ALL SELECT path FROM movie_files) WHERE path>=?1||'/' AND path<?1||'0' LIMIT 1",[path.as_str()]).await?.next().await?.is_some();
+    Ok(LibraryRoot { path, has_files })
 }
 pub(super) async fn old_record(
     c: &Connection,

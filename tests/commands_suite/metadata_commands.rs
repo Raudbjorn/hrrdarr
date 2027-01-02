@@ -2105,10 +2105,25 @@ async fn media_management_refresh_rescan_and_empty_folders() {
         assert!(driver.step().await.unwrap());
         until(&base, &scheduled["id"], "succeeded").await;
         assert_eq!(count().await, 0);
+        // A manual library pass also owns private children. Its origin must survive until settlement.
         let manual = enqueue(&base, target, "high").await;
+        let child = manual["id"].as_str().unwrap();
+        c.execute(
+            "INSERT INTO library_refresh_children(command_id) VALUES(?)",
+            [child],
+        )
+        .await
+        .unwrap();
+        c.execute("UPDATE library_refresh_schedules SET run_id=?,upper_id=1,cursor_id=1,started_at=unixepoch(),command_id=?,manual_pass=1 WHERE media_type=?",libsql::params![uuid::Uuid::new_v4().to_string(),child,media]).await.unwrap();
         assert!(driver.step().await.unwrap());
         until(&base, &manual["id"], "succeeded").await;
         assert_eq!(count().await, 1);
+        c.execute(
+            "UPDATE library_refresh_schedules SET next_run_at=0 WHERE media_type=?",
+            [media],
+        )
+        .await
+        .unwrap();
         std::fs::remove_dir(&path).unwrap();
         // Normal-priority scans can queue behind other worker maintenance.
         for _ in 0..12 {
@@ -2151,15 +2166,29 @@ async fn media_management_refresh_rescan_and_empty_folders() {
             std::fs::create_dir(path.join("unrelated")).unwrap();
             std::fs::write(path.join("keep.txt"), b"keep").unwrap();
         }
-        let (code, body) = request(
-            &base,
-            "POST",
-            &format!("/api/v1/{media}/rescan-commands"),
-            json!({"target_id":1,"priority":"high"}),
+        // Retry a refresh that found the target busy before this worker turn.
+        let column = if media == "tv" {
+            "series_id"
+        } else {
+            "movie_id"
+        };
+        c.execute(
+            &format!("INSERT INTO pending_refresh_rescans({column},retry_at) VALUES(1,0)"),
+            (),
         )
-        .await;
-        assert_eq!(code, 202, "{body}");
+        .await
+        .unwrap();
         assert!(driver.step().await.unwrap());
+        assert_eq!(count().await, 2);
+        assert!(
+            c.query("SELECT 1 FROM pending_refresh_rescans", ())
+                .await
+                .unwrap()
+                .next()
+                .await
+                .unwrap()
+                .is_none()
+        );
         if media == "tv" {
             assert!(!path.join("Season 01").exists());
             assert!(path.join("unrelated").is_dir());

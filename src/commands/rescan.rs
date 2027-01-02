@@ -1664,7 +1664,6 @@ async fn scan(db: &Arc<Database>, command: &RescanCommand) -> Settlement {
                     command.id,
                     e.code()
                 );
-                return Settlement::Failed("storage_error");
             }
             Settlement::Succeeded(found)
         }
