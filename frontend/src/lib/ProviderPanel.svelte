@@ -12,7 +12,7 @@
   import TrackerScopeFields from './TrackerScopeFields.svelte';
   import TrackerSecretFields from './TrackerSecretFields.svelte';
   import type { ApiPage, MediaDomain, Tag, TrackerScope, DownloadScope, Provider, ProviderDraftResult, ProviderImplementation, ProviderInput, ProviderSettings, ProviderTemplate, ProviderTestResult, NzbgetPriority, NzbgetScope, TorrentPlacement, TorrentQueuePriority, TransmissionScope, UsenetPriority, UsenetScope } from './api.generated';
-  import {backoffSummary,clientBinding,moveWarning,eligibleDownloadClient,feedScope,FEED_INFO,indexerOptions,indexerScope,isClientImplementation,isDownloadClient,isTrackerImplementation,matchesPendingProvider,mergeProviderPages,MOVIE_FLAGS,protocolOf,reportsFailures,requiresCredentials,scopeSummary,trackerCredentials,trackerDraft,trackerScope,TRACKERS,type TrackerDraft,type TrackerImplementation,type TrackerSecrets,parseTransmissionEndpoint,transmissionEndpoint,transmissionPlacementConflict,transmissionPlacementProblem,transmissionRpcUrl,TRANSMISSION_DEFAULT_PORT,TRANSMISSION_DEFAULT_URL_BASE,type PendingProvider} from './provider-draft';
+  import {backoffSummary,clientBinding,moveWarning,eligibleDownloadClient,feedScope,FEED_INFO,indexerOptions,indexerScope,isClientImplementation,isDownloadClient,isIndexer,isIndexerImplementation,isTrackerImplementation,matchesPendingProvider,mergeProviderPages,MOVIE_FLAGS,protocolOf,reportsFailures,requiresCredentials,scopeSummary,trackerCredentials,trackerDraft,trackerScope,TRACKERS,type TrackerDraft,type TrackerImplementation,type TrackerSecrets,parseTransmissionEndpoint,transmissionEndpoint,transmissionPlacementConflict,transmissionPlacementProblem,transmissionRpcUrl,TRANSMISSION_DEFAULT_PORT,TRANSMISSION_DEFAULT_URL_BASE,type PendingProvider} from './provider-draft';
   import type {SettingsWriteState} from './api';
   import {getHealth, listTags, readDownloadHandling, listProviders, getProvider, getProviderSchema, createProvider, updateProvider, deleteProvider, waitingDownloads, testProvider, testProviderDraft} from './api';
   import {hashFor} from './routes';
@@ -39,7 +39,7 @@
   // NZBGet: a category and NZBGet's own job priority scale per domain, plus add-paused.
   const nzbgetPriorities:{value:NzbgetPriority;label:string}[]=[{value:'very_low',label:'Very low'},{value:'low',label:'Low'},{value:'normal',label:'Normal'},{value:'high',label:'High'},{value:'very_high',label:'Very high'},{value:'force',label:'Force'}];
   let nzbgetPriority=$state<Record<MediaDomain,{recent:NzbgetPriority;older:NzbgetPriority}>>({tv:{recent:'normal',older:'normal'},movies:{recent:'normal',older:'normal'}});
-  let watchFolder=$state(''), saveMagnets=$state(false);
+  let watchFolder=$state(''), saveMagnets=$state(false), magnetExtension=$state('.magnet'), blackholeReadOnly=$state(true);
   const isBlackhole=$derived(implementation==='torrentblackhole'||implementation==='usenetblackhole'||implementation==='pneumatic');
   const isNzbget=$derived(implementation==='nzbget');
   // Trackers (indexer breadth): per-domain RSS/search policy, minimum seeders and tracker-native category ids, plus a
@@ -125,10 +125,13 @@
         movieDirectory=item.settings.movies?.directory??'';
       }
       freeboxDirectory=item.settings.implementation==='freebox'?item.settings.directory??'':'';
-      rqRoot=item.settings.implementation==='rqbit'?item.settings.download_root:'';
+      rqRoot=item.settings.implementation==='rqbit'?item.settings.download_root??'':'';
       implementation = item.settings.implementation; name = item.name; endpoint = 'handoff_folder' in item.settings ? item.settings.handoff_folder : item.settings.endpoint;
       watchFolder='watch_folder' in item.settings ? item.settings.watch_folder : '';
-      saveMagnets=item.settings.implementation==='torrentblackhole' && item.settings.save_magnet_files; priority = item.priority; tv = !!item.settings.tv; movies = !!item.settings.movies;
+      saveMagnets=item.settings.implementation==='torrentblackhole' && item.settings.save_magnet_files;
+      magnetExtension=item.settings.implementation==='torrentblackhole' ? (item.settings.magnet_file_extension ?? '.magnet') : '.magnet';
+      blackholeReadOnly=item.settings.implementation==='torrentblackhole' ? (item.settings.read_only ?? true) : true;
+      priority = item.priority; tv = !!item.settings.tv; movies = !!item.settings.movies;
       if(item.settings.implementation==='sabnzbd'||item.settings.implementation==='nzbget'){
         uploadNzb={tv:item.settings.tv?.upload_nzb??false,movies:item.settings.movies?.upload_nzb??false};
       }
@@ -179,7 +182,7 @@
     addPaused={tv:torrent?.add_paused??nzb?.add_paused??false,movies:torrent?.add_paused??nzb?.add_paused??false};placement={tv:'category',movies:'category'};
     freeboxDirectory='';
     if(implementation==='freebox' && !endpoint)endpoint=current?.defaults.kind==='label_torrent_client'?current.defaults.endpoint_hint:'https://mafreebox.freebox.fr:443/api/v1';
-    rqRoot='';watchFolder='';saveMagnets=false;txHost='';txPort=TRANSMISSION_DEFAULT_PORT;txSsl=false;txUrlBase=TRANSMISSION_DEFAULT_URL_BASE;
+    rqRoot='';watchFolder='';saveMagnets=false;magnetExtension='.magnet';blackholeReadOnly=true;txHost='';txPort=TRANSMISSION_DEFAULT_PORT;txSsl=false;txUrlBase=TRANSMISSION_DEFAULT_URL_BASE;
     const indexer=current?.defaults.kind==='indexer'?current.defaults:null;
     tvOptions=indexerOptions(indexer?.tv);movieOptions=indexerOptions(indexer?.movies);
     standardAnime=indexer?.tv.anime_standard_format_search??false;removeYear=indexer?.movies.remove_year??false;
@@ -201,13 +204,16 @@
     const failed=results.find(result=>!result.ok);
     if(failed&&!failed.ok)schemaError=failed.error;
   }
+  function scopeBinding(domain:MediaDomain):{download_client_id:string|null}{
+    return tracker?trk[domain]:(domain==='tv'?tvOptions:movieOptions);
+  }
   // Keep choices across pages, but refresh both selected IDs even when they are off-page.
   async function refreshClients(items:Provider[],reset=false){
-    const bindingEditor=editing&&!uncertain&&(implementation==='torznab'||implementation==='newznab');
+    const bindingEditor=editing&&!uncertain&&isIndexerImplementation(implementation);
     const ids=new Set<string>();
     if(bindingEditor){
-      if(tv&&tvOptions.download_client_id)ids.add(tvOptions.download_client_id);
-      if(movies&&movieOptions.download_client_id)ids.add(movieOptions.download_client_id);
+      if(tv&&scopeBinding('tv').download_client_id)ids.add(scopeBinding('tv').download_client_id!);
+      if(movies&&scopeBinding('movies').download_client_id)ids.add(scopeBinding('movies').download_client_id!);
     }
     for(const item of items)ids.delete(item.id);
     const reads=ids.size?await Promise.all(Array.from(ids,id=>getProvider(id))):[];
@@ -219,7 +225,7 @@
     bindingError='';
     if(!bindingEditor)return true;
     for(const domain of domains){
-      const options=domain==='tv'?tvOptions:movieOptions;
+      const options=scopeBinding(domain);
       if(!(domain==='tv'?tv:movies))continue;
       const saved=indexerScope(selected,domain)?.download_client_id??null;
       const valid=clientBinding(options.download_client_id,saved,clients,domain,implementation);
@@ -282,7 +288,7 @@
     }
     if(item){
       fill(item);
-      if(implementation==='torznab'||implementation==='newznab')await refreshClients(page?.items??[]);
+      if(isIndexer(item))await refreshClients(page?.items??[]);
     }else{selected=null;editing=false;dirty=false;uncertain=false;conflict=false;clearSecrets();notice='Provider is no longer present; related settings checked.';}
     busy=false;onchange();
   }
@@ -313,11 +319,11 @@
     if (implementation==='torrentblackhole'||implementation==='usenetblackhole'||implementation==='pneumatic') {
       const scope=(category:string,tags:number[])=>({category,tags,recent_priority:'default' as const,older_priority:'default' as const});
       const folders={handoff_folder:endpoint,watch_folder:watchFolder,tv:tv?scope(tvCategory,tvTags):null,movies:movies?scope(movieCategory,movieTags):null};
-      settings=implementation==='torrentblackhole'?{implementation,...folders,save_magnet_files:saveMagnets}:{implementation,...folders};
+      settings=implementation==='torrentblackhole'?{implementation,...folders,save_magnet_files:saveMagnets,magnet_file_extension:magnetExtension.trim()||'.magnet',read_only:blackholeReadOnly}:{implementation,...folders};
     } else if (isTrackerImplementation(implementation)||implementation==='torrentrss') {
       const info=implementation==='torrentrss'?FEED_INFO:TRACKERS[implementation];
       if ((tv&&!info.tv)||(movies&&!info.movies)) {error = `${info.label} does not serve that media scope.`; return null;}
-      const build=(domain:MediaDomain)=>implementation==='torrentrss'?feedScope(trk[domain]):trackerScope(trk[domain],info,domain);
+      const build=(domain:MediaDomain)=>implementation==='torrentrss'?feedScope(trk[domain],domain):trackerScope(trk[domain],info,domain);
       const tvScope=tv?build('tv'):null, movieScope=movies?build('movies'):null;
       if(tvScope&&'problem' in tvScope){error=`TV: ${tvScope.problem}`;return null;}
       if(movieScope&&'problem' in movieScope){error=`Movie: ${movieScope.problem}`;return null;}
@@ -335,7 +341,7 @@
       for(const domain of [tv?'tv':null,movies?'movies':null].filter((d):d is MediaDomain=>d!==null)){const problem=transmissionPlacementProblem(placed(domain));if(problem){error=`${domain==='tv'?'TV':'Movie'} placement: ${problem}`;return null;}}
       const conflict=tv&&movies?transmissionPlacementConflict(placed('tv'),placed('movies')):null;if(conflict){error=conflict;return null;}
       const scope=(domain:MediaDomain,tags:number[]):TransmissionScope=>{
-        const imported=implementation==='transmission'&&placement[domain]==='category'?txImported[domain].trim():'';
+        const imported=(implementation==='transmission'||implementation==='vuze')&&placement[domain]==='category'?txImported[domain].trim():'';
         return {placement:placed(domain),recent_priority:torrentPriority[domain].recent,older_priority:torrentPriority[domain].older,
           add_paused:addPaused[domain],tags,...(imported?{imported_category:imported}:{})};
       };
@@ -374,8 +380,9 @@
         if(!Number.isInteger(triblerHops)||triblerHops<0||triblerHops>2147483647){error='Enter a nonnegative integer for anonymity hops.';return null;}
         settings={implementation,endpoint,...scopes,directory:triblerDirectory||null,safe_seeding:triblerSafe,anonymity_level:triblerHops};
       }else if(implementation==='rqbit'){
-        if(!rqRoot.startsWith('/') || rqRoot.slice(1).split('/').some(p=>!p || p==='.' || p==='..')){error='Enter an absolute RQBit download root without a trailing slash.';return null;}
-        settings={implementation,endpoint,download_root:rqRoot,...scopes};
+        const root=rqRoot.trim();
+        if(root&&(!root.startsWith('/') || root.slice(1).split('/').some(p=>!p || p==='.' || p==='..'))){error='Enter an absolute RQBit download root without a trailing slash, or leave blank to use the daemon default.';return null;}
+        settings={implementation,endpoint,download_root:root||null,...scopes};
       } else settings={implementation,endpoint,...scopes};
     } else if (implementation === 'nzbget') {
       if(!tagLoaded||tagLoading||tagsStale||tagError){error='Reload the client tag choices before saving.';return null;}
@@ -424,8 +431,8 @@
     error='';notice='';testResult=null;confirmingDelete=false;
     const body=input(enabled);if(!body)return;
     const version=selectionVersion;busy=true;
-    const indexer=implementation==='torznab'||implementation==='newznab';
-    if(indexer&&((tv&&tvOptions.download_client_id)||(movies&&movieOptions.download_client_id))&&!await refreshClients([])){busy=false;return;}
+    const indexer=isIndexerImplementation(implementation);
+    if(indexer&&((tv&&scopeBinding('tv').download_client_id)||(movies&&scopeBinding('movies').download_client_id))&&!await refreshClients([])){busy=false;return;}
     if(action==='draft'){
       const source=selected?{id:selected.id,revision:selected.revision}:null;
       const result=await testProviderDraft({source,config:body});
@@ -521,7 +528,7 @@
 </script>
 <svelte:window onbeforeunload={event=>{if(dirty||busy||uncertain){event.preventDefault();event.returnValue='';}}} />
 
-{#snippet binding(domain:MediaDomain,options:ReturnType<typeof indexerOptions>)}
+{#snippet binding(domain:MediaDomain,options:{download_client_id:string|null})}
   {@const label=domain==='tv'?'TV':'Movie'}
   {@const eligible=clients.filter(client=>eligibleDownloadClient(client,domain,implementation))}
   {@const bound=clients.find(client=>client.id===options.download_client_id)}
@@ -725,9 +732,9 @@
               <label>{tr("Freebox destination directory")}<input bind:value={freeboxDirectory} maxlength="1024" placeholder="/disk/series" /></label>
               <p>{tr("Leave blank for category folders. An explicit destination replaces the category and is limited to one scope. Pausing and queue priority apply immediately after adding a task.")}</p>
             {/if}
-            {#if implementation==='rqbit'}<label>{tr("Download root")}<input bind:value={rqRoot} required maxlength="1024" placeholder="/downloads" /></label><p>Use the absolute path on the RQBit host. Each torrent goes into a separate folder under its category.</p>{/if}
+            {#if implementation==='rqbit'}<label>{tr("Download root (optional)")}<input bind:value={rqRoot} maxlength="1024" placeholder="/downloads" /></label><p>Optional absolute path on the RQBit host. Leave blank to use RQBit's default download root; each torrent still goes into a separate folder under its category.</p>{/if}
             {#if implementation === 'nzbvortex'}<p>{tr("Use the HTTPS base URL, for example https://vortex.example:4321. API level 2.3 or later is required.")}</p>{/if}
-            {#if implementation==='tribler'}<p>{tr("Tribler accepts TV magnets only. Use the base URL without /api and provide an API key. Choose a dedicated directory or leave it empty to use a category subfolder under the default download directory.")}</p>
+            {#if implementation==='tribler'}<p>{tr("Tribler serves TV downloads (magnets and .torrent files). Use the base URL without /api and provide an API key. Choose a dedicated directory or leave it empty to use a category subfolder under the default download directory.")}</p>
             <label>{tr("TV directory override")}<input bind:value={triblerDirectory} maxlength="1024" placeholder="/downloads/series" /></label>
             <label>{tr("Anonymity hops")}<input type="number" min="0" max="2147483647" step="1" required bind:value={triblerHops} /></label>
             <label class="check"><input type="checkbox" bind:checked={triblerSafe} />{tr("Safe seeding")}</label>{/if}
@@ -737,7 +744,7 @@
           <fieldset disabled={locked || loading || conflict}><legend>Media scopes</legend>
             {#if bindingError}<p class="error" role="alert">{bindingError}</p>{/if}
             <label class="check"><input type="checkbox" bind:checked={tv} disabled={implementation==='tribler'||(!!tracker&&!tracker.tv)} />{tr("TV scope")}</label>
-            {#if tv}{#if tracker}<TrackerScopeFields label="TV" info={tracker} bind:draft={trk.tv} />
+            {#if tv}{#if tracker}<TrackerScopeFields label="TV" info={tracker} bind:draft={trk.tv} />{@render binding('tv',trk.tv)}
             {:else if isClient}{@render clientFields('tv')}
             {:else}
               <label>{tr("TV categories")}<input bind:value={tvCategories} placeholder="5000" /></label>
@@ -750,7 +757,7 @@
               {#if implementation==='torznab'}<label>{tr("TV minimum seeders")}<input type="number" min="0" max="1000000" step="1" bind:value={tvOptions.minimum_seeders} placeholder={tr("none")} /></label>{/if}
               {@render binding('tv',tvOptions)}{/if}{/if}
             <label class="check movie-scope"><input type="checkbox" bind:checked={movies} disabled={implementation==='tribler'||(!!tracker&&!tracker.movies)} />{tr("Movie scope")}</label>
-            {#if movies}{#if tracker}<TrackerScopeFields label="Movie" info={tracker} bind:draft={trk.movies} />
+            {#if movies}{#if tracker}<TrackerScopeFields label="Movie" info={tracker} bind:draft={trk.movies} />{@render binding('movies',trk.movies)}
             {:else if isClient}{@render clientFields('movies')}
             {:else}
               <label>{tr("Movie categories")}<input bind:value={movieCategories} required placeholder="2000" /></label>

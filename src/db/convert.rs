@@ -373,6 +373,8 @@ async fn plan(conn: &Connection, lineage: SourceLineage) -> Result<Vec<String>, 
             "indexer_status" => &["last_error_code"],
             // 0288 persists hashed OIDC session IDs for kept sessions issued after upgrade.
             "administrator_sessions" => &["oidc_sid_digest"],
+            // 0291 adds optional TorrentRss parser hints on indexer_release_options.
+            "indexer_release_options" => &["parse_seeders_in_description", "size_element_name"],
             // Early PR #32 databases have the older markers. Imports before 0236 and 0237 did not
             // read these settings.
             "snapshot_imports" => &["extra_files_version", "use_hardlinks_version"],

@@ -77,7 +77,9 @@ pub(super) fn has_scope(settings: &ProviderSettings, media: MediaDomain) -> bool
             ProviderSettings::Torznab { movies, .. } | ProviderSettings::Newznab { movies, .. },
             MediaDomain::Movies,
         ) => movies.is_some(),
-        // Trackers share the durable backoff with Torznab/Newznab, scoped per configured domain.
+        (ProviderSettings::Torrentrss { tv, .. }, MediaDomain::Tv) => tv.is_some(),
+        (ProviderSettings::Torrentrss { movies, .. }, MediaDomain::Movies) => movies.is_some(),
+        // Trackers share the durable backoff with Torznab/Newznab/TorrentRss, scoped per configured domain.
         (settings, media) => match (settings.tracker_parts(), media) {
             (Some((_, tv, _)), MediaDomain::Tv) => tv.is_some(),
             (Some((_, _, movies)), MediaDomain::Movies) => movies.is_some(),
@@ -111,11 +113,6 @@ pub(super) async fn admit_observed(
     provider: &Provider,
     media: MediaDomain,
 ) -> Result<Option<AdmittedBackoff>> {
-    // A plain RSS feed has no durable backoff authority (unlike Torznab/Newznab and trackers);
-    // it keeps the transport's in-memory rate-limit cooldown instead.
-    if matches!(provider.settings, ProviderSettings::Torrentrss { .. }) {
-        return Ok(None);
-    }
     let c = db.connect().await?;
     let row = c.query("SELECT failure_count,last_failure_at,disabled_until FROM indexer_status WHERE provider_id=? AND media_type=? AND config_revision=?", params![provider.id.to_string(),media_name(media),provider.revision]).await?.next().await?;
     if let Some(row) = row {
@@ -141,11 +138,6 @@ pub(super) async fn record(
     media: MediaDomain,
     observation: Option<Observation>,
 ) -> Result<()> {
-    // A plain RSS feed has no durable backoff authority (unlike Torznab/Newznab and trackers);
-    // it keeps the transport's in-memory rate-limit cooldown instead.
-    if matches!(provider.settings, ProviderSettings::Torrentrss { .. }) {
-        return Ok(());
-    }
     let c = db.connect().await?;
     let tx = c
         .transaction_with_behavior(libsql::TransactionBehavior::Immediate)
@@ -162,11 +154,6 @@ pub(super) async fn apply(
     observation: Option<Observation>,
     timestamp: i64,
 ) -> Result<()> {
-    // A plain RSS feed has no durable backoff authority (unlike Torznab/Newznab and trackers);
-    // it keeps the transport's in-memory rate-limit cooldown instead.
-    if matches!(provider.settings, ProviderSettings::Torrentrss { .. }) {
-        return Ok(());
-    }
     if c.is_autocommit() {
         return Err(corrupt());
     }

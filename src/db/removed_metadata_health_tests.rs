@@ -473,7 +473,7 @@ async fn removed_health_real45_upgrade_backup_late_failure_reopen() -> Result<()
         row.push(Value::Null);
     }
     crate::db::upgrade_defaults::series(&mut upgraded[0]);
-    // Reasoning (#895): 0290_metadata_parity appends nullable seasons.title, three episode
+    // Reasoning (#895): 0294_metadata_parity appends nullable seasons.title, three episode
     // special-placement columns, and three movie_metadata columns (website, youtube_trailer_id,
     // popularity); all stay NULL on upgraded rows until refreshed.
     crate::db::upgrade_defaults::seasons(&mut upgraded[1]);

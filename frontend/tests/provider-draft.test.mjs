@@ -154,9 +154,18 @@ test('client edits omit cleared options, reject unsupported settings and keep th
  assert.deepEqual(labelScope('deluge',draft,base),{scope:{...base,...options}});
  assert.deepEqual(labelScope('deluge',{...draft,imported:'',directory:'',completed:'',ratio:undefined},base),{scope:base});
  const blank=labelDraft();
- for(const [implementation,over] of [['flood',{directory:'/active'}],['rtorrent',{completed:'/done'}],['utorrent',{completed:'/done'}],['aria2',{imported:'done'}],['downloadstation',{imported:'done'}],['rtorrent',{ratio:200}],['flood',{imported:'UPPERCASE'}]]){
+ // Reasoning: Flood now supports a custom destination directory (#900); Hadouken still rejects directory overrides.
+ for(const [implementation,over] of [['hadouken',{directory:'/active'}],['rtorrent',{completed:'/done'}],['utorrent',{completed:'/done'}],['aria2',{imported:'done'}],['downloadstation',{imported:'done'}],['rtorrent',{ratio:200}],['flood',{imported:'UPPERCASE'}]]){
   assert.ok('problem' in labelScope(implementation,{...blank,...over},base),implementation);
  }
+ assert.equal(labelScope('flood',{...blank,directory:'/active/tv'},base).scope.directory,'/active/tv');
+ const floodSaved={...base,imported_category:'done-tv',directory:'/flood/tv',extra_tags:['hd','shared'],extra_imported_tags:['archived'],additional_tags:[0,1,4]};
+ const floodDraft=labelDraft(floodSaved);
+ assert.deepEqual(labelScope('flood',{...floodDraft,directory:'/flood/tv-new'},base),{scope:{...floodSaved,directory:'/flood/tv-new'}});
+ assert.equal(labelScope('aria2',{...blank,directory:'/active/tv'},base).scope.directory,'/active/tv');
+ assert.equal(labelScope('downloadstation',{...blank,directory:'downloads/tv'},base).scope.directory,'downloads/tv');
+ assert.equal(labelScope('rtorrent',blank,{...base,recent_priority:'very_low',older_priority:'low'}).scope.recent_priority,'very_low');
+ assert.ok('problem' in labelScope('deluge',blank,{...base,recent_priority:'low'}));
  for(const implementation of ['flood','downloadstation']){
   for(const key of ['recent_priority','older_priority'])assert.ok('problem' in labelScope(implementation,blank,{...base,[key]:'first'}));
  }
@@ -276,8 +285,10 @@ test('tracker scopes resolve the operation policy for the shared RSS and search 
  const provider=(implementation,scope)=>({settings:{implementation,tv:scope,movies:null}});
  assert.deepEqual(indexerScope(provider('hdbits',{enable_rss:true,enable_automatic_search:true,enable_interactive_search:false}),'tv'),{enable_rss:true,enable_automatic_search:true,enable_interactive_search:false,download_client_id:null});
  assert.equal(indexerScope(provider('hdbits',{enable_rss:true}),'movies'),null);
- // Feeds and RSS-only trackers never offer a search; a tracker never carries a client binding.
+ // Feeds and RSS-only trackers never offer a search, and all indexers carry optional client bindings (#899).
  assert.deepEqual(indexerScope(provider('torrentrss',{enable_rss:true,minimum_seeders:null}),'tv'),{enable_rss:true,enable_automatic_search:false,enable_interactive_search:false,download_client_id:null});
+ assert.equal(indexerScope(provider('torrentrss',{enable_rss:true,minimum_seeders:null,download_client_id:'feed-c1'}),'tv').download_client_id,'feed-c1');
+ assert.equal(indexerScope(provider('hdbits',{enable_rss:true,enable_automatic_search:true,enable_interactive_search:true,download_client_id:'tracker-c1'}),'tv').download_client_id,'tracker-c1');
  assert.equal(indexerScope(provider('iptorrents',{enable_rss:true,enable_automatic_search:false,enable_interactive_search:false}),'tv').enable_interactive_search,false);
  assert.equal(indexerScope(provider('qbittorrent',{category:'tv'}),'tv'),null);
  assert.equal(indexerScope(provider('torznab',{enable_rss:true,enable_automatic_search:true,enable_interactive_search:true,download_client_id:'c1',categories:[5000],anime_categories:[]}),'tv').download_client_id,'c1');
@@ -343,6 +354,24 @@ test('tracker-specific filters survive edits without crossing media or provider 
   assert.ok(!('anime_standard_format_search' in trackerScope(draft,info,'movies').scope));
   assert.ok(!('anime_standard_format_search' in trackerScope(draft,hd,'tv').scope));
  }
+ // Saved API/V3 policies and RSS parser hints survive UI draft round-trips without being cleared,
+ // and clearing a stale/deleted client binding removes download_client_id cleanly.
+ const savedFeed={enable_rss:true,minimum_seeders:5,allow_zero_size:false,download_client_id:'c-1',multi_languages:[1,2],fail_downloads:[0],reject_blocklisted_hashes:true,reject_blocked_extensions:true,parse_seeders_in_description:true,size_element_name:'customSize'};
+ const feedDraft=trackerDraft(savedFeed,FEED_INFO);
+ assert.equal(feedDraft.download_client_id,'c-1');
+ assert.deepEqual(feedScope(feedDraft,'tv').scope,savedFeed);
+ assert.ok(!('download_client_id' in feedScope({...feedDraft,download_client_id:null},'tv').scope));
+ assert.ok(!('reject_blocked_extensions' in feedScope(feedDraft,'movies').scope));
+ const savedTracker={enable_rss:true,enable_automatic_search:true,enable_interactive_search:true,minimum_seeders:3,categories:[],download_client_id:'c-1',multi_languages:[2],fail_downloads:[1],reject_blocklisted_hashes:true,reject_blocked_extensions:true};
+ const nyaaDraft=trackerDraft(savedTracker,TRACKERS.nyaa);
+ assert.equal(nyaaDraft.download_client_id,'c-1');
+ assert.deepEqual(trackerScope(nyaaDraft,TRACKERS.nyaa,'tv').scope,savedTracker);
+ assert.ok(!('download_client_id' in trackerScope({...nyaaDraft,download_client_id:null},TRACKERS.nyaa,'tv').scope));
+ assert.ok(!('reject_blocked_extensions' in trackerScope(nyaaDraft,TRACKERS.nyaa,'movies').scope));
+ const fanzubDraft=trackerDraft({...savedTracker,reject_blocklisted_hashes:true,reject_blocked_extensions:true},TRACKERS.fanzub);
+ assert.ok(!('reject_blocklisted_hashes' in trackerScope(fanzubDraft,TRACKERS.fanzub,'tv').scope));
+ assert.ok(!('reject_blocked_extensions' in trackerScope(fanzubDraft,TRACKERS.fanzub,'tv').scope));
+ assert.equal(trackerScope(fanzubDraft,TRACKERS.fanzub,'tv').scope.download_client_id,'c-1');
 });
 
 test('tracker credentials are built from write-only fields only',()=>{

@@ -354,6 +354,7 @@ pub fn validate(input: &ImportListInput, stored_secrets: &BTreeSet<String>) -> R
         "anilist" => super::providers::anilist::validate(&settings),
         "rss" => super::providers::rss::validate(media, &settings),
         "mal" => super::providers::mal::validate(&settings),
+        "sonarr" => super::providers::arr::validate(&settings),
         _ => Ok(()),
     }
     .map_err(ApiError::invalid)?;
@@ -369,7 +370,7 @@ pub fn validate(input: &ImportListInput, stored_secrets: &BTreeSet<String>) -> R
             Some(change) => change.is_some(),
             None => stored_secrets.contains(field.name),
         };
-        if !after {
+        if !after && !super::oauth_defaults::has_env_default(implementation.name, field.name) {
             return Err(ApiError::invalid(format!(
                 "Secret {} is required",
                 field.name
@@ -712,10 +713,11 @@ impl Store {
             Some(r) => r.get::<Option<Vec<u8>>>(0)?,
             None => return Ok(None),
         };
-        let secrets = match blob {
+        let mut secrets = match blob {
             Some(blob) => self.open(id, &list.implementation, &blob)?,
             None => BTreeMap::new(),
         };
+        super::oauth_defaults::apply_env_defaults(&list.implementation, &mut secrets);
         let runtime = ListRuntime {
             id: list.id,
             media: list.media_type,
@@ -752,7 +754,7 @@ impl Store {
                         "The implementation and media domain of an import list cannot change",
                     ));
                 }
-                let names: BTreeSet<String> = rt.secrets.keys().cloned().collect();
+                let names: BTreeSet<String> = list.secrets_configured.into_iter().collect();
                 (rt.secrets, names, id, Some(rt.settings))
             }
             None => (BTreeMap::new(), BTreeSet::new(), Uuid::nil(), None),
@@ -772,6 +774,7 @@ impl Store {
                 }
             }
         }
+        super::oauth_defaults::apply_env_defaults(v.implementation, &mut secrets);
         Ok(ListRuntime {
             id,
             media: v.media,

@@ -20,10 +20,19 @@ pub(super) fn apply(
                 settings[name] = v
             }
         }
-        if fields.remove("readOnly").is_some_and(|v| v != false)
-            || fields
-                .remove("magnetFileExtension")
-                .is_some_and(|v| v != ".magnet")
+        if key == "torrentblackhole" {
+            if let Some(v) = fields.remove("readOnly")
+                && !v.is_null()
+            {
+                settings["read_only"] = v;
+            }
+            if let Some(v) = fields.remove("magnetFileExtension")
+                && !v.is_null()
+            {
+                settings["magnet_file_extension"] = v;
+            }
+        } else if fields.remove("readOnly").is_some()
+            || fields.remove("magnetFileExtension").is_some()
         {
             return Err(invalid());
         }
@@ -141,7 +150,7 @@ pub(super) fn apply(
         if key == "rqbit"
             && let Some(root) = fields.remove("downloadRoot")
         {
-            settings["download_root"] = root
+            settings["download_root"] = if root == "" { Value::Null } else { root };
         }
         let mut client_path = None;
         if let Some((name, default)) = providers::client_path(key) {

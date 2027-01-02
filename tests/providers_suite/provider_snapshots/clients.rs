@@ -296,18 +296,21 @@ async fn unsupported_ownership_and_credentials_stay_archived_with_bound_indexers
             DELETE FROM Indexers WHERE Id != 1;
             ALTER TABLE Indexers ADD COLUMN DownloadClientId INTEGER DEFAULT 4;
             DELETE FROM DownloadClients;
+            -- Reasoning: Flood multi-tags/postImportTags and rTorrent Low priority are now
+            -- reconstructed (#900); keep invalid tag syntax, colliding import tags, and relative
+            -- rTorrent directories as genuinely unsupported archive rows.
             INSERT INTO DownloadClients VALUES
              (1,'XML RPC','Aria2','Aria2Settings','{{"rpcPath":"/rpc","directory":"tv","secretToken":"PRIVATE_KEY"}}',1,1),
              (2,'Outside root','Aria2','Aria2Settings','{{"rpcPath":"/jsonrpc","directory":"/media/tv"}}',1,1),
              (3,'Shared','Transmission','TransmissionSettings','{{"{prefix}Category":"scoped","{prefix}Directory":"/media/shared"}}',1,1),
-             (4,'All tags required','Flood','FloodSettings','{{"tags":["common","specific"],"postImportTags":["done"]}}',1,1),
+             (4,'Bad extra tag','Flood','FloodSettings','{{"tags":["common","bad/tag"],"postImportTags":["done"]}}',1,1),
              (5,'No label','Flood','FloodSettings','{{"tags":[]}}',1,1),
              (6,'NAS folder','TorrentDownloadStation','DownloadStationSettings','{{"tvDirectory":"shared/home","username":"PRIVATE_USER","password":"PRIVATE_SECRET"}}',1,1),
-             (7,'Low priority','RTorrent','RTorrentSettings','{{"{prefix}Category":"scoped","recent{}Priority":1}}',1,1),
+             (7,'Relative dir','RTorrent','RTorrentSettings','{{"{prefix}Category":"scoped","{prefix}Directory":"relative/path"}}',1,1),
              (8,'Masked','Sabnzbd','SabnzbdSettings','{{"apiKey":"********"}}',1,1),
              (9,'Default category','Nzbget','NzbgetSettings','{{"{prefix}Category":""}}',1,1),
-             (10,'Multiple import tags','Flood','FloodSettings','{{"tags":["single"],"postImportTags":["done","also-done"]}}',1,1);
-        "#, if media == "tv" { "Tv" } else { "Movie" })).await;
+             (10,'Colliding import tag','Flood','FloodSettings','{{"tags":["single"],"postImportTags":["done","single"]}}',1,1);
+        "#)).await;
         let db = destination(&scratch.0.join(format!("{media}-dest.db"))).await;
         let report = snapshots::import_with_providers(&db, app, bytes, false, None).await?;
         assert!(report.applied);
@@ -596,6 +599,9 @@ async fn unscoped_torrent_exports_do_not_gain_authority_or_release_indexer_prefe
                 "TriblerDownloadSettings",
                 json!({"apiKey":"PRIVATE_KEY","tvDirectory":"/out","tvCategory":"series"}),
             ),
+            // Reasoning: TorrentBlackhole readOnly=false, custom magnetFileExtension, and Vuze
+            // category+importedCategory now reconstruct (#900); keep overlapping folders,
+            // forbidden extensions (.exe), and Vuze directory+importedCategory as unsupported.
             (
                 "TorrentBlackhole",
                 "TorrentBlackholeSettings",
@@ -604,12 +610,12 @@ async fn unscoped_torrent_exports_do_not_gain_authority_or_release_indexer_prefe
             (
                 "TorrentBlackhole",
                 "TorrentBlackholeSettings",
-                json!({"torrentFolder":"/in/series","watchFolder":"/out/series","readOnly":false}),
+                json!({"torrentFolder":"/in/series","watchFolder":"/in/series","readOnly":false}),
             ),
             (
                 "TorrentBlackhole",
                 "TorrentBlackholeSettings",
-                json!({"torrentFolder":"/in/series","watchFolder":"/out/series","magnetFileExtension":".other"}),
+                json!({"torrentFolder":"/in/series","watchFolder":"/out/series","magnetFileExtension":".exe"}),
             ),
         ];
         if media == "movies" {
@@ -626,7 +632,7 @@ async fn unscoped_torrent_exports_do_not_gain_authority_or_release_indexer_prefe
         };
         for settings in [
             json!({(category):"shows",(directory):"/out"}),
-            json!({(category):"shows",(imported):"done"}),
+            json!({(directory):"/out",(imported):"done"}),
             json!({(category):"shows","username":"PRIVATE_USER","password":"********"}),
         ] {
             clients.push(("Vuze", "TransmissionSettings", settings));
@@ -863,6 +869,140 @@ async fn usenet_downloadstation_and_vuze_exports_round_trip_disabled_sealed_and_
                 .iter()
                 .any(|c| c.table == "DownloadClients" && c.source_id == 1 && c.blocking)
         );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn issue_900_client_fields_reconstruct_both_domains() -> Result<(), Error> {
+    let _guard = IMPORT_LOCK.lock().await;
+    let scratch = Sandbox::new();
+    let key = CredentialKey::from_hex(&"67".repeat(32)).unwrap();
+    let db = Arc::new(destination(&scratch.0.join("parity900.db")).await);
+    let mut api = hrrdarr::providers::router(db.clone(), None);
+    for (app, media) in [(Application::Sonarr, "tv"), (Application::Radarr, "movies")] {
+        let tv = media == "tv";
+        let (cat, imp, dir, recent, older) = if tv {
+            (
+                "tvCategory",
+                "tvImportedCategory",
+                "tvDirectory",
+                "recentTvPriority",
+                "olderTvPriority",
+            )
+        } else {
+            (
+                "movieCategory",
+                "movieImportedCategory",
+                "movieDirectory",
+                "recentMoviePriority",
+                "olderMoviePriority",
+            )
+        };
+        let rows = vec![
+            (
+                "Flood",
+                "FloodSettings",
+                json!({
+                    "tags": [media, "hd"],
+                    "postImportTags": ["done", "archived"],
+                    "destination": format!("/flood/{media}"),
+                    "additionalTags": [0, 1, 6],
+                    "username": "PRIVATE_U",
+                    "password": "PRIVATE_P"
+                }),
+            ),
+            (
+                "RTorrent",
+                "RTorrentSettings",
+                json!({
+                    (cat): media,
+                    (recent): 0,
+                    (older): 1,
+                    "username": "PRIVATE_U",
+                    "password": "PRIVATE_P"
+                }),
+            ),
+            (
+                "TorrentBlackhole",
+                "TorrentBlackholeSettings",
+                json!({
+                    "torrentFolder": format!("/fictional/in/{media}"),
+                    "watchFolder": format!("/fictional/out/{media}"),
+                    "readOnly": false,
+                    "saveMagnetFiles": true,
+                    "magnetFileExtension": ".mgn"
+                }),
+            ),
+            (
+                "TorrentDownloadStation",
+                "DownloadStationSettings",
+                json!({
+                    (cat): media,
+                    (dir): format!("share/{media}"),
+                    "username": "PRIVATE_U",
+                    "password": "PRIVATE_P"
+                }),
+            ),
+            (
+                "Vuze",
+                "TransmissionSettings",
+                json!({
+                    (cat): media,
+                    (imp): format!("{media}-done"),
+                    "username": "PRIVATE_U",
+                    "password": "PRIVATE_P"
+                }),
+            ),
+        ];
+        let path = scratch.0.join(format!("p900-{media}.db"));
+        let bytes = torrent_archive(&path, app, rows).await?;
+        let report =
+            snapshots::import_with_providers(&db, app, bytes.clone(), false, Some(&key)).await?;
+        assert!(
+            report.applied && report.provider_conflicts.is_empty(),
+            "{report:?}"
+        );
+        let replay = snapshots::import_with_providers(&db, app, bytes, false, Some(&key)).await?;
+        assert!(replay.applied && replay.mapped == 0 && replay.provider_conflicts.is_empty());
+
+        let resp = api
+            .call(
+                Request::get(format!("/api/v1/providers?media_type={media}")).body(Body::empty())?,
+            )
+            .await
+            .unwrap();
+        let page: Value =
+            serde_json::from_slice(&axum::body::to_bytes(resp.into_body(), 1 << 20).await?)?;
+        let items = page["items"].as_array().unwrap();
+        let find = |kind: &str| {
+            items
+                .iter()
+                .find(|p| p["settings"]["implementation"] == kind)
+                .unwrap()
+        };
+        let flood = &find("flood")["settings"][media];
+        assert_eq!(flood["category"], media);
+        assert_eq!(flood["extra_tags"], json!(["hd"]));
+        assert_eq!(flood["imported_category"], "done");
+        assert_eq!(flood["extra_imported_tags"], json!(["archived"]));
+        assert_eq!(flood["directory"], format!("/flood/{media}"));
+        assert_eq!(flood["additional_tags"], json!([0, 1, 6]));
+
+        let rt = &find("rtorrent")["settings"][media];
+        assert_eq!(rt["recent_priority"], "very_low");
+        assert_eq!(rt["older_priority"], "low");
+
+        let bh = &find("torrentblackhole")["settings"];
+        assert_eq!(bh["read_only"], false);
+        assert_eq!(bh["magnet_file_extension"], ".mgn");
+
+        let dsm = &find("downloadstation")["settings"][media];
+        assert_eq!(dsm["category"], media);
+        assert_eq!(dsm["directory"], format!("share/{media}"));
+
+        let vuze = &find("vuze")["settings"][media];
+        assert_eq!(vuze["imported_category"], format!("{media}-done"));
     }
     Ok(())
 }

@@ -1,4 +1,4 @@
-//! Fresh schema constraints and pre-0290 upgrade/backfill/rollback checks for #895 metadata parity.
+//! Fresh schema constraints and pre-0294 upgrade/backfill/rollback checks for #895 metadata parity.
 use hrrdarr::db::{Database, Error};
 use libsql::{Connection, params};
 use std::path::{Path, PathBuf};
@@ -29,7 +29,7 @@ async fn scalar(c: &Connection, sql: &str) -> Result<i64, Error> {
         .get(0)?)
 }
 
-async fn build_pre_0290(dir: &Path, path: &Path) -> Result<libsql::Database, Error> {
+async fn build_pre_0294(dir: &Path, path: &Path) -> Result<libsql::Database, Error> {
     let reference = Database::open_local(dir.join("reference.db")).await?;
     let rc = reference.connect().await?;
     let target: i64 = rc
@@ -153,11 +153,11 @@ async fn fresh_metadata_parity_schema_enforces_constraints_and_cascades() -> Res
 }
 
 #[tokio::test]
-async fn upgrade_from_pre_0290_backfills_dvd_season_type_rolls_back_and_reopens()
+async fn upgrade_from_pre_0294_backfills_dvd_season_type_rolls_back_and_reopens()
 -> Result<(), Error> {
     let scratch = Scratch::new("meta-parity-upgrade");
     let path = scratch.db();
-    let raw = build_pre_0290(&scratch.0, &path).await?;
+    let raw = build_pre_0294(&scratch.0, &path).await?;
     let c = raw.connect()?;
     c.execute_batch(
         "INSERT INTO series(id,tvdb_id,title,path,episode_order) VALUES(1,101,'DVD Show','/tv/dvd','dvd'),(2,102,'Aired Show','/tv/aired','aired');
@@ -169,12 +169,12 @@ async fn upgrade_from_pre_0290_backfills_dvd_season_type_rolls_back_and_reopens(
          DELETE FROM sqlite_sequence WHERE name='live_changes';",
     )
     .await?;
-    // Force a late publication error on 0290 and confirm full rollback.
+    // Force a late publication error on 0294 and confirm full rollback.
     let next_ver = scalar(&c, "SELECT max(version) + 1 FROM schema_migrations").await?;
     c.execute(
         &format!(
-            "CREATE TRIGGER fail_0290 BEFORE INSERT ON schema_migrations WHEN NEW.version={next_ver}
-             BEGIN SELECT RAISE(ABORT,'forced 0290 failure'); END;"
+            "CREATE TRIGGER fail_0294 BEFORE INSERT ON schema_migrations WHEN NEW.version={next_ver}
+             BEGIN SELECT RAISE(ABORT,'forced 0294 failure'); END;"
         ),
         (),
     )
@@ -193,7 +193,7 @@ async fn upgrade_from_pre_0290_backfills_dvd_season_type_rolls_back_and_reopens(
         .await?,
         0
     );
-    c.execute("DROP TRIGGER fail_0290", ()).await?;
+    c.execute("DROP TRIGGER fail_0294", ()).await?;
     drop(c);
     drop(raw);
 
@@ -227,7 +227,7 @@ async fn upgrade_from_pre_0290_backfills_dvd_season_type_rolls_back_and_reopens(
     assert_eq!(
         scalar(&c, "SELECT count(*) FROM live_changes").await?,
         0,
-        "0290 backfill must not emit spurious SignalR live_changes rows"
+        "0294 backfill must not emit spurious SignalR live_changes rows"
     );
     drop(c);
     drop(db);

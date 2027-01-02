@@ -11,7 +11,7 @@ Requirements: `src/NzbDrone.Core/Download/Clients/Aria2/` in Sonarr `5c6c271fdab
 `ProviderSettings::Aria2 { endpoint, tv, movies }`, stored by migration file 0072 (registry row only; the scope triggers and unique label index came with 0069, and 0075 reinstalls the trigger set with every lane's implementations).
 
 - `endpoint` is the full JSON-RPC URL; nothing is appended.
-- Each scope is the shared `TorrentLabelScope`. aria2 has no labels, so `category` names a subfolder of aria2's own download directory (1-64 of lowercase letters, digits, `.`, `_`, `-`; the complete names `.` and `..` are forbidden; TV and movie values must differ). Migration file 0076 adds the directory-component guard for Aria2 and Download Station. `recent_priority`/`older_priority` (`first` moves a new download to the queue front), `add_paused` and `tags` behave as for the other clients.
+- Each scope is the shared `TorrentLabelScope`. aria2 has no labels, so `category` names a subfolder of aria2's own download directory (1-64 of lowercase letters, digits, `.`, `_`, `-`; the complete names `.` and `..` are forbidden; TV and movie values must differ), and an optional `directory` overrides that path with an explicit non-overlapping remote directory. Migration file 0076 adds the directory-component guard for Aria2 and Download Station. `recent_priority`/`older_priority` (`first` moves a new download to the queue front), `add_paused` and `tags` behave as for the other clients.
 - Credentials are optional and are only `{"kind":"api_key"}`, the RPC secret sent as the leading `token:<secret>` parameter. `username_password` is rejected. The secret is redacted from projected strings.
 
 Before upgrading to migration file 0076, correct any existing Aria2 or Download Station category equal to `.` or `..` using the previous version. The migration refuses those unsafe values transactionally and retains the pre-upgrade backup; it does not choose a replacement directory or leave an invalid provider inaccessible in the new API.
@@ -42,7 +42,7 @@ What this establishes, and what it does not: two consecutive internally consiste
 
 ## Submission
 
-After a lookup by info hash, `addUri` (magnet) or `addTorrent` (base64 `.torrent`) sends `dir=<default>/<label>`, `pause=true` if configured, and position `0` in the same request for `first` priority. Confirmation requires the returned GID or the unique `followedBy` child of its matching metadata stub. A lost reply is reconciled by the receipt's hash and scope. Finding it there makes the receipt `observed`, so it is imported (see [receipt recovery](rss.md)). It never authorizes another add.
+After a lookup by info hash, `addUri` (magnet) or `addTorrent` (base64 `.torrent`) sends `dir` (the configured `directory` override or `<default>/<label>`), `pause=true` if configured, optional `seed-ratio` and `seed-time` (minutes) strings when per-torrent seed limits apply, and position `0` in the same request for `first` priority. Confirmation requires the returned GID or the unique `followedBy` child of its matching metadata stub. A lost reply is reconciled by the receipt's hash and scope. Finding it there makes the receipt `observed`, so it is imported (see [receipt recovery](rss.md)). It never authorizes another add.
 
 ## Controls
 
@@ -52,5 +52,5 @@ Activity offers pause/resume for eligible active jobs and remove-keep for an imp
 
 - Churn regressions inject removals, moves, list transitions and non-settling churn between mock requests. A read and a mutation are not an atomic operation on the server. The GID is pinned per operation, not stored as the durable submission identity.
 - Live aria2 compatibility was not exercised. Every observation comes from owned mocks on 127.0.0.1; no installed aria2c was contacted. Field names, string typing and the `Unauthorized` error come from the RPC manual, not a live run.
-- WebSocket and XML-RPC transports, per-file selection and changing seeding limits (`seed-ratio`, `seed-time`) are unsupported.
+- WebSocket and XML-RPC transports, per-file selection and post-add mutation of seeding limits are unsupported.
 - Migration file `0072` is ordered by the applicable history in `src/db/mod.rs`; its filename prefix is not a universal schema version.

@@ -56,6 +56,8 @@ pub enum HttpRequestBody {
     TorrentDownload,
     /// Raw metainfo, magnet or empty action body.
     TorrentPost(Vec<u8>),
+    /// Raw `.torrent` metainfo PUT with Tribler's literal `applications/x-bittorrent` content type.
+    TriblerTorrentPut(Vec<u8>),
     Form(Vec<(String, String)>),
     Multipart {
         fields: Vec<(String, String)>,
@@ -1127,6 +1129,15 @@ fn build_http_request(
             client
                 .post(url)
                 .header(reqwest::header::CONTENT_TYPE, "application/octet-stream")
+                .body(bytes)
+        }
+        HttpRequestBody::TriblerTorrentPut(bytes) => {
+            if bytes.is_empty() || bytes.len() > MAX_BODY_BYTES {
+                return Err(HttpError::InvalidRequest);
+            }
+            client
+                .put(url)
+                .header(reqwest::header::CONTENT_TYPE, "applications/x-bittorrent")
                 .body(bytes)
         }
         HttpRequestBody::Form(fields) => {

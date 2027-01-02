@@ -981,7 +981,10 @@ async fn indexer_snapshots_are_scoped_sealed_disabled_and_replay_safe() -> Resul
         for reason in [
             "Implementation",
             "Settings (unsupported fields)",
-            "DownloadClientId (unsupported binding; indexer not reconstructed)",
+            // Reasoning: #899 extended download_client_id bindings to TorrentRssIndexer and all
+            // non-Znab trackers, so row 91's nonexistent DownloadClientId=44 now reports as an
+            // unmapped client binding rather than an unsupported implementation binding.
+            "DownloadClientId (unmapped; indexer not reconstructed)",
             "Tags (unmapped; indexer not reconstructed)",
             "Settings (unsupported indexer configuration; indexer not reconstructed)",
             "EnableAutomaticSearch (RSS only)",

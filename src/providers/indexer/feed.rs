@@ -25,6 +25,9 @@ use roxmltree::Node;
 use serde::Serialize;
 use std::collections::BTreeSet;
 
+mod detector;
+pub use detector::{TorrentRssParserSettings, TorrentRssSettingsDetector};
+
 /// Hard bound on items per feed document; larger feeds are rejected, not truncated.
 pub const FEED_MAX_ITEMS: usize = 500;
 const MAX_ENCLOSURES: usize = 16;
@@ -42,6 +45,12 @@ pub struct FeedDomainTest {
     pub rejected: u32,
     // Valid items skipped because they report fewer seeders than the scope minimum.
     pub below_minimum_seeders: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub detected_size_element_name: Option<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub detected_seeders_in_description: bool,
 }
 #[derive(Serialize, ts_rs::TS)]
 pub struct FeedTest {
@@ -87,6 +96,33 @@ fn field_text(item: Node<'_, '_>, namespaces: &[&str], name: &str) -> Result<Opt
     }
     Ok(Some(value.to_string()))
 }
+/// Reads an optional `<description>` element allowing multi-line HTML/text (`\n`, `\r`, `\t`)
+/// within a 64 KiB bound; malformed or oversized descriptions degrade to `None` instead of
+/// failing items whose structured fields suffice.
+pub(super) fn description_text(item: Node<'_, '_>) -> Option<String> {
+    const MAX_DESCRIPTION_BYTES: usize = 65_536;
+    let node = field(item, &[""], "description").ok()??;
+    if node.children().any(|n| n.is_element()) {
+        return None;
+    }
+    let mut raw = String::new();
+    for text in node.children().filter_map(|n| n.text()) {
+        if raw.len().saturating_add(text.len()) > MAX_DESCRIPTION_BYTES {
+            return None;
+        }
+        raw.push_str(text);
+    }
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed
+            .chars()
+            .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
+    {
+        return None;
+    }
+    Some(trimmed.to_string())
+}
+
 fn first_text(item: Node<'_, '_>, candidates: &[(&[&str], &str)]) -> Result<Option<String>> {
     for (namespaces, name) in candidates {
         if let Some(value) = field_text(item, namespaces, name)? {
@@ -181,11 +217,17 @@ fn resolve(base: &url::Url, value: &str) -> Result<String> {
 
 /// Tracker-specific reading rules layered on the generic feed parser.
 #[derive(Clone, Copy, Default)]
-pub(super) struct FeedOptions {
+pub(super) struct FeedOptions<'a> {
     /// Read the size from the item description ("Size: 1.4 GB" or a leading "1.4 GB; Category").
     pub description_size: bool,
     /// Category used when an item reports none, instead of the domain root.
     pub default_category: Option<u32>,
+    /// Parse seeder/leecher/peer counts from `<description>` when absent from XML elements.
+    pub parse_seeders_in_description: bool,
+    /// Explicitly configured XML element name holding the item size (overrides standard elements).
+    pub size_element_name: Option<&'a str>,
+    /// Auto-detected XML element name used only when standard size elements provide no usable size.
+    pub fallback_size_element_name: Option<&'a str>,
 }
 
 /// The first size found in a human description: a `Size:` label or a leading `<size>;` segment.
@@ -214,7 +256,7 @@ fn parse_item(
     item: Node<'_, '_>,
     base: &url::Url,
     domain: MediaDomain,
-    options: FeedOptions,
+    options: FeedOptions<'_>,
 ) -> Result<Release> {
     let none: &[&str] = &[""];
     let ezrss: &[&str] = &[EZRSS];
@@ -286,7 +328,17 @@ fn parse_item(
         resolve(base, &link)?
     };
 
-    // Size: explicit attributes first; an enclosure length of zero means "not reported".
+    // Size: explicitly configured custom size element overrides standard sources;
+    // inferred custom size elements apply only when standard size sources report no usable size;
+    // an enclosure length of zero means "not reported".
+    let configured_size = options
+        .size_element_name
+        .map(|name| detector::size_element_text(item, name))
+        .transpose()?
+        .flatten()
+        .as_deref()
+        .map(byte_size)
+        .transpose()?;
     let size_text = first_text(
         item,
         &[(ezrss, "contentLength"), (nyaa, "size"), (none, "size")],
@@ -296,20 +348,34 @@ fn parse_item(
         .and_then(|n| n.attribute("length"))
         .map(byte_size)
         .transpose()?;
-    let described = if options.description_size {
-        field_text(item, none, "description")?
-            .as_deref()
-            .and_then(description_size)
+    let standard_size = attr_size
+        .or(size_text.as_deref().map(byte_size).transpose()?)
+        .or(enclosure_size)
+        .filter(|n| *n > 0);
+    let fallback_size = if configured_size.is_none() && standard_size.is_none() {
+        options
+            .fallback_size_element_name
+            .and_then(|name| detector::inferred_size(item, name))
     } else {
         None
     };
-    let size_bytes = attr_size
-        .or(size_text.as_deref().map(byte_size).transpose()?)
-        .or(enclosure_size)
+    let description_text = if options.description_size || options.parse_seeders_in_description {
+        description_text(item)
+    } else {
+        None
+    };
+    let described = if options.description_size {
+        description_text.as_deref().and_then(description_size)
+    } else {
+        None
+    };
+    let size_bytes = configured_size
         .filter(|n| *n > 0)
+        .or(standard_size)
+        .or(fallback_size)
         .or(described);
 
-    let seeders = match scalar(&attrs, "seeders")? {
+    let structured_seeders = match scalar(&attrs, "seeders")? {
         Some(v) => Some(count(v)?),
         None => first_text(
             item,
@@ -319,23 +385,38 @@ fn parse_item(
         .map(count)
         .transpose()?,
     };
-    let explicit_leechers = match scalar(&attrs, "leechers")? {
+    let structured_leechers = match scalar(&attrs, "leechers")? {
         Some(v) => Some(count(v)?),
         None => first_text(item, &[(nyaa, "leechers"), (none, "leechers")])?
             .as_deref()
             .map(count)
             .transpose()?,
     };
-    let peers = match scalar(&attrs, "peers")? {
+    let structured_peers = match scalar(&attrs, "peers")? {
         Some(v) => Some(count(v)?),
         None => match first_text(item, &[(ezrss, "peers"), (none, "peers")])? {
             Some(v) => Some(count(&v)?),
-            None => seeders
-                .zip(explicit_leechers)
+            None => structured_seeders
+                .zip(structured_leechers)
                 .map(|(s, l)| s.checked_add(l).ok_or(IndexerError::InvalidResponse))
                 .transpose()?,
         },
     };
+    let desc_peers = if options.parse_seeders_in_description && structured_seeders.is_none() {
+        description_text
+            .as_deref()
+            .map(detector::description_seeders)
+            .unwrap_or_default()
+    } else {
+        detector::DescriptionPeers::default()
+    };
+    let seeders = structured_seeders.or(desc_peers.seeders);
+    let explicit_leechers = structured_leechers.or(desc_peers.leechers);
+    let peers = structured_peers.or(desc_peers.peers).or_else(|| {
+        seeders
+            .zip(explicit_leechers)
+            .and_then(|(s, l)| s.checked_add(l))
+    });
     let leechers =
         explicit_leechers.or_else(|| peers.zip(seeders).and_then(|(p, s)| p.checked_sub(s)));
 
@@ -444,6 +525,7 @@ fn parse_item(
     })
 }
 
+#[cfg(test)]
 pub(super) fn parse_feed(input: &str, base: &url::Url, domain: MediaDomain) -> Result<ParsedFeed> {
     parse_feed_with(input, base, domain, FeedOptions::default())
 }
@@ -452,7 +534,7 @@ pub(super) fn parse_feed_with(
     input: &str,
     base: &url::Url,
     domain: MediaDomain,
-    options: FeedOptions,
+    options: FeedOptions<'_>,
 ) -> Result<ParsedFeed> {
     let doc = xml(input.strip_prefix('\u{feff}').unwrap_or(input))?;
     let root = doc.root_element();
@@ -516,6 +598,7 @@ fn scope<'a>(
 pub(super) struct FetchedFeed {
     pub feed: ParsedFeed,
     pub below_minimum_seeders: u32,
+    pub detected: TorrentRssParserSettings,
 }
 
 pub(super) async fn fetch(
@@ -549,25 +632,35 @@ pub(super) async fn fetch(
         ));
     }
     let body = String::from_utf8(response.body).map_err(|_| IndexerError::InvalidResponse)?;
-    let mut feed = if scope.allow_zero_size {
-        super::cooldown(operation, parse_feed(&body, &base, domain))?
-    } else {
-        // Validate the document before any seeder filtering or local pagination. A tracker
-        // may report the content size in the description instead of the enclosure length.
-        let options = FeedOptions {
-            description_size: true,
-            default_category: None,
-        };
-        let feed = super::cooldown(operation, parse_feed_with(&body, &base, domain, options))?;
-        if feed
+    let configured = TorrentRssParserSettings {
+        size_element_name: scope.size_element_name.clone(),
+        parse_seeders_in_description: scope.parse_seeders_in_description,
+        parse_size_in_description: !scope.allow_zero_size,
+    };
+    let detected = super::cooldown(
+        operation,
+        TorrentRssSettingsDetector::detect(&body, &configured),
+    )?;
+    let options = FeedOptions {
+        description_size: detected.parse_size_in_description || !scope.allow_zero_size,
+        default_category: None,
+        parse_seeders_in_description: scope.parse_seeders_in_description,
+        size_element_name: scope.size_element_name.as_deref(),
+        fallback_size_element_name: scope
+            .size_element_name
+            .is_none()
+            .then_some(detected.size_element_name.as_deref())
+            .flatten(),
+    };
+    let mut feed = super::cooldown(operation, parse_feed_with(&body, &base, domain, options))?;
+    if !scope.allow_zero_size
+        && feed
             .items
             .iter()
             .any(|item| item.metadata.size_bytes.is_none())
-        {
-            return Err(IndexerError::InvalidResponse);
-        }
-        feed
-    };
+    {
+        return Err(IndexerError::InvalidResponse);
+    }
     let before = feed.items.len();
     if let Some(minimum) = scope.minimum_seeders.filter(|n| *n > 0) {
         feed.items
@@ -577,6 +670,7 @@ pub(super) async fn fetch(
     Ok(FetchedFeed {
         feed,
         below_minimum_seeders,
+        detected,
     })
 }
 
@@ -587,22 +681,40 @@ pub async fn test(
     settings: &ProviderSettings,
     access: &IndexerAccess<'_>,
 ) -> Result<FeedTest> {
+    test_with_scope(operation, settings, access)
+        .await
+        .map_err(|(error, _, _)| error)
+}
+
+/// Fetches and parses every configured scope, returning any already-succeeded domains alongside
+/// the failing domain so durable backoff clears recovered scopes while recording the failure.
+pub(crate) async fn test_with_scope(
+    operation: &crate::providers::http::HttpOperation<'_>,
+    settings: &ProviderSettings,
+    access: &IndexerAccess<'_>,
+) -> std::result::Result<FeedTest, (IndexerError, Vec<MediaDomain>, Option<MediaDomain>)> {
     let ProviderSettings::Torrentrss { tv, movies, .. } = settings else {
-        return Err(IndexerError::Unsupported);
+        return Err((IndexerError::Unsupported, Vec::new(), None));
     };
     let mut domains = Vec::new();
+    let mut succeeded = Vec::new();
     for domain in tv
         .as_ref()
         .map(|_| MediaDomain::Tv)
         .into_iter()
         .chain(movies.as_ref().map(|_| MediaDomain::Movies))
     {
-        let fetched = fetch(operation, settings, access, domain).await?;
+        let fetched = fetch(operation, settings, access, domain)
+            .await
+            .map_err(|error| (error, succeeded.clone(), Some(domain)))?;
+        succeeded.push(domain);
         domains.push(FeedDomainTest {
             media_type: domain,
             parsed: (fetched.feed.items.len() as u32) + fetched.below_minimum_seeders,
             rejected: fetched.feed.warnings.len() as u32,
             below_minimum_seeders: fetched.below_minimum_seeders,
+            detected_size_element_name: fetched.detected.size_element_name,
+            detected_seeders_in_description: fetched.detected.parse_seeders_in_description,
         });
     }
     Ok(FeedTest { domains })

@@ -409,10 +409,10 @@ async fn upgrade_witness(
             }
         }
     }
-    // Reasoning (#895): 0290 appends metadata columns to seasons, episodes, file_metadata,
+    // Reasoning (#895): 0294 appends metadata columns to seasons, episodes, file_metadata,
     // movie_alternative_titles, and library_refresh_schedules. Strip only those exact additive
     // column definitions so all schema-44 DDL remains verified byte-for-byte.
-    for stmt in include_str!("../../migrations/0290_metadata_parity.sql").split(';') {
+    for stmt in include_str!("../../migrations/0294_metadata_parity.sql").split(';') {
         let trimmed = stmt.trim();
         let Some(rest) = trimmed.strip_prefix("ALTER TABLE ") else {
             continue;
@@ -735,13 +735,13 @@ async fn foundation_real_runner_upgrade_backup_reopen_preserves_predecessor() ->
             "'redirect_rejected'",
             "'redirect_rejected','cloudflare_challenge'",
         );
-    // Reasoning (#895): 0290 appends source_type='tmdb', source_id=0, year=NULL on
+    // Reasoning (#895): 0294 appends source_type='tmdb', source_id=0, year=NULL on
     // movie_alternative_titles [4], release_hash=NULL on file_metadata [6], and title=NULL
     // on seasons [9].
     for row in &mut upgrade_before[4] {
         row.push_str(r#"|Text("tmdb")|Integer(0)|Null"#);
     }
-    // 0255 leaves scene_name NULL on pre-existing file_metadata rows; 0290 leaves release_hash NULL.
+    // 0255 leaves scene_name NULL on pre-existing file_metadata rows; 0294 leaves release_hash NULL.
     for row in &mut upgrade_before[6] {
         row.push_str("|Null|Null");
     }
@@ -794,9 +794,11 @@ async fn foundation_real_runner_upgrade_backup_reopen_preserves_predecessor() ->
             "rss_episode_insert",
             include_str!("../../migrations/0141_pack_membership.sql"),
         ),
+        // Reasoning: 0290 replaces rss_identity_closed to whitelist Tribler's tribler_first
+        // receipt fact alongside Freebox's existing fields (#900).
         (
             "rss_identity_closed",
-            include_str!("../../migrations/0284_durability_closure.sql"),
+            include_str!("../../migrations/0290_download_client_parity.sql"),
         ),
         (
             "processing_admit",
