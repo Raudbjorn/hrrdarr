@@ -179,13 +179,14 @@ mod tests {
     async fn signed_feed_bounds_and_verifies_artifacts() {
         let root = env::temp_dir().join(Uuid::new_v4().to_string());
         std::fs::create_dir_all(root.join("cache")).unwrap();
-        std::fs::write(root.join("db"), b"fixture").unwrap();
+        std::fs::create_dir(root.join("data")).unwrap();
+        std::fs::write(root.join("data/db"), b"fixture").unwrap();
         let der = Ed25519KeyPair::generate_pkcs8(&SystemRandom::new()).unwrap();
         let key = Ed25519KeyPair::from_pkcs8(der.as_ref()).unwrap();
         let source = Source {
             feed: Some(parse("https://example.org/").unwrap()),
             directory: root.join("cache"),
-            database: root.join("db"),
+            database: root.join("data/db"),
             channel: "stable".into(),
             key: key.public_key().as_ref().try_into().unwrap(),
         };
