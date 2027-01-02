@@ -844,7 +844,8 @@ async fn actual_startup_seeds_empty_domains_and_restart_preserves_configured_pro
             .spawn()
             .unwrap();
         let mut child = OwnedProcess(child);
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+        // Allow the same fresh migration budget as the startup logging fixtures.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
         let base = loop {
             let output = std::fs::read_to_string(&log).unwrap();
             if let Some(base) = output
