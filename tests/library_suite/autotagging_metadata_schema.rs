@@ -767,9 +767,11 @@ async fn foundation_real_runner_upgrade_backup_reopen_preserves_predecessor() ->
             "rss_episode_insert",
             include_str!("../../migrations/0141_pack_membership.sql"),
         ),
+        // Reasoning: 0289 replaces rss_identity_closed to whitelist Tribler's tribler_first
+        // receipt fact alongside Freebox's existing fields (#900).
         (
             "rss_identity_closed",
-            include_str!("../../migrations/0284_durability_closure.sql"),
+            include_str!("../../migrations/0289_download_client_parity.sql"),
         ),
         (
             "processing_admit",
