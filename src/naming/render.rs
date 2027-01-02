@@ -2033,6 +2033,19 @@ pub fn render_episode_set(
                     Token::EpisodeTitle { .. } | Token::AirDate => {
                         let mut values = std::collections::BTreeSet::new();
                         let mut joined = String::new();
+                        // A suffix alone does not establish a shared story.
+                        let mut parts = std::collections::BTreeMap::new();
+                        if multi && matches!(token, Token::EpisodeTitle { .. }) {
+                            for title in members.iter().filter_map(|m| m.title.as_deref()) {
+                                let base = multipart_title(title);
+                                if base != title.trim() {
+                                    parts
+                                        .entry(base)
+                                        .or_insert_with(std::collections::BTreeSet::new)
+                                        .insert(title.trim());
+                                }
+                            }
+                        }
                         for m in &members {
                             let value = if matches!(token, Token::AirDate) {
                                 m.air_date
@@ -2041,8 +2054,9 @@ pub fn render_episode_set(
                                     .ok_or(RenderError::MissingAirDate)?
                             } else {
                                 let title = m.title.as_deref().unwrap_or("");
-                                if members.len() > 1 {
-                                    multipart_title(title)
+                                let base = multipart_title(title);
+                                if parts.get(base).is_some_and(|labels| labels.len() > 1) {
+                                    base
                                 } else {
                                     title
                                 }
@@ -2465,6 +2479,45 @@ mod tests {
             render_episode_set(&template, &set, style, &config).as_deref(),
             Ok("S03E07-08....And.Found")
         );
+    }
+
+    #[test]
+    fn multipart_labels_must_share_a_title() {
+        let template = parse(
+            TemplateField::StandardEpisode,
+            "S{season:00}E{episode:00} {Episode Title}",
+        )
+        .unwrap();
+        let mut set = EpisodeSetNamingFacts::from_single(&episode_facts(), None);
+        let mut second = set.members[0].clone();
+        second.episode_id += 1;
+        second.episode += 1;
+        set.members.push(second);
+        for (first, second, expected) in [
+            (
+                "Arrival Part 1",
+                "Departure Part 2",
+                "Arrival Part 1 + Departure Part 2",
+            ),
+            (
+                "Arrival (1)",
+                "Departure (2)",
+                "Arrival (1) + Departure (2)",
+            ),
+            ("Arrival (1)", "Arrival Part 2", "Arrival"),
+            ("Arrival Part 1", "Arrival Part 1", "Arrival Part 1"),
+        ] {
+            set.members[0].title = Some(first.into());
+            set.members[1].title = Some(second.into());
+            let name = render_episode_set(
+                &template,
+                &set,
+                Some(MultiEpisodeStyle::Extend),
+                &cfg(true, ColonPolicy::Dash),
+            )
+            .unwrap();
+            assert_eq!(name, format!("S03E07-08 {expected}"));
+        }
     }
 
     #[test]
