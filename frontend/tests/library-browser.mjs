@@ -1,3 +1,4 @@
+import { watchConfirms } from './playwright.mjs';
 // Opt-in real browser regression. Requires the owned library_ui_fixture and Vite proxy.
 import assert from 'node:assert/strict';
 import { navigate } from './workspace.mjs';
@@ -11,7 +12,7 @@ const browser = await launchChromium();
 const page = await browser.newPage();
 const libraryType = page.getByRole('navigation', {name:'Library type', exact:true});
 page.setDefaultTimeout(10000);
-page.on('dialog', dialog=>dialog.accept());
+void watchConfirms(page);
 const errors = [];
 page.on('pageerror', error => errors.push(error.message));
 // This Playwright version treats an async waitForFunction predicate as a truthy

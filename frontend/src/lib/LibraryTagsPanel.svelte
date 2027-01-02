@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { confirmAction } from './confirm-dialog.ts';
   import { useTranslation } from './i18n';
   import { onDestroy, untrack } from 'svelte';
   import type { MediaDomain, LibraryItem, Tag, TagAssignmentMode } from './api.generated';
@@ -82,7 +83,7 @@
       error = 'The library selection changed. Select titles again.';
       return;
     }
-    if ((targets.length || ids.length) && !window.confirm('Replace the current tag draft with the selected titles?')) return;
+    if ((targets.length || ids.length) && !await confirmAction('Replace the current tag draft with the selected titles?')) return;
     targets = [...owners];
     ids = [];
     mode = 'add';

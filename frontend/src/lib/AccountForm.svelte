@@ -60,7 +60,7 @@
     <label>{tr("Repeat new password")}<input type="password" autocomplete="new-password" required={!!next} disabled={busy} bind:value={repeated} /></label>
     <small id="account-password-help">{tr("12 to 256 bytes. Leave both empty to keep the current password. Every other session is signed out.")}</small>
     {#if error}<p role="alert">{tr(error)}</p>{/if}
-    <button type="submit" class="primary" disabled={busy}>{busy ? tr('Saving…') : tr('Save account')}</button>
+    <button aria-keyshortcuts="Control+s Meta+s" type="submit" class="primary" disabled={busy}>{busy ? tr('Saving…') : tr('Save account')}</button>
   </form>
 {/if}
 

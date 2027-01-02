@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { confirmAction } from './confirm-dialog.ts';
   import { useTranslation } from './i18n';
   import PathPicker from './PathPicker.svelte';
   import { formatSeconds } from './instant';
@@ -89,9 +90,9 @@
     children = null; childOffset = 0; childFilter = ''; lostResumes = {}; lostCleanup = null; unread = true; readError = ''; error = ''; notice = '';
     invalidate(); if (mounted) void refresh();
   }
-  function discardAndSwitch() {
+  async function discardAndSwitch() {
     if (busy) return;
-    if (formDirty && !window.confirm('Discard this scan form and use the selected library type?')) return;
+    if (formDirty && !await confirmAction('Discard this scan form and use the selected library type?')) return;
     path = ''; mode = 'copy'; priority = 'normal'; providerId = ''; remoteId = ''; switchDomain(domain);
   }
   /** Bounded read of configured providers; a failure only disables the tracked selector. */
@@ -237,7 +238,7 @@
     const entry = successorRequest(parent, crypto.randomUUID());
     if (!entry) return;
     if (!entry.ok) { error = entry.error; return; }
-    if (!window.confirm(successorConfirmation(parent))) return;
+    if (!await confirmAction(successorConfirmation(parent))) return;
     const next = addPendingScan(pending, entry.data);
     if (!next.ok) { error = next.error; return; }
     if (!save(next.data, false)) { error = storageError || 'The scan request could not be saved. Nothing was sent.'; return; }
@@ -262,9 +263,9 @@
         ? { state: 'mismatch', message: 'This request ID names a different scan on the server. Keep this identity and review the scan list.' }
         : { state: 'unknown', message: `${result.ok ? '' : result.error} Outcome still unknown.` } };
   }
-  function discardPending(entry: PendingScan) {
+  async function discardPending(entry: PendingScan) {
     if (busy || pendingViews[entry.input.id]?.state !== 'absent') return;
-    if (!window.confirm('Forget this unconfirmed scan request? If the original request is still delayed it could still run, and it will then appear in the scan list.')) return;
+    if (!await confirmAction('Forget this unconfirmed scan request? If the original request is still delayed it could still run, and it will then appear in the scan list.')) return;
     if (save(removePendingScan(pending, entry.input.id), false)) {
       const { [entry.input.id]: _, ...rest } = pendingViews; pendingViews = rest;
       notice = 'Unconfirmed scan request forgotten in this browser.';

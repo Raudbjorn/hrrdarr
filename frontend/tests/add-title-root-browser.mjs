@@ -1,3 +1,4 @@
+import { watchConfirms } from './playwright.mjs';
 // Self-contained: the real App served by an owned Vite server, with every /api request answered
 // here. Covers which library root the add form starts on, and choosing Catalog only (#457).
 import assert from 'node:assert/strict';
@@ -33,7 +34,7 @@ try {
       const page = await context.newPage();
       page.setDefaultTimeout(15_000);
       const errors = [], added = [];
-      page.on('dialog', dialog => dialog.accept());
+      void watchConfirms(page);
       page.on('pageerror', error => errors.push(error.message));
       if (last) await page.addInitScript(([key, id]) => localStorage.setItem(key, id), [`hrrdarr.add.root.${domain}`, String(last)]);
       await page.route(url => url.pathname.startsWith('/api/'), route => {

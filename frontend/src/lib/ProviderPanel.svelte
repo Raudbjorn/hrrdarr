@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { confirmAction } from './confirm-dialog.ts';
   import PathPicker from './PathPicker.svelte';
   import { useTranslation } from './i18n';
   import { formatSeconds } from './instant';
@@ -23,7 +24,7 @@
   let {mode='all',active=true,relatedWrite='idle',tagVersions={tv:0,movies:0},providerVersion=0,request=null,onnavigate=()=>{},onwrite=()=>{},oncdhwrite=()=>{},onchange=()=>{}}:{mode?:'indexers'|'download-clients'|'all';active?:boolean;relatedWrite?:SettingsWriteState;tagVersions?:Record<MediaDomain,number>;providerVersion?:number;request?:{domain:MediaDomain;nonce:number}|null;onnavigate?:(nonce:number,accepted:boolean)=>void;onwrite?:(state:SettingsWriteState)=>void;oncdhwrite?:(state:SettingsWriteState)=>void;onchange?:()=>void}=$props();
   let mappingWrite=$state<SettingsWriteState>('idle'),optionsWrite=$state<SettingsWriteState>('idle'),batchWrite=$state<SettingsWriteState>('idle'),cdhWrite=$state<SettingsWriteState>('idle');
   $effect(()=>oncdhwrite(cdhWrite));
-  function discard(){return !busy&&batchWrite==='idle'&&relatedWrite==='idle'&&cdhWrite==='idle'&&(!dirty||window.confirm('Discard unsaved provider changes?'));}
+  async function discard(){return !busy&&batchWrite==='idle'&&relatedWrite==='idle'&&cdhWrite==='idle'&&(!dirty||await confirmAction('Discard unsaved provider changes?'));}
   let pendingCreation=$state<PendingProvider|null>(null);
   let page: ApiPage<Provider> | null = $state(null), templates: ProviderTemplate[] = $state([]), selected: Provider | null = $state(null);
   const visibleTemplates=$derived(mode==='indexers'?templates.filter(t=>!isClientImplementation(t.implementation)):mode==='download-clients'?templates.filter(t=>isClientImplementation(t.implementation)):templates);
@@ -305,7 +306,7 @@
   }
   async function select(id: string) {
     if(uncertain&&selected&&id!==selected.id){error='Reload the provider with the unresolved write before selecting another provider.';return;}
-    if (!discard()) return;
+    if (!await discard()) return;
     const version=++selectionVersion;busy=true;error='';
     const result=await readDownloadHandling(id);
     if(!alive||version!==selectionVersion)return;
@@ -313,7 +314,7 @@
     const item=result.data.provider;
     if(uncertain&&!selected&&pendingCreation){
       if(!item||!matchesPendingProvider(item,pendingCreation)){busy=false;error='This saved provider does not match the pending creation. Review matching records; another creation will not be sent.';return;}
-      if(!window.confirm(`Adopt saved provider ${id} to resolve the unknown creation? Matching configuration does not prove this request created it. Review any duplicate records separately.`)){busy=false;return;}
+      if(!await confirmAction(`Adopt saved provider ${id} to resolve the unknown creation? Matching configuration does not prove this request created it. Review any duplicate records separately.`)){busy=false;return;}
     }
     if(item){
       fill(item);
@@ -481,7 +482,7 @@
       if(!alive||version!==selectionVersion)return;
       if(!waiting.ok){busy=false;error=waiting.error;return;}
       const question=moveWarning(waiting.data.count,selected,body);
-      if(question&&!window.confirm(question)){busy=false;return;}
+      if(question&&!await confirmAction(question)){busy=false;return;}
     }
     if(!selected){const {credentials:_,...publicConfig}=body;pendingCreation=publicConfig;}
     const result = selected ? await updateProvider(selected.id, {...body, revision:selected.revision}) : await createProvider(body);
@@ -688,7 +689,7 @@
 <section aria-labelledby="providers-heading">
   {#if uncertain&&pendingCreation}<p role="alert">Creation outcome unknown. Browse saved providers and explicitly adopt a matching configuration. Matching records are shown separately by ID; none is assumed to be this request’s result. A new creation will not be sent while unresolved.</p>{/if}
   {#if relatedWrite!=='idle'}<p role="alert">{tr("Related download settings or tags have a pending or unknown write. Resolve it before changing providers.")}</p>{/if}
-  <div class="heading"><div><h1 id="providers-heading">{modeHeading}</h1><p>{modeDescription}</p></div><button class="primary" disabled={locked || loading || !visibleTemplates.length} onclick={() => {if(!discard())return;++selectionVersion; const preferred=mode==='download-clients'?'qbittorrent':'torznab'; implementation = visibleTemplates.find(t=>t.implementation===preferred)?.implementation??visibleTemplates[0].implementation; fill(null);}}>{newButtonLabel}</button></div>
+  <div class="heading"><div><h1 id="providers-heading">{modeHeading}</h1><p>{modeDescription}</p></div><button class="primary" disabled={locked || loading || !visibleTemplates.length} onclick={async () => {if(!await discard())return;++selectionVersion; const preferred=mode==='download-clients'?'qbittorrent':'torznab'; implementation = visibleTemplates.find(t=>t.implementation===preferred)?.implementation??visibleTemplates[0].implementation; fill(null);}}>{newButtonLabel}</button></div>
   {#if mode==='all'}
     <p class="compat-banner" role="note">{tr('Indexers and download clients now have dedicated settings pages:')} <a href={hashFor('indexers')}>{tr('Indexers')}</a> · <a href={hashFor('download-clients')}>{tr('Download clients')}</a>.</p>
   {/if}
@@ -865,8 +866,8 @@
           <p>{tr("Test draft checks the connection for each selected scope. It does not save settings or change the saved test result.")}</p>
           <div class="actions">
             <button value="draft" disabled={cannotSubmit||selected?.test_supported===false}>{tr("Test draft")}</button>
-            <button value="disable" class:primary={!selected?.enabled} disabled={cannotSubmit||(!dirty&&!selected?.enabled)}>{tr("Save disabled")}</button>
-            <button value="enable" class:primary={selected?.enabled} disabled={cannotSubmit||(!dirty&&selected?.enabled)}>{tr("Save and enable")}</button>
+            <button aria-keyshortcuts={!selected?.enabled ? 'Control+s Meta+s' : undefined} value="disable" class:primary={!selected?.enabled} disabled={cannotSubmit||(!dirty&&!selected?.enabled)}>{tr("Save disabled")}</button>
+            <button aria-keyshortcuts={selected?.enabled ? 'Control+s Meta+s' : undefined} value="enable" class:primary={selected?.enabled} disabled={cannotSubmit||(!dirty&&selected?.enabled)}>{tr("Save and enable")}</button>
           </div>
         </form>
         {/if}

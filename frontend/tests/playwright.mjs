@@ -92,3 +92,24 @@ export async function launchChromium(options = {}, profile) {
   console.error(`[browser] ${module}${baseline}; Chromium ${(profile ? browser.browser() : browser).version()} from ${source}`);
   return browser;
 }
+
+// Exercise the real controls, even when the opener waits for a server response.
+export async function answerConfirm(page, accept = true) {
+  const modal = page.locator('dialog[open]:has(#confirm-title)');
+  const message = await modal.locator('#confirm-message').innerText();
+  const buttons = modal.locator('button');
+  await (accept ? buttons.last() : buttons.first()).click();
+  return message;
+}
+
+export async function watchConfirms(page, decide = () => true) {
+  const modal = page.locator('dialog[open]:has(#confirm-title)');
+  try {
+    while (!page.isClosed()) {
+      await modal.waitFor({timeout:0});
+      await answerConfirm(page, decide(await modal.locator('#confirm-message').innerText()));
+    }
+  } catch (error) {
+    if (!page.isClosed() && !error.message.includes('has been closed')) throw error;
+  }
+}

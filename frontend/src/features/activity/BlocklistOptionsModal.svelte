@@ -83,7 +83,7 @@
     <footer class="modal-footer">
       <button type="button" onclick={resetDefaults}>{tr('Reset defaults')}</button>
       <button type="button" onclick={() => dialog.close()}>{tr('Cancel')}</button>
-      <button type="submit" class="primary">{tr('Save options')}</button>
+      <button aria-keyshortcuts="Control+s Meta+s" type="submit" class="primary">{tr('Save options')}</button>
     </footer>
   </form>
 </dialog>

@@ -1,3 +1,4 @@
+import { watchConfirms } from './playwright.mjs';
 // Opt-in owned-fixture regression. Requires accepted101/102 integration and103 API/UI.
 // Start library_ui_fixture with HRRDARR_UI_PAUSE_COMMANDS=1. This script starts its real
 // worker once, after deterministic queued/cancel assertions. No later worker pause is used.
@@ -32,13 +33,13 @@ await page.addInitScript(() => {
 const errors=[],external=[],requests=[],overlays=[],retainedParents=new Map(),heldResponses=new Set();
 let expectedConfirm=false, mismatch;
 page.on('pageerror',error=>errors.push(error.message));
-page.on('dialog',dialog=>{
-  if(dialog.type()==='confirm' && dialog.message().startsWith('Discard this unpreviewed import form')){void dialog.accept();return;}
-  if(dialog.type()==='confirm' && dialog.message().startsWith('The filename does not match')){
-    mismatch=dialog.message();void dialog.dismiss();return;
+void watchConfirms(page, message => {
+  if(message.startsWith('Discard this unpreviewed import form')){return true;}
+  if(message.startsWith('The filename does not match')){
+    mismatch=message;return false;
   }
-  if(dialog.type()==='confirm' && expectedConfirm && /Discard unsaved file metadata changes/.test(dialog.message())){expectedConfirm=false;void dialog.accept();return;}
-  errors.push(`Unexpected dialog: ${dialog.type()} ${dialog.message()}`);void dialog.dismiss();
+  if(expectedConfirm && /Discard unsaved file metadata changes/.test(message)){expectedConfirm=false;return true;}
+  errors.push(`Unexpected dialog: ${message}`);return false;
 });
 page.on('request',request=>requests.push({method:request.method(),path:new URL(request.url()).pathname,body:request.method()==='POST'||request.method()==='PUT'?request.postDataJSON():null}));
 await page.route('**/*',route=>{

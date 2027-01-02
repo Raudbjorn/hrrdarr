@@ -1,3 +1,4 @@
+import { watchConfirms } from './playwright.mjs';
 // Owned library_ui_fixture only: real HTTP and real clicks against the real import-list router.
 // Bulk edit and delete (api.014, ui.012): selection, one change applied to every list, a concurrent
 // change that makes the batch apply nothing, mixed-domain guidance, keyboard cancel, delete selected,
@@ -13,7 +14,7 @@ const artifacts=await screenshotDir('import-lists-bulk');
 const browser=await launchChromium();
 const page=await (await browser.newContext({viewport:{width:1280,height:1000}})).newPage();page.setDefaultTimeout(20000);
 const errors=[];page.on('pageerror',e=>errors.push(e.message));
-const dialogs=[];page.on('dialog',d=>{dialogs.push(d.message());void d.accept();});
+const dialogs=[];void watchConfirms(page, message => { dialogs.push(message); return true; });
 const panel=page.getByRole('region',{name:'Import lists',exact:true});
 const bulk=page.getByRole('region',{name:'Bulk edit import lists',exact:true});
 async function api(method,path,data,status=200){

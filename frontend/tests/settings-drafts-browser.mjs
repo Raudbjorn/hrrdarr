@@ -1,3 +1,4 @@
+import { answerConfirm } from './playwright.mjs';
 // Run against a fresh library_ui_fixture. Seed only the tag required to create an auto tagging rule.
 import assert from 'node:assert/strict';
 import {launchChromium} from './playwright.mjs';
@@ -11,12 +12,7 @@ try {
   page.setDefaultTimeout(15000);
   assert.ok((await page.request.post(origin+'/api/v1/tv/tags',{data:{label:'draft-test'}})).ok());
   const unload=()=>page.evaluate(()=>!window.dispatchEvent(new Event('beforeunload',{cancelable:true})));
-  const prompts=[];
-  let discard=false;
-  page.on('dialog',async dialog=>{
-    prompts.push(dialog.message());
-    if(discard)await dialog.accept();else await dialog.dismiss();
-  });
+
   for(const [route,nav,create,field] of [
     ['naming','Naming domain',null,'Standard episode format'],
     ['customformats','Custom format media type','New custom format','Format name'],
@@ -42,16 +38,14 @@ try {
     }
     await input.fill(original+' EDITED');
     assert.equal(await unload(),true,route+' edited');
-    const before=prompts.length;
     await tv.click();
-    assert.equal(prompts.length,before,'clicking the active domain keeps the draft');
+    assert.equal(await page.locator('#confirm-title').count(),0,'clicking the active domain keeps the draft');
     await movies.click();
-    assert.equal(prompts.length,before+1);
+    await answerConfirm(page, false);
     assert.equal(await input.inputValue(),original+' EDITED');
     assert.equal(await tv.getAttribute('aria-pressed'),'true');
-    discard=true;
     await movies.click();
-    discard=false;
+    await answerConfirm(page);
     assert.equal(await movies.getAttribute('aria-pressed'),'true');
     assert.equal(await unload(),false,route+' discarded');
   }
