@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { confirmAction } from './confirm-dialog.ts';
   import { useTranslation } from './i18n';
   import PathPicker from './PathPicker.svelte';
   import {onMount} from 'svelte';
@@ -32,7 +33,7 @@
     fill(result.data);notice='Saved import policy loaded.';
   }
   async function change(next:MediaDomain) {
-    if(next===domain||busy||loading||uncertain||dirty&&!window.confirm('Discard unsaved import policy changes?'))return;
+    if(next===domain||busy||loading||uncertain||dirty&&!await confirmAction('Discard unsaved import policy changes?'))return;
     domain=next;saved=null;dirty=false;stale=false;notice='';await load();
   }
   async function save() {
@@ -58,7 +59,7 @@
   {#if error}<p role="alert">{tr(error)}</p>{/if}
   {#if notice}<p role="status">{tr(notice)}</p>{/if}
   {#if uncertain||stale}<p role="alert">{uncertain?tr('Write outcome unknown.'):tr('Import policy changed in another request.')} {tr("Your draft is retained. Reload saved policy before another write.")}</p>{/if}
-  <button disabled={busy||loading} onclick={()=>{if(!dirty||window.confirm('Replace this draft with the saved import policy?'))void load();}}>{tr("Reload import policy")}</button>
+  <button disabled={busy||loading} onclick={async ()=>{if(!dirty||await confirmAction('Replace this draft with the saved import policy?'))void load();}}>{tr("Reload import policy")}</button>
   <form onsubmit={event=>{event.preventDefault();void save();}} oninput={()=>dirty=true} onchange={()=>dirty=true}>
     <fieldset disabled={!saved||busy||loading||uncertain||stale}>
       <legend>{domain==='tv'?tr('TV'):tr('Movie')} {tr("import settings")}</legend>
@@ -118,7 +119,7 @@
           <PathPicker label={tr('Browse import scripts')} path={management.script_import_path} files disabled={!saved||busy||loading||uncertain||stale} choose={value=>{if(management){management.script_import_path=value;dirty=true;}}} />
         </fieldset>
       {/if}
-      <button>{tr("Save import policy")}</button>
+      <button aria-keyshortcuts="Control+s Meta+s">{tr("Save import policy")}</button>
     </fieldset>
   </form>
 </section>

@@ -1,3 +1,4 @@
+import { answerConfirm } from './playwright.mjs';
 // Shared assertions for both the installed-server test and browser-boundary mock.
 import assert from 'node:assert/strict';
 import { navigate } from './workspace.mjs';
@@ -86,11 +87,10 @@ export async function exportMetadata(page, item, writer = item.category === 'tv'
   const content = await output.textContent();
   assert.ok(content.length > 0);
   const create = button('Create metadata file');
-  page.once('dialog', (dialog) => dialog.dismiss());
   await create.click();
+  await answerConfirm(page, false);
   await create.waitFor();
-  page.once('dialog', (dialog) => dialog.accept());
-  await discardResponse(base + '/write', 'POST', create, 'Matching file found.');
+  await Promise.all([discardResponse(base + '/write', 'POST', create, 'Matching file found.'), answerConfirm(page)]);
   await button('Preview metadata file').click();
   await panel.getByText('Matching file already present.', { exact: true }).waitFor();
   assert.equal(await output.textContent(), content);

@@ -4,7 +4,7 @@
   import { unresolvedWrites, type UnresolvedWriteRecord } from './unresolved-writes';
 
   const tr = useTranslation();
-  let { onnavigate }: { onnavigate: (hash: string) => boolean | void } = $props();
+  let { onnavigate }: { onnavigate: (hash: string) => Promise<boolean> } = $props();
   let items = $state<readonly UnresolvedWriteRecord[]>([]);
   let busyKey = $state<string | null>(null);
 
@@ -13,7 +13,7 @@
   async function reconcile(item: UnresolvedWriteRecord) {
     if (busyKey === item.key) return;
     if (item.routeHash && location.hash !== item.routeHash) {
-      if(onnavigate(item.routeHash)===false)return;
+      if(await onnavigate(item.routeHash)===false)return;
     }
     if (!item.onReconcile) return;
     busyKey = item.key;

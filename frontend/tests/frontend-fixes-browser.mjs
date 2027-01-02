@@ -1,3 +1,4 @@
+import { watchConfirms } from './playwright.mjs';
 // Self-contained Playwright browser regression for Package 2 frontend fixes:
 // 1. WorkspaceNav detail-slug aria-current="page"
 // 2. 1–0 pagination guards (ReleaseProfilesPanel, ActivityPanel, SeriesStatistics)
@@ -57,7 +58,7 @@ try {
   page.setDefaultTimeout(12_000);
   const pageErrors = [];
   page.on('pageerror', (err) => pageErrors.push(err.message));
-  page.on('dialog', (d) => void d.accept());
+  void watchConfirms(page);
 
   const state = await mockFrontendApi(page);
 
@@ -286,9 +287,9 @@ try {
   await page.getByRole('dialog',{name:'Keyboard shortcuts'}).waitFor();
   await page.keyboard.press('Escape');
   await page.keyboard.press('s');
-  const quick=page.getByRole('dialog',{name:'Quick search'});
-  await quick.getByPlaceholder('Search your library').fill('Shared TV Show');
-  await quick.getByRole('button',{name:/Shared TV Show/}).click();
+  const quick=page.getByRole('combobox',{name:'Quick search'});
+  await quick.fill('Shared TV Show');
+  await page.getByRole('option',{name:/^Shared TV Show/}).click();
   await page.getByRole('heading',{name:'Shared TV Show',exact:true,level:2}).waitFor();
   assert.equal(new URL(page.url()).hash,'#/tv/series/77');
   await navigate(page,'Providers');

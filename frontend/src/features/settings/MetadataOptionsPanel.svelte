@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { confirmAction } from '../../lib/confirm-dialog.ts';
   import { onMount } from 'svelte';
   import { useTranslation } from '../../lib/i18n';
   import type { UiSettings } from '../../lib/api.generated';
@@ -39,7 +40,7 @@
 
   async function load() {
     if (loading || saving) return;
-    if (dirty && !window.confirm(tr('Discard unsaved metadata options and reload?'))) return;
+    if (dirty && !await confirmAction(tr('Discard unsaved metadata options and reload?'))) return;
     loading = true;
     error = '';
     notice = '';
@@ -131,7 +132,7 @@
         <p class="hint">
           {tr('Applies to future metadata lookups and refreshes. Existing ratings stay unchanged until refreshed.')}
         </p>
-        <button type="submit" class="primary" disabled={!dirty}>
+        <button aria-keyshortcuts="Control+s Meta+s" type="submit" class="primary" disabled={!dirty}>
           {tr('Save metadata options')}
         </button>
       </fieldset>

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { confirmAction } from './confirm-dialog.ts';
   import { useTranslation } from './i18n';
   import { confirmUnload } from './confirmation';
   import { onMount } from 'svelte';
@@ -45,9 +46,9 @@
     if (!schema.conditions.some(c => c.kind === kind)) kind = schema.conditions[0]?.kind ?? 'release_title';
     return true;
   }
-  function changeDomain(next: MediaDomain) {
+  async function changeDomain(next: MediaDomain) {
     if (busy || next === domain) return;
-    if ((dirty || uncertain) && !window.confirm('Discard unsaved custom format changes and JSON?')) return;
+    if ((dirty || uncertain) && !await confirmAction('Discard unsaved custom format changes and JSON?')) return;
     domain = next; notice = ''; jsonText = appliedJson = ''; void load();
   }
   function edit(format?: CustomFormat) {
@@ -97,7 +98,7 @@
     if (busy || uncertain || !checked.length || dirty) return;
     const targets = formats.filter(f => checked.includes(f.id));
     if (!targets.length) return;
-    if (action === 'delete' && !window.confirm(`Delete ${targets.length} selected custom formats and their profile scores? This does not delete media.`)) return;
+    if (action === 'delete' && !await confirmAction(`Delete ${targets.length} selected custom formats and their profile scores? This does not delete media.`)) return;
     const ids = targets.map(f => f.id);
     const scope = domain, version = generation;
     busy = true; error = ''; notice = '';
@@ -204,7 +205,7 @@
             </fieldset>
           {/each}
           <p>{draft.specifications.length} / {schema.max_specifications} {tr("conditions. Patterns are case insensitive and checked when saving.")}</p>
-          <button disabled={draft.specifications.length === 0}>{tr("Save custom format")}</button>
+          <button aria-keyshortcuts="Control+s Meta+s" disabled={draft.specifications.length === 0}>{tr("Save custom format")}</button>
           {#if selected !== null}<button type="button" onclick={() => confirming = true}>{tr("Delete custom format")}</button>{/if}
           {#if confirming}<p>{tr("Delete this format and its profile scores? This does not delete media.")}</p><button type="button" onclick={() => void remove()}>{tr("Confirm delete custom format")}</button><button type="button" onclick={() => confirming = false}>{tr("Cancel deletion")}</button>{/if}
         </fieldset>

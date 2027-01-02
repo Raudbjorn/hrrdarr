@@ -1,3 +1,4 @@
+import { watchConfirms } from './playwright.mjs';
 // Self-contained Playwright browser test covering:
 // - ui.002 (TV & Movie): native blocklist failures, scoped filters, details, removal & domain clear
 // - ui.003 (TV & Movie): History custom-format score column & direct mark-failed confirmation
@@ -269,7 +270,7 @@ await withMockApp('activity-backup', () => launchChromium(), ({ route, req, url,
   }
   return false;
 }, async ({ page, origin, errors }) => {
-  page.on('dialog', d => d.accept());
+  void watchConfirms(page);
 
   // 1. ui.002: Native blocklist failures in both TV and Movies
   await page.goto(`${origin}/#/activity/blocklist`);

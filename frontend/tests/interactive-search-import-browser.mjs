@@ -1,3 +1,4 @@
+import { watchConfirms } from './playwright.mjs';
 // Self-contained Playwright + axe-core browser test for issue #892:
 // - Unified auto-running interactive search across TV & Movie detail, Wanted, and Calendar
 // - Multi-indexer automatic search and search-on-add
@@ -546,9 +547,9 @@ await withMockApp(
   async ({ page, origin, errors }) => {
     await page.addInitScript({ content: axe.source });
     const dialogMessages = [];
-    page.on('dialog', d => {
-      dialogMessages.push(d.message());
-      return d.accept();
+    void watchConfirms(page, message => {
+      dialogMessages.push(message);
+      return true;
     });
 
     // 1. TV & Movie unified auto-running interactive search + RankedReleases columns, filters, popover + axe-core
@@ -727,7 +728,7 @@ await withMockApp(
     const dialogsBeforeUnlock = dialogMessages.length;
     await unlockBtn.click();
     await retryModal.getByText(/Unlocked 2 preview operation/).waitFor();
-    assert.equal(dialogMessages.length, dialogsBeforeUnlock + 1, 'Unlock must prompt operator via window.confirm');
+    assert.equal(dialogMessages.length, dialogsBeforeUnlock + 1, 'Unlock must prompt operator before unlocking');
     assert.match(dialogMessages.at(-1), /Confirm that the earlier import request has finished without queueing/);
     await retryModal.getByRole('button', { name: 'Import 2 selected files', exact: true }).click();
     await retryModal.getByText('Queued 2 files for import.').waitFor();

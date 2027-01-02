@@ -95,7 +95,7 @@
         <button disabled={profiles.offset + profiles.limit >= profiles.total} onclick={() => profiles && load(profiles.offset + profiles.limit)}>{tr("Next profiles")}</button>
       {/if}
     {/if}
-    <button class="primary" disabled={!ready} onclick={save}>{tr("Save selected titles")}</button>
+    <button aria-keyshortcuts="Control+s Meta+s" class="primary" disabled={!ready} onclick={save}>{tr("Save selected titles")}</button>
   </fieldset>
 </details>
 

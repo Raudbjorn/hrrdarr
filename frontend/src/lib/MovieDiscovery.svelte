@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { confirmAction } from './confirm-dialog.ts';
   import { useTranslation } from './i18n';
   import { onDestroy, onMount } from 'svelte';
   import type {
@@ -232,7 +233,7 @@
   }
   async function apply(action: 'add' | 'exclude') {
     if (busy || !page || !selected.length) return;
-    if (action === 'exclude' && !window.confirm(`Exclude ${selected.length} selected movies from every movie import list?`)) return;
+    if (action === 'exclude' && !await confirmAction(`Exclude ${selected.length} selected movies from every movie import list?`)) return;
     await submitBatch(action, selected, defaults);
   }
   onMount(() => { void load(); void loadRoots(); void loadProfiles(); void loadTags(); });

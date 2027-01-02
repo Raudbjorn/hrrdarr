@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { confirmAction } from '../../lib/confirm-dialog.ts';
   import { onMount } from 'svelte';
   import { useTranslation } from '../../lib/i18n';
   import type { CompletedDownloadHandling, MediaDomain } from '../../lib/api.generated';
@@ -48,7 +49,7 @@
 
   async function load(next: MediaDomain = domain) {
     if (busy) return;
-    if (next !== domain && dirty && !window.confirm(tr('Discard unsaved completed-download handling changes?'))) {
+    if (next !== domain && dirty && !await confirmAction(tr('Discard unsaved completed-download handling changes?'))) {
       return;
     }
     const switching = next !== domain;
@@ -182,7 +183,7 @@
           <p>
             {tr('Applies to confirmed owned submissions. Disabling stops new automatic imports while already-linked operations retain recovery.')}
           </p>
-          <button type="submit" class="primary" disabled={!dirty}>
+          <button aria-keyshortcuts="Control+s Meta+s" type="submit" class="primary" disabled={!dirty}>
             {tr('Save completed-download handling')}
           </button>
         </fieldset>

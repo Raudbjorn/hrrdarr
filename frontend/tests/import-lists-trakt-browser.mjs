@@ -1,3 +1,4 @@
+import { watchConfirms } from './playwright.mjs';
 // Owned library_ui_fixture only: real HTTP and real clicks/keys against the real import-list router,
 // scheduler and authorization endpoints (#71). Trakt is the fixture's owned fake on loopback; a code
 // is approved with POST /api/fixture/trakt, as a user approving on trakt.tv would. Checks device
@@ -15,7 +16,7 @@ const SECRETS=['fixture-access-','fixture-refresh-','fixture-device-code','fixtu
 const browser=await launchChromium();
 const page=await (await browser.newContext({viewport:{width:1280,height:1000}})).newPage();page.setDefaultTimeout(20000);
 const errors=[];page.on('pageerror',e=>errors.push(e.message));
-const dialogs=[];page.on('dialog',d=>{dialogs.push(d.message());void d.accept();});
+const dialogs=[];void watchConfirms(page, message => { dialogs.push(message); return true; });
 const panel=page.getByRole('region',{name:'Import lists',exact:true});
 async function api(method,path,data,status=200){
  const r=await page.request[method](origin+path,{...(data===undefined?{}:{data}),timeout:10000});
