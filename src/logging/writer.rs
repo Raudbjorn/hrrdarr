@@ -10,7 +10,7 @@ use std::{
     io,
     sync::{
         Arc, Condvar, Mutex,
-        atomic::{AtomicU8, AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering},
         mpsc,
     },
     thread::JoinHandle,
@@ -21,7 +21,7 @@ const WRITER_WRITE_CAPACITY: usize = 1024;
 const WRITER_CONTROL_CAPACITY: usize = 32;
 const DISK_OP_TIMEOUT: Duration = Duration::from_secs(5);
 const FLUSH_TIMEOUT: Duration = Duration::from_secs(10);
-const GATE_WAIT_TIMEOUT: Duration = Duration::from_secs(5);
+const GATE_POLL_INTERVAL: Duration = Duration::from_millis(50);
 
 const STATE_PENDING: u8 = 0;
 const STATE_RUNNING: u8 = 1;
@@ -164,6 +164,7 @@ struct QueueState {
 
 pub(super) struct DiskWriter {
     queue: Arc<(Mutex<QueueState>, Condvar)>,
+    closed: Arc<AtomicBool>,
     applied_app_gen: Arc<AtomicU64>,
     applied_update_gen: Arc<AtomicU64>,
     handle: Option<JoinHandle<()>>,
@@ -186,18 +187,28 @@ impl DiskWriter {
             }),
             Condvar::new(),
         ));
+        let closed = Arc::new(AtomicBool::new(false));
         let applied_app_gen = Arc::new(AtomicU64::new(initial_app_gen));
         let applied_update_gen = Arc::new(AtomicU64::new(initial_update_gen));
         let worker_queue = queue.clone();
+        let worker_closed = closed.clone();
         let worker_app = applied_app_gen.clone();
         let worker_upd = applied_update_gen.clone();
         let handle = std::thread::Builder::new()
             .name("hrrdarr-log-writer".into())
             .spawn(move || {
-                run_worker(dir, ring, worker_queue, worker_app, worker_upd);
+                run_worker(
+                    dir,
+                    ring,
+                    worker_queue,
+                    worker_closed,
+                    worker_app,
+                    worker_upd,
+                );
             })?;
         Ok(Self {
             queue,
+            closed,
             applied_app_gen,
             applied_update_gen,
             handle: Some(handle),
@@ -400,6 +411,7 @@ impl DiskWriter {
 
 impl Drop for DiskWriter {
     fn drop(&mut self) {
+        self.closed.store(true, Ordering::Release);
         let (lock, cv) = &*self.queue;
         if let Ok(mut state) = lock.lock() {
             state.closed = true;
@@ -422,23 +434,22 @@ fn try_begin_control(state: &AtomicU8) -> bool {
         .is_ok()
 }
 
-fn wait_for_gate(gate: &(Mutex<u8>, Condvar)) -> bool {
+fn wait_for_gate(gate: &(Mutex<u8>, Condvar), closed: &AtomicBool) -> bool {
     let (lock, cv) = gate;
     let Ok(mut state) = lock.lock() else {
         return false;
     };
-    if *state == GATE_PENDING {
+    while *state == GATE_PENDING {
+        if closed.load(Ordering::Acquire) {
+            *state = GATE_ABORTED;
+            return false;
+        }
         let Ok((guard, _)) =
-            cv.wait_timeout_while(state, GATE_WAIT_TIMEOUT, |s| *s == GATE_PENDING)
+            cv.wait_timeout_while(state, GATE_POLL_INTERVAL, |s| *s == GATE_PENDING)
         else {
             return false;
         };
         state = guard;
-    }
-    if *state == GATE_PENDING {
-        // Expire pending gate so a stalled transaction cannot release it later.
-        *state = GATE_ABORTED;
-        return false;
     }
     *state == GATE_COMMITTED
 }
@@ -451,6 +462,7 @@ fn run_worker(
     dir: RotatingDir,
     #[cfg_attr(not(test), allow(unused_variables))] ring: Arc<Mutex<RingState>>,
     queue: Arc<(Mutex<QueueState>, Condvar)>,
+    closed: Arc<AtomicBool>,
     applied_app_gen: Arc<AtomicU64>,
     applied_update_gen: Arc<AtomicU64>,
 ) {
@@ -532,7 +544,7 @@ fn run_worker(
                 gate,
                 reply,
             } => {
-                if wait_for_gate(&gate) {
+                if wait_for_gate(&gate, &closed) {
                     let result = dir.prune_filtered(stream, None);
                     advance_applied(applied_for(stream), generation);
                     let _ = reply.send(result);
@@ -712,7 +724,8 @@ mod tests {
         assert_eq!(files.len(), 1);
         assert_eq!(generation, 1);
 
-        // Also verify dropping a `CommittedPrune` (DB rollback) skips disk deletion.
+        // Also verify dropping a `CommittedPrune` (DB rollback) skips disk deletion,
+        // while a delayed commit across multiple gate poll intervals still releases and prunes.
         let reserved = writer
             .reserve_prune_if_generation(&ring, DiskStream::Update, 1)?
             .expect("reservation should succeed for matching generation");
@@ -721,6 +734,16 @@ mod tests {
         let (files_after_abort, gen_after_abort) = writer.list(DiskStream::Update, None)?;
         assert_eq!(files_after_abort.len(), 1);
         assert_eq!(gen_after_abort, 2);
+
+        let mut slow_commit = writer
+            .reserve_prune_if_generation(&ring, DiskStream::Update, 2)?
+            .expect("second reservation should succeed");
+        std::thread::sleep(GATE_POLL_INTERVAL * 3);
+        assert!(slow_commit.release());
+        assert_eq!(slow_commit.wait_released()?, 1);
+        let (files_after_commit, gen_after_commit) = writer.list(DiskStream::Update, None)?;
+        assert!(files_after_commit.is_empty());
+        assert_eq!(gen_after_commit, 3);
 
         drop(writer);
         std::fs::remove_dir_all(dir)?;
