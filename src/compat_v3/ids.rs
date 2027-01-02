@@ -42,6 +42,22 @@ async fn lookup(c: &Connection, media: &str, resource: Resource, keys: &str) -> 
     }
     Ok(ids)
 }
+pub(super) async fn find_one(
+    app: &Application,
+    resource: Resource,
+    hash: &str,
+) -> Result<Option<i32>> {
+    let c = app.db.connect().await?;
+    let row = c
+        .query(
+            "SELECT id FROM v3_wire_ids WHERE media_type=?1 AND resource=?2 AND identity_hash=?3",
+            params![app.media(), resource.name(), hash],
+        )
+        .await?
+        .next()
+        .await?;
+    row.map(|r| wire_id(r.get(0)?)).transpose()
+}
 pub(super) async fn resolve(
     app: &Application,
     resource: Resource,
