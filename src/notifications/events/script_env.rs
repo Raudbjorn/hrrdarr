@@ -51,8 +51,13 @@ use crate::{
 
 pub(super) fn release_type(title: &str) -> &'static str {
     match parser::parse(title, true).ok().and_then(|p| p.numbering) {
-        Some(Numbering::Season { .. }) => "SeasonPack",
+        Some(
+            Numbering::Season { .. }
+            | Numbering::PartialSeason { .. }
+            | Numbering::MultiSeason { .. },
+        ) => "SeasonPack",
         Some(Numbering::Episodes { episodes, .. }) if episodes.len() > 1 => "MultiEpisode",
+        Some(Numbering::Absolute { episodes, .. }) if episodes.len() > 1 => "MultiEpisode",
         Some(_) => "SingleEpisode",
         None => "Unknown",
     }

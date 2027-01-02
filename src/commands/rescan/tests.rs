@@ -1560,17 +1560,25 @@ async fn local_reconciliation_revalidates_metadata_and_rolls_back_rebinding_as_o
     );
     c.execute_batch("DROP TRIGGER reject_standard_rebind;UPDATE episodes SET absolute_episode_number=NULL,air_date=NULL;").await.unwrap();
     assert!(
-        local_episode_ids(&c, 1, &Numbering::Absolute { episode: 23 })
-            .await
-            .unwrap()
-            .is_err()
+        local_episode_ids(
+            &c,
+            1,
+            &Numbering::Absolute {
+                episodes: vec![23],
+                special_episode: None,
+            }
+        )
+        .await
+        .unwrap()
+        .is_err()
     );
     assert!(
         local_episode_ids(
             &c,
             1,
             &Numbering::Daily {
-                date: "2020-01-02".into()
+                date: "2020-01-02".into(),
+                part: None,
             }
         )
         .await

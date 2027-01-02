@@ -1149,7 +1149,7 @@ async fn local_episode_ids(
                 Ok((*season, ids))
             })
         }
-        Numbering::Daily { date } => {
+        Numbering::Daily { date, .. } => {
             let kind = c
                 .query(
                     "SELECT series_type FROM library_settings WHERE series_id=?",
@@ -1189,21 +1189,39 @@ async fn local_episode_ids(
                 _ => Err(UnmatchedReason::SeveralEpisodes),
             })
         }
-        Numbering::Absolute { episode } => {
+        Numbering::Absolute {
+            episodes,
+            special_episode,
+        } => {
+            if episodes.is_empty() || special_episode.is_some() {
+                return Ok(Err(UnmatchedReason::NoEpisodeNumber));
+            }
             // No anime-only restriction in the local-file source contract. Missing metadata
             // and duplicate numbers remain unmatched, without falling back to scene numbers.
-            let mut rows=c.query("SELECT id,season FROM episodes WHERE series_id=? AND absolute_episode_number=? LIMIT 2",params![series_id,*episode]).await?;
-            let Some(row) = rows.next().await? else {
-                return Ok(Err(UnmatchedReason::EpisodeNotFound));
-            };
-            let id = row.get::<i64>(0)?;
-            let season = row.get::<i64>(1)?;
-            if rows.next().await?.is_some() {
-                return Ok(Err(UnmatchedReason::SeveralEpisodes));
+            let mut season = None;
+            let mut ids = Vec::with_capacity(episodes.len());
+            for episode in episodes {
+                let mut rows=c.query("SELECT id,season FROM episodes WHERE series_id=? AND absolute_episode_number=? LIMIT 2",params![series_id,*episode]).await?;
+                let Some(row) = rows.next().await? else {
+                    return Ok(Err(UnmatchedReason::EpisodeNotFound));
+                };
+                let id = row.get::<i64>(0)?;
+                let ep_season = row.get::<i64>(1)?;
+                if rows.next().await?.is_some() {
+                    return Ok(Err(UnmatchedReason::SeveralEpisodes));
+                }
+                if season.is_some_and(|s| s != ep_season) {
+                    return Ok(Err(UnmatchedReason::UnclearName));
+                }
+                season = Some(ep_season);
+                ids.push(id);
             }
-            Ok(Ok((season, vec![id])))
+            Ok(Ok((season.unwrap(), ids)))
         }
-        Numbering::Season { .. } => Ok(Err(UnmatchedReason::NoEpisodeNumber)),
+        Numbering::Season { .. }
+        | Numbering::PartialSeason { .. }
+        | Numbering::MultiSeason { .. }
+        | Numbering::SplitEpisode { .. } => Ok(Err(UnmatchedReason::NoEpisodeNumber)),
     }
 }
 /// What became of one file: the episodes it provides, or why it provides none.

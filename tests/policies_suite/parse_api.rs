@@ -743,3 +743,213 @@ async fn both_routes_support_safe_filesystem_path_mode_and_extended_tokens() {
     server.abort();
     let _ = server.await;
 }
+
+#[tokio::test]
+async fn expanded_tv_parser_forms_resolve_over_real_http() {
+    let sandbox = Sandbox::new();
+    let db = Arc::new(Database::open_local(sandbox.0.join("db")).await.unwrap());
+    let c = db.connect().await.unwrap();
+    c.execute_batch(
+        "INSERT INTO series(id,tvdb_id,title,path) VALUES(1,101,'Harbor','/tv/harbor');
+         INSERT INTO seasons(series_id,number) VALUES(1,1),(1,2);
+         INSERT INTO episodes(id,series_id,season,number,title,air_date,absolute_episode_number) VALUES
+            (1,1,1,1,'One','2024-02-29',1),
+            (2,1,1,2,'Two',NULL,2),
+            (3,1,1,3,'Three',NULL,3);
+         INSERT INTO library_settings(media_type,series_id,series_type,use_scene_numbering)
+            VALUES('tv',1,'anime',0);",
+    )
+    .await
+    .unwrap();
+    let (addr, server) = serve(db).await;
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(10))
+        .build()
+        .unwrap();
+
+    // Multi-season pack & Complete Series return typed multi_season.
+    let (status, multi) = get(
+        &client,
+        addr,
+        "/api/v1/tv/parse",
+        "Harbor.S01-S05.1080p.WEB-DL",
+    )
+    .await;
+    assert_eq!(status, 200, "{multi}");
+    assert_eq!(multi["series"]["id"], 1);
+    assert_eq!(
+        multi["parsed"]["numbering"],
+        serde_json::json!({"kind": "multi_season", "seasons": [1, 2, 3, 4, 5], "is_multi_season": true})
+    );
+    let (status, complete) = get(
+        &client,
+        addr,
+        "/api/v1/tv/parse",
+        "Harbor.Complete.Series.1080p.BluRay",
+    )
+    .await;
+    assert_eq!(status, 200, "{complete}");
+    assert_eq!(
+        complete["parsed"]["numbering"],
+        serde_json::json!({"kind": "multi_season", "seasons": [], "is_multi_season": true})
+    );
+
+    // Anime range, dashless, decimal special, Ep 05.
+    let (status, anime_range) = get(
+        &client,
+        addr,
+        "/api/v1/tv/parse",
+        "[Sub] Harbor - 01-03 [1080p]",
+    )
+    .await;
+    assert_eq!(status, 200, "{anime_range}");
+    assert_eq!(anime_range["episodes"].as_array().unwrap().len(), 3);
+    assert_eq!(
+        anime_range["parsed"]["numbering"],
+        serde_json::json!({"kind": "absolute", "episodes": [1, 2, 3]})
+    );
+
+    let (status, dashless) =
+        get(&client, addr, "/api/v1/tv/parse", "[Sub] Harbor 02 [1080p]").await;
+    assert_eq!(status, 200, "{dashless}");
+    assert_eq!(dashless["episodes"][0]["id"], 2);
+
+    let (status, decimal) = get(
+        &client,
+        addr,
+        "/api/v1/tv/parse",
+        "[Sub] Harbor - 12.5 [1080p]",
+    )
+    .await;
+    assert_eq!(status, 200, "{decimal}");
+    assert_eq!(
+        decimal["parsed"]["numbering"],
+        serde_json::json!({"kind": "absolute", "episodes": [], "special_episode": 12.5})
+    );
+
+    let (status, ep_pref) = get(
+        &client,
+        addr,
+        "/api/v1/tv/parse",
+        "Harbor Ep 03 1080p WEB-DL",
+    )
+    .await;
+    assert_eq!(status, 200, "{ep_pref}");
+    assert_eq!(ep_pref["episodes"][0]["id"], 3);
+
+    // Partial season, split episode, compact/DMY daily with DailyPart.
+    let (status, partial) = get(
+        &client,
+        addr,
+        "/api/v1/tv/parse",
+        "Harbor.S01.Part.1.720p.HDTV",
+    )
+    .await;
+    assert_eq!(status, 200, "{partial}");
+    assert_eq!(
+        partial["parsed"]["numbering"],
+        serde_json::json!({"kind": "partial_season", "season": 1, "part": 1})
+    );
+    assert!(partial["episodes"].as_array().unwrap().is_empty());
+
+    let (status, split) = get(
+        &client,
+        addr,
+        "/api/v1/tv/parse",
+        "Harbor.S01E01a.1080p.WEB-DL",
+    )
+    .await;
+    assert_eq!(status, 200, "{split}");
+    assert_eq!(
+        split["parsed"]["numbering"],
+        serde_json::json!({"kind": "split_episode", "season": 1, "episode": 1, "part": "a"})
+    );
+    assert_eq!(split["episodes"][0]["id"], 1);
+
+    for daily_title in [
+        "Harbor.20240229.Part.1.720p.HDTV",
+        "Harbor.29.02.2024.Part.1.720p.HDTV",
+    ] {
+        let (status, daily) = get(&client, addr, "/api/v1/tv/parse", daily_title).await;
+        assert_eq!(status, 200, "{daily}");
+        assert_eq!(
+            daily["parsed"]["numbering"],
+            serde_json::json!({"kind": "daily", "date": "2024-02-29", "part": 1})
+        );
+        assert_eq!(daily["episodes"][0]["id"], 1);
+    }
+
+    server.abort();
+    let _ = server.await;
+}
+
+#[tokio::test]
+async fn expanded_movie_parser_ids_and_yearless_resolve_over_real_http() {
+    let sandbox = Sandbox::new();
+    let db = Arc::new(Database::open_local(sandbox.0.join("db")).await.unwrap());
+    let c = db.connect().await.unwrap();
+    c.execute_batch(
+        "INSERT INTO movie_metadata(id,tmdb_id,imdb_id,title,year) VALUES
+            (1,603,'tt0133093','Harbor',1982),
+            (2,604,'tt0133094','Harbor',2011),
+            (3,605,'tt0133095','Solo',2018);
+         INSERT INTO movies(id,metadata_id,path) VALUES
+            (1,1,'/movies/harbor-1982'),
+            (2,2,'/movies/harbor-2011'),
+            (3,3,'/movies/solo-2018');",
+    )
+    .await
+    .unwrap();
+    let (addr, server) = serve(db).await;
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(10))
+        .build()
+        .unwrap();
+
+    // Movie ID tags disambiguate yearless remakes; yearless unique title resolves;
+    // yearless ambiguous title stays null.
+    let (status, by_tmdb) = get(&client, addr, "/api/v1/movies/parse", "Harbor {tmdb-604}").await;
+    assert_eq!(status, 200, "{by_tmdb}");
+    assert_eq!(by_tmdb["movie"]["id"], 2, "{by_tmdb}");
+    assert_eq!(by_tmdb["parsed"]["tmdb_id"], 604);
+    assert!(by_tmdb["parsed"]["year"].is_null());
+
+    let (status, by_imdb) = get(
+        &client,
+        addr,
+        "/api/v1/movies/parse",
+        "Harbor.tt0133093.1080p.BluRay",
+    )
+    .await;
+    assert_eq!(status, 200, "{by_imdb}");
+    assert_eq!(by_imdb["movie"]["id"], 1, "{by_imdb}");
+    assert_eq!(by_imdb["parsed"]["imdb_id"], "tt0133093");
+
+    let (status, by_path_id) = get_param(
+        &client,
+        addr,
+        "/api/v1/movies/parse",
+        "path",
+        "/nonexistent/Movies/Harbor {tmdb-604}/Harbor.1080p.BluRay.mkv",
+    )
+    .await;
+    assert_eq!(status, 200, "{by_path_id}");
+    assert_eq!(by_path_id["movie"]["id"], 2, "{by_path_id}");
+    assert_eq!(by_path_id["parsed"]["tmdb_id"], 604);
+
+    let (status, unique_yearless) =
+        get(&client, addr, "/api/v1/movies/parse", "Solo.1080p.WEB-DL").await;
+    assert_eq!(status, 200, "{unique_yearless}");
+    assert_eq!(unique_yearless["movie"]["id"], 3, "{unique_yearless}");
+
+    let (status, ambiguous_yearless) =
+        get(&client, addr, "/api/v1/movies/parse", "Harbor.1080p.WEB-DL").await;
+    assert_eq!(status, 200, "{ambiguous_yearless}");
+    assert!(ambiguous_yearless["parsed"].is_object());
+    assert!(ambiguous_yearless["movie"].is_null());
+
+    server.abort();
+    let _ = server.await;
+}
