@@ -30,7 +30,7 @@ The save path is the row's root download path; when it ends with the torrent's o
 
 ## Submission
 
-Look up the hash before adding. A hash under another label or no label is a conflict. After an acknowledged `add-url` (magnet) or multipart `add-file` (part `torrent_file`), wait for visibility (up to 15 polls, 200 ms apart). Only a newly visible unlabelled torrent receives `setprops s=label`. Verify the label, apply per-torrent `setprops` seed limits (`seed_override=1`, `seed_ratio=<permille>`, `seed_time=<seconds>`) when requested, apply `queuetop` if requested, then `start`, `forcestart`, `pause` or `stop`. These are separate calls, so the client can start transferring before a stop takes effect. A lost response does not authorize another add or adoption of an unlabelled torrent.
+Look up the hash before adding. A hash under another label or no label is a conflict. After an acknowledged `add-url` (magnet) or multipart `add-file` (part `torrent_file`), wait for visibility (up to 15 polls, 200 ms apart). Only a newly visible unlabelled torrent receives initial settings: per-torrent `setprops` seed limits (`seed_override=1`, `seed_ratio=<permille>`, `seed_time=<seconds>`) are applied first when requested so an interrupted or failed write leaves the torrent unlabelled and unconfirmable during reconciliation, then `setprops s=label` is applied and verified, then `queuetop` if requested, then `start`, `forcestart`, `pause` or `stop`. These are separate calls, so the client can start transferring before a stop takes effect. A lost response does not authorize another add or adoption of an unlabelled torrent.
 
 ## Controls
 

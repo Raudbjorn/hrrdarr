@@ -82,10 +82,11 @@ impl SeedLimits {
     /// not make the grab fail.
     pub(super) fn apply(self, settings: &ProviderSettings, options: &mut qbittorrent::QbitOptions) {
         let (ratio, minutes) = match settings {
-            // Blackhole writes files only; Flood v4.9.5 strict add schemas expose no seed-limit fields.
-            ProviderSettings::TorrentBlackhole { .. } | ProviderSettings::Flood { .. } => {
-                (false, false)
-            }
+            // Blackhole writes files only; Flood v4.9.5 strict add schemas and Hadouken
+            // webui.addTorrent expose no per-torrent seed-limit fields.
+            ProviderSettings::TorrentBlackhole { .. }
+            | ProviderSettings::Flood { .. }
+            | ProviderSettings::Hadouken { .. } => (false, false),
             ProviderSettings::Freebox { .. } => (true, false),
             // Support depends on the API version, which is known only once connected.
             ProviderSettings::Qbittorrent { .. } => {
@@ -161,6 +162,10 @@ mod tests {
             merged("flood", false, Some(2.0), Some(30)),
             (Some(2.0), Some(30))
         );
-        assert_eq!(merged("hadouken", false, None, None), (Some(1.5), Some(60)));
+        assert_eq!(merged("hadouken", false, None, None), (None, None));
+        assert_eq!(
+            merged("hadouken", false, Some(2.0), Some(30)),
+            (Some(2.0), Some(30))
+        );
     }
 }

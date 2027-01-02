@@ -264,16 +264,7 @@ impl Wire for HadoukenWire<'_, '_> {
             AddSource::Torrent { bytes, .. } => ("file", super::transmission::base64(bytes)),
             AddSource::Url(_) => return Err(QbitError::InvalidRequest),
         };
-        let mut options = json!({"label": r.label, "paused": r.paused});
-        if r.ratio_limit.is_some() || r.seeding_minutes.is_some() {
-            options["seed_override"] = json!(true);
-            if let Some(ratio) = r.ratio_limit {
-                options["seed_ratio"] = json!((ratio * 1000.0).round() as u64);
-            }
-            if let Some(minutes) = r.seeding_minutes {
-                options["seed_time"] = json!(minutes.saturating_mul(60));
-            }
-        }
+        let options = json!({"label": r.label, "paused": r.paused});
         let reply = self
             .rpc("webui.addTorrent", json!([kind, data, options]))
             .await?;

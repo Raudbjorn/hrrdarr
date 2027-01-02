@@ -34,6 +34,12 @@ async fn hadouken_propagates_seed_limits_both_domains() {
                     "webui.list" => json!({"torrents": s.rows}),
                     "webui.addTorrent" => {
                         let params = req["params"].as_array().unwrap();
+                        let opts = params[2].as_object().expect("options object");
+                        let allowed = ["label", "paused", "savePath", "name"];
+                        assert!(
+                            opts.keys().all(|k| allowed.contains(&k.as_str())),
+                            "unexpected Hadouken webui.addTorrent option(s): {opts:?}"
+                        );
                         let hash = if params[0] == "url" {
                             params[1]
                                 .as_str()
@@ -82,6 +88,37 @@ async fn hadouken_propagates_seed_limits_both_domains() {
     let client = HttpClient::new().unwrap();
     let op = || client.operation(Uuid::new_v4()).unwrap();
     let (_, mv_bytes) = sample_torrent();
+    // Hadouken webui.addTorrent exposes no per-torrent seed-limit fields; release-mandated
+    // limits must be refused before any RPC dispatch.
+    for unsupported in [
+        QbitOptions {
+            ratio_limit: Some(1.5),
+            ..Default::default()
+        },
+        QbitOptions {
+            seeding_minutes: Some(60),
+            ..Default::default()
+        },
+        QbitOptions {
+            inactive_seeding_minutes: Some(30),
+            ..Default::default()
+        },
+    ] {
+        let err = prepare(
+            &op(),
+            &hcfg,
+            MediaTarget::Episode(1),
+            AddSource::Magnet(format!("magnet:?xt=urn:btih:{}", "a".repeat(40))),
+            false,
+            unsupported,
+        )
+        .await
+        .err()
+        .unwrap();
+        assert_eq!(err, QbitError::UnsupportedFeature);
+    }
+    assert!(hstate.lock().unwrap().adds.is_empty());
+
     for (target, source) in [
         (
             MediaTarget::Episode(1),
@@ -95,28 +132,17 @@ async fn hadouken_propagates_seed_limits_both_domains() {
             },
         ),
     ] {
-        let prepared = prepare(
-            &op(),
-            &hcfg,
-            target,
-            source,
-            false,
-            QbitOptions {
-                ratio_limit: Some(1.5),
-                seeding_minutes: Some(60),
-                ..Default::default()
-            },
-        )
-        .await
-        .unwrap();
+        let prepared = prepare(&op(), &hcfg, target, source, false, QbitOptions::default())
+            .await
+            .unwrap();
         submit(&op(), &hcfg, Some(&auth), prepared).await.unwrap();
     }
     let h_adds = hstate.lock().unwrap().adds.clone();
     assert_eq!(h_adds.len(), 2);
     for added in &h_adds {
-        assert_eq!(added["seed_override"], true);
-        assert_eq!(added["seed_ratio"], 1500);
-        assert_eq!(added["seed_time"], 3600);
+        assert!(added.get("seed_override").is_none());
+        assert!(added.get("seed_ratio").is_none());
+        assert!(added.get("seed_time").is_none());
     }
     hserver.abort();
 }
@@ -127,6 +153,7 @@ async fn utorrent_propagates_seed_limits_both_domains() {
     struct UState {
         setprops: Vec<String>,
         rows: Vec<(String, String, i64)>,
+        fail_seed_setprops: bool,
     }
     let ustate = Arc::new(Mutex::new(UState::default()));
     let us = ustate.clone();
@@ -171,6 +198,10 @@ async fn utorrent_propagates_seed_limits_both_domains() {
                     json!({"build": 30000})
                 }
                 "setprops" => {
+                    if s.fail_seed_setprops && q.contains("seed_override") {
+                        s.fail_seed_setprops = false;
+                        return axum::http::StatusCode::INTERNAL_SERVER_ERROR.into_response();
+                    }
                     s.setprops.push(q.to_owned());
                     let hash = pairs.iter().find(|(k, _)| k == "hash").unwrap().1.clone();
                     let mut iter = pairs.iter().filter(|(k, _)| k == "s" || k == "v");
@@ -256,20 +287,51 @@ async fn utorrent_propagates_seed_limits_both_domains() {
         .unwrap();
         submit(&op(), &ucfg, Some(&auth), prepared).await.unwrap();
     }
-    let seed_calls: Vec<String> = ustate
-        .lock()
-        .unwrap()
-        .setprops
+    let all_setprops = ustate.lock().unwrap().setprops.clone();
+    let seed_calls: Vec<String> = all_setprops
         .iter()
         .filter(|q| q.contains("seed_override"))
         .cloned()
         .collect();
     assert_eq!(seed_calls.len(), 2);
+    // Seed-limit setprops must precede the scope label write for each submission.
+    assert_eq!(all_setprops.len(), 4);
+    assert!(all_setprops[0].contains("seed_override"));
+    assert!(all_setprops[1].contains("s=label"));
+    assert!(all_setprops[2].contains("seed_override"));
+    assert!(all_setprops[3].contains("s=label"));
     for q in &seed_calls {
         assert!(q.contains("s=seed_override&v=1"), "{q}");
         assert!(q.contains("s=seed_ratio&v=1500"), "{q}");
         assert!(q.contains("s=seed_time&v=3600"), "{q}");
     }
+
+    // If seed-limit setprops fails, the torrent must remain unlabelled so reconciliation
+    // refuses to confirm it as Observed with default daemon seed limits.
+    ustate.lock().unwrap().fail_seed_setprops = true;
+    let fail_hash = "d".repeat(40);
+    let prepared = prepare(
+        &op(),
+        &ucfg,
+        MediaTarget::Episode(2),
+        AddSource::Magnet(format!("magnet:?xt=urn:btih:{fail_hash}")),
+        false,
+        QbitOptions {
+            ratio_limit: Some(2.0),
+            seeding_minutes: Some(90),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let identity = prepared.identity().clone();
+    assert!(submit(&op(), &ucfg, Some(&auth), prepared).await.is_err());
+    assert_eq!(
+        reconcile(&op(), &ucfg, Some(&auth), &identity)
+            .await
+            .unwrap_err(),
+        QbitError::ScopeConflict
+    );
     userver.abort();
 }
 

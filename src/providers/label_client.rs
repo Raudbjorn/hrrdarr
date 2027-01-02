@@ -559,23 +559,20 @@ pub async fn prepare(
     if !supports_priorities(settings) {
         return Err(QbitError::UnsupportedFeature);
     }
-    // Hadouken cannot configure inactive seeding time; Freebox configures a stop ratio
-    // only. A release that demands more is refused here instead of being silently ignored.
-    if matches!(settings, ProviderSettings::Hadouken { .. })
-        && options.inactive_seeding_minutes.is_some()
+    // Hadouken webui.addTorrent and Flood v4.9.5 strict add schemas expose no per-torrent
+    // seed-limit fields; Freebox configures a stop ratio only. A release that demands more
+    // is refused here instead of being silently ignored.
+    if matches!(
+        settings,
+        ProviderSettings::Hadouken { .. } | ProviderSettings::Flood { .. }
+    ) && (options.ratio_limit.is_some()
+        || options.seeding_minutes.is_some()
+        || options.inactive_seeding_minutes.is_some())
     {
         return Err(QbitError::UnsupportedFeature);
     }
     if matches!(settings, ProviderSettings::Freebox { .. })
         && (options.seeding_minutes.is_some() || options.inactive_seeding_minutes.is_some())
-    {
-        return Err(QbitError::UnsupportedFeature);
-    }
-    // Flood v4.9.5 strict add-urls/add-files schemas accept no per-torrent seed-limit fields.
-    if matches!(settings, ProviderSettings::Flood { .. })
-        && (options.ratio_limit.is_some()
-            || options.seeding_minutes.is_some()
-            || options.inactive_seeding_minutes.is_some())
     {
         return Err(QbitError::UnsupportedFeature);
     }
