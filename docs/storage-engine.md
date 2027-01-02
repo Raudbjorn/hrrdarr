@@ -38,12 +38,20 @@ Replacing either requires operator recovery after fencing the original host.
 Cloned machines with identical machine IDs and filesystem images are outside
 this single-host model. There is no automatic lease expiry.
 
+In containers, mount the host's stable, unique machine ID read-only with
+`--mount type=bind,src=/etc/machine-id,dst=/etc/machine-id,readonly` and persist
+the worker directory across container replacements. Never bake a common ID into
+an image or generate a new one on each start.
+
 Bootstrap and upgrade run the checksummed SQL on a private local staging copy
 because Hrana rejects temporary tables. Upgrade and restore retain a verified
 pre-change snapshot and manifest beside the identity. Remote publication uses
 one immediate transaction. A lost commit acknowledgement requires checking the
 database on restart. Keep independent provider backups. The worker identity
 stays outside archives. Remote restore requires matching schema history.
+Startup moves a changed or incompatible candidate into a sibling
+`.restore-rejected-` directory with a unique suffix and logs the reason.
+It continues from the live database without applying the rejected candidate.
 A hosted service's transaction limits, latency or storage quota may prevent this
 workflow. Startup has a ten-minute budget and transfers scale with row count.
 Use the ignored `managed_remote_lifecycle` persistence test with a local `sqld`

@@ -829,15 +829,45 @@ pub(crate) fn lock_for_reset(db_path: &Path) -> io::Result<ExclusiveFileLock> {
     }
 }
 
-pub(crate) fn remote_restore(path: &Path) -> Result<Option<PathBuf>, crate::db::Error> {
-    let Some(record) = read_pending(path)? else {
+pub(crate) async fn remote_restore(
+    path: &Path,
+    migrations: &[(&str, &str)],
+) -> Result<Option<libsql::Connection>, db::Error> {
+    let paths = Paths::new(path)?;
+    let pending = paths.pending();
+    if !pending.try_exists()? {
         return Ok(None);
-    };
-    let file = Paths::new(path)?.pending().join(DATABASE_NAME);
-    if file_sha256(&file)? != (record.database_bytes, record.database_sha256) {
-        return Err("remote restore checksum mismatch".into());
     }
-    Ok(Some(file))
+    let _lock = paths.lock()?;
+    let reject = |reason| {
+        quarantine(&paths, reason)?;
+        eprintln!("event=remote_restore_rejected reason={reason}");
+        Ok(None)
+    };
+    let Ok(record) = read_marker(&pending.join("restore.json")) else {
+        return reject("marker_invalid");
+    };
+    let file = pending.join(DATABASE_NAME);
+    if !file.try_exists()? {
+        return reject("staged_database_missing");
+    }
+    if file_sha256(&file)? != (record.database_bytes, record.database_sha256) {
+        return reject("staged_checksum_mismatch");
+    }
+    if record.schema_version as usize != migrations.len() {
+        return reject("schema_version_mismatch");
+    }
+    let source = libsql::Builder::new_local(file)
+        .flags(libsql::OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .build()
+        .await?;
+    let read = source.connect()?;
+    if !matches!(db::migration_history(&read).await, Ok((n, history)) if n == migrations.len() && history == migrations)
+    {
+        return reject("schema_history_mismatch");
+    }
+    db::integrity(&read).await?;
+    Ok(Some(read))
 }
 
 pub(crate) fn read_pending(db_path: &Path) -> Result<Option<PendingRestore>, Error> {

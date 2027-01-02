@@ -770,7 +770,7 @@ async fn validate_legacy_paths(conn: &Connection) -> Result<(), Error> {
     Ok(())
 }
 
-async fn integrity(conn: &Connection) -> Result<(), Error> {
+pub(crate) async fn integrity(conn: &Connection) -> Result<(), Error> {
     let mut rows = conn.query("PRAGMA integrity_check", ()).await?;
     let row = rows
         .next()

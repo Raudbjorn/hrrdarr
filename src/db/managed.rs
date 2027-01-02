@@ -34,8 +34,21 @@ fn worker(path: &Path) -> Result<(ExclusiveFileLock, String), Error> {
     )?
     .sync_all()?;
     // Bind the remote claim to this host and locked inode, even if the UUID is copied.
-    let machine = uuid::Uuid::parse_str(std::fs::read_to_string("/etc/machine-id")?.trim())?;
+    let machine = machine_id(Path::new("/etc/machine-id"))?;
     Ok((lock, checksum(&format!("{id}:{machine}:{}", meta.ino()))))
+}
+
+fn machine_id(path: &Path) -> Result<uuid::Uuid, Error> {
+    const MESSAGE: &str = "/etc/machine-id must contain a stable, unique host ID";
+    let machine = std::fs::read_to_string(path)
+        .ok()
+        .and_then(|raw| uuid::Uuid::parse_str(raw.trim()).ok())
+        .filter(|id| !id.is_nil());
+    machine.ok_or_else(|| {
+        // The process boundary redacts dynamic errors. Only emit this fixed diagnostic.
+        eprintln!("event=remote_worker_machine_id_invalid message={MESSAGE:?}");
+        MESSAGE.into()
+    })
 }
 
 impl Database {
@@ -62,24 +75,27 @@ impl Database {
         let anchor = path.clone();
         let (lock, id) = tokio::task::spawn_blocking(move || worker(&anchor)).await??;
         let mut db = Self::remote_connection(url, token, RemoteConnector::platform()?).await?;
-        let pending = path.clone();
-        let restore =
-            tokio::task::spawn_blocking(move || crate::backup::remote_restore(&pending)).await??;
         let c = db.open().await?;
         c.execute_batch("PRAGMA foreign_keys=OFF; BEGIN IMMEDIATE;")
             .await?;
-        let result = initialize(&c, &id, &path, restore.as_deref()).await;
-        match result {
-            Ok(saved) => {
+        let result = initialize(&c, &id, &path).await;
+        let restored = match result {
+            Ok((saved, restored)) => {
                 c.execute("COMMIT", ()).await?;
                 db.backup = saved;
+                restored
             }
             Err(e) => {
-                c.execute("ROLLBACK", ()).await?;
+                if let Err(rollback) = c.execute("ROLLBACK", ()).await {
+                    return Err(format!(
+                        "remote initialization failed ({e}), rollback also failed ({rollback})"
+                    )
+                    .into());
+                }
                 return Err(e);
             }
-        }
-        if restore.is_some() {
+        };
+        if restored {
             let pending = path.clone();
             tokio::task::spawn_blocking(move || crate::backup::finish_remote_restore(&pending))
                 .await??;
@@ -94,8 +110,7 @@ async fn initialize(
     c: &Connection,
     id: &str,
     path: &Path,
-    restore: Option<&Path>,
-) -> Result<Option<PathBuf>, Error> {
+) -> Result<(Option<PathBuf>, bool), Error> {
     integrity(c).await?;
     let (current, migrations) = migration_history(c).await?;
     let existing = scalar(
@@ -121,8 +136,10 @@ async fn initialize(
     {
         return Err("remote database is bound to another worker".into());
     }
+    // Reject stale candidates before creating a backup or upgrading the live database.
+    let restore = crate::backup::remote_restore(path, migrations).await?;
     if current == migrations.len() && restore.is_none() {
-        return Ok(None);
+        return Ok((None, false));
     }
     if scalar(c, "PRAGMA foreign_keys").await? != 0 {
         return Err("remote migration needs isolated foreign key suspension".into());
@@ -142,19 +159,10 @@ async fn initialize(
         tokio::fs::remove_dir_all(scratch).await?;
         result?;
     }
-    if let Some(candidate) = restore {
-        let source = libsql::Builder::new_local(candidate)
-            .flags(libsql::OpenFlags::SQLITE_OPEN_READ_ONLY)
-            .build()
-            .await?;
-        let read = source.connect()?;
-        integrity(&read).await?;
-        if migration_history(&read).await? != (migrations.len(), migrations) {
-            return Err("restore requires matching schema history".into());
-        }
-        copy(&read, c, true).await?;
+    if let Some(read) = &restore {
+        copy(read, c, true).await?;
     }
-    Ok(saved)
+    Ok((saved, restore.is_some()))
 }
 
 async fn upgrade(
@@ -326,6 +334,12 @@ pub(crate) async fn remote_snapshot(c: &Connection, path: &Path) -> Result<(), E
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn missing_machine_id_names_container_requirement() {
+        let error = super::machine_id(Path::new("")).unwrap_err().to_string();
+        assert!(error.contains("/etc/machine-id") && error.contains("stable, unique"));
+    }
 
     #[tokio::test]
     async fn copy_preserves_implicit_ids_across_batches_and_restore() -> Result<(), Error> {

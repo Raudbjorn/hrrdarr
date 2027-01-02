@@ -9,6 +9,11 @@ use std::{
     time::Duration,
 };
 
+#[path = "managed_moves.rs"]
+mod managed_moves;
+#[path = "managed_status.rs"]
+mod managed_status;
+
 struct Fixture(Child, PathBuf);
 impl Drop for Fixture {
     fn drop(&mut self) {
@@ -120,6 +125,8 @@ async fn managed_remote_lifecycle() -> Result<(), Error> {
         .await?;
         if !upgrade {
             refresh_both(db.clone()).await?;
+            managed_status::check(db.clone()).await?;
+            Box::pin(managed_moves::check(db.clone(), &dir)).await?;
         }
         let archive = backup::create_backup(&db, BackupType::Manual, BackupLimits::command())
             .await
@@ -191,9 +198,76 @@ async fn managed_remote_lifecycle() -> Result<(), Error> {
         let _ = server.await;
         drop(c);
         drop(db);
+        if !upgrade {
+            let pending = dir.join(".worker.restore-pending");
+            let valid = dir.join("valid");
+            std::fs::rename(&pending, &valid)?;
+            for (index, changed) in ["database.db", "restore.json"].into_iter().enumerate() {
+                std::fs::create_dir(&pending)?;
+                for name in ["database.db", "restore.json"] {
+                    std::fs::copy(valid.join(name), pending.join(name))?;
+                }
+                if changed == "database.db" {
+                    std::fs::write(pending.join(changed), b"changed")?;
+                } else {
+                    let mut marker: serde_json::Value =
+                        serde_json::from_slice(&std::fs::read(pending.join(changed))?)?;
+                    marker["schema_version"] = serde_json::json!(1);
+                    std::fs::write(pending.join(changed), serde_json::to_vec(&marker)?)?;
+                }
+                let live = open("worker").await?;
+                assert!(live.migration_backup().is_none());
+                assert!(!pending.exists());
+                assert_eq!(
+                    std::fs::read_dir(&dir)?
+                        .filter_map(Result::ok)
+                        .filter(|e| e
+                            .file_name()
+                            .to_string_lossy()
+                            .starts_with(".worker.restore-rejected-"))
+                        .count(),
+                    index + 1
+                );
+                assert!(
+                    live.connect()
+                        .await?
+                        .query("SELECT 1 FROM series WHERE id=1 AND title='Changed'", ())
+                        .await?
+                        .next()
+                        .await?
+                        .is_some()
+                );
+            }
+            std::fs::rename(valid, pending)?;
+        }
         let restarted = open("worker").await?;
         let c = restarted.connect().await?;
         assert!(c.query("SELECT 1 FROM series s JOIN movies m ON m.id=s.id WHERE s.title='TV' AND m.path='/movies/Film'",()).await?.next().await?.is_some());
+        if !upgrade {
+            c.execute("INSERT INTO administrator(singleton,username,password_hash) VALUES(1,'admin','$argon2id$fixture')",()).await?;
+            drop(c);
+            drop(restarted);
+            let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_hrrdarr"));
+            command
+                .env_clear()
+                .current_dir(&dir)
+                .args(["issue-admin-reset", "--managed"])
+                .env("HRRDARR_REMOTE_WORKER_FILE", dir.join("worker"))
+                .env("TURSO_DATABASE_URL", &url)
+                .env("TURSO_AUTH_TOKEN", "")
+                .kill_on_drop(true);
+            let result = tokio::time::timeout(Duration::from_secs(30), command.output()).await??;
+            assert!(result.status.success());
+            let token = std::fs::read_to_string(dir.join("worker.reset"))?;
+            let db = open("worker").await?;
+            let digest = ring::digest::digest(&ring::digest::SHA256, token.trim().as_bytes());
+            let hex = digest
+                .as_ref()
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect::<String>();
+            assert!(db.connect().await?.query("SELECT 1 FROM administrator_reset WHERE digest=? AND expires_at>unixepoch()",[hex]).await?.next().await?.is_some());
+        }
     }
     Ok(())
 }
