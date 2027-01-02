@@ -580,14 +580,106 @@ def verify(mode: str, destination: Path) -> int:
     return 0
 
 
+def tracker_children(body: str) -> dict[int, tuple[str, bool]]:
+    """Reject unfamiliar rows instead of losing requirements to Markdown drift."""
+    children = {}
+    localization_levels: set[int] = set()
+    workstreams = False
+    for raw in body.splitlines():
+        line = raw.strip()
+        if heading := re.match(r"^(#{1,6})\s+", line):
+            level = len(heading[1])
+            if level <= 2:
+                workstreams = line.startswith("## Workstream checklists")
+            localization_levels = {n for n in localization_levels if n < level}
+            if re.search(r"locali[sz]ation|i18n", line, re.I):
+                localization_levels.add(level)
+            continue
+        if not line or line == "---":
+            continue
+        if not workstreams:
+            # Prose cites earlier issues in backticks. Bare issue references in
+            # list rows must still pass the full child grammar, even under new headings.
+            item = re.match(r"^(?:[-*+]|\d+[.)])\s*(.*)", line)
+            if not item or not re.search(r"^(?:\[|\*\*P\d)|(?<!`)#\d+|/issues/\d+", item[1]):
+                continue
+        match = re.fullmatch(
+            r"[-*+]\s+\[[ xX]\]\s+\*\*(P[012])\*\*\s+"
+            r"(?:#([1-9]\d*)|\[#([1-9]\d*)\]\(https://github.com/Raudbjorn/hrrdarr/issues/\3\))"
+            r"(?:\s+.*)?", line)
+        if not match:
+            raise ValueError("Unrecognized #914 checklist row")
+        priority, bare, linked = match.groups()
+        number = int(bare or linked)
+        if number in children:
+            raise ValueError(f"Duplicate tracker entry #{number}")
+        blocks = priority != "P2" or number == 888 or bool(localization_levels) or bool(
+            re.search(r"\b(?:locali[sz]ation|i18n)\b", line, re.I))
+        children[number] = (priority, blocks)
+    if not set(range(888, 914)).issubset(children) or len(children) > 100:
+        raise ValueError("Incomplete or oversized #914 inventory")
+    return children
+
+
+def tracker_report(body: str, repository: dict, readme: str) -> dict:
+    """Report the issue gate separately from evidence that requires human review."""
+    children = tracker_children(body)
+    blocking, remaining = [], []
+    for number, (priority, blocks) in sorted(children.items()):
+        issue = repository[f"i{number}"]
+        if issue["state"] != "CLOSED" or issue["stateReason"] != "COMPLETED":
+            target = blocking if blocks else remaining
+            target.append({"issue": number, "priority": priority, "url": issue["url"]})
+    return {
+        "main": repository["main"]["target"]["oid"],
+        "tracker": 914,
+        "children": len(children),
+        "blocking_issues": blocking,
+        "other_incomplete": remaining,
+        "wip_banner": "Status: work in progress, not usable as a Sonarr/Radarr replacement." in readme,
+        "parity": "unverified",
+        "requires_review": [
+            "TV and movie regression results, both V3 mounts and browser accessibility",
+            "Ledger links and row evidence, including test_verify_release.py",
+            "Published multi-architecture artifacts and live external service smoke results",
+        ],
+    }
+
+
+def check_tracker() -> int:
+    repo = "Raudbjorn/hrrdarr"
+    command = ("gh", "issue", "view", "914", "--repo", repo, "--json", "body", "--jq", ".body")
+    body = capture(*command)
+    numbers = tracker_children(body)
+    fields = " ".join(f"i{int(n)}: issue(number:{int(n)}){{state stateReason url}}" for n in numbers)
+    query = ('{repository(owner:"Raudbjorn",name:"hrrdarr"){'
+             'main:ref(qualifiedName:"refs/heads/main"){target{oid}} ' + fields + '}}')
+    data = json.loads(capture("gh", "api", "graphql", "-f", "query=" + query))
+    repository = data["data"]["repository"]
+    revision = repository["main"]["target"]["oid"]
+    readme = capture("gh", "api", f"repos/{repo}/contents/README.md?ref={revision}",
+                     "-H", "Accept: application/vnd.github.raw+json")
+    if capture(*command) != body:
+        raise ValueError("Tracker changed during verification. Run again.")
+    report = tracker_report(body, repository, readme)
+    print(json.dumps(report, indent=2))
+    return int(bool(report["blocking_issues"]))
+
+
 if __name__ == "__main__":
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=["installed", "full"])
+    parser.add_argument("mode", choices=["installed", "full", "tracker"])
     parser.add_argument(
-        "destination", type=Path, help="New private directory outside the checkout"
+        "destination", type=Path, nargs="?", help="New private directory outside the checkout"
     )
     args = parser.parse_args()
+    if args.mode == "tracker":
+        if args.destination:
+            parser.error("Tracker mode writes JSON to stdout.")
+        raise SystemExit(check_tracker())
+    if args.destination is None:
+        parser.error("Choose a private evidence directory.")
     path = args.destination.resolve()
     if path.is_relative_to(ROOT):
         parser.error("Choose an evidence directory outside the checkout.")

@@ -4,12 +4,47 @@ import json
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 import verify_release as runner
 
 
 class ReportTests(unittest.TestCase):
+    def test_tracker_separates_issue_closure_from_runtime_evidence(self) -> None:
+        body = "\n".join(f"- [x] **P{2 if n > 910 else 1}** #{n}" for n in range(888, 914))
+        data = {f"i{n}": {"state": "CLOSED", "stateReason": "COMPLETED", "url": str(n)}
+                for n in range(888, 914)}
+        data["main"] = {"target": {"oid": "abcd"}}
+        data["i888"]["stateReason"] = "NOT_PLANNED"
+        data["i913"]["state"] = "OPEN"
+        report = runner.tracker_report(body, data, "")
+        self.assertEqual([i["issue"] for i in report["blocking_issues"]], [888])
+        self.assertEqual([i["issue"] for i in report["other_incomplete"]], [913])
+        self.assertEqual(report["parity"], "unverified")
+        with self.assertRaises(ValueError):
+            runner.tracker_report(body.split("\n", 1)[1], data, "")
+
+    def test_tracker_additions_and_concurrent_edits(self) -> None:
+        body = "\n".join(f"- [x] **P1** #{n}" for n in range(888, 914))
+        linked = "- [ ] **P1**  [#930](https://github.com/Raudbjorn/hrrdarr/issues/930)"
+        self.assertEqual(runner.tracker_children(body + "\n" + linked)[930], ("P1", True))
+        # A complete baseline cannot mask a malformed new blocker.
+        self.assertEqual(len(runner.tracker_children(body + "\n- Earlier fixes (`#880`)")), 26)
+        for bad in ("## Added work\n- P1 #915", "1. #915", "- [ ] **P3** #915", "- [ ] P1 #915", linked.replace("/930)", "/931)")):
+            with self.assertRaises(ValueError):
+                runner.tracker_children(body + "\n" + bad)
+        added = "\n### Localization\n- [ ] **P2** #915"
+        # A subheading inherits the gate until the next sibling section.
+        for heading in ("## Localization", "### Localization", "## I18N\n### Translations"):
+            rows = runner.tracker_children(body + f"\n{heading}\n- [ ] **P2** #915\n## Other\n- [ ] **P2** #916")
+            self.assertTrue(rows[915][1])
+            self.assertFalse(rows[916][1])
+        reply = json.dumps({"data": {"repository": {"main": {"target": {"oid": "abc"}}}}})
+        with patch.object(runner, "capture", side_effect=[body, reply, "", body + added]):
+            with self.assertRaisesRegex(ValueError, "Tracker changed"):
+                runner.check_tracker()
+
     def test_serial_child_diagnostics_do_not_split_a_rust_result(self) -> None:
         case = runner.SCENARIOS["scn.004"][0]
         script = (
