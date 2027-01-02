@@ -37,23 +37,23 @@ pub(crate) fn series(rows: &mut [Vec<Value>]) {
     }
 }
 
-/// 0294: season title stays NULL until refreshed.
+/// Season title (0294) and banner_url (0305) stay NULL until refreshed.
 pub(crate) fn seasons(rows: &mut [Vec<Value>]) {
     for row in rows {
-        row.push(Value::Null);
+        row.extend([Value::Null, Value::Null]);
     }
 }
 
-/// 0294: special-placement episode columns stay NULL until refreshed.
+/// Three placement columns (0294) and credits_json (0305) stay NULL until refreshed.
 pub(crate) fn episodes(rows: &mut [Vec<Value>]) {
     for row in rows {
-        row.extend(std::iter::repeat_n(Value::Null, 3));
+        row.extend(std::iter::repeat_n(Value::Null, 4));
     }
 }
 
-/// 0294/0295: the seven additional movie catalog fields stay NULL until refreshed.
+/// Seven catalog fields (0294/0295) and kodi_json (0305) stay NULL until refreshed.
 pub(crate) fn movie_metadata(rows: &mut [Vec<Value>]) {
     for row in rows {
-        row.extend(std::iter::repeat_n(Value::Null, 7));
+        row.extend(std::iter::repeat_n(Value::Null, 8));
     }
 }

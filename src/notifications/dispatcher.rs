@@ -5,6 +5,7 @@
 //! Deliveries of a disabled notification are held, not failed, and resume when it is re-enabled.
 //! Likewise a custom-script delivery whose path this process's allowlist does not list is held,
 //! not failed: a process started with the path listed delivers it.
+mod library_queue;
 use super::{
     authorization,
     catalog::{self, Build, Config},
@@ -107,6 +108,7 @@ fn permanent(code: &'static str) -> DeliveryError {
 pub struct Dispatcher {
     pub store: Arc<Store>,
     pub transport: Arc<Transport>,
+    updates: Arc<library_queue::MediaServerUpdateQueue>,
     scripts: Arc<Semaphore>,
     tests: Arc<Semaphore>,
     script_allowlist: Arc<Vec<String>>,
@@ -215,6 +217,7 @@ impl Dispatcher {
         Self {
             store: Arc::new(Store { db, key }),
             transport: Arc::new(transport),
+            updates: Arc::default(),
             scripts: Arc::new(Semaphore::new(MAX_CONCURRENT_SCRIPTS)),
             tests: Arc::new(Semaphore::new(MAX_CONCURRENT_TESTS)),
             script_allowlist: Arc::new(script_allowlist),
@@ -456,20 +459,25 @@ impl Dispatcher {
             {
                 continue;
             }
-            if let Some(accepted) = ack {
-                // Use strict overflow rejection for receipts. Generic status-only
-                // responses can be discarded once their smaller limit is reached.
-                const MAX_RECEIPT_BYTES: usize = 128 * 1024;
-                let response = self
-                    .transport
-                    .send_limited(request, MAX_RECEIPT_BYTES)
-                    .await?;
-                let body = serde_json::from_slice(&response.body)
-                    .map_err(|_| permanent("invalid_receipt"))?;
-                accepted(&config, msg, request, &body).map_err(permanent)?;
-            } else {
-                self.transport.send(request).await?;
-            }
+            self.updates
+                .dispatch(rt, msg, request, self.store.key.as_deref(), async {
+                    if let Some(accepted) = ack {
+                        // Use strict overflow rejection for receipts. Generic status-only
+                        // responses can be discarded once their smaller limit is reached.
+                        const MAX_RECEIPT_BYTES: usize = 128 * 1024;
+                        let response = self
+                            .transport
+                            .send_limited(request, MAX_RECEIPT_BYTES)
+                            .await?;
+                        let body = serde_json::from_slice(&response.body)
+                            .map_err(|_| permanent("invalid_receipt"))?;
+                        accepted(&config, msg, request, &body).map_err(permanent)?;
+                    } else {
+                        self.transport.send(request).await?;
+                    }
+                    Ok(())
+                })
+                .await?;
             if let (Some(progress), Some(part)) = (progress.as_mut(), part) {
                 progress.record(part).await?;
             }

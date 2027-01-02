@@ -10,6 +10,7 @@ use super::{
     *,
 };
 use crate::artwork;
+mod existing;
 mod tv_images;
 use ring::digest::{SHA256, digest};
 use rustix::{
@@ -933,6 +934,9 @@ async fn write(
     owner: i64,
     plan: Plan,
 ) -> Result<()> {
+    if existing::recognize(db, permit, consumer, owner, &plan).await? {
+        return Ok(());
+    }
     let media_path = media_path_of(&plan);
     let file = Output {
         folder: plan.folder,
@@ -1328,11 +1332,11 @@ async fn pass(
                         return Err(Error(StatusCode::CONFLICT, "metadata_consumer_changed"));
                     }
                     retire_artwork(db, consumer, owner, &folder, (Writers::This, &[]), |name| {
-                        // Title artwork pruning must leave season posters alone when
+                        // Title artwork pruning must leave season banners and posters alone when
                         // the user switches off season images.
                         !(matches!(consumer, Consumer::KodiTv)
                             && name.starts_with("season")
-                            && name.ends_with("-poster.jpg"))
+                            && (name.ends_with("-poster.jpg") || name.ends_with("-banner.jpg")))
                             && stem_of(name).is_some_and(|stem| !keep.iter().any(|k| k == stem))
                     })
                     .await
@@ -1643,7 +1647,7 @@ async fn run_due(
         Ok(Some(Failure { code, path })) => {
             eprintln!("event=metadata_sidecar_failed media={media} owner={owner} code={code}");
             c.execute(
-                "UPDATE metadata_write_jobs SET state='failed',last_error=?4,last_path=?5,updated_at=?6
+                "UPDATE metadata_write_jobs SET state='failed',import_existing=0,last_error=?4,last_path=?5,updated_at=?6
                  WHERE media_type=?1 AND owner_id=?2 AND generation=?3",
                 params![media, owner, generation, code, path, at],
             )
@@ -1661,7 +1665,7 @@ async fn run_due(
             // The retry is a fresh attempt from the first target: a permanent failure or deferred
             // artwork copy an earlier partial pass carried lies behind the cursor and is met again.
             c.execute(
-                "UPDATE metadata_write_jobs SET state=?4,attempts=?5,next_attempt_at=?6,last_error=?7,last_path=NULL,updated_at=?8,
+                "UPDATE metadata_write_jobs SET state=?4,import_existing=CASE WHEN ?4='failed' THEN 0 ELSE import_existing END,attempts=?5,next_attempt_at=?6,last_error=?7,last_path=NULL,updated_at=?8,
                   resume_consumer=0,resume_target=0,resume_episode=NULL
                  WHERE media_type=?1 AND owner_id=?2 AND generation=?3",
                 params![media, owner, generation, state, attempts.min(MAX_ATTEMPTS), at + delay, code, at],

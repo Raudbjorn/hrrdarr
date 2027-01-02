@@ -658,7 +658,8 @@ CREATE TABLE episodes (
     CHECK (aired_before_season_number IS NULL OR (typeof(aired_before_season_number)='integer'
            AND aired_before_season_number BETWEEN 0 AND 65535)), aired_before_episode_number INTEGER
     CHECK (aired_before_episode_number IS NULL OR (typeof(aired_before_episode_number)='integer'
-           AND aired_before_episode_number BETWEEN 0 AND 65535)),
+           AND aired_before_episode_number BETWEEN 0 AND 65535)), credits_json TEXT
+    CHECK(credits_json IS NULL OR (length(CAST(credits_json AS BLOB))<=65536 AND json_valid(credits_json) AND json_type(credits_json)='object')),
     UNIQUE (series_id, season, number),
     FOREIGN KEY (series_id, season) REFERENCES seasons(series_id, number),
     FOREIGN KEY (episode_file_id, series_id) REFERENCES episode_files(id, series_id)
@@ -1477,6 +1478,15 @@ CREATE TABLE metadata_files (
  written_at INTEGER NOT NULL CHECK(typeof(written_at)='integer' AND written_at BETWEEN 0 AND 9007199254740991),
  CHECK(sha256 IS NOT NULL OR pending_sha256 IS NOT NULL)
 );
+CREATE TABLE metadata_imports (
+    path TEXT NOT NULL CHECK(length(CAST(path AS BLOB)) BETWEEN 2 AND 4096 AND substr(path,1,1)='/'),
+    series_id INTEGER REFERENCES series(id) ON DELETE CASCADE,
+    movie_id INTEGER REFERENCES movies(id) ON DELETE CASCADE,
+    implementation TEXT NOT NULL CHECK(implementation IN ('kodi','wdtv','roksbox','mediabrowser')),
+    sha256 TEXT NOT NULL CHECK(length(sha256)=64 AND sha256 NOT GLOB '*[^0-9a-f]*'),
+    PRIMARY KEY(path,implementation),
+    CHECK((series_id IS NULL) <> (movie_id IS NULL))
+) STRICT;
 CREATE TABLE metadata_refresh_commands (
  id TEXT PRIMARY KEY NOT NULL CHECK(length(id)=36 AND substr(id,9,1)='-' AND substr(id,14,1)='-' AND substr(id,19,1)='-' AND substr(id,24,1)='-' AND length(replace(id,'-',''))=32 AND replace(id,'-','') NOT GLOB '*[^0-9a-f]*'),
  name TEXT NOT NULL CHECK(name IN ('refresh_series','refresh_movie')),
@@ -1516,7 +1526,7 @@ CREATE TABLE metadata_write_jobs (
  resume_target INTEGER NOT NULL DEFAULT 0 CHECK(typeof(resume_target)='integer' AND resume_target BETWEEN 0 AND 10001),
  resume_episode INTEGER CHECK(resume_episode IS NULL OR (typeof(resume_episode)='integer' AND resume_episode BETWEEN 1 AND 9007199254740991)),
  generation INTEGER NOT NULL DEFAULT 1 CHECK(typeof(generation)='integer' AND generation BETWEEN 1 AND 9007199254740991),
- updated_at INTEGER NOT NULL CHECK(typeof(updated_at)='integer' AND updated_at BETWEEN 0 AND 9007199254740991),
+ updated_at INTEGER NOT NULL CHECK(typeof(updated_at)='integer' AND updated_at BETWEEN 0 AND 9007199254740991), import_existing INTEGER NOT NULL DEFAULT 0 CHECK(import_existing IN (0,1)),
  PRIMARY KEY(media_type,owner_id),
  CHECK(state!='failed' OR last_error IS NOT NULL)
 );
@@ -1686,7 +1696,8 @@ CREATE TABLE movie_metadata (
  CHECK(clean_title IS NULL OR (typeof(clean_title)='text' AND length(CAST(clean_title AS BLOB))<=1024 AND instr(clean_title,char(0))=0)), sort_title TEXT
  CHECK(sort_title IS NULL OR (typeof(sort_title)='text' AND length(CAST(sort_title AS BLOB))<=1024 AND instr(sort_title,char(0))=0)), last_info_sync TEXT
  CHECK(last_info_sync IS NULL OR (typeof(last_info_sync)='text' AND length(CAST(last_info_sync AS BLOB)) BETWEEN 19 AND 29)), images_json TEXT
- CHECK(images_json IS NULL OR (length(CAST(images_json AS BLOB))<=65536 AND json_valid(images_json) AND json_type(images_json)='array' AND json_array_length(images_json)<=32)));
+ CHECK(images_json IS NULL OR (length(CAST(images_json AS BLOB))<=65536 AND json_valid(images_json) AND json_type(images_json)='array' AND json_array_length(images_json)<=32)), kodi_json TEXT
+    CHECK(kodi_json IS NULL OR (length(CAST(kodi_json AS BLOB))<=65536 AND json_valid(kodi_json) AND json_type(kodi_json)='object')));
 CREATE TABLE movie_recommendations (
  metadata_id INTEGER NOT NULL REFERENCES movie_metadata(id) ON DELETE CASCADE,
  tmdb_id INTEGER NOT NULL CHECK(typeof(tmdb_id)='integer' AND tmdb_id BETWEEN 1 AND 2147483647),
@@ -2755,7 +2766,7 @@ CREATE TABLE seasons (
     number INTEGER NOT NULL CHECK (number >= 0),
     monitored INTEGER NOT NULL DEFAULT 1 CHECK (monitored IN (0, 1)), title TEXT
     CHECK (title IS NULL OR (typeof(title)='text' AND length(CAST(title AS BLOB)) BETWEEN 1 AND 1024
-           AND instr(title,char(0))=0)),
+           AND instr(title,char(0))=0)), banner_url TEXT CHECK(banner_url IS NULL OR length(banner_url) BETWEEN 1 AND 2048),
     PRIMARY KEY (series_id, number)
 );
 CREATE TABLE series (
@@ -3347,6 +3358,8 @@ CREATE INDEX manual_import_receipts_operation ON manual_import_receipts(operatio
 CREATE INDEX metadata_files_media ON metadata_files(media_path) WHERE media_path IS NOT NULL;
 CREATE INDEX metadata_files_owner ON metadata_files(media_type,owner_id);
 CREATE INDEX metadata_files_retired ON metadata_files(written_at) WHERE retired=1;
+CREATE INDEX metadata_imports_movie ON metadata_imports(movie_id);
+CREATE INDEX metadata_imports_series ON metadata_imports(series_id);
 CREATE UNIQUE INDEX metadata_refresh_active_movie ON metadata_refresh_commands(movie_id) WHERE status IN ('queued','running','retry_wait');
 CREATE UNIQUE INDEX metadata_refresh_active_series ON metadata_refresh_commands(series_id) WHERE status IN ('queued','running','retry_wait');
 CREATE INDEX metadata_refresh_history ON metadata_refresh_commands(created_at,id);
@@ -5711,6 +5724,16 @@ BEGIN
  SELECT CASE WHEN NOT ((OLD.status IN ('queued','retry_wait') AND NEW.status IN ('running','cancelled','failed')) OR (OLD.status='running' AND NEW.status IN ('running','retry_wait','succeeded','failed','cancelled'))) THEN RAISE(ABORT,'invalid command transition') END;
  SELECT CASE WHEN NEW.attempts != OLD.attempts + CASE WHEN NEW.status='running' AND OLD.status IN ('queued','retry_wait') THEN 1 ELSE 0 END THEN RAISE(ABORT,'invalid command attempt counter') END;
  SELECT CASE WHEN NEW.status IN ('running','succeeded') AND NOT EXISTS(SELECT 1 FROM series s WHERE s.id=NEW.series_id AND s.tvdb_id=NEW.external_id) AND NOT EXISTS(SELECT 1 FROM movies m JOIN movie_metadata d ON d.id=m.metadata_id WHERE m.id=NEW.movie_id AND m.metadata_id=NEW.metadata_id AND d.tmdb_id=NEW.external_id) THEN RAISE(ABORT,'stale metadata refresh target') END;
+END;
+CREATE TRIGGER metadata_rescan AFTER UPDATE OF status ON rescan_commands
+WHEN NEW.status='succeeded' AND OLD.status='running' AND EXISTS(
+    SELECT 1 FROM metadata_consumers WHERE media_type=NEW.media_type AND enabled=1)
+BEGIN
+    INSERT INTO metadata_write_jobs(media_type,owner_id,reason,updated_at,import_existing)
+      VALUES(NEW.media_type,coalesce(NEW.series_id,NEW.movie_id),'refresh',NEW.completed_at,1)
+      ON CONFLICT(media_type,owner_id) DO UPDATE SET import_existing=1,state='pending',attempts=0,
+        next_attempt_at=0,last_error=NULL,last_path=NULL,resume_consumer=0,resume_target=0,resume_episode=NULL,
+        generation=min(metadata_write_jobs.generation+1,9007199254740991),updated_at=excluded.updated_at;
 END;
 CREATE TRIGGER metadata_sidecars_movie_gone AFTER DELETE ON movies
 BEGIN

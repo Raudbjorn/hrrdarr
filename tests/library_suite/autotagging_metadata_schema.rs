@@ -412,7 +412,27 @@ async fn upgrade_witness(
     // Reasoning (#895): 0294 appends metadata columns to seasons, episodes, file_metadata,
     // movie_alternative_titles, and library_refresh_schedules. Strip only those exact additive
     // column definitions so all schema-44 DDL remains verified byte-for-byte.
-    for stmt in include_str!("../../migrations/0294_metadata_parity.sql").split(';') {
+    // 0295 also appends movie_alternative_titles.clean_title. 0305 adds
+    // credits_json and banner_url to the episode and season DDL in this witness.
+    for stmt in include_str!("../../migrations/0294_metadata_parity.sql")
+        .split(';')
+        .chain(
+            include_str!("../../migrations/0305_kodi_sidecars.sql")
+                .split(';')
+                .filter(|stmt| {
+                    stmt.contains("ADD COLUMN credits_json")
+                        || stmt.contains("ADD COLUMN banner_url")
+                }),
+        )
+        .chain(
+            include_str!("../../migrations/0295_housekeeping_snapshots_parity.sql")
+                .split(';')
+                .filter(|s| {
+                    s.trim()
+                        .starts_with("ALTER TABLE movie_alternative_titles ADD COLUMN ")
+                }),
+        )
+    {
         let trimmed = stmt.trim();
         let Some(rest) = trimmed.strip_prefix("ALTER TABLE ") else {
             continue;
@@ -714,6 +734,22 @@ async fn foundation_real_runner_upgrade_backup_reopen_preserves_predecessor() ->
         let (identity, _) = row.split_once("|Text(\"CREATE ").unwrap();
         *row = format!("{identity}|Text({definition:?})");
     }
+    // 0295 rebuilds file_metadata to permit TV original paths. Check its complete
+    // replacement DDL, including the quoted name left by SQLite's RENAME.
+    let housekeeping = include_str!("../../migrations/0295_housekeeping_snapshots_parity.sql");
+    let definition = housekeeping[housekeeping
+        .find("CREATE TABLE file_metadata_next (")
+        .unwrap()..]
+        .split_once(";\n")
+        .unwrap()
+        .0
+        .replacen("file_metadata_next", "\"file_metadata\"", 1);
+    let row = upgrade_before[20]
+        .iter_mut()
+        .find(|row| row.contains("CREATE TABLE file_metadata ("))
+        .unwrap();
+    let (identity, _) = row.split_once("|Text(\"CREATE ").unwrap();
+    *row = format!("{identity}|Text({definition:?})");
     // 0280 widens only the stored JSON byte limit.
     let formats = upgrade_before[20]
         .iter_mut()
@@ -739,14 +775,16 @@ async fn foundation_real_runner_upgrade_backup_reopen_preserves_predecessor() ->
     // movie_alternative_titles [4], release_hash=NULL on file_metadata [6], and title=NULL
     // on seasons [9].
     for row in &mut upgrade_before[4] {
-        row.push_str(r#"|Text("tmdb")|Integer(0)|Null"#);
+        // 0295 leaves the derived clean title unset until housekeeping.
+        row.push_str(r#"|Text("tmdb")|Integer(0)|Null|Null"#);
     }
     // 0255 leaves scene_name NULL on pre-existing file_metadata rows; 0294 leaves release_hash NULL.
     for row in &mut upgrade_before[6] {
         row.push_str("|Null|Null");
     }
+    // 0305 adds banner_url after the nullable season title without inventing artwork.
     for row in &mut upgrade_before[9] {
-        row.push_str("|Null");
+        row.push_str("|Null|Null");
     }
     // 0176 marks retained commands as not refused for their size.
     for row in &mut upgrade_before[15] {
@@ -835,7 +873,13 @@ async fn foundation_real_runner_upgrade_backup_reopen_preserves_predecessor() ->
         0
     );
     assert_eq!(scalar(&c, "SELECT count(*) FROM series WHERE network IS NULL AND original_country IS NULL AND status IS NULL AND genres_json IS NULL").await?, 1);
-    assert_eq!(scalar(&c, "SELECT count(*) FROM movie_metadata WHERE studio IS NULL AND genres_json IS NULL AND keywords_json IS NULL").await?, 3);
+    // The predecessor projection omits the new sparse facts. 0305 must not
+    // synthesize movie metadata or episode credits for an existing catalog.
+    assert_eq!(scalar(&c, "SELECT count(*) FROM movie_metadata WHERE studio IS NULL AND genres_json IS NULL AND keywords_json IS NULL AND kodi_json IS NULL").await?, 3);
+    assert_eq!(
+        scalar(&c, "SELECT count(credits_json) FROM episodes").await?,
+        0
+    );
     assert_eq!(
         scalar(
             &c,

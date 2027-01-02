@@ -1332,6 +1332,49 @@ async fn check(tv: bool) -> Result<(), Error> {
     )
     .await;
     assert_eq!(empty, json!({"devices":[]}));
+    // The controls are write-only. Verify that blank PUT fields retain the
+    // private destinations saved on POST, on each independently mounted router.
+    for (provider, control, key, destination) in [
+        ("Join", "deviceIds", "device_ids", "id-sentinel"),
+        ("Join", "deviceNames", "device_names", "name-sentinel"),
+        (
+            "SendGrid",
+            "baseUrl",
+            "base_url",
+            "https://sentinel.example.org",
+        ),
+    ] {
+        let mut draft = template(provider).clone();
+        assert!(field(&draft, control).is_null());
+        let name = format!("{provider} {control} fixture");
+        draft["name"] = json!(name);
+        draft["onGrab"] = json!(true);
+        let fields = draft["fields"].as_array_mut().unwrap();
+        fields.iter_mut().find(|f| f["name"] == control).unwrap()["value"] = json!(destination);
+        fields.push(json!({"name":"apiKey","value":"fixture-sentinel"}));
+        if provider == "SendGrid" {
+            fields.push(json!({"name":"from","value":"sender@example.org"}));
+            fields.push(json!({"name":"recipients","value":"reader@example.org"}));
+        }
+        let saved = write(client.post(&route), draft, 201).await;
+        assert!(field(&saved, control).is_null());
+        assert!(!saved.to_string().contains("sentinel"));
+        let detail = format!("{route}/{}", saved["id"]);
+        assert_eq!(response(&client, &detail, 200).await, saved);
+        assert_eq!(write(client.put(&detail), saved.clone(), 202).await, saved);
+        let native = store
+            .list()
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|n| n.name == name)
+            .unwrap();
+        assert_eq!(
+            serde_json::to_value(&native.settings[key])?,
+            json!(destination)
+        );
+        assert_eq!(client.delete(&detail).send().await?.status(), 200);
+    }
     assert!(field(template("Telegram"), "chatId").is_null());
     assert!(field(template("Email"), "server").is_null());
     let mut mail = template("Email").clone();

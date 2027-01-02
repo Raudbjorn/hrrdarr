@@ -609,6 +609,8 @@ pub(in crate::metadata) async fn tvdb_series(
         episodes: parsed.episodes,
         dvd_mapping: None,
         order_from_provider: true,
+        season_banners: Default::default(),
+        episode_credits: Default::default(),
         season_posters: parsed.season_posters,
         episode_stills: parsed.episode_stills,
         images: parse_artworks(wire.artworks),

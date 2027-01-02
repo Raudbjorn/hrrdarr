@@ -318,24 +318,25 @@ async fn description_replace(
     use crate::metadata::description::{ratings_json, translations_json};
     let row = c
         .query(
-            "SELECT original_title,overview,ratings_json,translations_json,regional_certifications_json,localized_plots_json FROM movie_metadata WHERE id=?",
+            "SELECT original_title,overview,ratings_json,translations_json,regional_certifications_json,localized_plots_json,kodi_json FROM movie_metadata WHERE id=?",
             [id],
         )
         .await?
         .next()
         .await?
         .ok_or(Error::TargetChanged)?;
-    let prior: [Option<String>; 6] = [
+    let prior: [Option<String>; 7] = [
         row.get(0)?,
         row.get(1)?,
         row.get(2)?,
         row.get(3)?,
         row.get(4)?,
         row.get(5)?,
+        row.get(6)?,
     ];
     drop(row);
     // None is an absent group; the stored value stays.
-    let supplied: [Option<String>; 6] = [
+    let supplied: [Option<String>; 7] = [
         description.original_title.clone(),
         description.overview.clone(),
         description
@@ -350,6 +351,21 @@ async fn description_replace(
             .transpose()?,
         description.regional_certifications_json.clone(),
         description.localized_plots_json.clone(),
+        if let Some(patch) = &description.kodi_json {
+            Some(
+                c.query(
+                    "SELECT json_patch(coalesce(?1,'{}'),?2)",
+                    params![prior[6].clone(), patch.as_str()],
+                )
+                .await?
+                .next()
+                .await?
+                .ok_or(Error::Conflict)?
+                .get(0)?,
+            )
+        } else {
+            None
+        },
     ];
     let mut next = prior.clone();
     for (slot, value) in next.iter_mut().zip(supplied) {
@@ -367,10 +383,11 @@ async fn description_replace(
         translations,
         certifications,
         plots,
+        kodi,
     ] = next;
     c.execute(
-        "UPDATE movie_metadata SET original_title=?,overview=?,ratings_json=?,translations_json=?,regional_certifications_json=?,localized_plots_json=? WHERE id=?",
-        params![original_title, overview, ratings, translations,certifications,plots, id],
+        "UPDATE movie_metadata SET original_title=?,overview=?,ratings_json=?,translations_json=?,regional_certifications_json=?,localized_plots_json=?,kodi_json=? WHERE id=?",
+        params![original_title, overview, ratings, translations,certifications,plots,kodi, id],
     )
     .await?;
     Ok(true)
@@ -878,7 +895,7 @@ async fn series(c: &Connection, id: i64, detail: SeriesDetails) -> Result<u16> {
     // All ambiguous identities and monitoring policy are checked before modifying any row.
     super::episode_order::record(c, id, &detail, &effective_season_type, dvd).await?;
     let facts_changed = series_facts(c, id, &detail, true).await?;
-    let title_changed=c.execute("UPDATE series SET title=?1,year=COALESCE(?2,year) WHERE id=?3 AND (title IS NOT ?1 OR year IS NOT COALESCE(?2,year))",params![detail.title,detail.year,id]).await?;
+    let title_changed=c.execute("UPDATE series SET title=?1,year=COALESCE(?2,year) WHERE id=?3 AND (title IS NOT ?1 OR year IS NOT COALESCE(?2,year))",params![detail.title.as_str(),detail.year,id]).await?;
     let mut changed = u16::from(facts_changed || title_changed > 0);
     for (number, monitored) in additions {
         let title = detail.season_titles.get(&number).and_then(Option::as_deref);
@@ -919,8 +936,8 @@ async fn series(c: &Connection, id: i64, detail: SeriesDetails) -> Result<u16> {
         )
         .await?;
     }
-    for episode in detail.episodes {
-        let mut facts = episode_facts(&episode);
+    for episode in &detail.episodes {
+        let mut facts = episode_facts(episode);
         if let Some(stored) = old.get(&episode.tvdb_id) {
             facts.extend([stored.id, episode.season, episode.number].map(Value::Integer));
             changed+=c.execute("UPDATE episodes SET season=?12,number=?13,title=?1,air_date=COALESCE(?2,air_date),air_date_utc=COALESCE(?3,air_date_utc),absolute_episode_number=COALESCE(?4,absolute_episode_number),runtime=COALESCE(?5,runtime),overview=COALESCE(?6,overview),finale_type=COALESCE(?7,finale_type),aired_after_season_number=COALESCE(?8,aired_after_season_number),aired_before_season_number=COALESCE(?9,aired_before_season_number),aired_before_episode_number=COALESCE(?10,aired_before_episode_number) WHERE id=?11 AND (season IS NOT ?12 OR number IS NOT ?13 OR title IS NOT ?1 OR air_date IS NOT COALESCE(?2,air_date) OR air_date_utc IS NOT COALESCE(?3,air_date_utc) OR absolute_episode_number IS NOT COALESCE(?4,absolute_episode_number) OR runtime IS NOT COALESCE(?5,runtime) OR overview IS NOT COALESCE(?6,overview) OR finale_type IS NOT COALESCE(?7,finale_type) OR aired_after_season_number IS NOT COALESCE(?8,aired_after_season_number) OR aired_before_season_number IS NOT COALESCE(?9,aired_before_season_number) OR aired_before_episode_number IS NOT COALESCE(?10,aired_before_episode_number))",facts).await? as u16;
@@ -950,8 +967,7 @@ async fn series(c: &Connection, id: i64, detail: SeriesDetails) -> Result<u16> {
             )
             .await? as u16;
     }
-    crate::artwork::record_tv_sources(c, id, &detail.season_posters, &detail.episode_stills)
-        .await?;
+    crate::artwork::record_tv_sources(c, id, &detail).await?;
     // A complete replacement can touch both old and new catalogs. The command
     // receipt is bounded to one catalog (migration 0021).
     Ok(changed.min((MAX_SEASONS + MAX_EPISODES + 1) as u16))
@@ -994,6 +1010,26 @@ mod tests {
         let sparse: MovieDetails =
             serde_json::from_value(json!({"tmdb_id":1,"title":"Movie"})).unwrap();
         assert!(!movie_facts(&c, 1, &sparse, false).await.unwrap());
+        let mut extras = sparse.description.clone();
+        extras.kodi_json = Some(json!({"tagline":"Hello","top250":123}).to_string());
+        assert!(description_replace(&c, 1, &extras).await.unwrap());
+        extras.kodi_json = Some(json!({"countries":["Iceland"]}).to_string());
+        assert!(description_replace(&c, 1, &extras).await.unwrap());
+        assert!(!description_replace(&c, 1, &extras).await.unwrap());
+        let stored: String = c
+            .query("SELECT kodi_json FROM movie_metadata WHERE id=1", ())
+            .await
+            .unwrap()
+            .next()
+            .await
+            .unwrap()
+            .unwrap()
+            .get(0)
+            .unwrap();
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&stored).unwrap(),
+            json!({"tagline":"Hello","top250":123,"countries":["Iceland"]})
+        );
         for empty_prior in [false, true] {
             c.execute(
                 "UPDATE series SET genres_json=?",

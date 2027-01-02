@@ -385,6 +385,9 @@ async fn file_bound_formats_preserve_owner_and_conflicting_xml() -> Result<(), E
     .await?;
     c.execute_batch(r#"
         UPDATE series SET tvmaze_id=32 WHERE id=7;
+        UPDATE seasons SET title='First & only' WHERE series_id=7;
+        UPDATE episodes SET credits_json='{"director":["Director"],"credits":["Writer"]}' WHERE series_id=7;
+        UPDATE movie_metadata SET kodi_json='{"tagline":"Hello","countries":["Iceland"],"top250":121}' WHERE id=9;
         INSERT INTO tags(id,media_type,label) VALUES(71,'tv','family'),(72,'movies','classic');
         INSERT INTO series_tags(series_id,tag_id) VALUES(7,71);
         INSERT INTO movie_tags(movie_id,tag_id) VALUES(7,72);
@@ -392,7 +395,7 @@ async fn file_bound_formats_preserve_owner_and_conflicting_xml() -> Result<(), E
         INSERT INTO movie_credits(metadata_id,credit_tmdb_id,person_tmdb_id,person_name,character,credit_order,credit_type)
         VALUES(9,'abc',45,'A & B','<Lead>',0,'cast');
         INSERT INTO file_metadata(media_type,episode_file_id,media_info_json)
-        VALUES('tv',4,'{"video_codec":"h264","width":1920,"audio_streams":[{"format":"AAC","channels":2}],"subtitle_streams":[{"language":"en"}]}');
+        VALUES('tv',4,'{"video_codec":"h264","width":1920,"height":1080,"video_bitrate":456,"video_fps":25,"scan_type":"Progressive","video_dynamic_range_type":"HDR10","runtime_ticks":600000000,"audio_streams":[{"format":"AAC","channels":2}],"subtitle_streams":[{"language":"en"}]}');
         INSERT INTO file_metadata(media_type,movie_file_id,media_info_json)
         VALUES('movies',8,'{"video_codec":"hevc","height":1080}');
     "#).await?;
@@ -422,6 +425,17 @@ async fn file_bound_formats_preserve_owner_and_conflicting_xml() -> Result<(), E
             if tv { "tvshow" } else { "movie" }
         );
         for (field, text) in [
+            ("order", "0"),
+            if tv {
+                ("namedseason", "First & only")
+            } else {
+                ("tagline", "Hello")
+            },
+            if tv {
+                ("studio", "A & B")
+            } else {
+                ("country", "Iceland")
+            },
             ("name", "A & B"),
             ("role", "<Lead>"),
             ("tag", if tv { "family" } else { "classic" }),
@@ -486,6 +500,14 @@ async fn file_bound_formats_preserve_owner_and_conflicting_xml() -> Result<(), E
                     };
                     if writer == "kodi" {
                         for (name, text) in [
+                            ("aspect", "1.7778"),
+                            ("bitrate", "456"),
+                            ("framerate", "25"),
+                            ("scantype", "Progressive"),
+                            ("hdrtype", "HDR10"),
+                            ("duration", "1"),
+                            ("director", "Director"),
+                            ("credits", "Writer"),
                             ("codec", "h264"),
                             ("codec", "AAC"),
                             ("language", "en"),
@@ -3219,13 +3241,19 @@ async fn tv_writer_images_use_the_first_episode_and_survive_cursor_resumption() 
         .await;
         let c = f.db.connect().await?;
         c.execute_batch("INSERT INTO seasons(series_id,number) VALUES(7,0);
+            UPDATE seasons SET banner_url='https://artworks.thetvdb.com/banners/posters/banner.png' WHERE series_id=7 AND number=1;
+            INSERT INTO artwork_sources(domain,owner_id,cover_type,remote_url,observed_at) VALUES('series',99,'poster','https://artworks.thetvdb.com/banners/posters/series.png',1);
             INSERT INTO season_posters VALUES(7,0,'https://artworks.thetvdb.com/banners/posters/s.png'),(7,1,'https://artworks.thetvdb.com/banners/posters/s.png');
             INSERT INTO episode_stills VALUES(7,'https://artworks.thetvdb.com/banners/posters/e.png');").await?;
         let images: Images = Arc::default();
-        for name in ["s", "e"] {
+        // Distinct dimensions survive JPEG transcoding and expose wrong source selection.
+        for (name, width) in [("s", 1), ("e", 1), ("banner", 2), ("series", 3)] {
+            let mut image = std::io::Cursor::new(Vec::new());
+            image::DynamicImage::new_rgb8(width, 1)
+                .write_to(&mut image, image::ImageFormat::Png)?;
             images.lock().unwrap().insert(
                 format!("/artworks.thetvdb.com/banners/posters/{name}.png"),
-                Some(png()),
+                Some(image.into_inner()),
             );
         }
         let (service, server) = artwork_service(&f, &images).await?;
@@ -3253,6 +3281,17 @@ async fn tv_writer_images_use_the_first_episode_and_survive_cursor_resumption() 
         }
         if writer == "kodi" {
             assert!(show.join("season-specials-poster.jpg").exists());
+            for (name, width) in [("season01-banner.jpg", 2), ("season-all-poster.jpg", 3)] {
+                assert_eq!(image::open(show.join(name))?.width(), width);
+                assert_eq!(
+                    image::guess_format(&fs::read(show.join(name))?)?,
+                    image::ImageFormat::Jpeg
+                );
+            }
+        }
+        if writer == "kodi" {
+            // An absent new banner plus a conflicting still must leave the previous banner active.
+            c.execute("UPDATE seasons SET banner_url='https://artworks.thetvdb.com/banners/posters/unavailable.png' WHERE series_id=7 AND number=1",()).await?;
         }
         fs::write(folder.join(still), b"edited")?;
         refreshed(&f, "tv", 7).await?;
@@ -3260,11 +3299,80 @@ async fn tv_writer_images_use_the_first_episode_and_survive_cursor_resumption() 
             .await
             .unwrap();
         assert_eq!(fs::read(folder.join(still))?, b"edited");
+        if writer == "kodi" {
+            assert_eq!(count(&c,"SELECT count(*) FROM metadata_files WHERE retired=0 AND path LIKE '%/season01-banner.jpg'").await,1);
+        }
         assert_eq!(
             job(&f, "tv").await.unwrap().1.as_deref(),
             Some("metadata_file_user_owned")
         );
         server.abort();
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn rescans_recognize_matching_external_documents_without_taking_write_ownership()
+-> Result<(), Error> {
+    let f = Fixture::new().await?;
+    kodi_movie(&f).await?;
+    fs::write(f.dir.join("tv/Show/Season 1/two.mkv"), "fixture")?;
+    f.call(
+        "PUT",
+        "tv",
+        "/kodi",
+        json!({"enabled":true,"episode_mappings":false,"revision":1}),
+        200,
+    )
+    .await;
+    let c = f.db.connect().await?;
+    for (domain, column, path, content) in [
+        (
+            "tv",
+            "series_id",
+            "tv/Show/tvshow.nfo",
+            "<tvshow><title>Example</title><notes>External</notes></tvshow>",
+        ),
+        (
+            "movies",
+            "movie_id",
+            "movies/Film/Feature.nfo",
+            r#"<movie><uniqueid type="tmdb">83</uniqueid><notes>External</notes></movie>"#,
+        ),
+    ] {
+        let path = f.dir.join(path);
+        fs::write(&path, content)?;
+        c.execute_batch(&format!("INSERT INTO rescan_commands(id,media_type,{column},next_attempt_at,created_at) VALUES('{}','{domain}',7,0,1);
+            UPDATE rescan_commands SET status='running',attempts=1,started_at=2 WHERE status='queued';
+            UPDATE rescan_commands SET status='succeeded',completed_at=3,files_adopted=0,files_removed=0 WHERE status='running';",uuid::Uuid::new_v4())).await?;
+        assert!(run(&f).await);
+        assert_eq!(job(&f, domain).await, None);
+        assert_eq!(
+            count(
+                &c,
+                &format!("SELECT count(*) FROM metadata_imports WHERE {column}=7")
+            )
+            .await,
+            1
+        );
+        assert_eq!(count(&c,&format!("SELECT count(*) FROM metadata_files WHERE media_type='{domain}' AND path LIKE '%.nfo' AND media_path IS NULL")).await,0);
+        assert_eq!(fs::read_to_string(&path)?, content);
+    }
+    // Both domains have owner 7. Recognition survives normal jobs without
+    // authorizing a second registration outside a rescan.
+    assert_eq!(count(&c, "SELECT count(*) FROM metadata_imports").await, 2);
+    assert_eq!(
+        count(
+            &c,
+            "SELECT count(*) FROM metadata_write_jobs WHERE import_existing=1"
+        )
+        .await,
+        0
+    );
+    c.execute("INSERT INTO metadata_imports(path,implementation,movie_id,sha256) SELECT path,'wdtv',movie_id,sha256 FROM metadata_imports WHERE movie_id=7",()).await?;
+    assert_eq!(
+        count(&c, "SELECT count(*) FROM metadata_imports WHERE movie_id=7").await,
+        2
+    );
     Ok(())
 }

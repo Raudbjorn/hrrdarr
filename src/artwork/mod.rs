@@ -683,28 +683,32 @@ impl Service {
         series_id: i64,
         season: i64,
         episode_id: Option<i64>,
+        banner: bool,
         deadline: Option<tokio::time::Instant>,
     ) -> Result<Image, Failure> {
         let c = self.db.connect().await?;
-        let source =
-            || async {
-                let mut rows = match episode_id {
+        let source = || async {
+            let mut rows = match episode_id {
                 Some(id) => c.query(
                     "SELECT s.url FROM episode_stills s JOIN episodes e ON e.id=s.episode_id
                      WHERE e.series_id=? AND e.season=? AND e.id=?",
                     [series_id, season, id],
+                ).await?,
+                None if banner => c.query(
+                    "SELECT banner_url FROM seasons WHERE series_id=? AND number=? AND banner_url IS NOT NULL",
+                    [series_id,season],
                 ).await?,
                 None => c.query(
                     "SELECT url FROM season_posters WHERE series_id=? AND season=?",
                     [series_id, season],
                 ).await?,
             };
-                rows.next()
-                    .await?
-                    .ok_or(Failure::Missing)?
-                    .get::<String>(0)
-                    .map_err(Failure::from)
-            };
+            rows.next()
+                .await?
+                .ok_or(Failure::Missing)?
+                .get::<String>(0)
+                .map_err(Failure::from)
+        };
         let raw = source().await?;
         let url = admit(&raw)
             .filter(|url| !fetch::is_svg(url))

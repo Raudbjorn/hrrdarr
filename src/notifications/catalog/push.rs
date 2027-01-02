@@ -288,7 +288,10 @@ fn join(c: &Config, m: &Message) -> Result<Vec<Outgoing>, &'static str> {
     let api_key = c.text("api_key");
     let priority = c.opt("priority").unwrap_or("0");
     let names = c.list("device_names").join(",");
-    let device = if names.is_empty() {
+    let ids = c.list("device_ids").join(",");
+    let device = if !ids.is_empty() {
+        ("deviceIds", ids.as_str())
+    } else if names.is_empty() {
         ("deviceId", "group.all")
     } else {
         ("deviceNames", names.as_str())
@@ -517,7 +520,9 @@ pub fn implementations() -> Vec<Implementation> {
                 vec![
                     Field::secret("api_key", "API key").required(),
                     Field::text("device_names", "Device names")
-                        .help("Comma separated; empty means all devices."),
+                        .help("Comma separated. Leave both device lists blank for all devices."),
+                    Field::text("device_ids", "Device IDs")
+                        .help("Comma separated. Use IDs or names."),
                     Field::select("priority", "Priority", "0", &priority_options()),
                 ]
             },

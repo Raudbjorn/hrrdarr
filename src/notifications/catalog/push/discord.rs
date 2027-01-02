@@ -31,6 +31,7 @@ pub(super) fn fields() -> Vec<Field> {
             .required()
             .help("Channel webhook; treated as a secret."),
         Field::text("username", "Username").default_text("hrrdarr"),
+        Field::url("avatar_url", "Avatar URL"),
         Field::text("author", "Embed author").max_length(256),
         selection("grab_fields", "Grab fields"),
         selection("import_fields", "Import fields"),

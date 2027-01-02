@@ -20,6 +20,9 @@ pub struct MovieDescription {
     // Provider-only writer facts. Never accept these from a library API body.
     #[serde(skip)]
     #[ts(skip)]
+    pub(crate) kodi_json: Option<String>,
+    #[serde(skip)]
+    #[ts(skip)]
     pub(crate) regional_certifications_json: Option<String>,
     #[serde(skip)]
     #[ts(skip)]
@@ -487,6 +490,18 @@ mod tests {
                 .details()
                 .unwrap()
         };
+        for patch in [
+            json!({"countries":["Iceland"]}),
+            json!({"tagline":null}),
+            json!({"top250":12}),
+            json!({"countries":[]}),
+        ] {
+            let serialized = wire(patch.clone()).description.kodi_json.unwrap();
+            assert_eq!(
+                serde_json::from_str::<serde_json::Value>(&serialized).unwrap(),
+                patch
+            );
+        }
         let full = wire(json!({})).description;
         assert_eq!(full.original_title.as_deref(), Some("Arco"));
         assert_eq!(full.overview.as_deref(), Some("Line\nTwo"));
@@ -680,5 +695,58 @@ mod tests {
                 .as_deref(),
             Some("Bokmål handling")
         );
+    }
+}
+
+/// Optional provider facts, independent of title identity and language selection.
+#[derive(Default, Deserialize)]
+pub(super) struct MovieExtras {
+    #[serde(default, deserialize_with = "super::lenient")]
+    tagline: Option<Option<String>>,
+    #[serde(
+        default,
+        alias = "productionCountries",
+        alias = "production_countries",
+        deserialize_with = "super::lenient"
+    )]
+    countries: Option<Option<Vec<serde_json::Value>>>,
+    #[serde(
+        default,
+        alias = "top250",
+        alias = "imdbTop250",
+        deserialize_with = "super::lenient"
+    )]
+    top_250: Option<Option<i64>>,
+}
+impl MovieExtras {
+    pub(super) fn json(self) -> Option<String> {
+        // lenient deserializes a present null to Some(None). Only supplied
+        // fields enter the JSON merge patch, where null removes a stored value.
+        let mut patch = serde_json::Map::new();
+        if let Some(value) = self.tagline
+            && let Ok(tagline) = blank_is_none(value, 1024, false)
+        {
+            patch.insert("tagline".into(), serde_json::json!(tagline));
+        }
+        if let Some(top) = self.top_250
+            && top.is_none_or(|rank| (1..=250).contains(&rank))
+        {
+            patch.insert("top250".into(), serde_json::json!(top));
+        }
+        if let Some(countries) = self.countries {
+            let names = countries.map(|rows| {
+                rows.into_iter()
+                    .take(32)
+                    .filter_map(|value| {
+                        let name = value.as_str().or_else(|| value["name"].as_str())?;
+                        blank_is_none(Some(name.to_owned()), 128, false)
+                            .ok()
+                            .flatten()
+                    })
+                    .collect::<Vec<_>>()
+            });
+            patch.insert("countries".into(), serde_json::json!(names));
+        }
+        (!patch.is_empty()).then(|| serde_json::Value::Object(patch).to_string())
     }
 }

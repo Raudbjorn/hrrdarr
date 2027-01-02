@@ -4,6 +4,8 @@ use super::*;
 pub(super) struct TvImage {
     library: String,
     season: i64,
+    series_poster: Option<artwork::ArtworkOwner>,
+    banner: bool,
     pub(super) episode: Option<i64>,
     media: Option<String>,
     folder: String,
@@ -17,6 +19,43 @@ pub(super) async fn seasons(
     library: &str,
     out: &mut Vec<Target>,
 ) -> Result<()> {
+    if matches!(consumer, Consumer::KodiTv) {
+        let mut rows = c.query("SELECT s.tvdb_id FROM series s JOIN artwork_sources a ON a.domain='series' AND a.owner_id=s.tvdb_id AND a.cover_type='poster' WHERE s.id=?", [owner]).await?;
+        if let Some(row) = rows.next().await?
+            && let Some(key) =
+                artwork::ArtworkOwner::new(artwork::ArtworkDomain::Series, row.get(0)?)
+        {
+            out.push(Target::TvImage(TvImage {
+                library: library.to_owned(),
+                season: 0,
+                series_poster: Some(key),
+                banner: false,
+                episode: None,
+                media: None,
+                folder: library.to_owned(),
+                leaf: "season-all-poster.jpg".to_owned(),
+            }));
+        }
+        let mut rows=c.query("SELECT number FROM seasons WHERE series_id=? AND banner_url IS NOT NULL ORDER BY number LIMIT ?",params![owner,MAX_FILES]).await?;
+        while let Some(row) = rows.next().await? {
+            let season: i64 = row.get(0)?;
+            let leaf = if season == 0 {
+                "season-specials-banner.jpg".to_owned()
+            } else {
+                format!("season{season:02}-banner.jpg")
+            };
+            out.push(Target::TvImage(TvImage {
+                library: library.to_owned(),
+                season,
+                series_poster: None,
+                banner: true,
+                episode: None,
+                media: None,
+                folder: library.to_owned(),
+                leaf,
+            }));
+        }
+    }
     let sql = format!(
         "SELECT p.season,(SELECT f.path FROM episodes e JOIN episode_files f
         ON e.episode_file_id=f.id AND e.series_id=f.series_id
@@ -60,6 +99,8 @@ pub(super) async fn seasons(
         out.push(Target::TvImage(TvImage {
             library: library.to_owned(),
             season,
+            series_poster: None,
+            banner: false,
             episode: None,
             media: None,
             folder,
@@ -98,6 +139,8 @@ pub(super) fn still(
     Ok(Target::TvImage(TvImage {
         library: library.to_owned(),
         season,
+        series_poster: None,
+        banner: false,
         episode: Some(episode),
         media: Some(path),
         folder,
@@ -140,6 +183,8 @@ pub(super) async fn write(
     let TvImage {
         library,
         season,
+        series_poster,
+        banner,
         episode,
         media,
         folder,
@@ -152,10 +197,16 @@ pub(super) async fn write(
         return Err(invalid());
     }
     let deadline = tokio::time::Instant::now() + ARTWORK_FETCH_LIMIT;
-    let image = match service
-        .remote_tv_by(owner, season, episode, Some(deadline))
-        .await
-    {
+    let image = if let Some(key) = series_poster {
+        service
+            .remote_by(key, artwork::CoverType::Poster, Some(deadline))
+            .await
+    } else {
+        service
+            .remote_tv_by(owner, season, episode, banner, Some(deadline))
+            .await
+    };
+    let image = match image {
         Ok(image) => image,
         Err(artwork::Failure::Missing) => return Ok(()),
         Err(_) => return Err(Error(StatusCode::SERVICE_UNAVAILABLE, ARTWORK_UNAVAILABLE)),
