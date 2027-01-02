@@ -1,10 +1,11 @@
 //! SSRF host classification, redirect hop policy, release-push host allowlists,
 //! and Cloudflare challenge classification for provider HTTP transport.
 use super::HttpError;
-use std::net::IpAddr;
+use std::{collections::HashMap, net::IpAddr, time::Duration};
 
 pub(super) const CLOUDFLARE_SNIPPET_BYTES: usize = 64 * 1024;
 const SESSION_HEADER: &str = "x-transmission-session-id";
+const PUSH_DNS_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// Rejects every IP address that is not globally routable unicast.
 pub(crate) fn non_public(ip: IpAddr) -> bool {
@@ -89,6 +90,7 @@ pub(super) fn validate_redirect_hop(
     current: &url::Url,
     next: &url::Url,
     public_seen: bool,
+    allowlisted: Option<&PushHostPolicy>,
 ) -> Result<bool, HttpError> {
     if !matches!(next.scheme(), "http" | "https") || next.host().is_none() {
         return Err(HttpError::Redirect);
@@ -97,15 +99,22 @@ pub(super) fn validate_redirect_hop(
         return Err(HttpError::Redirect);
     }
     if next.origin() == current.origin() {
-        return Ok(public_seen || is_public_host(next));
+        return Ok(
+            public_seen || (allowlisted.is_none_or(|p| !p.matches(next)) && is_public_host(next))
+        );
     }
-    let from_public = public_seen || is_public_host(current);
-    let next_public = is_public_host(next);
+    let from_allowlisted = !public_seen && allowlisted.is_some_and(|p| p.matches(current));
+    let next_allowlisted = allowlisted.is_some_and(|p| p.matches(next));
+    let from_public = public_seen || (!from_allowlisted && is_public_host(current));
+    let next_public = !next_allowlisted && is_public_host(next);
     if from_public {
-        if !next_public {
+        if !is_public_host(next) {
             return Err(HttpError::Redirect);
         }
         return Ok(true);
+    }
+    if next_allowlisted {
+        return Ok(false);
     }
     if next_public {
         return Ok(true);
@@ -179,6 +188,7 @@ struct PushHostEntry {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PushHostPolicy {
     allowed_hosts: Vec<PushHostEntry>,
+    test_dns: HashMap<String, Vec<IpAddr>>,
 }
 
 impl PushHostPolicy {
@@ -194,6 +204,7 @@ impl PushHostPolicy {
             .collect();
         Self {
             allowed_hosts: entries,
+            test_dns: HashMap::new(),
         }
     }
 
@@ -206,7 +217,92 @@ impl PushHostPolicy {
         for entry in entries {
             allowed_hosts.push(parse_host_entry(entry.as_ref())?);
         }
-        Ok(Self { allowed_hosts })
+        Ok(Self {
+            allowed_hosts,
+            test_dns: HashMap::new(),
+        })
+    }
+
+    /// Test seam: supplies deterministic DNS answers for delegated URL / tracker checks.
+    #[doc(hidden)]
+    pub fn with_test_dns(mut self, entries: &[(&str, &[IpAddr])]) -> Self {
+        for (host, ips) in entries {
+            self.test_dns.insert(
+                host.trim_end_matches('.').to_ascii_lowercase(),
+                ips.to_vec(),
+            );
+        }
+        self
+    }
+
+    async fn resolve_host(&self, host: &str, port: u16) -> Option<Vec<IpAddr>> {
+        let key = host.trim_end_matches('.').to_ascii_lowercase();
+        if let Some(ips) = self.test_dns.get(&key) {
+            return Some(ips.clone());
+        }
+        let lookup = tokio::time::timeout(
+            PUSH_DNS_TIMEOUT,
+            tokio::net::lookup_host((host.to_owned(), port)),
+        )
+        .await
+        .ok()?
+        .ok()?;
+        let ips: Vec<IpAddr> = lookup.map(|addr| addr.ip()).collect();
+        (!ips.is_empty()).then_some(ips)
+    }
+
+    async fn verify_resolved_host(&self, url: &url::Url, default_port: u16) -> bool {
+        let Some(host) = url.domain() else {
+            return true;
+        };
+        let port = url.port_or_known_default().unwrap_or(default_port);
+        let Some(ips) = self.resolve_host(host, port).await else {
+            return false;
+        };
+        if self.matches(url) {
+            ips.into_iter().all(|ip| !always_denied_ip(ip))
+        } else {
+            ips.into_iter().all(|ip| !non_public(ip))
+        }
+    }
+
+    /// Validates an HTTP(S) `.torrent`/`.nzb` URL received on V3 release push,
+    /// including DNS resolution for cross-origin hostnames before delegated fetches.
+    pub(crate) async fn verify_download(
+        &self,
+        url: &url::Url,
+        configured_endpoint: Option<&url::Url>,
+    ) -> bool {
+        if !self.allows_download(url, configured_endpoint) {
+            return false;
+        }
+        if configured_endpoint.is_some_and(|ep| ep.origin() == url.origin()) {
+            return true;
+        }
+        self.verify_resolved_host(url, 80).await
+    }
+
+    /// Validates a `&tr=` tracker URL carried on a pushed `magnet:` URI, including
+    /// DNS resolution so non-allowlisted hostnames cannot target private/metadata IPs.
+    pub(crate) async fn verify_magnet_tracker(
+        &self,
+        tracker: &url::Url,
+        configured_endpoint: Option<&url::Url>,
+    ) -> bool {
+        if !self.allows_magnet_tracker(tracker, configured_endpoint) {
+            return false;
+        }
+        if configured_endpoint.is_some_and(|ep| {
+            matches!(tracker.scheme(), "http" | "https") && ep.origin() == tracker.origin()
+        }) {
+            return true;
+        }
+        let default_port = match tracker.scheme() {
+            "https" => 443,
+            "udp" => 80,
+            _ => 80,
+        };
+        self.verify_resolved_host(tracker, default_port).await
     }
 
     pub(crate) fn matches(&self, url: &url::Url) -> bool {

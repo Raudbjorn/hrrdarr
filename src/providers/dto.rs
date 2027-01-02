@@ -466,17 +466,25 @@ pub struct ProviderInput {
     pub name: String,
     pub enabled: bool,
     pub priority: u8,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional = nullable)]
-    pub http_timeout_seconds: Option<u16>,
+    #[serde(default, deserialize_with = "change")]
+    #[ts(as = "Option<u16>", optional = nullable)]
+    pub http_timeout_seconds: Change<u16>,
     pub settings: ProviderSettings,
     #[serde(default, deserialize_with = "change")]
     #[ts(as="Option<Credentials>",optional=nullable)]
     pub credentials: Change<Credentials>,
 }
 impl ProviderInput {
-    pub(crate) fn http_timeout(&self) -> Option<std::time::Duration> {
-        self.http_timeout_seconds
+    pub(crate) fn resolved_http_timeout_seconds(&self, existing: Option<u16>) -> Option<u16> {
+        match self.http_timeout_seconds {
+            Change::Missing => existing,
+            Change::Null => None,
+            Change::Value(seconds) => Some(seconds),
+        }
+    }
+
+    pub(crate) fn http_timeout(&self, existing: Option<u16>) -> Option<std::time::Duration> {
+        self.resolved_http_timeout_seconds(existing)
             .map(|seconds| std::time::Duration::from_secs(u64::from(seconds)))
     }
 }

@@ -1,6 +1,7 @@
 //! Invert the public projection onto native settings. Keep unexposed options
 //! and exact connection paths on edit. Never move a stored secret to a new URL.
 use super::*;
+use crate::library::Change;
 use axum::extract::Query;
 use native::{
     ProviderInput,
@@ -147,7 +148,6 @@ async fn project(
     };
     let mut source = None;
     let mut stored_seed = native::SeedCriteria::default();
-    let mut stored_timeout = None;
     let mut has_credentials = false;
     let mut shared_enabled = None;
     if let Some(id) = body.id.filter(|id| *id != 0) {
@@ -167,7 +167,6 @@ async fn project(
         }
         has_credentials = p.has_credentials;
         priority = p.priority;
-        stored_timeout = p.http_timeout_seconds;
         if settings[if app.is_tv() { "movies" } else { "tv" }].is_object() {
             shared_enabled = Some(p.enabled);
         }
@@ -459,7 +458,7 @@ async fn project(
         name: body.name,
         enabled,
         priority: body.priority.unwrap_or(priority),
-        http_timeout_seconds: stored_timeout,
+        http_timeout_seconds: Change::Missing,
         credentials,
         settings: serde_json::from_value(settings).map_err(Failure::value)?,
     };

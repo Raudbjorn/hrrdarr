@@ -20,6 +20,7 @@ use hrrdarr::{
 };
 use serde_json::{Value, json};
 use std::{
+    net::{IpAddr, Ipv4Addr},
     path::PathBuf,
     sync::{
         Arc, Mutex,
@@ -356,6 +357,8 @@ async fn assert_ssrf_push_blocked(api_base: &str, blocked_base: &str) {
             "http://169.254.169.254/latest/meta-data.torrent".to_owned(),
             "http://10.0.0.5/private.torrent".to_owned(),
             "http://192.168.1.5/private.nzb".to_owned(),
+            "http://rebind-private.example/private.nzb".to_owned(),
+            "http://rebind-meta.example/meta.torrent".to_owned(),
         ] {
             let (code, resp) = call(
                 api_base,
@@ -415,8 +418,21 @@ async fn autobrr_push_accepts_unconfigured_indexers_and_cross_origin_http_under_
 
     let key = Arc::new(CredentialKey::from_hex(&"11".repeat(32)).unwrap());
     let (native_router, base_client) = providers::router_with_refresh(db.clone(), Some(key));
-    let policy = PushHostPolicy::from_entries([format!("127.0.0.1:{cdn_port}")]).unwrap();
+    let policy = PushHostPolicy::from_entries([format!("localhost:{cdn_port}")])
+        .unwrap()
+        .with_test_dns(&[
+            ("localhost", &[IpAddr::V4(Ipv4Addr::LOCALHOST)]),
+            (
+                "rebind-private.example",
+                &[IpAddr::V4(Ipv4Addr::new(10, 0, 0, 5))],
+            ),
+            (
+                "rebind-meta.example",
+                &[IpAddr::V4(Ipv4Addr::new(169, 254, 169, 254))],
+            ),
+        ]);
     let refresh_client = base_client.with_push_host_policy(policy);
+    let cdn_host_base = format!("http://localhost:{cdn_port}");
 
     let app = native_router
         .nest("/sonarr", v3::router(db.clone(), MediaDomain::Tv))
@@ -461,8 +477,9 @@ async fn autobrr_push_accepts_unconfigured_indexers_and_cross_origin_http_under_
     ] {
         let path = format!("/{mount}/api/v3/release/push");
         let payload = json!({
+            "guid": "SHARED-LOCAL-GUID-1",
             "title": title,
-            "downloadUrl": format!("{cdn_base}/{file}"),
+            "downloadUrl": format!("{cdn_host_base}/{file}"),
             "downloadProtocol": "torrent",
             "indexerId": 0,
             "indexer": "AutobrrUnconfigured",
@@ -477,10 +494,16 @@ async fn autobrr_push_accepts_unconfigured_indexers_and_cross_origin_http_under_
         assert_eq!(first[0]["rejected"], false, "{mount}: {first}");
 
         // Replay returns the same receipt with indexerId: 0.
-        let (code, replay) = call(&api_base, "POST", &path, payload).await;
+        let (code, replay) = call(&api_base, "POST", &path, payload.clone()).await;
         assert_eq!(code, 200, "{mount}: {replay}");
         assert_eq!(replay[0]["receiptId"], first[0]["receiptId"]);
         assert_eq!(replay[0]["indexerId"], 0);
+
+        // Same unconfigured indexer reusing the same GUID with a different release conflicts (409).
+        let mut modified = payload.clone();
+        modified["title"] = json!(format!("{title}.MODIFIED"));
+        let (code, conflict) = call(&api_base, "POST", &path, modified).await;
+        assert_eq!(code, 409, "{mount} same-indexer guid conflict: {conflict}");
 
         // Unconfigured push appears cleanly in GET /{mount}/api/v3/release.
         let (code, listed) = call(
@@ -522,13 +545,16 @@ async fn autobrr_push_accepts_unconfigured_indexers_and_cross_origin_http_under_
         ("sonarr", "Harbor.S01E02.1080p.WEB-DL"),
         ("radarr", "Lighthouse.2021.1080p.WEB-DL"),
     ] {
+        // Reuses the exact same local GUID ("SHARED-LOCAL-GUID-1") under a distinct unconfigured
+        // indexer name to prove independent unconfigured pushers do not collide on one namespace.
         let (code, resp) = call(
             &api_base,
             "POST",
             &format!("/{mount}/api/v3/release/push"),
             json!({
+                "guid": "SHARED-LOCAL-GUID-1",
                 "title": title,
-                "downloadUrl": format!("{cdn_base}/release.nzb"),
+                "downloadUrl": format!("{cdn_host_base}/release.nzb"),
                 "protocol": "usenet",
                 "indexerId": 0,
                 "indexer": "UnconfiguredNewznab",
@@ -540,7 +566,25 @@ async fn autobrr_push_accepts_unconfigured_indexers_and_cross_origin_http_under_
         assert_eq!(code, 200, "{mount} nzb: {resp}");
         assert_eq!(resp[0]["approved"], true, "{mount} nzb: {resp}");
         assert_eq!(resp[0]["indexerId"], 0, "{mount} nzb: {resp}");
+
+        // Unconfigured Usenet push reads back as protocol="usenet" immediately on GET /api/v3/release.
+        let (code, listed) = call(
+            &api_base,
+            "GET",
+            &format!("/{mount}/api/v3/release"),
+            Value::Null,
+        )
+        .await;
+        assert_eq!(code, 200, "{mount} nzb list: {listed}");
+        assert!(
+            listed.as_array().unwrap().iter().any(|item| {
+                item["title"] == title && item["indexerId"] == 0 && item["protocol"] == "usenet"
+            }),
+            "{mount} nzb readback must preserve protocol=usenet: {listed}"
+        );
     }
+
+    let _ = cdn_base;
 
     wait_for_observed(&db, 4).await;
     assert_eq!(mocks.sab_adds.lock().unwrap().len(), 2);
@@ -562,7 +606,26 @@ async fn autobrr_push_allows_rss_disabled_indexers_and_preserves_cross_origin_ma
     let (client_base, client_server) = qbit_and_sab_router(mocks.clone()).await;
 
     let key = Arc::new(CredentialKey::from_hex(&"22".repeat(32)).unwrap());
-    let (native_router, refresh_client) = providers::router_with_refresh(db.clone(), Some(key));
+    let (native_router, base_client) = providers::router_with_refresh(db.clone(), Some(key));
+    let policy = PushHostPolicy::default().with_test_dns(&[
+        (
+            "announce.cross-origin.example",
+            &[IpAddr::V4(Ipv4Addr::new(93, 184, 216, 34))],
+        ),
+        (
+            "tracker.opentrackr.org",
+            &[IpAddr::V4(Ipv4Addr::new(93, 184, 216, 35))],
+        ),
+        (
+            "rebind-private.example",
+            &[IpAddr::V4(Ipv4Addr::new(10, 0, 0, 5))],
+        ),
+        (
+            "rebind-meta.example",
+            &[IpAddr::V4(Ipv4Addr::new(169, 254, 169, 254))],
+        ),
+    ]);
+    let refresh_client = base_client.with_push_host_policy(policy);
     let app = native_router
         .nest("/sonarr", v3::router(db.clone(), MediaDomain::Tv))
         .nest("/radarr", v3::router(db.clone(), MediaDomain::Movies))
@@ -629,6 +692,8 @@ async fn autobrr_push_allows_rss_disabled_indexers_and_preserves_cross_origin_ma
             "magnet:?xt=urn:btih:{hash}\
              &tr=https%3A%2F%2Fannounce.cross-origin.example%2Fpasskey%2Fannounce\
              &tr=udp%3A%2F%2Ftracker.opentrackr.org%3A1337%2Fannounce\
+             &tr=https%3A%2F%2Frebind-private.example%2Fannounce\
+             &tr=https%3A%2F%2Frebind-meta.example%2Fannounce\
              &tr=http%3A%2F%2F127.0.0.1%3A9999%2Fannounce\
              &tr=http%3A%2F%2F169.254.169.254%2Fannounce\
              &tr=http%3A%2F%2F10.0.0.1%2Fannounce\
@@ -675,8 +740,10 @@ async fn autobrr_push_allows_rss_disabled_indexers_and_preserves_cross_origin_ma
             !body.contains("127.0.0.1")
                 && !body.contains("169.254.169.254")
                 && !body.contains("10.0.0.1")
+                && !body.contains("rebind-private.example")
+                && !body.contains("rebind-meta.example")
                 && !body.contains("webseed.invalid"),
-            "SSRF trackers and web seeds must be stripped: {body}"
+            "SSRF/rebinding trackers and web seeds must be stripped: {body}"
         );
     }
 

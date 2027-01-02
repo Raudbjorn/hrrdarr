@@ -1289,10 +1289,13 @@ impl RefreshClient {
             .as_ref()
             .as_ref()
             .map_err(|e| PreparationError::release(refresh_error(http_error(*e).0)))?;
-        let operation = transport
+        let mut operation = transport
             .operation(provider.id)
             .map_err(|e| PreparationError::release(refresh_error(http_error(e).0)))?
             .with_timeout(provider.http_timeout());
+        if owner.is_none() {
+            operation = operation.with_push_host_policy(context.push_host_policy.as_ref().clone());
+        }
         let work = async {
             // Tribler accepts only magnets and must reject a URL before any fetch.
             if let Some(owner) = owner {
@@ -1967,9 +1970,8 @@ fn validate(input: &ProviderInput) -> Result<()> {
     if !(1..=100).contains(&input.priority) {
         return Err(invalid("Priority: use a number from 1 to 100"));
     }
-    if input
-        .http_timeout_seconds
-        .is_some_and(|seconds| !(1..=http::MAX_HTTP_TIMEOUT_SECONDS).contains(&seconds))
+    if let Change::Value(seconds) = input.http_timeout_seconds
+        && !(1..=http::MAX_HTTP_TIMEOUT_SECONDS).contains(&seconds)
     {
         return Err(invalid(
             "HTTP timeout: use a whole number of seconds from 1 to 300",
@@ -3119,12 +3121,13 @@ pub(crate) async fn create_with_options(
     let tx = conn
         .transaction_with_behavior(libsql::TransactionBehavior::Immediate)
         .await?;
+    let http_timeout_seconds = input.resolved_http_timeout_seconds(None);
     let outcome = async {
     name_available(&context, &tx, &id, input.settings.implementation(), &input.name).await?;
     let mut changes = HealthConfigurationChanges::default();
     changes.capture(&tx, &id, None, Some(&input.settings)).await?;
     tx.execute("INSERT INTO providers(id,implementation,name,enabled,priority,revision,settings_version,endpoint,credentials) VALUES(?,?,?,?,?,1,1,?,?)",params![id.clone(),input.settings.implementation(),input.name,i64::from(input.enabled),i64::from(input.priority),input.settings.endpoint(),secret]).await?;
-    write_http_options(&tx, &id, input.http_timeout_seconds).await?;
+    write_http_options(&tx, &id, http_timeout_seconds).await?;
     write_scopes(&tx, &id, &input.settings).await?;
     context.save_mounted(&tx,&id,tags,preferences).await?;
     crate::completed_download_handling::reconcile(&tx, Some(&id), None).await.map_err(|e| Error::Plain(e.0,e.1,"Completed download handling reconciliation failed"))?;
@@ -3205,7 +3208,14 @@ pub(crate) async fn update_with_options(
     if moved {
         tx.execute("INSERT INTO moved_clients(provider_id,revision) SELECT id,revision FROM providers WHERE id=? ON CONFLICT(provider_id) DO UPDATE SET revision=excluded.revision",[id.clone()]).await?;
     }
-    write_http_options(&tx, &id, input.config.http_timeout_seconds).await?;
+    write_http_options(
+        &tx,
+        &id,
+        input
+            .config
+            .resolved_http_timeout_seconds(old.http_timeout_seconds),
+    )
+    .await?;
     write_scopes(&tx, &id, &input.config.settings).await?;
     context.save_mounted(&tx,&id,tags,preferences).await?;
     if matches!(input.config.credentials, Change::Missing) {

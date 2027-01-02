@@ -145,6 +145,7 @@ fn local_destination(url: &url::Url) -> bool {
 pub struct HttpClient {
     client: reqwest::Client,
     public_dns: reqwest::Client,
+    allowlisted_dns: reqwest::Client,
     exception: Option<(CertificateValidation, reqwest::Client)>,
     gate: Arc<Semaphore>,
     lanes: Mutex<HashMap<Uuid, Arc<Lane>>>,
@@ -164,6 +165,7 @@ pub struct HttpOperation<'a> {
     max_response_bytes: usize,
     request_timeout: Duration,
     read_timeout: Duration,
+    push_host_policy: Option<PushHostPolicy>,
     client: &'a HttpClient,
     issued: Option<&'a AtomicBool>,
     revision_guard: Option<RevisionGuard<'a>>,
@@ -171,6 +173,13 @@ pub struct HttpOperation<'a> {
     _global: OwnedSemaphorePermit,
     _provider: OwnedSemaphorePermit,
     deadline: Instant,
+}
+
+#[derive(Clone, Copy)]
+enum SenderMode {
+    Default,
+    PublicDns,
+    AllowlistedDns,
 }
 
 #[cfg(test)]
@@ -246,12 +255,17 @@ impl HttpClient {
             .build()
             .map_err(|_| HttpError::Transport)?;
         let public_dns = builder()
+            .dns_resolver(resolver.clone())
+            .build()
+            .map_err(|_| HttpError::Transport)?;
+        let allowlisted_dns = builder()
             .dns_resolver(resolver)
             .build()
             .map_err(|_| HttpError::Transport)?;
         Ok(Self {
             client,
             public_dns,
+            allowlisted_dns,
             exception: None,
             gate: Arc::new(Semaphore::new(MAX_OPERATIONS)),
             lanes: Mutex::new(HashMap::new()),
@@ -295,9 +309,17 @@ impl HttpClient {
             )))
             .build()
             .map_err(|_| HttpError::Transport)?;
+        let allowlisted_dns = builder()
+            .tls_danger_accept_invalid_certs(policy == CertificateValidation::DisabledEverywhere)
+            .dns_resolver(Arc::new(crate::notifications::transport::PolicyResolver(
+                policy::always_denied_ip,
+            )))
+            .build()
+            .map_err(|_| HttpError::Transport)?;
         Ok(Self {
             client,
             public_dns,
+            allowlisted_dns,
             exception,
             gate: Arc::new(Semaphore::new(MAX_OPERATIONS)),
             lanes: Mutex::new(HashMap::new()),
@@ -379,6 +401,7 @@ impl HttpClient {
             max_response_bytes: MAX_RESPONSE_BYTES,
             request_timeout: REQUEST_TIMEOUT,
             read_timeout: READ_TIMEOUT,
+            push_host_policy: None,
             client: self,
             issued: None,
             revision_guard: None,
@@ -416,16 +439,26 @@ impl<'a> HttpOperation<'a> {
         self
     }
 
-    fn select_sender(&self, url: &url::Url, require_public_dns: bool) -> &'a reqwest::Client {
-        if require_public_dns {
-            &self.client.public_dns
-        } else if url.scheme() == "https"
-            && let Some((policy, client)) = &self.client.exception
-            && (*policy == CertificateValidation::DisabledEverywhere || local_destination(url))
-        {
-            client
-        } else {
-            &self.client.client
+    pub(super) fn with_push_host_policy(mut self, policy: PushHostPolicy) -> Self {
+        self.push_host_policy = Some(policy);
+        self
+    }
+
+    fn select_sender(&self, url: &url::Url, mode: SenderMode) -> &'a reqwest::Client {
+        match mode {
+            SenderMode::PublicDns => &self.client.public_dns,
+            SenderMode::AllowlistedDns => &self.client.allowlisted_dns,
+            SenderMode::Default => {
+                if url.scheme() == "https"
+                    && let Some((policy, client)) = &self.client.exception
+                    && (*policy == CertificateValidation::DisabledEverywhere
+                        || local_destination(url))
+                {
+                    client
+                } else {
+                    &self.client.client
+                }
+            }
         }
     }
 
@@ -659,9 +692,22 @@ impl<'a> HttpOperation<'a> {
             return Err(HttpError::InvalidRequest);
         }
         let follow = download || matches!(body, HttpRequestBody::Read);
-        let initial_public_dns = query.is_none() && url.domain().is_some();
-        let mut public_seen = policy::is_public_host(&url);
-        let mut hop_sender = self.select_sender(&url, initial_public_dns);
+        let allowlisted_initial = query.is_none()
+            && self
+                .push_host_policy
+                .as_ref()
+                .is_some_and(|p| p.matches(&url));
+        let initial_mode = if query.is_none() && url.domain().is_some() {
+            if allowlisted_initial {
+                SenderMode::AllowlistedDns
+            } else {
+                SenderMode::PublicDns
+            }
+        } else {
+            SenderMode::Default
+        };
+        let mut public_seen = !allowlisted_initial && policy::is_public_host(&url);
+        let mut hop_sender = self.select_sender(&url, initial_mode);
         if let Some(query) = query {
             if url.query().is_some() || query.len() > 64 {
                 return Err(HttpError::InvalidRequest);
@@ -740,14 +786,33 @@ impl<'a> HttpOperation<'a> {
                     });
                 }
                 let cross_origin = next.origin() != response.url().origin();
-                public_seen = policy::validate_redirect_hop(response.url(), &next, public_seen)?;
+                public_seen = policy::validate_redirect_hop(
+                    response.url(),
+                    &next,
+                    public_seen,
+                    self.push_host_policy.as_ref(),
+                )?;
                 if cross_origin {
                     cross_origin_seen = true;
                     policy::strip_cross_origin_headers(&mut headers);
                 }
-                let require_public_dns = (query.is_none() || (cross_origin_seen && public_seen))
-                    && next.domain().is_some();
-                hop_sender = self.select_sender(&next, require_public_dns);
+                let next_mode = if next.domain().is_some() {
+                    if !public_seen
+                        && self
+                            .push_host_policy
+                            .as_ref()
+                            .is_some_and(|p| p.matches(&next))
+                    {
+                        SenderMode::AllowlistedDns
+                    } else if query.is_none() || (cross_origin_seen && public_seen) {
+                        SenderMode::PublicDns
+                    } else {
+                        SenderMode::Default
+                    }
+                } else {
+                    SenderMode::Default
+                };
+                hop_sender = self.select_sender(&next, next_mode);
                 request = hop_sender
                     .get(next)
                     .headers(headers)
@@ -1818,7 +1883,7 @@ mod tests {
         let public_a = url::Url::parse("https://tracker.example/api").unwrap();
         let public_b = url::Url::parse("https://cdn.example/dl/file.torrent").unwrap();
         assert_eq!(
-            policy::validate_redirect_hop(&public_a, &public_b, true),
+            policy::validate_redirect_hop(&public_a, &public_b, true, None),
             Ok(true)
         );
         for blocked in [
@@ -1840,7 +1905,7 @@ mod tests {
         ] {
             let target = url::Url::parse(blocked).unwrap();
             assert_eq!(
-                policy::validate_redirect_hop(&public_a, &target, true),
+                policy::validate_redirect_hop(&public_a, &target, true, None),
                 Err(HttpError::Redirect),
                 "{blocked}"
             );
@@ -1849,15 +1914,15 @@ mod tests {
         let local_a = url::Url::parse("http://127.0.0.1:9117/api").unwrap();
         let local_b = url::Url::parse("http://127.0.0.1:9118/dl").unwrap();
         assert_eq!(
-            policy::validate_redirect_hop(&local_a, &local_b, false),
+            policy::validate_redirect_hop(&local_a, &local_b, false, None),
             Ok(false)
         );
         assert_eq!(
-            policy::validate_redirect_hop(&local_a, &public_b, false),
+            policy::validate_redirect_hop(&local_a, &public_b, false, None),
             Ok(true)
         );
         assert_eq!(
-            policy::validate_redirect_hop(&public_b, &local_a, true),
+            policy::validate_redirect_hop(&public_b, &local_a, true, None),
             Err(HttpError::Redirect)
         );
         // PushHostPolicy default allows public cross-origin hosts and rejects loopback/private/link-local.

@@ -702,6 +702,21 @@ async fn foundation_real_runner_upgrade_backup_reopen_preserves_predecessor() ->
         .find(|row| row.contains("CREATE TABLE custom_formats ("))
         .unwrap();
     *formats = formats.replace("<=65536", "<=1048576");
+    // Reasoning: 0286 (#891) rebuilds provider_tests solely to add 'cloudflare_challenge' to the
+    // closed error_code CHECK constraint while preserving all rows and columns.
+    let provider_tests = upgrade_before[20]
+        .iter_mut()
+        .find(|row| row.contains("CREATE TABLE provider_tests ("))
+        .unwrap();
+    *provider_tests = provider_tests
+        .replace(
+            "CREATE TABLE provider_tests (",
+            r#"CREATE TABLE \"provider_tests\" ("#,
+        )
+        .replace(
+            "'redirect_rejected'",
+            "'redirect_rejected','cloudflare_challenge'",
+        );
     // 0255 leaves scene_name NULL on pre-existing file_metadata rows.
     for row in &mut upgrade_before[6] {
         row.push_str("|Null");

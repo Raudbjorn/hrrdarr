@@ -414,7 +414,22 @@ pub(in crate::v3) async fn receive(
         }
     };
     let wire_indexer = indexer.unwrap_or(0);
-    let id = request_id(&("v3-release-push", app.media(), wire_indexer, &guid))?;
+    // Keep unconfigured sources in separate GUID namespaces by normalized indexer name so two
+    // independent pushers emitting the same local GUID do not collide on one receipt or candidate.
+    let unconfigured_namespace = if indexer.is_none() {
+        body.indexer
+            .as_deref()
+            .map(|name| name.trim().to_ascii_lowercase())
+    } else {
+        None
+    };
+    let id = if let Some(indexer_id) = indexer {
+        request_id(&("v3-release-push", app.media(), indexer_id, &guid))?
+    } else if let Some(key) = unconfigured_namespace.as_deref() {
+        request_id(&("v3-release-push", app.media(), 0i32, key, &guid))?
+    } else {
+        request_id(&("v3-release-push", app.media(), 0i32, &guid))?
+    };
     if let Some(candidate) = push::replay(&c, id, &digest).await.map_err(command_error)? {
         return Ok(Json(json!([receipt(&app, wire_indexer, &candidate)?])));
     }
@@ -506,12 +521,17 @@ pub(in crate::v3) async fn receive(
             .endpoint
             .as_deref()
             .and_then(|e| url::Url::parse(e).ok());
-        if !parsed.is_some_and(|url| {
-            state
-                .client
-                .push_host_policy()
-                .allows_download(&url, configured.as_ref())
-        }) {
+        let allowed = match parsed {
+            Some(url) => {
+                state
+                    .client
+                    .push_host_policy()
+                    .verify_download(&url, configured.as_ref())
+                    .await
+            }
+            None => false,
+        };
+        if !allowed {
             return refusal(
                 &body.title,
                 "The download address is blocked by the host policy",
@@ -551,6 +571,7 @@ pub(in crate::v3) async fn receive(
         Some(push::WirePush {
             digest,
             protocol: resolved.protocol,
+            source_namespace: unconfigured_namespace,
         }),
     )
     .await

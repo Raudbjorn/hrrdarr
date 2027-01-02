@@ -3690,7 +3690,25 @@ pub(super) async fn run(
         }
     }
     let issued = std::sync::atomic::AtomicBool::new(false);
-    let fetched = worker::with_fetch_deadline(|progress| {
+    let mut indexer_ids = vec![command.source.indexer_id];
+    if let Ok(conn) = connection(db).await
+        && let Ok(mut rows) = conn
+            .query(
+                "SELECT indexer_id FROM search_command_indexers WHERE command_id=?",
+                [command.id.to_string()],
+            )
+            .await
+    {
+        while let Ok(Some(row)) = rows.next().await {
+            if let Ok(raw) = row.get::<String>(0)
+                && let Ok(id) = Uuid::parse_str(&raw)
+            {
+                indexer_ids.push(id);
+            }
+        }
+    }
+    let timeout = worker::provider_timeout(db, &indexer_ids).await;
+    let fetched = worker::with_fetch_deadline_for(timeout, |progress| {
         Box::pin(fetch(db, client, &command, &issued, progress))
     })
     .await;

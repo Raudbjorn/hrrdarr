@@ -388,13 +388,14 @@ async fn wait_for_searches(
 async fn rss(app: &Application, client: Option<Extension<RefreshClient>>) -> Result<Response> {
     let c = app.db.connect().await?;
     let mut rows = c.query(
-        "SELECT r.id,r.indexer_id,coalesce(p.name,''),coalesce(i.protocol,ci.protocol,'torrent'),r.title,r.status,r.decision_reasons_json,
+        "SELECT r.id,r.indexer_id,coalesce(p.name,''),coalesce(i.protocol,ci.protocol,json_extract(rpr.source_json,'$.protocol'),'torrent'),r.title,r.status,r.decision_reasons_json,
                 r.series_id,r.movie_id,(SELECT json_group_array(episode_id) FROM rss_candidate_episodes WHERE candidate_id=r.id)
          FROM rss_candidates r
          LEFT JOIN providers p ON p.id=r.indexer_id
          LEFT JOIN provider_implementations i ON i.implementation=p.implementation
          LEFT JOIN providers cp ON cp.id=r.client_id
          LEFT JOIN provider_implementations ci ON ci.implementation=cp.implementation
+         LEFT JOIN release_push_receipts rpr ON rpr.candidate_id=r.id
          WHERE r.media_type=? AND r.search_result_id IS NULL AND r.status!='cancelled'
            AND (r.status='pending' OR r.created_at>=unixepoch()-86400)
          ORDER BY r.created_at DESC,r.id LIMIT ?",

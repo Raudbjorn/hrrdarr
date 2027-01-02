@@ -81,6 +81,57 @@ const TORRENT_METAINFO: &[u8] =
 const CAPS_XML: &str = r#"<caps><limits max="100" default="100"/><searching><search available="yes" supportedParams="q"/><tv-search available="yes" supportedParams="q,season,ep"/><movie-search available="yes" supportedParams="q"/></searching><categories><category id="5000"/><category id="2000"/></categories></caps>"#;
 const RSS_XML: &str = r#"<rss xmlns:torznab="http://torznab.com/schemas/2015/feed"><channel><item><title>Harbor.S01E01.1080p.WEB-DL</title><guid>guid-br-1</guid><pubDate>Mon, 01 Jan 2024 12:00:00 +0000</pubDate><enclosure url="http://example.test/dl.torrent" length="1073741824" type="application/x-bittorrent"/><torznab:attr name="category" value="5000"/><torznab:attr name="seeders" value="12"/></item></channel></rss>"#;
 
+async fn test_provider(base: &str, id: &str) -> (u16, Value) {
+    api_json(
+        base,
+        "POST",
+        &format!("/api/v1/providers/{id}/test"),
+        Value::Null,
+    )
+    .await
+}
+
+fn slow_upstream_router() -> Router {
+    Router::new()
+        .route(
+            "/torznab",
+            get(|OriginalUri(uri): OriginalUri| async move {
+                tokio::time::sleep(Duration::from_millis(1400)).await;
+                if uri.query().unwrap_or("").contains("t=caps") {
+                    CAPS_XML
+                } else {
+                    RSS_XML
+                }
+            }),
+        )
+        .route(
+            "/api/v2/app/webapiVersion",
+            get(|| async move {
+                tokio::time::sleep(Duration::from_millis(1400)).await;
+                "2.8.4"
+            }),
+        )
+        .route("/api/v2/app/version", get(|| async { "v4.6.5" }))
+        .route(
+            "/api/v2/app/preferences",
+            get(|| async {
+                axum::Json(json!({
+                    "queueing_enabled": true, "dht": true, "save_path": "/downloads",
+                    "max_ratio_enabled": false, "max_ratio": -1,
+                    "max_seeding_time_enabled": false, "max_seeding_time": -1, "max_ratio_act": 0
+                }))
+            }),
+        )
+        .route(
+            "/api/v2/torrents/categories",
+            get(|| async { axum::Json(json!({ "tv": { "savePath": "/downloads/tv" } })) }),
+        )
+        .route(
+            "/api/v2/torrents/info",
+            get(|| async { axum::Json(json!([])) }),
+        )
+        .route("/api/v2/auth/login", post(|| async { "Ok." }))
+}
 #[derive(Default)]
 struct CdnState {
     seen_headers: Mutex<Vec<Vec<(String, String)>>>,
@@ -350,13 +401,7 @@ async fn brotli_decompression_and_bounds_work_through_indexer_api() {
     let id = created["id"].as_str().unwrap();
 
     // Valid Brotli caps + RSS test and search both succeed.
-    let (code, test_resp) = api_json(
-        &api_base,
-        "POST",
-        &format!("/api/v1/providers/{id}/test"),
-        Value::Null,
-    )
-    .await;
+    let (code, test_resp) = test_provider(&api_base, id).await;
     assert_eq!(code, 200, "{test_resp}");
     let (code, search_resp) = api_json(
         &api_base,
@@ -374,25 +419,13 @@ async fn brotli_decompression_and_bounds_work_through_indexer_api() {
 
     // Oversized Brotli decompression bomb is bounded and rejected with response_too_large.
     mode.store(1, Ordering::SeqCst);
-    let (code, err) = api_json(
-        &api_base,
-        "POST",
-        &format!("/api/v1/providers/{id}/test"),
-        Value::Null,
-    )
-    .await;
+    let (code, err) = test_provider(&api_base, id).await;
     assert_eq!(code, 502, "{err}");
     assert_eq!(err["error"]["code"], "response_too_large");
 
     // Corrupted Brotli payload is rejected with invalid_response.
     mode.store(2, Ordering::SeqCst);
-    let (code, err) = api_json(
-        &api_base,
-        "POST",
-        &format!("/api/v1/providers/{id}/test"),
-        Value::Null,
-    )
-    .await;
+    let (code, err) = test_provider(&api_base, id).await;
     assert_eq!(code, 502, "{err}");
     assert_eq!(err["error"]["code"], "invalid_response");
 
@@ -404,53 +437,7 @@ async fn brotli_decompression_and_bounds_work_through_indexer_api() {
 async fn per_provider_http_timeout_applies_to_indexers_and_download_clients() {
     let dir = scratch("provider-timeouts");
     let db = Arc::new(Database::open_local(dir.0.join("db")).await.unwrap());
-    let (upstream, _, upstream_server) = serve(
-        Router::new()
-            .route(
-                "/torznab",
-                get(|OriginalUri(uri): OriginalUri| async move {
-                    tokio::time::sleep(Duration::from_millis(1400)).await;
-                    if uri.query().unwrap_or("").contains("t=caps") {
-                        CAPS_XML
-                    } else {
-                        RSS_XML
-                    }
-                }),
-            )
-            .route(
-                "/api/v2/app/webapiVersion",
-                get(|| async move {
-                    tokio::time::sleep(Duration::from_millis(1400)).await;
-                    "2.8.4"
-                }),
-            )
-            .route("/api/v2/app/version", get(|| async { "v4.6.5" }))
-            .route(
-                "/api/v2/app/preferences",
-                get(|| async {
-                    axum::Json(json!({
-                        "queueing_enabled": true,
-                        "dht": true,
-                        "save_path": "/downloads",
-                        "max_ratio_enabled": false,
-                        "max_ratio": -1,
-                        "max_seeding_time_enabled": false,
-                        "max_seeding_time": -1,
-                        "max_ratio_act": 0
-                    }))
-                }),
-            )
-            .route(
-                "/api/v2/torrents/categories",
-                get(|| async { axum::Json(json!({ "tv": { "savePath": "/downloads/tv" } })) }),
-            )
-            .route(
-                "/api/v2/torrents/info",
-                get(|| async { axum::Json(json!([])) }),
-            )
-            .route("/api/v2/auth/login", post(|| async { "Ok." })),
-    )
-    .await;
+    let (upstream, _, upstream_server) = serve(slow_upstream_router()).await;
 
     let (router, _) = providers::router_with_refresh(db, None);
     let (api_base, _, api_server) = serve(router).await;
@@ -462,15 +449,11 @@ async fn per_provider_http_timeout_applies_to_indexers_and_download_clients() {
             "POST",
             "/api/v1/providers",
             json!({
-                "name": "Bad timeout",
-                "enabled": true,
-                "priority": 1,
+                "name": "Bad timeout", "enabled": true, "priority": 1,
                 "http_timeout_seconds": bad_timeout,
                 "settings": {
-                    "implementation": "torznab",
-                    "endpoint": format!("{upstream}/torznab"),
-                    "tv": { "categories": [5000], "anime_categories": [] },
-                    "movies": null
+                    "implementation": "torznab", "endpoint": format!("{upstream}/torznab"),
+                    "tv": { "categories": [5000], "anime_categories": [] }, "movies": null
                 }
             }),
         )
@@ -478,28 +461,21 @@ async fn per_provider_http_timeout_applies_to_indexers_and_download_clients() {
         assert_eq!(code, 400, "{err}");
     }
 
-    // Both an indexer and a download client respect their configured 1s timeout and 4s override.
+    // Both an indexer and a download client respect their configured 1s timeout, 4s override,
+    // omission-preserving PUT/draft updates, and explicit null reset.
     let cases = [
         (
             "Slow Indexer",
             json!({
-                "implementation": "torznab",
-                "endpoint": format!("{upstream}/torznab"),
-                "tv": { "categories": [5000], "anime_categories": [] },
-                "movies": null
+                "implementation": "torznab", "endpoint": format!("{upstream}/torznab"),
+                "tv": { "categories": [5000], "anime_categories": [] }, "movies": null
             }),
         ),
         (
             "Slow qBit",
             json!({
-                "implementation": "qbittorrent",
-                "endpoint": upstream,
-                "tv": {
-                    "category": "tv",
-                    "imported_category": null,
-                    "recent_priority": 0,
-                    "older_priority": 0
-                },
+                "implementation": "qbittorrent", "endpoint": upstream,
+                "tv": { "category": "tv", "imported_category": null, "recent_priority": 0, "older_priority": 0 },
                 "movies": null
             }),
         ),
@@ -507,57 +483,75 @@ async fn per_provider_http_timeout_applies_to_indexers_and_download_clients() {
 
     for (name, settings) in cases {
         let (code, created) = api_json(
-            &api_base,
-            "POST",
-            "/api/v1/providers",
-            json!({
-                "name": name,
-                "enabled": true,
-                "priority": 1,
-                "http_timeout_seconds": 1,
-                "settings": settings
-            }),
+            &api_base, "POST", "/api/v1/providers",
+            json!({ "name": name, "enabled": true, "priority": 1, "http_timeout_seconds": 1, "settings": settings }),
         )
         .await;
         assert_eq!(code, 201, "{created}");
         assert_eq!(created["http_timeout_seconds"], 1);
         let id = created["id"].as_str().unwrap();
 
-        let (code, timed_out) = api_json(
-            &api_base,
-            "POST",
-            &format!("/api/v1/providers/{id}/test"),
-            Value::Null,
-        )
-        .await;
+        let (code, timed_out) = test_provider(&api_base, id).await;
         assert_eq!(code, 504, "{name}: {timed_out}");
         assert_eq!(timed_out["error"]["code"], "timeout");
 
-        let (code, updated) = api_json(
+        // Draft tests referencing a saved provider with http_timeout_seconds omitted inherit
+        // the saved 1s timeout rather than falling back to the 10s default.
+        let (code, draft_timed_out) = api_json(
             &api_base,
-            "PUT",
-            &format!("/api/v1/providers/{id}"),
+            "POST",
+            "/api/v1/providers/test-draft",
             json!({
-                "revision": created["revision"],
-                "name": name,
-                "enabled": true,
-                "priority": 1,
-                "http_timeout_seconds": 4,
-                "settings": settings
+                "source": { "id": id, "revision": created["revision"] },
+                "config": { "name": name, "enabled": true, "priority": 1, "settings": settings }
             }),
+        )
+        .await;
+        assert_eq!(code, 504, "{name} draft timeout: {draft_timed_out}");
+        assert_eq!(draft_timed_out["error"]["code"], "timeout");
+
+        let (code, updated) = api_json(
+            &api_base, "PUT", &format!("/api/v1/providers/{id}"),
+            json!({ "revision": created["revision"], "name": name, "enabled": true, "priority": 1, "http_timeout_seconds": 4, "settings": settings }),
         )
         .await;
         assert_eq!(code, 200, "{updated}");
         assert_eq!(updated["http_timeout_seconds"], 4);
 
-        let (code, ok) = api_json(
-            &api_base,
-            "POST",
-            &format!("/api/v1/providers/{id}/test"),
-            Value::Null,
+        let (code, ok) = test_provider(&api_base, id).await;
+        assert_eq!(code, 200, "{name}: {ok}");
+
+        // Omitting http_timeout_seconds on PUT (as ProviderPanel.svelte does) and on
+        // draft test preserves the saved 4s timeout; explicit null clears it back to default.
+        let (code, preserved) = api_json(
+            &api_base, "PUT", &format!("/api/v1/providers/{id}"),
+            json!({ "revision": updated["revision"], "name": format!("{name} Renamed"), "enabled": true, "priority": 2, "settings": settings }),
         )
         .await;
-        assert_eq!(code, 200, "{name}: {ok}");
+        assert_eq!(code, 200, "{preserved}");
+        assert_eq!(preserved["http_timeout_seconds"], 4);
+
+        let (code, draft_ok) = api_json(
+            &api_base, "POST", "/api/v1/providers/test-draft",
+            json!({
+                "source": { "id": id, "revision": preserved["revision"] },
+                "config": { "name": format!("{name} Renamed"), "enabled": true, "priority": 2, "settings": settings }
+            }),
+        )
+        .await;
+        assert_eq!(code, 200, "{name} draft: {draft_ok}");
+
+        let (code, cleared) = api_json(
+            &api_base, "PUT", &format!("/api/v1/providers/{id}"),
+            json!({ "revision": preserved["revision"], "name": format!("{name} Renamed"), "enabled": true, "priority": 2, "http_timeout_seconds": null, "settings": settings }),
+        )
+        .await;
+        assert_eq!(code, 200, "{cleared}");
+        assert!(
+            cleared
+                .get("http_timeout_seconds")
+                .is_none_or(Value::is_null)
+        );
     }
 
     api_server.abort();

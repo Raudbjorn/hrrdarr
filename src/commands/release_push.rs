@@ -53,13 +53,15 @@ fn text_ok(value: &str, limit: usize) -> bool {
 pub(crate) struct WirePush {
     pub(crate) digest: String,
     pub(crate) protocol: Protocol,
+    pub(crate) source_namespace: Option<String>,
 }
 
 const MAX_MAGNET_TRACKERS: usize = 32;
 
 // Preserve safe cross-origin tracker URLs while stripping web seeds, userinfo,
-// fragments, and SSRF-denied/non-public hosts outside the explicit host policy.
-fn wire_magnet(
+// fragments, and SSRF-denied/non-public hosts (including DNS-rebinding targets)
+// outside the explicit host policy.
+async fn wire_magnet(
     url: &url::Url,
     endpoint: Option<&url::Url>,
     host_policy: &crate::providers::http::PushHostPolicy,
@@ -71,8 +73,8 @@ fn wire_magnet(
             magnet.query_pairs_mut().append_pair(&key, &value);
         } else if key == "tr"
             && trackers < MAX_MAGNET_TRACKERS
-            && url::Url::parse(&value)
-                .is_ok_and(|tracker| host_policy.allows_magnet_tracker(&tracker, endpoint))
+            && let Ok(tracker) = url::Url::parse(&value)
+            && host_policy.verify_magnet_tracker(&tracker, endpoint).await
         {
             magnet.query_pairs_mut().append_pair(&key, &value);
             trackers += 1;
@@ -85,24 +87,42 @@ fn wire_magnet(
     Ok(rendered)
 }
 
-#[test]
-fn wire_magnets_preserve_safe_cross_origin_trackers_and_strip_ssrf_and_web_seeds() {
+#[tokio::test]
+async fn wire_magnets_preserve_safe_cross_origin_trackers_and_strip_ssrf_and_web_seeds() {
+    use std::net::{IpAddr, Ipv4Addr};
     let endpoint = url::Url::parse("https://a.example/api").unwrap();
-    let policy = crate::providers::http::PushHostPolicy::default();
+    let policy = crate::providers::http::PushHostPolicy::default().with_test_dns(&[
+        (
+            "tracker.other.example",
+            &[IpAddr::V4(Ipv4Addr::new(93, 184, 216, 34))],
+        ),
+        (
+            "tracker.opentrackr.org",
+            &[IpAddr::V4(Ipv4Addr::new(93, 184, 216, 35))],
+        ),
+        (
+            "rebind-private.example",
+            &[IpAddr::V4(Ipv4Addr::new(10, 0, 0, 5))],
+        ),
+        (
+            "rebind-meta.example",
+            &[IpAddr::V4(Ipv4Addr::new(169, 254, 169, 254))],
+        ),
+    ]);
     let input = url::Url::parse(
-        "magnet:?dn=A+B&xt=urn:btih:00&tr=https://a.example/announce&tr=https://tracker.other.example/announce&tr=udp://tracker.opentrackr.org:1337/announce&tr=http://127.0.0.1/announce&tr=http://169.254.169.254/announce&tr=http://10.0.0.1/announce&tr=https://user@a.example/announce&ws=https://a.example",
+        "magnet:?dn=A+B&xt=urn:btih:00&tr=https://a.example/announce&tr=https://tracker.other.example/announce&tr=udp://tracker.opentrackr.org:1337/announce&tr=https://rebind-private.example/announce&tr=https://rebind-meta.example/announce&tr=http://127.0.0.1/announce&tr=http://169.254.169.254/announce&tr=http://10.0.0.1/announce&tr=https://user@a.example/announce&ws=https://a.example",
     )
     .unwrap();
     // Reasoning: #891 preserves SSRF-safe cross-origin http/https/udp &tr= trackers on pushed
-    // magnets while stripping web seeds, userinfo, loopback, private, and link-local tracker URLs.
+    // magnets while stripping web seeds, userinfo, loopback, private, link-local, and DNS-rebinding tracker URLs.
     assert_eq!(
-        wire_magnet(&input, Some(&endpoint), &policy).unwrap(),
+        wire_magnet(&input, Some(&endpoint), &policy).await.unwrap(),
         "magnet:?xt=urn%3Abtih%3A00&tr=https%3A%2F%2Fa.example%2Fannounce&tr=https%3A%2F%2Ftracker.other.example%2Fannounce&tr=udp%3A%2F%2Ftracker.opentrackr.org%3A1337%2Fannounce"
     );
 }
 
 impl PushRelease {
-    fn into_release(
+    async fn into_release(
         mut self,
         from_wire: bool,
         media: MediaDomain,
@@ -141,7 +161,7 @@ impl PushRelease {
         let torrent = protocol == Protocol::Torrent;
         let magnet_url = if torrent && url.scheme() == "magnet" {
             if from_wire {
-                self.download_url = wire_magnet(&url, endpoint_url.as_ref(), host_policy)?;
+                self.download_url = wire_magnet(&url, endpoint_url.as_ref(), host_policy).await?;
             } else if url.query_pairs().any(|(k, _)| k != "xt") {
                 return Err(bad());
             }
@@ -152,7 +172,10 @@ impl PushRelease {
                 return Err(bad());
             }
             if from_wire {
-                if !host_policy.allows_download(&url, endpoint_url.as_ref()) {
+                if !host_policy
+                    .verify_download(&url, endpoint_url.as_ref())
+                    .await
+                {
                     return Err(bad());
                 }
             } else {
@@ -264,13 +287,13 @@ pub(crate) async fn submit(
         return Err(bad());
     }
     let from_wire = wire.is_some();
-    let (hash, wire_protocol) = if let Some(wire) = wire {
-        (wire.digest, Some(wire.protocol))
+    let (hash, wire_protocol, wire_namespace) = if let Some(wire) = wire {
+        (wire.digest, Some(wire.protocol), wire.source_namespace)
     } else {
         let mut bytes = serde_json::to_vec(&(source, &target, &release)).map_err(|_| bad())?;
         let hash = digest(&bytes);
         bytes.fill(0);
-        (hash, None)
+        (hash, None, None)
     };
     // Decisions list the episodes in this order. The digest above keeps the caller's.
     if let ReleaseTarget::Tv { episode_ids, .. } = &mut target {
@@ -321,16 +344,23 @@ pub(crate) async fn submit(
         drop(config);
         (Some(endpoint), protocol, languages)
     };
-    let fingerprint = digest(release.guid.as_bytes());
+    let fingerprint = match (wire_namespace.as_deref(), source.indexer_id.is_nil()) {
+        (Some(namespace), true) => {
+            digest(format!("v3-unconfigured:{namespace}:{}", release.guid).as_bytes())
+        }
+        _ => digest(release.guid.as_bytes()),
+    };
     release.title = crate::text::show_direction_controls(&release.title).into_owned();
     let title = release.title.clone();
-    let mut release = release.into_release(
-        from_wire,
-        source.media_type,
-        protocol,
-        endpoint.as_deref(),
-        client.push_host_policy(),
-    )?;
+    let mut release = release
+        .into_release(
+            from_wire,
+            source.media_type,
+            protocol,
+            endpoint.as_deref(),
+            client.push_host_policy(),
+        )
+        .await?;
     if !languages.is_empty() {
         indexer::apply_multi_languages(
             &mut release.metadata,
@@ -371,7 +401,20 @@ pub(crate) async fn submit(
         let identity = super::super::search::push_identity(&tx, &target).await?;
         let id = Uuid::new_v4();
         super::super::search::expire_payloads(&tx).await?;
-        let source_json = serde_json::to_string(&source).map_err(|_| bad())?;
+        #[derive(Serialize)]
+        struct StoredPushSource {
+            #[serde(flatten)]
+            target: RssTarget,
+            protocol: &'static str,
+        }
+        let source_json = serde_json::to_string(&StoredPushSource {
+            target: source,
+            protocol: match protocol {
+                Protocol::Torrent => "torrent",
+                Protocol::Usenet => "usenet",
+            },
+        })
+        .map_err(|_| bad())?;
         // Rejections have no payload or dispatch slot but still retain their replay identity.
         let admitted = tx.execute(
             "INSERT INTO release_push_receipts(request_id,request_digest,candidate_id,captured_target_json,source_json,fingerprint)

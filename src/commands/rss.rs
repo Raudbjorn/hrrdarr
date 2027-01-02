@@ -2770,9 +2770,11 @@ pub(super) async fn schedule_due(c: &Connection, timestamp: i64) -> Result<()> {
 }
 pub(super) async fn run(db: &Database, client: &RefreshClient, command: RssCommand) -> Result<()> {
     if !command.fetch_complete {
-        let result =
-            worker::with_fetch_deadline(|progress| capture_feed(db, client, &command, progress))
-                .await;
+        let timeout = worker::provider_timeout(db, &[command.target.indexer_id]).await;
+        let result = worker::with_fetch_deadline_for(timeout, |progress| {
+            capture_feed(db, client, &command, progress)
+        })
+        .await;
         return match result {
             Ok(()) => Ok(()),
             Err(error) => settle_error(db, &command, error.1).await,
