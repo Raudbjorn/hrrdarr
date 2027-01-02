@@ -348,6 +348,8 @@ async fn upgrade_from_the_previous_head_preserves_data_and_applies_the_breadth_s
             let mut expected = expected.clone();
             for row in &mut expected {
                 row.extend([libsql::Value::Null, libsql::Value::Integer(0)]);
+                // 0295 appends clean_title, unknown until housekeeping runs.
+                row.push(libsql::Value::Null);
             }
             assert_eq!(&actual, &expected, "changed main authority in {table}");
         } else if *table == "provider_scopes" {
