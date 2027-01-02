@@ -83,6 +83,8 @@ async function add(domain, title, path, setup, query = 'Fixture', create = false
   await page.getByRole('combobox',{name:'Quality profile for new title',exact:true}).selectOption(String(profile.id));
   await page.getByLabel('Monitor new title',{exact:true}).check();
   if (tv) {
+    // The downstream transfer assertions use a flat destination.
+    await page.getByLabel('Use season folders',{exact:true}).uncheck();
     const preset = page.getByRole('combobox', {name:'Episode monitoring',exact:true});
     assert.equal(await preset.locator('option:checked').innerText(), 'All regular episodes, no specials (default)');
     assert.equal(await preset.locator('option[value=monitor_specials]').count(), 1);
@@ -120,6 +122,8 @@ async function add(domain, title, path, setup, query = 'Fixture', create = false
   if (setup || tv) await submit(save,lookup);
   const detail = page.getByRole('article',{name:'Library detail'});
   await detail.getByRole('heading',{name:title,exact:true}).waitFor();
+  // The add-triggered rescan holds the import lock until it settles.
+  await detail.getByRole('button',{name:'Scan folder for files',exact:true}).and(page.locator(':enabled')).waitFor();
   const result = await page.request.get(`${origin}${collection}?${new URLSearchParams({path})}`);
   assert.equal(result.status(), 200);
   const records = await result.json();
@@ -357,6 +361,12 @@ async function activateProvider(name) {
   return provider;
 }
 
+// Svelte can preserve the open disclosure when a detail panel is reused.
+async function openSettings() {
+  const summary=page.locator('summary').filter({hasText:/^Library settings$/});
+  await summary.waitFor();
+  if (!(await summary.evaluate(el=>el.parentElement.open))) await summary.click();
+}
 async function verifyReleaseSearch() {
   await navigate(page, 'Providers');
   await page.getByRole('complementary',{name:'Saved providers'}).getByRole('button',{name:/^Browser torznab /}).click();
@@ -366,8 +376,8 @@ async function verifyReleaseSearch() {
     await navigate(page, 'Library');
     await libraryType.getByRole('button',{name:domain==='tv'?'TV':'Movies',exact:true}).click();
     await page.getByRole('link',{name:new RegExp(`Fixture ${domain==='tv'?'series':'movie'}.*\\b1 file\\b`)}).click();
-    await page.getByText('Library settings',{exact:true}).click();
-    await page.getByLabel('Quality profile',{exact:true}).selectOption(String(profile.id));
+    await openSettings();
+    await page.getByRole('article',{name:'Library detail'}).getByRole('combobox',{name:'Quality profile',exact:true}).selectOption(String(profile.id));
     if(domain==='tv'){await page.getByLabel('Series type',{exact:true}).selectOption('standard');await page.getByLabel('Scene numbering',{exact:true}).selectOption('false');}
     else await page.getByLabel('Minimum availability',{exact:true}).selectOption('released');
     const saved=page.waitForResponse(r=>r.request().method()==='PUT'&&r.url().includes(domain==='tv'?'/api/v1/tv/series/':'/api/v1/movies/'));
@@ -378,7 +388,7 @@ async function verifyReleaseSearch() {
     assert.equal(item.settings.quality_profile_id,profile.id,'Profile selection must persist through the real library writer');
     await page.reload();await libraryType.getByRole('button',{name:domain==='tv'?'TV':'Movies',exact:true}).click();
     await page.getByRole('link',{name:new RegExp(`Fixture ${domain==='tv'?'series':'movie'}.*\\b1 file\\b`)}).click();
-    await page.getByText('Library settings',{exact:true}).click();assert.equal(await page.getByLabel('Quality profile',{exact:true}).inputValue(),String(profile.id));
+    await openSettings();assert.equal(await page.getByRole('article',{name:'Library detail'}).getByRole('combobox',{name:'Quality profile',exact:true}).inputValue(),String(profile.id));
     const autoSearch = page.waitForResponse(r => r.url().endsWith('/api/v1/search/commands') && r.request().method() === 'POST');
     await page.getByRole('button', { name: domain === 'tv' ? 'Search releases for Second episode' : 'Search movie releases', exact: true }).click();
     const panel = page.getByRole('region', { name: 'Release search', exact: true });
@@ -406,7 +416,8 @@ async function verifyRss() {
     await panel.getByLabel('RSS indexer').selectOption(indexer.id);await panel.getByLabel('RSS download client').selectOption(client.id);
     await panel.getByRole('button',{name:'Save RSS schedule',exact:true}).click();await panel.getByText('RSS schedule saved.',{exact:true}).waitFor();
     const schedules=await (await page.request.get(`${origin}/api/v1/rss/schedules`)).json();
-    assert.ok(schedules.some(s=>s.target.media_type===domain&&!s.enabled&&s.interval_seconds===900));
+    // Saved RSS defaults differ between TV (15 minutes) and movies (30).
+    assert.ok(schedules.some(s=>s.target.media_type===domain&&!s.enabled&&s.interval_seconds===(domain==='tv'?900:1800)));
     const created=page.waitForResponse(r=>r.url().endsWith('/api/v1/rss/commands')&&r.request().method()==='POST');
     await panel.getByRole('button',{name:'Run RSS now',exact:true}).click();const response=await created;assert.equal(response.status(),202);const command=await response.json();
     assert.equal(command.target.media_type,domain);await waitForCommand('/api/v1/rss/commands',command.id,'succeeded');
@@ -489,7 +500,7 @@ async function verifyDownloadProcessing() {
     const panel=page.getByRole('region',{name:'Completed downloads',exact:true});
     await panel.getByRole('button',{name:'Save import policy',exact:true}).waitFor();
     const policyUrl=`${origin}/api/v1/download-processing/policies/${client.id}/${domain}`;
-    const inherited=await (await page.request.get(policyUrl)).json();assert.equal(inherited.enabled_override,null);assert.equal(inherited.enabled,true);assert.equal(inherited.mode,'copy');
+    const inherited=await (await page.request.get(policyUrl)).json();assert.equal(inherited.enabled_override,null);assert.equal(inherited.enabled,true);assert.equal(inherited.mode,'hardlink');
     // A real inherited periodic observation admits the receipt; no manual refresh or policy save.
     const blocked=await poll(timeout=>processing(domain,timeout),rows=>rows.some(r=>r.status==='blocked'),'mapping conflict');
     assert.ok(blocked.some(r=>r.error_code==='path_mapping_missing'));assert.ok(blocked.every(r=>r.operation_id===null));
@@ -554,7 +565,7 @@ async function verifyDownloadProcessing() {
     await page.setViewportSize({width:390,height:844});assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'Completed import feedback must fit mobile');await page.setViewportSize({width:1280,height:720});
     const filename=domain==='tv'?'Refreshed.series.S01E02.1080p.WEB-DL.mkv':'Refreshed.movie.2021.1080p.WEB-DL.mkv';
     assert.equal((await readFile(`${scratch}/${domain}/${filename}`)).length,1048576);assert.equal((await readFile(`${scratch}/incoming/${filename}`)).length,1048576);
-    assert.notEqual((await stat(`${scratch}/${domain}/${filename}`)).ino,(await stat(`${scratch}/incoming/${filename}`)).ino,'Inherited default copy retains independent source inode');
+    assert.equal((await stat(`${scratch}/${domain}/${filename}`)).ino,(await stat(`${scratch}/incoming/${filename}`)).ino,'The default hardlink shares an inode with its source on this fixture filesystem');
   }
   const added=await (await page.request.get(`${providerOrigin}/fixture-completed`)).json();assert.equal(added.length,2,'Retry/recovery must not add torrents again');assert.deepEqual(added.map(r=>r.category).sort(),['movies','tv']);
 }
@@ -616,7 +627,7 @@ async function verifySearchGrab(setup) {
       await panel.getByRole('button',{name:'Check search status',exact:true}).click();
       await panel.getByRole('button',{name:/^Rejection details for /}).first().click();
       await panel.getByText(/wrong_media_category/).waitFor();
-      await panel.getByText(/The indexer category does not match this target/).waitFor();
+      await panel.getByRole('region',{name:/^Rejection reasons for /}).getByText(/The indexer category does not match this target/).waitFor();
       if(mode==='interactive') {
         assert.equal((await (await page.request.get(`${providerOrigin}/fixture-completed`)).json()).length,expectedAdds,'Listing retained offers must not submit');
         let grabs=0;
@@ -669,7 +680,8 @@ async function verifySearchGrab(setup) {
       assert.match(await owned.innerText(),/imported/i);
       await navigate(page, 'Providers');
       await page.getByRole('combobox',{name:'Download client',exact:true}).selectOption(client.id);await page.getByLabel('Refresh media').selectOption(domain);
-      await page.getByRole('region',{name:'Completed downloads',exact:true}).getByText(`Import ${imported.operation_id}: ${imported.import_phase}`,{exact:true}).waitFor();
+      // Processing now appends the transfer mode after the operation and phase.
+      await page.getByRole('region',{name:'Completed downloads',exact:true}).getByText(`Import ${imported.operation_id}: ${imported.import_phase}`).waitFor();
       await navigate(page, 'Library');await libraryType.getByRole('button',{name:domain==='tv'?'TV':'Movies',exact:true}).click();
       // Reload library through navigation/API, then inspect the real file association in the UI.
       await page.reload();await libraryType.getByRole('button',{name:domain==='tv'?'TV':'Movies',exact:true}).click();await page.getByRole('link',{name:new RegExp(`${title}.*\\b1 file\\b`)}).click();
@@ -821,7 +833,7 @@ async function verifyMetadataRefresh() {
   await page.getByRole('link',{name:/Fixture series.*\b1 file\b/}).click();
   await panel.getByRole('button',{name:'Refresh metadata',exact:true}).waitFor();
   await panel.getByText('TV library refresh every 12 hours',{exact:true}).waitFor();
-  await page.getByText('Library settings',{exact:true}).click();
+  await openSettings();
   await page.getByLabel('Series type').selectOption('daily');
   await mode(1);
   // The server accepts a command but its response is lost. UI must not retry the POST.
@@ -854,7 +866,7 @@ async function verifyMetadataRefresh() {
   await page.getByRole('article').getByRole('heading',{name:'Refreshed movie',exact:true}).waitFor();
   await page.getByRole('button',{name:'Monitor movie',exact:true}).waitFor();
   await panel.getByText('Movie library refresh every 24 hours',{exact:true}).waitFor();
-  assert.match(await page.getByRole('article').innerText(),/1 associated file /);
+  assert.match(await page.getByRole('article').innerText(),/1 associated file\s/);
   await mode(3);
   await panel.getByRole('button',{name:'Refresh metadata',exact:true}).click();
   await panel.getByRole('button',{name:'Cancel metadata refresh',exact:true}).click();
@@ -926,7 +938,7 @@ async function verifyBlocklist() {
   assert.equal(new URL(filterResponse.url()).searchParams.get('series_ids'),String(tv.target.series_id));
   assert.equal((await filterResponse.json()).total,1);
   await page.getByRole('button',{name:'Blocked TV pack',exact:true}).click();
-  const detail=page.getByRole('region',{name:'Blocklist entry detail'});
+  const detail=page.getByRole('dialog',{name:'Blocked TV pack'});
   await detail.getByRole('link',{name:'Blocklist series'}).waitFor();
   for(const title of ['Blocked pilot','Blocked second','English']) await detail.getByText(title,{exact:true}).waitFor();
   assert.match(await detail.innerText(),/Imported/);
@@ -935,6 +947,8 @@ async function verifyBlocklist() {
   await page.getByRole('button',{name:'Remove this entry',exact:true}).click();
   await page.getByRole('button',{name:'Keep blocklist entries',exact:true}).click();
   assert.equal((await read()).total,27);
+  // Cancelling removal closes the details modal. Reopen it before confirming.
+  await page.getByRole('button',{name:'Blocked TV pack',exact:true}).click();
   await page.getByRole('button',{name:'Remove this entry',exact:true}).click();
   await page.getByRole('button',{name:'Confirm blocklist removal',exact:true}).click();
   await page.getByText('Blocklist entries removed. Library records, files and client downloads remain intact.',{exact:true}).waitFor();
@@ -1018,56 +1032,6 @@ async function verifyClearBlocklist() {
   assert.equal(await readFile(`${scratch}/movies/movie.mkv`,'utf8'),'scratch movie media');
 }
 
-async function verifyNaming() {
-  await navigate(page, 'Naming');
-  const panel=page.getByRole('region',{name:'Naming'});
-  await panel.getByLabel('Standard episode format').waitFor();
-  assert.equal(await panel.getByLabel('Rename on automated import').isChecked(),false);
-  assert.equal(await panel.getByLabel('Colon replacement').inputValue(),'smart');
-  await panel.getByText('Not configured.',{exact:true}).first().waitFor();
-  assert.equal(await panel.getByText('Not configured.',{exact:true}).count(),6,'Fresh install must show every TV format field unconfigured');
-
-  const tvTemplate='{Series Title} - S{season:00}E{episode:00} - {Episode Title} [{Quality Title}]';
-  await panel.getByLabel('Standard episode format').fill(tvTemplate);
-  await panel.getByText('Example: Halcyon Vale - S03E07 - The Long Dark [WEBDL-1080p]',{exact:true}).waitFor();
-  const tvSaved=page.waitForResponse(r=>r.url().endsWith('/api/v1/tv/config/naming')&&r.request().method()==='PUT');
-  await panel.getByRole('button',{name:'Save naming settings',exact:true}).click();
-  assert.equal((await tvSaved).status(),200);
-  await panel.getByText('Naming settings saved.',{exact:true}).waitFor();
-  let stored=await (await page.request.get(`${origin}/api/v1/tv/config/naming`)).json();
-  assert.equal(stored.standard_episode_format,tvTemplate);assert.equal(stored.rename_enabled,false);
-
-  await panel.getByRole('button',{name:'Movies',exact:true}).click();
-  await panel.getByLabel('Standard movie format').waitFor();
-  assert.equal(await panel.getByLabel('Standard episode format').count(),0,'Switching domain must remove TV-only fields');
-  const movieTemplate='{Movie Title} ({Release Year}) {Edition Tags} [{Quality Title}]';
-  await panel.getByLabel('Standard movie format').fill(movieTemplate);
-  await panel.getByText("Example: The Wandering Harbor (2023) Director's Cut [Bluray-1080p]",{exact:true}).waitFor();
-  const movieSaved=page.waitForResponse(r=>r.url().endsWith('/api/v1/movies/config/naming')&&r.request().method()==='PUT');
-  await panel.getByRole('button',{name:'Save naming settings',exact:true}).click();
-  assert.equal((await movieSaved).status(),200);
-  await panel.getByText('Naming settings saved.',{exact:true}).waitFor();
-  stored=await (await page.request.get(`${origin}/api/v1/movies/config/naming`)).json();
-  assert.equal(stored.standard_movie_format,movieTemplate);
-  const movieRevision=stored.revision;
-
-  // A real unknown-token rejection must reach both the debounced preview and the save path unmodified.
-  const preview=page.waitForResponse(r=>r.url().includes('/api/v1/movies/config/naming/examples'));
-  await panel.getByLabel('Standard movie format').fill('{Not A Token}');
-  const previewResponse=await preview;assert.equal(previewResponse.status(),400);
-  const previewMessage=(await previewResponse.json()).error.message;
-  assert.match(previewMessage,/Not A Token/);
-  await panel.getByText(`Preview error: ${previewMessage}`,{exact:true}).waitFor();
-  const rejected=page.waitForResponse(r=>r.url().endsWith('/api/v1/movies/config/naming')&&r.request().method()==='PUT');
-  await panel.getByRole('button',{name:'Save naming settings',exact:true}).click();
-  const rejectedResponse=await rejected;assert.equal(rejectedResponse.status(),400);
-  const rejectedBody=await rejectedResponse.json();
-  assert.equal(rejectedBody.error.code,'unknown_naming_token');
-  await panel.getByRole('alert').filter({hasText:rejectedBody.error.message}).waitFor();
-  const afterReject=await (await page.request.get(`${origin}/api/v1/movies/config/naming`)).json();
-  assert.equal(afterReject.revision,movieRevision,'A rejected save must never bump the stored revision');
-  assert.equal(afterReject.standard_movie_format,movieTemplate,'A rejected save must never overwrite the last valid stored template');
-}
 
 try {
   await page.goto(origin);
@@ -1113,7 +1077,7 @@ try {
   await page.route('**/api/v1/imports/*/execute', async route => {
     executions++;
     const response = await route.fetch(); // Real handler completes; only the browser response is lost.
-    assert.equal(response.status(), 200);
+    assert.equal(response.status(), 200, await response.text());
     await route.abort('failed');
   });
   await manualRow(confirmed.operationId).getByRole('button', {name:'Execute import', exact:true}).click();
@@ -1162,7 +1126,7 @@ try {
   await libraryType.getByRole('button',{name:'Movies',exact:true}).click();
   await page.getByRole('link',{name:/Fixture movie.*\b1 file\b/}).click();
   await page.getByRole('button', {name:'Monitor movie', exact:true}).waitFor();
-  assert.match(await page.getByRole('article').innerText(), /1 associated file /);
+  assert.match(await page.getByRole('article').innerText(), /1 associated file\s/);
   await libraryType.getByRole('button',{name:'TV',exact:true}).click();
   await page.getByRole('link',{name:/Fixture series.*\b1 file\b/}).click();
   await page.getByRole('button', {name:'Monitor series', exact:true}).waitFor();
@@ -1182,12 +1146,12 @@ try {
   await verifyClearBlocklist();
   await verifyDownloadProcessing();
   await verifySearchGrab({tv,movies});
-  await verifyNaming();
+  // Fresh-install naming checks run in naming-config-browser.mjs with their own fixture.
   await page.setViewportSize({width:390,height:844});
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'Mobile viewport must not overflow');
   if (process.env.UI_SCREENSHOT) await page.screenshot({path:process.env.UI_SCREENSHOT, fullPage:true});
   assert.deepEqual(errors, []);
-  console.log('PASS: scratch-only browsing, scoped root/profile setup, missing and created folders, offline and committed add reconciliation, both-domain add/monitor/import, typed ID collision, reload, stale lookup, lost-response reconciliation, provider create/edit/test/credentials/revision conflict/reload, explicit activation, wrong category and later-page selection, Activity scoped refresh/retry/cancel/history/schedules, metadata typed refresh/preservation/uncertainty/cancellation/retry, imported blocklist filters/identity/privacy/single-bulk removal/replay, whole-domain clear confirmation/cancel/unknown-response/both-domain completion/replay, profile assignment/reload and release decisions/policies/RSS rejection/schedule/request loss in both domains, default inherited RSS imports (TV copy and movie replacement copy), missing-mapping retry, failed replacement preservation, same-operation resume/uncertain writes, master-off linked recovery, retained recovery feedback, both-domain automatic/interactive search, exact grab and default periodic imports, lost create/grab reply readback and retained history, receipt reload and typed file readback, naming fresh-install defaults/live preview/save round trip in both domains and a real rejected validation error, mobile overflow and browser errors');
+  console.log('PASS: scratch-only browsing, scoped root/profile setup, missing and created folders, offline and committed add reconciliation, both-domain add/monitor/import, typed ID collision, reload, stale lookup, lost-response reconciliation, provider create/edit/test/credentials/revision conflict/reload, explicit activation, wrong category and later-page selection, Activity scoped refresh/retry/cancel/history/schedules, metadata typed refresh/preservation/uncertainty/cancellation/retry, imported blocklist filters/identity/privacy/single-bulk removal/replay, whole-domain clear confirmation/cancel/unknown-response/both-domain completion/replay, profile assignment/reload and release decisions/policies/RSS rejection/schedule/request loss in both domains, default inherited RSS imports (TV copy and movie replacement copy), missing-mapping retry, failed replacement preservation, same-operation resume/uncertain writes, master-off linked recovery, retained recovery feedback, both-domain automatic/interactive search, exact grab and default periodic imports, lost create/grab reply readback and retained history, receipt reload and typed file readback, mobile overflow and browser errors');
 } catch (error) {
   console.error('Browser errors:',errors);
   if(process.env.UI_SCREENSHOT)await page.screenshot({path:process.env.UI_SCREENSHOT,fullPage:true});

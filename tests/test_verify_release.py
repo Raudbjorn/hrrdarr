@@ -46,6 +46,10 @@ class ReportTests(unittest.TestCase):
         native = runner.native_register(ledger)
         for domain in ("TV", "Movie"):
             self.assertTrue(all(f"scn.{n:03}" in native[domain] for n in range(1, 9)))
+            # Current acceptance gaps supersede historical contract-only passes.
+            self.assertEqual(native[domain]["scn.005"], "Partial")
+            self.assertNotIn("api.041", native[domain])
+        self.assertEqual(native["TV"]["fnd.003"], "Partial")
         # A dash means this requirement belongs to only one application.
         self.assertIn("fnd.007", native["TV"])
         self.assertNotIn("fnd.007", native["Movie"])

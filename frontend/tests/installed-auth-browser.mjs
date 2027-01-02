@@ -103,9 +103,9 @@ try {
   await page.setViewportSize({width:320,height:640});
   const brand = await page.locator('.masthead .brand').boundingBox();
   const logout = await button('Sign out').boundingBox();
-  // Keep a short signed-in account beside the brand without a second row on phones.
-  assert.ok(brand && logout && logout.x >= brand.x + brand.width && logout.x + logout.width <= 320);
-  assert.ok(brand.y < logout.y + logout.height && logout.y < brand.y + brand.height);
+  // Search and help can wrap the account to the next row. Both controls must stay on screen.
+  assert.ok(brand && logout && logout.x >= 0 && logout.x + logout.width <= 320);
+  assert.ok(brand.y >= 0 && logout.y + logout.height <= 640 && (logout.y >= brand.y + brand.height || logout.x >= brand.x + brand.width));
   await page.setViewportSize({width:375,height:790});
   // The phone viewport can end before the confirmation. Focus its message
   // instead of a destructive button or the one-time key value.

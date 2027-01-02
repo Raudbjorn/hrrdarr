@@ -2,7 +2,7 @@
 // and filesystem assertions inside the fixture scratch directory. No response overlays.
 import assert from 'node:assert/strict';
 import { assertIssue, checkAdmission, healthRow, observed, openCheckPage, readHealth } from './health-inventory.mjs';
-import { navigate, catalogDirectory } from './workspace.mjs';
+import { navigate, catalogDirectory, addFromCatalogue } from './workspace.mjs';
 import {mkdir, readFile, realpath, stat, rmdir} from 'node:fs/promises';
 import {basename, isAbsolute, join, relative} from 'node:path';
 import {optionalScreenshotDir} from './screenshots.mjs';
@@ -55,7 +55,7 @@ async function add(domain, title, directory) {
   await page.getByRole('button', {name: 'Search', exact: true}).click();
   await page.getByRole('button', {name: new RegExp(`^${title} `)}).click();
   await (await catalogDirectory(page)).fill(directory);
-  await page.getByRole('button', {name: 'Add to library', exact: true}).click();
+  await addFromCatalogue(page);
   await page.getByRole('article', {name: 'Library detail'}).getByRole('heading', {name: title, exact: true}).waitFor();
   const result = (await get(domain === 'tv' ? '/api/v1/tv/series' : '/api/v1/movies')).items.find(item => item.title === title);
   assert.ok(result); return result;

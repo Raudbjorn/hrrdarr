@@ -32,6 +32,8 @@ try {
       await json.fill('{"name":"pending"}');
       assert.equal(await unload(),true,'a paste alone must be protected');
       await movies.click();
+      // Decline the domain switch before clearing the protected JSON draft.
+      await answerConfirm(page, false);
       assert.equal(await json.inputValue(),'{"name":"pending"}');
       await json.fill('');
       assert.equal(await unload(),false);

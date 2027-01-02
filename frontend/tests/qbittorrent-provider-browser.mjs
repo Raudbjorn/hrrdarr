@@ -44,10 +44,16 @@ try {
     const reply=await page.request.get(origin+path);assert.equal(reply.status(),200);
     const text=await reply.text();assert.ok(!text.includes(token),'An API response exposed a credential');return JSON.parse(text);
   };
-  async function submit(control,method,path,status=200){
+  async function submit(control,method,path,status=200,retries=5){
     const done=page.waitForResponse(r=>r.request().method()===method&&new URL(r.url()).pathname===path);
     await control.click();const reply=await done;
     const text=await reply.text();assert.ok(!text.includes(token),'A provider response exposed a credential');
+    // A simultaneous scheduled refresh owns the provider lane. Only a rejected
+    // read-only probe is safe to repeat, never a save or a bulk operation.
+    if(reply.status()===429 && path.endsWith('/test') && JSON.parse(text).error.code==='provider_busy' && retries>0){
+      await page.waitForTimeout(500);
+      return submit(control,method,path,status,retries-1);
+    }
     assert.equal(reply.status(),status,text);return text?JSON.parse(text):null;
   }
   const path='/api/v1/providers';
@@ -114,8 +120,16 @@ try {
   const operation=batch.getByLabel(/^Bulk action/);
   const apply=batch.getByRole('button',{name:'Apply to selected clients',exact:true});
   await batch.getByLabel(/^Client library/).selectOption('movies');
-  const tests=await submit(batch.getByRole('button',{name:'Test all enabled clients'}),'POST',`${path}/testall`);
-  assert.equal(tests.items.find(item=>item.provider_id===changed.id)?.outcome.status,'success');
+  // A scheduled refresh can own the provider lane during this read-only batch.
+  for(let attempt=0;;attempt++){
+    const tests=await submit(batch.getByRole('button',{name:'Test all enabled clients'}),'POST',`${path}/testall`);
+    const outcome=tests.items.find(item=>item.provider_id===changed.id)?.outcome;
+    if(outcome?.code!=='provider_busy'||attempt===5){
+      assert.equal(outcome?.status,'success',outcome?.code);
+      break;
+    }
+    await page.waitForTimeout(500);
+  }
   await batch.getByText(/Shared qBit.*success/i).waitFor();
   await operation.selectOption('disable');assert.equal(await choose.isDisabled(),true,'Bulk disabling a shared client affects both libraries');
   await operation.selectOption('delete');assert.equal(await choose.isDisabled(),true);

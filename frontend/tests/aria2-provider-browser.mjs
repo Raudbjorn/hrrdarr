@@ -1,7 +1,7 @@
 // Owned library_ui_fixture + in-process Aria2 JSON-RPC mock on 127.0.0.1:0 only; never a live aria2.
 // Drives the real ProviderPanel/ActivityPanel against real provider/command endpoints for TV and movies.
 import assert from 'node:assert/strict';
-import { navigate } from './workspace.mjs';
+import { navigate, allowScheduleDiscard } from './workspace.mjs';
 import {createServer} from 'node:http';
 import {join} from 'node:path';
 import {screenshotDir} from './screenshots.mjs';
@@ -63,7 +63,7 @@ function assertReadOnly(){assert.deepEqual(mock.unexpected,[],'Mock received a m
 const browser=await launchChromium();
 const page=await browser.newPage({viewport:{width:1280,height:900}});page.setDefaultTimeout(20000);
 const errors=[];page.on('pageerror',error=>errors.push(error.message));
-page.on('dialog',dialog=>{errors.push(`Unexpected dialog: ${dialog.message()}`);void dialog.dismiss();});
+allowScheduleDiscard(page, errors);
 // Secrets typed into the UI must never appear in an API response body.
 const secrets=[SECRET_ORIGINAL,SECRET_ROTATED];
 const leaks=[];page.on('response',async response=>{if(!new URL(response.url()).pathname.startsWith('/api/'))return;try{const body=await response.text();if(secrets.some(s=>body.includes(s)))leaks.push(new URL(response.url()).pathname);}catch{}});
@@ -72,6 +72,9 @@ const editor=page.getByRole('article',{name:'Provider editor'}),activity=page.ge
 async function screenshot(name){const path=join(screenshotDirectory,`aria2-${name}-${screenshotRun}.png`);await page.screenshot({path,fullPage:true});screenshots.push(path);}
 async function api(method,path,data,status=200){const r=await page.request[method](origin+path,{...(data===undefined?{}:{data}),timeout:40000});const text=await r.text();assert.equal(r.status(),status,text);assert.ok(!secrets.some(s=>text.includes(s)),`Secret echoed by ${path}`);return status===204?null:JSON.parse(text);}
 async function until(read,accept,label,timeoutMs=30000){const end=Date.now()+timeoutMs;let last;while(Date.now()<end){last=await read();if(accept(last))return last;await page.waitForTimeout(100);}assert.fail(`${label}: ${JSON.stringify(last)}`);}
+// Saving a provider starts a health probe even with scheduled refresh disabled.
+// Wait for it to finish before marking a window for exact operator RPC assertions.
+const healthSettled=()=>until(()=>api('get','/api/v1/health'),h=>!h.active_command&&h.summary.current===h.summary.total,'Client health observations did not settle');
 async function ready(locator){await locator.waitFor();await until(()=>locator.isEnabled(),Boolean,'Control remained disabled');}
 const idle=region=>until(()=>region.getAttribute('aria-busy'),v=>v==='false','Panel readback incomplete');
 // Wrapping <label>s include option text in a select's accessible name, so selects match by prefix.
@@ -163,6 +166,7 @@ try{
  await page.reload();await openProvider(created);
  const savedValues={'TV download category':'tv-aria2','TV recent priority':'first','TV older priority':'last','TV add paused':false,'Movie download category':'movies-aria2','Movie recent priority':'last','Movie older priority':'first','Movie add paused':true};
  await expectEditor(savedValues);
+ await healthSettled();
  // 2a. Saved Test: token page, torrent list, settings, then each domain's torrent list.
  seed();
  let tested=await testSaved(created,200);
@@ -218,7 +222,7 @@ try{
   const refresh=activity.getByRole('button',{name:'Refresh downloads',exact:true});await ready(refresh);
   // Provider edits and previous refreshes also trigger health probes. Let these
   // finish before counting the exact RPC sequence of the operator's command.
-  await until(()=>api('get','/api/v1/health'),h=>!h.active_command&&h.summary.current===h.summary.total,'Client health observations did not settle');
+  await healthSettled();
   const mark=mock.observations.length;
   const admitted=page.waitForResponse(r=>new URL(r.url()).pathname==='/api/v1/commands'&&r.request().method()==='POST');
   await refresh.click();const reply=await admitted;assert.equal(reply.status(),202,await reply.text());const command=await reply.json();

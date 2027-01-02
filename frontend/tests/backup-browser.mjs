@@ -140,7 +140,10 @@ try{
  await pendingRegion.getByText('Restore of an uploaded archive',{exact:false}).waitFor();
  staged=await pending();assert.deepEqual([staged.source,staged.backup_id],['upload',null]);
  await pendingRegion.getByRole('button',{name:'Cancel pending restore',exact:true}).click();
- await until(pending,v=>v===null,'Upload restore cancelled');
+ // Cancellation and status reads both acquire the exclusive restore lock.
+ // Wait for the UI to confirm DELETE before independently reading the marker.
+ await panel.getByText('Pending restore cancelled. The current database stays in use.',{exact:true}).waitFor();
+ assert.equal(await pending(),null,'Upload restore cancelled');
 
  // A transport/decoding failure cannot tell us whether the server published the restore.
  // Exercise both staging APIs against the actual server, losing only their responses.

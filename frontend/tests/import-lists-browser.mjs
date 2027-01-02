@@ -57,7 +57,6 @@ try{
  const tvProfile=await profile('tv','Lists TV profile'),movieProfile=await profile('movies','Lists movie profile');
  const tvRoot=await rootFolder('tv',fixture.tv_path),movieRoot=await rootFolder('movies',fixture.movie_path);
  const tvTag=await api('post','/api/v1/tv/tags',{label:'from-list'},[200,201]);
- await api('post','/api/v1/movies/tags',{label:'movie-list'},[200,201]);
 
  await page.goto(`${origin}/#/settings/lists`);
  await panel.waitFor();
@@ -129,7 +128,7 @@ try{
  await addList('RSS list','movies');
  const feed=panel.getByRole('form',{name:'Add RSS list'});
  assert.equal(await feed.getByLabel('IMDb ID',{exact:true}).count(),0,'the custom preset takes no IMDb ID');
- assert.deepEqual(await feed.getByLabel('Preset',{exact:true}).getByRole('option').allTextContents(),['Custom feed'],'IMDb closed the feeds behind the other presets');
+ assert.deepEqual(await feed.getByLabel('Preset',{exact:true}).getByRole('option').allTextContents(),['Not set','Custom feed'],'IMDb closed the feeds behind the other presets');
  await feed.getByLabel('Feed URL',{exact:true}).fill(`${fixture.list_origin}/feed/rss`);
  await feed.getByLabel('Name',{exact:true}).fill('Film feed');
  await feed.getByLabel('Enable automatic add',{exact:true}).uncheck();
@@ -235,6 +234,9 @@ try{
  await exclusions.getByText(/Excluded "Search movie 202" \(Movies 202\)/).waitFor();
  let ex=(await api('get','/api/v1/importlist/exclusions?media_type=movies')).items;
  assert.deepEqual(ex.map(e=>[e.external_id,e.title,e.year]),[[202,'Search movie 202',2021]]);
+ // Housekeeping can prune an unused tag between early setup and the movie save.
+ await api("post","/api/v1/movies/tags",{label:"movie-list"},[200,201]);
+ await page.reload();await panel.waitFor();
  await addList('Custom list','movies');
  const mform=panel.getByRole('form',{name:'Add Custom list'});
  await mform.waitFor();

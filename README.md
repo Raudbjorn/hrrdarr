@@ -10,7 +10,7 @@ Stack: Rust (Axum, tokio), libSQL (embedded or Turso), Svelte 5 + Vite frontend.
 > **Status: work in progress, not usable as a Sonarr/Radarr replacement.**
 > The [December ledger](docs/parity-ledger.md#december-scope-override) tracks native TV and movie
 > workflows and the separate Sonarr and Radarr V3 client contracts. See
-> [tracker #101](https://github.com/Raudbjorn/hrrdarr/issues/101) for open work and release checks.
+> [master parity tracker #914](https://github.com/Raudbjorn/hrrdarr/issues/914) for open work and release checks.
 
 The [December parity ledger](docs/parity-ledger.md#december-scope-override) tracks all native TV
 and movie workflows and the separate `/sonarr/api/v3` and `/radarr/api/v3` client contracts.
@@ -319,7 +319,7 @@ ignored research files.
 | Rust format, locked build and whitespace | `cargo fmt --check`, `tools/check_migrations.py`, `tools/agent-specs/sync.py --check`, `python3 -B -m unittest discover -s tests -p test_verify_release.py`, `dump-schema` snapshot check, `tools/check_file_sizes.py`, `cargo check --locked --all-targets`, `cargo clippy --locked --all-targets -- -D clippy::correctness`, single `rustls`/`rustls-webpki` lockfile check, `git diff --check` | 30 min |
 | Rust tests | Parallel groups with `npm ci` and `ffprobe`. One runs library, binary and doc tests. The others run integration tests | 120 min per group, 5 min for the final check |
 | Frontend check, test and build | `npm ci`, `npm run check` (generated API contract drift and `svelte-check`), `npm test`, `npm run build` | 30 min |
-| Release browser journeys | [Installed sessions, automation, smoke and four UI fixtures](docs/release-verification.md#browser-checks-in-ci) with locked Playwright and managed Chromium | 90 min |
+| Release browser journeys | [All maintained browser and accessibility scripts](docs/release-verification.md#browser-checks-in-ci) with locked Playwright and managed Chromium | 90 min |
 
 CI discovers integration targets with `cargo metadata`. It distributes sorted test names
 round-robin across six runners for commands, three for providers and two for system tests.
@@ -334,13 +334,13 @@ or the last commit's parent on manual dispatch. If a push's previous tip is unav
 All four should be required before merge. Configuring branch protection is a separate
 repository-administration step; GitHub Actions is enabled on `Raudbjorn/hrrdarr` and runs
 [`.github/workflows/ci.yml`](.github/workflows/ci.yml) on pushes to `main` and pull requests
-(e.g., [run 52706046701](https://github.com/Raudbjorn/hrrdarr/actions/runs/52706046701) at
-`adce3e20`, 7/7 jobs green; local verification runs the full clean-archive suite via
+(e.g., [run 53293770924](https://github.com/Raudbjorn/hrrdarr/actions/runs/53293770924) at
+`f7866b68`, green before the browser matrix expansion; local verification runs the full clean-archive suite via
 [tests/verify_release.py](tests/verify_release.py)).
 
 Each Rust group reports its ignored tests. The browser job starts the ignored library UI
 fixture separately. Other ignored tests (including casefold and live-peer checks) and
-browser journeys outside the listed set remain opt-in.
+optional modes beyond the browser matrix remain opt-in.
 
 ## Repository layout
 

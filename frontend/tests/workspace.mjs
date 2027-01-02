@@ -1,3 +1,5 @@
+import { watchConfirms } from './playwright.mjs';
+
 export function workspaceLink(page, name) {
   return page.getByRole('navigation', { name: 'Workspace', exact: true })
     .getByRole('link', { name, exact: true });
@@ -25,4 +27,20 @@ export async function navigate(page, name) {
 export async function catalogDirectory(page) {
   await page.getByRole('combobox', { name: 'Library root', exact: true }).selectOption('catalog');
   return page.getByLabel('Existing library directory', { exact: true });
+}
+
+/** The TV season picker uses the same metadata capacity as the final lookup.
+ * Wait for it before submitting so the add never races that initial read. */
+export async function addFromCatalogue(page) {
+  await page.getByText('Loading seasons…', { exact: true }).waitFor({state: 'hidden'});
+  await page.getByRole('button', { name: 'Add to library', exact: true }).click();
+}
+
+/** Changing media while a schedule draft is open requires explicit discard. */
+export function allowScheduleDiscard(page, errors) {
+  void watchConfirms(page, message => {
+    if (message === 'Discard unsaved completed-download and schedule changes for this selection?') return true;
+    errors.push('Unexpected dialog: ' + message);
+    return false;
+  });
 }

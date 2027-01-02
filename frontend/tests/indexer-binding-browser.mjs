@@ -99,6 +99,12 @@ try{
  await save();stored=await readProvider(bound.id);
  for(const domain of ['tv','movies'])for(const key of ['enable_rss','enable_automatic_search','enable_interactive_search'])assert.equal(stored.settings[domain][key],true);
  for(const domain of ['tv','movies']){
+  // Wait for the worker to provision the default schedule before the form reads its revision.
+  const deadline = Date.now() + 30000;
+  while (!(await api('get','/api/v1/rss/schedules')).some(s => s.target.indexer_id === bound.id && s.target.media_type === domain && s.target.indexer_revision === stored.revision)) {
+   assert.ok(Date.now() < deadline, 'Expected the current default RSS schedule');
+   await new Promise(resolve => setTimeout(resolve, 200));
+  }
   await openRss(domain);await checkSelection(rss,'RSS indexer','RSS download client',bound,unbound,client,true);
   const saved=page.waitForResponse(r=>r.request().method()==='POST'&&new URL(r.url()).pathname==='/api/v1/rss/schedules');
   await rss.getByRole('button',{name:'Save RSS schedule',exact:true}).click();const response=await saved;assert.equal(response.status(),200);

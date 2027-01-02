@@ -152,7 +152,7 @@ try {
       assert.equal(await page.getByText('Requesting a scan…').count(), 1);
     } finally { holdScan.resolve(); }
     await page.getByText('Scan finished after a retry.').waitFor();
-    await page.getByText(/^1 associated file · /).waitFor();
+    await page.getByText(/^1 associated file\b/).waitFor();
     assert.equal((await read('/api/v1/tv/series')).items[0].statistics.file_count, 1);
     await button('Refresh library').click();
     await page.getByText('Refresh library only reloads the list.', { exact: false }).waitFor();
@@ -188,14 +188,26 @@ try {
     step('a late default for a series never fills in the movie form');
     void watchConfirms(page);
     const { library: defaults } = await read('/api/v1/config/ui');
+    // Listed roots are selected without fetching by ID. Force the off-page fallback.
+    for (const domain of ["tv","movies"]) {
+      await page.route(`**/api/v1/${domain}/root-folders?*`, async route => {
+        const response = await route.fetch();
+        await route.fulfill({response, json:{...await response.json(),items:[],total:0}});
+      });
+    }
+    const tvRequested=page.waitForRequest(`**/api/v1/tv/root-folders/${defaults.tv.root_folder_id}`);
     const releaseTv = await hold(`**/api/v1/tv/root-folders/${defaults.tv.root_folder_id}`);
     const releaseMovies = await hold(`**/api/v1/movies/root-folders/${defaults.movies.root_folder_id}`);
     const catalogue = page.getByRole('textbox', { name: 'Search catalogue' });
     await page.goto(origin + '/#/add/tv');
+    await heading('Add series');
     await catalogue.fill('tvdb:203');
     await button('Search').click();
     await page.locator('.lookup-results').getByRole('button', { name: /^Search series 203/ }).click();
+    await tvRequested;
     await page.goto(origin + '/#/add/movies');
+    // The TV form stays mounted until the pending discard prompt is accepted.
+    await heading('Add movie');
     await catalogue.fill('tmdb:203');
     await button('Search').click();
     await page.locator('.lookup-results').getByRole('button', { name: /^Search movie 203/ }).click();
@@ -225,12 +237,15 @@ try {
     await page.route(profileUrl, async route => { await profileGate; await route.fulfill({ status: 404, json: { error: 'not_found' } }); });
     const asked = page.waitForRequest(profileUrl);
     await page.goto(origin + '/#/add/tv');
+    await heading('Add series');
     await page.reload();
     await catalogue.fill('tvdb:203');
     await button('Search').click();
     await page.locator('.lookup-results').getByRole('button', { name: /^Search series 203/ }).click();
     await asked;
     await page.goto(origin + '/#/add/movies');
+    // The TV form stays mounted until the pending discard prompt is accepted.
+    await heading('Add movie');
     await catalogue.fill('tmdb:203');
     await button('Search').click();
     await page.locator('.lookup-results').getByRole('button', { name: /^Search movie 203/ }).click();
@@ -241,6 +256,7 @@ try {
     await profileAnswer;
     await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 100)));
     assert.equal(await movieProfile.count(), 1);
+    for (const domain of ['tv','movies']) await page.unroute(`**/api/v1/${domain}/root-folders?*`);
     await page.unroute(profileList);
     await page.unroute(profileUrl);
     await page.unroute(uiConfig);
@@ -254,7 +270,9 @@ try {
     });
     assert.equal(status, 200);
     await page.goto(origin + '/#/add/tv');
+    await heading('Add series');
     await page.goto(origin + '/#/add/movies');
+    await heading('Add movie');
     await catalogue.fill('tmdb:203');
     await button('Search').click();
     await page.locator('.lookup-results').getByRole('button', { name: /^Search movie 203/ }).click();
@@ -262,7 +280,8 @@ try {
     await page.waitForFunction(path => [...document.querySelectorAll('input')].some(input => input.value === path), formatted);
 
     step('never open by itself again, but stay available');
-    await page.goto(origin + '/#/');
+    await page.goto(origin + '/#/tv/series');
+    await heading('TV series');
     await page.reload();
     await heading('TV series');
     await page.goto(origin + '/#/settings');

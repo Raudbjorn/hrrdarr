@@ -3,7 +3,7 @@ import { assertIssue, checkAdmission, healthRow, openCheckPage, readHealth } fro
 // Explicit read-only reconciliation/GET overlays exercise lease projections and malformed completion rejection.
 // Run against a fresh owned library_ui_fixture, separate from library-browser.mjs.
 import assert from 'node:assert/strict';
-import { navigate, catalogDirectory } from './workspace.mjs';
+import { navigate, catalogDirectory, addFromCatalogue } from './workspace.mjs';
 import {copyFile,mkdir,readFile,realpath,rename,stat} from 'node:fs/promises';
 import {basename,isAbsolute,join,resolve} from 'node:path';
 import {screenshotDir} from './screenshots.mjs';
@@ -68,7 +68,7 @@ async function add(domain){
  await page.getByLabel('Search catalogue').fill('Fixture');await page.getByRole('button',{name:'Search',exact:true}).click();
  await page.getByRole('button',{name:new RegExp(title+' .*')}).click();
  await (await catalogDirectory(page)).fill(join(scratch,domain));
- await page.getByRole('button',{name:'Add to library',exact:true}).click();
+ await addFromCatalogue(page);
  await page.getByRole('article').getByRole('heading',{name:title,exact:true}).waitFor();
  const items=await get(domain==='tv'?'/api/v1/tv/series':'/api/v1/movies');
  const item=items.items.find(value=>(domain==='tv'?value.tvdb_id:value.tmdb_id)===101);assert.ok(item);return item;
@@ -100,7 +100,7 @@ async function healthRun(domain,expectedReason){
  await openCheckPage(health,snapshot,'remote_path_mapping');
  const row=healthRow(health,domain,'remote_path_mapping');
  const issue=snapshot.issues.find(issue=>issue.identity.check_key==='remote_path_mapping');
- if(issue){assert.equal(issue.severity,'error');await assertIssue(row,issue);assert.ok(!issue.message.includes(scratch));}
+ if(issue){assert.equal(issue.severity,'error');await assertIssue(row,issue);assert.ok(issue.message.includes('Affected: '+scratch),'Authenticated diagnostics identify the affected local path');}
  else await row.getByText('No cached issue.',{exact:true}).waitFor();
  return snapshot;
 }

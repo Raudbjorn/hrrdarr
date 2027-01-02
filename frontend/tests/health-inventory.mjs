@@ -50,7 +50,7 @@ export async function readHealth(get,scope='all') {
 }
 const label = value => {
   const [domain,key]=value.split(':');
-  return ({tv:'TV',movies:'Movies',system:'System'})[domain]+' · '+key.replaceAll('_',' ').replace(/\brss\b/g,'RSS');
+  return ({tv:'TV',movies:'Movies',system:'System'})[domain]+' · '+key.replace('remote_path_mapping','download and import folders').replaceAll('_',' ').replace(/\brss\b/g,'RSS');
 };
 export function healthRow(health,domain,key) {
   return health.getByRole('article',{name:label(domain+':'+key),exact:true});

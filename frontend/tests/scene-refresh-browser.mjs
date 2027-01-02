@@ -36,7 +36,10 @@ try {
   const button = name => panel.getByRole('button',{name,exact:true});
   await panel.getByText('Scene mapping refresh disabled', {exact:true}).press('Enter');
   await button('Enable scene refresh').click();
-  await panel.getByText(/Ambiguous scene numbers.*Saved numbers are unchanged/).waitFor();
+  // Shared scene coordinates are valid. Verify both rows before changing the fixture.
+  await panel.getByText('Verified scene numbers for 2 episodes.').waitFor();
+  const shared=await page.request.get(origin+'/api/v1/episodes?series_id='+id);
+  assert.deepEqual((await shared.json()).items.map(e=>[e.scene_season_number,e.scene_episode_number]),[[2,1],[2,1]]);
   await button('Disable scene refresh').click();
   await mode(0);
   await button('Enable scene refresh').click();
@@ -50,7 +53,7 @@ try {
   assert.equal(await panel.getByText(/Scene mapping refresh/).count(),0);
   assert.deepEqual(updates,[true,false,true]);
   assert.deepEqual(errors,[]);
-  console.log('Scene refresh verified ambiguous and successful reads, persisted TV coordinates and isolated movie controls.');
+  console.log('Scene refresh verified shared and distinct reads, persisted TV coordinates and isolated movie controls.');
 } finally {
   await browser.close();
 }

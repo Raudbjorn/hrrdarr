@@ -327,7 +327,10 @@ await withMockApp('inline-domains', () => launchChromium(), ({ route, req, url, 
     await imp.getByLabel('Destination file').fill(`/${domain}/dest.mkv`);
     if (domain === 'tv') await imp.getByLabel(/S01E02 · Storm/).check();
     await imp.getByLabel('Replace existing file if present', { exact: true }).check();
+    // The previous domain's preview notice can still be visible while confirmation is pending.
+    const preview = page.waitForResponse(r => r.url() === origin + '/api/v1/imports' && r.request().method() === 'POST');
     await imp.getByRole('button', { name: 'Preview import', exact: true }).click();
+    await preview;
     await imp.getByText('Preview added.').waitFor();
     // ui.044 Downloaded scan
     const scanDetails = page.locator('details', { hasText: 'Downloaded scan' });

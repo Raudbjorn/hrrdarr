@@ -309,10 +309,14 @@ jobs:
           git diff --check
           test -z "$(git status --porcelain)" || { git status --porcelain; exit 1; }
 
-  browser:
-    name: Release browser journeys
+  browser-shards:
+    name: Browser journeys (${{ matrix.shard }})
     runs-on: ubuntu-24.04
     timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ["1/6", "2/6", "3/6", "4/6", "5/6", "6/6", release]
     steps:
       - *checkout
       - *setup-rust
@@ -322,30 +326,31 @@ jobs:
         run: |
           npm --prefix frontend run browser:install -- --with-deps
           sudo apt-get install -y --no-install-recommends ffmpeg
-      - name: Build production UI and debug server
-        run: |
-          npm --prefix frontend run build
-          cargo build --locked --bin hrrdarr
-      - name: Installed session and automation in both domains
+      - name: Build production UI
+        run: npm --prefix frontend run build
+      - name: Build server for this shard
         env:
-          HRRDARR_TEST_BINARY: ${{ github.workspace }}/target/debug/hrrdarr
+          SHARD: ${{ matrix.shard }}
         run: |
-          npm --prefix frontend run browser:installed
-          node frontend/tests/installed-automation-browser.mjs
-          node frontend/tests/installed-automation-browser.mjs --manual-tv
-      - name: Browser smoke
-        run: npm --prefix frontend run browser:smoke
-      - name: Connected UI journeys
+          if [[ "$SHARD" == release ]]; then
+            cargo build --locked --release --bin hrrdarr
+            echo "HRRDARR_TEST_BINARY=$PWD/target/release/hrrdarr" >> "$GITHUB_ENV"
+          else
+            cargo build --locked --bin hrrdarr
+            echo "HRRDARR_TEST_BINARY=$PWD/target/debug/hrrdarr" >> "$GITHUB_ENV"
+          fi
+      - name: Run browser and accessibility journeys
         env:
-          UI_SCREENSHOT_DIR: ${{ runner.temp }}/calendar-activity
-        run: |
-          for journey in scn007 library-editor library-filters workspace-filters; do
-            echo "Running $journey"
-            node frontend/tests/run-ui-fixture.mjs "$journey"
-          done
-      - name: Installed release session
-        env:
-          HRRDARR_TEST_BINARY: ${{ github.workspace }}/target/release/hrrdarr
-        run: |
-          cargo build --locked --release --bin hrrdarr
-          npm --prefix frontend run browser:installed
+          SHARD: ${{ matrix.shard }}
+          UI_SCREENSHOT_DIR: ${{ runner.temp }}/browser-screenshots
+        run: npm --prefix frontend run browser:shard -- "$SHARD"
+
+  browser:
+    name: Release browser journeys
+    needs: browser-shards
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require every browser shard to pass
+        run: test "${{ needs.browser-shards.result }}" = success

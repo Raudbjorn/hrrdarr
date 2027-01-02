@@ -12,15 +12,20 @@ const errors=[];page.on('pageerror',error=>errors.push(error.message));page.on('
 const health=page.getByRole('region',{name:'Health',exact:true}),activity=page.getByRole('region',{name:'Download client handling and refresh settings',exact:true}),editor=page.getByRole('article',{name:'Provider editor'});
 async function api(method,path,data,status=200){const r=await page.request[method](origin+path,{...(data===undefined?{}:{data}),timeout:10000});assert.equal(r.status(),status,await r.text());return status===204?null:r.json();}
 const get=path=>api('get',path);
-async function until(read,accept,label){const end=Date.now()+25000;while(Date.now()<end){const value=await read();if(accept(value))return value;await page.waitForTimeout(100);}assert.fail(label);}
+async function until(read,accept,label){const end=Date.now()+25000;while(Date.now()<end){const value=await read();if(await accept(value))return value;await page.waitForTimeout(100);}assert.fail(label);}
 const idle=region=>until(()=>region.getAttribute('aria-busy'),v=>v==='false','Panel readback incomplete');
 const mode=async value=>assert.equal((await page.request.post(`${remote}/fixture-mode?mode=${value}`,{timeout:10000})).status(),204);
 async function testSaved(provider,success){
  await navigate(page, 'Providers');const list=page.getByRole('complementary',{name:'Saved providers'});
  await list.getByRole('button',{name:'Refresh providers',exact:true}).click();await list.getByRole('button',{name:new RegExp(`^${provider.name} `)}).click();
  await editor.getByRole('heading',{name:provider.name,exact:true}).waitFor();
- const response=page.waitForResponse(r=>new URL(r.url()).pathname===`/api/v1/providers/${provider.id}/test`&&r.request().method()==='POST');
- await editor.getByRole('button',{name:'Test saved provider',exact:true}).click();const reply=await response;assert.equal(reply.status(),success?200:502,await reply.text());
+ // Health probes share this lane. Retry only an explicitly refused test.
+ const reply=await until(async()=>{
+  const response=page.waitForResponse(r=>new URL(r.url()).pathname===`/api/v1/providers/${provider.id}/test`&&r.request().method()==='POST');
+  await editor.getByRole('button',{name:'Test saved provider',exact:true}).click();
+  return response;
+ },async r=>r.status()!==429||(await r.json()).error?.code!=='provider_busy','Provider stayed busy');
+ assert.equal(reply.status(),success?200:502,await reply.text());
  await until(()=>editor.getByRole('button',{name:'Test saved provider',exact:true}).isEnabled(),Boolean,'Test readback incomplete');
 }
 async function healthFor(domain){
