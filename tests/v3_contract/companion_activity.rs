@@ -71,6 +71,7 @@ async fn build_harness(
     let transport = Transport::new().unwrap();
     let dispatcher = Arc::new(Dispatcher::new(db.clone(), Some(key.clone()), transport));
     let app = Router::new()
+        .merge(hrrdarr::history::router(db.clone()))
         .nest("/sonarr", v3::router(db.clone(), MediaDomain::Tv))
         .nest("/radarr", v3::router(db.clone(), MediaDomain::Movies))
         .layer(axum::Extension(refresh))
@@ -327,6 +328,24 @@ async fn exercise_lunasea_flows(tv: bool) -> Result<(), Error> {
         1
     );
 
+    // Clearing the blocklist must not hide the V3 failure while its target exists.
+    let before_removal = send_json(
+        client.get(format!("{api}/history?downloadId=SNAPHASH123")),
+        None,
+        200,
+    )
+    .await?;
+    assert!(
+        before_removal["records"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| {
+                row["eventType"] == "downloadFailed"
+                    && row["sourceTitle"] == "Snapshot.Grab.1080p.WEB-DL"
+            })
+    );
+
     // 5. Removing the title retains snapshot_history_failures so downloadFailed history survives.
     if tv {
         c.execute("DELETE FROM episodes WHERE id=1", ()).await?;
@@ -354,15 +373,32 @@ async fn exercise_lunasea_flows(tv: bool) -> Result<(), Error> {
         404,
     )
     .await?;
-    let retained = send_json(
+    // V3 filters out removed titles. Native history retains the failure independently
+    // of both library membership and blocklist eligibility.
+    let hidden = send_json(
         client.get(format!("{api}/history?downloadId=SNAPHASH123")),
         None,
         200,
     )
     .await?;
-    assert!(retained["records"].as_array().unwrap().iter().any(|row| {
-        row["eventType"] == "downloadFailed" && row["sourceTitle"] == "Snapshot.Grab.1080p.WEB-DL"
-    }));
+    assert_eq!(hidden["totalRecords"], 0);
+    let retained = send_json(
+        client.get(format!(
+            "{base}/api/v1/history?media_type={domain}&origin=native_failure"
+        )),
+        None,
+        200,
+    )
+    .await?;
+    assert!(
+        retained["items"].as_array().unwrap().iter().any(|row| {
+            row["origin"] == "native_failure"
+                && row["hash"] == "SNAPHASH123"
+                && row["title"] == "Snapshot.Grab.1080p.WEB-DL"
+                && row["failed_at"].is_string()
+        }),
+        "{retained}"
+    );
     Ok(())
 }
 
