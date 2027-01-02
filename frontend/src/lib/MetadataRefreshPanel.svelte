@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { refreshOn } from './realtime';
   import { useTranslation } from './i18n';
   import { formatSeconds } from './instant';
   import { onMount } from 'svelte';
@@ -113,8 +114,9 @@
   onMount(() => {
     alive = true; void read();
     const visibility = () => {clearTimeout(timer); if (!document.hidden) void read();};
+    const unsubscribe = refreshOn(['command'], visibility);
     document.addEventListener('visibilitychange',visibility);
-    return () => {alive = false; clearTimeout(timer); document.removeEventListener('visibilitychange',visibility);};
+    return () => {unsubscribe(); alive = false; clearTimeout(timer); document.removeEventListener('visibilitychange',visibility);};
   });
 </script>
 <section class="metadata-refresh" aria-label={tr("Metadata refresh")}>

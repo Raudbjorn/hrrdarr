@@ -1,3 +1,4 @@
+import { answerConfirm } from './playwright.mjs';
 // Run after a fresh Vite build with HRRDARR_TEST_BINARY set to a debug build.
 // All setup, selection and receipt transitions use the installed UI. Only the
 // in-memory peers control catalogue data, release offers and download progress.
@@ -201,12 +202,12 @@ async function mappings(item) {
     const collision = await submit(save, path, 409);
     assert.equal(collision.error.code, 'mapping_conflict');
     await panel.getByRole('alert').filter({ hasText: /remote or local directory/ }).waitFor();
-    page.once('dialog', (dialog) => dialog.dismiss());
     await button(panel, 'Movie mappings').click();
+    await answerConfirm(page, false);
     assert.equal(await button(panel, 'TV mappings').getAttribute('aria-pressed'), 'true');
     assert.equal(await label(panel, 'Remote directory').inputValue(), '/alternative');
-    page.once('dialog', (dialog) => dialog.accept());
     await button(panel, 'Edit mapping ' + first.id).click();
+    await answerConfirm(page);
     assert.equal(await label(panel, 'Remote directory').inputValue(), '/renamed');
 
     step('reconcile a lost TV deletion without a second delete');
@@ -217,8 +218,8 @@ async function mappings(item) {
       assert.equal((await route.fetch()).status(), 204);
       return route.abort('failed');
     });
-    page.once('dialog', (dialog) => dialog.accept());
     await button(panel, 'Remove mapping').click();
+    await answerConfirm(page);
     await button(panel, 'Check mapping outcome').click();
     await panel.getByText('The mapping is absent.').waitFor();
     await panel.getByText('No saved mappings for TV.').waitFor();

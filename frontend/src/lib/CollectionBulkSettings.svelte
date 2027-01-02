@@ -58,7 +58,7 @@
         <p>{tr("This will")} {patch.monitor_movies ? 'monitor' : 'unmonitor'} {tr("all movies already in the library for these collections.")}</p>
       {/if}
       <button onclick={cancel}>{tr("Cancel")}</button>
-      <button disabled={conflict} onclick={save}>{tr("Confirm changes")}</button>
+      <button aria-keyshortcuts="Control+s Meta+s" disabled={conflict} onclick={save}>{tr("Confirm changes")}</button>
     </div>
   {/if}
 </fieldset>

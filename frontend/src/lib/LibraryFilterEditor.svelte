@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { confirmAction } from './confirm-dialog.ts';
   import { useTranslation } from './i18n';
   import {onDestroy,untrack} from 'svelte';
   import type {LibraryFilterCondition,LibrarySavedFilter,MediaDomain} from './api.generated';
@@ -97,7 +98,7 @@
   }
   async function write(remove=false) {
     if (busy||disabled||uncertain||(!remove && invalidSelection)) return;
-    if(remove && (!original||!window.confirm('Delete the saved filter “'+original.label+'”?')))return;
+    if(remove && (!original||!await confirmAction('Delete the saved filter “'+original.label+'”?')))return;
     busy=true; message='';
     const result=remove && original
       ?await deleteListFilter(domain,original.id,{revision:original.revision})
@@ -183,7 +184,7 @@
       </div>
     {/each}
     <button type="button" disabled={conditions.length>=64} onclick={()=>conditions.push({operator:'monitored',value:true})}>{tr("Add condition")}</button>
-    <button disabled={!label.trim()||invalidSelection}>{tr("Save list filter")}</button>
+    <button aria-keyshortcuts="Control+s Meta+s" disabled={!label.trim()||invalidSelection}>{tr("Save list filter")}</button>
     {#if original}<button type="button" onclick={()=>write(true)}>{tr("Delete list filter")}</button>{/if}
   </fieldset>
   {#if busy}<p role="status">{tr("Updating saved filters…")}</p>{/if}

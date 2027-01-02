@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { confirmAction } from './confirm-dialog.ts';
   import { onMount, untrack } from 'svelte';
   import { useTranslation } from './i18n';
   import InteractiveImportFolderView from './InteractiveImportFolderView.svelte';
@@ -428,7 +429,7 @@
     }
   }
 
-  function confirmPreviewOnlySettled() {
+  async function confirmPreviewOnlySettled() {
     if (!pendingBatch || !previewOnlyReconciled || importing || reconciling) return;
     const expectedRaw = lastPendingRaw;
     const preCheck = readPendingBatchRaw();
@@ -438,7 +439,7 @@
       error = 'Pending batch changed in another tab or storage is unavailable; reconcile before unlocking.';
       return;
     }
-    if (!window.confirm('Confirm that the earlier import request has finished without queueing on the server and unlock this batch for explicit re-authorization?')) return;
+    if (!await confirmAction('Confirm that the earlier import request has finished without queueing on the server and unlock this batch for explicit re-authorization?')) return;
     const batch = pendingBatch;
     const cleared = setPendingBatch(null, expectedRaw);
     if (cleared !== 'ok') {
@@ -479,7 +480,7 @@
     }
     if (
       selectedRows.some(r => r.replaceExisting) &&
-      !window.confirm('Replace existing files for checked rows? Originals are preserved until commit and retired per recycle bin settings.')
+      !await confirmAction('Replace existing files for checked rows? Originals are preserved until commit and retired per recycle bin settings.')
     ) {
       return;
     }

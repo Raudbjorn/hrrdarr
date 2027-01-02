@@ -1,3 +1,4 @@
+import { answerConfirm } from './playwright.mjs';
 import assert from 'node:assert/strict';
 import {launchChromium} from './playwright.mjs';
 const origin=process.env.UI_URL;
@@ -79,11 +80,11 @@ try {
     assert.ok(bounds && bounds.y>=0 && bounds.y+bounds.height<=844,'Both conflict and recovery must be in view');
   }
   const local=tv.getByRole('button',{name:'Remove filter Local draft'});
-  page.once('dialog',dialog=>dialog.dismiss());
   await reload.click();
+  await answerConfirm(page, false);
   assert.ok(await local.isVisible());
-  page.once('dialog',dialog=>dialog.accept());
   await reload.click();
+  await answerConfirm(page);
   await page.getByText('Library preferences reloaded.').waitFor();
   assert.equal(await local.count(),0);
   await tv.getByRole('button',{name:'Remove filter Concurrent edit'}).waitFor();

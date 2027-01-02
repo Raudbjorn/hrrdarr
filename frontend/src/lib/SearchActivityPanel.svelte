@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { refreshOn } from './realtime';
   import { useTranslation } from './i18n';
   const tr = useTranslation();
   // Activity: every durable search command (Wanted bulk/search-all, library detail searches),
@@ -15,7 +16,7 @@
 
   let status = $state<'' | CommandStatus>(''), offset = $state(0);
   let page = $state<ApiPage<SearchCommand> | null>(null), loading = $state(false), error = $state('');
-  let alive = true, version = 0, timer: ReturnType<typeof setTimeout> | undefined;
+  let alive = true, refreshDue = false, timer: ReturnType<typeof setTimeout> | undefined;
   const date = (seconds: number | null) => seconds === null ? 'Not recorded' : formatSeconds(seconds);
   const summary = $derived(page ? statusSummary(page.total, page.items) : '');
 
@@ -25,11 +26,18 @@
   }
   async function read() {
     if (!alive || !active || document.hidden) return;
-    const token = ++version; clearTimeout(timer); loading = true;
-    const result = await listAllSearchCommands(searchActivityQuery(status, offset));
-    if (!alive || token !== version) return;
+    if (loading) { refreshDue = true; return; }
+    clearTimeout(timer);
+    loading = true;
+    refreshDue = false;
+    const query = searchActivityQuery(status, offset);
+    const result = await listAllSearchCommands(query);
+    if (!alive) return;
     loading = false;
-    if (result.ok) { page = result.data; error = ''; } else error = result.error;
+    if (query === searchActivityQuery(status, offset)) {
+      if (result.ok) { page = result.data; error = ''; } else error = result.error;
+    }
+    if (refreshDue) { void read(); return; }
     schedule(result.ok ? nextPollMs(result.data.items) : SEARCH_ACTIVITY_IDLE_POLL_MS);
   }
   function filter(next: '' | CommandStatus) { status = next; offset = 0; void read(); }
@@ -37,13 +45,14 @@
 
   $effect(() => {
     const shown = active;
-    untrack(() => { if (shown) void read(); else { ++version; loading = false; clearTimeout(timer); } });
+    untrack(() => { if (shown) void read(); else clearTimeout(timer); });
   });
   onMount(() => {
     alive = true;
     const visibility = () => { clearTimeout(timer); if (!document.hidden && active) void read(); };
+    const unsubscribe = refreshOn(['command'], visibility);
     document.addEventListener('visibilitychange', visibility);
-    return () => { alive = false; ++version; clearTimeout(timer); document.removeEventListener('visibilitychange', visibility); };
+    return () => { unsubscribe(); alive = false; clearTimeout(timer); document.removeEventListener('visibilitychange', visibility); };
   });
 </script>
 

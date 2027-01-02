@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { confirmAction } from './confirm-dialog.ts';
   import { useTranslation } from './i18n';
   import { confirmUnload, confirmation } from './confirmation';
   import { onMount, tick } from 'svelte';
@@ -17,7 +18,7 @@
   function fill(data: QualityDefinition[]) {rows=data;drafts=definitionDrafts(data);dirty=false;uncertain=false;ready=true;confirming=false;onwritestate(domain,'idle');}
   async function load() {
     if (busy || loading) return;
-    if ((dirty || uncertain) && !window.confirm('Reload saved quality settings and discard this draft? Check saved values before starting another write.')) return;
+    if ((dirty || uncertain) && !await confirmAction('Reload saved quality settings and discard this draft? Check saved values before starting another write.')) return;
     const version=++epoch, scope=domain;loading=true;confirming=false;ready=false;error='';notice='';
     const [current,bounds,original]=await Promise.all([listQualityDefinitions(scope),getQualityDefinitionLimits(scope),getQualityDefinitionDefaults(scope)]);
     if (!alive || version!==epoch) return;
@@ -27,7 +28,7 @@
   }
   async function changeDomain(next: MediaDomain) {
     if (busy || loading || uncertain || next===domain) return;
-    if ((dirty || uncertain) && !window.confirm('Discard this quality draft and change media domain?')) return;
+    if ((dirty || uncertain) && !await confirmAction('Discard this quality draft and change media domain?')) return;
     domain=next;rows=[];drafts=[];limits=null;defaults=[];dirty=false;uncertain=false;confirming=false;resetTitles=false;await load();
   }
   async function save() {
@@ -117,7 +118,7 @@
           </div>
         </details>
       {/each}
-      <button type="submit" disabled={!drafts.length}>{tr("Save quality settings")}</button><button type="button" disabled={!drafts.length} onclick={requestReset}>{tr("Reset quality settings")}</button>
+      <button aria-keyshortcuts="Control+s Meta+s" type="submit" disabled={!drafts.length}>{tr("Save quality settings")}</button><button type="button" disabled={!drafts.length} onclick={requestReset}>{tr("Reset quality settings")}</button>
     </fieldset>
   </form>
   {#if confirming}<div role="group" aria-label={tr("Confirm quality reset")} {@attach confirmation(()=>{if(!busy)confirming=false;})}>

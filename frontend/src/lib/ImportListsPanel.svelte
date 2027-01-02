@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { confirmAction } from './confirm-dialog.ts';
   import { useTranslation } from './i18n';
   import {startTmdbGrant,createTmdbList,loadTmdbLists,type TmdbListChoice,appAddress} from './api';
   import {onMount} from 'svelte';
@@ -294,7 +295,7 @@
     notice=`${l.name}: ${describeTest(result.data)}`;
   }
   async function remove(l:ImportList) {
-    if(writeLocked||!window.confirm(`Delete import list "${l.name}"? Its sync history is discarded; series and movies it added stay in the library.`))return;
+    if(writeLocked||!await confirmAction(`Delete import list "${l.name}"? Its sync history is discarded; series and movies it added stay in the library.`))return;
     write='busy';error='';notice='';
     const result=await deleteImportList(l.id);
     if(!alive)return;
@@ -420,7 +421,7 @@
   }
   async function disconnectAuth(l:ImportList) {
     const label=grantLabel(l.implementation);
-    if(authBusy||!window.confirm(`Disconnect "${l.name}" from ${label}? Its stored tokens are forgotten here (revoke the app on ${label} to end the grant there). Items and library additions stay.`))return;
+    if(authBusy||!await confirmAction(`Disconnect "${l.name}" from ${label}? Its stored tokens are forgotten here (revoke the app on ${label} to end the grant there). Items and library additions stay.`))return;
     authBusy=true;authError='';authToken++;
     const r=await disconnectImportListAuthorization(l.id);
     authBusy=false;
@@ -558,7 +559,7 @@
     await loadExclusions();
   }
   async function removeExclusion(e:ImportListExclusion) {
-    if(exBusy||!window.confirm(`Remove the exclusion for "${e.title}"? Lists may add it again on their next sync.`))return;
+    if(exBusy||!await confirmAction(`Remove the exclusion for "${e.title}"? Lists may add it again on their next sync.`))return;
     exBusy=true;exError='';exNotice='';
     const r=await deleteImportListExclusion(e.id);
     if(!alive)return;
@@ -569,7 +570,7 @@
   }
   async function removeSelected() {
     const ids=[...exSelected];
-    if(exBusy||ids.length===0||!window.confirm(`Remove ${ids.length} exclusion${ids.length===1?'':'s'}? Lists may add these titles again on their next sync.`))return;
+    if(exBusy||ids.length===0||!await confirmAction(`Remove ${ids.length} exclusion${ids.length===1?'':'s'}? Lists may add these titles again on their next sync.`))return;
     exBusy=true;exError='';exNotice='';
     const r=await bulkDeleteImportListExclusions(ids);
     if(!alive)return;
@@ -891,7 +892,7 @@
           </div>
         </fieldset>
         <div class="actions">
-          <button type="submit" disabled={draftBlocked||(grantMode&&!tmdbRequest)}>{tr("Save")}</button>
+          <button aria-keyshortcuts="Control+s Meta+s" type="submit" disabled={draftBlocked||(grantMode&&!tmdbRequest)}>{tr("Save")}</button>
           <button type="button" disabled={draftBlocked||grantMode} onclick={runTest}>{tr("Test")}</button>
           <button type="button" onclick={cancel}>{tr("Cancel")}</button>
         </div>

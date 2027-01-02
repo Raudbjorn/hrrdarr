@@ -71,7 +71,8 @@ impl Process {
         String::from_utf8_lossy(&bytes).into_owned()
     }
     async fn ready(&mut self) -> String {
-        let deadline = Instant::now() + Duration::from_secs(20);
+        // Fresh migrations compete with other database fixtures on CI runners.
+        let deadline = Instant::now() + Duration::from_secs(60);
         loop {
             assert!(
                 self.child.try_wait().unwrap().is_none(),

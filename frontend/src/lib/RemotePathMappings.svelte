@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { confirmAction } from './confirm-dialog.ts';
   import PathPicker from './PathPicker.svelte';
   import { useTranslation } from './i18n';
   import type { ApiPage, Direction, Mapping, MappingInput, MediaDomain, Resolution } from './api.generated';
@@ -48,8 +49,8 @@
     preview = null;
     notice = error = '';
   }
-  function discard() {
-    return !dirty || window.confirm(`Discard your unsaved ${library} mapping changes?`);
+  async function discard() {
+    return !dirty || await confirmAction(`Discard your unsaved ${library} mapping changes?`);
   }
   async function read(offset = 0): Promise<boolean> {
     busy = true;
@@ -65,7 +66,7 @@
     return true;
   }
   async function switchDomain(next: MediaDomain) {
-    if (disabled || next === domain || !discard()) return;
+    if (disabled || next === domain || !await discard()) return;
     domain = next;
     rows = null;
     fill(null);
@@ -98,7 +99,7 @@
       remove &&
       (!row ||
         dirty ||
-        !window.confirm(
+        !await confirmAction(
           `Remove ${library} mapping ${row.id} for ${row.host}? Downloads using it may need review. Media files stay in place.`,
         ))
     )
@@ -193,7 +194,7 @@
       {#if rows}
         {#if !rows.total}<p>{tr("No saved mappings for")} {domain==='tv'?tr('TV'):'movies'}.</p>{/if}
         {#each rows.items as row (row.id)}
-          <p><button onclick={()=>{if(discard())fill(row);}}>{tr("Edit mapping")} {row.id}</button> {row.host} · {row.remote_path} → {row.local_path} {tr("· Revision")} {row.revision}</p>
+          <p><button onclick={async ()=>{if(await discard())fill(row);}}>{tr("Edit mapping")} {row.id}</button> {row.host} · {row.remote_path} → {row.local_path} {tr("· Revision")} {row.revision}</p>
         {/each}
         {#if rows.offset || rows.total>rows.limit}
           <button disabled={!rows.offset} onclick={()=>read(Math.max(0,rows!.offset-rows!.limit))}>{tr("Previous mappings")}</button>
@@ -206,8 +207,8 @@
           <label>{tr("Local directory")}<input required placeholder="/mnt/downloads" bind:value={local}/></label>
           <PathPicker label={tr('Browse local folders')} path={local} choose={value=>{local=value;preview=null;}} />
           <div class="actions">
-            <button class="primary" disabled={!dirty}>{tr("Save mapping")}</button>
-            <button type="button" onclick={()=>{if(discard())fill(null);}}>{tr("New mapping")}</button>
+            <button aria-keyshortcuts="Control+s Meta+s" class="primary" disabled={!dirty}>{tr("Save mapping")}</button>
+            <button type="button" onclick={async ()=>{if(await discard())fill(null);}}>{tr("New mapping")}</button>
             {#if selected}<button type="button" disabled={dirty} onclick={()=>change(true)}>{tr("Remove mapping")}</button>{/if}
           </div>
         </form>
