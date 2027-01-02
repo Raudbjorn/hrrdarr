@@ -188,13 +188,15 @@ The default is one anonymity hop with safe seeding. Both settings are configurab
 Existing providers retain these defaults on upgrade. Sonarr snapshot import
 preserves explicit privacy options and restores scoped clients disabled.
 A snapshot without a category or directory is reported as unsupported.
-Submission supports both magnet URIs and `.torrent` metainfo uploads (base64
-`torrent` field), optional per-torrent `seeding_ratio` and `seeding_time`
-limits, and initial `first` queue priority or `add_paused` stop state via
-`PATCH /api/downloads/{infohash}`. It verifies the returned v1 info hash and
-checks the destination again after submission. File details and controls
-(Pause, Resume, Priority, and Remove with explicit delete-data choice) require
-a matching hash in the configured subfolder. Movie scopes are unsupported
+Submission supports both magnet URIs (`PUT /api/downloads` JSON) and `.torrent`
+metainfo uploads (`PUT /api/downloads` with `Content-Type: applications/x-bittorrent`
+and query parameters), optional per-torrent `seeding_ratio` and `seeding_time`
+limits, and initial `first` queue priority (`queue_position: queue_top`) or
+`add_paused` stop state (`state: stop`) via `PATCH /api/downloads/{infohash}`. It
+verifies the returned v1 info hash and checks the destination again after
+submission. File details and controls (Pause, Resume, Priority via
+`queue_position`, and Remove with explicit delete-data choice) require a
+matching hash in the configured subfolder. Movie scopes are unsupported
 (Sonarr-only, matching `5c6c271fdabaf3f6dda17511672f1f2ad7596ec5`; Radarr
 `6aaf5d3880c5a8bf090c00e437ac3b313c8f2425` has no Tribler client).
 

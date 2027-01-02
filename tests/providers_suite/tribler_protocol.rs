@@ -90,14 +90,53 @@ impl Daemon {
                     if headers.get("x-api-key").and_then(|h| h.to_str().ok()) != Some(KEY) {
                         return (StatusCode::UNAUTHORIZED, KEY).into_response();
                     }
-                    assert!(uri.query().is_none());
+                    let is_binary_torrent_put = method == Method::PUT
+                        && uri.path() == "/prefix/api/downloads"
+                        && headers
+                            .get("content-type")
+                            .and_then(|v| v.to_str().ok())
+                            == Some("applications/x-bittorrent");
+                    if !is_binary_torrent_put {
+                        assert!(uri.query().is_none(), "unexpected query on {uri}");
+                    }
                     let result = match (method, uri.path()) {
                         (Method::GET, "/prefix/api/settings") => json!({
                             "settings": {"libtorrent": {"download_defaults": {"saveas": "/output/"}}}
                         }),
                         (Method::GET, "/prefix/api/downloads") => json!({"downloads": f.rows}),
                         (Method::PUT, "/prefix/api/downloads") => {
-                            let payload: Value = serde_json::from_slice(&bytes).unwrap();
+                            let payload: Value = if is_binary_torrent_put {
+                                assert!(
+                                    bytes.starts_with(b"d"),
+                                    "binary Tribler upload must send raw bencoded .torrent bytes"
+                                );
+                                let mut map = serde_json::Map::new();
+                                map.insert(
+                                    "content_type".into(),
+                                    json!("applications/x-bittorrent"),
+                                );
+                                map.insert("torrent_bytes_len".into(), json!(bytes.len()));
+                                for (k, v) in
+                                    url::form_urlencoded::parse(uri.query().unwrap_or("").as_bytes())
+                                {
+                                    map.insert(k.into_owned(), json!(v.into_owned()));
+                                }
+                                Value::Object(map)
+                            } else {
+                                let json_body: Value = serde_json::from_slice(&bytes).unwrap();
+                                if json_body
+                                    .get("uri")
+                                    .and_then(Value::as_str)
+                                    .is_none_or(str::is_empty)
+                                {
+                                    return (
+                                        StatusCode::BAD_REQUEST,
+                                        Json(json!({"error": {"handled": true, "message": "uri parameter missing"}})),
+                                    )
+                                        .into_response();
+                                }
+                                json_body
+                            };
                             let added_hash = f
                                 .next_add_hash
                                 .take()
@@ -118,6 +157,27 @@ impl Daemon {
                             if f.fail_next_patch {
                                 f.fail_next_patch = false;
                                 return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+                            }
+                            // Tribler update_download supports queue_position (not priority).
+                            if payload.get("priority").is_some() {
+                                return (
+                                    StatusCode::BAD_REQUEST,
+                                    Json(json!({"error": {"handled": true, "message": "unsupported priority parameter"}})),
+                                )
+                                    .into_response();
+                            }
+                            if let Some(pos) =
+                                payload.get("queue_position").and_then(Value::as_str)
+                                && !matches!(
+                                    pos,
+                                    "queue_top" | "queue_bottom" | "queue_up" | "queue_down"
+                                )
+                            {
+                                return (
+                                    StatusCode::BAD_REQUEST,
+                                    Json(json!({"error": {"handled": true, "message": "invalid value for queue_position"}})),
+                                )
+                                    .into_response();
                             }
                             f.patches.push((hash.into(), payload.clone()));
                             if let Some(row) = f.rows.iter_mut().find(|r| {
@@ -275,8 +335,8 @@ async fn tv_only_magnets_scoped_to_the_daemon_category() {
         [
             (HASH.to_owned(), json!({"state": "stop"})),
             (HASH.to_owned(), json!({"state": "resume"})),
-            (HASH.to_owned(), json!({"priority": "first"})),
-            (HASH.to_owned(), json!({"priority": "last"})),
+            (HASH.to_owned(), json!({"queue_position": "queue_top"})),
+            (HASH.to_owned(), json!({"queue_position": "queue_bottom"})),
         ]
     );
     for action in [

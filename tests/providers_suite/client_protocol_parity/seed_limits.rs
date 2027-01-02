@@ -329,7 +329,7 @@ async fn tribler_reconcile_completes_interrupted_pause_and_priority_without_read
         f.patches,
         [
             (hash.clone(), json!({"state": "stop"})),
-            (hash.clone(), json!({"priority": "first"})),
+            (hash.clone(), json!({"queue_position": "queue_top"})),
         ]
     );
     let row = f

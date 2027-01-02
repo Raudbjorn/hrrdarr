@@ -73,11 +73,19 @@ impl<'o, 'a> TriblerWire<'o, 'a> {
         })
     }
     async fn request(&self, path: &str, body: HttpRequestBody) -> Result<Value> {
+        self.request_query(path, &[], body).await
+    }
+    async fn request_query(
+        &self,
+        path: &str,
+        query: &[(String, String)],
+        body: HttpRequestBody,
+    ) -> Result<Value> {
         let response = self
             .op
             .request(
                 &format!("{}/{}", self.base, path),
-                &[],
+                query,
                 &[("X-Api-Key".into(), self.key.clone())],
                 body,
             )
@@ -230,32 +238,50 @@ impl Wire for TriblerWire<'_, '_> {
             .directory
             .clone()
             .unwrap_or_else(|| format!("{}/{}", self.root, r.label));
-        let mut payload = json!({
-            "destination": destination,
-            "safe_seeding": self.safe_seeding,
-            "anon_hops": self.hops,
-        });
-        match r.source {
+        let reply = match r.source {
             AddSource::Magnet(uri) => {
-                payload["uri"] = json!(uri);
+                let mut payload = json!({
+                    "uri": uri,
+                    "destination": destination,
+                    "safe_seeding": self.safe_seeding,
+                    "anon_hops": self.hops,
+                });
+                if let Some(ratio) = r.ratio_limit {
+                    payload["seeding_ratio"] = json!(ratio);
+                }
+                if let Some(minutes) = r.seeding_minutes {
+                    payload["seeding_time"] = json!(minutes.saturating_mul(60));
+                }
+                self.request(
+                    "downloads",
+                    HttpRequestBody::JsonPut(payload.to_string().into_bytes()),
+                )
+                .await?
             }
             AddSource::Torrent { bytes, .. } => {
-                payload["torrent"] = json!(super::transmission::base64(bytes));
+                let mut query = vec![
+                    ("destination".to_owned(), destination),
+                    ("safe_seeding".to_owned(), self.safe_seeding.to_string()),
+                    ("anon_hops".to_owned(), self.hops.to_string()),
+                ];
+                if let Some(ratio) = r.ratio_limit {
+                    query.push(("seeding_ratio".to_owned(), ratio.to_string()));
+                }
+                if let Some(minutes) = r.seeding_minutes {
+                    query.push((
+                        "seeding_time".to_owned(),
+                        minutes.saturating_mul(60).to_string(),
+                    ));
+                }
+                self.request_query(
+                    "downloads",
+                    &query,
+                    HttpRequestBody::TriblerTorrentPut(bytes.clone()),
+                )
+                .await?
             }
             AddSource::Url(_) => return Err(QbitError::InvalidRequest),
-        }
-        if let Some(ratio) = r.ratio_limit {
-            payload["seeding_ratio"] = json!(ratio);
-        }
-        if let Some(minutes) = r.seeding_minutes {
-            payload["seeding_time"] = json!(minutes.saturating_mul(60));
-        }
-        let reply = self
-            .request(
-                "downloads",
-                HttpRequestBody::JsonPut(payload.to_string().into_bytes()),
-            )
-            .await?;
+        };
         if reply["started"] != true
             || !reply["infohash"]
                 .as_str()
@@ -269,7 +295,7 @@ impl Wire for TriblerWire<'_, '_> {
                 .map_err(|_| QbitError::MutationUnknown)?;
         }
         if r.first {
-            self.patch(r.hash, json!({"priority": "first"}))
+            self.patch(r.hash, json!({"queue_position": "queue_top"}))
                 .await
                 .map_err(|_| QbitError::MutationUnknown)?;
         }
@@ -288,7 +314,7 @@ impl Wire for TriblerWire<'_, '_> {
                 .map_err(|_| QbitError::MutationUnknown)?;
         }
         if first {
-            self.patch(&observed.hash, json!({"priority": "first"}))
+            self.patch(&observed.hash, json!({"queue_position": "queue_top"}))
                 .await
                 .map_err(|_| QbitError::MutationUnknown)?;
         }
@@ -311,7 +337,7 @@ impl Wire for TriblerWire<'_, '_> {
             Control::Priority { first } => {
                 self.patch(
                     hash,
-                    json!({"priority": if *first { "first" } else { "last" }}),
+                    json!({"queue_position": if *first { "queue_top" } else { "queue_bottom" }}),
                 )
                 .await
             }

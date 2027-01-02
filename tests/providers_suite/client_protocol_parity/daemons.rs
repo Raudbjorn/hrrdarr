@@ -443,27 +443,44 @@ async fn rqbit_optional_download_root_and_seed_limits_both_domains() {
         async move {
             let mut s = state.lock().unwrap();
             match (method, uri.path()) {
-                (Method::GET, "/") => {
-                    Json(json!({"version": "8.1.0", "output_folder": "/daemon-default"}))
-                        .into_response()
-                }
+                (Method::GET, "/") => Json(json!({
+                    "apis": {}, "server": "rqbit", "version": "8.1.1"
+                }))
+                .into_response(),
                 (Method::GET, "/torrents") => Json(json!({"torrents": s.torrents})).into_response(),
                 (Method::POST, "/torrents") => {
                     let q = uri.query().unwrap_or("").to_owned();
-                    let sub = url::form_urlencoded::parse(q.as_bytes())
-                        .find(|(k, _)| k == "sub_folder")
-                        .map(|(_, v)| v.into_owned())
-                        .expect("sub_folder expected when download_root is omitted");
-                    let hash = sub.rsplit('/').next().unwrap().to_owned();
+                    let pairs: Vec<(String, String)> =
+                        url::form_urlencoded::parse(q.as_bytes()).into_owned().collect();
+                    let get = |name: &str| {
+                        pairs
+                            .iter()
+                            .find(|(k, _)| k == name)
+                            .map(|(_, v)| v.as_str())
+                    };
+                    let sub = get("sub_folder")
+                        .expect("sub_folder expected when download_root is omitted")
+                        .to_owned();
                     let folder = format!("/daemon-default/{sub}");
+                    if get("list_only") == Some("true") {
+                        assert_eq!(get("is_url"), Some("false"));
+                        assert!(body.starts_with(b"d"), "list_only probe must send .torrent bytes");
+                        return Json(json!({
+                            "id": Value::Null,
+                            "details": {"info_hash": "0".repeat(40)},
+                            "output_folder": folder,
+                            "seen_peers": []
+                        }))
+                        .into_response();
+                    }
+                    let hash = sub.rsplit('/').next().unwrap().to_owned();
                     s.queries.push(q);
                     s.torrents.push(json!({
                         "info_hash": hash, "name": "Item", "output_folder": folder,
                         "stats": {"state": "live", "finished": true, "total_bytes": 8,
                             "progress_bytes": 8, "uploaded_bytes": 12, "file_progress": [8]}
                     }));
-                    let _ = body;
-                    Json(json!({"details": {"info_hash": hash}, "output_folder": folder}))
+                    Json(json!({"id": s.torrents.len(), "details": {"info_hash": hash}, "output_folder": folder}))
                         .into_response()
                 }
                 other => panic!("unexpected rqbit request {other:?}"),
@@ -564,9 +581,15 @@ async fn rqbit_optional_download_root_and_seed_limits_both_domains() {
     assert!(saved["settings"]["download_root"].is_null());
     server.abort();
 
-    // Without configured download_root, a daemon that omits default output_folder fails closed.
-    let no_root_app =
-        Router::new().fallback(|| async { Json(json!({"version": "8.1.0"})).into_response() });
+    // Without configured download_root, a daemon that fails list_only root discovery fails closed.
+    let no_root_app = Router::new().fallback(|method: Method, uri: Uri| async move {
+        match (method, uri.path()) {
+            (Method::GET, "/") => {
+                Json(json!({"apis": {}, "server": "rqbit", "version": "8.1.1"})).into_response()
+            }
+            _ => axum::http::StatusCode::BAD_REQUEST.into_response(),
+        }
+    });
     let nl = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let no_root_cfg: ProviderSettings = serde_json::from_value(json!({
         "implementation": "rqbit",

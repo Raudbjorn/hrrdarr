@@ -160,15 +160,17 @@ async fn tribler_torrent_upload_initial_options_seed_limits_and_persistence() {
     {
         let f = daemon.state.lock().unwrap();
         assert_eq!(f.adds.len(), 1);
-        assert!(f.adds[0]["torrent"].as_str().is_some_and(|s| !s.is_empty()));
+        assert_eq!(f.adds[0]["content_type"], "applications/x-bittorrent");
+        assert!(f.adds[0]["torrent_bytes_len"].as_u64().unwrap() > 0);
         assert!(f.adds[0].get("uri").is_none());
-        assert_eq!(f.adds[0]["seeding_ratio"], 1.5);
-        assert_eq!(f.adds[0]["seeding_time"], 5400);
+        assert_eq!(f.adds[0]["destination"], "/output/series");
+        assert_eq!(f.adds[0]["seeding_ratio"], "1.5");
+        assert_eq!(f.adds[0]["seeding_time"], "5400");
         assert_eq!(
             f.patches,
             [
                 (hash.clone(), json!({"state": "stop"})),
-                (hash.clone(), json!({"priority": "first"})),
+                (hash.clone(), json!({"queue_position": "queue_top"})),
             ]
         );
     }

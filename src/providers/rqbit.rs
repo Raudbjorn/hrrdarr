@@ -16,6 +16,9 @@ use std::collections::BTreeSet;
 type Result<T> = std::result::Result<T, QbitError>;
 const MIN_VERSION: (u32, u32, u32) = (8, 0, 0);
 const MIB: f64 = 1_048_576.0;
+const PROBE_SUBFOLDER: &str = "hrrdarr-root-probe";
+const PROBE_TORRENT: &[u8] =
+    b"d4:infod6:lengthi1e4:name5:probe12:piece lengthi16384e6:pieces20:00000000000000000000ee";
 
 pub(super) fn valid_root(root: &str) -> bool {
     root.starts_with('/')
@@ -284,6 +287,39 @@ impl<'o, 'a> RqbitWire<'o, 'a> {
         }
         Ok((details, progress))
     }
+    async fn discover_default_root(&self) -> Result<String> {
+        // RQBit's GET / only advertises version/apis. A read-only list_only=true POST with an
+        // inline trackerless metainfo returns the daemon's resolved output_folder without adding
+        // a torrent, creating files, or contacting any peer.
+        let query = [
+            ("list_only".to_owned(), "true".to_owned()),
+            ("is_url".to_owned(), "false".to_owned()),
+            ("sub_folder".to_owned(), PROBE_SUBFOLDER.to_owned()),
+        ];
+        let probe = self
+            .call(
+                "/torrents",
+                &query,
+                HttpRequestBody::TorrentPost(PROBE_TORRENT.to_vec()),
+            )
+            .await
+            .map_err(|e| match e {
+                QbitError::Http(_) => e,
+                _ => QbitError::UnsupportedFeature,
+            })?;
+        if !probe.get("id").is_none_or(Value::is_null) {
+            return Err(QbitError::UnsupportedFeature);
+        }
+        let suffix = format!("/{PROBE_SUBFOLDER}");
+        let raw = probe
+            .get("output_folder")
+            .and_then(Value::as_str)
+            .map(|s| s.trim_end_matches('/'))
+            .and_then(|s| s.strip_suffix(&suffix))
+            .filter(|s| valid_root(s))
+            .ok_or(QbitError::UnsupportedFeature)?;
+        Ok(raw.to_owned())
+    }
 }
 impl Wire for RqbitWire<'_, '_> {
     fn redact(&self, mut value: String) -> String {
@@ -299,13 +335,7 @@ impl Wire for RqbitWire<'_, '_> {
         let version = text(&response, "version")?;
         check_version(version)?;
         if self.root.is_none() {
-            self.discovered_root = response
-                .get("output_folder")
-                .or_else(|| response.get("default_output_folder"))
-                .and_then(Value::as_str)
-                .map(|s| s.trim_end_matches('/'))
-                .filter(|s| valid_root(s))
-                .map(str::to_owned);
+            self.discovered_root = Some(self.discover_default_root().await?);
         }
         let default_dir = self
             .root
