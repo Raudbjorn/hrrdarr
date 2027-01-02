@@ -85,6 +85,14 @@ pub(crate) fn measure(
     measure_with(&mut command(), file, deadline, cancel)
 }
 
+fn retry_inventory(first: &std::result::Result<ProbedMedia, &'static str>) -> Option<Command> {
+    let incomplete = match first {
+        Ok(info) => !info.video_seen || info.audio_stream_count == 0,
+        Err(reason) => *reason == "probe_streams_missing",
+    };
+    incomplete.then(|| inventory_command("150000000"))
+}
+
 fn measure_with(
     command: &mut Command,
     file: &File,
@@ -93,24 +101,41 @@ fn measure_with(
 ) -> std::result::Result<ProbedMedia, &'static str> {
     let deadline = deadline.min(Instant::now() + MAX_WALL_TIME);
     let raw = run(command, file, deadline, cancel)?;
-    parse_with_frame(&raw, |index| {
-        let mut frame = probe_command();
-        frame.args([
-            "-select_streams",
-            &index.to_string(),
-            "-read_intervals",
-            "%+#1",
-            "-show_entries",
-            "frame=stream_index:frame_side_data=side_data_type",
-            "-i",
-            "/proc/self/fd/0",
-        ]);
-        match run(&mut frame, file, deadline, cancel) {
-            // An unavailable decoder must not invalidate an otherwise complete inventory.
-            Err("probe_failed") => Ok(None),
-            result => result.map(Some),
+    let parse = |raw: &[u8]| {
+        parse_with_frame(raw, |index| {
+            let mut frame = probe_command("32000000");
+            frame.args([
+                "-select_streams",
+                &index.to_string(),
+                "-read_intervals",
+                "%+#1",
+                "-show_entries",
+                "frame=stream_index:frame_side_data=side_data_type",
+                "-i",
+                "/proc/self/fd/0",
+            ]);
+            match run(&mut frame, file, deadline, cancel) {
+                // An unavailable decoder must not invalidate an otherwise complete inventory.
+                Err("probe_failed") => Ok(None),
+                result => result.map(Some),
+            }
+        })
+    };
+    let first = parse(&raw);
+    // Retry incomplete inventories once, under the original wall-clock and output budgets.
+    if command.get_program() == "ffprobe"
+        && let Some(mut deeper) = retry_inventory(&first)
+    {
+        let retry = run(&mut deeper, file, deadline, cancel).and_then(|raw| parse(&raw));
+        check_budget(deadline, cancel)?;
+        if retry
+            .as_ref()
+            .is_ok_and(|info| info.video_seen && info.audio_stream_count > 0)
+        {
+            return retry;
         }
-    })
+    }
+    first
 }
 
 fn observe_with(
@@ -186,7 +211,7 @@ fn capability_with(command: &mut Command, deadline: Instant, cancel: &AtomicBool
     }
 }
 
-fn probe_command() -> Command {
+fn probe_command(size: &str) -> Command {
     let mut command = Command::new("ffprobe");
     command.args([
         "-v",
@@ -194,7 +219,7 @@ fn probe_command() -> Command {
         "-max_alloc",
         "67108864",
         "-probesize",
-        "32000000",
+        size,
         "-analyzeduration",
         "5000000",
         "-max_probe_packets",
@@ -218,10 +243,13 @@ fn probe_command() -> Command {
 }
 
 fn command() -> Command {
-    let mut command = probe_command();
+    inventory_command("32000000")
+}
+fn inventory_command(size: &str) -> Command {
+    let mut command = probe_command(size);
     command.args([
         "-show_entries",
-        "format=format_name,duration:stream=index,codec_type,codec_name,codec_tag_string,profile,width,height,bit_rate,bits_per_raw_sample,pix_fmt,avg_frame_rate,r_frame_rate,channels,channel_layout,field_order,color_transfer,color_primaries,color_space:stream_tags=language:stream_disposition=attached_pic,forced,hearing_impaired:stream_side_data",
+        "format=format_name,duration:format_tags=title:stream=index,duration,nb_views,views,view_count,codec_type,codec_name,codec_tag_string,profile,width,height,bit_rate,bits_per_raw_sample,pix_fmt,avg_frame_rate,r_frame_rate,channels,channel_layout,field_order,color_transfer,color_primaries,color_space:stream_tags=language,title,BPS,BPS-eng:stream_disposition=attached_pic,forced,hearing_impaired:stream_side_data",
         "-i", "/proc/self/fd/0",
     ]);
     command
@@ -391,6 +419,30 @@ mod tests {
         Instant::now() + Duration::from_secs(5)
     }
 
+    #[test]
+    fn incomplete_stream_inventory_requests_one_deeper_probe() {
+        for raw in [
+            r#"{"streams":[{"codec_type":"video"}]}"#,
+            r#"{"streams":[{"codec_type":"audio"}]}"#,
+            r#"{}"#,
+        ] {
+            let result = parse_with_frame(raw.as_bytes(), |_| Ok(None));
+            let retry = retry_inventory(&result).unwrap();
+            assert!(
+                retry
+                    .get_args()
+                    .collect::<Vec<_>>()
+                    .windows(2)
+                    .any(|a| a == ["-probesize", "150000000"])
+            );
+        }
+        let result = parse_with_frame(
+            br#"{"streams":[{"codec_type":"video"},{"codec_type":"audio"}]}"#,
+            |_| Ok(None),
+        );
+        assert!(retry_inventory(&result).is_none());
+        assert!(retry_inventory(&Err("probe_stream_limit")).is_none());
+    }
     #[test]
     fn failures_are_unavailable_and_changed_sources_remain_errors() {
         let fixture = Fixture::new();

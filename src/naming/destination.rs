@@ -92,6 +92,7 @@ fn join_season(root: &str, dir: Option<String>) -> String {
 fn season_directory(
     season_folder: Option<i64>,
     season: i64,
+    season_title: Option<String>,
     season_format: Option<&str>,
     specials_format: Option<&str>,
     series_title: &str,
@@ -122,7 +123,7 @@ fn season_directory(
         custom_formats: vec![],
         air_date: None,
         item: item.clone(),
-        release: Default::default(),
+        release: ReleaseNamingFacts::default().with_season(season_title),
     };
     let name = render::render(&parsed, RenderFacts::Episode(&facts), config)
         .map_err(|_| fail("render_failed"))?;
@@ -363,7 +364,7 @@ pub(crate) async fn resolve_owned_destination_pin(
         MediaTarget::Episode(id) => {
             let row = c
                 .query(
-                    "SELECT s.title,e.season,e.number,e.title,e.air_date,l.series_type,e.absolute_episode_number,s.year,s.tvdb_id,s.imdb_id,s.tmdb_id,s.tvmaze_id,l.season_folder FROM episodes e JOIN series s ON s.id=e.series_id LEFT JOIN library_settings l ON l.series_id=s.id WHERE e.id=?",
+                    "SELECT s.title,e.season,e.number,e.title,e.air_date,l.series_type,e.absolute_episode_number,s.year,s.tvdb_id,s.imdb_id,s.tmdb_id,s.tvmaze_id,l.season_folder,(SELECT title FROM seasons WHERE series_id=e.series_id AND number=e.season) FROM episodes e JOIN series s ON s.id=e.series_id LEFT JOIN library_settings l ON l.series_id=s.id WHERE e.id=?",
                     [*id],
                 )
                 .await?
@@ -375,6 +376,7 @@ pub(crate) async fn resolve_owned_destination_pin(
             let season_dir = season_directory(
                 row.get(12)?,
                 row.get(1)?,
+                row.get(13)?,
                 settings.get::<Option<String>>(8)?.as_deref(),
                 settings.get::<Option<String>>(9)?.as_deref(),
                 &row.get::<String>(0)?,
@@ -433,7 +435,8 @@ pub(crate) async fn resolve_owned_destination_pin(
                 },
                 release: released(evidence, media)
                     .with_filename(basename)
-                    .with_tvmaze_id(row.get(11)?),
+                    .with_tvmaze_id(row.get(11)?)
+                    .with_season(row.get(13)?),
             };
             if parsed.uses_absolute() {
                 validated_basename(root, basename)?;
@@ -763,7 +766,7 @@ pub(crate) async fn preview_episode_set_destination_pin(
         .copied()
         .collect::<std::collections::BTreeSet<_>>();
     let encoded = serde_json::to_string(&ids).map_err(|_| internal("episode_ids_encoding"))?;
-    let mut rows=c.query("SELECT e.id,e.series_id,e.season,e.number,substr(e.title,1,4097),substr(e.air_date,1,33),e.absolute_episode_number,substr(s.title,1,4097),l.series_type,s.year,s.tvdb_id,s.imdb_id,s.tmdb_id,s.tvmaze_id,l.season_folder FROM episodes e JOIN series s ON s.id=e.series_id LEFT JOIN library_settings l ON l.series_id=s.id WHERE e.id IN (SELECT value FROM json_each(?)) ORDER BY e.season,e.number,e.id LIMIT 20001",[encoded]).await?;
+    let mut rows=c.query("SELECT e.id,e.series_id,e.season,e.number,substr(e.title,1,4097),substr(e.air_date,1,33),e.absolute_episode_number,substr(s.title,1,4097),l.series_type,s.year,s.tvdb_id,s.imdb_id,s.tmdb_id,s.tvmaze_id,l.season_folder,(SELECT title FROM seasons WHERE series_id=e.series_id AND number=e.season) FROM episodes e JOIN series s ON s.id=e.series_id LEFT JOIN library_settings l ON l.series_id=s.id WHERE e.id IN (SELECT value FROM json_each(?)) ORDER BY e.season,e.number,e.id LIMIT 20001",[encoded]).await?;
     const MAX_SET_FACT_BYTES: usize = 64 * 1024 * 1024;
     let mut fact_bytes = 0usize;
     let mut members = Vec::with_capacity(ids.len());
@@ -773,6 +776,7 @@ pub(crate) async fn preview_episode_set_destination_pin(
     let mut season_folder = None;
     let mut item = ItemNamingFacts::default();
     let mut tvmaze_id = None;
+    let mut season_title = None;
     while let Some(row) = rows.next().await? {
         let current: i64 = row.get(1)?;
         if owner.is_some_and(|id| id != current) {
@@ -789,6 +793,7 @@ pub(crate) async fn preview_episode_set_destination_pin(
             imdb_id: row.get(11)?,
         };
         tvmaze_id = row.get(13)?;
+        season_title = row.get(15)?;
         let member = EpisodeMemberNamingFacts {
             episode_id: row.get(0)?,
             season: row.get(2)?,
@@ -847,6 +852,7 @@ pub(crate) async fn preview_episode_set_destination_pin(
     let season_dir = season_directory(
         season_folder,
         members[0].season,
+        season_title.clone(),
         settings.get::<Option<String>>(9)?.as_deref(),
         settings.get::<Option<String>>(10)?.as_deref(),
         series_title
@@ -898,7 +904,8 @@ pub(crate) async fn preview_episode_set_destination_pin(
         item,
         release: released(evidence, media)
             .with_filename(basename)
-            .with_tvmaze_id(tvmaze_id),
+            .with_tvmaze_id(tvmaze_id)
+            .with_season(season_title),
     };
     let stem = render::render_episode_set(&parsed, &facts, style, &config)
         .map_err(|e| set_render_failure(field, e))?;

@@ -352,6 +352,8 @@ fn example_episode_facts() -> render::EpisodeNamingFacts {
             title: Some("Halcyon.Vale.S03E07.The.Long.Dark.1080p.WEB-DL.H.264-HRBR".into()),
             media: media::MediaNamingFacts::example(),
             tvmaze_id: Some(67890),
+            season_title: Some("Winter".into()),
+            release_hash: None,
         },
     }
 }
@@ -419,6 +421,7 @@ fn example_movie_facts() -> render::MovieNamingFacts {
             title: Some("The.Wandering.Harbor.2023.3D.1080p.BluRay.x264-HRBR".into()),
             media: media::MediaNamingFacts::example(),
             tvmaze_id: None,
+            ..Default::default()
         },
     }
 }

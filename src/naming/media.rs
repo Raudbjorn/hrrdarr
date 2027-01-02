@@ -8,6 +8,7 @@ pub struct MediaNamingFacts {
     video_format: String,
     video_codec_id: String,
     bit_depth: Option<i64>,
+    views: Option<i64>,
     dynamic_range: String,
     dynamic_range_type: String,
     audio_format: String,
@@ -24,6 +25,7 @@ struct Stored {
     video_format: Option<String>,
     video_codec_id: Option<String>,
     video_bit_depth: Option<i64>,
+    video_multi_view_count: Option<i64>,
     video_dynamic_range: Option<String>,
     video_dynamic_range_type: Option<String>,
     audio_format: Option<String>,
@@ -68,10 +70,6 @@ impl MediaToken {
             _ => None,
         }
     }
-    /// Whether the value comes from the file itself rather than from its release name.
-    pub(super) fn measured(&self) -> bool {
-        !matches!(self, Self::ThreeD)
-    }
     pub(super) fn value(&self, facts: &MediaNamingFacts, release: Option<&str>) -> String {
         let release = release.unwrap_or_default();
         let simple = || joined([facts.video_codec(release), facts.audio_codec()]);
@@ -95,7 +93,15 @@ impl MediaToken {
                 filter.write(facts.foreign_audio()),
                 filter.write(&facts.subtitle_languages),
             ]),
-            Self::ThreeD => (if has_word(release, "3d") { "3D" } else { "" }).into(),
+            Self::ThreeD => (if facts
+                .views
+                .map_or_else(|| has_word(release, "3d"), |n| n > 1)
+            {
+                "3D"
+            } else {
+                ""
+            })
+            .into(),
         }
     }
 }
@@ -215,6 +221,7 @@ impl MediaNamingFacts {
             video_format: lower(stored.video_format),
             video_codec_id: lower(stored.video_codec_id),
             bit_depth: stored.video_bit_depth,
+            views: stored.video_multi_view_count,
             dynamic_range: stored.video_dynamic_range.unwrap_or_default(),
             dynamic_range_type: stored.video_dynamic_range_type.unwrap_or_default(),
             audio_format: lower(stored.audio_format),
@@ -528,7 +535,11 @@ mod tests {
     }
 
     #[test]
-    fn three_d_comes_from_the_release_name() {
+    fn measured_views_take_precedence_over_release_name_fallback() {
+        for (count, expected) in [(1, ""), (2, "3D")] {
+            let views = facts(serde_json::json!({"video_multi_view_count":count}));
+            assert_eq!(MediaToken::ThreeD.value(&views, Some("Film.3D")), expected);
+        }
         let value = |release| MediaToken::ThreeD.value(&MediaNamingFacts::default(), release);
         assert_eq!(value(Some("Film.2013.3D.1080p.BluRay")), "3D");
         assert_eq!(value(Some("Film.2013.1080p.BluRay-3Dfx")), "");

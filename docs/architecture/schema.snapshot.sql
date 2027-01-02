@@ -1900,7 +1900,7 @@ CREATE TABLE other_extra_files (
     relative_path TEXT NOT NULL CHECK(length(CAST(relative_path AS BLOB)) BETWEEN 1 AND 4096 AND instr(relative_path,char(0))=0),
     extension TEXT NOT NULL CHECK(length(CAST(extension AS BLOB)) BETWEEN 1 AND 64 AND instr(extension,char(0))=0),
     added TEXT CHECK(added IS NULL OR length(added) BETWEEN 19 AND 29),
-    last_updated TEXT CHECK(last_updated IS NULL OR length(last_updated) BETWEEN 19 AND 29),
+    last_updated TEXT CHECK(last_updated IS NULL OR length(last_updated) BETWEEN 19 AND 29), size INTEGER CHECK(size>=0), locally_discovered INTEGER NOT NULL DEFAULT 0 CHECK(locally_discovered IN (0,1)),
     CHECK((media_type='tv' AND series_id IS NOT NULL AND movie_id IS NULL AND movie_file_id IS NULL)
        OR (media_type='movies' AND movie_id IS NOT NULL AND series_id IS NULL AND episode_file_id IS NULL AND season_number IS NULL))
 ) STRICT;
@@ -2997,7 +2997,7 @@ CREATE TABLE subtitle_files (
     language_tags_json TEXT CHECK(language_tags_json IS NULL OR (length(CAST(language_tags_json AS BLOB))<=4096 AND json_valid(language_tags_json) AND json_type(language_tags_json)='array')),
     title TEXT CHECK(title IS NULL OR (length(CAST(title AS BLOB))<=1024 AND instr(title,char(0))=0)),
     added TEXT CHECK(added IS NULL OR length(added) BETWEEN 19 AND 29),
-    last_updated TEXT CHECK(last_updated IS NULL OR length(last_updated) BETWEEN 19 AND 29),
+    last_updated TEXT CHECK(last_updated IS NULL OR length(last_updated) BETWEEN 19 AND 29), size INTEGER CHECK(size>=0), locally_discovered INTEGER NOT NULL DEFAULT 0 CHECK(locally_discovered IN (0,1)),
     CHECK((media_type='tv' AND series_id IS NOT NULL AND movie_id IS NULL AND movie_file_id IS NULL)
        OR (media_type='movies' AND movie_id IS NOT NULL AND series_id IS NULL AND episode_file_id IS NULL AND season_number IS NULL))
 ) STRICT;
@@ -3366,6 +3366,8 @@ CREATE UNIQUE INDEX notifications_name ON notifications(lower(name));
 CREATE INDEX operation_episodes_episode ON operation_episodes(episode_id,operation_id);
 CREATE INDEX operations_episode ON operations(episode_id);
 CREATE INDEX operations_movie ON operations(movie_id);
+CREATE INDEX other_extra_files_episode ON other_extra_files(episode_file_id);
+CREATE INDEX other_extra_files_movie ON other_extra_files(movie_file_id);
 CREATE UNIQUE INDEX other_extra_files_movie_path ON other_extra_files(movie_id, relative_path) WHERE media_type='movies';
 CREATE UNIQUE INDEX other_extra_files_tv_path ON other_extra_files(series_id, relative_path) WHERE media_type='tv';
 CREATE UNIQUE INDEX pending_releases_snapshot_identity
@@ -3456,6 +3458,8 @@ CREATE INDEX snapshot_history_order ON snapshot_history_events(occurred_at DESC,
 CREATE INDEX snapshot_resource_ids ON snapshot_mappings(destination_table, destination_id);
 CREATE INDEX sonarr_scene_mappings_norm ON sonarr_scene_mappings(normalized_title);
 CREATE INDEX sonarr_scene_mappings_tvdb ON sonarr_scene_mappings(tvdb_id);
+CREATE INDEX subtitle_files_episode ON subtitle_files(episode_file_id);
+CREATE INDEX subtitle_files_movie ON subtitle_files(movie_file_id);
 CREATE UNIQUE INDEX subtitle_files_movie_path ON subtitle_files(movie_id, relative_path) WHERE media_type='movies';
 CREATE UNIQUE INDEX subtitle_files_tv_path ON subtitle_files(series_id, relative_path) WHERE media_type='tv';
 CREATE INDEX system_cleanup_runs ON recycle_bin_cleanup_commands(media_type);
@@ -6855,6 +6859,10 @@ CREATE TRIGGER retire_delay_profiles_id AFTER DELETE ON delay_profiles WHEN OLD.
     INSERT INTO retired_resource_ids(resource, high_water) VALUES ('delay_profiles', OLD.id)
     ON CONFLICT(resource) DO UPDATE SET high_water = max(high_water, excluded.high_water);
 END;
+CREATE TRIGGER retire_episode_companions BEFORE DELETE ON episode_files BEGIN
+    DELETE FROM subtitle_files WHERE episode_file_id=OLD.id AND locally_discovered=1;
+    DELETE FROM other_extra_files WHERE episode_file_id=OLD.id AND locally_discovered=1;
+END;
 CREATE TRIGGER retire_episode_files_id AFTER DELETE ON episode_files WHEN OLD.id > 0 BEGIN
     INSERT INTO retired_resource_ids(resource, high_water) VALUES ('episode_files', OLD.id)
     ON CONFLICT(resource) DO UPDATE SET high_water = max(high_water, excluded.high_water);
@@ -6866,6 +6874,10 @@ END;
 CREATE TRIGGER retire_movie_collections_id AFTER DELETE ON movie_collections WHEN OLD.id > 0 BEGIN
     INSERT INTO retired_resource_ids(resource, high_water) VALUES ('movie_collections', OLD.id)
     ON CONFLICT(resource) DO UPDATE SET high_water = max(high_water, excluded.high_water);
+END;
+CREATE TRIGGER retire_movie_companions BEFORE DELETE ON movie_files BEGIN
+    DELETE FROM subtitle_files WHERE movie_file_id=OLD.id AND locally_discovered=1;
+    DELETE FROM other_extra_files WHERE movie_file_id=OLD.id AND locally_discovered=1;
 END;
 CREATE TRIGGER retire_movie_credits_id AFTER DELETE ON movie_credits WHEN OLD.id > 0 BEGIN
     INSERT INTO retired_resource_ids(resource, high_water) VALUES ('movie_credits', OLD.id)

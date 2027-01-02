@@ -102,12 +102,15 @@ impl TemplateField {
                         token,
                         Token::Season(_)
                             | Token::Episode(_)
+                            | Token::SeasonTitle { .. }
                             | Token::EpisodeTitle { .. }
                             | Token::AirDate
                     )
             }
             SeriesFolder => series,
-            SeasonFolder | SpecialsFolder => series || matches!(token, Token::Season(_)),
+            SeasonFolder | SpecialsFolder => {
+                series || matches!(token, Token::Season(_) | Token::SeasonTitle { .. })
+            }
             StandardMovie => file || movie,
             MovieFolder => movie,
         }
@@ -282,6 +285,9 @@ enum Token {
     Season(u8),
     Episode(u8),
     Absolute(u8),
+    SeasonTitle {
+        clean: bool,
+    },
     EpisodeTitle {
         clean: bool,
     },
@@ -359,6 +365,8 @@ const NAMES: &[(&str, Token)] = &[
     ("episode:00", Token::Episode(2)),
     ("absolute:000", Token::Absolute(3)),
     ("Air-Date", Token::AirDate),
+    ("Season Title", Token::SeasonTitle { clean: false }),
+    ("Season CleanTitle", Token::SeasonTitle { clean: true }),
     ("Episode Title", Token::EpisodeTitle { clean: false }),
     ("Episode CleanTitle", Token::EpisodeTitle { clean: true }),
     ("Quality Full", Token::QualityFull),
@@ -424,6 +432,7 @@ impl Token {
             | Token::Season(_)
             | Token::Episode(_)
             | Token::Absolute(_)
+            | Token::SeasonTitle { .. }
             | Token::EpisodeTitle { .. }
             | Token::AirDate => Some(MediaDomain::Tv),
             Token::MovieTitle(..)
@@ -445,6 +454,7 @@ impl Token {
                 | Token::MovieTitle(..)
                 | Token::MovieOriginal(_)
                 | Token::MovieCollection(_)
+                | Token::SeasonTitle { .. }
                 | Token::EpisodeTitle { .. }
                 | Token::EditionTags
                 | Token::ReleaseGroup(_)
@@ -947,7 +957,7 @@ impl Template {
         self.components
             .iter()
             .flatten()
-            .any(|s| matches!(s, Segment::Token(Token::Media(media), _) if media.measured()))
+            .any(|s| matches!(s, Segment::Token(Token::Media(_), _)))
     }
     pub(super) fn uses_custom_formats(&self) -> bool {
         self.components
@@ -1143,6 +1153,8 @@ pub struct ReleaseNamingFacts {
     /// Optional TVMaze series ID (stored here so external `ItemNamingFacts`/`EpisodeNamingFacts`
     /// struct literals remain source-compatible).
     pub(crate) tvmaze_id: Option<i64>,
+    pub(crate) season_title: Option<String>,
+    pub(crate) release_hash: Option<String>,
 }
 impl ReleaseNamingFacts {
     /// `title` may still be a file name.
@@ -1166,7 +1178,12 @@ impl ReleaseNamingFacts {
             filename: None,
             media: media.unwrap_or_default(),
             tvmaze_id: None,
+            ..Self::default()
         }
+    }
+    pub(crate) fn with_season(mut self, title: Option<String>) -> Self {
+        self.season_title = title;
+        self
     }
     pub(crate) fn with_filename(mut self, path: &str) -> Self {
         let name = path.rsplit(['/', '\\']).next().unwrap_or_default();
@@ -1351,6 +1368,19 @@ fn initial(title: &str) -> String {
         None => "_".into(),
     }
 }
+fn multipart_title(title: &str) -> &str {
+    static PART: std::sync::LazyLock<fancy_regex::Regex> = std::sync::LazyLock::new(|| {
+        fancy_regex::Regex::new(r"(?i):?\s*(?:\([0-9]+\)|(?:part|pt\.?)\s*[0-9]+)$")
+            .expect("constant multipart suffix")
+    });
+    let title = title.trim();
+    PART.find(title)
+        .ok()
+        .flatten()
+        .map(|m| title[..m.start()].trim_end())
+        .filter(|s| !s.is_empty())
+        .unwrap_or(title)
+}
 fn episode_title(title: &str, clean: bool) -> String {
     if clean {
         clean_title(title)
@@ -1427,6 +1457,10 @@ fn token_value(token: &Token, facts: RenderFacts<'_>) -> String {
         (Token::Episode(pad), RenderFacts::Episode(f)) => {
             format!("{:0width$}", f.episode, width = *pad as usize)
         }
+        (Token::SeasonTitle { clean }, RenderFacts::Episode(f)) => episode_title(
+            f.release.season_title.as_deref().unwrap_or_default(),
+            *clean,
+        ),
         (Token::EpisodeTitle { clean }, RenderFacts::Episode(f)) => {
             episode_title(f.episode_title.as_deref().unwrap_or_default(), *clean)
         }
@@ -1483,9 +1517,9 @@ fn token_value(token: &Token, facts: RenderFacts<'_>) -> String {
         }
         (Token::ReleaseHash, _) => facts
             .release()
-            .title
+            .release_hash
             .as_deref()
-            .and_then(release_hash)
+            .or_else(|| facts.release().title.as_deref().and_then(release_hash))
             .unwrap_or_default()
             .to_owned(),
         // Unreachable: `parse` already rejected any token whose domain doesn't
@@ -2006,7 +2040,12 @@ pub fn render_episode_set(
                                     .filter(|s| valid_air_date(s))
                                     .ok_or(RenderError::MissingAirDate)?
                             } else {
-                                m.title.as_deref().unwrap_or("")
+                                let title = m.title.as_deref().unwrap_or("");
+                                if members.len() > 1 {
+                                    multipart_title(title)
+                                } else {
+                                    title
+                                }
                             };
                             if !value.is_empty() && values.insert(value) {
                                 // A limit on the token applies to all titles together, below.

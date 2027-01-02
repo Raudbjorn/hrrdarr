@@ -309,6 +309,63 @@ async fn preview_uses_default_formats_for_every_series_type_and_names_a_missing_
 }
 
 #[tokio::test]
+async fn previews_use_stored_season_hash_views_and_collapse_parts() -> R {
+    let (_lock, s, _db, c, api) = setup().await?;
+    seed_series(&c, 1, "Show", &s.s("lib/Show"), Some(1)).await;
+    s.write("lib/Show/pair.mkv");
+    seed_file(&c, 1, 1, &s.s("lib/Show/pair.mkv")).await;
+    seed_episode(&c, 1, 1, 1, 1, "Pilot (1)", Some(1)).await;
+    seed_episode(&c, 2, 1, 1, 2, "Pilot Part 2", Some(1)).await;
+    c.execute(
+        "UPDATE seasons SET title='Winter' WHERE series_id=1 AND number=1",
+        (),
+    )
+    .await?;
+    c.execute(r#"INSERT INTO file_metadata(media_type,episode_file_id,original_release_title,release_hash,media_info_json) VALUES('tv',1,'Show [ABCD1234]','DEADBEEF','{"video_multi_view_count":2}')"#,()).await?;
+    naming_tv(
+        &c,
+        true,
+        "S{season:00}E{episode:00}-{Season CleanTitle}-{Episode Title}-{Release Hash}",
+        Some("{Season Title}"),
+        Some(4),
+    )
+    .await;
+    let v = api
+        .ok("GET", "/api/v1/tv/rename-preview?series_id=1", None, 200)
+        .await;
+    assert_eq!(
+        v["items"][0]["new_path"], "Winter/S01E01-02-Winter-Pilot-DEADBEEF.mkv",
+        "{v}"
+    );
+    seed_movie(
+        &c,
+        1,
+        "Film",
+        &s.s("lib/Film"),
+        Some((1, &s.s("lib/Film/flat.mkv"))),
+    )
+    .await;
+    s.write("lib/Film/flat.mkv");
+    c.execute(r#"INSERT INTO file_metadata(media_type,movie_file_id,release_hash,media_info_json) VALUES('movies',1,'ABCD1234','{"video_multi_view_count":2}')"#,()).await?;
+    naming_movies(
+        &c,
+        true,
+        "{Movie Title}-{Release Hash}-{MediaInfo 3D}",
+        None,
+    )
+    .await;
+    let v = api
+        .ok(
+            "GET",
+            "/api/v1/movies/rename-preview?movie_ids=1",
+            None,
+            200,
+        )
+        .await;
+    assert_eq!(v["items"][0]["new_path"], "Film-ABCD1234-3D.mkv", "{v}");
+    Ok(())
+}
+#[tokio::test]
 async fn tv_preview_groups_files_places_season_folders_and_reports_collisions() -> R {
     let (_lock, s, _db, c, api) = setup().await?;
     seed_series(&c, 1, "Show", &s.s("lib/Show"), Some(1)).await;
@@ -456,6 +513,17 @@ async fn rename_files_moves_media_and_sidecars_commits_db_and_event_then_is_idem
     assert!(s.exists("lib/Show/Season 01/Show - S01E01.mkv"));
     assert!(s.exists("lib/Show/Season 01/Show - S01E01.en.srt"));
     assert!(s.exists("lib/Show/Season 01/Show - S01E01.nfo"));
+    let tracked: String = c
+        .query(
+            "SELECT relative_path FROM subtitle_files WHERE episode_file_id=1",
+            (),
+        )
+        .await?
+        .next()
+        .await?
+        .unwrap()
+        .get(0)?;
+    assert_eq!(tracked, "Season 01/Show - S01E01.en.srt");
     assert!(!s.exists("lib/Show/old one.mkv") && !s.exists("lib/Show/old one.en.srt"));
     assert!(
         s.exists("lib/Show/old one2.srt"),
@@ -608,6 +676,17 @@ async fn case_only_rename_and_movie_files_with_folder_rename() -> R {
     let done = command(&api, json!({"name":"rename_movie","target":{"media_type":"movies","movie_ids":[1]},"priority":"normal"})).await;
     assert_eq!(done["status"], "succeeded", "{done}");
     assert!(s.exists("lib/old folder/Big Film.MKV") && s.exists("lib/old folder/Big Film.en.srt"));
+    let tracked: String = c
+        .query(
+            "SELECT relative_path FROM subtitle_files WHERE movie_file_id=1",
+            (),
+        )
+        .await?
+        .next()
+        .await?
+        .unwrap()
+        .get(0)?;
+    assert_eq!(tracked, "Big Film.en.srt");
     assert_eq!(
         path_of(&c, "movie_files", 1).await,
         s.s("lib/old folder/Big Film.MKV")

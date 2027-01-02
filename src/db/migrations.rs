@@ -969,4 +969,8 @@ pub(super) const MIGRATIONS: &[(&str, &str)] = &[
         "housekeeping_snapshots_parity",
         include_str!("../../migrations/0295_housekeeping_snapshots_parity.sql"),
     ),
+    (
+        "tracked_companions",
+        include_str!("../../migrations/0300_tracked_companions.sql"),
+    ),
 ];

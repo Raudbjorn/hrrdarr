@@ -1,5 +1,6 @@
 //! Read-only, bounded companions of an active library file. No catalog mutation,
 //! recursive walk or file contents are needed to inspect a title's sidecars.
+pub(crate) mod inventory;
 use super::*;
 use crate::{api::MediaDomain, filesystem as fs};
 use serde::Serialize;
@@ -70,9 +71,20 @@ pub(super) async fn list(
     let root = row.get::<String>(1)?;
     let path = row.get::<String>(2)?;
     drop(row);
-    drop(c);
     let media_type = MediaDomain::parse(d.name).map_err(|_| unavailable())?;
-    let items = scan(&db, media_type, &root, &path, false).await?;
+    let recorded = inventory::read(&c, media_type, id).await?;
+    drop(c);
+    let mut items = match scan(&db, media_type, &root, &path, false).await {
+        Ok(items) => items,
+        Err(_) if !recorded.is_empty() => vec![],
+        Err(e) => return Err(e),
+    };
+    let live: BTreeSet<_> = items.iter().map(|i| i.relative_path.clone()).collect();
+    items.extend(
+        recorded
+            .into_iter()
+            .filter(|i| !live.contains(&i.relative_path)),
+    );
     Ok(Json(ExtraFileList {
         media_type,
         owner_id,

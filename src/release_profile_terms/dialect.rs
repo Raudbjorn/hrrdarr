@@ -86,9 +86,53 @@ fn escape(
     let bytes = pattern.as_bytes();
     let code = *bytes.get(start + 1).ok_or(TermError::InvalidSyntax)?;
     let mut end = start + 2;
+    if matches!(code, b'p' | b'P') {
+        let (category, _) = pattern[end..]
+            .strip_prefix('{')
+            .and_then(|tail| tail.split_once('}'))
+            .ok_or(TermError::InvalidSyntax)?;
+        // General categories common to .NET and the native Unicode engine. Block names differ.
+        if !matches!(
+            category,
+            "L" | "Lu"
+                | "Ll"
+                | "Lt"
+                | "Lm"
+                | "Lo"
+                | "N"
+                | "Nd"
+                | "Nl"
+                | "No"
+                | "M"
+                | "Mn"
+                | "Mc"
+                | "Me"
+                | "P"
+                | "Pc"
+                | "Pd"
+                | "Ps"
+                | "Pe"
+                | "Pi"
+                | "Pf"
+                | "Po"
+                | "Z"
+                | "Zs"
+                | "Zl"
+                | "Zp"
+                | "S"
+                | "Sc"
+                | "Sk"
+                | "Sm"
+                | "So"
+        ) {
+            return Err(TermError::UnsupportedDialect);
+        }
+        end += category.len() + 2;
+        return Ok(Some((pattern[start..end].to_owned(), end)));
+    }
     if matches!(
         code,
-        b'p' | b'P' | b'g' | b'K' | b'R' | b'X' | b'h' | b'H' | b'V' | b'N' | b'O' | b'U'
+        b'g' | b'K' | b'R' | b'X' | b'h' | b'H' | b'V' | b'N' | b'O' | b'U'
     ) {
         return Err(TermError::UnsupportedDialect);
     }
@@ -166,7 +210,7 @@ fn escape(
     Ok(Some((pattern[start..end].to_owned(), end)))
 }
 
-pub(super) fn normalize(pattern: &str, flags: &str) -> Result<String, TermError> {
+pub(crate) fn normalize(pattern: &str, flags: &str) -> Result<String, TermError> {
     let mut options = Options::default();
     let mut prefix = String::new();
     for flag in flags.bytes() {

@@ -478,6 +478,11 @@ async fn schema_presets_are_valid_scoped_copies_with_independent_patterns() {
         // The refusal names the condition and never shows the bare code (#299).
         for (pattern, code, reason) in [
             (
+                "[a-z-[aeiou]]",
+                "custom_format_regex_unsupported_dialect",
+                "uses unsupported .NET regular expression syntax",
+            ),
+            (
                 "(unclosed",
                 "custom_format_regex_invalid",
                 "is not a valid regular expression",

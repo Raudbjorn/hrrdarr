@@ -45,7 +45,7 @@ const MAX_FACT_TEXT_BYTES: usize = 4096;
 const MAX_FACT_LABEL_BYTES: usize = 1024;
 const MAX_LANGUAGE_FACTS: usize = 64;
 const MAX_REGEX_BACKTRACKS: usize = 100_000;
-const REGEX_DELEGATE_BYTES: usize = 65_536;
+const REGEX_DELEGATE_BYTES: usize = 262_144; // Unicode category automata can exceed 64 KiB.
 const MAX_CACHED_SCORES: usize = 2048;
 static CPU: OnceLock<Arc<tokio::sync::Semaphore>> = OnceLock::new();
 async fn bounded<T: Send + 'static>(
@@ -73,6 +73,14 @@ async fn bounded<T: Send + 'static>(
     .map_err(|_| "custom_format_worker_failed")?
 }
 fn regex(pattern: &str) -> std::result::Result<fancy_regex::Regex, &'static str> {
+    let normalized =
+        crate::release_profile_terms::dialect::normalize(pattern, "").map_err(|e| match e {
+            crate::release_profile_terms::TermError::UnsupportedDialect => {
+                "custom_format_regex_unsupported_dialect"
+            }
+            _ => "custom_format_regex_invalid",
+        })?;
+    let pattern = normalized.as_str();
     let tree = fancy_regex::Expr::parse_tree(pattern).map_err(|_| "custom_format_regex_invalid")?;
     let mut work = vec![(&tree.expr, 1usize, 0usize)];
     let mut total = 0usize;
@@ -745,6 +753,22 @@ pub(crate) async fn existing(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn release_regex_dialect_supports_common_patterns_and_names_exclusions() {
+        for (pattern, title) in [
+            (r"(?<![A-Z])WEB[ .-]?DL(?![A-Z])", "Film.WEB-DL.1080p"),
+            (r"(?i)^(?!.*\bCAM\b).*\bRemux\b", "Release.REMUX"),
+            (r"(?<team>\p{L}+)\.\k<team>", "Hópur.Hópur"),
+        ] {
+            assert!(regex(pattern).unwrap().is_match(title).unwrap());
+        }
+        for pattern in [r"(?<a-b>foo)", r"[a-z-[aeiou]]", r"\p{IsGreek}"] {
+            assert_eq!(
+                regex(pattern).unwrap_err(),
+                "custom_format_regex_unsupported_dialect"
+            );
+        }
+    }
     fn evidence() -> Evidence {
         Evidence {
             version: 1,
