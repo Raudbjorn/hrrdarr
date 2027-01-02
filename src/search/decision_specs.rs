@@ -84,14 +84,19 @@ async fn latest_native_imported_grab(
              LIMIT 1"
         }
         MediaDomain::Tv => {
-            "SELECT h.operation_id, h.imported_at
-             FROM import_history h
-             JOIN import_journal j ON j.operation_id=h.operation_id
-             WHERE h.media_type='episode' AND j.phase='complete'
-               AND (h.episode_id=?1 OR EXISTS(
-                   SELECT 1 FROM import_history_episodes x
-                   WHERE x.operation_id=h.operation_id AND x.episode_id=?1))
-             ORDER BY h.imported_at DESC, h.rowid DESC
+            "SELECT operation_id, imported_at FROM (
+                 SELECT h.operation_id, h.imported_at, h.rowid AS ord
+                 FROM import_history h
+                 JOIN import_journal j ON j.operation_id=h.operation_id
+                 WHERE h.media_type='episode' AND h.episode_id=?1 AND j.phase='complete'
+                 UNION ALL
+                 SELECT h.operation_id, h.imported_at, h.rowid AS ord
+                 FROM import_history_episodes x
+                 JOIN import_history h ON h.operation_id=x.operation_id
+                 JOIN import_journal j ON j.operation_id=h.operation_id
+                 WHERE x.episode_id=?1 AND h.media_type='episode' AND j.phase='complete'
+             )
+             ORDER BY imported_at DESC, ord DESC
              LIMIT 1"
         }
     };
@@ -134,11 +139,15 @@ async fn latest_native_imported_grab(
 }
 
 /// Latest imported grab from imported Sonarr/Radarr snapshot history for a movie or episode.
+/// Returns `Some((imported_ts, Some(source_title)))` only when the latest snapshot import carries
+/// a `download_id` that matches a `grabbed` event within the same `(application, fingerprint)`
+/// snapshot provenance; returns `Some((imported_ts, None))` when the latest snapshot import is
+/// unlinked so its timestamp still supersedes older native imports.
 async fn latest_snapshot_imported_grab(
     c: &Connection,
     media: MediaDomain,
     target_id: i64,
-) -> Result<Option<(i64, String)>> {
+) -> Result<Option<(i64, Option<String>)>> {
     let (column, import_events) = match media {
         MediaDomain::Movies => (
             "movie_id",
@@ -152,7 +161,7 @@ async fn latest_snapshot_imported_grab(
     let Some(row) = c
         .query(
             &format!(
-                "SELECT occurred_at, download_id
+                "SELECT application, fingerprint, occurred_at, download_id
                  FROM snapshot_history_events
                  WHERE {column}=?1 AND event_type IN {import_events}
                  ORDER BY occurred_at DESC, source_id DESC
@@ -166,42 +175,31 @@ async fn latest_snapshot_imported_grab(
     else {
         return Ok(None);
     };
-    let occurred_at: String = row.get(0)?;
-    let download_id: Option<String> = row.get(1)?;
+    let application: String = row.get(0)?;
+    let fingerprint: String = row.get(1)?;
+    let occurred_at: String = row.get(2)?;
+    let download_id: Option<String> = row.get(3)?;
     let imported_ts = super::timestamp(&occurred_at).unwrap_or(0);
-    let grabbed = if let Some(dl_id) = download_id {
-        c.query(
-            &format!(
-                "SELECT source_title FROM snapshot_history_events
-                 WHERE {column}=?1 AND event_type='grabbed' AND download_id=?2
-                   AND source_title IS NOT NULL
-                 ORDER BY occurred_at DESC, source_id DESC
-                 LIMIT 1"
-            ),
-            params![target_id, dl_id],
-        )
-        .await?
-        .next()
-        .await?
-    } else {
-        c.query(
-            &format!(
-                "SELECT source_title FROM snapshot_history_events
-                 WHERE {column}=?1 AND event_type='grabbed' AND occurred_at<=?2
-                   AND source_title IS NOT NULL
-                 ORDER BY occurred_at DESC, source_id DESC
-                 LIMIT 1"
-            ),
-            params![target_id, occurred_at],
-        )
-        .await?
-        .next()
-        .await?
+    let Some(dl_id) = download_id else {
+        return Ok(Some((imported_ts, None)));
     };
-    match grabbed {
-        Some(r) => Ok(Some((imported_ts, r.get(0)?))),
-        None => Ok(None),
-    }
+    let grabbed = c
+        .query(
+            &format!(
+                "SELECT source_title FROM snapshot_history_events
+                 WHERE application=?1 AND fingerprint=?2 AND {column}=?3
+                   AND event_type='grabbed' AND download_id=?4
+                   AND source_title IS NOT NULL
+                 ORDER BY occurred_at DESC, source_id DESC
+                 LIMIT 1"
+            ),
+            params![application, fingerprint, target_id, dl_id],
+        )
+        .await?
+        .next()
+        .await?;
+    let linked = grabbed.map(|r| r.get::<String>(0)).transpose()?;
+    Ok(Some((imported_ts, linked)))
 }
 
 async fn target_was_already_imported(
@@ -214,16 +212,22 @@ async fn target_was_already_imported(
 ) -> Result<bool> {
     let native = latest_native_imported_grab(c, media, target_id).await?;
     let snapshot = latest_snapshot_imported_grab(c, media, target_id).await?;
+    let matches_native = |linked: Option<(String, String, String)>| {
+        linked.is_some_and(|(g_title, g_indexer, g_digest)| {
+            g_title.eq_ignore_ascii_case(title) || (g_indexer == indexer && g_digest == digest)
+        })
+    };
+    let matches_snapshot =
+        |linked: Option<String>| linked.is_some_and(|g_title| g_title.eq_ignore_ascii_case(title));
     match (native, snapshot) {
-        (Some((nts, Some((g_title, g_indexer, g_digest)))), Some((sts, _))) if nts >= sts => {
-            Ok(g_title.eq_ignore_ascii_case(title) || (g_indexer == indexer && g_digest == digest))
-        }
-        (Some((nts, None)), Some((sts, _))) if nts >= sts => Ok(false),
-        (Some((_, Some((g_title, g_indexer, g_digest)))), None) => {
-            Ok(g_title.eq_ignore_ascii_case(title) || (g_indexer == indexer && g_digest == digest))
-        }
-        (_, Some((_, g_title))) => Ok(g_title.eq_ignore_ascii_case(title)),
-        _ => Ok(false),
+        (Some((nts, n_linked)), Some((sts, s_linked))) => Ok(if nts >= sts {
+            matches_native(n_linked)
+        } else {
+            matches_snapshot(s_linked)
+        }),
+        (Some((_, n_linked)), None) => Ok(matches_native(n_linked)),
+        (None, Some((_, s_linked))) => Ok(matches_snapshot(s_linked)),
+        (None, None) => Ok(false),
     }
 }
 
@@ -426,12 +430,20 @@ async fn latest_native_settle_timestamp(
         }
         MediaDomain::Tv => {
             "SELECT max(ts) FROM (
-                 SELECT unixepoch(h.imported_at) AS ts FROM import_history h
-                 JOIN import_journal j ON j.operation_id=h.operation_id
-                 WHERE h.media_type='episode' AND j.phase='complete'
-                   AND (h.episode_id=?1 OR EXISTS(
-                       SELECT 1 FROM import_history_episodes x
-                       WHERE x.operation_id=h.operation_id AND x.episode_id=?1))
+                 SELECT ts FROM (
+                     SELECT unixepoch(h.imported_at) AS ts FROM import_history h
+                     JOIN import_journal j ON j.operation_id=h.operation_id
+                     WHERE h.media_type='episode' AND h.episode_id=?1 AND j.phase='complete'
+                     ORDER BY h.imported_at DESC LIMIT 1
+                 )
+                 UNION ALL
+                 SELECT ts FROM (
+                     SELECT unixepoch(h.imported_at) AS ts FROM import_history_episodes x
+                     JOIN import_history h ON h.operation_id=x.operation_id
+                     JOIN import_journal j ON j.operation_id=h.operation_id
+                     WHERE x.episode_id=?1 AND h.media_type='episode' AND j.phase='complete'
+                     ORDER BY h.imported_at DESC LIMIT 1
+                 )
                  UNION ALL
                  SELECT f.failed_at AS ts FROM download_failures f
                  JOIN rss_candidate_episodes e ON e.candidate_id=f.candidate_id
@@ -461,7 +473,7 @@ async fn most_recent_grab_event(
     target_id: i64,
 ) -> Result<Option<GrabHistoryEntry>> {
     let mut best_grab = latest_native_unsettled_grab(c, media, target_id).await?;
-    let mut latest_non_grab = latest_native_settle_timestamp(c, media, target_id).await?;
+    let mut latest_non_grab: Option<i64> = None;
     if let Some(snap) = latest_snapshot_history_event(c, media, target_id).await? {
         match snap {
             SnapshotEvent::Grab(candidate) => {
@@ -473,15 +485,23 @@ async fn most_recent_grab_event(
                 }
             }
             SnapshotEvent::Settled(ts) => {
-                latest_non_grab = Some(latest_non_grab.map_or(ts, |prev| prev.max(ts)));
+                latest_non_grab = Some(ts);
             }
         }
     }
-    match (best_grab, latest_non_grab) {
-        (Some(grab), Some(settled)) if settled >= grab.grabbed_at => Ok(None),
-        (Some(grab), _) => Ok(Some(grab)),
-        (None, _) => Ok(None),
+    let Some(grab) = best_grab else {
+        return Ok(None);
+    };
+    if latest_non_grab.is_some_and(|settled| settled >= grab.grabbed_at) {
+        return Ok(None);
     }
+    if latest_native_settle_timestamp(c, media, target_id)
+        .await?
+        .is_some_and(|settled| settled >= grab.grabbed_at)
+    {
+        return Ok(None);
+    }
+    Ok(Some(grab))
 }
 
 pub(super) type RankedQuality = (i64, usize, bool, Option<f64>, Option<f64>);
@@ -493,6 +513,7 @@ pub(super) struct HistoryCheck<'a> {
     pub context: SearchContext,
     pub now: i64,
     pub pack: bool,
+    pub disk_blocked_episodes: &'a BTreeSet<i64>,
     pub ranked: &'a [RankedQuality],
     pub formats: &'a [crate::custom_formats::Format],
     pub format_items: &'a [crate::db::custom_formats::FormatScore],
@@ -622,27 +643,33 @@ pub(super) async fn apply_history_guard(
             .into_iter()
             .collect(),
     };
-    let mut blocked = 0usize;
-    for target_id in &ids {
-        let Some(grab) = most_recent_grab_event(c, ctx.media, *target_id).await? else {
+    let mut history_blocked = BTreeSet::new();
+    for &target_id in &ids {
+        let Some(grab) = most_recent_grab_event(c, ctx.media, target_id).await? else {
             continue;
         };
         if grab_blocks_candidate(c, ctx, &grab, cdh_enabled).await? {
-            blocked += 1;
             if !ctx.pack {
                 result.deny("grabbed_recently");
                 return Ok(());
             }
+            history_blocked.insert(target_id);
         }
     }
-    if blocked > 0
-        && !crate::import_policy::read(c, ctx.media)
+    if !history_blocked.is_empty() {
+        let joint_blocked = ctx.disk_blocked_episodes.union(&history_blocked).count();
+        if !crate::import_policy::read(c, ctx.media)
             .await
             .map_err(|_| SearchError("release_storage_error"))?
             .media_management
-            .accepts_pack(ids.len() - blocked, ids.len())
-    {
-        result.deny("grabbed_recently");
+            .accepts_pack(ids.len().saturating_sub(joint_blocked), ids.len())
+        {
+            result.deny("grabbed_recently");
+        }
     }
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "decision_specs_tests.rs"]
+mod tests;

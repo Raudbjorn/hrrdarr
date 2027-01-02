@@ -1739,6 +1739,7 @@ pub(super) async fn apply_quality(
                         && import.is_none()
                         && matches!(parsed.numbering, Some(parser::Numbering::Season { .. }));
                     let mut blocked = 0;
+                    let mut disk_blocked_episodes = std::collections::BTreeSet::new();
                     let mut pack_reasons = Vec::new();
                     for (file, episode_count) in unique_files {
                         let column = if tv {
@@ -1813,6 +1814,15 @@ pub(super) async fn apply_quality(
                         if pack && !comparison.reasons.is_empty() {
                             blocked += episode_count;
                             pack_reasons.extend(comparison.reasons);
+                            if let Some(ReleaseTarget::Tv { episode_ids, .. }) = &result.target {
+                                for (&episode_id, episode_file) in
+                                    episode_ids.iter().zip(files.iter())
+                                {
+                                    if *episode_file == Some(file) {
+                                        disk_blocked_episodes.insert(episode_id);
+                                    }
+                                }
+                            }
                         } else {
                             for reason in comparison.reasons {
                                 result.deny(reason);
@@ -1840,6 +1850,7 @@ pub(super) async fn apply_quality(
                             context: search_context,
                             now,
                             pack,
+                            disk_blocked_episodes: &disk_blocked_episodes,
                             ranked: &ranked,
                             formats: &formats,
                             format_items: &policy.format_items,
