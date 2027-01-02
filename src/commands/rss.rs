@@ -723,6 +723,15 @@ async fn insert_captured(
     if let Some(bytes) = &payload {
         check_dispatch_capacity(c, bytes.len() as i64).await?;
     }
+    let error_code = if matches!(decision.disposition, Disposition::Reject)
+        && decision.reasons.as_slice() == ["grabbed_recently"]
+        && decision.target.is_some()
+        && target_owned(c, id, &decision).await?
+    {
+        Some("target_conflict")
+    } else {
+        None
+    };
     let (series, movie, episodes) = match decision.target {
         Some(ReleaseTarget::Tv {
             series_id,
@@ -745,7 +754,7 @@ async fn insert_captured(
         (series, movie)
     };
     let reasons = serde_json::to_string(&decision.reasons).map_err(|_| bad())?;
-    c.execute("INSERT INTO rss_candidates(id,command_id,indexer_id,indexer_revision,client_id,client_revision,media_type,fingerprint,title,private_payload,series_id,movie_id,status,decision_reasons_json,not_before,attempts,created_at,updated_at,selection_kind,size_bytes)VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,?,?,?,?)",params![id.to_string(),command_id,t.indexer_id.to_string(),t.indexer_revision,t.client_id.map(|v|v.to_string()),t.client_revision,domain(t.media_type),fingerprint,title,payload,owned_series,owned_movie,status,reasons,decision.not_before,timestamp,timestamp,t.selection_kind.text(),size]).await?;
+    c.execute("INSERT INTO rss_candidates(id,command_id,indexer_id,indexer_revision,client_id,client_revision,media_type,fingerprint,title,private_payload,series_id,movie_id,status,decision_reasons_json,not_before,attempts,created_at,updated_at,selection_kind,size_bytes,error_code)VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,?,?,?,?,?)",params![id.to_string(),command_id,t.indexer_id.to_string(),t.indexer_revision,t.client_id.map(|v|v.to_string()),t.client_revision,domain(t.media_type),fingerprint,title,payload,owned_series,owned_movie,status,reasons,decision.not_before,timestamp,timestamp,t.selection_kind.text(),size,error_code]).await?;
     if diagnostic {
         c.execute(
             "INSERT INTO rss_rejected_matches(candidate_id,episode_id,movie_id) VALUES(?,?,?)",
@@ -1363,6 +1372,20 @@ async fn settle_local(
             &mut decision,
         )
         .await?;
+        let has_target_override = c
+            .query(
+                "SELECT json_extract(override_json,'$.target') IS NOT NULL FROM rss_candidates WHERE id=?",
+                [expected.id.to_string()],
+            )
+            .await?
+            .next()
+            .await?
+            .and_then(|r| r.get::<Option<i64>>(0).ok())
+            .flatten()
+            == Some(1);
+        if !has_target_override {
+            super::search::single_episode_search_rule(c, command_id, &mut decision).await?;
+        }
     }
     grab::apply(&current.public, &mut decision);
     let replacement = match current.public.origin {
@@ -1390,9 +1413,17 @@ async fn settle_local(
         decision.not_before = None;
     }
     if matches!(decision.disposition, Disposition::Reject) {
+        let error_code = if decision.reasons.as_slice() == ["grabbed_recently"]
+            && decision.target.is_some()
+            && target_owned(c, expected.id, &decision).await?
+        {
+            Some("target_conflict")
+        } else {
+            None
+        };
         let reasons = decision.reasons;
         c.execute("UPDATE rss_client_attempts SET state='definitely_not_submitted',error_code='target_changed',updated_at=? WHERE candidate_id=? AND state IN ('selected','prepared')",params![timestamp,expected.id.to_string()]).await?;
-        c.execute("UPDATE rss_candidates SET status='rejected',private_payload=NULL,decision_reasons_json=?,not_before=NULL,updated_at=? WHERE id=? AND status IN ('pending','prepared')",params![serde_json::to_string(&reasons).map_err(|_|bad())?,timestamp,expected.id.to_string()]).await?;
+        c.execute("UPDATE rss_candidates SET status='rejected',private_payload=NULL,decision_reasons_json=?,error_code=coalesce(?,error_code),not_before=NULL,updated_at=? WHERE id=? AND status IN ('pending','prepared')",params![serde_json::to_string(&reasons).map_err(|_|bad())?,error_code,timestamp,expected.id.to_string()]).await?;
         return Ok(None);
     }
     if current.public.target != decision.target {

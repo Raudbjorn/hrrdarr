@@ -1,7 +1,9 @@
 //! Native release evaluation shared by interactive search and durable RSS.
 mod decision;
+mod decision_specs;
 pub(crate) mod delay;
 pub(crate) mod downloaded;
+mod downloaded_specs;
 pub mod parser;
 mod quality;
 mod restrictions;
@@ -474,6 +476,14 @@ async fn search(
             };
             if !matches {
                 decision.deny("requested_target_mismatch")
+            }
+            if matches!(input.target, crate::db::MediaTarget::Episode(_))
+                && matches!(
+                    decision.parsed.as_ref().and_then(|p| p.numbering.as_ref()),
+                    Some(parser::Numbering::Season { .. })
+                )
+            {
+                decision.deny("full_season_release");
             }
             deny_held(&c, &mut decision).await?;
             if decision.disposition == Disposition::Accept {

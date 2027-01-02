@@ -117,14 +117,9 @@ fn open_dir(parent: &File, name: &str) -> std::result::Result<File, rustix::io::
     .map(File::from)
 }
 
-const ARCHIVE_EXTENSIONS: &[&str] = &["rar", "zip", "7z", "tar", "gz", "bz2", "xz", "zst"];
 fn archive(name: &str) -> bool {
-    let Some((_, ext)) = name.rsplit_once('.') else {
-        return false;
-    };
-    let ext = ext.to_ascii_lowercase();
-    ARCHIVE_EXTENSIONS.contains(&ext.as_str())
-        || (ext.len() == 3 && ext.starts_with('r') && ext[1..].bytes().all(|b| b.is_ascii_digit()))
+    name.rsplit_once('.')
+        .is_some_and(|(_, ext)| crate::media_files::is_archive_extension(ext))
 }
 
 struct Walk<'a> {
