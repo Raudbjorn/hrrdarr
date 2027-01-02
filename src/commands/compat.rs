@@ -276,11 +276,12 @@ pub(crate) async fn rss(c: &Connection, media: MediaDomain) -> Result<Admission>
 // Process already-observed completions. Only Refresh requests a new client listing.
 pub(crate) async fn process_downloads(c: &Connection, media: MediaDomain) -> Result<Admission> {
     let count=c.execute("INSERT INTO download_processing(candidate_id,policy_revision,status,next_attempt_at,created_at,updated_at)
-        SELECT r.id,p.revision,'queued',?1,?1,?1 FROM tracked_downloads r
+        SELECT r.id,p.revision,'queued',?1,?1,?1 FROM download_refresh_snapshots s
+        CROSS JOIN json_each(s.items_json) j
+        CROSS JOIN tracked_downloads r ON r.client_id=s.provider_id AND r.media_type=s.media_type
+           AND r.tracking_revision=s.provider_revision AND r.observed_hash=json_extract(j.value,'$.hash')
         JOIN download_processing_policies p ON p.provider_id=r.client_id AND p.media_type=r.media_type AND p.enabled=1 AND p.provider_revision=r.tracking_revision
-        JOIN download_refresh_snapshots s ON s.provider_id=r.client_id AND s.media_type=r.media_type AND s.provider_revision=r.tracking_revision
-        WHERE r.media_type=?2 AND r.status='observed'
-          AND EXISTS(SELECT 1 FROM json_each(s.items_json) j WHERE json_extract(j.value,'$.hash')=r.observed_hash AND json_extract(j.value,'$.completed')=1)
+        WHERE s.media_type=?2 AND r.status='observed' AND json_extract(j.value,'$.completed')=1
           AND NOT EXISTS(SELECT 1 FROM download_failures WHERE candidate_id=r.id)
           AND NOT EXISTS(SELECT 1 FROM download_processing WHERE candidate_id=r.id)
           AND NOT EXISTS(SELECT 1 FROM downloaded_scan_commands WHERE candidate_id=r.id)",params![now()?,domain(media)]).await?;

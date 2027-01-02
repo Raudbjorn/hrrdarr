@@ -350,11 +350,13 @@ pub(crate) async fn v3_write(
             .into();
     }
     let mut prefs = read_ui_settings(c).await?.library;
+    let mut recognized = false;
     let mut changed = false;
     for (key, old) in current.as_object().unwrap() {
         let Some(value) = fields.remove(key) else {
             continue;
         };
+        recognized = true;
         if &value == old {
             continue;
         }
@@ -468,7 +470,7 @@ pub(crate) async fn v3_write(
     if changed {
         store(c, &prefs).await?;
     }
-    Ok(changed)
+    Ok(recognized)
 }
 
 #[cfg(test)]

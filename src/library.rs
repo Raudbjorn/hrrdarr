@@ -1119,7 +1119,7 @@ fn title_filter(domain: Domain, parameter: usize) -> String {
 // Titles in nested roots contribute only to the deepest match. Configured
 // roots have at most 4096 bytes, so the first 4096 characters after the
 // leading slash include every possible root boundary even for long imports.
-const STATISTICS_ROOT: &str = "WITH RECURSIVE parents(prefix,tail) AS (
+pub(crate) const STATISTICS_ROOT: &str = "WITH RECURSIVE parents(prefix,tail) AS (
     SELECT '',substr(t.path,2,4096) WHERE substr(t.path,1,1)='/'
     UNION ALL
     SELECT prefix||'/'||substr(tail,1,instr(tail,'/')-1),substr(tail,instr(tail,'/')+1)

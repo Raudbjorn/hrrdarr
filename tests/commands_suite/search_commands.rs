@@ -729,6 +729,41 @@ async fn search_item_warning_policy_preserves_tracker_results_and_strict_feeds()
                     remote_state.adds.lock().unwrap().as_slice(),
                     [hash(true, true)]
                 );
+                // Both grabs have search results. Only the interactive one should skip retry.
+                let c = db.connect().await.unwrap();
+                c.execute_batch("UPDATE completed_download_handling_settings SET retry_failed=1,retry_interactive=0;
+                    INSERT INTO download_failures(candidate_id,failed_at,manual,blocklisted,replacement)
+                    SELECT id,unixepoch(),0,1,'pending' FROM rss_candidates WHERE status='observed';").await.unwrap();
+                tokio::time::timeout(Duration::from_secs(30), async {
+                    loop {
+                        let row = c
+                            .query(
+                                "SELECT replacement FROM download_failures WHERE candidate_id=?",
+                                [candidate_id.as_str()],
+                            )
+                            .await
+                            .unwrap()
+                            .next()
+                            .await
+                            .unwrap()
+                            .unwrap();
+                        let state = row.get::<String>(0).unwrap();
+                        if state != "pending" {
+                            assert_eq!(
+                                state,
+                                if mode == "automatic" {
+                                    "admitted"
+                                } else {
+                                    "skipped"
+                                }
+                            );
+                            break;
+                        }
+                        tokio::time::sleep(Duration::from_millis(100)).await;
+                    }
+                })
+                .await
+                .unwrap();
             } else {
                 assert_eq!(done["status"], "failed", "{implementation}/{mode}: {done}");
                 assert_eq!(done["error_code"], "invalid_release", "{done}");

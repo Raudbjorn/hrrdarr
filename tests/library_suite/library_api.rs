@@ -1433,7 +1433,8 @@ async fn movie_discovery_scopes_snapshots_and_commits_only_current_batches() -> 
     assert_eq!(movie["status"], "inCinemas");
     assert_eq!(movie["studio"], "Studio");
     assert_eq!(movie["ratings"]["imdb"]["votes"], 2000);
-    assert_eq!(movie["popularity"], 0.0);
+    // An absent popularity measurement is distinct from a measured zero.
+    assert_eq!(movie.get("popularity"), Some(&serde_json::Value::Null));
     assert_eq!(movie["inCinemas"], "2020-01-01T00:00:00Z");
     assert_eq!(movie["collection"]["tmdbId"], 88);
     // Radarr discovery clients fetch covers with their own V3 credentials.

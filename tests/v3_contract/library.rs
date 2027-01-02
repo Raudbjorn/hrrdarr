@@ -59,8 +59,9 @@ async fn check(tv: bool) -> Result<(), Error> {
         UPDATE episodes SET images_json='[{\"coverType\":\"screenshot\",\"url\":\"https://example.test/still\"}]' WHERE id=8;
         INSERT INTO movie_metadata(id,tmdb_id,title,year) VALUES(81,777,'Film',2024),(82,888,'Catalog only',2025);
         UPDATE movie_metadata SET youtube_trailer_id='trailer',popularity=2.5,digital_release='2025-01-05T12:00:00Z' WHERE id=81;
-        INSERT INTO movies(id,metadata_id,path) VALUES(7,81,'/films/Film');
-        INSERT INTO movie_files(id,movie_id,path,edition) VALUES(3,7,'/films/Film/film.mkv','Extended');
+        INSERT INTO root_folders(media_type,path) VALUES('movies','/films');
+        INSERT INTO movies(id,metadata_id,path) VALUES(7,81,'/films/Animation/Film');
+        INSERT INTO movie_files(id,movie_id,path,edition) VALUES(3,7,'/films/Animation/Film/film.mkv','Extended');
         INSERT INTO file_metadata(media_type,episode_file_id,movie_file_id,quality_id,languages_json,size,season_number)
           VALUES('tv',3,NULL,2,'[9]',120,1),('movies',NULL,3,2,'[1]',220,NULL);
         INSERT INTO quality_profiles(id,media_type,name) VALUES(31,'tv','Shows'),(32,'movies','Films');

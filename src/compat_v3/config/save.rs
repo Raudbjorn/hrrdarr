@@ -290,10 +290,10 @@ async fn apply_usability(c: &Connection, app: &Application, v: &mut Fields) -> R
         None => None,
         Some(raw) => Some(raw.as_bool().ok_or_else(invalid)?),
     };
-    let display_changed = crate::library::display::v3_write(c, domain, v)
+    let display_recognized = crate::library::display::v3_write(c, domain, v)
         .await
         .map_err(native_error)?;
-    if language_id.is_none() && mode.is_none() && !display_changed {
+    if language_id.is_none() && mode.is_none() && !display_recognized {
         return Err(invalid());
     }
     let next_language = match language_id {

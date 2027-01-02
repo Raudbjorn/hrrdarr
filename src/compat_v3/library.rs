@@ -647,6 +647,29 @@ async fn membership_page(
     };
     let count = items.len();
     let ids = items.iter().map(|item| item.id).collect::<Vec<_>>();
+    // Use the same nearest configured ancestor as the native statistics rollup.
+    let mut roots = BTreeMap::new();
+    let paths = items
+        .iter()
+        .map(|item| item.path.as_str())
+        .collect::<Vec<_>>();
+    let mut rows = tx
+        .query(
+            &format!(
+                "WITH titles AS (SELECT value AS path FROM json_each(?1))
+        SELECT t.path,f.path FROM titles t JOIN root_folders f ON f.id=({})",
+                native::STATISTICS_ROOT
+            ),
+            libsql::params![
+                serde_json::to_string(&paths).map_err(|_| unavailable())?,
+                app.media()
+            ],
+        )
+        .await?;
+    while let Some(row) = rows.next().await? {
+        roots.insert(row.get::<String>(0)?, row.get::<String>(1)?);
+    }
+    drop(rows);
     let mut facts = titles::stored(tx, app.domain, ids.clone()).await?;
     let mut airings = if app.is_tv() {
         titles::airings(tx, ids.clone()).await?
@@ -740,7 +763,7 @@ async fn membership_page(
         );
         let mut row = json!({"id":wire,"title":item.title,"year":item.year,"path":item.path,"monitored":item.monitored,"tags":tags,"qualityProfileId":s.quality_profile_id.map(wire_id).transpose()?,"added":instant(s.added.clone()),"runtime":item.runtime,"images":images});
         let path = std::path::Path::new(&item.path);
-        row["rootFolderPath"] = json!(path.parent());
+        row["rootFolderPath"] = json!(roots.get(&item.path));
         row[if app.is_tv() { "folder" } else { "folderName" }] =
             json!(path.file_name().and_then(|s| s.to_str()));
         if app.is_tv() {
