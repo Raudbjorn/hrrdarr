@@ -141,7 +141,7 @@ INSERT INTO SceneMappings VALUES(1, 'Star.Show.US', 'starshowus', 'Star Show US'
 CREATE TABLE PendingReleases(Id INTEGER, SeriesId INTEGER, Title TEXT, Added TEXT, Release TEXT, ParsedEpisodeInfo TEXT, AdditionalInfo TEXT, Reason INTEGER);
 INSERT INTO PendingReleases VALUES(
   1, 1, 'Star.Show.S01E02.1080p', '2025-05-03T00:00:00Z',
-  '{"title":"Star.Show.S01E02","downloadUrl":"https://idx.example/get?apikey=PENDING_SECRET_TV_1","apiKey":"PENDING_SECRET_TV_2"}',
+  '{"title":"Star.Show.S01E02","downloadUrl":"https://idx.example/get?apikey=PENDING_SECRET_TV_1","apiKey":"PENDING_SECRET_TV_2","link":"https://idx.example/a?k=LINK_SECRET","refs":["https://idx.example/b?k=ARRAY_SECRET"]}',
   '{"seriesTitle":"Star Show"}', '{"passkey":"PENDING_SECRET_TV_3"}', 1
 );
 CREATE TABLE DownloadHistory(Id INTEGER, EventType INTEGER, SeriesId INTEGER, DownloadId TEXT, SourceTitle TEXT, Date TEXT, Protocol INTEGER, IndexerId INTEGER, DownloadClientId INTEGER, Release TEXT, Data TEXT);
@@ -339,6 +339,8 @@ async fn assert_sonarr_state(db: &Database) {
     let pending_json = scalar_opt_text(db, "SELECT release_json || COALESCE(additional_info_json,'') FROM pending_releases WHERE media_type='tv'").await.unwrap();
     let dl_json = scalar_opt_text(db, "SELECT COALESCE(release_json,'') || COALESCE(data_json,'') FROM download_history WHERE media_type='tv'").await.unwrap();
     for secret in [
+        "LINK_SECRET",
+        "ARRAY_SECRET",
         "PENDING_SECRET_TV_1",
         "PENDING_SECRET_TV_2",
         "PENDING_SECRET_TV_3",
@@ -489,6 +491,12 @@ async fn expanded_snapshots_import_idempotently_across_sonarr_radarr_and_combine
 
     // 1. Sonarr-only: dry-run rollback, apply, secret-free unsupported report, idempotent rerun, local-edit conflict.
     let sonarr_db = Database::open_local(sandbox.db_path("sonarr-only.db")).await?;
+    // Global quality-definition changes must not overwrite operator-owned profile limits.
+    sonarr_db.connect().await?.execute_batch(
+        "INSERT INTO quality_profiles(id,media_type,name) VALUES(901,'tv','Independent');
+         INSERT INTO quality_profile_items(profile_id,media_type,quality_id,position,allowed,min_size,max_size,preferred_size)
+         VALUES(901,'tv',4,0,1,5,80,50);"
+    ).await?;
     let dry = snapshots::import(&sonarr_db, Application::Sonarr, sonarr_bytes.clone(), true)
         .await
         .unwrap();
@@ -515,6 +523,7 @@ async fn expanded_snapshots_import_idempotently_across_sonarr_radarr_and_combine
     assert!(applied.applied);
     assert_eq!(applied.conflicts, 0);
     assert_sonarr_state(&sonarr_db).await;
+    assert_eq!(scalar_i64(&sonarr_db, "SELECT count(*) FROM quality_profile_items WHERE profile_id=901 AND quality_id=4 AND min_size=5 AND max_size=80 AND preferred_size=50").await,1);
 
     // Simulate a snapshot previously imported before the new fields were supported.
     sonarr_db.connect().await?.execute_batch("UPDATE snapshot_imports SET extended_snapshot_version=0; UPDATE series SET clean_title=NULL;").await?;

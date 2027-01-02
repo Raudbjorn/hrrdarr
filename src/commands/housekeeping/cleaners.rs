@@ -822,3 +822,25 @@ pub(super) async fn extended_command_and_event_retention(
     }
     Ok(removed)
 }
+
+#[tokio::test]
+async fn clean_title_cursor_counts_unchanged_rows_and_resumes() {
+    let db = libsql::Builder::new_local(":memory:")
+        .build()
+        .await
+        .unwrap();
+    let c = db.connect().unwrap();
+    c.execute_batch(
+        "CREATE TABLE series(id INTEGER PRIMARY KEY, title TEXT, clean_title TEXT);
+         CREATE TABLE housekeeping_cursors(scope TEXT PRIMARY KEY, last_id INTEGER);
+         INSERT INTO series VALUES(1,'Pilot','pilot'),(2,'Harbor',NULL);",
+    )
+    .await
+    .unwrap();
+    let first = recompute_clean_titles(&c, "tv", 1).await.unwrap();
+    assert!(first.more && first.updated == 0);
+    assert_eq!(read_cursor(&c, "tv:series").await.unwrap(), 1);
+    let second = recompute_clean_titles(&c, "tv", 1).await.unwrap();
+    assert!(second.more && second.updated == 1);
+    assert_eq!(read_cursor(&c, "tv:series").await.unwrap(), 2);
+}

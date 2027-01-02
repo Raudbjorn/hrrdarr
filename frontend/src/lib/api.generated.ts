@@ -2150,6 +2150,7 @@ export type SearchResult = { id: string, command_id: string, indexer_id?: string
 export type SeasonPackUpgrade = "all" | "threshold" | "any";
 
 export type SeasonType = { name: string, type: string, seasonNumbers: Array<number>, episodeCount: number, };
+
 export type SeedCriteria = { ratio?: number | null, minutes?: number | null,
 /**
  * Use the season pack limits for season packs (TV only).
