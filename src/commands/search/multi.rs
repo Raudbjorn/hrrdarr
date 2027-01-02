@@ -262,8 +262,8 @@ pub(super) async fn usable_for_target(
     Ok(usable)
 }
 
-/// True when a sibling command in the same `tv_search_groups` has already selected an active
-/// pack covering this episode, avoiding duplicate queries and downloads.
+/// True when a sibling command in the same `tv_search_groups` or TV Wanted search batch has
+/// already selected an active pack covering this episode, avoiding duplicate queries and downloads.
 pub(super) async fn covered_by_group_pack(c: &Connection, command: &SearchCommand) -> Result<bool> {
     if command.mode != SearchMode::Automatic {
         return Ok(false);
@@ -281,6 +281,17 @@ pub(super) async fn covered_by_group_pack(c: &Connection, command: &SearchComman
          WHERE cur.command_id=?1
            AND rc.status IN ('pending','prepared','submitting','reconciling','observed')
            AND NOT EXISTS(SELECT 1 FROM download_failures f WHERE f.candidate_id=rc.id)
+         UNION ALL
+         SELECT 1
+         FROM wanted_search_receipt_targets cur
+         JOIN wanted_search_receipts wr ON wr.request_id=cur.request_id AND wr.media_type='tv'
+         JOIN wanted_search_receipt_targets sib ON sib.request_id=cur.request_id AND sib.command_id!=cur.command_id
+         JOIN search_results sr ON sr.command_id=sib.command_id AND sr.selected_candidate_id IS NOT NULL
+         JOIN rss_candidates rc ON rc.id=sr.selected_candidate_id
+         JOIN rss_candidate_episodes rce ON rce.candidate_id=rc.id AND rce.episode_id=cur.target_id
+         WHERE cur.command_id=?1
+           AND rc.status IN ('pending','prepared','submitting','reconciling','observed')
+           AND NOT EXISTS(SELECT 1 FROM download_failures f WHERE f.candidate_id=rc.id)
          LIMIT 1",
         [command.id.to_string()],
     )
@@ -290,9 +301,9 @@ pub(super) async fn covered_by_group_pack(c: &Connection, command: &SearchComman
     .is_some())
 }
 
-/// True when this automatic TV command belongs to a multi-episode library season and no sibling
-/// in that season has dispatched yet. Season/series searches query the whole season so a pack
-/// remains discoverable when only one member is currently wanted.
+/// True when this automatic TV command belongs to a multi-episode season search group (either
+/// `tv_search_groups` or a multi-episode TV Wanted batch for the same series+season) and no
+/// sibling in that season has dispatched yet.
 pub(super) async fn should_fetch_season_pack(
     c: &Connection,
     command: &SearchCommand,
@@ -303,7 +314,7 @@ pub(super) async fn should_fetch_season_pack(
     let MediaTarget::Episode(_) = command.target else {
         return Ok(false);
     };
-    let Some(row) = c
+    if let Some(row) = c
         .query(
             "SELECT
                 (SELECT count(*) FROM episodes season_episodes
@@ -322,14 +333,42 @@ pub(super) async fn should_fetch_season_pack(
         .await?
         .next()
         .await?
+    {
+        return Ok(row.get::<i64>(0)? >= 2 && row.get::<i64>(1)? == 0);
+    }
+    let Some(row) = c
+        .query(
+            "SELECT
+                EXISTS(SELECT 1 FROM wanted_search_receipt_targets sib
+                 JOIN episodes se ON se.id=sib.target_id
+                 WHERE sib.request_id=cur.request_id
+                   AND se.series_id=ce.series_id AND se.season=ce.season
+                   AND sib.command_id!=cur.command_id),
+                EXISTS(SELECT 1 FROM wanted_search_receipt_targets sib
+                 JOIN episodes se ON se.id=sib.target_id
+                 JOIN search_commands sc ON sc.id=sib.command_id
+                 WHERE sib.request_id=cur.request_id
+                   AND se.series_id=ce.series_id AND se.season=ce.season
+                   AND sib.command_id!=cur.command_id AND sc.dispatch_completed_at IS NOT NULL)
+             FROM wanted_search_receipt_targets cur
+             JOIN wanted_search_receipts wr ON wr.request_id=cur.request_id AND wr.media_type='tv'
+             JOIN episodes ce ON ce.id=cur.target_id
+             WHERE cur.command_id=?1 AND ce.season>=1
+             LIMIT 1",
+            [command.id.to_string()],
+        )
+        .await?
+        .next()
+        .await?
     else {
         return Ok(false);
     };
-    Ok(row.get::<i64>(0)? >= 2 && row.get::<i64>(1)? == 0)
+    Ok(row.get::<i64>(0)? != 0 && row.get::<i64>(1)? == 0)
 }
 
-/// True when this automatic TV command belongs to a multi-episode `tv_search_groups` season
-/// where season packs should outrank single episodes at equal quality/revision/CF rank.
+/// True when this automatic TV command belongs to a multi-episode season batch (`tv_search_groups`
+/// or a multi-episode TV Wanted search in the same series+season) where season packs should
+/// outrank single episodes at equal quality/revision/CF rank.
 pub(super) async fn is_multi_episode_group_season(
     c: &Connection,
     command: &SearchCommand,
@@ -340,7 +379,7 @@ pub(super) async fn is_multi_episode_group_season(
     let MediaTarget::Episode(_) = command.target else {
         return Ok(false);
     };
-    let Some(row) = c
+    if let Some(row) = c
         .query(
             "SELECT count(*)
              FROM tv_search_members cur
@@ -348,6 +387,24 @@ pub(super) async fn is_multi_episode_group_season(
              JOIN tv_search_members sib ON sib.group_id=cur.group_id
              JOIN episodes se ON se.id=sib.episode_id AND se.season=ce.season
              WHERE cur.command_id=?1",
+            [command.id.to_string()],
+        )
+        .await?
+        .next()
+        .await?
+        && row.get::<i64>(0)? >= 2
+    {
+        return Ok(true);
+    }
+    let Some(row) = c
+        .query(
+            "SELECT count(*)
+             FROM wanted_search_receipt_targets cur
+             JOIN wanted_search_receipts wr ON wr.request_id=cur.request_id AND wr.media_type='tv'
+             JOIN episodes ce ON ce.id=cur.target_id
+             JOIN wanted_search_receipt_targets sib ON sib.request_id=cur.request_id
+             JOIN episodes se ON se.id=sib.target_id AND se.series_id=ce.series_id AND se.season=ce.season
+             WHERE cur.command_id=?1 AND ce.season>=1",
             [command.id.to_string()],
         )
         .await?

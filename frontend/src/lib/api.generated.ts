@@ -1306,7 +1306,7 @@ export type MoveItem = { owner_id: number, source: string, destination: string, 
 
 export type MovePreview = { owner_ids: Array<number>, destination_root_id: number, apply_naming: boolean, folder_name?: string, };
 
-export type MovieCalendarEntry = { event_id: string, target: MediaTarget, metadata_id: number, title: string, overview: string | null, year: number | null, tmdb_id: number | null, imdb_id: string | null, release_type: MovieReleaseType, date: string, released_at: string, monitored: boolean, has_file: boolean, status: string | null, studio: string | null, runtime_minutes: number | null, };
+export type MovieCalendarEntry = { event_id: string, target: MediaTarget, metadata_id: number, title: string, overview: string | null, year: number | null, tmdb_id: number | null, imdb_id: string | null, release_type: MovieReleaseType, date: string, released_at: string, monitored: boolean, has_file: boolean, cutoff_unmet: boolean, status: string | null, studio: string | null, runtime_minutes: number | null, };
 
 export type MovieCollection = { id: number, tmdb_id: number | null, title: string,
 /**
@@ -2235,7 +2235,7 @@ export type TransmissionTest = { transmission_version: string, rpc_version: numb
 
 export type TransmissionTestWarning = "labels_unsupported" | "queue_disabled";
 
-export type TvCalendarEntry = { event_id: string, target: MediaTarget, series_id: number, series_title: string, series_type: SeriesType | null, series_monitored: boolean, network: string | null, season: number, season_monitored: boolean | null, number: number, absolute_episode_number: number | null, title: string, overview: string | null, finale_type: string | null, monitored: boolean, effective_monitored: boolean, air_date: string | null, starts_at: string, runtime_minutes: number | null, runtime_source: CalendarRuntimeSource | null, ends_at: string | null, has_file: boolean, };
+export type TvCalendarEntry = { event_id: string, target: MediaTarget, series_id: number, tvdb_id: number | null, series_title: string, series_type: SeriesType | null, series_status: string | null, series_monitored: boolean, network: string | null, season: number, season_monitored: boolean | null, number: number, absolute_episode_number: number | null, title: string, overview: string | null, finale_type: string | null, monitored: boolean, effective_monitored: boolean, air_date: string | null, starts_at: string, runtime_minutes: number | null, runtime_source: CalendarRuntimeSource | null, ends_at: string | null, has_file: boolean, cutoff_unmet: boolean, };
 
 export type TvFileResource = { series_id: number, season_number: number | null, release_type: number | null, id: number, path: string, relative_path: string | null, quality: FileQuality | null, languages: Array<number> | null, size: number | null, date_added: string | null, release_group: string | null, indexer_flags: number | null, scene_name: string | null, media_info: MediaInfo | null, custom_formats: Array<number> | null, custom_format_score: number | null, quality_cutoff_not_met: boolean | null, };
 

@@ -1050,3 +1050,166 @@ async fn interactive_multi_indexer_season_search_and_protocol_without_client() {
     assert_eq!(items[0]["indexer_name"], "IdxA");
     assert_eq!(items[0]["protocol"], "torrent");
 }
+
+#[tokio::test]
+async fn tv_wanted_multi_episode_search_groups_season_pack_and_skips_sibling_fetch() {
+    let scratch = Scratch(std::env::temp_dir().join(format!(
+        "hrrdarr-wanted-season-pack-{}",
+        uuid::Uuid::new_v4()
+    )));
+    std::fs::create_dir(&scratch.0).unwrap();
+    let db = Arc::new(Database::open_local(scratch.0.join("db")).await.unwrap());
+    seed(&db).await;
+    db.connect()
+        .await
+        .unwrap()
+        .execute_batch(
+            "UPDATE episodes SET air_date_utc='2020-01-01 00:00:00' WHERE id=1;
+             INSERT INTO episodes(id,series_id,season,number,title,monitored,runtime,air_date_utc)
+               VALUES(2,1,1,2,'Storm',1,45,'2020-01-08 00:00:00');
+             INSERT INTO seasons(series_id,number,monitored) VALUES(1,2,1);
+             INSERT INTO episodes(id,series_id,season,number,title,monitored,runtime,air_date_utc)
+               VALUES(3,1,2,1,'Solo',1,45,'2020-02-01 00:00:00');",
+        )
+        .await
+        .unwrap();
+
+    let peer = Arc::new(MultiPeer::default());
+    let (remote_base, _remote) = serve(
+        axum::Router::new()
+            .fallback(multi_peer)
+            .with_state(peer.clone()),
+    )
+    .await;
+    let key = Arc::new(providers::CredentialKey::from_hex(&"11".repeat(32)).unwrap());
+    let (provider_router, client) = providers::router_with_refresh(db.clone(), Some(key));
+    let (base, _api) = serve(
+        provider_router
+            .merge(commands::router(db.clone()))
+            .merge(hrrdarr::search::router(db.clone(), client.clone()))
+            .merge(hrrdarr::wanted::router(db.clone(), client.clone())),
+    )
+    .await;
+
+    let _idx_a = add_torznab(&base, "SingleIdx", &format!("{remote_base}/idx-a"), 1).await;
+    let _idx_b = add_torznab(&base, "PackIdx", &format!("{remote_base}/idx-b"), 2).await;
+    let _qbit = add_qbit(&base, &format!("{remote_base}/qbit")).await;
+    let driver = capacity_driver(&db, client).await;
+
+    let s1_pack = "a".repeat(40);
+    let s1_e1 = "b".repeat(40);
+    let s1_e2 = "c".repeat(40);
+    let s2_e1 = "e".repeat(40);
+    *peer.idx_a_offers.lock().unwrap() = vec![
+        MockOffer {
+            title: "Harbor.S01E01.1080p.WEB-DL".into(),
+            hash: s1_e1.clone(),
+            category: 5030,
+        },
+        MockOffer {
+            title: "Harbor.S01E02.1080p.WEB-DL".into(),
+            hash: s1_e2.clone(),
+            category: 5030,
+        },
+        MockOffer {
+            title: "Harbor.S02E01.1080p.WEB-DL".into(),
+            hash: s2_e1.clone(),
+            category: 5030,
+        },
+    ];
+    *peer.idx_b_offers.lock().unwrap() = vec![MockOffer {
+        title: "Harbor.S01.1080p.WEB-DL".into(),
+        hash: s1_pack.clone(),
+        category: 5030,
+    }];
+
+    // 1. Multi-episode TV Wanted search across All enabled indexers for S01E01 + S01E02:
+    //    season-pack lookup fetches and prefers the S01 pack once, and sibling skips re-fetching.
+    let req_id = uuid::Uuid::new_v4();
+    let (code, receipt) = request(
+        &base,
+        "POST",
+        "/api/v1/tv/wanted/search",
+        json!({
+            "request_id": req_id,
+            "kind": "missing",
+            "selection": {"kind": "ids", "ids": [1, 2]},
+            "priority": "normal"
+        }),
+    )
+    .await;
+    assert_eq!(code, 202, "{receipt}");
+    assert_eq!(receipt["admitted"], 2, "{receipt}");
+    step_until_idle(&db, &driver, 24).await;
+
+    let adds = peer.adds.lock().unwrap().clone();
+    assert_eq!(
+        adds,
+        vec![s1_pack.clone()],
+        "S01 pack grabbed once: {adds:?}"
+    );
+
+    let conn = db.connect().await.unwrap();
+    let mut rows = conn
+        .query(
+            "SELECT requested_episode_id, status, fetched FROM search_commands
+             WHERE id IN (SELECT command_id FROM wanted_search_receipt_targets WHERE request_id=?1)
+             ORDER BY requested_episode_id",
+            [req_id.to_string()],
+        )
+        .await
+        .unwrap();
+    let mut outcomes = Vec::new();
+    while let Some(r) = rows.next().await.unwrap() {
+        outcomes.push((
+            r.get::<i64>(0).unwrap(),
+            r.get::<String>(1).unwrap(),
+            r.get::<i64>(2).unwrap(),
+        ));
+    }
+    assert_eq!(outcomes.len(), 2, "{outcomes:?}");
+    assert!(
+        outcomes.iter().all(|(_, st, _)| st == "succeeded"),
+        "{outcomes:?}"
+    );
+    assert!(
+        outcomes.iter().any(|(_, _, f)| *f == 0) && outcomes.iter().any(|(_, _, f)| *f > 0),
+        "one sibling fetches the season pack while the other settles without re-fetching: {outcomes:?}"
+    );
+
+    // 2. Single-episode Wanted search (e.g., per-row auto-search on S02E01) must NOT emit a
+    //    season-only query (no ep param) and grabs the single episode cleanly.
+    peer.idx_a_requests.lock().unwrap().clear();
+    peer.idx_b_requests.lock().unwrap().clear();
+    let solo_req = uuid::Uuid::new_v4();
+    let (code, solo_receipt) = request(
+        &base,
+        "POST",
+        "/api/v1/tv/wanted/search",
+        json!({
+            "request_id": solo_req,
+            "kind": "missing",
+            "selection": {"kind": "ids", "ids": [3]},
+            "priority": "normal"
+        }),
+    )
+    .await;
+    assert_eq!(code, 202, "{solo_receipt}");
+    step_until_idle(&db, &driver, 16).await;
+    let all_reqs: Vec<String> = peer
+        .idx_a_requests
+        .lock()
+        .unwrap()
+        .iter()
+        .chain(peer.idx_b_requests.lock().unwrap().iter())
+        .cloned()
+        .collect();
+    assert!(
+        all_reqs
+            .iter()
+            .filter(|q| q.contains("t=tvsearch"))
+            .all(|q| q.contains("ep=")),
+        "single-episode Wanted search should not issue season-pack queries: {all_reqs:?}"
+    );
+    assert!(peer.adds.lock().unwrap().contains(&s2_e1));
+}

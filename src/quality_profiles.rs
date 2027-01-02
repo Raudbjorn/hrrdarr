@@ -1008,6 +1008,175 @@ pub(crate) fn quality_threshold(profile: &Profile) -> Option<QualityThreshold> {
     })
 }
 
+/// Bulk-loads quality-only cutoff thresholds for only the requested `profile_ids` in `media`.
+/// Skips custom-format scores, ignores unrelated profiles, and issues zero queries when empty.
+pub(crate) async fn cutoff_thresholds_for_profiles(
+    conn: &Connection,
+    media: &str,
+    profile_ids: &BTreeSet<i64>,
+) -> Result<BTreeMap<i64, QualityThreshold>> {
+    if profile_ids.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let media_domain = crate::api::MediaDomain::parse(media).map_err(invalid)?;
+    let ids: Vec<i64> = profile_ids.iter().copied().collect();
+    let mut thresholds = BTreeMap::new();
+
+    for chunk in ids.chunks(256) {
+        // Only validated i64 profile IDs are formatted into the IN clause.
+        let in_list = chunk
+            .iter()
+            .map(i64::to_string)
+            .collect::<Vec<_>>()
+            .join(",");
+
+        let mut policies = BTreeMap::<i64, (bool, Cutoff)>::new();
+        let mut rows = conn
+            .query(
+                &format!(
+                    "SELECT p.profile_id,p.upgrade_allowed,p.cutoff_quality_id,g.position \
+                     FROM quality_profile_policies p \
+                     JOIN quality_profiles qp ON qp.id=p.profile_id AND qp.media_type=p.media_type \
+                     LEFT JOIN quality_profile_groups g ON g.id=p.cutoff_group_id AND g.profile_id=p.profile_id \
+                     WHERE p.media_type=?1 AND p.profile_id IN ({in_list})"
+                ),
+                params![media],
+            )
+            .await?;
+        while let Some(row) = rows.next().await? {
+            let pid: i64 = row.get(0)?;
+            let upgrade_allowed = row.get::<i64>(1)? != 0;
+            let cutoff = match row.get::<Option<i64>>(2)? {
+                Some(quality_id) => Cutoff::Quality { quality_id },
+                None => match row
+                    .get::<Option<i64>>(3)?
+                    .and_then(|pos| usize::try_from(pos).ok())
+                {
+                    Some(position) => Cutoff::Group { position },
+                    None => continue,
+                },
+            };
+            policies.insert(pid, (upgrade_allowed, cutoff));
+        }
+        drop(rows);
+        if policies.is_empty() {
+            continue;
+        }
+
+        let policy_in_list = policies
+            .keys()
+            .map(i64::to_string)
+            .collect::<Vec<_>>()
+            .join(",");
+        let mut groups = BTreeMap::<i64, BTreeMap<i64, (i64, bool, Vec<ProfileLeaf>)>>::new();
+        let mut rows = conn
+            .query(
+                &format!(
+                    "SELECT profile_id,id,position,allowed \
+                     FROM quality_profile_groups \
+                     WHERE profile_id IN ({policy_in_list}) \
+                     ORDER BY profile_id,position"
+                ),
+                (),
+            )
+            .await?;
+        while let Some(row) = rows.next().await? {
+            groups.entry(row.get(0)?).or_default().insert(
+                row.get(1)?,
+                (row.get(2)?, row.get::<i64>(3)? != 0, Vec::new()),
+            );
+        }
+        drop(rows);
+
+        let mut roots = BTreeMap::<i64, BTreeMap<i64, ProfileItem>>::new();
+        let mut invalid_profiles = BTreeSet::<i64>::new();
+        let mut rows = conn
+            .query(
+                &format!(
+                    "SELECT profile_id,quality_id,group_id,position,allowed \
+                     FROM quality_profile_items \
+                     WHERE profile_id IN ({policy_in_list}) \
+                     ORDER BY profile_id,position"
+                ),
+                (),
+            )
+            .await?;
+        while let Some(row) = rows.next().await? {
+            let pid: i64 = row.get(0)?;
+            let leaf = ProfileLeaf {
+                quality_id: row.get(1)?,
+                allowed: row.get::<i64>(4)? != 0,
+                min_size: None,
+                max_size: None,
+                preferred_size: None,
+            };
+            if let Some(group_id) = row.get::<Option<i64>>(2)? {
+                if let Some(group) = groups.get_mut(&pid).and_then(|g| g.get_mut(&group_id)) {
+                    group.2.push(leaf);
+                } else {
+                    invalid_profiles.insert(pid);
+                }
+            } else {
+                roots
+                    .entry(pid)
+                    .or_default()
+                    .insert(row.get(3)?, ProfileItem::Quality(leaf));
+            }
+        }
+        drop(rows);
+
+        for (pid, (upgrade_allowed, cutoff)) in policies {
+            if invalid_profiles.contains(&pid) {
+                continue;
+            }
+            let mut profile_roots = roots.remove(&pid).unwrap_or_default();
+            let mut overlap = false;
+            if let Some(profile_groups) = groups.remove(&pid) {
+                for (_, (position, allowed, items)) in profile_groups {
+                    if profile_roots
+                        .insert(
+                            position,
+                            ProfileItem::Group {
+                                name: String::new(),
+                                allowed,
+                                items,
+                            },
+                        )
+                        .is_some()
+                    {
+                        overlap = true;
+                        break;
+                    }
+                }
+            }
+            if overlap {
+                continue;
+            }
+            let profile = Profile {
+                revision: String::new(),
+                id: pid,
+                media_type: media_domain,
+                name: String::new(),
+                items: profile_roots.into_values().collect(),
+                policy: Some(Policy {
+                    upgrade_allowed,
+                    cutoff,
+                    min_format_score: 0,
+                    cutoff_format_score: 0,
+                    min_upgrade_format_score: 0,
+                    language_id: None,
+                    format_items: Vec::new(),
+                }),
+            };
+            if let Some(threshold) = quality_threshold(&profile) {
+                thresholds.insert(pid, threshold);
+            }
+        }
+    }
+
+    Ok(thresholds)
+}
+
 #[cfg(test)]
 mod threshold_tests {
     use super::*;
