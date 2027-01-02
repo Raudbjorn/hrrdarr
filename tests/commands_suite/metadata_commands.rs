@@ -2025,3 +2025,149 @@ async fn scheduled_refresh_coalesces_missed_runs_and_resumes_both_libraries() {
 
 #[path = "../metadata_commands/scene.rs"]
 mod scene;
+
+#[tokio::test]
+async fn media_management_refresh_rescan_and_empty_folders() {
+    use hrrdarr::{
+        api::MediaDomain,
+        import_policy::{self, RescanAfterRefresh},
+    };
+    let _lock = crate::IMPORT_LOCK.lock().await;
+    let scratch = Scratch::new();
+    let (endpoint, upstream) = serve(
+        axum::Router::new()
+            .fallback(remote)
+            .with_state(Arc::new(Remote::default())),
+    )
+    .await;
+    let client = Arc::new(
+        MetadataClient::with_origins(&format!("{endpoint}/"), &format!("{endpoint}/")).unwrap(),
+    );
+    let db = Arc::new(Database::open_local(scratch.0.join("db")).await.unwrap());
+    let (base, server, refresh) = app(db.clone(), client.clone()).await;
+    let targets = seed(&base, &scratch).await;
+    defer_backup_and_health(&db).await;
+    let c = db.connect().await.unwrap();
+    let driver = commands::start_driven_with_metadata(db.clone(), refresh, client)
+        .await
+        .unwrap();
+    for (target, domain, media) in [
+        (&targets[0], MediaDomain::Tv, "tv"),
+        (&targets[1], MediaDomain::Movies, "movies"),
+    ] {
+        let path = scratch.0.join(media);
+        std::fs::remove_dir(&path).unwrap();
+        let mut m = import_policy::read(&c, domain)
+            .await
+            .unwrap()
+            .media_management;
+        m.create_empty_folders = true;
+        m.rescan_after_refresh = RescanAfterRefresh::Never;
+        c.execute(
+            "UPDATE import_policies SET media_management_json=? WHERE media_type=?",
+            libsql::params![serde_json::to_string(&m).unwrap(), media],
+        )
+        .await
+        .unwrap();
+        let refresh = enqueue(&base, target, "high").await;
+        assert!(driver.step().await.unwrap());
+        until(&base, &refresh["id"], "succeeded").await;
+        assert!(path.is_dir());
+        let count = || async {
+            c.query(
+                "SELECT count(*) FROM rescan_commands WHERE media_type=?",
+                [media],
+            )
+            .await
+            .unwrap()
+            .next()
+            .await
+            .unwrap()
+            .unwrap()
+            .get::<i64>(0)
+            .unwrap()
+        };
+        assert_eq!(count().await, 0);
+        m.rescan_after_refresh = RescanAfterRefresh::AfterManual;
+        c.execute(
+            "UPDATE import_policies SET media_management_json=? WHERE media_type=?",
+            libsql::params![serde_json::to_string(&m).unwrap(), media],
+        )
+        .await
+        .unwrap();
+        let scheduled = enqueue(&base, target, "high").await;
+        c.execute(
+            "INSERT INTO library_refresh_children(command_id) VALUES(?)",
+            [scheduled["id"].as_str().unwrap()],
+        )
+        .await
+        .unwrap();
+        assert!(driver.step().await.unwrap());
+        until(&base, &scheduled["id"], "succeeded").await;
+        assert_eq!(count().await, 0);
+        let manual = enqueue(&base, target, "high").await;
+        assert!(driver.step().await.unwrap());
+        until(&base, &manual["id"], "succeeded").await;
+        assert_eq!(count().await, 1);
+        std::fs::remove_dir(&path).unwrap();
+        // Normal-priority scans can queue behind other worker maintenance.
+        for _ in 0..12 {
+            if path.is_dir() {
+                break;
+            }
+            if !driver.step().await.unwrap() {
+                break;
+            }
+        }
+        let scan = c
+            .query(
+                "SELECT status,skip_reason,error_code FROM rescan_commands WHERE media_type=?",
+                [media],
+            )
+            .await
+            .unwrap()
+            .next()
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            scan.get::<String>(0).unwrap(),
+            "succeeded",
+            "{:?} {:?}",
+            scan.get_value(1),
+            scan.get_value(2)
+        );
+        assert!(path.is_dir());
+        m.create_empty_folders = false;
+        m.delete_empty_folders = true;
+        c.execute(
+            "UPDATE import_policies SET media_management_json=? WHERE media_type=?",
+            libsql::params![serde_json::to_string(&m).unwrap(), media],
+        )
+        .await
+        .unwrap();
+        if media == "tv" {
+            std::fs::create_dir(path.join("Season 01")).unwrap();
+            std::fs::create_dir(path.join("unrelated")).unwrap();
+            std::fs::write(path.join("keep.txt"), b"keep").unwrap();
+        }
+        let (code, body) = request(
+            &base,
+            "POST",
+            &format!("/api/v1/{media}/rescan-commands"),
+            json!({"target_id":1,"priority":"high"}),
+        )
+        .await;
+        assert_eq!(code, 202, "{body}");
+        assert!(driver.step().await.unwrap());
+        if media == "tv" {
+            assert!(!path.join("Season 01").exists());
+            assert!(path.join("unrelated").is_dir());
+            assert!(path.join("keep.txt").exists());
+        } else {
+            assert!(!path.exists())
+        }
+    }
+    stop(server).await;
+    stop(upstream).await;
+}

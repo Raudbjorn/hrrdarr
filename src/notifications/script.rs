@@ -13,7 +13,7 @@ use std::{
 pub const SCRIPT_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_ARGUMENTS: usize = 32;
 const MAX_ARGUMENT_BYTES: usize = 1024;
-const MAX_CAPTURE_BYTES: usize = 8 * 1024;
+pub(crate) const MAX_CAPTURE_BYTES: usize = 8 * 1024;
 const POLL_INTERVAL: Duration = Duration::from_millis(20);
 const OUTPUT_GRACE: Duration = Duration::from_millis(500);
 const SAFE_PATH: &str = "/usr/local/bin:/usr/bin:/bin";
@@ -216,9 +216,13 @@ impl<R: Read + std::os::fd::AsFd> Capture<R> {
             return;
         };
         let mut buffer = [0u8; 4096];
-        loop {
+        // Return to the deadline check even when a writer continuously refills the pipe.
+        for _ in 0..64 {
             match stream.read(&mut buffer) {
-                Ok(0) => break,
+                Ok(0) => {
+                    self.stream = None;
+                    return;
+                }
                 Ok(n) => {
                     // Keep draining past the cap so the child never blocks on a full pipe.
                     let room = MAX_CAPTURE_BYTES.saturating_sub(self.kept.len());
@@ -226,10 +230,12 @@ impl<R: Read + std::os::fd::AsFd> Capture<R> {
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => return,
-                Err(_) => break,
+                Err(_) => {
+                    self.stream = None;
+                    return;
+                }
             }
         }
-        self.stream = None;
     }
     fn open(&self) -> bool {
         self.stream.is_some()
@@ -274,7 +280,7 @@ pub fn run_blocking(
 
 /// Local adapters pass already separated arguments. File names are never
 /// reinterpreted as a shell fragment or a custom-script argument string.
-pub(super) fn run_argv(
+pub(crate) fn run_argv(
     path: &str,
     args: &[String],
     env: &[(String, String)],

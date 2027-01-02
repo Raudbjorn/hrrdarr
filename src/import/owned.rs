@@ -115,12 +115,12 @@ pub(super) struct LibraryRoot {
 }
 pub(super) async fn library_root(
     c: &Connection,
-    t: &MediaTarget,
+    domain: crate::api::MediaDomain,
     title: &str,
 ) -> Result<Option<LibraryRoot>> {
-    let (media, files) = match t {
-        MediaTarget::Episode(_) => ("tv", "episode_files"),
-        MediaTarget::Movie(_) => ("movies", "movie_files"),
+    let (media, files) = match domain {
+        crate::api::MediaDomain::Tv => ("tv", "episode_files"),
+        crate::api::MediaDomain::Movies => ("movies", "movie_files"),
     };
     let sql = format!(
         "SELECT r.path,EXISTS(SELECT 1 FROM {files} f WHERE substr(f.path,1,length(r.path)+1)=r.path||'/') FROM root_folders r WHERE r.media_type=? AND substr(?,1,length(r.path)+1)=r.path||'/' ORDER BY length(r.path) DESC LIMIT 1"
@@ -244,7 +244,7 @@ pub(crate) async fn prepare_owned(db: Arc<Database>, input: OwnedImport) -> Resu
         return Err(Error::bad("Invalid file facts"));
     }
     let own = ownership(&c, &input.target).await?;
-    let library = library_root(&c, &input.target, &own.1).await?;
+    let library = library_root(&c, media(&input.target), &own.1).await?;
     source_unmanaged(&c, &input.source).await?;
     let old = match own.3 {
         Some(fid) => Some((fid, old_record(&c, &input.target, fid).await?)),

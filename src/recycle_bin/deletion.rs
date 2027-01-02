@@ -644,7 +644,7 @@ async fn delete_file(
     } else {
         "complete"
     };
-    let targets = match commit(db, &journal, transfer, final_phase).await {
+    let targets = match commit(db, guard, &journal, transfer, final_phase).await {
         Ok(targets) => targets,
         Err(error) => {
             eprintln!(
@@ -858,6 +858,7 @@ async fn checkpoint_copied(db: &Database, j: &Journal) -> Result<()> {
 /// Removes the record and every association and records history in one transaction.
 async fn commit(
     db: &Database,
+    guard: &DeletionGuard,
     j: &Journal,
     transfer: &str,
     final_phase: &str,
@@ -971,6 +972,10 @@ async fn commit(
     match result {
         Ok(targets) => {
             tx.commit().await?;
+            if final_phase == "complete" {
+                crate::import::folders::after_removal(db, guard, j.media, j.owner_id, &j.path)
+                    .await;
+            }
             eprintln!(
                 "event=file_deleted deletion_id={} media_type={} file_id={} transfer={transfer} targets={}",
                 j.id,
@@ -1012,6 +1017,9 @@ async fn finish_source(db: &Database, guard: &DeletionGuard, j: &Journal) -> Res
             params![phase, code, now()?, j.id.to_string()],
         )
         .await?;
+    if phase == "complete" && code.is_none() {
+        crate::import::folders::after_removal(db, guard, j.media, j.owner_id, &j.path).await;
+    }
     Ok(())
 }
 
@@ -1256,7 +1264,7 @@ async fn reconcile(
             let observed = blocking(guard, move || fsops::observe(&destination)).await?;
             return match observed {
                 Ok(Some(found)) if found.same_inode(dev, ino) => {
-                    commit(db, &j, "copy", "committed").await?;
+                    commit(db, guard, &j, "copy", "committed").await?;
                     let mut j = j;
                     j.phase = "committed".into();
                     finish_source(db, guard, &j).await
@@ -1276,13 +1284,13 @@ async fn reconcile(
     };
     match j.mode.as_str() {
         "absent" => match source_now {
-            None => commit(db, &j, "none", "complete").await.map(drop),
+            None => commit(db, guard, &j, "none", "complete").await.map(drop),
             Some(_) => abort(db, id, "source_reappeared").await,
         },
         "permanent" => {
             let recorded = j.source.ok_or_else(internal)?;
             match source_now {
-                None => commit(db, &j, "unlink", "complete").await.map(drop),
+                None => commit(db, guard, &j, "unlink", "complete").await.map(drop),
                 Some(found) if found.same_inode(recorded.dev, recorded.ino) => {
                     abort(db, id, interrupted).await
                 }
@@ -1299,7 +1307,7 @@ async fn reconcile(
             };
             let ours = dest_now.is_some_and(|d| d.same_inode(recorded.dev, recorded.ino));
             match (source_now, ours) {
-                (None, true) => commit(db, &j, "rename", "complete").await.map(drop),
+                (None, true) => commit(db, guard, &j, "rename", "complete").await.map(drop),
                 (Some(found), true) if found.same_inode(recorded.dev, recorded.ino) => {
                     // Interrupted no-replace link fallback: both names are the same inode.
                     let path = j.path.clone();
@@ -1310,7 +1318,7 @@ async fn reconcile(
                     })
                     .await?
                     {
-                        Ok(_) => commit(db, &j, "link", "complete").await.map(drop),
+                        Ok(_) => commit(db, guard, &j, "link", "complete").await.map(drop),
                         Err(error) => note(db, id, error.code()).await,
                     }
                 }

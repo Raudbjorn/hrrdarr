@@ -1,5 +1,6 @@
 //! Initial manual imports, manual replacements, multi-episode manual imports, and receipt-bound replacements with durable recovery.
 mod extras;
+pub(crate) mod folders;
 mod fs;
 mod manual;
 mod owned;
@@ -8,6 +9,7 @@ mod recycle;
 pub(crate) mod scan;
 pub(crate) mod scan_cleanup;
 mod scan_owned;
+mod script;
 pub(crate) use fs::scan as scan_fs;
 pub(crate) use fs::{UNREAD_DIGEST, digest_of, hash as hash_file};
 pub(crate) use fs::{directory_io, validate_path};
@@ -771,7 +773,7 @@ pub async fn preview(db: Arc<Database>, input: ImportInput) -> Result<Operation>
     )
     .await?;
     source_unmanaged(&c, &req.source).await?;
-    let library = owned::library_root(&c, &req.target, &state.root).await?;
+    let library = owned::library_root(&c, media(&req.target), &state.root).await?;
     let policy = crate::import_policy::read(&c, media(&req.target))
         .await
         .map_err(|_| Error::unavailable("import_policy_unavailable"))?;
@@ -914,6 +916,10 @@ async fn plan_vetoes(
 async fn policy_allows(c: &Connection, target: &MediaTarget, plan: &Plan) -> Result<()> {
     match plan_vetoes(c, target, plan).await?.first() {
         None => Ok(()),
+        Some(&"rejected_extension") => Err(Error::conflict(
+            "rejected_extension",
+            "This file extension is excluded by TV import policy",
+        )),
         Some(&"working_folder") => Err(Error::conflict(
             "working_folder",
             "The source is inside a download client's working folder; the import policy excludes it",
@@ -1006,7 +1012,15 @@ async fn import_extras(
         source: plan.source.clone(),
         destination: plan.destination.clone(),
         mode: plan.mode,
-        extensions: policy.extra_extensions().map(str::to_owned).collect(),
+        extensions: policy
+            .extra_extensions()
+            .filter(|ext| {
+                !policy
+                    .media_management
+                    .rejects_extension(&format!("extra.{ext}"))
+            })
+            .map(str::to_owned)
+            .collect(),
         siblings,
         reserve: (!policy.skip_free_space_check_when_importing)
             .then(|| policy.minimum_bytes())
@@ -1597,10 +1611,41 @@ async fn arm(db: &Database, opid: &str) -> Result<Record> {
         if !scan_owned::is_scan(&c, opid).await? {
             policy_allows(&c, &rec.target, plan).await?;
         }
+        let management = crate::import_policy::read(&c, media(&rec.target))
+            .await
+            .map_err(|_| Error::unavailable("import_policy_unavailable"))?
+            .media_management;
+        if management.rejects_extension(&plan.source) {
+            return Err(Error::conflict(
+                "rejected_extension",
+                "This file extension is excluded by TV import policy",
+            ));
+        }
+        if management.use_script_import {
+            script::decide(
+                &c,
+                opid,
+                &rec.target,
+                plan,
+                management.script_import_path.clone(),
+            )
+            .await?;
+        }
         // Reserve the non-preview phase with the marker so no rescan can enter after admission.
         let tx = c
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .await?;
+        if crate::import_policy::read(&tx, media(&rec.target))
+            .await
+            .map_err(|_| Error::unavailable("import_policy_unavailable"))?
+            .media_management
+            != management
+        {
+            return Err(Error::conflict(
+                "preflight_changed",
+                "Media management settings changed during import admission",
+            ));
+        }
         // The checks above ran before the lock. Removing the title counts previews as idle.
         let own = owned::ownership(&tx, &rec.target).await?;
         if own.0 != plan.owner_id || own.1 != plan.root {

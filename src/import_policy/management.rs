@@ -111,6 +111,25 @@ impl MediaManagement {
         Ok(())
     }
 
+    pub(crate) fn rejects_extension(&self, path: &str) -> bool {
+        let MediaManagementScope::Tv {
+            user_rejected_extensions,
+            ..
+        } = &self.scope
+        else {
+            return false;
+        };
+        std::path::Path::new(path)
+            .extension()
+            .and_then(|s| s.to_str())
+            .is_some_and(|ext| {
+                !ext.is_empty()
+                    && user_rejected_extensions
+                        .split(',')
+                        .any(|s| ext.eq_ignore_ascii_case(s.trim().trim_start_matches('.')))
+            })
+    }
+
     pub(crate) fn skip_grab_space(&self) -> bool {
         matches!(
             self.scope,

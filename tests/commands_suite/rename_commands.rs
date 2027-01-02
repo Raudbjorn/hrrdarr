@@ -3521,3 +3521,63 @@ async fn real_disk_unlink_recreate_and_same_inode_overwrite_do_not_transfer_rena
     api.stop().await?;
     Ok(())
 }
+
+#[tokio::test]
+async fn media_management_auto_rename_and_prune_after_move() -> R {
+    let (_lock, s, db, c, api) = setup().await?;
+    seed_movie(
+        &c,
+        1,
+        "Film",
+        &s.s("lib/old"),
+        Some((1, &s.s("lib/old/nested/raw.mkv"))),
+    )
+    .await;
+    s.write("lib/old/nested/raw.mkv");
+    s.write("lib/old/nested/raw.srt");
+    naming_movies(
+        &c,
+        true,
+        "{Movie Title}",
+        Some("{Movie Title} ({Release Year})"),
+    )
+    .await;
+    let mut m = hrrdarr::import_policy::read(&c, hrrdarr::api::MediaDomain::Movies)
+        .await
+        .unwrap()
+        .media_management;
+    m.delete_empty_folders = true;
+    m.scope = hrrdarr::import_policy::MediaManagementScope::Movies {
+        auto_rename_folders: true,
+    };
+    c.execute(
+        "UPDATE import_policies SET media_management_json=? WHERE media_type='movies'",
+        [serde_json::to_string(&m)?],
+    )
+    .await?;
+    let runtime = worker(&db, &api).await;
+    let body = json!({"name":"rename_movie","target":{"media_type":"movies","movie_ids":[1]},"priority":"normal"});
+    let done = command(&api, body.clone()).await;
+    assert_eq!(done["items_renamed"], 2, "{done}");
+    assert!(s.exists("lib/Film (2020)/Film.mkv") && s.exists("lib/Film (2020)/Film.srt"));
+    assert!(!s.exists("lib/Film (2020)/nested") && !s.exists("lib/old"));
+    assert_eq!(
+        path_of(&c, "movie_files", 1).await,
+        s.s("lib/Film (2020)/Film.mkv")
+    );
+    // Changing only the folder format still produces a folder move. A collision cannot overwrite.
+    naming_movies(&c, true, "{Movie Title}", Some("{Movie Title}")).await;
+    s.write("lib/Film/keep.txt");
+    let blocked = command(&api, body.clone()).await;
+    assert_eq!(blocked["items_failed"], 1, "{blocked}");
+    assert!(s.exists("lib/Film/keep.txt") && s.exists("lib/Film (2020)/Film.mkv"));
+    std::fs::rename(s.s("lib/Film"), s.s("lib/unrelated"))?;
+    assert_eq!(command(&api, body).await["items_renamed"], 1);
+    assert_eq!(path_of(&c, "movies", 1).await, s.s("lib/Film"));
+    assert_eq!(
+        path_of(&c, "movie_files", 1).await,
+        s.s("lib/Film/Film.mkv")
+    );
+    runtime.shutdown().await;
+    api.stop().await
+}

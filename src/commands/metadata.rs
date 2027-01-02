@@ -818,25 +818,48 @@ pub(super) async fn run(
     )
     .await
 }
-async fn enqueue_rescan(tx: &Connection, command: &MetadataCommand) {
-    let (media, id) = match command.target {
+fn owner(target: MetadataRefreshTarget) -> (MediaDomain, i64) {
+    match target {
         MetadataRefreshTarget::Tv { series_id } => (MediaDomain::Tv, series_id),
         MetadataRefreshTarget::Movies { movie_id } => (MediaDomain::Movies, movie_id),
-    };
+    }
+}
+
+async fn enqueue_rescan(tx: &Connection, command: &MetadataCommand) -> Result<()> {
+    use crate::import_policy::RescanAfterRefresh;
+    let (media, id) = owner(command.target);
+    let policy = crate::import_policy::read(tx, media).await.map_err(|_| {
+        Error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "import_policy_unavailable",
+        )
+    })?;
+    match policy.media_management.rescan_after_refresh {
+        RescanAfterRefresh::Never => return Ok(()),
+        RescanAfterRefresh::AfterManual
+            if tx
+                .query(
+                    "SELECT 1 FROM library_refresh_children WHERE command_id=?",
+                    [command.id.to_string()],
+                )
+                .await?
+                .next()
+                .await?
+                .is_some() =>
+        {
+            return Ok(());
+        }
+        _ => (),
+    }
     let input = rescan::RescanInput {
         target_id: Some(id),
         priority: CommandPriority::Normal,
     };
-    if let Err(Error(_, code)) = rescan::enqueue(tx, media, input).await {
-        eprintln!(
-            "event=metadata_rescan_not_queued command_id={} error_code={code}",
-            command.id
-        );
-    }
+    rescan::enqueue(tx, media, input).await.map(drop)
 }
 
 async fn publish(
-    db: &Database,
+    db: &Arc<Database>,
     command: &MetadataCommand,
     result: std::result::Result<refresh::Details, Failure>,
     tv_context: Option<(&str, &str)>,
@@ -873,7 +896,9 @@ async fn publish(
                 let count=refresh::apply(&tx,&command.captured(),details).await.map_err(capture_error)?;
                 tx.execute("UPDATE metadata_refresh_commands SET status='succeeded',completed_at=?,records_updated=? WHERE id=?",params![now()?,i64::from(count),command.id.to_string()]).await?;
                 // Commit accepted work with the refresh, but never fail metadata on scan refusal.
-                enqueue_rescan(&tx, command).await;
+                if let Err(Error(_,code))=enqueue_rescan(&tx,command).await {
+                    eprintln!("event=metadata_rescan_not_queued command_id={} error_code={code}",command.id);
+                }
             },
             Err(error)=>{
                 // Only an actual refresh HTTP404, after the running/identity fences above,
@@ -922,6 +947,16 @@ async fn publish(
         other => other?,
     };
     if let Some(settled) = settled {
+        if matches!(settled.status, CommandStatus::Succeeded) {
+            let (media, id) = owner(settled.target);
+            if let Err(e) = crate::import::folders::maintain(db, &c, media, id, None).await {
+                eprintln!(
+                    "event=metadata_folder_failed command_id={} code={}",
+                    command.id,
+                    e.code()
+                );
+            }
+        }
         eprintln!(
             "event=metadata_command_settled command_id={} media_type={} status={} error_code={}",
             settled.id,

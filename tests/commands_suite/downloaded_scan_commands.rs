@@ -2231,3 +2231,82 @@ async fn real_disk_scan_cleanup_verifies_dir_generation_and_cross_device_copy() 
         2
     );
 }
+
+#[tokio::test]
+async fn media_management_tv_extension_gate_and_deletion_cleanup() {
+    let _lock = crate::IMPORT_LOCK.lock().await;
+    let mut h = Harness::new().await;
+    let (tv, movie) = h.library().await;
+    let c = h.db.connect().await.unwrap();
+    c.execute(
+        "UPDATE tv_rejected_extensions SET extensions=' .FlV,zip'",
+        (),
+    )
+    .await
+    .unwrap();
+    let src = h.dir("tv-download");
+    let name = "Harbor.S01E01.1080p.WEB-DL.flv";
+    write(&src.join(name), &payload(1));
+    let id = Uuid::new_v4();
+    assert_eq!(h.admit("tv", id, &src, "move").await.0, 202);
+    h.start_worker().await;
+    h.settled("tv", id).await;
+    let page = by_path(&h.children("tv", id, "").await);
+    assert_eq!(page[name]["reasons"], json!(["rejected_extension"]));
+    assert!(src.join(name).exists());
+    h.stop_worker().await;
+
+    for (media, domain, file) in [
+        (
+            "tv",
+            hrrdarr::api::MediaDomain::Tv,
+            tv.join("Season 01/Pilot.mkv"),
+        ),
+        (
+            "movies",
+            hrrdarr::api::MediaDomain::Movies,
+            movie.join("Film.mkv"),
+        ),
+    ] {
+        let mut m = hrrdarr::import_policy::read(&c, domain)
+            .await
+            .unwrap()
+            .media_management;
+        m.delete_empty_folders = true;
+        c.execute(
+            "UPDATE import_policies SET media_management_json=? WHERE media_type=?",
+            libsql::params![serde_json::to_string(&m).unwrap(), media],
+        )
+        .await
+        .unwrap();
+        write(&file, b"media");
+        if media == "tv" {
+            c.execute(
+                "INSERT INTO episode_files(id,series_id,path) VALUES(1,1,?)",
+                [file.to_str().unwrap()],
+            )
+            .await
+            .unwrap();
+            c.execute("UPDATE episodes SET episode_file_id=1 WHERE id=1", ())
+                .await
+                .unwrap();
+        } else {
+            c.execute(
+                "INSERT INTO movie_files(id,movie_id,path) VALUES(1,1,?)",
+                [file.to_str().unwrap()],
+            )
+            .await
+            .unwrap();
+        }
+        let (status, result) = h
+            .call(
+                "DELETE",
+                &format!("/api/v1/{media}/files/1"),
+                json!({"mode":"permanent"}),
+            )
+            .await;
+        assert_eq!(status, 200, "{result}");
+        assert!(!file.parent().unwrap().exists());
+    }
+    assert!(!tv.exists() && !movie.exists());
+}

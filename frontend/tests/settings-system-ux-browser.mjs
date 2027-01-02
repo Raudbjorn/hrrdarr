@@ -612,6 +612,8 @@ await withMockApp('settings-system-ux', () => launchChromium(), apiHandler, asyn
 
   await page.goto(`${origin}/#/settings/mediamanagement`);
   await page.getByText('Folder management and custom import scripts', { exact: true }).waitFor();
+  // #898 makes the script decision live, so explain who transfers the file.
+  await page.getByText(/Only allowlisted scripts can approve/).waitFor();
   assert.equal(await page.getByText('Saved preferences only', { exact: true }).count(), 0);
   await assertAxeClean(page, 'Settings Media Management');
 
