@@ -971,10 +971,18 @@ async fn actual_404_publication_is_captured_atomic_and_preserves_library_rows() 
     let (base, server, refresh) = app(db.clone(), client.clone()).await;
     let targets = seed(&base, &scratch).await;
     let c = db.connect().await.unwrap();
+    // Precompute the same titles as the concurrent housekeeping pass so the
+    // full-row comparison still catches any writes from a failed refresh.
+    c.execute_batch(
+        "UPDATE series SET clean_title='series0' WHERE id=1;
+        UPDATE movie_metadata SET clean_title='movie0' WHERE id=1;",
+    )
+    .await
+    .unwrap();
     // Movie library ID collides with TV ID, but its metadata ID deliberately differs.
     // Keep metadata 1 as a decoy: updating movie.id instead of captured metadata_id must fail.
     c.execute_batch("UPDATE movie_metadata SET tmdb_id=103,status='announced' WHERE id=1;
-        INSERT INTO movie_metadata(id,tmdb_id,title,year,status,studio,genres_json,keywords_json,runtime) VALUES(7,101,'Movie 0',2021,'released','Keep studio','[\"Drama\"]','[\"Keep keyword\"]',99);
+        INSERT INTO movie_metadata(id,tmdb_id,title,clean_title,year,status,studio,genres_json,keywords_json,runtime) VALUES(7,101,'Movie 0','movie0',2021,'released','Keep studio','[\"Drama\"]','[\"Keep keyword\"]',99);
         UPDATE movies SET metadata_id=7 WHERE id=1;
         UPDATE series SET status='ended',network='Keep network',original_country='ISL',genres_json='[\"Drama\"]' WHERE id=1;
         INSERT INTO episode_files(id,series_id,path) VALUES(7,1,'/fixture/episode.mkv');
@@ -1038,7 +1046,7 @@ async fn actual_404_publication_is_captured_atomic_and_preserves_library_rows() 
             )
         } else {
             // Same external ID but a different metadata owner must also invalidate capture.
-            c.execute_batch("INSERT INTO movie_metadata(id,tmdb_id,title) VALUES(8,102,'Replacement'); UPDATE movie_metadata SET tmdb_id=104 WHERE id=7; UPDATE movie_metadata SET tmdb_id=101 WHERE id=8;").await.unwrap();
+            c.execute_batch("INSERT INTO movie_metadata(id,tmdb_id,title,clean_title) VALUES(8,102,'Replacement','replacement'); UPDATE movie_metadata SET tmdb_id=104 WHERE id=7; UPDATE movie_metadata SET tmdb_id=101 WHERE id=8;").await.unwrap();
             (
                 "UPDATE movies SET metadata_id=8 WHERE id=1",
                 "UPDATE movies SET metadata_id=7 WHERE id=1; DELETE FROM movie_metadata WHERE id=8; UPDATE movie_metadata SET tmdb_id=101 WHERE id=7;",
