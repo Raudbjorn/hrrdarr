@@ -263,17 +263,46 @@ impl Wire for TriblerWire<'_, '_> {
         {
             return Err(QbitError::MutationUnknown);
         }
-        if r.first {
-            self.patch(r.hash, json!({"priority": "first"}))
-                .await
-                .map_err(|_| QbitError::MutationUnknown)?;
-        }
         if r.paused {
             self.patch(r.hash, json!({"state": "stop"}))
                 .await
                 .map_err(|_| QbitError::MutationUnknown)?;
         }
+        if r.first {
+            self.patch(r.hash, json!({"priority": "first"}))
+                .await
+                .map_err(|_| QbitError::MutationUnknown)?;
+        }
         Ok(AddReply::Added)
+    }
+    async fn recover_add(
+        &mut self,
+        observed: &RawTorrent,
+        scope: &super::TorrentLabelScope,
+        first: bool,
+        _stop_ratio: Option<u32>,
+    ) -> Result<()> {
+        if scope.add_paused && observed.state != RawState::Paused {
+            self.patch(&observed.hash, json!({"state": "stop"}))
+                .await
+                .map_err(|_| QbitError::MutationUnknown)?;
+        }
+        if first {
+            self.patch(&observed.hash, json!({"priority": "first"}))
+                .await
+                .map_err(|_| QbitError::MutationUnknown)?;
+        }
+        if scope.add_paused {
+            let after = self
+                .get(&observed.hash)
+                .await
+                .map_err(|_| QbitError::MutationUnknown)?
+                .ok_or(QbitError::MutationUnknown)?;
+            if after.state != RawState::Paused {
+                return Err(QbitError::MutationUnknown);
+            }
+        }
+        Ok(())
     }
     async fn control(&mut self, hash: &str, action: &Control) -> Result<()> {
         match action {

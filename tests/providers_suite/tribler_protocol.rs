@@ -42,6 +42,7 @@ pub(super) struct Fixture {
     pub deletes: Vec<(String, Value)>,
     pub files: Vec<String>,
     pub lose_add_reply: bool,
+    pub fail_next_patch: bool,
     pub next_add_hash: Option<String>,
     wrong_delete_hash: bool,
 }
@@ -114,6 +115,10 @@ impl Daemon {
                         (Method::PATCH, path) => {
                             let hash = path.strip_prefix("/prefix/api/downloads/").unwrap();
                             let payload: Value = serde_json::from_slice(&bytes).unwrap();
+                            if f.fail_next_patch {
+                                f.fail_next_patch = false;
+                                return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+                            }
                             f.patches.push((hash.into(), payload.clone()));
                             if let Some(row) = f.rows.iter_mut().find(|r| {
                                 r["infohash"].as_str().unwrap().eq_ignore_ascii_case(hash)

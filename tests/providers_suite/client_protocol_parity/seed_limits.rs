@@ -5,8 +5,8 @@ use hrrdarr::{
     providers::{
         Credentials, ProviderSettings,
         http::HttpClient,
-        label_client::{prepare, submit},
-        qbittorrent::{AddSource, QbitOptions},
+        label_client::{prepare, reconcile, submit},
+        qbittorrent::{AddSource, QbitError, QbitOptions, Reconciliation},
     },
 };
 use serde_json::{Value, json};
@@ -271,4 +271,71 @@ async fn utorrent_propagates_seed_limits_both_domains() {
         assert!(q.contains("s=seed_time&v=3600"), "{q}");
     }
     userver.abort();
+}
+
+#[tokio::test]
+async fn tribler_reconcile_completes_interrupted_pause_and_priority_without_readding() {
+    let (hash, bytes) = sample_torrent();
+    let daemon = crate::tribler_protocol::Daemon::start().await;
+    {
+        let mut s = daemon.state.lock().unwrap();
+        s.next_add_hash = Some(hash.clone());
+        s.fail_next_patch = true;
+    }
+    let mut cfg = daemon.settings();
+    cfg["tv"]["add_paused"] = json!(true);
+    cfg["tv"]["recent_priority"] = json!("first");
+    let config: ProviderSettings = serde_json::from_value(cfg).unwrap();
+    let auth = Credentials::ApiKey {
+        api_key: crate::tribler_protocol::KEY.into(),
+    };
+    let client = HttpClient::new().unwrap();
+    let op = || client.operation(Uuid::new_v4()).unwrap();
+
+    let prepared = prepare(
+        &op(),
+        &config,
+        MediaTarget::Episode(1),
+        AddSource::Torrent {
+            filename: "Harbor.torrent".into(),
+            bytes,
+        },
+        true,
+        QbitOptions::default(),
+    )
+    .await
+    .unwrap();
+    let identity = prepared.identity().clone();
+    // Initial add commits PUT then fails the stop PATCH -> MutationUnknown.
+    assert_eq!(
+        submit(&op(), &config, Some(&auth), prepared)
+            .await
+            .unwrap_err(),
+        QbitError::MutationUnknown
+    );
+    assert_eq!(daemon.state.lock().unwrap().adds.len(), 1);
+    assert!(daemon.state.lock().unwrap().patches.is_empty());
+
+    // Recovery finishes both stop + first-priority PATCHes without a second PUT.
+    assert_eq!(
+        reconcile(&op(), &config, Some(&auth), &identity)
+            .await
+            .unwrap(),
+        Reconciliation::Observed { hash: hash.clone() }
+    );
+    let f = daemon.state.lock().unwrap();
+    assert_eq!(f.adds.len(), 1);
+    assert_eq!(
+        f.patches,
+        [
+            (hash.clone(), json!({"state": "stop"})),
+            (hash.clone(), json!({"priority": "first"})),
+        ]
+    );
+    let row = f
+        .rows
+        .iter()
+        .find(|r| r["infohash"].as_str().unwrap().eq_ignore_ascii_case(&hash))
+        .unwrap();
+    assert_eq!(row["status"], "STOPPED");
 }

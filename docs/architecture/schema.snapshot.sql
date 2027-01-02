@@ -6110,12 +6110,12 @@ WHEN NEW.status='prepared' AND (
  json_type(NEW.submission_identity_json,'$.version') IS NOT 'integer'
  OR json_extract(NEW.submission_identity_json,'$.version') NOT IN (1,2)
  OR (json_extract(NEW.submission_identity_json,'$.version')=1 AND (
-   (SELECT count(*) FROM json_each(NEW.submission_identity_json)) NOT BETWEEN 5 AND 7
-   OR EXISTS(SELECT 1 FROM json_each(NEW.submission_identity_json) WHERE key NOT IN ('version','target','hashes','settings_fingerprint','payload_sha256','freebox_first','freebox_stop_ratio'))
+   (SELECT count(*) FROM json_each(NEW.submission_identity_json)) NOT BETWEEN 5 AND 8
+   OR EXISTS(SELECT 1 FROM json_each(NEW.submission_identity_json) WHERE key NOT IN ('version','target','hashes','settings_fingerprint','payload_sha256','freebox_first','freebox_stop_ratio','tribler_first'))
  ))
  OR (json_extract(NEW.submission_identity_json,'$.version')=2 AND (
-   (SELECT count(*) FROM json_each(NEW.submission_identity_json)) NOT BETWEEN 7 AND 9
-   OR EXISTS(SELECT 1 FROM json_each(NEW.submission_identity_json) WHERE key NOT IN ('version','target','series_id','episode_ids','hashes','settings_fingerprint','payload_sha256','freebox_first','freebox_stop_ratio'))
+   (SELECT count(*) FROM json_each(NEW.submission_identity_json)) NOT BETWEEN 7 AND 10
+   OR EXISTS(SELECT 1 FROM json_each(NEW.submission_identity_json) WHERE key NOT IN ('version','target','series_id','episode_ids','hashes','settings_fingerprint','payload_sha256','freebox_first','freebox_stop_ratio','tribler_first'))
    OR json_type(NEW.submission_identity_json,'$.series_id') IS NOT 'integer'
    OR json_extract(NEW.submission_identity_json,'$.series_id') NOT BETWEEN 1 AND 9007199254740991
    OR json_type(NEW.submission_identity_json,'$.episode_ids') IS NOT 'array'
@@ -6138,6 +6138,7 @@ WHEN NEW.status='prepared' AND (
  OR (SELECT count(DISTINCT length(value)) FROM json_each(NEW.submission_identity_json,'$.hashes'))!=json_array_length(NEW.submission_identity_json,'$.hashes')
  OR (json_type(NEW.submission_identity_json,'$.freebox_first') IS NOT NULL AND json_type(NEW.submission_identity_json,'$.freebox_first') NOT IN ('true','false'))
  OR (json_type(NEW.submission_identity_json,'$.freebox_stop_ratio') IS NOT NULL AND (json_type(NEW.submission_identity_json,'$.freebox_stop_ratio') IS NOT 'integer' OR json_extract(NEW.submission_identity_json,'$.freebox_stop_ratio') NOT BETWEEN 1 AND 100000))
+ OR (json_type(NEW.submission_identity_json,'$.tribler_first') IS NOT NULL AND json_type(NEW.submission_identity_json,'$.tribler_first') NOT IN ('true','false'))
 )
 BEGIN SELECT RAISE(ABORT,'submission identity must contain only validated receipt facts'); END;
 CREATE TRIGGER rss_legacy_unissued AFTER UPDATE OF status ON rss_candidates

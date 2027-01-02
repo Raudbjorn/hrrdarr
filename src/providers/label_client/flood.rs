@@ -64,6 +64,23 @@ impl<'o, 'a> FloodWire<'o, 'a> {
         })
     }
 
+    fn is_reserved_tag(&self, candidate: &str) -> bool {
+        self.labels.iter().any(|scope| {
+            scope.active.eq_ignore_ascii_case(candidate)
+                || scope
+                    .imported
+                    .as_deref()
+                    .is_some_and(|tag| tag.eq_ignore_ascii_case(candidate))
+                || scope
+                    .extra
+                    .iter()
+                    .any(|tag| tag.eq_ignore_ascii_case(candidate))
+                || scope
+                    .extra_imported
+                    .iter()
+                    .any(|tag| tag.eq_ignore_ascii_case(candidate))
+        })
+    }
     fn headers(&self) -> Vec<(String, String)> {
         self.cookie
             .iter()
@@ -404,7 +421,13 @@ impl Wire for FloodWire<'_, '_> {
         let mut tags = Vec::new();
         for tag in std::iter::once(request.label)
             .chain(request.scope.extra_tags.iter().map(String::as_str))
-            .chain(request.tags.iter().map(String::as_str))
+            .chain(
+                request
+                    .tags
+                    .iter()
+                    .map(String::as_str)
+                    .filter(|tag| !self.is_reserved_tag(tag)),
+            )
         {
             if !tags
                 .iter()

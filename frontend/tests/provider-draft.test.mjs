@@ -159,6 +159,9 @@ test('client edits omit cleared options, reject unsupported settings and keep th
   assert.ok('problem' in labelScope(implementation,{...blank,...over},base),implementation);
  }
  assert.equal(labelScope('flood',{...blank,directory:'/active/tv'},base).scope.directory,'/active/tv');
+ const floodSaved={...base,imported_category:'done-tv',directory:'/flood/tv',extra_tags:['hd','shared'],extra_imported_tags:['archived'],additional_tags:[0,1,4]};
+ const floodDraft=labelDraft(floodSaved);
+ assert.deepEqual(labelScope('flood',{...floodDraft,directory:'/flood/tv-new'},base),{scope:{...floodSaved,directory:'/flood/tv-new'}});
  assert.equal(labelScope('aria2',{...blank,directory:'/active/tv'},base).scope.directory,'/active/tv');
  assert.equal(labelScope('downloadstation',{...blank,directory:'downloads/tv'},base).scope.directory,'downloads/tv');
  assert.equal(labelScope('rtorrent',blank,{...base,recent_priority:'very_low',older_priority:'low'}).scope.recent_priority,'very_low');

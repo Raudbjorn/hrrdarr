@@ -234,11 +234,14 @@ export function qbitDraft(scope?:Omit<DownloadScope,'category'>|null):QbitDraft{
   };
 }
 
-export type LabelDraft={imported:string;directory:string;completed:string;ratio:number|undefined;initial:string};
+export type LabelDraft={imported:string;directory:string;completed:string;ratio:number|undefined;initial:string;extraTags:string[];extraImportedTags:string[];additionalTags:number[]};
 export function labelDraft(scope?:TorrentLabelScope|null):LabelDraft{
   return {
     imported:scope?.imported_category??'',directory:scope?.directory??'',completed:scope?.completed_directory??'',
     ratio:scope?.seed_ratio_percent,initial:scope?.utorrent_initial_state??(scope?.add_paused?'stopped':'started'),
+    extraTags:scope?.extra_tags?[...scope.extra_tags]:[],
+    extraImportedTags:scope?.extra_imported_tags?[...scope.extra_imported_tags]:[],
+    additionalTags:scope?.additional_tags?[...scope.additional_tags]:[],
   };
 }
 
@@ -275,6 +278,11 @@ export function labelScope(kind:ProviderImplementation,draft:LabelDraft,base:Tor
   if(directory)scope.directory=directory;
   if(completed)scope.completed_directory=completed;
   if(ratio!=null)scope.seed_ratio_percent=ratio;
+  if(kind==='flood'){
+    if(draft.extraTags?.length)scope.extra_tags=[...draft.extraTags];
+    if(imported&&draft.extraImportedTags?.length)scope.extra_imported_tags=[...draft.extraImportedTags];
+    if(draft.additionalTags?.length)scope.additional_tags=[...draft.additionalTags];
+  }
   if(kind==='utorrent'){
     if(!['started','stopped','forced','paused'].includes(initial))return {problem:'Choose a uTorrent initial state.'};
     scope.add_paused=initial==='stopped'||initial==='paused';

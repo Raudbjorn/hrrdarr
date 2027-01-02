@@ -606,6 +606,8 @@ pub async fn prepare(
     if matches!(settings, ProviderSettings::Freebox { .. }) {
         identity.freebox_first = Some(first);
         identity.freebox_stop_ratio = super::freebox::stop_ratio(options.ratio_limit)?;
+    } else if matches!(settings, ProviderSettings::Tribler { .. }) {
+        identity.tribler_first = Some(first);
     }
     Ok(PreparedTorrent {
         identity,
@@ -652,6 +654,15 @@ pub(crate) async fn reconcile_with<W: Wire>(
                 let first = identity.freebox_first.ok_or(QbitError::MutationUnknown)?;
                 wire.recover_add(&observed, configured, first, identity.freebox_stop_ratio)
                     .await?;
+            } else if matches!(settings, ProviderSettings::Tribler { .. }) {
+                let requires_first_fact = configured.recent_priority == TorrentQueuePriority::First
+                    || configured.older_priority == TorrentQueuePriority::First;
+                let first = match identity.tribler_first {
+                    Some(v) => v,
+                    None if requires_first_fact => return Err(QbitError::MutationUnknown),
+                    None => false,
+                };
+                wire.recover_add(&observed, configured, first, None).await?;
             }
             Reconciliation::Observed { hash }
         }

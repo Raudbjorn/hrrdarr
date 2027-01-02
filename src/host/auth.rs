@@ -1875,16 +1875,13 @@ mod tests {
         std::fs::create_dir(&dir).unwrap();
         let path = dir.join("db");
         {
-            let db = Database::open_local(&path).await.unwrap();
-            let c = db.connect().await.unwrap();
-            // Simulate a 0287 database with one kept local session and one kept OIDC session.
-            c.execute_batch(
-                "DROP TABLE oidc_logout_jti;
-                 ALTER TABLE administrator_sessions DROP COLUMN oidc_sid_digest;
-                 DELETE FROM schema_migrations WHERE name='oidc_session_sid';",
-            )
-            .await
-            .unwrap();
+            // Reasoning: seed a real pre-0288 prefix via open_local_before so subsequent
+            // migrations (such as 0289_download_client_parity) do not leave later rows in
+            // schema_migrations and trigger a history mismatch.
+            let db = crate::db::open_local_before(&path, "oidc_session_sid")
+                .await
+                .unwrap();
+            let c = db.connect().unwrap();
             let local_tok = sha256_hex(b"local-tok");
             let local_proof = sha256_hex(b"local-proof");
             let oidc_tok = sha256_hex(b"oidc-tok");

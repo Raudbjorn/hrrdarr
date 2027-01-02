@@ -167,8 +167,8 @@ async fn tribler_torrent_upload_initial_options_seed_limits_and_persistence() {
         assert_eq!(
             f.patches,
             [
-                (hash.clone(), json!({"priority": "first"})),
                 (hash.clone(), json!({"state": "stop"})),
+                (hash.clone(), json!({"priority": "first"})),
             ]
         );
     }
@@ -231,11 +231,11 @@ async fn flood_destination_tag_arrays_and_seed_limits() {
 
     let tv_hash = "a".repeat(40);
     let (_, mv_bytes) = sample_torrent();
-    for (domain, source, dyn_tag, expected_dir, expected_tags) in [
+    for (domain, source, dyn_tags, expected_dir, expected_tags) in [
         (
             MediaDomain::Tv,
             AddSource::Magnet(format!("magnet:?xt=urn:btih:{tv_hash}")),
-            "dyn-tv",
+            vec!["RADARR", "done-tv", "shared-archived", "dyn-tv"],
             "/flood/tv",
             json!(["sonarr", "hd", "shared", "dyn-tv"]),
         ),
@@ -245,7 +245,7 @@ async fn flood_destination_tag_arrays_and_seed_limits() {
                 filename: "Harbor.torrent".into(),
                 bytes: mv_bytes,
             },
-            "dyn-mv",
+            vec!["sonarr", "DONE-MV", "shared-archived", "dyn-mv"],
             "/flood/movies",
             json!(["radarr", "uhd", "shared", "dyn-mv"]),
         ),
@@ -261,7 +261,7 @@ async fn flood_destination_tag_arrays_and_seed_limits() {
             source,
             false,
             QbitOptions {
-                tags: vec![dyn_tag.into()],
+                tags: dyn_tags.into_iter().map(str::to_owned).collect(),
                 ratio_limit: Some(2.0),
                 seeding_minutes: Some(120),
                 ..Default::default()

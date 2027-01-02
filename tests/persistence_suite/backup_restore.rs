@@ -2015,6 +2015,11 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
                     .find("DROP TRIGGER provider_scope_options_insert;")
                     .unwrap();
                 let rqbit = include_str!("../../migrations/0259_rqbit_scope_options.sql");
+                let durability = include_str!("../../migrations/0284_durability_closure.sql");
+                let identity_start = durability.find("DROP TRIGGER rss_identity_closed;").unwrap();
+                let identity_end = durability
+                    .find("-- 4. Persisted resumable cursor")
+                    .unwrap();
                 previous_download_client_parity = format!(
                     "DROP TABLE flood_scope_tags;
                      PRAGMA legacy_alter_table=ON;
@@ -2051,8 +2056,10 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
                      ALTER TABLE blackhole_roots DROP COLUMN read_only;
                      ALTER TABLE blackhole_roots DROP COLUMN magnet_file_extension;
                      {rqbit}
-                     {shape}",
+                     {shape}
+                     {identity}",
                     shape = &freebox[shape_start..shape_end],
+                    identity = &durability[identity_start..identity_end],
                 );
                 &previous_download_client_parity
             }

@@ -159,22 +159,12 @@ impl<'o, 'a> RqbitWire<'o, 'a> {
         serde_json::from_slice(&response.body).map_err(|_| QbitError::InvalidResponse)
     }
     fn category<'v>(&self, folder: &'v str, hash: &str) -> Option<&'v str> {
-        if let Some(root) = self.root.as_deref().or(self.discovered_root.as_deref()) {
-            let (category, tail) = folder
-                .strip_prefix(root)?
-                .strip_prefix('/')?
-                .split_once('/')?;
-            return (tail == hash
-                && super::valid_torrent_label(category)
-                && !matches!(category, "." | ".."))
-            .then_some(category);
-        }
-        if !valid_root(folder) {
-            return None;
-        }
-        let prefix = folder.strip_suffix(hash)?.strip_suffix('/')?;
-        let (_, category) = prefix.rsplit_once('/')?;
-        (super::valid_torrent_label(category) && !matches!(category, "." | ".."))
+        let root = self.root.as_deref().or(self.discovered_root.as_deref())?;
+        let (category, tail) = folder
+            .strip_prefix(root)?
+            .strip_prefix('/')?
+            .split_once('/')?;
+        (tail == hash && super::valid_torrent_label(category) && !matches!(category, "." | ".."))
             .then_some(category)
     }
     fn row(v: &Value, hash: String, folder: &str, label: &str) -> Result<RawTorrent> {
@@ -321,7 +311,7 @@ impl Wire for RqbitWire<'_, '_> {
             .root
             .clone()
             .or_else(|| self.discovered_root.clone())
-            .unwrap_or_default();
+            .ok_or(QbitError::UnsupportedFeature)?;
         Ok(WireInfo {
             version: version.to_owned(),
             default_dir,
@@ -404,11 +394,13 @@ impl Wire for RqbitWire<'_, '_> {
             .call("/torrents", &query, HttpRequestBody::TorrentPost(data))
             .await?;
         let observed = text(&result, "output_folder")?;
-        let folder_ok = match &expected_folder {
-            Some(expected) => observed == expected,
-            None => self.category(observed, request.hash) == Some(request.label),
-        };
-        if hash(&result["details"])? != request.hash || !folder_ok {
+        let expected = self
+            .root
+            .as_deref()
+            .or(self.discovered_root.as_deref())
+            .map(|root| format!("{root}/{}/{}", request.label, request.hash))
+            .ok_or(QbitError::UnsupportedFeature)?;
+        if hash(&result["details"])? != request.hash || observed != expected {
             return Err(QbitError::MutationUnknown);
         }
         Ok(AddReply::Added)

@@ -148,3 +148,41 @@ WHEN NOT EXISTS(SELECT 1 FROM provider_scopes WHERE provider_id=NEW.provider_id 
 BEGIN SELECT RAISE(ABORT,'invalid flood scope tags owner'); END;
 CREATE TRIGGER flood_scope_tags_immutable BEFORE UPDATE ON flood_scope_tags
 BEGIN SELECT RAISE(ABORT,'replace flood scope tags with the scope'); END;
+
+DROP TRIGGER rss_identity_closed;
+CREATE TRIGGER rss_identity_closed BEFORE UPDATE OF status,submission_identity_json ON rss_candidates
+WHEN NEW.status='prepared' AND (
+ json_type(NEW.submission_identity_json,'$.version') IS NOT 'integer'
+ OR json_extract(NEW.submission_identity_json,'$.version') NOT IN (1,2)
+ OR (json_extract(NEW.submission_identity_json,'$.version')=1 AND (
+   (SELECT count(*) FROM json_each(NEW.submission_identity_json)) NOT BETWEEN 5 AND 8
+   OR EXISTS(SELECT 1 FROM json_each(NEW.submission_identity_json) WHERE key NOT IN ('version','target','hashes','settings_fingerprint','payload_sha256','freebox_first','freebox_stop_ratio','tribler_first'))
+ ))
+ OR (json_extract(NEW.submission_identity_json,'$.version')=2 AND (
+   (SELECT count(*) FROM json_each(NEW.submission_identity_json)) NOT BETWEEN 7 AND 10
+   OR EXISTS(SELECT 1 FROM json_each(NEW.submission_identity_json) WHERE key NOT IN ('version','target','series_id','episode_ids','hashes','settings_fingerprint','payload_sha256','freebox_first','freebox_stop_ratio','tribler_first'))
+   OR json_type(NEW.submission_identity_json,'$.series_id') IS NOT 'integer'
+   OR json_extract(NEW.submission_identity_json,'$.series_id') NOT BETWEEN 1 AND 9007199254740991
+   OR json_type(NEW.submission_identity_json,'$.episode_ids') IS NOT 'array'
+   OR json_array_length(NEW.submission_identity_json,'$.episode_ids')<2
+   OR EXISTS(SELECT 1 FROM json_each(NEW.submission_identity_json,'$.episode_ids') WHERE type!='integer' OR value NOT BETWEEN 1 AND 9007199254740991)
+   OR EXISTS(SELECT 1 FROM json_each(NEW.submission_identity_json,'$.episode_ids') a JOIN json_each(NEW.submission_identity_json,'$.episode_ids') b ON b.key=a.key+1 WHERE a.value>=b.value)
+   OR json_extract(NEW.submission_identity_json,'$.target.media_type') IS NOT 'episode'
+   OR json_extract(NEW.submission_identity_json,'$.target.id') IS NOT json_extract(NEW.submission_identity_json,'$.episode_ids[0]')
+ ))
+ OR json_type(NEW.submission_identity_json,'$.target') IS NOT 'object'
+ OR (SELECT count(*) FROM json_each(NEW.submission_identity_json,'$.target'))!=2
+ OR EXISTS(SELECT 1 FROM json_each(NEW.submission_identity_json,'$.target') WHERE key NOT IN ('media_type','id'))
+ OR json_type(NEW.submission_identity_json,'$.target.id') IS NOT 'integer'
+ OR json_type(NEW.submission_identity_json,'$.settings_fingerprint') IS NOT 'text'
+ OR length(json_extract(NEW.submission_identity_json,'$.settings_fingerprint'))!=64
+ OR json_extract(NEW.submission_identity_json,'$.settings_fingerprint') GLOB '*[^0-9a-f]*'
+ OR json_type(NEW.submission_identity_json,'$.payload_sha256') IS NOT 'text'
+ OR length(json_extract(NEW.submission_identity_json,'$.payload_sha256'))!=64
+ OR json_extract(NEW.submission_identity_json,'$.payload_sha256') GLOB '*[^0-9a-f]*'
+ OR (SELECT count(DISTINCT length(value)) FROM json_each(NEW.submission_identity_json,'$.hashes'))!=json_array_length(NEW.submission_identity_json,'$.hashes')
+ OR (json_type(NEW.submission_identity_json,'$.freebox_first') IS NOT NULL AND json_type(NEW.submission_identity_json,'$.freebox_first') NOT IN ('true','false'))
+ OR (json_type(NEW.submission_identity_json,'$.freebox_stop_ratio') IS NOT NULL AND (json_type(NEW.submission_identity_json,'$.freebox_stop_ratio') IS NOT 'integer' OR json_extract(NEW.submission_identity_json,'$.freebox_stop_ratio') NOT BETWEEN 1 AND 100000))
+ OR (json_type(NEW.submission_identity_json,'$.tribler_first') IS NOT NULL AND json_type(NEW.submission_identity_json,'$.tribler_first') NOT IN ('true','false'))
+)
+BEGIN SELECT RAISE(ABORT,'submission identity must contain only validated receipt facts'); END;

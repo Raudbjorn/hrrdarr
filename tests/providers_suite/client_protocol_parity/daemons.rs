@@ -11,8 +11,8 @@ use hrrdarr::{
     providers::{
         self, Credentials, ProviderSettings, TorrentLabelScope, TorrentQueuePriority,
         http::HttpClient,
-        label_client::{prepare, submit},
-        qbittorrent::{AddOutcome, AddSource, Control, DownloadQuery, QbitOptions},
+        label_client::{control, prepare, query, submit, test_connection},
+        qbittorrent::{AddOutcome, AddSource, Control, DownloadQuery, QbitError, QbitOptions},
         transmission,
     },
 };
@@ -426,14 +426,27 @@ async fn rqbit_optional_download_root_and_seed_limits_both_domains() {
         queries: Vec<String>,
         torrents: Vec<Value>,
     }
-    let state = Arc::new(Mutex::new(State::default()));
+    let foreign_hash = "f".repeat(40);
+    let state = Arc::new(Mutex::new(State {
+        queries: Vec::new(),
+        torrents: vec![json!({
+            "info_hash": foreign_hash,
+            "name": "ForeignArchive",
+            "output_folder": format!("/archive/series/{foreign_hash}"),
+            "stats": {"state": "live", "finished": true, "total_bytes": 8,
+                "progress_bytes": 8, "uploaded_bytes": 8, "file_progress": [8]}
+        })],
+    }));
     let shared = state.clone();
     let app = Router::new().fallback(move |method: Method, uri: Uri, body: Bytes| {
         let state = shared.clone();
         async move {
             let mut s = state.lock().unwrap();
             match (method, uri.path()) {
-                (Method::GET, "/") => Json(json!({"version": "8.1.0"})).into_response(),
+                (Method::GET, "/") => {
+                    Json(json!({"version": "8.1.0", "output_folder": "/daemon-default"}))
+                        .into_response()
+                }
                 (Method::GET, "/torrents") => Json(json!({"torrents": s.torrents})).into_response(),
                 (Method::POST, "/torrents") => {
                     let q = uri.query().unwrap_or("").to_owned();
@@ -469,6 +482,34 @@ async fn rqbit_optional_download_root_and_seed_limits_both_domains() {
     .unwrap();
     let client = HttpClient::new().unwrap();
     let op = || client.operation(Uuid::new_v4()).unwrap();
+    // Foreign torrent matching only the trailing <category>/<hash> suffix must stay unowned.
+    let initial = query(
+        &op(),
+        &config,
+        None,
+        &DownloadQuery {
+            domain: MediaDomain::Tv,
+            offset: 0,
+            limit: 10,
+            imported: false,
+        },
+    )
+    .await
+    .unwrap();
+    assert!(initial.items.is_empty());
+    assert_eq!(
+        control(
+            &op(),
+            &config,
+            None,
+            &MediaTarget::Episode(1),
+            &foreign_hash,
+            Control::Remove { delete_files: true },
+        )
+        .await
+        .unwrap_err(),
+        QbitError::ScopeConflict
+    );
     let (_, mv_bytes) = sample_torrent();
     for (target, source, cat) in [
         (
@@ -522,4 +563,25 @@ async fn rqbit_optional_download_root_and_seed_limits_both_domains() {
     .await;
     assert!(saved["settings"]["download_root"].is_null());
     server.abort();
+
+    // Without configured download_root, a daemon that omits default output_folder fails closed.
+    let no_root_app =
+        Router::new().fallback(|| async { Json(json!({"version": "8.1.0"})).into_response() });
+    let nl = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let no_root_cfg: ProviderSettings = serde_json::from_value(json!({
+        "implementation": "rqbit",
+        "endpoint": format!("http://{}", nl.local_addr().unwrap()),
+        "tv": {"category": "series"},
+        "movies": null
+    }))
+    .unwrap();
+    let ns = tokio::spawn(async move { axum::serve(nl, no_root_app).await.unwrap() });
+    assert_eq!(
+        test_connection(&op(), &no_root_cfg, None)
+            .await
+            .unwrap_err()
+            .error,
+        QbitError::UnsupportedFeature
+    );
+    ns.abort();
 }

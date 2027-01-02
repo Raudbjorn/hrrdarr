@@ -271,12 +271,13 @@ fn slug(title: &str) -> String {
 }
 
 fn clean_flood_tag(raw: &str) -> Option<String> {
-    let cleaned: String = raw
-        .trim()
-        .chars()
-        .filter(|c| !c.is_control() && *c != ',')
-        .take(256)
-        .collect();
+    let mut cleaned = String::new();
+    for ch in raw.trim().chars().filter(|c| !c.is_control() && *c != ',') {
+        if cleaned.len() + ch.len_utf8() > 256 {
+            break;
+        }
+        cleaned.push(ch);
+    }
     let trimmed = cleaned.trim();
     (!trimmed.is_empty()).then(|| trimmed.to_owned())
 }
@@ -393,4 +394,20 @@ pub(super) async fn flood_additional_tags(
         }
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::clean_flood_tag;
+
+    #[test]
+    fn clean_flood_tag_bounds_utf8_bytes() {
+        let wide = "\u{3042}".repeat(100);
+        let cleaned = clean_flood_tag(&wide).expect("non-empty tag");
+        assert!(cleaned.len() <= 256, "len={} bytes", cleaned.len());
+        assert_eq!(cleaned.len(), 255);
+        assert_eq!(cleaned.chars().count(), 85);
+        assert_eq!(clean_flood_tag(" ,a\nb,c ").as_deref(), Some("abc"));
+        assert!(clean_flood_tag(" , \t\n ").is_none());
+    }
 }
