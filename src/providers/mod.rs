@@ -1129,6 +1129,27 @@ impl RefreshClient {
             .open_release(context, envelope)
             .map_err(|code| RefreshError::new(code, false))
     }
+    async fn run_until_deadline<T, F: std::future::Future<Output = T>>(
+        deadline: tokio::time::Instant,
+        work: F,
+    ) -> Option<T> {
+        tokio::pin!(work);
+        let sleep = tokio::time::sleep_until(deadline);
+        tokio::pin!(sleep);
+        let mut heartbeat = tokio::time::interval(std::time::Duration::from_secs(20));
+        heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        heartbeat.tick().await;
+        loop {
+            tokio::select! {
+                biased;
+                _ = &mut sleep => return None,
+                value = &mut work => return Some(value),
+                _ = heartbeat.tick() => {
+                    let _ = crate::import::WORKER_HASH.try_with(|w| w.send_replace(()));
+                },
+            }
+        }
+    }
     // Resolve private locators on the indexer's own lane. Only metainfo or a validated magnet crosses into
     // client preparation; neither the feed query nor its secret headers are client options.
     async fn prepare_indexer_source(
@@ -1153,9 +1174,13 @@ impl RefreshClient {
             failure
         };
         let context = &self.0;
-        let (indexer, credentials) = network_snapshot(context, &owner.id.to_string())
-            .await
-            .map_err(lookup)?;
+        let (indexer, credentials) = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            network_snapshot(context, &owner.id.to_string()),
+        )
+        .await
+        .map_err(|_| PreparationError::release(RefreshError::new("refresh_timeout", true)))?
+        .map_err(lookup)?;
         let media = qbittorrent::target_domain(target).map_err(preparation_error)?;
         if indexer.revision != owner.revision
             || !indexer_operation_enabled(&indexer, media, owner.operation)
@@ -1182,38 +1207,69 @@ impl RefreshClient {
             (ProviderSettings::Passthepopcorn { .. }, _) => return Err(lookup(locked())),
             _ => Vec::new(),
         };
+        let indexer_timeout = indexer.http_timeout();
         let mut operation = if matches!(indexer.settings, ProviderSettings::Torrentrss { .. }) {
             transport.operation(indexer.id)
         } else {
             transport.indexer_operation(indexer.id)
         }
         .map_err(|e| preparation_error(e.into()))?
-        .with_timeout(indexer.http_timeout());
+        .with_timeout(indexer_timeout);
         operation.guard_revision(&context.db, &indexer, None);
-        indexer_backoff::admit(&context.db, &indexer, media)
-            .await
-            .map_err(lookup)?;
-        *source = match operation.get_torrent(&url, &headers).await {
-            Ok(resolved) => {
-                indexer_backoff::record(
-                    &context.db,
-                    &indexer,
-                    media,
-                    Some(indexer_backoff::Observation::Success),
+        let admitted_backoff = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            indexer_backoff::admit_observed(&context.db, &indexer, media),
+        )
+        .await
+        .map_err(|_| PreparationError::release(RefreshError::new("refresh_timeout", true)))?
+        .map_err(lookup)?;
+        let outcome =
+            Self::run_until_deadline(operation.deadline(), operation.get_torrent(&url, &headers))
+                .await;
+        match outcome {
+            Some(Ok(resolved)) => {
+                tokio::time::timeout(
+                    std::time::Duration::from_secs(5),
+                    indexer_backoff::record(
+                        &context.db,
+                        &indexer,
+                        media,
+                        Some(indexer_backoff::Observation::SuccessIfUnchanged(
+                            admitted_backoff,
+                        )),
+                    ),
                 )
                 .await
+                .map_err(|_| PreparationError::release(RefreshError::new("refresh_timeout", true)))?
                 .map_err(lookup)?;
-                resolved
+                *source = resolved;
+                Ok(())
             }
-            Err(error) => {
+            Some(Err(error)) => {
                 let observation = indexer_backoff::observation(&Err::<(), _>(error.into()));
-                indexer_backoff::record(&context.db, &indexer, media, observation)
-                    .await
-                    .map_err(lookup)?;
-                return Err(preparation_error(error.into()));
+                tokio::time::timeout(
+                    std::time::Duration::from_secs(5),
+                    indexer_backoff::record(&context.db, &indexer, media, observation),
+                )
+                .await
+                .map_err(|_| PreparationError::release(RefreshError::new("refresh_timeout", true)))?
+                .map_err(lookup)?;
+                Err(preparation_error(error.into()))
             }
-        };
-        Ok(())
+            None => {
+                let observation =
+                    indexer_backoff::observation(&Err::<(), _>(http::HttpError::Timeout.into()));
+                let _ = tokio::time::timeout(
+                    std::time::Duration::from_secs(5),
+                    indexer_backoff::record(&context.db, &indexer, media, observation),
+                )
+                .await;
+                Err(PreparationError::release(RefreshError::new(
+                    "refresh_timeout",
+                    true,
+                )))
+            }
+        }
     }
 
     pub(crate) async fn prepare_download(
@@ -1289,19 +1345,22 @@ impl RefreshClient {
             .as_ref()
             .as_ref()
             .map_err(|e| PreparationError::release(refresh_error(http_error(*e).0)))?;
+        let unconfigured = owner.is_none();
+        // Run indexer-owned torrent resolution under the indexer's own HTTP timeout budget before
+        // starting the download client's operation deadline.
+        if let Some(owner) = owner {
+            self.prepare_indexer_source(transport, owner, &target, &mut source)
+                .await?;
+        }
+        let client_timeout = provider.http_timeout();
         let mut operation = transport
             .operation(provider.id)
             .map_err(|e| PreparationError::release(refresh_error(http_error(e).0)))?
-            .with_timeout(provider.http_timeout());
-        if owner.is_none() {
+            .with_timeout(client_timeout);
+        if unconfigured {
             operation = operation.with_push_host_policy(context.push_host_policy.as_ref().clone());
         }
         let work = async {
-            // Tribler accepts only magnets and must reject a URL before any fetch.
-            if let Some(owner) = owner {
-                self.prepare_indexer_source(transport, owner, &target, &mut source)
-                    .await?;
-            }
             let prepared = match source {
                 source if provider.settings.is_blackhole() => blackhole::prepare_source(
                     provider.id,
@@ -1381,9 +1440,9 @@ impl RefreshClient {
             }
             Ok(prepared)
         };
-        tokio::time::timeout_at(operation.deadline(), work)
+        Self::run_until_deadline(operation.deadline(), work)
             .await
-            .map_err(|_| PreparationError::release(RefreshError::new("refresh_timeout", true)))?
+            .ok_or_else(|| PreparationError::release(RefreshError::new("refresh_timeout", true)))?
     }
     pub(crate) async fn submit_download(
         &self,
@@ -1545,9 +1604,9 @@ impl RefreshClient {
                 .map_err(|e| preserve_phase(refresh_error(http_error(e).0)))?;
             result
         };
-        let outcome = tokio::time::timeout_at(operation.deadline(), work)
+        let outcome = Self::run_until_deadline(operation.deadline(), work)
             .await
-            .map_err(|_| RefreshError::new("refresh_timeout", true))?;
+            .ok_or_else(|| RefreshError::new("refresh_timeout", true))?;
         match &outcome {
             Ok(_) => tracing::info!(
                 target: "hrrdarr::providers::download",
@@ -1761,9 +1820,9 @@ impl RefreshClient {
             .map_err(refresh_error)?;
             result.map_err(|e| refresh_error(indexer_error(e, &operation).0))
         };
-        let outcome = tokio::time::timeout_at(operation.deadline(), work)
+        let outcome = Self::run_until_deadline(operation.deadline(), work)
             .await
-            .map_err(|_| RefreshError::new("refresh_timeout", true))?;
+            .ok_or_else(|| RefreshError::new("refresh_timeout", true))?;
         let scope = match indexer_backoff::domain(request) {
             MediaDomain::Tv => "tv",
             MediaDomain::Movies => "movies",
@@ -1846,9 +1905,9 @@ impl RefreshClient {
                 .map_err(|e| refresh_error(http_error(e).0))?;
             result
         };
-        let outcome = tokio::time::timeout_at(operation.deadline(), work)
+        let outcome = Self::run_until_deadline(operation.deadline(), work)
             .await
-            .map_err(|_| RefreshError::new("refresh_timeout", true))?;
+            .ok_or_else(|| RefreshError::new("refresh_timeout", true))?;
         let scope = match domain {
             MediaDomain::Tv => "tv",
             MediaDomain::Movies => "movies",

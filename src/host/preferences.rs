@@ -58,6 +58,7 @@ pub(super) struct Choices {
     env: BTreeMap<&'static str, String>,
     pub(super) active: HostValues,
     probe: bool,
+    native_tls: bool,
 }
 
 impl std::fmt::Debug for Choices {
@@ -68,7 +69,7 @@ impl std::fmt::Debug for Choices {
 
 type Valid<T> = Result<T, &'static str>;
 
-fn validate(values: &HostValues, stored: bool, probe: bool) -> Valid<HostConfig> {
+fn validate(values: &HostValues, stored: bool, probe: bool, native_tls: bool) -> Valid<HostConfig> {
     let parsed = HostConfig::from_values_with_trusted_networks(
         (!values.bind.is_empty()).then_some(&values.bind),
         Some(&values.allowed_hosts),
@@ -94,6 +95,7 @@ fn validate(values: &HostValues, stored: bool, probe: bool) -> Valid<HostConfig>
         return Err("invalid_url_base");
     }
     if !matches!(values.tls.as_str(), "" | "off" | "proxy")
+        || (native_tls && values.tls == "proxy")
         || (!stored
             && values.tls == "proxy"
             && (!parsed.trusted_networks.enabled() || parsed.allowed_hosts.is_empty()))
@@ -131,6 +133,20 @@ impl Choices {
         this.active = this.resolve(&HostValues::default()).0;
         this
     }
+    pub(super) fn set_native_tls(&mut self, active: bool) {
+        self.native_tls = active;
+    }
+
+    pub(super) fn set_url_base(&mut self, base: &str) -> Valid<()> {
+        let mut candidate = self.active.clone();
+        candidate.url_base = base.to_owned();
+        candidate.bind.clear();
+        validate(&candidate, true, self.probe, self.native_tls)?;
+        self.env.insert("url_base", base.to_owned());
+        self.active.url_base = base.to_owned();
+        Ok(())
+    }
+
     pub(super) fn capture(&mut self) -> Valid<()> {
         for (field, key) in [
             ("url_base", "HRRDARR_URL_BASE"),
@@ -150,6 +166,13 @@ impl Choices {
                 {
                     return Err("invalid_environment_value");
                 }
+                // `HRRDARR_TLS=native` is validated together with cert/key paths by `TlsConfig`.
+                if field == "tls" && value == "native" {
+                    if !self.native_tls {
+                        return Err("invalid_tls_policy");
+                    }
+                    continue;
+                }
                 self.env.insert(field, value);
             }
         }
@@ -158,7 +181,7 @@ impl Choices {
         // A stored allowlist may supply the other half of an environment TLS policy.
         let mut input = self.active.clone();
         input.bind.clear();
-        validate(&input, true, self.probe)?;
+        validate(&input, true, self.probe, self.native_tls)?;
         Ok(())
     }
     fn resolve(&self, stored: &HostValues) -> (HostValues, HostSources) {
@@ -210,9 +233,9 @@ impl Choices {
         )
     }
     fn view(&self, revision: i64, stored: HostValues) -> Valid<HostPreferences> {
-        validate(&stored, true, self.probe)?;
+        validate(&stored, true, self.probe, self.native_tls)?;
         let (effective, sources) = self.resolve(&stored);
-        validate(&effective, false, self.probe)?;
+        validate(&effective, false, self.probe, self.native_tls)?;
         Ok(HostPreferences {
             revision,
             stored,
@@ -245,7 +268,12 @@ impl HostConfig {
     pub async fn load_preferences(&mut self, db: &Database) -> Result<(), crate::db::Error> {
         let row = read(db).await?;
         let next = self.choices.view(row.revision, row.stored)?;
-        let parsed = validate(&next.effective, false, self.choices.probe)?;
+        let parsed = validate(
+            &next.effective,
+            false,
+            self.choices.probe,
+            self.choices.native_tls,
+        )?;
         self.bind = parsed.bind;
         self.allowed_hosts = parsed.allowed_hosts;
         self.trusted_networks = parsed.trusted_networks;
@@ -383,6 +411,36 @@ pub(super) fn mount(app: Router, values: HostValues, disk: Disk) -> Router {
         ))
 }
 
+const MAX_REDIRECT_LOCATION_BYTES: usize = 8192;
+
+fn url_base_redirect(url_base: &str, path: &axum::http::uri::PathAndQuery) -> Response {
+    let raw_path = path.path();
+    if !raw_path.starts_with('/') {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
+    let mut target = String::with_capacity(url_base.len() + path.as_str().len());
+    target.push_str(url_base);
+    target.push_str(raw_path);
+    if let Some(query) = path.query() {
+        target.push('?');
+        target.push_str(query);
+    }
+    if target.len() > MAX_REDIRECT_LOCATION_BYTES {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
+    let Ok(location) = HeaderValue::from_str(&target) else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    (
+        StatusCode::TEMPORARY_REDIRECT,
+        [
+            (header::LOCATION, location),
+            (header::CACHE_CONTROL, HeaderValue::from_static("no-store")),
+        ],
+    )
+        .into_response()
+}
+
 fn allowlisted_method(method: &axum::http::Method) -> &'static str {
     match *method {
         axum::http::Method::GET => "GET",
@@ -421,51 +479,60 @@ fn is_log_inspection_read(method: &str, path: &str) -> bool {
 
 async fn dispatch(
     State((config, disk)): State<(Arc<HostValues>, Disk)>,
-    mut req: Request,
+    req: Request,
     next: Next,
 ) -> Response {
-    if !config.url_base.is_empty() {
+    let method = allowlisted_method(req.method());
+    let prepared = if !config.url_base.is_empty() {
         let (mut parts, body) = req.into_parts();
         let mut uri = parts.uri.into_parts();
         let Some(path) = uri.path_and_query.as_ref() else {
             return StatusCode::NOT_FOUND.into_response();
         };
-        let Some(rest) = path.path().strip_prefix(&config.url_base) else {
-            return StatusCode::NOT_FOUND.into_response();
-        };
-        if !rest.is_empty() && !rest.starts_with('/') {
-            return StatusCode::NOT_FOUND.into_response();
-        }
-        let mut relative = if rest.is_empty() {
-            "/".to_owned()
+        let matched = path
+            .path()
+            .strip_prefix(&config.url_base)
+            .filter(|rest| rest.is_empty() || rest.starts_with('/'));
+        if let Some(rest) = matched {
+            let mut relative = if rest.is_empty() {
+                "/".to_owned()
+            } else {
+                rest.to_owned()
+            };
+            if let Some(query) = path.query() {
+                relative.push('?');
+                relative.push_str(query);
+            }
+            let Ok(suffix) = relative.parse() else {
+                return StatusCode::BAD_REQUEST.into_response();
+            };
+            uri.path_and_query = Some(suffix);
+            let Ok(uri) = axum::http::Uri::from_parts(uri) else {
+                return StatusCode::BAD_REQUEST.into_response();
+            };
+            parts.uri = uri.clone();
+            parts.extensions.insert(axum::extract::OriginalUri(uri));
+            Ok(Request::from_parts(parts, body))
         } else {
-            rest.to_owned()
-        };
-        if let Some(query) = path.query() {
-            relative.push('?');
-            relative.push_str(query);
+            Err(url_base_redirect(&config.url_base, path))
         }
-        let Ok(suffix) = relative.parse() else {
-            return StatusCode::BAD_REQUEST.into_response();
-        };
-        uri.path_and_query = Some(suffix);
-        let Ok(uri) = axum::http::Uri::from_parts(uri) else {
-            return StatusCode::BAD_REQUEST.into_response();
-        };
-        parts.uri = uri.clone();
-        parts.extensions.insert(axum::extract::OriginalUri(uri));
-        req = Request::from_parts(parts, body);
-    }
-    let started = std::time::Instant::now();
-    let method = allowlisted_method(req.method());
-    let path_for_filter = req.uri().path().to_owned();
-    let scope = match path_for_filter.split('/').nth(1) {
-        Some("sonarr") => "tv",
-        Some("radarr") => "movies",
-        Some("api") => "system",
-        _ => "system",
+    } else {
+        Ok(req)
     };
-    let response = next.run(req).await;
+    let started = std::time::Instant::now();
+    let (scope, path_for_filter, response) = match prepared {
+        Err(redirect) => ("system", String::new(), redirect),
+        Ok(req) => {
+            let path_for_filter = req.uri().path().to_owned();
+            let scope = match path_for_filter.split('/').nth(1) {
+                Some("sonarr") => "tv",
+                Some("radarr") => "movies",
+                Some("api") => "system",
+                _ => "system",
+            };
+            (scope, path_for_filter, next.run(req).await)
+        }
+    };
     let status = response.status();
     let suppress_store = response
         .extensions()
@@ -550,4 +617,15 @@ fn disabling_a_stored_proxy_allows_removing_the_health_endpoint() {
     // Shadowed values still have to be valid origins without credentials.
     stored.proxy = "https://user@proxy.invalid".into();
     assert!(choices.view(1, stored).is_err());
+}
+
+#[test]
+fn setting_url_base_preserves_previously_loaded_preferences() {
+    let mut choices = Choices::new(None, Some("media.example"), Some("127.0.0.1/32"));
+    choices.active.tls = "proxy".into();
+    choices.active.log_level = "info".into();
+    choices.set_url_base("/media").unwrap();
+    assert_eq!(choices.active.url_base, "/media");
+    assert_eq!(choices.active.tls, "proxy");
+    assert_eq!(choices.active.log_level, "info");
 }

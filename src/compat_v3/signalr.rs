@@ -122,19 +122,30 @@ fn handle_client_frame(
 
 async fn verify_auth(c: &libsql::Connection, app: &Application, auth: &HubAuth) -> HubResult<()> {
     match auth {
-        HubAuth::ApiKey(key) => {
-            let valid = c
-                .query(
-                    "SELECT 1 FROM application_credentials WHERE application=? AND revision=? AND key_digest IS NOT NULL AND EXISTS(SELECT 1 FROM administrator WHERE singleton=1 AND password_hash IS NOT NULL)",
-                    libsql::params![app.application_path().trim_start_matches('/'), key.0],
-                )
-                .await?
-                .next()
-                .await?;
-            if valid.is_none() {
-                return Err("key no longer active".into());
+        HubAuth::ApiKey(key) => match key.source {
+            crate::host::credentials::KeySource::Environment => {}
+            crate::host::credentials::KeySource::Database { require_admin } => {
+                let sql = if require_admin {
+                    "SELECT 1 FROM application_credentials WHERE application=? AND revision=? AND key_digest IS NOT NULL AND EXISTS(SELECT 1 FROM administrator WHERE singleton=1 AND password_hash IS NOT NULL)"
+                } else {
+                    "SELECT 1 FROM application_credentials WHERE application=? AND revision=? AND key_digest IS NOT NULL"
+                };
+                let valid = c
+                    .query(
+                        sql,
+                        libsql::params![
+                            app.application_path().trim_start_matches('/'),
+                            key.revision
+                        ],
+                    )
+                    .await?
+                    .next()
+                    .await?;
+                if valid.is_none() {
+                    return Err("key no longer active".into());
+                }
             }
-        }
+        },
         HubAuth::AdminSession { auth, token_digest } => {
             if !auth.session_active(token_digest).await {
                 return Err("session no longer active".into());

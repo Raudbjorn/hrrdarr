@@ -22,7 +22,10 @@ use std::{
     net::{IpAddr, Ipv4Addr, Ipv6Addr},
     os::unix::fs::{MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
     time::{Duration, Instant},
 };
 use subtle::ConstantTimeEq;
@@ -32,10 +35,40 @@ use uuid::Uuid;
 
 mod oidc;
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AuthMethod {
+    #[default]
+    Default,
+    Forms,
+    Basic,
+    Oidc,
+    External,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AuthRequired {
+    #[default]
+    Enabled,
+    DisabledForLocalAddresses,
+}
+
+pub(crate) fn is_local_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => v4.is_loopback() || v4.is_private() || v4.is_link_local(),
+        IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
+            Some(v4) => v4.is_loopback() || v4.is_private() || v4.is_link_local(),
+            None => v6.is_loopback() || v6.is_unique_local() || v6.is_unicast_link_local(),
+        },
+    }
+}
+
 #[derive(Clone, Default)]
 pub(crate) struct SignIn {
+    pub(super) method: AuthMethod,
+    pub(super) required: AuthRequired,
     pub(super) basic: bool,
-    oidc: Option<oidc::Config>,
+    pub(super) oidc: Option<oidc::Config>,
+    pub(super) api_keys: credentials::EnvKeys,
     /// Idle and maximum session age in seconds, when a test shortens them.
     pub(super) session_limits: Option<(i64, i64)>,
     /// The URL base the instance is mounted under, empty at the root.
@@ -45,8 +78,11 @@ pub(crate) struct SignIn {
 impl std::fmt::Debug for SignIn {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("SignIn")
+            .field("method", &self.method)
+            .field("required", &self.required)
             .field("basic", &self.basic)
             .field("oidc", &self.oidc.is_some())
+            .field("api_keys", &self.api_keys)
             .field("session_limits", &self.session_limits)
             .finish()
     }
@@ -67,18 +103,75 @@ impl SignIn {
         !provider.healthy().await
     }
 
+    pub(super) fn validate(&self) -> Result<(), &'static str> {
+        if self.method == AuthMethod::Basic && !self.basic {
+            return Err("invalid_auth_configuration");
+        }
+        if self.method == AuthMethod::Oidc && self.oidc.is_none() {
+            return Err("invalid_oidc_configuration");
+        }
+        if self.method == AuthMethod::External && (self.basic || self.oidc.is_some()) {
+            return Err("invalid_auth_configuration");
+        }
+        Ok(())
+    }
+
     pub(super) fn from_env() -> Result<Self, &'static str> {
-        let basic = match super::environment_value("HRRDARR_BASIC_LOGIN")?.as_deref() {
+        let method = match super::environment_value("HRRDARR_AUTH_METHOD")?.as_deref() {
+            None => AuthMethod::Default,
+            Some("forms") => AuthMethod::Forms,
+            Some("basic") => AuthMethod::Basic,
+            Some("oidc") => AuthMethod::Oidc,
+            Some("external") => AuthMethod::External,
+            Some(_) => return Err("invalid_auth_configuration"),
+        };
+        let required = match super::environment_value("HRRDARR_AUTH_REQUIRED")?.as_deref() {
+            None | Some("enabled") => AuthRequired::Enabled,
+            Some(
+                "disabled_for_local_addresses"
+                | "disabled-for-local-addresses"
+                | "disabledForLocalAddresses",
+            ) => AuthRequired::DisabledForLocalAddresses,
+            Some(_) => return Err("invalid_auth_configuration"),
+        };
+        let mut basic = match super::environment_value("HRRDARR_BASIC_LOGIN")?.as_deref() {
             None | Some("false") => false,
             Some("true") => true,
             _ => return Err("invalid_basic_login_configuration"),
         };
-        Ok(Self {
+        let oidc = oidc::Config::from_env()?;
+        let api_keys = credentials::EnvKeys::from_env()?;
+        if method == AuthMethod::Basic {
+            basic = true;
+        }
+        let sign_in = Self {
+            method,
+            required,
             basic,
-            oidc: oidc::Config::from_env()?,
+            oidc,
+            api_keys,
             session_limits: None,
             url_base: String::new(),
-        })
+        };
+        sign_in.validate()?;
+        Ok(sign_in)
+    }
+
+    #[doc(hidden)]
+    pub(super) fn set_oidc_for_test(
+        &mut self,
+        issuer: &str,
+        origin: &str,
+        client_id: &str,
+        secret: &str,
+        subject: &str,
+        ca_cert_der: Vec<u8>,
+    ) -> Result<(), &'static str> {
+        let mut cfg =
+            oidc::Config::for_test(issuer, origin, client_id, secret, subject, ca_cert_der)?;
+        cfg.url_base.clone_from(&self.url_base);
+        self.oidc = Some(cfg);
+        Ok(())
     }
 }
 
@@ -154,6 +247,7 @@ pub struct AuthStatus {
     oidc: bool,
     configured: bool,
     authenticated: bool,
+    session: bool,
     username: Option<String>,
     csrf_token: Option<String>,
 }
@@ -209,6 +303,8 @@ struct Session {
     proof: String,
     name: String,
     kept: bool,
+    external: bool,
+    oidc_sid_digest: Option<String>,
     created: i64,
     used: i64,
     saved: i64,
@@ -219,6 +315,8 @@ struct Grant {
     proof: String,
     keep: bool,
     external: bool,
+    sid: Option<String>,
+    oidc_generation: Option<u64>,
 }
 impl Grant {
     fn local(name: String, keep: bool) -> Self {
@@ -227,6 +325,8 @@ impl Grant {
             proof: token(),
             keep,
             external: false,
+            sid: None,
+            oidc_generation: None,
         }
     }
 }
@@ -237,11 +337,16 @@ struct SignalrTicket {
     issued_at: Instant,
 }
 struct Service {
+    method: AuthMethod,
+    required: AuthRequired,
     basic: bool,
     oidc: Option<oidc::Provider>,
+    api_keys: credentials::EnvKeys,
+    bypass_proof: String,
     db: Arc<Database>,
     sessions: Mutex<VecDeque<Session>>,
     signalr_tickets: Mutex<VecDeque<SignalrTicket>>,
+    oidc_logout_generation: AtomicU64,
     credentials: RwLock<u64>,
     attempts: Mutex<HashMap<IpAddr, VecDeque<Instant>>>,
     hashing: Arc<Semaphore>,
@@ -550,9 +655,13 @@ impl Auth {
         installed: bool,
         options: SignIn,
     ) -> Result<Option<Self>, crate::db::Error> {
+        options.validate()?;
         let SignIn {
+            method,
+            required,
             basic,
             oidc,
+            api_keys,
             session_limits,
             url_base,
         } = options;
@@ -565,32 +674,110 @@ impl Auth {
             .await?
             .next()
             .await?;
-        if !identity_required(&db, installed || row.is_some() || basic || oidc.is_some()).await? {
+        let explicit = !matches!(method, AuthMethod::Default)
+            || required == AuthRequired::DisabledForLocalAddresses
+            || basic
+            || oidc.is_some();
+        if !identity_required(&db, installed || row.is_some() || explicit).await? {
             return Ok(None);
         }
-        match row {
-            None => prepare_setup(&db, &c, None).await?,
-            Some(row) => {
-                if let Some(pending) = row.get::<Option<String>>(0)? {
-                    prepare_setup(&db, &c, Some(pending)).await?;
+        if method != AuthMethod::External {
+            match row {
+                None => prepare_setup(&db, &c, None).await?,
+                Some(row) => {
+                    if let Some(pending) = row.get::<Option<String>>(0)? {
+                        prepare_setup(&db, &c, Some(pending)).await?;
+                    }
                 }
             }
         }
         let oidc = oidc.map(oidc::Provider::new);
         let identity = oidc.as_ref().map(oidc::Provider::identity);
-        let sessions = kept_sessions(&c, identity).await?;
+        let sessions = if method == AuthMethod::External {
+            VecDeque::new()
+        } else {
+            kept_sessions(&c, identity).await?
+        };
         Ok(Some(Self(Arc::new(Service {
+            method,
+            required,
             basic,
             oidc,
+            api_keys,
+            bypass_proof: token(),
             db,
             sessions: Mutex::new(sessions),
             signalr_tickets: Mutex::default(),
+            oidc_logout_generation: AtomicU64::new(0),
             credentials: RwLock::default(),
             attempts: Mutex::default(),
             hashing: Arc::new(Semaphore::new(MAX_HASHES)),
             session_limits,
             cookie: SessionCookie::new(&url_base),
         }))))
+    }
+    pub(super) fn host_authentication(&self) -> super::HostAuthentication {
+        if self.0.method == AuthMethod::External {
+            super::HostAuthentication::External
+        } else {
+            super::HostAuthentication::Forms
+        }
+    }
+    pub(super) fn is_mandatory(&self) -> bool {
+        self.0.method != AuthMethod::External && self.0.required == AuthRequired::Enabled
+    }
+    pub(super) fn requires_local_admin(&self) -> bool {
+        self.0.method != AuthMethod::External
+    }
+    pub(super) fn oidc_logout_generation(&self) -> u64 {
+        self.0.oidc_logout_generation.load(Ordering::Acquire)
+    }
+    pub(super) fn env_keys(&self) -> &credentials::EnvKeys {
+        &self.0.api_keys
+    }
+    fn is_local_bypass_client(&self, ctx: &EffectiveRequestContext, proxied: Forwarded) -> bool {
+        if self.0.required != AuthRequired::DisabledForLocalAddresses {
+            return false;
+        }
+        if (proxied.0 || ctx.trusted_peer) && ctx.forwarded_hops == 0 {
+            return false;
+        }
+        ctx.client_ip.is_some_and(is_local_ip)
+    }
+    /// Returns the authenticated username when bypass applies: always `"external"` in External
+    /// mode, or the enrolled local administrator's username for verified local addresses once
+    /// local setup has completed (keeping enrollment reachable on fresh installs).
+    async fn bypass_identity(
+        &self,
+        ctx: &EffectiveRequestContext,
+        proxied: Forwarded,
+    ) -> Result<Option<String>, Response> {
+        if self.0.method == AuthMethod::External {
+            return Ok(Some("external".into()));
+        }
+        if !self.is_local_bypass_client(ctx, proxied) {
+            return Ok(None);
+        }
+        let c = self.0.db.connect().await.map_err(|_| unavailable())?;
+        let mut rows = c
+            .query(
+                "SELECT username FROM administrator WHERE singleton=1 AND password_hash IS NOT NULL",
+                (),
+            )
+            .await
+            .map_err(|_| unavailable())?;
+        let Some(row) = rows.next().await.map_err(|_| unavailable())? else {
+            return Ok(None);
+        };
+        let name: String = row.get(0).map_err(|_| unavailable())?;
+        Ok(Some(name))
+    }
+    async fn allows_bypass(
+        &self,
+        ctx: &EffectiveRequestContext,
+        proxied: Forwarded,
+    ) -> Result<bool, Response> {
+        Ok(self.bypass_identity(ctx, proxied).await?.is_some())
     }
     pub(super) fn protect(self, app: Router) -> Router {
         let routes = Router::new()
@@ -605,6 +792,10 @@ impl Auth {
             .route("/api/v1/auth/logout-everywhere", post(logout_everywhere))
             .route("/api/v1/auth/account", post(change_account))
             .layer(DefaultBodyLimit::max(4096))
+            .with_state(self.clone());
+        let backchannel = Router::new()
+            .route("/logout/backchannel", post(oidc::backchannel_logout))
+            .layer(DefaultBodyLimit::max(16 * 1024))
             .with_state(self.clone());
         use crate::api::MediaDomain;
         let (sonarr, tv) = crate::v3::router_with_inventory(self.0.db.clone(), MediaDomain::Tv);
@@ -622,12 +813,14 @@ impl Auth {
             .merge(credentials::router(self.clone()))
             .route_layer(middleware::from_fn_with_state(self.clone(), require))
             .merge(routes)
+            .merge(backchannel)
             .layer(middleware::from_fn(no_store))
             .layer(middleware::from_fn(v3_clients));
         crate::root_folders::with_route_inventory(app, tv, movies)
     }
     fn allows_basic(&self, ctx: &EffectiveRequestContext, proxied: Forwarded) -> bool {
-        self.0.basic
+        self.0.method != AuthMethod::External
+            && self.0.basic
             && (ctx.scheme == "https"
                 || (!proxied.0
                     && ctx.forwarded_hops == 0
@@ -637,7 +830,8 @@ impl Auth {
     }
 
     fn allows_oidc(&self, ctx: &EffectiveRequestContext) -> bool {
-        self.0.oidc.as_ref().is_some_and(|p| p.accepts(ctx))
+        self.0.method != AuthMethod::External
+            && self.0.oidc.as_ref().is_some_and(|p| p.accepts(ctx))
     }
 
     fn limits(&self, kept: bool) -> Limits {
@@ -660,6 +854,9 @@ impl Auth {
     }
 
     async fn identify_with_digest(&self, headers: &HeaderMap) -> Option<(AuthStatus, String)> {
+        if self.0.method == AuthMethod::External {
+            return None;
+        }
         let supplied = sha256_hex(unique_cookie(headers, &self.0.cookie.name)?.as_bytes());
         // Cookies span ports. Require the browser's separate proof even for status and reads.
         let mut proofs = headers.get_all("x-csrf-token").iter();
@@ -697,6 +894,7 @@ impl Auth {
                 oidc: self.0.oidc.is_some(),
                 configured: true,
                 authenticated: true,
+                session: true,
                 username: Some(username),
                 csrf_token: Some(proof.to_owned()),
             },
@@ -706,6 +904,9 @@ impl Auth {
 
     /// Whether the administrator session identified by `token_digest` is still active.
     pub(crate) async fn session_active(&self, token_digest: &str) -> bool {
+        if self.0.method == AuthMethod::External {
+            return false;
+        }
         let now = unix_now();
         let mut sessions = self.0.sessions.lock().await;
         sessions.retain(|s| self.alive(s, now));
@@ -743,6 +944,9 @@ impl Auth {
         query: Option<&str>,
         headers: &HeaderMap,
     ) -> Option<String> {
+        if self.0.method == AuthMethod::External {
+            return None;
+        }
         if let Some((_, digest)) = self.identify_with_digest(headers).await {
             return Some(digest);
         }
@@ -785,11 +989,23 @@ impl Auth {
     ) -> Result<Response, Response> {
         let secret = token();
         let now = unix_now();
+        let external_identity = self
+            .0
+            .oidc
+            .as_ref()
+            .filter(|_| grant.external)
+            .map(oidc::Provider::identity);
+        let sid_digest = external_identity
+            .as_deref()
+            .zip(grant.sid.as_deref())
+            .map(|(identity, sid)| oidc_sid_digest(identity, sid));
         let session = Session {
             token: sha256_hex(secret.as_bytes()),
             proof: sha256_hex(grant.proof.as_bytes()),
             name: grant.name.clone(),
             kept: grant.keep,
+            external: grant.external,
+            oidc_sid_digest: sid_digest.clone(),
             created: now,
             used: now,
             saved: now,
@@ -798,6 +1014,11 @@ impl Auth {
         let max = self.limits(grant.keep).max.unsigned_abs();
         let cookie = self.0.cookie.header(ctx, &secret, max);
         let mut sessions = self.0.sessions.lock().await;
+        if let Some(expected) = grant.oidc_generation
+            && self.0.oidc_logout_generation.load(Ordering::Acquire) != expected
+        {
+            return Err(denied());
+        }
         let mut dropped = Vec::new();
         while sessions.len() >= MAX_SESSIONS {
             dropped.extend(sessions.pop_front().filter(|s| s.kept).map(|s| s.token));
@@ -808,10 +1029,9 @@ impl Auth {
                 forget_session(&c, &token).await?;
             }
             if grant.keep {
-                let identity = self.0.oidc.as_ref().filter(|_| grant.external);
                 c.execute(
-                    "INSERT INTO administrator_sessions(token_digest,proof_digest,created_at,used_at,external_identity) VALUES(?1,?2,?3,?3,?4)",
-                    params![session.token.clone(), session.proof.clone(), now, identity.map(oidc::Provider::identity)],
+                    "INSERT INTO administrator_sessions(token_digest,proof_digest,created_at,used_at,external_identity,oidc_sid_digest) VALUES(?1,?2,?3,?3,?4,?5)",
+                    params![session.token.clone(), session.proof.clone(), now, external_identity, sid_digest],
                 )
                 .await
                 .map_err(|_| unavailable())?;
@@ -823,6 +1043,7 @@ impl Auth {
             oidc: self.0.oidc.is_some(),
             configured: true,
             authenticated: true,
+            session: true,
             username: Some(grant.name),
             csrf_token: Some(grant.proof),
         };
@@ -854,11 +1075,112 @@ impl Auth {
         &self.0.db
     }
 
-    pub(super) async fn key_write(&self, headers: &HeaderMap) -> Result<impl Drop + '_, Response> {
+    /// Atomically persists the logout token's `jti` digest through its acceptance window and,
+    /// when `revoke` is `Some((sub, sid))`, revokes matching OIDC sessions in the same SQLite
+    /// transaction before updating in-memory sessions. Returns `Ok(false)` on duplicate `jti`.
+    pub(super) async fn apply_oidc_backchannel_logout(
+        &self,
+        external_identity: &str,
+        jti: &str,
+        replay_until: i64,
+        now: i64,
+        revoke: Option<(Option<&str>, Option<&str>)>,
+    ) -> Result<bool, Response> {
+        let jti_digest = oidc_jti_digest(external_identity, jti);
+        let mut sessions = self.0.sessions.lock().await;
+        let c = self.0.db.connect().await.map_err(|_| unavailable())?;
+        let tx = c
+            .transaction_with_behavior(libsql::TransactionBehavior::Immediate)
+            .await
+            .map_err(|_| unavailable())?;
+        let step: Result<Option<Option<(Option<String>, bool)>>, libsql::Error> = async {
+            tx.execute("DELETE FROM oidc_logout_jti WHERE expires_at<=?1", [now])
+                .await?;
+            let claimed = tx
+                .execute(
+                    "INSERT OR IGNORE INTO oidc_logout_jti(jti_digest,expires_at) VALUES(?1,?2)",
+                    params![jti_digest, replay_until],
+                )
+                .await?;
+            if claimed == 0 {
+                return Ok(None);
+            }
+            let retain_predicate = match revoke {
+                None => None,
+                Some((_, None)) => {
+                    tx.execute(
+                        "DELETE FROM administrator_sessions WHERE external_identity=?",
+                        [external_identity],
+                    )
+                    .await?;
+                    Some((None, false))
+                }
+                Some((sub, Some(target_sid))) => {
+                    let target_digest = oidc_sid_digest(external_identity, target_sid);
+                    let match_missing_sid = sub.is_some();
+                    tx.execute(
+                        "DELETE FROM administrator_sessions
+                         WHERE external_identity=?1
+                         AND (oidc_sid_digest=?2 OR (?3=1 AND oidc_sid_digest IS NULL))",
+                        params![
+                            external_identity,
+                            target_digest.as_str(),
+                            i64::from(match_missing_sid),
+                        ],
+                    )
+                    .await?;
+                    Some((Some(target_digest), match_missing_sid))
+                }
+            };
+            Ok(Some(retain_predicate))
+        }
+        .await;
+        let retain_predicate = match step {
+            Ok(Some(pred)) => pred,
+            Ok(None) => {
+                let _ = tx.rollback().await;
+                return Ok(false);
+            }
+            Err(_) => {
+                let _ = tx.rollback().await;
+                return Err(unavailable());
+            }
+        };
+        if tx.commit().await.is_err() {
+            return Err(unavailable());
+        }
+        if let Some((target_digest, match_missing_sid)) = retain_predicate {
+            match target_digest {
+                None => sessions.retain(|s| !s.external),
+                Some(target_digest) => {
+                    sessions.retain(|s| {
+                        !(s.external
+                            && (s.oidc_sid_digest.as_deref() == Some(target_digest.as_str())
+                                || (match_missing_sid && s.oidc_sid_digest.is_none())))
+                    });
+                }
+            }
+            self.0
+                .oidc_logout_generation
+                .fetch_add(1, Ordering::Release);
+        }
+        Ok(true)
+    }
+
+    pub(super) async fn key_write(
+        &self,
+        ctx: &EffectiveRequestContext,
+        proxied: Forwarded,
+        headers: &HeaderMap,
+    ) -> Result<impl Drop + '_, Response> {
         // Recheck after body extraction and exclude account replacement through the write.
         let guard = self.0.credentials.read().await;
-        self.identify(headers).await.ok_or_else(denied)?;
-        Ok(guard)
+        if self.identify(headers).await.is_some()
+            || (headers.contains_key(ORIGIN) && self.allows_bypass(ctx, proxied).await?)
+        {
+            return Ok(guard);
+        }
+        Err(denied())
     }
 
     /// Budget sign-in work per client, so one client exhausting its attempts cannot lock the
@@ -911,6 +1233,14 @@ fn unix_now() -> i64 {
         .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
 }
 
+fn oidc_sid_digest(external_identity: &str, sid: &str) -> String {
+    sha256_hex(format!("hrrdarr:oidc:sid:v1:{external_identity}:{sid}").as_bytes())
+}
+
+fn oidc_jti_digest(external_identity: &str, jti: &str) -> String {
+    sha256_hex(format!("hrrdarr:oidc:jti:v1:{external_identity}:{jti}").as_bytes())
+}
+
 /// The kept sessions that are still valid, oldest first. Those of an external identity that is
 /// no longer configured are ended, because removing it from the environment revokes it.
 async fn kept_sessions(
@@ -927,7 +1257,7 @@ async fn kept_sessions(
     .await?;
     let mut rows = c
         .query(
-            "SELECT s.token_digest,s.proof_digest,a.username,s.created_at,s.used_at FROM administrator_sessions s JOIN administrator a ON a.singleton=1
+            "SELECT s.token_digest,s.proof_digest,a.username,s.created_at,s.used_at,s.external_identity IS NOT NULL,s.oidc_sid_digest FROM administrator_sessions s JOIN administrator a ON a.singleton=1
              ORDER BY s.created_at DESC,s.rowid DESC LIMIT ?",
             [MAX_SESSIONS as i64],
         )
@@ -940,6 +1270,8 @@ async fn kept_sessions(
             proof: row.get(1)?,
             name: row.get(2)?,
             kept: true,
+            external: row.get::<i64>(5)? != 0,
+            oidc_sid_digest: row.get(6)?,
             created: row.get(3)?,
             used,
             saved: used,
@@ -1013,7 +1345,9 @@ async fn v3_clients(OriginalUri(uri): OriginalUri, request: Request, next: Next)
     response
 }
 async fn no_store(OriginalUri(uri): OriginalUri, request: Request, next: Next) -> Response {
-    let sensitive = uri.path().starts_with("/api/") || credentials::requires_client_key(uri.path());
+    let sensitive = uri.path().starts_with("/api/")
+        || uri.path() == "/logout/backchannel"
+        || credentials::requires_client_key(uri.path());
     let mut res = next.run(request).await;
     if sensitive {
         res.headers_mut().insert(
@@ -1093,6 +1427,86 @@ fn same_origin_if_present(headers: &HeaderMap, ctx: Option<&EffectiveRequestCont
 #[derive(Clone, Copy)]
 pub(crate) struct ConfirmedBackupOperation;
 
+fn is_privileged_v3_op(path: &str, safe: bool) -> (bool, bool) {
+    let backup_write = (!safe
+        && (path.starts_with("/sonarr/api/v3/system/backup/")
+            || path.starts_with("/radarr/api/v3/system/backup/")
+            || path.starts_with("/sonarr/api/v3/config/host/")
+            || path.starts_with("/radarr/api/v3/config/host/")
+            || path.starts_with("/api/v1/system/backups/")
+            || path == "/api/v1/system/backup-commands"
+            || path.starts_with("/api/v1/system/restore")
+            || path == "/api/v1/system/backup-settings"))
+        || (path.starts_with("/api/v1/system/backups/") && path.ends_with("/download"));
+    let process_control = matches!(
+        path,
+        "/sonarr/api/v3/system/restart"
+            | "/sonarr/api/v3/system/shutdown"
+            | "/radarr/api/v3/system/restart"
+            | "/radarr/api/v3/system/shutdown"
+    );
+    (backup_write, process_control)
+}
+
+#[derive(Clone)]
+struct ApiOnlyV3 {
+    db: Arc<Database>,
+    api_keys: credentials::EnvKeys,
+}
+
+/// Mount `/sonarr/*` and `/radarr/*` in headless API-only mode with scoped API-key auth active.
+pub(super) fn mount_api_only_v3(
+    app: Router,
+    db: Arc<Database>,
+    api_keys: credentials::EnvKeys,
+) -> Router {
+    use crate::api::MediaDomain;
+    let (sonarr, tv) = crate::v3::router_with_inventory(db.clone(), MediaDomain::Tv);
+    let (radarr, movies) = crate::v3::router_with_inventory(db.clone(), MediaDomain::Movies);
+    let state = ApiOnlyV3 { db, api_keys };
+    let app = app
+        .nest("/sonarr", sonarr)
+        .nest("/radarr", radarr)
+        .route_layer(middleware::from_fn_with_state(state, require_api_only_v3))
+        .layer(middleware::from_fn(no_store))
+        .layer(middleware::from_fn(v3_clients));
+    crate::root_folders::with_route_inventory(app, tv, movies)
+}
+
+async fn require_api_only_v3(
+    State(state): State<ApiOnlyV3>,
+    OriginalUri(uri): OriginalUri,
+    mut request: Request,
+    next: Next,
+) -> Response {
+    let path = uri.path();
+    if !credentials::requires_client_key(path) {
+        return next.run(request).await;
+    }
+    if credentials::is_ping(path) && request.method().is_safe() {
+        return next.run(request).await;
+    }
+    if let Err(response) = client_query(&mut request, &uri) {
+        return response;
+    }
+    match credentials::authorize(&state.db, &state.api_keys, path, request.headers(), false).await {
+        Ok(Some(revision)) => {
+            let (backup_write, process_control) =
+                is_privileged_v3_op(path, request.method().is_safe());
+            if backup_write || process_control {
+                return forbidden();
+            }
+            request.extensions_mut().insert(revision);
+            request.extensions_mut().insert(HubAuth::ApiKey(revision));
+            request.headers_mut().remove("x-api-key");
+            request.headers_mut().remove(AUTHORIZATION);
+            next.run(request).await
+        }
+        Ok(None) => denied(),
+        Err(error) => error,
+    }
+}
+
 async fn require(
     State(auth): State<Auth>,
     OriginalUri(uri): OriginalUri,
@@ -1108,6 +1522,27 @@ async fn require(
     if let Err(response) = client_query(&mut request, &uri) {
         return response;
     }
+    let ctx = request
+        .extensions()
+        .get::<EffectiveRequestContext>()
+        .cloned()
+        .unwrap_or_else(|| EffectiveRequestContext {
+            transport_peer: None,
+            client_ip: None,
+            scheme: "http".into(),
+            authority: None,
+            forwarded_hops: 0,
+            trusted_peer: false,
+        });
+    let proxied = request
+        .extensions()
+        .get::<Forwarded>()
+        .copied()
+        .unwrap_or(Forwarded(false));
+    let same_origin_ok = request
+        .extensions()
+        .get::<super::SameOrigin>()
+        .is_some_and(|flag| flag.0);
     // Keep restore authorization current through publication, including the
     // interval before the staging code acquires its filesystem lock.
     let _restore = if !request.method().is_safe() && path.split('/').any(|part| part == "restore") {
@@ -1144,7 +1579,15 @@ async fn require(
         return next.run(request).await;
     }
     if credentials::requires_client_key(path) || credentials::key_present(request.headers()) {
-        match credentials::authorize(&auth.0.db, path, request.headers()).await {
+        match credentials::authorize(
+            &auth.0.db,
+            &auth.0.api_keys,
+            path,
+            request.headers(),
+            auth.requires_local_admin(),
+        )
+        .await
+        {
             Ok(Some(revision)) => {
                 request.extensions_mut().insert(revision);
                 request.extensions_mut().insert(HubAuth::ApiKey(revision));
@@ -1153,27 +1596,12 @@ async fn require(
                 // restore may rest on an application key alone: together they would let a key
                 // install its own administrator.
                 let safe = request.method().is_safe();
-                let backup_write = (!safe
-                    && (path.starts_with("/sonarr/api/v3/system/backup/")
-                        || path.starts_with("/radarr/api/v3/system/backup/")
-                        || path.starts_with("/sonarr/api/v3/config/host/")
-                        || path.starts_with("/radarr/api/v3/config/host/")
-                        || path.starts_with("/api/v1/system/backups/")
-                        || path == "/api/v1/system/backup-commands"
-                        || path.starts_with("/api/v1/system/restore")
-                        || path == "/api/v1/system/backup-settings"))
-                    || (path.starts_with("/api/v1/system/backups/") && path.ends_with("/download"));
-                let process_control = matches!(
-                    path,
-                    "/sonarr/api/v3/system/restart"
-                        | "/sonarr/api/v3/system/shutdown"
-                        | "/radarr/api/v3/system/restart"
-                        | "/radarr/api/v3/system/shutdown"
-                );
-                if (backup_write || process_control)
-                    && (!request.headers().contains_key(ORIGIN)
-                        || auth.identify(request.headers()).await.is_none())
-                {
+                let (backup_write, process_control) = is_privileged_v3_op(path, safe);
+                let operator_confirmed = request.headers().contains_key(ORIGIN)
+                    && (auth.identify(request.headers()).await.is_some()
+                        || (same_origin_ok
+                            && auth.allows_bypass(&ctx, proxied).await.unwrap_or(false)));
+                if (backup_write || process_control) && !operator_confirmed {
                     return forbidden();
                 }
                 if backup_write {
@@ -1182,9 +1610,9 @@ async fn require(
                 // Resetting a V3 key needs the operator too. The command name is in the body, so
                 // offer the capability here and let the command handler decide whether to use it.
                 if !safe
-                    && request.headers().contains_key(ORIGIN)
-                    && let Some(reset) = credentials::OperatorKeyReset::for_path(&auth, path)
-                    && auth.identify(request.headers()).await.is_some()
+                    && operator_confirmed
+                    && let Some(reset) =
+                        credentials::OperatorKeyReset::for_path(&auth, &ctx, proxied, path)
                 {
                     request.extensions_mut().insert(reset);
                 }
@@ -1200,7 +1628,11 @@ async fn require(
         return next.run(request).await;
     }
     if auth.identify(request.headers()).await.is_none() {
-        return denied();
+        match auth.allows_bypass(&ctx, proxied).await {
+            Ok(true) => {}
+            Ok(false) => return denied(),
+            Err(response) => return response,
+        }
     }
     if !request.method().is_safe() && !request.headers().contains_key(ORIGIN) {
         return forbidden();
@@ -1221,6 +1653,17 @@ async fn status(
         session.oidc = auth.allows_oidc(&ctx);
         return Ok(Json(session));
     }
+    if let Some(username) = auth.bypass_identity(&ctx, proxied).await? {
+        return Ok(Json(AuthStatus {
+            basic: auth.allows_basic(&ctx, proxied),
+            oidc: auth.allows_oidc(&ctx),
+            configured: true,
+            authenticated: true,
+            session: false,
+            username: Some(username),
+            csrf_token: Some(auth.0.bypass_proof.clone()),
+        }));
+    }
     let c = auth.0.db.connect().await.map_err(|_| unavailable())?;
     let row = c
         .query(
@@ -1237,6 +1680,7 @@ async fn status(
         oidc: auth.allows_oidc(&ctx),
         configured: row.is_some(),
         authenticated: false,
+        session: false,
         username: None,
         csrf_token: None,
     }))
@@ -1249,7 +1693,8 @@ async fn setup(
     headers: HeaderMap,
     Json(input): Json<AuthSetup>,
 ) -> Result<Response, Response> {
-    if !headers.contains_key(ORIGIN)
+    if auth.0.method == AuthMethod::External
+        || !headers.contains_key(ORIGIN)
         || proxied.0
         || !ctx
             .transport_peer
@@ -1401,7 +1846,10 @@ async fn login(
     headers: HeaderMap,
     Json(input): Json<AuthLogin>,
 ) -> Result<Response, Response> {
-    if !headers.contains_key(ORIGIN) || input.password.len() > PASSWORD_LIMIT {
+    if auth.0.method == AuthMethod::External
+        || !headers.contains_key(ORIGIN)
+        || input.password.len() > PASSWORD_LIMIT
+    {
         return Err(forbidden());
     }
     let _read = auth.0.credentials.read().await;
@@ -1434,7 +1882,10 @@ async fn change_account(
     Json(input): Json<AccountChange>,
 ) -> Result<Json<AuthStatus>, Response> {
     // An application key never stands in for the administrator here.
-    if !headers.contains_key(ORIGIN) || credentials::key_present(&headers) {
+    if auth.0.method == AuthMethod::External
+        || !headers.contains_key(ORIGIN)
+        || credentials::key_present(&headers)
+    {
         return Err(forbidden());
     }
     let session = auth.identify(&headers).await.ok_or_else(denied)?;
@@ -1541,7 +1992,7 @@ async fn sign_out(
     headers: &HeaderMap,
     everywhere: bool,
 ) -> Result<Response, Response> {
-    if !headers.contains_key(ORIGIN) {
+    if auth.0.method == AuthMethod::External || !headers.contains_key(ORIGIN) {
         return Err(forbidden());
     }
     auth.end(headers, everywhere).await?;
@@ -1550,9 +2001,181 @@ async fn sign_out(
         oidc: auth.allows_oidc(ctx),
         configured: true,
         authenticated: false,
+        session: false,
         username: None,
         csrf_token: None,
     };
     let cookie = auth.0.cookie.header(ctx, "", 0);
     Ok(([(SET_COOKIE, cookie)], Json(status)).into_response())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn migration_0288_ends_pre_upgrade_oidc_sessions_and_keeps_local_sessions() {
+        let dir = std::env::temp_dir().join(format!("hrrdarr-m0288-{}", Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("db");
+        {
+            let db = Database::open_local(&path).await.unwrap();
+            let c = db.connect().await.unwrap();
+            // Simulate a 0287 database with one kept local session and one kept OIDC session.
+            let drop_signalr = include_str!("../../migrations/0289_signalr_broadcasters.sql")
+                .lines()
+                .filter_map(|line| line.strip_prefix("CREATE TRIGGER "))
+                .map(|sql| format!("DROP TRIGGER {};", sql.split_whitespace().next().unwrap()))
+                .collect::<String>();
+            c.execute_batch(&format!(
+                "{drop_signalr}
+                 DROP INDEX v3_command_batch_members_command;
+                 ALTER TABLE live_changes DROP COLUMN resource_key;
+                 DROP TABLE oidc_logout_jti;
+                 ALTER TABLE administrator_sessions DROP COLUMN oidc_sid_digest;
+                 DELETE FROM schema_migrations WHERE name IN ('oidc_session_sid', 'signalr_broadcasters');"
+            ))
+            .await
+            .unwrap();
+            let local_tok = sha256_hex(b"local-tok");
+            let local_proof = sha256_hex(b"local-proof");
+            let oidc_tok = sha256_hex(b"oidc-tok");
+            let oidc_proof = sha256_hex(b"oidc-proof");
+            let ext_id = sha256_hex(b"ext-id");
+            let now = unix_now();
+            c.execute(
+                "INSERT INTO administrator_sessions(token_digest,proof_digest,created_at,used_at,external_identity) VALUES(?1,?2,?3,?3,NULL)",
+                params![local_tok, local_proof, now],
+            )
+            .await
+            .unwrap();
+            c.execute(
+                "INSERT INTO administrator_sessions(token_digest,proof_digest,created_at,used_at,external_identity) VALUES(?1,?2,?3,?3,?4)",
+                params![oidc_tok, oidc_proof, now, ext_id],
+            )
+            .await
+            .unwrap();
+        }
+        // Reopening applies migration 0288: OIDC row is deleted, local row survives.
+        let db = Database::open_local(&path).await.unwrap();
+        let c = db.connect().await.unwrap();
+        let mut rows = c
+            .query(
+                "SELECT token_digest, external_identity FROM administrator_sessions",
+                (),
+            )
+            .await
+            .unwrap();
+        let kept = rows
+            .next()
+            .await
+            .unwrap()
+            .expect("local session must survive");
+        assert_eq!(kept.get::<String>(0).unwrap(), sha256_hex(b"local-tok"));
+        assert!(kept.get::<Option<String>>(1).unwrap().is_none());
+        assert!(rows.next().await.unwrap().is_none());
+        let jti_count: i64 = c
+            .query("SELECT count(*) FROM oidc_logout_jti", ())
+            .await
+            .unwrap()
+            .next()
+            .await
+            .unwrap()
+            .unwrap()
+            .get(0)
+            .unwrap();
+        assert_eq!(jti_count, 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn auth_builders_validate_and_replace_mechanisms_consistently() {
+        let dir = std::env::temp_dir().join(format!("hrrdarr-auth-val-{}", Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        let db = Arc::new(Database::open_local(dir.join("db")).await.unwrap());
+
+        let switched = super::super::HostConfig::from_values(None, None)
+            .unwrap()
+            .with_auth_method(AuthMethod::Basic)
+            .with_auth_method(AuthMethod::Forms);
+        let auth = Auth::initialize_with(db.clone(), true, switched.sign_in)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!auth.0.basic);
+        assert_eq!(auth.0.method, AuthMethod::Forms);
+
+        let missing_oidc = super::super::HostConfig::from_values(None, None)
+            .unwrap()
+            .with_auth_method(AuthMethod::Oidc);
+        assert!(
+            Auth::initialize_with(db.clone(), true, missing_oidc.sign_in)
+                .await
+                .is_err()
+        );
+
+        let invalid_external = super::super::HostConfig::from_values(None, None)
+            .unwrap()
+            .with_auth_method(AuthMethod::External)
+            .with_basic_login();
+        assert!(
+            Auth::initialize_with(db, true, invalid_external.sign_in)
+                .await
+                .is_err()
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn oidc_logout_jti_persists_without_evicting_unexpired_entries() {
+        let dir = std::env::temp_dir().join(format!("hrrdarr-jti-{}", Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        let db = Arc::new(Database::open_local(dir.join("db")).await.unwrap());
+        let auth = Auth::initialize_with(db.clone(), true, SignIn::default())
+            .await
+            .unwrap()
+            .unwrap();
+        let ext_id = sha256_hex(b"ext-id");
+        let now = unix_now();
+        let replay_until = now + 3600;
+        for i in 0..300 {
+            let claimed = auth
+                .apply_oidc_backchannel_logout(
+                    &ext_id,
+                    &format!("jti-{i}"),
+                    replay_until,
+                    now,
+                    None,
+                )
+                .await
+                .unwrap();
+            assert!(claimed, "jti-{i} must claim on first use");
+        }
+        // Unexpired earliest entry must never be evicted past 256 entries, even after re-init.
+        let auth2 = Auth::initialize_with(db, true, SignIn::default())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            !auth2
+                .apply_oidc_backchannel_logout(&ext_id, "jti-0", replay_until, now + 60, None)
+                .await
+                .unwrap()
+        );
+        // Once past its replay window, expired markers are pruned.
+        assert!(
+            auth2
+                .apply_oidc_backchannel_logout(
+                    &ext_id,
+                    "jti-0",
+                    replay_until + 600,
+                    replay_until,
+                    None
+                )
+                .await
+                .unwrap()
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

@@ -146,6 +146,7 @@ pub struct HttpClient {
     client: reqwest::Client,
     public_dns: reqwest::Client,
     allowlisted_dns: reqwest::Client,
+    dns_delegation: crate::proxy::DnsDelegation,
     exception: Option<(CertificateValidation, reqwest::Client)>,
     gate: Arc<Semaphore>,
     lanes: Mutex<HashMap<Uuid, Arc<Lane>>>,
@@ -266,6 +267,7 @@ impl HttpClient {
             client,
             public_dns,
             allowlisted_dns,
+            dns_delegation: crate::proxy::dns_delegation(),
             exception: None,
             gate: Arc::new(Semaphore::new(MAX_OPERATIONS)),
             lanes: Mutex::new(HashMap::new()),
@@ -320,6 +322,7 @@ impl HttpClient {
             client,
             public_dns,
             allowlisted_dns,
+            dns_delegation: crate::proxy::dns_delegation(),
             exception,
             gate: Arc::new(Semaphore::new(MAX_OPERATIONS)),
             lanes: Mutex::new(HashMap::new()),
@@ -812,6 +815,13 @@ impl<'a> HttpOperation<'a> {
                 } else {
                     SenderMode::Default
                 };
+                // Remote-resolving proxies (HTTP/HTTPS, socks4a, socks5h) receive the hostname and
+                // bypass PolicyResolver. Fail closed on any cross-origin hostname redirect
+                // (including SenderMode::Default port switches on loopback/localhost) rather than
+                // letting the proxy resolve an unverified internal destination.
+                if cross_origin_seen && self.client.dns_delegation.delegates_dns(&next) {
+                    return Err(HttpError::Redirect);
+                }
                 hop_sender = self.select_sender(&next, next_mode);
                 request = hop_sender
                     .get(next)
@@ -2224,5 +2234,110 @@ mod tests {
         assert!(issued.load(Ordering::SeqCst), "dispatch evidence is sticky");
         task.abort();
         let _ = task.await;
+    }
+
+    #[tokio::test]
+    async fn remote_dns_proxy_fails_closed_on_cross_origin_hostname_redirect() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let proxy_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy_addr = proxy_listener.local_addr().unwrap();
+        let internal_hits = Arc::new(AtomicUsize::new(0));
+        let hits = internal_hits.clone();
+        let proxy_server = tokio::spawn(async move {
+            for _ in 0..5 {
+                let Ok((mut stream, _)) = proxy_listener.accept().await else {
+                    break;
+                };
+                let mut req = Vec::new();
+                while !req.ends_with(b"\r\n\r\n") {
+                    if stream.read_buf(&mut req).await.unwrap() == 0 {
+                        break;
+                    }
+                }
+                let text = String::from_utf8_lossy(&req);
+                let first = text.lines().next().unwrap_or("");
+                let response = if first.contains("internal-name")
+                    || first.contains("localhost:8002")
+                {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    "HTTP/1.1 200 OK\r\nContent-Length: 6\r\nConnection: close\r\n\r\nsecret"
+                } else if first.contains("/same-origin") {
+                    "HTTP/1.1 302 Found\r\nLocation: http://provider.example/final\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                } else if first.contains("/final") {
+                    "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
+                } else if first.contains("localhost:8001") {
+                    "HTTP/1.1 302 Found\r\nLocation: http://localhost:8002/secret\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                } else {
+                    "HTTP/1.1 302 Found\r\nLocation: http://internal-name:8080/secret\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                };
+                stream.write_all(response.as_bytes()).await.unwrap();
+            }
+        });
+
+        let proxy_url = crate::proxy::origin(&format!("http://{proxy_addr}")).unwrap();
+        let proxy = reqwest::Proxy::all(proxy_url.clone()).unwrap();
+        let builder = || {
+            reqwest::Client::builder()
+                .no_proxy()
+                .proxy(proxy.clone())
+                .redirect(reqwest::redirect::Policy::none())
+                .retry(reqwest::retry::never())
+                .timeout(Duration::from_secs(5))
+        };
+        let client = HttpClient {
+            client: builder().build().unwrap(),
+            public_dns: builder()
+                .dns_resolver(Arc::new(crate::notifications::transport::PolicyResolver(
+                    policy::non_public,
+                )))
+                .build()
+                .unwrap(),
+            allowlisted_dns: builder()
+                .dns_resolver(Arc::new(crate::notifications::transport::PolicyResolver(
+                    policy::always_denied_ip,
+                )))
+                .build()
+                .unwrap(),
+            dns_delegation: crate::proxy::DnsDelegation::from_proxy(&proxy_url, None),
+            exception: None,
+            gate: Arc::new(Semaphore::new(MAX_OPERATIONS)),
+            lanes: Mutex::new(HashMap::new()),
+        };
+
+        // Same-origin redirect through the HTTP proxy still succeeds.
+        let op = client.operation(Uuid::new_v4()).unwrap();
+        let ok = op
+            .get("http://provider.example/same-origin", &[])
+            .await
+            .unwrap();
+        assert_eq!(ok, b"ok");
+        drop(op);
+
+        // Cross-origin hostname redirect fails closed without contacting the proxy for internal-name.
+        let op = client.operation(Uuid::new_v4()).unwrap();
+        assert_eq!(
+            op.get("http://provider.example/cross-origin", &[])
+                .await
+                .unwrap_err(),
+            HttpError::Redirect
+        );
+        drop(op);
+
+        // Query-bearing loopback/localhost redirect to another port (SenderMode::Default) also
+        // fails closed under a remote-DNS proxy so the proxy never resolves local services.
+        let op = client.operation(Uuid::new_v4()).unwrap();
+        assert_eq!(
+            op.get(
+                "http://localhost:8001/api",
+                &[("t".into(), "tvsearch".into())]
+            )
+            .await
+            .unwrap_err(),
+            HttpError::Redirect
+        );
+        assert_eq!(internal_hits.load(Ordering::SeqCst), 0);
+        proxy_server.abort();
     }
 }
