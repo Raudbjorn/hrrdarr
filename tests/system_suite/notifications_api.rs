@@ -927,12 +927,13 @@ async fn provider_protocols_against_fake_server() {
         ),
         (
             "discord",
-            json!({"username":"bot"}),
+            json!({"username":"bot","avatar_url":"https://images.example.org/avatar.png"}),
             json!({"webhook_url":format!("{base}/discord")}),
             Box::new(|c| {
                 assert_eq!(c.target, "/discord");
                 let j = c.json();
                 assert_eq!(j["username"], "bot");
+                assert_eq!(j["avatar_url"], "https://images.example.org/avatar.png");
                 assert_eq!(j["embeds"][0]["title"], "Test Notification");
             }),
         ),
@@ -1098,6 +1099,24 @@ async fn provider_protocols_against_fake_server() {
             }),
         ),
         (
+            "sendgrid",
+            json!({"base_url":format!("{base}/custom/"),"from":"a@example.org","recipients":"b@example.org"}),
+            json!({"api_key":"custom"}),
+            Box::new(|c| {
+                assert_eq!(c.target, "/custom/v3/mail/send");
+                assert_eq!(c.headers["authorization"], "Bearer custom");
+            }),
+        ),
+        (
+            "join",
+            json!({"device_ids":"42, 84"}),
+            json!({"api_key":"jk"}),
+            Box::new(|c| {
+                assert!(c.target.contains("deviceIds=42%2C84"));
+                assert!(!c.target.contains("deviceNames="));
+            }),
+        ),
+        (
             "join",
             json!({"device_names":"phone","priority":"1"}),
             json!({"api_key":"jk"}),
@@ -1212,6 +1231,13 @@ async fn provider_protocols_against_fake_server() {
         check(request);
     }
     for draft in [
+        input(
+            "Ambiguous Join targets",
+            "join",
+            json!({"device_ids":"1","device_names":"phone"}),
+            json!({"api_key":"jk"}),
+            tv_only(json!({})),
+        ),
         input(
             "Bad key",
             "pushover",

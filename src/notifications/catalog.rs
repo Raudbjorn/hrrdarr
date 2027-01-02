@@ -12,7 +12,7 @@ use std::{collections::BTreeMap, sync::OnceLock};
 pub(crate) mod email;
 pub(crate) mod library;
 mod push;
-mod structured;
+pub(crate) mod structured;
 pub(crate) mod synology;
 mod trakt;
 pub(crate) mod twitter;

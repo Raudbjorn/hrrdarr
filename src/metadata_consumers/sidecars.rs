@@ -10,6 +10,7 @@ use super::{
     *,
 };
 use crate::artwork;
+mod existing;
 mod tv_images;
 use ring::digest::{SHA256, digest};
 use rustix::{
@@ -933,6 +934,9 @@ async fn write(
     owner: i64,
     plan: Plan,
 ) -> Result<()> {
+    if existing::recognize(db, permit, consumer, owner, &plan).await? {
+        return Ok(());
+    }
     let media_path = media_path_of(&plan);
     let file = Output {
         folder: plan.folder,

@@ -31,6 +31,16 @@ pub(super) fn check_destination(
     v: &Validated,
     previous: &BTreeMap<String, SettingValue>,
 ) -> Result<()> {
+    if v.implementation == "sendgrid" && !v.secret_changes.contains_key("api_key") {
+        let default = SettingValue::Text(catalog::structured::SENDGRID_BASE.into());
+        if v.settings.get("base_url").unwrap_or(&default)
+            != previous.get("base_url").unwrap_or(&default)
+        {
+            return Err(ApiError::invalid(
+                "Re-enter the API key to change SendGrid destinations",
+            ));
+        }
+    }
     if v.implementation == "email"
         && v.settings.contains_key("username")
         && !v.secret_changes.contains_key("password")
@@ -308,6 +318,22 @@ pub fn validate(input: &NotificationInput, stored_secrets: &BTreeSet<String>) ->
             .get("password")
             .map_or_else(|| stored_secrets.contains("password"), Option::is_some);
         catalog::email::validate(&settings, password).map_err(ApiError::invalid)?;
+    }
+    if implementation.name == "join" {
+        let targets = ["device_names", "device_ids"];
+        if targets.iter().all(|k| settings.contains_key(*k)) ||
+            targets.iter().any(|k| matches!(settings.get(*k), Some(SettingValue::Text(s)) if s.split(',').any(|v| v.trim().is_empty()))) {
+            return Err(ApiError::invalid("Use either Join device IDs or names and omit empty entries"));
+        }
+    }
+    if implementation.name == "sendgrid"
+        && let Some(SettingValue::Text(base)) = settings.get("base_url")
+        && (base.contains('?')
+            || base.len() + "/v3/mail/send".len() > super::transport::MAX_URL_BYTES)
+    {
+        return Err(ApiError::invalid(
+            "Use a SendGrid API base URL without query parameters",
+        ));
     }
     if implementation.name == "twitter" {
         super::catalog::twitter::validate(&settings).map_err(ApiError::invalid)?;

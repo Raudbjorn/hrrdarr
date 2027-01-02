@@ -75,9 +75,9 @@ fn number(field: &str, value: Option<i64>) -> String {
         .map(|v| format!("<{field}>{v}</{field}>"))
         .unwrap_or_default()
 }
-fn actor(name: &str, role: Option<String>) -> Result<String> {
+fn actor(name: &str, role: Option<String>, order: i64) -> Result<String> {
     Ok(format!(
-        "<actor><name>{}</name>{}</actor>",
+        "<actor><name>{}</name>{}<order>{order}</order></actor>",
         xml(name)?,
         optional("role", role)?
     ))
@@ -99,6 +99,16 @@ async fn tags(c: &Connection, id: i64, tv: bool, out: &mut String) -> Result<()>
     Ok(())
 }
 
+fn list(field: &str, items: &serde_json::Value) -> Result<String> {
+    let mut out = String::new();
+    if let Some(items) = items.as_array() {
+        for name in items.iter().filter_map(serde_json::Value::as_str).take(32) {
+            out.push_str(&optional(field, Some(name.to_owned()))?);
+        }
+    }
+    Ok(out)
+}
+
 fn streams(raw: Option<String>) -> Result<String> {
     let Some(raw) = raw else {
         return Ok(String::new());
@@ -114,10 +124,33 @@ fn streams(raw: Option<String>) -> Result<String> {
     for key in ["width", "height"] {
         video.push_str(&number(key, info[key].as_i64()));
     }
-    video.push_str(&number(
-        "durationinseconds",
-        info["runtime_ticks"].as_i64().map(|n| n / 10_000_000),
-    ));
+    if let (Some(width), Some(height)) = (info["width"].as_u64(), info["height"].as_u64())
+        && width > 0
+        && height > 0
+    {
+        video.push_str(&format!(
+            "<aspect>{:.4}</aspect>",
+            width as f64 / height as f64
+        ));
+    }
+    video.push_str(&number("bitrate", info["video_bitrate"].as_i64()));
+    if let Some(fps) = info["video_fps"].as_f64().filter(|fps| *fps > 0.0) {
+        video.push_str(&format!("<framerate>{fps}</framerate>"));
+    }
+    video.push_str(&text("scantype", info["scan_type"].as_str())?);
+    video.push_str(&text(
+        "hdrtype",
+        info["video_dynamic_range_type"]
+            .as_str()
+            .or(info["video_dynamic_range"].as_str())
+            .filter(|value| !value.eq_ignore_ascii_case("SDR")),
+    )?);
+    if let Some(seconds) = info["runtime_ticks"].as_u64().map(|n| n / 10_000_000) {
+        video.push_str(&format!(
+            "<durationinseconds>{seconds}</durationinseconds><duration>{}</duration>",
+            seconds / 60
+        ));
+    }
     let mut out = String::new();
     if !video.is_empty() {
         out.push_str(&format!("<video>{video}</video>"));
@@ -189,11 +222,11 @@ fn streams(raw: Option<String>) -> Result<String> {
 
 async fn movie_details(c: &Connection, id: i64, out: &mut String) -> Result<()> {
     tags(c, id, false, out).await?;
-    let mut credits=c.query("SELECT credit_type,person_name,character,job FROM movie_credits JOIN movies ON movies.metadata_id=movie_credits.metadata_id WHERE movies.id=? ORDER BY credit_order,movie_credits.id",[id]).await?;
+    let mut credits=c.query("SELECT credit_type,person_name,character,job,credit_order FROM movie_credits JOIN movies ON movies.metadata_id=movie_credits.metadata_id WHERE movies.id=? ORDER BY credit_order,movie_credits.id",[id]).await?;
     while let Some(row) = credits.next().await? {
         let name: String = row.get(1)?;
         if row.get::<String>(0)? == "cast" {
-            out.push_str(&actor(&name, row.get(2)?)?);
+            out.push_str(&actor(&name, row.get(2)?, row.get(4)?)?);
         } else {
             let field = match row.get::<Option<String>>(3)?.as_deref() {
                 Some("Director") => "director",
@@ -215,10 +248,15 @@ async fn movie_details(c: &Connection, id: i64, out: &mut String) -> Result<()> 
         };
         let kind: String = row.get(0)?;
         let url = xml(url.as_str())?;
+        let preview = url.replace('"', "&quot;");
         if kind == "fanart" {
-            out.push_str(&format!("<fanart><thumb>{url}</thumb></fanart>"));
+            out.push_str(&format!(
+                r#"<fanart><thumb preview="{preview}">{url}</thumb></fanart>"#
+            ));
         } else {
-            out.push_str(&format!(r#"<thumb aspect="{kind}">{url}</thumb>"#));
+            out.push_str(&format!(
+                r#"<thumb aspect="{kind}" preview="{preview}">{url}</thumb>"#
+            ));
         }
     }
     Ok(())
@@ -227,7 +265,7 @@ async fn movie_details(c: &Connection, id: i64, out: &mut String) -> Result<()> 
 pub(super) async fn show(c: &Connection, id: i64, options: ConsumerOptions) -> Result<Document> {
     let r = c
         .query(
-            "SELECT path,title,tvdb_id,genres_json,status,year,overview,first_aired,network,certification,imdb_id,rating,tmdb_id,tvmaze_id,actors_json FROM series WHERE id=?
+            "SELECT path,title,tvdb_id,genres_json,status,year,overview,first_aired,network,certification,imdb_id,rating,tmdb_id,tvmaze_id,actors_json,last_aired FROM series WHERE id=?
          AND length(CAST(path AS BLOB))<=4096 AND length(CAST(title AS BLOB))<=4096",
             [id],
         )
@@ -247,6 +285,22 @@ pub(super) async fn show(c: &Connection, id: i64, options: ConsumerOptions) -> R
         out.push_str(&number("year", r.get(5)?));
         out.push_str(&optional("plot", r.get(6)?)?);
         out.push_str(&optional("premiered", r.get(7)?)?);
+        if r.get::<Option<String>>(4)?
+            .is_some_and(|status| status.eq_ignore_ascii_case("ended"))
+        {
+            out.push_str(&optional("enddate", r.get(15)?)?);
+        }
+        let mut seasons=c.query("SELECT number,title FROM seasons WHERE series_id=? AND title IS NOT NULL ORDER BY number",[id]).await?;
+        while let Some(row) = seasons.next().await? {
+            out.push_str(&format!(
+                r#"<namedseason number="{}">{}</namedseason>"#,
+                row.get::<i64>(0)?,
+                xml(&row.get::<String>(1)?)?
+            ));
+            if out.len() > render::MAX_BYTES {
+                return Err(invalid());
+            }
+        }
         out.push_str(&optional("studio", r.get(8)?)?);
         out.push_str(&optional("mpaa", r.get(9)?)?);
         if let Some(imdb) = r.get::<Option<String>>(10)? {
@@ -266,8 +320,8 @@ pub(super) async fn show(c: &Connection, id: i64, options: ConsumerOptions) -> R
         }
         if let Some(raw) = r.get::<Option<String>>(14)? {
             let cast: Vec<(String, String)> = serde_json::from_str(&raw).map_err(|_| invalid())?;
-            for (name, role) in cast {
-                out.push_str(&actor(&name, Some(role))?);
+            for (order, (name, role)) in cast.into_iter().enumerate() {
+                out.push_str(&actor(&name, Some(role), order as i64)?);
             }
         }
         tags(c, id, true, &mut out).await?;
@@ -365,7 +419,7 @@ pub(super) async fn episode(
         return Err(invalid());
     }
     let mut rows=c.query("SELECT e.title,e.season,e.number,e.air_date,e.overview,e.tvdb_id,
-            coalesce(e.runtime,s.runtime),i.url
+            coalesce(e.runtime,s.runtime),i.url,e.aired_before_season_number,e.aired_before_episode_number,e.aired_after_season_number,e.credits_json
         FROM episodes e JOIN series s ON s.id=e.series_id LEFT JOIN episode_stills i ON i.episode_id=e.id
         WHERE e.series_id=? AND e.episode_file_id=? AND length(CAST(e.title AS BLOB))<=4096
         AND length(CAST(coalesce(e.overview,'') AS BLOB))<=65536 AND length(CAST(coalesce(e.air_date,'') AS BLOB))<=64
@@ -405,6 +459,16 @@ pub(super) async fn episode(
                 let aired = optional("aired", date)?;
                 let plot = optional("plot", summary)?;
                 let unique = identifier("tvdb", r.get(5)?);
+                let mut display = number("displayseason", r.get(8)?);
+                display.push_str(&number("displayepisode", r.get(9)?));
+                display.push_str(&number("displayafterseason", r.get(10)?));
+                if let Some(raw) = r.get::<Option<String>>(11)? {
+                    let credits: serde_json::Value =
+                        serde_json::from_str(&raw).map_err(|_| invalid())?;
+                    for field in ["director", "credits"] {
+                        display.push_str(&list(field, &credits[field])?);
+                    }
+                }
                 let thumb = if options.on(Opt::EpisodeImageThumb) {
                     // Even an admitted artwork URL may contain private query parameters.
                     let url = r
@@ -418,7 +482,7 @@ pub(super) async fn episode(
                     String::new()
                 };
                 format!(
-                    "<episodedetails><title>{title}</title><season>{season}</season><episode>{episode}</episode>{aired}{plot}{unique}{thumb}<watched>false</watched>{details}</episodedetails>\n"
+                    "<episodedetails><title>{title}</title><season>{season}</season><episode>{episode}</episode>{display}{aired}{plot}{unique}{thumb}<watched>false</watched>{details}</episodedetails>\n"
                 )
             }
             WdtvTv => {
@@ -473,7 +537,9 @@ pub(super) async fn film(
     let r=c.query("SELECT m.path,d.title,d.tmdb_id,d.year,d.imdb_id,d.runtime,d.genres_json,f.path,d.studio,d.certification,
          (SELECT CASE WHEN count(*)=1 THEN min(k.title) END FROM movie_collection_members l JOIN movie_collections k ON k.id=l.collection_id WHERE l.metadata_id=d.id AND length(CAST(k.title AS BLOB))<=4096),d.overview, d.translations_json, d.localized_plots_json, d.regional_certifications_json, d.original_title,d.original_language,d.ratings_json,d.status,substr(coalesce(d.in_cinemas,d.digital_release,d.physical_release),1,10),
          (SELECT media_info_json FROM file_metadata WHERE movie_file_id=f.id),
-         (SELECT CASE WHEN count(*)=1 THEN min(k.tmdb_id) END FROM movie_collection_members l JOIN movie_collections k ON k.id=l.collection_id WHERE l.metadata_id=d.id)
+         (SELECT CASE WHEN count(*)=1 THEN min(k.tmdb_id) END FROM movie_collection_members l JOIN movie_collections k ON k.id=l.collection_id WHERE l.metadata_id=d.id),
+        (SELECT CASE WHEN count(*)=1 THEN min(k.overview) END FROM movie_collection_members l JOIN movie_collections k ON k.id=l.collection_id WHERE l.metadata_id=d.id),
+        d.youtube_trailer_id,d.kodi_json
         FROM movies m JOIN movie_metadata d ON d.id=m.metadata_id LEFT JOIN movie_files f ON f.movie_id=m.id WHERE m.id=?
         AND length(CAST(m.path AS BLOB))<=4096 AND length(CAST(coalesce(f.path,'') AS BLOB))<=4096
         AND length(CAST(d.title AS BLOB))<=4096 AND length(CAST(coalesce(d.imdb_id,'') AS BLOB))<=128",[id]).await?.next().await?.ok_or_else(missing)?;
@@ -531,20 +597,49 @@ pub(super) async fn film(
                 }
                 out.push_str(&number("year", r.get(3)?));
                 out.push_str(&number("runtime", r.get(5)?));
+                out.push_str(&optional("outline", overview.clone())?);
                 out.push_str(&optional("plot", overview)?);
+                if let Some(trailer) = r.get::<Option<String>>(23)?.filter(|id| {
+                    !id.is_empty()
+                        && id
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+                }) {
+                    out.push_str(&format!(
+                        "<trailer>https://www.youtube.com/watch?v={trailer}</trailer>"
+                    ));
+                }
+                if let Some(raw) = r.get::<Option<String>>(24)? {
+                    let facts: serde_json::Value =
+                        serde_json::from_str(&raw).map_err(|_| invalid())?;
+                    out.push_str(&optional(
+                        "tagline",
+                        facts["tagline"].as_str().map(str::to_owned),
+                    )?);
+                    out.push_str(&number("top250", facts["top250"].as_i64()));
+                    out.push_str(&list("country", &facts["countries"])?);
+                }
                 out.push_str(&optional("studio", r.get(8)?)?);
                 out.push_str(&mpaa);
                 out.push_str(&optional("originaltitle", r.get(15)?)?);
                 out.push_str(&optional("sorttitle", r.get(1)?)?);
                 out.push_str(&optional("status", r.get(18)?)?);
                 out.push_str(&optional("premiered", r.get(19)?)?);
-                out.push_str("<watched>false</watched>");
+                out.push_str("<watched>false</watched><playcount>0</playcount><lastplayed/>");
                 out.push_str(&streams(r.get(20)?)?);
                 movie_details(c, id, &mut out).await?;
                 if let Some(raw) = r.get::<Option<String>>(17)? {
                     let ratings =
                         crate::metadata::description::parse_ratings(&raw).ok_or_else(invalid)?;
                     if !ratings.is_empty() {
+                        for (kind, tag) in [("critic", "criticrating"), ("user", "userrating")] {
+                            if let Some(rating) = ratings
+                                .iter()
+                                .find(|r| r.rating_type.as_deref() == Some(kind))
+                            {
+                                out.push_str(&format!("<{tag}>{}</{tag}>", rating.value));
+                            }
+                        }
                         out.push_str("<ratings>");
                         for (i, rating) in ratings.into_iter().enumerate() {
                             let name = xml(&rating.source)?.replace('"', "&quot;");
@@ -564,9 +659,10 @@ pub(super) async fn film(
                     && options.on(Opt::CollectionName)
                 {
                     out.push_str(&format!(
-                        "<set><name>{}</name>{}</set>",
+                        "<set><name>{}</name>{}{}</set>",
                         xml(&set)?,
-                        number("tmdbid", r.get(21)?)
+                        number("tmdbid", r.get(21)?),
+                        optional("overview", r.get(22)?)?
                     ));
                 }
                 out.push_str("</movie>\n");

@@ -174,6 +174,8 @@ ranges stay reachable because LAN targets (Gotify, ntfy, Kodi) are the normal ca
 
 ## Implementations
 
+Discord accepts an optional `avatar_url` (V3 `avatar`). Join accepts comma-separated device names or device IDs, with all devices as the default when both are absent. SendGrid appends `/v3/mail/send` to `base_url`, which defaults to `https://api.sendgrid.com`. Changing the destination requires re-entering the API key. Use a trusted HTTPS endpoint.
+
 Verified against an in-process fake HTTP server (`tests/notifications_api.rs`): webhook, discord,
 slack, telegram, ntfy, gotify, pushover, pushbullet, pushsafer (movies only upstream), simplepush,
 prowl, join, pushcut, sendgrid, mailgun, notifiarr, apprise, signal (signal-cli-rest-api), kodi,
@@ -377,6 +379,8 @@ the health-check catalog (`type` = the check's compatibility type).
 
 ## Library updaters
 
+Plex, Emby/Jellyfin and Kodi share identical pending library requests over a 500 ms window within one dispatcher. Each delivery records its own result and retry state. A different notification, revision, domain, path or request body has a separate batch. Tests and user-facing messages are sent independently.
+
 Media-server library updates cover imports, renames and deletions in both domains. Series adds
 and TV import-complete events also qualify. Movie adds and movie import-complete events are
 skipped. A provider test can display a real message, but it never triggers a scan, clean or refresh.
@@ -517,6 +521,8 @@ response can leave remote changes; inspect the collection before retrying. File 
 resolution, audio), non-scan completion and live verification remain open.
 
 ### Twitter / X
+
+When migrating from OAuth 1.0a, create OAuth 2.0 credentials and reconnect the account. Legacy consumer keys, access tokens and token secrets cannot be reused.
 
 Connect an X account with OAuth 2.0 (authorization code with PKCE), or paste a user token.
 Register an app with OAuth 2.0 user authentication in the X developer portal, add a callback URL

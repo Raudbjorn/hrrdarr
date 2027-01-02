@@ -18,7 +18,7 @@ pub(super) fn implementation() -> Implementation {
         fields: || {
             vec![
                 Field::secret("client_id", "X OAuth 2.0 client ID").help(
-                    "From your X app's keys. Needed to connect the account.",
+                    "Use an OAuth 2.0 client. Legacy OAuth 1.0a credentials cannot be reused. Reconnect the account.",
                 ),
                 Field::secret("client_secret", "X OAuth 2.0 client secret").help(
                     "Only for a confidential client (web app, automated app or bot); sent when connecting and renewing.",

@@ -16,9 +16,16 @@ pub(super) const REVALIDATE_AFTER_SECONDS: i64 = 30 * 24 * 60 * 60;
 pub(crate) async fn record_tv_sources(
     c: &Connection,
     series_id: i64,
-    posters: &BTreeMap<i64, Option<String>>,
-    stills: &BTreeMap<i64, Option<String>>,
+    detail: &crate::metadata::SeriesDetails,
 ) -> libsql::Result<()> {
+    let posters = &detail.season_posters;
+    let stills = &detail.episode_stills;
+    if !detail.season_banners.is_empty() {
+        c.execute("UPDATE seasons SET banner_url=j.value FROM json_each(?1) j WHERE series_id=?2 AND number=CAST(j.key AS INTEGER)",params![serde_json::json!(detail.season_banners).to_string(),series_id]).await?;
+    }
+    if !detail.episode_credits.is_empty() {
+        c.execute("UPDATE episodes SET credits_json=j.value FROM json_each(?1) j WHERE series_id=?2 AND tvdb_id=CAST(j.key AS INTEGER)",params![serde_json::json!(detail.episode_credits).to_string(),series_id]).await?;
+    }
     if !posters.is_empty() {
         let sources = serde_json::json!(posters).to_string();
         c.execute("DELETE FROM season_posters WHERE series_id=? AND season IN (SELECT CAST(key AS INTEGER) FROM json_each(?) WHERE value IS NULL)", params![series_id,sources.as_str()]).await?;

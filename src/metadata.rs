@@ -277,6 +277,12 @@ pub struct SeriesDetails {
     pub season_posters: BTreeMap<i64, Option<String>>,
     #[serde(skip)]
     #[ts(skip)]
+    pub season_banners: BTreeMap<i64, Option<String>>,
+    #[serde(skip)]
+    #[ts(skip)]
+    pub episode_credits: BTreeMap<i64, String>,
+    #[serde(skip)]
+    #[ts(skip)]
     pub episode_stills: BTreeMap<i64, Option<String>>,
     /// Provider artwork for the artwork registry; never part of an API document. `None` is
     /// absent from the source document and preserves recorded sources.
@@ -1517,6 +1523,10 @@ struct Season {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Episode {
+    #[serde(default, deserialize_with = "lenient")]
+    directors: Option<Vec<String>>,
+    #[serde(default, alias = "credits", deserialize_with = "lenient")]
+    writers: Option<Vec<String>>,
     #[serde(default, alias = "dvdSeasonNumber", deserialize_with = "lenient")]
     dvd_season: Option<i64>,
     #[serde(default, alias = "dvdEpisode", deserialize_with = "lenient")]
@@ -1695,23 +1705,30 @@ impl Show {
     ) -> Result<SeriesDetails> {
         let seasons = self.seasons.take().ok_or(MetadataError::InvalidResponse)?;
         let episodes = self.episodes.take().ok_or(MetadataError::InvalidResponse)?;
-        let season_posters = seasons
-            .iter()
-            .filter_map(|s| {
-                let images = s.images.as_ref()?.as_array()?;
-                let poster = images.iter().take(MAX_TITLE_IMAGES).find_map(|image| {
-                    if !image
-                        .get("coverType")?
-                        .as_str()?
-                        .eq_ignore_ascii_case("poster")
-                    {
-                        return None;
-                    }
-                    crate::artwork::raster_source(image.get("url")?.as_str()?)
-                });
-                Some((s.season_number, poster))
-            })
-            .collect();
+        let season_covers = |kind: &str| {
+            seasons
+                .iter()
+                .filter_map(|s| {
+                    let images = s.images.as_ref()?.as_array()?;
+                    let poster = images.iter().take(MAX_TITLE_IMAGES).find_map(|image| {
+                        if !image.get("coverType")?.as_str()?.eq_ignore_ascii_case(kind) {
+                            return None;
+                        }
+                        crate::artwork::raster_source(image.get("url")?.as_str()?)
+                    });
+                    Some((s.season_number, poster))
+                })
+                .collect()
+        };
+        let season_posters = season_covers("poster");
+        let season_banners = season_covers("banner");
+        let episode_credits = episodes.iter().filter_map(|episode| {
+            if episode.directors.is_none() && episode.writers.is_none() {return None;}
+            let names = |list:&Option<Vec<String>>| list.as_deref().unwrap_or_default().iter().take(32)
+                .filter_map(|name| description::blank_is_none(Some(name.clone()),256,false).ok().flatten()).collect::<Vec<_>>();
+            let credits = serde_json::json!({"director":names(&episode.directors),"credits":names(&episode.writers)}).to_string();
+            (credits.len()<=65536).then_some((episode.tvdb_id,credits))
+        }).collect();
         let season_titles = seasons
             .iter()
             .filter_map(|s| {
@@ -1841,6 +1858,8 @@ impl Show {
             seasons: season_ids,
             season_titles,
             season_posters,
+            season_banners,
+            episode_credits,
             episode_stills,
             episodes: details,
             dvd_mapping,
@@ -1858,6 +1877,8 @@ struct RegionalCertification {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Movie {
+    #[serde(flatten)]
+    extras: description::MovieExtras,
     #[serde(default)]
     collection: collections::WireAssociation,
     certifications: Option<Vec<RegionalCertification>>,
@@ -2043,6 +2064,7 @@ impl Movie {
             self.ratings.take(),
             self.translations.take(),
         )?;
+        description.kodi_json = self.extras.json();
         description.regional_certifications_json = regional_certifications_json;
         identity(self.tmdb_id)?;
         text(&self.title, 1024, false)?;
@@ -2205,6 +2227,7 @@ fn movie_description(
         blank_is_none(original_title, MAX_ORIGINAL_TITLE_BYTES, false).unwrap_or_default();
     MovieDescription {
         regional_certifications_json: None,
+        kodi_json: None,
         localized_plots_json: description::localized_plots(translations.as_deref()),
         translations: description::with_original(
             description::translations(translations).unwrap_or_default(),
@@ -2406,7 +2429,11 @@ impl SeriesDetails {
                 text(value, 128, false)?;
             }
         }
-        if self.season_posters.keys().any(|key| !seasons.contains(key))
+        if self
+            .season_posters
+            .keys()
+            .chain(self.season_banners.keys())
+            .any(|key| !seasons.contains(key))
             || self.season_titles.keys().any(|key| !seasons.contains(key))
             || self.episode_stills.keys().any(|key| !ids.contains(key))
         {
@@ -2418,6 +2445,7 @@ impl SeriesDetails {
         for source in self
             .season_posters
             .values_mut()
+            .chain(self.season_banners.values_mut())
             .chain(self.episode_stills.values_mut())
         {
             *source = source.as_deref().and_then(crate::artwork::raster_source);

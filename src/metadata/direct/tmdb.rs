@@ -21,6 +21,8 @@ const MAX_TMDB_CHANGE_PAGES: usize = 5;
 
 #[derive(Deserialize)]
 struct TmdbMovie {
+    #[serde(flatten)]
+    extras: description::MovieExtras,
     id: i64,
     title: String,
     #[serde(default)]
@@ -469,6 +471,7 @@ pub(in crate::metadata) async fn tmdb_movie(
         },
         images: Some(images),
         description: MovieDescription {
+            kodi_json: wire.extras.json(),
             original_title: wire.original_title,
             overview: wire.overview,
             ratings,

@@ -20,6 +20,9 @@ pub struct MovieDescription {
     // Provider-only writer facts. Never accept these from a library API body.
     #[serde(skip)]
     #[ts(skip)]
+    pub(crate) kodi_json: Option<String>,
+    #[serde(skip)]
+    #[ts(skip)]
     pub(crate) regional_certifications_json: Option<String>,
     #[serde(skip)]
     #[ts(skip)]
@@ -680,5 +683,47 @@ mod tests {
                 .as_deref(),
             Some("Bokmål handling")
         );
+    }
+}
+
+/// Optional provider facts, independent of title identity and language selection.
+#[derive(Default, Deserialize)]
+pub(super) struct MovieExtras {
+    #[serde(default, deserialize_with = "super::lenient")]
+    tagline: Option<String>,
+    #[serde(
+        default,
+        alias = "productionCountries",
+        alias = "production_countries",
+        deserialize_with = "super::lenient"
+    )]
+    countries: Option<Vec<serde_json::Value>>,
+    #[serde(
+        default,
+        alias = "top250",
+        alias = "imdbTop250",
+        deserialize_with = "super::lenient"
+    )]
+    top_250: Option<i64>,
+}
+impl MovieExtras {
+    pub(super) fn json(self) -> Option<String> {
+        let tagline = blank_is_none(self.tagline, 1024, false).ok().flatten();
+        let top = self.top_250.filter(|v| (1..=250).contains(v));
+        let countries = self.countries.map(|rows| {
+            rows.into_iter()
+                .take(32)
+                .filter_map(|value| {
+                    let name = value.as_str().or_else(|| value["name"].as_str())?;
+                    blank_is_none(Some(name.to_owned()), 128, false)
+                        .ok()
+                        .flatten()
+                })
+                .collect::<Vec<_>>()
+        });
+        if tagline.is_none() && top.is_none() && countries.is_none() {
+            return None;
+        }
+        Some(serde_json::json!({"tagline":tagline,"countries":countries,"top250":top}).to_string())
     }
 }

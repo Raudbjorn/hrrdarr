@@ -679,6 +679,8 @@ fn notification_control(provider: &str, name: &str) -> Option<&'static str> {
         | ("email", "password")
         | ("pushbullet", "api_key") => "password",
         ("discord", "username" | "avatar_url")
+        | ("join", "device_ids" | "device_names")
+        | ("sendgrid", "base_url")
         | ("slack", "username" | "icon" | "channel")
         | ("telegram", "chat_id")
         | ("email", "server" | "username" | "from")

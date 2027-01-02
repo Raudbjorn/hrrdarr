@@ -57,6 +57,8 @@ fn signal(c: &Config, m: &Message) -> Result<Vec<Outgoing>, &'static str> {
     Ok(vec![request])
 }
 
+pub(crate) const SENDGRID_BASE: &str = "https://api.sendgrid.com";
+
 fn sendgrid(c: &Config, m: &Message) -> Result<Vec<Outgoing>, &'static str> {
     let to: Vec<_> = c
         .list("recipients")
@@ -65,7 +67,12 @@ fn sendgrid(c: &Config, m: &Message) -> Result<Vec<Outgoing>, &'static str> {
         .collect();
     Ok(vec![
         Outgoing::post_json(
-            "https://api.sendgrid.com/v3/mail/send",
+            format!(
+                "{}/v3/mail/send",
+                c.opt("base_url")
+                    .unwrap_or(SENDGRID_BASE)
+                    .trim_end_matches('/')
+            ),
             json!({
                 "personalizations": [{"to": to}],
                 "from": {"email": c.text("from"), "name": c.opt("from_name")},
@@ -169,6 +176,7 @@ pub fn implementations() -> Vec<Implementation> {
             fields: || {
                 vec![
                     Field::secret("api_key", "API key").required(),
+                    Field::url("base_url", "API base URL").default_text(SENDGRID_BASE),
                     Field::text("from", "From address").required(),
                     Field::text("from_name", "From name"),
                     Field::text("recipients", "Recipients")
