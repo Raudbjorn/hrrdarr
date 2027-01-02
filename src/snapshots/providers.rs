@@ -779,9 +779,17 @@ pub(super) fn read(
                 let (tv, movies) = (tv.then(|| scope.clone()), (!tv).then_some(scope));
                 let config = if torrent {
                     used.extend(["saveMagnetFiles", "magnetFileExtension", "readOnly"]);
-                    if string(settings, "magnetFileExtension")?
-                        .is_some_and(|v| !matches!(v, ".magnet" | "magnet"))
-                        || (settings.contains_key("readOnly") && !flag(settings, "readOnly")?)
+                    let ext = match string(settings, "magnetFileExtension")? {
+                        None | Some("") => ".magnet".to_owned(),
+                        Some(raw) if raw.starts_with('.') => raw.to_owned(),
+                        Some(raw) => format!(".{raw}"),
+                    };
+                    let read_only = if settings.contains_key("readOnly") {
+                        flag(settings, "readOnly")?
+                    } else {
+                        true
+                    };
+                    if !crate::providers::blackhole::valid_magnet_extension(&ext)
                         || settings.keys().any(|k| !used.contains(&k.as_str()))
                     {
                         unsupported.push(Unsupported {
@@ -797,6 +805,8 @@ pub(super) fn read(
                         tv,
                         movies,
                         save_magnet_files: flag(settings, "saveMagnetFiles")?,
+                        magnet_file_extension: ext,
+                        read_only,
                     }
                 } else if implementation == "Pneumatic" {
                     ProviderSettings::Pneumatic {

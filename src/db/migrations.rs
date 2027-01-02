@@ -946,7 +946,11 @@ pub(super) const MIGRATIONS: &[(&str, &str)] = &[
         include_str!("../../migrations/0289_signalr_broadcasters.sql"),
     ),
     (
+        "download_client_parity",
+        include_str!("../../migrations/0290_download_client_parity.sql"),
+    ),
+    (
         "indexer_policies_and_rss_detection",
-        include_str!("../../migrations/0290_indexer_policies_and_rss_detection.sql"),
+        include_str!("../../migrations/0291_indexer_policies_and_rss_detection.sql"),
     ),
 ];

@@ -234,12 +234,21 @@ export function qbitDraft(scope?:Omit<DownloadScope,'category'>|null):QbitDraft{
   };
 }
 
-export type LabelDraft={imported:string;directory:string;completed:string;ratio:number|undefined;initial:string};
+export type LabelDraft={imported:string;directory:string;completed:string;ratio:number|undefined;initial:string;extraTags:string[];extraImportedTags:string[];additionalTags:number[]};
 export function labelDraft(scope?:TorrentLabelScope|null):LabelDraft{
   return {
     imported:scope?.imported_category??'',directory:scope?.directory??'',completed:scope?.completed_directory??'',
     ratio:scope?.seed_ratio_percent,initial:scope?.utorrent_initial_state??(scope?.add_paused?'stopped':'started'),
+    extraTags:scope?.extra_tags?[...scope.extra_tags]:[],
+    extraImportedTags:scope?.extra_imported_tags?[...scope.extra_imported_tags]:[],
+    additionalTags:scope?.additional_tags?[...scope.additional_tags]:[],
   };
+}
+
+function validStationDirectory(value:string):boolean{
+  if(!value||encoder.encode(value).length>1024||/[\u0000-\u001f\u007f-\u009f]/.test(value))return false;
+  const trimmed=value.startsWith('/')?value.slice(1):value;
+  return trimmed.length>0&&trimmed.split('/').every(part=>part&&part.trim()===part&&part!=='.'&&part!=='..'&&!/[\\:*?"<>|]/.test(part));
 }
 
 export function labelScope(kind:ProviderImplementation,draft:LabelDraft,base:TorrentLabelScope):{scope:TorrentLabelScope}|{problem:string}{
@@ -247,13 +256,17 @@ export function labelScope(kind:ProviderImplementation,draft:LabelDraft,base:Tor
   if((['aria2','downloadstation','rqbit','tribler','utorrent'].includes(kind)&&['.','..'].includes(base.category))||
      (kind==='utorrent'&&['.','..'].includes(imported)))
     return {problem:'A download folder cannot be a dot segment. Choose a distinct folder name.'};
+  if(kind!=='rtorrent'&&([base.recent_priority,base.older_priority].includes('very_low')||[base.recent_priority,base.older_priority].includes('low')))
+    return {problem:'Only rTorrent supports very low and low priorities.'};
   if((kind==='flood'||kind==='downloadstation')&&(base.recent_priority==='first'||base.older_priority==='first'))
     return {problem:'This client cannot move new downloads to the front. Use client queue order.'};
   if(imported&&(!['deluge','rtorrent','utorrent','flood'].includes(kind)||!/^[a-z0-9._-]{1,64}$/.test(imported)))
     return {problem:'Use an imported label of up to 64 lowercase letters, digits, dots, underscores or hyphens.'};
   if(directory&&kind==='rtorrent'&&(!/^\/[A-Za-z0-9._/-]+$/.test(directory)||!validTransmissionDirectory(directory)))
     return {problem:'Use an absolute rTorrent directory with only letters, digits, slashes, dots, underscores or hyphens. Avoid dot segments and trailing slashes.'};
-  if(directory&&(!['deluge','rtorrent'].includes(kind)||!validTransmissionDirectory(directory)))
+  if(directory&&kind==='downloadstation'&&!validStationDirectory(directory))
+    return {problem:'Use a Synology shared folder path without empty or relative segments.'};
+  if(directory&&kind!=='downloadstation'&&(!['deluge','rtorrent','flood','aria2'].includes(kind)||!validTransmissionDirectory(directory)))
     return {problem:'Use an absolute download directory without dot segments or a trailing slash.'};
   if(completed&&(!['deluge','utorrent'].includes(kind)||!validTransmissionDirectory(completed)))
     return {problem:'Use an absolute completed directory without dot segments or a trailing slash.'};
@@ -265,6 +278,11 @@ export function labelScope(kind:ProviderImplementation,draft:LabelDraft,base:Tor
   if(directory)scope.directory=directory;
   if(completed)scope.completed_directory=completed;
   if(ratio!=null)scope.seed_ratio_percent=ratio;
+  if(kind==='flood'){
+    if(draft.extraTags?.length)scope.extra_tags=[...draft.extraTags];
+    if(imported&&draft.extraImportedTags?.length)scope.extra_imported_tags=[...draft.extraImportedTags];
+    if(draft.additionalTags?.length)scope.additional_tags=[...draft.additionalTags];
+  }
   if(kind==='utorrent'){
     if(!['started','stopped','forced','paused'].includes(initial))return {problem:'Choose a uTorrent initial state.'};
     scope.add_paused=initial==='stopped'||initial==='paused';
@@ -288,7 +306,7 @@ export function torrentScopeConflict(kind:ProviderImplementation,tv:TorrentScope
         if(names.some(other=>name===other||name.startsWith(other+'/')||other.startsWith(name+'/')))
           return 'Download and imported categories must not overlap. Choose distinct, non-nested names for both libraries.';
         names.push(name);
-      }else if(kind==='transmission'){
+      }else if(kind==='transmission'||kind==='vuze'){
         if(!validTransmissionCategory(name))return 'Use a single folder name for each imported category, without spaces or slashes.';
         if(names.includes(name.toLowerCase()))return 'Download and imported categories must differ across TV and movies.';
         names.push(name.toLowerCase());

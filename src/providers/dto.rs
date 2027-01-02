@@ -4,7 +4,7 @@ use super::error::{
 };
 use super::{
     Credentials, MAX_MINIMUM_SEEDERS, Protocol, ProviderSettings, Result, SeedCriteria,
-    TorrentPlacement, TorrentQueuePriority, TrackerKind, UsenetPriority, bad, blackhole, freebox,
+    TorrentPlacement, TrackerKind, UsenetPriority, bad, blackhole, freebox,
     indexer, indexer_options, label_client, nzbget, nzbvortex, qbittorrent, rqbit, sabnzbd,
     transmission, valid_remote_directory, valid_selection, valid_size_element_name,
     valid_torrent_category, valid_torrent_label,
@@ -385,15 +385,14 @@ impl ProviderSettings {
                                 .as_ref()
                                 .is_some_and(|d| !rqbit::valid_root(d) || s.category != "tribler")
                             || movies.is_some()
-                            || s.add_paused
-                            || s.recent_priority != TorrentQueuePriority::Last
-                            || s.older_priority != TorrentQueuePriority::Last
                             || matches!(s.category.as_str(), "." | ".."))
                     {
                         return Err(bad());
                     }
                     if let Self::Rqbit { download_root, .. } = self
-                        && !rqbit::valid_root(download_root)
+                        && download_root
+                            .as_deref()
+                            .is_some_and(|r| !rqbit::valid_root(r))
                     {
                         return Err(bad());
                     }

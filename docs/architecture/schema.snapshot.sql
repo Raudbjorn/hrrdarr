@@ -129,7 +129,9 @@ CREATE TABLE blackhole_roots (
  provider_id TEXT PRIMARY KEY NOT NULL REFERENCES providers(id) ON DELETE CASCADE,
  watch_folder TEXT NOT NULL CHECK(substr(watch_folder,1,1)='/' AND length(watch_folder) BETWEEN 2 AND 2048),
  save_magnet_files INTEGER NOT NULL CHECK(save_magnet_files IN (0,1))
-);
+, magnet_file_extension TEXT NOT NULL DEFAULT '.magnet'
+ CHECK(length(magnet_file_extension) BETWEEN 2 AND 16 AND substr(magnet_file_extension,1,1)='.' AND substr(magnet_file_extension,2) NOT GLOB '*[^a-zA-Z0-9]*'), read_only INTEGER NOT NULL DEFAULT 1
+ CHECK(read_only IN (0,1)));
 CREATE TABLE blocklist_clear_commands (
  id TEXT PRIMARY KEY NOT NULL CHECK(length(id)=36 AND substr(id,9,1)='-' AND substr(id,14,1)='-' AND substr(id,19,1)='-' AND substr(id,24,1)='-' AND length(replace(id,'-',''))=32 AND replace(id,'-','') NOT GLOB '*[^0-9a-f]*'),
  name TEXT NOT NULL CHECK(name='clear_blocklist'),
@@ -467,18 +469,18 @@ CREATE TABLE download_refresh_snapshots (
  PRIMARY KEY(provider_id,media_type),
  FOREIGN KEY(provider_id,media_type) REFERENCES provider_scopes(provider_id,media_type) ON DELETE CASCADE
 );
-CREATE TABLE download_scope_options (
+CREATE TABLE "download_scope_options" (
  provider_id TEXT NOT NULL,
  media_type TEXT NOT NULL,
  implementation TEXT NOT NULL,
- imported_category TEXT CHECK(imported_category IS NULL OR (implementation IN ('deluge','flood','rtorrent','utorrent','transmission') AND length(imported_category) BETWEEN 1 AND 64)),
- directory TEXT CHECK(directory IS NULL OR (implementation IN ('deluge','rtorrent') AND length(directory) BETWEEN 1 AND 1024)),
+ imported_category TEXT CHECK(imported_category IS NULL OR (implementation IN ('deluge','flood','rtorrent','utorrent','transmission','vuze') AND length(imported_category) BETWEEN 1 AND 64)),
+ directory TEXT CHECK(directory IS NULL OR (implementation IN ('deluge','rtorrent','flood','aria2','downloadstation') AND length(directory) BETWEEN 1 AND 1024)),
  completed_directory TEXT CHECK(completed_directory IS NULL OR ((implementation='deluge' OR (implementation='utorrent' AND imported_category IS NOT NULL)) AND length(completed_directory) BETWEEN 1 AND 1024)),
  seed_ratio_percent INTEGER CHECK(seed_ratio_percent IS NULL OR (implementation='deluge' AND typeof(seed_ratio_percent)='integer' AND seed_ratio_percent BETWEEN 1 AND 100000)),
  utorrent_initial_state TEXT CHECK(utorrent_initial_state IS NULL OR (implementation='utorrent' AND utorrent_initial_state IN ('forced','paused'))),
  use_inactive_seeding_time INTEGER NOT NULL DEFAULT 0 CHECK(use_inactive_seeding_time=0 OR (use_inactive_seeding_time=1 AND implementation='qbittorrent' AND media_type='tv')),
- upload_nzb INTEGER NOT NULL DEFAULT 0 CHECK(upload_nzb=0 OR (upload_nzb=1 AND implementation IN ('sabnzbd','nzbget'))), station_directory TEXT
- CHECK(station_directory IS NULL OR (implementation='usenetdownloadstation' AND length(station_directory) BETWEEN 1 AND 1024)),
+ upload_nzb INTEGER NOT NULL DEFAULT 0 CHECK(upload_nzb=0 OR (upload_nzb=1 AND implementation IN ('sabnzbd','nzbget'))),
+ station_directory TEXT CHECK(station_directory IS NULL OR (implementation='usenetdownloadstation' AND length(station_directory) BETWEEN 1 AND 1024)),
  PRIMARY KEY(provider_id,media_type),
  FOREIGN KEY(provider_id,media_type) REFERENCES provider_scopes(provider_id,media_type) ON DELETE CASCADE
 );
@@ -697,6 +699,15 @@ CREATE TABLE file_metadata (
     CHECK ((media_type='tv' AND episode_file_id IS NOT NULL AND movie_file_id IS NULL AND original_file_path IS NULL) OR
            (media_type='movies' AND movie_file_id IS NOT NULL AND episode_file_id IS NULL AND season_number IS NULL AND release_type IS NULL)),
     FOREIGN KEY(media_type,quality_id) REFERENCES quality_definitions(media_type,quality_id)
+);
+CREATE TABLE flood_scope_tags (
+ provider_id TEXT NOT NULL,
+ media_type TEXT NOT NULL,
+ extra_tags TEXT NOT NULL DEFAULT '[]' CHECK(json_valid(extra_tags) AND json_type(extra_tags)='array' AND json_array_length(extra_tags)<=16),
+ extra_imported_tags TEXT NOT NULL DEFAULT '[]' CHECK(json_valid(extra_imported_tags) AND json_type(extra_imported_tags)='array' AND json_array_length(extra_imported_tags)<=16),
+ additional_tags TEXT NOT NULL DEFAULT '[]' CHECK(json_valid(additional_tags) AND json_type(additional_tags)='array' AND json_array_length(additional_tags)<=7),
+ PRIMARY KEY(provider_id,media_type),
+ FOREIGN KEY(provider_id,media_type) REFERENCES provider_scopes(provider_id,media_type) ON DELETE CASCADE
 );
 CREATE TABLE freebox_settings (
  provider_id TEXT PRIMARY KEY NOT NULL REFERENCES providers(id) ON DELETE CASCADE,
@@ -3847,6 +3858,11 @@ BEGIN
 END;
 CREATE TRIGGER file_deletions_retained BEFORE DELETE ON file_deletions
 BEGIN SELECT RAISE(ABORT,'file deletion journal must be retained'); END;
+CREATE TRIGGER flood_scope_tags_immutable BEFORE UPDATE ON flood_scope_tags
+BEGIN SELECT RAISE(ABORT,'replace flood scope tags with the scope'); END;
+CREATE TRIGGER flood_scope_tags_owner BEFORE INSERT ON flood_scope_tags
+WHEN NOT EXISTS(SELECT 1 FROM provider_scopes WHERE provider_id=NEW.provider_id AND media_type=NEW.media_type AND implementation='flood')
+BEGIN SELECT RAISE(ABORT,'invalid flood scope tags owner'); END;
 CREATE TRIGGER freebox_settings_owner BEFORE INSERT ON freebox_settings
 WHEN NOT EXISTS(SELECT 1 FROM providers WHERE id=NEW.provider_id AND implementation='freebox')
 BEGIN SELECT RAISE(ABORT,'invalid Freebox settings owner'); END;
@@ -4519,19 +4535,6 @@ END;
 CREATE TRIGGER live_download_refresh_snapshots_update AFTER UPDATE ON download_refresh_snapshots
 BEGIN
  INSERT INTO live_changes(scope,entity,action,resource_id) VALUES(NEW.media_type,'queue','sync',NULL);
-END;
-CREATE TRIGGER live_download_scope_options_delete AFTER DELETE ON download_scope_options
-WHEN EXISTS(SELECT 1 FROM provider_scopes WHERE provider_id=OLD.provider_id AND media_type=OLD.media_type)
-BEGIN
- INSERT INTO live_changes(scope,entity,action,resource_key) VALUES(OLD.media_type,'downloadclient','updated',OLD.provider_id);
-END;
-CREATE TRIGGER live_download_scope_options_insert AFTER INSERT ON download_scope_options
-BEGIN
- INSERT INTO live_changes(scope,entity,action,resource_key) VALUES(NEW.media_type,'downloadclient','updated',NEW.provider_id);
-END;
-CREATE TRIGGER live_download_scope_options_update AFTER UPDATE ON download_scope_options
-BEGIN
- INSERT INTO live_changes(scope,entity,action,resource_key) VALUES(NEW.media_type,'downloadclient','updated',NEW.provider_id);
 END;
 CREATE TRIGGER live_downloaded_scan_commands_update AFTER UPDATE OF status ON downloaded_scan_commands
 WHEN OLD.status IS NOT NEW.status
@@ -6136,10 +6139,11 @@ WHEN NOT ((NEW.implementation IN ('torznab','newznab') AND NEW.categories IS NOT
     AND typeof(NEW.recent_priority)='integer' AND NEW.recent_priority IN (-100,-2,-1,0,1,2)
     AND typeof(NEW.older_priority)='integer' AND NEW.older_priority IN (-100,-2,-1,0,1,2))
   OR ((NEW.implementation <> 'freebox' OR (NEW.category NOT IN ('.','..') AND NEW.category NOT GLOB '*[^a-z.-]*' AND instr(substr(NEW.category,2),'.')=0))
-    AND (NEW.implementation <> 'tribler' OR (NEW.media_type='tv' AND NEW.recent_priority=0 AND NEW.older_priority=0 AND NEW.initial_state='started' AND NEW.category NOT IN ('.','..'))) AND NEW.implementation IN ('deluge','rtorrent','utorrent','flood','aria2','downloadstation','rqbit','hadouken','tribler','freebox') AND NEW.categories IS NULL AND NEW.anime_categories IS NULL
+    AND (NEW.implementation <> 'tribler' OR (NEW.media_type='tv' AND NEW.category NOT IN ('.','..')))
+    AND NEW.implementation IN ('deluge','rtorrent','utorrent','flood','aria2','downloadstation','rqbit','hadouken','tribler','freebox') AND NEW.categories IS NULL AND NEW.anime_categories IS NULL
     AND NEW.imported_category IS NULL AND NEW.download_client_id IS NULL
-    AND typeof(NEW.recent_priority)='integer' AND NEW.recent_priority IN (0,1)
-    AND typeof(NEW.older_priority)='integer' AND NEW.older_priority IN (0,1)
+    AND typeof(NEW.recent_priority)='integer' AND ((NEW.implementation='rtorrent' AND NEW.recent_priority IN (-2,-1,0,1)) OR NEW.recent_priority IN (0,1))
+    AND typeof(NEW.older_priority)='integer' AND ((NEW.implementation='rtorrent' AND NEW.older_priority IN (-2,-1,0,1)) OR NEW.older_priority IN (0,1))
     AND typeof(NEW.category)='text' AND length(NEW.category) BETWEEN 1 AND 64
     AND NEW.category NOT GLOB '*[^a-z0-9._-]*'))
 BEGIN SELECT RAISE(ABORT,'invalid provider scope shape'); END;
@@ -6173,10 +6177,11 @@ WHEN NOT ((NEW.implementation IN ('torznab','newznab') AND NEW.categories IS NOT
     AND typeof(NEW.recent_priority)='integer' AND NEW.recent_priority IN (-100,-2,-1,0,1,2)
     AND typeof(NEW.older_priority)='integer' AND NEW.older_priority IN (-100,-2,-1,0,1,2))
   OR ((NEW.implementation <> 'freebox' OR (NEW.category NOT IN ('.','..') AND NEW.category NOT GLOB '*[^a-z.-]*' AND instr(substr(NEW.category,2),'.')=0))
-    AND (NEW.implementation <> 'tribler' OR (NEW.media_type='tv' AND NEW.recent_priority=0 AND NEW.older_priority=0 AND NEW.initial_state='started' AND NEW.category NOT IN ('.','..'))) AND NEW.implementation IN ('deluge','rtorrent','utorrent','flood','aria2','downloadstation','rqbit','hadouken','tribler','freebox') AND NEW.categories IS NULL AND NEW.anime_categories IS NULL
+    AND (NEW.implementation <> 'tribler' OR (NEW.media_type='tv' AND NEW.category NOT IN ('.','..')))
+    AND NEW.implementation IN ('deluge','rtorrent','utorrent','flood','aria2','downloadstation','rqbit','hadouken','tribler','freebox') AND NEW.categories IS NULL AND NEW.anime_categories IS NULL
     AND NEW.imported_category IS NULL AND NEW.download_client_id IS NULL
-    AND typeof(NEW.recent_priority)='integer' AND NEW.recent_priority IN (0,1)
-    AND typeof(NEW.older_priority)='integer' AND NEW.older_priority IN (0,1)
+    AND typeof(NEW.recent_priority)='integer' AND ((NEW.implementation='rtorrent' AND NEW.recent_priority IN (-2,-1,0,1)) OR NEW.recent_priority IN (0,1))
+    AND typeof(NEW.older_priority)='integer' AND ((NEW.implementation='rtorrent' AND NEW.older_priority IN (-2,-1,0,1)) OR NEW.older_priority IN (0,1))
     AND typeof(NEW.category)='text' AND length(NEW.category) BETWEEN 1 AND 64
     AND NEW.category NOT GLOB '*[^a-z0-9._-]*'))
 BEGIN SELECT RAISE(ABORT,'invalid provider scope shape'); END;
@@ -6612,10 +6617,10 @@ BEGIN SELECT RAISE(ABORT,'invalid rqbit root owner'); END;
 CREATE TRIGGER rqbit_roots_replace BEFORE UPDATE ON rqbit_roots
 BEGIN SELECT RAISE(ABORT,'replace rqbit root instead'); END;
 CREATE TRIGGER rqbit_scope_insert BEFORE INSERT ON provider_scopes
-WHEN NEW.implementation='rqbit' AND (NEW.category IN ('.','..') OR NEW.recent_priority NOT IN (0,1) OR NEW.older_priority NOT IN (0,1) OR NEW.initial_state NOT IN ('started','stopped') OR NOT EXISTS(SELECT 1 FROM rqbit_roots WHERE provider_id=NEW.provider_id))
+WHEN NEW.implementation='rqbit' AND (NEW.category IN ('.','..') OR NEW.recent_priority NOT IN (0,1) OR NEW.older_priority NOT IN (0,1) OR NEW.initial_state NOT IN ('started','stopped'))
 BEGIN SELECT RAISE(ABORT,'invalid rqbit scope'); END;
 CREATE TRIGGER rqbit_scope_update BEFORE UPDATE ON provider_scopes
-WHEN NEW.implementation='rqbit' AND (NEW.category IN ('.','..') OR NEW.recent_priority NOT IN (0,1) OR NEW.older_priority NOT IN (0,1) OR NEW.initial_state NOT IN ('started','stopped') OR NOT EXISTS(SELECT 1 FROM rqbit_roots WHERE provider_id=NEW.provider_id))
+WHEN NEW.implementation='rqbit' AND (NEW.category IN ('.','..') OR NEW.recent_priority NOT IN (0,1) OR NEW.older_priority NOT IN (0,1) OR NEW.initial_state NOT IN ('started','stopped'))
 BEGIN SELECT RAISE(ABORT,'invalid rqbit scope'); END;
 CREATE TRIGGER rss_add_dispatch_admit BEFORE INSERT ON rss_add_dispatches
 WHEN NOT EXISTS(SELECT 1 FROM rss_candidates c WHERE c.id=NEW.candidate_id AND c.status='submitting' AND c.client_id=NEW.client_id AND c.client_revision=NEW.client_revision)
@@ -6907,12 +6912,12 @@ WHEN NEW.status='prepared' AND (
  json_type(NEW.submission_identity_json,'$.version') IS NOT 'integer'
  OR json_extract(NEW.submission_identity_json,'$.version') NOT IN (1,2)
  OR (json_extract(NEW.submission_identity_json,'$.version')=1 AND (
-   (SELECT count(*) FROM json_each(NEW.submission_identity_json)) NOT BETWEEN 5 AND 7
-   OR EXISTS(SELECT 1 FROM json_each(NEW.submission_identity_json) WHERE key NOT IN ('version','target','hashes','settings_fingerprint','payload_sha256','freebox_first','freebox_stop_ratio'))
+   (SELECT count(*) FROM json_each(NEW.submission_identity_json)) NOT BETWEEN 5 AND 8
+   OR EXISTS(SELECT 1 FROM json_each(NEW.submission_identity_json) WHERE key NOT IN ('version','target','hashes','settings_fingerprint','payload_sha256','freebox_first','freebox_stop_ratio','tribler_first'))
  ))
  OR (json_extract(NEW.submission_identity_json,'$.version')=2 AND (
-   (SELECT count(*) FROM json_each(NEW.submission_identity_json)) NOT BETWEEN 7 AND 9
-   OR EXISTS(SELECT 1 FROM json_each(NEW.submission_identity_json) WHERE key NOT IN ('version','target','series_id','episode_ids','hashes','settings_fingerprint','payload_sha256','freebox_first','freebox_stop_ratio'))
+   (SELECT count(*) FROM json_each(NEW.submission_identity_json)) NOT BETWEEN 7 AND 10
+   OR EXISTS(SELECT 1 FROM json_each(NEW.submission_identity_json) WHERE key NOT IN ('version','target','series_id','episode_ids','hashes','settings_fingerprint','payload_sha256','freebox_first','freebox_stop_ratio','tribler_first'))
    OR json_type(NEW.submission_identity_json,'$.series_id') IS NOT 'integer'
    OR json_extract(NEW.submission_identity_json,'$.series_id') NOT BETWEEN 1 AND 9007199254740991
    OR json_type(NEW.submission_identity_json,'$.episode_ids') IS NOT 'array'
@@ -6935,6 +6940,7 @@ WHEN NEW.status='prepared' AND (
  OR (SELECT count(DISTINCT length(value)) FROM json_each(NEW.submission_identity_json,'$.hashes'))!=json_array_length(NEW.submission_identity_json,'$.hashes')
  OR (json_type(NEW.submission_identity_json,'$.freebox_first') IS NOT NULL AND json_type(NEW.submission_identity_json,'$.freebox_first') NOT IN ('true','false'))
  OR (json_type(NEW.submission_identity_json,'$.freebox_stop_ratio') IS NOT NULL AND (json_type(NEW.submission_identity_json,'$.freebox_stop_ratio') IS NOT 'integer' OR json_extract(NEW.submission_identity_json,'$.freebox_stop_ratio') NOT BETWEEN 1 AND 100000))
+ OR (json_type(NEW.submission_identity_json,'$.tribler_first') IS NOT NULL AND json_type(NEW.submission_identity_json,'$.tribler_first') NOT IN ('true','false'))
 )
 BEGIN SELECT RAISE(ABORT,'submission identity must contain only validated receipt facts'); END;
 CREATE TRIGGER rss_legacy_unissued AFTER UPDATE OF status ON rss_candidates

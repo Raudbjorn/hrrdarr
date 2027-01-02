@@ -4,6 +4,7 @@ mod blackhole_automation;
 mod blackhole_handoff;
 mod blackhole_protocol;
 mod client_kinds_matrix;
+mod client_protocol_parity;
 mod deluge_automation;
 mod deluge_protocol;
 mod downloadstation_automation;

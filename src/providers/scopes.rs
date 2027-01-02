@@ -523,25 +523,32 @@ pub struct NzbgetScope {
     #[ts(optional, as = "Option<Vec<i64>>")]
     pub tags: Option<Vec<i64>>,
 }
-/// Transmission queue placement for a new torrent; `first` moves it to the top of the queue.
+/// Queue placement or rTorrent priority for a new torrent; `first` moves it to the top of the queue
+/// (or sets High priority in rTorrent). `very_low` and `low` are valid only for rTorrent.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize, ts_rs::TS)]
 #[serde(rename_all = "snake_case")]
 pub enum TorrentQueuePriority {
     #[default]
     Last,
     First,
+    VeryLow,
+    Low,
 }
 impl TorrentQueuePriority {
     pub(crate) fn wire(self) -> i64 {
         match self {
             Self::Last => 0,
             Self::First => 1,
+            Self::VeryLow => -2,
+            Self::Low => -1,
         }
     }
     pub(super) fn stored(value: i64) -> Result<Self> {
         match value {
             0 => Ok(Self::Last),
             1 => Ok(Self::First),
+            -2 => Ok(Self::VeryLow),
+            -1 => Ok(Self::Low),
             _ => Err(corrupt()),
         }
     }
@@ -566,6 +573,15 @@ pub struct TorrentLabelScope {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub seed_ratio_percent: Option<u32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<String>>", optional)]
+    pub extra_tags: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<String>>", optional)]
+    pub extra_imported_tags: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<u8>>", optional)]
+    pub additional_tags: Vec<u8>,
     pub category: String,
     #[serde(default)]
     #[ts(as = "Option<TorrentQueuePriority>", optional)]

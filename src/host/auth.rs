@@ -2019,10 +2019,13 @@ mod tests {
         std::fs::create_dir(&dir).unwrap();
         let path = dir.join("db");
         {
-            // Simulate a 0287 database (before oidc_session_sid) with one kept local session and one kept OIDC session.
-            let (_raw, c) = crate::db::open_local_before(&path, "oidc_session_sid")
+            // Reasoning: seed a real pre-0288 prefix via open_local_before so subsequent
+            // migrations (0289_signalr_broadcasters, 0290_download_client_parity, etc.)
+            // do not leave later rows in schema_migrations and trigger a history mismatch.
+            let db = crate::db::open_local_before(&path, "oidc_session_sid")
                 .await
                 .unwrap();
+            let c = db.connect().unwrap();
             let local_tok = sha256_hex(b"local-tok");
             let local_proof = sha256_hex(b"local-proof");
             let oidc_tok = sha256_hex(b"oidc-tok");

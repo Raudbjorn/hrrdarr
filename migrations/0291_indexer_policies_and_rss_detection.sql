@@ -302,10 +302,11 @@ WHEN NOT ((NEW.implementation IN ('torznab','newznab') AND NEW.categories IS NOT
     AND typeof(NEW.recent_priority)='integer' AND NEW.recent_priority IN (-100,-2,-1,0,1,2)
     AND typeof(NEW.older_priority)='integer' AND NEW.older_priority IN (-100,-2,-1,0,1,2))
   OR ((NEW.implementation <> 'freebox' OR (NEW.category NOT IN ('.','..') AND NEW.category NOT GLOB '*[^a-z.-]*' AND instr(substr(NEW.category,2),'.')=0))
-    AND (NEW.implementation <> 'tribler' OR (NEW.media_type='tv' AND NEW.recent_priority=0 AND NEW.older_priority=0 AND NEW.initial_state='started' AND NEW.category NOT IN ('.','..'))) AND NEW.implementation IN ('deluge','rtorrent','utorrent','flood','aria2','downloadstation','rqbit','hadouken','tribler','freebox') AND NEW.categories IS NULL AND NEW.anime_categories IS NULL
+    AND (NEW.implementation <> 'tribler' OR (NEW.media_type='tv' AND NEW.category NOT IN ('.','..')))
+    AND NEW.implementation IN ('deluge','rtorrent','utorrent','flood','aria2','downloadstation','rqbit','hadouken','tribler','freebox') AND NEW.categories IS NULL AND NEW.anime_categories IS NULL
     AND NEW.imported_category IS NULL AND NEW.download_client_id IS NULL
-    AND typeof(NEW.recent_priority)='integer' AND NEW.recent_priority IN (0,1)
-    AND typeof(NEW.older_priority)='integer' AND NEW.older_priority IN (0,1)
+    AND typeof(NEW.recent_priority)='integer' AND ((NEW.implementation='rtorrent' AND NEW.recent_priority IN (-2,-1,0,1)) OR NEW.recent_priority IN (0,1))
+    AND typeof(NEW.older_priority)='integer' AND ((NEW.implementation='rtorrent' AND NEW.older_priority IN (-2,-1,0,1)) OR NEW.older_priority IN (0,1))
     AND typeof(NEW.category)='text' AND length(NEW.category) BETWEEN 1 AND 64
     AND NEW.category NOT GLOB '*[^a-z0-9._-]*'))
 BEGIN SELECT RAISE(ABORT,'invalid provider scope shape'); END;
@@ -340,10 +341,11 @@ WHEN NOT ((NEW.implementation IN ('torznab','newznab') AND NEW.categories IS NOT
     AND typeof(NEW.recent_priority)='integer' AND NEW.recent_priority IN (-100,-2,-1,0,1,2)
     AND typeof(NEW.older_priority)='integer' AND NEW.older_priority IN (-100,-2,-1,0,1,2))
   OR ((NEW.implementation <> 'freebox' OR (NEW.category NOT IN ('.','..') AND NEW.category NOT GLOB '*[^a-z.-]*' AND instr(substr(NEW.category,2),'.')=0))
-    AND (NEW.implementation <> 'tribler' OR (NEW.media_type='tv' AND NEW.recent_priority=0 AND NEW.older_priority=0 AND NEW.initial_state='started' AND NEW.category NOT IN ('.','..'))) AND NEW.implementation IN ('deluge','rtorrent','utorrent','flood','aria2','downloadstation','rqbit','hadouken','tribler','freebox') AND NEW.categories IS NULL AND NEW.anime_categories IS NULL
+    AND (NEW.implementation <> 'tribler' OR (NEW.media_type='tv' AND NEW.category NOT IN ('.','..')))
+    AND NEW.implementation IN ('deluge','rtorrent','utorrent','flood','aria2','downloadstation','rqbit','hadouken','tribler','freebox') AND NEW.categories IS NULL AND NEW.anime_categories IS NULL
     AND NEW.imported_category IS NULL AND NEW.download_client_id IS NULL
-    AND typeof(NEW.recent_priority)='integer' AND NEW.recent_priority IN (0,1)
-    AND typeof(NEW.older_priority)='integer' AND NEW.older_priority IN (0,1)
+    AND typeof(NEW.recent_priority)='integer' AND ((NEW.implementation='rtorrent' AND NEW.recent_priority IN (-2,-1,0,1)) OR NEW.recent_priority IN (0,1))
+    AND typeof(NEW.older_priority)='integer' AND ((NEW.implementation='rtorrent' AND NEW.older_priority IN (-2,-1,0,1)) OR NEW.older_priority IN (0,1))
     AND typeof(NEW.category)='text' AND length(NEW.category) BETWEEN 1 AND 64
     AND NEW.category NOT GLOB '*[^a-z0-9._-]*'))
 BEGIN SELECT RAISE(ABORT,'invalid provider scope shape'); END;
@@ -369,11 +371,11 @@ BEGIN
 END;
 
 CREATE TRIGGER rqbit_scope_insert BEFORE INSERT ON provider_scopes
-WHEN NEW.implementation='rqbit' AND (NEW.category IN ('.','..') OR NEW.recent_priority NOT IN (0,1) OR NEW.older_priority NOT IN (0,1) OR NEW.initial_state NOT IN ('started','stopped') OR NOT EXISTS(SELECT 1 FROM rqbit_roots WHERE provider_id=NEW.provider_id))
+WHEN NEW.implementation='rqbit' AND (NEW.category IN ('.','..') OR NEW.recent_priority NOT IN (0,1) OR NEW.older_priority NOT IN (0,1) OR NEW.initial_state NOT IN ('started','stopped'))
 BEGIN SELECT RAISE(ABORT,'invalid rqbit scope'); END;
 
 CREATE TRIGGER rqbit_scope_update BEFORE UPDATE ON provider_scopes
-WHEN NEW.implementation='rqbit' AND (NEW.category IN ('.','..') OR NEW.recent_priority NOT IN (0,1) OR NEW.older_priority NOT IN (0,1) OR NEW.initial_state NOT IN ('started','stopped') OR NOT EXISTS(SELECT 1 FROM rqbit_roots WHERE provider_id=NEW.provider_id))
+WHEN NEW.implementation='rqbit' AND (NEW.category IN ('.','..') OR NEW.recent_priority NOT IN (0,1) OR NEW.older_priority NOT IN (0,1) OR NEW.initial_state NOT IN ('started','stopped'))
 BEGIN SELECT RAISE(ABORT,'invalid rqbit scope'); END;
 
 CREATE TRIGGER rss_scope_delete AFTER DELETE ON provider_scopes BEGIN
