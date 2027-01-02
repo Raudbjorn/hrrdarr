@@ -283,4 +283,149 @@ mod communication_error_tests {
             );
         }
     }
+
+    #[tokio::test]
+    async fn prepare_download_honors_indexer_timeout_independently_of_client_timeout() {
+        const TORRENT: &[u8] =
+            b"d4:infod6:lengthi1e4:name4:test12:piece lengthi16384e6:pieces20:aaaaaaaaaaaaaaaaaaaaee";
+        let app = axum::Router::new().route(
+            "/slow.torrent",
+            axum::routing::get(|| async {
+                // Exceeds the download client's 1s timeout (7s total deadline), while fitting
+                // within the slow indexer's configured 9s timeout.
+                tokio::time::sleep(std::time::Duration::from_millis(7500)).await;
+                TORRENT.to_vec()
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+
+        let dir = std::env::temp_dir().join(format!("hrrdarr-prep-timeout-{}", Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        let db = Arc::new(Database::open_local(dir.join("db")).await.unwrap());
+        let (_, refresh) = router_with_refresh(db.clone(), None);
+        let create_provider = |body: serde_json::Value| {
+            let ctx = refresh.0.clone();
+            async move {
+                let input: ProviderInput = serde_json::from_value(body).unwrap();
+                let (status, Json(created)) = create(State(ctx), Ok(Json(input))).await.unwrap();
+                assert_eq!(status, axum::http::StatusCode::CREATED);
+                created.id
+            }
+        };
+
+        let client_id = create_provider(serde_json::json!({
+            "name": "Fast Client",
+            "enabled": true,
+            "priority": 1,
+            "http_timeout_seconds": 1,
+            "settings": {
+                "implementation": "qbittorrent",
+                "endpoint": endpoint,
+                "tv": { "category": "tv", "imported_category": null, "recent_priority": 0, "older_priority": 0 },
+                "movies": { "category": "movies", "imported_category": null, "recent_priority": 0, "older_priority": 0 }
+            }
+        }))
+        .await;
+        let slow_indexer_id = create_provider(serde_json::json!({
+            "name": "Long Timeout Indexer",
+            "enabled": true,
+            "priority": 1,
+            "http_timeout_seconds": 9,
+            "settings": {
+                "implementation": "torznab",
+                "endpoint": format!("{endpoint}/api"),
+                "tv": { "categories": [5030], "anime_categories": [] },
+                "movies": { "categories": [2000] }
+            }
+        }))
+        .await;
+        let fast_indexer_id = create_provider(serde_json::json!({
+            "name": "Short Timeout Indexer",
+            "enabled": true,
+            "priority": 1,
+            "http_timeout_seconds": 1,
+            "settings": {
+                "implementation": "torznab",
+                "endpoint": format!("{endpoint}/api"),
+                "tv": { "categories": [5030], "anime_categories": [] },
+                "movies": { "categories": [2000] }
+            }
+        }))
+        .await;
+        let c = db.connect().await.unwrap();
+
+        let make_source = || download::ReleaseSource::Torrent {
+            source: qbittorrent::AddSource::Url(format!("{endpoint}/slow.torrent")),
+            options: qbittorrent::QbitOptions::default(),
+            title: "Slow.Torrent.S01E01".into(),
+        };
+
+        let prepared = refresh
+            .prepare_download(
+                &client_id.to_string(),
+                1,
+                crate::db::MediaTarget::Episode(1),
+                make_source(),
+                SeedLimits::default(),
+                Some(download::LocatorOwner {
+                    id: slow_indexer_id,
+                    revision: 1,
+                    operation: IndexerOperation::Rss,
+                }),
+                true,
+            )
+            .await
+            .expect("indexer 9s timeout must not be cut off by download client 1s timeout");
+        assert!(matches!(prepared, download::PreparedSubmission::Torrent(_)));
+
+        // Conversely, an indexer configured with a 1s timeout fails cleanly under its own budget
+        // and records indexer backoff even when the download client has a longer timeout (exercising
+        // the Movie domain alongside the TV grab above).
+        c.execute(
+            "UPDATE provider_http_options SET timeout_seconds=10 WHERE provider_id=?",
+            [client_id.to_string()],
+        )
+        .await
+        .unwrap();
+        let timed_out = refresh
+            .prepare_download(
+                &client_id.to_string(),
+                1,
+                crate::db::MediaTarget::Movie(1),
+                make_source(),
+                SeedLimits::default(),
+                Some(download::LocatorOwner {
+                    id: fast_indexer_id,
+                    revision: 1,
+                    operation: IndexerOperation::Rss,
+                }),
+                true,
+            )
+            .await;
+        let Err(failure) = timed_out else {
+            panic!("expected indexer timeout");
+        };
+        assert_eq!(failure.error.code, "refresh_timeout");
+        let backoff_failures: i64 = c
+            .query(
+                "SELECT failure_count FROM indexer_status WHERE provider_id=? AND media_type='movies'",
+                [fast_indexer_id.to_string()],
+            )
+            .await
+            .unwrap()
+            .next()
+            .await
+            .unwrap()
+            .expect("timeout must record indexer backoff")
+            .get(0)
+            .unwrap();
+        assert!(backoff_failures >= 1);
+
+        server.abort();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
