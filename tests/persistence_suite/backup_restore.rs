@@ -1999,10 +1999,30 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
         let previous_rqbit;
         let previous_durability;
         let live_triggers;
+        let previous_manual_receipts;
         let undo = match name.as_str() {
             "oidc_session_sid" => {
                 "DROP TABLE oidc_logout_jti;
                  ALTER TABLE administrator_sessions DROP COLUMN oidc_sid_digest;"
+            }
+            "manual_import_receipt_batches" => {
+                let prev = include_str!("../../migrations/0283_manual_import_receipts.sql");
+                let start = prev
+                    .find("CREATE VIEW manual_import_complete_coverage AS")
+                    .unwrap();
+                previous_manual_receipts = format!(
+                    "DROP TRIGGER manual_receipt_after_complete;
+                     DROP TRIGGER manual_receipt_member_after_cancel;
+                     DROP VIEW manual_import_complete_coverage;
+                     DROP TRIGGER manual_import_receipt_member_retained;
+                     DROP TRIGGER manual_import_receipt_member_transition;
+                     DROP TRIGGER manual_import_receipt_member_admit;
+                     DROP INDEX manual_import_receipt_members_operation;
+                     DROP TABLE manual_import_receipt_members;
+                     {}",
+                    &prev[start..]
+                );
+                &previous_manual_receipts
             }
             "provider_http_and_cloudflare" => {
                 "DROP TABLE provider_http_options;

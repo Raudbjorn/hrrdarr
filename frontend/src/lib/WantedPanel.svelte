@@ -13,6 +13,7 @@
   import { WANTED_PAGE_SIZES, MAX_WANTED_SEARCH_TARGETS, availabilityLabel, cutoffLabel, defaultOptions, episodeLabel, formatDate, lastSearchLabel, monitoredLabel, receiptSummary, retainVisible, sameWantedWork, searchBody, selectedIds, sortChoices, savedWantedOptions, wantedQuery, type WantedOptions } from './wanted-view';
   import SavedViews from './SavedViews.svelte';
   import ReleaseSearchPanel from './ReleaseSearchPanel.svelte';
+  import InteractiveImportModal from './InteractiveImportModal.svelte';
   import { receiptHash } from './routes';
   import {completeSelection} from './saved-views';
   type Item = TvWantedItem | MovieWantedItem;
@@ -23,13 +24,14 @@
 
   let { kind, onkind, onsettings = () => {} }: { kind: WantedKind; onkind: (kind: WantedKind) => void; onsettings?: (domain: MediaDomain) => void } = $props();
   let interactiveTarget = $state<{ target: MediaTarget; label: string } | null>(null);
+  let interactiveImportOpen = $state(false);
 
   let domain = $state<MediaDomain>('tv');
   let options = $state<WantedOptions>(defaultOptions('tv'));
   let page = $state<WantedPage<Item> | null>(null), loading = $state(false), loadError = $state('');
   let selection = $state<Set<number>>(new Set());
   let providers = $state<ApiPage<Provider> | null>(null), providerOffset = $state(0), providerError = $state(''), providerLoading = $state(false);
-  let knownProviders = $state<Provider[]>([]), indexerId = $state(''), clientId = $state('');
+  let knownProviders = $state<Provider[]>([]), indexerId = $state('all'), clientId = $state('');
   let searching = $state(false), pending = $state<{ domain: MediaDomain; body: WantedSearchInput } | null>(null), uncertain = $state(false);
   // A discarded uncertain request keeps its identity: the same work must not be admitted twice.
   let discarded = $state<{ domain: MediaDomain; body: WantedSearchInput } | null>(null);
@@ -46,14 +48,15 @@
   const listName = $derived(kind === 'missing' ? `Missing ${noun}` : `Cutoff unmet ${noun}`);
   const visibleIds = $derived(page?.items.map((item) => item.target.id) ?? []);
   const allVisibleSelected = $derived(visibleIds.length > 0 && visibleIds.every((id) => selection.has(id)));
-  const indexer = $derived(knownProviders.find((p) => p.id === indexerId) ?? null);
-  const client = $derived(knownProviders.find((p) => p.id === clientId) ?? null);
+  const allIndexers = $derived(indexerId === 'all');
+  const indexer = $derived(allIndexers ? null : knownProviders.find((p) => p.id === indexerId) ?? null);
+  const client = $derived(allIndexers ? null : knownProviders.find((p) => p.id === clientId) ?? null);
   const indexers = $derived(knownProviders.filter((p) => p.enabled && isIndexer(p) && indexerScope(p, domain)?.enable_automatic_search !== false && indexerScope(p, domain) !== null));
   const clients = $derived(knownProviders.filter((p) => eligibleDownloadClient(p, domain, indexer)));
   const currentQuery = $derived(wantedQuery(domain, kind, options));
   const busy = $derived(loading || searching || monitoring || choosing);
   const currentResults = $derived(!!page && !loadError && currentQuery === loadedQuery);
-  const searchReady = $derived(!!indexer && (!clientId || !!client) && !busy && !uncertain && pending === null && currentResults);
+  const searchReady = $derived((allIndexers ? indexers.length > 0 : !!indexer) && (!clientId || !!client) && !busy && !uncertain && pending === null && currentResults);
 
   async function load() {
     const version = ++readVersion, scope = domain, list = kind, query = wantedQuery(scope, list, options);
@@ -93,7 +96,7 @@
   function changeDomain(next: MediaDomain) {
     // An unreconciled request keeps its own domain; switching would retarget a retained body.
     if (next === domain || busy || uncertain || pending !== null) return;
-    domain = next; options = defaultOptions(next); indexerId = ''; clientId = '';
+    domain = next; options = defaultOptions(next); indexerId = 'all'; clientId = '';
     receipt = null; statuses = []; searchError = ''; resetScope(); void load();
   }
   function update(patch: Partial<WantedOptions>, keepOffset = false) {
@@ -160,17 +163,17 @@
     if (!uncertain) pending = null;
   }
   function searchSelected() {
-    if (!indexer || !searchReady) return;
+    if (!searchReady) return;
     const ids = selectedIds(selection);
     if (!ids.length || ids.length > MAX_WANTED_SEARCH_TARGETS) return;
-    void submit(domain, searchBody(crypto.randomUUID(), kind, { kind: 'ids', ids }, indexer, clientSelection()));
+    void submit(domain, searchBody(crypto.randomUUID(), kind, { kind: 'ids', ids }, allIndexers ? null : indexer, clientSelection()));
   }
   function searchAll() {
-    if (!indexer || !searchReady) return;
+    if (!searchReady) return;
     const scope = domain === 'movies' && kind === 'missing' && options.availability !== 'all'
       ? { kind: 'all' as const, monitored: options.monitored, availability: options.availability }
       : { kind: 'all' as const, monitored: options.monitored };
-    void submit(domain, searchBody(crypto.randomUUID(), kind, scope, indexer, clientSelection()));
+    void submit(domain, searchBody(crypto.randomUUID(), kind, scope, allIndexers ? null : indexer, clientSelection()));
   }
   const groupItem = $derived.by(() => {
     if (domain !== 'tv' || selection.size !== 1) return null;
@@ -179,13 +182,13 @@
   });
   function searchGroup(scope: 'season' | 'series') {
     const row = groupItem;
-    if (!row || !indexer || !searchReady || busy) return;
+    if (!row || !searchReady || busy) return;
     const label = scope === 'season' ? `${row.series_title}, season ${row.season}` : row.series_title;
-    if (!window.confirm(`Search ${listName.toLowerCase()} across ${label} on ${indexer.name}? Includes monitored, aired episodes beyond this page. Each accepted episode may start a download.`)) return;
+    if (!window.confirm(`Search ${listName.toLowerCase()} across ${label} on ${indexer ? indexer.name : 'all enabled indexers'}? Includes monitored, aired episodes beyond this page. Each accepted episode may start a download.`)) return;
     const request = scope === 'season'
       ? { kind: 'season' as const, series_id: row.series_id, season: row.season }
       : { kind: 'series' as const, series_id: row.series_id };
-    void submit('tv', searchBody(crypto.randomUUID(), kind, request, indexer, clientSelection()));
+    void submit('tv', searchBody(crypto.randomUUID(), kind, request, allIndexers ? null : indexer, clientSelection()));
   }
   async function readStatuses() {
     const current = receipt;
@@ -244,6 +247,7 @@
   <div class="bar">
     <nav aria-label={tr("Wanted lists")}><button aria-pressed={kind === 'missing'} disabled={busy} onclick={() => onkind('missing')}>{tr("Missing")}</button><button aria-pressed={kind === 'cutoff'} disabled={busy} onclick={() => onkind('cutoff')}>Cutoff unmet</button></nav>
     <nav aria-label={tr("Wanted media type")}><button aria-pressed={domain === 'tv'} disabled={busy || uncertain || pending !== null} onclick={() => changeDomain('tv')}>{tr("TV")}</button><button aria-pressed={domain === 'movies'} disabled={busy || uncertain || pending !== null} onclick={() => changeDomain('movies')}>{tr("Movies")}</button></nav>
+    <button type="button" disabled={busy} onclick={() => { interactiveImportOpen = true; }}>{tr("Interactive Import")}</button>
   </div>
   <p class="muted">{kind === 'missing'
     ? domain === 'tv' ? 'Episodes without an associated file whose air time plus series runtime has passed. Specials are included.' : tr('Library movies with a known year and no associated file, including movies not yet available.')
@@ -320,9 +324,17 @@
     <div class="interactive-panel">
       <button type="button" onclick={() => { interactiveTarget = null; }}>{tr("Close interactive search")}</button>
       {#key `${interactiveTarget.target.media_type}:${interactiveTarget.target.id}`}
-        <ReleaseSearchPanel target={interactiveTarget.target} label={interactiveTarget.label} {onsettings} />
+        <ReleaseSearchPanel target={interactiveTarget.target} label={interactiveTarget.label} initialSearch="interactive" {onsettings} />
       {/key}
     </div>
+  {/if}
+
+  {#if interactiveImportOpen}
+    <InteractiveImportModal
+      {domain}
+      onclose={() => { interactiveImportOpen = false; }}
+      oncomplete={() => { void load(); }}
+    />
   {/if}
 
   <section class="search" aria-label={tr("Wanted search")}>
@@ -332,8 +344,8 @@
     <fieldset disabled={searching || uncertain || pending !== null}>
       <legend>{tr("Search providers")}</legend>
       {#if domain === 'tv'}<p>{tr("Select one episode to search its season or series across this list. Group searches include only monitored episodes in monitored seasons after airing ends.")}</p>{/if}
-      <label>Wanted search indexer<select bind:value={indexerId} onchange={() => { clientId = ''; }}><option value="">{tr("Choose an indexer")}</option>{#each indexers as provider (provider.id)}<option value={provider.id}>{provider.name}</option>{/each}</select></label>
-      <label>{tr("Wanted download client")}<select bind:value={clientId}><option value="">{tr("Default — choose from eligible clients")}</option>{#each clients as provider (provider.id)}<option value={provider.id}>{provider.name}</option>{/each}</select></label>
+      <label>Wanted search indexer<select bind:value={indexerId} onchange={() => { clientId = ''; }}><option value="">{tr("Choose an indexer")}</option><option value="all">{tr("All enabled indexers")}</option>{#each indexers as provider (provider.id)}<option value={provider.id}>{provider.name}</option>{/each}</select></label>
+      <label>{tr("Wanted download client")}<select disabled={allIndexers} bind:value={clientId}><option value="">{tr("Default — choose from eligible clients")}</option>{#each clients as provider (provider.id)}<option value={provider.id}>{provider.name}</option>{/each}</select></label>
       <div class="actions">
         {#if providers && (providerOffset > 0 || providers.total > providers.limit)}
           <button type="button" disabled={providerLoading || providerOffset === 0} onclick={() => loadProviders(Math.max(0, providerOffset - 25))}>{tr("Previous providers")}</button>

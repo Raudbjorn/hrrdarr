@@ -989,3 +989,64 @@ async fn interactive_grab_override_allows_single_season_multi_episode_and_reject
     );
     assert_eq!(*peer.adds.lock().unwrap(), vec![tv_hash]);
 }
+
+#[tokio::test]
+async fn interactive_multi_indexer_season_search_and_protocol_without_client() {
+    let scratch = Scratch(
+        std::env::temp_dir().join(format!("hrrdarr-multi-season-{}", uuid::Uuid::new_v4())),
+    );
+    std::fs::create_dir(&scratch.0).unwrap();
+    let db = Arc::new(Database::open_local(scratch.0.join("db")).await.unwrap());
+    seed(&db).await;
+    let peer = Arc::new(MultiPeer::default());
+    let pack_hash = "d".repeat(40);
+    peer.idx_a_offers.lock().unwrap().push(MockOffer {
+        title: "Harbor.S01.1080p.WEB-DL-PACK".into(),
+        hash: pack_hash.clone(),
+        category: 5030,
+    });
+    let (remote_base, _remote) = serve(
+        axum::Router::new()
+            .fallback(multi_peer)
+            .with_state(peer.clone()),
+    )
+    .await;
+    let (base, _api, client) = app(db.clone()).await;
+    // Deliberately configure indexers without any download client: interactive review still works.
+    let _idx_a = add_torznab(&base, "IdxA", &format!("{remote_base}/idx-a"), 1).await;
+    let _idx_b = add_torznab(&base, "IdxB", &format!("{remote_base}/idx-b"), 2).await;
+
+    let req_id = uuid::Uuid::new_v4().to_string();
+    let (code, cmd) = request(
+        &base,
+        "POST",
+        "/api/v1/search/commands",
+        json!({
+            "request_id": req_id,
+            "mode": "interactive",
+            "target": {"media_type": "episode", "id": 1},
+            "season": 1,
+            "client_selection": {"kind": "default"},
+            "priority": "normal"
+        }),
+    )
+    .await;
+    assert_eq!(code, 202, "{cmd}");
+    assert_eq!(cmd["season"], 1);
+
+    let driver = capacity_driver(&db, client).await;
+    step_until_idle(&db, &driver, 16).await;
+
+    let (code, results) = request(
+        &base,
+        "GET",
+        &format!("/api/v1/search/commands/{req_id}/results?limit=25&offset=0"),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(code, 200, "{results}");
+    let items = results["items"].as_array().unwrap();
+    assert_eq!(items.len(), 1, "{results}");
+    assert_eq!(items[0]["indexer_name"], "IdxA");
+    assert_eq!(items[0]["protocol"], "torrent");
+}

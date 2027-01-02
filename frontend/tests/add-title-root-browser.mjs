@@ -129,7 +129,8 @@ try {
       }
       await page.getByLabel(/Start search for missing/).check();
       const indexer = page.getByLabel('Automatic search indexer');
-      assert.equal(await indexer.evaluate(node => node.validity.valueMissing), true);
+      // Multi-indexer search-on-add defaults to All enabled indexers when indexers exist.
+      await indexer.locator('option:checked').filter({ hasText: 'All enabled indexers' }).waitFor({ state: 'attached' });
       await indexer.selectOption({ label: 'Harbor indexer' });
       await submit.click();
       await page.waitForFunction(key => localStorage.getItem(key) === '1', `hrrdarr.add.root.${domain}`);

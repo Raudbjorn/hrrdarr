@@ -1,5 +1,6 @@
 <script lang="ts">
   import { useTranslation } from './i18n';
+  import PathPicker from './PathPicker.svelte';
   import { formatSeconds } from './instant';
   import { onMount, untrack } from 'svelte';
   import type { ApiPage, CommandPriority, DownloadedScanCommand, MediaDomain, Provider, ScanChild, ScanChildResumeInput, ScanCleanupResumeInput, ScanDisposition, ScanMode } from './api.generated';
@@ -361,6 +362,7 @@
   <form onsubmit={(event) => { event.preventDefault(); void submit(); }}>
     <h3>{tr("New")} {label(scope)} {tr("scan")}</h3>
     <label>{tr("Downloaded file or folder")}<input aria-label={tr("Downloaded file or folder")} bind:value={path} required maxlength="4096" autocomplete="off" spellcheck="false" placeholder="/downloads/Release.Name" disabled={busy} aria-describedby="scan-path-help" /></label>
+    <PathPicker label={tr('Browse downloaded files or folders')} path={path} files allowFolder disabled={busy} choose={value=>{path=value;}} />
     <p id="scan-path-help" class="muted">{tr("An absolute server path: one release, or a folder of releases such as a completed-downloads folder. A path that does not exist finishes without importing anything.")}</p>
     <label>{tr("Scan transfer mode")}<select aria-label={tr("Scan transfer mode")} bind:value={mode} disabled={busy} aria-describedby="scan-mode-help">
       <option value="copy">{tr("Copy (keep the downloaded file)")}</option>

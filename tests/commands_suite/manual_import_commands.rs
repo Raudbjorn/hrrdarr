@@ -1464,6 +1464,554 @@ async fn reset_quality_definitions_command_title_modes_and_domain_isolation() {
     api.stop().await;
 }
 
+// Scenario 9 (#892): multi-file manual import batch bound to a single observed download receipt
+// registers every member atomically and defers manual_import_complete_coverage and mark_imported
+// until ALL member operations reach phase='complete', while rejecting cross-domain receipt IDs.
+#[tokio::test]
+async fn multi_file_manual_receipt_defers_completion_until_all_members_finish() {
+    let ctx = ctx_metadata_only("receipt-batch").await;
+    let (tv_root, ep1) = add_series(&ctx.base, &ctx.scratch.0, 141).await;
+    let (tv_root2, ep2) = add_series(&ctx.base, &ctx.scratch.0, 142).await;
+    let movie_root = ctx.scratch.0.join("movies-rcpt");
+    std::fs::create_dir_all(&movie_root).unwrap();
+
+    let c = ctx.db.connect().await.unwrap();
+    let series_id: i64 = c
+        .query("SELECT series_id FROM episodes WHERE id=?", [ep1])
+        .await
+        .unwrap()
+        .next()
+        .await
+        .unwrap()
+        .unwrap()
+        .get(0)
+        .unwrap();
+    let client_id = Uuid::new_v4().to_string();
+    let indexer_id = Uuid::new_v4().to_string();
+    let rss_cmd_id = Uuid::new_v4().to_string();
+    let cand_id = Uuid::new_v4().to_string();
+    let fp = "a".repeat(64);
+    let payload_sha = "b".repeat(64);
+    let obs_hash = "1".repeat(40);
+    let sub_ident = json!({
+        "version": 1,
+        "target": { "media_type": "episode", "id": ep1 },
+        "hashes": [obs_hash],
+        "settings_fingerprint": fp,
+        "payload_sha256": payload_sha
+    })
+    .to_string();
+    c.execute_batch(&format!(
+        "INSERT INTO providers(id,name,implementation,endpoint,enabled,priority,revision,settings_version) VALUES
+            ('{client_id}','qbit-rcpt','qbittorrent','http://127.0.0.1:8080',1,1,1,1),
+            ('{indexer_id}','idx-rcpt','torznab','http://127.0.0.1:9100',1,1,1,1);
+         INSERT INTO provider_scopes(provider_id,implementation,media_type,category,imported_category,recent_priority,older_priority,initial_state,content_layout,sequential_order,first_last_first,add_tags)
+            VALUES('{client_id}','qbittorrent','tv','tv','tv-imported',0,0,'started','default',0,0,0);
+         INSERT INTO provider_scopes(provider_id,implementation,media_type,categories,anime_categories,anime_standard_format_search)
+            VALUES('{indexer_id}','torznab','tv','[5030]','[]',0);
+         INSERT INTO rss_commands(id,name,media_type,indexer_id,indexer_revision,client_id,client_revision,priority,status,attempts,next_attempt_at,created_at,selection_kind)
+            VALUES('{rss_cmd_id}','rss_sync','tv','{indexer_id}',1,'{client_id}',1,0,'queued',0,0,1,'legacy_fixed');
+         INSERT INTO rss_candidates(id,command_id,media_type,indexer_id,indexer_revision,client_id,client_revision,fingerprint,title,private_payload,series_id,status,decision_reasons_json,attempts,created_at,updated_at,selection_kind)
+            VALUES('{cand_id}','{rss_cmd_id}','tv','{indexer_id}',1,'{client_id}',1,'{fp}','Pack.S01',zeroblob(32),{series_id},'pending','[]',0,1,1,'legacy_fixed');
+         INSERT INTO rss_candidate_episodes(candidate_id,series_id,episode_id) VALUES('{cand_id}',{series_id},{ep1});
+         UPDATE rss_candidates SET status='prepared',submission_identity_json='{sub_ident}' WHERE id='{cand_id}';
+         INSERT INTO rss_hash_claims(client_id,hash,candidate_id) VALUES('{client_id}','{obs_hash}','{cand_id}');
+         UPDATE rss_candidates SET status='submitting',private_payload=NULL WHERE id='{cand_id}';
+         UPDATE rss_candidates SET status='observed',observed_hash='{obs_hash}' WHERE id='{cand_id}';
+         INSERT INTO movie_metadata(id,title,year) VALUES(9101,'CrossFilm',2025);
+         INSERT INTO movies(id,metadata_id,path) VALUES(9101,9101,'{}');",
+        movie_root.to_str().unwrap()
+    ))
+    .await
+    .unwrap();
+    drop(c);
+
+    // Cross-domain movie preview referencing a TV receipt must be refused with 409 at batch admission.
+    let bad_src = ctx.scratch.0.join("cross.mkv");
+    std::fs::write(&bad_src, b"cross-bytes").unwrap();
+    let (code, bad_prev) = request(
+        &ctx.base,
+        "POST",
+        "/api/v1/imports",
+        json!({
+            "target":{"media_type":"movie","id":9101},
+            "source":bad_src,
+            "destination":movie_root.join("CrossFilm (2025).mkv"),
+            "mode":"copy",
+            "download_id":cand_id
+        }),
+    )
+    .await;
+    assert_eq!(code, 202, "{bad_prev}");
+    let (code, rejected) = submit_batch(
+        &ctx.base,
+        vec![bad_prev["id"].as_str().unwrap().to_owned()],
+        "normal",
+    )
+    .await;
+    assert_eq!(code, 409, "{rejected}");
+    assert_eq!(rejected["error"]["code"], "manual_import_receipt_invalid");
+
+    // Two TV previews sharing the same observed receipt.
+    let src1 = ctx.scratch.0.join("pack-e1.mkv");
+    let src2 = ctx.scratch.0.join("pack-e2.mkv");
+    std::fs::write(&src1, b"ep1-pack-bytes").unwrap();
+    std::fs::write(&src2, b"ep2-pack-bytes").unwrap();
+    let (code, p1) = request(
+        &ctx.base,
+        "POST",
+        "/api/v1/imports",
+        json!({"target":{"media_type":"episode","id":ep1},"source":src1,"destination":tv_root.join("ep1.mkv"),"mode":"copy","download_id":cand_id}),
+    )
+    .await;
+    assert_eq!(code, 202, "{p1}");
+    let (code, p2) = request(
+        &ctx.base,
+        "POST",
+        "/api/v1/imports",
+        json!({"target":{"media_type":"episode","id":ep2},"source":src2,"destination":tv_root2.join("ep2.mkv"),"mode":"copy","download_id":cand_id}),
+    )
+    .await;
+    assert_eq!(code, 202, "{p2}");
+    let op1 = p1["id"].as_str().unwrap().to_owned();
+    let op2 = p2["id"].as_str().unwrap().to_owned();
+
+    // Admit batch without starting worker so we control exact per-file execution order.
+    let (code, admitted) = submit_batch(&ctx.base, vec![op1.clone(), op2.clone()], "normal").await;
+    assert_eq!(code, 202, "{admitted}");
+    let c = ctx.db.connect().await.unwrap();
+    let member_count: i64 = c
+        .query(
+            "SELECT count(*) FROM manual_import_receipt_members WHERE candidate_id=?",
+            [cand_id.clone()],
+        )
+        .await
+        .unwrap()
+        .next()
+        .await
+        .unwrap()
+        .unwrap()
+        .get(0)
+        .unwrap();
+    assert_eq!(member_count, 2);
+    drop(c);
+
+    // Executing ONLY file #1 must NOT mark receipt complete or schedule mark_imported.
+    let (code, done1) = request(
+        &ctx.base,
+        "POST",
+        &format!("/api/v1/imports/{op1}/execute"),
+        json!({}),
+    )
+    .await;
+    assert_eq!(code, 200, "{done1}");
+    assert_eq!(done1["status"], "complete");
+    let c = ctx.db.connect().await.unwrap();
+    let complete_after_1 = c
+        .query(
+            "SELECT 1 FROM manual_import_complete_coverage WHERE candidate_id=?",
+            [cand_id.clone()],
+        )
+        .await
+        .unwrap()
+        .next()
+        .await
+        .unwrap()
+        .is_some();
+    assert!(
+        !complete_after_1,
+        "receipt must not complete after only 1 of 2 files"
+    );
+    let controls_after_1: i64 = c
+        .query(
+            "SELECT count(*) FROM client_controls WHERE candidate_id=? AND action='mark_imported'",
+            [cand_id.clone()],
+        )
+        .await
+        .unwrap()
+        .next()
+        .await
+        .unwrap()
+        .unwrap()
+        .get(0)
+        .unwrap();
+    assert_eq!(controls_after_1, 0);
+    drop(c);
+
+    // Executing file #2 completes ALL members -> coverage appears and mark_imported is scheduled.
+    let (code, done2) = request(
+        &ctx.base,
+        "POST",
+        &format!("/api/v1/imports/{op2}/execute"),
+        json!({}),
+    )
+    .await;
+    assert_eq!(code, 200, "{done2}");
+    assert_eq!(done2["status"], "complete");
+    let c = ctx.db.connect().await.unwrap();
+    let complete_after_2 = c
+        .query(
+            "SELECT 1 FROM manual_import_complete_coverage WHERE candidate_id=?",
+            [cand_id.clone()],
+        )
+        .await
+        .unwrap()
+        .next()
+        .await
+        .unwrap()
+        .is_some();
+    assert!(
+        complete_after_2,
+        "receipt must be complete once all members finish"
+    );
+    let controls_after_2: i64 = c
+        .query(
+            "SELECT count(*) FROM client_controls WHERE candidate_id=? AND action='mark_imported'",
+            [cand_id.clone()],
+        )
+        .await
+        .unwrap()
+        .next()
+        .await
+        .unwrap()
+        .unwrap()
+        .get(0)
+        .unwrap();
+    assert_eq!(controls_after_2, 1);
+    drop(c);
+
+    // Scenario 9b: cancelling a queued receipt-bound member before execution must not permanently
+    // block coverage/mark_imported once a replacement operation for that receipt finishes, while
+    // retaining all historical member rows and refusing completion when all members are cancelled.
+    let (tv_root3, ep3) = add_series(&ctx.base, &ctx.scratch.0, 143).await;
+    let (tv_root4, ep4) = add_series(&ctx.base, &ctx.scratch.0, 144).await;
+    let c = ctx.db.connect().await.unwrap();
+    let series3: i64 = c
+        .query("SELECT series_id FROM episodes WHERE id=?", [ep3])
+        .await
+        .unwrap()
+        .next()
+        .await
+        .unwrap()
+        .unwrap()
+        .get(0)
+        .unwrap();
+    let cand2_id = Uuid::new_v4().to_string();
+    let fp2 = "c".repeat(64);
+    let obs_hash2 = "2".repeat(40);
+    let sub_ident2 = json!({
+        "version": 1,
+        "target": { "media_type": "episode", "id": ep3 },
+        "hashes": [obs_hash2],
+        "settings_fingerprint": fp2,
+        "payload_sha256": payload_sha
+    })
+    .to_string();
+    c.execute_batch(&format!(
+        "INSERT INTO rss_candidates(id,command_id,media_type,indexer_id,indexer_revision,client_id,client_revision,fingerprint,title,private_payload,series_id,status,decision_reasons_json,attempts,created_at,updated_at,selection_kind)
+            VALUES('{cand2_id}','{rss_cmd_id}','tv','{indexer_id}',1,'{client_id}',1,'{fp2}','Pack2.S01',zeroblob(32),{series3},'pending','[]',0,1,1,'legacy_fixed');
+         INSERT INTO rss_candidate_episodes(candidate_id,series_id,episode_id) VALUES('{cand2_id}',{series3},{ep3});
+         UPDATE rss_candidates SET status='prepared',submission_identity_json='{sub_ident2}' WHERE id='{cand2_id}';
+         INSERT INTO rss_hash_claims(client_id,hash,candidate_id) VALUES('{client_id}','{obs_hash2}','{cand2_id}');
+         UPDATE rss_candidates SET status='submitting',private_payload=NULL WHERE id='{cand2_id}';
+         UPDATE rss_candidates SET status='observed',observed_hash='{obs_hash2}' WHERE id='{cand2_id}';"
+    ))
+    .await
+    .unwrap();
+    drop(c);
+
+    let src3 = ctx.scratch.0.join("pack2-e1.mkv");
+    let src4 = ctx.scratch.0.join("pack2-e2.mkv");
+    std::fs::write(&src3, b"ep3-pack-bytes").unwrap();
+    std::fs::write(&src4, b"ep4-pack-bytes").unwrap();
+    let (code, p3) = request(
+        &ctx.base,
+        "POST",
+        "/api/v1/imports",
+        json!({"target":{"media_type":"episode","id":ep3},"source":src3,"destination":tv_root3.join("ep3.mkv"),"mode":"copy","download_id":cand2_id}),
+    )
+    .await;
+    assert_eq!(code, 202, "{p3}");
+    let (code, p4) = request(
+        &ctx.base,
+        "POST",
+        "/api/v1/imports",
+        json!({"target":{"media_type":"episode","id":ep4},"source":src4,"destination":tv_root4.join("ep4.mkv"),"mode":"copy","download_id":cand2_id}),
+    )
+    .await;
+    assert_eq!(code, 202, "{p4}");
+    let op3 = p3["id"].as_str().unwrap().to_owned();
+    let op4 = p4["id"].as_str().unwrap().to_owned();
+    let (code, admitted2) = submit_batch(&ctx.base, vec![op3.clone(), op4.clone()], "normal").await;
+    assert_eq!(code, 202, "{admitted2}");
+    let cmd3 = admitted2[0]["id"].as_str().unwrap().to_owned();
+    let cmd4 = admitted2[1]["id"].as_str().unwrap().to_owned();
+
+    // Cancelling ALL queued commands must NOT mark the receipt complete.
+    let (code, _) = request(
+        &ctx.base,
+        "POST",
+        &format!("/api/v1/manual-import/commands/{cmd3}/cancel"),
+        json!({}),
+    )
+    .await;
+    assert_eq!(code, 200);
+    let (code, _) = request(
+        &ctx.base,
+        "POST",
+        &format!("/api/v1/manual-import/commands/{cmd4}/cancel"),
+        json!({}),
+    )
+    .await;
+    assert_eq!(code, 200);
+    let c = ctx.db.connect().await.unwrap();
+    assert!(
+        c.query(
+            "SELECT 1 FROM manual_import_complete_coverage WHERE candidate_id=?",
+            [cand2_id.clone()]
+        )
+        .await
+        .unwrap()
+        .next()
+        .await
+        .unwrap()
+        .is_none(),
+        "all-cancelled members must not complete receipt"
+    );
+    drop(c);
+
+    // Re-authorizing replacement previews for both files waits until BOTH replacements complete,
+    // then completes coverage and enqueues mark_imported while retaining all 4 member rows.
+    let (code, r3) = request(
+        &ctx.base,
+        "POST",
+        "/api/v1/imports",
+        json!({"target":{"media_type":"episode","id":ep3},"source":src3,"destination":tv_root3.join("ep3.mkv"),"mode":"copy","download_id":cand2_id}),
+    )
+    .await;
+    assert_eq!(code, 202, "{r3}");
+    let (code, r4) = request(
+        &ctx.base,
+        "POST",
+        "/api/v1/imports",
+        json!({"target":{"media_type":"episode","id":ep4},"source":src4,"destination":tv_root4.join("ep4.mkv"),"mode":"copy","download_id":cand2_id}),
+    )
+    .await;
+    assert_eq!(code, 202, "{r4}");
+    let rep3 = r3["id"].as_str().unwrap().to_owned();
+    let rep4 = r4["id"].as_str().unwrap().to_owned();
+    let (code, _) = submit_batch(&ctx.base, vec![rep3.clone(), rep4.clone()], "normal").await;
+    assert_eq!(code, 202);
+
+    let (code, _) = request(
+        &ctx.base,
+        "POST",
+        &format!("/api/v1/imports/{rep3}/execute"),
+        json!({}),
+    )
+    .await;
+    assert_eq!(code, 200);
+    let c = ctx.db.connect().await.unwrap();
+    assert!(
+        c.query(
+            "SELECT 1 FROM manual_import_complete_coverage WHERE candidate_id=?",
+            [cand2_id.clone()]
+        )
+        .await
+        .unwrap()
+        .next()
+        .await
+        .unwrap()
+        .is_none(),
+        "must wait for rep4 even though op3/op4 were cancelled"
+    );
+    drop(c);
+
+    let (code, _) = request(
+        &ctx.base,
+        "POST",
+        &format!("/api/v1/imports/{rep4}/execute"),
+        json!({}),
+    )
+    .await;
+    assert_eq!(code, 200);
+    let c = ctx.db.connect().await.unwrap();
+    assert!(
+        c.query(
+            "SELECT 1 FROM manual_import_complete_coverage WHERE candidate_id=?",
+            [cand2_id.clone()]
+        )
+        .await
+        .unwrap()
+        .next()
+        .await
+        .unwrap()
+        .is_some(),
+        "receipt must complete once replacement members finish despite cancelled predecessors"
+    );
+    let retained_rows: i64 = c
+        .query(
+            "SELECT count(*) FROM manual_import_receipt_members WHERE candidate_id=?",
+            [cand2_id.clone()],
+        )
+        .await
+        .unwrap()
+        .next()
+        .await
+        .unwrap()
+        .unwrap()
+        .get(0)
+        .unwrap();
+    assert_eq!(retained_rows, 4);
+    let controls_cand2: i64 = c
+        .query(
+            "SELECT count(*) FROM client_controls WHERE candidate_id=? AND action='mark_imported'",
+            [cand2_id.clone()],
+        )
+        .await
+        .unwrap()
+        .next()
+        .await
+        .unwrap()
+        .unwrap()
+        .get(0)
+        .unwrap();
+    assert_eq!(controls_cand2, 1);
+    drop(c);
+
+    // Scenario 9c: completing member A while member B is queued defers mark_imported, then
+    // cancelling member B immediately completes coverage AND schedules mark_imported.
+    let (tv_root5, ep5) = add_series(&ctx.base, &ctx.scratch.0, 145).await;
+    let (tv_root6, ep6) = add_series(&ctx.base, &ctx.scratch.0, 146).await;
+    let c = ctx.db.connect().await.unwrap();
+    let series5: i64 = c
+        .query("SELECT series_id FROM episodes WHERE id=?", [ep5])
+        .await
+        .unwrap()
+        .next()
+        .await
+        .unwrap()
+        .unwrap()
+        .get(0)
+        .unwrap();
+    let cand3_id = Uuid::new_v4().to_string();
+    let fp3 = "d".repeat(64);
+    let obs_hash3 = "3".repeat(40);
+    let sub_ident3 = json!({
+        "version": 1,
+        "target": { "media_type": "episode", "id": ep5 },
+        "hashes": [obs_hash3],
+        "settings_fingerprint": fp3,
+        "payload_sha256": payload_sha
+    })
+    .to_string();
+    c.execute_batch(&format!(
+        "INSERT INTO rss_candidates(id,command_id,media_type,indexer_id,indexer_revision,client_id,client_revision,fingerprint,title,private_payload,series_id,status,decision_reasons_json,attempts,created_at,updated_at,selection_kind)
+            VALUES('{cand3_id}','{rss_cmd_id}','tv','{indexer_id}',1,'{client_id}',1,'{fp3}','Pack3.S01',zeroblob(32),{series5},'pending','[]',0,1,1,'legacy_fixed');
+         INSERT INTO rss_candidate_episodes(candidate_id,series_id,episode_id) VALUES('{cand3_id}',{series5},{ep5});
+         UPDATE rss_candidates SET status='prepared',submission_identity_json='{sub_ident3}' WHERE id='{cand3_id}';
+         INSERT INTO rss_hash_claims(client_id,hash,candidate_id) VALUES('{client_id}','{obs_hash3}','{cand3_id}');
+         UPDATE rss_candidates SET status='submitting',private_payload=NULL WHERE id='{cand3_id}';
+         UPDATE rss_candidates SET status='observed',observed_hash='{obs_hash3}' WHERE id='{cand3_id}';"
+    ))
+    .await
+    .unwrap();
+    drop(c);
+
+    let src5 = ctx.scratch.0.join("pack3-e1.mkv");
+    let src6 = ctx.scratch.0.join("pack3-e2.mkv");
+    std::fs::write(&src5, b"ep5-pack-bytes").unwrap();
+    std::fs::write(&src6, b"ep6-pack-bytes").unwrap();
+    let (code, p5) = request(
+        &ctx.base,
+        "POST",
+        "/api/v1/imports",
+        json!({"target":{"media_type":"episode","id":ep5},"source":src5,"destination":tv_root5.join("ep5.mkv"),"mode":"copy","download_id":cand3_id}),
+    )
+    .await;
+    assert_eq!(code, 202, "{p5}");
+    let (code, p6) = request(
+        &ctx.base,
+        "POST",
+        "/api/v1/imports",
+        json!({"target":{"media_type":"episode","id":ep6},"source":src6,"destination":tv_root6.join("ep6.mkv"),"mode":"copy","download_id":cand3_id}),
+    )
+    .await;
+    assert_eq!(code, 202, "{p6}");
+    let op5 = p5["id"].as_str().unwrap().to_owned();
+    let op6 = p6["id"].as_str().unwrap().to_owned();
+    let (code, admitted3) = submit_batch(&ctx.base, vec![op5.clone(), op6.clone()], "normal").await;
+    assert_eq!(code, 202, "{admitted3}");
+    let cmd6 = admitted3[1]["id"].as_str().unwrap().to_owned();
+
+    // Complete op5 first while op6 is queued -> deferred.
+    let (code, _) = request(
+        &ctx.base,
+        "POST",
+        &format!("/api/v1/imports/{op5}/execute"),
+        json!({}),
+    )
+    .await;
+    assert_eq!(code, 200);
+    let c = ctx.db.connect().await.unwrap();
+    let controls_before_cancel: i64 = c
+        .query(
+            "SELECT count(*) FROM client_controls WHERE candidate_id=? AND action='mark_imported'",
+            [cand3_id.clone()],
+        )
+        .await
+        .unwrap()
+        .next()
+        .await
+        .unwrap()
+        .unwrap()
+        .get(0)
+        .unwrap();
+    assert_eq!(controls_before_cancel, 0);
+    drop(c);
+
+    // Cancel the remaining unfinished member op6 -> coverage becomes complete AND mark_imported is scheduled.
+    let (code, _) = request(
+        &ctx.base,
+        "POST",
+        &format!("/api/v1/manual-import/commands/{cmd6}/cancel"),
+        json!({}),
+    )
+    .await;
+    assert_eq!(code, 200);
+    let c = ctx.db.connect().await.unwrap();
+    assert!(
+        c.query(
+            "SELECT 1 FROM manual_import_complete_coverage WHERE candidate_id=?",
+            [cand3_id.clone()]
+        )
+        .await
+        .unwrap()
+        .next()
+        .await
+        .unwrap()
+        .is_some(),
+        "cancelling last unfinished member must complete coverage"
+    );
+    let controls_after_cancel: i64 = c
+        .query(
+            "SELECT count(*) FROM client_controls WHERE candidate_id=? AND action='mark_imported'",
+            [cand3_id.clone()],
+        )
+        .await
+        .unwrap()
+        .next()
+        .await
+        .unwrap()
+        .unwrap()
+        .get(0)
+        .unwrap();
+    assert_eq!(controls_after_cancel, 1);
+    drop(c);
+
+    ctx.finish().await;
+}
+
 #[tokio::test]
 async fn manual_import_commands_http() {
     end_to_end_success_and_equal_ids().await;

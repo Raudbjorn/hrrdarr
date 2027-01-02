@@ -491,6 +491,8 @@ pub(super) async fn start_manual_import(
                 episode_ids: app.is_tv().then_some(episode_ids.clone()),
                 replace: false,
                 release_group,
+                indexer_flags: None,
+                release_type: None,
                 download_id,
             },
             episode_ids,

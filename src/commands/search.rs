@@ -28,25 +28,21 @@ impl SearchMode {
         }
     }
 }
-#[derive(Deserialize, ts_rs::TS)]
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SearchCommandInput {
     pub request_id: Uuid,
     pub mode: SearchMode,
     pub target: MediaTarget,
     #[serde(default, deserialize_with = "super::present")]
-    #[ts(optional)]
     pub season: Option<u16>,
     pub indexer_id: Uuid,
     pub indexer_revision: i64,
     #[serde(default, deserialize_with = "super::present")]
-    #[ts(optional)]
     pub client_selection: Option<crate::providers::ClientSelection>,
     #[serde(default, deserialize_with = "super::present")]
-    #[ts(optional)]
     pub client_id: Option<Uuid>,
     #[serde(default, deserialize_with = "super::present")]
-    #[ts(optional)]
     pub client_revision: Option<i64>,
     pub priority: CommandPriority,
 }
@@ -91,6 +87,9 @@ pub struct SearchResult {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub indexer_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub protocol: Option<String>,
     pub metadata: indexer::ReleaseMetadata,
     pub decision: ReleaseDecision,
     pub expires_at: i64,
@@ -715,27 +714,69 @@ async fn deadline(request: axum::extract::Request, next: axum::middleware::Next)
         Err(_) => Error(StatusCode::SERVICE_UNAVAILABLE, "search_request_timeout").into_response(),
     }
 }
-#[derive(Deserialize)]
+#[derive(Deserialize, ts_rs::TS)]
 #[serde(deny_unknown_fields)]
-struct CreateCommandPayload {
-    request_id: Uuid,
+#[ts(rename = "SearchCommandInput")]
+pub struct CreateCommandPayload {
+    pub request_id: Uuid,
+    pub mode: SearchMode,
+    pub target: MediaTarget,
+    #[serde(default, deserialize_with = "super::present")]
+    #[ts(optional)]
+    pub season: Option<u16>,
+    #[serde(default, deserialize_with = "super::present")]
+    #[ts(optional)]
+    pub indexer_id: Option<Uuid>,
+    #[serde(default, deserialize_with = "super::present")]
+    #[ts(optional)]
+    pub indexer_revision: Option<i64>,
+    #[serde(default, deserialize_with = "super::present")]
+    #[ts(optional)]
+    pub indexers: Option<Vec<multi::IndexerRef>>,
+    #[serde(default, deserialize_with = "super::present")]
+    #[ts(optional)]
+    pub client_selection: Option<crate::providers::ClientSelection>,
+    #[serde(default, deserialize_with = "super::present")]
+    #[ts(optional)]
+    pub client_id: Option<Uuid>,
+    #[serde(default, deserialize_with = "super::present")]
+    #[ts(optional)]
+    pub client_revision: Option<i64>,
+    pub priority: CommandPriority,
+}
+
+async fn validate_season(
+    c: &Connection,
     mode: SearchMode,
-    target: MediaTarget,
-    #[serde(default, deserialize_with = "super::present")]
+    episode: Option<i64>,
+    id: i64,
     season: Option<u16>,
-    #[serde(default, deserialize_with = "super::present")]
-    indexer_id: Option<Uuid>,
-    #[serde(default, deserialize_with = "super::present")]
-    indexer_revision: Option<i64>,
-    #[serde(default, deserialize_with = "super::present")]
-    indexers: Option<Vec<multi::IndexerRef>>,
-    #[serde(default, deserialize_with = "super::present")]
-    client_selection: Option<crate::providers::ClientSelection>,
-    #[serde(default, deserialize_with = "super::present")]
-    client_id: Option<Uuid>,
-    #[serde(default, deserialize_with = "super::present")]
-    client_revision: Option<i64>,
-    priority: CommandPriority,
+) -> Result<()> {
+    let Some(season) = season else {
+        return Ok(());
+    };
+    if mode != SearchMode::Interactive || episode.is_none() {
+        return Err(bad());
+    }
+    if c.query(
+        "SELECT 1 FROM episodes WHERE id=? AND season=?",
+        params![id, i64::from(season)],
+    )
+    .await?
+    .next()
+    .await?
+    .is_none()
+    {
+        return Err(Error(StatusCode::CONFLICT, "target_changed"));
+    }
+    if crate::search::season_target_request(c, id, 0, 0, 100)
+        .await
+        .map_err(|e| decision_error(e, "invalid_search_target"))?
+        .is_none()
+    {
+        return Err(Error(StatusCode::BAD_REQUEST, "unsupported_season_search"));
+    }
+    Ok(())
 }
 
 async fn create(
@@ -765,12 +806,13 @@ async fn create(
             )
             .await
         }
-        (None, None, explicit_list) if input.season.is_none() => {
+        (None, None, explicit_list) => {
             admit_multi(
                 s,
                 input.request_id,
                 input.mode,
                 input.target,
+                input.season,
                 explicit_list,
                 input.client_selection,
                 input.client_id,
@@ -789,6 +831,7 @@ async fn admit_multi(
     request_id: Uuid,
     mode: SearchMode,
     target: MediaTarget,
+    season: Option<u16>,
     explicit_list: Option<Vec<multi::IndexerRef>>,
     client_selection: Option<ClientSelection>,
     client_id: Option<Uuid>,
@@ -845,7 +888,7 @@ async fn admit_multi(
         match read(&tx, request_id).await {
             Ok(existing) => {
                 if existing.mode != mode
-                    || existing.season.is_some()
+                    || existing.season != season
                     || existing.target != target
                     || existing.source.selection_kind != selection.0
                     || existing.source.client_id != selection.1
@@ -901,11 +944,12 @@ async fn admit_multi(
         };
         let primary = sources[0];
         let captured = identity(&tx, &target).await?;
+        validate_season(&tx, mode, episode, id, season).await?;
         if command_capacity(&tx).await? >= MAX_COMMANDS {
             return Err(Error(StatusCode::TOO_MANY_REQUESTS, "command_history_full"));
         }
         insert(
-            &tx, request_id, mode, &target, &captured, primary, priority, timestamp, None,
+            &tx, request_id, mode, &target, &captured, primary, priority, timestamp, season,
         )
         .await?;
         multi::insert_command_indexers(&tx, request_id, &sources).await?;
@@ -959,30 +1003,7 @@ pub(crate) async fn admit(
         preflight(&tx, &s.client, source, input.mode).await?;
         require_tags(&tx, source.indexer_id, &input.target).await?;
         let captured = identity(&tx, &input.target).await?;
-        if let Some(season) = input.season {
-            if input.mode != SearchMode::Interactive || episode.is_none() {
-                return Err(bad());
-            }
-            if tx
-                .query(
-                    "SELECT 1 FROM episodes WHERE id=? AND season=?",
-                    params![id, i64::from(season)],
-                )
-                .await?
-                .next()
-                .await?
-                .is_none()
-            {
-                return Err(Error(StatusCode::CONFLICT, "target_changed"));
-            }
-            if crate::search::season_target_request(&tx, id, 0, 0, 100)
-                .await
-                .map_err(|e| decision_error(e, "invalid_search_target"))?
-                .is_none()
-            {
-                return Err(Error(StatusCode::BAD_REQUEST, "unsupported_season_search"));
-            }
-        }
+        validate_season(&tx, input.mode, episode, id, input.season).await?;
         // A refresh can land between computing the reuse key and acquiring the writer.
         if expected_identity.is_some_and(|expected| expected != captured) {
             return Err(Error(StatusCode::CONFLICT, "target_changed"));
@@ -2095,6 +2116,7 @@ fn result_row(r: libsql::Row) -> Result<SearchResult> {
         command_id: uuid(r.get(1)?)?,
         indexer_id: r.get::<Option<String>>(6)?.map(uuid).transpose()?,
         indexer_name: r.get(7)?,
+        protocol: r.get(8)?,
         metadata: serde_json::from_str(&r.get::<String>(2)?).map_err(|_| bad())?,
         decision: serde_json::from_str(&r.get::<String>(3)?).map_err(|_| bad())?,
         expires_at: r.get(4)?,
@@ -2136,7 +2158,8 @@ pub(crate) async fn results(
             .query(
                 "SELECT r.id,r.command_id,r.metadata_json,r.decision_json,r.expires_at,r.selected_candidate_id,
                     coalesce(srs.indexer_id,c.indexer_id),
-                    (SELECT name FROM providers WHERE id=coalesce(srs.indexer_id,c.indexer_id))
+                    (SELECT name FROM providers WHERE id=coalesce(srs.indexer_id,c.indexer_id)),
+                    (SELECT i.protocol FROM providers p JOIN provider_implementations i ON i.implementation=p.implementation WHERE p.id=coalesce(srs.indexer_id,c.indexer_id))
                  FROM search_results r
                  JOIN search_commands c ON c.id=r.command_id
                  LEFT JOIN search_result_sources srs ON srs.result_id=r.id

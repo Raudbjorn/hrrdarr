@@ -348,7 +348,7 @@ async fn plan(conn: &Connection, lineage: SourceLineage) -> Result<Vec<String>, 
             "file_metadata" => &["scene_name"],
             // 0286 records Cloudflare challenge classification only for failures observed after it.
             "indexer_status" => &["last_error_code"],
-            // 0287 persists hashed OIDC session IDs for kept sessions issued after upgrade.
+            // 0288 persists hashed OIDC session IDs for kept sessions issued after upgrade.
             "administrator_sessions" => &["oidc_sid_digest"],
             // Early PR #32 databases have the older markers. Imports before 0236 and 0237 did not
             // read these settings.

@@ -7,6 +7,8 @@
   import { importExternal } from './queue-import';
   import { controlDownload, removeExternal } from './api';
   import PendingReleases from './PendingReleases.svelte';
+  import InteractiveImportModal from './InteractiveImportModal.svelte';
+  import PathPicker from './PathPicker.svelte';
   import SavedViews from './SavedViews.svelte';
   import { importReasons, refusedByProfile } from './release-reasons';
   import { reason, statusLabel } from './download-status';
@@ -33,6 +35,7 @@
   let marking = $state(false), markError = $state(''), markNotice = $state('');
   let selected = $state<string[]>([]), paths = $state<Record<string,string>>({});
   let scans = $state<{name:string; href:string}[]>([]);
+  let interactiveImport = $state<{ domain: MediaDomain; folder?: string; downloadId?: string | null; title?: string } | null>(null);
   const keyFor = (snapshot:QueueSnapshot, row:QueueObservation) => snapshot.command_id + ':' + row.download.hash;
   type Action = 'remove_delete' | 'remove_keep' | 'import';
   function allowed(snapshot:QueueSnapshot, row:QueueObservation, action:Action) {
@@ -217,7 +220,7 @@
 </script>
 
 <section aria-labelledby="queue-title" aria-busy={busy}>
-  <header><h2 id="queue-title">Client downloads</h2><button disabled={busy} onclick={() => refresh++}>Reload client downloads</button></header>
+  <header><h2 id="queue-title">Client downloads</h2><div class="queue-header-actions"><button type="button" disabled={disabled || marking} onclick={() => { interactiveImport = { domain: media || 'tv', title: tr('Interactive Import') }; }}>{tr("Interactive Import")}</button><button disabled={busy} onclick={() => refresh++}>Reload client downloads</button></div></header>
   {#if marking}<p role="status">{tr("Sending the request…")}</p>{/if}
   {#if markError}<p role="alert">{markError}</p>{/if}
   {#if markNotice}<p role="status">{markNotice}</p>{/if}
@@ -312,8 +315,12 @@
                   {#if allowed(snapshot,item,'import') && item.processing !== 'blocked'}
                     {#if !item.receipt_id}
                       <label>{tr("Local file or folder for")} {item.download.name}<input disabled={marking} bind:value={paths[id]} placeholder="/downloads/…" /></label>
+                      <PathPicker path={paths[id] ?? ''} label={tr('Browse local path for {0}', { 0: item.download.name })} files allowFolder disabled={disabled || busy || marking} choose={value => { paths[id] = value; }} />
                     {/if}
                     <button disabled={disabled || busy || marking || (!item.receipt_id && !paths[id]?.trim())} onclick={() => batch(snapshot,[item],'import')}>{tr("Import")}</button>
+                  {/if}
+                  {#if item.download.completed && !item.failed}
+                    <button type="button" disabled={disabled || busy || marking} aria-label={tr('Interactive Import for {0}', { 0: item.download.name })} onclick={() => { interactiveImport = { domain: scope.domain, folder: paths[id]?.trim() || '', downloadId: item.receipt_id, title: `${tr('Interactive Import')} · ${item.download.name}` }; }}>{tr("Interactive Import")}</button>
                   {/if}
                   {@render clientControls(snapshot, item, scope.name, busy || marking)}
                 </td>
@@ -338,6 +345,17 @@
   {/if}
   {#if !media || media === 'tv'}<PendingReleases domain="tv" {term} />{/if}
   {#if !media || media === 'movies'}<PendingReleases domain="movies" {term} />{/if}
+  {#if interactiveImport}
+    <InteractiveImportModal
+      domain={interactiveImport.domain}
+      allowDomainSwitch={!interactiveImport.downloadId}
+      initialFolder={interactiveImport.folder ?? ''}
+      downloadId={interactiveImport.downloadId ?? null}
+      title={interactiveImport.title ?? ''}
+      onclose={() => { interactiveImport = null; }}
+      oncomplete={() => { refresh++; }}
+    />
+  {/if}
 </section>
 
 <style>
