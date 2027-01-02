@@ -470,11 +470,17 @@ export const listMovieAlternativeTitles = (movieId: number) => validId(movieId) 
 export const getMovieFacts = (movieId: number) => validId(movieId) ? request<import('./api.generated').MovieFacts>(`/api/v1/movies/${movieId}/facts`, undefined, undefined, true) : invalid<import('./api.generated').MovieFacts>();
 export const listMovieCredits = (movieId: number) => validId(movieId) ? request<ApiPage<MovieCredit>>(`/api/v1/movies/credits?movie_id=${movieId}&limit=500`, undefined, undefined, true) : invalid<ApiPage<MovieCredit>>();
 const SEASON_EPISODES = 500;
-/** One page of episodes in a season (limit 500), with optional pagination offset and order. */
-export const listSeasonEpisodes = (seriesId: number, season: number, offset = 0, descending = false) =>
+/** One page of episodes in a season (default limit 500), with optional pagination offset, order, and limit. */
+export const listSeasonEpisodes = (
+  seriesId: number,
+  season: number,
+  offset = 0,
+  descending = false,
+  limit = SEASON_EPISODES,
+) =>
   validId(seriesId)
     ? request<ApiPage<Episode>>(
-        `/api/v1/episodes?series_id=${seriesId}&season=${season}&limit=${SEASON_EPISODES}${offset > 0 ? `&offset=${Math.max(0, Math.floor(offset))}` : ''}${descending ? '&descending=true' : ''}`,
+        `/api/v1/episodes?series_id=${seriesId}&season=${season}&limit=${Math.min(SEASON_EPISODES, Math.max(1, Math.floor(limit)))}${offset > 0 ? `&offset=${Math.max(0, Math.floor(offset))}` : ''}${descending ? '&descending=true' : ''}`,
         undefined,
         undefined,
         true,
@@ -1222,7 +1228,9 @@ export const createWantedSearch = (domain: MediaDomain, input: WantedSearchInput
     && validWantedSelection(domain, input)
     ? request<WantedSearchReceipt>(`/api/v1/${domain}/wanted/search`, input, 'POST', true)
     : Promise.resolve<Result<WantedSearchReceipt>>({ ok: false, error: 'Invalid Wanted search request.' });
-const validMonitorIds = (ids: number[]) => ids.length >= 1 && ids.length <= 100 && ids.every(validId) && new Set(ids).size === ids.length;
+export const EPISODE_MONITOR_BATCH_SIZE = 100;
+const validMonitorIds = (ids: number[]) =>
+  ids.length >= 1 && ids.length <= EPISODE_MONITOR_BATCH_SIZE && ids.every(validId) && new Set(ids).size === ids.length;
 export const monitorEpisodes = (ids: number[], monitored: boolean) => validMonitorIds(ids)
   ? request<Episode[]>('/api/v1/episodes/monitor', { episode_ids: ids, monitored }, 'PUT', true) : invalid<Episode[]>();
 export const monitorMovies = (ids: number[], monitored: boolean) => validMonitorIds(ids)

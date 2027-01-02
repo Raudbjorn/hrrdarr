@@ -7,7 +7,17 @@ import {
   validPositiveId,
   validYoutubeId,
 } from '../src/lib/detail-links.ts';
-import { buildSeasonGroups, mergeSeasonEpisodes, seasonHeading } from '../src/lib/series-seasons.ts';
+import {
+  buildSeasonGroups,
+  chunkIds,
+  EPISODE_PAGE_LIMITS,
+  fetchAdaptiveEpisodePage,
+  fetchSeasonContinuation,
+  fetchSeriesEpisodePages,
+  mergeSeasonEpisodes,
+  refreshSeriesEpisodeCoverage,
+  seasonHeading,
+} from '../src/lib/series-seasons.ts';
 
 test('ID validators reject malformed and unsafe inputs', () => {
   assert.equal(validPositiveId(1), true);
@@ -133,4 +143,128 @@ test('buildSeasonGroups groups complete multi-season + specials without mid-seas
   const merged = mergeSeasonEpisodes(episodes.slice(0, 5), [episodes[4], { id: 999, series_id: 1, season: 2, number: 1, title: 'New', monitored: true, episode_file_id: null, has_file: false }]);
   assert.equal(merged.length, 6);
   assert.ok(merged.some(e => e.id === 999));
+});
+
+test('chunkIds splits large episode selections into 100-ID monitor batches', () => {
+  assert.deepEqual(chunkIds([], 100), []);
+  const ids = Array.from({ length: 205 }, (_, i) => i + 1);
+  const batches = chunkIds(ids, 100);
+  assert.deepEqual(
+    batches.map(b => b.length),
+    [100, 100, 5],
+  );
+  assert.deepEqual(batches.flat(), ids);
+});
+
+test('fetchAdaptiveEpisodePage and fetchSeriesEpisodePages recover from 409 pagination_required', async () => {
+  const all = Array.from({ length: 45 }, (_, i) => ({
+    id: i + 1,
+    series_id: 1,
+    season: i < 20 ? 1 : 2,
+    number: i < 20 ? i + 1 : i - 19,
+    title: `Ep ${i + 1}`,
+    monitored: true,
+    episode_file_id: null,
+    has_file: false,
+  }));
+  const requests = [];
+  const fetchPage = async (offset, limit) => {
+    requests.push({ offset, limit });
+    // Simulate 8 MiB byte budget rejecting pages > 25 rows at offset 0 and > 10 rows at offset 25.
+    if (offset === 0 && limit > 25) {
+      return { ok: false, status: 409, code: 'pagination_required', error: 'Response exceeds 8 MiB' };
+    }
+    if (offset >= 25 && limit > 10) {
+      return { ok: false, status: 409, code: 'pagination_required', error: 'Response exceeds 8 MiB' };
+    }
+    return {
+      ok: true,
+      data: { items: all.slice(offset, offset + limit), total: all.length, offset, limit },
+    };
+  };
+
+  const res = await fetchSeriesEpisodePages({ fetchPage, isCurrent: () => true });
+  assert.equal(res.ok, true);
+  assert.equal(res.items.length, 45);
+  assert.equal(res.total, 45);
+  assert.equal(EPISODE_PAGE_LIMITS[res.limitIndex], 10);
+  assert.deepEqual(
+    requests.map(r => [r.offset, r.limit]),
+    [
+      [0, 500],
+      [0, 200],
+      [0, 100],
+      [0, 50],
+      [0, 25],
+      [25, 25],
+      [25, 10],
+      [35, 10],
+    ],
+  );
+
+  // Adaptive single-page recovery fails cleanly if even limit=1 hits 409.
+  const alwaysTooBig = await fetchAdaptiveEpisodePage(
+    async () => ({ ok: false, status: 409, code: 'pagination_required', error: 'Too large' }),
+    0,
+    EPISODE_PAGE_LIMITS.length - 1,
+    () => true,
+  );
+  assert.equal(alwaysTooBig.ok, false);
+});
+
+test('refreshSeriesEpisodeCoverage preserves and refreshes continued season rows across polls', async () => {
+  const initial = Array.from({ length: 10 }, (_, i) => ({
+    id: i + 1,
+    series_id: 1,
+    season: 1,
+    number: i + 1,
+    title: `S1E${i + 1}`,
+    monitored: true,
+    episode_file_id: null,
+    has_file: false,
+  }));
+  const season2All = Array.from({ length: 6 }, (_, i) => ({
+    id: 100 + i,
+    series_id: 1,
+    season: 2,
+    number: i + 1,
+    title: `S2E${i + 1} updated`,
+    monitored: false,
+    episode_file_id: 500 + i,
+    has_file: true,
+  }));
+
+  const cont = await fetchSeasonContinuation({
+    fetchSeasonPage: async (offset, limit) => ({
+      ok: true,
+      data: { items: season2All.slice(offset, offset + limit), total: season2All.length, offset, limit },
+    }),
+    initialOffset: 0,
+    isCurrent: () => true,
+  });
+  assert.equal(cont.ok, true);
+  assert.equal(cont.items.length, 6);
+
+  const continuedSeasons = new Map([[2, 6]]);
+  const refreshed = await refreshSeriesEpisodeCoverage({
+    initialItems: initial,
+    initialTotal: 16,
+    limitIndex: 0,
+    continuedSeasons,
+    fetchSeasonPage: async (season, offset, limit) => {
+      assert.equal(season, 2);
+      if (limit > 5) {
+        return { ok: false, status: 409, code: 'pagination_required', error: 'Too large' };
+      }
+      return {
+        ok: true,
+        data: { items: season2All.slice(offset, offset + limit), total: season2All.length, offset, limit },
+      };
+    },
+    isCurrent: () => true,
+  });
+  assert.equal(refreshed.ok, true);
+  assert.equal(refreshed.items.length, 16);
+  assert.equal(refreshed.items.filter(ep => ep.season === 2).length, 6);
+  assert.equal(refreshed.items.find(ep => ep.id === 105)?.has_file, true);
 });

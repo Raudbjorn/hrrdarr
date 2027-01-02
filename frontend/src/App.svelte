@@ -36,9 +36,15 @@
   import TitleHistoryTab from './features/library/TitleHistoryTab.svelte';
   import TitleDetailHeader from './features/library/TitleDetailHeader.svelte';
   import SeriesSeasonAccordions, { type SeasonSearchGroupState } from './features/library/SeriesSeasonAccordions.svelte';
-  import MovieDetailTabs, { type MovieDetailTab } from './features/library/MovieDetailTabs.svelte';
+  import MovieDetailTabs, { type MovieDetailTab, type MovieSearchRequest } from './features/library/MovieDetailTabs.svelte';
   import { movieExternalLinks, seriesExternalLinks } from './lib/detail-links';
-  import { mergeSeasonEpisodes } from './lib/series-seasons';
+  import {
+    chunkIds,
+    fetchSeasonContinuation,
+    fetchSeriesEpisodePages,
+    mergeSeasonEpisodes,
+    refreshSeriesEpisodeCoverage,
+  } from './lib/series-seasons';
   import type { EpisodeMonitoringPreset, LibrarySeasonInput, MovieFacts, SearchMode } from './lib/api.generated';
   import LookupResults from './lib/LookupResults.svelte';
   import {changedSettings, type TitleSettings} from './lib/title-settings';
@@ -60,7 +66,7 @@
   import UnresolvedWriteBanner from './lib/UnresolvedWriteBanner.svelte';
   import type { CollectionMovie, MovieCollection, QualityProfilePage, Episode, LibraryItem, LibraryPage, LibraryPatch, LibraryUpdate, LookupResult, MediaDomain, MediaTarget, SeriesType, MinimumAvailability } from './lib/api.generated';
   import type { SettingsWriteState } from './lib/api';
-  import { listQualityProfiles, listLibrary, getLibrary, lookupLibrary, addLibrary, updateLibrary, listEpisodes, listSeasonEpisodes, monitorEpisode, monitorEpisodes } from './lib/api';
+  import { listQualityProfiles, listLibrary, getLibrary, lookupLibrary, addLibrary, updateLibrary, listEpisodes, listSeasonEpisodes, monitorEpisode, monitorEpisodes, EPISODE_MONITOR_BATCH_SIZE } from './lib/api';
   import RssPanel from './lib/RssPanel.svelte';
   import TitlePicker from './lib/TitlePicker.svelte';
   import EpisodeDialog from './lib/EpisodeDialog.svelte';
@@ -127,15 +133,14 @@
   let settingsDirty = $state(false);
   let detailTab = $state<'overview' | 'history'>('overview');
   let movieTab = $state<MovieDetailTab>('files');
-  let movieSearchMode = $state<SearchMode>('interactive');
-  let movieSearchNonce = $state(0);
+  let movieSearchRequest = $state<MovieSearchRequest | null>(null);
+  let movieSearchCounter = 0;
   let movieFacts = $state<MovieFacts | null>(null);
   let tvSearchGroups = $state<ReturnType<typeof TvSearchGroups>>();
   let tvSearchGroupState = $state<SeasonSearchGroupState>({ ready: false, busy: false, hasPending: false, activeSeasons: [], activeSeries: false });
   function startMovieSearch(mode: SearchMode) {
     movieTab = 'search';
-    movieSearchMode = mode;
-    movieSearchNonce += 1;
+    movieSearchRequest = { mode, nonce: ++movieSearchCounter };
   }
   // The detail unmounts while paging through a series. Keep its draft with the owner.
   let seasonChoices = $state<SeasonChoices>({});
@@ -212,7 +217,8 @@
       if (changesOwner && !admitFileOwner(next.domain,nextId)) return false;
       if (changesOwner) {
         settingsDirty=false; seasonChoices={}; episodeDescending=false; detailTab='overview';
-        movieTab='files'; movieSearchMode='interactive'; movieSearchNonce=0; movieFacts=null;
+        movieTab='files'; movieSearchRequest=null; movieFacts=null;
+        seriesPageLimitIndex=0; continuedSeasons=new Map();
         tvSearchGroupState={ ready: false, busy: false, hasPending: false, activeSeasons: [], activeSeries: false };
         selectionOwner=null; selected=null; fileTarget=null; searchTarget=null;
         ++detailVersion; detailLoading=false; episodes=[]; episodeId=null;
@@ -483,52 +489,56 @@
     openSearch=false;creationIds=[];creationReady=true;conflictingItem=null;
     options=addOptions();
   }
-  const SERIES_EPISODE_LIMIT = 500;
-  const MAX_SERIES_EPISODE_PAGES = 10;
   let episodeDescending = $state(false);
   let episodes: Episode[] = $state([]), episodeTotal = $state(0), episodeId: number | null = $state(null);
   let episodeDialog = $state<{id:number; mode?:'automatic'} | null>(null);
+  let seriesPageLimitIndex = 0;
+  let continuedSeasons = new Map<number, number>();
   const currentEpisode = $derived(episodes.find(row=>row.id===episodeDialog?.id));
-  async function fetchSeriesEpisodes(
+  async function loadSeriesEpisodes(
     seriesId: number,
     descending: boolean,
     isCurrent: () => boolean,
-  ): Promise<{ ok: true; items: Episode[]; total: number } | { ok: false; error: string; aborted?: boolean }> {
-    const collected: Episode[] = [];
-    const seen = new Set<number>();
-    let total = 0;
-    for (let pageIndex = 0; pageIndex < MAX_SERIES_EPISODE_PAGES; pageIndex++) {
-      const response = await listEpisodes(seriesId, collected.length, descending, SERIES_EPISODE_LIMIT);
-      if (!isCurrent()) return { ok: false, error: '', aborted: true };
-      if (!response.ok) {
-        if (collected.length > 0 && response.status === 409 && response.code === 'pagination_required') break;
-        return { ok: false, error: response.error };
-      }
-      total = response.data.total;
-      let added = 0;
-      for (const ep of response.data.items) {
-        if (!seen.has(ep.id)) {
-          seen.add(ep.id);
-          collected.push(ep);
-          added++;
-        }
-      }
-      if (!added || collected.length >= total) break;
-    }
-    return { ok: true, items: collected, total: Math.max(total, collected.length) };
+    preserveContinuations: ReadonlyMap<number, number> = new Map(),
+  ) {
+    const initial = await fetchSeriesEpisodePages({
+      fetchPage: (offset, limit) => listEpisodes(seriesId, offset, descending, limit),
+      isCurrent,
+      startLimitIndex: seriesPageLimitIndex,
+    });
+    if (!initial.ok) return initial;
+    seriesPageLimitIndex = initial.limitIndex;
+    if (!preserveContinuations.size) return initial;
+    const covered = await refreshSeriesEpisodeCoverage({
+      initialItems: initial.items,
+      initialTotal: initial.total,
+      limitIndex: initial.limitIndex,
+      continuedSeasons: preserveContinuations,
+      fetchSeasonPage: (season, offset, limit) => listSeasonEpisodes(seriesId, season, offset, descending, limit),
+      isCurrent,
+    });
+    if (covered.ok) seriesPageLimitIndex = covered.limitIndex;
+    return covered;
   }
   async function loadMoreSeasonEpisodes(seasonNumber: number) {
     if (!selected || domain !== 'tv' || libraryLocked) return;
     const seriesId = selected.id;
     const version = detailVersion;
     const offset = episodes.filter(ep => ep.season === seasonNumber).length;
-    const response = await listSeasonEpisodes(seriesId, seasonNumber, offset, episodeDescending);
-    if (!alive || version !== detailVersion || selected?.id !== seriesId) return;
+    const response = await fetchSeasonContinuation({
+      fetchSeasonPage: (nextOffset, limit) => listSeasonEpisodes(seriesId, seasonNumber, nextOffset, episodeDescending, limit),
+      initialOffset: offset,
+      startLimitIndex: seriesPageLimitIndex,
+      isCurrent: () => alive && version === detailVersion && selected?.id === seriesId,
+    });
     if (!response.ok) {
-      error = response.error;
+      if (!response.aborted) error = response.error;
       return;
     }
-    episodes = mergeSeasonEpisodes(episodes, response.data.items);
+    seriesPageLimitIndex = response.limitIndex;
+    episodes = mergeSeasonEpisodes(episodes, response.items);
+    const seasonLoaded = episodes.filter(ep => ep.season === seasonNumber).length;
+    continuedSeasons.set(seasonNumber, Math.max(continuedSeasons.get(seasonNumber) ?? 0, seasonLoaded));
     episodeTotal = Math.max(episodeTotal, episodes.length);
   }
   let loading = $state(false), detailLoading = $state(false), saving = $state(false), error = $state(''), notice = $state('');
@@ -764,6 +774,12 @@
   }
   async function select(id: number, descending = episodeDescending) {
     if(libraryLocked || !admitFileOwner(domain,id))return;
+    const sameSeriesSameOrder = selectionOwner?.domain === domain && selectionOwner.id === id && episodeDescending === descending;
+    const preservedContinuations = sameSeriesSameOrder ? new Map(continuedSeasons) : new Map<number, number>();
+    if (!sameSeriesSameOrder) {
+      seriesPageLimitIndex = 0;
+      continuedSeasons = new Map();
+    }
     episodeDialog=null;selectedEpisodes=[];selectionOwner={domain,id};searchTarget = null; movieFacts = null; const version = ++detailVersion, scope = domain; detailLoading = true; error = ''; episodeId = null; selected = null; episodes = [];
     pendingDetailFlag=undefined;
     const result = await getLibrary(scope, id);
@@ -776,7 +792,7 @@
     settingsDirty=false;
     selected = {...result.data,monitored:pendingDetailFlag??result.data.monitored}; fileTarget={domain:scope,id:selected.id,title:selected.title}; fields(selected); if (!profiles && !profilesLoading) void loadProfiles(); episodes = []; episodeTotal = 0; episodeDescending = descending;
     if (scope === 'tv') {
-      const rows = await fetchSeriesEpisodes(id, descending, () => alive && version === detailVersion);
+      const rows = await loadSeriesEpisodes(id, descending, () => alive && version === detailVersion, preservedContinuations);
       if (!alive || version !== detailVersion) return;
       if (rows.ok) {episodes = rows.items; episodeTotal = rows.total;} else if (!rows.aborted) error = rows.error;
     }
@@ -886,27 +902,45 @@
   }
   async function monitorSelectedEpisodes(monitored:boolean) {
     if (!selected || domain!=='tv' || libraryLocked || detailLoading || !selectedEpisodes.length) return;
-    const seriesId=selected.id, version=detailVersion, ids=[...selectedEpisodes];
+    const seriesId=selected.id, version=detailVersion, ids=[...new Set(selectedEpisodes)];
     if (!ids.every(id=>episodes.some(e=>e.id===id && e.series_id===seriesId))) {
-      error='The episode page changed. Select episodes again.';
+      error='The episode list changed. Select episodes again.';
       selectedEpisodes=[];
       return;
     }
     ++importReadEpoch;
     saving=true; error=''; notice='';
-    const result=await monitorEpisodes(ids,monitored);
-    saving=false;
-    if (!alive || version!==detailVersion) return;
-    if (!result.ok) {error=result.error; return;}
-    if (!Array.isArray(result.data) || ids.length!==result.data.length ||
-        !ids.every(id=>result.data.some(e=>e?.id===id && e.series_id===seriesId && e.monitored===monitored))) {
-      error='Unexpected episode readback. Reload the title before continuing.';
-      return;
+    const batches = chunkIds(ids, EPISODE_MONITOR_BATCH_SIZE);
+    let savedCount = 0;
+    const confirmedIds = new Set<number>();
+    for (const batch of batches) {
+      const result = await monitorEpisodes(batch, monitored);
+      if (!alive || version !== detailVersion) { saving = false; return; }
+      if (!result.ok) {
+        saving = false;
+        selectedEpisodes = ids.filter(id => !confirmedIds.has(id));
+        error = savedCount > 0
+          ? `Saved monitoring for ${savedCount} episodes, then stopped: ${result.error} ${selectedEpisodes.length} episodes remain selected.`
+          : result.error;
+        return;
+      }
+      if (!Array.isArray(result.data) || batch.length !== result.data.length ||
+          !batch.every(id => result.data.some(e => e?.id === id && e.series_id === seriesId && e.monitored === monitored))) {
+        saving = false;
+        selectedEpisodes = ids.filter(id => !confirmedIds.has(id));
+        error = savedCount > 0
+          ? `Saved monitoring for ${savedCount} episodes, then received an unexpected episode readback. Reload the title before continuing.`
+          : 'Unexpected episode readback. Reload the title before continuing.';
+        return;
+      }
+      const updated = new Map(result.data.map(e => [e.id, e]));
+      episodes = episodes.map(e => updated.get(e.id) ?? e);
+      for (const id of batch) confirmedIds.add(id);
+      savedCount += batch.length;
     }
-    const updated=new Map(result.data.map(e=>[e.id,e]));
-    episodes=episodes.map(e=>updated.get(e.id)??e);
-    selectedEpisodes=[];
-    notice=`Saved monitoring for ${ids.length} episodes.`;
+    saving = false;
+    selectedEpisodes = [];
+    notice = `Saved monitoring for ${savedCount} ${savedCount === 1 ? 'episode' : 'episodes'}.`;
   }
   async function monitor(episode: Episode) {
     if (libraryLocked) return;
@@ -963,9 +997,10 @@
     const scope=domain, revision=importVersions[scope], list=listVersion, detail=detailVersion, writes=importReadEpoch;
     const owner=background ? selected?.id ?? null : importDetailOwner?.domain===scope && selected?.id===importDetailOwner.id?selected.id:null;
     importRefreshing=true; importRefreshError='';
+    const continuations = owner !== null && scope === 'tv' ? new Map(continuedSeasons) : new Map<number, number>();
     const [collection,item,rows,filesChanged]=await Promise.all([
       listLibrary(scope,page?.offset??0,libraryQuery()), owner===null?null:getLibrary(scope,owner),
-      owner===null || scope!=='tv'?null:fetchSeriesEpisodes(owner,episodeDescending,()=>alive && scope===domain && detail===detailVersion && writes===importReadEpoch),
+      owner===null || scope!=='tv'?null:loadSeriesEpisodes(owner,episodeDescending,()=>alive && scope===domain && detail===detailVersion && writes===importReadEpoch,continuations),
       background && owner!==null ? filePanel?.pollFiles() : false,
     ]);
     if(!alive)return;
@@ -1304,6 +1339,7 @@
                 {clock}
                 {libraryLocked}
                 {settingsDirty}
+                {fileDirty}
                 {seasonDirty}
                 {detailLoading}
                 manualWriteBusy={manualWrite!=='idle'}
@@ -1329,8 +1365,7 @@
           <MovieDetailTabs
             movie={selected && selected.media_type === 'movies' ? selected : null}
             bind:activeTab={movieTab}
-            searchMode={movieSearchMode}
-            searchNonce={movieSearchNonce}
+            searchRequest={movieSearchRequest}
             extraRefreshVersion={filePollVersion+(movieFileVersion.id===fileTarget.id?movieFileVersion.version:0)+(fileRefresh.domain==='movies'&&fileRefresh.id===fileTarget.id?fileRefresh.version:0)}
             onOpenDelaySettings={openDelay}
             filesPanel={mediaFilesContent}

@@ -4,7 +4,7 @@
   import { listSeasonEpisodes } from '../../lib/api';
   import { episodeAirDate, type calendarClock } from '../../lib/calendar-view';
   import { scrollable } from '../../lib/scrollable';
-  import { buildSeasonGroups, type SeasonGroup } from '../../lib/series-seasons';
+  import { buildSeasonGroups, fetchAdaptiveEpisodePage, type SeasonGroup } from '../../lib/series-seasons';
   import ReleaseSearchPanel from '../../lib/ReleaseSearchPanel.svelte';
 
   const tr = useTranslation();
@@ -27,6 +27,7 @@
     clock,
     libraryLocked,
     settingsDirty,
+    fileDirty,
     seasonDirty,
     detailLoading,
     manualWriteBusy,
@@ -51,6 +52,7 @@
     clock?: ReturnType<typeof calendarClock>;
     libraryLocked: boolean;
     settingsDirty: boolean;
+    fileDirty: boolean;
     seasonDirty: boolean;
     detailLoading: boolean;
     manualWriteBusy: boolean;
@@ -104,6 +106,7 @@
       searchGroupState.activeSeasons.includes(group.number) ||
       libraryLocked ||
       settingsDirty ||
+      fileDirty ||
       seasonDirty
     );
   }
@@ -122,7 +125,13 @@
     }
     const token = ++interactiveToken;
     interactiveLoading = group.number;
-    const response = await listSeasonEpisodes(series.id, group.number, 0, episodeDescending);
+    const response = await fetchAdaptiveEpisodePage(
+      (offset, limit) => listSeasonEpisodes(series.id, group.number, offset, episodeDescending, limit),
+      0,
+      0,
+      () => token === interactiveToken,
+    );
+    if (!response.ok && response.aborted) return;
     if (token !== interactiveToken) return;
     interactiveLoading = null;
     if (!response.ok) {
@@ -131,7 +140,7 @@
     }
     interactiveEpisodeBySeason = {
       ...interactiveEpisodeBySeason,
-      [group.number]: response.data.items[0]?.id ?? null,
+      [group.number]: response.page.items[0]?.id ?? null,
     };
   }
 
@@ -218,7 +227,7 @@
           </button>
           <button
             type="button"
-            disabled={libraryLocked || settingsDirty || seasonDirty || group.totalCount === 0}
+            disabled={libraryLocked || settingsDirty || fileDirty || seasonDirty || group.totalCount === 0}
             aria-expanded={interactiveOpen}
             onclick={() => void toggleInteractiveSeason(group)}
           >

@@ -1,11 +1,13 @@
 <script module lang="ts">
+  import type { SearchMode } from '../../lib/api.generated';
   export type MovieDetailTab = 'files' | 'extras' | 'cast' | 'history' | 'search';
+  export type MovieSearchRequest = { mode: SearchMode; nonce: number };
 </script>
 
 <script lang="ts">
-  import type { Snippet } from 'svelte';
+  import { untrack, type Snippet } from 'svelte';
   import { useTranslation } from '../../lib/i18n';
-  import type { LibraryItem, MediaDomain, SearchMode } from '../../lib/api.generated';
+  import type { LibraryItem, MediaDomain } from '../../lib/api.generated';
   import MovieCreditsPanel from '../../lib/MovieCreditsPanel.svelte';
   import ReleaseSearchPanel from '../../lib/ReleaseSearchPanel.svelte';
   import MovieExtraFilesTab from './MovieExtraFilesTab.svelte';
@@ -24,22 +26,54 @@
   let {
     movie,
     activeTab = $bindable<MovieDetailTab>('files'),
-    searchMode = 'interactive',
-    searchNonce = 0,
+    searchRequest = null,
     extraRefreshVersion = 0,
     onOpenDelaySettings,
     filesPanel,
   }: {
     movie: LibraryItem | null;
     activeTab: MovieDetailTab;
-    searchMode?: SearchMode;
-    searchNonce?: number;
+    searchRequest?: MovieSearchRequest | null;
     extraRefreshVersion?: number;
     onOpenDelaySettings: (domain: MediaDomain) => void;
     filesPanel: Snippet;
   } = $props();
 
   let tabButtons: Array<HTMLButtonElement | undefined> = [];
+
+  // Keep the search panel mounted once opened for the current movie and consume each explicit
+  // toolbar search request once so revisiting the Search tab never replays an automatic search.
+  let mountedSearchMovieId = $state<number | null>(null);
+  let mountedSearchMode = $state<SearchMode | false>('interactive');
+  let mountedSearchKey = $state(0);
+  let consumedNonce = 0;
+
+  $effect(() => {
+    const movieId = movie?.id ?? null;
+    const req = searchRequest;
+    const tab = activeTab;
+    untrack(() => {
+      if (movieId === null) {
+        mountedSearchMovieId = null;
+        return;
+      }
+      if (mountedSearchMovieId !== null && mountedSearchMovieId !== movieId) {
+        mountedSearchMovieId = null;
+      }
+      if (req && req.nonce !== consumedNonce) {
+        consumedNonce = req.nonce;
+        mountedSearchMovieId = movieId;
+        mountedSearchMode = req.mode;
+        mountedSearchKey += 1;
+        return;
+      }
+      if (tab === 'search' && mountedSearchMovieId !== movieId) {
+        mountedSearchMovieId = movieId;
+        mountedSearchMode = 'interactive';
+        mountedSearchKey += 1;
+      }
+    });
+  });
 
   const displayTitle = $derived(movie ? (movie.translated_title ?? movie.title) : '');
   const searchLabel = $derived(movie ? (movie.year ? `${movie.title} (${movie.year})` : movie.title) : '');
@@ -144,12 +178,12 @@
     aria-labelledby="movie-tab-search"
     hidden={activeTab !== 'search'}
   >
-    {#if activeTab === 'search' && movie}
-      {#key `${movie.id}:${searchMode}:${searchNonce}`}
+    {#if movie && mountedSearchMovieId === movie.id}
+      {#key `${movie.id}:${mountedSearchKey}`}
         <ReleaseSearchPanel
           target={{ media_type: 'movie', id: movie.id }}
           label={searchLabel}
-          initialSearch={searchMode}
+          initialSearch={mountedSearchMode}
           onsettings={onOpenDelaySettings}
         />
       {/key}

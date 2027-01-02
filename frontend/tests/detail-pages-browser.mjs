@@ -61,7 +61,8 @@ const stats = (files, total) => ({
   season_count: null,
 });
 
-// 37 total episodes across Specials (2), Season 1 (15), Season 2 (20) — proves seasons are never sliced at 25.
+// 107 total episodes across Specials (2), Season 1 (15), Season 2 (90) — proves seasons are never
+// sliced at 25, tests 409 pagination_required adaptive step-down, and tests >100-ID monitor batching.
 const allEpisodes = [
   { id: 1001, series_id: 1, season: 0, number: 1, title: 'Special Prelude', monitored: false, episode_file_id: 501, has_file: true, file_path: '/tv/Severance/Specials/S00E01.mkv', quality_name: 'WEBDL-1080p', air_date: '2022-01-01', air_date_utc: '2022-01-01T00:00:00Z', overview: 'Bonus prologue.' },
   { id: 1002, series_id: 1, season: 0, number: 2, title: 'Behind the Scenes', monitored: false, episode_file_id: null, has_file: false, file_path: null, quality_name: null, air_date: '2022-01-02', air_date_utc: '2022-01-02T00:00:00Z', overview: 'Making of.' },
@@ -80,7 +81,7 @@ const allEpisodes = [
     air_date_utc: `2022-02-${String(i + 1).padStart(2, '0')}T08:00:00Z`,
     overview: `Episode ${i + 1} overview.`,
   })),
-  ...Array.from({ length: 20 }, (_, i) => ({
+  ...Array.from({ length: 90 }, (_, i) => ({
     id: 1200 + i,
     series_id: 1,
     season: 2,
@@ -91,8 +92,8 @@ const allEpisodes = [
     has_file: i < 5,
     file_path: i < 5 ? `/tv/Severance/Season 02/S02E${String(i + 1).padStart(2, '0')}.mkv` : null,
     quality_name: i < 5 ? 'WEBDL-2160p' : null,
-    air_date: `2025-01-${String(i + 1).padStart(2, '0')}`,
-    air_date_utc: `2025-01-${String(i + 1).padStart(2, '0')}T08:00:00Z`,
+    air_date: `2025-01-${String((i % 28) + 1).padStart(2, '0')}`,
+    air_date_utc: `2025-01-${String((i % 28) + 1).padStart(2, '0')}T08:00:00Z`,
     overview: `Season two chapter ${i + 1}.`,
   })),
 ];
@@ -126,11 +127,11 @@ const state = {
       monitor_new_items: 'all',
       minimum_availability: null,
     },
-    statistics: { ...stats(16, 37), season_count: 3 },
+    statistics: { ...stats(16, 107), season_count: 3 },
     seasons: [
       { number: 0, monitored: false, statistics: stats(1, 2) },
       { number: 1, monitored: true, statistics: stats(10, 15) },
-      { number: 2, monitored: true, statistics: stats(5, 20) },
+      { number: 2, monitored: true, statistics: stats(5, 90) },
     ],
     season_revision: 'rev-1',
     series_facts: {
@@ -174,6 +175,8 @@ const state = {
     statistics: { file_count: 1, known_size_file_count: 1, size_on_disk: 4_200_000_000 },
   },
   seasonPatches: [],
+  monitorBatches: [],
+  episodeLimitsRequested: [],
   tvSearchGroups: [],
   tvSearchGroupStarts: [],
   searchCommands: new Map(),
@@ -271,11 +274,34 @@ await withMockApp(
       const descending = url.searchParams.get('descending') === 'true';
       const limit = Number(url.searchParams.get('limit') || 25);
       const offset = Number(url.searchParams.get('offset') || 0);
+      state.episodeLimitsRequested.push(limit);
+      // Simulate 8 MiB byte-budget refusal at limit=500 to verify adaptive step-down recovery.
+      if (seasonParam === null && limit >= 500) {
+        return fulfillJson(
+          route,
+          { error: { code: 'pagination_required', message: 'Episode response exceeds byte budget; request a smaller page' } },
+          409,
+        );
+      }
       let rows = allEpisodes.filter(ep => seasonParam === null || ep.season === Number(seasonParam));
       rows = [...rows].sort((a, b) =>
         descending ? (b.season - a.season || b.number - a.number) : (a.season - b.season || a.number - b.number),
       );
       return fulfillJson(route, { items: rows.slice(offset, offset + limit), total: rows.length, limit, offset });
+    }
+    if (pathname === '/api/v1/episodes/monitor' && method === 'PUT') {
+      const body = req.postDataJSON();
+      state.monitorBatches.push(body);
+      assert.ok(body.episode_ids.length >= 1 && body.episode_ids.length <= 100, 'Batch size must respect 100-ID client limit');
+      const updated = [];
+      for (const id of body.episode_ids) {
+        const ep = allEpisodes.find(e => e.id === id);
+        if (ep) {
+          ep.monitored = body.monitored;
+          updated.push(ep);
+        }
+      }
+      return fulfillJson(route, updated);
     }
     if (pathname === '/api/v1/tv/search/groups' && method === 'GET') {
       return fulfillJson(route, state.tvSearchGroups);
@@ -505,16 +531,34 @@ await withMockApp(
     await tvLinks.getByRole('button', { name: 'Copy 95396 (TMDB ID)', exact: true }).click();
     assert.deepEqual(await page.evaluate(() => window.__copied), ['371980', 'tt11280740', '44933', '95396']);
 
-    // Complete per-season collapsible accordions (all 37 episodes across Specials, Season 1, Season 2).
+    // Complete per-season collapsible accordions (all 107 episodes across Specials, Season 1, Season 2)
+    // recovered automatically after 409 pagination_required at limit=500.
+    assert.ok(state.episodeLimitsRequested.includes(500) && state.episodeLimitsRequested.includes(200), 'Loader must step down from 500 on 409 pagination_required');
     const episodeRegion = detail.getByRole('region', { name: 'Episode list', exact: true });
     assert.equal(await episodeRegion.locator('.season-card').count(), 3);
-    assert.equal(await episodeRegion.getByRole('checkbox').count(), 37, 'All 37 episodes must render without 25-row flat slicing');
+    assert.equal(await episodeRegion.getByRole('checkbox').count(), 107, 'All 107 episodes must render without 25-row flat slicing');
     await episodeRegion.getByRole('progressbar', { name: 'Specials', exact: true }).waitFor();
     await episodeRegion.getByRole('progressbar', { name: 'Season 1', exact: true }).waitFor();
     await episodeRegion.getByRole('progressbar', { name: 'Season 2', exact: true }).waitFor();
     await episodeRegion.getByText('1 / 2', { exact: true }).waitFor();
     await episodeRegion.getByText('10 / 15', { exact: true }).waitFor();
-    await episodeRegion.getByText('5 / 20', { exact: true }).waitFor();
+    await episodeRegion.getByText('5 / 90', { exact: true }).waitFor();
+
+    // Selecting all 107 episodes batches monitoring into 100 + 7 requests without failing locally.
+    await detail.getByRole('button', { name: 'Select all episodes', exact: true }).click();
+    await detail.getByRole('button', { name: 'Monitor selected episodes', exact: true }).click();
+    await page.getByText('Saved monitoring for 107 episodes.', { exact: true }).waitFor();
+    assert.deepEqual(state.monitorBatches.map(b => b.episode_ids.length), [100, 7]);
+
+    // Dirty file metadata disables season search actions to match TvSearchGroups eligibility.
+    const tvFiles = detail.getByRole('region', { name: 'File metadata', exact: true });
+    await tvFiles.getByRole('button', { name: 'Edit file 501', exact: true }).click();
+    await tvFiles.getByLabel('Release group action', { exact: true }).selectOption('clear');
+    assert.equal(await episodeRegion.getByRole('button', { name: 'Search Season 1', exact: true }).isDisabled(), true);
+    assert.equal(await episodeRegion.getByRole('button', { name: 'Interactive search Season 2', exact: true }).isDisabled(), true);
+    page.once('dialog', d => d.accept());
+    await tvFiles.getByRole('button', { name: 'Close metadata edit', exact: true }).click();
+    assert.equal(await episodeRegion.getByRole('button', { name: 'Search Season 1', exact: true }).isDisabled(), false);
 
     // Per-season monitor toggle in season header.
     await episodeRegion.getByRole('button', { name: 'Specials: unmonitored', exact: true }).click();
@@ -542,9 +586,9 @@ await withMockApp(
 
     // Collapsible accordions collapse/expand cleanly.
     await detail.getByRole('button', { name: 'Collapse all seasons', exact: true }).click();
-    assert.equal(await episodeRegion.getByRole('button', { name: 'Details for Season Two Ep 20', exact: true }).isHidden(), true);
+    assert.equal(await episodeRegion.getByRole('button', { name: 'Details for Season Two Ep 90', exact: true }).isHidden(), true);
     await detail.getByRole('button', { name: 'Expand all seasons', exact: true }).click();
-    await episodeRegion.getByRole('button', { name: 'Details for Season Two Ep 20', exact: true }).waitFor();
+    await episodeRegion.getByRole('button', { name: 'Details for Season Two Ep 90', exact: true }).waitFor();
 
     // Manage Episodes toolbar button opens InteractiveImportModal from #892.
     await hero.getByRole('button', { name: 'Manage Episodes', exact: true }).click();
@@ -636,6 +680,14 @@ await withMockApp(
     assert.deepEqual(state.searchInputs.at(-1).target, { media_type: 'movie', id: 2 });
     assert.equal(state.searchInputs.at(-1).indexer_id, undefined);
     await runAxeAudit(page, 'movie-tab-search');
+
+    // Leaving and returning to the Search tab must NOT replay the automatic movie search.
+    const countAfterAuto = state.searchInputs.length;
+    await tablist.getByRole('tab', { name: 'Files', exact: true }).click();
+    await detail.getByRole('region', { name: 'File metadata', exact: true }).getByText('Arrival.2016.2160p.mkv', { exact: true }).waitFor();
+    await tablist.getByRole('tab', { name: 'Search', exact: true }).click();
+    await page.waitForTimeout(300);
+    assert.equal(state.searchInputs.length, countAfterAuto, 'Revisiting Search tab must never replay automatic movie search');
 
     // Manage Files toolbar button opens InteractiveImportModal from #892.
     await movieHero.getByRole('button', { name: 'Manage Files', exact: true }).click();
