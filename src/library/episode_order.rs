@@ -73,7 +73,7 @@ pub(super) async fn select_season_type(c: &Connection, id: i64, season_type: &st
 pub(super) async fn select(c: &Connection, id: i64, order: &str) -> Result<()> {
     let row = c
         .query(
-            "SELECT episode_order,dvd_mapping FROM series WHERE id=?",
+            "SELECT episode_order,dvd_mapping,season_types_json FROM series WHERE id=?",
             [id],
         )
         .await?
@@ -83,9 +83,32 @@ pub(super) async fn select(c: &Connection, id: i64, order: &str) -> Result<()> {
     if row.get::<String>(0)? == order {
         return Ok(());
     }
-    let json = row
-        .get::<Option<String>>(1)?
-        .ok_or_else(|| bad(UNAVAILABLE))?;
+    let mapping_json = row.get::<Option<String>>(1)?;
+    let season_types_json = row.get::<Option<String>>(2)?;
+    drop(row);
+    let Some(json) = mapping_json else {
+        // SkyHook v2 series carry `season_types_json` without legacy `dvdSeason`/`dvdEpisodeNumber`
+        // mappings: allow switching between `aired` (`official`) and `dvd` (when advertised) by
+        // persisting `season_type` and retiring in-flight refreshes so the next refresh fetches the
+        // chosen provider order.
+        let target_season_type = if order == "dvd" { "dvd" } else { "official" };
+        let supported = order == "aired"
+            || season_types_json
+                .as_deref()
+                .is_some_and(|raw| raw.contains("\"type\":\"dvd\""));
+        if !supported {
+            return Err(bad(UNAVAILABLE));
+        }
+        c.execute(
+            "UPDATE series SET episode_order=?,season_type=? WHERE id=?",
+            params![order, target_season_type, id],
+        )
+        .await?;
+        crate::commands::metadata::invalidate_tv_season_type(c, id)
+            .await
+            .map_err(|_| conflict())?;
+        return Ok(());
+    };
     let crate::metadata::DvdMapping {
         coordinates: mut map,
         extra_seasons,

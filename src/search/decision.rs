@@ -460,6 +460,14 @@ pub(crate) async fn evaluate_with_pending(
             let mut unverified = false;
             let mut incomplete_scene = false;
             let mut matched_via_scene = scene;
+            // Load persisted scene coordinates (`scene` + `scene_2`) once per candidate series
+            // when scene numbering is active so release decisions share the same coordinate model
+            // as `/parse` and downloaded-file scanning.
+            let scene_coords = if scene {
+                crate::metadata::scene_cloud::series_scene_coordinate_map(c, id).await?
+            } else {
+                std::collections::BTreeMap::new()
+            };
             // Scene coordinates are authoritative. Only when nothing matches by scene does
             // an unmapped episode fall back to its ordinary numbers, as in the reference;
             // an ordinary collision must never invalidate a unique scene match.
@@ -484,24 +492,72 @@ pub(crate) async fn evaluate_with_pending(
                     if scanned_episodes > 10000 {
                         return Err(SearchError("episode_match_limit"));
                     }
-                    let (season, number) = if pass_scene {
-                        (e.get::<Option<i64>>(8)?, e.get::<Option<i64>>(9)?)
-                    } else {
+                    let tvdb_season = e.get::<i64>(1)?;
+                    let tvdb_number = e.get::<i64>(2)?;
+                    let primary_scene_season = e.get::<Option<i64>>(8)?;
+                    let primary_scene_number = e.get::<Option<i64>>(9)?;
+                    let alt_coords = scene_coords
+                        .get(&(tvdb_season, tvdb_number))
+                        .map(Vec::as_slice)
+                        .unwrap_or(&[]);
+                    let has_any_scene = primary_scene_season.is_some()
+                        || primary_scene_number.is_some()
+                        || !alt_coords.is_empty();
+                    if !pass_scene && scene && has_any_scene {
                         // The fallback pass admits only episodes without any scene mapping.
-                        if scene
-                            && (e.get::<Option<i64>>(8)?.is_some()
-                                || e.get::<Option<i64>>(9)?.is_some())
-                        {
-                            continue;
-                        }
-                        (Some(e.get(1)?), Some(e.get(2)?))
-                    };
+                        continue;
+                    }
+                    let mut matched_ep_numbers: Vec<i64> = Vec::new();
                     let matches = match parsed.numbering.as_ref().unwrap() {
                         parser::Numbering::Episodes {
                             season: s,
                             episodes,
-                        } => season == Some(*s) && number.is_some_and(|n| episodes.contains(&n)),
-                        parser::Numbering::Season { season: s } => season == Some(*s),
+                        } => {
+                            if pass_scene {
+                                if primary_scene_season == Some(*s)
+                                    && let Some(n) = primary_scene_number
+                                    && episodes.contains(&n)
+                                {
+                                    matched_ep_numbers.push(n);
+                                }
+                                for &(cs, ce) in alt_coords {
+                                    if cs == *s
+                                        && episodes.contains(&ce)
+                                        && !matched_ep_numbers.contains(&ce)
+                                    {
+                                        matched_ep_numbers.push(ce);
+                                    }
+                                }
+                                !matched_ep_numbers.is_empty()
+                            } else if tvdb_season == *s && episodes.contains(&tvdb_number) {
+                                matched_ep_numbers.push(tvdb_number);
+                                true
+                            } else {
+                                false
+                            }
+                        }
+                        parser::Numbering::Season { season: s } => {
+                            if pass_scene {
+                                if primary_scene_season == Some(*s) {
+                                    if let Some(n) = primary_scene_number {
+                                        matched_ep_numbers.push(n);
+                                    }
+                                    true
+                                } else {
+                                    for &(cs, ce) in alt_coords {
+                                        if cs == *s && !matched_ep_numbers.contains(&ce) {
+                                            matched_ep_numbers.push(ce);
+                                        }
+                                    }
+                                    !matched_ep_numbers.is_empty()
+                                }
+                            } else if tvdb_season == *s {
+                                matched_ep_numbers.push(tvdb_number);
+                                true
+                            } else {
+                                false
+                            }
+                        }
                         parser::Numbering::Daily { .. } | parser::Numbering::Absolute { .. } => {
                             resolved
                                 .as_ref()
@@ -515,10 +571,10 @@ pub(crate) async fn evaluate_with_pending(
                         if pass_scene && resolved.is_none() {
                             unverified |= e.get::<Option<i64>>(12)? == Some(1);
                             // A scene season alone cannot establish episode membership.
-                            incomplete_scene |= number.is_none();
+                            incomplete_scene |= matched_ep_numbers.is_empty();
                         }
                         ids.push(e.get(0)?);
-                        if let Some(n) = number {
+                        for n in matched_ep_numbers {
                             matched_numbers.insert(n);
                         }
                         air_dates.push(

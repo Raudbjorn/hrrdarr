@@ -670,7 +670,15 @@ impl MetadataClient {
             }
         }
         if self.config.allows_tv_direct() {
-            return direct::tvdb_series(&self.http, &self.config, &self.direct, id, order).await;
+            return direct::tvdb_series(
+                &self.http,
+                &self.config,
+                &self.direct,
+                id,
+                language,
+                order,
+            )
+            .await;
         }
         Err(MetadataError::Unavailable)
     }
@@ -874,8 +882,15 @@ impl MetadataClient {
             }
         }
         if self.config.allows_tv_direct() {
-            return match direct::tvdb_series(&self.http, &self.config, &self.direct, id, order)
-                .await
+            return match direct::tvdb_series(
+                &self.http,
+                &self.config,
+                &self.direct,
+                id,
+                language,
+                order,
+            )
+            .await
             {
                 Ok(show) => Ok(Some(show.lookup_result())),
                 Err(MetadataError::NotFound) => Ok(None),

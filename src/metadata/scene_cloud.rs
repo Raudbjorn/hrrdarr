@@ -74,20 +74,23 @@ pub(crate) fn parse_sonarr_scene_mappings(
         return Err(MetadataError::InvalidResponse);
     }
     let mut out = Vec::new();
+    let mut dropped = 0usize;
     for item in items {
-        let Ok(wire) = serde_json::from_value::<WireSonarrSceneMapping>(item.clone()) else {
-            continue;
-        };
+        let wire = serde_json::from_value::<WireSonarrSceneMapping>(item.clone())
+            .map_err(|_| MetadataError::InvalidResponse)?;
         let Some(tvdb_id) = wire
             .tvdb_id
             .filter(|id| (1..=i64::from(i32::MAX)).contains(id))
         else {
+            dropped += 1;
             continue;
         };
         let Some(title) = opt_text(wire.title, 512) else {
+            dropped += 1;
             continue;
         };
         let Some(normalized_title) = normalize_alias(&title) else {
+            dropped += 1;
             continue;
         };
         out.push(SonarrSceneMapping {
@@ -101,6 +104,11 @@ pub(crate) fn parse_sonarr_scene_mappings(
             filter_regex: opt_text(wire.filter_regex, 512),
             comment: opt_text(wire.comment, 1024),
         });
+    }
+    // Never treat a non-empty malformed catalog (where every entry was dropped) as a valid empty
+    // catalog that would destructively clear existing Sonarr scene aliases.
+    if !items.is_empty() && out.is_empty() && dropped > 0 {
+        return Err(MetadataError::InvalidResponse);
     }
     Ok(out)
 }
@@ -343,6 +351,71 @@ pub(crate) async fn lookup_scene_coordinates(
     Ok(out)
 }
 
+/// Loads all persisted scene coordinate mappings for a series: `(tvdb_season, tvdb_episode)` ->
+/// list of `(scene_season, scene_episode)` across both primary `scene` and alternate `scene_2`.
+pub(crate) async fn series_scene_coordinate_map(
+    c: &Connection,
+    series_id: i64,
+) -> std::result::Result<BTreeMap<(i64, i64), Vec<(i64, i64)>>, libsql::Error> {
+    let mut rows = c
+        .query(
+            "SELECT DISTINCT tvdb_season,tvdb_episode,scene_season,scene_episode
+             FROM series_scene_coordinates
+             WHERE series_id=?
+             ORDER BY tvdb_season,tvdb_episode,scene_season,scene_episode
+             LIMIT 20000",
+            [series_id],
+        )
+        .await?;
+    let mut out: BTreeMap<(i64, i64), Vec<(i64, i64)>> = BTreeMap::new();
+    while let Some(row) = rows.next().await? {
+        out.entry((row.get(0)?, row.get(1)?))
+            .or_default()
+            .push((row.get(2)?, row.get(3)?));
+    }
+    Ok(out)
+}
+
+/// Resolves all distinct persisted episode IDs matching a scene `(season, episode)` via either
+/// primary `episodes.scene_*` columns or `series_scene_coordinates` (`scene` / `scene_2`).
+/// Returns `(episode_id, season, number, unverified_scene_numbering)`.
+pub(crate) async fn resolve_scene_episodes(
+    c: &Connection,
+    series_id: i64,
+    scene_season: i64,
+    scene_episode: i64,
+) -> std::result::Result<Vec<(i64, i64, i64, bool)>, libsql::Error> {
+    let mut rows = c
+        .query(
+            "SELECT e.id,e.season,e.number,coalesce(e.unverified_scene_numbering,0)
+             FROM episodes e
+             WHERE e.series_id=?1 AND (
+                 (e.scene_season_number=?2 AND e.scene_episode_number=?3)
+                 OR EXISTS (
+                     SELECT 1 FROM series_scene_coordinates sc
+                     WHERE sc.series_id=e.series_id
+                       AND sc.tvdb_season=e.season
+                       AND sc.tvdb_episode=e.number
+                       AND sc.scene_season=?2
+                       AND sc.scene_episode=?3
+                 )
+             )
+             ORDER BY e.id LIMIT 65",
+            params![series_id, scene_season, scene_episode],
+        )
+        .await?;
+    let mut out = Vec::new();
+    while let Some(row) = rows.next().await? {
+        out.push((
+            row.get(0)?,
+            row.get(1)?,
+            row.get(2)?,
+            row.get::<i64>(3)? == 1,
+        ));
+    }
+    Ok(out)
+}
+
 impl MetadataClient {
     pub(crate) async fn sonarr_scene_mappings(&self) -> Result<Vec<SonarrSceneMapping>> {
         let CamelDocument(body) = self
@@ -407,5 +480,9 @@ mod tests {
                 .unwrap();
         assert_eq!(daily, vec![71256, 75692]);
         assert!(parse_daily_series(&json!([{"tvdbId": 0}])).is_err());
+        // Non-empty malformed scene mapping catalogs must be rejected rather than clearing aliases.
+        assert!(parse_sonarr_scene_mappings(&json!([{}])).is_err());
+        assert!(parse_sonarr_scene_mappings(&json!([{"tvdbId": "bad"}])).is_err());
+        assert!(parse_sonarr_scene_mappings(&json!([])).unwrap().is_empty());
     }
 }

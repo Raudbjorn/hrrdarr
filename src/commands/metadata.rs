@@ -470,9 +470,12 @@ pub(super) async fn begin_pass(c: &Connection, media: &str, timestamp: i64) -> R
 }
 
 const MAX_INCREMENTAL_LOOKBACK_SECONDS: i64 = 14 * 86_400;
+const INCREMENTAL_PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// Performs the network `movie/changed?since=` probe before the worker opens its
-/// immediate claim transaction. Errors or stale watermarks fall back to a full pass.
+/// immediate claim transaction. Bounded to `INCREMENTAL_PROBE_TIMEOUT` so slow probes
+/// cannot starve unrelated command claims; timeouts, errors, or stale watermarks mark
+/// `changed_checked_at` with `changed_ids_json=NULL` to fall back to a full pass.
 pub(super) async fn prepare_due_incremental(
     db: &Database,
     client: &MetadataClient,
@@ -495,13 +498,16 @@ pub(super) async fn prepare_due_incremental(
         };
         row.get::<i64>(0)?
     };
+    // Record the conservative upper coverage bound BEFORE issuing the probe so upstream
+    // changes occurring during or after the probe are never skipped by the next watermark.
+    let probe_started = now().unwrap_or(timestamp).min(timestamp);
     let changed_json = if timestamp >= last_sync
         && timestamp - last_sync <= MAX_INCREMENTAL_LOOKBACK_SECONDS
         && let Some(since) = chrono::DateTime::<chrono::Utc>::from_timestamp(last_sync, 0)
     {
-        match client.changed_movies(since).await {
-            Ok(ids) => serde_json::to_string(&ids).ok(),
-            Err(_) => None,
+        match tokio::time::timeout(INCREMENTAL_PROBE_TIMEOUT, client.changed_movies(since)).await {
+            Ok(Ok(ids)) => serde_json::to_string(&ids).ok(),
+            Ok(Err(_)) | Err(_) => None,
         }
     } else {
         None
@@ -510,7 +516,7 @@ pub(super) async fn prepare_due_incremental(
     c.execute(
         "UPDATE library_refresh_schedules SET changed_ids_json=?1,changed_checked_at=?2
          WHERE media_type='movies' AND run_id IS NULL AND changed_checked_at IS NULL",
-        params![changed_json, timestamp],
+        params![changed_json, probe_started],
     )
     .await?;
     Ok(())
@@ -536,20 +542,83 @@ pub(super) async fn schedule_due(c: &Connection, timestamp: i64) -> Result<()> {
     }
     drop(due);
     for (media, cursor, prior_upper, changed_ids_json) in passes {
-        let select = match media.as_str() {
-            "tv" => "SELECT id,typeof(tvdb_id)='integer' AND tvdb_id BETWEEN 1 AND ?3,tvdb_id
-                FROM series WHERE id>?1 AND id<=?2 ORDER BY id LIMIT 1",
-            "movies" => "SELECT m.id,typeof(d.tmdb_id)='integer' AND d.tmdb_id BETWEEN 1 AND ?3 AND d.id BETWEEN 1 AND ?3,d.tmdb_id
-                FROM movies m JOIN movie_metadata d ON d.id=m.metadata_id WHERE m.id>?1 AND m.id<=?2 ORDER BY m.id LIMIT 1",
-            _ => return Err(bad()),
-        };
-        let changed_filter: Option<std::collections::BTreeSet<i64>> = changed_ids_json
-            .as_deref()
-            .and_then(|raw| serde_json::from_str::<Vec<i64>>(raw).ok())
-            .map(|ids| ids.into_iter().collect());
         let upper = match prior_upper {
             Some(id) => id,
             None => begin_pass(c, &media, timestamp).await?.1,
+        };
+        if media == "movies"
+            && let Some(raw_changed) = changed_ids_json.as_deref()
+        {
+            // Advance in one SQL query across all unchanged movies up to the next changed movie
+            // (or pass completion), avoiding per-row JSON parsing and BTreeSet allocation.
+            let next_changed = c
+                .query(
+                    "SELECT m.id FROM movies m
+                     JOIN movie_metadata d ON d.id=m.metadata_id
+                     WHERE m.id>?1 AND m.id<=?2
+                       AND typeof(d.tmdb_id)='integer' AND d.tmdb_id BETWEEN 1 AND ?3
+                       AND d.id BETWEEN 1 AND ?3
+                       AND d.tmdb_id IN (SELECT value FROM json_each(?4))
+                     ORDER BY m.id LIMIT 1",
+                    params![cursor, upper, MAX_REVISION, raw_changed],
+                )
+                .await?
+                .next()
+                .await?;
+            let Some(row) = next_changed else {
+                let skipped_tail: i64 = c
+                    .query(
+                        "SELECT count(*) FROM movies WHERE id>?1 AND id<=?2",
+                        params![cursor, upper],
+                    )
+                    .await?
+                    .next()
+                    .await?
+                    .map_or(Ok(0), |r| r.get(0))?;
+                c.execute(
+                    "UPDATE library_refresh_schedules SET completed_at=?1,next_run_at=?1+interval_seconds,
+                        skipped=skipped+?3,
+                        last_result=CASE WHEN failed>0 THEN 'failed' ELSE 'succeeded' END,
+                        last_changed_sync_at=CASE WHEN failed=0 THEN min(coalesce(changed_checked_at,started_at),started_at) ELSE last_changed_sync_at END,
+                        changed_ids_json=NULL,changed_checked_at=NULL,
+                        run_id=NULL,cursor_id=0,upper_id=NULL WHERE media_type=?2",
+                    params![timestamp, media, skipped_tail],
+                )
+                .await?;
+                continue;
+            };
+            let id = row.get::<i64>(0)?;
+            let skipped_before: i64 = c
+                .query(
+                    "SELECT count(*) FROM movies WHERE id>?1 AND id<?2",
+                    params![cursor, id],
+                )
+                .await?
+                .next()
+                .await?
+                .map_or(Ok(0), |r| r.get(0))?;
+            let target = MetadataRefreshTarget::Movies { movie_id: id };
+            let command = match admit(c, target, CommandPriority::Normal, timestamp, true).await {
+                Ok(cmd) => Some(cmd.id.to_string()),
+                Err(Error(StatusCode::TOO_MANY_REQUESTS, "command_history_full")) => continue,
+                Err(Error(StatusCode::CONFLICT, "list_cleanup_active")) => None,
+                Err(e) => return Err(e),
+            };
+            c.execute(
+                "UPDATE library_refresh_schedules
+                 SET cursor_id=?1,command_id=?2,skipped=skipped+?3+(?2 IS NULL)
+                 WHERE media_type=?4",
+                params![id, command, skipped_before, media],
+            )
+            .await?;
+            continue;
+        }
+        let select = match media.as_str() {
+            "tv" => "SELECT id,typeof(tvdb_id)='integer' AND tvdb_id BETWEEN 1 AND ?3
+                FROM series WHERE id>?1 AND id<=?2 ORDER BY id LIMIT 1",
+            "movies" => "SELECT m.id,typeof(d.tmdb_id)='integer' AND d.tmdb_id BETWEEN 1 AND ?3 AND d.id BETWEEN 1 AND ?3
+                FROM movies m JOIN movie_metadata d ON d.id=m.metadata_id WHERE m.id>?1 AND m.id<=?2 ORDER BY m.id LIMIT 1",
+            _ => return Err(bad()),
         };
         let Some(row) = c
             .query(select, [cursor, upper, MAX_REVISION])
@@ -559,7 +628,7 @@ pub(super) async fn schedule_due(c: &Connection, timestamp: i64) -> Result<()> {
         else {
             c.execute("UPDATE library_refresh_schedules SET completed_at=?1,next_run_at=?1+interval_seconds,
                 last_result=CASE WHEN failed>0 THEN 'failed' ELSE 'succeeded' END,
-                last_changed_sync_at=CASE WHEN media_type='movies' AND failed=0 THEN started_at ELSE last_changed_sync_at END,
+                last_changed_sync_at=CASE WHEN media_type='movies' AND failed=0 THEN min(coalesce(changed_checked_at,started_at),started_at) ELSE last_changed_sync_at END,
                 changed_ids_json=NULL,changed_checked_at=NULL,
                 run_id=NULL,cursor_id=0,upper_id=NULL WHERE media_type=?2",
                 params![timestamp,media]).await?;
@@ -567,14 +636,9 @@ pub(super) async fn schedule_due(c: &Connection, timestamp: i64) -> Result<()> {
         };
         let id = row.get::<i64>(0)?;
         let valid_identity = row.get::<i64>(1)? != 0;
-        let external_id = row.get::<Option<i64>>(2)?;
-        let matches_incremental = match (&changed_filter, external_id) {
-            (Some(ids), Some(ext)) if media == "movies" => ids.contains(&ext),
-            _ => true,
-        };
-        // Legacy rows without a usable catalog ID or unchanged movies in an incremental pass
-        // advance the cursor without stalling the rest of the library.
-        let command = if valid_identity && matches_incremental {
+        // Legacy rows without a usable catalog ID advance the cursor without stalling the rest
+        // of the library.
+        let command = if valid_identity {
             let target = if media == "tv" {
                 MetadataRefreshTarget::Tv { series_id: id }
             } else {

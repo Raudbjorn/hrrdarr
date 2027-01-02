@@ -470,7 +470,8 @@ async fn sonarr_cloud_scene_daily_and_thexem_partial_shared_scene2_refresh() {
         .unwrap();
     assert!(sonarr_alias_count >= 1);
 
-    // Release parser resolves scene_2 S05E07 to TVDB S01E01 via series_scene_coordinates!
+    // Release parser resolves scene_2 S05E07 to TVDB S01E01 via series_scene_coordinates,
+    // AND combining primary + scene_2 matches never suppresses alternate matches.
     let (p_code, parsed) = send(
         "GET",
         &format!("{base}/api/v1/tv/parse?title=Signal.S05E07.1080p.WEB-DL"),
@@ -479,6 +480,53 @@ async fn sonarr_cloud_scene_daily_and_thexem_partial_shared_scene2_refresh() {
     .await;
     assert_eq!(p_code, 200, "{parsed}");
     assert_eq!(parsed["episodes"][0]["id"], 1, "{parsed}");
+    // Verify automation decision + downloaded-file matching also resolve scene_2 S05E07.
+    c.execute_batch(
+        "INSERT INTO quality_profiles(id,media_type,name) VALUES(1,'tv','HD');
+         INSERT INTO quality_profile_items(profile_id,media_type,quality_id,position,allowed) VALUES(1,'tv',7,0,1);
+         INSERT INTO quality_profile_policies(profile_id,media_type,upgrade_allowed,cutoff_quality_id,min_format_score,cutoff_format_score,min_upgrade_format_score,language_id)
+           VALUES(1,'tv',1,7,0,0,1,NULL);
+         UPDATE library_settings SET quality_profile_id=1,series_type='standard' WHERE series_id=1;
+         UPDATE episodes SET monitored=1,runtime=45 WHERE id=1;",
+    )
+    .await
+    .unwrap();
+    let eval = hrrdarr::search::decision::evaluate(
+        &c,
+        hrrdarr::api::MediaDomain::Tv,
+        hrrdarr::search::decision::Context::UserSearch,
+        "Signal.S05E07.1080p.WEB-DL.mkv",
+        1024 * 1024 * 500,
+        None,
+        None,
+        None,
+        None,
+        &[],
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        eval.target,
+        Some(hrrdarr::search::decision::ReleaseTarget::Tv {
+            series_id: 1,
+            episode_ids: vec![1],
+        }),
+        "release decision must resolve scene_2 S05E07: {eval:?}"
+    );
+    let dl_eval = hrrdarr::search::downloaded::evaluate_file(
+        &c,
+        hrrdarr::db::MediaTarget::Episode(1),
+        "Signal.S05E07.1080p.WEB-DL.mkv",
+        1024 * 1024 * 500,
+        None,
+    )
+    .await
+    .unwrap();
+    assert!(
+        dl_eval.approved,
+        "downloaded-file matcher must resolve scene_2 S05E07: {dl_eval:?}"
+    );
 
     // Sync Sonarr Cloud daily catalog directly and confirm new add defaults series_type='daily'.
     commands::sync_sonarr_cloud(&db, &client).await.unwrap();

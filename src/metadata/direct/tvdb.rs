@@ -30,6 +30,13 @@ struct TvdbLoginData {
 #[derive(Deserialize)]
 struct TvdbEnvelope<T> {
     data: Option<T>,
+    #[serde(default)]
+    links: Option<TvdbLinks>,
+}
+#[derive(Deserialize)]
+struct TvdbLinks {
+    #[serde(default)]
+    next: Option<String>,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -249,14 +256,14 @@ async fn tvdb_login(
     Ok(token)
 }
 
-async fn tvdb_get<T: serde::de::DeserializeOwned + Send + 'static>(
+async fn tvdb_get_envelope<T: serde::de::DeserializeOwned + Send + 'static>(
     http: &HttpClient,
     cfg: &MetadataOriginConfig,
     state: &DirectState,
     path: &str,
     query: &[(String, String)],
     limit: usize,
-) -> Result<T> {
+) -> Result<(T, Option<TvdbLinks>)> {
     let cached = state.tvdb_token.lock().await.clone();
     let mut token = match cached {
         Some(t) => t,
@@ -284,12 +291,25 @@ async fn tvdb_get<T: serde::de::DeserializeOwned + Send + 'static>(
             200 => {
                 let env: TvdbEnvelope<T> = serde_json::from_slice(&reply.body)
                     .map_err(|_| MetadataError::InvalidResponse)?;
-                return env.data.ok_or(MetadataError::InvalidResponse);
+                return Ok((env.data.ok_or(MetadataError::InvalidResponse)?, env.links));
             }
             _ => return Err(MetadataError::Unavailable),
         }
     }
     Err(MetadataError::Unavailable)
+}
+
+async fn tvdb_get<T: serde::de::DeserializeOwned + Send + 'static>(
+    http: &HttpClient,
+    cfg: &MetadataOriginConfig,
+    state: &DirectState,
+    path: &str,
+    query: &[(String, String)],
+    limit: usize,
+) -> Result<T> {
+    Ok(tvdb_get_envelope(http, cfg, state, path, query, limit)
+        .await?
+        .0)
 }
 
 fn tvdb_remote_ids(remotes: Option<&[TvdbRemoteId]>) -> ParsedRemoteIds {
@@ -445,12 +465,14 @@ pub(in crate::metadata) async fn tvdb_series(
     cfg: &MetadataOriginConfig,
     state: &DirectState,
     id: i64,
+    language: &str,
     order: &str,
 ) -> Result<SeriesDetails> {
     input_id(id)?;
     if !valid_order(order) {
         return Err(MetadataError::InvalidInput);
     }
+    let provider_lang = super::super::tv_source::provider_language(language)?;
     let wire: TvdbSeriesExtended = tvdb_get(
         http,
         cfg,
@@ -464,8 +486,9 @@ pub(in crate::metadata) async fn tvdb_series(
         return Err(MetadataError::InvalidResponse);
     }
     let mut episodes_raw = Vec::new();
+    let mut completed = false;
     for page in 0..MAX_TVDB_PAGES {
-        let data: TvdbEpisodesData = tvdb_get(
+        let (data, links): (TvdbEpisodesData, Option<TvdbLinks>) = tvdb_get_envelope(
             http,
             cfg,
             state,
@@ -474,17 +497,55 @@ pub(in crate::metadata) async fn tvdb_series(
             MAX_SERIES_BYTES,
         )
         .await?;
+        let has_next = links
+            .and_then(|l| l.next)
+            .is_some_and(|next| !next.trim().is_empty());
         if data.episodes.is_empty() {
+            completed = true;
             break;
         }
         let count = data.episodes.len();
         episodes_raw.extend(data.episodes);
-        if episodes_raw.len() > MAX_EPISODES || count < 500 {
+        if episodes_raw.len() > MAX_EPISODES {
+            return Err(MetadataError::ResponseTooLarge);
+        }
+        if !has_next && count < 500 {
+            completed = true;
             break;
+        }
+    }
+    if !completed {
+        // Confirm there is no further page before authorizing catalog reconciliation.
+        let (tail, _): (TvdbEpisodesData, Option<TvdbLinks>) = tvdb_get_envelope(
+            http,
+            cfg,
+            state,
+            &format!("series/{id}/episodes/{order}"),
+            &[("page".into(), MAX_TVDB_PAGES.to_string())],
+            MAX_SERIES_BYTES,
+        )
+        .await?;
+        if !tail.episodes.is_empty() {
+            return Err(MetadataError::ResponseTooLarge);
         }
     }
     let remotes = tvdb_remote_ids(wire.remote_ids.as_deref());
     let parsed = parse_seasons_and_episodes(wire.seasons, episodes_raw, order)?;
+    let translations = tvdb_translations(wire.translations);
+    let localized = translations
+        .as_deref()
+        .and_then(|list| list.iter().find(|t| t.language == provider_lang))
+        .or_else(|| {
+            (language != "en")
+                .then(|| {
+                    translations
+                        .as_deref()
+                        .and_then(|list| list.iter().find(|t| t.language == "eng"))
+                })
+                .flatten()
+        });
+    let title = localized.map(|t| t.title.clone()).unwrap_or(wire.name);
+    let overview = localized.and_then(|t| t.overview.clone()).or(wire.overview);
     let first_aired = date(wire.first_aired)?;
     let year = first_aired
         .as_deref()
@@ -510,7 +571,7 @@ pub(in crate::metadata) async fn tvdb_series(
         .or_else(|| wire.original_network.and_then(|n| n.name));
     SeriesDetails {
         actors: None,
-        overview: wire.overview,
+        overview,
         first_aired,
         last_aired: parse_date_or_timestamp(wire.last_aired)?,
         air_time: parse_air_time(wire.airs_time, None)?,
@@ -525,7 +586,7 @@ pub(in crate::metadata) async fn tvdb_series(
         anilist_ids: (!remotes.anilist_ids.is_empty()).then_some(remotes.anilist_ids),
         season_type: Some(order.to_owned()),
         season_types,
-        translations: tvdb_translations(wire.translations),
+        translations,
         runtime: wire.average_runtime.filter(|v| *v >= 0),
         network: canonical_scalar(network)?,
         original_country: canonical_country(wire.original_country)?,
@@ -533,7 +594,7 @@ pub(in crate::metadata) async fn tvdb_series(
         genres: canonical_set(genres)?,
         original_language: tv_original_language(wire.original_language)?,
         tvdb_id: wire.id,
-        title: wire.name,
+        title,
         year,
         imdb_id: imdb(remotes.imdb_id)?,
         seasons: parsed.seasons,

@@ -324,16 +324,25 @@ async fn evaluate_bound(
                     if scene {
                         // This path owns one episode. A shared scene number needs a multi-file scan.
                         if let [number] = episodes.as_slice() {
-                            let mut hits = c.query("SELECT id,unverified_scene_numbering FROM episodes WHERE series_id=? AND scene_season_number=? AND scene_episode_number=? LIMIT 2",params![series_id,*season,*number]).await?;
-                            // libSQL row values are valid only until the next step.
-                            let row = hits.next().await?;
-                            match row {
-                                None => {
+                            let hits = crate::metadata::scene_cloud::resolve_scene_episodes(
+                                c, series_id, *season, *number,
+                            )
+                            .await?;
+                            match hits.as_slice() {
+                                [] => {
                                     // An episode without any scene mapping imports by its ordinary
                                     // numbers, the same fallback search and decision use; a known
                                     // mapping is never overridden.
+                                    let has_alt =
+                                        !crate::metadata::scene_cloud::series_scene_coordinate_map(
+                                            c, series_id,
+                                        )
+                                        .await?
+                                        .get(&(target_season, target_number))
+                                        .is_none_or(Vec::is_empty);
                                     if r.get::<Option<i64>>(13)?.is_none()
                                         && r.get::<Option<i64>>(14)?.is_none()
+                                        && !has_alt
                                     {
                                         (*season != target_season
                                             || episodes.as_slice() != [target_number])
@@ -342,19 +351,16 @@ async fn evaluate_bound(
                                         Some("numbering_unsupported")
                                     }
                                 }
-                                Some(row) => {
-                                    let matched_id = row.get::<i64>(0)?;
-                                    let unverified = row.get::<Option<i64>>(1)?;
-                                    if hits.next().await?.is_some() {
-                                        Some("ambiguous_scene_number")
-                                    } else if matched_id != *id {
+                                [(matched_id, _, _, is_unverified)] => {
+                                    if *matched_id != *id {
                                         Some("filename_target_mismatch")
-                                    } else if unverified == Some(1) {
+                                    } else if *is_unverified {
                                         Some("scene_mapping_unverified")
                                     } else {
                                         None
                                     }
                                 }
+                                _ => Some("ambiguous_scene_number"),
                             }
                         } else {
                             Some("filename_target_mismatch")
@@ -1666,6 +1672,8 @@ pub(crate) struct ScanMember {
     pub scene_episode: Option<i64>,
     pub scene_absolute: Option<i64>,
     pub unverified_scene: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scene_coordinates: Vec<(i64, i64)>,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -2197,6 +2205,7 @@ async fn scan_receipt(c: &Connection, authority: &ScanAuthority) -> super::Resul
 }
 
 async fn scan_catalog(c: &Connection, series_id: i64) -> super::Result<Vec<ScanMember>> {
+    let coord_map = crate::metadata::scene_cloud::series_scene_coordinate_map(c, series_id).await?;
     let mut rows=c.query("SELECT id,season,number,substr(CAST(title AS BLOB),1,4097),runtime,episode_file_id,substr(CAST(air_date AS BLOB),1,65),absolute_episode_number,scene_season_number,scene_episode_number,scene_absolute_episode_number,unverified_scene_numbering FROM episodes WHERE series_id=? ORDER BY id LIMIT 20001",[series_id]).await?;
     let mut catalog = Vec::new();
     let mut bytes = 0usize;
@@ -2204,10 +2213,16 @@ async fn scan_catalog(c: &Connection, series_id: i64) -> super::Result<Vec<ScanM
         if catalog.len() == parser::MAX_DOWNLOADED_MEMBERS {
             return Err(SearchError("episode_match_limit"));
         }
+        let season: i64 = row.get(1)?;
+        let number: i64 = row.get(2)?;
+        let scene_coordinates = coord_map
+            .get(&(season, number))
+            .cloned()
+            .unwrap_or_default();
         let member = ScanMember {
             episode_id: scan_id(row.get(0)?)?,
-            season: row.get(1)?,
-            number: row.get(2)?,
+            season,
+            number,
             title: scan_text(&row, 3, 4096)?.unwrap_or_default(),
             runtime: row.get(4)?,
             old_file_id: row.get(5)?,
@@ -2217,6 +2232,7 @@ async fn scan_catalog(c: &Connection, series_id: i64) -> super::Result<Vec<ScanM
             scene_episode: row.get(9)?,
             scene_absolute: row.get(10)?,
             unverified_scene: row.get::<Option<i64>>(11)? == Some(1),
+            scene_coordinates,
         };
         bytes = bytes.saturating_add(
             member.title.len() + member.air_date.as_ref().map_or(0, String::len) + 128,
@@ -2246,6 +2262,12 @@ fn scan_members(
         ordinary.entry((m.season, m.number)).or_default().push(i);
         if let (Some(s), Some(e)) = (m.scene_season, m.scene_episode) {
             scene_numbers.entry((s, e)).or_default().push(i);
+        }
+        for &(s, e) in &m.scene_coordinates {
+            let entry = scene_numbers.entry((s, e)).or_default();
+            if !entry.contains(&i) {
+                entry.push(i);
+            }
         }
         if let Some(n) = m.absolute {
             absolute.entry(n).or_default().push(i);
@@ -2330,7 +2352,10 @@ fn scan_members(
         N::Season { season } if folder => {
             // Without a scene mapping for the folder's season, an unmapped pack selects
             // only unmapped episodes by ordinary season, the same fallback search uses.
-            let scene_season_exists = catalog.iter().any(|m| m.scene_season == Some(*season));
+            let scene_season_exists = catalog.iter().any(|m| {
+                m.scene_season == Some(*season)
+                    || m.scene_coordinates.iter().any(|&(cs, _)| cs == *season)
+            });
             let hits: Vec<_> = catalog
                 .iter()
                 .enumerate()
@@ -2338,7 +2363,9 @@ fn scan_members(
                     m.season == *season
                         && (!scene
                             || scene_season_exists
-                            || (m.scene_season.is_none() && m.scene_episode.is_none()))
+                            || (m.scene_season.is_none()
+                                && m.scene_episode.is_none()
+                                && m.scene_coordinates.is_empty()))
                 })
                 .map(|(i, _)| i)
                 .collect();

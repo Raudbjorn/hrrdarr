@@ -568,8 +568,10 @@ pub(in crate::metadata) async fn tmdb_changed_movies(
             }
         }
         if resp.total_pages <= page {
-            break;
+            return Ok(ids.into_iter().collect());
         }
     }
-    Ok(ids.into_iter().collect())
+    // Exhausting MAX_TMDB_CHANGE_PAGES while TMDB advertises more pages means the set is
+    // incomplete; fail so incremental refresh falls back to a full pass instead of losing updates.
+    Err(MetadataError::ResponseTooLarge)
 }
