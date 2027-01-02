@@ -957,6 +957,27 @@ fn list_item(
                         .unwrap_or(&lists::model::SettingValue::Bool(false))
                 ),
             );
+            let mut language_profiles = Vec::new();
+            if let Some(lists::model::SettingValue::Text(raw)) =
+                list.and_then(|l| l.settings.get("language_profile_ids"))
+            {
+                for part in raw.split(|c: char| c == ',' || c.is_ascii_whitespace()) {
+                    if !part.is_empty()
+                        && let Ok(id) = part.parse::<i64>()
+                    {
+                        language_profiles.push(id);
+                    }
+                }
+            }
+            fields.0.push(json!({
+                "order": fields.0.len(),
+                "name": "languageProfileIds",
+                "label": "Language Profiles",
+                "type": "select",
+                "advanced": false,
+                "value": language_profiles,
+                "selectOptionsProviderAction": "getLanguageProfiles",
+            }));
         }
     }
     if matches!(stem, "Custom" | "RadarrList") {

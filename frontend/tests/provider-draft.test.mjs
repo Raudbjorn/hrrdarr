@@ -276,8 +276,10 @@ test('tracker scopes resolve the operation policy for the shared RSS and search 
  const provider=(implementation,scope)=>({settings:{implementation,tv:scope,movies:null}});
  assert.deepEqual(indexerScope(provider('hdbits',{enable_rss:true,enable_automatic_search:true,enable_interactive_search:false}),'tv'),{enable_rss:true,enable_automatic_search:true,enable_interactive_search:false,download_client_id:null});
  assert.equal(indexerScope(provider('hdbits',{enable_rss:true}),'movies'),null);
- // Feeds and RSS-only trackers never offer a search; a tracker never carries a client binding.
+ // Feeds and RSS-only trackers never offer a search, and all indexers carry optional client bindings (#899).
  assert.deepEqual(indexerScope(provider('torrentrss',{enable_rss:true,minimum_seeders:null}),'tv'),{enable_rss:true,enable_automatic_search:false,enable_interactive_search:false,download_client_id:null});
+ assert.equal(indexerScope(provider('torrentrss',{enable_rss:true,minimum_seeders:null,download_client_id:'feed-c1'}),'tv').download_client_id,'feed-c1');
+ assert.equal(indexerScope(provider('hdbits',{enable_rss:true,enable_automatic_search:true,enable_interactive_search:true,download_client_id:'tracker-c1'}),'tv').download_client_id,'tracker-c1');
  assert.equal(indexerScope(provider('iptorrents',{enable_rss:true,enable_automatic_search:false,enable_interactive_search:false}),'tv').enable_interactive_search,false);
  assert.equal(indexerScope(provider('qbittorrent',{category:'tv'}),'tv'),null);
  assert.equal(indexerScope(provider('torznab',{enable_rss:true,enable_automatic_search:true,enable_interactive_search:true,download_client_id:'c1',categories:[5000],anime_categories:[]}),'tv').download_client_id,'c1');

@@ -172,7 +172,15 @@ Torznab/Newznab RSS and search requests share durable, separate TV/movie backoff
 
 Successful searches clear their domain's history. Saved-provider Test bypasses the delay while preserving transport concurrency and request pacing; full success clears both configured domains. A failed scope-specific Test affects only that scope; a shared capability failure affects both. Draft tests and category discovery do not alter saved backoff. Saving a new provider revision resets its observations, and results captured with the old revision cannot restore or poison the new configuration. Backoff and its health deadlines survive restart; expiration allows a retry but preserves history until success or a configuration change. Existing System health UI displays recent and persistent failures separately.
 
-`torrentrss` (a generic RSS 2.0 torrent feed) is documented separately in [torrent-rss.md](torrent-rss.md): it is RSS-only, has no search flags or client binding, and keeps secrets in a sealed `feed` credential.
+`torrentrss` (a generic RSS 2.0 torrent feed) is documented separately in [torrent-rss.md](torrent-rss.md): it is RSS-only, supports per-indexer policies, durable backoff, and RSS settings detection (`parse_seeders_in_description`, `size_element_name`), and keeps secrets in a sealed `feed` credential.
+
+## Native provider transport preferences
+
+Native `POST /api/v1/providers` and `PUT /api/v1/providers/{uuid}` accept optional transport preferences (in either snake_case or V3 camelCase aliases) and return persisted values on `Provider`:
+
+- Download clients: `remove_completed_downloads` (`removeCompletedDownloads`) and `remove_failed_downloads` (`removeFailedDownloads`), persisted per configured domain in `provider_transport_preferences`.
+- TV-capable indexers: `season_search_maximum_single_episode_age` (`seasonSearchMaximumSingleEpisodeAge`, 0 to 1,000,000 days).
+- Torrent indexers: `seed_criteria` (`seedCriteria`: `seed_ratio`/`seedRatio`, `seed_time`/`seedTime`, and TV-only `season_pack_seed_goal`/`seasonPackSeedGoal`, `season_pack_seed_ratio`/`seasonPackSeedRatio`, `season_pack_seed_time`/`seasonPackSeedTime`). Omitting `seed_criteria` on update preserves existing values; explicit `null` clears them. On dual-domain torrent indexers, season-pack fields persist on the TV scope and are omitted from the Movies scope. Invalid protocol or domain combinations return `400 invalid_provider_config`.
 
 ### Tribler (TV magnets)
 

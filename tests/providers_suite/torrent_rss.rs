@@ -867,12 +867,22 @@ async fn test_route_reports_stats_and_typed_failures_bound_to_the_revision() {
     }
     state.feed_mode.store(RATE_LIMITED, Ordering::SeqCst);
     assert_eq!(request(&base, "POST", &path, Value::Null).await.0, 429);
-    // The rate-limit cooldown is shared provider state: a normal feed is not even requested yet.
+    // Reasoning: #899 enabled durable indexer_status backoff for TorrentRssIndexer (matching
+    // all other indexers): saved-provider /search enforces durable cooldown without contacting
+    // remote, while explicit POST /test deliberately bypasses cooldown and clears backoff on 200.
     state.feed_mode.store(NORMAL, Ordering::SeqCst);
     let hits = feed_hits(&state);
-    let (code, cooling) = request(&base, "POST", &path, Value::Null).await;
+    let (code, cooling) = request(
+        &base,
+        "POST",
+        &format!("/api/v1/providers/{id}/search"),
+        json!({"kind":"rss","media_type":"tv","limit":5}),
+    )
+    .await;
     assert_eq!(code, 429, "{cooling}");
     assert_eq!(feed_hits(&state), hits, "no hammering during cooldown");
+    let (code, recovered) = request(&base, "POST", &path, Value::Null).await;
+    assert_eq!(code, 200, "{recovered}");
     // A configuration change invalidates the observation (revision-bound).
     let mut update = feed_body(&remote_base, Some(scope(Some(3))), Some(scope(None)));
     update.as_object_mut().unwrap().remove("credentials");
@@ -1062,6 +1072,17 @@ async fn zero_or_unreported_size_requires_the_selected_scope_to_allow_it() {
             let (code, error) = request(&base, "POST", &format!("{path}/test"), Value::Null).await;
             assert_eq!(code, 502, "{error}");
             assert_eq!(error["error"]["code"], "invalid_response");
+            // Reasoning: #899 records durable indexer_status backoff on failed TorrentRssIndexer
+            // probes; clear the backoff row before exercising /search directly for the next strict check.
+            _db.connect()
+                .await
+                .unwrap()
+                .execute(
+                    "DELETE FROM indexer_status WHERE provider_id=?",
+                    [feed["id"].as_str().unwrap()],
+                )
+                .await
+                .unwrap();
             for (media, expected) in [(strict, 502), (lenient, 200)] {
                 let (code, result) = request(
                     &base,
@@ -1090,6 +1111,9 @@ async fn zero_or_unreported_size_requires_the_selected_scope_to_allow_it() {
             }
         }
         state.feed_mode.store(DESCRIBED_SIZE, Ordering::SeqCst);
+        // Explicit /test clears the strict scope's durable backoff once the feed supplies sizes.
+        let (code, recovered) = request(&base, "POST", &format!("{path}/test"), Value::Null).await;
+        assert_eq!(code, 200, "{recovered}");
         let (code, result) = request(
             &base,
             "POST",

@@ -23,7 +23,8 @@ Nine tracker-specific indexers share one registry family, one settings shape (`T
 ```
 
 - A scope's presence is the domain opt-in. Only the domains a tracker serves are accepted; at least one scope is required.
-- Search flags are resolved per capability: RSS-only trackers (`iptorrents`, `torrentleech`) have both flags forced to 0 by a trigger. Download-client binding is never stored; RSS commands and schedules pair an indexer with an explicit client, and `fanzub` pairs only with usenet clients through the registry protocol match.
+- Search flags are resolved per capability: RSS-only trackers (`iptorrents`, `torrentleech`) have both flags forced to 0 by a trigger.
+- Per-indexer policies (migration `0288_indexer_policies_and_rss_detection.sql`): all nine trackers support `download_client_id` (matching the indexer's transfer protocol; `fanzub` binds only to Usenet clients and the eight torrent trackers bind only to torrent clients), `multi_languages`, and `fail_downloads` across native `/api/v1/providers`, V3 `/sonarr`/`/radarr`, snapshot imports, `IndexerDownloadClientCheck` (`hc.028`), and runtime search/grab/import enforcement. The eight torrent trackers additionally support `reject_blocklisted_hashes` in both domains and `reject_blocked_extensions` in TV scopes (`fanzub` and movie scopes reject inapplicable flags).
 - `categories` are tracker-native ids (FileList, HDBits). They live in the side table `tracker_scope_options` together with `minimum_seeders`, because the existing `provider_scopes.minimum_seeders` column is check-restricted to `torrentrss`.
 - Secrets are write-only, sealed with the existing envelope and bound to provider id and implementation; passkeys never appear in an endpoint, a plaintext column, an error or a public release. A missing account fails with `authentication` before any request.
 

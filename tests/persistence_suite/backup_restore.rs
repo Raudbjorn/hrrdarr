@@ -2000,7 +2000,40 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
         let previous_durability;
         let live_triggers;
         let previous_manual_receipts;
+        let previous_indexer_policies;
         let undo = match name.as_str() {
+            "indexer_policies_and_rss_detection" => {
+                let src = include_str!("../../migrations/0288_indexer_policies_and_rss_detection.sql");
+                let end = src.find("DROP TRIGGER indexer_status_insert;").unwrap();
+                let scopes_prev = src[..end]
+                    .replace(
+                        "implementation IN ('torznab','newznab','torrentrss','nyaa','fanzub','iptorrents','torrentleech','broadcasthenet','filelist','hdbits','passthepopcorn','torrentpotato')",
+                        "implementation IN ('torznab','newznab')",
+                    )
+                    .replace(
+                        "implementation IN ('newznab','torznab','torrentrss','nyaa','fanzub','iptorrents','torrentleech','broadcasthenet','filelist','hdbits','passthepopcorn','torrentpotato')",
+                        "implementation IN ('newznab','torznab')",
+                    )
+                    .replace(
+                        "implementation IN ('torznab','torrentrss','nyaa','iptorrents','torrentleech','broadcasthenet','filelist','hdbits','passthepopcorn','torrentpotato')",
+                        "implementation='torznab'",
+                    );
+                previous_indexer_policies = format!(
+                    "ALTER TABLE indexer_release_options DROP COLUMN parse_seeders_in_description;
+                     ALTER TABLE indexer_release_options DROP COLUMN size_element_name;
+                     {scopes_prev}
+                     DROP TRIGGER indexer_status_insert;
+                     CREATE TRIGGER indexer_status_insert BEFORE INSERT ON indexer_status BEGIN
+                      SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM providers p JOIN provider_scopes s ON s.provider_id=p.id WHERE p.id=NEW.provider_id AND p.implementation IN ('torznab','newznab','nyaa','fanzub','iptorrents','torrentleech','broadcasthenet','filelist','hdbits','passthepopcorn','torrentpotato') AND p.revision=NEW.config_revision AND s.media_type=NEW.media_type) THEN RAISE(ABORT,'invalid indexer status owner') END;
+                     END;
+                     DROP TRIGGER indexer_status_update;
+                     CREATE TRIGGER indexer_status_update BEFORE UPDATE ON indexer_status BEGIN
+                      SELECT CASE WHEN NEW.provider_id IS NOT OLD.provider_id OR NEW.media_type IS NOT OLD.media_type THEN RAISE(ABORT,'indexer status identity is immutable') END;
+                      SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM providers p JOIN provider_scopes s ON s.provider_id=p.id WHERE p.id=NEW.provider_id AND p.implementation IN ('torznab','newznab','nyaa','fanzub','iptorrents','torrentleech','broadcasthenet','filelist','hdbits','passthepopcorn','torrentpotato') AND p.revision=NEW.config_revision AND s.media_type=NEW.media_type) THEN RAISE(ABORT,'invalid indexer status owner') END;
+                     END;"
+                );
+                &previous_indexer_policies
+            }
             "manual_import_receipt_batches" => {
                 let prev = include_str!("../../migrations/0283_manual_import_receipts.sql");
                 let start = prev

@@ -219,20 +219,16 @@ async fn project(
             scope["enable_interactive_search"] = json!(manual);
         }
         if let Some(id) = body.download_client_id {
-            if matches!(key, "newznab" | "torznab") {
-                scope["download_client_id"] = if id == 0 {
-                    Value::Null
-                } else {
-                    let client = select(app, Kind::DownloadClient, &[id])
-                        .await?
-                        .items
-                        .pop()
-                        .ok_or_else(missing)?;
-                    json!(client.id)
-                };
-            } else if id != 0 {
-                return Err(invalid());
-            }
+            scope["download_client_id"] = if id == 0 {
+                Value::Null
+            } else {
+                let client = select(app, Kind::DownloadClient, &[id])
+                    .await?
+                    .items
+                    .pop()
+                    .ok_or_else(missing)?;
+                json!(client.id)
+            };
         }
         let enabled = rss || auto || manual;
         if enabled && shared_enabled == Some(false) {
@@ -311,6 +307,13 @@ async fn project(
                 "minimum_seeders"
             }
             "allowZeroSize" => "allow_zero_size",
+            "parseSeedersInDescription" => "parse_seeders_in_description",
+            "sizeElementName" => {
+                if v == "" {
+                    v = Value::Null;
+                }
+                "size_element_name"
+            }
             "tvImportedCategory" | "movieImportedCategory" => {
                 if v == "" {
                     v = Value::Null;
@@ -459,6 +462,10 @@ async fn project(
         enabled,
         priority: body.priority.unwrap_or(priority),
         http_timeout_seconds: Change::Missing,
+        remove_completed_downloads: None,
+        remove_failed_downloads: None,
+        season_search_maximum_single_episode_age: None,
+        seed_criteria: Change::Missing,
         credentials,
         settings: serde_json::from_value(settings).map_err(Failure::value)?,
     };

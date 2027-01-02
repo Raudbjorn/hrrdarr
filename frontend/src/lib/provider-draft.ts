@@ -62,16 +62,16 @@ export const isIndexer=(provider:Provider)=>isIndexerImplementation(provider.set
 export const isDownloadClient=(provider:Provider)=>isClientImplementation(provider.settings.implementation);
 // Torrents fail only when the user says so. Of the Usenet clients only these two keep failure history.
 export const reportsFailures=(provider:Provider)=>isDownloadClient(provider)&&(protocolOf(provider.settings.implementation)==='torrent'||['sabnzbd','nzbget'].includes(provider.settings.implementation));
-// The operation policy every indexer kind shares; feeds and trackers never bind a download client.
+// The operation policy every indexer kind shares.
 export type IndexerScopeView={enable_rss?:boolean;enable_automatic_search?:boolean|null;enable_interactive_search?:boolean|null;download_client_id?:string|null};
 export function indexerScope(provider:Provider|null,domain:MediaDomain):IndexerScopeView|null {
   if(!provider)return null;
   const settings=provider.settings;
   if(settings.implementation==='torznab'||settings.implementation==='newznab'){const scope=settings[domain];return scope;}
-  if(settings.implementation==='torrentrss'){const scope=settings[domain];return scope?{enable_rss:scope.enable_rss??true,enable_automatic_search:false,enable_interactive_search:false,download_client_id:null}:null;}
+  if(settings.implementation==='torrentrss'){const scope=settings[domain];return scope?{enable_rss:scope.enable_rss??true,enable_automatic_search:false,enable_interactive_search:false,download_client_id:scope.download_client_id??null}:null;}
   if(isTrackerImplementation(settings.implementation)){
     const scope=(settings as {tv:TrackerScope|null;movies:TrackerScope|null})[domain];
-    return scope?{enable_rss:scope.enable_rss??true,enable_automatic_search:scope.enable_automatic_search??false,enable_interactive_search:scope.enable_interactive_search??false,download_client_id:null}:null;
+    return scope?{enable_rss:scope.enable_rss??true,enable_automatic_search:scope.enable_automatic_search??false,enable_interactive_search:scope.enable_interactive_search??false,download_client_id:scope.download_client_id??null}:null;
   }
   return null;
 }
