@@ -141,9 +141,17 @@ async fn exercise(acknowledge: bool) -> Result<(), Error> {
             let req =
                 authenticated(http.get(format!("{origin}/api/v1/tv/series/lookup?term=Fixture")));
             let request = tokio::spawn(req.send());
-            let (mut peer, _) = metadata.accept().await?;
-            let mut buf = [0; 4096];
-            assert!(peer.read(&mut buf).await? > 0);
+            // The startup scene refresh can reach the shared fixture before the lookup.
+            // Only hold the lookup across shutdown, answering earlier background reads.
+            let peer = loop {
+                let (mut peer, _) = metadata.accept().await?;
+                let mut line = String::new();
+                BufReader::new(&mut peer).read_line(&mut line).await?;
+                if line.starts_with("GET /search/") {
+                    break peer;
+                }
+                peer.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n[]").await?;
+            };
             Some((request, peer))
         } else {
             None

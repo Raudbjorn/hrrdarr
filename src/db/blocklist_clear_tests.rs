@@ -161,6 +161,8 @@ async fn blocklist_clear_schema22_upgrade_rollback_reopen_scopes_and_shared_capa
                     libsql::Value::Integer(0),
                     // Nor did they decide the extra files setting.
                     libsql::Value::Integer(0),
+                    // 0295 leaves extended_snapshot_version inactive for legacy snapshots.
+                    libsql::Value::Integer(0),
                 ]);
             }
         }
