@@ -9,7 +9,7 @@ use crate::{
     db::Database,
     metadata::scene,
     search::{
-        downloaded::{absolute_candidates, daily_candidates},
+        downloaded::{absolute_range_candidates, daily_candidates},
         parser::{self, Numbering, ParsedRelease},
     },
 };
@@ -204,6 +204,33 @@ fn is_season_folder(segment: &str) -> Option<i64> {
 }
 
 fn enrich_from_parent(parsed: &mut ParsedRelease, parent: &ParsedRelease) {
+    let same_or_empty = parsed.title.is_empty()
+        || (!parent.title.is_empty()
+            && parser::normalize(&parsed.title) == parser::normalize(&parent.title));
+    let years_compatible = match (parsed.year, parent.year) {
+        (Some(a), Some(b)) => a == b,
+        _ => true,
+    };
+    let ids_compatible = parsed
+        .tmdb_id
+        .zip(parent.tmdb_id)
+        .is_none_or(|(a, b)| a == b)
+        && parsed
+            .imdb_id
+            .as_deref()
+            .zip(parent.imdb_id.as_deref())
+            .is_none_or(|(a, b)| a.eq_ignore_ascii_case(b));
+    if same_or_empty && years_compatible && ids_compatible {
+        if parsed.year.is_none() {
+            parsed.year = parent.year;
+        }
+        if parsed.imdb_id.is_none() {
+            parsed.imdb_id.clone_from(&parent.imdb_id);
+        }
+        if parsed.tmdb_id.is_none() {
+            parsed.tmdb_id = parent.tmdb_id;
+        }
+    }
     if parsed.quality_name.is_none() {
         parsed.quality_name.clone_from(&parent.quality_name);
     }
@@ -250,19 +277,35 @@ fn parse_path_string(raw: &str, tv: bool) -> Option<ParsedPathContext> {
         .and_then(|idx| parents.get(idx).copied());
 
     // 1. Direct filename stem parse; enrich missing technical facts from release parent folder.
+    // For movies, defer a generic yearless/ID-less filename (`movie.1080p.BluRay.mkv`) to an
+    // identifying parent folder (`Harbor (1982)` / `Harbor {tmdb-101}`) when their titles differ.
     if let Ok(mut parsed) = parser::parse(stem, tv) {
-        if let Some(dir) = parent
-            && let Ok(parent_parsed) = parser::parse_downloaded(dir, tv)
-            && (parser::names_release(dir, tv)
-                || parser::adds_release_facts(dir, Some(&parsed.title), tv))
-        {
-            enrich_from_parent(&mut parsed, &parent_parsed.parsed);
+        let defer_to_movie_folder = !tv
+            && parsed.year.is_none()
+            && parsed.imdb_id.is_none()
+            && parsed.tmdb_id.is_none()
+            && parent.is_some_and(|dir| {
+                parser::parse(dir, false).is_ok_and(|dir_parsed| {
+                    (dir_parsed.year.is_some()
+                        || dir_parsed.imdb_id.is_some()
+                        || dir_parsed.tmdb_id.is_some())
+                        && parser::normalize(&parsed.title) != parser::normalize(&dir_parsed.title)
+                })
+            });
+        if !defer_to_movie_folder {
+            if let Some(dir) = parent
+                && let Ok(parent_parsed) = parser::parse_downloaded(dir, tv)
+                && (parser::names_release(dir, tv)
+                    || parser::adds_release_facts(dir, Some(&parsed.title), tv))
+            {
+                enrich_from_parent(&mut parsed, &parent_parsed.parsed);
+            }
+            return Some(ParsedPathContext {
+                effective_title: stem.to_owned(),
+                filename: Some(leaf.to_owned()),
+                parsed,
+            });
         }
-        return Some(ParsedPathContext {
-            effective_title: stem.to_owned(),
-            filename: Some(leaf.to_owned()),
-            parsed,
-        });
     }
 
     if tv {
@@ -316,8 +359,8 @@ fn parse_path_string(raw: &str, tv: bool) -> Option<ParsedPathContext> {
             });
         }
     } else if let Some(dir) = parent {
-        // 2c. Movie folder carries title + year (`/movies/Harbor (1982)/Harbor.1080p.BluRay.mkv`
-        // or `/downloads/Harbor.1982.1080p.BluRay-GRP/movie.mkv`).
+        // 2c. Movie folder carries title + year/ID (`/movies/Harbor (1982)/Harbor.1080p.BluRay.mkv`,
+        // `/movies/Harbor {tmdb-101}/movie.mkv`, or `/downloads/Harbor.1982.1080p.BluRay-GRP/movie.mkv`).
         if let Ok(mut dir_parsed) = parser::parse(dir, false) {
             if let Ok(file_parsed) = parser::parse_downloaded(stem, false) {
                 let mut merged = file_parsed.parsed;
@@ -332,6 +375,8 @@ fn parse_path_string(raw: &str, tv: bool) -> Option<ParsedPathContext> {
                     });
                 }
                 merged.year = merged.year.or(dir_parsed.year);
+                merged.imdb_id = merged.imdb_id.or(dir_parsed.imdb_id.clone());
+                merged.tmdb_id = merged.tmdb_id.or(dir_parsed.tmdb_id);
                 enrich_from_parent(&mut merged, &dir_parsed);
                 return Some(ParsedPathContext {
                     effective_title: format!("{dir} {stem}"),
@@ -349,14 +394,24 @@ fn parse_path_string(raw: &str, tv: bool) -> Option<ParsedPathContext> {
     None
 }
 
+#[derive(Clone)]
+struct MovieEntry {
+    movie: MatchedMovie,
+    secondary_year: Option<i64>,
+    imdb_id: Option<String>,
+    tmdb_id: Option<u32>,
+}
+
 /// The titles of one domain by their normalized form. Loading reads the whole bounded title
 /// list, so callers that match several releases load it once.
 pub(crate) struct Titles {
     conn: crate::db::PooledConnection,
     series: HashMap<String, Vec<MatchedSeries>>,
     series_aliases: HashMap<String, Vec<(MatchedSeries, i64, Option<i64>)>>,
-    movies: HashMap<String, Vec<(MatchedMovie, Option<i64>)>>,
-    movie_aliases: HashMap<String, Vec<(MatchedMovie, Option<i64>)>>,
+    movies: HashMap<String, Vec<MovieEntry>>,
+    movie_aliases: HashMap<String, Vec<MovieEntry>>,
+    movies_by_imdb: HashMap<String, Vec<MovieEntry>>,
+    movies_by_tmdb: HashMap<u32, Vec<MovieEntry>>,
 }
 impl Titles {
     pub(crate) async fn load(db: &Database, tv: bool) -> std::result::Result<Self, Response> {
@@ -371,14 +426,16 @@ impl Titles {
             series_aliases: HashMap::new(),
             movies: HashMap::new(),
             movie_aliases: HashMap::new(),
+            movies_by_imdb: HashMap::new(),
+            movies_by_tmdb: HashMap::new(),
         };
         let sql = if tv {
             "SELECT id,title FROM series ORDER BY id LIMIT 10001"
         } else {
-            "SELECT m.id,d.title,d.year,d.secondary_year,d.id FROM movies m JOIN movie_metadata d ON d.id=m.metadata_id ORDER BY m.id LIMIT 10001"
+            "SELECT m.id,d.title,d.year,d.secondary_year,d.id,d.imdb_id,d.tmdb_id FROM movies m JOIN movie_metadata d ON d.id=m.metadata_id ORDER BY m.id LIMIT 10001"
         };
         let mut series_by_id: HashMap<i64, MatchedSeries> = HashMap::new();
-        let mut movies_by_meta: HashMap<i64, Vec<(MatchedMovie, Option<i64>)>> = HashMap::new();
+        let mut movies_by_meta: HashMap<i64, Vec<MovieEntry>> = HashMap::new();
         let mut rows = titles.conn.query(sql, ()).await?;
         let mut scanned = 0i64;
         while let Some(row) = rows.next().await? {
@@ -396,16 +453,34 @@ impl Titles {
                 let year = row.get(2)?;
                 let secondary_year = row.get(3)?;
                 let metadata_id: i64 = row.get(4)?;
-                let matched = MatchedMovie { id, title, year };
-                titles
-                    .movies
-                    .entry(key)
-                    .or_default()
-                    .push((matched.clone(), secondary_year));
-                movies_by_meta
-                    .entry(metadata_id)
-                    .or_default()
-                    .push((matched, secondary_year));
+                let imdb_id = row
+                    .get::<Option<String>>(5)?
+                    .map(|s| s.to_ascii_lowercase());
+                let tmdb_id = row
+                    .get::<Option<i64>>(6)?
+                    .and_then(|v| u32::try_from(v).ok());
+                let entry = MovieEntry {
+                    movie: MatchedMovie { id, title, year },
+                    secondary_year,
+                    imdb_id: imdb_id.clone(),
+                    tmdb_id,
+                };
+                if let Some(imdb) = imdb_id {
+                    titles
+                        .movies_by_imdb
+                        .entry(imdb)
+                        .or_default()
+                        .push(entry.clone());
+                }
+                if let Some(tmdb) = tmdb_id {
+                    titles
+                        .movies_by_tmdb
+                        .entry(tmdb)
+                        .or_default()
+                        .push(entry.clone());
+                }
+                titles.movies.entry(key).or_default().push(entry.clone());
+                movies_by_meta.entry(metadata_id).or_default().push(entry);
             }
         }
         drop(rows);
@@ -457,7 +532,7 @@ impl Titles {
                 if let Some(list) = movies_by_meta.get(&metadata_id) {
                     let bucket = titles.movie_aliases.entry(key).or_default();
                     for item in list {
-                        if !bucket.iter().any(|(m, _)| m.id == item.0.id) {
+                        if !bucket.iter().any(|m| m.movie.id == item.movie.id) {
                             bucket.push(item.clone());
                         }
                     }
@@ -478,36 +553,75 @@ impl Titles {
             };
         }
         let release_season = match &parsed.numbering {
-            Some(Numbering::Episodes { season, .. } | Numbering::Season { season }) => {
-                Some(*season)
-            }
+            Some(
+                Numbering::Episodes { season, .. }
+                | Numbering::SplitEpisode { season, .. }
+                | Numbering::Season { season }
+                | Numbering::PartialSeason { season, .. },
+            ) => Some(*season),
+            Some(Numbering::MultiSeason { seasons, .. }) => seasons.first().copied(),
             _ => None,
         };
         let entries = self.series_aliases.get(&key)?;
         scene::select_alias_match(entries, release_season)
     }
 
-    fn disambiguate_movies(
-        matches: &[(MatchedMovie, Option<i64>)],
-        parsed_year: Option<i64>,
-    ) -> Option<MatchedMovie> {
-        if let [(only, _)] = matches {
-            return Some(only.clone());
-        }
-        let mut by_year = matches
+    fn entry_ids_agree(entry: &MovieEntry, parsed: &ParsedRelease) -> bool {
+        parsed
+            .tmdb_id
+            .is_none_or(|id| entry.tmdb_id.is_none_or(|stored| stored == id))
+            && parsed
+                .imdb_id
+                .as_deref()
+                .is_none_or(|id| entry.imdb_id.as_deref().is_none_or(|stored| stored == id))
+    }
+
+    fn disambiguate_movies(matches: &[MovieEntry], parsed: &ParsedRelease) -> Option<MatchedMovie> {
+        let eligible: Vec<&MovieEntry> = matches
             .iter()
-            .filter(|(movie, secondary)| movie.year == parsed_year || *secondary == parsed_year);
+            .filter(|entry| Self::entry_ids_agree(entry, parsed))
+            .collect();
+        if let [only] = eligible.as_slice() {
+            return Some(only.movie.clone());
+        }
+        let parsed_year = parsed.year?;
+        let mut by_year = eligible.into_iter().filter(|entry| {
+            entry.movie.year == Some(parsed_year) || entry.secondary_year == Some(parsed_year)
+        });
         let first = by_year.next()?;
-        by_year.next().is_none().then(|| first.0.clone())
+        by_year.next().is_none().then(|| first.movie.clone())
     }
 
     fn match_movie(&self, parsed: &ParsedRelease) -> Option<MatchedMovie> {
+        let tmdb_list = parsed.tmdb_id.and_then(|id| self.movies_by_tmdb.get(&id));
+        let imdb_list = parsed
+            .imdb_id
+            .as_deref()
+            .and_then(|id| self.movies_by_imdb.get(&id.to_ascii_lowercase()));
+        let tmdb_hit = tmdb_list.and_then(|list| match list.as_slice() {
+            [only] if Self::entry_ids_agree(only, parsed) => Some(only.movie.clone()),
+            _ => None,
+        });
+        let imdb_hit = imdb_list.and_then(|list| match list.as_slice() {
+            [only] if Self::entry_ids_agree(only, parsed) => Some(only.movie.clone()),
+            _ => None,
+        });
+        match (tmdb_hit, imdb_hit) {
+            (Some(a), Some(b)) => return (a.id == b.id).then_some(a),
+            (Some(hit), None) if imdb_list.is_none() => return Some(hit),
+            (None, Some(hit)) if tmdb_list.is_none() => return Some(hit),
+            (None, None) if tmdb_list.is_none() && imdb_list.is_none() => {}
+            _ => return None,
+        }
         let key = parser::normalize(&parsed.title);
+        if key.is_empty() {
+            return None;
+        }
         if let Some(matches) = self.movies.get(&key) {
-            return Self::disambiguate_movies(matches, parsed.year);
+            return Self::disambiguate_movies(matches, parsed);
         }
         let aliases = self.movie_aliases.get(&key)?;
-        Self::disambiguate_movies(aliases, parsed.year)
+        Self::disambiguate_movies(aliases, parsed)
     }
 
     async fn score_custom_formats(
@@ -767,8 +881,14 @@ async fn match_episodes(
     };
     let (season, wanted) = match numbering {
         Numbering::Episodes { season, episodes } => (*season, Some(episodes.as_slice())),
+        Numbering::SplitEpisode {
+            season, episode, ..
+        } => (*season, Some(std::slice::from_ref(episode))),
         Numbering::Season { season } => (*season, None),
-        Numbering::Daily { date } => {
+        Numbering::PartialSeason { .. } | Numbering::MultiSeason { .. } => {
+            return Ok(Vec::new());
+        }
+        Numbering::Daily { date, .. } => {
             if !matches!(series_type.as_deref(), Some(kind) if kind != "standard") {
                 return Ok(Vec::new());
             }
@@ -779,13 +899,29 @@ async fn match_episodes(
             )
             .await;
         }
-        Numbering::Absolute { episode } => {
-            let hits = absolute_candidates(conn, series_id, scene, *episode).await?;
-            return if hits.unverified_scene {
-                Ok(Vec::new())
-            } else {
-                episodes_by_id(conn, series_id, hits.ids).await
-            };
+        Numbering::Absolute {
+            episodes,
+            special_episode,
+        } => {
+            if episodes.is_empty() && special_episode.is_some() {
+                return Ok(Vec::new());
+            }
+            let by_ep = absolute_range_candidates(conn, series_id, scene, episodes).await?;
+            let mut ids = Vec::new();
+            for episode in episodes {
+                let Some(hits) = by_ep.get(episode) else {
+                    return Ok(Vec::new());
+                };
+                if hits.unverified_scene || hits.ids.is_empty() {
+                    return Ok(Vec::new());
+                }
+                for id in &hits.ids {
+                    if !ids.contains(id) {
+                        ids.push(*id);
+                    }
+                }
+            }
+            return episodes_by_id(conn, series_id, ids).await;
         }
     };
     // A scene-numbered series is matched only through its scene coordinates.
@@ -1287,5 +1423,93 @@ mod tests {
             assert!(result.series.is_none());
             assert!(result.episodes.is_empty());
         }
+    }
+
+    #[tokio::test]
+    async fn movie_path_fallback_parent_year_conflict_and_id_conflict_guards() {
+        let (_s, ctx) = ctx().await;
+        let c = ctx.db.connect().await.unwrap();
+        c.execute_batch(
+            "INSERT INTO movie_metadata(id,tmdb_id,imdb_id,title,year) VALUES
+                (1,101,'tt0000001','Harbor',1982),
+                (2,102,'tt0000002','Harbor',2020),
+                (3,NULL,NULL,'Harbor',NULL);
+             INSERT INTO movies(id,metadata_id,path) VALUES
+                (1,1,'/movies/harbor-1982'),
+                (2,2,'/movies/harbor-2020'),
+                (3,3,'/movies/harbor-untagged');",
+        )
+        .await
+        .unwrap();
+
+        // Generic yearless filenames inside an identifying movie folder fall back to the folder.
+        for path in [
+            "/movies/Harbor (1982)/movie.1080p.BluRay.mkv",
+            "/movies/Harbor (1982)/abc.1080p.mkv",
+        ] {
+            let res = parse_movies(State(ctx.clone()), Ok(q_path(path)))
+                .await
+                .unwrap()
+                .0;
+            assert_eq!(res.movie.as_ref().map(|m| m.id), Some(1), "{path}");
+            assert!(
+                res.parsed.as_ref().unwrap().quality_name.is_some(),
+                "{path}"
+            );
+        }
+
+        // Conflicting filename year must NOT inherit parent's external ID.
+        let conflict_year = parse_movies(
+            State(ctx.clone()),
+            Ok(q_path(
+                "/movies/Harbor (1982) {tmdb-101}/Harbor.2020.1080p.WEB-DL.mkv",
+            )),
+        )
+        .await
+        .unwrap()
+        .0;
+        assert_eq!(conflict_year.parsed.as_ref().unwrap().year, Some(2020));
+        assert_eq!(conflict_year.parsed.as_ref().unwrap().tmdb_id, None);
+        assert_eq!(conflict_year.movie.as_ref().map(|m| m.id), Some(2));
+
+        // Conflicting known movie IDs must NOT fall back to an ID-less movie with the same title.
+        let conflict_ids = parse_movies(
+            State(ctx),
+            Ok(q_title("Harbor {tmdb-101} {imdb-tt0000002}")),
+        )
+        .await
+        .unwrap()
+        .0;
+        assert!(
+            conflict_ids.movie.is_none(),
+            "conflicting known IDs must never match an unrelated ID-less movie"
+        );
+    }
+
+    #[tokio::test]
+    async fn tv_absolute_range_with_missing_member_returns_no_episodes() {
+        let (_s, ctx) = ctx().await;
+        let c = ctx.db.connect().await.unwrap();
+        c.execute_batch(
+            "INSERT INTO series(id,title,path) VALUES(1,'Harbor','/tv/harbor');
+             INSERT INTO seasons(series_id,number) VALUES(1,1);
+             INSERT INTO episodes(id,series_id,season,number,title,absolute_episode_number) VALUES
+                (1,1,1,1,'One',1),
+                (3,1,1,3,'Three',3);
+             INSERT INTO library_settings(media_type,series_id,series_type,use_scene_numbering)
+                VALUES('tv',1,'anime',0);",
+        )
+        .await
+        .unwrap();
+        let res = parse_tv(State(ctx), Ok(q_title("[Sub] Harbor - 01-03 [1080p]")))
+            .await
+            .unwrap()
+            .0;
+        assert_eq!(res.series.as_ref().map(|s| s.id), Some(1));
+        assert!(
+            res.episodes.is_empty(),
+            "incomplete absolute range must return no episodes: {:?}",
+            res.episodes
+        );
     }
 }

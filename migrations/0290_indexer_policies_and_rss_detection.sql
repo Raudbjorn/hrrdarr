@@ -141,6 +141,27 @@ BEGIN
     SELECT RAISE(ABORT, 'download_client_capacity');
 END;
 
+CREATE TRIGGER live_provider_scopes_insert AFTER INSERT ON provider_scopes
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_key)
+ SELECT NEW.media_type,CASE kind WHEN 'download_client' THEN 'downloadclient' ELSE 'indexer' END,'updated',NEW.provider_id
+ FROM provider_implementations WHERE implementation=NEW.implementation;
+END;
+
+CREATE TRIGGER live_provider_scopes_update AFTER UPDATE ON provider_scopes
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_key)
+ SELECT NEW.media_type,CASE kind WHEN 'download_client' THEN 'downloadclient' ELSE 'indexer' END,'updated',NEW.provider_id
+ FROM provider_implementations WHERE implementation=NEW.implementation;
+END;
+
+CREATE TRIGGER live_provider_scopes_delete AFTER DELETE ON provider_scopes
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_key)
+ SELECT OLD.media_type,CASE kind WHEN 'download_client' THEN 'downloadclient' ELSE 'indexer' END,'deleted',OLD.provider_id
+ FROM provider_implementations WHERE implementation=OLD.implementation;
+END;
+
 CREATE TRIGGER processing_scope_delete AFTER DELETE ON provider_scopes BEGIN
  UPDATE download_processing_policies SET enabled=0,revision=revision+1 WHERE provider_id=OLD.provider_id AND media_type=OLD.media_type;
 END;

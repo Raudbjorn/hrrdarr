@@ -1,12 +1,19 @@
 //! Multi-generation rotated disk log files with private 0600 permissions and
 //! strict symlink/hard-link refusal via directory-pinned POSIX syscalls.
-use rustix::fs::{self as rfs, AtFlags, FileType, Mode, OFlags};
+#[path = "rotation_fs.rs"]
+mod fs_ops;
+
+use fs_ops::{
+    OpenHandle, atomic_rewrite_private, file_has_matching_line, is_private_regular, open_dir_walk,
+    open_or_create_private_child, open_private_append, open_private_dir_walk, read_private_bytes,
+    read_private_file, rotate_tier,
+};
+use rustix::fs::{self as rfs, AtFlags, Mode, OFlags};
 use std::{
     collections::HashMap,
-    fs::File,
-    io::{self, BufRead, BufReader, Read, Write},
+    io::{self, Write},
     os::fd::OwnedFd,
-    path::{Component, Path},
+    path::Path,
     sync::Mutex,
 };
 
@@ -139,10 +146,133 @@ pub fn parse_valid_filename(stream: DiskStream, name: &str) -> Option<(DiskTier,
     None
 }
 
-struct OpenHandle {
-    file: File,
-    dev: u64,
-    ino: u64,
+struct PinnedFile {
+    /// Open read-only descriptor pinning `(st_dev, st_ino)` against inode reuse
+    /// until the file is unlinked/evicted or every referencing reservation ends.
+    _fd: OwnedFd,
+    /// Active clear `reservation_id -> pre-cutoff byte offset` in this file.
+    cutoffs: HashMap<u64, u64>,
+}
+
+/// Worker-owned table of FD-pinned files and rebasable clear cutoffs per stream.
+#[derive(Default)]
+pub struct PendingCutoffs {
+    app: HashMap<(u64, u64), PinnedFile>,
+    update: HashMap<(u64, u64), PinnedFile>,
+}
+
+impl PendingCutoffs {
+    fn map_for(&self, stream: DiskStream) -> &HashMap<(u64, u64), PinnedFile> {
+        match stream {
+            DiskStream::Application => &self.app,
+            DiskStream::Update => &self.update,
+        }
+    }
+
+    fn map_for_mut(&mut self, stream: DiskStream) -> &mut HashMap<(u64, u64), PinnedFile> {
+        match stream {
+            DiskStream::Application => &mut self.app,
+            DiskStream::Update => &mut self.update,
+        }
+    }
+
+    pub fn cancel(&mut self, reservation_id: u64) {
+        for map in [&mut self.app, &mut self.update] {
+            map.retain(|_, pinned| {
+                pinned.cutoffs.remove(&reservation_id);
+                !pinned.cutoffs.is_empty()
+            });
+        }
+    }
+
+    /// Coalesces any remaining unpruned cutoffs belonging to `reservation_id`
+    /// into `recovery_id` (retaining `max` per pinned file) so failed committed
+    /// clears stay strictly O(1)-bounded per stream without losing cleanup.
+    pub fn coalesce_into_recovery(
+        &mut self,
+        stream: DiskStream,
+        reservation_id: u64,
+        recovery_id: u64,
+    ) -> bool {
+        let mut any = false;
+        self.map_for_mut(stream).retain(|_, pinned| {
+            if let Some(cutoff) = pinned.cutoffs.remove(&reservation_id) {
+                let slot = pinned.cutoffs.entry(recovery_id).or_insert(0);
+                *slot = (*slot).max(cutoff);
+                any = true;
+            }
+            !pinned.cutoffs.is_empty()
+        });
+        any
+    }
+
+    pub(super) fn remove_file(&mut self, stream: DiskStream, key: (u64, u64)) {
+        self.map_for_mut(stream).remove(&key);
+    }
+
+    fn record(
+        &mut self,
+        stream: DiskStream,
+        key: (u64, u64),
+        fd: OwnedFd,
+        reservation_id: u64,
+        cutoff: u64,
+    ) {
+        if cutoff == 0 {
+            return;
+        }
+        let entry = self
+            .map_for_mut(stream)
+            .entry(key)
+            .or_insert_with(|| PinnedFile {
+                _fd: fd,
+                cutoffs: HashMap::new(),
+            });
+        entry.cutoffs.insert(reservation_id, cutoff);
+    }
+
+    fn replace_file(
+        &mut self,
+        stream: DiskStream,
+        old_key: (u64, u64),
+        new_key: (u64, u64),
+        new_fd: OwnedFd,
+        rebased: HashMap<u64, u64>,
+    ) {
+        let map = self.map_for_mut(stream);
+        map.remove(&old_key);
+        if !rebased.is_empty() {
+            map.insert(
+                new_key,
+                PinnedFile {
+                    _fd: new_fd,
+                    cutoffs: rebased,
+                },
+            );
+        }
+    }
+}
+
+fn rebase_cutoffs_after_prefix_strip(
+    pinned: Option<&PinnedFile>,
+    completed_reservation: u64,
+    stripped_bytes: u64,
+) -> HashMap<u64, u64> {
+    let Some(pinned) = pinned else {
+        return HashMap::new();
+    };
+    let mut rebased = HashMap::new();
+    for (&res_id, &other_cutoff) in &pinned.cutoffs {
+        if res_id == completed_reservation {
+            continue;
+        }
+        if let Some(remaining) = other_cutoff.checked_sub(stripped_bytes)
+            && remaining > 0
+        {
+            rebased.insert(res_id, remaining);
+        }
+    }
+    rebased
 }
 
 pub struct RotatingDir {
@@ -235,6 +365,15 @@ impl RotatingDir {
     }
 
     pub fn write_line(&self, tier: DiskTier, line: &str) -> io::Result<()> {
+        self.write_line_with_pending(tier, line, None)
+    }
+
+    pub fn write_line_with_pending(
+        &self,
+        tier: DiskTier,
+        line: &str,
+        pending: Option<&mut PendingCutoffs>,
+    ) -> io::Result<()> {
         let mut handles = self
             .handles
             .lock()
@@ -266,7 +405,7 @@ impl RotatingDir {
         };
         if current_len > 0 && current_len.saturating_add(needed) > self.config.max_file_bytes {
             handles.remove(&tier);
-            rotate_tier(dir_fd, tier, self.config.max_archive_files)?;
+            rotate_tier(dir_fd, tier, self.config.max_archive_files, pending)?;
             let fresh = open_private_append(dir_fd, &active)?;
             handles.insert(tier, fresh);
         }
@@ -331,20 +470,192 @@ impl RotatingDir {
         read_private_file(dir_fd, filename)
     }
 
+    /// Captures and FD-pins every valid private regular log file in `stream` at
+    /// its current byte length for `reservation_id`, without mutating files.
+    pub fn capture_cutoffs(
+        &self,
+        stream: DiskStream,
+        reservation_id: u64,
+        pending: &mut PendingCutoffs,
+    ) -> io::Result<()> {
+        {
+            let mut handles = self
+                .handles
+                .lock()
+                .map_err(|_| io::Error::other("log writer lock poisoned"))?;
+            for (tier, open) in handles.iter_mut() {
+                if tier.stream() == stream {
+                    let _ = open.file.flush();
+                }
+            }
+        }
+        let dir_fd = self.dir_for(stream);
+        for name in self.read_dir_names(stream)? {
+            if parse_valid_filename(stream, &name).is_none() {
+                continue;
+            }
+            let fd = match rfs::openat(
+                dir_fd,
+                name.as_str(),
+                OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+                Mode::empty(),
+            ) {
+                Ok(fd) => fd,
+                Err(rustix::io::Errno::NOENT) => continue,
+                Err(err) => {
+                    pending.cancel(reservation_id);
+                    return Err(io::Error::from(err));
+                }
+            };
+            let stat = match rfs::fstat(&fd) {
+                Ok(stat) => stat,
+                Err(err) => {
+                    pending.cancel(reservation_id);
+                    return Err(io::Error::from(err));
+                }
+            };
+            if !is_private_regular(&stat) {
+                pending.cancel(reservation_id);
+                return Err(io::Error::other(
+                    "refused to capture non-private or symlinked log file",
+                ));
+            }
+            let size = u64::try_from(stat.st_size).unwrap_or(0);
+            pending.record(stream, (stat.st_dev, stat.st_ino), fd, reservation_id, size);
+        }
+        Ok(())
+    }
+
+    /// Removes only the pre-cutoff byte prefixes belonging to `reservation_id`
+    /// while preserving post-reservation bytes, rebasing any other pending
+    /// reservations onto rewritten inodes, and releasing `reservation_id`'s
+    /// pins once cleanup succeeds. On error, already-pruned files stay updated
+    /// while remaining unpruned files stay pinned for worker recovery retries.
+    pub fn prune_cutoffs(
+        &self,
+        stream: DiskStream,
+        reservation_id: u64,
+        pending: &mut PendingCutoffs,
+    ) -> io::Result<usize> {
+        let res = self.prune_cutoffs_inner(stream, reservation_id, pending);
+        if res.is_ok() {
+            pending.cancel(reservation_id);
+        }
+        res
+    }
+
+    fn prune_cutoffs_inner(
+        &self,
+        stream: DiskStream,
+        reservation_id: u64,
+        pending: &mut PendingCutoffs,
+    ) -> io::Result<usize> {
+        if !pending
+            .map_for(stream)
+            .values()
+            .any(|pinned| pinned.cutoffs.contains_key(&reservation_id))
+        {
+            return Ok(0);
+        }
+        let mut handles = self
+            .handles
+            .lock()
+            .map_err(|_| io::Error::other("log writer lock poisoned"))?;
+        handles.retain(|tier, _| tier.stream() != stream);
+        let dir_fd = self.dir_for(stream);
+        let mut targets = Vec::new();
+        for name in self.read_dir_names(stream)? {
+            if parse_valid_filename(stream, &name).is_none() {
+                continue;
+            }
+            let stat = rfs::statat(dir_fd, name.as_str(), AtFlags::SYMLINK_NOFOLLOW)?;
+            if !is_private_regular(&stat) {
+                return Err(io::Error::other(
+                    "refused to prune non-private or symlinked log file",
+                ));
+            }
+            let key = (stat.st_dev, stat.st_ino);
+            if let Some(cutoff) = pending
+                .map_for(stream)
+                .get(&key)
+                .and_then(|pinned| pinned.cutoffs.get(&reservation_id).copied())
+            {
+                let file_size = u64::try_from(stat.st_size).unwrap_or(0);
+                targets.push((name, key, cutoff, file_size));
+            }
+        }
+        let mut affected = 0usize;
+        for (name, key, cutoff, file_size) in targets {
+            if cutoff == 0 {
+                continue;
+            }
+            if file_size <= cutoff {
+                match rfs::unlinkat(dir_fd, name.as_str(), AtFlags::empty()) {
+                    Ok(()) => {
+                        pending.remove_file(stream, key);
+                        affected += 1;
+                    }
+                    Err(rustix::io::Errno::NOENT) => pending.remove_file(stream, key),
+                    Err(err) => return Err(io::Error::from(err)),
+                }
+                continue;
+            }
+            let Some(raw) = read_private_bytes(dir_fd, &name)? else {
+                pending.remove_file(stream, key);
+                continue;
+            };
+            let cut = usize::try_from(cutoff).unwrap_or(raw.len()).min(raw.len());
+            if cut >= raw.len() {
+                match rfs::unlinkat(dir_fd, name.as_str(), AtFlags::empty()) {
+                    Ok(()) => {
+                        pending.remove_file(stream, key);
+                        affected += 1;
+                    }
+                    Err(rustix::io::Errno::NOENT) => pending.remove_file(stream, key),
+                    Err(err) => return Err(io::Error::from(err)),
+                }
+            } else {
+                let rebased = rebase_cutoffs_after_prefix_strip(
+                    pending.map_for(stream).get(&key),
+                    reservation_id,
+                    cut as u64,
+                );
+                let pinned_new =
+                    atomic_rewrite_private(dir_fd, &name, &raw[cut..], !rebased.is_empty())?;
+                if let Some((new_key, new_fd)) = pinned_new {
+                    pending.replace_file(stream, key, new_key, new_fd, rebased);
+                } else {
+                    pending.remove_file(stream, key);
+                }
+                affected += 1;
+            }
+        }
+        Ok(affected)
+    }
+
     /// Closes open writer handles for `stream` and removes every valid private
     /// regular log file belonging to `stream`. Refuses symlinks/non-regular slots.
     pub fn prune(&self, stream: DiskStream) -> io::Result<usize> {
         self.prune_filtered(stream, None)
     }
 
-    /// Closes open writer handles for `stream` and either unlinks all managed
-    /// files (`keep_line == None`) or rewrites each managed file atomically in
-    /// place to keep only lines matching `keep_line`, unlinking files that
-    /// become empty. Refuses symlinks, hard links, and non-0600 files.
     pub fn prune_filtered(
         &self,
         stream: DiskStream,
         keep_line: Option<&dyn Fn(&str) -> bool>,
+    ) -> io::Result<usize> {
+        self.prune_filtered_with_pending(stream, keep_line, None)
+    }
+
+    /// Closes open writer handles for `stream` and either unlinks all managed
+    /// files (`keep_line == None`) or rewrites each managed file atomically in
+    /// place to keep only lines matching `keep_line`, rebasing any active
+    /// `pending` cutoffs onto the replacement inodes.
+    pub fn prune_filtered_with_pending(
+        &self,
+        stream: DiskStream,
+        keep_line: Option<&dyn Fn(&str) -> bool>,
+        mut pending: Option<&mut PendingCutoffs>,
     ) -> io::Result<usize> {
         let mut handles = self
             .handles
@@ -363,274 +674,93 @@ impl RotatingDir {
                     "refused to prune non-private or symlinked log file",
                 ));
             }
-            targets.push(name);
+            targets.push((name, (stat.st_dev, stat.st_ino)));
         }
         let mut affected = 0usize;
-        for name in targets {
+        for (name, key) in targets {
             if let Some(keep) = keep_line {
-                let Some(raw) = read_private_file(dir_fd, &name)? else {
+                let Some(raw) = read_private_bytes(dir_fd, &name)? else {
+                    if let Some(p) = pending.as_deref_mut() {
+                        p.remove_file(stream, key);
+                    }
                     continue;
                 };
-                let mut kept = String::with_capacity(raw.len());
+                let existing: Vec<(u64, u64)> = pending
+                    .as_deref()
+                    .and_then(|p| p.map_for(stream).get(&key))
+                    .map(|pinned| pinned.cutoffs.iter().map(|(&id, &off)| (id, off)).collect())
+                    .unwrap_or_default();
+                let mut rebased: HashMap<u64, u64> = HashMap::new();
+                let mut kept = Vec::with_capacity(raw.len());
                 let mut removed_any = false;
-                for line in raw.lines() {
-                    if keep(line) {
-                        kept.push_str(line);
-                        kept.push('\n');
+                let mut pos: u64 = 0;
+                for chunk in raw.split_inclusive(|&b| b == b'\n') {
+                    let chunk_len = chunk.len() as u64;
+                    let text = String::from_utf8_lossy(chunk);
+                    let trimmed = text.trim_end_matches(['\r', '\n']);
+                    if keep(trimmed) {
+                        kept.extend_from_slice(chunk);
+                        for &(res_id, cutoff) in &existing {
+                            if pos < cutoff {
+                                let covered = (cutoff - pos).min(chunk_len);
+                                *rebased.entry(res_id).or_insert(0) += covered;
+                            }
+                        }
                     } else {
                         removed_any = true;
                     }
+                    pos += chunk_len;
                 }
                 if !removed_any {
                     continue;
                 }
                 if kept.is_empty() {
                     match rfs::unlinkat(dir_fd, name.as_str(), AtFlags::empty()) {
-                        Ok(()) => affected += 1,
-                        Err(rustix::io::Errno::NOENT) => {}
+                        Ok(()) => {
+                            if let Some(p) = pending.as_deref_mut() {
+                                p.remove_file(stream, key);
+                            }
+                            affected += 1;
+                        }
+                        Err(rustix::io::Errno::NOENT) => {
+                            if let Some(p) = pending.as_deref_mut() {
+                                p.remove_file(stream, key);
+                            }
+                        }
                         Err(err) => return Err(io::Error::from(err)),
                     }
                 } else {
-                    atomic_rewrite_private(dir_fd, &name, kept.as_bytes())?;
+                    rebased.retain(|_, off| *off > 0);
+                    let pinned_new =
+                        atomic_rewrite_private(dir_fd, &name, &kept, !rebased.is_empty())?;
+                    if let Some(p) = pending.as_deref_mut() {
+                        if let Some((new_key, new_fd)) = pinned_new {
+                            p.replace_file(stream, key, new_key, new_fd, rebased);
+                        } else {
+                            p.remove_file(stream, key);
+                        }
+                    }
                     affected += 1;
                 }
             } else {
                 match rfs::unlinkat(dir_fd, name.as_str(), AtFlags::empty()) {
-                    Ok(()) => affected += 1,
-                    Err(rustix::io::Errno::NOENT) => {}
+                    Ok(()) => {
+                        if let Some(p) = pending.as_deref_mut() {
+                            p.remove_file(stream, key);
+                        }
+                        affected += 1;
+                    }
+                    Err(rustix::io::Errno::NOENT) => {
+                        if let Some(p) = pending.as_deref_mut() {
+                            p.remove_file(stream, key);
+                        }
+                    }
                     Err(err) => return Err(io::Error::from(err)),
                 }
             }
         }
         Ok(affected)
     }
-}
-
-fn read_private_file(dir_fd: &OwnedFd, filename: &str) -> io::Result<Option<String>> {
-    let fd = match rfs::openat(
-        dir_fd,
-        filename,
-        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
-        Mode::empty(),
-    ) {
-        Ok(fd) => fd,
-        Err(rustix::io::Errno::NOENT) => return Ok(None),
-        Err(err) => return Err(io::Error::from(err)),
-    };
-    let stat = rfs::fstat(&fd)?;
-    if !is_private_regular(&stat) {
-        return Err(io::Error::other(
-            "refused non-private or non-regular log file",
-        ));
-    }
-    let file_size = u64::try_from(stat.st_size).unwrap_or(0);
-    if file_size > MAX_READ_BYTES {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "log file exceeds maximum readable size",
-        ));
-    }
-    let file = File::from(fd);
-    let mut bytes = Vec::with_capacity(file_size as usize);
-    file.take(MAX_READ_BYTES + 1).read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > MAX_READ_BYTES {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "log file exceeds maximum readable size",
-        ));
-    }
-    Ok(Some(String::from_utf8_lossy(&bytes).into_owned()))
-}
-
-fn file_has_matching_line(
-    dir_fd: &OwnedFd,
-    filename: &str,
-    predicate: &dyn Fn(&str) -> bool,
-) -> io::Result<bool> {
-    let fd = match rfs::openat(
-        dir_fd,
-        filename,
-        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
-        Mode::empty(),
-    ) {
-        Ok(fd) => fd,
-        Err(rustix::io::Errno::NOENT) => return Ok(false),
-        Err(err) => return Err(io::Error::from(err)),
-    };
-    let stat = rfs::fstat(&fd)?;
-    if !is_private_regular(&stat) {
-        return Ok(false);
-    }
-    let mut reader = BufReader::new(File::from(fd));
-    let mut line = String::new();
-    loop {
-        line.clear();
-        let read = reader.read_line(&mut line)?;
-        if read == 0 {
-            return Ok(false);
-        }
-        let trimmed = line.trim_end_matches(['\r', '\n']);
-        if predicate(trimmed) {
-            return Ok(true);
-        }
-    }
-}
-
-fn atomic_rewrite_private(dir_fd: &OwnedFd, target: &str, bytes: &[u8]) -> io::Result<()> {
-    let tmp = format!(".prune-{}.tmp", uuid::Uuid::new_v4());
-    let fd = rfs::openat(
-        dir_fd,
-        tmp.as_str(),
-        OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-        Mode::from_raw_mode(0o600),
-    )?;
-    let write_res = (|| -> io::Result<()> {
-        let mut file = File::from(fd);
-        file.write_all(bytes)?;
-        file.flush()?;
-        let _ = verify_slot_regular_if_present(dir_fd, target)?;
-        rfs::renameat(dir_fd, tmp.as_str(), dir_fd, target)?;
-        Ok(())
-    })();
-    if write_res.is_err() {
-        let _ = rfs::unlinkat(dir_fd, tmp.as_str(), AtFlags::empty());
-    }
-    write_res
-}
-
-fn is_private_regular(stat: &rfs::Stat) -> bool {
-    FileType::from_raw_mode(stat.st_mode) == FileType::RegularFile
-        && stat.st_nlink == 1
-        && (stat.st_mode & 0o077) == 0
-        && stat.st_uid == rustix::process::geteuid().as_raw()
-}
-
-fn is_private_dir(stat: &rfs::Stat) -> bool {
-    FileType::from_raw_mode(stat.st_mode) == FileType::Directory
-        && (stat.st_mode & 0o077) == 0
-        && stat.st_uid == rustix::process::geteuid().as_raw()
-}
-
-fn open_dir_walk(path: &Path) -> io::Result<OwnedFd> {
-    if !path.is_absolute() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "expected an absolute log directory path",
-        ));
-    }
-    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-    let mut dir = rfs::open("/", flags, Mode::empty())?;
-    for part in path.components() {
-        match part {
-            Component::RootDir => continue,
-            Component::Normal(name) => {
-                dir = rfs::openat(&dir, name, flags, Mode::empty())?;
-            }
-            _ => {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "expected a canonical absolute log directory",
-                ));
-            }
-        }
-    }
-    Ok(dir)
-}
-
-fn open_private_dir_walk(path: &Path) -> io::Result<OwnedFd> {
-    let dir = open_dir_walk(path)?;
-    let stat = rfs::fstat(&dir)?;
-    if !is_private_dir(&stat) {
-        return Err(io::Error::other(
-            "expected a private (0700) owned log directory",
-        ));
-    }
-    Ok(dir)
-}
-
-fn open_or_create_private_child(parent: &OwnedFd, leaf: &str) -> io::Result<OwnedFd> {
-    match rfs::mkdirat(parent, leaf, Mode::from_raw_mode(0o700)) {
-        Ok(()) | Err(rustix::io::Errno::EXIST) => {}
-        Err(err) => return Err(io::Error::from(err)),
-    }
-    let dir = rfs::openat(
-        parent,
-        leaf,
-        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-        Mode::empty(),
-    )?;
-    let stat = rfs::fstat(&dir)?;
-    if !is_private_dir(&stat) {
-        return Err(io::Error::other(
-            "expected a private (0700) owned log directory",
-        ));
-    }
-    Ok(dir)
-}
-
-fn open_private_append(dir_fd: &OwnedFd, name: &str) -> io::Result<OpenHandle> {
-    let fd = rfs::openat(
-        dir_fd,
-        name,
-        OFlags::WRONLY
-            | OFlags::APPEND
-            | OFlags::CREATE
-            | OFlags::NOFOLLOW
-            | OFlags::NONBLOCK
-            | OFlags::CLOEXEC,
-        Mode::from_raw_mode(0o600),
-    )?;
-    let stat = rfs::fstat(&fd)?;
-    if !is_private_regular(&stat) {
-        return Err(io::Error::other(
-            "expected a private (0600) regular log file",
-        ));
-    }
-    Ok(OpenHandle {
-        file: File::from(fd),
-        dev: stat.st_dev,
-        ino: stat.st_ino,
-    })
-}
-
-fn verify_slot_regular_if_present(dir_fd: &OwnedFd, name: &str) -> io::Result<bool> {
-    match rfs::statat(dir_fd, name, AtFlags::SYMLINK_NOFOLLOW) {
-        Ok(stat) => {
-            if !is_private_regular(&stat) {
-                return Err(io::Error::other(
-                    "refused to rotate over non-private or symlinked file",
-                ));
-            }
-            Ok(true)
-        }
-        Err(rustix::io::Errno::NOENT) => Ok(false),
-        Err(err) => Err(io::Error::from(err)),
-    }
-}
-
-fn rotate_tier(dir_fd: &OwnedFd, tier: DiskTier, max_archives: usize) -> io::Result<()> {
-    if max_archives == 0 {
-        return Ok(());
-    }
-    let oldest = tier.archive_filename(max_archives - 1);
-    if verify_slot_regular_if_present(dir_fd, &oldest)? {
-        rfs::unlinkat(dir_fd, oldest.as_str(), AtFlags::empty())?;
-    }
-    for idx in (1..max_archives).rev() {
-        let src = tier.archive_filename(idx - 1);
-        let dst = tier.archive_filename(idx);
-        if verify_slot_regular_if_present(dir_fd, &src)? {
-            let _ = verify_slot_regular_if_present(dir_fd, &dst)?;
-            rfs::renameat(dir_fd, src.as_str(), dir_fd, dst.as_str())?;
-        }
-    }
-    let active = tier.active_filename();
-    let first = tier.archive_filename(0);
-    if verify_slot_regular_if_present(dir_fd, &active)? {
-        let _ = verify_slot_regular_if_present(dir_fd, &first)?;
-        rfs::renameat(dir_fd, active.as_str(), dir_fd, first.as_str())?;
-    }
-    Ok(())
 }
 
 #[cfg(test)]

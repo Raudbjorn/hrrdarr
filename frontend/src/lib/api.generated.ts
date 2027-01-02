@@ -1166,7 +1166,7 @@ export type LibraryFilterDelete = { revision: string, };
 
 export type LibraryFilterInput = { label: string, view?: string, revision: string | null, conditions: Array<LibraryFilterCondition>, };
 
-export type LibraryItem = { columns?: { [key in string]: string | null }, collection_metadata_pending?: boolean, series_facts?: SeriesFacts, runtime: number | null, tag_ids: Array<number>, id: number, media_type: MediaDomain, metadata_id: number | null, title: string, translated_title?: string, year: number | null, tvdb_id: number | null, tmdb_id: number | null, tvmaze_id?: number, imdb_id: string | null, path: string, poster: string | null, monitored: boolean, settings: LibrarySettings, statistics: LibraryStatistics, seasons?: Array<LibrarySeason>, season_revision?: string, is_available: boolean | null, };
+export type LibraryItem = { columns?: { [key in string]: string | null }, collection_metadata_pending?: boolean, series_facts?: SeriesFacts, runtime: number | null, tag_ids: Array<number>, id: number, media_type: MediaDomain, metadata_id: number | null, title: string, translated_title?: string, year: number | null, tvdb_id: number | null, tmdb_id: number | null, tvmaze_id?: number, imdb_id: string | null, path: string, poster: string | null, fanart?: string, monitored: boolean, settings: LibrarySettings, statistics: LibraryStatistics, seasons?: Array<LibrarySeason>, season_revision?: string, is_available: boolean | null, };
 
 export type LibraryLayout = "table" | "posters";
 
@@ -1617,7 +1617,7 @@ export type NotificationTestResult = { id: string | null, name: string, results:
 
 export type NotificationTestStatus = "delivered" | "failed" | "skipped";
 
-export type Numbering = { "kind": "episodes", season: number, episodes: Array<number>, } | { "kind": "season", season: number, } | { "kind": "daily", date: string, } | { "kind": "absolute", episode: number, };
+export type Numbering = { "kind": "episodes", season: number, episodes: Array<number>, } | { "kind": "split_episode", season: number, episode: number, part: string, } | { "kind": "season", season: number, } | { "kind": "partial_season", season: number, part: number, } | { "kind": "multi_season", seasons: Array<number>, is_multi_season: boolean, } | { "kind": "daily", date: string, part?: number, } | { "kind": "absolute", episodes: Array<number>, special_episode?: number, };
 
 export type NzbgetPriority = "very_low" | "low" | "normal" | "high" | "very_high" | "force";
 
@@ -1637,7 +1637,7 @@ export type Operation = { id: string, target: MediaTarget, status: string, messa
 
 export type ParseQuery = { title?: string, path?: string, };
 
-export type ParsedRelease = { title: string, year: number | null, numbering: Numbering | null, quality_name: string | null, edition: string | null, revision: FileRevision | null, revision_marker: boolean, technical_start: number | null, video_codec?: string, audio_codec?: string, languages: Array<string>, };
+export type ParsedRelease = { title: string, year: number | null, numbering: Numbering | null, quality_name: string | null, edition: string | null, revision: FileRevision | null, revision_marker: boolean, technical_start: number | null, video_codec?: string, audio_codec?: string, languages: Array<string>, imdb_id?: string, tmdb_id?: number, };
 
 export type PendingRemoval = { ids: Array<string>, blocklist: boolean, };
 
@@ -2109,9 +2109,11 @@ pack_goal?: boolean, pack_ratio?: number | null, pack_minutes?: number | null, }
 
 export type SelectionKind = "legacy_fixed" | "default" | "explicit";
 
+export type SeriesAlternateTitle = { title: string, scene_season?: number, source: string, };
+
 export type SeriesDetails = { overview: string | null, first_aired: string | null, certification: string | null, rating: number | null, tmdb_id: number | null, runtime: number | null, network: string | null, original_country: string | null, status: string | null, genres: Array<string> | null, original_language: number | null, tvdb_id: number, title: string, year: number | null, imdb_id: string | null, seasons: Array<number>, episodes: Array<EpisodeDetails>, };
 
-export type SeriesFacts = { overview: string | null, first_aired: string | null, next_airing: string | null, network: string | null, status: string | null, genres: Array<string>, };
+export type SeriesFacts = { overview: string | null, first_aired: string | null, next_airing: string | null, network: string | null, status: string | null, genres: Array<string>, alternate_titles?: Array<SeriesAlternateTitle>, };
 
 export type SeriesFileDeleteBatchInput = { series_ids: Array<number>, priority?: CommandPriority, };
 

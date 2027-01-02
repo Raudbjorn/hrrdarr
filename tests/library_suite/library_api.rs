@@ -1713,3 +1713,90 @@ async fn title_sort_ignores_leading_articles_across_pages() -> Result<(), Error>
     server.abort();
     Ok(())
 }
+
+#[tokio::test]
+async fn detail_returns_series_alternate_titles_and_fanart_when_present() -> Result<(), Error> {
+    let files = Sandbox::new();
+    let db = Arc::new(Database::open_local(files.0.join("library.db")).await?);
+    let conn = db.connect().await?;
+    conn.execute(
+        "INSERT INTO series(id,tvdb_id,title,path,monitored) VALUES(1,371980,'Severance','/tv/Severance',1)",
+        (),
+    )
+    .await?;
+    conn.execute(
+        "INSERT INTO series(id,tvdb_id,title,path,monitored) VALUES(2,999999,'Plain Show','/tv/Plain',1)",
+        (),
+    )
+    .await?;
+    conn.execute(
+        "INSERT INTO series_scene_aliases(series_id,alias,normalized_alias,scene_season,source) VALUES
+         (1,'Severance (2022)','severance2022',NULL,'xem'),
+         (1,'Severance (2022)','severance2022',NULL,'xem'),
+         (1,'Lumon Industries','lumonindustries',2,'manual')",
+        (),
+    )
+    .await?;
+    conn.execute(
+        "INSERT INTO artwork_sources(domain,owner_id,cover_type,remote_url,observed_at) VALUES
+         ('series',371980,'fanart','https://example.invalid/tv-fanart.jpg',1700000000),
+         ('movie',329865,'fanart','https://example.invalid/movie-fanart.jpg',1700000000)",
+        (),
+    )
+    .await?;
+    conn.execute(
+        "INSERT INTO movie_metadata(id,tmdb_id,title) VALUES(1,329865,'Arrival'),(2,12345,'No Fanart')",
+        (),
+    )
+    .await?;
+    conn.execute(
+        "INSERT INTO movies(id,metadata_id,path,monitored) VALUES(1,1,'/movies/Arrival',1),(2,2,'/movies/No Fanart',1)",
+        (),
+    )
+    .await?;
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    let app = library::router(db);
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+    let (status, tv1) = request(addr, "GET", "/api/v1/tv/series/1", "").await;
+    assert_eq!(status, 200, "{tv1}");
+    assert_eq!(
+        tv1["fanart"].as_str(),
+        Some("/api/v1/artwork/series/371980/fanart")
+    );
+    let aliases = tv1["series_facts"]["alternate_titles"]
+        .as_array()
+        .expect("alternate_titles should be present");
+    assert_eq!(
+        aliases.len(),
+        2,
+        "duplicate alias rows must be deduplicated"
+    );
+    assert_eq!(aliases[0]["title"], "Lumon Industries");
+    assert_eq!(aliases[0]["scene_season"], 2);
+    assert_eq!(aliases[0]["source"], "manual");
+    assert_eq!(aliases[1]["title"], "Severance (2022)");
+    assert!(aliases[1].get("scene_season").is_none());
+    assert_eq!(aliases[1]["source"], "xem");
+
+    let (status, tv2) = request(addr, "GET", "/api/v1/tv/series/2", "").await;
+    assert_eq!(status, 200, "{tv2}");
+    assert!(tv2.get("fanart").is_none());
+    assert!(tv2["series_facts"].get("alternate_titles").is_none());
+
+    let (status, m1) = request(addr, "GET", "/api/v1/movies/1", "").await;
+    assert_eq!(status, 200, "{m1}");
+    assert_eq!(
+        m1["fanart"].as_str(),
+        Some("/api/v1/artwork/movie/329865/fanart")
+    );
+
+    let (status, m2) = request(addr, "GET", "/api/v1/movies/2", "").await;
+    assert_eq!(status, 200, "{m2}");
+    assert!(m2.get("fanart").is_none());
+
+    server.abort();
+    Ok(())
+}

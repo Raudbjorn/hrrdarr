@@ -37,6 +37,7 @@ mod tag_details;
 mod transport;
 pub(crate) use activity::sentence;
 pub use spelling::any_case;
+pub(crate) use spelling::signalr_case;
 pub(crate) use system::{instance_ping, reported_version};
 
 #[derive(Clone)]
@@ -397,7 +398,9 @@ pub(crate) fn router_with_inventory(
             boundary(domain, request, next)
         }))
         .route("/signalr/messages/negotiate", post(signalr::negotiate))
+        .route("/signalr/messages/negotiate/", post(signalr::negotiate))
         .route("/signalr/messages", get(signalr::connect))
+        .route("/signalr/messages/", get(signalr::connect))
         .route(ARCHIVE, axum::routing::delete(system::delete_archive))
         .route(RESTORE, post(system::restore_archive))
         .route(

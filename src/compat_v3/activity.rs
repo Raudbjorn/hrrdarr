@@ -1014,10 +1014,16 @@ impl Counts {
         )
     }
 }
+pub(super) async fn queue_status(app: &Application) -> Result {
+    queue_impl(app, true, false, Ok(Query(Vec::new()))).await
+}
 async fn queue(State(app): State<Application>, path: MatchedPath, query: Filters) -> Result {
-    use crate::providers::qbittorrent::{DownloadItem, DownloadStatus as Status};
     let status_only = route(&path).ends_with("/status");
     let details = route(&path).ends_with("/details");
+    queue_impl(&app, status_only, details, query).await
+}
+async fn queue_impl(app: &Application, status_only: bool, details: bool, query: Filters) -> Result {
+    use crate::providers::qbittorrent::{DownloadItem, DownloadStatus as Status};
     let owners = if app.is_tv() { "seriesIds" } else { "movieIds" };
     let mut args = Args::with_lists(
         query,
@@ -1070,7 +1076,7 @@ async fn queue(State(app): State<Application>, path: MatchedPath, query: Filters
     let mut status_filter = None;
     let mut protocol_filter = None;
     if !status_only {
-        embeds = args.embeds(&app)?;
+        embeds = args.embeds(app)?;
         if details {
             parents.extend(args.id(if app.is_tv() { "seriesId" } else { "movieId" })?);
             if app.is_tv() {
@@ -1238,7 +1244,7 @@ async fn queue(State(app): State<Application>, path: MatchedPath, query: Filters
         items.push((key, record, item.eta_seconds, release));
     }
     drop(rows);
-    for pending in pending::load(&tx, &app, None).await? {
+    for pending in pending::load(&tx, app, None).await? {
         if counts.known + counts.unknown >= MAX_REFRESH_ITEMS {
             return Err(Failure::new(StatusCode::PAYLOAD_TOO_LARGE));
         }
@@ -1272,7 +1278,7 @@ async fn queue(State(app): State<Application>, path: MatchedPath, query: Filters
         selection.active() || matches!(page.sort.as_str(), "quality" | "languages" | "language");
     let facts = if project {
         let owners = items.iter().filter_map(|(_, r, _, _)| owner(r)).collect();
-        Some(ReleaseFacts::load(&tx, &app, owners).await?)
+        Some(ReleaseFacts::load(&tx, app, owners).await?)
     } else {
         None
     };
@@ -1316,7 +1322,7 @@ async fn queue(State(app): State<Application>, path: MatchedPath, query: Filters
         None
     } else {
         let owners = selected.iter().filter_map(|(_, r, _)| owner(r)).collect();
-        Some(ReleaseFacts::load(&tx, &app, owners).await?)
+        Some(ReleaseFacts::load(&tx, app, owners).await?)
     };
     tx.commit().await?;
     for (_, record, release) in &mut selected {
@@ -1332,7 +1338,7 @@ async fn queue(State(app): State<Application>, path: MatchedPath, query: Filters
             .retain(|_, value| !value.is_null());
     }
     let selected = selected.into_iter().map(|(k, r, _)| (k, r)).collect();
-    page.render(&app, Resource::Queue, total as i64, selected, embeds)
+    page.render(app, Resource::Queue, total as i64, selected, embeds)
         .await
 }
 

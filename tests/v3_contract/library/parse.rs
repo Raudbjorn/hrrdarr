@@ -109,6 +109,62 @@ async fn diagnostic_parse_preserves_media_and_rejects_ambiguous_queries() -> Res
     .await;
     assert_eq!(ambiguous["parsedMovieInfo"]["year"], 1999);
     assert!(ambiguous.get("movie").is_none());
+
+    // Expanded #896 TV and Movie parser forms over Sonarr/Radarr V3 parse routes.
+    let multi_season = response(
+        &http,
+        &format!("{tv}?title=Harbor.S01-S05.1080p.WEB-DL"),
+        200,
+    )
+    .await;
+    assert_eq!(multi_season["parsedEpisodeInfo"]["isMultiSeason"], true);
+    assert_eq!(
+        multi_season["parsedEpisodeInfo"]["seasonNumbers"],
+        json!([1, 2, 3, 4, 5])
+    );
+    let partial = response(
+        &http,
+        &format!("{tv}?title=Harbor.S01.Part.1.720p.HDTV"),
+        200,
+    )
+    .await;
+    assert_eq!(partial["parsedEpisodeInfo"]["isPartialSeason"], true);
+    assert_eq!(partial["parsedEpisodeInfo"]["seasonPart"], 1);
+    assert_eq!(partial["parsedEpisodeInfo"]["fullSeason"], false);
+    let split = response(
+        &http,
+        &format!("{tv}?title=Harbor.S01E02a.1080p.WEB-DL"),
+        200,
+    )
+    .await;
+    assert_eq!(split["parsedEpisodeInfo"]["isSplitEpisode"], true);
+    assert_eq!(split["parsedEpisodeInfo"]["episodeNumbers"], json!([2]));
+    let anime_decimal = response(
+        &http,
+        &format!("{tv}?title=%5BSub%5D%20Harbor%20-%2012.5%20%5B1080p%5D"),
+        200,
+    )
+    .await;
+    assert_eq!(
+        anime_decimal["parsedEpisodeInfo"]["specialAbsoluteEpisodeNumber"],
+        12.5
+    );
+    let daily_part = response(
+        &http,
+        &format!("{tv}?title=Harbor.20240229.Part.2.720p.HDTV"),
+        200,
+    )
+    .await;
+    assert_eq!(daily_part["parsedEpisodeInfo"]["airDate"], "2024-02-29");
+    assert_eq!(daily_part["parsedEpisodeInfo"]["dailyPart"], 2);
+    let tmdb_movie = response(
+        &http,
+        &format!("{movies}?title=Harbor%20%7Btmdb-102%7D"),
+        200,
+    )
+    .await;
+    assert_eq!(tmdb_movie["parsedMovieInfo"]["tmdbId"], 102);
+    assert_eq!(tmdb_movie["movie"]["id"], 2);
     for url in [
         format!("{tv}?title=a&title=b"),
         format!("{tv}?title=a&path=b"),

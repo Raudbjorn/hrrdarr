@@ -15,9 +15,11 @@
   const stream=$derived(view==='update-logs'?'update':'application');
   const heading=$derived(view==='events'?'System events':view==='updates'?'Updates':view==='logs'?'Application logs':'Update logs');
   let page=$state<EventPage|null>(null), log=$state<LogCatalog|null>(null);
+  let selectedFile=$state('');
   let level=$state(''), scope=$state(''), ascending=$state(false);
   let draft=$state(''), search=$state('');
   const filtered=$derived(Boolean(level||scope||search||draft.trim()));
+  const activeFile=$derived(selectedFile||log?.files?.[0]?.filename||log?.filename||`${stream}.txt`);
   let loading=$state(false), saving=$state(false), message=$state(''), error=$state('');
   let content=$state('');
   const busy=$derived(loading||saving);
@@ -33,8 +35,15 @@
       else error=result.error;
     }else{
       const result=await diagnosticLog(stream);
-      if(result.ok)log=result.data;
-      else error=result.error;
+      if(result.ok){
+        log=result.data;
+        const available=result.data.files?.map((entry)=>entry.filename)??[];
+        if(available.length>0){
+          selectedFile=available.includes(selectedFile)?selectedFile:available[0];
+        }else{
+          selectedFile=result.data.filename;
+        }
+      }else error=result.error;
     }
     loading=false;
   }
@@ -46,7 +55,7 @@
   async function open(){
     if(busy)return;
     loading=true;error=message=content='';
-    const result=await readLog(stream);
+    const result=await readLog(stream,activeFile);
     loading=false;
     if(result.ok)content=result.data;
     else error=result.error;
@@ -54,7 +63,8 @@
   async function download(){
     if(busy)return;
     loading=true; error=message='';
-    if(await downloadFile(logPath(stream)+'?download=true',stream+'.txt'))message='Download started for '+stream+'.txt.';
+    const target=activeFile;
+    if(await downloadFile(logPath(stream,target)+'?download=true',target))message='Download started for '+target+'.';
     else error='Log download failed. Check your session and try again.';
     loading=false;
   }
@@ -150,9 +160,16 @@
     {/if}
     {#if log}
       {#if log.records}
-        <h2>{log.filename}</h2>
+        <h2>{activeFile}</h2>
         <p>{log.records} {tr("records")}{log.last_write!==null?' · Last written '+stamp(log.last_write):''}</p>
         <div class="controls">
+          {#if log.files && log.files.length > 1}
+            <label>{tr("Log file")}<select disabled={busy} bind:value={selectedFile} onchange={()=>{content='';}}>
+              {#each log.files as entry (entry.filename)}
+                <option value={entry.filename}>{entry.filename}</option>
+              {/each}
+            </select></label>
+          {/if}
           <button disabled={busy} onclick={open}>{tr("Read log")}</button>
           <button disabled={busy} onclick={download}>{tr("Download log")}</button>
         </div>

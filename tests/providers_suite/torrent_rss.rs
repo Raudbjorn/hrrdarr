@@ -2197,8 +2197,17 @@ async fn opt_in_description_seeders_and_partial_domain_backoff_recovery() {
     )
     .await
     .unwrap();
-    let (code, testall) =
-        request(&base, "POST", "/sonarr/api/v3/indexer/testall", Value::Null).await;
+    let (code, testall) = {
+        let mut last = (0u16, Value::Null);
+        for _ in 0..40 {
+            last = request(&base, "POST", "/sonarr/api/v3/indexer/testall", Value::Null).await;
+            if last.0 != 429 || last.1["errorCode"] != "provider_busy" {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        last
+    };
     assert_eq!(code, 200, "{testall}");
     assert_eq!(testall[0]["isValid"], true, "{testall}");
     let tv_after: i64 = conn

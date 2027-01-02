@@ -1852,7 +1852,14 @@ async fn imported_sources(
     }
     Ok(sources)
 }
-fn owner_key(raw: &str, tv: bool) -> (String, Option<i64>) {
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct OwnerCacheKey {
+    title: String,
+    year: Option<i64>,
+    tmdb_id: Option<u32>,
+    imdb_id: Option<String>,
+}
+fn owner_key(raw: &str, tv: bool) -> OwnerCacheKey {
     let stripped = raw
         .strip_prefix("_UNPACK_")
         .or_else(|| raw.strip_prefix("_FAILED_"))
@@ -1860,9 +1867,24 @@ fn owner_key(raw: &str, tv: bool) -> (String, Option<i64>) {
     match parser::parse_downloaded(stripped, tv) {
         // A pre-year edition can be part of an actual title. Do not reuse a
         // shorter title's cached owner before the library resolves that choice.
-        Ok(p) if p.parsed.edition.is_some() => (format!("edition:{stripped}"), p.parsed.year),
-        Ok(p) => (parser::normalize(&p.parsed.title), p.parsed.year),
-        Err(_) => (parser::normalize(stripped), None),
+        Ok(p) if p.parsed.edition.is_some() => OwnerCacheKey {
+            title: format!("edition:{stripped}"),
+            year: p.parsed.year,
+            tmdb_id: p.parsed.tmdb_id,
+            imdb_id: p.parsed.imdb_id.map(|id| id.to_ascii_lowercase()),
+        },
+        Ok(p) => OwnerCacheKey {
+            title: parser::normalize(&p.parsed.title),
+            year: p.parsed.year,
+            tmdb_id: p.parsed.tmdb_id,
+            imdb_id: p.parsed.imdb_id.map(|id| id.to_ascii_lowercase()),
+        },
+        Err(_) => OwnerCacheKey {
+            title: parser::normalize(stripped),
+            year: None,
+            tmdb_id: None,
+            imdb_id: None,
+        },
     }
 }
 /// The folder name that identifies the release of one nested file.
@@ -1880,6 +1902,7 @@ fn release_folder(
     root: Option<&str>,
     tracked: bool,
     file_title: Option<&str>,
+    file_identifies_owner: bool,
     tv: bool,
 ) -> Option<String> {
     let strip = |name: &str| {
@@ -1897,7 +1920,7 @@ fn release_folder(
     {
         return Some(nearest.to_owned());
     }
-    root.filter(|root| tracked || file_title.is_none() || !parser::plain_folder(&strip(root), tv))
+    root.filter(|root| tracked || !file_identifies_owner || !parser::plain_folder(&strip(root), tv))
         .map(str::to_owned)
 }
 /// A torrent hash or a receipt token, as a client writes it for a folder name.
@@ -2011,7 +2034,7 @@ async fn discover(
         .file_name()
         .and_then(|n| n.to_str())
         .map(str::to_owned);
-    let mut owners: HashMap<(String, Option<i64>), std::result::Result<ScanOwner, &'static str>> =
+    let mut owners: HashMap<OwnerCacheKey, std::result::Result<ScanOwner, &'static str>> =
         HashMap::new();
     let mut items: Vec<Item> = Vec::with_capacity(inventory.entries().len());
     let mut candidates: Vec<(usize, ScanPolicyEligible, ScanWarmFile, ScanAuthority)> = Vec::new();
@@ -2161,10 +2184,15 @@ async fn discover(
             items.push(item);
             continue;
         }
-        let file_title = parser::parse_downloaded(stem, tv)
-            .ok()
-            .map(|p| p.parsed.title)
+        let file_parsed = parser::parse_downloaded(stem, tv).ok();
+        let file_title = file_parsed
+            .as_ref()
+            .map(|p| p.parsed.title.clone())
             .filter(|title| !title.is_empty());
+        let file_identifies_owner = file_title.is_some()
+            || file_parsed
+                .as_ref()
+                .is_some_and(|p| p.parsed.tmdb_id.is_some() || p.parsed.imdb_id.is_some());
         // A file source has no identity-bearing folder.
         if item.source_path != claim.path {
             item.folder = release_folder(
@@ -2172,6 +2200,7 @@ async fn discover(
                 folder_root.as_deref(),
                 tracking.is_some(),
                 file_title.as_deref(),
+                file_identifies_owner,
                 tv,
             );
         }
@@ -2186,7 +2215,7 @@ async fn discover(
         let authority = if let Some(r) = &tracking {
             r.authority(claim.media)
         } else {
-            let identified = if file_title.is_some() {
+            let identified = if file_identifies_owner {
                 Ok(stem.to_owned())
             } else {
                 item.folder.clone().ok_or("missing_owner_identification")

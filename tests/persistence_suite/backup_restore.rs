@@ -1999,11 +1999,12 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
         let previous_rqbit;
         let previous_durability;
         let live_triggers;
+        let signalr_triggers;
         let previous_manual_receipts;
         let previous_indexer_policies;
         let undo = match name.as_str() {
             "indexer_policies_and_rss_detection" => {
-                let src = include_str!("../../migrations/0289_indexer_policies_and_rss_detection.sql");
+                let src = include_str!("../../migrations/0290_indexer_policies_and_rss_detection.sql");
                 let end = src.find("DROP TRIGGER indexer_status_insert;").unwrap();
                 let scopes_prev = src[..end]
                     .replace(
@@ -2035,6 +2036,15 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
                      PRAGMA foreign_keys=ON;"
                 );
                 &previous_indexer_policies
+            }
+            "signalr_broadcasters" => {
+                signalr_triggers = include_str!("../../migrations/0289_signalr_broadcasters.sql")
+                    .lines()
+                    .filter_map(|line| line.strip_prefix("CREATE TRIGGER "))
+                    .map(|sql| format!("DROP TRIGGER {};", sql.split_whitespace().next().unwrap()))
+                    .collect::<String>()
+                    + "DROP INDEX v3_command_batch_members_command;ALTER TABLE live_changes DROP COLUMN resource_key;";
+                &signalr_triggers
             }
             "oidc_session_sid" => {
                 "DROP TABLE oidc_logout_jti;

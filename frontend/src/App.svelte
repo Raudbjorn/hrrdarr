@@ -34,7 +34,18 @@
   import EpisodePreset from './lib/EpisodePreset.svelte';
   import AddSeasonPicker from './lib/AddSeasonPicker.svelte';
   import TitleHistoryTab from './features/library/TitleHistoryTab.svelte';
-  import type { EpisodeMonitoringPreset, LibrarySeasonInput } from './lib/api.generated';
+  import TitleDetailHeader from './features/library/TitleDetailHeader.svelte';
+  import SeriesSeasonAccordions, { type SeasonSearchGroupState } from './features/library/SeriesSeasonAccordions.svelte';
+  import MovieDetailTabs, { type MovieDetailTab, type MovieSearchRequest } from './features/library/MovieDetailTabs.svelte';
+  import { movieExternalLinks, seriesExternalLinks } from './lib/detail-links';
+  import {
+    chunkIds,
+    fetchSeasonContinuation,
+    fetchSeriesEpisodePages,
+    mergeSeasonEpisodes,
+    refreshSeriesEpisodeCoverage,
+  } from './lib/series-seasons';
+  import type { EpisodeMonitoringPreset, LibrarySeasonInput, MovieFacts, SearchMode } from './lib/api.generated';
   import LookupResults from './lib/LookupResults.svelte';
   import {changedSettings, type TitleSettings} from './lib/title-settings';
   import LibraryDestination from './lib/LibraryDestination.svelte';
@@ -49,14 +60,13 @@
   import SetupWizard from './lib/SetupWizard.svelte';
   import NotFound from './lib/NotFound.svelte';
   import { targetLabel as namedTarget } from './lib/target-label';
-  import { parseHash, hashFor, importRootHash, libraryHash, permalinkHash, SETTINGS_INDEX_HASH, SETTINGS_SECTIONS, type Route, type ViewId } from './lib/routes';
+  import { parseHash, hashFor, importRootHash, libraryHash, SETTINGS_INDEX_HASH, SETTINGS_SECTIONS, type Route, type ViewId } from './lib/routes';
   import { findConflictingLibraryItem, findLibraryItemBySlug } from './lib/library-lookup';
-  import { formatPageRange } from './lib/pagination';
   import { unresolvedWrites } from './lib/unresolved-writes';
   import UnresolvedWriteBanner from './lib/UnresolvedWriteBanner.svelte';
   import type { CollectionMovie, MovieCollection, QualityProfilePage, Episode, LibraryItem, LibraryPage, LibraryPatch, LibraryUpdate, LookupResult, MediaDomain, MediaTarget, SeriesType, MinimumAvailability } from './lib/api.generated';
   import type { SettingsWriteState } from './lib/api';
-  import { listQualityProfiles, listLibrary, getLibrary, lookupLibrary, addLibrary, updateLibrary, EPISODE_PAGE_SIZE, listEpisodes, monitorEpisode, monitorEpisodes } from './lib/api';
+  import { listQualityProfiles, listLibrary, getLibrary, lookupLibrary, addLibrary, updateLibrary, listEpisodes, listSeasonEpisodes, monitorEpisode, monitorEpisodes, EPISODE_MONITOR_BATCH_SIZE } from './lib/api';
   import RssPanel from './lib/RssPanel.svelte';
   import TitlePicker from './lib/TitlePicker.svelte';
   import EpisodeDialog from './lib/EpisodeDialog.svelte';
@@ -79,7 +89,6 @@
   import MovieFactsPanel from './lib/MovieFactsPanel.svelte';
   import MovieFileStatus from './lib/MovieFileStatus.svelte';
   import { calendarClock, episodeAirDate, parseLocalDate } from './lib/calendar-view';
-  import MovieCreditsPanel from './lib/MovieCreditsPanel.svelte';
   import QualityDefinitionsPanel from './lib/QualityDefinitionsPanel.svelte';
   import QualityProfilesPanel from './lib/QualityProfilesPanel.svelte';
   import NamingPanel from './lib/NamingPanel.svelte';
@@ -123,6 +132,16 @@
   let content: HTMLElement;
   let settingsDirty = $state(false);
   let detailTab = $state<'overview' | 'history'>('overview');
+  let movieTab = $state<MovieDetailTab>('files');
+  let movieSearchRequest = $state<MovieSearchRequest | null>(null);
+  let movieSearchCounter = 0;
+  let movieFacts = $state<MovieFacts | null>(null);
+  let tvSearchGroups = $state<ReturnType<typeof TvSearchGroups>>();
+  let tvSearchGroupState = $state<SeasonSearchGroupState>({ ready: false, busy: false, hasPending: false, activeSeasons: [], activeSeries: false });
+  function startMovieSearch(mode: SearchMode) {
+    movieTab = 'search';
+    movieSearchRequest = { mode, nonce: ++movieSearchCounter };
+  }
   // The detail unmounts while paging through a series. Keep its draft with the owner.
   let seasonChoices = $state<SeasonChoices>({});
   const seasonDirty = $derived(Object.values(seasonChoices).some(Boolean));
@@ -150,7 +169,6 @@
     if(next!=='library')episodeDialog=null;
     view = next;
   }
-  import { scrollable } from './lib/scrollable';
   async function focusHeading() {
     await tick();
     const heading = [...content.querySelectorAll('h1')].find(el=>!el.closest('[hidden]'));
@@ -199,6 +217,9 @@
       if (changesOwner && !admitFileOwner(next.domain,nextId)) return false;
       if (changesOwner) {
         settingsDirty=false; seasonChoices={}; episodeDescending=false; detailTab='overview';
+        movieTab='files'; movieSearchRequest=null; movieFacts=null;
+        seriesPageLimitIndex=0; continuedSeasons=new Map();
+        tvSearchGroupState={ ready: false, busy: false, hasPending: false, activeSeasons: [], activeSeries: false };
         selectionOwner=null; selected=null; fileTarget=null; searchTarget=null;
         ++detailVersion; detailLoading=false; episodes=[]; episodeId=null;
         notice=''; error='';
@@ -469,10 +490,62 @@
     options=addOptions();
   }
   let episodeDescending = $state(false);
-  let episodes: Episode[] = $state([]), episodeTotal = $state(0), episodeOffset = $state(0), episodeId: number | null = $state(null);
+  let episodes: Episode[] = $state([]), episodeTotal = $state(0), episodeId: number | null = $state(null);
   let episodeDialog = $state<{id:number; mode?:'automatic'} | null>(null);
+  let seriesPageLimitIndex = 0;
+  let continuedSeasons = new Map<number, number>();
   const currentEpisode = $derived(episodes.find(row=>row.id===episodeDialog?.id));
-  const episodeSeasons = $derived([...new Set(episodes.map(row=>row.season))]);
+  async function loadSeriesEpisodes(
+    seriesId: number,
+    descending: boolean,
+    isCurrent: () => boolean,
+    preserveContinuations: ReadonlyMap<number, number> = new Map(),
+    previousItems: readonly Episode[] = [],
+  ) {
+    const initial = await fetchSeriesEpisodePages({
+      fetchPage: (offset, limit) => listEpisodes(seriesId, offset, descending, limit),
+      isCurrent,
+      startLimitIndex: seriesPageLimitIndex,
+    });
+    if (!initial.ok) return initial;
+    seriesPageLimitIndex = initial.limitIndex;
+    if (!preserveContinuations.size) return initial;
+    const covered = await refreshSeriesEpisodeCoverage({
+      initialItems: initial.items,
+      initialTotal: initial.total,
+      limitIndex: initial.limitIndex,
+      continuedSeasons: preserveContinuations,
+      previousItems,
+      descending,
+      fetchSeasonPage: (season, offset, limit) => listSeasonEpisodes(seriesId, season, offset, descending, limit),
+      isCurrent,
+    });
+    if (covered.ok) seriesPageLimitIndex = covered.limitIndex;
+    return covered;
+  }
+  async function loadMoreSeasonEpisodes(seasonNumber: number) {
+    if (!selected || domain !== 'tv' || libraryLocked) return;
+    const seriesId = selected.id;
+    const version = detailVersion;
+    const offset = episodes.filter(ep => ep.season === seasonNumber).length;
+    ++importReadEpoch;
+    const response = await fetchSeasonContinuation({
+      fetchSeasonPage: (nextOffset, limit) => listSeasonEpisodes(seriesId, seasonNumber, nextOffset, episodeDescending, limit),
+      initialOffset: offset,
+      startLimitIndex: seriesPageLimitIndex,
+      isCurrent: () => alive && version === detailVersion && selected?.id === seriesId,
+    });
+    if (!response.ok) {
+      if (!response.aborted) error = response.error;
+      return;
+    }
+    ++importReadEpoch;
+    seriesPageLimitIndex = response.limitIndex;
+    episodes = mergeSeasonEpisodes(episodes, response.items);
+    const seasonLoaded = episodes.filter(ep => ep.season === seasonNumber).length;
+    continuedSeasons.set(seasonNumber, Math.max(continuedSeasons.get(seasonNumber) ?? 0, seasonLoaded));
+    episodeTotal = Math.max(episodeTotal, episodes.length);
+  }
   let loading = $state(false), detailLoading = $state(false), saving = $state(false), error = $state(''), notice = $state('');
   let filePanel = $state<ReturnType<typeof MediaFilesPanel>>();
   let filePollVersion = $state(0);
@@ -627,7 +700,7 @@
     // Re-read the open owner without discarding a new draft or changing scope.
     async function reloadSeasonDetail() {
       if (seasonEdit && alive && domain===scope && !settingsDirty && !seasonDirty &&
-          !detailLoading && selected && ids.includes(selected.id)) await select(selected.id,episodeOffset);
+          !detailLoading && selected && ids.includes(selected.id)) await select(selected.id);
     }
     const result=seasonEdit ? await saveSelectedSeasons(patch) : await editLibrary(scope,{ids,patch});
     saving=false;
@@ -665,7 +738,7 @@
       pendingDetailFlag=updated.get(selectionOwner.id)!.monitored;
     if(page)page={...page,items:page.items.map(item=>updated.get(item.id)??item)};
     if(selected && updated.has(selected.id)){
-      if(settingsEdit) await select(selected.id,episodeOffset);
+      if(settingsEdit) await select(selected.id);
       else selected={...selected,monitored:updated.get(selected.id)!.monitored};
     }
     if(savedFilter && scope===domain) await load();
@@ -704,9 +777,16 @@
       error = `No ${scope === 'tv' ? 'series' : 'movie'} matched slug "${slug}".`;
     }
   }
-  async function select(id: number, offset = 0, descending = episodeDescending) {
+  async function select(id: number, descending = episodeDescending) {
     if(libraryLocked || !admitFileOwner(domain,id))return;
-    episodeDialog=null;selectedEpisodes=[];selectionOwner={domain,id};searchTarget = null; const version = ++detailVersion, scope = domain; detailLoading = true; error = ''; episodeId = null; selected = null; episodes = [];
+    const sameSeriesSameOrder = selectionOwner?.domain === domain && selectionOwner.id === id && episodeDescending === descending;
+    const preservedContinuations = sameSeriesSameOrder ? new Map(continuedSeasons) : new Map<number, number>();
+    const priorEpisodes = sameSeriesSameOrder ? [...episodes] : [];
+    if (!sameSeriesSameOrder) {
+      seriesPageLimitIndex = 0;
+      continuedSeasons = new Map();
+    }
+    episodeDialog=null;selectedEpisodes=[];selectionOwner={domain,id};searchTarget = null; movieFacts = null; const version = ++detailVersion, scope = domain; detailLoading = true; error = ''; episodeId = null; selected = null; episodes = [];
     pendingDetailFlag=undefined;
     const result = await getLibrary(scope, id);
     if (!alive || version !== detailVersion) return;
@@ -716,18 +796,22 @@
       return;
     }
     settingsDirty=false;
-    selected = {...result.data,monitored:pendingDetailFlag??result.data.monitored}; fileTarget={domain:scope,id:selected.id,title:selected.title}; fields(selected); if (!profiles && !profilesLoading) void loadProfiles(); episodes = []; episodeOffset = offset; episodeTotal = 0; episodeDescending = descending;
+    selected = {...result.data,monitored:pendingDetailFlag??result.data.monitored}; fileTarget={domain:scope,id:selected.id,title:selected.title}; fields(selected); if (!profiles && !profilesLoading) void loadProfiles(); episodes = []; episodeTotal = 0; episodeDescending = descending;
     if (scope === 'tv') {
-      const rows = await listEpisodes(id, offset, descending);
+      const rows = await loadSeriesEpisodes(id, descending, () => alive && version === detailVersion, preservedContinuations, priorEpisodes);
       if (!alive || version !== detailVersion) return;
-      if (rows.ok) {episodes = rows.data.items; episodeTotal = rows.data.total;} else error = rows.error;
+      if (rows.ok) {episodes = rows.items; episodeTotal = rows.total;} else if (!rows.aborted) error = rows.error;
     }
     detailLoading = false;
     if (searchAddedId===id && view==='library') {
       searchAddedId=null;
-      const episode=episodes.find(item=>!item.has_file && item.monitored);
-      searchTarget=scope==='movies'?{media_type:'movie',id}:episode?{media_type:'episode',id:episode.id}:null;
-      if(!searchTarget)notice='Added to library. No monitored missing episode on this page.';
+      if (scope === 'movies') {
+        startMovieSearch('interactive');
+      } else {
+        const episode=episodes.find(item=>!item.has_file && item.monitored);
+        searchTarget=episode?{media_type:'episode',id:episode.id}:null;
+        if(!searchTarget)notice='Added to library. No monitored missing episode found.';
+      }
     }
   }
   // A rename changes stored paths: reread detail and file lists without remounting the rename panel.
@@ -820,31 +904,49 @@
     if (!alive || version !== detailVersion) return;
     if (!result.ok) {error = result.error; return;}
     if(patch.seasons)seasonChoices={};
-    notice = 'Changes saved.'; await select(item.id, episodeOffset); void load(page?.offset ?? 0);
+    notice = 'Changes saved.'; await select(item.id); void load(page?.offset ?? 0);
   }
   async function monitorSelectedEpisodes(monitored:boolean) {
     if (!selected || domain!=='tv' || libraryLocked || detailLoading || !selectedEpisodes.length) return;
-    const seriesId=selected.id, version=detailVersion, ids=[...selectedEpisodes];
+    const seriesId=selected.id, version=detailVersion, ids=[...new Set(selectedEpisodes)];
     if (!ids.every(id=>episodes.some(e=>e.id===id && e.series_id===seriesId))) {
-      error='The episode page changed. Select episodes again.';
+      error='The episode list changed. Select episodes again.';
       selectedEpisodes=[];
       return;
     }
     ++importReadEpoch;
     saving=true; error=''; notice='';
-    const result=await monitorEpisodes(ids,monitored);
-    saving=false;
-    if (!alive || version!==detailVersion) return;
-    if (!result.ok) {error=result.error; return;}
-    if (!Array.isArray(result.data) || ids.length!==result.data.length ||
-        !ids.every(id=>result.data.some(e=>e?.id===id && e.series_id===seriesId && e.monitored===monitored))) {
-      error='Unexpected episode readback. Reload the title before continuing.';
-      return;
+    const batches = chunkIds(ids, EPISODE_MONITOR_BATCH_SIZE);
+    let savedCount = 0;
+    const confirmedIds = new Set<number>();
+    for (const batch of batches) {
+      const result = await monitorEpisodes(batch, monitored);
+      if (!alive || version !== detailVersion) { saving = false; return; }
+      if (!result.ok) {
+        saving = false;
+        selectedEpisodes = ids.filter(id => !confirmedIds.has(id));
+        error = savedCount > 0
+          ? `Saved monitoring for ${savedCount} episodes, then stopped: ${result.error} ${selectedEpisodes.length} episodes remain selected.`
+          : result.error;
+        return;
+      }
+      if (!Array.isArray(result.data) || batch.length !== result.data.length ||
+          !batch.every(id => result.data.some(e => e?.id === id && e.series_id === seriesId && e.monitored === monitored))) {
+        saving = false;
+        selectedEpisodes = ids.filter(id => !confirmedIds.has(id));
+        error = savedCount > 0
+          ? `Saved monitoring for ${savedCount} episodes, then received an unexpected episode readback. Reload the title before continuing.`
+          : 'Unexpected episode readback. Reload the title before continuing.';
+        return;
+      }
+      const updated = new Map(result.data.map(e => [e.id, e]));
+      episodes = episodes.map(e => updated.get(e.id) ?? e);
+      for (const id of batch) confirmedIds.add(id);
+      savedCount += batch.length;
     }
-    const updated=new Map(result.data.map(e=>[e.id,e]));
-    episodes=episodes.map(e=>updated.get(e.id)??e);
-    selectedEpisodes=[];
-    notice=`Saved monitoring for ${ids.length} episodes.`;
+    saving = false;
+    selectedEpisodes = [];
+    notice = `Saved monitoring for ${savedCount} ${savedCount === 1 ? 'episode' : 'episodes'}.`;
   }
   async function monitor(episode: Episode) {
     if (libraryLocked) return;
@@ -900,17 +1002,19 @@
   async function refreshImportObservations(background = false) {
     const scope=domain, revision=importVersions[scope], list=listVersion, detail=detailVersion, writes=importReadEpoch;
     const owner=background ? selected?.id ?? null : importDetailOwner?.domain===scope && selected?.id===importDetailOwner.id?selected.id:null;
-    const offset=episodeOffset; importRefreshing=true; importRefreshError='';
+    importRefreshing=true; importRefreshError='';
+    const continuations = owner !== null && scope === 'tv' ? new Map(continuedSeasons) : new Map<number, number>();
+    const priorEpisodes = owner !== null && scope === 'tv' ? [...episodes] : [];
     const [collection,item,rows,filesChanged]=await Promise.all([
       listLibrary(scope,page?.offset??0,libraryQuery()), owner===null?null:getLibrary(scope,owner),
-      owner===null || scope!=='tv'?null:listEpisodes(owner,offset,episodeDescending),
+      owner===null || scope!=='tv'?null:loadSeriesEpisodes(owner,episodeDescending,()=>alive && scope===domain && detail===detailVersion && writes===importReadEpoch,continuations,priorEpisodes),
       background && owner!==null ? filePanel?.pollFiles() : false,
     ]);
     if(!alive)return;
     importRefreshing=false;
     if(scope!==domain || (background && view!=='library') || libraryLocked || detailLoading || list!==listVersion || detail!==detailVersion || writes!==importReadEpoch)return;
     if(!collection.ok || (item && !item.ok) || (rows && !rows.ok)) {
-      const reason=[collection,item,rows].flatMap(result=>result && !result.ok?[result.error]:[]).join(' ');
+      const reason=[collection,item,rows].flatMap(result=>result && !result.ok && !('aborted' in result && result.aborted)?[result.error]:[]).join(' ');
       if(background) pollError=reason; else importRefreshError=reason;
       return;
     }
@@ -919,8 +1023,8 @@
     page=collection.data; importSeen={...importSeen,[scope]:revision};
     if(owner!==null && selected?.id===owner && item?.ok) {
       // Refresh import observations without replacing local library settings or file drafts.
-      selected={...selected,path:item.data.path,statistics:item.data.statistics};
-      if(rows?.ok){episodes=rows.data.items;episodeTotal=rows.data.total;if(episodeId!==null && !episodes.some(e=>e.id===episodeId))episodeId=null;}
+      selected={...selected,path:item.data.path,statistics:item.data.statistics,seasons:item.data.seasons ?? selected.seasons};
+      if(rows?.ok){episodes=rows.items;episodeTotal=rows.total;if(episodeId!==null && !episodes.some(e=>e.id===episodeId))episodeId=null;}
       if(importVersions[scope]===revision)importDetailOwner=null;
     }
   }
@@ -1089,7 +1193,23 @@
     {#if searchTarget && view === 'library'}{#key `${searchTarget.media_type}:${searchTarget.id}`}<ReleaseSearchPanel target={searchTarget} label={searchLabel} initialSearch="interactive" onsettings={openDelay} />{/key}{/if}
   {/snippet}
   {#snippet metadataRefresh(item:LibraryItem)}
-    {#if view === 'library'}{#key `${item.media_type}:${item.id}`}<MetadataRefreshPanel collectionPending={item.collection_metadata_pending} target={item.media_type === 'tv' ? {media_type:'tv',series_id:item.id} : {media_type:'movies',movie_id:item.id}} onreload={() => {if(selected) {void load(page?.offset ?? 0); void select(selected.id,episodeOffset);}}} />{/key}{/if}
+    {#if view === 'library'}{#key `${item.media_type}:${item.id}`}<MetadataRefreshPanel collectionPending={item.collection_metadata_pending} target={item.media_type === 'tv' ? {media_type:'tv',series_id:item.id} : {media_type:'movies',movie_id:item.id}} onreload={() => {if(selected) {void load(page?.offset ?? 0); void select(selected.id);}}} />{/key}{/if}
+  {/snippet}
+  {#snippet mediaFilesContent()}
+    {#if fileTarget}
+      <MediaFilesPanel
+        bind:this={filePanel}
+        target={fileTarget}
+        active={view==='library' && !detailLoading && !!selected && selected.id===fileTarget.id && domain===fileTarget.domain && (domain==='tv' ? detailTab==='overview' : movieTab==='files')}
+        relatedWrite={fileRelatedWrite}
+        discardVersion={fileDiscardVersion}
+        refreshVersion={fileRefresh.domain===fileTarget.domain && fileRefresh.id===fileTarget.id?fileRefresh.version:0}
+        onwrite={state=>{if(state!=='idle')++importReadEpoch;fileWrite=state;}}
+        ondirty={dirty=>fileDirty=dirty}
+        onsaved={filesSaved}
+        ondeleted={filesDeleted}
+      />
+    {/if}
   {/snippet}
   <div class="workspace" class:overview={!selectionOwner}>
     <article aria-label={tr("Library detail")} hidden={!selectionOwner}>
@@ -1098,37 +1218,63 @@
           disabled={!selected || detailLoading || libraryLocked || fileDirty} oncomplete={command=>{refreshAfterScan({domain:command.media_type,owners:[(command.series_id??command.movie_id)!]});}} />{/key}
       {/if}
       {#if selected && !detailLoading}
-        <h2>{selected.translated_title ?? selected.title}</h2>
-        <p class="path">{selected.path}{' · '}<a href={permalinkHash(selected)}>{tr("Permalink")}</a></p>
-        <p>{selected.statistics.file_count} {tr("associated")} {selected.statistics.file_count===1?'file':'files'} · {selected.monitored ? tr('Monitored') : tr('Unmonitored')}</p>
-        <div class="detail-tabs" role="tablist" aria-label={tr("Title views")}>
-          <button type="button" role="tab" aria-selected={detailTab === 'overview'} onclick={() => { detailTab = 'overview'; }}>{tr("Overview")}</button>
-          <button type="button" role="tab" aria-selected={detailTab === 'history'} onclick={() => { detailTab = 'history'; }}>{tr("History")}</button>
-        </div>
-        {#if detailTab === 'history'}
-          {#key `${selected.media_type}:${selected.id}`}
-            <TitleHistoryTab domain={selected.media_type} id={selected.id} title={selected.translated_title ?? selected.title} />
-          {/key}
-        {:else}
-        {#if selected.monitored && selected.settings.quality_profile_id === null}<p role="note">{tr("No quality profile is assigned, so every release for this title is rejected. Choose one under")} <strong>{tr("Library settings")}</strong>.</p>{/if}
-        <button disabled={libraryLocked || fileDirty || settingsDirty || seasonDirty} onclick={()=>selected && moveEditor?.choose([selected])}>{tr("Move folder")}</button>
-        <button disabled={libraryLocked || fileDirty || settingsDirty || seasonDirty} onclick={()=>selected && removal?.choose([selected])}>{tr("Remove from library")}</button>
-        <button disabled={libraryLocked||settingsDirty} onclick={() => patch({monitored: !selected!.monitored})}>{selected.monitored ? tr('Unmonitor') : tr('Monitor')} {domain === 'tv' ? 'series' : 'movie'}</button>
         {#if domain === 'movies'}
-          <!-- What a movie page is opened for comes first; facts, credits and maintenance follow. -->
-          <MovieFileStatus movieId={selected.id} count={selected.statistics.file_count} refreshVersion={filePollVersion+(movieFileVersion.id===selected.id?movieFileVersion.version:0)} />
-          <button class="primary" onclick={() => searchTarget = {media_type:'movie',id:selected!.id}}>{tr("Search movie releases")}</button>
-          {#if selected.statistics.file_count === 0}<button disabled={manualWrite!=='idle'} onclick={()=>openImport(null)}>{tr("Import movie")}</button>{:else}<button disabled={manualWrite!=='idle'} onclick={()=>openImport(null)}>{tr("Replace movie file")}</button>{/if}
-          <button type="button" disabled={manualWrite!=='idle'} onclick={() => selected && openInteractiveImport({ domain: 'movies', id: selected.id, title: selected.translated_title ?? selected.title, path: selected.path }, `${tr('Manage Files')} · ${selected.translated_title ?? selected.title}`)}>{tr("Manage Files")}</button>
-          {@render releaseSearch()}
-          {#if view === 'library'}{#key `movies:${selected.id}:${(selected.tag_ids ?? []).join(',')}:${tagVersions.movies}`}<MovieFactsPanel movieId={selected.id} {clock} oncollection={openCollection} />{/key}{/if}
+          <TitleDetailHeader
+            item={selected}
+            poster={selected.poster ?? movieFacts?.poster ?? null}
+            fanart={selected.fanart ?? movieFacts?.fanart ?? null}
+            originalTitle={movieFacts?.original_title ?? null}
+            links={movieExternalLinks(selected)}
+          >
+            {#snippet statusSlot()}
+              <MovieFileStatus movieId={selected!.id} count={selected!.statistics.file_count} refreshVersion={filePollVersion+(movieFileVersion.id===selected!.id?movieFileVersion.version:0)} />
+            {/snippet}
+            {#snippet toolbar()}
+              <button type="button" class="primary" onclick={() => startMovieSearch('automatic')}>{tr("Search Movie")}</button>
+              <button type="button" onclick={() => startMovieSearch('interactive')}>{tr("Search movie releases")}</button>
+              {#if selected!.statistics.file_count === 0}<button type="button" disabled={manualWrite!=='idle'} onclick={()=>openImport(null)}>{tr("Import movie")}</button>{:else}<button type="button" disabled={manualWrite!=='idle'} onclick={()=>openImport(null)}>{tr("Replace movie file")}</button>{/if}
+              <button type="button" disabled={manualWrite!=='idle'} onclick={() => selected && openInteractiveImport({ domain: 'movies', id: selected.id, title: selected.translated_title ?? selected.title, path: selected.path }, `${tr('Manage Files')} · ${selected.translated_title ?? selected.title}`)}>{tr("Manage Files")}</button>
+              <button type="button" disabled={libraryLocked||settingsDirty} onclick={() => patch({monitored: !selected!.monitored})}>{selected!.monitored ? tr('Unmonitor') : tr('Monitor')} movie</button>
+              <button type="button" disabled={libraryLocked || fileDirty || settingsDirty || seasonDirty} onclick={()=>selected && moveEditor?.choose([selected])}>{tr("Move folder")}</button>
+              <button type="button" disabled={libraryLocked || fileDirty || settingsDirty || seasonDirty} onclick={()=>selected && removal?.choose([selected])}>{tr("Remove from library")}</button>
+            {/snippet}
+          </TitleDetailHeader>
+          {#if selected.monitored && selected.settings.quality_profile_id === null}<p role="note">{tr("No quality profile is assigned, so every release for this title is rejected. Choose one under")} <strong>{tr("Library settings")}</strong>.</p>{/if}
+          {#if view === 'library'}{#key `movies:${selected.id}:${(selected.tag_ids ?? []).join(',')}:${tagVersions.movies}`}<MovieFactsPanel movieId={selected.id} {clock} oncollection={openCollection} onfacts={loaded => { if (selected?.media_type === 'movies' && (!loaded || loaded.movie_id === selected.id)) movieFacts = loaded; }} />{/key}{/if}
+          <details><summary>{tr("Library settings")}</summary><form onchange={()=>settingsDirty=true} onsubmit={(event) => {event.preventDefault(); saveSettings();}}>
+            <fieldset disabled={saving||seasonDirty}>
+            <label>{tr("Minimum availability")}<select aria-label={tr("Minimum availability")} bind:value={availability}><option value="">{tr("Unknown")}</option>{#each AVAILABILITIES as option}<option value={option.value}>{option.label}</option>{/each}</select></label><p>{tr("Background release decisions use this policy and the known release dates.")}</p>
+            <label>{tr("Quality profile")}<select aria-label={tr("Quality profile")} bind:value={profileId} disabled={profilesLoading}>
+              <option value={null}>{tr("Unassigned")}</option>
+              {#if profileId !== null && !profiles?.items.some(item => item.id === profileId)}<option value={profileId}>{profileId === selected.settings.quality_profile_id ? selected.settings.profile_name ?? `Profile ${profileId}` : `Profile ${profileId}`}</option>{/if}
+              {#each profiles?.items ?? [] as profile (profile.id)}<option value={profile.id}>{profile.name}</option>{/each}
+            </select></label>
+            {#if profilesLoading}<p role="status">{tr("Loading quality profiles…")}</p>{/if}
+            {#if profilesError}<p role="alert" class="error">{profilesError}</p><button type="button" onclick={() => loadProfiles()}>{tr("Retry quality profiles")}</button>{/if}
+            {#if profiles}<div class="actions"><button type="button" disabled={profilesLoading || profiles.offset === 0} onclick={() => loadProfiles(Math.max(0, profiles!.offset - 50))}>{tr("Previous profiles")}</button><button type="button" disabled={profilesLoading || profiles.offset + profiles.limit >= profiles.total} onclick={() => loadProfiles(profiles!.offset + profiles!.limit)}>{tr("Next profiles")}</button></div>{/if}
+            <button aria-keyshortcuts="Control+s Meta+s" disabled={libraryLocked || profilesLoading}>{tr("Save settings")}</button>
+            </fieldset></form></details>
+          {#if fileWrite==='idle'}
+            {#key `${selected.id}:${movieFileVersion.id===selected.id?movieFileVersion.version:0}`}<MovieRenamePreviewPanel movieId={selected.id} onrenamed={() => void renamed()} />{/key}
+          {:else}<p role="status">{tr("Filename previews are available after the file metadata write is reconciled.")}</p>{/if}
+          {@render metadataRefresh(selected)}
         {:else}
-          <button type="button" disabled={manualWrite!=='idle'} onclick={() => selected && openInteractiveImport({ domain: 'tv', id: selected.id, title: selected.translated_title ?? selected.title, path: selected.path }, `${tr('Manage Episodes')} · ${selected.translated_title ?? selected.title}`)}>{tr("Manage Episodes")}</button>
-          {#if selected.series_facts}
-            {@const facts = selected.series_facts}
-            {@const next = episodeAirDate(facts.next_airing, null, clock)}
-            <section aria-label={tr("Series details")}>
-              <h2>{tr("Details")}</h2>
+          <section aria-label={tr("Series details")}>
+            <TitleDetailHeader
+              item={selected}
+              alternateTitles={selected.series_facts?.alternate_titles ?? []}
+              links={seriesExternalLinks(selected)}
+            >
+              {#snippet toolbar()}
+                <button type="button" class="primary" disabled={manualWrite!=='idle'} onclick={() => selected && openInteractiveImport({ domain: 'tv', id: selected.id, title: selected.translated_title ?? selected.title, path: selected.path }, `${tr('Manage Episodes')} · ${selected.translated_title ?? selected.title}`)}>{tr("Manage Episodes")}</button>
+                <button type="button" disabled={libraryLocked||settingsDirty} onclick={() => patch({monitored: !selected!.monitored})}>{selected!.monitored ? tr('Unmonitor') : tr('Monitor')} series</button>
+                <button type="button" disabled={libraryLocked || fileDirty || settingsDirty || seasonDirty} onclick={()=>selected && moveEditor?.choose([selected])}>{tr("Move folder")}</button>
+                <button type="button" disabled={libraryLocked || fileDirty || settingsDirty || seasonDirty} onclick={()=>selected && removal?.choose([selected])}>{tr("Remove from library")}</button>
+              {/snippet}
+            </TitleDetailHeader>
+            {#if selected.series_facts}
+              {@const facts = selected.series_facts}
+              {@const next = episodeAirDate(facts.next_airing, null, clock)}
               {#if facts.overview}<p>{facts.overview}</p>{/if}
               <dl class="series-facts">
                 {#if facts.status}<dt>{tr("Status")}</dt><dd>{facts.status}</dd>{/if}
@@ -1138,136 +1284,104 @@
                 {#if facts.first_aired && parseLocalDate(facts.first_aired)}<dt>{tr("First aired")}</dt><dd>{clock?.label(facts.first_aired) ?? facts.first_aired}</dd>{/if}
                 {#if next}<dt>{tr("Next airing")}</dt><dd>{next.label}</dd>{/if}
               </dl>
-              {#if selected.tvdb_id}<a href={`https://thetvdb.com/dereferrer/series/${selected.tvdb_id}`} target="_blank" rel="noopener noreferrer">TVDB</a>{/if}
-              {#if selected.imdb_id && /^tt\d+$/.test(selected.imdb_id)}<a href={`https://www.imdb.com/title/${selected.imdb_id}/`} target="_blank" rel="noopener noreferrer">IMDb</a>{/if}
-            </section>
-          {/if}
-          {@render metadataRefresh(selected)}
-        {/if}
-        <details><summary>{tr("Library settings")}</summary><form onchange={()=>settingsDirty=true} onsubmit={(event) => {event.preventDefault(); saveSettings();}}>
-          <fieldset disabled={saving||seasonDirty}>
-          {#if domain === 'tv'}<label>{tr("Series type")}<select aria-label={tr("Series type")} bind:value={seriesType}><option value="">{tr("Unknown")}</option><option value="standard">{tr("Standard")}</option><option value="daily">{tr("Daily")}</option><option value="anime">Anime</option></select></label><label>{tr("Season folders")}<select aria-label={tr("Season folders")} aria-describedby="series-season-help" bind:value={seasonFolder}><option value="">{tr("Unknown")}</option><option value="true">{tr("Enabled")}</option><option value="false">{tr("Disabled")}</option></select></label>
-            <label>Episode order<select bind:value={episodeOrder}><option value="aired">{tr("Aired")}</option><option value="dvd" disabled={!selected.settings.dvd_available}>DVD</option></select></label>
-            {#if !selected.settings.dvd_available}<p>{tr("Refresh metadata to check for DVD numbering.")}</p>{/if}
-            <small id="series-season-help">{tr("Season folders apply to Rename when a")} <a href="#/settings/naming">{tr("folder format")}</a> {tr("is set. Automatic imports use the series folder.")}</small>
-            <label>{tr("Scene numbering")}<select aria-label={tr("Scene numbering")} bind:value={sceneNumbering}><option value="">{tr("Unknown")}</option><option value="true">{tr("Enabled")}</option><option value="false">{tr("Disabled")}</option></select></label><label>{tr("Monitor new seasons")}<select aria-label={tr("Monitor new seasons")} bind:value={newItems}><option value="">{tr("Unknown")}</option><option value="all">{tr("All")}</option><option value="none">{tr("None")}</option></select></label>
-          {:else}<label>{tr("Minimum availability")}<select aria-label={tr("Minimum availability")} bind:value={availability}><option value="">{tr("Unknown")}</option>{#each AVAILABILITIES as option}<option value={option.value}>{option.label}</option>{/each}</select></label><p>{tr("Background release decisions use this policy and the known release dates.")}</p>{/if}
-          <label>{tr("Quality profile")}<select aria-label={tr("Quality profile")} bind:value={profileId} disabled={profilesLoading}>
-            <option value={null}>{tr("Unassigned")}</option>
-            {#if profileId !== null && !profiles?.items.some(item => item.id === profileId)}<option value={profileId}>{profileId === selected.settings.quality_profile_id ? selected.settings.profile_name ?? `Profile ${profileId}` : `Profile ${profileId}`}</option>{/if}
-            {#each profiles?.items ?? [] as profile (profile.id)}<option value={profile.id}>{profile.name}</option>{/each}
-          </select></label>
-          {#if profilesLoading}<p role="status">{tr("Loading quality profiles…")}</p>{/if}
-          {#if profilesError}<p role="alert" class="error">{profilesError}</p><button type="button" onclick={() => loadProfiles()}>{tr("Retry quality profiles")}</button>{/if}
-          {#if profiles}<div class="actions"><button type="button" disabled={profilesLoading || profiles.offset === 0} onclick={() => loadProfiles(Math.max(0, profiles!.offset - 50))}>{tr("Previous profiles")}</button><button type="button" disabled={profilesLoading || profiles.offset + profiles.limit >= profiles.total} onclick={() => loadProfiles(profiles!.offset + profiles!.limit)}>{tr("Next profiles")}</button></div>{/if}
-          <button aria-keyshortcuts="Control+s Meta+s" disabled={libraryLocked || profilesLoading}>{tr("Save settings")}</button>
-          </fieldset></form></details>
-        {#if domain === 'movies'}
-          {#if fileWrite==='idle'}
-            {#key `${selected.id}:${movieFileVersion.id===selected.id?movieFileVersion.version:0}`}<MovieRenamePreviewPanel movieId={selected.id} onrenamed={() => void renamed()} />{/key}
-          {:else}<p role="status">{tr("Filename previews are available after the file metadata write is reconciled.")}</p>{/if}
-        {/if}
-        {#if domain === 'tv'}
-          {#key `tv:${selected.id}`}<SeriesRenamePanel seriesId={selected.id} onrenamed={() => void renamed()} />{/key}
-          <h2>{tr("Seasons")}</h2><p class="muted">{tr("Changing a season updates its episodes. Series monitoring leaves individual flags intact.")}</p><div class="seasons">{#each selected.seasons ?? [] as season (season.number)}<button disabled={libraryLocked||settingsDirty||seasonDirty} aria-pressed={season.monitored} onclick={() => patch({seasons:[{number:season.number,monitored:!season.monitored}]})}>{season.number === 0 ? tr('Specials') : `Season ${season.number}`}: {season.monitored ? 'monitored' : 'unmonitored'}</button>{/each}</div>
-          <SeasonEditor bind:choices={seasonChoices} seasons={selected.seasons??[]} disabled={libraryLocked||settingsDirty} save={seasons=>patch({seasons})}/>
-          {#if view === 'library'}
-            {#key selected.id}
-              <TvSearchGroups seriesId={selected.id} monitored={selected.monitored} seasons={selected.seasons??[]} disabled={libraryLocked||settingsDirty||fileDirty||seasonDirty} onsettings={openDelay}/>
-            {/key}
-          {/if}
-          <h2>{tr("Episodes")}</h2>
-          {#if episodeTotal > 0}
-            {@const locked = libraryLocked || settingsDirty || detailLoading}
-            {@const last = Math.floor((episodeTotal - 1) / EPISODE_PAGE_SIZE) * EPISODE_PAGE_SIZE}
-            <div class="pagination" role="group" aria-label={tr("Episode navigation")}>
-              <button disabled={locked} aria-pressed={episodeDescending} onclick={() => select(selected!.id, 0, !episodeDescending)}>{tr("Highest season and episode first")}</button>
-              <span aria-live="polite">{tr("Episodes")} {formatPageRange(episodeOffset, episodes.length, episodeTotal)}</span>
-              {#if last > 0}
-                <button disabled={locked || !episodeOffset} onclick={() => select(selected!.id)}>{tr("First episodes")}</button>
-                <button disabled={locked || !episodeOffset} onclick={() => select(selected!.id, episodeOffset - EPISODE_PAGE_SIZE)}>{tr("Previous episodes")}</button>
-                <button disabled={locked || episodeOffset >= last} onclick={() => select(selected!.id, episodeOffset + EPISODE_PAGE_SIZE)}>{tr("Next episodes")}</button>
-                <button disabled={locked || episodeOffset >= last} onclick={() => select(selected!.id, last)}>{tr("Last episodes")}</button>
-              {/if}
-            </div>
-          {/if}
-          {#if episodes.length}
-            <div class="actions" role="group" aria-label="Episode selection">
-              <button disabled={libraryLocked} onclick={()=>selectedEpisodes=episodes.map(e=>e.id)}>{tr("Select episodes on this page")}</button>
-              {#if selectedEpisodes.length}
-                <span aria-live="polite">{selectedEpisodes.length} selected</span>
-                <button disabled={libraryLocked} onclick={()=>monitorSelectedEpisodes(true)}>{tr("Monitor selected episodes")}</button>
-                <button disabled={libraryLocked} onclick={()=>monitorSelectedEpisodes(false)}>{tr("Unmonitor selected episodes")}</button>
-                <button disabled={libraryLocked} onclick={()=>selectedEpisodes=[]}>Clear episode selection</button>
-              {/if}
-            </div>
-          {/if}
-          {#if currentEpisode && view==='library'}
-            <EpisodeDialog episode={currentEpisode} series={selected.title} initialSearch={episodeDialog?.mode} onclose={()=>episodeDialog=null} onsettings={openDelay} />
-          {/if}
-          <div role="region" aria-label={tr("Episode list")}>
-          {#each episodeSeasons as season (season)}
-            {@const stats=selected.seasons?.find(item=>item.number===season)?.statistics}
-            {@const total=stats?.total_episode_count}
-            {@const files=stats?.episode_file_count}
-            {@const heading=season===0?tr('Specials'):`Season ${season}`}
-            <details open>
-              <summary>{heading}
-                {#if total && files!=null}
-                  <progress aria-label={heading} value={files} max={total}></progress> {files} / {total}
-                {/if}
-              </summary>
-            <div class="table-scroll" role="region" aria-label={heading} use:scrollable>
-            <table>
-              <thead><tr><th scope="col">{tr("Episode")}</th><th scope="col">{tr("Air date")}</th><th scope="col">{tr("Monitoring")}</th><th scope="col">{tr("File / import")}</th></tr></thead>
-              <tbody>
-                {#each episodes.filter(row=>row.season===season) as episode (episode.id)}
-                  {@const air = episodeAirDate(episode.air_date_utc, episode.air_date, clock)}
-                  <tr>
-                    <td>
-                      <input type="checkbox" aria-label={tr('Select S{0} E{1} {2}', { 0: episode.season, 1: episode.number, 2: episode.title })} bind:group={selectedEpisodes} value={episode.id} disabled={libraryLocked}/>
-                      <strong>S{episode.season} E{episode.number}</strong><br />
-                      <button aria-label={`Details for ${episode.title}`} onclick={()=>{searchTarget=null;episodeDialog={id:episode.id};}}>{episode.title}</button>
-                      {#if episode.overview}<details><summary>{tr("Overview")}</summary>{episode.overview}</details>{/if}
-                    </td>
-                    <td>{air?.label ?? tr('Unknown')}{#if air?.future}<br /><strong>{tr("Not aired yet")}</strong>{/if}</td>
-                    <td><button disabled={libraryLocked} aria-pressed={episode.monitored} onclick={() => monitor(episode)}>{episode.monitored ? tr('Unmonitor') : tr('Monitor')} {episode.title}</button></td>
-                    <td>
-                      <button onclick={() => searchTarget = {media_type:'episode',id:episode.id}}>{tr("Search releases for")} {episode.title}</button>
-                      <button onclick={()=>{searchTarget=null;episodeDialog={id:episode.id,mode:'automatic'};}}>Search and download best match for {episode.title}</button>
-                      {#if episode.has_file}
-                        <p>{episode.quality_name || tr('Quality unknown')}</p>
-                        {#if episode.file_path}
-                          {@const root = selected.path.replace(/\/$/, '') + '/'}
-                          {#if episode.file_path.startsWith(root)}
-                            <span class="path">{episode.file_path.slice(root.length)}</span>
-                            <details><summary>{tr("Full path")}</summary><span class="path">{episode.file_path}</span></details>
-                          {:else}<span class="path">{episode.file_path}</span>{/if}
-                        {/if}
-                        <button aria-pressed={episodeId === episode.id} disabled={manualWrite!=='idle'} onclick={() => openImport(episode.id)}>{tr("Replace")} {episode.title} {tr("file")}</button>
-                      {:else}
-                        <button aria-pressed={episodeId === episode.id} disabled={manualWrite!=='idle'} onclick={() => openImport(episode.id)}>{tr("Import")} {episode.title}</button>
-                      {/if}
-                    </td>
-                  </tr>
-                {/each}
-              </tbody>
-            </table>
-            </div>
-            </details>
-          {:else}<p>{tr("No episodes in this catalogue.")}</p>{/each}
+            {/if}
+          </section>
+          <div class="detail-tabs" role="tablist" aria-label={tr("Title views")}>
+            <button type="button" role="tab" id="series-tab-overview" aria-controls="series-panel-overview" aria-selected={detailTab === 'overview'} onclick={() => { detailTab = 'overview'; }}>{tr("Overview")}</button>
+            <button type="button" role="tab" id="series-tab-history" aria-controls="series-panel-history" aria-selected={detailTab === 'history'} onclick={() => { detailTab = 'history'; }}>{tr("History")}</button>
           </div>
-          {@render releaseSearch()}
-        {/if}
+          <div id="series-panel-history" role="tabpanel" aria-labelledby="series-tab-history" hidden={detailTab !== 'history'}>
+            {#if detailTab === 'history'}
+              {#key `tv:${selected.id}`}
+                <TitleHistoryTab domain="tv" id={selected.id} title={selected.translated_title ?? selected.title} />
+              {/key}
+            {/if}
+          </div>
+          <div id="series-panel-overview" role="tabpanel" aria-labelledby="series-tab-overview" hidden={detailTab !== 'overview'}>
+            {#if detailTab === 'overview'}
+              {#if selected.monitored && selected.settings.quality_profile_id === null}<p role="note">{tr("No quality profile is assigned, so every release for this title is rejected. Choose one under")} <strong>{tr("Library settings")}</strong>.</p>{/if}
+              {@render metadataRefresh(selected)}
+              <details><summary>{tr("Library settings")}</summary><form onchange={()=>settingsDirty=true} onsubmit={(event) => {event.preventDefault(); saveSettings();}}>
+                <fieldset disabled={saving||seasonDirty}>
+                <label>{tr("Series type")}<select aria-label={tr("Series type")} bind:value={seriesType}><option value="">{tr("Unknown")}</option><option value="standard">{tr("Standard")}</option><option value="daily">{tr("Daily")}</option><option value="anime">Anime</option></select></label><label>{tr("Season folders")}<select aria-label={tr("Season folders")} aria-describedby="series-season-help" bind:value={seasonFolder}><option value="">{tr("Unknown")}</option><option value="true">{tr("Enabled")}</option><option value="false">{tr("Disabled")}</option></select></label>
+                <label>Episode order<select bind:value={episodeOrder}><option value="aired">{tr("Aired")}</option><option value="dvd" disabled={!selected.settings.dvd_available}>DVD</option></select></label>
+                {#if !selected.settings.dvd_available}<p>{tr("Refresh metadata to check for DVD numbering.")}</p>{/if}
+                <small id="series-season-help">{tr("Season folders apply to Rename when a")} <a href="#/settings/naming">{tr("folder format")}</a> {tr("is set. Automatic imports use the series folder.")}</small>
+                <label>{tr("Scene numbering")}<select aria-label={tr("Scene numbering")} bind:value={sceneNumbering}><option value="">{tr("Unknown")}</option><option value="true">{tr("Enabled")}</option><option value="false">{tr("Disabled")}</option></select></label><label>{tr("Monitor new seasons")}<select aria-label={tr("Monitor new seasons")} bind:value={newItems}><option value="">{tr("Unknown")}</option><option value="all">{tr("All")}</option><option value="none">{tr("None")}</option></select></label>
+                <label>{tr("Quality profile")}<select aria-label={tr("Quality profile")} bind:value={profileId} disabled={profilesLoading}>
+                  <option value={null}>{tr("Unassigned")}</option>
+                  {#if profileId !== null && !profiles?.items.some(item => item.id === profileId)}<option value={profileId}>{profileId === selected.settings.quality_profile_id ? selected.settings.profile_name ?? `Profile ${profileId}` : `Profile ${profileId}`}</option>{/if}
+                  {#each profiles?.items ?? [] as profile (profile.id)}<option value={profile.id}>{profile.name}</option>{/each}
+                </select></label>
+                {#if profilesLoading}<p role="status">{tr("Loading quality profiles…")}</p>{/if}
+                {#if profilesError}<p role="alert" class="error">{profilesError}</p><button type="button" onclick={() => loadProfiles()}>{tr("Retry quality profiles")}</button>{/if}
+                {#if profiles}<div class="actions"><button type="button" disabled={profilesLoading || profiles.offset === 0} onclick={() => loadProfiles(Math.max(0, profiles!.offset - 50))}>{tr("Previous profiles")}</button><button type="button" disabled={profilesLoading || profiles.offset + profiles.limit >= profiles.total} onclick={() => loadProfiles(profiles!.offset + profiles!.limit)}>{tr("Next profiles")}</button></div>{/if}
+                <button aria-keyshortcuts="Control+s Meta+s" disabled={libraryLocked || profilesLoading}>{tr("Save settings")}</button>
+                </fieldset></form></details>
+              {#key `tv:${selected.id}`}<SeriesRenamePanel seriesId={selected.id} onrenamed={() => void renamed()} />{/key}
+              <SeasonEditor bind:choices={seasonChoices} seasons={selected.seasons??[]} disabled={libraryLocked||settingsDirty} save={seasons=>patch({seasons})}/>
+              {#if view === 'library'}
+                {#key selected.id}
+                  <TvSearchGroups
+                    bind:this={tvSearchGroups}
+                    seriesId={selected.id}
+                    monitored={selected.monitored}
+                    seasons={selected.seasons??[]}
+                    disabled={libraryLocked||settingsDirty||fileDirty||seasonDirty}
+                    onsettings={openDelay}
+                    onstate={next => { tvSearchGroupState = next; }}
+                  />
+                {/key}
+              {/if}
+              {#if currentEpisode && view==='library'}
+                <EpisodeDialog episode={currentEpisode} series={selected.title} initialSearch={episodeDialog?.mode} onclose={()=>episodeDialog=null} onsettings={openDelay} />
+              {/if}
+              <SeriesSeasonAccordions
+                series={selected}
+                {episodes}
+                {episodeTotal}
+                {episodeDescending}
+                bind:selectedEpisodes
+                selectedImportEpisodeId={episodeId}
+                {clock}
+                {libraryLocked}
+                {settingsDirty}
+                {fileDirty}
+                {seasonDirty}
+                {detailLoading}
+                manualWriteBusy={manualWrite!=='idle'}
+                searchGroupState={tvSearchGroupState}
+                onToggleDescending={() => { void select(selected!.id, !episodeDescending); }}
+                onToggleSeasonMonitor={(seasonNumber, monitored) => { void patch({ seasons: [{ number: seasonNumber, monitored }] }); }}
+                onAutoSearchSeason={seasonNumber => { tvSearchGroups?.startSeasonSearch(seasonNumber); }}
+                onLoadMoreSeason={loadMoreSeasonEpisodes}
+                onMonitorEpisode={monitor}
+                onMonitorSelectedEpisodes={monitorSelectedEpisodes}
+                onOpenEpisodeDialog={(id, mode) => { searchTarget = null; episodeDialog = mode ? { id, mode } : { id }; }}
+                onOpenEpisodeSearch={id => { searchTarget = { media_type: 'episode', id }; }}
+                onOpenEpisodeImport={id => { void openImport(id); }}
+                onOpenDelaySettings={openDelay}
+              />
+              {@render releaseSearch()}
+            {/if}
+          </div>
         {/if}
       {:else if !detailLoading}<div class="empty">{#if route.kind==='detail' || route.kind==='detail-slug'}<h2>{tr("Title unavailable")}</h2><a href={libraryHash(domain)}>{tr("Return to Library")}</a>{:else}<h2>{tr("Select a title")}</h2><p>{tr("Review monitoring, inspect episodes and import an existing media file.")}</p>{/if}</div>{/if}
-      {#if fileTarget}<div hidden={view!=='library' || detailTab!=='overview' || detailLoading || !selected || selected.id!==fileTarget.id || domain!==fileTarget.domain}>
-        <MediaFilesPanel bind:this={filePanel} target={fileTarget} active={view==='library' && detailTab==='overview' && !detailLoading && !!selected && selected.id===fileTarget.id && domain===fileTarget.domain}
-          relatedWrite={fileRelatedWrite} discardVersion={fileDiscardVersion} refreshVersion={fileRefresh.domain===fileTarget.domain && fileRefresh.id===fileTarget.id?fileRefresh.version:0} onwrite={state=>{if(state!=='idle')++importReadEpoch;fileWrite=state;}} ondirty={dirty=>fileDirty=dirty} onsaved={filesSaved} ondeleted={filesDeleted} />
-      </div>{/if}
-      {#if selected && !detailLoading && view === 'library' && detailTab === 'overview' && domain === 'movies'}
-        {@render metadataRefresh(selected)}
-        {#key `movies:${selected.id}`}<MovieCreditsPanel movieId={selected.id} />{/key}
+      {#if fileTarget && fileTarget.domain === 'movies'}
+        <div hidden={view!=='library' || detailLoading || !selected || selected.id!==fileTarget.id || domain!=='movies'}>
+          <MovieDetailTabs
+            movie={selected && selected.media_type === 'movies' ? selected : null}
+            bind:activeTab={movieTab}
+            searchRequest={movieSearchRequest}
+            extraRefreshVersion={filePollVersion+(movieFileVersion.id===fileTarget.id?movieFileVersion.version:0)+(fileRefresh.domain==='movies'&&fileRefresh.id===fileTarget.id?fileRefresh.version:0)}
+            onOpenDelaySettings={openDelay}
+            filesPanel={mediaFilesContent}
+          />
+        </div>
+      {:else if fileTarget}
+        <div hidden={view!=='library' || detailTab!=='overview' || detailLoading || !selected || selected.id!==fileTarget.id || domain!=='tv'}>
+          {@render mediaFilesContent()}
+        </div>
       {/if}
     </article>
     {#key domain}
@@ -1307,7 +1421,6 @@
   .series-facts dd{margin:0}
   .detail-tabs{display:flex;gap:.5rem;margin:.75rem 0 1rem;border-bottom:1px solid #cbd5de;padding-bottom:.5rem}
   .detail-tabs button[aria-selected=true]{background:#e0ebfb;border-color:#245ba8;color:#173f79;font-weight:650}
-  td details{margin:.5rem 0;overflow-wrap:anywhere}
 
   :global(*){box-sizing:border-box} :global(body){margin:0;background:#f3f6f8;color:#243746;font:15px/1.5 Inter,"Segoe UI",sans-serif} :global(button),:global(input),:global(select){font:inherit} :global(button){border:1px solid #98a9b8;border-radius:5px;padding:.5rem .8rem;background:#fff;color:#243746;cursor:pointer} :global(button:hover:not(:disabled)){background:#e7eef7} :global(button:disabled){opacity:.55;cursor:default} :global(button[aria-pressed=true]),:global(button[aria-current=true]){background:#e0ebfb;border-color:#245ba8;color:#173f79} :global(:focus-visible){outline:3px solid #245ba8;outline-offset:3px} :global(.primary){background:#245ba8;color:#fff;border-color:#245ba8} :global(.primary:hover:not(:disabled)){background:#194a8e} :global(h1){font-size:1.65rem;line-height:1.2;margin:0 0 1rem} :global(h2){font-size:1.15rem;margin:1.5rem 0 .6rem} :global(h3){font-size:1rem} :global(p){max-width:76ch} :global(.error){color:#a12637;background:#fff0f2;padding:.8rem;border-left:3px solid #a12637} :global(.muted), :global(.path){overflow-wrap:anywhere} :global(form){display:grid;gap:.8rem;max-width:620px;margin:1rem 0} :global(label){display:grid;gap:.3rem;font-weight:600} :global(input),:global(select){width:100%;padding:.6rem;border:1px solid #8e9faa;border-radius:4px;background:#fff;color:#243746} :global(form button){justify-self:start} :global(.actions){display:flex;flex-wrap:wrap;gap:.6rem} :global(.import-panel){background:#fff;border-top:3px solid #245ba8;padding:1.5rem;margin-top:1.5rem} :global(.import-panel h2){margin-top:0} :global(dl){display:grid;grid-template-columns:130px 1fr;gap:.4rem} :global(dt){font-weight:600} :global(dd){margin:0;overflow-wrap:anywhere}
   fieldset{display:contents}
@@ -1333,7 +1446,7 @@
   .account button{white-space:nowrap}
   @media(max-width:800px){.shell{grid-template-columns:minmax(0,1fr);grid-template-rows:auto 1fr}}
   .choice-heading{scroll-margin-top:1rem}
-  .masthead{padding:1rem max(1.25rem,calc((100vw - 1360px)/2));display:flex;align-items:center;gap:1.5rem;background:#243746;color:white}.brand{font-size:1.5rem;letter-spacing:-.06em;font-weight:800;color:inherit;text-decoration:none}main{max-width:1400px;padding:1.5rem}.toolbar{display:flex;justify-content:space-between;gap:1rem;margin-bottom:1.5rem}nav{display:flex;gap:.5rem}.workspace{display:grid;grid-template-columns:minmax(260px,330px) minmax(0,1fr);background:#fff;border:1px solid #cbd5de}article{padding:1.5rem;min-width:0}.pagination{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:.5rem;margin-top:1rem}.pagination button{font-size:.8rem}.empty{padding:2rem 0}.add-section{background:#fff;padding:1.5rem;border-left:4px solid #245ba8;margin-bottom:1.5rem}.seasons{display:flex;flex-wrap:wrap;gap:.5rem}details{margin:1.5rem 0}summary{cursor:pointer;font-weight:600}.table-scroll{overflow-x:auto}table{border-collapse:collapse;width:100%;text-align:left}th,td{padding:.8rem .5rem;border-bottom:1px solid #dce3e9;vertical-align:top}th{font-size:.85rem}td button{font-size:.85rem}
+  .masthead{padding:1rem max(1.25rem,calc((100vw - 1360px)/2));display:flex;align-items:center;gap:1.5rem;background:#243746;color:white}.brand{font-size:1.5rem;letter-spacing:-.06em;font-weight:800;color:inherit;text-decoration:none}main{max-width:1400px;padding:1.5rem}.toolbar{display:flex;justify-content:space-between;gap:1rem;margin-bottom:1.5rem}nav{display:flex;gap:.5rem}.workspace{display:grid;grid-template-columns:minmax(260px,330px) minmax(0,1fr);background:#fff;border:1px solid #cbd5de}article{padding:1.5rem;min-width:0}.empty{padding:2rem 0}.add-section{background:#fff;padding:1.5rem;border-left:4px solid #245ba8;margin-bottom:1.5rem}details{margin:1.5rem 0}summary{cursor:pointer;font-weight:600}
   @media(max-width:380px){.masthead > span{display:none}.masthead{gap:.5rem}}
-  @media(max-width:800px){.workspace{grid-template-columns:1fr}main{padding:1rem}article{padding:1rem}.masthead{padding:1rem}.toolbar{align-items:center}:global(dl){grid-template-columns:1fr}:global(dd){margin-bottom:.5rem}.pagination{flex-wrap:wrap}}
+  @media(max-width:800px){.workspace{grid-template-columns:1fr}main{padding:1rem}article{padding:1rem}.masthead{padding:1rem}.toolbar{align-items:center}:global(dl){grid-template-columns:1fr}:global(dd){margin-bottom:.5rem}}
 </style>

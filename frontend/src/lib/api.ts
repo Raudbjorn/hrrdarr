@@ -456,17 +456,31 @@ export function addLibrary(domain: MediaDomain, id: number, path: string, settin
 export const findLibraryByExternalId = (domain: MediaDomain, externalId: number) => validId(externalId) ? request<LibraryPage>(`${collection(domain)}?limit=1&${domain === 'tv' ? 'tvdb_id' : 'tmdb_id'}=${externalId}`, undefined, undefined, true) : invalid<LibraryPage>();
 export const updateLibrary = (domain: MediaDomain, id: number, patch: LibraryPatch) => validId(id) ? request<LibraryItem>(`${collection(domain)}/${id}`, patch, 'PUT', true) : invalid<LibraryItem>();
 export const EPISODE_PAGE_SIZE = 25;
-export const listEpisodes = (seriesId: number, offset = 0, descending = false) => validId(seriesId) ? request<ApiPage<Episode>>(`/api/v1/episodes?series_id=${seriesId}&limit=${EPISODE_PAGE_SIZE}&offset=${offset}${descending ? '&descending=true' : ''}`, undefined, undefined, true) : invalid<ApiPage<Episode>>();
+export const listEpisodes = (seriesId: number, offset = 0, descending = false, limit = EPISODE_PAGE_SIZE) =>
+  validId(seriesId)
+    ? request<ApiPage<Episode>>(
+        `/api/v1/episodes?series_id=${seriesId}&limit=${Math.min(500, Math.max(1, Math.floor(limit)))}&offset=${Math.max(0, Math.floor(offset))}${descending ? '&descending=true' : ''}`,
+        undefined,
+        undefined,
+        true,
+      )
+    : invalid<ApiPage<Episode>>();
 export const listMovieAlternativeTitles = (movieId: number) => validId(movieId) ? request<string[]>(`/api/v1/movies/${movieId}/alternative-titles`, undefined, undefined, true) : invalid<string[]>();
 /** Descriptive facts of a library movie: titles, overview, certification, ratings and artwork routes. Read-only. */
 export const getMovieFacts = (movieId: number) => validId(movieId) ? request<import('./api.generated').MovieFacts>(`/api/v1/movies/${movieId}/facts`, undefined, undefined, true) : invalid<import('./api.generated').MovieFacts>();
 export const listMovieCredits = (movieId: number) => validId(movieId) ? request<ApiPage<MovieCredit>>(`/api/v1/movies/credits?movie_id=${movieId}&limit=500`, undefined, undefined, true) : invalid<ApiPage<MovieCredit>>();
 const SEASON_EPISODES = 500;
-/** One page of episodes in a season (limit 500), with optional pagination offset. */
-export const listSeasonEpisodes = (seriesId: number, season: number, offset = 0) =>
+/** One page of episodes in a season (default limit 500), with optional pagination offset, order, and limit. */
+export const listSeasonEpisodes = (
+  seriesId: number,
+  season: number,
+  offset = 0,
+  descending = false,
+  limit = SEASON_EPISODES,
+) =>
   validId(seriesId)
     ? request<ApiPage<Episode>>(
-        `/api/v1/episodes?series_id=${seriesId}&season=${season}&limit=${SEASON_EPISODES}${offset > 0 ? `&offset=${Math.max(0, Math.floor(offset))}` : ''}`,
+        `/api/v1/episodes?series_id=${seriesId}&season=${season}&limit=${Math.min(SEASON_EPISODES, Math.max(1, Math.floor(limit)))}${offset > 0 ? `&offset=${Math.max(0, Math.floor(offset))}` : ''}${descending ? '&descending=true' : ''}`,
         undefined,
         undefined,
         true,
@@ -1215,7 +1229,9 @@ export const createWantedSearch = (domain: MediaDomain, input: WantedSearchInput
     && validWantedSelection(domain, input)
     ? request<WantedSearchReceipt>(`/api/v1/${domain}/wanted/search`, input, 'POST', true)
     : Promise.resolve<Result<WantedSearchReceipt>>({ ok: false, error: 'Invalid Wanted search request.' });
-const validMonitorIds = (ids: number[]) => ids.length >= 1 && ids.length <= 100 && ids.every(validId) && new Set(ids).size === ids.length;
+export const EPISODE_MONITOR_BATCH_SIZE = 100;
+const validMonitorIds = (ids: number[]) =>
+  ids.length >= 1 && ids.length <= EPISODE_MONITOR_BATCH_SIZE && ids.every(validId) && new Set(ids).size === ids.length;
 export const monitorEpisodes = (ids: number[], monitored: boolean) => validMonitorIds(ids)
   ? request<Episode[]>('/api/v1/episodes/monitor', { episode_ids: ids, monitored }, 'PUT', true) : invalid<Episode[]>();
 export const monitorMovies = (ids: number[], monitored: boolean) => validMonitorIds(ids)
@@ -1468,8 +1484,8 @@ export const releaseChecks=(manual=false)=>request<ReleaseChecks>(
 export const installRelease=(version:string)=>request<boolean>(
   '/api/v1/system/updates/install',{version},'POST',true);
 export const diagnosticLog=(stream:DiagnosticLog)=>request<LogCatalog>(`/api/v1/system/logs/${stream}`,undefined,undefined,true);
-export const logPath=(stream:DiagnosticLog)=>`/api/v1/system/logs/${stream}/${stream}.txt`;
-export const readLog=(stream:DiagnosticLog)=>send<string>(logPath(stream),{cache:'no-store'},undefined,true,REQUEST_TIMEOUT_MS,true);
+export const logPath=(stream:DiagnosticLog,filename?:string)=>`/api/v1/system/logs/${stream}/${encodeURIComponent(filename??`${stream}.txt`)}`;
+export const readLog=(stream:DiagnosticLog,filename?:string)=>send<string>(logPath(stream,filename),{cache:'no-store'},undefined,true,REQUEST_TIMEOUT_MS,true);
 export const clearDiagnostics=(stream:DiagnosticLog|'events',body:LogClear)=>
   request<void>(stream==='events'?'/api/v1/system/events':`/api/v1/system/logs/${stream}`,body,'DELETE',true);
 

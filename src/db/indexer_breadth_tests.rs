@@ -133,7 +133,7 @@ async fn registry_rows_and_storage_guards_on_a_fresh_database() -> Result<(), Er
         );
         assert!(rejects(&c, "UPDATE provider_scopes SET anime_standard_format_search=0 WHERE provider_id=? AND media_type='tv'", [id.clone()]).await, "{kind}: no native options");
         assert!(rejects(&c, "UPDATE provider_scopes SET initial_state='started' WHERE provider_id=? AND media_type='tv'", [id.clone()]).await, "{kind}: no client options");
-        // Reasoning: migration 0289 (#899) extended per-indexer policies (download_client_id,
+        // Reasoning: migration 0290 (#899) extended per-indexer policies (download_client_id,
         // multi_languages, fail_downloads, and torrent grab rejection flags) to all 9 non-Znab
         // trackers; invalid UUIDs, torrent-only flags on fanzub, and movie blocked-extensions stay rejected.
         c.execute(

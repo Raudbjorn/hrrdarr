@@ -503,7 +503,12 @@ pub(crate) fn parsed(
         release_type: if tv {
             Some(match &parsed.numbering {
                 Some(Numbering::Episodes { episodes, .. }) if episodes.len() > 1 => 2,
-                Some(Numbering::Season { .. }) => 3,
+                Some(Numbering::Absolute { episodes, .. }) if episodes.len() > 1 => 2,
+                Some(
+                    Numbering::Season { .. }
+                    | Numbering::PartialSeason { .. }
+                    | Numbering::MultiSeason { .. },
+                ) => 3,
                 Some(_) => 1,
                 None => 0,
             })

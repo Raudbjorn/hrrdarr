@@ -113,7 +113,7 @@ async fn assert_feed_contract(c: &Connection) -> Result<(), Error> {
         "UPDATE provider_scopes SET remove_year=0 WHERE provider_id=?1 AND media_type='movies'",
         "UPDATE provider_scopes SET initial_state='started' WHERE provider_id=?1 AND media_type='tv'",
         "UPDATE provider_scopes SET add_tags=0 WHERE provider_id=?1 AND media_type='tv'",
-        // Reasoning: migration 0289 (#899) extended download_client_id bindings to TorrentRssIndexer
+        // Reasoning: migration 0290 (#899) extended download_client_id bindings to TorrentRssIndexer
         // and all non-Znab trackers; invalid non-UUID values remain rejected by the storage CHECK.
         "UPDATE provider_scopes SET download_client_id='not-a-uuid' WHERE provider_id=?1 AND media_type='tv'",
         "UPDATE provider_scopes SET minimum_seeders=-1 WHERE provider_id=?1 AND media_type='tv'",
@@ -284,7 +284,7 @@ async fn fresh_database_accepts_the_feed_implementation_and_keeps_native_guards(
         "indexer/torrent"
     );
     assert_feed_contract(&c).await?;
-    // Reasoning: migration 0289 (#899) extended download_client_id bindings, durable backoff
+    // Reasoning: migration 0290 (#899) extended download_client_id bindings, durable backoff
     // (indexer_status), and RSS detection options (indexer_release_options) to torrentrss while
     // keeping non-UUID bindings and non-torrentrss RSS options rejected.
     let feed = feed(&c, &["tv"]).await?;

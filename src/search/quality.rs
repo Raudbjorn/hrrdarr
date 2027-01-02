@@ -163,6 +163,8 @@ fn technical_words(tail: &[String]) -> Vec<String> {
                 }
                 break;
             }
+        } else if super::parser::is_movie_id_token(token) {
+            continue;
         } else if let Some((head, _)) = token.split_once('-') {
             if !head.is_empty() {
                 words.push(head.to_owned());
