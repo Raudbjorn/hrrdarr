@@ -1211,6 +1211,7 @@ dependencies = [
  "tokio-tungstenite",
  "tower-http",
  "tower-service",
+ "tracing",
  "ts-rs",
  "url",
  "uuid",

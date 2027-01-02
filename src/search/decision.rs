@@ -216,7 +216,49 @@ pub(crate) async fn evaluate_with_evidence(
     now: i64,
     operation: &mut crate::release_profile_terms::OperationEvidence,
 ) -> Result<ReleaseDecision> {
-    evaluate_with_pending(c, media, indexer, release, context, now, None, operation).await
+    let result =
+        evaluate_with_pending(c, media, indexer, release, context, now, None, operation).await;
+    let scope = match media {
+        MediaDomain::Tv => "tv",
+        MediaDomain::Movies => "movies",
+    };
+    match &result {
+        Ok(decision) if matches!(decision.disposition, Disposition::Accept) => tracing::debug!(
+            target: "hrrdarr::search",
+            scope,
+            method = "evaluate_release",
+            indexer_id = %indexer,
+            disposition = "accept",
+            "release decision accepted"
+        ),
+        Ok(decision) if matches!(decision.disposition, Disposition::Delay) => tracing::debug!(
+            target: "hrrdarr::search",
+            scope,
+            method = "evaluate_release",
+            indexer_id = %indexer,
+            disposition = "delay",
+            reasons = decision.reasons.join(","),
+            "release decision delayed"
+        ),
+        Ok(decision) => tracing::trace!(
+            target: "hrrdarr::search",
+            scope,
+            method = "evaluate_release",
+            indexer_id = %indexer,
+            disposition = "reject",
+            reasons = decision.reasons.join(","),
+            "release decision rejected"
+        ),
+        Err(err) => tracing::warn!(
+            target: "hrrdarr::search",
+            scope,
+            method = "evaluate_release",
+            indexer_id = %indexer,
+            error_code = err.0,
+            "release decision evaluation failed"
+        ),
+    }
+    result
 }
 pub(crate) async fn evaluate_with_pending(
     c: &Connection,

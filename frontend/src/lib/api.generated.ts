@@ -1194,9 +1194,11 @@ export type LibraryView = { display?: LibraryDisplay, layout: LibraryLayout, lim
 
 export type ListedDownload = { download: DownloadItem, observed_at: number, };
 
-export type LogCatalog = { filename: string, records: number, last_write: number | null, through: number, };
+export type LogCatalog = { filename: string, records: number, last_write: number | null, through: number, files: Array<LogFileEntry>, };
 
 export type LogClear = { through: number, confirm: boolean, };
+
+export type LogFileEntry = { filename: string, last_write: number, size_bytes: number, rotated: boolean, };
 
 export type LookupResult = { media_type: MediaDomain, external_id: number, title: string, year: number | null, imdb_id: string | null,
 /**
@@ -2135,7 +2137,23 @@ subject: string | null,
 /**
  * Series or movie of the subject, by scope.
  */
-library_id: number | null, command_id: string | null, error_code: string | null, };
+library_id: number | null, command_id: string | null, error_code: string | null,
+/**
+ * Structured logger/component name.
+ */
+component: string | null,
+/**
+ * Operation or method context for the log record.
+ */
+method: string | null,
+/**
+ * Redacted exception/error detail when an error occurred.
+ */
+exception: string | null,
+/**
+ * Safe error class or exception type code.
+ */
+exception_type: string | null, };
 
 export type SystemRoot = { media_type: MediaDomain, id: number, path: string, };
 

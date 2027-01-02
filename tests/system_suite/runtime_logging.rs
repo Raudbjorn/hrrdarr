@@ -9,7 +9,7 @@ use hrrdarr::db::Database;
 use serde_json::{Value, json};
 use std::{
     io::Read,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -555,4 +555,256 @@ async fn exercise() {
         );
     }
     drop(process);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn trace_level_disk_logging_rotates_with_private_permissions_and_excludes_secrets() {
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+
+    let directory =
+        std::env::temp_dir().join(format!("hrrdarr-trace-disk-{}", uuid::Uuid::new_v4()));
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&directory)
+        .unwrap();
+    let _scratch = Scratch(directory.clone());
+    let log_dir = directory.join("logs");
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&log_dir)
+        .unwrap();
+
+    let peer_state = Arc::new(Peer::default());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let app = axum::Router::new()
+        .fallback(peer)
+        .with_state(peer_state.clone());
+    let _peer = Server(tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap()
+    }));
+
+    let output_path = directory.join("output");
+    let output_file = std::fs::File::create(&output_path).unwrap();
+    let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_hrrdarr"))
+        .env_clear()
+        .env("HRRDARR_DATABASE_PATH", directory.join("db"))
+        .env("HRRDARR_PROVIDER_KEY", "22".repeat(32))
+        .env("HRRDARR_BIND", "127.0.0.1:0")
+        .env("HRRDARR_LOG_LEVEL", "trace")
+        .env("HRRDARR_LOG_DIR", &log_dir)
+        .env("HRRDARR_LOG_MAX_BYTES", "4096")
+        .env("HRRDARR_LOG_MAX_FILES", "3")
+        .current_dir(&directory)
+        .stdout(output_file.try_clone().unwrap())
+        .stderr(output_file)
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let base = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            panic!(
+                "trace server exited early ({status}): {}",
+                std::fs::read_to_string(&output_path).unwrap_or_default()
+            );
+        }
+        let text = std::fs::read_to_string(&output_path).unwrap_or_default();
+        if let Some(addr) = text
+            .lines()
+            .find_map(|l| l.strip_prefix("hrrdarr listening on ").map(str::to_owned))
+        {
+            break addr;
+        }
+        assert!(Instant::now() < deadline, "trace server startup timeout");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+
+    let (indexer, client) = providers(&base, &origin).await;
+    // Exercise provider tests (success + 401/403 with UPSTREAM secret) and enough HTTP calls to trigger rotation.
+    for fail in [false, true] {
+        peer_state.fail.store(fail, Ordering::SeqCst);
+        for provider in [&indexer, &client] {
+            let (code, value) = request(
+                &base,
+                "POST",
+                &format!(
+                    "/api/v1/providers/{}/test",
+                    provider["id"].as_str().unwrap()
+                ),
+                json!({}),
+            )
+            .await;
+            assert_eq!(code, if fail { 502 } else { 200 }, "{value}");
+        }
+    }
+    let http = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(5))
+        .build()
+        .unwrap();
+    for i in 0..80 {
+        let resp = http
+            .get(format!("{base}/ping?apikey=QUERY_SECRET_{i}"))
+            .header("cookie", format!("SID=HEADER_COOKIE_SECRET_{i}"))
+            .header("authorization", format!("Bearer HEADER_BEARER_SECRET_{i}"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), 200);
+    }
+
+    // Read catalog via native diagnostics API to confirm writer flushed and rotation occurred.
+    let (code, catalog) =
+        request(&base, "GET", "/api/v1/system/logs/application", Value::Null).await;
+    assert_eq!(code, 200, "{catalog}");
+    let names: Vec<_> = catalog["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["filename"].as_str().unwrap().to_owned())
+        .collect();
+    assert!(names.iter().any(|n| n == "hrrdarr.txt"), "{names:?}");
+    assert!(names.iter().any(|n| n == "hrrdarr.debug.txt"), "{names:?}");
+    assert!(names.iter().any(|n| n == "hrrdarr.trace.txt"), "{names:?}");
+    assert!(
+        names.iter().any(|n| n == "hrrdarr.trace.0.txt"),
+        "{names:?}"
+    );
+    assert!(
+        !names.iter().any(|n| n == "hrrdarr.trace.3.txt"),
+        "{names:?}"
+    );
+
+    let _ = child.kill();
+    let _ = child.wait();
+
+    let mut combined = std::fs::read_to_string(&output_path).unwrap_or_default();
+    for dir in [&log_dir, &log_dir.join("update")] {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_file() {
+                let mode = std::fs::symlink_metadata(&path)
+                    .unwrap()
+                    .permissions()
+                    .mode()
+                    & 0o777;
+                assert_eq!(mode, 0o600, "{path:?} must be 0600");
+                combined.push('\n');
+                combined.push_str(&std::fs::read_to_string(&path).unwrap());
+            }
+        }
+    }
+    assert!(
+        combined.contains("hrrdarr::providers::indexer")
+            || combined.contains("hrrdarr::providers::http"),
+        "expected structured subsystem logs on disk/stderr"
+    );
+    for secret in [
+        API_KEY,
+        USER,
+        PASSWORD,
+        COOKIE,
+        UPSTREAM,
+        "2222222222222222222222222222222222222222222222222222222222222222",
+        "QUERY_SECRET_",
+        "HEADER_COOKIE_SECRET_",
+        "HEADER_BEARER_SECRET_",
+    ] {
+        assert!(
+            !combined.contains(secret),
+            "secret reached trace diagnostics or rotated disk logs: {secret}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn relative_database_paths_start_with_private_default_logs() {
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+
+    for (case, db_env, expected_log_rel) in [
+        ("bare", "hrrdarr.db", "logs"),
+        ("nested", "data/instance.db", "data/logs"),
+    ] {
+        let directory =
+            std::env::temp_dir().join(format!("hrrdarr-rel-db-{case}-{}", uuid::Uuid::new_v4()));
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&directory)
+            .unwrap();
+        let _scratch = Scratch(directory.clone());
+        if let Some(parent) = Path::new(db_env).parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::DirBuilder::new()
+                .mode(0o700)
+                .create(directory.join(parent))
+                .unwrap();
+        }
+        let output_path = directory.join("output");
+        let output_file = std::fs::File::create(&output_path).unwrap();
+        let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_hrrdarr"))
+            .env_clear()
+            .env("HRRDARR_DATABASE_PATH", db_env)
+            .env("HRRDARR_PROVIDER_KEY", "33".repeat(32))
+            .env("HRRDARR_BIND", "127.0.0.1:0")
+            .env("HRRDARR_LOG_LEVEL", "info")
+            .current_dir(&directory)
+            .stdout(output_file.try_clone().unwrap())
+            .stderr(output_file)
+            .spawn()
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let base = loop {
+            if let Some(status) = child.try_wait().unwrap() {
+                panic!(
+                    "relative db case {case} exited early ({status}): {}",
+                    std::fs::read_to_string(&output_path).unwrap_or_default()
+                );
+            }
+            let text = std::fs::read_to_string(&output_path).unwrap_or_default();
+            if let Some(addr) = text
+                .lines()
+                .find_map(|l| l.strip_prefix("hrrdarr listening on ").map(str::to_owned))
+            {
+                break addr;
+            }
+            assert!(Instant::now() < deadline, "{case} startup timeout");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        };
+
+        let (code, catalog) =
+            request(&base, "GET", "/api/v1/system/logs/application", Value::Null).await;
+        assert_eq!(code, 200, "{case}: {catalog}");
+        assert!(
+            catalog["files"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|f| f["filename"] == "hrrdarr.txt"),
+            "{case}: {catalog}"
+        );
+        let _ = child.kill();
+        let _ = child.wait();
+
+        let log_dir = directory.join(expected_log_rel);
+        assert_eq!(
+            std::fs::symlink_metadata(&log_dir)
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o700,
+            "{case} log dir mode"
+        );
+        let active = log_dir.join("hrrdarr.txt");
+        assert_eq!(
+            std::fs::symlink_metadata(&active)
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600,
+            "{case} active log file mode"
+        );
+    }
 }

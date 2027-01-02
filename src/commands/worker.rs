@@ -114,6 +114,12 @@ pub async fn start_with_metadata(
                     recover_maintenance = result.is_err();
                     if let Err(e) = result {
                         eprintln!("event=housekeeping_error code={}", e.1);
+                        tracing::warn!(
+                            target: "hrrdarr::worker",
+                            method = "housekeeping_tick",
+                            error_code = e.1,
+                            "background housekeeping failed"
+                        );
                     }
                 }
                 // Failures are logged and recovered inside; the next tick retries.
@@ -787,13 +793,40 @@ async fn publish(
     }.await;
     let settled = finish(tx, outcome).await?;
     if let Some(settled) = settled {
+        let scope = domain(settled.target.media_type);
+        let status = settled.status.text();
+        let err = settled.error_code.as_deref().unwrap_or("none");
         eprintln!(
             "event=command_settled command_id={} media_type={} status={} error_code={}",
-            settled.id,
-            domain(settled.target.media_type),
-            settled.status.text(),
-            settled.error_code.as_deref().unwrap_or("none")
+            settled.id, scope, status, err
         );
+        match status {
+            "failed" => tracing::error!(
+                target: "hrrdarr::worker",
+                scope,
+                method = "download_refresh",
+                command_id = %settled.id,
+                error_code = err,
+                exception = err,
+                "command settled with failure"
+            ),
+            "retry_wait" => tracing::warn!(
+                target: "hrrdarr::worker",
+                scope,
+                method = "download_refresh",
+                command_id = %settled.id,
+                error_code = err,
+                "command scheduled for retry"
+            ),
+            _ => tracing::info!(
+                target: "hrrdarr::worker",
+                scope,
+                method = "download_refresh",
+                command_id = %settled.id,
+                status,
+                "command settled"
+            ),
+        }
     }
     Ok(())
 }

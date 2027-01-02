@@ -9,6 +9,7 @@ pub mod diagnostics;
 pub mod episodes;
 pub mod library;
 pub mod lifecycle;
+pub mod logging;
 pub mod media_files;
 pub mod movie_facts;
 pub mod qualities;

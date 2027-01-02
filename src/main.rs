@@ -243,6 +243,14 @@ async fn run() -> Result<(), ProcessFailure> {
     host.load_preferences(&db)
         .await
         .map_err(|_| ProcessFailure::at("host_configuration", "invalid_host_preferences"))?;
+    if let Some(store) = host
+        .init_log_store(&db)
+        .await
+        .map_err(|e| ProcessFailure::at("host_configuration", e))?
+    {
+        let emit_stderr = host.log_level() != hrrdarr::logging::LogLevel::Off;
+        hrrdarr::logging::install_global(store, emit_stderr);
+    }
     host.install_outbound_proxy()
         .map_err(|e| ProcessFailure::at("host_configuration", e))?;
     let metadata = match metadata_origin {

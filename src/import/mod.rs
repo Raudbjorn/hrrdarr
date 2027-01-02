@@ -1311,6 +1311,14 @@ fn launch(
                 "{}",
                 serde_json::json!({"level":"ERROR","component":"manual_import","operation_id":opid,"code":e.code,"diagnostic":e.diagnostic})
             );
+            tracing::error!(
+                target: "hrrdarr::import",
+                method = "execute_import",
+                operation_id = %opid,
+                error_code = e.code,
+                exception = e.code,
+                "import execution failed"
+            );
             if e.started_attempt || failed {
                 let persisted = async {
                     let c = db.connect().await?;
@@ -1395,6 +1403,17 @@ pub(crate) async fn start_owned(db: Arc<Database>, opid: &str) -> Result<StartOw
         });
     };
     consume_owned_start(&c, opid, false).await?;
+    let scope = match record.target {
+        MediaTarget::Episode(_) => "tv",
+        MediaTarget::Movie(_) => "movies",
+    };
+    tracing::info!(
+        target: "hrrdarr::import",
+        scope,
+        method = "start_owned",
+        operation_id = %opid,
+        "owned import started"
+    );
     // Lease remains inside the task and each blocking closure after its caller is dropped.
     drop(launch(db, opid.into(), permit, true));
     Ok(StartOwned::Started)

@@ -912,6 +912,18 @@ async fn capture_feed(
             params![count, count, command.id.to_string()],
         )
         .await?;
+        let scope = match command.target.media_type {
+            MediaDomain::Tv => "tv",
+            MediaDomain::Movies => "movies",
+        };
+        tracing::info!(
+            target: "hrrdarr::rss",
+            scope,
+            method = "rss_sync",
+            command_id = %command.id,
+            evaluated = count,
+            "RSS feed sync evaluated candidates"
+        );
         Ok(())
     }
     .await;
@@ -960,6 +972,31 @@ async fn settle_error(db: &Database, command: &RssCommand, code: &str) -> Result
     }
     let retry = matches!(code, "refresh_timeout" | "refresh_failed" | "storage_error")
         && command.attempts < 3;
+    let scope = match command.target.media_type {
+        MediaDomain::Tv => "tv",
+        MediaDomain::Movies => "movies",
+    };
+    if retry {
+        tracing::warn!(
+            target: "hrrdarr::rss",
+            scope,
+            method = "rss_sync",
+            command_id = %command.id,
+            error_code = code,
+            attempts = command.attempts,
+            "RSS sync scheduled for retry"
+        );
+    } else {
+        tracing::error!(
+            target: "hrrdarr::rss",
+            scope,
+            method = "rss_sync",
+            command_id = %command.id,
+            error_code = code,
+            exception = code,
+            "RSS sync failed"
+        );
+    }
     let c = connection(db).await?;
     let timestamp = now()?;
     c.execute("UPDATE rss_commands SET status=?,next_attempt_at=max(next_attempt_at,?),completed_at=?,error_code=? WHERE id=? AND status='running'",params![if retry{"retry_wait"}else{"failed"},timestamp+30,if retry{None}else{Some(timestamp)},code,command.id.to_string()]).await?;
