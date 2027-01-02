@@ -174,6 +174,21 @@ async fn verify_domain(tv: bool) -> Result<(), Error> {
     .await?;
     assert_eq!(status["urlBase"], format!("/arr/{app}"));
 
+    for (suffix, field) in [
+        ("Initialize.json", "appName"),
+        ("Docs/V3/OpenAPI.json", "paths"),
+    ] {
+        let url = format!("{origin}/arr/{}/{suffix}", app.to_ascii_uppercase());
+        let get = |key: &str| {
+            client
+                .get(&url)
+                .header("Forwarded", forwarded)
+                .header("x-api-key", key)
+        };
+        let resource = json_body(get(own_key).send().await?.error_for_status()?).await?;
+        assert!(resource.get(field).is_some());
+        assert!(!get("wrong").send().await?.status().is_success());
+    }
     // MediaCover, SignalR negotiate, and Calendar feed enforce scoped key isolation.
     let cover = format!("{origin}/arr/{app}/MediaCover/1/poster.jpg");
     assert_eq!(

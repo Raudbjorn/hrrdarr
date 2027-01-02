@@ -1,7 +1,7 @@
 //! Paths are declarations unless a selected catalog add explicitly names a local root.
 pub(crate) mod covers;
 pub mod discovery;
-mod display;
+pub(crate) mod display;
 pub(crate) use display::{movie_info_language, set_ui_language, ui_interface_language};
 mod fields;
 mod filters;
@@ -614,6 +614,7 @@ pub fn router(db: Arc<Database>) -> Router {
             "/api/v1/tv/custom-filters/{id}",
             put(filters::save).delete(filters::remove),
         )
+        .route("/api/v1/library/statistics", get(aggregate))
         .route("/api/v1/tv/statistics", get(statistics))
         .route("/api/v1/tv/statistics/series", get(list::<true>))
         .route("/api/v1/tv/series", get(list::<false>).post(create))
@@ -1089,7 +1090,7 @@ pub struct LibraryBreakdown {
     bytes: Option<i64>,
 }
 
-#[derive(Deserialize, ts_rs::TS)]
+#[derive(Default, Deserialize, ts_rs::TS)]
 #[serde(deny_unknown_fields)]
 pub struct LibraryTotalsQuery {
     #[ts(optional)]
@@ -1136,7 +1137,39 @@ async fn statistics(
     if let Some(value) = &query.q {
         title(Some(value))?;
     }
-    let d = ctx.domain;
+    let connection = ctx.db.connect().await?;
+    let tx = connection.transaction().await?;
+    let result = totals(&tx, ctx.domain, query).await?;
+    tx.commit().await?;
+    budget(&result)?;
+    Ok(Json(result))
+}
+
+#[derive(Serialize, ts_rs::TS)]
+pub struct AggregateStatistics {
+    tv: LibraryTotals,
+    movies: LibraryTotals,
+}
+
+async fn aggregate(
+    State(ctx): State<Context>,
+    RawQuery(query): RawQuery,
+) -> Result<Json<AggregateStatistics>> {
+    if query.is_some_and(|q| !q.is_empty()) {
+        return Err(bad("Unexpected statistics query"));
+    }
+    let connection = ctx.db.connect().await?;
+    let tx = connection.transaction().await?;
+    let result = AggregateStatistics {
+        tv: totals(&tx, Domain::Tv, LibraryTotalsQuery::default()).await?,
+        movies: totals(&tx, Domain::Movies, LibraryTotalsQuery::default()).await?,
+    };
+    tx.commit().await?;
+    budget(&result)?;
+    Ok(Json(result))
+}
+
+async fn totals(tx: &Connection, d: Domain, query: LibraryTotalsQuery) -> Result<LibraryTotals> {
     let (join, status, series_type, files, key) = match d {
         Domain::Tv => (
             "",
@@ -1154,18 +1187,17 @@ async fn statistics(
         ),
     };
     // Resolve the saved revision and compute every group in the same snapshot.
-    let connection = ctx.db.connect().await?;
-    let tx = connection.transaction().await?;
+
     let mut filter = format!("(?1 IS NULL OR {})", title_filter(d, 1));
     let mut values = vec![
         query.q.map_or(Value::Null, Value::Text),
         Value::Text(d.name().to_owned()),
     ];
     if let Some(preset) = query.preset {
-        preset.apply(&tx, d, &mut filter).await?;
+        preset.apply(tx, d, &mut filter).await?;
     }
     filters::apply(
-        &tx,
+        tx,
         d,
         query.saved_filter,
         query.filter_revision,
@@ -1302,9 +1334,7 @@ async fn statistics(
         });
     }
     drop(rows);
-    tx.commit().await?;
-    budget(&result)?;
-    Ok(Json(result))
+    Ok(result)
 }
 
 // A Statistics-only saved view must never feed the editable library collection.

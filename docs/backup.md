@@ -189,7 +189,10 @@ change. Read the policy again before retrying. Full Sonarr and Radarr resources
 without `backupRevision` use the revision current at save time, so they cannot
 detect changes since the client last read the schedule. The folder and credentials
 are blank in responses and ignored on input. Neither mount can change the folder,
-listener, identity or authentication settings. Both kinds of edit require operator
+listener, credentials or authentication policy. Both mounts can save the instance
+name, log level and update channel with the schedule in one transaction. They
+share the native settings and take effect on restart, subject to deployment
+overrides. Both kinds of edit require operator
 confirmation because shortening retention affects backups of both libraries.
 
 When administrator sign-in is enabled, an archive holds the administrator's password hash, so

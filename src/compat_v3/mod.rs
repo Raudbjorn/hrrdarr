@@ -103,7 +103,8 @@ async fn calendar_feed(
 
 // Only handlers validating their own selectors may receive a query string.
 fn accepts_query(path: &str) -> bool {
-    library::accepts_query(path)
+    path.starts_with("/MediaCoverProxy/")
+        || library::accepts_query(path)
         || activity::accepts_query(path)
         || calendar_paths(MediaDomain::Tv).contains(&path)
         || calendar_paths(MediaDomain::Movies).contains(&path)
@@ -190,6 +191,12 @@ pub(crate) fn router_with_inventory(
     let [feed, alias] = calendar_paths(domain);
     let mut routes = vec![
         (feed, get(calendar_feed)),
+        ("/initialize.json", get(system::initialize)),
+        ("/docs/v3/openapi.json", get(system::openapi)),
+        (
+            "/MediaCoverProxy/{id}/{filename}",
+            get(library::covers::read),
+        ),
         (
             "/api/v3/command",
             get(library::command::list)

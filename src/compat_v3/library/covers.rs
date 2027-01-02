@@ -166,7 +166,7 @@ async fn resize_bytes(bytes: Vec<u8>, target_height: u32, mime: &'static str) ->
         .map_err(|_| unavailable())?
 }
 
-pub(super) async fn read(
+pub(in crate::v3) async fn read(
     State(app): State<Application>,
     Path((raw, filename)): Path<(String, String)>,
     artwork: Option<axum::Extension<Arc<crate::artwork::Service>>>,

@@ -163,15 +163,31 @@ pub(super) async fn host(
     let reference = values.contains_key("instanceName")
         && values.contains_key("backupInterval")
         && values.contains_key("backupRetention");
+    let c = app.db.connect().await?;
+    let old = crate::backup::read_settings(&c)
+        .await
+        .map_err(native_error)?;
+    let prefs = crate::host::preferences::read_on(&c)
+        .await
+        .map_err(|_| unavailable())?;
+    let current = host_view(
+        &c,
+        &app,
+        old.revision,
+        old.interval_days,
+        old.retention_days,
+    )
+    .await?;
+    let patch = prefs.patch(&values, &current).map_err(|_| invalid())?;
     for key in reference_fields(Section::Host, &app).keys() {
         values.remove(key);
     }
-    if !values.contains_key("backupInterval") && !values.contains_key("backupRetention") {
+    if patch.is_none()
+        && !values.contains_key("backupInterval")
+        && !values.contains_key("backupRetention")
+    {
         return Err(invalid());
     }
-    let old = crate::backup::read_settings(&*app.db.connect().await?)
-        .await
-        .map_err(native_error)?;
     // Stock resources lack the native revision. Sparse edits must still supply it.
     let revision = match values.remove("backupRevision") {
         None if reference => old.revision,
@@ -191,16 +207,18 @@ pub(super) async fn host(
     };
     complete(&values)?;
     // Reuse the native revision check, folder checks and scheduling transaction.
-    let Json(saved) = crate::backup::update_settings(state, Ok(Json(input)))
+    let Json(saved) = crate::backup::update_with_host(state.0, input, patch)
         .await
         .map_err(native_error)?;
     let location = format!("{}/api/v3/config/host/1", app.prefix());
     let view = host_view(
+        &c,
         &app,
         saved.revision,
         saved.interval_days,
         saved.retention_days,
-    );
+    )
+    .await?;
     Ok((
         StatusCode::ACCEPTED,
         [(axum::http::header::LOCATION, location)],
@@ -272,7 +290,10 @@ async fn apply_usability(c: &Connection, app: &Application, v: &mut Fields) -> R
         None => None,
         Some(raw) => Some(raw.as_bool().ok_or_else(invalid)?),
     };
-    if language_id.is_none() && mode.is_none() {
+    let display_changed = crate::library::display::v3_write(c, domain, v)
+        .await
+        .map_err(native_error)?;
+    if language_id.is_none() && mode.is_none() && !display_changed {
         return Err(invalid());
     }
     let next_language = match language_id {
@@ -340,6 +361,30 @@ async fn apply(c: &Connection, app: &Application, section: Section, v: &mut Fiel
             let old = import_policy::read(c, domain).await.map_err(native_error)?;
             let mut policy = old.clone();
             if matches!(section, Section::Downloads) {
+                let retry: Option<bool> = v
+                    .remove("autoRedownloadFailed")
+                    .map(|x| x.as_bool().ok_or_else(invalid))
+                    .transpose()?;
+                let interactive: Option<bool> = v
+                    .remove("autoRedownloadFailedFromInteractiveSearch")
+                    .map(|x| x.as_bool().ok_or_else(invalid))
+                    .transpose()?;
+                let minutes = if app.is_tv() {
+                    None
+                } else {
+                    v.remove("checkForFinishedDownloadInterval")
+                        .map(|x| {
+                            x.as_i64()
+                                .filter(|n| (1..=1440).contains(n))
+                                .ok_or_else(invalid)
+                        })
+                        .transpose()?
+                };
+                if let Some(n) = minutes {
+                    c.execute("UPDATE download_refresh_schedules SET interval_seconds=?1,revision=revision+1,next_run_at=0 WHERE media_type=?2 AND intent='inherited' AND interval_seconds!=?1",params![n*60,app.media()]).await?;
+                }
+                c.execute("UPDATE completed_download_handling_settings SET retry_failed=coalesce(?,retry_failed),retry_interactive=coalesce(?,retry_interactive),poll_minutes=coalesce(?,poll_minutes) WHERE media_type=?",params![retry,interactive,minutes,app.media()]).await?;
+
                 policy.download_client_working_folders = field(
                     v,
                     "downloadClientWorkingFolders",

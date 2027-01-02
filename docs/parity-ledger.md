@@ -927,6 +927,19 @@ The [activity routers](../src/compat_v3/activity.rs) scope records to the mounte
 
 All 86 V3 client contract groups (`api.052–137`, 226 Sonarr + 228 Radarr methods) are verified against loopback/mock-HTTP contract suites (`cargo test --locked --test v3_contract` and `frontend/tests/installed-clients.mjs`); live external *arr clients (Prowlarr, Overseerr, Bazarr, Tautulli, Homepage) remain outside automated verification.
 
+### Additional installed and native coverage for [#913](https://github.com/Raudbjorn/hrrdarr/issues/913)
+
+These extensions are outside the pinned operation counts. Each row covers both
+application mounts unless a native endpoint is named.
+
+| Rows | TV | Movie | Evidence and limits |
+| --- | --- | --- | --- |
+| api.006, api.053, api.063 | Partial | Partial | `tests/v3_contract/system/config.rs` and `system/backups.rs` exercise UI, download and shared host settings. Listener, authentication and proxy access remain administrator-controlled. |
+| api.009, api.025, api.028, api.060, api.069 | Partial | Partial | `tests/v3_contract/{activity,system,api_only_auth}.rs` cover route spelling, queue filters, disk inventory and application discovery. Disk labels use the directory name. OpenAPI describes routes and methods only. |
+| api.019, api.035, api.040, cmd.004 | Partial | Partial | `tests/v3_contract/{library,providers}.rs` cover metadata and category discovery. Process uses the existing snapshot and Refresh polls the client. Missing provider facts remain unknown. |
+| hc.001, hc.003, hc.007, hc.008 | Partial | Partial | [Deployment health](health.md) documents key validation, clock bounds, proxy reachability and optional notices. Local observations cannot establish external service health. |
+| api.041 user outcomes | Partial | Partial | Native `GET /api/v1/library/statistics` and release-push receipt lookup in `tests/library_suite/library_api/statistics.rs` and `tests/commands_suite/rss_commands.rs`. No V5 aliases. |
+
 ## December domain crosswalks
 
 Use the pair (ID, domain) below for current scope. A historical group can map to multiple behaviors. `Missing` and `Partial` indicate remaining work, not a failing run. Targets identify where proof belongs; a file name alone does not verify a behavior.

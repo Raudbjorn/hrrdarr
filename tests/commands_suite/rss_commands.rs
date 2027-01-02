@@ -4892,6 +4892,12 @@ async fn release_push_matches_typed_targets_without_refetch_or_duplicate_dispatc
         assert_eq!(candidate["target"], expected, "{candidate}");
         assert_eq!(candidate["status"], "pending");
         assert!(candidate["command_id"].is_null());
+        let lookup = format!("{path}/{}", body["request_id"].as_str().unwrap());
+        let (code, receipt) = request(&case.base, "GET", &lookup, Value::Null).await;
+        assert_eq!(code, 200);
+        // The worker may already have advanced the status, but the target is immutable.
+        assert_eq!(receipt["target"], expected);
+        assert_eq!(receipt["id"], candidate["id"]);
         let mut edited = body.clone();
         edited["release"]["size_bytes"] = json!(55);
         assert_eq!(request(&case.base, "POST", path, edited).await.0, 409);

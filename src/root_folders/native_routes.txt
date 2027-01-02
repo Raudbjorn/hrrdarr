@@ -73,6 +73,7 @@
 /api/v1/imports
 /api/v1/imports/{id}
 /api/v1/imports/{id}/execute
+/api/v1/library/statistics
 /api/v1/manual-import/commands
 /api/v1/manual-import/commands/reconcile
 /api/v1/manual-import/commands/{id}
@@ -205,6 +206,7 @@
 /api/v1/recycle-bin/cleanup-commands/{id}/cancel
 /api/v1/release-policies/{media_type}
 /api/v1/release-push
+/api/v1/release-push/{id}
 /api/v1/release-search
 /api/v1/rename/commands
 /api/v1/rename/commands/{id}

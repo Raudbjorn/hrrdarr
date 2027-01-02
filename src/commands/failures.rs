@@ -532,7 +532,9 @@ pub(super) async fn replacement_exhausted(
 // one that finds another pack takes the target, and the others then find it taken.
 pub(super) async fn admit(c: &Connection, timestamp: i64) -> Result<()> {
     let Some(row)=c.query("SELECT f.candidate_id,r.indexer_id,r.indexer_revision,r.client_id,r.tracking_revision,r.movie_id,
-        (coalesce(p.retry,1)=1 AND p.revision IS f.policy_revision AND (r.search_result_id IS NULL OR i.digest IS NOT NULL)) IS TRUE
+        (coalesce(p.retry,1)=1 AND p.revision IS f.policy_revision AND (r.search_result_id IS NULL OR i.digest IS NOT NULL)
+         AND (SELECT CASE WHEN r.search_result_id IS NULL THEN retry_failed ELSE retry_interactive END
+              FROM completed_download_handling_settings WHERE media_type=r.media_type)=1) IS TRUE
         FROM download_failures f JOIN tracked_downloads r ON r.id=f.candidate_id
         LEFT JOIN download_failure_policies p ON p.provider_id=r.client_id AND p.media_type=r.media_type
         LEFT JOIN search_release_identities i ON i.candidate_id=r.id

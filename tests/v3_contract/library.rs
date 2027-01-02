@@ -51,13 +51,14 @@ async fn check(tv: bool) -> Result<(), Error> {
     // metadata ID differs from the movie's library ID to catch wrong joins.
     conn.execute_batch("
         INSERT INTO series(id,tvdb_id,title,year,path) VALUES(7,777,'TV',2021,'/tv/TV');
+        UPDATE series SET tvmaze_id=99,tv_rage_id=77,air_time='18:00' WHERE id=7;
         INSERT INTO seasons(series_id,number,monitored) VALUES(7,0,0),(7,1,1);
         INSERT INTO episode_files(id,series_id,path) VALUES(3,7,'/tv/TV/pair.mkv');
         INSERT INTO episodes(id,series_id,season,number,title,episode_file_id) VALUES
           (7,7,0,1,'Special',NULL),(8,7,1,1,'A',3),(9,7,1,2,'B',3);
         UPDATE episodes SET images_json='[{\"coverType\":\"screenshot\",\"url\":\"https://example.test/still\"}]' WHERE id=8;
         INSERT INTO movie_metadata(id,tmdb_id,title,year) VALUES(81,777,'Film',2024),(82,888,'Catalog only',2025);
-        UPDATE movie_metadata SET digital_release='2025-01-05T12:00:00Z' WHERE id=81;
+        UPDATE movie_metadata SET youtube_trailer_id='trailer',popularity=2.5,digital_release='2025-01-05T12:00:00Z' WHERE id=81;
         INSERT INTO movies(id,metadata_id,path) VALUES(7,81,'/films/Film');
         INSERT INTO movie_files(id,movie_id,path,edition) VALUES(3,7,'/films/Film/film.mkv','Extended');
         INSERT INTO file_metadata(media_type,episode_file_id,movie_file_id,quality_id,languages_json,size,season_number)
@@ -341,6 +342,17 @@ async fn check(tv: bool) -> Result<(), Error> {
         response(&client, &url(&format!("{files}?{ids}=3&{ids}=9")), 200).await,
         json!([file])
     );
+    if tv {
+        assert_eq!(item["tvMazeId"], 99);
+        assert_eq!(item["tvRageId"], 77);
+        assert_eq!(item["airTime"], "18:00");
+        assert_eq!(item["folder"], "TV");
+    } else {
+        assert_eq!(item["youTubeTrailerId"], "trailer");
+        assert_eq!(item["popularity"], 2.5);
+        assert_eq!(item["rootFolderPath"], "/films");
+        assert_eq!(item["statistics"]["movieFileCount"], 1);
+    }
     if tv {
         assert_eq!(item["seasons"][0]["seasonNumber"], 0);
         assert_eq!(item["seasons"][0]["monitored"], false);

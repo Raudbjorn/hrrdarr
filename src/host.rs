@@ -530,6 +530,21 @@ impl HostConfig {
                 trusted_forwarding: true,
             },
         });
+        if let Some(db) = &db {
+            let active = &self.choices.active;
+            let mut runtime = serde_json::json!({
+                "port":bound.port(),"bindAddress":bound.ip().to_string(),
+                "enableSsl":native_tls,"logLevel":crate::logging::LogLevel::parse(&active.log_level).unwrap_or_default().as_str(),
+                "proxyEnabled":!active.proxy.is_empty(),"branch":active.update_channel,
+                "authenticationMethod":settings.auth_method.unwrap_or(HostAuthMethod::None),
+                "authenticationRequired":settings.auth_required.unwrap_or(HostAuthRequired::Enabled)
+            });
+            if !active.instance_name.is_empty() {
+                runtime["instanceName"] = serde_json::json!(active.instance_name);
+            }
+            // Keep credentials and proxy URLs out of both V3 projections.
+            let _ = db.v3_host.set(runtime);
+        }
         let app = app.merge(
             Router::new()
                 .route("/api/v1/config/host", get(read_settings))

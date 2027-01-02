@@ -19,6 +19,7 @@ enum Action {
     Wanted(WantedKind),
     Rss,
     Downloads,
+    Process,
     Lists,
     Rename,
     RenameFiles,
@@ -62,7 +63,7 @@ fn known(app: &Application, name: &str) -> Option<(&'static str, &'static str, A
         (
             "ProcessMonitoredDownloads",
             "Process Monitored Downloads",
-            Downloads,
+            Process,
         ),
         ("ClearBlocklist", "Clear Blocklist", ClearBlocklist),
     ];
@@ -306,6 +307,7 @@ async fn admit(
             fields.remove("collectionIds");
         }
         Action::Rss
+        | Action::Process
         | Action::Downloads
         | Action::Lists
         | Action::Backup
@@ -332,6 +334,7 @@ async fn admit(
             compat::wanted(&tx, &client, app.domain, kind, selection).await
         }
         Action::Rss => compat::rss(&tx, app.domain).await,
+        Action::Process => compat::process_downloads(&tx, app.domain).await,
         Action::Downloads => compat::downloads(&tx, app.domain).await,
         Action::Lists => compat::lists(&tx, app.domain).await,
         Action::Rename | Action::RenameFiles => {

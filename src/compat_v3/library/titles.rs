@@ -144,7 +144,10 @@ pub(super) async fn described(
     if app.is_tv() {
         let mut rows = tx
             .query(
-                &format!("SELECT r.id,r.overview,r.certification,r.rating,r.ratings_votes,r.tmdb_id,r.season_types_json FROM series r WHERE {filter}"),
+                &format!("SELECT r.id,r.overview,r.certification,r.rating,r.ratings_votes,r.tmdb_id,r.season_types_json,r.air_time,r.original_title,r.tv_rage_id,r.tvmaze_id,
+                (SELECT json_group_array(json_object('language',language,'title',title,'overview',overview))
+                 FROM (SELECT language,title,overview FROM series_translations WHERE series_id=r.id ORDER BY language LIMIT 128))
+                 FROM series r WHERE {filter}"),
                 values,
             )
             .await?;
@@ -163,6 +166,11 @@ pub(super) async fn described(
                 },
                 "tmdbId": tmdb.unwrap_or(0),
                 "seasonTypes": season_types,
+                "airTime":row.get::<Option<String>>(7)?,
+                "originalTitle":row.get::<Option<String>>(8)?,
+                "tvRageId":row.get::<Option<i64>>(9)?.map(wire_id).transpose()?,
+                "tvMazeId":row.get::<Option<i64>>(10)?.map(wire_id).transpose()?,
+                "translations":serde_json::from_str::<Value>(&row.get::<String>(11)?).map_err(|_|unavailable())?,
             });
             if let Some(known) = out.get_mut(&row.get(0)?) {
                 merge(known, facts)?;

@@ -200,10 +200,17 @@ async fn exercise(index: usize) -> Result<(), Error> {
     reference.as_object_mut().unwrap().remove("backupRevision");
     reference["authenticationMethod"] = json!("forms");
     reference["instanceName"] = json!("reference");
+    reference["logLevel"] = json!("debug");
+    reference["branch"] = json!("preview");
+    let active_auth = response(client, &host, 200).await["authenticationMethod"].clone();
     reference["urlBase"] = json!("");
     let result = write(confirmed(client.put(&host)), reference, 202).await;
-    assert_eq!(result["instanceName"], "hrrdarr");
-    assert_eq!(result["authenticationMethod"], "external");
+    // Both mounts share native host preferences. Authentication stays deployment-controlled.
+    assert_eq!(result["instanceName"], "reference");
+    assert_eq!(result["authenticationMethod"], active_auth);
+    let other = response(peer, &sibling, 200).await;
+    assert_eq!(other["branch"], "preview");
+    assert_eq!(other["logLevel"], "debug");
     let failed = |url: String| confirmed(client.post(url)).send();
     assert_eq!(
         failed(format!("{base}/restore/{}", ids[1 - index]))

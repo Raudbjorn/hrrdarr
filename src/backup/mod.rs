@@ -1081,6 +1081,14 @@ pub(crate) async fn update_settings(
     let Json(input) = body.map_err(|_| {
         invalid("Body must contain revision, folder, interval_days and retention_days only")
     })?;
+    update_with_host(state, input, None).await
+}
+
+pub(crate) async fn update_with_host(
+    state: ApiState,
+    input: BackupSettingsUpdate,
+    host: Option<(i64, String)>,
+) -> Result<Json<BackupSettings>> {
     let folder = validate(&input)?;
     let now = crate::commands::now().map_err(|_| timeout())?;
     let deadline = Instant::now() + Duration::from_secs(REQUEST_SECONDS);
@@ -1147,6 +1155,11 @@ pub(crate) async fn update_settings(
                     "backup_settings_conflict",
                     "Backup settings changed; reload before saving",
                 ));
+            }
+            if let Some((revision,settings))=host {
+                if tx.execute("UPDATE host_preferences SET settings=?,revision=revision+1 WHERE id=1 AND revision=? AND revision<9007199254740991",libsql::params![settings,revision]).await?!=1 {
+                    return Err(Error(StatusCode::CONFLICT,"host_preferences_changed","Reload before saving host settings"));
+                }
             }
             read_settings(&tx).await
         }

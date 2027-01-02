@@ -47,7 +47,10 @@ pub(crate) fn reported_version(domain: MediaDomain) -> &'static str {
 pub(crate) async fn instance_ping(State(db): State<Arc<Database>>) -> (StatusCode, Json<Value>) {
     liveness(&db).await
 }
-pub(super) async fn status(State(app): State<Application>) -> Result {
+pub(super) async fn status(
+    State(app): State<Application>,
+    operator: Option<axum::Extension<crate::import_lists::cleanup::AuthenticatedOperator>>,
+) -> Result {
     let (sqlite, version) = database_status(&app.db).await?;
     let built = std::env::var("HRRDARR_BUILD_TIMESTAMP")
         .unwrap_or_else(|_| env!("HRRDARR_BUILD_EPOCH").to_owned());
@@ -68,7 +71,7 @@ pub(super) async fn status(State(app): State<Application>) -> Result {
         "osName":std::env::consts::OS,
         "osVersion":os.trim(),
         "runtimeVersion":env!("HRRDARR_RUST_VERSION"),
-        "isDocker":std::path::Path::new("/.dockerenv").exists(),
+        "isDocker":std::path::Path::new("/.dockerenv").exists() || std::path::Path::new("/run/.containerenv").exists(),
         "mode":"console",
         "branch":branch,
         "buildTime":instant(built.parse().map_err(|_| unavailable())?)?,
@@ -85,13 +88,65 @@ pub(super) async fn status(State(app): State<Application>) -> Result {
         "packageUpdateMechanism":"external",
         "startTime":app.started.to_rfc3339(),
     });
+    if operator.is_some() {
+        response["appData"] = json!(app.db.local_path().and_then(std::path::Path::parent));
+        response["startupPath"] = json!(
+            std::env::current_exe()
+                .ok()
+                .and_then(|p| p.parent().map(std::path::Path::to_owned))
+        );
+    }
+    if let Some(host) = app.db.v3_host.get() {
+        response["authentication"] = host["authenticationMethod"].clone();
+        response["instanceName"] = host["instanceName"].as_str().unwrap_or("hrrdarr").into();
+        if let Some(channel) = host["branch"].as_str().filter(|s| !s.is_empty()) {
+            response["branch"] = json!(channel);
+        }
+    }
     if app.is_tv() {
         response["sqliteVersion"] = Value::String(sqlite);
     }
     Ok(Json(response))
 }
 
-pub(super) async fn routes(State(app): State<Application>) -> String {
+pub(super) async fn initialize(State(app): State<Application>) -> Json<Value> {
+    Json(
+        json!({"urlBase":app.prefix(),"appName":if app.is_tv(){"Sonarr"}else{"Radarr"},"version":reported_version(app.domain),"apiVersion":"v3"}),
+    )
+}
+
+// Derive the discovery document from the same method inventory as system/routes.
+pub(super) async fn openapi(State(app): State<Application>) -> Json<Value> {
+    let mut paths = json!({});
+    for &(method, path) in app.paths.iter() {
+        let Some(path) = path.strip_prefix("/api/v3") else {
+            continue;
+        };
+        let parameters = path
+            .split('/')
+            .filter_map(|s| s.strip_prefix('{')?.strip_suffix('}'))
+            .map(|name| json!({"name":name,"in":"path","required":true,"schema":{"type":"string"}}))
+            .collect::<Vec<_>>();
+        paths[if path.is_empty() { "/" } else { path }][method.to_ascii_lowercase()] = json!({"parameters":parameters,"responses":{"default":{"description":"Application response"}}});
+    }
+    Json(
+        json!({"openapi":"3.0.3","info":{"title":if app.is_tv(){"Sonarr"}else{"Radarr"},"version":reported_version(app.domain)},
+        "servers":[{"url":format!("{}/api/v3",app.prefix())}],"paths":paths,
+        "components":{"securitySchemes":{"apiKey":{"type":"apiKey","in":"header","name":"X-Api-Key"}}},"security":[{"apiKey":[]}]}),
+    )
+}
+
+pub(super) async fn routes(
+    State(app): State<Application>,
+    headers: axum::http::HeaderMap,
+) -> Response {
+    if headers
+        .get("accept")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|s| s.split(',').any(|v| v.trim() == "application/json"))
+    {
+        return Json(app.paths.iter().map(|(method,path)|json!({"method":method,"path":format!("{}{path}",app.prefix())})).collect::<Vec<_>>()).into_response();
+    }
     let mut graph = String::from("digraph routes {\n");
     for (method, path) in app.paths.iter() {
         graph.push_str(&format!(
@@ -102,7 +157,7 @@ pub(super) async fn routes(State(app): State<Application>) -> String {
         ));
     }
     graph.push_str("}\n");
-    graph
+    graph.into_response()
 }
 pub(super) async fn duplicates(
     State(app): State<Application>,
@@ -149,8 +204,8 @@ pub(super) async fn disks(State(app): State<Application>) -> Result {
     let entries = root_folders::domain_disks(app.db, app.domain)
         .await
         .map_err(Failure::native)?;
-    Ok(Json(Value::Array(entries.into_iter().map(|disk|json!({
-        "id":0,"path":disk.path,"label":null,"freeSpace":disk.free,"totalSpace":disk.total,
+    Ok(Json(Value::Array(entries.into_iter().enumerate().map(|(i,disk)|json!({
+        "id":i+1,"path":disk.path,"label":std::path::Path::new(&disk.path).file_name().and_then(|s|s.to_str()).unwrap_or(&disk.path),"freeSpace":disk.free,"totalSpace":disk.total,
     })).collect())))
 }
 pub(super) fn root_item(root: RootFolder) -> Result<Value> {

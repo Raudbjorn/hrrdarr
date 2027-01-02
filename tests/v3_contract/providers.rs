@@ -175,7 +175,7 @@ fn fixture_routes() -> Router {
     Router::new()
         .route("/owned-indexer",get(|axum::extract::Query(q):axum::extract::Query<std::collections::HashMap<String,String>>| async move{
             let body=if q.get("t").is_some_and(|v|v=="caps"){
-                r#"<caps><searching><search available="yes" supportedParams="q"/><tv-search available="yes" supportedParams="q,season,ep"/><movie-search available="yes" supportedParams="q,imdbid"/></searching><categories><category id="5000" name="hidden-sentinel"/><category id="2000" name="hidden-sentinel"/></categories></caps>"#
+                r#"<caps><searching><search available="yes" supportedParams="q"/><tv-search available="yes" supportedParams="q,season,ep"/><movie-search available="yes" supportedParams="q,imdbid"/></searching><categories><category id="5000" name="Broadcast"/><category id="2000" name="Cinema"/><category id="8000" name="private-sentinel"/></categories></caps>"#
             }else{r#"<rss><channel/></rss>"#};
             ([("content-type","application/xml")],body)
         }))
@@ -233,6 +233,14 @@ async fn probe_transports(client: &reqwest::Client, base: &str, api: &str, tv: b
                     .unwrap()
                     .iter()
                     .any(|v| v["value"] == if tv { 5000 } else { 2000 })
+            );
+            // Publish discovered labels, but never an echoed API key.
+            assert!(
+                options["options"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|o| o["name"] == if tv { "Broadcast" } else { "Cinema" })
             );
             assert!(!options.to_string().contains("sentinel"));
         }

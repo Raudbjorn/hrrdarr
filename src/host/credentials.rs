@@ -61,6 +61,8 @@ impl KeyApplication {
 pub(crate) struct EnvKeys {
     sonarr: Option<String>,
     radarr: Option<String>,
+    // Keep only a health signal. Application-bound digests cannot detect cross-scope reuse.
+    unsafe_pattern: bool,
 }
 
 impl std::fmt::Debug for EnvKeys {
@@ -96,6 +98,13 @@ impl EnvKeys {
         Ok(Self {
             sonarr: parse(KeyApplication::Sonarr, sonarr)?,
             radarr: parse(KeyApplication::Radarr, radarr)?,
+            unsafe_pattern: sonarr
+                .zip(radarr)
+                .is_some_and(|(a, b)| bool::from(a.as_bytes().ct_eq(b.as_bytes())))
+                || [sonarr, radarr]
+                    .into_iter()
+                    .flatten()
+                    .any(|s| s.as_bytes().windows(2).all(|w| w[0] == w[1])),
         })
     }
 
@@ -110,6 +119,18 @@ impl EnvKeys {
     fn has(&self, application: KeyApplication) -> bool {
         self.digest(application).is_some()
     }
+}
+
+/// Database-issued secrets have fixed random length. Validate the live credential registry
+/// without retrieving any digest or treating an intentionally revoked key as a finding.
+pub(crate) async fn needs_rotation(
+    sign_in: &super::auth::SignIn,
+    c: &libsql::Connection,
+) -> libsql::Result<bool> {
+    let mut rows=c.query("SELECT count(*) FROM application_credentials WHERE application IN ('native','sonarr','radarr')
+        AND (key_digest IS NULL OR (revision>0 AND length(key_digest)=64 AND key_digest NOT GLOB '*[^0-9a-f]*'))",()).await?;
+    let valid = rows.next().await?.map(|r| r.get::<i64>(0)).transpose()? == Some(3);
+    Ok(!valid || sign_in.api_keys.unsafe_pattern)
 }
 
 #[derive(Serialize, TS)]
@@ -456,6 +477,11 @@ fn application_for(path: &str) -> Option<KeyApplication> {
             .and_then(|p| p.strip_prefix(app.name()))
             && (matches!(rest, "/api" | "/api/v3")
                 || rest.starts_with("/api/v3/")
+                || matches!(
+                    rest.trim_end_matches('/'),
+                    "/initialize.json" | "/docs/v3/openapi.json"
+                )
+                || rest.starts_with("/MediaCoverProxy/")
                 || rest.starts_with("/MediaCover/")
                 || rest.starts_with("/backup/")
                 || rest.starts_with("/logfile/")
@@ -546,4 +572,28 @@ pub(super) async fn authorize(
             source: KeySource::Database { require_admin },
         })
     }))
+}
+
+#[cfg(test)]
+mod key_health_tests {
+    use super::*;
+    #[test]
+    fn deployment_key_health_reports_reuse_without_retaining_raw_values() {
+        let a = uuid::Uuid::new_v4().simple().to_string();
+        let b = uuid::Uuid::new_v4().simple().to_string();
+        let reused = EnvKeys::from_values(Some(&a), Some(&a)).unwrap();
+        assert!(reused.unsafe_pattern);
+        assert!(!format!("{reused:?}").contains(&a));
+        assert!(
+            !EnvKeys::from_values(Some(&a), Some(&b))
+                .unwrap()
+                .unsafe_pattern
+        );
+        assert!(
+            EnvKeys::from_values(Some(&"a".repeat(ISSUED_KEY_CHARS)), None)
+                .unwrap()
+                .unsafe_pattern
+        );
+        assert!(EnvKeys::from_values(Some("invalid"), None).is_err());
+    }
 }

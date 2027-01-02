@@ -93,10 +93,11 @@ async fn results(app: &Application, client: Client, term: &str, one: bool, order
                     .iter()
                     .map(|number| json!({"seasonNumber":number,"monitored":*number > 0}))
                     .collect::<Vec<_>>();
-                json!({"firstAired":instant(facts.first_aired.clone()),"seasons":seasons,"seasonType":order,"seasonTypes":facts.season_types})
+                json!({"seasonCount":facts.seasons.iter().filter(|n|**n>0).count(),"firstAired":instant(facts.first_aired.clone()),"seasons":seasons,"seasonType":order,"seasonTypes":facts.season_types})
             } else {
                 json!({"originalTitle":facts.original_title,"certification":facts.certification,
                     "inCinemas":instant(facts.in_cinemas.clone()),
+                    "releaseDate":instant(facts.digital_release.clone().or_else(||facts.physical_release.clone())),
                     "digitalRelease":instant(facts.digital_release.clone()),
                     "physicalRelease":instant(facts.physical_release.clone()),
                     "ratings":v3_ratings(&facts.ratings)})

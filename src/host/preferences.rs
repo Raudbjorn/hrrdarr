@@ -15,14 +15,14 @@ pub struct HostValues {
     allowed_hosts: String,
     trusted_networks: String,
     pub(super) url_base: String,
-    proxy: String,
+    pub(super) proxy: String,
     pub(super) tls: String,
     #[serde(default)]
     certificate_validation: String,
     pub(super) log_level: String,
     pub(super) update_channel: String,
     #[serde(default)]
-    instance_name: String,
+    pub(super) instance_name: String,
     #[serde(default)]
     authentication_method: String,
     #[serde(default)]
@@ -148,7 +148,6 @@ fn validate(values: &HostValues, stored: bool, probe: bool, native_tls: bool) ->
         return Err("invalid_update_channel");
     }
     if !values.proxy.is_empty() {
-        // Validate every origin, but only an effective proxy needs a live probe setting.
         crate::health::deployment::proxy_url(&values.proxy, stored || probe)?;
     }
     let clean_text =
@@ -470,6 +469,9 @@ impl Choices {
 
 async fn read(db: &Database) -> Result<HostWrite, crate::db::Error> {
     let c = db.connect().await?;
+    read_on(&c).await
+}
+pub(crate) async fn read_on(c: &libsql::Connection) -> Result<HostWrite, crate::db::Error> {
     let row = c
         .query(
             "SELECT revision,settings FROM host_preferences WHERE id=1",
@@ -483,6 +485,47 @@ async fn read(db: &Database) -> Result<HostWrite, crate::db::Error> {
         revision: row.get(0)?,
         stored: serde_json::from_str(&row.get::<String>(1)?)?,
     })
+}
+
+impl HostWrite {
+    pub(crate) fn project(&self, item: &mut serde_json::Value) {
+        for (field, value) in [
+            ("instanceName", &self.stored.instance_name),
+            ("branch", &self.stored.update_channel),
+            ("logLevel", &self.stored.log_level),
+        ] {
+            if !value.is_empty() {
+                item[field] = serde_json::json!(value);
+            }
+        }
+    }
+
+    // V3 shares the native restart-required preferences but cannot change access policy.
+    pub(crate) fn patch(
+        mut self,
+        fields: &serde_json::Map<String, serde_json::Value>,
+        current: &serde_json::Value,
+    ) -> Valid<Option<(i64, String)>> {
+        let mut changed = false;
+        for (key, target) in [
+            ("instanceName", &mut self.stored.instance_name),
+            ("branch", &mut self.stored.update_channel),
+            ("logLevel", &mut self.stored.log_level),
+        ] {
+            if let Some(value) = fields.get(key).filter(|v| **v != current[key]) {
+                *target = value.as_str().ok_or("invalid_host_value")?.to_owned();
+                changed = true;
+            }
+        }
+        if !changed {
+            return Ok(None);
+        }
+        validate(&self.stored, true, false, false)?;
+        Ok(Some((
+            self.revision,
+            serde_json::to_string(&self.stored).map_err(|_| "invalid_host_value")?,
+        )))
+    }
 }
 
 impl HostConfig {

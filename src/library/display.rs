@@ -66,6 +66,18 @@ pub(super) struct LibraryDisplay {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     movie_runtime_format: Option<MovieRuntimeFormat>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    short_date_format: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    long_date_format: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    time_format: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    calendar_format: Option<String>,
     locale: String,
     time_zone: String,
     date_style: DateStyle,
@@ -103,6 +115,10 @@ impl LibraryDisplay {
             language,
             movie_info_language: None,
             movie_runtime_format: None,
+            short_date_format: None,
+            long_date_format: None,
+            time_format: None,
+            calendar_format: None,
             locale: language.default_locale().into(),
             time_zone: "local".into(),
             date_style: DateStyle::Full,
@@ -245,9 +261,12 @@ pub(crate) async fn set_ui_language(
         Some(display) => display.language = language,
         None => view.display = Some(LibraryDisplay::default_for(domain, language)),
     }
-    current.library.validate()?;
-    let json =
-        serde_json::to_string(&current.library).map_err(|_| bad("Invalid library preferences"))?;
+    store(c, &current.library).await
+}
+
+async fn store(c: &Connection, library: &LibraryPreferences) -> Result<()> {
+    library.validate()?;
+    let json = serde_json::to_string(library).map_err(|_| bad("Invalid library preferences"))?;
     c.execute(
         "INSERT INTO library_preferences(id,revision,settings) VALUES(1,1,?)
          ON CONFLICT(id) DO UPDATE SET revision=revision+1,settings=excluded.settings",
@@ -255,6 +274,201 @@ pub(crate) async fn set_ui_language(
     )
     .await?;
     Ok(())
+}
+
+type Wire = serde_json::Value;
+
+pub(crate) async fn v3_read(c: &Connection, domain: Domain, out: &mut Wire) -> Result<()> {
+    let prefs = read_ui_settings(c).await?.library;
+    let view = if domain == Domain::Tv {
+        prefs.tv
+    } else {
+        prefs.movies
+    };
+    let display = view
+        .display
+        .unwrap_or_else(|| LibraryDisplay::default_for(domain, InterfaceLanguage::En));
+    out["theme"] = match prefs.theme.unwrap_or(display.theme) {
+        Theme::System => "auto",
+        Theme::Light => "light",
+        Theme::Dark => "dark",
+    }
+    .into();
+    out["firstDayOfWeek"] = display.first_day_of_week.unwrap_or(0).into();
+    out["showRelativeDates"] = display.show_relative_dates.unwrap_or(true).into();
+    out["calendarWeekColumnHeader"] = display
+        .calendar_format
+        .as_deref()
+        .unwrap_or(match display.week_column_header {
+            Some(WeekColumnHeader::Short) => "ddd",
+            Some(WeekColumnHeader::Long) => "dddd",
+            Some(WeekColumnHeader::Date) => "M/D",
+            _ => "ddd M/D",
+        })
+        .into();
+    out["shortDateFormat"] = display
+        .short_date_format
+        .as_deref()
+        .unwrap_or("MMM D YYYY")
+        .into();
+    out["longDateFormat"] = display
+        .long_date_format
+        .as_deref()
+        .unwrap_or("dddd, MMMM D YYYY")
+        .into();
+    out["timeFormat"] = display
+        .time_format
+        .as_deref()
+        .unwrap_or(match display.time_style {
+            TimeStyle::TwentyFour => "HH:mm",
+            _ => "h(:mm)a",
+        })
+        .into();
+    if domain == Domain::Tv {
+        out["timeZone"] = display.time_zone.into();
+    } else {
+        out["movieRuntimeFormat"] = match display.movie_runtime_format {
+            Some(MovieRuntimeFormat::Minutes) => "minutes",
+            _ => "hoursMinutes",
+        }
+        .into();
+    }
+    Ok(())
+}
+
+pub(crate) async fn v3_write(
+    c: &Connection,
+    domain: Domain,
+    fields: &mut serde_json::Map<String, Wire>,
+) -> Result<bool> {
+    let mut current = Wire::Object(Default::default());
+    v3_read(c, domain, &mut current).await?;
+    if domain == Domain::Movies {
+        let code = movie_info_language(c).await?;
+        current["movieInfoLanguage"] = crate::languages::iso_language_id(domain, &code)
+            .unwrap_or(1)
+            .into();
+    }
+    let mut prefs = read_ui_settings(c).await?.library;
+    let mut changed = false;
+    for (key, old) in current.as_object().unwrap() {
+        let Some(value) = fields.remove(key) else {
+            continue;
+        };
+        if &value == old {
+            continue;
+        }
+        let invalid = || bad("Invalid display setting");
+        let text = || {
+            value
+                .as_str()
+                .filter(|s| {
+                    !s.trim().is_empty() && s.len() <= 80 && !s.chars().any(char::is_control)
+                })
+                .ok_or_else(invalid)
+        };
+        changed = true;
+        if key == "theme"
+            && let Some(global) = prefs.theme.take()
+        {
+            for (scope, view) in [
+                (Domain::Tv, &mut prefs.tv),
+                (Domain::Movies, &mut prefs.movies),
+            ] {
+                view.display
+                    .get_or_insert_with(|| {
+                        LibraryDisplay::default_for(scope, InterfaceLanguage::En)
+                    })
+                    .theme = global;
+            }
+        }
+        let view = if domain == Domain::Tv {
+            &mut prefs.tv
+        } else {
+            &mut prefs.movies
+        };
+        let d = view
+            .display
+            .get_or_insert_with(|| LibraryDisplay::default_for(domain, InterfaceLanguage::En));
+        match key.as_str() {
+            "theme" => {
+                d.theme = match text()? {
+                    "light" => Theme::Light,
+                    "dark" => Theme::Dark,
+                    "auto" | "system" => Theme::System,
+                    _ => return Err(invalid()),
+                }
+            }
+            "firstDayOfWeek" => {
+                d.first_day_of_week =
+                    Some(value.as_u64().filter(|n| *n <= 6).ok_or_else(invalid)? as u8)
+            }
+            "showRelativeDates" => {
+                d.show_relative_dates = Some(value.as_bool().ok_or_else(invalid)?)
+            }
+            "timeZone" => {
+                d.time_zone = if value == "" {
+                    "local".into()
+                } else {
+                    text()?.into()
+                }
+            }
+            "movieRuntimeFormat" => {
+                d.movie_runtime_format = Some(match text()? {
+                    "minutes" => MovieRuntimeFormat::Minutes,
+                    "hoursMinutes" => MovieRuntimeFormat::HoursMinutes,
+                    _ => return Err(invalid()),
+                })
+            }
+            "movieInfoLanguage" => {
+                let id = value.as_i64().ok_or_else(invalid)?;
+                let name = crate::languages::movie_language_name(id).ok_or_else(invalid)?;
+                let code = match name {
+                    "Portuguese (Brazil)" => "pt-br",
+                    "Spanish (Latino)" => "es-mx",
+                    _ => crate::languages::iso639_2(name),
+                };
+                if crate::languages::iso_language_id(domain, code).map(i64::from) != Some(id) {
+                    return Err(invalid());
+                }
+                d.movie_info_language = Some(code.into());
+            }
+            "timeFormat" => {
+                d.time_format = Some(text()?.into());
+                d.time_style = if text()?.contains('H') {
+                    TimeStyle::TwentyFour
+                } else {
+                    TimeStyle::Twelve
+                };
+            }
+            "calendarWeekColumnHeader" => {
+                d.calendar_format = Some(text()?.into());
+                d.week_column_header = Some(match text()? {
+                    "ddd" => WeekColumnHeader::Short,
+                    "dddd" => WeekColumnHeader::Long,
+                    "M/D" => WeekColumnHeader::Date,
+                    _ => WeekColumnHeader::ShortDate,
+                });
+            }
+            "shortDateFormat" => {
+                d.short_date_format = Some(text()?.into());
+                d.date_style = DateStyle::Short;
+            }
+            "longDateFormat" => {
+                d.long_date_format = Some(text()?.into());
+                d.date_style = if text()?.contains("dddd") {
+                    DateStyle::Full
+                } else {
+                    DateStyle::Long
+                };
+            }
+            _ => return Err(invalid()),
+        }
+    }
+    if changed {
+        store(c, &prefs).await?;
+    }
+    Ok(changed)
 }
 
 #[cfg(test)]

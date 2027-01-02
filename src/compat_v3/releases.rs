@@ -409,7 +409,7 @@ async fn rss(app: &Application, client: Option<Extension<RefreshClient>>) -> Res
     let c = app.db.connect().await?;
     let mut rows = c.query(
         "SELECT r.id,r.indexer_id,coalesce(p.name,''),coalesce(i.protocol,ci.protocol,json_extract(rpr.source_json,'$.protocol'),'torrent'),r.title,r.status,r.decision_reasons_json,
-                r.series_id,r.movie_id,(SELECT json_group_array(episode_id) FROM rss_candidate_episodes WHERE candidate_id=r.id)
+                r.series_id,r.movie_id,(SELECT json_group_array(episode_id) FROM rss_candidate_episodes WHERE candidate_id=r.id),r.size_bytes,r.created_at,r.not_before
          FROM rss_candidates r
          LEFT JOIN providers p ON p.id=r.indexer_id
          LEFT JOIN provider_implementations i ON i.implementation=p.implementation
@@ -438,6 +438,8 @@ async fn rss(app: &Application, client: Option<Extension<RefreshClient>>) -> Res
             "protocol":row.get::<String>(3)?,"title":row.get::<String>(4)?,
             "approved":!rejected && !delayed,"rejected":rejected,"temporarilyRejected":delayed,
             "downloadAllowed":false,"rejections":reasons.iter().map(|r| rejection(r)).collect::<Vec<_>>(),
+            "size":row.get::<Option<i64>>(10)?,"added":chrono::DateTime::from_timestamp(row.get::<i64>(11)?,0),
+            "downloadDelay":row.get::<Option<i64>>(12)?.map(|t|t.saturating_sub(chrono::Utc::now().timestamp()).max(0)),
             "rejectionCodes":reasons});
         if app.is_tv() {
             offer["seriesId"] = json!(row.get::<Option<i64>>(7)?);

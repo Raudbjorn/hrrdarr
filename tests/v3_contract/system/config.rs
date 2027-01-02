@@ -75,7 +75,10 @@ pub(super) async fn round_trip(
         assert_eq!(response(client, route, 200).await, body);
         assert_eq!(write(client.put(&url), item.clone(), 202).await, *item);
     } else {
-        assert_eq!(write(client.put(&url), body.clone(), 202).await, *item);
+        // These fields now drive native preferences and retry policy in this domain.
+        assert_eq!(write(client.put(&url), body.clone(), 202).await, body);
+        assert_eq!(response(client, route, 200).await, body);
+        assert_eq!(write(client.put(&url), item.clone(), 202).await, *item);
     }
     body["unknownSetting"] = json!(false);
     write(client.put(&url), body, 400).await;
