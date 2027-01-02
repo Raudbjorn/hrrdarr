@@ -457,12 +457,6 @@ impl Wire for FloodWire<'_, '_> {
         if let Some(dir) = &request.scope.directory {
             body["destination"] = json!(dir);
         }
-        if let Some(ratio) = request.ratio_limit {
-            body["seedRatioLimit"] = json!(ratio);
-        }
-        if let Some(minutes) = request.seeding_minutes {
-            body["seedTimeLimit"] = json!(minutes);
-        }
         self.post(path, body).await?;
         // Flood hands the torrent to its client asynchronously; wait until it is listed so the
         // engine can verify the tag and paused state.

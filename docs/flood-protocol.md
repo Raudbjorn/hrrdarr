@@ -27,7 +27,7 @@ For each wanted file, join the reported `directory` and its relative `GET /api/t
 
 ## Submission
 
-`POST /api/torrents/add-urls` (magnet) and `add-files` (base64 `.torrent`) carry `tags` (`[category, ...extra_tags, ...additional_tags]`, deduplicated case-insensitively up to 64 tags), `start: !add_paused`, optional `destination` when `directory` is set, and optional per-torrent `seedRatioLimit` and `seedTimeLimit` (minutes). The client waits for visibility (up to 15 polls, 200 ms apart). An existing hash without the active scope tags is a conflict, never permission to add it again. A lost reply is reconciled by hash and tag without another add; a match becomes `observed` and is imported (see [receipt recovery](rss.md)).
+`POST /api/torrents/add-urls` (magnet) and `add-files` (base64 `.torrent`) carry `tags` (`[category, ...extra_tags, ...additional_tags]`, deduplicated case-insensitively up to 64 tags), `start: !add_paused`, and optional `destination` when `directory` is set. Flood v4.9.5 enforces strict add-request schemas without per-torrent seed-limit fields, so indexer seed criteria are omitted and release-mandated seed limits are refused before dispatch. The client waits for visibility (up to 15 polls, 200 ms apart). An existing hash without the active scope tags is a conflict, never permission to add it again. A lost reply is reconciled by hash and tag without another add; a match becomes `observed` and is imported (see [receipt recovery](rss.md)).
 
 ## Controls
 
@@ -37,6 +37,6 @@ After a tracked import with `imported_category` configured, the worker journals 
 
 ## Not claimed
 
-- Live Flood compatibility was not exercised. Every observation comes from owned mocks on 127.0.0.1; no installed Flood was contacted. Paths, JSON shapes (including the `directory` and `contents` path semantics for multi-file torrents, `destination`, `seedRatioLimit`, `seedTimeLimit`) and the cookie name come from the API description, not a live run. The behaviour of the different backends behind Flood is not distinguished.
+- Live Flood compatibility was not exercised. Every observation comes from owned mocks on 127.0.0.1; no installed Flood was contacted. Paths, JSON shapes (including the `directory` and `contents` path semantics for multi-file torrents and `destination`) and the cookie name come from the API description, not a live run. The behaviour of the different backends behind Flood is not distinguished.
 - A seed-time observation or submitted seed limit does not authorize automatic deletion by hrrdarr.
 - Migration file `0073` is ordered by the applicable history in `src/db/mod.rs`; its filename prefix is not a universal schema version.

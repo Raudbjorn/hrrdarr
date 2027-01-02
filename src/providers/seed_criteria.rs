@@ -82,7 +82,10 @@ impl SeedLimits {
     /// not make the grab fail.
     pub(super) fn apply(self, settings: &ProviderSettings, options: &mut qbittorrent::QbitOptions) {
         let (ratio, minutes) = match settings {
-            ProviderSettings::TorrentBlackhole { .. } => (false, false),
+            // Blackhole writes files only; Flood v4.9.5 strict add schemas expose no seed-limit fields.
+            ProviderSettings::TorrentBlackhole { .. } | ProviderSettings::Flood { .. } => {
+                (false, false)
+            }
             ProviderSettings::Freebox { .. } => (true, false),
             // Support depends on the API version, which is known only once connected.
             ProviderSettings::Qbittorrent { .. } => {
@@ -119,7 +122,7 @@ mod tests {
             pack_minutes: Some(600),
         };
         let settings = |implementation: &str| -> ProviderSettings {
-            let scope = if implementation == "deluge" || implementation == "hadouken" {
+            let scope = if matches!(implementation, "deluge" | "hadouken" | "flood") {
                 serde_json::json!({"category":"tv"})
             } else if implementation == "torrentblackhole" {
                 return serde_json::from_value(serde_json::json!({"implementation":implementation,
@@ -153,6 +156,11 @@ mod tests {
         // qBittorrent decides after it has read the API version.
         assert_eq!(merged("qbittorrent", false, None, None), (None, None));
         assert_eq!(merged("torrentblackhole", false, None, None), (None, None));
+        assert_eq!(merged("flood", false, None, None), (None, None));
+        assert_eq!(
+            merged("flood", false, Some(2.0), Some(30)),
+            (Some(2.0), Some(30))
+        );
         assert_eq!(merged("hadouken", false, None, None), (Some(1.5), Some(60)));
     }
 }

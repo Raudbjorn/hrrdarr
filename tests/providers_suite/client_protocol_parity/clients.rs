@@ -49,6 +49,40 @@ async fn start_flood_mock() -> (String, Arc<Mutex<FloodState>>, tokio::task::Joi
                 }
                 (Method::POST, "/api/torrents/add-urls" | "/api/torrents/add-files") => {
                     let payload: Value = serde_json::from_slice(&body).unwrap();
+                    let allowed: &[&str] = if uri.path().ends_with("add-urls") {
+                        &[
+                            "urls",
+                            "cookies",
+                            "destination",
+                            "tags",
+                            "isBasePath",
+                            "isCompleted",
+                            "isSequential",
+                            "isInitialSeeding",
+                            "start",
+                        ]
+                    } else {
+                        &[
+                            "files",
+                            "destination",
+                            "tags",
+                            "isBasePath",
+                            "isCompleted",
+                            "isSequential",
+                            "isInitialSeeding",
+                            "start",
+                        ]
+                    };
+                    if payload
+                        .as_object()
+                        .is_none_or(|m| m.keys().any(|k| !allowed.contains(&k.as_str())))
+                    {
+                        return (
+                            StatusCode::UNPROCESSABLE_ENTITY,
+                            Json(json!({"code": "E_VALIDATION"})),
+                        )
+                            .into_response();
+                    }
                     let hash = if uri.path().ends_with("add-urls") {
                         payload["urls"][0]
                             .as_str()
@@ -256,6 +290,31 @@ async fn flood_destination_tag_arrays_and_seed_limits() {
             MediaDomain::Tv => MediaTarget::Episode(1),
             MediaDomain::Movies => MediaTarget::Movie(1),
         };
+        // Release-mandated seed limits must be refused before any Flood HTTP dispatch.
+        let unsupported_opts = [
+            QbitOptions {
+                ratio_limit: Some(2.0),
+                ..Default::default()
+            },
+            QbitOptions {
+                seeding_minutes: Some(120),
+                ..Default::default()
+            },
+            QbitOptions {
+                inactive_seeding_minutes: Some(60),
+                ..Default::default()
+            },
+        ];
+        for unsupported in unsupported_opts {
+            let before_adds = state.lock().unwrap().adds.len();
+            let magnet = AddSource::Magnet(format!("magnet:?xt=urn:btih:{tv_hash}"));
+            let err = prepare(&op(), &config, mk_target(), magnet, false, unsupported)
+                .await
+                .err()
+                .unwrap();
+            assert_eq!(err, QbitError::UnsupportedFeature);
+            assert_eq!(state.lock().unwrap().adds.len(), before_adds);
+        }
         let prepared = prepare(
             &op(),
             &config,
@@ -264,8 +323,6 @@ async fn flood_destination_tag_arrays_and_seed_limits() {
             false,
             QbitOptions {
                 tags: dyn_tags.into_iter().map(str::to_owned).collect(),
-                ratio_limit: Some(2.0),
-                seeding_minutes: Some(120),
                 ..Default::default()
             },
         )
@@ -305,8 +362,8 @@ async fn flood_destination_tag_arrays_and_seed_limits() {
         let last_add = &s.adds.last().unwrap().1;
         assert_eq!(last_add["destination"], expected_dir);
         assert_eq!(last_add["tags"], expected_tags);
-        assert_eq!(last_add["seedRatioLimit"], 2.0);
-        assert_eq!(last_add["seedTimeLimit"], 120);
+        assert!(last_add.get("seedRatioLimit").is_none());
+        assert!(last_add.get("seedTimeLimit").is_none());
     }
     let patches = state.lock().unwrap().patches.clone();
     assert_eq!(patches.len(), 2);

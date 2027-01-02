@@ -571,6 +571,14 @@ pub async fn prepare(
     {
         return Err(QbitError::UnsupportedFeature);
     }
+    // Flood v4.9.5 strict add-urls/add-files schemas accept no per-torrent seed-limit fields.
+    if matches!(settings, ProviderSettings::Flood { .. })
+        && (options.ratio_limit.is_some()
+            || options.seeding_minutes.is_some()
+            || options.inactive_seeding_minutes.is_some())
+    {
+        return Err(QbitError::UnsupportedFeature);
+    }
     if options
         .ratio_limit
         .is_some_and(|n| !n.is_finite() || !(0.0..=MAX_RATIO).contains(&n))

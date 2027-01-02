@@ -14,7 +14,7 @@ use std::collections::{BTreeMap, BTreeSet};
 mod alttitle;
 mod browse;
 pub(super) mod budget;
-mod collections;
+pub(super) mod collections;
 pub(super) mod command;
 pub(super) mod covers;
 mod credits;

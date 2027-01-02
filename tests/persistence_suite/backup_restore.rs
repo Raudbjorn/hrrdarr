@@ -1999,9 +1999,19 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
         let previous_rqbit;
         let previous_durability;
         let live_triggers;
+        let signalr_triggers;
         let previous_manual_receipts;
         let previous_download_client_parity;
         let undo = match name.as_str() {
+            "signalr_broadcasters" => {
+                signalr_triggers = include_str!("../../migrations/0289_signalr_broadcasters.sql")
+                    .lines()
+                    .filter_map(|line| line.strip_prefix("CREATE TRIGGER "))
+                    .map(|sql| format!("DROP TRIGGER {};", sql.split_whitespace().next().unwrap()))
+                    .collect::<String>()
+                    + "DROP INDEX v3_command_batch_members_command;ALTER TABLE live_changes DROP COLUMN resource_key;";
+                &signalr_triggers
+            }
             "oidc_session_sid" => {
                 "DROP TABLE oidc_logout_jti;
                  ALTER TABLE administrator_sessions DROP COLUMN oidc_sid_digest;"

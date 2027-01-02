@@ -195,6 +195,9 @@ const KEPT_SESSION: Limits = Limits {
 /// The stored use of a kept session may lag this many seconds behind the real one.
 const SAVE_USE_EVERY: i64 = HOUR;
 const MAX_SESSIONS: usize = 32;
+/// Bounded single-use SignalR WebSocket tickets bound to an authenticated admin session.
+const MAX_SIGNALR_TICKETS: usize = 64;
+const SIGNALR_TICKET_TTL: Duration = Duration::from_secs(60);
 /// Sign-in attempts (setup, password, Basic, external) each client may start per window.
 const ATTEMPTS_PER_CLIENT: usize = 12;
 const ATTEMPT_WINDOW: Duration = Duration::from_secs(60);
@@ -327,6 +330,12 @@ impl Grant {
         }
     }
 }
+struct SignalrTicket {
+    id: Uuid,
+    application: &'static str,
+    token_digest: String,
+    issued_at: Instant,
+}
 struct Service {
     method: AuthMethod,
     required: AuthRequired,
@@ -336,6 +345,7 @@ struct Service {
     bypass_proof: String,
     db: Arc<Database>,
     sessions: Mutex<VecDeque<Session>>,
+    signalr_tickets: Mutex<VecDeque<SignalrTicket>>,
     oidc_logout_generation: AtomicU64,
     credentials: RwLock<u64>,
     attempts: Mutex<HashMap<IpAddr, VecDeque<Instant>>>,
@@ -345,6 +355,13 @@ struct Service {
 }
 #[derive(Clone)]
 pub struct Auth(Arc<Service>);
+
+/// How the SignalR hub request was authenticated. Live connections recheck this on every tick.
+#[derive(Clone)]
+pub(crate) enum HubAuth {
+    ApiKey(credentials::KeyRevision),
+    AdminSession { auth: Auth, token_digest: String },
+}
 
 pub(crate) const TOKEN_CHARS: usize = 2 * uuid::fmt::Simple::LENGTH;
 fn token() -> String {
@@ -690,6 +707,7 @@ impl Auth {
             bypass_proof: token(),
             db,
             sessions: Mutex::new(sessions),
+            signalr_tickets: Mutex::default(),
             oidc_logout_generation: AtomicU64::new(0),
             credentials: RwLock::default(),
             attempts: Mutex::default(),
@@ -830,6 +848,12 @@ impl Auth {
 
     /// The session of this request. A request extends it.
     async fn identify(&self, headers: &HeaderMap) -> Option<AuthStatus> {
+        self.identify_with_digest(headers)
+            .await
+            .map(|(status, _)| status)
+    }
+
+    async fn identify_with_digest(&self, headers: &HeaderMap) -> Option<(AuthStatus, String)> {
         if self.0.method == AuthMethod::External {
             return None;
         }
@@ -864,15 +888,87 @@ impl Auth {
         if save && !self.save_use(&supplied, now).await {
             eprintln!("event=session_use_not_saved");
         }
-        Some(AuthStatus {
-            basic: self.0.basic,
-            oidc: self.0.oidc.is_some(),
-            configured: true,
-            authenticated: true,
-            session: true,
-            username: Some(username),
-            csrf_token: Some(proof.to_owned()),
-        })
+        Some((
+            AuthStatus {
+                basic: self.0.basic,
+                oidc: self.0.oidc.is_some(),
+                configured: true,
+                authenticated: true,
+                session: true,
+                username: Some(username),
+                csrf_token: Some(proof.to_owned()),
+            },
+            supplied,
+        ))
+    }
+
+    /// Whether the administrator session identified by `token_digest` is still active.
+    pub(crate) async fn session_active(&self, token_digest: &str) -> bool {
+        if self.0.method == AuthMethod::External {
+            return false;
+        }
+        let now = unix_now();
+        let mut sessions = self.0.sessions.lock().await;
+        sessions.retain(|s| self.alive(s, now));
+        sessions
+            .iter()
+            .any(|s| bool::from(s.token.as_bytes().ct_eq(token_digest.as_bytes())))
+    }
+
+    /// Bind a single-use SignalR connection token issued by `negotiate` to the admin session.
+    pub(crate) async fn register_signalr_ticket(
+        &self,
+        id: Uuid,
+        application: &'static str,
+        token_digest: String,
+    ) {
+        let now = Instant::now();
+        let mut tickets = self.0.signalr_tickets.lock().await;
+        tickets.retain(|t| now.duration_since(t.issued_at) < SIGNALR_TICKET_TTL);
+        while tickets.len() >= MAX_SIGNALR_TICKETS {
+            tickets.pop_front();
+        }
+        tickets.push_back(SignalrTicket {
+            id,
+            application,
+            token_digest,
+            issued_at: now,
+        });
+    }
+
+    /// Authenticate a SignalR WebSocket upgrade using the administrator session cookie plus
+    /// either `x-csrf-token` or a single-use `id` ticket negotiated by the same session.
+    async fn identify_signalr_ws(
+        &self,
+        application: &'static str,
+        query: Option<&str>,
+        headers: &HeaderMap,
+    ) -> Option<String> {
+        if self.0.method == AuthMethod::External {
+            return None;
+        }
+        if let Some((_, digest)) = self.identify_with_digest(headers).await {
+            return Some(digest);
+        }
+        let supplied = sha256_hex(unique_cookie(headers, &self.0.cookie.name)?.as_bytes());
+        let ticket_id = query?
+            .split('&')
+            .filter_map(|part| url::form_urlencoded::parse(part.as_bytes()).next())
+            .find(|(name, _)| name == "id")
+            .and_then(|(_, value)| Uuid::parse_str(&value).ok())?;
+        if !self.session_active(&supplied).await {
+            return None;
+        }
+        let now = Instant::now();
+        let mut tickets = self.0.signalr_tickets.lock().await;
+        tickets.retain(|t| now.duration_since(t.issued_at) < SIGNALR_TICKET_TTL);
+        let pos = tickets.iter().position(|t| {
+            t.id == ticket_id
+                && t.application == application
+                && bool::from(t.token_digest.as_bytes().ct_eq(supplied.as_bytes()))
+        })?;
+        tickets.remove(pos);
+        Some(supplied)
     }
     async fn save_use(&self, token: &str, now: i64) -> bool {
         let Ok(c) = self.0.db.connect().await else {
@@ -1272,7 +1368,8 @@ fn client_query(request: &mut Request, uri: &axum::http::Uri) -> Result<(), Resp
     for part in query.split('&') {
         if let Some((name, value)) = url::form_urlencoded::parse(part.as_bytes()).next() {
             if (name.eq_ignore_ascii_case("apikey")
-                || (name == "access_token" && uri.path().ends_with("/signalr/messages")))
+                || (name.eq_ignore_ascii_case("access_token")
+                    && credentials::is_signalr(uri.path())))
                 && credentials::requires_client_key(uri.path())
             {
                 if key.replace(value).is_some() {
@@ -1307,6 +1404,23 @@ fn client_query(request: &mut Request, uri: &axum::http::Uri) -> Result<(), Resp
         .extensions_mut()
         .insert(OriginalUri(strip(uri.path())?));
     Ok(())
+}
+
+fn same_origin_if_present(headers: &HeaderMap, ctx: Option<&EffectiveRequestContext>) -> bool {
+    let mut origins = headers.get_all(ORIGIN).iter();
+    let Some(origin) = origins.next() else {
+        return true;
+    };
+    if origins.next().is_some() {
+        return false;
+    }
+    let Some(ctx) = ctx else {
+        return false;
+    };
+    let authority = ctx.authority.as_deref().unwrap_or_default();
+    origin
+        .to_str()
+        .is_ok_and(|value| super::same_origin(value, &ctx.scheme, authority))
 }
 
 // Issued only after BOTH the scoped application and the operator are checked.
@@ -1383,6 +1497,7 @@ async fn require_api_only_v3(
                 return forbidden();
             }
             request.extensions_mut().insert(revision);
+            request.extensions_mut().insert(HubAuth::ApiKey(revision));
             request.headers_mut().remove("x-api-key");
             request.headers_mut().remove(AUTHORIZATION);
             next.run(request).await
@@ -1435,6 +1550,34 @@ async fn require(
     } else {
         None
     };
+    let key_supplied = credentials::key_present(request.headers())
+        || request.headers().contains_key(AUTHORIZATION);
+    if !key_supplied && let Some(signalr_app) = credentials::signalr_application(path) {
+        let ctx = request.extensions().get::<EffectiveRequestContext>();
+        if !same_origin_if_present(request.headers(), ctx) {
+            return forbidden();
+        }
+        let digest = if !request.method().is_safe() {
+            let Some((_, digest)) = auth.identify_with_digest(request.headers()).await else {
+                return denied();
+            };
+            if !request.headers().contains_key(ORIGIN) {
+                return forbidden();
+            }
+            Some(digest)
+        } else {
+            auth.identify_signalr_ws(signalr_app, request.uri().query(), request.headers())
+                .await
+        };
+        let Some(token_digest) = digest else {
+            return denied();
+        };
+        request.extensions_mut().insert(HubAuth::AdminSession {
+            auth: auth.clone(),
+            token_digest,
+        });
+        return next.run(request).await;
+    }
     if credentials::requires_client_key(path) || credentials::key_present(request.headers()) {
         match credentials::authorize(
             &auth.0.db,
@@ -1447,6 +1590,7 @@ async fn require(
         {
             Ok(Some(revision)) => {
                 request.extensions_mut().insert(revision);
+                request.extensions_mut().insert(HubAuth::ApiKey(revision));
                 // Backups and process controls affect both libraries. A backup also holds the
                 // administrator's password hash, so neither downloading one nor staging a
                 // restore may rest on an application key alone: together they would let a key
@@ -1876,8 +2020,8 @@ mod tests {
         let path = dir.join("db");
         {
             // Reasoning: seed a real pre-0288 prefix via open_local_before so subsequent
-            // migrations (such as 0289_download_client_parity) do not leave later rows in
-            // schema_migrations and trigger a history mismatch.
+            // migrations (0289_signalr_broadcasters, 0290_download_client_parity, etc.)
+            // do not leave later rows in schema_migrations and trigger a history mismatch.
             let db = crate::db::open_local_before(&path, "oidc_session_sid")
                 .await
                 .unwrap();

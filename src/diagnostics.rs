@@ -29,48 +29,126 @@ const MAX_SEARCH_CHARS: usize = 128;
 const MAX_STARTS: i64 = 64;
 pub(crate) const APP_FILE: &str = "application.txt";
 pub(crate) const UPDATE_FILE: &str = "update.txt";
-// Composite `through` packs both the structured/disk generation and DB max ID
-// inside a single JS-safe positive i64 (< Number.MAX_SAFE_INTEGER) when
-// structured/disk state is active, while keeping bare DB IDs when inactive.
-const COMPOSITE_THROUGH_TAG: i64 = 1_i64 << 50;
-const WATERMARK_BITS: u32 = 25;
-const WATERMARK_MASK: i64 = (1_i64 << WATERMARK_BITS) - 1;
-static LOG_IO_PERMITS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(8);
+// Process-local random watermark tokens keep `through` within JS safe integers
+// (`[2^52, 2^53 - 1]`) while preserving full 64-bit precision for both SQLite
+// IDs and structured/disk generations across arbitrary uptime and preventing
+// stale tokens from aliasing new snapshots after a process restart.
+const COMPOSITE_THROUGH_BASE: i64 = 1_i64 << 52;
+const TOKEN_RANDOM_MASK: u64 = (1_u64 << 52) - 1;
+const MAX_WATERMARK_TOKENS: usize = 4096;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Watermark {
+    stream: Stream,
+    store_gen: u64,
+    db_through: i64,
+}
+
+struct WatermarkTable {
+    order: std::collections::VecDeque<i64>,
+    entries: std::collections::HashMap<i64, Watermark>,
+    latest: [Option<(Watermark, i64)>; 3],
+}
+
+impl WatermarkTable {
+    fn new() -> Self {
+        Self {
+            order: std::collections::VecDeque::new(),
+            entries: std::collections::HashMap::new(),
+            latest: [None, None, None],
+        }
+    }
+
+    fn slot(stream: Stream) -> usize {
+        match stream {
+            Stream::Events => 0,
+            Stream::Application => 1,
+            Stream::Update => 2,
+        }
+    }
+
+    fn random_token(&self) -> i64 {
+        loop {
+            let bits = (uuid::Uuid::new_v4().as_u128() as u64) & TOKEN_RANDOM_MASK;
+            let token = COMPOSITE_THROUGH_BASE + (bits as i64);
+            if !self.entries.contains_key(&token) {
+                return token;
+            }
+        }
+    }
+
+    fn issue(&mut self, mark: Watermark) -> i64 {
+        let slot = Self::slot(mark.stream);
+        if let Some((prev, token)) = self.latest[slot]
+            && prev == mark
+            && self.entries.contains_key(&token)
+        {
+            return token;
+        }
+        let token = self.random_token();
+        if self.order.len() >= MAX_WATERMARK_TOKENS
+            && let Some(oldest) = self.order.pop_front()
+        {
+            self.entries.remove(&oldest);
+        }
+        self.order.push_back(token);
+        self.entries.insert(token, mark);
+        self.latest[slot] = Some((mark, token));
+        token
+    }
+
+    fn lookup(&self, stream: Stream, token: i64) -> Option<(u64, i64)> {
+        let mark = self.entries.get(&token)?;
+        if mark.stream != stream {
+            return None;
+        }
+        Some((mark.store_gen, mark.db_through))
+    }
+}
+
+static WATERMARKS: std::sync::LazyLock<std::sync::Mutex<WatermarkTable>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(WatermarkTable::new()));
+static LOG_IO_PERMITS: std::sync::LazyLock<Arc<tokio::sync::Semaphore>> =
+    std::sync::LazyLock::new(|| Arc::new(tokio::sync::Semaphore::new(8)));
 
 async fn run_log_io<T, F>(task: F) -> Result<T, Error>
 where
     T: Send + 'static,
     F: FnOnce() -> T + Send + 'static,
 {
-    let _permit = LOG_IO_PERMITS.try_acquire().map_err(|_| unavailable())?;
-    tokio::task::spawn_blocking(task)
-        .await
-        .map_err(|_| unavailable())
+    let permit = LOG_IO_PERMITS
+        .clone()
+        .try_acquire_owned()
+        .map_err(|_| unavailable())?;
+    tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        task()
+    })
+    .await
+    .map_err(|_| unavailable())
 }
 
-fn encode_through(store_gen: i64, db_through: i64) -> Result<i64, Error> {
-    if store_gen == 0 {
+fn encode_through(stream: Stream, store_gen: u64, db_through: i64) -> Result<i64, Error> {
+    if store_gen == 0 && db_through < COMPOSITE_THROUGH_BASE {
         return Ok(db_through);
     }
-    if store_gen < 0 || db_through < 0 || store_gen > WATERMARK_MASK || db_through > WATERMARK_MASK
-    {
-        return Err(unavailable());
-    }
-    Ok(COMPOSITE_THROUGH_TAG | (store_gen << WATERMARK_BITS) | db_through)
+    let mut table = WATERMARKS.lock().map_err(|_| unavailable())?;
+    Ok(table.issue(Watermark {
+        stream,
+        store_gen,
+        db_through,
+    }))
 }
 
-fn decode_through(through: i64) -> Result<(i64, i64), Error> {
+fn decode_through(stream: Stream, through: i64) -> Result<(u64, i64), Error> {
     if through <= 0 {
         return Err(invalid());
     }
-    if through >= COMPOSITE_THROUGH_TAG {
-        let payload = through - COMPOSITE_THROUGH_TAG;
-        let store_gen = (payload >> WATERMARK_BITS) & WATERMARK_MASK;
-        let db_through = payload & WATERMARK_MASK;
-        if store_gen == 0 {
-            return Err(invalid());
-        }
-        Ok((store_gen, db_through))
+    if through >= COMPOSITE_THROUGH_BASE {
+        let table = WATERMARKS.lock().map_err(|_| unavailable())?;
+        table
+            .lookup(stream, through)
+            .ok_or(Error(StatusCode::CONFLICT))
     } else {
         Ok((0, through))
     }
@@ -222,7 +300,7 @@ pub struct UpdateStatus {
     installable: bool,
     pub(crate) observations: Vec<VersionObservation>,
 }
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Stream {
     Events,
     Application,
@@ -564,7 +642,7 @@ pub(crate) async fn events(
         .take(usize::from(limit))
         .collect();
     let through = if unfiltered {
-        encode_through(events_gen, db_through)?
+        encode_through(Stream::Events, events_gen, db_through)?
     } else {
         0
     };
@@ -642,7 +720,7 @@ pub(crate) async fn catalog(
         db_records
     };
     let through = if has_disk_files {
-        encode_through(disk_gen, db_through)?
+        encode_through(stream, disk_gen, db_through)?
     } else {
         db_through
     };
@@ -745,6 +823,44 @@ pub(crate) async fn contents(
         Stream::Events => return Err(missing()),
     }
     if text.is_empty() {
+        // When DB logged rows were cleared (or none exist yet) while disk logging
+        // is active, fall back to the active disk log so legacy `application.txt`
+        // callers never get 404 while the catalog reports disk records.
+        if matches!(stream, Stream::Application)
+            && let Some(store) = db.log_store().cloned()
+        {
+            let owned_scope = scope.map(str::to_owned);
+            let fallback = run_log_io(move || {
+                for candidate in ["hrrdarr.txt", "hrrdarr.debug.txt", "hrrdarr.trace.txt"] {
+                    match store.read_file(
+                        crate::logging::DiskStream::Application,
+                        candidate,
+                        owned_scope.as_deref(),
+                    ) {
+                        Ok(Some(body)) if !body.is_empty() => return Ok(Some(body)),
+                        Ok(_) => continue,
+                        Err(err) => return Err(err),
+                    }
+                }
+                Ok(None)
+            })
+            .await?;
+            match fallback {
+                Ok(Some(body)) => return Ok(text_response(name, download, body)),
+                Ok(None) => {}
+                Err(err)
+                    if matches!(
+                        err.kind(),
+                        std::io::ErrorKind::TimedOut
+                            | std::io::ErrorKind::WouldBlock
+                            | std::io::ErrorKind::InvalidData
+                    ) =>
+                {
+                    return Err(unavailable());
+                }
+                Err(_) => return Err(missing()),
+            }
+        }
         return Err(missing());
     }
     Ok(text_response(name, download, text))
@@ -769,7 +885,7 @@ fn text_response(filename: &str, download: bool, text: String) -> Response {
 type Operator = Option<axum::Extension<crate::import_lists::cleanup::AuthenticatedOperator>>;
 
 async fn clear(
-    db: &Database,
+    db: &Arc<Database>,
     stream: Stream,
     operator: Operator,
     input: LogClear,
@@ -780,17 +896,81 @@ async fn clear(
     if !input.confirm {
         return Err(invalid());
     }
-    let (expected_store_gen, expected_db_through) = decode_through(input.through)?;
+    let (expected_store_gen, expected_db_through) = decode_through(stream, input.through)?;
+    let db = db.clone();
+    // Execute the paired SQLite commit and disk-prune release inside a spawned
+    // task so dropping an HTTP request future cannot split DB commit from disk
+    // pruning, while never holding SQLite's writer lock across disk I/O.
+    tokio::spawn(
+        async move { execute_clear(db, stream, expected_store_gen, expected_db_through).await },
+    )
+    .await
+    .map_err(|_| unavailable())?
+}
+
+async fn execute_clear(
+    db: Arc<Database>,
+    stream: Stream,
+    expected_store_gen: u64,
+    expected_db_through: i64,
+) -> Result<StatusCode, Error> {
     let (table, column) = stream.storage();
 
-    // Validate and update the DB watermark inside an Immediate transaction, then
-    // validate and clear the paired structured/disk stream before committing so
-    // any stale boundary on either source rolls back cleanly with HTTP 409.
+    // For a DB-only catalog clear (`expected_store_gen == 0`), verify outside
+    // SQLite that no disk files appeared after the catalog snapshot.
+    let observed_empty_disk_gen = if matches!(stream, Stream::Application | Stream::Update)
+        && expected_store_gen == 0
+        && let Some(store) = db.log_store().cloned()
+    {
+        let disk_stream = stream.disk_stream().ok_or_else(missing)?;
+        let (files, disk_gen) =
+            run_log_io(move || store.list_files_with_generation(disk_stream, None))
+                .await?
+                .map_err(|_| unavailable())?;
+        if !files.is_empty() {
+            return Err(Error(StatusCode::CONFLICT));
+        }
+        Some(disk_gen)
+    } else {
+        None
+    };
+
+    // Reserve a blocking-pool permit and confirm FD-pinned cutoff capture
+    // OUTSIDE SQLite's transaction when a disk prune will run, so capture
+    // failures (e.g. EMFILE/tampered files) or queue saturation return 503
+    // before SQLite commits while never holding SQLite's writer lock across
+    // disk I/O. Dropping `reserved_prune` on any DB conflict/error cancels the
+    // reservation without touching disk.
+    let (prune_permit, reserved_prune) =
+        if matches!(stream, Stream::Application | Stream::Update) && expected_store_gen > 0 {
+            let disk_stream = stream.disk_stream().ok_or_else(missing)?;
+            let Some(store) = db.log_store().cloned() else {
+                return Err(Error(StatusCode::CONFLICT));
+            };
+            let permit = LOG_IO_PERMITS
+                .clone()
+                .try_acquire_owned()
+                .map_err(|_| unavailable())?;
+            let reserved = tokio::task::spawn_blocking(move || {
+                store.reserve_disk_prune_if_generation(disk_stream, expected_store_gen)
+            })
+            .await
+            .map_err(|_| unavailable())?
+            .map_err(|_| unavailable())?;
+            let Some(gate) = reserved else {
+                return Err(Error(StatusCode::CONFLICT));
+            };
+            (Some(permit), Some(gate))
+        } else {
+            (None, None)
+        };
+
+    // Short SQLite `Immediate` transaction: performs zero disk I/O.
     let c = db.connect().await?;
     let tx = c
         .transaction_with_behavior(libsql::TransactionBehavior::Immediate)
         .await?;
-    let db_cleared = if expected_db_through == 0 {
+    if expected_db_through == 0 {
         let current_max: i64 = tx
             .query(
                 &format!("SELECT coalesce(max(id),0) FROM {table} WHERE {column}=1"),
@@ -804,7 +984,6 @@ async fn clear(
         if current_max != 0 {
             return Err(Error(StatusCode::CONFLICT));
         }
-        0
     } else {
         let count = tx
             .execute(
@@ -817,8 +996,7 @@ async fn clear(
         if count == 0 {
             return Err(Error(StatusCode::CONFLICT));
         }
-        count
-    };
+    }
 
     match stream {
         Stream::Events => {
@@ -836,29 +1014,36 @@ async fn clear(
             }
         }
         Stream::Application | Stream::Update => {
-            let disk_stream = stream.disk_stream().ok_or_else(missing)?;
-            if let Some(store) = db.log_store().cloned() {
-                let outcome = run_log_io(move || {
-                    store.prune_disk_if_generation(disk_stream, expected_store_gen)
-                })
-                .await?
-                .map_err(|_| unavailable())?;
-                match outcome {
-                    crate::logging::PruneOutcome::Conflict => {
-                        return Err(Error(StatusCode::CONFLICT));
-                    }
-                    crate::logging::PruneOutcome::Pruned(0) if db_cleared == 0 => {
-                        return Err(Error(StatusCode::CONFLICT));
-                    }
-                    crate::logging::PruneOutcome::Pruned(_) => {}
+            if expected_store_gen == 0
+                && let Some(store) = db.log_store()
+            {
+                let disk_stream = stream.disk_stream().ok_or_else(missing)?;
+                let observed = observed_empty_disk_gen.unwrap_or(0);
+                if !store.confirm_disk_generation_unchanged(disk_stream, observed) {
+                    return Err(Error(StatusCode::CONFLICT));
                 }
-            } else if expected_store_gen > 0 {
-                return Err(Error(StatusCode::CONFLICT));
             }
         }
     }
 
+    // Commit SQLite BEFORE executing the disk prune so SQLite's writer lock is
+    // never held during filesystem I/O, the disk worker never blocks on DB
+    // commit latency, and any rollback leaves disk files untouched.
     tx.commit().await?;
+    if let Some(prune) = reserved_prune {
+        // Enqueue the uncancellable `CommitClear` immediately (non-blocking
+        // in-memory handoff into the pre-reserved slot) before waiting on the
+        // blocking pool, so blocking-pool delay can never stall disk pruning.
+        let waiter = prune.enqueue_commit().map_err(|_| unavailable())?;
+        let permit = prune_permit;
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            waiter.wait()
+        })
+        .await
+        .map_err(|_| unavailable())?
+        .map_err(|_| unavailable())?;
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 pub fn router(db: Arc<Database>) -> Router {
@@ -986,4 +1171,50 @@ async fn status(
     let mut status = updates(&db).await?;
     status.installable = operator.is_some() && releases::installable(checker, control).await;
     Ok(Json(status))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn watermark_tokens_support_large_64bit_counters_and_isolate_streams() {
+        let large_gen = 50_000_000_u64;
+        let large_db = 50_000_000_i64;
+        let token = encode_through(Stream::Events, large_gen, large_db).unwrap();
+        assert!(token >= COMPOSITE_THROUGH_BASE);
+        assert!(token < (1_i64 << 53));
+        // Repeated identical snapshots reuse the same token without churning the table.
+        assert_eq!(
+            encode_through(Stream::Events, large_gen, large_db).unwrap(),
+            token
+        );
+        assert_eq!(
+            decode_through(Stream::Events, token).unwrap(),
+            (large_gen, large_db)
+        );
+        // Cross-stream reuse is rejected with HTTP 409 Conflict.
+        assert_eq!(
+            decode_through(Stream::Application, token).unwrap_err().0,
+            StatusCode::CONFLICT
+        );
+        // Plain DB watermarks continue to decode directly, while very large
+        // DB-only IDs (>= COMPOSITE_THROUGH_BASE) use token mapping safely.
+        assert_eq!(decode_through(Stream::Application, 42).unwrap(), (0, 42));
+        let huge_db = COMPOSITE_THROUGH_BASE + 77;
+        let huge_token = encode_through(Stream::Application, 0, huge_db).unwrap();
+        assert_eq!(
+            decode_through(Stream::Application, huge_token).unwrap(),
+            (0, huge_db)
+        );
+        // Fresh tables after restart generate non-repeating random tokens.
+        let mut table_a = WatermarkTable::new();
+        let mut table_b = WatermarkTable::new();
+        let sample = Watermark {
+            stream: Stream::Update,
+            store_gen: 1,
+            db_through: 1,
+        };
+        assert_ne!(table_a.issue(sample), table_b.issue(sample));
+    }
 }
