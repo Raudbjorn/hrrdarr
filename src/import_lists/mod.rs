@@ -9,6 +9,7 @@ pub mod cleanup;
 pub mod error;
 pub mod exclusions;
 pub mod model;
+pub mod oauth_defaults;
 pub mod providers;
 pub mod store;
 pub mod sync;

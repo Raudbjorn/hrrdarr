@@ -110,9 +110,9 @@ qBittorrent scope options persist atomically with configuration: `initial_state`
 
 Activity sends `POST /api/v1/queue/{receipt_id}/control` with the selected snapshot's `target`, `provider_revision` and `command_id` and one of that row's `client_actions`. A raw client job ID is not authority. The server checks the TV episode or movie receipt, current provider, domain and matching observed job before queuing a change. A fresh refresh is required before another manual action on the same receipt. Accepted requests return `pending`. An interrupted dispatch is `unknown`, not a reason to repeat it. Refresh the client and check the job before deciding whether to act again.
 
-Set a distinct imported category for qBittorrent, Transmission 4+ category placement, Deluge, rTorrent, uTorrent or Flood to relabel after the library import commits. Flood retains other tags. Removal is never automatic. After import, Aria2, Download Station, rTorrent, SABnzbd and NZBGet only support forgetting the job, not deleting completed data. Failed-history cleanup depends on the client. A deletion request targets downloaded data, not the library copy.
+Set a distinct imported category for qBittorrent, Transmission 4+ category placement, Vuze category placement (via `torrent-set-location`), Deluge, rTorrent, uTorrent or Flood to relabel/relocate after the library import commits. Flood retains other tags and appends any configured `extra_imported_tags`. Removal is never automatic. After import, Aria2, Download Station, rTorrent, SABnzbd and NZBGet only support forgetting the job, not deleting completed data. Failed-history cleanup depends on the client. A deletion request targets downloaded data, not the library copy.
 
-For TV, qBittorrent can send series tag names and apply a seed duration to inactive time instead of elapsed time. Deluge and rTorrent can specify download directories. Deluge also supports a client-side completion directory and a seed ratio in percent. uTorrent's completed directory is an expected client location, not a request to move files. With SABnzbd or NZBGet, enable `upload_nzb` in the chosen scope to send NZB bytes rather than a URL.
+For TV, qBittorrent can send series tag names and apply a seed duration to inactive time instead of elapsed time. Deluge, rTorrent, Flood, Aria2 and Download Station can specify download directories. Deluge also supports a client-side completion directory and a seed ratio in percent. uTorrent's completed directory is an expected client location, not a request to move files. With SABnzbd or NZBGet, enable `upload_nzb` in the chosen scope to send NZB bytes rather than a URL.
 
 Download items expose an optional closed `diagnostic` (`error`, `missing_files`, `stalled`, `metadata`, `dht_disabled`, `unknown_state`) rather than raw client error text. Error, missing-file and stalled-download states project `warning`; metadata acquisition projects `queued` unless observed preferences explicitly disable DHT, which projects `warning`. Missing DHT information remains unknown; malformed supplied preferences fail validation. Unknown states retain `unknown` status without reflecting the remote state string. Existing status variants remain in the wire contract for compatibility.
 
@@ -172,9 +172,17 @@ Torznab/Newznab RSS and search requests share durable, separate TV/movie backoff
 
 Successful searches clear their domain's history. Saved-provider Test bypasses the delay while preserving transport concurrency and request pacing; full success clears both configured domains. A failed scope-specific Test affects only that scope; a shared capability failure affects both. Draft tests and category discovery do not alter saved backoff. Saving a new provider revision resets its observations, and results captured with the old revision cannot restore or poison the new configuration. Backoff and its health deadlines survive restart; expiration allows a retry but preserves history until success or a configuration change. Existing System health UI displays recent and persistent failures separately.
 
-`torrentrss` (a generic RSS 2.0 torrent feed) is documented separately in [torrent-rss.md](torrent-rss.md): it is RSS-only, has no search flags or client binding, and keeps secrets in a sealed `feed` credential.
+`torrentrss` (a generic RSS 2.0 torrent feed) is documented separately in [torrent-rss.md](torrent-rss.md): it is RSS-only, supports per-indexer policies, durable backoff, and RSS settings detection (`parse_seeders_in_description`, `size_element_name`), and keeps secrets in a sealed `feed` credential.
 
-### Tribler (TV magnets)
+## Native provider transport preferences
+
+Native `POST /api/v1/providers` and `PUT /api/v1/providers/{uuid}` accept optional transport preferences (in either snake_case or V3 camelCase aliases) and return persisted values on `Provider`:
+
+- Download clients: `remove_completed_downloads` (`removeCompletedDownloads`) and `remove_failed_downloads` (`removeFailedDownloads`), persisted per configured domain in `transport_preferences`.
+- TV-capable indexers: `season_search_maximum_single_episode_age` (`seasonSearchMaximumSingleEpisodeAge`, 0 to 2,147,483,647 days).
+- Torrent indexers: `seed_criteria` (`seedCriteria`), whose native JSON keys are `ratio`, `minutes`, and TV-only `pack_goal` (boolean), `pack_ratio`, `pack_minutes` (camelCase aliases `seedRatio`, `seedTime`, `seasonPackSeedGoal`, `seasonPackSeedRatio`, `seasonPackSeedTime` are also accepted on write), persisted in `indexer_seed_criteria`. Omitting `seed_criteria` on update preserves existing values; explicit `null` clears them. On dual-domain torrent indexers, season-pack fields persist on the TV scope and are omitted from the Movies scope. When TV and Movies carry distinct per-domain removal flags or seeding limits (for example configured independently through `/sonarr` and `/radarr`), native `GET` omits the divergent field so an unchanged native `PUT` round-trip preserves both domains without overwriting them. Invalid protocol or domain combinations return `400 invalid_provider_config`.
+
+### Tribler (TV)
 
 Choose Tribler under download clients. Supply the daemon base URL (for example
 `http://localhost:20100`, without `/api`), an API key, and a lowercase TV
@@ -188,14 +196,17 @@ The default is one anonymity hop with safe seeding. Both settings are configurab
 Existing providers retain these defaults on upgrade. Sonarr snapshot import
 preserves explicit privacy options and restores scoped clients disabled.
 A snapshot without a category or directory is reported as unsupported.
-It verifies the returned v1 info hash and checks the destination again after
-submission. File details and removal require a matching hash in the configured
-subfolder. Removal forwards the explicit delete-data choice. Movie scopes,
-torrent files, URL fetching, queue priority changes, paused starts and
-pause/resume are unsupported. This is
-partial coverage from the December Sonarr reference at
-`5c6c271fdabaf3f6dda17511672f1f2ad7596ec5`. The December Radarr reference at
-`6aaf5d3880c5a8bf090c00e437ac3b313c8f2425` has no Tribler client.
+Submission supports both magnet URIs (`PUT /api/downloads` JSON) and `.torrent`
+metainfo uploads (`PUT /api/downloads` with `Content-Type: applications/x-bittorrent`
+and query parameters), optional per-torrent `seeding_ratio` and `seeding_time`
+limits, and initial `first` queue priority (`queue_position: queue_top`) or
+`add_paused` stop state (`state: stop`) via `PATCH /api/downloads/{infohash}`. It
+verifies the returned v1 info hash and checks the destination again after
+submission. File details and controls (Pause, Resume, Priority via
+`queue_position`, and Remove with explicit delete-data choice) require a
+matching hash in the configured subfolder. Movie scopes are unsupported
+(Sonarr-only, matching `5c6c271fdabaf3f6dda17511672f1f2ad7596ec5`; Radarr
+`6aaf5d3880c5a8bf090c00e437ac3b313c8f2425` has no Tribler client).
 
 ### Pneumatic (TV and movies)
 

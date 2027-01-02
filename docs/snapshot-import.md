@@ -464,9 +464,9 @@ bounded native subset. No real backups, filesystem/media validation or full anci
 snapshot preservation is claimed. New state is one activation column; no dependency
 is added.
 
-## Extended snapshot parity (migration 0290)
+## Extended snapshot parity (migration 0295)
 
-Migration `0290_housekeeping_snapshots_parity.sql` extends the destination schema and snapshot
+Migration `0295_housekeeping_snapshots_parity.sql` extends the destination schema and snapshot
 adapters for both Sonarr and Radarr so reruns remain idempotent while reporting unsupported rows
 or fields cleanly without leaking source secrets:
 
@@ -493,7 +493,7 @@ or fields cleanly without leaking source secrets:
   form, overview/status/runtime/network/genres/etc.), and rich `MovieMetadata` columns
   (`clean_title`, `sort_title`, `website`, `youtube_trailer_id`, `popularity`, `last_info_sync`,
   `images_json`, studio/certification/genres/etc.). Replaying a snapshot originally imported prior
-  to migration `0290` (`extended_snapshot_version = 0`) backfills NULL newly supported columns on
+  to migration `0295` (`extended_snapshot_version = 0`) backfills NULL newly supported columns on
   existing mapped entities while conflicting on any locally modified non-NULL column.
 
 Evidence: `tests/persistence_suite/snapshots_and_recovery.rs` covers Sonarr-only, Radarr-only,

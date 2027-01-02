@@ -30,6 +30,37 @@ const MAX_OUTPUTS: usize = 1000;
 const MAX_RECEIPT_BYTES: u64 = 4096;
 const MAX_FILE_BYTES: u64 = 9_007_199_254_740_991;
 
+pub(super) fn default_magnet_extension() -> String {
+    ".magnet".to_owned()
+}
+pub(super) fn default_read_only() -> bool {
+    true
+}
+pub(crate) fn valid_magnet_extension(ext: &str) -> bool {
+    let Some(tail) = ext.strip_prefix('.') else {
+        return false;
+    };
+    if tail.is_empty() || ext.len() > 16 || !tail.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        return false;
+    }
+    !matches!(
+        ext.to_ascii_lowercase().as_str(),
+        ".torrent"
+            | ".receipt"
+            | ".claim"
+            | ".nzb"
+            | ".strm"
+            | ".exe"
+            | ".bat"
+            | ".cmd"
+            | ".sh"
+            | ".com"
+            | ".scr"
+            | ".msi"
+            | ".ps1"
+    )
+}
+
 #[derive(Serialize, ts_rs::TS)]
 pub struct FolderTest {
     pub read_only: bool,
@@ -40,7 +71,8 @@ pub(crate) struct Prepared {
     pub(super) identity: SubmissionIdentity,
     pub(super) payload: Vec<u8>,
     title: Option<String>,
-    pub(super) extension: &'static str,
+    pub(super) extension: String,
+    is_magnet: bool,
     /// Public handoff file name stem, cleaned from the release title. `None` keeps the
     /// legacy token name (Pneumatic, whose Kodi pointer references `<token>.nzb`).
     file_stem: Option<String>,
@@ -140,9 +172,15 @@ pub(super) fn validate(settings: &ProviderSettings) -> Result<()> {
         ProviderSettings::TorrentBlackhole {
             handoff_folder,
             watch_folder,
+            magnet_file_extension,
             ..
+        } => {
+            if !valid_magnet_extension(magnet_file_extension) {
+                return Err(Error::InvalidRequest);
+            }
+            (handoff_folder, watch_folder)
         }
-        | ProviderSettings::Pneumatic {
+        ProviderSettings::Pneumatic {
             handoff_folder,
             watch_folder,
             ..
@@ -281,30 +319,61 @@ struct Folders {
     handoff: String,
     watch: String,
     magnets: bool,
+    magnet_extension: String,
+    read_only: bool,
     pneumatic: bool,
 }
 fn folder(settings: &ProviderSettings, domain: MediaDomain) -> Result<Folders> {
     settings.validate().map_err(|_| Error::InvalidRequest)?;
-    let (handoff, watch, tv, movies) = match settings {
+    let (handoff, watch, tv, movies, magnets, magnet_extension, read_only) = match settings {
         ProviderSettings::TorrentBlackhole {
             handoff_folder,
             watch_folder,
+            save_magnet_files,
+            magnet_file_extension,
+            read_only,
             tv,
             movies,
-            ..
-        }
-        | ProviderSettings::Pneumatic {
+        } => (
             handoff_folder,
             watch_folder,
             tv,
             movies,
-        }
-        | ProviderSettings::UsenetBlackhole {
+            *save_magnet_files,
+            magnet_file_extension
+                .strip_prefix('.')
+                .unwrap_or("magnet")
+                .to_owned(),
+            *read_only,
+        ),
+        ProviderSettings::Pneumatic {
             handoff_folder,
             watch_folder,
             tv,
             movies,
-        } => (handoff_folder, watch_folder, tv, movies),
+        } => (
+            handoff_folder,
+            watch_folder,
+            tv,
+            movies,
+            false,
+            "magnet".to_owned(),
+            false,
+        ),
+        ProviderSettings::UsenetBlackhole {
+            handoff_folder,
+            watch_folder,
+            tv,
+            movies,
+        } => (
+            handoff_folder,
+            watch_folder,
+            tv,
+            movies,
+            false,
+            "magnet".to_owned(),
+            true,
+        ),
         _ => return Err(Error::InvalidRequest),
     };
     let scope = match domain {
@@ -321,13 +390,9 @@ fn folder(settings: &ProviderSettings, domain: MediaDomain) -> Result<Folders> {
         watch_base: watch.clone(),
         handoff: format!("{handoff}/{}", scope.category),
         watch: format!("{watch}/{}", scope.category),
-        magnets: matches!(
-            settings,
-            ProviderSettings::TorrentBlackhole {
-                save_magnet_files: true,
-                ..
-            }
-        ),
+        magnets,
+        magnet_extension,
+        read_only,
     })
 }
 fn io(_: impl std::fmt::Debug) -> Error {
@@ -401,7 +466,7 @@ pub async fn test(settings: &ProviderSettings) -> Result<FolderTest> {
                 let dirs = paths.open(Uuid::nil())?;
                 // Probe the same anonymous staging support as dispatch without
                 // ever exposing a test file to the downloader.
-                if dirs.paths.pneumatic {
+                if dirs.paths.pneumatic || !dirs.paths.read_only {
                     writable(&dirs.watch, Role::Watch)?;
                 }
                 writable(&dirs.handoff, Role::Handoff)?;
@@ -414,8 +479,13 @@ pub async fn test(settings: &ProviderSettings) -> Result<FolderTest> {
     if domains.is_empty() {
         return Err(Error::InvalidRequest);
     }
+    let read_only = match settings {
+        ProviderSettings::TorrentBlackhole { read_only, .. } => *read_only,
+        ProviderSettings::Pneumatic { .. } => false,
+        _ => true,
+    };
     Ok(FolderTest {
-        read_only: !matches!(settings, ProviderSettings::Pneumatic { .. }),
+        read_only,
         grace_seconds: if matches!(settings, ProviderSettings::Pneumatic { .. }) {
             0
         } else {
@@ -474,7 +544,7 @@ pub(super) async fn prepare_source(
     let mut title = None;
     let mut file_stem = None;
     let mut output_names = Vec::new();
-    let (payload, extension) = match (settings, source) {
+    let (payload, extension, is_magnet) = match (settings, source) {
         (
             ProviderSettings::TorrentBlackhole { .. },
             ReleaseSource::Torrent {
@@ -491,44 +561,50 @@ pub(super) async fn prepare_source(
                 return Err(Error::UnsupportedFeature);
             }
             naming_title(&name)?;
-            let (bytes, extension, extra) = match qb::resolve_source(operation, source).await?.0 {
-                AddSource::Torrent { bytes, .. } => {
-                    let extra = qb::torrent_content_name(&bytes)
-                        .into_iter()
-                        .collect::<Vec<_>>();
-                    (bytes, "torrent", extra)
-                }
-                AddSource::Magnet(link) if paths.magnets => {
-                    let extra = url::Url::parse(&link)
-                        .ok()
-                        .and_then(|u| {
-                            u.query_pairs()
-                                .find(|(k, _)| k == "dn")
-                                .map(|(_, v)| v.into_owned())
-                        })
-                        .into_iter()
-                        .collect::<Vec<_>>();
-                    (link.into_bytes(), "magnet", extra)
-                }
-                _ => return Err(Error::UnsupportedFeature),
-            };
+            let (bytes, extension, is_magnet, extra) =
+                match qb::resolve_source(operation, source).await?.0 {
+                    AddSource::Torrent { bytes, .. } => {
+                        let extra = qb::torrent_content_name(&bytes)
+                            .into_iter()
+                            .collect::<Vec<_>>();
+                        (bytes, "torrent".to_owned(), false, extra)
+                    }
+                    AddSource::Magnet(link) if paths.magnets => {
+                        let extra = url::Url::parse(&link)
+                            .ok()
+                            .and_then(|u| {
+                                u.query_pairs()
+                                    .find(|(k, _)| k == "dn")
+                                    .map(|(_, v)| v.into_owned())
+                            })
+                            .into_iter()
+                            .collect::<Vec<_>>();
+                        (
+                            link.into_bytes(),
+                            paths.magnet_extension.clone(),
+                            true,
+                            extra,
+                        )
+                    }
+                    _ => return Err(Error::UnsupportedFeature),
+                };
             let stem = handoff_stem(&name);
             output_names = observation_names(&name, &extra, &stem);
             file_stem = Some(stem);
-            (bytes, extension)
+            (bytes, extension, is_magnet)
         }
         (ProviderSettings::Pneumatic { .. }, ReleaseSource::Usenet { url, title: name }) => {
             pneumatic::validate_title(&name, paths.domain)?;
             output_names.push(handoff_stem(&name));
             title = Some(name);
-            (fetch_nzb(operation, &url).await?, "nzb")
+            (fetch_nzb(operation, &url).await?, "nzb".to_owned(), false)
         }
         (ProviderSettings::UsenetBlackhole { .. }, ReleaseSource::Usenet { url, title: name }) => {
             naming_title(&name)?;
             let stem = handoff_stem(&name);
             output_names = observation_names(&name, &[], &stem);
             file_stem = Some(stem);
-            (fetch_nzb(operation, &url).await?, "nzb")
+            (fetch_nzb(operation, &url).await?, "nzb".to_owned(), false)
         }
         _ => return Err(Error::ScopeConflict),
     };
@@ -541,6 +617,7 @@ pub(super) async fn prepare_source(
         title,
         payload,
         extension,
+        is_magnet,
         file_stem,
         output_names,
     })
@@ -715,7 +792,9 @@ impl OpenFolders {
                 // A kill between link and receipt rename leaves a claim. A
                 // matching filename alone (or a copy of the bytes) is not proof.
                 if pending && !self.paths.pneumatic {
-                    if !matches!(claim.extension.as_str(), "torrent" | "magnet" | "nzb") {
+                    if !matches!(claim.extension.as_str(), "torrent" | "nzb")
+                        && !valid_magnet_extension(&format!(".{}", claim.extension))
+                    {
                         return Err(Error::ScopeConflict);
                     }
                     let dest = published_name(id, claim.file_stem.as_deref(), &claim.extension);
@@ -783,7 +862,7 @@ impl OpenFolders {
         let dir = &self.handoff;
         let receipt = format!(".hrrdarr-{id}.receipt");
         let claim = format!(".hrrdarr-{id}.claim");
-        let dest = published_name(id, prepared.file_stem.as_deref(), prepared.extension);
+        let dest = published_name(id, prepared.file_stem.as_deref(), &prepared.extension);
         if prepared.identity.settings_fingerprint() != self.fingerprint
             || self.paths.pneumatic != prepared.title.is_some()
             || self.paths.pneumatic == prepared.file_stem.is_some()
@@ -803,7 +882,7 @@ impl OpenFolders {
             });
         }
         // A format change only restricts new handoffs, never receipt observation.
-        if prepared.extension == "magnet" && !self.paths.magnets {
+        if prepared.is_magnet && !self.paths.magnets {
             return Err(Error::ScopeConflict);
         }
         if exists(dir, &claim)? {

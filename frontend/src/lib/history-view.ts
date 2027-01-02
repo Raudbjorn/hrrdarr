@@ -144,13 +144,34 @@ export type HistoryMarkFailed = {
   policy_revision: number | null;
   title: string;
 };
+export type HistoryIconKind =
+  | 'grab'
+  | 'import'
+  | 'failure'
+  | 'blocked'
+  | 'deletion'
+  | 'rename'
+  | 'ignored'
+  | 'snapshot';
+
+export type HistoryIconTone = 'info' | 'success' | 'warning' | 'danger' | 'neutral';
+
+export type HistoryIconSpec = {
+  kind: HistoryIconKind;
+  label: string;
+  tone: HistoryIconTone;
+};
+
 export type HistoryEventView = {
   key: string;
   origin: HistoryOrigin;
   originLabel: string;
   domain: 'TV' | 'Movies';
   target: string;
+  sourceTitle: string | null;
+  receiptId: string | null;
   eventLabel: string;
+  sourceEventKind: SourceHistoryEventType | null;
   sourceEventType: string | null;
   sourceCodeNote: string | null;
   time: string;
@@ -162,6 +183,44 @@ export type HistoryEventView = {
   facts: HistoryFact[];
   warnings: string[];
 };
+
+export function historyEventIcon(event: Pick<HistoryEventView, 'origin' | 'sourceEventKind' | 'eventLabel'>): HistoryIconSpec {
+  switch (event.origin) {
+    case 'native_grab':
+      return { kind: 'grab', label: 'Grabbed', tone: 'info' };
+    case 'native_import':
+      return { kind: 'import', label: 'Imported', tone: 'success' };
+    case 'native_failure':
+      return { kind: 'failure', label: 'Failed', tone: 'danger' };
+    case 'native_blocked':
+      return { kind: 'blocked', label: 'Blocked', tone: 'warning' };
+    case 'native_deletion':
+      return { kind: 'deletion', label: 'Deleted', tone: 'danger' };
+    case 'native_rename':
+      return { kind: 'rename', label: 'Renamed', tone: 'neutral' };
+    case 'native_ignored':
+      return { kind: 'ignored', label: 'Ignored', tone: 'neutral' };
+    case 'source_snapshot':
+      switch (event.sourceEventKind) {
+        case 'grabbed':
+          return { kind: 'grab', label: 'Grabbed', tone: 'info' };
+        case 'series_folder_imported':
+        case 'download_folder_imported':
+        case 'movie_folder_imported':
+          return { kind: 'import', label: 'Imported', tone: 'success' };
+        case 'download_failed':
+          return { kind: 'failure', label: 'Failed', tone: 'danger' };
+        case 'file_deleted':
+          return { kind: 'deletion', label: 'Deleted', tone: 'danger' };
+        case 'file_renamed':
+          return { kind: 'rename', label: 'Renamed', tone: 'neutral' };
+        case 'download_ignored':
+          return { kind: 'ignored', label: 'Ignored', tone: 'neutral' };
+        default:
+          return { kind: 'snapshot', label: event.eventLabel || 'Backup event', tone: 'neutral' };
+      }
+  }
+}
 
 export function formatCustomFormatScore(score: number | null): string {
   if (score === null) return NOT_RECORDED;
@@ -255,7 +314,9 @@ export function describeEvent(event: NamedHistoryEvent): HistoryEventView {
   const mediaDomain: MediaDomain = event.target.media_type === 'episode' ? 'tv' : 'movies';
   const receipt = (at: string, timeLabel: string, extra: HistoryFact[] = [], markFailed: HistoryMarkFailed | null = null): HistoryEventView => ({
     key: `${event.origin}:${(event as NativeReceiptEvent).receipt_id}:${event.target.id}`, origin: event.origin, originLabel: 'Recorded by hrrdarr', domain, target: label,
-    eventLabel: ORIGIN_LABELS[event.origin], sourceEventType: null, sourceCodeNote: null, time: at, timeLabel,
+    sourceTitle: (event as NativeReceiptEvent).title || null,
+    receiptId: (event as NativeReceiptEvent).receipt_id || null,
+    eventLabel: ORIGIN_LABELS[event.origin], sourceEventKind: null, sourceEventType: null, sourceCodeNote: null, time: at, timeLabel,
     customFormatScore, customFormats, markFailed, columns,
     facts: [...extra, ...describeReceipt(event as NativeReceiptEvent)], warnings: [],
   });
@@ -284,8 +345,10 @@ export function describeEvent(event: NamedHistoryEvent): HistoryEventView {
   if (event.origin === 'native_rename' || event.origin === 'native_ignored') {
     return {
       key: `${event.origin}:${event.id}`, origin: event.origin, originLabel: 'Recorded by hrrdarr', domain, target: label,
+      sourceTitle: event.origin === 'native_ignored' ? event.release_title || null : event.title || null,
+      receiptId: null,
       eventLabel: event.origin === 'native_ignored' ? 'Download ignored' : event.folder ? 'Folder renamed' : 'File renamed',
-      sourceEventType: null, sourceCodeNote: null, time: event.occurred_at, timeLabel: event.origin === 'native_ignored' ? 'Ignored' : 'Renamed',
+      sourceEventKind: null, sourceEventType: null, sourceCodeNote: null, time: event.occurred_at, timeLabel: event.origin === 'native_ignored' ? 'Ignored' : 'Renamed',
       customFormatScore, customFormats, markFailed: null, columns, warnings: [],
       facts: [fact('Library title', event.title), ...(event.origin === 'native_ignored'
         ? [fact('Release', event.release_title), fact('Download ID', event.download_id), fact('Reason', event.reason)]
@@ -298,8 +361,10 @@ export function describeEvent(event: NamedHistoryEvent): HistoryEventView {
     if (fileDomain !== domain) warnings.push(`Historical file domain (${fileDomain}) does not match the target domain (${domain}).`);
     return {
       key: `native:${event.id}`, origin: 'native_import', originLabel: 'Recorded by hrrdarr', domain, target: label,
+      sourceTitle: event.source.split('/').pop() || event.source,
+      receiptId: null,
       eventLabel: 'File imported',
-      sourceEventType: null, sourceCodeNote: null, time: event.imported_at, timeLabel: 'Imported',
+      sourceEventKind: null, sourceEventType: null, sourceCodeNote: null, time: event.imported_at, timeLabel: 'Imported',
       customFormatScore, customFormats, markFailed: null,
       facts: [
         fact('Operation', event.id), ...(event.import_anyway ? [fact('Import anyway', 'You imported this file although the profile refused it')] : []), fact('Historical file', `${fileDomain} file ${event.file.id}`),
@@ -315,8 +380,10 @@ export function describeEvent(event: NamedHistoryEvent): HistoryEventView {
     if (fileDomain !== domain) warnings.push(`Historical file domain (${fileDomain}) does not match the target domain (${domain}).`);
     return {
       key: `deletion:${event.id}`, origin: 'native_deletion', originLabel: 'Recorded by hrrdarr', domain, target: label,
+      sourceTitle: event.path.split('/').pop() || event.path,
+      receiptId: null,
       eventLabel: event.reason === 'upgrade' ? 'Replaced file moved to recycle bin' : event.recycle_path === null ? 'File deleted' : 'File deleted (moved to recycle bin)',
-      sourceEventType: null, sourceCodeNote: null, time: event.deleted_at, timeLabel: 'Removed',
+      sourceEventKind: null, sourceEventType: null, sourceCodeNote: null, time: event.deleted_at, timeLabel: 'Removed',
       customFormatScore, customFormats, markFailed: null,
       facts: [
         fact('Deletion', event.deletion_id), fact('Reason', event.reason === 'manual' ? 'Manual (explicit request)' : event.reason === 'upgrade' ? 'Upgrade (an import replaced this file)' : event.reason),
@@ -331,7 +398,9 @@ export function describeEvent(event: NamedHistoryEvent): HistoryEventView {
   return {
     key: `source:${id.application}:${id.fingerprint}:${id.source_id}`, origin: 'source_snapshot',
     originLabel: `From a ${APPLICATION_LABELS[id.application] ?? id.application} backup`, domain, target: label,
-    eventLabel: semantic, sourceEventType: `${event.source_event_type}`, sourceCodeNote: sourceCodeNote(event.source_event_type, event.target),
+    sourceTitle: event.source_title || null,
+    receiptId: null,
+    eventLabel: semantic, sourceEventKind: event.event_type, sourceEventType: `${event.source_event_type}`, sourceCodeNote: sourceCodeNote(event.source_event_type, event.target),
     time: event.occurred_at, timeLabel: 'Occurred',
     customFormatScore, customFormats, markFailed: null,
     columns,

@@ -1,13 +1,7 @@
 //! Display settings live in the revisioned library document, one per media domain.
 use super::*;
 use crate::calendar::MovieReleaseType;
-
-#[derive(Serialize, Deserialize, ts_rs::TS)]
-#[serde(rename_all = "snake_case")]
-pub(super) enum InterfaceLanguage {
-    En,
-    Is,
-}
+pub(crate) use crate::localization::InterfaceLanguage;
 
 #[derive(Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "snake_case")]
@@ -81,6 +75,40 @@ pub(super) struct LibraryDisplay {
 }
 
 impl LibraryDisplay {
+    pub(super) fn default_for(domain: Domain, language: InterfaceLanguage) -> Self {
+        let tv = domain == Domain::Tv;
+        Self {
+            language,
+            movie_info_language: None,
+            locale: language.default_locale().into(),
+            time_zone: "local".into(),
+            date_style: DateStyle::Full,
+            first_day_of_week: None,
+            week_column_header: None,
+            show_relative_dates: None,
+            time_style: TimeStyle::TwentyFour,
+            theme: Theme::Light,
+            columns: vec![
+                LibrarySort::Year,
+                LibrarySort::Profile,
+                LibrarySort::Size,
+                LibrarySort::Files,
+                LibrarySort::Monitoring,
+            ],
+            unmonitored: false,
+            specials: tv.then_some(true),
+            premieres_only: tv.then_some(false),
+            all_day: tv.then_some(false),
+            release_types: (!tv).then(|| {
+                vec![
+                    MovieReleaseType::InCinemas,
+                    MovieReleaseType::Digital,
+                    MovieReleaseType::Physical,
+                ]
+            }),
+        }
+    }
+
     pub(super) fn validate(&self, domain: Domain) -> Result<()> {
         // The browser resolves the zone with its own Intl database. Never interpret it as a path.
         let zone = self.time_zone.as_str();
@@ -139,22 +167,72 @@ pub(crate) async fn movie_info_language(c: &Connection) -> Result<String> {
             movie_info_language: Some(code),
             ..
         }) => code,
-        Some(LibraryDisplay {
-            language: InterfaceLanguage::Is,
-            ..
-        }) => "is".into(),
-        _ => "en".into(),
+        Some(LibraryDisplay { language, .. }) => language.code().into(),
+        None => "en".into(),
     })
 }
 
-pub(crate) async fn ui_language(c: &Connection, domain: Domain) -> Result<&'static str> {
+pub(crate) async fn ui_interface_language(
+    c: &Connection,
+    domain: Domain,
+) -> Result<InterfaceLanguage> {
     let settings = read_ui_settings(c).await?;
     let view = match domain {
         Domain::Tv => settings.library.tv,
         Domain::Movies => settings.library.movies,
     };
-    Ok(match view.display.map(|d| d.language) {
-        Some(InterfaceLanguage::Is) => "is",
-        _ => "en",
-    })
+    Ok(view.display.map_or(InterfaceLanguage::En, |d| d.language))
+}
+
+pub(crate) async fn set_ui_language(
+    c: &Connection,
+    domain: Domain,
+    language: InterfaceLanguage,
+) -> Result<()> {
+    let mut current = read_ui_settings(c).await?;
+    let view = match domain {
+        Domain::Tv => &mut current.library.tv,
+        Domain::Movies => &mut current.library.movies,
+    };
+    match &mut view.display {
+        Some(display) => display.language = language,
+        None => view.display = Some(LibraryDisplay::default_for(domain, language)),
+    }
+    current.library.validate()?;
+    let json =
+        serde_json::to_string(&current.library).map_err(|_| bad("Invalid library preferences"))?;
+    c.execute(
+        "INSERT INTO library_preferences(id,revision,settings) VALUES(1,1,?)
+         ON CONFLICT(id) DO UPDATE SET revision=revision+1,settings=excluded.settings",
+        [json],
+    )
+    .await?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn set_ui_language_and_movie_info_language_follow_all_interface_languages() {
+        let dir = std::env::temp_dir().join(format!("display-lang-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = Database::open_local(dir.join("test.db")).await.unwrap();
+        let c = db.connect().await.unwrap();
+        assert_eq!(movie_info_language(&c).await.unwrap(), "en");
+        set_ui_language(&c, Domain::Movies, InterfaceLanguage::PtBr)
+            .await
+            .unwrap();
+        assert_eq!(
+            ui_interface_language(&c, Domain::Movies).await.unwrap(),
+            InterfaceLanguage::PtBr
+        );
+        assert_eq!(
+            ui_interface_language(&c, Domain::Tv).await.unwrap(),
+            InterfaceLanguage::En
+        );
+        assert_eq!(movie_info_language(&c).await.unwrap(), "pt-br");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

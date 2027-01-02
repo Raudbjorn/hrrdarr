@@ -663,9 +663,9 @@ export const deleteRefreshSchedule = (input: RefreshScheduleDelete) => validOper
 export const getWorkspaceCounts = () =>
   request<import('./api.generated').WorkspaceCounts>('/api/v1/workspace-counts', undefined, undefined, true);
 
-export function getQueueSnapshot(target:RefreshTarget, offset=0, filter: Pick<import('./api.generated').QueueQuery, 'q'|'sort'|'descending'> = {}) {
+export function getQueueSnapshot(target:RefreshTarget, offset=0, filter: Pick<import('./api.generated').QueueQuery, 'q'|'sort'|'descending'> & { limit?: 25 | 100 } = {}) {
   if(!validOperation(target.provider_id))return invalidProvider<QueueSnapshot>();
-  const params=new URLSearchParams({provider_id:target.provider_id,media_type:target.media_type,limit:'25',offset:String(offset)});
+  const params=new URLSearchParams({provider_id:target.provider_id,media_type:target.media_type,limit:String(filter.limit ?? 25),offset:String(offset)});
   if(filter.q)params.set('q',filter.q);
   if(filter.sort)params.set('sort',filter.sort);
   if(filter.descending!==undefined)params.set('descending',String(filter.descending));
@@ -715,7 +715,7 @@ const validBlocklistIdentity = (id:BlocklistIdentity) => 'receipt_id' in id ? va
 const invalidBlocklist = <T>(): Promise<Result<T>> => Promise.resolve({ok:false,error:'Invalid blocklist identity or selection.'});
 export const listBlocklist = (query:BlocklistQuery = {}) => {
   const params=new URLSearchParams({limit:String(query.limit??25),offset:String(query.offset??0)});
-  for(const field of ['media_type','series_ids','movie_ids','protocols','sort','sort_direction'] as const) if(query[field]!==undefined) params.set(field,String(query[field]));
+  for(const field of ['media_type','series_ids','movie_ids','protocols','q','sort','sort_direction'] as const) if(query[field]!==undefined) params.set(field,String(query[field]));
   return request<ApiPage<BlocklistEntry>>(`/api/v1/blocklist?${params}`,undefined,undefined,true);
 };
 export const deleteBlocklistEntry = (id:BlocklistIdentity) => validBlocklistIdentity(id) ? request<void>(`/api/v1/blocklist/${'receipt_id' in id ? `failures/${id.receipt_id}` : `${id.application}/${id.fingerprint}/${id.source_id}`}`,undefined,'DELETE',true) : invalidBlocklist<void>();
@@ -1388,10 +1388,10 @@ const AUTHORIZATION_TIMEOUT_MS = 30_000;
 export type TmdbListChoice = { id: number; name: string; item_count: number };
 export const loadTmdbLists = (account_id: string, access_token: string) =>
   request<TmdbListChoice[]>(`${IL}/tmdb/lists`, { account_id, access_token }, 'POST', true, 100_000);
-export const startTmdbGrant = (app_token: string) =>
-  request<string>(`${IL}/tmdb/request`, { app_token }, 'POST', true, AUTHORIZATION_TIMEOUT_MS);
-export const createTmdbList = (app_token: string, request_token: string, draft: ImportListInput) =>
-  request<ImportList>(`${IL}/tmdb/complete`, { app_token, request_token, draft }, 'POST', true, AUTHORIZATION_TIMEOUT_MS);
+export const startTmdbGrant = (app_token?: string) =>
+  request<string>(`${IL}/tmdb/request`, app_token ? { app_token } : {}, 'POST', true, AUTHORIZATION_TIMEOUT_MS);
+export const createTmdbList = (app_token: string | undefined, request_token: string, draft: ImportListInput) =>
+  request<ImportList>(`${IL}/tmdb/complete`, { ...(app_token ? { app_token } : {}), request_token, draft }, 'POST', true, AUTHORIZATION_TIMEOUT_MS);
 const ilAuth = (id: string, suffix = '') => `${IL}/${id}/authorization${suffix}`;
 export const getImportListAuthorization = (id: string) => validUuid(id) ? request<ImportListAuthorization>(ilAuth(id), undefined, undefined, true) : badListId<ImportListAuthorization>();
 export const startImportListAuthorization = (id: string) => validUuid(id) ? request<ImportListAuthorization>(ilAuth(id), undefined, 'POST', true, AUTHORIZATION_TIMEOUT_MS) : badListId<ImportListAuthorization>();

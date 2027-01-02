@@ -300,10 +300,11 @@ movies. Add up to 32 title filters to each library and select **Save UI
 settings**. In Library, choose a saved filter or clear it to show all titles.
 Explicit links take precedence over the starting library.
 
-Open **Display and Calendar** under each library to choose English or Icelandic
-navigation, theme, visible table columns, locale, date and time format, time
-zone and Calendar defaults. Browser-saved Calendar options take precedence.
-Older clients that omit the display block keep its last saved values.
+Open **Display and Calendar** under each library to choose from the 16 supported
+interface languages (see [localization.md](localization.md); untranslated copy
+falls back to English), theme, visible table columns, locale, date and time
+format, time zone and Calendar defaults. Browser-saved Calendar options take
+precedence. Older clients that omit the display block keep its last saved values.
 
 Library and Statistics share server filters. Wanted and Activity store named
 filters in this browser, scoped by view and media. Reopening a filter starts

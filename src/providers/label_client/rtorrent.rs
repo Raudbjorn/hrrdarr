@@ -6,7 +6,7 @@ use super::{
     Wire, WireInfo, valid_hash,
 };
 use crate::providers::{
-    Credentials, TorrentLabelScope,
+    Credentials, TorrentLabelScope, TorrentQueuePriority,
     http::{HttpError, HttpOperation, HttpRequestBody},
     qbittorrent::{AddSource, Control, QbitError},
     scopes::{valid_remote_directory, valid_torrent_label},
@@ -19,6 +19,8 @@ const MAX_XML_NODES: u32 = 400_000;
 /// rTorrent loads asynchronously: `load.*` returns before the torrent is listed.
 const VISIBLE_ATTEMPTS: u32 = 15;
 const VISIBLE_INTERVAL: Duration = Duration::from_millis(200);
+const PRIORITY_OFF: i64 = 0;
+const PRIORITY_LOW: i64 = 1;
 const PRIORITY_NORMAL: i64 = 2;
 const PRIORITY_HIGH: i64 = 3;
 const LIST_FIELDS: [&str; 16] = [
@@ -511,8 +513,25 @@ impl Wire for RtorrentWire<'_, '_> {
         if let Some(dir) = &request.scope.directory {
             args.push(Arg::Str(format!("d.directory.set={dir}")));
         }
-        if request.first {
-            args.push(Arg::Str(format!("d.priority.set={PRIORITY_HIGH}")));
+        match request.priority {
+            TorrentQueuePriority::VeryLow => {
+                args.push(Arg::Str(format!("d.priority.set={PRIORITY_OFF}")));
+            }
+            TorrentQueuePriority::Low => {
+                args.push(Arg::Str(format!("d.priority.set={PRIORITY_LOW}")));
+            }
+            TorrentQueuePriority::Last => {}
+            TorrentQueuePriority::First => {
+                args.push(Arg::Str(format!("d.priority.set={PRIORITY_HIGH}")));
+            }
+        }
+        if let Some(ratio) = request.ratio_limit {
+            let permille = (ratio * 1000.0).round() as u64;
+            args.push(Arg::Str(format!("d.custom.set=seed_ratio,{permille}")));
+        }
+        if let Some(minutes) = request.seeding_minutes {
+            let seconds = minutes.saturating_mul(60);
+            args.push(Arg::Str(format!("d.custom.set=seed_time,{seconds}")));
         }
         if self.call(method, &args).await?.int() != Some(0) {
             return Err(QbitError::MutationUnknown);

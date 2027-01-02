@@ -125,7 +125,7 @@ async fn backup(path: &Path, root: &Path, version: i64) -> Vec<u8> {
     for (id, title, date, protocol, quality) in [
         (
             1,
-            "Zeta pack",
+            "Zeta pack Élite",
             "2020-01-01T00:00:00.1000Z",
             2,
             match version {
@@ -265,6 +265,35 @@ async fn source_blocklist_pages_and_atomic_removals_survive_reopen_and_reupload(
         page(&base, "?sort=source_title&sort_direction=asc").await["items"][0]["source_title"],
         "Alpha release"
     );
+    // Match the exact accented letter while folding ASCII on both sides of LIKE.
+    assert_eq!(page(&base, "?q=%C3%89lite").await["total"], 3);
+    assert_eq!(page(&base, "?q=%C3%A9lite").await["total"], 0);
+    let searched = page(&base, "?q=alpha").await;
+    assert_eq!(searched["total"], 3);
+    assert!(
+        searched["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|v| v["source_title"] == "Alpha release")
+    );
+    let searched_tv = page(&base, "?media_type=tv&q=alpha").await;
+    assert_eq!(searched_tv["total"], 1);
+    assert_eq!(searched_tv["items"][0]["source_title"], "Alpha release");
+    let by_library_tv = page(&base, "?q=series").await;
+    assert_eq!(by_library_tv["total"], 2);
+    let by_library_movie = page(&base, "?q=movie").await;
+    assert_eq!(by_library_movie["total"], 4);
+    assert_eq!(
+        page(&base, "?q=BLOCKLIST_PRIVATE").await["total"],
+        0,
+        "private snapshot fields must not be searchable via q"
+    );
+    assert_eq!(
+        page(&base, "?q=%25_").await["total"],
+        0,
+        "LIKE wildcards in q must be escaped literally"
+    );
     let by_quality = page(&base, "?sort=quality&sort_direction=asc").await;
     assert_eq!(by_quality["total"], 6);
     let quality_ids: Vec<i64> = by_quality["items"]
@@ -292,6 +321,7 @@ async fn source_blocklist_pages_and_atomic_removals_survive_reopen_and_reupload(
         "?limit=101",
         // V3 clients page deeper than the former 10,000 row bound (#334).
         "?offset=100001",
+        "?q=bad%00text",
         "?unknown=1",
     ] {
         assert_eq!(

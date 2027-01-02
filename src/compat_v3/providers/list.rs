@@ -55,6 +55,68 @@ struct Options {
     minimum_availability: Option<String>,
     quality_profile_id: Option<i32>,
     root_folder_path: Option<String>,
+    clean_library_level: Option<String>,
+    list_sync_level: Option<String>,
+}
+
+fn check_per_list_cleanup_level(property: &str, level: Option<&str>) -> Result<()> {
+    match level {
+        None | Some("disabled") => Ok(()),
+        Some(
+            "logOnly" | "keepAndUnmonitor" | "keepAndTag" | "removeAndKeep" | "removeAndDelete",
+        ) => Err(Failure::because(
+            StatusCode::BAD_REQUEST,
+            "consent_required",
+            "Per-list import list cleanup requires native preview and explicit consent in hrrdarr",
+            Some(property),
+        )),
+        Some(_) => Err(invalid()),
+    }
+}
+
+fn parse_language_profile_ids(value: Value) -> Result<Option<String>> {
+    let mut ids = Vec::new();
+    let mut push_id = |id: i64| -> Result<()> {
+        if !(1..=i64::from(i32::MAX)).contains(&id) || ids.len() >= 100 {
+            return Err(invalid());
+        }
+        if !ids.contains(&id) {
+            ids.push(id);
+        }
+        Ok(())
+    };
+    match value {
+        Value::Null => {}
+        Value::Number(n) => push_id(n.as_i64().ok_or_else(invalid)?)?,
+        Value::Array(items) => {
+            for item in items {
+                let id = match item {
+                    Value::Number(n) => n.as_i64().ok_or_else(invalid)?,
+                    Value::String(s) => s.trim().parse::<i64>().map_err(|_| invalid())?,
+                    _ => return Err(invalid()),
+                };
+                push_id(id)?;
+            }
+        }
+        Value::String(raw) => {
+            for part in raw.split(|c: char| c == ',' || c.is_ascii_whitespace()) {
+                if !part.is_empty() {
+                    push_id(part.parse::<i64>().map_err(|_| invalid())?)?;
+                }
+            }
+        }
+        _ => return Err(invalid()),
+    }
+    if ids.is_empty() {
+        Ok(None)
+    } else {
+        Ok(Some(
+            ids.into_iter()
+                .map(|id| id.to_string())
+                .collect::<Vec<_>>()
+                .join(","),
+        ))
+    }
 }
 async fn root(app: &Application, path: &str) -> Result<i64> {
     Ok(app
@@ -88,6 +150,8 @@ pub(super) async fn draft(
     let options: Options =
         serde_json::from_value(Value::Object(input.options.into_iter().collect()))
             .map_err(|_| invalid())?;
+    check_per_list_cleanup_level("cleanLibraryLevel", options.clean_library_level.as_deref())?;
+    check_per_list_cleanup_level("listSyncLevel", options.list_sync_level.as_deref())?;
     let schemas = lists::catalog::schemas();
     let mut selected = None;
     for schema in schemas.iter().filter(|s| s.domains.contains(&app.domain)) {
@@ -170,6 +234,17 @@ pub(super) async fn draft(
             secrets.insert(definition.name.to_string(), secret(field.value)?);
             continue;
         }
+        if schema.implementation == "sonarr" && definition.name == "language_profile_ids" {
+            match parse_language_profile_ids(field.value)? {
+                Some(joined) => {
+                    settings.insert(definition.name.into(), Setting::Text(joined));
+                }
+                None => {
+                    settings.remove(definition.name);
+                }
+            }
+            continue;
+        }
         if field.value.is_null()
             && ((!definition.required && old.is_none())
                 || (old.is_some()
@@ -179,7 +254,10 @@ pub(super) async fn draft(
         }
         let v: Setting = serde_json::from_value(field.value).map_err(Failure::value)?;
         if old.is_some()
-            && definition.name != "sync_season_monitoring"
+            && !matches!(
+                definition.name,
+                "sync_season_monitoring" | "language_profile_ids"
+            )
             && settings.get(definition.name) != Some(&v)
         {
             return Err(Failure::conflict(
@@ -385,6 +463,8 @@ pub(super) struct Bulk {
     quality_profile_id: Option<i32>,
     root_folder_path: Option<String>,
     minimum_availability: Option<String>,
+    clean_library_level: Option<String>,
+    list_sync_level: Option<String>,
 }
 impl Bulk {
     fn patch(&self, old: ImportList, folder: Option<i64>) -> Result<ImportListInput> {
@@ -451,6 +531,11 @@ pub(super) async fn bulk(
     no_parameters(query)?;
     let Json(body) = input.map_err(Failure::json)?;
     let deleting = method == axum::http::Method::DELETE;
+    if deleting && (body.clean_library_level.is_some() || body.list_sync_level.is_some()) {
+        return Err(invalid());
+    }
+    check_per_list_cleanup_level("cleanLibraryLevel", body.clean_library_level.as_deref())?;
+    check_per_list_cleanup_level("listSyncLevel", body.list_sync_level.as_deref())?;
     let changes = body.tags.is_some()
         || body.enabled.is_some()
         || body.enable_auto.is_some()

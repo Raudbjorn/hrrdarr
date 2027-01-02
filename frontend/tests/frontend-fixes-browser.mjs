@@ -191,14 +191,15 @@ try {
   await rp.getByRole('button', { name: 'Cancel release edit', exact: true }).click();
 
   state.providersMode = 'many';
-  await navigate(page, 'Queue');
-  const act = page.getByRole('region', { name: 'Activity', exact: true });
+  // Reasoning: #907 moved Download client handling and refresh settings (including client paging) to Settings -> Providers (#908).
+  await navigate(page, 'Providers');
+  const act = page.getByRole('region', { name: 'Download client handling and refresh settings', exact: true });
   await act.getByRole('button', { name: 'Next clients', exact: true }).click();
   await act.getByText('Providers 26–30 of 30; only download clients shown.').waitFor();
   state.providersMode = 'empty';
-  await act.getByRole('button', { name: 'Reload activity', exact: true }).click();
+  await act.getByRole('button', { name: 'Reload download handling', exact: true }).click();
   await act.getByText('Providers 0 of 0; only download clients shown.').waitFor();
-  assert.equal(await act.getByText(/\d+–0/).count(), 0, 'ActivityPanel must never render N–0');
+  assert.equal(await act.getByText(/\d+–0/).count(), 0, 'DownloadHandlingSettings must never render N–0');
 
   await navigate(page, 'Statistics');
   const tvStats = page.getByRole('region', { name: 'TV series', exact: true });

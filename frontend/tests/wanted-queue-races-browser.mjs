@@ -129,6 +129,19 @@ try {
   await button('Reload client downloads').click();
   await page.getByText('Download 7').waitFor();
   assert.deepEqual(queueOffsets.slice(-2),[25,0],'A current empty page still resets the offset');
+  // Changing sort or order in single-scope mode must reset the server offset to page 1.
+  await button('Next observations').click();
+  await page.getByText('Download 8').waitFor();
+  assert.equal(queueOffsets.at(-1),25);
+  await page.getByLabel('Sort downloads by').selectOption('progress');
+  await page.getByText('Download 9').waitFor();
+  assert.equal(queueOffsets.at(-1),0,'Changing sort must reset server offset to 0');
+  await button('Next observations').click();
+  await page.getByText('Download 10').waitFor();
+  assert.equal(queueOffsets.at(-1),25);
+  await page.getByLabel('Download order').selectOption('desc');
+  await page.getByText('Download 11').waitFor();
+  assert.equal(queueOffsets.at(-1),0,'Changing sort order must reset server offset to 0');
   assert.deepEqual(errors,[]);
   console.log('PASS Wanted same-query reload and Queue superseded empty-page recovery.');
 } finally {

@@ -61,7 +61,7 @@ fn fields() -> Vec<Field> {
             "client_id",
             "Client ID",
             FieldKind::Text,
-            "The Simkl app client id; sent as simkl-api-key and used to sign in.",
+            "The Simkl app client id; sent as simkl-api-key and used to sign in. Optional when HRRDARR_SIMKL_CLIENT_ID is configured.",
         )
         .required()
         .secret(),

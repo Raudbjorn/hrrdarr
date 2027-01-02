@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 mod feed;
 mod tracker;
-pub use feed::{FeedDomainTest, FeedTest};
+pub use feed::{FeedDomainTest, FeedTest, TorrentRssParserSettings, TorrentRssSettingsDetector};
 
 const XML_BYTES: usize = super::http::MAX_RESPONSE_BYTES;
 const MAX_ITEMS: u32 = 500;
@@ -2061,6 +2061,20 @@ pub async fn test_feed(
     }
     feed::test(operation, settings, access).await
 }
+/// A feed test that returns any succeeded domains alongside the failing domain so durable
+/// backoff can clear recovered scopes while recording the failing scope.
+pub(crate) async fn test_feed_with_scope(
+    operation: &super::http::HttpOperation<'_>,
+    settings: &ProviderSettings,
+    access: &IndexerAccess<'_>,
+) -> std::result::Result<FeedTest, (IndexerError, Vec<MediaDomain>, Option<MediaDomain>)> {
+    if settings.tracker_parts().is_some() {
+        return tracker::test(operation, settings, access)
+            .await
+            .map_err(|(error, domain)| (error, Vec::new(), domain));
+    }
+    feed::test_with_scope(operation, settings, access).await
+}
 /// A tracker test that names the failing domain so backoff stays scoped to it.
 pub(crate) async fn test_tracker_with_scope(
     operation: &super::http::HttpOperation<'_>,
@@ -2137,6 +2151,49 @@ pub(crate) async fn test_with_scope(
         domains,
     })
 }
+fn scope_multi_languages(settings: &ProviderSettings, domain: MediaDomain) -> Option<&[u32]> {
+    match (settings, domain) {
+        (
+            ProviderSettings::Torznab { tv: Some(s), .. }
+            | ProviderSettings::Newznab { tv: Some(s), .. },
+            MediaDomain::Tv,
+        ) => Some(&s.multi_languages),
+        (
+            ProviderSettings::Torznab {
+                movies: Some(s), ..
+            }
+            | ProviderSettings::Newznab {
+                movies: Some(s), ..
+            },
+            MediaDomain::Movies,
+        ) => Some(&s.multi_languages),
+        (ProviderSettings::Torrentrss { tv: Some(s), .. }, MediaDomain::Tv)
+        | (
+            ProviderSettings::Torrentrss {
+                movies: Some(s), ..
+            },
+            MediaDomain::Movies,
+        ) => Some(&s.multi_languages),
+        _ => match (settings.tracker_parts(), domain) {
+            (Some((_, Some(s), _)), MediaDomain::Tv)
+            | (Some((_, _, Some(s))), MediaDomain::Movies) => Some(&s.multi_languages),
+            _ => None,
+        },
+    }
+}
+
+fn apply_scope_multi_languages(settings: &ProviderSettings, page: &mut RawIndexerPage) {
+    if let Some(ids) =
+        scope_multi_languages(settings, page.media_type).filter(|ids| !ids.is_empty())
+    {
+        let choices = crate::languages::language_choices(page.media_type);
+        let tv = matches!(page.media_type, MediaDomain::Tv);
+        for item in &mut page.items {
+            apply_multi_languages(&mut item.metadata, ids, &choices, tv);
+        }
+    }
+}
+
 pub(crate) async fn raw_search(
     operation: &super::http::HttpOperation<'_>,
     settings: &ProviderSettings,
@@ -2144,10 +2201,14 @@ pub(crate) async fn raw_search(
     request: &IndexerSearch,
 ) -> Result<RawIndexerPage> {
     if matches!(settings, ProviderSettings::Torrentrss { .. }) {
-        return raw_feed(operation, settings, access, request).await;
+        let mut page = raw_feed(operation, settings, access, request).await?;
+        apply_scope_multi_languages(settings, &mut page);
+        return Ok(page);
     }
     if settings.tracker_parts().is_some() {
-        return tracker::raw_search(operation, settings, access, request).await;
+        let mut page = tracker::raw_search(operation, settings, access, request).await?;
+        apply_scope_multi_languages(settings, &mut page);
+        return Ok(page);
     }
     if !access.validate() {
         return Err(IndexerError::InvalidRequest);
