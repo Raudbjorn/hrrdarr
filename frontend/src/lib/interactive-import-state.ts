@@ -3,10 +3,14 @@ import type {
   Episode,
   ExtendedManualImportRequest,
   FilesystemMediaFile,
+  LibraryItem,
   ManualImportReconciliation,
   MediaDomain,
   Mode,
+  MovieParseResult,
+  TvParseResult,
 } from './api.generated';
+import type { FileMetadataCatalogs } from './file-metadata-draft';
 
 export interface InteractiveImportOwnerContext {
   domain: MediaDomain;
@@ -71,6 +75,7 @@ export const MAX_RECENT_FOLDERS = 15;
 export const MAX_FAVORITE_FOLDERS = 25;
 export const MAX_INTERACTIVE_IMPORT_BATCH = 100;
 export const MAX_PENDING_BATCH_STORAGE_CHARS = 262_144;
+export const INTERACTIVE_IMPORT_PAGE_SIZE = 50;
 
 const encoder = new TextEncoder();
 
@@ -259,28 +264,60 @@ export interface ReconciledRowOutcome {
   selected: boolean;
   statusMessage: string;
   keepOperationId: boolean;
-  category: 'complete' | 'active' | 'recovery' | 'not_admitted';
+  category: 'complete' | 'active' | 'recovery' | 'not_admitted' | 'inconclusive';
 }
+
+const KNOWN_OPERATION_PHASES = new Set(['preview', 'staging', 'staged', 'published', 'committed', 'complete']);
 
 export function classifyReconciliation(
   batch: PendingInteractiveBatch,
   reconciliations: readonly ManualImportReconciliation[],
 ): ReconciledRowOutcome[] {
-  const byOp = new Map(reconciliations.map(item => [item.operation_id, item]));
+  const byOp = new Map<string, ManualImportReconciliation>();
+  const duplicates = new Set<string>();
+  if (Array.isArray(reconciliations)) {
+    for (const item of reconciliations) {
+      if (!item || typeof item !== 'object' || typeof item.operation_id !== 'string') continue;
+      if (byOp.has(item.operation_id)) duplicates.add(item.operation_id);
+      else byOp.set(item.operation_id, item);
+    }
+  }
   return batch.operations.map(op => {
     const rec = byOp.get(op.operationId);
-    const st = rec?.operation?.status;
+    if (!rec || duplicates.has(op.operationId)) {
+      return {
+        key: op.key,
+        operationId: op.operationId,
+        status: 'uncertain',
+        selected: false,
+        statusMessage: 'Reconciliation omitted or duplicated this operation; retry before re-authorizing.',
+        keepOperationId: true,
+        category: 'inconclusive',
+      };
+    }
+    const st = rec.operation?.status;
+    if (st !== undefined && !KNOWN_OPERATION_PHASES.has(st)) {
+      return {
+        key: op.key,
+        operationId: op.operationId,
+        status: 'uncertain',
+        selected: false,
+        statusMessage: `Unrecognized server status (${st}); retry reconciliation before re-authorizing.`,
+        keepOperationId: true,
+        category: 'inconclusive',
+      };
+    }
     if (st === 'complete') {
       return { key: op.key, operationId: op.operationId, status: 'imported', selected: false, statusMessage: 'Import complete', keepOperationId: true, category: 'complete' };
     }
-    if (rec?.active_command || (st && st !== 'preview' && !rec?.operation?.error_code && !rec?.operation?.recovery_required)) {
-      return { key: op.key, operationId: op.operationId, status: 'queued', selected: false, statusMessage: `Server status: ${rec?.active_command?.status ?? st}`, keepOperationId: true, category: 'active' };
+    if (rec.active_command || (st && st !== 'preview' && !rec.operation?.error_code && !rec.operation?.recovery_required)) {
+      return { key: op.key, operationId: op.operationId, status: 'queued', selected: false, statusMessage: `Server status: ${rec.active_command?.status ?? st}`, keepOperationId: true, category: 'active' };
     }
-    if (rec?.operation?.recovery_required || rec?.operation?.error_code || rec?.operation?.path_failure_code) {
+    if (rec.operation?.recovery_required || rec.operation?.error_code || rec.operation?.path_failure_code) {
       const code = rec.operation.path_failure_code ?? rec.operation.error_code ?? 'recovery_required';
       return { key: op.key, operationId: op.operationId, status: 'failed', selected: false, statusMessage: `Needs recovery (${code})`, keepOperationId: true, category: 'recovery' };
     }
-    return { key: op.key, operationId: op.operationId, status: 'ready', selected: true, statusMessage: 'Not queued on server; ready for explicit re-authorization', keepOperationId: !!rec?.operation, category: 'not_admitted' };
+    return { key: op.key, operationId: op.operationId, status: 'ready', selected: true, statusMessage: 'Not queued on server; ready for explicit re-authorization', keepOperationId: !!rec.operation, category: 'not_admitted' };
   });
 }
 
@@ -407,4 +444,94 @@ export function formatBitmaskLabels(mask: number, choices: readonly CustomFormat
   if (!mask) return emptyLabel;
   const labels = choices.filter(c => (mask & c.value) !== 0).map(c => c.label);
   return labels.length ? labels.join(', ') : `0x${mask.toString(16)}`;
+}
+
+export function buildParsedImportRow(args: {
+  scope: MediaDomain;
+  file: FilesystemMediaFile;
+  parsed: TvParseResult | MovieParseResult | null;
+  initialOwner: InteractiveImportOwnerContext | null;
+  libById: ReadonlyMap<number, LibraryItem>;
+  catalogs: FileMetadataCatalogs | null;
+  retainedOp: PendingInteractiveOperation | null;
+}): InteractiveImportRow {
+  const { scope, file, parsed, initialOwner, libById, catalogs, retainedOp } = args;
+  let ownerId: number | null = initialOwner && initialOwner.domain === scope ? initialOwner.id : null;
+  let ownerTitle = initialOwner && initialOwner.domain === scope ? initialOwner.title : '';
+  let ownerPath = initialOwner && initialOwner.domain === scope ? initialOwner.path : '';
+  let season: number | null = null;
+  let episodeIds: number[] = [];
+  let parsedQualityName: string | null = null;
+  let parsedLanguages: string[] = [];
+  let matchNote = '';
+  let releaseType: number | null = null;
+
+  if (parsed) {
+    parsedQualityName = parsed.parsed?.quality_name ?? null;
+    parsedLanguages = parsed.parsed?.languages ?? [];
+    if (scope === 'movies' && 'movie' in parsed && parsed.movie) {
+      const changedOwner = ownerId !== parsed.movie.id;
+      ownerId = parsed.movie.id;
+      ownerTitle = parsed.movie.year ? `${parsed.movie.title} (${parsed.movie.year})` : parsed.movie.title;
+      ownerPath = libById.get(parsed.movie.id)?.path ?? (changedOwner ? '' : ownerPath);
+      matchNote = `Matched ${ownerTitle}`;
+    } else if (scope === 'tv' && 'series' in parsed && parsed.series) {
+      const changedOwner = ownerId !== parsed.series.id;
+      ownerId = parsed.series.id;
+      ownerTitle = parsed.series.title;
+      ownerPath = libById.get(parsed.series.id)?.path ?? (changedOwner ? '' : ownerPath);
+      if (parsed.episodes.length > 0) {
+        season = parsed.episodes[0].season;
+        episodeIds = parsed.episodes.map(ep => ep.id);
+        releaseType = parsed.episodes.length > 1 ? 2 : 1;
+        matchNote = `Matched ${ownerTitle} (${parsed.episodes.map(e => `S${String(e.season).padStart(2, '0')}E${String(e.number).padStart(2, '0')}`).join(', ')})`;
+      } else {
+        matchNote = `Matched series ${ownerTitle}; select season and episode(s)`;
+      }
+    }
+  }
+
+  const releaseGroup = extractReleaseGroup(file.name);
+  return {
+    key: file.path,
+    file,
+    selected: retainedOp ? false : ownerId !== null && (scope === 'movies' || episodeIds.length > 0),
+    parsedQualityName,
+    parsedLanguages,
+    parsedReleaseGroup: releaseGroup,
+    matchNote,
+    ownerId,
+    ownerTitle,
+    ownerPath,
+    season,
+    episodeIds,
+    qualityId: catalogs ? resolveQualityId(parsedQualityName, catalogs.qualities) : null,
+    languageIds: catalogs ? resolveLanguageIds(parsedLanguages, catalogs.languages) : [],
+    releaseGroup,
+    indexerFlags: 0,
+    releaseType,
+    replaceExisting: false,
+    selectionGen: 0,
+    status: retainedOp ? 'uncertain' : 'ready',
+    operationId: retainedOp?.operationId ?? null,
+    statusMessage: retainedOp ? 'Admission outcome unknown. Reconcile before re-authorizing.' : '',
+  };
+}
+
+export async function fetchAllSeasonEpisodes(
+  seriesId: number,
+  season: number,
+  fetchPage: (seriesId: number, season: number, offset: number) => Promise<{ ok: true; data: { items: Episode[]; total: number } } | { ok: false }>,
+  isAlive: () => boolean,
+): Promise<{ complete: boolean; items: Episode[] }> {
+  const collected: Episode[] = [];
+  let offset = 0;
+  for (let pageIndex = 0; pageIndex < 40; pageIndex++) {
+    const page = await fetchPage(seriesId, season, offset);
+    if (!isAlive() || !page.ok) return { complete: false, items: [] };
+    collected.push(...page.data.items.filter(ep => ep.series_id === seriesId && ep.season === season));
+    offset += page.data.items.length;
+    if (!page.data.items.length || offset >= page.data.total) return { complete: true, items: collected };
+  }
+  return { complete: false, items: collected };
 }

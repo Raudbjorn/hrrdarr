@@ -462,8 +462,16 @@ export const listMovieAlternativeTitles = (movieId: number) => validId(movieId) 
 export const getMovieFacts = (movieId: number) => validId(movieId) ? request<import('./api.generated').MovieFacts>(`/api/v1/movies/${movieId}/facts`, undefined, undefined, true) : invalid<import('./api.generated').MovieFacts>();
 export const listMovieCredits = (movieId: number) => validId(movieId) ? request<ApiPage<MovieCredit>>(`/api/v1/movies/credits?movie_id=${movieId}&limit=500`, undefined, undefined, true) : invalid<ApiPage<MovieCredit>>();
 const SEASON_EPISODES = 500;
-/** The episodes of one season, up to the API's page limit. */
-export const listSeasonEpisodes = (seriesId: number, season: number) => validId(seriesId) ? request<ApiPage<Episode>>(`/api/v1/episodes?series_id=${seriesId}&season=${season}&limit=${SEASON_EPISODES}`, undefined, undefined, true) : invalid<ApiPage<Episode>>();
+/** One page of episodes in a season (limit 500), with optional pagination offset. */
+export const listSeasonEpisodes = (seriesId: number, season: number, offset = 0) =>
+  validId(seriesId)
+    ? request<ApiPage<Episode>>(
+        `/api/v1/episodes?series_id=${seriesId}&season=${season}&limit=${SEASON_EPISODES}${offset > 0 ? `&offset=${Math.max(0, Math.floor(offset))}` : ''}`,
+        undefined,
+        undefined,
+        true,
+      )
+    : invalid<ApiPage<Episode>>();
 export const monitorEpisode = (id: number, monitored: boolean) => validId(id) ? request<Episode>(`/api/v1/episodes/${id}`, {monitored}, 'PUT', true) : invalid<Episode>();
 export const listImportFolder = (media_type: MediaDomain, path: string) =>
   request<FilesystemMediaFiles>(`/api/v1/filesystem/media-files?${new URLSearchParams({path, media_type})}`, undefined, undefined, true);

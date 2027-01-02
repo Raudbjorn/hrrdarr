@@ -32,6 +32,15 @@ BEGIN
  WHERE operation_id=NEW.operation_id AND state='active'
   AND EXISTS(SELECT 1 FROM import_journal j WHERE j.operation_id=NEW.operation_id AND j.phase='preview')
   AND NOT EXISTS(SELECT 1 FROM manual_import_commands mc WHERE mc.operation_id=NEW.operation_id AND mc.status IN ('queued','retry_wait','running'));
+ INSERT INTO client_controls(candidate_id,automatic,action)
+ SELECT r.candidate_id,1,'mark_imported' FROM manual_import_receipt_members r
+ JOIN manual_import_complete_coverage cov ON cov.candidate_id=r.candidate_id
+ JOIN rss_candidates c ON c.id=r.candidate_id AND c.status='observed'
+ JOIN providers p ON p.id=c.client_id AND p.revision=c.client_revision AND p.enabled=1
+ JOIN provider_scopes s ON s.provider_id=p.id AND s.media_type=c.media_type
+ LEFT JOIN download_scope_options o ON o.provider_id=p.id AND o.media_type=c.media_type
+ WHERE r.operation_id=NEW.operation_id AND coalesce(s.imported_category,o.imported_category) IS NOT NULL
+ ON CONFLICT(candidate_id,automatic) DO NOTHING;
 END;
 DROP TRIGGER manual_receipt_after_complete;
 DROP VIEW manual_import_complete_coverage;

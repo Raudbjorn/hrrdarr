@@ -1879,6 +1879,136 @@ async fn multi_file_manual_receipt_defers_completion_until_all_members_finish() 
     assert_eq!(controls_cand2, 1);
     drop(c);
 
+    // Scenario 9c: completing member A while member B is queued defers mark_imported, then
+    // cancelling member B immediately completes coverage AND schedules mark_imported.
+    let (tv_root5, ep5) = add_series(&ctx.base, &ctx.scratch.0, 145).await;
+    let (tv_root6, ep6) = add_series(&ctx.base, &ctx.scratch.0, 146).await;
+    let c = ctx.db.connect().await.unwrap();
+    let series5: i64 = c
+        .query("SELECT series_id FROM episodes WHERE id=?", [ep5])
+        .await
+        .unwrap()
+        .next()
+        .await
+        .unwrap()
+        .unwrap()
+        .get(0)
+        .unwrap();
+    let cand3_id = Uuid::new_v4().to_string();
+    let fp3 = "d".repeat(64);
+    let obs_hash3 = "3".repeat(40);
+    let sub_ident3 = json!({
+        "version": 1,
+        "target": { "media_type": "episode", "id": ep5 },
+        "hashes": [obs_hash3],
+        "settings_fingerprint": fp3,
+        "payload_sha256": payload_sha
+    })
+    .to_string();
+    c.execute_batch(&format!(
+        "INSERT INTO rss_candidates(id,command_id,media_type,indexer_id,indexer_revision,client_id,client_revision,fingerprint,title,private_payload,series_id,status,decision_reasons_json,attempts,created_at,updated_at,selection_kind)
+            VALUES('{cand3_id}','{rss_cmd_id}','tv','{indexer_id}',1,'{client_id}',1,'{fp3}','Pack3.S01',zeroblob(32),{series5},'pending','[]',0,1,1,'legacy_fixed');
+         INSERT INTO rss_candidate_episodes(candidate_id,series_id,episode_id) VALUES('{cand3_id}',{series5},{ep5});
+         UPDATE rss_candidates SET status='prepared',submission_identity_json='{sub_ident3}' WHERE id='{cand3_id}';
+         INSERT INTO rss_hash_claims(client_id,hash,candidate_id) VALUES('{client_id}','{obs_hash3}','{cand3_id}');
+         UPDATE rss_candidates SET status='submitting',private_payload=NULL WHERE id='{cand3_id}';
+         UPDATE rss_candidates SET status='observed',observed_hash='{obs_hash3}' WHERE id='{cand3_id}';"
+    ))
+    .await
+    .unwrap();
+    drop(c);
+
+    let src5 = ctx.scratch.0.join("pack3-e1.mkv");
+    let src6 = ctx.scratch.0.join("pack3-e2.mkv");
+    std::fs::write(&src5, b"ep5-pack-bytes").unwrap();
+    std::fs::write(&src6, b"ep6-pack-bytes").unwrap();
+    let (code, p5) = request(
+        &ctx.base,
+        "POST",
+        "/api/v1/imports",
+        json!({"target":{"media_type":"episode","id":ep5},"source":src5,"destination":tv_root5.join("ep5.mkv"),"mode":"copy","download_id":cand3_id}),
+    )
+    .await;
+    assert_eq!(code, 202, "{p5}");
+    let (code, p6) = request(
+        &ctx.base,
+        "POST",
+        "/api/v1/imports",
+        json!({"target":{"media_type":"episode","id":ep6},"source":src6,"destination":tv_root6.join("ep6.mkv"),"mode":"copy","download_id":cand3_id}),
+    )
+    .await;
+    assert_eq!(code, 202, "{p6}");
+    let op5 = p5["id"].as_str().unwrap().to_owned();
+    let op6 = p6["id"].as_str().unwrap().to_owned();
+    let (code, admitted3) = submit_batch(&ctx.base, vec![op5.clone(), op6.clone()], "normal").await;
+    assert_eq!(code, 202, "{admitted3}");
+    let cmd6 = admitted3[1]["id"].as_str().unwrap().to_owned();
+
+    // Complete op5 first while op6 is queued -> deferred.
+    let (code, _) = request(
+        &ctx.base,
+        "POST",
+        &format!("/api/v1/imports/{op5}/execute"),
+        json!({}),
+    )
+    .await;
+    assert_eq!(code, 200);
+    let c = ctx.db.connect().await.unwrap();
+    let controls_before_cancel: i64 = c
+        .query(
+            "SELECT count(*) FROM client_controls WHERE candidate_id=? AND action='mark_imported'",
+            [cand3_id.clone()],
+        )
+        .await
+        .unwrap()
+        .next()
+        .await
+        .unwrap()
+        .unwrap()
+        .get(0)
+        .unwrap();
+    assert_eq!(controls_before_cancel, 0);
+    drop(c);
+
+    // Cancel the remaining unfinished member op6 -> coverage becomes complete AND mark_imported is scheduled.
+    let (code, _) = request(
+        &ctx.base,
+        "POST",
+        &format!("/api/v1/manual-import/commands/{cmd6}/cancel"),
+        json!({}),
+    )
+    .await;
+    assert_eq!(code, 200);
+    let c = ctx.db.connect().await.unwrap();
+    assert!(
+        c.query(
+            "SELECT 1 FROM manual_import_complete_coverage WHERE candidate_id=?",
+            [cand3_id.clone()]
+        )
+        .await
+        .unwrap()
+        .next()
+        .await
+        .unwrap()
+        .is_some(),
+        "cancelling last unfinished member must complete coverage"
+    );
+    let controls_after_cancel: i64 = c
+        .query(
+            "SELECT count(*) FROM client_controls WHERE candidate_id=? AND action='mark_imported'",
+            [cand3_id.clone()],
+        )
+        .await
+        .unwrap()
+        .next()
+        .await
+        .unwrap()
+        .unwrap()
+        .get(0)
+        .unwrap();
+    assert_eq!(controls_after_cancel, 1);
+    drop(c);
+
     ctx.finish().await;
 }
 

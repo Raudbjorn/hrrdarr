@@ -8,6 +8,7 @@ import {
   decodeSavedFolders,
   deleteRecentFolder,
   extractReleaseGroup,
+  fetchAllSeasonEpisodes,
   formatBitmaskLabels,
   formatEpisodeSelection,
   isDefiniteAdmissionRejection,
@@ -200,6 +201,22 @@ test('pending batch recovery distinguishes definite rejection from unknown outco
     ['ready', true, 'not_admitted'],
   ]);
 
+  // Omitted, duplicated, or unrecognized server records remain inconclusive so caller retains pendingBatch.
+  const partialOutcomes = classifyReconciliation(batch, [
+    { operation_id: op1, operation: { id: op1, status: 'complete', error_code: null, path_failure_code: null, recovery_required: false }, active_command: null },
+  ]);
+  assert.deepEqual(partialOutcomes.map(o => [o.status, o.selected, o.category, o.keepOperationId]), [
+    ['imported', false, 'complete', true],
+    ['uncertain', false, 'inconclusive', true],
+  ]);
+  const unknownStatusOutcomes = classifyReconciliation(batch, [
+    { operation_id: op1, operation: { id: op1, status: 'future_phase', error_code: null, path_failure_code: null, recovery_required: false }, active_command: null },
+    { operation_id: op2, operation: { id: op2, status: 'preview', error_code: null, path_failure_code: null, recovery_required: false }, active_command: null },
+  ]);
+  assert.equal(unknownStatusOutcomes[0].category, 'inconclusive');
+  assert.equal(unknownStatusOutcomes[0].status, 'uncertain');
+  assert.equal(unknownStatusOutcomes[1].category, 'not_admitted');
+
   // persistPendingBatch must return false when localStorage throws or fails readback, and true on round-trip.
   const prevStorage = globalThis.localStorage;
   try {
@@ -238,4 +255,32 @@ test('pending batch recovery distinguishes definite rejection from unknown outco
     if (prevStorage === undefined) delete globalThis.localStorage;
     else globalThis.localStorage = prevStorage;
   }
+});
+
+test('fetchAllSeasonEpisodes paginates beyond 500 episodes before marking season complete', async () => {
+  const calls = [];
+  const res = await fetchAllSeasonEpisodes(
+    7,
+    1,
+    async (_seriesId, _season, offset) => {
+      calls.push(offset);
+      if (offset === 0) {
+        return { ok: true, data: { total: 502, items: [{ id: 1, series_id: 7, season: 1, number: 1, title: 'Ep 1' }, { id: 2, series_id: 7, season: 1, number: 2, title: 'Ep 2' }] } };
+      }
+      return { ok: true, data: { total: 502, items: Array.from({ length: 500 }, (_, i) => ({ id: i + 3, series_id: 7, season: 1, number: i + 3, title: `Ep ${i + 3}` })) } };
+    },
+    () => true,
+  );
+  assert.deepEqual(calls, [0, 2]);
+  assert.equal(res.complete, true);
+  assert.equal(res.items.length, 502);
+
+  const partial = await fetchAllSeasonEpisodes(
+    7,
+    1,
+    async (_s, _se, offset) => (offset === 0 ? { ok: true, data: { total: 600, items: [{ id: 1, series_id: 7, season: 1, number: 1, title: 'Ep 1' }] } } : { ok: false }),
+    () => true,
+  );
+  assert.equal(partial.complete, false);
+  assert.deepEqual(partial.items, []);
 });

@@ -26,20 +26,20 @@
   import { unresolvedWrites } from './unresolved-writes';
   import { libraryHash } from './routes';
   import {
+    INTERACTIVE_IMPORT_PAGE_SIZE,
     MAX_INTERACTIVE_IMPORT_BATCH,
     addRecentFolder,
     buildInteractiveImportRequest,
+    buildParsedImportRow,
     classifyReconciliation,
     deleteRecentFolder,
-    extractReleaseGroup,
+    fetchAllSeasonEpisodes,
     isDefiniteAdmissionRejection,
     loadPendingBatch,
     loadSavedFolders,
     normalizeFolderPath,
     persistPendingBatch,
     persistSavedFolders,
-    resolveLanguageIds,
-    resolveQualityId,
     rowValidationErrors,
     toggleFavorite,
     type InteractiveImportOwnerContext,
@@ -95,6 +95,7 @@
   let seriesSeasons = $state<Record<number, number[]>>({});
   let seriesEpisodes = $state<Record<string, Episode[]>>({});
   let rows = $state<InteractiveImportRow[]>([]);
+  let rowPage = $state(0);
 
   let alive = true;
   let loadEpoch = 0;
@@ -112,13 +113,18 @@
         row.releaseGroup.toLowerCase().includes(q),
     );
   });
+  const rowPageCount = $derived(Math.max(1, Math.ceil(visibleRows.length / INTERACTIVE_IMPORT_PAGE_SIZE)));
+  const activeRowPage = $derived(Math.min(rowPage, rowPageCount - 1));
+  const pagedRows = $derived(
+    visibleRows.slice(activeRowPage * INTERACTIVE_IMPORT_PAGE_SIZE, (activeRowPage + 1) * INTERACTIVE_IMPORT_PAGE_SIZE),
+  );
   const selectedRows = $derived(
     rows.filter(r => r.selected && r.status !== 'queued' && r.status !== 'imported' && r.status !== 'uncertain'),
   );
   const overBatchCap = $derived(selectedRows.length > MAX_INTERACTIVE_IMPORT_BATCH);
   const allVisibleSelected = $derived(
-    visibleRows.length > 0 &&
-      visibleRows.every(r => r.selected || r.status === 'queued' || r.status === 'imported' || r.status === 'uncertain'),
+    pagedRows.length > 0 &&
+      pagedRows.every(r => r.selected || r.status === 'queued' || r.status === 'imported' || r.status === 'uncertain'),
   );
   const currentFavorite = $derived(!!activeFolder && folders.favorites.includes(activeFolder));
 
@@ -172,18 +178,8 @@
     ]);
     if (!alive) return null;
     if (firstLib.ok) {
-      const collected = [...firstLib.data.items];
       libraryTotal = firstLib.data.total;
-      let offset = firstLib.data.items.length;
-      for (let page = 1; page < 50 && offset < firstLib.data.total && firstLib.data.items.length > 0; page++) {
-        const more = await listLibrary(scope, offset, { limit: 200 });
-        if (!alive) return null;
-        if (!more.ok || !more.data.items.length) break;
-        collected.push(...more.data.items);
-        offset += more.data.items.length;
-      }
-      const byId = new Map(collected.map(item => [item.id, item]));
-      libraryItems = [...byId.values()].sort((a, b) => a.title.localeCompare(b.title));
+      libraryItems = [...firstLib.data.items].sort((a, b) => a.title.localeCompare(b.title));
     }
     if (definitions.ok && schema.ok) {
       const parsed = fileMetadataCatalogs(scope, definitions.data, schema.data);
@@ -225,11 +221,9 @@
   async function loadSeasonEpisodesCached(seriesId: number, season: number): Promise<Episode[]> {
     const cacheKey = `${seriesId}:${season}`;
     if (seriesEpisodes[cacheKey]) return seriesEpisodes[cacheKey];
-    const page = await listSeasonEpisodes(seriesId, season);
-    if (!alive || !page.ok) return [];
-    const list = page.data.items.filter(ep => ep.series_id === seriesId && ep.season === season);
-    seriesEpisodes = { ...seriesEpisodes, [cacheKey]: list };
-    return list;
+    const fetched = await fetchAllSeasonEpisodes(seriesId, season, listSeasonEpisodes, () => alive);
+    if (fetched.complete) seriesEpisodes = { ...seriesEpisodes, [cacheKey]: fetched.items };
+    return fetched.items;
   }
 
   async function openFolder(rawPath: string) {
@@ -257,89 +251,30 @@
     }
 
     activeFolder = listing.data.path;
+    rowPage = 0;
     saveFolders(addRecentFolder(folders, listing.data.path));
 
     const libById = new Map(libraryItems.map(item => [item.id, item]));
     const parsedRows = await Promise.all(
       listing.data.files.map(async (file): Promise<InteractiveImportRow> => {
-        const stem = file.name.replace(/\.[^.]+$/, '');
-        const parsed = await queueFacts(scope, stem);
-        let ownerId: number | null = initialOwner && initialOwner.domain === scope ? initialOwner.id : null;
-        let ownerTitle = initialOwner && initialOwner.domain === scope ? initialOwner.title : '';
-        let ownerPath = initialOwner && initialOwner.domain === scope ? initialOwner.path : '';
-        let season: number | null = null;
-        let episodeIds: number[] = [];
-        let parsedQualityName: string | null = null;
-        let parsedLanguages: string[] = [];
-        let matchNote = '';
-        let releaseType: number | null = null;
-
-        if (parsed.ok) {
-          const data = parsed.data;
-          parsedQualityName = data.parsed?.quality_name ?? null;
-          parsedLanguages = data.parsed?.languages ?? [];
-          if (scope === 'movies' && 'movie' in data && data.movie) {
-            const changedOwner = ownerId !== data.movie.id;
-            ownerId = data.movie.id;
-            ownerTitle = data.movie.year ? `${data.movie.title} (${data.movie.year})` : data.movie.title;
-            const libEntry = libById.get(data.movie.id);
-            ownerPath = libEntry?.path ?? (changedOwner ? '' : ownerPath);
-            matchNote = `Matched ${ownerTitle}`;
-          } else if (scope === 'tv' && 'series' in data && data.series) {
-            const changedOwner = ownerId !== data.series.id;
-            ownerId = data.series.id;
-            ownerTitle = data.series.title;
-            const libEntry = libById.get(data.series.id);
-            ownerPath = libEntry?.path ?? (changedOwner ? '' : ownerPath);
-            if (data.episodes.length > 0) {
-              season = data.episodes[0].season;
-              episodeIds = data.episodes.map(ep => ep.id);
-              releaseType = data.episodes.length > 1 ? 2 : 1;
-              matchNote = `Matched ${ownerTitle} (${data.episodes.map(e => `S${String(e.season).padStart(2, '0')}E${String(e.number).padStart(2, '0')}`).join(', ')})`;
-            } else {
-              matchNote = `Matched series ${ownerTitle}; select season and episode(s)`;
-            }
-          }
-        }
-
-        if (ownerId !== null && !ownerPath) {
-          const fetched = await getLibrary(scope, ownerId);
+        const parsed = await queueFacts(scope, file.name.replace(/\.[^.]+$/, ''));
+        const row = buildParsedImportRow({
+          scope,
+          file,
+          parsed: parsed.ok ? parsed.data : null,
+          initialOwner,
+          libById,
+          catalogs: cat,
+          retainedOp: pendingBatch?.operations.find(op => op.key === file.path) ?? null,
+        });
+        if (row.ownerId !== null && !row.ownerPath) {
+          const fetched = await getLibrary(scope, row.ownerId);
           if (fetched.ok) {
-            ownerPath = fetched.data.path;
-            ownerTitle = fetched.data.title;
+            row.ownerPath = fetched.data.path;
+            row.ownerTitle = fetched.data.title;
             mergeLibraryItems([fetched.data]);
           }
         }
-
-        const qualityId = cat ? resolveQualityId(parsedQualityName, cat.qualities) : null;
-        const languageIds = cat ? resolveLanguageIds(parsedLanguages, cat.languages) : [];
-        const releaseGroup = extractReleaseGroup(file.name);
-        const retainedOp = pendingBatch?.operations.find(op => op.key === file.path) ?? null;
-
-        const row: InteractiveImportRow = {
-          key: file.path,
-          file,
-          selected: retainedOp ? false : ownerId !== null && (scope === 'movies' || episodeIds.length > 0),
-          parsedQualityName,
-          parsedLanguages,
-          parsedReleaseGroup: releaseGroup,
-          matchNote,
-          ownerId,
-          ownerTitle,
-          ownerPath,
-          season,
-          episodeIds,
-          qualityId,
-          languageIds,
-          releaseGroup,
-          indexerFlags: 0,
-          releaseType,
-          replaceExisting: false,
-          selectionGen: 0,
-          status: retainedOp ? 'uncertain' : 'ready',
-          operationId: retainedOp?.operationId ?? null,
-          statusMessage: retainedOp ? 'Admission outcome unknown. Reconcile before re-authorizing.' : '',
-        };
         return row;
       }),
     );
@@ -367,8 +302,13 @@
       : `No supported media files found in ${activeFolder}.`;
   }
 
+  const EDIT_FIELDS: (keyof InteractiveImportRow)[] = [
+    'ownerId', 'ownerPath', 'season', 'episodeIds', 'qualityId', 'languageIds',
+    'releaseGroup', 'indexerFlags', 'releaseType', 'replaceExisting',
+  ];
   function updateRow(key: string, patch: Partial<InteractiveImportRow>) {
-    rows = rows.map(row => (row.key === key ? { ...row, ...patch } : row));
+    const clearsPreview = !('operationId' in patch) && EDIT_FIELDS.some(f => f in patch);
+    rows = rows.map(row => (row.key === key ? { ...row, ...patch, ...(clearsPreview ? { operationId: null } : {}) } : row));
   }
 
   async function pickOwner(key: string, ownerId: number | null) {
@@ -412,7 +352,7 @@
   }
 
   function toggleAllVisible(checked: boolean) {
-    const keys = new Set(visibleRows.map(r => r.key));
+    const keys = new Set(pagedRows.map(r => r.key));
     rows = rows.map(r =>
       keys.has(r.key) && r.status !== 'queued' && r.status !== 'imported' && r.status !== 'uncertain'
         ? { ...r, selected: checked }
@@ -446,12 +386,14 @@
       return;
     }
     const outcomes = classifyReconciliation(batch, response.data);
-    let activeCount = 0, completeCount = 0, notAdmittedCount = 0, recoveryCount = 0;
+    let activeCount = 0, completeCount = 0, notAdmittedCount = 0, recoveryCount = 0, inconclusiveCount = 0;
     const completedIds: string[] = [];
+    const inconclusiveIds = new Set<string>();
     for (const out of outcomes) {
       if (out.category === 'complete') { completeCount++; completedIds.push(out.operationId); }
       else if (out.category === 'active') activeCount++;
       else if (out.category === 'recovery') recoveryCount++;
+      else if (out.category === 'inconclusive') { inconclusiveCount++; inconclusiveIds.add(out.operationId); }
       else notAdmittedCount++;
       updateRow(out.key, {
         status: out.status,
@@ -460,8 +402,13 @@
         statusMessage: out.statusMessage,
       });
     }
-    setPendingBatch(null);
-    notice = `Reconciled ${batch.operations.length} operation(s): ${completeCount} complete, ${activeCount} queued/running, ${notAdmittedCount} not queued, ${recoveryCount} needing recovery.`;
+    if (inconclusiveCount > 0) {
+      setPendingBatch({ ...batch, operations: batch.operations.filter(op => inconclusiveIds.has(op.operationId)) });
+      error = `Reconciliation was inconclusive for ${inconclusiveCount} operation(s); pending IDs remain retained. Retry reconciliation before authorizing another import.`;
+    } else {
+      setPendingBatch(null);
+      notice = `Reconciled ${batch.operations.length} operation(s): ${completeCount} complete, ${activeCount} queued/running, ${notAdmittedCount} not queued, ${recoveryCount} needing recovery.`;
+    }
     if (completeCount > 0 || activeCount > 0) {
       oncomplete({ domain: batch.domain, count: completeCount + activeCount, operationIds: completedIds });
     }
@@ -497,25 +444,29 @@
     for (const row of selectedRows) {
       const request = buildInteractiveImportRequest(domain, row, transferMode, downloadId);
       if (!request) continue;
-      updateRow(row.key, { status: 'previewing', statusMessage: 'Creating preview…' });
-      const preview = await previewManualImport(request);
-      if (!alive) {
-        importing = false;
-        return;
+      let opId = row.operationId;
+      if (!opId) {
+        updateRow(row.key, { status: 'previewing', statusMessage: 'Creating preview…' });
+        const preview = await previewManualImport(request);
+        if (!alive) {
+          importing = false;
+          return;
+        }
+        if (!preview.ok) {
+          updateRow(row.key, { status: 'failed', statusMessage: preview.error });
+          failedMessages.push(`${row.file.name}: ${preview.error}`);
+          continue;
+        }
+        opId = preview.data.id;
+        updateRow(row.key, { operationId: opId, statusMessage: 'Preview ready' });
       }
-      if (!preview.ok) {
-        updateRow(row.key, { status: 'failed', statusMessage: preview.error });
-        failedMessages.push(`${row.file.name}: ${preview.error}`);
-        continue;
-      }
-      operationIds.push(preview.data.id);
+      operationIds.push(opId);
       previewedOps.push({
-        operationId: preview.data.id,
+        operationId: opId,
         key: row.key,
         fileName: row.file.name,
         destination: request.destination,
       });
-      updateRow(row.key, { operationId: preview.data.id, statusMessage: 'Preview ready' });
     }
 
     if (operationIds.length) {
@@ -712,7 +663,7 @@
               </tr>
             </thead>
             <tbody>
-              {#each visibleRows as row (row.key)}
+              {#each pagedRows as row (row.key)}
                 <InteractiveImportRowEditors
                   {domain}
                   {row}
@@ -730,11 +681,20 @@
             </tbody>
           </table>
         </div>
+        {#if rowPageCount > 1}
+          <div class="toolbar">
+            <span>{tr('Page')} {activeRowPage + 1} / {rowPageCount} ({visibleRows.length} {tr('files')})</span>
+            <div class="folder-banner">
+              <button type="button" disabled={activeRowPage <= 0} onclick={() => { rowPage = Math.max(0, activeRowPage - 1); }}>{tr('Previous')}</button>
+              <button type="button" disabled={activeRowPage >= rowPageCount - 1} onclick={() => { rowPage = Math.min(rowPageCount - 1, activeRowPage + 1); }}>{tr('Next')}</button>
+            </div>
+          </div>
+        {/if}
 
         <footer class="modal-footer">
           <label>
             {tr('Import mode')}
-            <select bind:value={transferMode} disabled={importing}>
+            <select bind:value={transferMode} disabled={importing} onchange={() => { rows = rows.map(r => (r.status === 'ready' ? { ...r, operationId: null } : r)); }}>
               <option value="copy">{tr('Copy (keep source)')}</option>
               <option value="move">{tr('Move (retire source after import)')}</option>
               <option value="hardlink">{tr('Hardlink (same filesystem)')}</option>
