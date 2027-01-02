@@ -1,3 +1,4 @@
+import { watchConfirms } from './playwright.mjs';
 // Owned fixture only. Real add/import/metadata endpoints and filesystem assertions.
 // Explicit overlays cover a missing bulk target, lost accepted response, malformed readback,
 // and delayed reads. Pagination and shared-TV associations use the opt-in actual fixture seed.
@@ -20,12 +21,12 @@ page.setDefaultTimeout(20000);
 const errors = [], external = [], writes = [];
 let expectedDialog = null;
 page.on('pageerror', error => errors.push(error.message));
-page.on('dialog', dialog => {
-  if (!expectedDialog || dialog.type() !== 'confirm' || !/Discard unsaved file metadata changes/.test(dialog.message())) {
-    errors.push(`Unexpected dialog: ${dialog.type()} ${dialog.message()}`); void dialog.dismiss(); return;
+void watchConfirms(page, message => {
+  if (!expectedDialog || !/Discard unsaved file metadata changes/.test(message)) {
+    errors.push(`Unexpected dialog: ${message}`); return false;
   }
   const accept = expectedDialog === 'discard'; expectedDialog = null;
-  void (accept ? dialog.accept() : dialog.dismiss());
+  return accept;
 });
 page.on('request', request => {
   if (!['GET', 'HEAD'].includes(request.method())) writes.push({method: request.method(), path: new URL(request.url()).pathname, body: request.postDataJSON()});

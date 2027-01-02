@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { refreshOn } from './realtime';
   import { useTranslation } from './i18n';
   import { onEscape } from './confirmation';
 
@@ -494,6 +495,7 @@
     alive = true;
     restoreDefaults();
     goToday();
+    const unsubscribe = refreshOn(['calendar', 'series', 'movie', 'episode', 'episodefile', 'moviefile'], () => { if (!loading) void load(); });
     const timer = setInterval(() => {
       if (!loading && document.visibilityState === 'visible') void load();
     }, POLL_INTERVAL_MS);
@@ -501,7 +503,7 @@
       alive = false;
       ++readVersion;
       ++episodeEpoch;
-      clearInterval(timer);
+      unsubscribe(); clearInterval(timer);
     };
   });
 </script>
@@ -587,7 +589,7 @@
     <summary>{tr('Calendar preferences')}</summary>
     <p>{tr('Remember the view, media, monitoring, specials, premieres, TV feed, display options and release types in this browser. Dates, title searches and tags reset on the next visit.')}</p>
     <div class="actions">
-      <button onclick={() => saveDefaults()}>{tr('Save calendar options')}</button>
+      <button aria-keyshortcuts="Control+s Meta+s" onclick={() => saveDefaults()}>{tr('Save calendar options')}</button>
       <button onclick={() => saveDefaults(true)}>{tr('Remove saved options')}</button>
     </div>
     {#if preferenceNotice}<p role="status">{preferenceNotice}</p>{/if}

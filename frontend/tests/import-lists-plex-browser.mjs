@@ -1,3 +1,4 @@
+import { watchConfirms } from './playwright.mjs';
 // Owned library_ui_fixture only: real HTTP and real clicks/keys against the real import-list router,
 // scheduler and authorization endpoints (#121). plex.tv is the fixture's owned fake on loopback; a
 // PIN is approved with POST /api/fixture/plex, as a user signing in on plex.tv would. Checks a Plex
@@ -17,7 +18,7 @@ const SECRETS=['fixture-plex-token'];
 const browser=await launchChromium();
 const page=await (await browser.newContext({viewport:{width:1280,height:1000}})).newPage();page.setDefaultTimeout(20000);
 const errors=[];page.on('pageerror',e=>errors.push(e.message));
-const dialogs=[];page.on('dialog',d=>{dialogs.push(d.message());void d.accept();});
+const dialogs=[];void watchConfirms(page, message => { dialogs.push(message); return true; });
 const panel=page.getByRole('region',{name:'Import lists',exact:true});
 async function api(method,path,data,status=200){
  const r=await page.request[method](origin+path,{...(data===undefined?{}:{data}),timeout:10000});

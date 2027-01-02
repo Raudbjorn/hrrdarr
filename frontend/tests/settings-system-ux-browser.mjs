@@ -1,3 +1,4 @@
+import { watchConfirms } from './playwright.mjs';
 // Self-contained Playwright + axe-core WCAG 2.2 AA browser test for issue #908:
 // - Quality Profiles highest-priority-first ordering, drag-and-drop & keyboard reorder/grouping (TV & Movies)
 // - Quality Definitions dual/triple-thumb sliders with live MB/30m and MB/60m previews (TV & Movies)
@@ -508,7 +509,7 @@ const apiHandler = ({ route, req, url, pathname, method }) => {
 
 await withMockApp('settings-system-ux', () => launchChromium(), apiHandler, async ({ page, origin, errors }) => {
   await page.addInitScript({ content: axe.source });
-  page.on('dialog', (d) => d.accept());
+  void watchConfirms(page);
 
   // 1. Quality Profiles: highest-priority-first display, keyboard grab reorder, grouping (TV & Movies) + axe
   await page.goto(`${origin}/#/settings/profiles`);
@@ -612,6 +613,8 @@ await withMockApp('settings-system-ux', () => launchChromium(), apiHandler, asyn
 
   await page.goto(`${origin}/#/settings/mediamanagement`);
   await page.getByText('Folder management and custom import scripts', { exact: true }).waitFor();
+  // #898 makes the script decision live, so explain who transfers the file.
+  await page.getByText(/Only allowlisted scripts can approve/).waitFor();
   assert.equal(await page.getByText('Saved preferences only', { exact: true }).count(), 0);
   await assertAxeClean(page, 'Settings Media Management');
 

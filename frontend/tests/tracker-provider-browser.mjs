@@ -1,3 +1,4 @@
+import { watchConfirms } from './playwright.mjs';
 // Owned library_ui_fixture + in-process fake trackers on 127.0.0.1:0 only; never a live tracker.
 // Drives the real ProviderPanel against real provider endpoints for the tracker indexers.
 import assert from 'node:assert/strict';
@@ -51,9 +52,9 @@ const browser=await launchChromium();
 const page=await browser.newPage({viewport:{width:1280,height:900}});page.setDefaultTimeout(20000);
 const errors=[];page.on('pageerror',error=>errors.push(error.message));
 let discardOptions=false;
-page.on('dialog',dialog=>{
- if(discardOptions&&dialog.message().includes('Discard unsaved indexer options')){discardOptions=false;void dialog.accept();return;}
- errors.push(`Unexpected dialog: ${dialog.message()}`);void dialog.dismiss();
+void watchConfirms(page, message => {
+ if(discardOptions&&message.includes('Discard unsaved indexer options')){discardOptions=false;return true;}
+ errors.push(`Unexpected dialog: ${message}`);return false;
 });
 const leaks=[],inspections=[],optionRequests=[];
 page.on('response',response=>{

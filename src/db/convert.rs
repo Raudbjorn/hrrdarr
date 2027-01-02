@@ -314,6 +314,7 @@ async fn plan(conn: &Connection, lineage: SourceLineage) -> Result<Vec<String>, 
             "seasons" => &["title"],
             "movie_alternative_titles" => &["clean_title", "source_id", "source_type", "year"],
             "library_refresh_schedules" => &[
+                "manual_pass",
                 "changed_checked_at",
                 "changed_ids_json",
                 "last_changed_sync_at",

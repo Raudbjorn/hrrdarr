@@ -930,7 +930,7 @@ pub(crate) async fn prepare_scan(
     if Some(own.0) != current.series_id.or(current.movie_id) {
         return Err(target_changed("Scan owner changed"));
     }
-    let library = owned::library_root(&c, &s.target, &own.1).await?;
+    let library = owned::library_root(&c, media(&s.target), &own.1).await?;
     source_unmanaged(&c, &current.source).await?;
     associations_unchanged(&c, &current, &s).await?;
     let mut captured = Vec::new();

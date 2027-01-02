@@ -1946,10 +1946,12 @@ async fn policy_admits(c: &Connection, item: &DownloadProcessing, operation: &st
         .into_iter()
         .map(str::to_owned)
         .collect();
-    let waiting = item
-        .reasons
-        .iter()
-        .any(|reason| matches!(reason.as_str(), "minimum_free_space" | "working_folder"));
+    let waiting = item.reasons.iter().any(|reason| {
+        matches!(
+            reason.as_str(),
+            "minimum_free_space" | "working_folder" | "rejected_extension"
+        )
+    });
     if waiting || !vetoes.is_empty() {
         let reasons = path_reasons(&item.reasons, &vetoes, PathReasonChange::Preserve)?;
         let delay = if vetoes.is_empty() {

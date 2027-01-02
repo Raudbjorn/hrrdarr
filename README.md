@@ -290,7 +290,7 @@ existing file. Never send recovery tokens in a URL or include them in support lo
 | `HRRDARR_ALLOWED_HOSTS`, `HRRDARR_TRUSTED_NETWORKS` | Host allowlist (installed UI defaults above) and trusted proxies (off by default). |
 | `HRRDARR_URL_BASE`, `HRRDARR_TLS`, `HRRDARR_PROXY`, `HRRDARR_LOG_LEVEL`, `HRRDARR_UPDATE_CHANNEL` | Override [General settings](docs/host-api.md#general-settings) at startup. |
 | `HRRDARR_PROVIDER_KEY` | 64 hex characters (AES-256 key) used to encrypt provider, notification and list credentials. |
-| `HRRDARR_ALLOWED_SCRIPT_PATHS` | Exact executables Custom Script notifications may run; absent means none ([details](docs/host-api.md#custom-script-executable-allowlist)). |
+| `HRRDARR_ALLOWED_SCRIPT_PATHS` | Exact executables for Custom Script notifications and [import decisions](docs/import-policy.md#import-scripts). Absent means none ([details](docs/host-api.md#custom-script-executable-allowlist)). |
 | `HRRDARR_API_ORIGIN` | Frontend development only: backend origin for the Vite proxy. |
 
 ## Verify

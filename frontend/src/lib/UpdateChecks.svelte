@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { confirmAction } from './confirm-dialog.ts';
   import { useTranslation } from './i18n';
   import { formatSeconds } from './instant';
   import { onMount } from 'svelte';
@@ -107,7 +108,7 @@
   async function install() {
     if (!eligible || busy) return;
     const version = candidate;
-    if (!window.confirm('Install hrrdarr ' + version + '? The service will pause both libraries, back up the database and restart. You may need to sign in again.')) return;
+    if (!await confirmAction('Install hrrdarr ' + version + '? The service will pause both libraries, back up the database and restart. You may need to sign in again.')) return;
     previous = last;
     waiting = version;
     deadline = 0;

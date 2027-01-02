@@ -169,6 +169,7 @@ const cleanup = (overrides = {}) => ({
 
 test('entry reasons read as sentences and an unknown code is never hidden', () => {
   assert.match(scanReasonText('filename_target_mismatch'), /different title or year/);
+  assert.match(scanReasonText('rejected_extension'), /extension is excluded by TV import policy/);
   assert.match(scanReasonText('working_folder'), /configured working folder/);
   assert.match(scanReasonText('quality_profile_unconfigured'), /no quality profile/);
   assert.equal(scanReasonText('something_new'), 'something_new');

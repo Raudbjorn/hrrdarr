@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { confirmAction } from './confirm-dialog.ts';
   import { useTranslation } from './i18n';
   import { confirmUnload, confirmation } from './confirmation';
   import { onMount } from 'svelte';
@@ -31,7 +32,7 @@
   let alive = true, epoch = 0;
   const title = (quality: number) => catalog.find(d => d.quality.id === quality)?.title ?? `Unknown quality ${quality}`;
   const used = $derived.by(() => new Set(draft?.roots.flatMap(r => r.item.kind === 'group' ? r.item.items.map(l => l.quality_id) : [r.item.quality_id]) ?? []));
-  function discard(): boolean { return !dirty || window.confirm('Discard unsaved profile changes?'); }
+  async function discard(): Promise<boolean> { return !dirty || await confirmAction('Discard unsaved profile changes?'); }
   async function load(offset = 0) {
     if (busy || loading) return;
     deleting = false;
@@ -43,7 +44,7 @@
     page = p.data; catalog = c.data; formats = f.data; languages = s.data; template = t.data;
   }
   async function changeDomain(next: MediaDomain) {
-    if (next === domain || busy || loading || uncertain || !discard()) return;
+    if (next === domain || busy || loading || uncertain || !await discard()) return;
     domain = next; draft = null; id = null; stale = false; dirty = false; uncertain = false; page = null; template = null; await load();
   }
   function fill(input: QualityProfileInput, profileId: number | null) {
@@ -58,7 +59,7 @@
     }
   }
   async function edit(profileId: number, duplicate = false) {
-    if (busy || loading || !discard()) return;
+    if (busy || loading || !await discard()) return;
     deleting = false;
     const version = ++epoch, catalogVersion = catalogVersions[domain]; loading = true; error = '';
     const [result, definitions] = await Promise.all([getQualityProfile(domain,profileId), listQualityDefinitions(domain)]);
@@ -68,7 +69,7 @@
     catalog = definitions.data;
     fill({...result.data,name:duplicate ? `${result.data.name} copy` : result.data.name},duplicate ? null : profileId); dirty = duplicate; stale = catalogVersion !== catalogVersions[domain] || relatedWrites[domain]!=='idle';
   }
-  function create() { if (!busy && !loading && !uncertain && template && discard()) { fill(template,null); dirty = true; } }
+  async function create() { if (!busy && !loading && !uncertain && template && await discard()) { fill(template,null); dirty = true; } }
   function configure() {
     if (!draft || !template?.policy) return;
     draft.policy = JSON.parse(JSON.stringify(template.policy)); draft.cutoff = ''; dirty = true;
@@ -123,7 +124,7 @@
     <p role="alert">{tr("This profile changed elsewhere. Your draft is still visible. Reloading replaces it with the saved profile.")}</p>
     <button disabled={busy || loading} onclick={() => edit(id!)}>{tr("Reload saved profile")}</button>
   {:else if stale}<p role="alert">{tr("Global quality settings changed. This profile draft is retained but cannot be saved or deleted. Reopen the profile to read its current sizes, or explicitly create a new profile.")}</p>{/if}
-  {#if uncertain}<p role="alert">{tr("The write outcome is unknown. Your draft is retained and retries are blocked. Refresh the list and reopen the saved profile to reconcile before making another write.")}</p><button disabled={busy || loading} onclick={() => {if(window.confirm('Have you checked the saved profiles? Discard this uncertain draft and start a new action?')) {draft=null;id=null;dirty=false;uncertain=false;stale=false;onwritestate(domain,'idle');}}}>{tr("Discard uncertain draft after checking saved profiles")}</button>{/if}
+  {#if uncertain}<p role="alert">{tr("The write outcome is unknown. Your draft is retained and retries are blocked. Refresh the list and reopen the saved profile to reconcile before making another write.")}</p><button disabled={busy || loading} onclick={async () => {if(await confirmAction('Have you checked the saved profiles? Discard this uncertain draft and start a new action?')) {draft=null;id=null;dirty=false;uncertain=false;stale=false;onwritestate(domain,'idle');}}}>{tr("Discard uncertain draft after checking saved profiles")}</button>{/if}
   <button disabled={busy || loading} onclick={() => load(page?.offset ?? 0)}>{tr("Refresh list and catalogs")}</button>
   <button disabled={busy || loading || !template || uncertain} onclick={create}>{tr("New profile")}</button>
   {#if page}
@@ -159,7 +160,7 @@
           {#if draft.policy.format_items.length === 0}<p>{tr("No custom formats in this domain.")}</p>{/if}
           {#each draft.policy.format_items as score (score.format_id)}<label>{formats.find(f=>f.id===score.format_id)?.name ?? `Unavailable format ${score.format_id}`} {tr("score")} <input type="number" step="1" bind:value={score.score} /></label>{#if !formats.some(f=>f.id===score.format_id)}<button type="button" onclick={() => {draft!.policy!.format_items=draft!.policy!.format_items.filter(f=>f.format_id!==score.format_id);dirty=true;}}>{tr("Remove unavailable format")} {score.format_id}</button>{/if}{/each}
         {:else}<p>{tr("This legacy profile has no upgrade policy. Saving quality edits preserves that state.")}</p><button type="button" onclick={configure}>{tr("Configure upgrade policy")}</button>{/if}
-        <button type="submit">{busy ? tr('Saving…') : tr('Save profile')}</button>
+        <button aria-keyshortcuts="Control+s Meta+s" type="submit">{busy ? tr('Saving…') : tr('Save profile')}</button>
         {#if id !== null}<button type="button" onclick={() => deleting=true}>{tr("Delete profile")}</button>{/if}
       </fieldset>
     </form>

@@ -1277,7 +1277,7 @@ CREATE TABLE library_refresh_schedules(
     CHECK (last_changed_sync_at IS NULL OR (typeof(last_changed_sync_at)='integer' AND last_changed_sync_at >= 0)), changed_ids_json TEXT
     CHECK (changed_ids_json IS NULL OR (typeof(changed_ids_json)='text'
            AND json_valid(changed_ids_json) AND json_type(changed_ids_json)='array')), changed_checked_at INTEGER
-    CHECK (changed_checked_at IS NULL OR (typeof(changed_checked_at)='integer' AND changed_checked_at >= 0)),
+    CHECK (changed_checked_at IS NULL OR (typeof(changed_checked_at)='integer' AND changed_checked_at >= 0)), manual_pass INTEGER NOT NULL DEFAULT 0 CHECK(manual_pass IN (0,1)),
     CHECK((run_id IS NULL AND upper_id IS NULL AND cursor_id=0 AND command_id IS NULL)
        OR (run_id IS NOT NULL AND upper_id IS NOT NULL AND cursor_id<=upper_id AND started_at IS NOT NULL))
 ) STRICT;
@@ -1903,6 +1903,21 @@ CREATE TABLE other_extra_files (
     last_updated TEXT CHECK(last_updated IS NULL OR length(last_updated) BETWEEN 19 AND 29),
     CHECK((media_type='tv' AND series_id IS NOT NULL AND movie_id IS NULL AND movie_file_id IS NULL)
        OR (media_type='movies' AND movie_id IS NOT NULL AND series_id IS NULL AND episode_file_id IS NULL AND season_number IS NULL))
+) STRICT;
+CREATE TABLE pending_folder_cleanup(
+    id INTEGER PRIMARY KEY,
+    media_type TEXT NOT NULL CHECK(media_type IN ('tv','movies')),
+    owner_id INTEGER NOT NULL,
+    path TEXT NOT NULL,
+    retry_at INTEGER NOT NULL DEFAULT 0,
+    UNIQUE(media_type,owner_id,path)
+) STRICT;
+CREATE TABLE pending_refresh_rescans(
+    id INTEGER PRIMARY KEY,
+    series_id INTEGER UNIQUE REFERENCES series(id) ON DELETE CASCADE,
+    movie_id INTEGER UNIQUE REFERENCES movies(id) ON DELETE CASCADE,
+    retry_at INTEGER NOT NULL,
+    CHECK((series_id IS NULL)!=(movie_id IS NULL))
 ) STRICT;
 CREATE TABLE pending_releases (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -3358,6 +3373,8 @@ CREATE INDEX movie_credits_page ON movie_credits(metadata_id,credit_type,credit_
 CREATE INDEX movie_credits_person ON movie_credits(person_tmdb_id);
 CREATE INDEX movie_recommendations_target ON movie_recommendations(tmdb_id);
 CREATE INDEX movie_tags_tag ON movie_tags(tag_id,movie_id);
+CREATE INDEX movies_normalized_path ON movies(CASE WHEN instr(path,'//')=0 THEN rtrim(path,'/')
+    ELSE rtrim(replace(replace(replace(path,'/','/'||char(1)),char(1)||'/',''),char(1),''),'/') END);
 CREATE INDEX notification_deliveries_due ON notification_deliveries(state,next_attempt_at);
 CREATE INDEX notification_episode_unlinks_file ON notification_episode_unlinks(episode_file_id);
 CREATE INDEX notification_events_pending ON notification_events(fanned_out,sequence);
@@ -3368,6 +3385,8 @@ CREATE INDEX operations_episode ON operations(episode_id);
 CREATE INDEX operations_movie ON operations(movie_id);
 CREATE UNIQUE INDEX other_extra_files_movie_path ON other_extra_files(movie_id, relative_path) WHERE media_type='movies';
 CREATE UNIQUE INDEX other_extra_files_tv_path ON other_extra_files(series_id, relative_path) WHERE media_type='tv';
+CREATE INDEX pending_cleanup_due ON pending_folder_cleanup(retry_at);
+CREATE INDEX pending_refresh_due ON pending_refresh_rescans(retry_at);
 CREATE UNIQUE INDEX pending_releases_snapshot_identity
  ON pending_releases(application, fingerprint, source_id) WHERE application IS NOT NULL;
 CREATE INDEX processing_recovery ON download_processing(candidate_id) WHERE status IN ('checking','queued');
@@ -3441,6 +3460,8 @@ CREATE INDEX search_unselected_expiry ON search_results(expires_at,id) WHERE sel
 CREATE UNIQUE INDEX series_file_delete_active ON series_file_delete_commands(series_id) WHERE status IN ('queued','running','retry_wait');
 CREATE INDEX series_file_delete_history ON series_file_delete_commands(created_at,id);
 CREATE INDEX series_file_delete_ready ON series_file_delete_commands(status,next_attempt_at,priority,created_at,id);
+CREATE INDEX series_normalized_path ON series(CASE WHEN instr(path,'//')=0 THEN rtrim(path,'/')
+    ELSE rtrim(replace(replace(replace(path,'/','/'||char(1)),char(1)||'/',''),char(1),''),'/') END);
 CREATE INDEX series_path_lookup ON series(path);
 CREATE INDEX series_scene_aliases_normalized ON series_scene_aliases(normalized_alias);
 CREATE INDEX series_scene_aliases_series ON series_scene_aliases(series_id);
@@ -6515,6 +6536,23 @@ BEGIN
  SELECT CASE WHEN NEW.id IS NOT OLD.id OR NEW.media_type IS NOT OLD.media_type OR NEW.reset_titles IS NOT OLD.reset_titles OR NEW.created_at IS NOT OLD.created_at OR NEW.priority IS NOT OLD.priority THEN RAISE(ABORT,'command identity is immutable') END;
  SELECT CASE WHEN NOT ((OLD.status IN ('queued','retry_wait') AND NEW.status IN ('running','cancelled','failed')) OR (OLD.status='running' AND NEW.status IN ('running','retry_wait','succeeded','failed','cancelled'))) THEN RAISE(ABORT,'invalid command transition') END;
  SELECT CASE WHEN NEW.attempts != OLD.attempts + CASE WHEN NEW.status='running' AND OLD.status IN ('queued','retry_wait') THEN 1 ELSE 0 END THEN RAISE(ABORT,'invalid command attempt counter') END;
+END;
+CREATE TRIGGER queue_cleanup_after_delete AFTER UPDATE OF phase ON file_deletions
+WHEN NEW.phase='complete' AND OLD.phase!='complete' AND NEW.error_code IS NULL
+BEGIN
+    INSERT INTO pending_folder_cleanup(media_type,owner_id,path)
+    SELECT media_type,NEW.owner_id,NEW.path FROM import_policies
+    WHERE media_type=NEW.media_type AND json_extract(media_management_json,'$.delete_empty_folders')=1
+    ON CONFLICT(media_type,owner_id,path) DO UPDATE SET retry_at=0;
+END;
+CREATE TRIGGER queue_cleanup_after_rename AFTER UPDATE OF state ON rename_items
+WHEN NEW.kind='file' AND OLD.state='planned' AND NEW.state='committed'
+BEGIN
+    INSERT INTO pending_folder_cleanup(media_type,owner_id,path)
+    SELECT media_type,coalesce(NEW.series_id,NEW.movie_id),NEW.old_path FROM import_policies
+    WHERE media_type=CASE WHEN NEW.series_id IS NULL THEN 'movies' ELSE 'tv' END
+      AND json_extract(media_management_json,'$.delete_empty_folders')=1
+    ON CONFLICT(media_type,owner_id,path) DO UPDATE SET retry_at=0;
 END;
 CREATE TRIGGER queue_refresh_failure AFTER UPDATE OF status ON commands
  WHEN NEW.status IN ('failed','retry_wait') AND OLD.status!=NEW.status

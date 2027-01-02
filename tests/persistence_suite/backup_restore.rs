@@ -2081,6 +2081,17 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
         let previous_indexer_policies;
         let previous_download_client_parity;
         let undo = match name.as_str() {
+            // 0296 adds two boundary indexes and recovery queues. Remove the writers
+            // before their queues so the pre-update schema has no dangling triggers.
+            "media_management_recovery" => {
+                "DROP TRIGGER queue_cleanup_after_rename;
+                 DROP TRIGGER queue_cleanup_after_delete;
+                 DROP INDEX series_normalized_path;
+                 DROP INDEX movies_normalized_path;
+                 DROP TABLE pending_folder_cleanup;
+                 DROP TABLE pending_refresh_rescans;
+                 ALTER TABLE library_refresh_schedules DROP COLUMN manual_pass;"
+            }
             "housekeeping_snapshots_parity" => {
                 "DROP TABLE housekeeping_cursors;
                  DROP TABLE download_history;

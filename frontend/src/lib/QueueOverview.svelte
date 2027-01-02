@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { refreshOn } from './realtime';
+  import { confirmAction } from './confirm-dialog.ts';
   import { untrack, type Snippet } from 'svelte';
   import { useTranslation } from './i18n';
   import { staleWarning } from './queue-refresh';
@@ -213,7 +215,7 @@
         : action === 'remove_delete'
           ? 'Remove these jobs and permanently delete their files? This cannot be undone.'
           : 'Remove these jobs and keep their files?';
-    if (!window.confirm(effect + (blocklist ? ' Block these releases from future searches.' : '') + '\n\n' + names)) return;
+    if (!await confirmAction(effect + (blocklist ? ' Block these releases from future searches.' : '') + '\n\n' + names)) return;
     marking = true;
     markError = markNotice = '';
     scans = [];
@@ -297,7 +299,7 @@
         policy.data.retry ? 'Request an automatic replacement search.' : 'Do not search. Another release can still be downloaded later.',
       ];
       if (
-        !window.confirm(
+        !await confirmAction(
           `Mark ${item.download.name} (${targetLabel(item.association, item.association_name)}) as failed? This prevents import from this receipt and cannot be undone. ${actions.join(' ')} The client job and files will remain in place.`,
         )
       ) {
@@ -357,7 +359,7 @@
     if (marking || !item.receipt_id) return;
     if (
       anyway &&
-      !window.confirm(
+      !await confirmAction(
         `Import ${item.download.name} although the profile refuses it?\n\n${importReasons(item.import_reasons).join('\n')}\n\nIt replaces an existing file, even a better one.`,
       )
     ) {
@@ -649,10 +651,11 @@
       clearTimeout(timer);
       if (!document.hidden) void read();
     }
+    const unsubscribe = refreshOn(['queue', 'queue/status', 'queue/details', 'command'], visibility);
     document.addEventListener('visibilitychange', visibility);
     void read();
     return () => {
-      stopped = true;
+      unsubscribe(); stopped = true;
       clearTimeout(timer);
       document.removeEventListener('visibilitychange', visibility);
     };

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { confirmAction } from './confirm-dialog.ts';
   import { onMount, untrack } from 'svelte';
   import { useTranslation } from './i18n';
   import { refreshProblem } from './queue-refresh';
@@ -122,11 +123,11 @@
     `${providerLabel(command.provider_name, 'client')} · ${command.target.media_type === 'tv' ? 'TV' : 'Movies'}`;
   const date = (seconds: number | null) => (seconds === null ? 'Not recorded' : formatSeconds(seconds));
 
-  function keepDrafts() {
+  async function keepDrafts() {
     return (
       !locked &&
       (!(masterDirty || scheduleDirty || childDirty) ||
-        window.confirm('Discard unsaved completed-download and schedule changes for this selection?'))
+        await confirmAction('Discard unsaved completed-download and schedule changes for this selection?'))
     );
   }
   function masterBaseline() {
@@ -154,7 +155,7 @@
     if (mutating || reading || relatedWrite === 'busy' || childWrite === 'busy') return false;
     if (
       (masterDirty || scheduleDirty) &&
-      !window.confirm('Replace unsaved domain and schedule settings with saved values?')
+      !await confirmAction('Replace unsaved domain and schedule settings with saved values?')
     ) {
       return false;
     }
@@ -298,7 +299,7 @@
   }
 
   async function chooseProvider(id: string, domain: MediaDomain = media) {
-    if (reading || !keepDrafts()) return;
+    if (reading || !await keepDrafts()) return;
     const token = ++version;
     reading = true;
     clearTimeout(timer);
@@ -330,7 +331,7 @@
   }
 
   async function changeScope(next: MediaDomain): Promise<'declined' | 'failed' | 'opened'> {
-    if (reading || !keepDrafts()) return 'declined';
+    if (reading || !await keepDrafts()) return 'declined';
     media = next;
     masterDirty = false;
     masterStale = false;
@@ -405,7 +406,7 @@
     if (
       action === 'inheritSchedule' &&
       scheduleDirty &&
-      !window.confirm('Replace this schedule draft with the automatic 60-second schedule?')
+      !await confirmAction('Replace this schedule draft with the automatic 60-second schedule?')
     ) {
       return;
     }
@@ -591,7 +592,7 @@
           {tr('Enable completed-download handling')}
         </label>
         <p>{tr('Applies to confirmed owned submissions. Disabling stops new imports; already-linked operations retain recovery. Saving also records an explicit native choice.')}</p>
-        <button>{tr('Save completed-download handling')}</button>
+        <button aria-keyshortcuts="Control+s Meta+s">{tr('Save completed-download handling')}</button>
         {#if masterDirty}<p>{tr('Unsaved domain changes.')}</p>{/if}
       </fieldset>
     </form>
@@ -697,7 +698,7 @@
           {/if}
           <label class="check"><input type="checkbox" bind:checked={scheduleEnabled} />{tr('Request automatic observation')}</label>
           <label>{tr('Interval seconds')}<input type="number" bind:value={interval} required min="60" max="86400" step="1" /></label>
-          <button disabled={!provider.settings[media] || (scheduleEnabled && !provider.enabled)}>{tr('Save refresh schedule')}</button>
+          <button aria-keyshortcuts="Control+s Meta+s" disabled={!provider.settings[media] || (scheduleEnabled && !provider.enabled)}>{tr('Save refresh schedule')}</button>
         </fieldset>
       </form>
       {#if scheduleStale}<p role="alert">{tr('Schedule or provider changed. Your draft is retained; reload settings before saving.')}</p>{/if}
