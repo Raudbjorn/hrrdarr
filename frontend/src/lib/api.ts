@@ -325,7 +325,7 @@ function uiSettingsResult(result: Result<UiSettings>): Result<UiSettings> {
       !['tv','movies'].includes(library.default_domain) ||
       !validDisplay(library.tv?.display,'tv') || !validDisplay(library.movies?.display,'movies') ||
       ![library.tv,library.movies].every(view => view && [10,25,50,100].includes(view.limit) &&
-        ['table','posters'].includes(view.layout) && sortKeys(view===library.tv?'tv':'movies').includes(view.sort) &&
+        ['table','posters','overview'].includes(view.layout) && sortKeys(view===library.tv?'tv':'movies').includes(view.sort) &&
         typeof view.descending === 'boolean' && Array.isArray(view.filters) && view.filters.length <= 32 &&
         view.filters.every(filter => typeof filter === 'string' && filter.length > 0 && filter.length <= 120))) {
     return {ok:false, error:'Invalid library preferences. Reload to try again.'};
@@ -385,7 +385,7 @@ const DISCOVERY_REFRESH='/api/v1/movies/discover/refresh-commands';
 export const startDiscoveryRefresh=()=>request<DiscoveryRefreshCommand>(DISCOVERY_REFRESH,{},'POST',true);
 export const getDiscoveryRefresh=(id:string)=>
   request<DiscoveryRefreshCommand>(`${DISCOVERY_REFRESH}/${encodeURIComponent(id)}`,undefined,undefined,true);
-type LibraryFilter = Pick<LibraryQuery,'q'|'saved_filter'|'filter_revision'|'sort'|'descending'|'path'|'limit'|'columns'>;
+type LibraryFilter = Pick<LibraryQuery,'q'|'preset'|'saved_filter'|'filter_revision'|'sort'|'descending'|'path'|'limit'|'columns'>;
 export const listLibrary = (domain: MediaDomain, offset = 0, filter: LibraryFilter = {}) =>
   libraryPage(collection(domain),offset,filter);
 export const listSeriesStatistics = (offset = 0, filter: LibraryFilter = {}) =>
@@ -393,6 +393,7 @@ export const listSeriesStatistics = (offset = 0, filter: LibraryFilter = {}) =>
 function libraryPage(path:string, offset:number, filter:LibraryFilter) {
   const params = new URLSearchParams({limit:String(filter.limit ?? 25),offset:String(offset)});
   if (filter.q) params.set('q',filter.q);
+  if (filter.preset && filter.preset !== 'all') params.set('preset',filter.preset);
   if (filter.saved_filter!==undefined) params.set('saved_filter',String(filter.saved_filter));
   if (filter.filter_revision!==undefined) params.set('filter_revision',filter.filter_revision);
   if (filter.sort) params.set('sort',filter.sort);
@@ -401,9 +402,10 @@ function libraryPage(path:string, offset:number, filter:LibraryFilter) {
   if (filter.path) params.set('path',filter.path);
   return request<LibraryPage>(`${path}?${params}`, undefined, undefined, true);
 }
-export function libraryTotals(domain:MediaDomain, {q,saved_filter,filter_revision}: LibraryTotalsQuery) {
+export function libraryTotals(domain:MediaDomain, {q,preset,saved_filter,filter_revision}: LibraryTotalsQuery) {
   const params=new URLSearchParams();
   if(q)params.set('q',q);
+  if(preset && preset !== 'all')params.set('preset',preset);
   if(saved_filter!==undefined)params.set('saved_filter',String(saved_filter));
   if(filter_revision!==undefined)params.set('filter_revision',filter_revision);
   return request<LibraryTotals>(`/api/v1/${domain}/statistics${params.size?'?'+params:''}`,undefined,undefined,true);
@@ -663,9 +665,9 @@ export const deleteRefreshSchedule = (input: RefreshScheduleDelete) => validOper
 export const getWorkspaceCounts = () =>
   request<import('./api.generated').WorkspaceCounts>('/api/v1/workspace-counts', undefined, undefined, true);
 
-export function getQueueSnapshot(target:RefreshTarget, offset=0, filter: Pick<import('./api.generated').QueueQuery, 'q'|'sort'|'descending'> = {}) {
+export function getQueueSnapshot(target:RefreshTarget, offset=0, filter: Pick<import('./api.generated').QueueQuery, 'q'|'sort'|'descending'> & { limit?: 25 | 100 } = {}) {
   if(!validOperation(target.provider_id))return invalidProvider<QueueSnapshot>();
-  const params=new URLSearchParams({provider_id:target.provider_id,media_type:target.media_type,limit:'25',offset:String(offset)});
+  const params=new URLSearchParams({provider_id:target.provider_id,media_type:target.media_type,limit:String(filter.limit ?? 25),offset:String(offset)});
   if(filter.q)params.set('q',filter.q);
   if(filter.sort)params.set('sort',filter.sort);
   if(filter.descending!==undefined)params.set('descending',String(filter.descending));
@@ -715,7 +717,7 @@ const validBlocklistIdentity = (id:BlocklistIdentity) => 'receipt_id' in id ? va
 const invalidBlocklist = <T>(): Promise<Result<T>> => Promise.resolve({ok:false,error:'Invalid blocklist identity or selection.'});
 export const listBlocklist = (query:BlocklistQuery = {}) => {
   const params=new URLSearchParams({limit:String(query.limit??25),offset:String(query.offset??0)});
-  for(const field of ['media_type','series_ids','movie_ids','protocols','sort','sort_direction'] as const) if(query[field]!==undefined) params.set(field,String(query[field]));
+  for(const field of ['media_type','series_ids','movie_ids','protocols','q','sort','sort_direction'] as const) if(query[field]!==undefined) params.set(field,String(query[field]));
   return request<ApiPage<BlocklistEntry>>(`/api/v1/blocklist?${params}`,undefined,undefined,true);
 };
 export const deleteBlocklistEntry = (id:BlocklistIdentity) => validBlocklistIdentity(id) ? request<void>(`/api/v1/blocklist/${'receipt_id' in id ? `failures/${id.receipt_id}` : `${id.application}/${id.fingerprint}/${id.source_id}`}`,undefined,'DELETE',true) : invalidBlocklist<void>();
@@ -1256,11 +1258,14 @@ export const updateAutoTag = (domain: MediaDomain, id: number, input: import('./
 export const deleteAutoTag = (domain: MediaDomain, id: number) => validId(id) ? request<void>(`${autoTagPath(domain)}/${id}`, undefined, 'DELETE', true) : invalid<void>();
 
 const COLLECTIONS = '/api/v1/movies/collections';
-export const listCollections = (query: { limit?: number; offset?: number; monitored?: boolean; q?: string } = {}) => {
+export const listCollections = (query: import('./api.generated').CollectionQuery = {}) => {
   const params = new URLSearchParams();
   if (query.limit !== undefined) params.set('limit', String(query.limit));
   if (query.offset !== undefined) params.set('offset', String(query.offset));
   if (query.monitored !== undefined) params.set('monitored', String(query.monitored));
+  if (query.filter && query.filter !== 'all') params.set('filter', query.filter);
+  if (query.sort && query.sort !== 'title') params.set('sort', query.sort);
+  if (query.descending) params.set('descending', 'true');
   if (query.q) params.set('q', query.q);
   const text = params.toString();
   return request<ApiPage<import('./api.generated').MovieCollection>>(text ? `${COLLECTIONS}?${text}` : COLLECTIONS, undefined, undefined, true);

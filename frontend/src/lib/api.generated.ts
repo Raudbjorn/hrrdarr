@@ -124,7 +124,7 @@ export type BlocklistOrigin = "source_snapshot" | "failed_download";
 
 export type BlocklistProtocol = "unknown" | "usenet" | "torrent";
 
-export type BlocklistQuery = { media_type?: MediaDomain, series_ids?: string, movie_ids?: string, protocols?: string, sort?: BlocklistSort, sort_direction?: BlocklistSortDirection, limit?: number, offset?: number, };
+export type BlocklistQuery = { media_type?: MediaDomain, series_ids?: string, movie_ids?: string, protocols?: string, q?: string, sort?: BlocklistSort, sort_direction?: BlocklistSortDirection, limit?: number, offset?: number, };
 
 export type BlocklistRemoval = { ids: Array<BlocklistIdentity>, };
 
@@ -227,6 +227,8 @@ export type CollectionAssociation = { "state": "absent" } | { "state": "clear" }
 
 export type CollectionBulkPatch = { ids: Array<number>, patch: CollectionPatch, };
 
+export type CollectionFilter = "all" | "monitored" | "unmonitored" | "missing" | "complete" | "incomplete_policy";
+
 export type CollectionMemberExclusion = {
 /**
  * Import-list exclusion id; remove it with `DELETE /api/v1/importlist/exclusions/{id}`.
@@ -287,7 +289,7 @@ export type CollectionProgress = { total: number, in_library: number,
  */
 monitored: number, downloaded: number, no_file: number, excluded: number, announced: number, available: number, unknown: number, };
 
-export type CollectionQuery = { limit?: number, offset?: number, monitored?: boolean, q?: string, };
+export type CollectionQuery = { limit?: number, offset?: number, monitored?: boolean, filter?: CollectionFilter, sort?: CollectionSort, descending?: boolean, q?: string, };
 
 export type CollectionRef = { tmdb_id: number, title: string, };
 
@@ -325,6 +327,8 @@ active_searches: number, };
 export type CollectionSearchSkipReason = "not_monitored" | "excluded" | "metadata_unavailable";
 
 export type CollectionSearchStatus = "pending" | "admitted" | "skipped";
+
+export type CollectionSort = "title" | "movie_count" | "missing_count" | "monitored" | "last_sync";
 
 export type ColonReplacement = "delete" | "dash" | "space_dash" | "space_dash_space" | "smart" | "custom";
 
@@ -519,16 +523,16 @@ trending: boolean, popular: boolean, recommended: boolean,
 /**
  * Library movies that recommended it when the feed was refreshed.
  */
-recommended_by: number, };
+recommended_by: number, overview?: string, runtime?: number, in_cinemas?: string, status?: string, certification?: string, studio?: string, genres?: Array<string>, rating?: number, popularity?: number, };
 
 export type DiscoveryPage = { items: Array<DiscoveryMovie>, total: number, limit: number, offset: number, feed: DiscoveryFeed, };
 
-export type DiscoveryQuery = { q?: string, sort?: DiscoverySort, offset?: number, limit?: number,
+export type DiscoveryQuery = { q?: string, sort?: DiscoverySort, descending?: boolean, offset?: number, limit?: number,
 /**
  * Source filters; each defaults to true. A candidate appears when any selected source
  * offers it.
  */
-lists?: boolean, trending?: boolean, popular?: boolean, recommended?: boolean,
+lists?: boolean, trending?: boolean, popular?: boolean, recommended?: boolean, min_year?: number, max_year?: number, min_rating?: number, min_runtime?: number, max_runtime?: number, status?: string, genre?: string, certification?: string,
 /**
  * The feed revision of the first page. A later page of a different revision is refused so a
  * refresh cannot silently shift rows between pages.
@@ -557,7 +561,7 @@ searches: Array<number>, };
 
 export type DiscoverySelection = { tmdb_id: number, title: string, year: number | null, };
 
-export type DiscoverySort = "title" | "newest" | "lists" | "rank";
+export type DiscoverySort = "title" | "newest" | "lists" | "rank" | "popularity" | "rating" | "in_cinemas" | "runtime";
 
 export type Disposition = "accept" | "reject" | "delay";
 
@@ -793,7 +797,7 @@ export type ImportFileDate = "none" | "local_air_date" | "utc_air_date" | "cinem
 
 export type ImportInput = ManualImportRequest | ExtendedManualImportRequest | ImportRequest;
 
-export type ImportList = { id: string, name: string, implementation: string, media_type: MediaDomain, enabled: boolean, enable_automatic_add: boolean, search_on_add: boolean, monitor: ImportListMonitor, monitor_new_items: MonitorNewItems | null, quality_profile_id: number | null, root_folder_id: number | null, minimum_availability: MinimumAvailability | null, series_type: SeriesType | null, season_folder: boolean | null, interval_minutes: number, tag_ids: Array<number>, revision: number, settings: { [key in string]: ImportListSettingValue },
+export type ImportList = { id: string, name: string, implementation: string, media_type: MediaDomain, enabled: boolean, enable_automatic_add: boolean, search_on_add: boolean, monitor: ImportListMonitor, monitor_new_items: MonitorNewItems | null, tag_existing: ImportListTagExisting | null, quality_profile_id: number | null, root_folder_id: number | null, minimum_availability: MinimumAvailability | null, series_type: SeriesType | null, season_folder: boolean | null, interval_minutes: number, tag_ids: Array<number>, revision: number, settings: { [key in string]: ImportListSettingValue },
 /**
  * Names of secrets that are configured; the values are never returned.
  */
@@ -859,7 +863,11 @@ series_type?: SeriesType,
 /**
  * TV only.
  */
-season_folder?: boolean, interval_minutes?: number, tags?: ImportListTagChange, };
+season_folder?: boolean,
+/**
+ * TV only.
+ */
+tag_existing?: ImportListTagExisting, interval_minutes?: number, tags?: ImportListTagChange, };
 
 export type ImportListCollection = { items: Array<ImportList>, };
 
@@ -919,7 +927,11 @@ export type ImportListInput = { name: string, implementation: string, media_type
 /**
  * Off: the list is fetched and its membership recorded, but nothing is added.
  */
-enable_automatic_add: boolean, search_on_add: boolean, monitor: ImportListMonitor, monitor_new_items?: MonitorNewItems, quality_profile_id?: number, root_folder_id?: number,
+enable_automatic_add: boolean, search_on_add: boolean, monitor: ImportListMonitor, monitor_new_items?: MonitorNewItems,
+/**
+ * TV only; defaults to `none`.
+ */
+tag_existing?: ImportListTagExisting, quality_profile_id?: number, root_folder_id?: number,
 /**
  * Movies only.
  */
@@ -1016,6 +1028,8 @@ skipped: number, };
 
 export type ImportListTagChange = { mode: ImportListTagMode, ids: Array<number>, };
 
+export type ImportListTagExisting = "none" | "add" | "sync";
+
 export type ImportListTagMode = "add" | "remove" | "replace";
 
 export type ImportListTestInput = {
@@ -1094,7 +1108,7 @@ export type IndexerTest = { capabilities: Capabilities, domains: Array<MediaDoma
 
 export type InstallationState = "pending" | "failed" | "restored" | "installed";
 
-export type InterfaceLanguage = "en" | "is";
+export type InterfaceLanguage = "en" | "is" | "da" | "nb" | "sv" | "fi" | "de" | "es" | "fr" | "it" | "nl" | "pl" | "pt-br" | "ja" | "ko" | "zh-cn";
 
 export type KeyApplication = "native" | "sonarr" | "radarr";
 
@@ -1166,17 +1180,19 @@ export type LibraryFilterDelete = { revision: string, };
 
 export type LibraryFilterInput = { label: string, view?: string, revision: string | null, conditions: Array<LibraryFilterCondition>, };
 
-export type LibraryItem = { columns?: { [key in string]: string | null }, collection_metadata_pending?: boolean, series_facts?: SeriesFacts, runtime: number | null, tag_ids: Array<number>, id: number, media_type: MediaDomain, metadata_id: number | null, title: string, translated_title?: string, year: number | null, tvdb_id: number | null, tmdb_id: number | null, tvmaze_id?: number, imdb_id: string | null, path: string, poster: string | null, fanart?: string, monitored: boolean, settings: LibrarySettings, statistics: LibraryStatistics, seasons?: Array<LibrarySeason>, season_revision?: string, is_available: boolean | null, };
+export type LibraryFilterPreset = "all" | "monitored" | "unmonitored" | "continuing" | "ended" | "missing" | "cutoff" | "wanted" | "released" | "in_cinemas" | "announced";
 
-export type LibraryLayout = "table" | "posters";
+export type LibraryItem = { columns?: { [key in string]: string | null }, collection_metadata_pending?: boolean, series_facts?: SeriesFacts, runtime: number | null, tag_ids: Array<number>, id: number, media_type: MediaDomain, metadata_id: number | null, title: string, translated_title?: string, year: number | null, tvdb_id: number | null, tmdb_id: number | null, tvmaze_id?: number, imdb_id: string | null, path: string, poster: string | null, overview?: string, fanart?: string, monitored: boolean, settings: LibrarySettings, statistics: LibraryStatistics, seasons?: Array<LibrarySeason>, season_revision?: string, is_available: boolean | null, };
 
-export type LibraryPage = { items: Array<LibraryItem>, total: number, limit: number, offset: number, };
+export type LibraryLayout = "table" | "posters" | "overview";
+
+export type LibraryPage = { items: Array<LibraryItem>, total: number, limit: number, offset: number, letter_offsets?: { [key in string]: number }, };
 
 export type LibraryPatch = { episode_order?: string, season_type?: string, episode_monitor?: EpisodeMonitoringPreset | null, tags?: TagAssignment, monitored?: boolean, quality_profile_id?: number | null, series_type?: SeriesType | null, season_folder?: boolean | null, use_scene_numbering?: boolean | null, monitor_new_items?: MonitorNewItems | null, minimum_availability?: MinimumAvailability | null, seasons?: Array<LibrarySeasonInput> | null, };
 
 export type LibraryPreferences = { default_domain: MediaDomain, tv: LibraryView, movies: LibraryView, };
 
-export type LibraryQuery = { limit?: number, offset?: number, ids?: string, include_seasons?: boolean, tvdb_id?: number, tmdb_id?: number, q?: string, saved_filter?: number, filter_revision?: string, path?: string, sort?: LibrarySort, columns?: string, descending?: boolean, };
+export type LibraryQuery = { limit?: number, offset?: number, ids?: string, include_seasons?: boolean, tvdb_id?: number, tmdb_id?: number, q?: string, preset?: LibraryFilterPreset, saved_filter?: number, filter_revision?: string, path?: string, sort?: LibrarySort, columns?: string, descending?: boolean, };
 
 export type LibrarySavedFilter = { id: number, label: string, view: string, revision: string, criteria: Array<string>, conditions: Array<LibraryFilterCondition>, unsupported: string | null, };
 
@@ -1192,7 +1208,7 @@ export type LibraryStatistics = { total_episode_count: number | null, episode_co
 
 export type LibraryTotals = { media_type: MediaDomain, titles: number, monitored: number, episodes: number | null, seasons: number | null, completed_seasons: number | null, completed_series: number | null, monitored_episodes: number | null, downloaded_episodes: number | null, missing_episodes: number | null, unaired_episodes: number | null, files: number, bytes: number | null, profiles: Array<LibraryBreakdown>, qualities: Array<LibraryBreakdown>, tags: Array<LibraryBreakdown>, statuses: Array<LibraryBreakdown>, series_types: Array<LibraryBreakdown>, roots: Array<LibraryBreakdown>, };
 
-export type LibraryTotalsQuery = { saved_filter?: number, filter_revision?: string, q?: string, };
+export type LibraryTotalsQuery = { preset?: LibraryFilterPreset, saved_filter?: number, filter_revision?: string, q?: string, };
 
 export type LibraryUpdate = { id: number, patch: LibraryPatch, expected_season_revision?: string, };
 
@@ -1318,7 +1334,7 @@ export type MovieCollection = { id: number, tmdb_id: number | null, title: strin
 /**
  * Collection title in the movie information language, when the latest graph translated it.
  */
-translated_title: string | null, overview: string | null, monitored: boolean, settings_revision: number | null, search_on_add: boolean, quality_profile_id: number | null, root_folder_id: number | null, root_folder_path: string | null, minimum_availability: string | null, tag_ids: Array<number>, last_info_sync: string | null, graph_complete: boolean, refresh_failed: boolean, movie_count: number, library_movie_count: number, missing_movie_count: number,
+translated_title: string | null, overview: string | null, monitored: boolean, settings_revision: number | null, search_on_add: boolean, policy_complete: boolean, quality_profile_id: number | null, root_folder_id: number | null, root_folder_path: string | null, minimum_availability: string | null, tag_ids: Array<number>, last_info_sync: string | null, graph_complete: boolean, refresh_failed: boolean, movie_count: number, library_movie_count: number, missing_movie_count: number,
 /**
  * Search-on-add intents this collection committed that are still awaiting admission or whose
  * admitted searches have not finished.

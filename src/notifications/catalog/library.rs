@@ -291,7 +291,11 @@ pub(crate) async fn kodi(
         }
     }
     if clean {
-        out.push(rpc("VideoLibrary.Clean", json!({}), 3));
+        let content = match m.domain {
+            MediaDomain::Tv => "tvshows",
+            MediaDomain::Movies => "movies",
+        };
+        out.push(rpc("VideoLibrary.Clean", json!({"content": content}), 3));
     }
     Ok(out)
 }
@@ -771,5 +775,39 @@ mod tests {
             "unmapped_path"
         );
         server.abort();
+    }
+
+    #[tokio::test]
+    async fn kodi_clean_scopes_content_by_domain() {
+        let settings = BTreeMap::from([
+            (
+                "url".into(),
+                SettingValue::Text("http://127.0.0.1:8080".into()),
+            ),
+            ("notify".into(), SettingValue::Bool(false)),
+            ("update_library".into(), SettingValue::Bool(false)),
+            ("clean_library".into(), SettingValue::Bool(true)),
+            ("always_update".into(), SettingValue::Bool(true)),
+        ]);
+        let secrets = BTreeMap::new();
+        let cfg = Config {
+            settings: &settings,
+            secrets: &secrets,
+        };
+        let transport = Transport::new().unwrap();
+        for (domain, expected) in [
+            (MediaDomain::Tv, "tvshows"),
+            (MediaDomain::Movies, "movies"),
+        ] {
+            let mut msg = crate::notifications::events::test_message(domain);
+            msg.kind = EventKind::Delete;
+            let reqs = kodi(&transport, &cfg, &msg).await.unwrap();
+            assert_eq!(reqs.len(), 1);
+            let crate::notifications::transport::Body::Json(body) = &reqs[0].body else {
+                panic!("expected JSON-RPC body");
+            };
+            assert_eq!(body["method"], "VideoLibrary.Clean");
+            assert_eq!(body["params"]["content"], expected);
+        }
     }
 }

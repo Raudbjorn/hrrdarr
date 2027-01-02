@@ -924,7 +924,7 @@ impl Template {
             )
         })
     }
-    pub(super) fn uses_absolute(&self) -> bool {
+    pub(crate) fn uses_absolute(&self) -> bool {
         self.components
             .iter()
             .flatten()

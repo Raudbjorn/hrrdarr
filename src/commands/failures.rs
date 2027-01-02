@@ -240,6 +240,194 @@ pub(crate) async fn mark_observed_failed(
     finish(tx, result).await
 }
 
+/// Marks a historical native grabbed receipt as failed and blocklisted even
+/// after the download has left the live download client or finished importing.
+pub(crate) async fn mark_history_grab_failed(
+    db: Arc<Database>,
+    receipt_id: Uuid,
+    media_type: MediaDomain,
+) -> Result<Uuid> {
+    let c = connection(&db).await?;
+    let tx = c
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .await?;
+    let result = async {
+        let id = receipt_id.to_string();
+        let media = domain(media_type);
+        let exists = tx
+            .query(
+                "SELECT 1 FROM rss_candidates r
+                 WHERE r.id=?1 AND r.media_type=?2 AND r.status='observed'
+                 AND (EXISTS(SELECT 1 FROM download_failures f WHERE f.candidate_id=r.id)
+                      OR EXISTS(SELECT 1 FROM rss_hash_claims h WHERE h.candidate_id=r.id AND h.client_id=r.client_id))",
+                params![id.clone(), media],
+            )
+            .await?
+            .next()
+            .await?
+            .is_some();
+        if !exists {
+            return Err(Error(StatusCode::NOT_FOUND, "history_not_found"));
+        }
+        let timestamp = now()?;
+        if let Some(row) = tx
+            .query(
+                "SELECT blocklisted,allowed_at,imported_operation FROM download_failures WHERE candidate_id=?",
+                [id.clone()],
+            )
+            .await?
+            .next()
+            .await?
+        {
+            let blocklisted = row.get::<i64>(0)? == 1;
+            let allowed_at: Option<i64> = row.get(1)?;
+            let imported_op: Option<String> = row.get(2)?;
+            if blocklisted && allowed_at.is_none() && imported_op.is_none() {
+                return Err(conflict());
+            }
+            tx.execute(
+                "UPDATE download_failures
+                 SET failed_at=?1,manual=1,blocklisted=1,allowed_at=NULL,imported_operation=NULL,vanished=0
+                 WHERE candidate_id=?2",
+                params![timestamp, id],
+            )
+            .await?;
+            return Ok(receipt_id);
+        }
+        let busy = tx
+            .query(
+                concat!(
+                    "SELECT 1 FROM rss_candidates r WHERE r.id=?1 AND (
+                     EXISTS(SELECT 1 FROM download_processing p WHERE p.candidate_id=r.id AND p.status IN ('queued','checking','importing'))
+                     OR ",
+                    scan_busy_sql!("r.id"),
+                    ")"
+                ),
+                [id.clone()],
+            )
+            .await?
+            .next()
+            .await?
+            .is_some();
+        if busy {
+            return Err(conflict());
+        }
+        let inserted = tx
+            .execute(
+                "INSERT INTO download_failures(candidate_id,failed_at,manual,policy_revision,blocklisted,replacement)
+                 SELECT r.id,?1,1,p.revision,1,'disabled'
+                 FROM rss_candidates r
+                 LEFT JOIN download_failure_policies p ON p.provider_id=r.client_id AND p.media_type=r.media_type
+                 WHERE r.id=?2 AND r.media_type=?3 AND r.status='observed'",
+                params![timestamp, id, media],
+            )
+            .await?;
+        if inserted != 1 {
+            return Err(conflict());
+        }
+        Ok(receipt_id)
+    }
+    .await;
+    finish(tx, result).await
+}
+
+/// Marks a snapshot-imported `grabbed` history record as failed and adds it to
+/// the blocklist.
+pub(crate) async fn mark_snapshot_grab_failed(
+    db: Arc<Database>,
+    application: &str,
+    fingerprint: &str,
+    source_id: i64,
+    media_type: MediaDomain,
+) -> Result<Uuid> {
+    let c = connection(&db).await?;
+    let tx = c
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .await?;
+    let result = async {
+        let Some(row) = tx
+            .query(
+                "SELECT e.episode_id,ep.series_id,e.movie_id,e.source_title,e.download_id,
+                        e.quality_id,e.quality_revision_json,e.languages_json
+                 FROM snapshot_history_events e
+                 LEFT JOIN episodes ep ON ep.id=e.episode_id
+                 WHERE e.application=?1 AND e.fingerprint=?2 AND e.source_id=?3 AND e.event_type='grabbed'
+                 AND (ep.id IS NOT NULL OR EXISTS(SELECT 1 FROM movies m WHERE m.id=e.movie_id))",
+                params![application, fingerprint, source_id],
+            )
+            .await?
+            .next()
+            .await?
+        else {
+            return Err(Error(StatusCode::NOT_FOUND, "history_not_found"));
+        };
+        let episode_id: Option<i64> = row.get(0)?;
+        let series_id: Option<i64> = row.get(1)?;
+        let movie_id: Option<i64> = row.get(2)?;
+        let source_title = row
+            .get::<Option<String>>(3)?
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "Unknown release".to_owned());
+        let download_id: Option<String> = row.get(4)?;
+        let quality_id: Option<i64> = row.get(5)?;
+        let quality_revision_json: Option<String> = row.get(6)?;
+        let languages_json: Option<String> = row.get(7)?;
+        drop(row);
+
+        let timestamp = now()?;
+        if let Some(existing) = tx
+            .query(
+                "SELECT id,allowed_at FROM snapshot_history_failures
+                 WHERE application=?1 AND fingerprint=?2 AND source_id=?3",
+                params![application, fingerprint, source_id],
+            )
+            .await?
+            .next()
+            .await?
+        {
+            let existing_id = Uuid::parse_str(&existing.get::<String>(0)?).map_err(|_| bad())?;
+            let allowed_at: Option<i64> = existing.get(1)?;
+            if allowed_at.is_none() {
+                return Err(conflict());
+            }
+            tx.execute(
+                "UPDATE snapshot_history_failures SET failed_at=?1,allowed_at=NULL
+                 WHERE application=?2 AND fingerprint=?3 AND source_id=?4",
+                params![timestamp, application, fingerprint, source_id],
+            )
+            .await?;
+            return Ok(existing_id);
+        }
+        let id = Uuid::new_v4();
+        tx.execute(
+            "INSERT INTO snapshot_history_failures(
+                id,application,fingerprint,source_id,media_type,series_id,episode_id,movie_id,
+                failed_at,source_title,download_id,quality_id,quality_revision_json,languages_json
+             ) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)",
+            params![
+                id.to_string(),
+                application,
+                fingerprint,
+                source_id,
+                domain(media_type),
+                series_id,
+                episode_id,
+                movie_id,
+                timestamp,
+                source_title,
+                download_id,
+                quality_id,
+                quality_revision_json,
+                languages_json,
+            ],
+        )
+        .await?;
+        Ok(id)
+    }
+    .await;
+    finish(tx, result).await
+}
+
 // Check before admission and again before dispatch. The ordinary RSS decision
 // still evaluates every fetched release against current quality, delay and tags.
 pub(super) async fn eligible(c: &Connection, target: &MediaTarget, timestamp: i64) -> Result<bool> {

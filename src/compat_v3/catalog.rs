@@ -303,10 +303,14 @@ pub(super) struct ProfileInput {
     items: Vec<Node>,
     upgrade_allowed: bool,
     cutoff: i32,
-    min_format_score: i32,
-    cutoff_format_score: i32,
-    min_upgrade_format_score: i32,
-    format_items: Vec<Score>,
+    #[serde(default)]
+    min_format_score: Option<i32>,
+    #[serde(default)]
+    cutoff_format_score: Option<i32>,
+    #[serde(default)]
+    min_upgrade_format_score: Option<i32>,
+    #[serde(default)]
+    format_items: Option<Vec<Score>>,
     language: Option<Identity>,
 }
 
@@ -324,14 +328,14 @@ struct Node {
     allowed: bool,
     quality: Option<Identity>,
     #[serde(default)]
-    items: Vec<Node>,
+    items: Option<Vec<Node>>,
     min_size: Option<f64>,
     max_size: Option<f64>,
     preferred_size: Option<f64>,
 }
 impl Node {
     fn leaf(self, tv: bool) -> Result<profiles::Leaf> {
-        if !self.items.is_empty()
+        if !self.items.unwrap_or_default().is_empty()
             || self.id.unwrap_or_default() != 0
             || self.name.is_some()
             || (!tv
@@ -378,6 +382,7 @@ impl ProfileInput {
                 }
                 let children = node
                     .items
+                    .unwrap_or_default()
                     .into_iter()
                     .map(|child| child.leaf(tv))
                     .collect::<Result<Vec<_>>>()?;
@@ -401,12 +406,13 @@ impl ProfileInput {
         let policy = profiles::Policy {
             cutoff,
             upgrade_allowed: self.upgrade_allowed,
-            min_format_score: self.min_format_score,
-            cutoff_format_score: self.cutoff_format_score,
-            min_upgrade_format_score: self.min_upgrade_format_score,
+            min_format_score: self.min_format_score.unwrap_or(0),
+            cutoff_format_score: self.cutoff_format_score.unwrap_or(0),
+            min_upgrade_format_score: self.min_upgrade_format_score.unwrap_or(1),
             language_id: self.language.map(|language| language.id),
             format_items: self
                 .format_items
+                .unwrap_or_default()
                 .into_iter()
                 .map(|item| crate::db::custom_formats::FormatScore {
                     format_id: item.format.into(),
@@ -420,6 +426,45 @@ impl ProfileInput {
             items,
             policy: Some(policy),
         })
+    }
+}
+
+fn preserve_native_sizes(old_items: &[profiles::ProfileItem], new_items: &mut [profiles::Item]) {
+    let mut saved = std::collections::BTreeMap::new();
+    for item in old_items {
+        match item {
+            profiles::ProfileItem::Quality(leaf) => {
+                saved.insert(
+                    leaf.quality_id,
+                    (leaf.min_size, leaf.max_size, leaf.preferred_size),
+                );
+            }
+            profiles::ProfileItem::Group { items, .. } => {
+                for leaf in items {
+                    saved.insert(
+                        leaf.quality_id,
+                        (leaf.min_size, leaf.max_size, leaf.preferred_size),
+                    );
+                }
+            }
+        }
+    }
+    let apply = |leaf: &mut profiles::Leaf| {
+        if let Some(&(min_size, max_size, preferred_size)) = saved.get(&leaf.quality_id) {
+            leaf.min_size = min_size;
+            leaf.max_size = max_size;
+            leaf.preferred_size = preferred_size;
+        }
+    };
+    for item in new_items {
+        match item {
+            profiles::Item::Quality(leaf) => apply(leaf),
+            profiles::Item::Group { items, .. } => {
+                for leaf in items {
+                    apply(leaf);
+                }
+            }
+        }
     }
 }
 
@@ -466,25 +511,10 @@ pub(super) async fn save_profile(
             ));
         }
         profile.revision = Some(old.revision);
-        // The movie wire model cannot round-trip native per-profile size limits.
-        // A V3 replacement must not silently erase such a profile's hidden data.
-        if !app.is_tv() && tx.query("SELECT 1 FROM quality_profile_items WHERE profile_id=? AND (min_size IS NOT NULL OR max_size IS NOT NULL OR preferred_size IS NOT NULL) LIMIT 1",[old.id]).await?.next().await?.is_some(){
-            return Err(Failure::conflict("This profile has per-quality size limits that V3 cannot show; edit it in hrrdarr"))
-        }
-        // Require the complete format list, so a stale client cannot silently
-        // reset a score added since its read.
-        if let Some(policy) = old.policy {
-            let supplied = profile.policy.as_ref().ok_or_else(invalid)?;
-            if policy.format_items.iter().any(|item| {
-                !supplied
-                    .format_items
-                    .iter()
-                    .any(|score| score.format_id == item.format_id)
-            }) {
-                return Err(Failure::conflict(
-                    "The profile does not score every custom format; reload it and try again",
-                ));
-            }
+        // The movie wire model cannot carry per-quality size limits. Preserve
+        // untouched native size limits by quality_id instead of rejecting PUT.
+        if !app.is_tv() {
+            preserve_native_sizes(&old.items, &mut profile.items);
         }
     }
     let stored = profiles::persist_on_connection(&tx, app.media(), id.map(i64::from), profile)

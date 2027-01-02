@@ -254,4 +254,5 @@ No list provider has been validated against a live service.
 [i463]: https://github.com/Raudbjorn/hrrdarr/issues/463
 [i650]: https://github.com/Raudbjorn/hrrdarr/issues/650
 [i655]: https://github.com/Raudbjorn/hrrdarr/issues/655
+[i888]: https://github.com/Raudbjorn/hrrdarr/issues/888
 [i896]: https://github.com/Raudbjorn/hrrdarr/issues/896

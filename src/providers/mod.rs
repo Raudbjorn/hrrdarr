@@ -12,6 +12,7 @@ pub mod hadouken;
 pub mod http;
 pub mod indexer;
 mod indexer_backoff;
+pub(crate) use indexer_backoff::is_blocked as indexer_is_blocked;
 pub mod indexer_options;
 pub mod label_client;
 pub mod nzbget;

@@ -139,13 +139,12 @@ try {
   await button(row(tv), 'Pause').waitFor();
   assert.equal(await button(row(tv), 'Remove and delete files').count(), 0, 'no destructive action on an active transfer');
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
-  await page.getByRole('combobox', { name: 'Download client', exact: true }).selectOption(client.id);
-  const selected = page.getByRole('region', { name: 'Selected scope observations' });
-  await button(selected, 'Pause').waitFor();
+  // Reasoning: #907 removed the duplicate "Selected scope observations" snapshot table from ActivityPanel;
+  // pause fencing is now verified directly on the single unified Queue table.
   await confirm(tv, 'Pause');
   const intercepted = await held.promise;
   await row(tv).getByText(/Sending/).waitFor();
-  assert.equal(await button(selected, 'Pause').count(), 0, 'the second table cannot replay a pending action');
+  assert.equal(await button(row(tv), 'Pause').count(), 0, 'pending action cannot be replayed on the same row');
   assert.ok(await button(row(movie), 'Pause').isDisabled());
   const pending = await intercepted.fetch();
   assert.equal(pending.status(), 200);

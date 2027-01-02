@@ -40,6 +40,18 @@ pub(crate) fn video_extension(extension: &str) -> Option<VideoFormat> {
     }
 }
 
+/// Archive extensions rejected explicitly as `archive_file` during downloaded-folder discovery
+/// and recognized as archive leftovers during move-mode directory cleanup.
+pub(crate) fn is_archive_extension(extension: &str) -> bool {
+    let ext = extension.to_ascii_lowercase();
+    matches!(
+        ext.as_str(),
+        "rar" | "zip" | "7z" | "tar" | "gz" | "bz2" | "xz" | "zst"
+    ) || (ext.len() == 3
+        && ext.starts_with('r')
+        && ext.as_bytes()[1..].iter().all(u8::is_ascii_digit))
+}
+
 // Queries alias the file table as f. Unattached snapshot files remain active;
 // only a journaled replacement retirement removes a file from library views.
 pub(crate) fn active_file_sql(media: &str) -> &'static str {

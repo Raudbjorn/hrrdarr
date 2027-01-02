@@ -23,11 +23,18 @@ async fn check(app: &Application, kind: Kind, d: &Arc<Dispatcher>, input: Resour
     match kind {
         Kind::Notification => {
             let old = if let Some(id) = id {
-                Some(notification::owned(app, &d.store, id).await?)
+                Some(notification::lookup(app, &d.store, id).await?)
             } else {
                 None
             };
-            let draft = notification::draft(app, input, old.as_ref())?;
+            let mut draft = notification::draft(app, input, old.as_ref(), d.script_allowlist())?;
+            // Isolate test delivery to the mounted domain so shared connections
+            // never emit synthetic test messages into the opposite library.
+            if app.is_tv() {
+                draft.movies = None;
+            } else {
+                draft.tv = None;
+            }
             let req = notify::model::TestInput {
                 draft,
                 existing_id: old.map(|v| v.id),

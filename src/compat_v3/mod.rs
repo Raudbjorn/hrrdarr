@@ -401,6 +401,14 @@ pub(crate) fn router_with_inventory(
         .route("/signalr/messages/negotiate/", post(signalr::negotiate))
         .route("/signalr/messages", get(signalr::connect))
         .route("/signalr/messages/", get(signalr::connect))
+        .route(
+            "/backup/{backup_type}/{name}",
+            get(system::download_archive),
+        )
+        .route(
+            "/backup/{backup_type}/{name}/",
+            get(system::download_archive),
+        )
         .route(ARCHIVE, axum::routing::delete(system::delete_archive))
         .route(RESTORE, post(system::restore_archive))
         .route(

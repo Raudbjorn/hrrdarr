@@ -1,4 +1,5 @@
-import type { MediaDomain, QueueSort } from './api.generated';
+import type { UnifiedQueueSort } from './queue-options';
+import type { MediaDomain } from './api.generated';
 
 export const MAX_VIEW_NAMES = 32;
 export const MAX_VIEW_BYTES = 65536;
@@ -31,10 +32,10 @@ export function readViews<T>(raw:string|null, scope:string, decode:Decoder<T>):N
   return result.sort((a,b)=>a.name.localeCompare(b.name));
 }
 
-export type QueueView={media:MediaDomain|'';search:string;sort:QueueSort;descending:boolean};
+export type QueueView={media:MediaDomain|'';search:string;sort:UnifiedQueueSort;descending:boolean};
 export function savedQueueView(value:unknown, media:QueueView['media']):QueueView|null {
   const row=value as Partial<QueueView>|null;
-  if(!row || row.media!==media || !['name','progress','status'].includes(row.sort??'') ||
+  if(!row || row.media!==media || !['name','progress','status','domain','client','protocol','eta','size','observed'].includes(row.sort??'') ||
      typeof row.descending!=='boolean' || typeof row.search!=='string' || row.search.length>120 ||
      /[\u0000-\u001f\u007f-\u009f]/.test(row.search))return null;
   return {media,search:row.search.trim(),sort:row.sort!,descending:row.descending};

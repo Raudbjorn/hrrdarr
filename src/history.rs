@@ -659,7 +659,14 @@ const RECEIPT_ROWS: &str = "
  LEFT JOIN download_failures f ON f.candidate_id=r.id
  LEFT JOIN download_processing p ON p.candidate_id=r.id AND f.candidate_id IS NULL AND (p.status='blocked' OR (p.status='importing' AND p.error_code IS NOT NULL))
  WHERE (r.status='cancelled' AND json_extract(r.decision_reasons_json,'$[0]')='released_by_user')
-  OR r.status='observed' AND (f.candidate_id IS NOT NULL OR EXISTS(SELECT 1 FROM rss_hash_claims cl INDEXED BY rss_hash_claims_candidate WHERE cl.candidate_id=r.id AND cl.client_id=r.client_id))";
+  OR r.status='observed' AND (f.candidate_id IS NOT NULL OR EXISTS(SELECT 1 FROM rss_hash_claims cl INDEXED BY rss_hash_claims_candidate WHERE cl.candidate_id=r.id AND cl.client_id=r.client_id))
+ UNION ALL
+ SELECT sf.id AS candidate_id,sf.episode_id,sf.movie_id,coalesce(sf.download_id,'') AS download_id,
+        CASE sf.media_type WHEN 'tv' THEN 'episode' ELSE 'movie' END AS media_type,
+        NULL AS grabbed_at,
+        strftime('%Y-%m-%d %H:%M:%S',sf.failed_at,'unixepoch') AS failed_at,
+        NULL AS blocked_at
+ FROM snapshot_history_failures sf";
 // History event-type integers shared by the Sonarr and Radarr enums for the
 // origins this union produces natively. Snapshot events carry their own
 // source_event_type integer and are filtered on that column directly.
@@ -896,14 +903,14 @@ fn ordered_page_sql(
             ",NULL AS extra_id".to_string(),
             union,
             ",extra_id DESC".to_string(),
-            ",CASE WHEN r.id IS NOT NULL THEN CASE r.media_type WHEN 'tv' THEN 'episode' ELSE 'movie' END END".to_string(),
+            ",CASE WHEN r.id IS NOT NULL THEN CASE r.media_type WHEN 'tv' THEN 'episode' ELSE 'movie' END WHEN sf.id IS NOT NULL THEN CASE sf.media_type WHEN 'tv' THEN 'episode' ELSE 'movie' END END".to_string(),
             ",s.extra_id".to_string(),
-            ",r.movie_id".to_string(),
-            ",r.id,r.client_id,r.tracking_revision,coalesce(r.observed_hash,json_extract(r.submission_identity_json,'$.hashes[0]')),r.title,r.updated_at,rs.command_id,rp.revision,coalesce(rf.failed_at,r.updated_at),(SELECT name FROM providers WHERE id=r.indexer_id),(SELECT name FROM providers WHERE id=r.client_id),pb.updated_at,pb.error_code,pb.reasons_json,coalesce(rf.vanished,0),r.status='cancelled',
-             r.status='observed' AND rf.candidate_id IS NULL
+            ",coalesce(r.movie_id,sf.movie_id)".to_string(),
+            ",coalesce(r.id,sf.id),coalesce(r.client_id,'00000000-0000-0000-0000-000000000000'),coalesce(r.tracking_revision,1),coalesce(r.observed_hash,json_extract(r.submission_identity_json,'$.hashes[0]'),sf.download_id,''),coalesce(r.title,sf.source_title),coalesce(r.updated_at,sf.failed_at),rs.command_id,rp.revision,coalesce(rf.failed_at,sf.failed_at,r.updated_at),(SELECT name FROM providers WHERE id=r.indexer_id),(SELECT name FROM providers WHERE id=r.client_id),pb.updated_at,pb.error_code,pb.reasons_json,coalesce(rf.vanished,0),coalesce(r.status='cancelled',0),
+             coalesce(r.status='observed',0) AND rf.candidate_id IS NULL
              AND NOT EXISTS(SELECT 1 FROM downloaded_scan_commands WHERE candidate_id=r.id)
              AND NOT EXISTS(SELECT 1 FROM download_processing WHERE candidate_id=r.id)".to_string(),
-            " LEFT JOIN tracked_downloads r ON s.origin_rank IN (4,5,6) AND r.id=s.native_id LEFT JOIN download_refresh_snapshots rs ON rs.provider_id=r.client_id AND rs.media_type=r.media_type AND rs.provider_revision=r.tracking_revision LEFT JOIN download_failure_policies rp ON rp.provider_id=r.client_id AND rp.media_type=r.media_type LEFT JOIN download_failures rf ON rf.candidate_id=r.id LEFT JOIN download_processing pb ON s.origin_rank=6 AND pb.candidate_id=r.id".to_string(),
+            " LEFT JOIN tracked_downloads r ON s.origin_rank IN (4,5,6) AND r.id=s.native_id LEFT JOIN snapshot_history_failures sf ON s.origin_rank=5 AND sf.id=s.native_id LEFT JOIN download_refresh_snapshots rs ON rs.provider_id=r.client_id AND rs.media_type=r.media_type AND rs.provider_revision=r.tracking_revision LEFT JOIN download_failure_policies rp ON rp.provider_id=r.client_id AND rp.media_type=r.media_type LEFT JOIN download_failures rf ON rf.candidate_id=r.id LEFT JOIN download_processing pb ON s.origin_rank=6 AND pb.candidate_id=r.id".to_string(),
         )
     } else {
         (
@@ -1053,10 +1060,10 @@ async fn list(
 // Native pages can mix domains. V3 blocklist keys instead use the mount's domain (?2).
 pub(crate) const RELEASE_FACTS: &str = "WITH page AS (SELECT value->>0 AS ordinal,value->>1 AS operation,value->>2 AS receipt,value->>3 AS target,coalesce(value->>4,?2) AS media FROM json_each(?1))
                 SELECT page.ordinal,json_object(
-                    'series',e.series_id,'profile',l.quality_profile_id,
-                    'title',r.title,'hash',r.observed_hash,'indexer',i.name,'client',p.name,'manual',fail.manual,
-                    'quality',coalesce(a.quality_id,f.quality_id,json_extract(g.match_json,'$.quality_id'),json_extract(s.decision_json,'$.quality_id')),
-                    'revision',json(coalesce(a.revision_json,f.revision_json,json_extract(r.comparison_facts_json,'$.revision.value'))),
+                    'series',coalesce(e.series_id,sf.series_id,r.series_id),'profile',l.quality_profile_id,
+                    'title',coalesce(r.title,sf.source_title),'hash',coalesce(r.observed_hash,sf.download_id),'indexer',i.name,'client',p.name,'manual',coalesce(fail.manual,CASE WHEN sf.id IS NOT NULL THEN 1 END),
+                    'quality',coalesce(a.quality_id,f.quality_id,json_extract(g.match_json,'$.quality_id'),json_extract(s.decision_json,'$.quality_id'),sf.quality_id),
+                    'revision',json(coalesce(a.revision_json,f.revision_json,json_extract(r.comparison_facts_json,'$.revision.value'),sf.quality_revision_json)),
                     'evidence',json(coalesce(f.comparison_facts_json,json_extract(a.provenance_json,'$.comparison_facts'),r.comparison_facts_json)),
                     'matched',json_type(s.decision_json,'$.custom_formats.format_ids')='array',
                     'score',json_extract(s.decision_json,'$.custom_formats.score'),
@@ -1071,6 +1078,7 @@ pub(crate) const RELEASE_FACTS: &str = "WITH page AS (SELECT value->>0 AS ordina
                 LEFT JOIN scan_import_facts f ON f.operation_id=page.operation
                 LEFT JOIN downloaded_scan_commands d ON d.id=f.command_id
                 LEFT JOIN rss_candidates r ON r.id=coalesce(page.receipt,a.candidate_id,d.candidate_id) AND r.media_type=page.media
+                LEFT JOIN snapshot_history_failures sf ON sf.id=page.receipt AND sf.media_type=page.media
                 LEFT JOIN search_results s ON s.id=r.search_result_id
                 LEFT JOIN search_movie_grabs g ON g.result_id=s.id
                 LEFT JOIN providers i ON i.id=r.indexer_id

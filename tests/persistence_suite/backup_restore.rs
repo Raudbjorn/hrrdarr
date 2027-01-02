@@ -2001,9 +2001,34 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
         let live_triggers;
         let signalr_triggers;
         let previous_manual_receipts;
+        let previous_v3_companion;
         let previous_indexer_policies;
         let previous_download_client_parity;
         let undo = match name.as_str() {
+            "v3_companion_roundtrips" => {
+                let prev = include_str!("../../migrations/0262_queue_actions.sql");
+                let start = prev.find("CREATE TRIGGER failed_receipt_only ").unwrap();
+                let end = start + prev[start..].find("END;").unwrap() + 4;
+                previous_v3_companion = format!(
+                    "DROP TABLE snapshot_history_failures;
+                     DROP TRIGGER failed_receipt_only;
+                     {}
+                     ALTER TABLE import_lists DROP COLUMN tag_existing;",
+                    &prev[start..end]
+                );
+                &previous_v3_companion
+            }
+            "discovery_candidate_metadata" => {
+                "ALTER TABLE movie_discovery_candidates DROP COLUMN overview;
+                 ALTER TABLE movie_discovery_candidates DROP COLUMN runtime;
+                 ALTER TABLE movie_discovery_candidates DROP COLUMN in_cinemas;
+                 ALTER TABLE movie_discovery_candidates DROP COLUMN status;
+                 ALTER TABLE movie_discovery_candidates DROP COLUMN certification;
+                 ALTER TABLE movie_discovery_candidates DROP COLUMN certification_country;
+                 ALTER TABLE movie_discovery_candidates DROP COLUMN studio;
+                 ALTER TABLE movie_discovery_candidates DROP COLUMN genres_json;
+                 ALTER TABLE movie_discovery_candidates DROP COLUMN ratings_json;"
+            }
             "indexer_policies_and_rss_detection" => {
                 let src = include_str!("../../migrations/0291_indexer_policies_and_rss_detection.sql");
                 let end = src.find("DROP TRIGGER indexer_status_insert;").unwrap();

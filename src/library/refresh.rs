@@ -901,6 +901,11 @@ async fn series(c: &Connection, id: i64, detail: SeriesDetails) -> Result<u16> {
     }
     // Delete only catalog rows. Shared and detached files stay with their owner.
     for episode_id in removed {
+        c.execute(
+            "UPDATE snapshot_history_failures SET allowed_at=unixepoch() WHERE allowed_at IS NULL AND episode_id=?",
+            [episode_id],
+        )
+        .await?;
         changed += c
             .execute("DELETE FROM episodes WHERE id=?", [episode_id])
             .await? as u16;

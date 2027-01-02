@@ -2377,3 +2377,111 @@ async fn collections_sort_without_articles_and_keep_imported_sort_titles() -> Re
     h.finish().await;
     Ok(())
 }
+
+#[tokio::test]
+async fn collections_support_extended_sort_and_filter_queries() -> Result<(), Error> {
+    let h = idle_harness(None).await?;
+    let c = h.db.connect().await?;
+    c.execute_batch(
+        "INSERT INTO quality_profiles(id,media_type,name) VALUES (1,'movies','HD');
+         INSERT INTO root_folders(id,media_type,path) VALUES (1,'movies','/movies');
+         INSERT INTO movie_metadata(id,tmdb_id,title,year) VALUES
+           (1,1001,'Alpha 1',2020),(2,1002,'Alpha 2',2021),(3,1003,'Beta 1',2022),(4,1004,'Gamma 1',2023),(5,1005,'Gamma 2',2024),(6,1006,'Gamma 3',2025);
+         INSERT INTO movies(id,metadata_id,path,monitored) VALUES
+           (1,1,'/movies/a1',1),(2,2,'/movies/a2',1),(3,3,'/movies/b1',1);
+         INSERT INTO movie_collections(id,tmdb_id,title,graph_complete,last_info_sync) VALUES
+           (1,910,'Alpha Complete',1,'2026-01-02T00:00:00Z'),
+           (2,911,'Beta Complete Unconfigured',1,'2026-01-01T00:00:00Z'),
+           (3,912,'Gamma Missing Three',1,'2026-01-03T00:00:00Z');
+         INSERT INTO movie_collection_members(collection_id,metadata_id) VALUES
+           (1,1),(1,2),(2,3),(3,4),(3,5),(3,6);
+         INSERT INTO movie_collection_settings(collection_id,monitored,quality_profile_id,root_folder_id,minimum_availability,search_on_add) VALUES
+           (1,1,1,1,'released',1),(2,0,1,1,'released',NULL),(3,0,1,1,'released',0);",
+    )
+    .await?;
+
+    let titles = |page: &Value| -> Vec<String> {
+        page["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["title"].as_str().unwrap().to_owned())
+            .collect()
+    };
+
+    let (s, missing) = h
+        .call("GET", "/api/v1/movies/collections?filter=missing", None)
+        .await;
+    assert_eq!(s, 200, "{missing}");
+    assert_eq!(titles(&missing), ["Gamma Missing Three"]);
+    assert_eq!(missing["items"][0]["policy_complete"], true);
+
+    let (s, complete) = h
+        .call("GET", "/api/v1/movies/collections?filter=complete", None)
+        .await;
+    assert_eq!(s, 200, "{complete}");
+    assert_eq!(
+        titles(&complete),
+        ["Alpha Complete", "Beta Complete Unconfigured"]
+    );
+    assert_eq!(complete["items"][0]["policy_complete"], true);
+    assert_eq!(complete["items"][1]["policy_complete"], false);
+
+    let (s, incomplete_policy) = h
+        .call(
+            "GET",
+            "/api/v1/movies/collections?filter=incomplete_policy",
+            None,
+        )
+        .await;
+    assert_eq!(s, 200, "{incomplete_policy}");
+    assert_eq!(titles(&incomplete_policy), ["Beta Complete Unconfigured"]);
+    assert_eq!(incomplete_policy["items"][0]["policy_complete"], false);
+
+    let (s, by_count_desc) = h
+        .call(
+            "GET",
+            "/api/v1/movies/collections?sort=movie_count&descending=true",
+            None,
+        )
+        .await;
+    assert_eq!(s, 200, "{by_count_desc}");
+    assert_eq!(
+        titles(&by_count_desc),
+        [
+            "Gamma Missing Three",
+            "Alpha Complete",
+            "Beta Complete Unconfigured"
+        ]
+    );
+
+    let (s, by_missing_desc) = h
+        .call(
+            "GET",
+            "/api/v1/movies/collections?sort=missing_count&descending=true",
+            None,
+        )
+        .await;
+    assert_eq!(s, 200, "{by_missing_desc}");
+    assert_eq!(by_missing_desc["items"][0]["title"], "Gamma Missing Three");
+
+    let (s, by_sync_desc) = h
+        .call(
+            "GET",
+            "/api/v1/movies/collections?sort=last_sync&descending=true",
+            None,
+        )
+        .await;
+    assert_eq!(s, 200, "{by_sync_desc}");
+    assert_eq!(
+        titles(&by_sync_desc),
+        [
+            "Gamma Missing Three",
+            "Alpha Complete",
+            "Beta Complete Unconfigured"
+        ]
+    );
+
+    h.finish().await;
+    Ok(())
+}

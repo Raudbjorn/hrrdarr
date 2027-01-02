@@ -100,6 +100,24 @@ async fn remove(app: &Application, requested: Vec<i32>) -> Result<StatusCode> {
             }
         }
     }
+    if !keys.is_empty() {
+        let mut rows = c
+            .query(
+                "SELECT id FROM snapshot_history_failures WHERE media_type=? ORDER BY failed_at DESC",
+                [app.media()],
+            )
+            .await?;
+        while !keys.is_empty()
+            && let Some(row) = rows.next().await?
+        {
+            let receipt_id =
+                uuid::Uuid::parse_str(&row.get::<String>(0)?).map_err(|_| unavailable())?;
+            let identity = BlocklistIdentity::Failure(BlocklistFailureIdentity { receipt_id });
+            if keys.remove(&ids::digest(&identity)?) {
+                ids.push(identity);
+            }
+        }
+    }
     drop(c);
     if !keys.is_empty() {
         return Err(missing());

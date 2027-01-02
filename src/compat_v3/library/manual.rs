@@ -224,12 +224,19 @@ pub(super) async fn reprocess(
             "seasonNumber",
             "movieId",
             "episodes",
+            "episodeIds",
             "series",
             "movie",
             "customFormats",
             "qualityWeight",
         ] {
             if let Some(value) = row.remove(key) {
+                if key == "episodeIds" && !value.is_null() {
+                    let ids = value.as_array().ok_or_else(invalid)?;
+                    for item in ids {
+                        let _ = id_field(item.clone())?;
+                    }
+                }
                 corrections
                     .entry(path.clone())
                     .or_insert_with(Fields::new)
@@ -244,6 +251,9 @@ pub(super) async fn reprocess(
             "folderName",
             "rejections",
             "releaseType",
+            "customFormatScore",
+            "episodeFileId",
+            "movieFileId",
         ] {
             row.remove(key);
         }
@@ -414,6 +424,9 @@ async fn preview(
                     row["episodes"]
                         .as_array()
                         .is_some_and(|episodes| !episodes.is_empty())
+                        || row["episodeIds"]
+                            .as_array()
+                            .is_some_and(|ids| !ids.is_empty())
                         || row.get("seriesId").is_some()
                 } else {
                     !row["movie"].is_null() || row.get("movieId").is_some()
