@@ -318,6 +318,27 @@ async fn exercise_lunasea_flows(tv: bool) -> Result<(), Error> {
         send_json(client.get(format!("{api}/blocklist")), None, 200).await?["totalRecords"],
         1
     );
+
+    // 5. Removing the title retains snapshot_history_failures so downloadFailed history survives.
+    if tv {
+        c.execute("DELETE FROM episodes WHERE id=1", ()).await?;
+        c.execute("DELETE FROM seasons WHERE series_id=1", ())
+            .await?;
+        c.execute("DELETE FROM series WHERE id=1", ()).await?;
+    } else {
+        c.execute("DELETE FROM movies WHERE id=1", ()).await?;
+    }
+    let kept: i64 = c
+        .query("SELECT count(*) FROM snapshot_history_failures", ())
+        .await?
+        .next()
+        .await?
+        .unwrap()
+        .get(0)?;
+    assert_eq!(
+        kept, 1,
+        "snapshot failure history must outlive title deletion"
+    );
     Ok(())
 }
 
@@ -415,6 +436,72 @@ async fn sonarr_tag_existing_add_and_sync_apply_to_existing_series() -> Result<(
         tagged,
         vec![1],
         "sync mode removes tag from series absent from feed"
+    );
+
+    // Cached `added` item also receives newly added list tags under tagExisting='add'/'sync'.
+    c.execute_batch(
+        "INSERT INTO tags(id,media_type,label) VALUES(11,'tv','new-tag');
+         UPDATE import_list_items SET state='added' WHERE list_id=(SELECT id FROM import_lists LIMIT 1) AND library_id=1;",
+    )
+    .await?;
+    let latest = store.get(&list.id.to_string()).await.unwrap();
+    let mut updated_tags = sync_input.clone();
+    updated_tags.revision = Some(latest.revision);
+    updated_tags.tag_existing = Some(import_lists::model::TagExisting::Add);
+    updated_tags.tag_ids = vec![10, 11];
+    store
+        .update(&list.id.to_string(), &updated_tags)
+        .await
+        .unwrap();
+    sync.enqueue(&list.id.to_string(), "manual").await.unwrap();
+    sync.drain().await.unwrap();
+    let got_new_tag: i64 = c
+        .query(
+            "SELECT count(*) FROM series_tags WHERE series_id=1 AND tag_id=11",
+            (),
+        )
+        .await?
+        .next()
+        .await?
+        .unwrap()
+        .get(0)?;
+    assert_eq!(
+        got_new_tag, 1,
+        "cached added series must receive updated list tags"
+    );
+
+    // Unresolved feed entry must prevent sync mode from pruning existing series tags.
+    let (partial_feed, _partial_srv) = start_server(Router::new().fallback(any(|| async {
+        axum::Json(json!([{"title": "Unresolved Only"}]))
+    })))
+    .await?;
+    let latest = store.get(&list.id.to_string()).await.unwrap();
+    let mut partial_sync = updated_tags;
+    partial_sync.revision = Some(latest.revision);
+    partial_sync.tag_existing = Some(import_lists::model::TagExisting::Sync);
+    partial_sync.settings.insert(
+        "url".into(),
+        import_lists::model::SettingValue::Text(partial_feed),
+    );
+    store
+        .update(&list.id.to_string(), &partial_sync)
+        .await
+        .unwrap();
+    sync.enqueue(&list.id.to_string(), "manual").await.unwrap();
+    sync.drain().await.unwrap();
+    let kept_on_unresolved: i64 = c
+        .query(
+            "SELECT count(*) FROM series_tags WHERE series_id=1 AND tag_id=11",
+            (),
+        )
+        .await?
+        .next()
+        .await?
+        .unwrap()
+        .get(0)?;
+    assert_eq!(
+        kept_on_unresolved, 1,
+        "unresolved snapshot members must not trigger destructive tag pruning"
     );
     Ok(())
 }

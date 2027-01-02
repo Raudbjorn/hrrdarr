@@ -929,9 +929,15 @@ pub async fn read(c: &Connection, id: &str) -> Result<Option<ImportList>> {
         search_on_add: r.get::<i64>(5)? == 1,
         monitor: Monitor::parse(&r.get::<String>(6)?).unwrap_or_default(),
         monitor_new_items: enum_of(r.get::<Option<String>>(21)?),
-        tag_existing: r
-            .get::<Option<String>>(22)?
-            .and_then(|v| super::model::TagExisting::parse(&v)),
+        tag_existing: if media == MediaDomain::Tv {
+            Some(
+                r.get::<Option<String>>(22)?
+                    .and_then(|v| super::model::TagExisting::parse(&v))
+                    .unwrap_or_default(),
+            )
+        } else {
+            None
+        },
         quality_profile_id: r.get(7)?,
         root_folder_id: r.get(8)?,
         minimum_availability: enum_of::<Availability>(r.get::<Option<String>>(9)?),

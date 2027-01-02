@@ -14,7 +14,6 @@ use axum::extract::Path;
 use libsql::params;
 use uuid::Uuid;
 
-const MAX_ROWS: i64 = 4096;
 const OBSERVATIONS: &str = "
  SELECT r.id,r.client_id,r.tracking_revision,r.movie_id,e.episode_id,r.series_id,
         s.command_id,p.revision
@@ -26,7 +25,7 @@ const OBSERVATIONS: &str = "
  WHERE r.status='observed' AND r.media_type=?1
  AND (EXISTS (SELECT 1 FROM download_failures f WHERE f.candidate_id=r.id)
       OR EXISTS (SELECT 1 FROM rss_hash_claims h WHERE h.candidate_id=r.id AND h.client_id=r.client_id))
- ORDER BY r.id,e.episode_id LIMIT ?2";
+ ORDER BY r.id,e.episode_id";
 
 struct Receipt {
     key: String,
@@ -92,15 +91,8 @@ pub(super) async fn fail(
         .await?
         .ok_or_else(missing)?
         .get(0)?;
-    let mut rows = c
-        .query(OBSERVATIONS, params![app.media(), MAX_ROWS + 1])
-        .await?;
-    let mut count = 0;
+    let mut rows = c.query(OBSERVATIONS, params![app.media()]).await?;
     while let Some(row) = rows.next().await? {
-        count += 1;
-        if count > MAX_ROWS {
-            return Err(unavailable());
-        }
         let observed = receipt(row, &app)?;
         if observed.key == key {
             drop(rows);
@@ -129,16 +121,11 @@ pub(super) async fn fail(
         .query(
             "SELECT fingerprint,source_id FROM snapshot_history_events
              WHERE application=?1 AND event_type='grabbed'
-             ORDER BY occurred_at DESC,fingerprint ASC,source_id DESC LIMIT ?2",
-            params![label, MAX_ROWS + 1],
+             ORDER BY occurred_at DESC,fingerprint ASC,source_id DESC",
+            params![label],
         )
         .await?;
-    let mut snap_count = 0;
     while let Some(row) = snap_rows.next().await? {
-        snap_count += 1;
-        if snap_count > MAX_ROWS {
-            return Err(unavailable());
-        }
         let fingerprint: String = row.get(0)?;
         let source_id: i64 = row.get(1)?;
         let identity = SourceHistoryIdentity {

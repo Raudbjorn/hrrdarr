@@ -368,7 +368,7 @@ pub(super) async fn notification(
                 Some("id"),
             )
         })?;
-        let old = notification::lookup(&app, &d.store, id).await?;
+        let old = notification::owned(&app, &d.store, id).await?;
         let auth = if action == "startOAuth" {
             notify::authorization::start(&d.store, &d.transport, &old.id.to_string()).await
         } else {

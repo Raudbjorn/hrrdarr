@@ -542,6 +542,60 @@ async fn exercise_notifiarr_providers(tv: bool) -> Result<(), Error> {
     let stored_shared = ntf_store.get(&shared.id.to_string()).await.unwrap();
     assert!(stored_shared.tv.is_some() && stored_shared.movies.is_some());
 
+    // Disabled shared notification with active sibling triggers cannot be re-enabled from one mount (409).
+    let disabled_shared_input: notifications::model::NotificationInput =
+        serde_json::from_value(json!({
+            "name": "Disabled Shared Webhook",
+            "implementation": "webhook",
+            "enabled": false,
+            "settings": {"url": sink, "method": "POST"},
+            "secrets": {},
+            "tv": {"tag_ids": [], "triggers": {"on_grab": true}},
+            "movies": {"tag_ids": [], "triggers": {"on_grab": true}}
+        }))?;
+    ntf_store.create(&disabled_shared_input).await.unwrap();
+    let list_own = send_json(client.get(&ntf_url), None, 200).await?;
+    let mut disabled_own = list_own
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|n| n["name"] == "Disabled Shared Webhook")
+        .unwrap()
+        .clone();
+    disabled_own["onDownload"] = json!(true);
+    send_json(
+        client.put(format!("{ntf_url}/{}", disabled_own["id"])),
+        Some(disabled_own),
+        409,
+    )
+    .await?;
+
+    // Shared OAuth notification rejects scoped startOAuth with 409 (cannot rotate shared grant).
+    let shared_trakt_input: notifications::model::NotificationInput =
+        serde_json::from_value(json!({
+            "name": "Shared Trakt",
+            "implementation": "trakt",
+            "enabled": true,
+            "settings": {},
+            "secrets": {"client_id": "trakt-id"},
+            "tv": {"tag_ids": [], "triggers": {"on_import": true}},
+            "movies": {"tag_ids": [], "triggers": {"on_import": true}}
+        }))?;
+    ntf_store.create(&shared_trakt_input).await.unwrap();
+    let list_own = send_json(client.get(&ntf_url), None, 200).await?;
+    let shared_trakt = list_own
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|n| n["name"] == "Shared Trakt")
+        .unwrap();
+    send_json(
+        client.post(format!("{ntf_url}/action/startOAuth")),
+        Some(json!({"id": shared_trakt["id"], "implementation": "Trakt", "fields": []})),
+        409,
+    )
+    .await?;
+
     // 4. Allowlisted CustomScript succeeds via V3; non-allowlisted path returns 400.
     let bad_script = json!({
         "name": "Blocked Script",

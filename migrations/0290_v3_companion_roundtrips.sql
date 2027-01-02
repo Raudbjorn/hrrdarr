@@ -4,7 +4,6 @@
 
 ALTER TABLE import_lists ADD COLUMN tag_existing TEXT
  CHECK(tag_existing IS NULL OR (media_type='tv' AND tag_existing IN ('none','add','sync')));
-UPDATE import_lists SET tag_existing='none' WHERE media_type='tv' AND tag_existing IS NULL;
 
 DROP TRIGGER failed_receipt_only;
 CREATE TRIGGER failed_receipt_only BEFORE INSERT ON download_failures
@@ -32,9 +31,9 @@ CREATE TABLE snapshot_history_failures (
  fingerprint TEXT NOT NULL,
  source_id INTEGER NOT NULL CHECK(typeof(source_id)='integer' AND source_id BETWEEN 1 AND 9007199254740991),
  media_type TEXT NOT NULL CHECK(media_type IN ('tv','movies')),
- series_id INTEGER REFERENCES series(id) ON DELETE CASCADE,
- episode_id INTEGER REFERENCES episodes(id) ON DELETE CASCADE,
- movie_id INTEGER REFERENCES movies(id) ON DELETE CASCADE,
+ series_id INTEGER,
+ episode_id INTEGER,
+ movie_id INTEGER,
  failed_at INTEGER NOT NULL CHECK(failed_at BETWEEN 0 AND 9007199254740991),
  allowed_at INTEGER CHECK(allowed_at BETWEEN 0 AND 9007199254740991),
  source_title TEXT NOT NULL CHECK(typeof(source_title)='text' AND length(CAST(source_title AS BLOB)) BETWEEN 1 AND 1024 AND instr(source_title,char(0))=0),
