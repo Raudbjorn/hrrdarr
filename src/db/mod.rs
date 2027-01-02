@@ -1455,3 +1455,29 @@ mod import_list_tests;
 pub(crate) fn test_migration_histories() -> [&'static [Migration]; 5] {
     HISTORIES
 }
+
+/// Opens a fresh local SQLite database migrated strictly up to (not including) `stop_before`.
+#[cfg(test)]
+pub(crate) async fn open_local_before(
+    path: &Path,
+    stop_before: &str,
+) -> Result<(libsql::Database, Connection), Error> {
+    let raw = libsql::Builder::new_local(path).build().await?;
+    let c = raw.connect()?;
+    c.execute("PRAGMA foreign_keys=OFF", ()).await?;
+    c.execute(HISTORY_SQL, ()).await?;
+    for (i, (name, sql)) in MIGRATIONS
+        .iter()
+        .take_while(|(name, _)| *name != stop_before)
+        .enumerate()
+    {
+        c.execute_batch(sql).await?;
+        c.execute(
+            "INSERT INTO schema_migrations(version,name,checksum,sql) VALUES(?,?,?,?)",
+            params![i as i64 + 1, *name, checksum(sql), *sql],
+        )
+        .await?;
+    }
+    c.execute("PRAGMA foreign_keys=ON", ()).await?;
+    Ok((raw, c))
+}

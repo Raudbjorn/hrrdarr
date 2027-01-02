@@ -333,56 +333,157 @@ fn word_boundary_after(text: &str, end: usize) -> bool {
         .is_none_or(|c| !c.is_alphanumeric() && c != '_')
 }
 
-fn find_labeled_count(lower: &str, labels: &[(&str, bool)]) -> Option<u32> {
-    for &(label, require_punct) in labels {
-        let mut offset = 0;
-        while let Some(rel) = lower[offset..].find(label) {
-            let start = offset + rel;
-            let end = start + label.len();
-            offset = end;
-            if !word_boundary_before(lower, start) || !word_boundary_after(lower, end) {
-                continue;
-            }
-            if let Some(rest) = skip_sep(&lower[end..], require_punct)
-                && let Some((n, _)) = parse_count_prefix(rest)
-            {
-                return Some(n);
-            }
-        }
-    }
-    None
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PeerMetric {
+    Seeders,
+    Leechers,
+    Peers,
 }
 
-fn find_trailing_count(lower: &str, labels: &[&str]) -> Option<u32> {
-    for &label in labels {
-        let mut offset = 0;
-        while let Some(rel) = lower[offset..].find(label) {
-            let start = offset + rel;
-            let end = start + label.len();
-            offset = end;
-            if !word_boundary_before(lower, start) || !word_boundary_after(lower, end) {
-                continue;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct LabelMeta {
+    metric: PeerMetric,
+    allow_unpunctuated_after: bool,
+    allow_before: bool,
+    punct_after: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DescToken {
+    Count(u32),
+    Label(LabelMeta),
+    Other,
+}
+
+fn classify_label(word: &str) -> Option<(PeerMetric, bool, bool)> {
+    match word {
+        "seeders" | "seeder" | "seeds" => Some((PeerMetric::Seeders, true, true)),
+        "seeding" => Some((PeerMetric::Seeders, true, false)),
+        "seed" | "s" => Some((PeerMetric::Seeders, false, false)),
+        "leechers" | "leecher" | "leech" => Some((PeerMetric::Leechers, true, true)),
+        "leeching" => Some((PeerMetric::Leechers, true, false)),
+        "l" => Some((PeerMetric::Leechers, false, false)),
+        "peers" => Some((PeerMetric::Peers, true, true)),
+        "peer" => Some((PeerMetric::Peers, false, true)),
+        "p" => Some((PeerMetric::Peers, false, false)),
+        _ => None,
+    }
+}
+
+fn tokenize_description(lower: &str) -> Vec<DescToken> {
+    let mut tokens = Vec::new();
+    let mut chars = lower.char_indices().peekable();
+    while let Some(&(start, ch)) = chars.peek() {
+        if ch.is_whitespace() {
+            chars.next();
+            continue;
+        }
+        if ch.is_ascii_digit()
+            && let Some((n, consumed)) = parse_count_prefix(&lower[start..])
+        {
+            tokens.push(DescToken::Count(n));
+            let end = start + consumed;
+            while chars.peek().is_some_and(|&(idx, _)| idx < end) {
+                chars.next();
             }
-            let prefix = lower[..start].trim_end();
-            if prefix.is_empty() {
-                continue;
+            continue;
+        }
+        if ch.is_alphanumeric() || ch == '_' {
+            let mut end = start;
+            while let Some(&(idx, c)) = chars.peek() {
+                if c.is_alphanumeric() || c == '_' {
+                    end = idx + c.len_utf8();
+                    chars.next();
+                } else {
+                    break;
+                }
             }
-            let prev = prefix
-                .char_indices()
-                .rev()
-                .find(|&(_, c)| !(c.is_ascii_digit() || c == ','));
-            let token_start = prev.map_or(0, |(i, c)| i + c.len_utf8());
-            if prev.is_some_and(|(_, c)| c.is_alphanumeric()) {
-                continue;
+            let word = &lower[start..end];
+            if let Some((metric, allow_unpunctuated_after, allow_before)) = classify_label(word) {
+                let mut punct_after = false;
+                let mut look = chars.clone();
+                while look.peek().is_some_and(|&(_, c)| c.is_whitespace()) {
+                    look.next();
+                }
+                if look.peek().is_some_and(|&(_, c)| c == ':' || c == '=') {
+                    punct_after = true;
+                    look.next();
+                    chars = look;
+                }
+                tokens.push(DescToken::Label(LabelMeta {
+                    metric,
+                    allow_unpunctuated_after,
+                    allow_before,
+                    punct_after,
+                }));
+            } else {
+                tokens.push(DescToken::Other);
             }
-            if let Some((n, consumed)) = parse_count_prefix(&prefix[token_start..])
-                && token_start + consumed == prefix.len()
-            {
-                return Some(n);
-            }
+            continue;
+        }
+        chars.next();
+        tokens.push(DescToken::Other);
+    }
+    tokens
+}
+
+fn parse_token_metrics(lower: &str) -> (Option<u32>, Option<u32>, Option<u32>) {
+    let tokens = tokenize_description(lower);
+    let mut used = vec![false; tokens.len()];
+    let mut seeders = None;
+    let mut leechers = None;
+    let mut peers = None;
+    let mut record = |metric: PeerMetric, n: u32| match metric {
+        PeerMetric::Seeders => {
+            seeders.get_or_insert(n);
+        }
+        PeerMetric::Leechers => {
+            leechers.get_or_insert(n);
+        }
+        PeerMetric::Peers => {
+            peers.get_or_insert(n);
+        }
+    };
+
+    // Pass 1: explicit punctuated `Label: Count` or `Label=Count` always binds forward.
+    for i in 0..tokens.len().saturating_sub(1) {
+        if !used[i]
+            && !used[i + 1]
+            && let (DescToken::Label(meta), DescToken::Count(n)) = (tokens[i], tokens[i + 1])
+            && meta.punct_after
+        {
+            record(meta.metric, n);
+            used[i] = true;
+            used[i + 1] = true;
         }
     }
-    None
+
+    // Pass 2: left-to-right non-overlapping pairing disambiguates `100 seeders 4 leechers`
+    // from `Seeders 42 Leechers 5` without stealing another metric's count.
+    let mut i = 0;
+    while i + 1 < tokens.len() {
+        if used[i] || used[i + 1] {
+            i += 1;
+            continue;
+        }
+        match (tokens[i], tokens[i + 1]) {
+            (DescToken::Count(n), DescToken::Label(meta)) if meta.allow_before => {
+                record(meta.metric, n);
+                used[i] = true;
+                used[i + 1] = true;
+                i += 2;
+            }
+            (DescToken::Label(meta), DescToken::Count(n)) if meta.allow_unpunctuated_after => {
+                record(meta.metric, n);
+                used[i] = true;
+                used[i + 1] = true;
+                i += 2;
+            }
+            _ => i += 1,
+        }
+    }
+
+    (seeders, leechers, peers)
 }
 
 fn find_sl_pair(lower: &str) -> Option<(u32, u32)> {
@@ -416,39 +517,9 @@ pub(super) fn description_seeders(description: &str) -> DescriptionPeers {
     let plain = plain_description(description);
     let lower = plain.to_ascii_lowercase();
     let sl = find_sl_pair(&lower);
-    let seeders = sl
-        .map(|(s, _)| s)
-        .or_else(|| {
-            find_labeled_count(
-                &lower,
-                &[
-                    ("seeders", false),
-                    ("seeding", false),
-                    ("seeder", false),
-                    ("seeds", false),
-                    ("seed", true),
-                    ("s", true),
-                ],
-            )
-        })
-        .or_else(|| find_trailing_count(&lower, &["seeders", "seeder", "seeds"]));
-    let leechers_raw = sl
-        .map(|(_, l)| l)
-        .or_else(|| {
-            find_labeled_count(
-                &lower,
-                &[
-                    ("leechers", false),
-                    ("leeching", false),
-                    ("leecher", false),
-                    ("leech", false),
-                    ("l", true),
-                ],
-            )
-        })
-        .or_else(|| find_trailing_count(&lower, &["leechers", "leecher", "leech"]));
-    let peers_raw = find_labeled_count(&lower, &[("peers", false), ("peer", true), ("p", true)])
-        .or_else(|| find_trailing_count(&lower, &["peers", "peer"]));
+    let (tok_seeders, tok_leechers, peers_raw) = parse_token_metrics(&lower);
+    let seeders = sl.map(|(s, _)| s).or(tok_seeders);
+    let leechers_raw = sl.map(|(_, l)| l).or(tok_leechers);
     let peers = peers_raw.or_else(|| {
         seeders
             .zip(leechers_raw)

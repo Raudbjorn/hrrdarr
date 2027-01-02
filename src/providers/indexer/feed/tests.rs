@@ -618,6 +618,17 @@ fn description_seeder_parser_handles_variants_and_avoids_false_positives() {
         ("S: 8 L: 3", Some(8), Some(3), Some(11)),
         ("S/L: 15/4", Some(15), Some(4), Some(19)),
         ("25 seeders, 6 leechers", Some(25), Some(6), Some(31)),
+        ("100 seeders 4 leechers", Some(100), Some(4), Some(104)),
+        ("12 seeders 3 leechers", Some(12), Some(3), Some(15)),
+        (
+            "&lt;span&gt;100&lt;/span&gt; &lt;span&gt;seeders&lt;/span&gt; &lt;span&gt;4&lt;/span&gt; &lt;span&gt;leechers&lt;/span&gt;",
+            Some(100),
+            Some(4),
+            Some(104),
+        ),
+        ("Seeders 42 Leechers 5", Some(42), Some(5), Some(47)),
+        ("12 seeders / Leechers: 3", Some(12), Some(3), Some(15)),
+        ("Seeders: 12, 3 leechers", Some(12), Some(3), Some(15)),
         ("14 seeds and 20 peers", Some(14), Some(6), Some(20)),
         (
             "Show.S01E01.1080p seedbox 500 MB Season 2",

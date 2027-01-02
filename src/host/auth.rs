@@ -1875,16 +1875,10 @@ mod tests {
         std::fs::create_dir(&dir).unwrap();
         let path = dir.join("db");
         {
-            let db = Database::open_local(&path).await.unwrap();
-            let c = db.connect().await.unwrap();
-            // Simulate a 0287 database with one kept local session and one kept OIDC session.
-            c.execute_batch(
-                "DROP TABLE oidc_logout_jti;
-                 ALTER TABLE administrator_sessions DROP COLUMN oidc_sid_digest;
-                 DELETE FROM schema_migrations WHERE name='oidc_session_sid';",
-            )
-            .await
-            .unwrap();
+            // Simulate a 0287 database (before oidc_session_sid) with one kept local session and one kept OIDC session.
+            let (_raw, c) = crate::db::open_local_before(&path, "oidc_session_sid")
+                .await
+                .unwrap();
             let local_tok = sha256_hex(b"local-tok");
             let local_proof = sha256_hex(b"local-proof");
             let oidc_tok = sha256_hex(b"oidc-tok");
