@@ -247,10 +247,18 @@ async fn recheck(c: &Connection, p: &Plan) -> Result<()> {
     }
     available(c, p.media, p.owner, &p.source, &p.destination).await
 }
+fn protect_state(state_path: &std::path::Path, source: &str, destination: &str) -> Result<()> {
+    let state = state_path.canonicalize().map_err(|_| changed())?;
+    if state.starts_with(source) || state.starts_with(destination) {
+        return Err(changed());
+    }
+    Ok(())
+}
+
 async fn prepare(
     c: &Connection,
     guard: &import::DeletionGuard,
-    database: &std::path::Path,
+    state_path: &std::path::Path,
     media: Domain,
     id: i64,
     req: &MovePreview,
@@ -268,15 +276,12 @@ async fn prepare(
         return Err(changed());
     }
     available(c, media, id, &f.source, &f.destination).await?;
-    let database = database.to_owned();
+    let state_path = state_path.to_owned();
     let src = f.source.clone();
     let dst = f.destination.clone();
     let proof = guard
         .run_blocking(move || {
-            let db = database.canonicalize().map_err(|_| changed())?;
-            if db.starts_with(&src) || db.starts_with(&dst) {
-                return Err(changed());
-            }
+            protect_state(&state_path, &src, &dst)?;
             disk::inspect(&src, &dst)
         })
         .await
@@ -489,19 +494,13 @@ async fn prepare_batch(
         media_type: ctx.domain,
         items: vec![],
     };
+    // Owned remote workers anchor local state at their locked identity file.
+    // Protect it from relocation just like a local database, failing closed if absent.
+    let state_path = ctx.db.backup_path().ok_or_else(changed)?;
     let mut plans = vec![];
     let mut paths = BTreeSet::new();
     for &owner in &req.owner_ids {
-        match prepare(
-            &c,
-            &guard,
-            ctx.db.local_path().ok_or_else(changed)?,
-            ctx.domain,
-            owner,
-            &req,
-        )
-        .await
-        {
+        match prepare(&c, &guard, state_path, ctx.domain, owner, &req).await {
             Ok(p) if paths.insert(p.destination.to_lowercase()) => {
                 batch.items.push(p.item("preview".into(), None)?);
                 let data = serde_json::to_string(&p).map_err(|_| changed())?;
@@ -708,4 +707,15 @@ async fn retry(
     let c = local(&ctx.db).await?;
     if c.execute("UPDATE library_moves SET phase='moving',error_code=NULL WHERE batch_id=? AND media_type=? AND phase='attention'",params![id.to_string(),ctx.domain.name()]).await?==0{return Err(changed());}
     read(&c, ctx.domain, id).await
+}
+
+#[test]
+fn move_state_guard_excludes_both_paths_and_requires_a_resolvable_anchor() {
+    let state = std::env::current_exe().unwrap().canonicalize().unwrap();
+    let parent = state.parent().unwrap().to_str().unwrap();
+    let sibling = format!("{parent}-media");
+    assert!(protect_state(&state, parent, &sibling).is_err());
+    assert!(protect_state(&state, &sibling, parent).is_err());
+    assert!(protect_state(&state, &sibling, &format!("{sibling}-new")).is_ok());
+    assert!(protect_state(&state.join("missing"), &sibling, &format!("{sibling}-new")).is_err());
 }
