@@ -930,7 +930,11 @@ pub(super) const MIGRATIONS: &[(&str, &str)] = &[
         include_str!("../../migrations/0285_live_changes.sql"),
     ),
     (
+        "provider_http_and_cloudflare",
+        include_str!("../../migrations/0286_provider_http_and_cloudflare.sql"),
+    ),
+    (
         "manual_import_receipt_batches",
-        include_str!("../../migrations/0286_manual_import_receipt_batches.sql"),
+        include_str!("../../migrations/0287_manual_import_receipt_batches.sql"),
     ),
 ];

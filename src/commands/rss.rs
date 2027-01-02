@@ -271,6 +271,117 @@ pub(super) async fn protocol_mismatch(c: &Connection, t: RssTarget) -> Result<bo
 pub(super) fn protocol_rejection() -> Error {
     Error(StatusCode::CONFLICT, "protocol_mismatch")
 }
+pub(super) async fn valid_push_target(
+    c: &Connection,
+    t: RssTarget,
+    protocol: Option<crate::providers::Protocol>,
+) -> Result<bool> {
+    if !(1..=MAX_REVISION).contains(&t.indexer_revision) {
+        return Ok(false);
+    }
+    if t.indexer_id.is_nil() {
+        if t.indexer_revision != 1 {
+            return Ok(false);
+        }
+        if matches!(t.selection_kind, SelectionKind::Default) {
+            return Ok(true);
+        }
+        let (id, revision) = t.resolved()?;
+        if let Some(expected) = protocol {
+            let client_protocol = c
+                .query(
+                    "SELECT k.protocol FROM providers b JOIN provider_implementations k ON k.implementation=b.implementation WHERE b.id=? AND k.kind='download_client'",
+                    [id.to_string()],
+                )
+                .await?
+                .next()
+                .await?
+                .map(|row| row.get::<String>(0))
+                .transpose()?;
+            let expected = match expected {
+                crate::providers::Protocol::Torrent => "torrent",
+                crate::providers::Protocol::Usenet => "usenet",
+            };
+            if client_protocol.as_deref() != Some(expected) {
+                return Ok(false);
+            }
+        }
+        return valid_provider(
+            c,
+            RefreshTarget {
+                provider_id: id,
+                media_type: t.media_type,
+            },
+            revision,
+        )
+        .await;
+    }
+    // Pushed releases remain eligible even when RSS sync is disabled for the indexer.
+    let indexer_valid = c
+        .query(
+            "SELECT 1 FROM providers p JOIN provider_scopes s ON s.provider_id=p.id
+             WHERE p.id=? AND p.revision=? AND p.enabled=1
+               AND p.implementation IN ('torznab','newznab','torrentrss','nyaa','fanzub','iptorrents','torrentleech','broadcasthenet','filelist','hdbits','passthepopcorn','torrentpotato')
+               AND s.media_type=?
+               AND (?!='legacy_fixed' OR s.download_client_id IS NULL OR s.download_client_id=?)",
+            params![
+                t.indexer_id.to_string(),
+                t.indexer_revision,
+                domain(t.media_type),
+                t.selection_kind.text(),
+                t.client_id.map(|v| v.to_string())
+            ],
+        )
+        .await?
+        .next()
+        .await?
+        .is_some();
+    if !indexer_valid {
+        return Ok(false);
+    }
+    if matches!(t.selection_kind, SelectionKind::Default) {
+        return Ok(true);
+    }
+    let (id, revision) = t.resolved()?;
+    if protocol_mismatch(c, t).await? {
+        return Ok(false);
+    }
+    valid_provider(
+        c,
+        RefreshTarget {
+            provider_id: id,
+            media_type: t.media_type,
+        },
+        revision,
+    )
+    .await
+}
+
+pub(super) async fn valid_candidate_target(
+    c: &Connection,
+    is_push: bool,
+    t: RssTarget,
+    operation: IndexerOperation,
+    protocol: Option<crate::providers::Protocol>,
+) -> Result<bool> {
+    if is_push {
+        valid_push_target(c, t, protocol).await
+    } else {
+        valid_target(c, t, operation).await
+    }
+}
+
+fn selection_source(
+    source: RssTarget,
+    protocol: crate::providers::Protocol,
+) -> crate::providers::selection::SelectionSource {
+    if source.indexer_id.is_nil() {
+        crate::providers::selection::SelectionSource::UnconfiguredPush(protocol)
+    } else {
+        crate::providers::selection::SelectionSource::Indexer(source.indexer_id)
+    }
+}
+
 pub(super) async fn valid_target(
     c: &Connection,
     t: RssTarget,
@@ -801,6 +912,18 @@ async fn capture_feed(
             params![count, count, command.id.to_string()],
         )
         .await?;
+        let scope = match command.target.media_type {
+            MediaDomain::Tv => "tv",
+            MediaDomain::Movies => "movies",
+        };
+        tracing::info!(
+            target: "hrrdarr::rss",
+            scope,
+            method = "rss_sync",
+            command_id = %command.id,
+            evaluated = count,
+            "RSS feed sync evaluated candidates"
+        );
         Ok(())
     }
     .await;
@@ -849,6 +972,31 @@ async fn settle_error(db: &Database, command: &RssCommand, code: &str) -> Result
     }
     let retry = matches!(code, "refresh_timeout" | "refresh_failed" | "storage_error")
         && command.attempts < 3;
+    let scope = match command.target.media_type {
+        MediaDomain::Tv => "tv",
+        MediaDomain::Movies => "movies",
+    };
+    if retry {
+        tracing::warn!(
+            target: "hrrdarr::rss",
+            scope,
+            method = "rss_sync",
+            command_id = %command.id,
+            error_code = code,
+            attempts = command.attempts,
+            "RSS sync scheduled for retry"
+        );
+    } else {
+        tracing::error!(
+            target: "hrrdarr::rss",
+            scope,
+            method = "rss_sync",
+            command_id = %command.id,
+            error_code = code,
+            exception = code,
+            "RSS sync failed"
+        );
+    }
     let c = connection(db).await?;
     let timestamp = now()?;
     c.execute("UPDATE rss_commands SET status=?,next_attempt_at=max(next_attempt_at,?),completed_at=?,error_code=? WHERE id=? AND status='running'",params![if retry{"retry_wait"}else{"failed"},timestamp+30,if retry{None}else{Some(timestamp)},code,command.id.to_string()]).await?;
@@ -858,6 +1006,7 @@ struct CandidateWork {
     public: RssCandidate,
     payload: Option<Vec<u8>>,
     identity: Option<qbittorrent::SubmissionIdentity>,
+    is_push: bool,
 }
 pub(super) async fn client_attempts(c: &Connection, id: Uuid) -> Result<Vec<ClientAttempt>> {
     let mut rows=c.query("SELECT ordinal,client_id,client_revision,state,error_code,created_at,updated_at,selection_round,(SELECT name FROM providers WHERE id=rss_client_attempts.client_id) FROM rss_client_attempts WHERE candidate_id=? ORDER BY ordinal",[id.to_string()]).await?;
@@ -929,10 +1078,20 @@ async fn candidate(c: &Connection, id: Uuid) -> Result<CandidateWork> {
             });
         }
     }
+    let is_push = c
+        .query(
+            "SELECT 1 FROM release_push_receipts WHERE candidate_id=?",
+            [id.to_string()],
+        )
+        .await?
+        .next()
+        .await?
+        .is_some();
     Ok(CandidateWork {
         public,
         payload,
         identity,
+        is_push,
     })
 }
 /// Find a submission in the latest listing of its client. This is only shown, never acted on.
@@ -1172,7 +1331,15 @@ async fn settle_local(
     {
         return Ok(None);
     }
-    if !valid_target(c, current.public.source, current.public.origin.operation()).await? {
+    if !valid_candidate_target(
+        c,
+        current.is_push,
+        current.public.source,
+        current.public.origin.operation(),
+        Some(release_protocol(release)),
+    )
+    .await?
+    {
         candidate_state(c, expected.id, "rejected", Some("provider_changed"), None).await?;
         return Ok(None);
     }
@@ -1581,6 +1748,7 @@ async fn select_attempt(
     c: &Connection,
     client: &RefreshClient,
     p: &RssCandidate,
+    protocol: crate::providers::Protocol,
     target: &crate::db::MediaTarget,
     timestamp: i64,
     operation: &mut crate::release_profile_terms::OperationEvidence,
@@ -1614,13 +1782,14 @@ async fn select_attempt(
         return Ok((false, None));
     }
     let mut cursor = None;
+    let sel_source = selection_source(p.source, protocol);
     let plan: Vec<crate::providers::selection::ClientRef> = match plan {
         Some(plan) => serde_json::from_str(&plan).map_err(|_| bad())?,
         None => {
             let plan = match client
                 .selection_plan(
                     c,
-                    p.source.indexer_id,
+                    sel_source,
                     target,
                     selection_intent(p.source)?,
                     strict,
@@ -1653,7 +1822,8 @@ async fn select_attempt(
             // Read the binding in the same transaction that captured this plan.
             if matches!(p.source.selection_kind, SelectionKind::Default)
                 && matches!(p.source.media_type, MediaDomain::Movies)
-                && c.query("SELECT 1 FROM provider_scopes WHERE provider_id=? AND media_type='movies' AND download_client_id IS NULL",[p.source.indexer_id.to_string()]).await?.next().await?.is_some()
+                && (p.source.indexer_id.is_nil()
+                    || c.query("SELECT 1 FROM provider_scopes WHERE provider_id=? AND media_type='movies' AND download_client_id IS NULL",[p.source.indexer_id.to_string()]).await?.next().await?.is_some())
             {
                 cursor = Some(plan[0].client_id.clone())
             }
@@ -1691,7 +1861,7 @@ async fn select_attempt(
     if let Err(error) = client
         .revalidate_selection(
             c,
-            p.source.indexer_id,
+            sel_source,
             target,
             selection_intent(p.source)?,
             strict,
@@ -1811,9 +1981,10 @@ async fn process_candidate(
             .identity
             .as_ref()
             .is_some_and(|identity| identity.version() == 1);
+    let is_push = work.is_push;
     let mut p = work.public;
     let c = connection(db).await?;
-    if !valid_target(&c, p.source, p.origin.operation()).await? {
+    if !valid_candidate_target(&c, is_push, p.source, p.origin.operation(), None).await? {
         return candidate_state(&c, p.id, "rejected", Some("provider_changed"), None).await;
     }
     let mut bytes = client
@@ -1849,8 +2020,16 @@ async fn process_candidate(
             return Ok((None, None));
         };
         let target = selected_target(decision.target.as_ref().ok_or_else(bad)?)?;
-        let (ready, cursor) =
-            select_attempt(&tx, client, &p, &target, timestamp, operation).await?;
+        let (ready, cursor) = select_attempt(
+            &tx,
+            client,
+            &p,
+            release_protocol(&release),
+            &target,
+            timestamp,
+            operation,
+        )
+        .await?;
         Ok((ready.then_some(decision), cursor))
     }
     .await;
@@ -1939,16 +2118,8 @@ async fn process_candidate(
                 source: qbittorrent::AddSource::Url(_),
                 ..
             }
-    ) && (p.command_id.is_some()
-        || matches!(p.origin, super::search::CandidateOrigin::Search { .. })
-        || c.query(
-            "SELECT 1 FROM release_push_receipts WHERE candidate_id=?",
-            [p.id.to_string()],
-        )
-        .await?
-        .next()
-        .await?
-        .is_none())
+    ) && !is_push
+        && !p.source.indexer_id.is_nil()
     {
         Some(crate::providers::download::LocatorOwner {
             id: p.source.indexer_id,
@@ -2039,13 +2210,24 @@ async fn process_candidate(
     let outcome=async{
         let current=candidate(&tx,p.id).await?;
         if current.public.status!=p.status{return Ok(false)}
-        if !valid_target(&tx,p.source,current.public.origin.operation()).await?{candidate_state(&tx,p.id,"rejected",Some("provider_changed"),None).await?;return Ok(false)}
+        if !valid_candidate_target(
+            &tx,
+            current.is_push,
+            p.source,
+            current.public.origin.operation(),
+            Some(release_protocol(&release)),
+        )
+        .await?
+        {
+            candidate_state(&tx, p.id, "rejected", Some("provider_changed"), None).await?;
+            return Ok(false);
+        }
         // Recheck all current local decision facts after preparation's network reads.
         let timestamp=now()?;
         if !matches!(p.source.selection_kind,SelectionKind::LegacyFixed) {
             let selected=crate::providers::selection::ClientRef{client_id:client_id.to_string(),client_revision};
             let strict=tx.query("SELECT selection_strict FROM rss_candidates WHERE id=?",[p.id.to_string()]).await?.next().await?.ok_or_else(bad)?.get::<i64>(0)?==1;
-            if let Err(error)=client.revalidate_selection(&tx,p.source.indexer_id,persisted_identity.target(),selection_intent(p.source)?,strict,timestamp,&selected).await {
+            if let Err(error)=client.revalidate_selection(&tx,selection_source(p.source,release_protocol(&release)),persisted_identity.target(),selection_intent(p.source)?,strict,timestamp,&selected).await {
                 fail_preparation(&tx,client,&p,selection_error(error.code),selection_fallback(error.code)?,Some(&persisted_identity),operation).await?;return Ok(false)
             }
             if tx.query("SELECT 1 FROM rss_client_attempts WHERE candidate_id=? AND identity_json IS NOT NULL AND json_extract(identity_json,'$.payload_sha256')!=?",params![p.id.to_string(),persisted_identity.payload_sha256()]).await?.next().await?.is_some() {
@@ -2625,9 +2807,11 @@ pub(super) async fn schedule_due(c: &Connection, timestamp: i64) -> Result<()> {
 }
 pub(super) async fn run(db: &Database, client: &RefreshClient, command: RssCommand) -> Result<()> {
     if !command.fetch_complete {
-        let result =
-            worker::with_fetch_deadline(|progress| capture_feed(db, client, &command, progress))
-                .await;
+        let timeout = worker::provider_timeout(db, &[command.target.indexer_id]).await;
+        let result = worker::with_fetch_deadline_for(timeout, |progress| {
+            capture_feed(db, client, &command, progress)
+        })
+        .await;
         return match result {
             Ok(()) => Ok(()),
             Err(error) => settle_error(db, &command, error.1).await,

@@ -44,6 +44,7 @@ fn operation_policy_requires_intent_global_scope_and_strict_flags() {
         name: "policy".into(),
         enabled: true,
         priority: 1,
+        http_timeout_seconds: None,
         settings,
         has_credentials: false,
         test_supported: true,
@@ -239,6 +240,7 @@ mod communication_error_tests {
         use qbittorrent::QbitError as Q;
         for error in [
             H::Authentication,
+            H::CloudflareChallenge,
             H::Transport,
             H::Timeout,
             H::Redirect,

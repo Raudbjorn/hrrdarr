@@ -198,6 +198,13 @@ fn invalid_environment_values_have_safe_phase_diagnostics() {
         ),
         ("HRRDARR_TLS", "", "host_configuration"),
         ("HRRDARR_LOG_LEVEL", "", "host_configuration"),
+        (
+            "HRRDARR_LOG_DIR",
+            "relative/sentinel-log-dir",
+            "host_configuration",
+        ),
+        ("HRRDARR_LOG_MAX_BYTES", "0", "host_configuration"),
+        ("HRRDARR_LOG_MAX_FILES", "999", "host_configuration"),
         ("HRRDARR_UPDATE_CHANNEL", "", "host_configuration"),
         ("HRRDARR_URL_BASE", "/sentinel/..", "host_configuration"),
         (

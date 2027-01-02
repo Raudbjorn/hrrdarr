@@ -310,7 +310,9 @@ async fn remote(
         REDIRECT => {
             return (
                 StatusCode::FOUND,
-                [("location", "http://127.0.0.1:1/elsewhere")],
+                // Reasoning: #891 allows loopback cross-origin redirects; a link-local target
+                // exercises the SSRF redirect guard and preserves 502 redirect_rejected coverage.
+                [("location", "http://169.254.169.254/elsewhere")],
                 "",
             )
                 .into_response();

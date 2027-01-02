@@ -98,10 +98,11 @@ async fn fixture(State(state): State<Arc<Upstream>>, OriginalUri(uri): OriginalU
     if mode == 2 {
         return (
             StatusCode::FOUND,
-            // Use a foreign origin because a same-origin GET can now follow a redirect.
+            // Reasoning: #891 allows SSRF-safe cross-origin redirects; target a link-local
+            // SSRF destination so this test keeps covering redirect_rejected and secret redaction.
             [(
                 "location",
-                format!("https://other.invalid/unexpected?apikey={SECRET}"),
+                format!("http://169.254.169.254/unexpected?apikey={SECRET}"),
             )],
             "",
         )

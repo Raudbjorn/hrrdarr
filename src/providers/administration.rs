@@ -1394,6 +1394,7 @@ mod tests {
             db: db.clone(),
             key: None,
             transport: Arc::new(http::HttpClient::new()),
+            push_host_policy: Arc::new(http::PushHostPolicy::default()),
         };
         let config:ProviderInput=serde_json::from_value(serde_json::json!({"name":"deadline","enabled":true,"priority":1,"settings":{"implementation":"qbittorrent","endpoint":endpoint,"tv":{"category":"tv","imported_category":null,"recent_priority":0,"older_priority":0},"movies":null}})).unwrap();
         let _ = create(State(context.clone()), Ok(Json(config)))

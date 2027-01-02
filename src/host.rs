@@ -15,13 +15,13 @@ pub mod auth;
 pub(crate) mod credentials;
 mod forwarding;
 pub mod preferences;
-mod request_log;
 pub use forwarding::EffectiveRequestContext;
 use forwarding::{TrustedNetworks, format_authority};
 use serde::Serialize;
 use std::{
     collections::BTreeSet,
     net::{IpAddr, SocketAddr},
+    path::PathBuf,
     sync::Arc,
 };
 use ts_rs::TS;
@@ -92,6 +92,8 @@ pub struct HostConfig {
     allowed_hosts_source: HostSettingSource,
     trusted_networks: TrustedNetworks,
     trusted_networks_source: HostSettingSource,
+    log_dir: Option<PathBuf>,
+    log_rotation: crate::logging::RotationConfig,
 }
 
 impl HostConfig {
@@ -105,6 +107,21 @@ impl HostConfig {
             networks.as_deref(),
         )?;
         config.choices.capture()?;
+        config.log_dir = match environment_value("HRRDARR_LOG_DIR")? {
+            Some(dir) if dir.is_empty() || !std::path::Path::new(&dir).is_absolute() => {
+                return Err("invalid_log_dir");
+            }
+            Some(dir) => Some(PathBuf::from(dir)),
+            None => None,
+        };
+        let mut rotation = crate::logging::RotationConfig::default();
+        if let Some(raw) = environment_value("HRRDARR_LOG_MAX_BYTES")? {
+            rotation.max_file_bytes = raw.parse().map_err(|_| "invalid_log_max_bytes")?;
+        }
+        if let Some(raw) = environment_value("HRRDARR_LOG_MAX_FILES")? {
+            rotation.max_archive_files = raw.parse().map_err(|_| "invalid_log_max_files")?;
+        }
+        config.log_rotation = rotation.validate()?;
         config.sign_in = auth::SignIn::from_env()?;
         config.deployment = Some(Arc::new(crate::health::deployment::Settings::from_env(
             config.sign_in.clone(),
@@ -168,7 +185,103 @@ impl HostConfig {
             } else {
                 HostSettingSource::Default
             },
+            log_dir: None,
+            log_rotation: crate::logging::RotationConfig::default(),
         })
+    }
+
+    /// Explicitly configure a private rotated log directory without mutating process env.
+    pub fn with_log_dir(mut self, dir: PathBuf) -> Self {
+        self.log_dir = Some(dir);
+        self
+    }
+
+    /// Explicitly configure the active log level without mutating process env.
+    pub fn with_log_level(mut self, level: crate::logging::LogLevel) -> Self {
+        self.choices.active.log_level = level.as_str().to_owned();
+        self
+    }
+
+    /// Explicitly configure log rotation size and generation bounds.
+    pub fn with_log_rotation(
+        mut self,
+        rotation: crate::logging::RotationConfig,
+    ) -> Result<Self, &'static str> {
+        self.log_rotation = rotation.validate()?;
+        Ok(self)
+    }
+
+    pub fn log_level(&self) -> crate::logging::LogLevel {
+        crate::logging::LogLevel::parse(&self.choices.active.log_level).unwrap_or_default()
+    }
+
+    pub fn log_rotation(&self) -> crate::logging::RotationConfig {
+        self.log_rotation
+    }
+
+    /// Initializes and attaches the rotated disk `LogStore` to `db` if configured
+    /// via `HRRDARR_LOG_DIR`, `with_log_dir`, or active logging on a local database.
+    pub async fn init_log_store(
+        &self,
+        db: &crate::db::Database,
+    ) -> Result<Option<Arc<crate::logging::LogStore>>, crate::db::Error> {
+        if let Some(existing) = db.log_store() {
+            return Ok(Some(existing.clone()));
+        }
+        let configured_level = self.log_level();
+        let rotation = self
+            .log_rotation
+            .validate()
+            .map_err(|msg| std::io::Error::new(std::io::ErrorKind::InvalidInput, msg))?;
+        let explicit_dir = match &self.log_dir {
+            Some(dir) => Some(dir.clone()),
+            None => environment_value("HRRDARR_LOG_DIR")?.map(PathBuf::from),
+        };
+        let store = if let Some(dir) = explicit_dir {
+            let level = if configured_level == crate::logging::LogLevel::Off {
+                crate::logging::LogLevel::Info
+            } else {
+                configured_level
+            };
+            Some(
+                tokio::task::spawn_blocking(move || {
+                    crate::logging::LogStore::open_existing_dir(&dir, level, rotation)
+                })
+                .await??,
+            )
+        } else if configured_level != crate::logging::LogLevel::Off {
+            if let Some(local_path) = db.local_path() {
+                let parent = match local_path.parent() {
+                    Some(p) if !p.as_os_str().is_empty() => p.to_path_buf(),
+                    _ => PathBuf::from("."),
+                };
+                Some(
+                    tokio::task::spawn_blocking(move || {
+                        let abs_parent = if parent.is_absolute() {
+                            parent
+                        } else {
+                            std::env::current_dir()?.join(parent)
+                        };
+                        let canonical_parent = std::fs::canonicalize(&abs_parent)?;
+                        crate::logging::LogStore::open_or_create_under(
+                            &canonical_parent,
+                            "logs",
+                            configured_level,
+                            rotation,
+                        )
+                    })
+                    .await??,
+                )
+            } else {
+                Some(crate::logging::LogStore::in_memory(configured_level))
+            }
+        } else {
+            None
+        };
+        if let Some(store) = &store {
+            let _ = db.attach_log_store(store.clone());
+        }
+        Ok(store)
     }
 
     /// Explicitly allow a Basic exchange for a local administrator session.
@@ -246,15 +359,9 @@ impl HostConfig {
             auth.is_none() && !self.installed_ui && self.allowed_hosts.is_empty(),
             std::sync::atomic::Ordering::Relaxed,
         );
+        let log_store = self.init_log_store(&db).await?;
         let app = app.route("/ping", get(crate::v3::instance_ping).with_state(db));
-        let disk = if self.choices.active.log_level != "off"
-            && let Some(dir) = environment_value("HRRDARR_LOG_DIR")?
-        {
-            Some(tokio::task::spawn_blocking(move || request_log::start(dir.into())).await??)
-        } else {
-            None
-        };
-        Ok(self.layers(app, bound, auth, disk))
+        Ok(self.layers(app, bound, auth, log_store))
     }
 
     fn layers(
@@ -262,7 +369,7 @@ impl HostConfig {
         app: Router,
         bound: SocketAddr,
         auth: Option<auth::Auth>,
-        disk: Option<std::sync::mpsc::SyncSender<String>>,
+        log_store: Option<Arc<crate::logging::LogStore>>,
     ) -> Router {
         self.installed_ui |= auth.is_some();
         let local_default = self.installed_ui && self.allowed_hosts.is_empty();
@@ -319,7 +426,7 @@ impl HostConfig {
             }),
             enforce_authority,
         ));
-        preferences::mount(app, self.choices.active, disk)
+        preferences::mount(app, self.choices.active, log_store)
             .layer(middleware::from_fn(browser_policy))
     }
 }

@@ -377,6 +377,13 @@ fn host_view(app: &Application, revision: i64, interval: i64, retention: i64) ->
     host["backupRevision"] = json!(revision);
     host["backupInterval"] = json!(interval);
     host["backupRetention"] = json!(retention);
+    if let Some(store) = app.db.log_store() {
+        let level = store.level();
+        if level != crate::logging::LogLevel::Off {
+            host["logLevel"] = json!(level.as_str());
+        }
+        host["logSizeLimit"] = json!(store.config().size_limit_mib());
+    }
     host
 }
 

@@ -296,6 +296,14 @@ impl Engine {
         }
         let id = Uuid::new_v4();
         let completed = now();
+        tracing::debug!(
+            target: "hrrdarr::worker",
+            method = "import_list_dispatch",
+            origin,
+            queued = runs.len() as u64,
+            skipped,
+            "import list cycle dispatched"
+        );
         tx.execute(
             "INSERT INTO import_list_cycles(id,origin,started_at,completed_at,queued,skipped)
              VALUES(?,?,?,?,?,?)",

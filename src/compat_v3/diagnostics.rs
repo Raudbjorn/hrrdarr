@@ -84,10 +84,23 @@ async fn events(
     .map_err(error)?;
     let mut records = Vec::new();
     for e in result.items {
-        records.push(
-            json!({"id":wire_id(e.id)?,"time":timestamp(e.recorded_at)?,"level":e.level,
- "logger":e.source,"message":e.message}),
-        );
+        let mut record = json!({
+            "id": wire_id(e.id)?,
+            "time": timestamp(e.recorded_at)?,
+            "level": e.level,
+            "logger": e.component.unwrap_or(e.source),
+            "message": e.message,
+        });
+        if let Some(method) = e.method {
+            record["method"] = json!(method);
+        }
+        if let Some(exception) = e.exception {
+            record["exception"] = json!(exception);
+        }
+        if let Some(exception_type) = e.exception_type {
+            record["exceptionType"] = json!(exception_type);
+        }
+        records.push(record);
     }
     Ok(Json(json!({"page":page,"pageSize":size,"sortKey":key,
  "sortDirection":if ascending{"ascending"}else{"descending"},
@@ -98,14 +111,18 @@ async fn list(app: Application, raw: RawQuery, stream: Stream, suffix: &str) -> 
     let log = native::catalog(&app.db, stream, Some(app.media()))
         .await
         .map_err(error)?;
-    let Some(time) = log.last_write else {
-        return Ok(Json(json!([])));
-    };
-    let url = format!("{}/api/v3/log/file/{suffix}{}", app.prefix(), log.filename);
-    Ok(Json(
-        json!([{"id":1,"filename":log.filename,"lastWriteTime":timestamp(time)?,
- "contentsUrl":url,"downloadUrl":format!("{url}?download=true")}]),
-    ))
+    let mut items = Vec::with_capacity(log.files.len());
+    for (idx, file) in log.files.into_iter().enumerate() {
+        let url = format!("{}/api/v3/log/file/{suffix}{}", app.prefix(), file.filename);
+        items.push(json!({
+            "id": wire_id(idx as i64 + 1)?,
+            "filename": file.filename,
+            "lastWriteTime": timestamp(file.last_write)?,
+            "contentsUrl": url,
+            "downloadUrl": format!("{url}?download=true"),
+        }));
+    }
+    Ok(Json(Value::Array(items)))
 }
 async fn application(State(app): State<Application>, raw: RawQuery) -> Result {
     list(app, raw, Stream::Application, "").await
@@ -125,14 +142,14 @@ async fn read(app: Application, stream: Stream, path: String, q: Download) -> Re
     .await
     .map_err(error)
 }
-async fn app_text(
+pub(super) async fn app_text(
     State(app): State<Application>,
     Path(path): Path<String>,
     q: Download,
 ) -> Result<Response> {
     read(app, Stream::Application, path, q).await
 }
-async fn update_text(
+pub(super) async fn update_text(
     State(app): State<Application>,
     Path(path): Path<String>,
     q: Download,

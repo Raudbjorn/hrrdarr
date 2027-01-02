@@ -11,9 +11,12 @@ import {
   formatBitmaskLabels,
   formatEpisodeSelection,
   isDefiniteAdmissionRejection,
+  loadPendingBatch,
   MAX_INTERACTIVE_IMPORT_BATCH,
+  MAX_PENDING_BATCH_STORAGE_CHARS,
   MAX_RECENT_FOLDERS,
   normalizeFolderPath,
+  persistPendingBatch,
   resolveLanguageIds,
   resolveQualityId,
   rowValidationErrors,
@@ -196,4 +199,43 @@ test('pending batch recovery distinguishes definite rejection from unknown outco
     ['imported', false, 'complete'],
     ['ready', true, 'not_admitted'],
   ]);
+
+  // persistPendingBatch must return false when localStorage throws or fails readback, and true on round-trip.
+  const prevStorage = globalThis.localStorage;
+  try {
+    const store = new Map();
+    globalThis.localStorage = {
+      getItem: k => (store.has(k) ? store.get(k) : null),
+      setItem: (k, v) => {
+        store.set(k, String(v));
+      },
+      removeItem: k => {
+        store.delete(k);
+      },
+    };
+    assert.equal(persistPendingBatch(batch), true);
+    assert.equal(loadPendingBatch()?.operations.length, 2);
+    assert.equal(persistPendingBatch(null), true);
+    assert.equal(loadPendingBatch(), null);
+
+    // Oversized payload is refused before touching storage.
+    const huge = {
+      ...batch,
+      operations: [{ ...batch.operations[0], destination: 'x'.repeat(MAX_PENDING_BATCH_STORAGE_CHARS + 10) }],
+    };
+    assert.equal(persistPendingBatch(huge), false);
+
+    // Storage quota error returns false so caller can refuse admission.
+    globalThis.localStorage = {
+      getItem: () => null,
+      setItem: () => {
+        throw new Error('QuotaExceededError');
+      },
+      removeItem: () => {},
+    };
+    assert.equal(persistPendingBatch(batch), false);
+  } finally {
+    if (prevStorage === undefined) delete globalThis.localStorage;
+    else globalThis.localStorage = prevStorage;
+  }
 });

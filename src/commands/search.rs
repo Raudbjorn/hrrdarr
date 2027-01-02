@@ -3713,7 +3713,25 @@ pub(super) async fn run(
         }
     }
     let issued = std::sync::atomic::AtomicBool::new(false);
-    let fetched = worker::with_fetch_deadline(|progress| {
+    let mut indexer_ids = vec![command.source.indexer_id];
+    if let Ok(conn) = connection(db).await
+        && let Ok(mut rows) = conn
+            .query(
+                "SELECT indexer_id FROM search_command_indexers WHERE command_id=?",
+                [command.id.to_string()],
+            )
+            .await
+    {
+        while let Ok(Some(row)) = rows.next().await {
+            if let Ok(raw) = row.get::<String>(0)
+                && let Ok(id) = Uuid::parse_str(&raw)
+            {
+                indexer_ids.push(id);
+            }
+        }
+    }
+    let timeout = worker::provider_timeout(db, &indexer_ids).await;
+    let fetched = worker::with_fetch_deadline_for(timeout, |progress| {
         Box::pin(fetch(db, client, &command, &issued, progress))
     })
     .await;
@@ -3732,10 +3750,28 @@ pub(super) async fn run(
     let outcome = match (recorded, fetched) {
         // The fact could not be stored with the command's progress: a retryable storage failure.
         (Err(e), _) => Err(e),
-        (Ok(()), Ok(releases)) => Box::pin(publish_fetched(db, client, &command, releases)).await,
+        (Ok(()), Ok(releases)) => {
+            tracing::debug!(
+                target: "hrrdarr::search",
+                scope = domain(command.source.media_type),
+                method = "search_command",
+                command_id = %command.id,
+                fetched = releases.len() as u64,
+                "publishing search candidates"
+            );
+            Box::pin(publish_fetched(db, client, &command, releases)).await
+        }
         (Ok(()), Err(e)) => Err(e),
     };
     if let Err(Error(_, code)) = outcome {
+        tracing::warn!(
+            target: "hrrdarr::search",
+            scope = domain(command.source.media_type),
+            method = "search_command",
+            command_id = %command.id,
+            error_code = code,
+            "search command ended with error"
+        );
         settle_failure(db, &command, code).await?;
     }
     Ok(())

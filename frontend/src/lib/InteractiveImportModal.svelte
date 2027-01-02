@@ -129,10 +129,10 @@
     libraryItems = [...byId.values()].sort((a, b) => a.title.localeCompare(b.title));
   }
 
-  function setPendingBatch(next: PendingInteractiveBatch | null) {
-    pendingBatch = next;
-    persistPendingBatch(next);
+  function setPendingBatch(next: PendingInteractiveBatch | null): boolean {
     if (next && next.operations.length) {
+      if (!persistPendingBatch(next)) return false;
+      pendingBatch = next;
       unresolvedWrites.record({
         key: 'interactive-import-batch',
         requestId: next.operations[0].operationId,
@@ -143,9 +143,12 @@
           if (alive) void reconcilePending();
         },
       });
-    } else {
-      unresolvedWrites.resolve('interactive-import-batch');
+      return true;
     }
+    pendingBatch = null;
+    persistPendingBatch(null);
+    unresolvedWrites.resolve('interactive-import-batch');
+    return true;
   }
 
   function saveFolders(next: SavedImportFolders) {
@@ -523,35 +526,41 @@
         operations: previewedOps,
         recordedAt: new Date().toISOString(),
       };
-      // Persist pending operation IDs BEFORE sending admission so a lost response or modal close never loses recovery state.
-      setPendingBatch(batchRecord);
-      const queued = await createManualImportCommands({ operation_ids: operationIds, priority });
-      if (queued.ok) {
-        setPendingBatch(null);
-        if (!alive) return;
+      // Refuse to authorize if pending operation IDs cannot be durably persisted for recovery.
+      if (!setPendingBatch(batchRecord)) {
         for (const op of previewedOps) {
-          updateRow(op.key, { status: 'queued', selected: false, statusMessage: 'Queued for import' });
+          updateRow(op.key, { status: 'failed', statusMessage: 'Could not persist recovery IDs; not queued.' });
         }
-        notice = `Queued ${operationIds.length} ${operationIds.length === 1 ? 'file' : 'files'} for import.`;
-        oncomplete({ domain, count: operationIds.length, operationIds });
-      } else if (isDefiniteAdmissionRejection(queued.status)) {
-        setPendingBatch(null);
-        if (!alive) return;
-        for (const op of previewedOps) {
-          updateRow(op.key, { status: 'failed', statusMessage: queued.error });
-        }
-        failedMessages.push(`${queued.error} Nothing in this batch was queued.`);
+        failedMessages.push('Browser storage could not save recovery operation IDs before queueing; free storage or enable localStorage and retry. Nothing in this batch was queued.');
       } else {
-        // Unknown/uncertain outcome: retain pendingBatch and block duplicate authorizations until reconciled.
-        if (!alive) return;
-        for (const op of previewedOps) {
-          updateRow(op.key, {
-            status: 'uncertain',
-            selected: false,
-            statusMessage: 'Admission outcome unknown. Reconcile before re-authorizing.',
-          });
+        const queued = await createManualImportCommands({ operation_ids: operationIds, priority });
+        if (queued.ok) {
+          setPendingBatch(null);
+          if (!alive) return;
+          for (const op of previewedOps) {
+            updateRow(op.key, { status: 'queued', selected: false, statusMessage: 'Queued for import' });
+          }
+          notice = `Queued ${operationIds.length} ${operationIds.length === 1 ? 'file' : 'files'} for import.`;
+          oncomplete({ domain, count: operationIds.length, operationIds });
+        } else if (isDefiniteAdmissionRejection(queued.status)) {
+          setPendingBatch(null);
+          if (!alive) return;
+          for (const op of previewedOps) {
+            updateRow(op.key, { status: 'failed', statusMessage: queued.error });
+          }
+          failedMessages.push(`${queued.error} Nothing in this batch was queued.`);
+        } else {
+          // Unknown/uncertain outcome: retain pendingBatch and block duplicate authorizations until reconciled.
+          if (!alive) return;
+          for (const op of previewedOps) {
+            updateRow(op.key, {
+              status: 'uncertain',
+              selected: false,
+              statusMessage: 'Admission outcome unknown. Reconcile before re-authorizing.',
+            });
+          }
+          failedMessages.push(`${queued.error} Admission outcome is unknown; operation IDs are retained. Reconcile queued imports before another authorization.`);
         }
-        failedMessages.push(`${queued.error} Admission outcome is unknown; operation IDs are retained. Reconcile queued imports before another authorization.`);
       }
     }
 

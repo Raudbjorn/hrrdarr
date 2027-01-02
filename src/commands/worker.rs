@@ -114,6 +114,12 @@ pub async fn start_with_metadata(
                     recover_maintenance = result.is_err();
                     if let Err(e) = result {
                         eprintln!("event=housekeeping_error code={}", e.1);
+                        tracing::warn!(
+                            target: "hrrdarr::worker",
+                            method = "housekeeping_tick",
+                            error_code = e.1,
+                            "background housekeeping failed"
+                        );
                     }
                 }
                 // Failures are logged and recovered inside; the next tick retries.
@@ -540,33 +546,94 @@ impl FetchProgress {
     }
 }
 
+pub(super) async fn provider_timeout(db: &Database, ids: &[Uuid]) -> Option<Duration> {
+    if ids.is_empty() {
+        return None;
+    }
+    let conn = connection(db).await.ok()?;
+    let mut max_seconds: Option<u16> = None;
+    for id in ids {
+        if id.is_nil() {
+            continue;
+        }
+        if let Ok(mut rows) = conn
+            .query(
+                "SELECT timeout_seconds FROM provider_http_options WHERE provider_id=?",
+                [id.to_string()],
+            )
+            .await
+            && let Ok(Some(row)) = rows.next().await
+            && let Ok(value) = row.get::<i64>(0)
+            && let Ok(seconds) = u16::try_from(value)
+        {
+            let clamped = seconds.clamp(1, crate::providers::http::MAX_HTTP_TIMEOUT_SECONDS);
+            max_seconds = Some(max_seconds.map_or(clamped, |prev| prev.max(clamped)));
+        }
+    }
+    max_seconds.map(|s| Duration::from_secs(u64::from(s)))
+}
+
+#[cfg(test)]
 pub(super) async fn with_fetch_deadline<T, F: Future<Output = Result<T>>>(
     fetch: impl FnOnce(FetchProgress) -> F,
 ) -> Result<T> {
+    with_fetch_deadline_for(None, fetch).await
+}
+
+pub(super) async fn with_fetch_deadline_for<T, F: Future<Output = Result<T>>>(
+    configured_timeout: Option<Duration>,
+    fetch: impl FnOnce(FetchProgress) -> F,
+) -> Result<T> {
     const FETCH_IDLE: Duration = Duration::from_secs(35);
+    const MAX_PROVIDER_IDLE: Duration = Duration::from_secs(615);
+    // Keep the enclosing worker fetch idle budget above the provider HttpOperation deadline
+    // (2 * timeout + 5s, capped at 605s) so transport timeouts settle and record indexer backoff
+    // before the outer worker watchdog fires.
+    let idle = configured_timeout.map_or(FETCH_IDLE, |t| {
+        FETCH_IDLE.max(
+            t.saturating_mul(2)
+                .saturating_add(Duration::from_secs(15))
+                .min(MAX_PROVIDER_IDLE),
+        )
+    });
     // At most nine inter-window waits. Progress cannot hold the single worker indefinitely.
-    let cap = FETCH_IDLE + crate::providers::indexer::BTN_WINDOW_INTERVAL * (MAX_FETCH_PAGES - 1);
+    let cap = idle + crate::providers::indexer::BTN_WINDOW_INTERVAL * (MAX_FETCH_PAGES - 1);
     let (progress, rx) = tokio::sync::watch::channel(());
-    with_idle_deadline(
+    with_idle_deadline_heartbeating(
         rx,
-        FETCH_IDLE,
+        idle,
         Some(tokio::time::Instant::now() + cap),
         Error(StatusCode::GATEWAY_TIMEOUT, "refresh_timeout"),
+        idle > FETCH_IDLE,
         fetch(FetchProgress(progress)),
     )
     .await
 }
 
 async fn with_idle_deadline<T>(
-    mut rx: tokio::sync::watch::Receiver<()>,
+    rx: tokio::sync::watch::Receiver<()>,
     idle: Duration,
     cap: Option<tokio::time::Instant>,
     timeout: Error,
     work: impl Future<Output = Result<T>>,
 ) -> Result<T> {
+    with_idle_deadline_heartbeating(rx, idle, cap, timeout, false, work).await
+}
+
+async fn with_idle_deadline_heartbeating<T>(
+    mut rx: tokio::sync::watch::Receiver<()>,
+    idle: Duration,
+    cap: Option<tokio::time::Instant>,
+    timeout: Error,
+    heartbeat_worker: bool,
+    work: impl Future<Output = Result<T>>,
+) -> Result<T> {
     tokio::pin!(work);
     let delay = tokio::time::sleep(idle);
     tokio::pin!(delay);
+    let mut heartbeat = tokio::time::interval(Duration::from_secs(20));
+    heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    heartbeat.tick().await;
     loop {
         tokio::select! {
             biased;
@@ -574,6 +641,9 @@ async fn with_idle_deadline<T>(
             Ok(()) = rx.changed() => {
                 let renewed = tokio::time::Instant::now() + idle;
                 delay.as_mut().reset(cap.map_or(renewed, |end| renewed.min(end)));
+            },
+            _ = heartbeat.tick(), if heartbeat_worker => {
+                let _ = crate::import::WORKER_HASH.try_with(|worker| worker.send_replace(()));
             },
             _ = &mut delay => return Err(timeout),
         }
@@ -638,6 +708,15 @@ async fn run_claimed(
             client_retry_eligible: false,
         })
     } else {
+        let heartbeat_cap = provider_timeout(db, &[command.target.provider_id])
+            .await
+            .map(|t| {
+                t.saturating_mul(2)
+                    .saturating_add(Duration::from_secs(15))
+                    .min(Duration::from_secs(615))
+            })
+            .filter(|budget| *budget > Duration::from_secs(45))
+            .map(|budget| tokio::time::Instant::now() + budget);
         let mut probe = Box::pin(client.refresh(
             command.target.provider_id,
             command.provider_revision,
@@ -649,6 +728,9 @@ async fn run_claimed(
             tokio::select! {
                 value=&mut probe=>break value,
                 _=cancellation.tick()=>{
+                    if heartbeat_cap.is_some_and(|cap| tokio::time::Instant::now() < cap) {
+                        let _ = crate::import::WORKER_HASH.try_with(|worker| worker.send_replace(()));
+                    }
                     let Some(current)=retained_command(&*connection(db).await?,id).await? else {return Ok(())};
                     if !matches!(current.status,CommandStatus::Running){return Ok(())}
                 }
@@ -711,13 +793,40 @@ async fn publish(
     }.await;
     let settled = finish(tx, outcome).await?;
     if let Some(settled) = settled {
+        let scope = domain(settled.target.media_type);
+        let status = settled.status.text();
+        let err = settled.error_code.as_deref().unwrap_or("none");
         eprintln!(
             "event=command_settled command_id={} media_type={} status={} error_code={}",
-            settled.id,
-            domain(settled.target.media_type),
-            settled.status.text(),
-            settled.error_code.as_deref().unwrap_or("none")
+            settled.id, scope, status, err
         );
+        match status {
+            "failed" => tracing::error!(
+                target: "hrrdarr::worker",
+                scope,
+                method = "download_refresh",
+                command_id = %settled.id,
+                error_code = err,
+                exception = err,
+                "command settled with failure"
+            ),
+            "retry_wait" => tracing::warn!(
+                target: "hrrdarr::worker",
+                scope,
+                method = "download_refresh",
+                command_id = %settled.id,
+                error_code = err,
+                "command scheduled for retry"
+            ),
+            _ => tracing::info!(
+                target: "hrrdarr::worker",
+                scope,
+                method = "download_refresh",
+                command_id = %settled.id,
+                status,
+                "command settled"
+            ),
+        }
     }
     Ok(())
 }
@@ -818,6 +927,42 @@ mod tests {
             // With one, both clocks advance but stalled work must still expire.
             assert_eq!(start.elapsed().as_secs(), if paced { 55 } else { 35 });
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn configured_provider_timeout_extends_fetch_and_worker_budget() {
+        let start = tokio::time::Instant::now();
+        let (tx, rx) = tokio::sync::watch::channel(());
+        let ok = with_hash_progress(
+            rx,
+            Duration::from_secs(45),
+            crate::import::WORKER_HASH.scope(
+                tx,
+                with_fetch_deadline_for(Some(Duration::from_secs(60)), |_| async move {
+                    tokio::time::sleep(Duration::from_secs(60)).await;
+                    Ok(42_u32)
+                }),
+            ),
+        )
+        .await;
+        assert_eq!(ok.unwrap(), 42);
+        assert_eq!(start.elapsed().as_secs(), 60);
+
+        let stall_start = tokio::time::Instant::now();
+        let (tx, rx) = tokio::sync::watch::channel(());
+        let stalled = with_hash_progress(
+            rx,
+            Duration::from_secs(45),
+            crate::import::WORKER_HASH.scope(
+                tx,
+                with_fetch_deadline_for(Some(Duration::from_secs(60)), |_| async move {
+                    std::future::pending::<Result<()>>().await
+                }),
+            ),
+        )
+        .await;
+        assert!(matches!(stalled, Err(Error(_, "refresh_timeout"))));
+        assert_eq!(stall_start.elapsed().as_secs(), 135);
     }
 
     #[tokio::test]

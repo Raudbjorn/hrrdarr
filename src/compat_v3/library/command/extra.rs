@@ -269,6 +269,35 @@ async fn dispatch(
         ));
     }
 
+    let pruned_disk_files = match action {
+        ExtraAction::DeleteLogFiles => {
+            if let Some(store) = app.db.log_store().cloned() {
+                let scope = app.media().to_owned();
+                tokio::task::spawn_blocking(move || {
+                    store.prune_disk(crate::logging::DiskStream::Application, Some(&scope))
+                })
+                .await
+                .map_err(|_| unavailable())?
+                .map_err(|_| unavailable())?
+            } else {
+                0
+            }
+        }
+        ExtraAction::DeleteUpdateLogFiles => {
+            if let Some(store) = app.db.log_store().cloned() {
+                tokio::task::spawn_blocking(move || {
+                    store.prune_disk(crate::logging::DiskStream::Update, None)
+                })
+                .await
+                .map_err(|_| unavailable())?
+                .map_err(|_| unavailable())?
+            } else {
+                0
+            }
+        }
+        _ => 0,
+    };
+
     let c = commands::connection(&app.db).await.map_err(failure)?;
     let tx = c
         .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -312,40 +341,60 @@ async fn dispatch(
             }
         }
         ExtraAction::DeleteLogFiles => {
-            let cleared = tx
+            let cleared_logged = tx
                 .execute(
                     "UPDATE system_events SET logged=0 WHERE logged=1 AND (scope=? OR scope='system')",
                     [app.media()],
                 )
                 .await?;
+            let cleared_visible = if canonical == "ClearLog" {
+                tx.execute(
+                    "UPDATE system_events SET visible=0 WHERE visible=1 AND (scope=? OR scope='system')",
+                    [app.media()],
+                )
+                .await?
+            } else {
+                0
+            };
+            let cleared = if cleared_logged > 0 {
+                cleared_logged
+            } else {
+                cleared_visible
+            };
+            let message = match (cleared, pruned_disk_files) {
+                (0, 0) => "No log records to clear".into(),
+                (n, 0) => format!("Cleared {n} log records"),
+                (0, f) => format!("Deleted {f} log files"),
+                (n, f) => format!("Cleared {n} log records and deleted {f} log files"),
+            };
             ExtraAdmission {
                 members: vec![ExtraMember {
                     family: "log_clear",
                     id: Uuid::new_v4(),
                     owned: false,
                 }],
-                message: Some(if cleared == 0 {
-                    "No log records to clear".into()
-                } else {
-                    format!("Cleared {cleared} log records")
-                }),
+                message: Some(message),
             }
         }
         ExtraAction::DeleteUpdateLogFiles => {
             let cleared = tx
                 .execute("UPDATE system_versions SET logged=0 WHERE logged=1", ())
                 .await?;
+            let message = match (cleared, pruned_disk_files) {
+                (0, 0) => "No update log records to clear".into(),
+                (n, 0) => format!("Cleared {n} update log records"),
+                (0, f) => format!("Deleted {f} update log files"),
+                (n, f) => {
+                    format!("Cleared {n} update log records and deleted {f} update log files")
+                }
+            };
             ExtraAdmission {
                 members: vec![ExtraMember {
                     family: "log_clear",
                     id: Uuid::new_v4(),
                     owned: false,
                 }],
-                message: Some(if cleared == 0 {
-                    "No update log records to clear".into()
-                } else {
-                    format!("Cleared {cleared} update log records")
-                }),
+                message: Some(message),
             }
         }
         ExtraAction::ApplicationUpdate => ExtraAdmission {
@@ -366,8 +415,21 @@ async fn dispatch(
             unreachable!()
         }
     };
-    let response = batches::save_extra(&tx, app, body, admission).await?;
+    let mut response = batches::save_extra(&tx, app, body, admission).await?;
     tx.commit().await?;
+    if canonical == "ClearLog"
+        && let Some(store) = app.db.log_store()
+    {
+        let _ = store.clear_entries(Some(app.media()));
+    }
+    if matches!(
+        action,
+        ExtraAction::DeleteLogFiles | ExtraAction::DeleteUpdateLogFiles
+    ) {
+        response
+            .extensions_mut()
+            .insert(crate::logging::SuppressDiskHttpLog);
+    }
     Ok(response)
 }
 

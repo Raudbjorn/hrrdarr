@@ -70,6 +70,7 @@ export const INTERACTIVE_IMPORT_PENDING_KEY = 'hrrdarr.interactive-import.pendin
 export const MAX_RECENT_FOLDERS = 15;
 export const MAX_FAVORITE_FOLDERS = 25;
 export const MAX_INTERACTIVE_IMPORT_BATCH = 100;
+export const MAX_PENDING_BATCH_STORAGE_CHARS = 262_144;
 
 const encoder = new TextEncoder();
 
@@ -204,7 +205,7 @@ export function isDefiniteAdmissionRejection(status: number | undefined): boolea
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export function decodePendingBatch(raw: string | null): PendingInteractiveBatch | null {
-  if (!raw || raw.length > 65_536) return null;
+  if (!raw || raw.length > MAX_PENDING_BATCH_STORAGE_CHARS) return null;
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);
@@ -290,9 +291,10 @@ export function persistPendingBatch(batch: PendingInteractiveBatch | null): bool
       return true;
     }
     const raw = JSON.stringify(batch);
-    if (raw.length > 65_536) return false;
+    if (raw.length > MAX_PENDING_BATCH_STORAGE_CHARS) return false;
     localStorage.setItem(INTERACTIVE_IMPORT_PENDING_KEY, raw);
-    return true;
+    const verified = decodePendingBatch(localStorage.getItem(INTERACTIVE_IMPORT_PENDING_KEY));
+    return verified !== null && verified.operations.length === batch.operations.length;
   } catch {
     return false;
   }

@@ -144,6 +144,8 @@ export function connectionProblem({ error, code }: Failure, name: string, endpoi
     case 'transport_error': case 'timeout':
       return `No answer from ${name} at ${endpoint}. Check that it is running and that the address and port are right.`;
     case 'authentication': return `${name} refused that login. Check it and try again.`;
+    case 'cloudflare_challenge':
+      return `${name} at ${endpoint} returned a Cloudflare challenge. Check Cloudflare protection or a proxy/solver before trying again.`;
     case 'invalid_response': case 'redirect_rejected':
       return `Something answered at ${endpoint}, but not as ${name}. Check the port and anything after it, such as /sabnzbd.`;
     default: return sentence(error);

@@ -1194,9 +1194,11 @@ export type LibraryView = { display?: LibraryDisplay, layout: LibraryLayout, lim
 
 export type ListedDownload = { download: DownloadItem, observed_at: number, };
 
-export type LogCatalog = { filename: string, records: number, last_write: number | null, through: number, };
+export type LogCatalog = { filename: string, records: number, last_write: number | null, through: number, files: Array<LogFileEntry>, };
 
 export type LogClear = { through: number, confirm: boolean, };
+
+export type LogFileEntry = { filename: string, last_write: number, size_bytes: number, rotated: boolean, };
 
 export type LookupResult = { media_type: MediaDomain, external_id: number, title: string, year: number | null, imdb_id: string | null,
 /**
@@ -1672,7 +1674,7 @@ export type ProcessingQuery = { provider_id?: string, media_type?: MediaDomain, 
 
 export type ProcessingStatus = "queued" | "checking" | "importing" | "imported" | "blocked" | "cancelled";
 
-export type Provider = { id: string, revision: number, name: string, enabled: boolean, priority: number, settings: ProviderSettings, has_credentials: boolean, test_supported: boolean, test_status: TestStatus, last_test: ProviderTestObservation | null, };
+export type Provider = { id: string, revision: number, name: string, enabled: boolean, priority: number, http_timeout_seconds?: number | null, settings: ProviderSettings, has_credentials: boolean, test_supported: boolean, test_status: TestStatus, last_test: ProviderTestObservation | null, };
 
 export type ProviderBatchItem = { provider_id: string, revision: number, outcome: ProviderBatchOutcome, };
 
@@ -1704,7 +1706,7 @@ export type ProviderFilter = { media_type: MediaDomain, kind: ProviderKind, };
 
 export type ProviderImplementation = "newznab" | "nzbget" | "qbittorrent" | "sabnzbd" | "usenetdownloadstation" | "nzbvortex" | "torrentblackhole" | "usenetblackhole" | "pneumatic" | "torrentrss" | "nyaa" | "fanzub" | "iptorrents" | "torrentleech" | "broadcasthenet" | "filelist" | "hdbits" | "passthepopcorn" | "torrentpotato" | "torznab" | "transmission" | "vuze" | "deluge" | "rtorrent" | "utorrent" | "aria2" | "flood" | "downloadstation" | "rqbit" | "freebox" | "hadouken" | "tribler";
 
-export type ProviderInput = { name: string, enabled: boolean, priority: number, settings: ProviderSettings, credentials?: ProviderCredentials | null, };
+export type ProviderInput = { name: string, enabled: boolean, priority: number, http_timeout_seconds?: number | null, settings: ProviderSettings, credentials?: ProviderCredentials | null, };
 
 export type ProviderKind = "indexer" | "download_client";
 
@@ -1740,7 +1742,7 @@ export type ProviderTestOutcome = IndexerTest | FeedTest | ClientTest | SabnzbdT
 
 export type ProviderTestResult = { unresolved_folders: Array<[MediaDomain, string | null]>, provider_id: string, revision: number, tested_at: number, result: ProviderTestOutcome, };
 
-export type ProviderUpdate = { revision: number, name: string, enabled: boolean, priority: number, settings: ProviderSettings, credentials?: ProviderCredentials | null, };
+export type ProviderUpdate = { revision: number, name: string, enabled: boolean, priority: number, http_timeout_seconds?: number | null, settings: ProviderSettings, credentials?: ProviderCredentials | null, };
 
 export type PushRelease = { guid: string, title: string, published_at: string,
 /**
@@ -2137,7 +2139,23 @@ subject: string | null,
 /**
  * Series or movie of the subject, by scope.
  */
-library_id: number | null, command_id: string | null, error_code: string | null, };
+library_id: number | null, command_id: string | null, error_code: string | null,
+/**
+ * Structured logger/component name.
+ */
+component: string | null,
+/**
+ * Operation or method context for the log record.
+ */
+method: string | null,
+/**
+ * Redacted exception/error detail when an error occurred.
+ */
+exception: string | null,
+/**
+ * Safe error class or exception type code.
+ */
+exception_type: string | null, };
 
 export type SystemRoot = { media_type: MediaDomain, id: number, path: string, };
 

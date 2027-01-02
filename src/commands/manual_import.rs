@@ -337,7 +337,7 @@ async fn create(
         // manual_import_complete_coverage defers completion until ALL batch files finish.
         for (candidate_id, operation_id, media_type) in receipt_bindings {
             tx.execute(
-                "INSERT INTO manual_import_receipt_members(candidate_id,operation_id,media_type) VALUES(?,?,?) ON CONFLICT(candidate_id,operation_id) DO NOTHING",
+                "INSERT INTO manual_import_receipt_members(candidate_id,operation_id,media_type,state) VALUES(?,?,?,'active') ON CONFLICT(candidate_id,operation_id) DO UPDATE SET state='active'",
                 params![candidate_id, operation_id.to_string(), media_type],
             )
             .await?;

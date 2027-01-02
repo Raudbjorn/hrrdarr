@@ -350,3 +350,224 @@ async fn routine_download_polls_leave_room_for_failures_and_recovery() -> Result
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn native_diagnostics_exposes_structured_context_rotated_disk_files_and_prunes_on_clear()
+-> Result<(), Error> {
+    use hrrdarr::logging::{DiskStream, LogLevel, NewLogEntry, RotationConfig};
+    use std::os::unix::fs::DirBuilderExt;
+
+    let tmp = Temp(std::env::temp_dir().join(format!("diag-disk-{}", uuid::Uuid::new_v4())));
+    std::fs::DirBuilder::new().mode(0o700).create(&tmp.0)?;
+    let log_dir = tmp.0.join("logs");
+    std::fs::DirBuilder::new().mode(0o700).create(&log_dir)?;
+    let db = Arc::new(Database::open_local(tmp.0.join("instance.db")).await?);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let bound = listener.local_addr()?;
+    let base = format!("http://{bound}");
+    let router = HostConfig::from_values(None, None)?
+        .for_installed_ui()
+        .with_log_dir(log_dir.clone())
+        .with_log_level(LogLevel::Trace)
+        .with_log_rotation(RotationConfig {
+            max_file_bytes: hrrdarr::logging::MIN_MAX_FILE_BYTES,
+            max_archive_files: 2,
+        })
+        .map_err(std::io::Error::other)?
+        .apply_with_identity(diagnostics::router(db.clone()), bound, db.clone())
+        .await?;
+    let _server = Server(tokio::spawn(async move {
+        axum::serve(
+            listener,
+            router.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        )
+        .await
+        .unwrap()
+    }));
+
+    diagnostics::record_startup(&db).await?;
+    let store = db.log_store().expect("log store attached").clone();
+    let pad = "p".repeat(1200);
+    for i in 0..5 {
+        store.record(NewLogEntry {
+            scope: "tv".into(),
+            level: LogLevel::Info,
+            component: "hrrdarr::providers::indexer".into(),
+            method: Some("raw_search".into()),
+            message: format!("native indexer pass {i} apikey=NATIVE_SECRET_{i} {pad}"),
+            exception: None,
+            exception_type: None,
+            command_id: None,
+            library_id: None,
+            subject: None,
+        });
+    }
+    store.record(NewLogEntry {
+        scope: "movies".into(),
+        level: LogLevel::Debug,
+        component: "hrrdarr::search".into(),
+        method: Some("evaluate_release".into()),
+        message: "native movie debug decision".into(),
+        exception: None,
+        exception_type: None,
+        command_id: None,
+        library_id: None,
+        subject: None,
+    });
+    store.record(NewLogEntry {
+        scope: "tv".into(),
+        level: LogLevel::Error,
+        component: "hrrdarr::import".into(),
+        method: Some("owned_import".into()),
+        message: "native import failed".into(),
+        exception: Some("failed token=SECRET_TOKEN".into()),
+        exception_type: Some("destination_io_precommit".into()),
+        command_id: None,
+        library_id: None,
+        subject: None,
+    });
+    for i in 0..4 {
+        store.record_update(
+            LogLevel::Info,
+            &format!("native update log entry {i} {pad}"),
+        );
+    }
+    store.flush();
+
+    let client = operator(&base, &tmp.0.join("instance.db")).await?;
+    let events_url = format!("{base}/api/v1/system/events");
+    let debug_page = get(&client, &format!("{events_url}?level=debug")).await;
+    assert!(debug_page["total"].as_i64().unwrap() >= 1);
+    let debug_item = debug_page["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["component"] == "hrrdarr::search")
+        .expect("debug search entry");
+    assert_eq!(debug_item["method"], "evaluate_release");
+
+    let err_page = get(&client, &format!("{events_url}?level=error")).await;
+    let err_item = err_page["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["component"] == "hrrdarr::import")
+        .expect("error import entry");
+    assert_eq!(err_item["exception_type"], "destination_io_precommit");
+    assert!(
+        !err_item["exception"]
+            .as_str()
+            .unwrap()
+            .contains("SECRET_TOKEN")
+    );
+    assert!(
+        err_item["exception"]
+            .as_str()
+            .unwrap()
+            .contains("[REDACTED]")
+    );
+
+    let app_url = format!("{base}/api/v1/system/logs/application");
+    let catalog = get(&client, &app_url).await;
+    let filenames: Vec<_> = catalog["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["filename"].as_str().unwrap())
+        .collect();
+    assert!(filenames.contains(&"hrrdarr.txt"), "{filenames:?}");
+    assert!(filenames.contains(&"hrrdarr.0.txt"), "{filenames:?}");
+    assert!(filenames.contains(&"hrrdarr.debug.txt"), "{filenames:?}");
+    let rotated = client
+        .get(format!("{app_url}/hrrdarr.0.txt?download=true"))
+        .send()
+        .await?
+        .error_for_status()?;
+    assert!(
+        rotated.headers()["content-disposition"]
+            .to_str()?
+            .starts_with("attachment")
+    );
+    let text = rotated.text().await?;
+    assert!(!text.contains("NATIVE_SECRET_"));
+    assert!(text.contains("[REDACTED]"));
+
+    // Stale confirmation on events must return 409 when a DB-only event arrives
+    // after the operator fetched a composite `through` watermark.
+    let events_before = get(&client, &events_url).await;
+    db.connect()
+        .await?
+        .execute(
+            "INSERT INTO system_events(scope,source,state,level) VALUES('system','health','issue','warn')",
+            (),
+        )
+        .await?;
+    assert_eq!(
+        clear(&client, &events_url, &events_before["through"], true).await,
+        409
+    );
+    assert!(!store.entries().is_empty());
+    let events_fresh = get(&client, &events_url).await;
+    assert_eq!(
+        clear(&client, &events_url, &events_fresh["through"], true).await,
+        204
+    );
+    assert!(store.entries().is_empty());
+    // Clearing events must leave rotated disk files intact.
+    assert!(!store.list_files(DiskStream::Application)?.is_empty());
+
+    // Stale confirmation on the application disk catalog must return 409 when
+    // either a new DB logged event or a new disk log record arrives.
+    let app_before_db = get(&client, &app_url).await;
+    db.connect()
+        .await?
+        .execute(
+            "INSERT INTO system_events(scope,source,state,level) VALUES('system','health','restored','info')",
+            (),
+        )
+        .await?;
+    assert_eq!(
+        clear(&client, &app_url, &app_before_db["through"], true).await,
+        409
+    );
+    assert!(!store.list_files(DiskStream::Application)?.is_empty());
+
+    let app_before_disk = get(&client, &app_url).await;
+    store.record(NewLogEntry {
+        scope: "tv".into(),
+        level: LogLevel::Info,
+        component: "hrrdarr::worker".into(),
+        method: Some("tick".into()),
+        message: "newer disk record arriving after catalog snapshot".into(),
+        exception: None,
+        exception_type: None,
+        command_id: None,
+        library_id: None,
+        subject: None,
+    });
+    store.flush();
+    assert_eq!(
+        clear(&client, &app_url, &app_before_disk["through"], true).await,
+        409
+    );
+    assert!(!store.list_files(DiskStream::Application)?.is_empty());
+
+    // Clearing with the fresh composite watermark prunes disk files and DB records together.
+    let app_fresh = get(&client, &app_url).await;
+    let through = app_fresh["through"].clone();
+    assert_eq!(clear(&client, &app_url, &through, true).await, 204);
+    assert_eq!(clear(&client, &app_url, &through, true).await, 409);
+    assert!(store.list_files(DiskStream::Application)?.is_empty());
+    let after = get(&client, &app_url).await;
+    assert_eq!(after["files"].as_array().unwrap().len(), 0);
+    // Update disk logs stayed untouched until cleared independently.
+    let upd_url = format!("{base}/api/v1/system/logs/update");
+    let upd_cat = get(&client, &upd_url).await;
+    assert!(!upd_cat["files"].as_array().unwrap().is_empty());
+    assert_eq!(
+        clear(&client, &upd_url, &upd_cat["through"], true).await,
+        204
+    );
+    assert!(store.list_files(DiskStream::Update)?.is_empty());
+    Ok(())
+}

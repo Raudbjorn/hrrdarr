@@ -1153,7 +1153,8 @@ CREATE TABLE indexer_status (
  initial_failure_at INTEGER NOT NULL CHECK(typeof(initial_failure_at)='integer' AND initial_failure_at BETWEEN 0 AND 9007199254740991),
  last_failure_at INTEGER NOT NULL CHECK(typeof(last_failure_at)='integer' AND last_failure_at BETWEEN initial_failure_at AND 9007199254740991),
  disabled_until INTEGER NOT NULL CHECK(typeof(disabled_until)='integer' AND disabled_until BETWEEN last_failure_at AND 9007199254740991),
- next_health_at INTEGER CHECK(next_health_at IS NULL OR (typeof(next_health_at)='integer' AND next_health_at BETWEEN last_failure_at AND disabled_until)),
+ next_health_at INTEGER CHECK(next_health_at IS NULL OR (typeof(next_health_at)='integer' AND next_health_at BETWEEN last_failure_at AND disabled_until)), last_error_code TEXT DEFAULT NULL
+    CHECK (last_error_code IS NULL OR last_error_code IN ('cloudflare_challenge')),
  PRIMARY KEY(provider_id,media_type)
 );
 CREATE TABLE library_move_incarnations (
@@ -1356,6 +1357,7 @@ CREATE TABLE manual_import_receipt_members (
     candidate_id TEXT NOT NULL REFERENCES rss_candidates(id) ON DELETE RESTRICT,
     operation_id TEXT NOT NULL UNIQUE REFERENCES import_journal(operation_id) ON DELETE RESTRICT,
     media_type TEXT NOT NULL CHECK(media_type IN ('tv','movies')),
+    state TEXT NOT NULL DEFAULT 'active' CHECK(state IN ('active','cancelled')),
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     PRIMARY KEY (candidate_id, operation_id)
 ) STRICT;
@@ -1767,6 +1769,10 @@ CREATE TABLE operations (
     CHECK ((media_type = 'episode' AND episode_id IS NOT NULL AND movie_id IS NULL)
         OR (media_type = 'movie' AND movie_id IS NOT NULL AND episode_id IS NULL))
 );
+CREATE TABLE provider_http_options (
+    provider_id TEXT PRIMARY KEY NOT NULL REFERENCES providers(id) ON DELETE CASCADE,
+    timeout_seconds INTEGER NOT NULL CHECK (typeof(timeout_seconds)='integer' AND timeout_seconds BETWEEN 1 AND 300)
+) STRICT;
 CREATE TABLE provider_implementations (
  implementation TEXT PRIMARY KEY NOT NULL CHECK(length(implementation) BETWEEN 1 AND 32 AND implementation NOT GLOB '*[^a-z0-9_]*'),
  kind TEXT NOT NULL CHECK(kind IN ('indexer','download_client')),
@@ -1842,14 +1848,14 @@ CREATE TABLE provider_status (
  CHECK(escalation_level=0 OR initial_failure IS NOT NULL),
  CHECK(disabled_until IS NULL OR (initial_failure IS NOT NULL AND escalation_level>0))
 );
-CREATE TABLE provider_tests (
+CREATE TABLE "provider_tests" (
     provider_id TEXT PRIMARY KEY NOT NULL REFERENCES providers(id) ON DELETE CASCADE,
     config_revision INTEGER NOT NULL CHECK (typeof(config_revision)='integer' AND config_revision BETWEEN 1 AND 9007199254740991),
     tested_at INTEGER NOT NULL CHECK (typeof(tested_at)='integer' AND tested_at>=0),
     status TEXT NOT NULL CHECK (status IN ('success','failure')),
     error_code TEXT,
     CHECK ((status='success' AND error_code IS NULL) OR (status='failure' AND error_code IS NOT NULL AND error_code IN
-      ('invalid_request','unsupported','authentication','rate_limited','invalid_response','transport_error','timeout','response_too_large','redirect_rejected')))
+      ('invalid_request','unsupported','authentication','rate_limited','invalid_response','transport_error','timeout','response_too_large','redirect_rejected','cloudflare_challenge')))
 );
 CREATE TABLE providers (
     id TEXT PRIMARY KEY NOT NULL CHECK (length(id)=36 AND substr(id,9,1)='-' AND substr(id,14,1)='-' AND substr(id,19,1)='-' AND substr(id,24,1)='-' AND length(replace(id,'-',''))=32 AND replace(id,'-','') NOT GLOB '*[^0-9a-f]*'),
@@ -4478,12 +4484,16 @@ CREATE TRIGGER manual_import_receipt_admit BEFORE INSERT ON manual_import_receip
 END;
 CREATE TRIGGER manual_import_receipt_immutable BEFORE UPDATE ON manual_import_receipts BEGIN SELECT RAISE(ABORT,'manual receipt is immutable'); END;
 CREATE TRIGGER manual_import_receipt_member_admit BEFORE INSERT ON manual_import_receipt_members BEGIN
+ SELECT CASE WHEN NEW.state!='active' THEN RAISE(ABORT,'manual receipt member must start active') END;
  SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM rss_candidates r WHERE r.id=NEW.candidate_id AND r.status='observed' AND r.media_type=NEW.media_type) THEN RAISE(ABORT,'manual receipt requires observed receipt') END;
  SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM operations o JOIN import_journal j ON j.operation_id=o.id WHERE o.id=NEW.operation_id AND j.phase IN ('preview','staging','staged','published','committed') AND ((o.media_type='episode' AND NEW.media_type='tv') OR (o.media_type='movie' AND NEW.media_type='movies'))) THEN RAISE(ABORT,'manual receipt requires manual journal') END;
  SELECT CASE WHEN EXISTS(SELECT 1 FROM rss_candidate_imports WHERE candidate_id=NEW.candidate_id) THEN RAISE(ABORT,'manual receipt conflicts with RSS import') END;
 END;
-CREATE TRIGGER manual_import_receipt_member_immutable BEFORE UPDATE ON manual_import_receipt_members BEGIN SELECT RAISE(ABORT,'manual receipt member is immutable'); END;
 CREATE TRIGGER manual_import_receipt_member_retained BEFORE DELETE ON manual_import_receipt_members BEGIN SELECT RAISE(ABORT,'manual receipt member must be retained'); END;
+CREATE TRIGGER manual_import_receipt_member_transition BEFORE UPDATE ON manual_import_receipt_members BEGIN
+ SELECT CASE WHEN NEW.candidate_id IS NOT OLD.candidate_id OR NEW.operation_id IS NOT OLD.operation_id OR NEW.media_type IS NOT OLD.media_type OR NEW.created_at IS NOT OLD.created_at THEN RAISE(ABORT,'manual receipt member identity is immutable') END;
+ SELECT CASE WHEN NEW.state='cancelled' AND NOT (EXISTS(SELECT 1 FROM import_journal j WHERE j.operation_id=NEW.operation_id AND j.phase='preview') AND NOT EXISTS(SELECT 1 FROM manual_import_commands mc WHERE mc.operation_id=NEW.operation_id AND mc.status IN ('queued','retry_wait','running'))) THEN RAISE(ABORT,'cannot cancel active or started manual receipt member') END;
+END;
 CREATE TRIGGER manual_import_receipt_retained BEFORE DELETE ON manual_import_receipts BEGIN SELECT RAISE(ABORT,'manual receipt must be retained'); END;
 CREATE TRIGGER manual_receipt_after_complete AFTER UPDATE OF phase ON import_journal
 WHEN NEW.phase='complete' AND OLD.phase IS NOT 'complete' AND EXISTS(SELECT 1 FROM manual_import_receipt_members r WHERE r.operation_id=NEW.operation_id)
@@ -4497,6 +4507,14 @@ BEGIN
  LEFT JOIN download_scope_options o ON o.provider_id=p.id AND o.media_type=c.media_type
  WHERE r.operation_id=NEW.operation_id AND coalesce(s.imported_category,o.imported_category) IS NOT NULL
  ON CONFLICT(candidate_id,automatic) DO NOTHING;
+END;
+CREATE TRIGGER manual_receipt_member_after_cancel AFTER UPDATE OF status ON manual_import_commands
+WHEN NEW.status='cancelled' AND OLD.status IS NOT 'cancelled'
+BEGIN
+ UPDATE manual_import_receipt_members SET state='cancelled'
+ WHERE operation_id=NEW.operation_id AND state='active'
+  AND EXISTS(SELECT 1 FROM import_journal j WHERE j.operation_id=NEW.operation_id AND j.phase='preview')
+  AND NOT EXISTS(SELECT 1 FROM manual_import_commands mc WHERE mc.operation_id=NEW.operation_id AND mc.status IN ('queued','retry_wait','running'));
 END;
 CREATE TRIGGER metadata_files_episode_file_gone AFTER DELETE ON episode_files
 BEGIN
@@ -6814,6 +6832,7 @@ WHERE c.selected=1 AND (p.status IN ('queued','running','retry_wait') OR
 CREATE VIEW manual_import_complete_coverage AS
  SELECT m.candidate_id FROM manual_import_receipt_members m
  JOIN import_journal j ON j.operation_id=m.operation_id
+ WHERE m.state='active' OR j.phase='complete'
  GROUP BY m.candidate_id
  HAVING count(*)>0 AND count(*)=sum(CASE WHEN j.phase='complete' THEN 1 ELSE 0 END);
 CREATE VIEW moving_owners AS SELECT media_type,owner_id,root_id,old_path,new_path FROM library_moves WHERE phase IN ('queued','moving','attention');

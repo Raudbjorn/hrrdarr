@@ -271,6 +271,8 @@ fn application_for(path: &str) -> Option<KeyApplication> {
             && (matches!(rest, "/api" | "/api/v3")
                 || rest.starts_with("/api/v3/")
                 || rest.starts_with("/MediaCover/")
+                || rest.starts_with("/logfile/")
+                || rest.starts_with("/updatelogfile/")
                 || matches!(rest, "/signalr/messages" | "/signalr/messages/negotiate")
                 || crate::v3::calendar_paths(domain).contains(&rest))
         {

@@ -20,10 +20,18 @@ text: typed migration errors would permit more precise diagnostics later.
 
 ## Current source audit
 
-Inspected both executables and every `print!`, `eprint!`, `println!`, `eprintln!`,
-`dbg!`, `log::` and `tracing::` occurrence under `src/`. There is no configured
-trace subscriber, HTTP trace middleware, SQL parameter trace, log file/database
-writer or remote log exporter. Dependency trace calls have no installed collector.
+Structured subsystem diagnostics live in `src/logging/` and install a crate-
+allowlisted `tracing::Subscriber` (`LogSubscriber`) capturing only `hrrdarr` /
+`hrrdarr::*` targets. Third-party dependency trace calls (`reqwest`, `hyper`,
+`libsql`, `rustls`, `tower-http`, `openidconnect`) are rejected at `enabled()`
+so raw dependency URLs, headers, cookies, and SQL parameters never enter logs.
+Every captured field and message passes through `src/logging/redact.rs` at the
+source before reaching memory, stderr, or `0600` rotated disk files: sensitive
+field keys, URL userinfo, sensitive query parameters, `Authorization`/`Cookie`/
+`Set-Cookie`/`X-Api-Key` headers, `Bearer`/`Basic` tokens, JSON secret fields,
+and control/ANSI sequences are scrubbed. Multi-generation rotated disk logs use
+directory-pinned POSIX `O_NOFOLLOW` operations and refuse symlinks, hard links,
+and group/world-accessible modes.
 
 | Sink | Emitted information / disposition |
 | --- | --- |
