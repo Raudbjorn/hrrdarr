@@ -5,6 +5,7 @@
   import { onMount } from 'svelte';
   import RemotePathMappings from './RemotePathMappings.svelte';
   import IndexerOptionsPanel from './IndexerOptionsPanel.svelte';
+  import DownloadHandlingSettings from './DownloadHandlingSettings.svelte';
   import DownloadFailures from './DownloadFailures.svelte';
   import ClientBatchActions from './ClientBatchActions.svelte';
   import ClientGuidance from './ClientGuidance.svelte';
@@ -18,10 +19,10 @@
   import {hashFor} from './routes';
 
   const tr = useTranslation();
-  let {relatedWrite='idle',tagVersions={tv:0,movies:0},onwrite=()=>{},onchange=()=>{}}:{relatedWrite?:SettingsWriteState;tagVersions?:Record<MediaDomain,number>;onwrite?:(state:SettingsWriteState)=>void;onchange?:()=>void}=$props();
-  let mappingWrite=$state<SettingsWriteState>('idle'),optionsWrite=$state<SettingsWriteState>('idle'),batchWrite=$state<SettingsWriteState>('idle');
-  $effect(()=>onwrite(busy?'busy':uncertain?'uncertain':batchWrite!=='idle'?batchWrite:mappingWrite!=='idle'?mappingWrite:optionsWrite));
-  function discard(){return !busy&&batchWrite==='idle'&&relatedWrite==='idle'&&(!dirty||window.confirm('Discard unsaved provider changes?'));}
+  let {active=true,relatedWrite='idle',tagVersions={tv:0,movies:0},providerVersion=0,request=null,onnavigate=()=>{},onwrite=()=>{},oncdhwrite=()=>{},onchange=()=>{}}:{active?:boolean;relatedWrite?:SettingsWriteState;tagVersions?:Record<MediaDomain,number>;providerVersion?:number;request?:{domain:MediaDomain;nonce:number}|null;onnavigate?:(nonce:number,accepted:boolean)=>void;onwrite?:(state:SettingsWriteState)=>void;oncdhwrite?:(state:SettingsWriteState)=>void;onchange?:()=>void}=$props();
+  let mappingWrite=$state<SettingsWriteState>('idle'),optionsWrite=$state<SettingsWriteState>('idle'),batchWrite=$state<SettingsWriteState>('idle'),cdhWrite=$state<SettingsWriteState>('idle');
+  $effect(()=>oncdhwrite(cdhWrite));
+  function discard(){return !busy&&batchWrite==='idle'&&relatedWrite==='idle'&&cdhWrite==='idle'&&(!dirty||window.confirm('Discard unsaved provider changes?'));}
   let pendingCreation=$state<PendingProvider|null>(null);
   let page: ApiPage<Provider> | null = $state(null), templates: ProviderTemplate[] = $state([]), selected: Provider | null = $state(null);
   let editing = $state(false), implementation = $state<ProviderImplementation>('torznab'), name = $state(''), endpoint = $state(''), priority = $state(1);
@@ -97,10 +98,12 @@
     }
   }
   let error = $state(''), notice = $state(''), testResult: ProviderTestResult | ProviderDraftResult | null = $state(null);
-  const providerLocked=$derived(busy||uncertain||relatedWrite!=='idle'||batchWrite!=='idle');
+  const providerOwnWrite=$derived<SettingsWriteState>(busy?'busy':uncertain?'uncertain':batchWrite!=='idle'?batchWrite:mappingWrite!=='idle'?mappingWrite:optionsWrite);
+  $effect(()=>onwrite(providerOwnWrite));
+  const providerLocked=$derived(busy||uncertain||relatedWrite!=='idle'||batchWrite!=='idle'||cdhWrite!=='idle');
   const locked=$derived(providerLocked||mappingWrite!=='idle'||optionsWrite!=='idle');
   const cannotSubmit=$derived(locked||loading||conflict||!template||(isClient&&(!tagLoaded||tagLoading||tagsStale||!!tagError)));
-  const clientListLocked=$derived(loading||busy||relatedWrite!=='idle'||batchWrite!=='idle');
+  const clientListLocked=$derived(loading||busy||relatedWrite!=='idle'||batchWrite!=='idle'||cdhWrite!=='idle');
   async function refreshAfterBatch(){
     if(!alive)return;
     testResult=null;notice='';confirmingDelete=false;
@@ -657,7 +660,7 @@
   <IndexerOptionsPanel locked={providerLocked||mappingWrite!=='idle'} onwrite={state=>optionsWrite=state}/>
   <RemotePathMappings locked={providerLocked||optionsWrite!=='idle'} onwrite={state=>mappingWrite=state}/>
   <ClientBatchActions items={page?.items??[]} {tagVersions} onwrite={state=>batchWrite=state} onrefresh={refreshAfterBatch}
-    locked={busy||loading||uncertain||dirty||conflict||confirmingDelete||relatedWrite!=='idle'||mappingWrite!=='idle'||optionsWrite!=='idle'}/>
+    locked={busy||loading||uncertain||dirty||conflict||confirmingDelete||relatedWrite!=='idle'||mappingWrite!=='idle'||optionsWrite!=='idle'||cdhWrite!=='idle'}/>
   <div class="providers-workspace">
     <aside aria-label={tr("Saved providers")}>
       <button disabled={loading||busy||batchWrite!=='idle'} onclick={() => load(page?.offset??0,true)}>{tr("Refresh providers")}</button>
@@ -884,6 +887,14 @@
       {:else}<h2>{tr("Select a provider")}</h2><p>{tr("Choose a saved configuration to review its scopes and test results, or add a new provider.")}</p>{/if}
     </article>
   </div>
+  <DownloadHandlingSettings
+    {active}
+    {providerVersion}
+    {request}
+    {onnavigate}
+    relatedWrite={providerOwnWrite !== 'idle' ? providerOwnWrite : relatedWrite}
+    onwrite={state => (cdhWrite = state)}
+  />
 </section>
 <style>
   .providers-workspace{overflow-wrap:anywhere}

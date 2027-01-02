@@ -9,11 +9,14 @@
     describeHistoryFailure,
     describeHistoryPage,
     formatCustomFormatScore,
+    historyEventIcon,
     type HistoryErrorView,
     type HistoryEventView,
     type HistoryMarkFailed,
     type HistoryPageView,
   } from '../../lib/history-view';
+  import ActivityIcon from '../activity/ActivityIcon.svelte';
+  import HistoryDetailsModal from '../activity/HistoryDetailsModal.svelte';
 
   const tr = useTranslation();
 
@@ -24,7 +27,8 @@
   let failure = $state<HistoryErrorView | null>(null);
   let loading = $state(false);
   let marking = $state(false), markNotice = $state(''), markError = $state('');
-  let pendingFail = $state<{ ctx: HistoryMarkFailed; policyRevision: number | null; summary: string; opener: HTMLButtonElement } | null>(null);
+  let pendingFail = $state<{ ctx: HistoryMarkFailed; policyRevision: number | null; summary: string; opener: HTMLButtonElement | null } | null>(null);
+  let activeDetail = $state<{ event: HistoryEventView; opener: HTMLButtonElement | null } | null>(null);
   let alive = true, epoch = 0;
 
   function queryFor(nextOffset: number): HistoryQuery {
@@ -54,7 +58,7 @@
     page = described.view;
   }
 
-  async function requestMarkFailed(event: HistoryEventView, opener: HTMLButtonElement) {
+  async function requestMarkFailed(event: HistoryEventView, opener: HTMLButtonElement | null) {
     const ctx = event.markFailed;
     if (!ctx || !ctx.command_id || marking || loading) return;
     marking = true;
@@ -129,7 +133,7 @@
   {/if}
   {#if pendingFail}
     <div class="confirm" role="alertdialog" aria-labelledby="title-mark-failed-heading" tabindex="-1"
-      {@attach confirmation(() => { if (!marking) pendingFail = null; }, pendingFail.opener)}>
+      {@attach confirmation(() => { if (!marking) pendingFail = null; }, pendingFail.opener ?? undefined)}>
       <h3 id="title-mark-failed-heading">{tr("Mark")} {pendingFail.ctx.title} {tr("as failed?")}</h3>
       <p>{tr("This prevents import from this receipt and cannot be undone.")} {pendingFail.summary}</p>
       <div class="actions">
@@ -154,8 +158,15 @@
           </thead>
           <tbody>
             {#each page.events as event (event.key)}
+              {@const icon = historyEventIcon(event)}
               <tr>
-                <td><strong>{event.eventLabel}</strong><small>{event.originLabel}</small></td>
+                <td>
+                  <span class={`event-badge tone-${icon.tone}`}>
+                    <ActivityIcon name={icon.kind} size={14} />
+                    <strong>{event.eventLabel}</strong>
+                  </span>
+                  <small>{event.originLabel}</small>
+                </td>
                 <td>{event.target}</td>
                 <td>
                   {#if event.customFormatScore !== null}
@@ -167,11 +178,21 @@
                 </td>
                 <td><time datetime={event.time}>{formatInstant(event.time)}</time></td>
                 <td>
-                  {#if event.markFailed && event.markFailed.command_id}
-                    <button type="button" class="danger" disabled={loading || marking || !!pendingFail} onclick={e => requestMarkFailed(event, e.currentTarget)}>{tr("Mark as failed")}</button>
-                  {:else}
-                    —
-                  {/if}
+                  <div class="row-actions">
+                    <button
+                      type="button"
+                      class="details-btn"
+                      aria-haspopup="dialog"
+                      aria-label={tr('Details for {0}: {1}', { 0: event.eventLabel, 1: event.target })}
+                      onclick={e => { activeDetail = { event, opener: e.currentTarget }; }}
+                    >
+                      <ActivityIcon name="info" size={14} />
+                      <span>{tr('Details')}</span>
+                    </button>
+                    {#if event.markFailed && event.markFailed.command_id}
+                      <button type="button" class="danger" disabled={loading || marking || !!pendingFail} onclick={e => requestMarkFailed(event, e.currentTarget)}>{tr("Mark as failed")}</button>
+                    {/if}
+                  </div>
                 </td>
               </tr>
             {/each}
@@ -188,6 +209,21 @@
       <p>{tr("No history events recorded for")} {title}.</p>
     {/if}
   {/if}
+  {#if activeDetail}
+    <HistoryDetailsModal
+      event={activeDetail.event}
+      busy={loading || marking || !!pendingFail}
+      onmarkfailed={ev => {
+        const opener = activeDetail?.opener ?? null;
+        void requestMarkFailed(ev, opener);
+      }}
+      onclose={() => {
+        const opener = activeDetail?.opener;
+        activeDetail = null;
+        opener?.focus();
+      }}
+    />
+  {/if}
 </section>
 
 <style>
@@ -200,4 +236,25 @@
   small { display: block; color: var(--muted, #4b6173); }
   .confirm { border: 2px solid #a12637; padding: 1rem; margin: .75rem 0; background: #fff7f8; }
   .danger { color: var(--danger, #a12637); }
+  .row-actions { display: flex; flex-wrap: wrap; gap: .4rem; align-items: center; }
+  .details-btn { display: inline-flex; align-items: center; gap: .3rem; }
+  .event-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: .3rem;
+    padding: .1rem .45rem;
+    border-radius: 999px;
+    border: 1px solid transparent;
+    font-size: .85rem;
+  }
+  .tone-info { background: #e6f0fc; color: #13437f; border-color: #8cb5e8; }
+  .tone-success { background: #e4f5ea; color: #11552c; border-color: #7fc79a; }
+  .tone-warning { background: #fef3dc; color: #6e4100; border-color: #d9a441; }
+  .tone-danger { background: #fdebec; color: #8f1c2b; border-color: #d98791; }
+  .tone-neutral { background: #eef2f6; color: #33485a; border-color: #b4c3d0; }
+  :global(html[data-theme="dark"]) .tone-info { background: #1c3554; color: #c4e0ff; border-color: #5d97d6; }
+  :global(html[data-theme="dark"]) .tone-success { background: #153924; color: #b8f2ca; border-color: #58b67b; }
+  :global(html[data-theme="dark"]) .tone-warning { background: #443012; color: #fde3a7; border-color: #d8a346; }
+  :global(html[data-theme="dark"]) .tone-danger { background: #4b1d22; color: #ffc8c4; border-color: #e07b82; }
+  :global(html[data-theme="dark"]) .tone-neutral { background: #243444; color: #d7e3ee; border-color: #6b8196; }
 </style>
