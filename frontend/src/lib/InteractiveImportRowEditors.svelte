@@ -6,6 +6,7 @@
     formatBitmaskLabels,
     formatChoiceSummary,
     formatEpisodeSelection,
+    isRowLocked,
     rowValidationErrors,
     type InteractiveImportRow,
   } from './interactive-import-state';
@@ -40,6 +41,7 @@
 
   const fileLabel = $derived(row.file.relative_path);
   const errors = $derived(rowValidationErrors(domain, row));
+  const rowDisabled = $derived(disabled || isRowLocked(row.status));
   const seasonEpisodes = $derived(
     row.season === null ? [] : episodes.filter(ep => ep.season === row.season),
   );
@@ -64,14 +66,14 @@
   }
 </script>
 
-<tr class:row-failed={row.status === 'failed'} class:row-done={row.status === 'queued' || row.status === 'imported'}>
+<tr class:row-failed={row.status === 'failed' || row.status === 'recovery'} class:row-done={row.status === 'queued' || row.status === 'imported'}>
   <td>
     <label class="select-cell">
       <input
         type="checkbox"
         aria-label={tr('Select {0}', { 0: fileLabel })}
         checked={row.selected}
-        disabled={disabled || row.status === 'queued' || row.status === 'imported'}
+        disabled={rowDisabled}
         onchange={e => onToggleSelect(e.currentTarget.checked)}
       />
     </label>
@@ -84,7 +86,7 @@
         <input
           type="checkbox"
           checked={row.replaceExisting}
-          {disabled}
+          disabled={rowDisabled}
           aria-label={tr('Replace existing for {0}', { 0: fileLabel })}
           onchange={e => onUpdate({ replaceExisting: e.currentTarget.checked })}
         />
@@ -96,7 +98,7 @@
     <select
       aria-label={domain === 'tv' ? tr('Series for {0}', { 0: fileLabel }) : tr('Movie for {0}', { 0: fileLabel })}
       value={row.ownerId === null ? '' : String(row.ownerId)}
-      {disabled}
+      disabled={rowDisabled}
       onchange={e => onPickOwner(e.currentTarget.value ? Number(e.currentTarget.value) : null)}
     >
       <option value="">{domain === 'tv' ? tr('Select series') : tr('Select movie')}</option>
@@ -113,7 +115,7 @@
       <select
         aria-label={tr('Season for {0}', { 0: fileLabel })}
         value={row.season === null ? '' : String(row.season)}
-        disabled={disabled || row.ownerId === null}
+        disabled={rowDisabled || row.ownerId === null}
         onchange={e => onPickSeason(e.currentTarget.value === '' ? null : Number(e.currentTarget.value))}
       >
         <option value="">{tr('Season')}</option>
@@ -133,7 +135,7 @@
               <input
                 type="checkbox"
                 checked={row.episodeIds.includes(ep.id)}
-                {disabled}
+                disabled={rowDisabled}
                 onchange={e => toggleEpisode(ep.id, e.currentTarget.checked)}
               />
               <span>S{String(ep.season).padStart(2, '0')}E{String(ep.number).padStart(2, '0')} · {ep.title}</span>
@@ -149,7 +151,7 @@
     <select
       aria-label={tr('Quality for {0}', { 0: fileLabel })}
       value={row.qualityId === null ? '' : String(row.qualityId)}
-      {disabled}
+      disabled={rowDisabled}
       onchange={e => onUpdate({ qualityId: e.currentTarget.value === '' ? null : Number(e.currentTarget.value) })}
     >
       <option value="">{tr('Auto-detect')}</option>
@@ -169,7 +171,7 @@
             <input
               type="checkbox"
               checked={row.languageIds.includes(lang.value)}
-              {disabled}
+              disabled={rowDisabled}
               onchange={e => toggleLanguage(lang.value, e.currentTarget.checked)}
             />
             <span>{lang.label}</span>
@@ -184,7 +186,7 @@
       maxlength="128"
       aria-label={tr('Release group for {0}', { 0: fileLabel })}
       value={row.releaseGroup}
-      {disabled}
+      disabled={rowDisabled}
       placeholder={tr('Group')}
       oninput={e => onUpdate({ releaseGroup: e.currentTarget.value })}
     />
@@ -200,7 +202,7 @@
             <input
               type="checkbox"
               checked={(row.indexerFlags & flag.value) !== 0}
-              {disabled}
+              disabled={rowDisabled}
               onchange={e => toggleFlag(flag.value, e.currentTarget.checked)}
             />
             <span>{flag.label}</span>
@@ -214,7 +216,7 @@
       <select
         aria-label={tr('Release type for {0}', { 0: fileLabel })}
         value={row.releaseType === null ? '' : String(row.releaseType)}
-        {disabled}
+        disabled={rowDisabled}
         onchange={e => onUpdate({ releaseType: e.currentTarget.value === '' ? null : Number(e.currentTarget.value) })}
       >
         <option value="">{tr('Auto')}</option>
@@ -230,6 +232,9 @@
       {#if row.statusMessage}<small>{row.statusMessage}</small>{/if}
     {:else if row.status === 'uncertain'}
       <span class="badge warn">{tr('Check status')}</span>
+      {#if row.statusMessage}<small role="alert">{row.statusMessage}</small>{/if}
+    {:else if row.status === 'recovery'}
+      <span class="badge err">{tr('Needs recovery')}</span>
       {#if row.statusMessage}<small role="alert">{row.statusMessage}</small>{/if}
     {:else if row.status === 'failed'}
       <span class="badge err">{tr('Failed')}</span>

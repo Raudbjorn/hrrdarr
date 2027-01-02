@@ -37,6 +37,8 @@ const state = {
   wantedSearches: [],
   manualPreviews: [],
   manualBatches: [],
+  nextBatchStatus: null,
+  reconcileCalls: [],
   nextOp: 1,
 };
 
@@ -458,15 +460,32 @@ await withMockApp(
         custom_format_score: 0,
       });
     }
+    if (pathname === '/api/v1/manual-import/commands/reconcile' && method === 'POST') {
+      const body = req.postDataJSON();
+      state.reconcileCalls.push(body);
+      return fulfillJson(
+        route,
+        body.operation_ids.map(opId => ({
+          operation_id: opId,
+          operation: { id: opId, target: { media_type: 'movie', id: 2 }, source: '/downloads/movie-pack/Arrival.2016.1080p.WEB-DL-GRP.mkv', destination: '/movies/Arrival (2016)/Arrival.2016.1080p.WEB-DL-GRP.mkv', mode: 'move', status: 'preview', message: 'Ready', error_code: null, path_failure_code: null, recovery_required: false },
+          active_command: null,
+        })),
+      );
+    }
     if (pathname === '/api/v1/imports' && method === 'POST') {
       const body = req.postDataJSON();
-      state.manualPreviews.push(body);
       const id = uuid(900 + state.nextOp++);
+      state.manualPreviews.push({ id, ...body });
       return fulfillJson(route, { id, target: body.target, status: 'preview', message: 'Ready', error_code: null, path_failure_code: null, recovery_required: false }, 202);
     }
     if (pathname === '/api/v1/manual-import/commands' && method === 'POST') {
       const body = req.postDataJSON();
       state.manualBatches.push(body);
+      if (state.nextBatchStatus) {
+        const st = state.nextBatchStatus;
+        state.nextBatchStatus = null;
+        return fulfillJson(route, { error: { code: st === 429 ? 'command_history_full' : 'internal_error', message: st === 429 ? 'Command history is full.' : 'Server timeout.' } }, st);
+      }
       const batchId = uuid(990);
       return fulfillJson(
         route,
@@ -526,7 +545,11 @@ await withMockApp(
   },
   async ({ page, origin, errors }) => {
     await page.addInitScript({ content: axe.source });
-    page.on('dialog', d => d.accept());
+    const dialogMessages = [];
+    page.on('dialog', d => {
+      dialogMessages.push(d.message());
+      return d.accept();
+    });
 
     // 1. TV & Movie unified auto-running interactive search + RankedReleases columns, filters, popover + axe-core
     for (const [domain, hash, openBtn, acceptedTitle, rejectedTitle, flagLabel] of [
@@ -659,6 +682,58 @@ await withMockApp(
       await modal.getByRole('button', { name: 'Close', exact: true }).click();
       await modal.waitFor({ state: 'hidden' });
     }
+
+    // 4b. Changing transfer mode after a definite 429 rejection must NEVER reuse the older Move preview,
+    // and preview-only reconciliation must retain pendingBatch until explicit operator unlock.
+    await page.goto(`${origin}/#/movies/2`);
+    await page.getByRole('button', { name: 'Manage Files', exact: true }).click();
+    const retryModal = page.getByRole('dialog', { name: /Manage Files/ });
+    await retryModal.waitFor();
+    await retryModal.getByLabel('Folder path', { exact: true }).fill('/downloads/movie-pack');
+    await retryModal.getByRole('button', { name: 'Interactive Import', exact: true }).click();
+    await retryModal.getByRole('table', { name: 'Interactive import files', exact: true }).waitFor();
+    await retryModal.getByRole('combobox', { name: 'Import mode', exact: true }).selectOption('move');
+    state.nextBatchStatus = 429;
+    const beforeMovePreviews = state.manualPreviews.length;
+    await retryModal.getByRole('button', { name: 'Import 2 selected files', exact: true }).click();
+    await retryModal.getByText(/Command history is full\. Nothing in this batch was queued\./).waitFor();
+    assert.equal(state.manualPreviews.length, beforeMovePreviews + 2);
+    assert.equal(state.manualPreviews[beforeMovePreviews].mode, 'move');
+    const movePreviewIds = [state.manualPreviews[beforeMovePreviews].id, state.manualPreviews[beforeMovePreviews + 1].id];
+    const moveBatchOpIds = [...state.manualBatches.at(-1).operation_ids];
+    assert.deepEqual(moveBatchOpIds, movePreviewIds, 'Move batch must submit exact Move preview IDs');
+
+    // Switch mode from Move to Copy on the failed rows and retry -> must create fresh Copy previews.
+    await retryModal.getByRole('combobox', { name: 'Import mode', exact: true }).selectOption('copy');
+    const beforeCopyPreviews = state.manualPreviews.length;
+    state.nextBatchStatus = 500;
+    await retryModal.getByRole('button', { name: 'Import 2 selected files', exact: true }).click();
+    await retryModal.getByRole('button', { name: 'Reconcile queued imports', exact: true }).waitFor();
+    assert.equal(state.manualPreviews.length, beforeCopyPreviews + 2);
+    assert.equal(state.manualPreviews[beforeCopyPreviews].mode, 'copy');
+    assert.equal(state.manualPreviews[beforeCopyPreviews + 1].mode, 'copy');
+    const copyPreviewIds = [state.manualPreviews[beforeCopyPreviews].id, state.manualPreviews[beforeCopyPreviews + 1].id];
+    const copyBatchOpIds = [...state.manualBatches.at(-1).operation_ids];
+    assert.deepEqual(copyBatchOpIds, copyPreviewIds, 'Copy retry must submit exact newly created Copy preview IDs');
+    for (const id of copyBatchOpIds) {
+      assert.equal(moveBatchOpIds.includes(id), false, 'Copy retry must never reuse a Move preview operation ID');
+    }
+
+    // Reconcile returning preview + active_command:null MUST retain pendingBatch until explicit operator unlock.
+    await retryModal.getByRole('button', { name: 'Reconcile queued imports', exact: true }).click();
+    const unlockBtn = retryModal.getByRole('button', { name: 'Confirm earlier request settled & unlock', exact: true });
+    await unlockBtn.waitFor();
+    assert.equal(await retryModal.getByRole('button', { name: /Import .* selected/ }).isDisabled(), true);
+    const dialogsBeforeUnlock = dialogMessages.length;
+    await unlockBtn.click();
+    await retryModal.getByText(/Unlocked 2 preview operation/).waitFor();
+    assert.equal(dialogMessages.length, dialogsBeforeUnlock + 1, 'Unlock must prompt operator via window.confirm');
+    assert.match(dialogMessages.at(-1), /Confirm that the earlier import request has finished without queueing/);
+    await retryModal.getByRole('button', { name: 'Import 2 selected files', exact: true }).click();
+    await retryModal.getByText('Queued 2 files for import.').waitFor();
+    assert.deepEqual(state.manualBatches.at(-1).operation_ids, copyPreviewIds, 'Unlocked matching Copy request reuses exact Copy preview IDs');
+    await retryModal.getByRole('button', { name: 'Close', exact: true }).click();
+    await retryModal.waitFor({ state: 'hidden' });
 
     // 5. InteractiveImportModal launchable from Queue & Wanted
     await page.goto(`${origin}/#/activity/queue`);

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {defaultOptions,sortChoices,wantedQuery,episodeLabel,formatDate,lastSearchLabel,searchBody,selectedIds,receiptSummary,retainVisible,sameWantedWork,cutoffLabel,monitoredLabel,availabilityLabel} from '../src/lib/wanted-view.ts';
+import {defaultOptions,sortChoices,wantedQuery,episodeLabel,formatDate,lastSearchLabel,searchBody,seasonPackGroups,selectedIds,receiptSummary,retainVisible,sameWantedWork,cutoffLabel,monitoredLabel,availabilityLabel} from '../src/lib/wanted-view.ts';
 import { showTimesIn } from '../src/lib/instant.ts';
 // Fixed zone and preferences: these labels follow the saved display settings now.
 process.env.TZ = 'UTC';
@@ -104,4 +104,24 @@ test('deferred work remains visible on replay', () => {
   for (const replayed of [false, true]) {
     assert.match(receiptSummary({media_type:'movies',replayed,matched:1024,admitted:1024,skipped_active:0,deferred:166}), /166 deferred.*Search all again/);
   }
+});
+
+test('all-indexer search bodies omit indexer_id and season-pack grouping detects multi-episode seasons', () => {
+  const allBody = searchBody('r-all', 'missing', { kind: 'all', monitored: 'monitored' }, null, { kind: 'default' });
+  assert.equal('indexer_id' in allBody, false);
+  assert.equal('indexer_revision' in allBody, false);
+  assert.deepEqual(allBody.selection, { kind: 'all', monitored: 'monitored' });
+
+  const items = [
+    { ...episode, target: { media_type: 'episode', id: 10 }, series_id: 1, series_title: 'Harbor', season: 1, number: 1 },
+    { ...episode, target: { media_type: 'episode', id: 11 }, series_id: 1, series_title: 'Harbor', season: 1, number: 2 },
+    { ...episode, target: { media_type: 'episode', id: 12 }, series_id: 1, series_title: 'Harbor', season: 0, number: 1 },
+    { ...episode, target: { media_type: 'episode', id: 13 }, series_id: 1, series_title: 'Harbor', season: 0, number: 2 },
+    { ...episode, target: { media_type: 'episode', id: 20 }, series_id: 2, series_title: 'Beacon', season: 2, number: 1 },
+  ];
+  // Specials (season 0) and single-episode seasons are excluded; 2+ episodes in season >= 1 are grouped.
+  assert.deepEqual(seasonPackGroups(items, new Set([10, 11, 12, 13, 20])), [
+    { seriesId: 1, seriesTitle: 'Harbor', season: 1, episodeIds: [10, 11] },
+  ]);
+  assert.deepEqual(seasonPackGroups(items, new Set([10, 20])), []);
 });
