@@ -292,7 +292,12 @@ fn indexer(
         Vec::new()
     };
     if feed {
-        used.extend(["cookie", "allowZeroSize"]);
+        used.extend([
+            "cookie",
+            "allowZeroSize",
+            "parseSeedersInDescription",
+            "sizeElementName",
+        ]);
         let credentials = feed_access(
             tv,
             parameters(query, false)?,
@@ -301,11 +306,25 @@ fn indexer(
         if credentials.as_ref().is_some_and(|c| !c.valid("torrentrss")) {
             return Ok(None);
         }
+        let size_element_name = nonempty(string(settings, "sizeElementName")?);
+        if size_element_name
+            .as_deref()
+            .is_some_and(|name| !FeedScope::valid_size_element_name(name))
+        {
+            return Ok(None);
+        }
         let scope = FeedScope {
             enable_rss,
+            download_client_id: None,
             minimum_seeders,
             allow_zero_size: flag(settings, "allowZeroSize")?,
+            parse_seeders_in_description: flag(settings, "parseSeedersInDescription")?,
+            size_element_name,
             required_flags,
+            multi_languages: Vec::new(),
+            fail_downloads: Vec::new(),
+            reject_blocklisted_hashes: false,
+            reject_blocked_extensions: false,
         };
         let (tv, movies) = if tv {
             (Some(scope), None)
@@ -327,6 +346,7 @@ fn indexer(
             enable_rss,
             enable_automatic_search: Some(enable_automatic_search),
             enable_interactive_search: Some(enable_interactive_search),
+            download_client_id: None,
             minimum_seeders,
             required_flags,
             categories: Vec::new(),
@@ -334,6 +354,10 @@ fn indexer(
             anime_standard_format_search: false,
             codecs: Vec::new(),
             mediums: Vec::new(),
+            multi_languages: Vec::new(),
+            fail_downloads: Vec::new(),
+            reject_blocklisted_hashes: false,
+            reject_blocked_extensions: false,
         };
         if tv && matches!(kind, Nyaa | Fanzub) {
             used.push("animeStandardFormatSearch");
@@ -643,19 +667,6 @@ pub(super) fn read(
             let mut used = Vec::new();
             let (config, credentials) = if table_name == "Indexers" {
                 let mut flags = operation_flags(row, unsupported)?;
-                if download_client_source_id.is_some()
-                    && !matches!(implementation, "Torznab" | "Newznab")
-                {
-                    unsupported.push(Unsupported {
-                        table: table_name.into(),
-                        rows: 1,
-                        columns: vec![
-                            "DownloadClientId (unsupported binding; indexer not reconstructed)"
-                                .into(),
-                        ],
-                    });
-                    continue;
-                }
                 if implementation == "TorrentRssIndexer"
                     || tracker.is_some_and(|kind| !kind.searchable())
                 {
@@ -768,9 +779,17 @@ pub(super) fn read(
                 let (tv, movies) = (tv.then(|| scope.clone()), (!tv).then_some(scope));
                 let config = if torrent {
                     used.extend(["saveMagnetFiles", "magnetFileExtension", "readOnly"]);
-                    if string(settings, "magnetFileExtension")?
-                        .is_some_and(|v| !matches!(v, ".magnet" | "magnet"))
-                        || (settings.contains_key("readOnly") && !flag(settings, "readOnly")?)
+                    let ext = match string(settings, "magnetFileExtension")? {
+                        None | Some("") => ".magnet".to_owned(),
+                        Some(raw) if raw.starts_with('.') => raw.to_owned(),
+                        Some(raw) => format!(".{raw}"),
+                    };
+                    let read_only = if settings.contains_key("readOnly") {
+                        flag(settings, "readOnly")?
+                    } else {
+                        true
+                    };
+                    if !crate::providers::blackhole::valid_magnet_extension(&ext)
                         || settings.keys().any(|k| !used.contains(&k.as_str()))
                     {
                         unsupported.push(Unsupported {
@@ -786,6 +805,8 @@ pub(super) fn read(
                         tv,
                         movies,
                         save_magnet_files: flag(settings, "saveMagnetFiles")?,
+                        magnet_file_extension: ext,
+                        read_only,
                     }
                 } else if implementation == "Pneumatic" {
                     ProviderSettings::Pneumatic {
@@ -892,6 +913,10 @@ pub(super) fn read(
                     enabled: false,
                     priority: u8::try_from(integer(row, "Priority")?).map_err(|_| INVALID)?,
                     http_timeout_seconds: Change::Missing,
+                    remove_completed_downloads: None,
+                    remove_failed_downloads: None,
+                    season_search_maximum_single_episode_age: None,
+                    seed_criteria: Change::Missing,
                     settings: config,
                     credentials: credentials.map_or(Change::Null, Change::Value),
                 },

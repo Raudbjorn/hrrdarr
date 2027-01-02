@@ -569,3 +569,383 @@ fn account_names_are_redacted_without_corrupting_short_title_tokens() {
         }
     }
 }
+
+#[test]
+fn detector_identifies_custom_size_element_and_description_seeders() {
+    let xml = wrap(
+        r#"<item><title>Show.S01E01.1080p.WEB-DL</title><pubDate>2024-01-01T12:00:00Z</pubDate>
+        <link>https://tracker.example/dl/1.torrent</link>
+        <customSize>1.5 GiB</customSize>
+        <description>&lt;b&gt;Seeders:&lt;/b&gt; 24 &lt;br/&gt;&lt;b&gt;Leechers:&lt;/b&gt; 6</description></item>
+        <item><title>Show.S01E02.1080p.WEB-DL</title><pubDate>2024-01-02T12:00:00Z</pubDate>
+        <link>https://tracker.example/dl/2.torrent</link>
+        <customSize>2048</customSize>
+        <description>Seeds: 11 | Peers: 15</description></item>"#,
+    );
+    let detected =
+        TorrentRssSettingsDetector::detect(&xml, &TorrentRssParserSettings::default()).unwrap();
+    assert_eq!(detected.size_element_name.as_deref(), Some("customSize"));
+    assert!(detected.parse_seeders_in_description);
+
+    let parsed = parse_feed_with(
+        &xml,
+        &url::Url::parse(BASE).unwrap(),
+        MediaDomain::Tv,
+        FeedOptions {
+            parse_seeders_in_description: detected.parse_seeders_in_description,
+            size_element_name: detected.size_element_name.as_deref(),
+            ..FeedOptions::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(parsed.items.len(), 2);
+    assert_eq!(parsed.items[0].metadata.size_bytes, Some(1_610_612_736));
+    assert_eq!(parsed.items[0].metadata.seeders, Some(24));
+    assert_eq!(parsed.items[0].metadata.leechers, Some(6));
+    assert_eq!(parsed.items[0].metadata.peers, Some(30));
+    assert_eq!(parsed.items[1].metadata.size_bytes, Some(2048));
+    assert_eq!(parsed.items[1].metadata.seeders, Some(11));
+    assert_eq!(parsed.items[1].metadata.peers, Some(15));
+    assert_eq!(parsed.items[1].metadata.leechers, Some(4));
+}
+
+#[test]
+fn description_seeder_parser_handles_variants_and_avoids_false_positives() {
+    let base = url::Url::parse(BASE).unwrap();
+    for (desc, seeders, leechers, peers) in [
+        ("Seeders: 42 / Leechers: 5", Some(42), Some(5), Some(47)),
+        ("Seeding: 9, Leech: 2", Some(9), Some(2), Some(11)),
+        ("S: 8 L: 3", Some(8), Some(3), Some(11)),
+        ("S/L: 15/4", Some(15), Some(4), Some(19)),
+        ("25 seeders, 6 leechers", Some(25), Some(6), Some(31)),
+        ("100 seeders 4 leechers", Some(100), Some(4), Some(104)),
+        ("12 seeders 3 leechers", Some(12), Some(3), Some(15)),
+        (
+            "&lt;span&gt;100&lt;/span&gt; &lt;span&gt;seeders&lt;/span&gt; &lt;span&gt;4&lt;/span&gt; &lt;span&gt;leechers&lt;/span&gt;",
+            Some(100),
+            Some(4),
+            Some(104),
+        ),
+        ("Seeders 42 Leechers 5", Some(42), Some(5), Some(47)),
+        ("12 seeders / Leechers: 3", Some(12), Some(3), Some(15)),
+        ("Seeders: 12, 3 leechers", Some(12), Some(3), Some(15)),
+        ("14 seeds and 20 peers", Some(14), Some(6), Some(20)),
+        (
+            "Show.S01E01.1080p seedbox 500 MB Season 2",
+            None,
+            None,
+            None,
+        ),
+        ("No counts here at all", None, None, None),
+    ] {
+        let xml = wrap(&format!(
+            "<item><title>Show.S01E01</title><pubDate>2024-01-01T12:00:00Z</pubDate>\
+             <link>https://tracker.example/dl/1.torrent</link><description>{desc}</description></item>"
+        ));
+        let parsed = parse_feed_with(
+            &xml,
+            &base,
+            MediaDomain::Tv,
+            FeedOptions {
+                parse_seeders_in_description: true,
+                ..FeedOptions::default()
+            },
+        )
+        .unwrap();
+        let meta = &parsed.items[0].metadata;
+        assert_eq!(
+            (meta.seeders, meta.leechers, meta.peers),
+            (seeders, leechers, peers),
+            "{desc}"
+        );
+    }
+
+    // Explicit XML seeder tags take precedence over description text.
+    let xml = wrap(
+        r#"<item><title>Show.S01E01</title><pubDate>2024-01-01T12:00:00Z</pubDate>
+        <link>https://tracker.example/dl/1.torrent</link>
+        <nyaa:seeders>99</nyaa:seeders>
+        <description>Seeders: 3 / Leechers: 1</description></item>"#,
+    );
+    let parsed = parse_feed_with(
+        &xml,
+        &base,
+        MediaDomain::Tv,
+        FeedOptions {
+            parse_seeders_in_description: true,
+            ..FeedOptions::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(parsed.items[0].metadata.seeders, Some(99));
+}
+
+#[test]
+fn explicit_size_element_name_overrides_and_validates() {
+    let base = url::Url::parse(BASE).unwrap();
+    let xml = wrap(
+        r#"<item><title>Movie.2024.1080p</title><pubDate>2024-01-01T12:00:00Z</pubDate>
+        <link>https://tracker.example/dl/m.torrent</link>
+        <fileSize>2.5 GiB</fileSize></item>"#,
+    );
+    let parsed = parse_feed_with(
+        &xml,
+        &base,
+        MediaDomain::Movies,
+        FeedOptions {
+            size_element_name: Some("fileSize"),
+            ..FeedOptions::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(parsed.items[0].metadata.size_bytes, Some(2_684_354_560));
+
+    // A malformed custom size element rejects only that item.
+    let bad_xml = wrap(
+        r#"<item><title>Bad.2024.1080p</title><pubDate>2024-01-01T12:00:00Z</pubDate>
+        <link>https://tracker.example/dl/b.torrent</link><fileSize>huge</fileSize></item>
+        <item><title>Good.2024.1080p</title><pubDate>2024-01-01T12:00:00Z</pubDate>
+        <link>https://tracker.example/dl/g.torrent</link><fileSize>4096</fileSize></item>"#,
+    );
+    let parsed = parse_feed_with(
+        &bad_xml,
+        &base,
+        MediaDomain::Movies,
+        FeedOptions {
+            size_element_name: Some("fileSize"),
+            ..FeedOptions::default()
+        },
+    )
+    .unwrap();
+    assert_eq!((parsed.items.len(), parsed.warnings.len()), (1, 1));
+    assert_eq!(parsed.items[0].metadata.size_bytes, Some(4096));
+}
+
+#[test]
+fn detector_handles_multibyte_unicode_separators_and_mixed_structured_feeds() {
+    let base = url::Url::parse(BASE).unwrap();
+    // Multibyte UTF-8 characters adjacent to trailing counts must never panic on char boundaries.
+    let unicode_xml = wrap(
+        "<item><title>Show.S01E01</title><pubDate>2024-01-01T12:00:00Z</pubDate>\
+         <link>https://tracker.example/dl/u1.torrent</link>\
+         <description>\u{2605}12 seeders \u{2014}9 leechers</description></item>\
+         <item><title>Show.S01E02</title><pubDate>2024-01-01T12:01:00Z</pubDate>\
+         <link>https://tracker.example/dl/u2.torrent</link>\
+         <description>\u{00e9}12 seeders</description></item>",
+    );
+    let detected =
+        TorrentRssSettingsDetector::detect(&unicode_xml, &TorrentRssParserSettings::default())
+            .unwrap();
+    assert!(detected.parse_seeders_in_description);
+    let parsed = parse_feed_with(
+        &unicode_xml,
+        &base,
+        MediaDomain::Tv,
+        FeedOptions {
+            parse_seeders_in_description: detected.parse_seeders_in_description,
+            ..FeedOptions::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(parsed.items[0].metadata.seeders, Some(12));
+    assert_eq!(parsed.items[0].metadata.leechers, Some(9));
+    // Non-ASCII letter before digits must not be misparsed as a trailing count.
+    assert_eq!(parsed.items[1].metadata.seeders, None);
+
+    // A structured seeder count on one item must not suppress description fallback on another item.
+    let mixed_xml = wrap(
+        r#"<item><title>Show.S01E01</title><pubDate>2024-01-01T12:00:00Z</pubDate>
+        <link>https://tracker.example/dl/m1.torrent</link>
+        <nyaa:seeders>20</nyaa:seeders>
+        <description>Seeders: 3</description></item>
+        <item><title>Show.S01E02</title><pubDate>2024-01-01T12:01:00Z</pubDate>
+        <link>https://tracker.example/dl/m2.torrent</link>
+        <description>Seeders: 1 / Leechers: 0</description></item>"#,
+    );
+    let mixed_detected =
+        TorrentRssSettingsDetector::detect(&mixed_xml, &TorrentRssParserSettings::default())
+            .unwrap();
+    assert!(mixed_detected.parse_seeders_in_description);
+    let mixed_parsed = parse_feed_with(
+        &mixed_xml,
+        &base,
+        MediaDomain::Tv,
+        FeedOptions {
+            parse_seeders_in_description: mixed_detected.parse_seeders_in_description,
+            ..FeedOptions::default()
+        },
+    )
+    .unwrap();
+    // Structured item preserves 20; unstructured item parses description count 1.
+    assert_eq!(mixed_parsed.items[0].metadata.seeders, Some(20));
+    assert_eq!(mixed_parsed.items[1].metadata.seeders, Some(1));
+
+    // Overflowing comma-grouped numeric runs advance linearly in O(N) without hiding valid counts.
+    let overflow_prefix = "111,".repeat(1500);
+    let overflow_xml = wrap(&format!(
+        "<item><title>Show.S01E03</title><pubDate>2024-01-01T12:02:00Z</pubDate>\
+         <link>https://tracker.example/dl/m3.torrent</link>\
+         <description>{overflow_prefix}111, 18 seeders 12seeders 9_seeders</description></item>"
+    ));
+    let overflow_detected =
+        TorrentRssSettingsDetector::detect(&overflow_xml, &TorrentRssParserSettings::default())
+            .unwrap();
+    assert!(overflow_detected.parse_seeders_in_description);
+    let overflow_parsed = parse_feed_with(
+        &overflow_xml,
+        &base,
+        MediaDomain::Tv,
+        FeedOptions {
+            parse_seeders_in_description: true,
+            ..FeedOptions::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(overflow_parsed.items[0].metadata.seeders, Some(18));
+}
+
+#[test]
+fn multiline_descriptions_and_inferred_vs_configured_size_priority() {
+    let base = url::Url::parse(BASE).unwrap();
+    // Multi-line HTML/text descriptions with newlines and tabs must be detected and parsed
+    // without triggering scalar-field invalid_response rejections.
+    let multiline_xml = wrap(
+        "<item><title>Show.S01E01</title><pubDate>2024-01-01T12:00:00Z</pubDate>\
+         <link>https://tracker.example/dl/nl.torrent</link>\
+         <description>Plot text\nSeeders: 12\tLeechers: 3</description></item>",
+    );
+    let detected =
+        TorrentRssSettingsDetector::detect(&multiline_xml, &TorrentRssParserSettings::default())
+            .unwrap();
+    assert!(detected.parse_seeders_in_description);
+    let parsed = parse_feed_with(
+        &multiline_xml,
+        &base,
+        MediaDomain::Tv,
+        FeedOptions {
+            parse_seeders_in_description: true,
+            ..FeedOptions::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(parsed.items[0].metadata.seeders, Some(12));
+    assert_eq!(parsed.items[0].metadata.leechers, Some(3));
+
+    // Inferred fallback_size_element_name applies only when standard size sources are absent;
+    // explicitly configured size_element_name retains override priority.
+    let mixed_size_xml = wrap(
+        r#"<item><title>Movie.A.2024</title><pubDate>2024-01-01T12:00:00Z</pubDate>
+        <link>https://tracker.example/dl/a.torrent</link>
+        <customSize>1024</customSize></item>
+        <item><title>Movie.B.2024</title><pubDate>2024-01-01T12:01:00Z</pubDate>
+        <link>https://tracker.example/dl/b.torrent</link>
+        <size>1073741824</size><customSize>2048</customSize></item>"#,
+    );
+    let fallback_parsed = parse_feed_with(
+        &mixed_size_xml,
+        &base,
+        MediaDomain::Movies,
+        FeedOptions {
+            fallback_size_element_name: Some("customSize"),
+            ..FeedOptions::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(fallback_parsed.items[0].metadata.size_bytes, Some(1024));
+    assert_eq!(
+        fallback_parsed.items[1].metadata.size_bytes,
+        Some(1_073_741_824)
+    );
+
+    let configured_parsed = parse_feed_with(
+        &mixed_size_xml,
+        &base,
+        MediaDomain::Movies,
+        FeedOptions {
+            size_element_name: Some("customSize"),
+            ..FeedOptions::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(configured_parsed.items[0].metadata.size_bytes, Some(1024));
+    assert_eq!(configured_parsed.items[1].metadata.size_bytes, Some(2048));
+
+    // Malformed or duplicate inferred size elements degrade to absent so description fallback
+    // or permitted unknown size still succeeds, while explicit size_element_name stays strict.
+    let malformed_inferred_xml = wrap(
+        r#"<item><title>Movie.C.2024</title><pubDate>2024-01-01T12:00:00Z</pubDate>
+        <link>https://tracker.example/dl/c.torrent</link>
+        <fileSize>1024</fileSize></item>
+        <item><title>Movie.D.2024</title><pubDate>2024-01-01T12:01:00Z</pubDate>
+        <link>https://tracker.example/dl/d.torrent</link>
+        <fileSize>N/A</fileSize>
+        <description>Size: 1 GiB</description></item>
+        <item><title>Movie.E.2024</title><pubDate>2024-01-01T12:02:00Z</pubDate>
+        <link>https://tracker.example/dl/e.torrent</link>
+        <fileSize>512</fileSize><fileSize>1024</fileSize>
+        <description>Size: 2 GiB</description></item>"#,
+    );
+    let inferred_soft = parse_feed_with(
+        &malformed_inferred_xml,
+        &base,
+        MediaDomain::Movies,
+        FeedOptions {
+            description_size: true,
+            fallback_size_element_name: Some("fileSize"),
+            ..FeedOptions::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(inferred_soft.items.len(), 3);
+    assert!(inferred_soft.warnings.is_empty());
+    assert_eq!(inferred_soft.items[0].metadata.size_bytes, Some(1024));
+    assert_eq!(
+        inferred_soft.items[1].metadata.size_bytes,
+        Some(1_073_741_824)
+    );
+    assert_eq!(
+        inferred_soft.items[2].metadata.size_bytes,
+        Some(2_147_483_648)
+    );
+    let explicit_strict = parse_feed_with(
+        &malformed_inferred_xml,
+        &base,
+        MediaDomain::Movies,
+        FeedOptions {
+            description_size: true,
+            size_element_name: Some("fileSize"),
+            ..FeedOptions::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(explicit_strict.items.len(), 1);
+    assert_eq!(explicit_strict.warnings.len(), 2);
+
+    // Structured leechers take precedence before deriving missing peers from description seeders.
+    let merged_peers_xml = wrap(
+        r#"<item><title>Show.S02E01</title><pubDate>2024-01-01T12:00:00Z</pubDate>
+        <link>https://tracker.example/dl/p1.torrent</link>
+        <leechers>2</leechers>
+        <description>Seeders: 10 / Leechers: 5</description></item>
+        <item><title>Show.S02E02</title><pubDate>2024-01-01T12:01:00Z</pubDate>
+        <link>https://tracker.example/dl/p2.torrent</link>
+        <leechers>2</leechers>
+        <description>Seeders: 10 | Peers: 17</description></item>"#,
+    );
+    let merged_peers = parse_feed_with(
+        &merged_peers_xml,
+        &base,
+        MediaDomain::Tv,
+        FeedOptions {
+            parse_seeders_in_description: true,
+            ..FeedOptions::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(merged_peers.items[0].metadata.seeders, Some(10));
+    assert_eq!(merged_peers.items[0].metadata.leechers, Some(2));
+    assert_eq!(merged_peers.items[0].metadata.peers, Some(12));
+    assert_eq!(merged_peers.items[1].metadata.seeders, Some(10));
+    assert_eq!(merged_peers.items[1].metadata.leechers, Some(2));
+    assert_eq!(merged_peers.items[1].metadata.peers, Some(17));
+}

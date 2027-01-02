@@ -289,7 +289,7 @@ fetch. Failure classes: `invalid_settings`, `authentication`, `rate_limited`, `t
 | `mal` | TV | A user's anime list by status (`X-MAL-CLIENT-ID`), with an optional minimum score (entries below it are skipped). A connected list reads `@me`; a list naming a user refuses a grant for another account. Title and start year only: MAL ids are not mapped to TVDB ids, so items resolve by exact title and an ambiguous title stays unresolved. Six-hour minimum. |
 | `anilist` | TV | Enter the username. For private lists, obtain an [AniList OAuth access token](https://docs.anilist.co/guide/auth/) for that account and paste just the token into **Access token** (API: `secrets.access_token`). Replace it when it expires. Leave it unset for anonymous public reads. Several list statuses combine in one query and each entry is rechecked; airing filters (finished, releasing, not yet released, cancelled, hiatus) default as upstream, and entries without an airing status are dropped. Movies/music formats skipped; resolved by exact title, and an ambiguous title stays unresolved. Twelve-hour minimum. |
 | `simkl` | TV, movies | `sync/all-items` by status (`simkl-api-key` + bearer token from PIN sign-in or a static token); TVDB/TMDb ids carried. The `anime` catalog keeps TV, ONA, OVA and special entries for TV lists and films for movie lists; an anime film without a TMDb id stays unresolved, as in Radarr. A series row's TMDb id is never used. Six-hour minimum. |
-| `sonarr`, `radarr` | TV / movies | Another instance's `GET /api/v3/series` / `movie` with `X-Api-Key`, URL-base preserved; optional quality-profile, tag and root-folder-substring filters (AND across filters, OR within one). The remote row id is never an identity. A Sonarr list may copy each series' per-season monitoring from the source (`sync_season_monitoring`, read when the series is added; a source series with no seasons falls back to the list monitor). |
+| `sonarr`, `radarr` | TV / movies | Another instance's `GET /api/v3/series` / `movie` with `X-Api-Key`, URL-base preserved; optional quality-profile, TV language-profile (`language_profile_ids` / V3 `languageProfileIds` + `getLanguageProfiles`), tag and root-folder-substring filters (AND across filters, OR within one). The remote row id is never an identity. A Sonarr list may copy each series' per-season monitoring from the source (`sync_season_monitoring`, read when the series is added; a source series with no seasons falls back to the list monitor). |
 
 A type or preset whose service closed has a `discontinued` reason in the schema, or is in its field's
 `discontinued_options`. A new list cannot use it (400 `import_list_discontinued`). A saved one can still be
@@ -771,3 +771,41 @@ retry interval elapses (at most 30 minutes). A successful manual fetch or a conf
 edit clears the outage. The scoped health check warns for a partial outage and reports an
 error when all enabled lists are affected. A separate check inspects configured roots for
 all lists, including disabled ones, without creating directories.
+
+## OAuth app-credential setup and environment defaults
+
+For OAuth-backed import lists (`TMDb`, `Trakt`, `Simkl`, and `MyAnimeList`), `GET /api/v1/importlist/schema`
+includes an `oauth_setup` object advertising the provider's developer-portal registration URL, supported
+environment variable names, whether an environment default is currently configured (`env_configured`), and
+concise setup instructions.
+
+Operators may supply shared application credentials via process environment variables instead of entering
+them on every list:
+
+| Provider | Registration portal | Environment variables |
+| --- | --- | --- |
+| TMDb (read-token lists and v4 approval app token) | `https://www.themoviedb.org/settings/api` | `HRRDARR_TMDB_ACCESS_TOKEN` |
+| Trakt | `https://trakt.tv/oauth/applications` | `HRRDARR_TRAKT_CLIENT_ID`, `HRRDARR_TRAKT_CLIENT_SECRET` |
+| Simkl | `https://simkl.com/settings/developer/` | `HRRDARR_SIMKL_CLIENT_ID` |
+| MyAnimeList | `https://myanimelist.net/apiconfig` | `HRRDARR_MAL_CLIENT_ID`, `HRRDARR_MAL_CLIENT_SECRET` |
+
+Security and precedence rules:
+- Explicit per-list secrets always take precedence over environment defaults.
+- Environment values are injected at runtime only; they are never written to SQLite or returned in API responses.
+- `HRRDARR_TMDB_ACCESS_TOKEN` supplies the app token for `POST /api/v1/importlist/tmdb/request` and `/tmdb/complete`
+  (when `app_token` is omitted) and read-token lists (`tmdb`, `tmdb_tv_list`, `tmdb_tv_discover`, `tmdb_tv_person`,
+  `tmdb_movie_person`). It is never used as a per-user `access_token` on `tmdb_tv_account` or `tmdb_movie_user`.
+
+## V3 `cleanLibraryLevel` and `listSyncLevel` consent alignment
+
+Because hrrdarr requires explicit native preview and consent for library cleanup mutations, the V3 facades
+align `cleanLibraryLevel` and `listSyncLevel` safely:
+
+- `PUT /{sonarr,radarr}/api/v3/config/importlist/1` accepts either `listSyncLevel` or `cleanLibraryLevel`
+  (rejecting conflicting values if both are sent). Safe non-destructive levels (`disabled`, `logOnly`) update
+  V3 config state when no native `list_cleanup_policies` grant exists (`409` if a native grant is active).
+  Destructive levels (`keepAndUnmonitor`, `keepAndTag`, `removeAndKeep`, `removeAndDelete`) return `400`
+  (`consent_required`) directing the operator to hrrdarr's native cleanup preview and consent workflow.
+- `POST`/`PUT /{sonarr,radarr}/api/v3/importlist` and `PUT /importlist/bulk` accept `cleanLibraryLevel: "disabled"`
+  and `listSyncLevel: "disabled"` without altering cleanup authority, and reject any non-disabled cleanup level
+  with `400` (`consent_required`).

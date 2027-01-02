@@ -260,7 +260,10 @@ impl MovieDescription {
 }
 
 fn primary(language: &str) -> &str {
-    language.split_once('-').map_or(language, |(code, _)| code)
+    match language.split_once('-').map_or(language, |(code, _)| code) {
+        "nb" => "no",
+        code => code,
+    }
 }
 pub(crate) fn translated_plot(json: &str, language: &str) -> serde_json::Result<Option<String>> {
     let mut plots: BTreeMap<String, String> = serde_json::from_str(json)?;
@@ -652,5 +655,30 @@ mod tests {
         ] {
             assert!(bad.validated().is_err());
         }
+    }
+
+    #[test]
+    fn norwegian_bokmal_reconciles_with_no_for_titles_and_plots() {
+        let translations = vec![TitleTranslation {
+            language: "no-no".into(),
+            title: "Norsk tittel".into(),
+        }];
+        assert_eq!(
+            translated_title(&translations, "nb", "English Title").as_deref(),
+            Some("Norsk tittel")
+        );
+        assert_eq!(
+            translated_plot(r#"{"no-no":"Norsk handling"}"#, "nb")
+                .unwrap()
+                .as_deref(),
+            Some("Norsk handling")
+        );
+        // Exact match still takes precedence when both codes are present.
+        assert_eq!(
+            translated_plot(r#"{"nb":"Bokmål handling","no-no":"Norsk handling"}"#, "nb")
+                .unwrap()
+                .as_deref(),
+            Some("Bokmål handling")
+        );
     }
 }

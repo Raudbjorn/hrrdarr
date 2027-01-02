@@ -124,7 +124,7 @@ export type BlocklistOrigin = "source_snapshot" | "failed_download";
 
 export type BlocklistProtocol = "unknown" | "usenet" | "torrent";
 
-export type BlocklistQuery = { media_type?: MediaDomain, series_ids?: string, movie_ids?: string, protocols?: string, sort?: BlocklistSort, sort_direction?: BlocklistSortDirection, limit?: number, offset?: number, };
+export type BlocklistQuery = { media_type?: MediaDomain, series_ids?: string, movie_ids?: string, protocols?: string, q?: string, sort?: BlocklistSort, sort_direction?: BlocklistSortDirection, limit?: number, offset?: number, };
 
 export type BlocklistRemoval = { ids: Array<BlocklistIdentity>, };
 
@@ -227,6 +227,8 @@ export type CollectionAssociation = { "state": "absent" } | { "state": "clear" }
 
 export type CollectionBulkPatch = { ids: Array<number>, patch: CollectionPatch, };
 
+export type CollectionFilter = "all" | "monitored" | "unmonitored" | "missing" | "complete" | "incomplete_policy";
+
 export type CollectionMemberExclusion = {
 /**
  * Import-list exclusion id; remove it with `DELETE /api/v1/importlist/exclusions/{id}`.
@@ -287,7 +289,7 @@ export type CollectionProgress = { total: number, in_library: number,
  */
 monitored: number, downloaded: number, no_file: number, excluded: number, announced: number, available: number, unknown: number, };
 
-export type CollectionQuery = { limit?: number, offset?: number, monitored?: boolean, q?: string, };
+export type CollectionQuery = { limit?: number, offset?: number, monitored?: boolean, filter?: CollectionFilter, sort?: CollectionSort, descending?: boolean, q?: string, };
 
 export type CollectionRef = { tmdb_id: number, title: string, };
 
@@ -325,6 +327,8 @@ active_searches: number, };
 export type CollectionSearchSkipReason = "not_monitored" | "excluded" | "metadata_unavailable";
 
 export type CollectionSearchStatus = "pending" | "admitted" | "skipped";
+
+export type CollectionSort = "title" | "movie_count" | "missing_count" | "monitored" | "last_sync";
 
 export type ColonReplacement = "delete" | "dash" | "space_dash" | "space_dash_space" | "smart" | "custom";
 
@@ -519,16 +523,16 @@ trending: boolean, popular: boolean, recommended: boolean,
 /**
  * Library movies that recommended it when the feed was refreshed.
  */
-recommended_by: number, };
+recommended_by: number, overview?: string, runtime?: number, in_cinemas?: string, status?: string, certification?: string, studio?: string, genres?: Array<string>, rating?: number, popularity?: number, };
 
 export type DiscoveryPage = { items: Array<DiscoveryMovie>, total: number, limit: number, offset: number, feed: DiscoveryFeed, };
 
-export type DiscoveryQuery = { q?: string, sort?: DiscoverySort, offset?: number, limit?: number,
+export type DiscoveryQuery = { q?: string, sort?: DiscoverySort, descending?: boolean, offset?: number, limit?: number,
 /**
  * Source filters; each defaults to true. A candidate appears when any selected source
  * offers it.
  */
-lists?: boolean, trending?: boolean, popular?: boolean, recommended?: boolean,
+lists?: boolean, trending?: boolean, popular?: boolean, recommended?: boolean, min_year?: number, max_year?: number, min_rating?: number, min_runtime?: number, max_runtime?: number, status?: string, genre?: string, certification?: string,
 /**
  * The feed revision of the first page. A later page of a different revision is refused so a
  * refresh cannot silently shift rows between pages.
@@ -557,7 +561,7 @@ searches: Array<number>, };
 
 export type DiscoverySelection = { tmdb_id: number, title: string, year: number | null, };
 
-export type DiscoverySort = "title" | "newest" | "lists" | "rank";
+export type DiscoverySort = "title" | "newest" | "lists" | "rank" | "popularity" | "rating" | "in_cinemas" | "runtime";
 
 export type Disposition = "accept" | "reject" | "delay";
 
@@ -665,9 +669,9 @@ export type FailureRecoveryAction = "retry" | "release";
 
 export type FailureRecoveryInput = { receipt: MarkFailedInput, action: FailureRecoveryAction, };
 
-export type FeedDomainTest = { media_type: MediaDomain, parsed: number, rejected: number, below_minimum_seeders: number, };
+export type FeedDomainTest = { media_type: MediaDomain, parsed: number, rejected: number, below_minimum_seeders: number, detected_size_element_name?: string, detected_seeders_in_description?: boolean, };
 
-export type FeedScope = { enable_rss?: boolean, minimum_seeders?: number | null, allow_zero_size?: boolean, required_flags?: Array<number>, };
+export type FeedScope = { enable_rss?: boolean, download_client_id?: string | null, minimum_seeders?: number | null, allow_zero_size?: boolean, parse_seeders_in_description?: boolean, size_element_name?: string | null, required_flags?: Array<number>, multi_languages?: Array<number>, fail_downloads?: Array<number>, reject_blocklisted_hashes?: boolean, reject_blocked_extensions?: boolean, };
 
 export type FeedTest = { domains: Array<FeedDomainTest>, };
 
@@ -905,6 +909,10 @@ domain_min_interval_minutes: Array<ImportListDomainMinimum>, fields: Array<Impor
  */
 authorization: string | null,
 /**
+ * Developer-application registration guidance and environment-variable default status.
+ */
+oauth_setup?: ImportListOAuthSetupGuide,
+/**
  * Why the service can no longer be read. A saved list stays, but no new one can be added.
  */
 discontinued: string | null, };
@@ -974,6 +982,8 @@ search_commands_admitted: number | null, };
 export type ImportListItemPage = { items: Array<ImportListItem>, total: number, limit: number, offset: number, };
 
 export type ImportListMonitor = "all" | "none" | "first_season" | "last_season" | "future" | "recent" | "missing" | "existing" | "pilot" | "monitor_specials" | "unmonitor_specials" | "movie_and_collection";
+
+export type ImportListOAuthSetupGuide = { provider: string, registration_url: string, env_vars: Array<string>, env_configured: boolean, instructions: string, };
 
 export type ImportListRef = { id: string, revision: number, };
 
@@ -1088,7 +1098,7 @@ export type IndexerTest = { capabilities: Capabilities, domains: Array<MediaDoma
 
 export type InstallationState = "pending" | "failed" | "restored" | "installed";
 
-export type InterfaceLanguage = "en" | "is";
+export type InterfaceLanguage = "en" | "is" | "da" | "nb" | "sv" | "fi" | "de" | "es" | "fr" | "it" | "nl" | "pl" | "pt-br" | "ja" | "ko" | "zh-cn";
 
 export type KeyApplication = "native" | "sonarr" | "radarr";
 
@@ -1160,17 +1170,19 @@ export type LibraryFilterDelete = { revision: string, };
 
 export type LibraryFilterInput = { label: string, view?: string, revision: string | null, conditions: Array<LibraryFilterCondition>, };
 
-export type LibraryItem = { columns?: { [key in string]: string | null }, collection_metadata_pending?: boolean, series_facts?: SeriesFacts, runtime: number | null, tag_ids: Array<number>, id: number, media_type: MediaDomain, metadata_id: number | null, title: string, translated_title?: string, year: number | null, tvdb_id: number | null, tmdb_id: number | null, tvmaze_id?: number, imdb_id: string | null, path: string, poster: string | null, fanart?: string, monitored: boolean, settings: LibrarySettings, statistics: LibraryStatistics, seasons?: Array<LibrarySeason>, season_revision?: string, is_available: boolean | null, };
+export type LibraryFilterPreset = "all" | "monitored" | "unmonitored" | "continuing" | "ended" | "missing" | "cutoff" | "wanted" | "released" | "in_cinemas" | "announced";
 
-export type LibraryLayout = "table" | "posters";
+export type LibraryItem = { columns?: { [key in string]: string | null }, collection_metadata_pending?: boolean, series_facts?: SeriesFacts, runtime: number | null, tag_ids: Array<number>, id: number, media_type: MediaDomain, metadata_id: number | null, title: string, translated_title?: string, year: number | null, tvdb_id: number | null, tmdb_id: number | null, tvmaze_id?: number, imdb_id: string | null, path: string, poster: string | null, overview?: string, fanart?: string, monitored: boolean, settings: LibrarySettings, statistics: LibraryStatistics, seasons?: Array<LibrarySeason>, season_revision?: string, is_available: boolean | null, };
 
-export type LibraryPage = { items: Array<LibraryItem>, total: number, limit: number, offset: number, };
+export type LibraryLayout = "table" | "posters" | "overview";
+
+export type LibraryPage = { items: Array<LibraryItem>, total: number, limit: number, offset: number, letter_offsets?: { [key in string]: number }, };
 
 export type LibraryPatch = { episode_order?: string, episode_monitor?: EpisodeMonitoringPreset | null, tags?: TagAssignment, monitored?: boolean, quality_profile_id?: number | null, series_type?: SeriesType | null, season_folder?: boolean | null, use_scene_numbering?: boolean | null, monitor_new_items?: MonitorNewItems | null, minimum_availability?: MinimumAvailability | null, seasons?: Array<LibrarySeasonInput> | null, };
 
 export type LibraryPreferences = { default_domain: MediaDomain, tv: LibraryView, movies: LibraryView, };
 
-export type LibraryQuery = { limit?: number, offset?: number, ids?: string, include_seasons?: boolean, tvdb_id?: number, tmdb_id?: number, q?: string, saved_filter?: number, filter_revision?: string, path?: string, sort?: LibrarySort, columns?: string, descending?: boolean, };
+export type LibraryQuery = { limit?: number, offset?: number, ids?: string, include_seasons?: boolean, tvdb_id?: number, tmdb_id?: number, q?: string, preset?: LibraryFilterPreset, saved_filter?: number, filter_revision?: string, path?: string, sort?: LibrarySort, columns?: string, descending?: boolean, };
 
 export type LibrarySavedFilter = { id: number, label: string, view: string, revision: string, criteria: Array<string>, conditions: Array<LibraryFilterCondition>, unsupported: string | null, };
 
@@ -1186,7 +1198,7 @@ export type LibraryStatistics = { total_episode_count: number | null, episode_co
 
 export type LibraryTotals = { media_type: MediaDomain, titles: number, monitored: number, episodes: number | null, seasons: number | null, completed_seasons: number | null, completed_series: number | null, monitored_episodes: number | null, downloaded_episodes: number | null, missing_episodes: number | null, unaired_episodes: number | null, files: number, bytes: number | null, profiles: Array<LibraryBreakdown>, qualities: Array<LibraryBreakdown>, tags: Array<LibraryBreakdown>, statuses: Array<LibraryBreakdown>, series_types: Array<LibraryBreakdown>, roots: Array<LibraryBreakdown>, };
 
-export type LibraryTotalsQuery = { saved_filter?: number, filter_revision?: string, q?: string, };
+export type LibraryTotalsQuery = { preset?: LibraryFilterPreset, saved_filter?: number, filter_revision?: string, q?: string, };
 
 export type LibraryUpdate = { id: number, patch: LibraryPatch, expected_season_revision?: string, };
 
@@ -1306,7 +1318,7 @@ export type MovieCollection = { id: number, tmdb_id: number | null, title: strin
 /**
  * Collection title in the movie information language, when the latest graph translated it.
  */
-translated_title: string | null, overview: string | null, monitored: boolean, settings_revision: number | null, search_on_add: boolean, quality_profile_id: number | null, root_folder_id: number | null, root_folder_path: string | null, minimum_availability: string | null, tag_ids: Array<number>, last_info_sync: string | null, graph_complete: boolean, refresh_failed: boolean, movie_count: number, library_movie_count: number, missing_movie_count: number,
+translated_title: string | null, overview: string | null, monitored: boolean, settings_revision: number | null, search_on_add: boolean, policy_complete: boolean, quality_profile_id: number | null, root_folder_id: number | null, root_folder_path: string | null, minimum_availability: string | null, tag_ids: Array<number>, last_info_sync: string | null, graph_complete: boolean, refresh_failed: boolean, movie_count: number, library_movie_count: number, missing_movie_count: number,
 /**
  * Search-on-add intents this collection committed that are still awaiting admission or whose
  * admitted searches have not finished.
@@ -1674,7 +1686,7 @@ export type ProcessingQuery = { provider_id?: string, media_type?: MediaDomain, 
 
 export type ProcessingStatus = "queued" | "checking" | "importing" | "imported" | "blocked" | "cancelled";
 
-export type Provider = { id: string, revision: number, name: string, enabled: boolean, priority: number, http_timeout_seconds?: number | null, settings: ProviderSettings, has_credentials: boolean, test_supported: boolean, test_status: TestStatus, last_test: ProviderTestObservation | null, };
+export type Provider = { id: string, revision: number, name: string, enabled: boolean, priority: number, http_timeout_seconds?: number | null, remove_completed_downloads?: boolean | null, remove_failed_downloads?: boolean | null, season_search_maximum_single_episode_age?: number | null, seed_criteria?: SeedCriteria | null, settings: ProviderSettings, has_credentials: boolean, test_supported: boolean, test_status: TestStatus, last_test: ProviderTestObservation | null, };
 
 export type ProviderBatchItem = { provider_id: string, revision: number, outcome: ProviderBatchOutcome, };
 
@@ -1706,7 +1718,7 @@ export type ProviderFilter = { media_type: MediaDomain, kind: ProviderKind, };
 
 export type ProviderImplementation = "newznab" | "nzbget" | "qbittorrent" | "sabnzbd" | "usenetdownloadstation" | "nzbvortex" | "torrentblackhole" | "usenetblackhole" | "pneumatic" | "torrentrss" | "nyaa" | "fanzub" | "iptorrents" | "torrentleech" | "broadcasthenet" | "filelist" | "hdbits" | "passthepopcorn" | "torrentpotato" | "torznab" | "transmission" | "vuze" | "deluge" | "rtorrent" | "utorrent" | "aria2" | "flood" | "downloadstation" | "rqbit" | "freebox" | "hadouken" | "tribler";
 
-export type ProviderInput = { name: string, enabled: boolean, priority: number, http_timeout_seconds?: number | null, settings: ProviderSettings, credentials?: ProviderCredentials | null, };
+export type ProviderInput = { name: string, enabled: boolean, priority: number, http_timeout_seconds?: number | null, remove_completed_downloads?: boolean | null, remove_failed_downloads?: boolean | null, season_search_maximum_single_episode_age?: number | null, seed_criteria?: SeedCriteria | null, settings: ProviderSettings, credentials?: ProviderCredentials | null, };
 
 export type ProviderKind = "indexer" | "download_client";
 
@@ -1732,7 +1744,7 @@ export type ProviderSelection = { media_type: MediaDomain, kind: ProviderKind, i
 
 export type ProviderSelectionItem = { id: string, revision: number, };
 
-export type ProviderSettings = { "implementation": "torrentblackhole", handoff_folder: string, watch_folder: string, save_magnet_files: boolean, tv: UsenetScope | null, movies: UsenetScope | null, } | { "implementation": "usenetblackhole", handoff_folder: string, watch_folder: string, tv: UsenetScope | null, movies: UsenetScope | null, } | { "implementation": "pneumatic", handoff_folder: string, watch_folder: string, tv: UsenetScope | null, movies: UsenetScope | null, } | { "implementation": "torznab", endpoint: string, tv: TvIndexerScope | null, movies: MovieIndexerScope | null, } | { "implementation": "newznab", endpoint: string, tv: TvIndexerScope | null, movies: MovieIndexerScope | null, } | { "implementation": "qbittorrent", endpoint: string, tv: DownloadScope | null, movies: DownloadScope | null, } | { "implementation": "sabnzbd", endpoint: string, tv: UsenetScope | null, movies: UsenetScope | null, } | { "implementation": "usenetdownloadstation", endpoint: string, tv: UsenetScope | null, movies: UsenetScope | null, } | { "implementation": "nzbvortex", endpoint: string, tv: UsenetScope | null, movies: UsenetScope | null, } | { "implementation": "nzbget", endpoint: string, tv: NzbgetScope | null, movies: NzbgetScope | null, } | { "implementation": "transmission", endpoint: string, tv: TransmissionScope | null, movies: TransmissionScope | null, } | { "implementation": "vuze", endpoint: string, tv: TransmissionScope | null, movies: TransmissionScope | null, } | { "implementation": "nyaa", endpoint: string, tv: TrackerScope | null, movies: TrackerScope | null, } | { "implementation": "fanzub", endpoint: string, tv: TrackerScope | null, movies: TrackerScope | null, } | { "implementation": "iptorrents", endpoint: string, tv: TrackerScope | null, movies: TrackerScope | null, } | { "implementation": "torrentleech", endpoint: string, tv: TrackerScope | null, movies: TrackerScope | null, } | { "implementation": "broadcasthenet", endpoint: string, tv: TrackerScope | null, movies: TrackerScope | null, } | { "implementation": "filelist", endpoint: string, tv: TrackerScope | null, movies: TrackerScope | null, } | { "implementation": "hdbits", endpoint: string, tv: TrackerScope | null, movies: TrackerScope | null, } | { "implementation": "passthepopcorn", endpoint: string, tv: TrackerScope | null, movies: TrackerScope | null, } | { "implementation": "torrentpotato", endpoint: string, tv: TrackerScope | null, movies: TrackerScope | null, } | { "implementation": "deluge", endpoint: string, tv: TorrentLabelScope | null, movies: TorrentLabelScope | null, } | { "implementation": "rtorrent", endpoint: string, tv: TorrentLabelScope | null, movies: TorrentLabelScope | null, } | { "implementation": "utorrent", endpoint: string, tv: TorrentLabelScope | null, movies: TorrentLabelScope | null, } | { "implementation": "aria2", endpoint: string, tv: TorrentLabelScope | null, movies: TorrentLabelScope | null, } | { "implementation": "flood", endpoint: string, tv: TorrentLabelScope | null, movies: TorrentLabelScope | null, } | { "implementation": "downloadstation", endpoint: string, tv: TorrentLabelScope | null, movies: TorrentLabelScope | null, } | { "implementation": "freebox", endpoint: string, directory: string | null, tv: TorrentLabelScope | null, movies: TorrentLabelScope | null, } | { "implementation": "hadouken", endpoint: string, tv: TorrentLabelScope | null, movies: TorrentLabelScope | null, } | { "implementation": "tribler", endpoint: string, anonymity_level: number, safe_seeding: boolean, directory: string | null, tv: TorrentLabelScope | null, movies: TorrentLabelScope | null, } | { "implementation": "rqbit", endpoint: string, download_root: string, tv: TorrentLabelScope | null, movies: TorrentLabelScope | null, } | { "implementation": "torrentrss", endpoint: string, tv: FeedScope | null, movies: FeedScope | null, };
+export type ProviderSettings = { "implementation": "torrentblackhole", handoff_folder: string, watch_folder: string, save_magnet_files: boolean, magnet_file_extension?: string, read_only?: boolean, tv: UsenetScope | null, movies: UsenetScope | null, } | { "implementation": "usenetblackhole", handoff_folder: string, watch_folder: string, tv: UsenetScope | null, movies: UsenetScope | null, } | { "implementation": "pneumatic", handoff_folder: string, watch_folder: string, tv: UsenetScope | null, movies: UsenetScope | null, } | { "implementation": "torznab", endpoint: string, tv: TvIndexerScope | null, movies: MovieIndexerScope | null, } | { "implementation": "newznab", endpoint: string, tv: TvIndexerScope | null, movies: MovieIndexerScope | null, } | { "implementation": "qbittorrent", endpoint: string, tv: DownloadScope | null, movies: DownloadScope | null, } | { "implementation": "sabnzbd", endpoint: string, tv: UsenetScope | null, movies: UsenetScope | null, } | { "implementation": "usenetdownloadstation", endpoint: string, tv: UsenetScope | null, movies: UsenetScope | null, } | { "implementation": "nzbvortex", endpoint: string, tv: UsenetScope | null, movies: UsenetScope | null, } | { "implementation": "nzbget", endpoint: string, tv: NzbgetScope | null, movies: NzbgetScope | null, } | { "implementation": "transmission", endpoint: string, tv: TransmissionScope | null, movies: TransmissionScope | null, } | { "implementation": "vuze", endpoint: string, tv: TransmissionScope | null, movies: TransmissionScope | null, } | { "implementation": "nyaa", endpoint: string, tv: TrackerScope | null, movies: TrackerScope | null, } | { "implementation": "fanzub", endpoint: string, tv: TrackerScope | null, movies: TrackerScope | null, } | { "implementation": "iptorrents", endpoint: string, tv: TrackerScope | null, movies: TrackerScope | null, } | { "implementation": "torrentleech", endpoint: string, tv: TrackerScope | null, movies: TrackerScope | null, } | { "implementation": "broadcasthenet", endpoint: string, tv: TrackerScope | null, movies: TrackerScope | null, } | { "implementation": "filelist", endpoint: string, tv: TrackerScope | null, movies: TrackerScope | null, } | { "implementation": "hdbits", endpoint: string, tv: TrackerScope | null, movies: TrackerScope | null, } | { "implementation": "passthepopcorn", endpoint: string, tv: TrackerScope | null, movies: TrackerScope | null, } | { "implementation": "torrentpotato", endpoint: string, tv: TrackerScope | null, movies: TrackerScope | null, } | { "implementation": "deluge", endpoint: string, tv: TorrentLabelScope | null, movies: TorrentLabelScope | null, } | { "implementation": "rtorrent", endpoint: string, tv: TorrentLabelScope | null, movies: TorrentLabelScope | null, } | { "implementation": "utorrent", endpoint: string, tv: TorrentLabelScope | null, movies: TorrentLabelScope | null, } | { "implementation": "aria2", endpoint: string, tv: TorrentLabelScope | null, movies: TorrentLabelScope | null, } | { "implementation": "flood", endpoint: string, tv: TorrentLabelScope | null, movies: TorrentLabelScope | null, } | { "implementation": "downloadstation", endpoint: string, tv: TorrentLabelScope | null, movies: TorrentLabelScope | null, } | { "implementation": "freebox", endpoint: string, directory: string | null, tv: TorrentLabelScope | null, movies: TorrentLabelScope | null, } | { "implementation": "hadouken", endpoint: string, tv: TorrentLabelScope | null, movies: TorrentLabelScope | null, } | { "implementation": "tribler", endpoint: string, anonymity_level: number, safe_seeding: boolean, directory: string | null, tv: TorrentLabelScope | null, movies: TorrentLabelScope | null, } | { "implementation": "rqbit", endpoint: string, download_root?: string | null, tv: TorrentLabelScope | null, movies: TorrentLabelScope | null, } | { "implementation": "torrentrss", endpoint: string, tv: FeedScope | null, movies: FeedScope | null, };
 
 export type ProviderTemplate = { implementation: ProviderImplementation, supported_media: Array<MediaDomain>, enabled: boolean, priority: number, defaults: ProviderDefaults, presets: Array<ProviderPreset>, };
 
@@ -1742,7 +1754,7 @@ export type ProviderTestOutcome = IndexerTest | FeedTest | ClientTest | SabnzbdT
 
 export type ProviderTestResult = { unresolved_folders: Array<[MediaDomain, string | null]>, provider_id: string, revision: number, tested_at: number, result: ProviderTestOutcome, };
 
-export type ProviderUpdate = { revision: number, name: string, enabled: boolean, priority: number, http_timeout_seconds?: number | null, settings: ProviderSettings, credentials?: ProviderCredentials | null, };
+export type ProviderUpdate = { revision: number, name: string, enabled: boolean, priority: number, http_timeout_seconds?: number | null, remove_completed_downloads?: boolean | null, remove_failed_downloads?: boolean | null, season_search_maximum_single_episode_age?: number | null, seed_criteria?: SeedCriteria | null, settings: ProviderSettings, credentials?: ProviderCredentials | null, };
 
 export type PushRelease = { guid: string, title: string, published_at: string,
 /**
@@ -2095,6 +2107,12 @@ export type SearchResult = { id: string, command_id: string, indexer_id?: string
 
 export type SeasonPackUpgrade = "all" | "threshold" | "any";
 
+export type SeedCriteria = { ratio?: number | null, minutes?: number | null,
+/**
+ * Use the season pack limits for season packs (TV only).
+ */
+pack_goal?: boolean, pack_ratio?: number | null, pack_minutes?: number | null, };
+
 export type SelectionKind = "legacy_fixed" | "default" | "explicit";
 
 export type SeriesAlternateTitle = { title: string, scene_season?: number, source: string, };
@@ -2211,13 +2229,13 @@ export type TitleTranslation = {
  */
 language: string, title: string, };
 
-export type TorrentLabelScope = { imported_category?: string, directory?: string, completed_directory?: string, utorrent_initial_state?: string, seed_ratio_percent?: number, category: string, recent_priority?: TorrentQueuePriority, older_priority?: TorrentQueuePriority, add_paused?: boolean, tags?: Array<number>, };
+export type TorrentLabelScope = { imported_category?: string, directory?: string, completed_directory?: string, utorrent_initial_state?: string, seed_ratio_percent?: number, extra_tags?: Array<string>, extra_imported_tags?: Array<string>, additional_tags?: Array<number>, category: string, recent_priority?: TorrentQueuePriority, older_priority?: TorrentQueuePriority, add_paused?: boolean, tags?: Array<number>, };
 
 export type TorrentPlacement = { "strategy": "category", category: string, } | { "strategy": "directory", directory: string, };
 
-export type TorrentQueuePriority = "last" | "first";
+export type TorrentQueuePriority = "last" | "first" | "very_low" | "low";
 
-export type TrackerScope = { enable_rss?: boolean, enable_automatic_search?: boolean | null, enable_interactive_search?: boolean | null, minimum_seeders?: number | null, categories?: Array<number>, anime_categories?: Array<number>, codecs?: Array<number>, mediums?: Array<number>, required_flags?: Array<number>, anime_standard_format_search?: boolean, };
+export type TrackerScope = { enable_rss?: boolean, enable_automatic_search?: boolean | null, enable_interactive_search?: boolean | null, download_client_id?: string | null, minimum_seeders?: number | null, categories?: Array<number>, anime_categories?: Array<number>, codecs?: Array<number>, mediums?: Array<number>, required_flags?: Array<number>, anime_standard_format_search?: boolean, multi_languages?: Array<number>, fail_downloads?: Array<number>, reject_blocklisted_hashes?: boolean, reject_blocked_extensions?: boolean, };
 
 export type TransmissionScope = { imported_category?: string, placement: TorrentPlacement, recent_priority?: TorrentQueuePriority, older_priority?: TorrentQueuePriority, add_paused?: boolean, tags?: Array<number>, };
 

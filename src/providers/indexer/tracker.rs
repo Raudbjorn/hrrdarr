@@ -874,6 +874,7 @@ async fn fetch_rss(
                 FeedOptions {
                     description_size: false,
                     default_category: (t.domain == MediaDomain::Tv).then_some(TV_ANIME),
+                    ..FeedOptions::default()
                 },
             )
         }
@@ -890,6 +891,7 @@ async fn fetch_rss(
             FeedOptions {
                 description_size: true,
                 default_category: None,
+                ..FeedOptions::default()
             },
         ),
         TrackerKind::Torrentleech => {
@@ -909,6 +911,7 @@ async fn fetch_rss(
                 FeedOptions {
                     description_size: true,
                     default_category: None,
+                    ..FeedOptions::default()
                 },
             )
         }
@@ -1904,6 +1907,8 @@ pub(super) async fn test(
             parsed: (fetched.items.len() as u32) + fetched.below_minimum_seeders,
             rejected: fetched.warnings.len() as u32,
             below_minimum_seeders: fetched.below_minimum_seeders,
+            detected_size_element_name: None,
+            detected_seeders_in_description: false,
         });
     }
     Ok(FeedTest { domains })

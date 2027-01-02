@@ -1,8 +1,8 @@
 //! Unified `ProviderSettings` enum and implementation/scope projections.
 use super::{
     DownloadScope, FeedScope, MovieIndexerScope, NzbgetScope, Protocol, TorrentLabelScope,
-    TrackerKind, TrackerScope, TransmissionScope, TvIndexerScope, UsenetScope, required_nullable,
-    tribler,
+    TrackerKind, TrackerScope, TransmissionScope, TvIndexerScope, UsenetScope, blackhole,
+    required_nullable, tribler,
 };
 use crate::api::MediaDomain;
 use serde::{Deserialize, Serialize};
@@ -14,6 +14,12 @@ pub enum ProviderSettings {
         handoff_folder: String,
         watch_folder: String,
         save_magnet_files: bool,
+        #[serde(default = "blackhole::default_magnet_extension")]
+        #[ts(as = "Option<String>", optional)]
+        magnet_file_extension: String,
+        #[serde(default = "blackhole::default_read_only")]
+        #[ts(as = "Option<bool>", optional)]
+        read_only: bool,
         #[serde(deserialize_with = "required_nullable")]
         tv: Option<UsenetScope>,
         #[serde(deserialize_with = "required_nullable")]
@@ -274,10 +280,12 @@ pub enum ProviderSettings {
         #[serde(deserialize_with = "required_nullable")]
         movies: Option<TorrentLabelScope>,
     },
-    /// RQBit API base and a dedicated absolute output root.
+    /// RQBit API base and an optional dedicated absolute output root.
     Rqbit {
         endpoint: String,
-        download_root: String,
+        #[serde(default)]
+        #[ts(optional = nullable)]
+        download_root: Option<String>,
         #[serde(deserialize_with = "required_nullable")]
         tv: Option<TorrentLabelScope>,
         #[serde(deserialize_with = "required_nullable")]
@@ -510,6 +518,80 @@ impl ProviderSettings {
     /// A generic feed or a tracker: an indexer without a capability document.
     pub(crate) fn is_feed_like(&self) -> bool {
         matches!(self, Self::Torrentrss { .. }) || self.tracker_parts().is_some()
+    }
+    /// Download client bindings `(tv, movies)` for any indexer implementation.
+    pub(crate) fn indexer_client_bindings(&self) -> (Option<uuid::Uuid>, Option<uuid::Uuid>) {
+        match self {
+            Self::Torznab { tv, movies, .. } | Self::Newznab { tv, movies, .. } => (
+                tv.as_ref().and_then(|s| s.download_client_id),
+                movies.as_ref().and_then(|s| s.download_client_id),
+            ),
+            Self::Torrentrss { tv, movies, .. } => (
+                tv.as_ref().and_then(|s| s.download_client_id),
+                movies.as_ref().and_then(|s| s.download_client_id),
+            ),
+            _ => match self.tracker_parts() {
+                Some((_, tv, movies)) => (
+                    tv.as_ref().and_then(|s| s.download_client_id),
+                    movies.as_ref().and_then(|s| s.download_client_id),
+                ),
+                None => (None, None),
+            },
+        }
+    }
+    /// Configured media domains `(tv, movies)` for any indexer implementation.
+    pub(crate) fn indexer_domains(&self) -> (bool, bool) {
+        match self {
+            Self::Torznab { tv, movies, .. } | Self::Newznab { tv, movies, .. } => {
+                (tv.is_some(), movies.is_some())
+            }
+            Self::Torrentrss { tv, movies, .. } => (tv.is_some(), movies.is_some()),
+            _ => match self.tracker_parts() {
+                Some((_, tv, movies)) => (tv.is_some(), movies.is_some()),
+                None => (false, false),
+            },
+        }
+    }
+    /// Apply a download-client binding to the configured scope(s) of any indexer.
+    pub(crate) fn set_indexer_download_client_id(&mut self, id: Option<uuid::Uuid>) -> bool {
+        match self {
+            Self::Torznab { tv, movies, .. } | Self::Newznab { tv, movies, .. } => {
+                if let Some(scope) = tv {
+                    scope.download_client_id = id;
+                }
+                if let Some(scope) = movies {
+                    scope.download_client_id = id;
+                }
+                true
+            }
+            Self::Torrentrss { tv, movies, .. } => {
+                if let Some(scope) = tv {
+                    scope.download_client_id = id;
+                }
+                if let Some(scope) = movies {
+                    scope.download_client_id = id;
+                }
+                true
+            }
+            Self::Nyaa { tv, movies, .. }
+            | Self::Fanzub { tv, movies, .. }
+            | Self::Iptorrents { tv, movies, .. }
+            | Self::Torrentleech { tv, movies, .. }
+            | Self::Broadcasthenet { tv, movies, .. }
+            | Self::Filelist { tv, movies, .. }
+            | Self::Hdbits { tv, movies, .. }
+            | Self::Passthepopcorn { tv, movies, .. }
+            | Self::Torrentpotato { tv, movies, .. } => {
+                if let Some(scope) = tv {
+                    scope.download_client_id = id;
+                }
+                if let Some(scope) = movies {
+                    scope.download_client_id = id;
+                }
+                true
+            }
+            _ => false,
+        }
     }
     /// The TV and movie scopes of a label-torrent client (one arm per client of the family).
     pub(super) fn label_pair(

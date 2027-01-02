@@ -2096,24 +2096,45 @@ async fn process_candidate(
     };
     let source = match &release.facts.torrent {
         Some(facts) => {
+            let release_title = release
+                .metadata
+                .title
+                .clone()
+                .filter(|v| !v.is_empty())
+                .unwrap_or_else(|| p.title.clone());
             let mut options = qbittorrent::QbitOptions::default();
             options.ratio_limit = facts.minimum_ratio;
             options.seeding_minutes = facts
                 .minimum_seed_seconds
                 .and_then(|v| v.checked_add(59))
                 .and_then(|v| i64::try_from(v / 60).ok());
+            let parsed_languages = decision
+                .parsed
+                .as_ref()
+                .map(|parsed| parsed.languages.clone())
+                .filter(|langs| !langs.is_empty())
+                .unwrap_or_else(|| release.metadata.languages.clone());
+            options.flood_metadata = Some(qbittorrent::FloodReleaseMetadata {
+                quality: decision
+                    .parsed
+                    .as_ref()
+                    .and_then(|parsed| parsed.quality_name.clone()),
+                languages: parsed_languages,
+                release_group: crate::search::parser::release_group(
+                    &release_title,
+                    matches!(media_target, crate::db::MediaTarget::Episode(_)),
+                )
+                .map(str::to_owned),
+                year: decision.parsed.as_ref().and_then(|parsed| parsed.year),
+                indexer_id: p.source.indexer_id,
+            });
             crate::providers::download::ReleaseSource::Torrent {
                 source: match &facts.magnet_url {
                     Some(value) => qbittorrent::AddSource::Magnet(value.clone()),
                     None => qbittorrent::AddSource::Url(release.download_url.clone()),
                 },
                 options,
-                title: release
-                    .metadata
-                    .title
-                    .clone()
-                    .filter(|v| !v.is_empty())
-                    .unwrap_or_else(|| p.title.clone()),
+                title: release_title,
             }
         }
         None => crate::providers::download::ReleaseSource::Usenet {

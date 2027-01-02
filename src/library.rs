@@ -2,7 +2,7 @@
 pub(crate) mod covers;
 pub mod discovery;
 mod display;
-pub(crate) use display::{movie_info_language, ui_language};
+pub(crate) use display::{movie_info_language, set_ui_language, ui_interface_language};
 mod fields;
 mod filters;
 use fields::LibrarySort;
@@ -363,6 +363,79 @@ pub struct Editor {
     ids: Vec<i64>,
     patch: Patch,
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
+#[serde(rename_all = "snake_case")]
+pub enum LibraryFilterPreset {
+    All,
+    Monitored,
+    Unmonitored,
+    Continuing,
+    Ended,
+    Missing,
+    Cutoff,
+    Wanted,
+    Released,
+    InCinemas,
+    Announced,
+}
+
+impl LibraryFilterPreset {
+    fn validate(self, d: Domain) -> Result<()> {
+        let valid = match self {
+            Self::All | Self::Monitored | Self::Unmonitored | Self::Missing | Self::Cutoff => true,
+            Self::Continuing | Self::Ended => d == Domain::Tv,
+            Self::Wanted | Self::Released | Self::InCinemas | Self::Announced => {
+                d == Domain::Movies
+            }
+        };
+        valid
+            .then_some(())
+            .ok_or_else(|| bad("Filter preset unavailable in this library"))
+    }
+
+    async fn apply(self, c: &Connection, d: Domain, filter: &mut String) -> Result<()> {
+        self.validate(d)?;
+        let clause = match (d, self) {
+            (_, Self::All) => return Ok(()),
+            (_, Self::Monitored) => "r.monitored=1".to_owned(),
+            (_, Self::Unmonitored) => "r.monitored=0".to_owned(),
+            (Domain::Tv, Self::Continuing) => {
+                "lower(coalesce(r.status,''))='continuing'".to_owned()
+            }
+            (Domain::Tv, Self::Ended) => "lower(coalesce(r.status,''))='ended'".to_owned(),
+            (Domain::Tv, Self::Missing) => {
+                let sql = LibrarySort::Missing.sql(c, Domain::Tv).await?;
+                format!("({sql}>0)")
+            }
+            (Domain::Movies, Self::Missing) => LibrarySort::Missing.sql(c, Domain::Movies).await?,
+            (Domain::Tv, Self::Cutoff) => {
+                let ranks = crate::wanted::tv_cutoff_ranks(c).await?;
+                let active = crate::media_files::active_file_sql("tv");
+                format!(
+                    "EXISTS({ranks} SELECT 1 FROM episodes e JOIN episode_files f ON f.id=e.episode_file_id AND f.series_id=r.id AND {active} JOIN file_metadata fm ON fm.episode_file_id=f.id AND fm.media_type='tv' JOIN ranks k ON k.profile_id=s.quality_profile_id AND k.quality_id=fm.quality_id WHERE e.series_id=r.id AND k.rank<k.threshold)"
+                )
+            }
+            (Domain::Movies, Self::Cutoff) => {
+                LibrarySort::CutoffUnmet.sql(c, Domain::Movies).await?
+            }
+            (Domain::Movies, Self::Wanted) => LibrarySort::Wanted.sql(c, Domain::Movies).await?,
+            (Domain::Movies, Self::Released) => {
+                "lower(coalesce(m.status,''))='released'".to_owned()
+            }
+            (Domain::Movies, Self::InCinemas) => {
+                "lower(coalesce(m.status,''))='in_cinemas'".to_owned()
+            }
+            (Domain::Movies, Self::Announced) => {
+                "lower(coalesce(m.status,''))='announced'".to_owned()
+            }
+            _ => unreachable!(),
+        };
+        filter.push_str(" AND ");
+        filter.push_str(&clause);
+        Ok(())
+    }
+}
+
 #[derive(Deserialize, ts_rs::TS)]
 #[serde(deny_unknown_fields)]
 #[ts(rename = "LibraryQuery", optional_fields)]
@@ -374,6 +447,7 @@ pub struct Page {
     tvdb_id: Option<i64>,
     tmdb_id: Option<i64>,
     q: Option<String>,
+    preset: Option<LibraryFilterPreset>,
     saved_filter: Option<i32>,
     filter_revision: Option<String>,
     path: Option<String>,
@@ -479,6 +553,9 @@ pub struct LibraryItem {
     pub poster: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
+    pub overview: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
     pub fanart: Option<String>,
     pub monitored: bool,
     pub settings: Settings,
@@ -498,6 +575,9 @@ pub struct LibraryPage {
     pub total: i64,
     pub limit: u16,
     pub offset: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub letter_offsets: Option<BTreeMap<String, u32>>,
 }
 #[derive(Serialize, ts_rs::TS)]
 #[ts(rename = "LegacySeries")]
@@ -574,6 +654,7 @@ pub fn router(db: Arc<Database>) -> Router {
 enum LibraryLayout {
     Table,
     Posters,
+    Overview,
 }
 #[derive(Serialize, Deserialize, ts_rs::TS)]
 #[serde(deny_unknown_fields)]
@@ -961,6 +1042,8 @@ pub struct LibraryBreakdown {
 #[serde(deny_unknown_fields)]
 pub struct LibraryTotalsQuery {
     #[ts(optional)]
+    preset: Option<LibraryFilterPreset>,
+    #[ts(optional)]
     saved_filter: Option<i32>,
     #[ts(optional)]
     filter_revision: Option<String>,
@@ -1027,6 +1110,9 @@ async fn statistics(
         query.q.map_or(Value::Null, Value::Text),
         Value::Text(d.name().to_owned()),
     ];
+    if let Some(preset) = query.preset {
+        preset.apply(&tx, d, &mut filter).await?;
+    }
     filters::apply(
         &tx,
         d,
@@ -1197,6 +1283,8 @@ async fn list<const STATISTICS: bool>(
     if include_seasons && (ctx.domain != Domain::Tv || q.ids.is_none()) {
         return Err(bad("Select TV series IDs to include seasons"));
     }
+    let has_direct_selector =
+        q.ids.is_some() || q.tvdb_id.is_some() || q.tmdb_id.is_some() || q.path.is_some();
     let (mut filter, mut values) = if let Some(raw) = q.ids {
         if raw.len() > 4200 || raw.split(',').count() > MAX_IDS {
             return Err(bad("Too many library ids"));
@@ -1241,6 +1329,9 @@ async fn list<const STATISTICS: bool>(
         }
         None => format!("r.id {direction}"),
     };
+    if let Some(preset) = q.preset {
+        preset.apply(&tx, ctx.domain, &mut filter).await?;
+    }
     filters::apply(
         &tx,
         ctx.domain,
@@ -1251,14 +1342,14 @@ async fn list<const STATISTICS: bool>(
         &mut values,
     )
     .await?;
+    let join_meta = if ctx.domain == Domain::Movies {
+        "JOIN movie_metadata m ON m.id=r.metadata_id"
+    } else {
+        ""
+    };
     let count_sql = format!(
-        "SELECT count(*) FROM {} r {} LEFT JOIN library_settings s ON s.{}=r.id AND s.media_type='{}' WHERE {filter}",
+        "SELECT count(*) FROM {} r {join_meta} LEFT JOIN library_settings s ON s.{}=r.id AND s.media_type='{}' WHERE {filter}",
         ctx.domain.table(),
-        if ctx.domain == Domain::Movies {
-            "JOIN movie_metadata m ON m.id=r.metadata_id"
-        } else {
-            ""
-        },
         ctx.domain.target(),
         ctx.domain.name()
     );
@@ -1269,6 +1360,37 @@ async fn list<const STATISTICS: bool>(
         .await?
         .ok_or_else(missing)?
         .get(0)?;
+    let letter_offsets = if q.sort == Some(LibrarySort::Title) && total > 0 && !has_direct_selector
+    {
+        let title_col = LibrarySort::Title.sql(&tx, ctx.domain).await?;
+        let normalized = sort_title_sql(&title_col);
+        let jump_sql = format!(
+            "WITH ordered AS (
+                SELECT CASE WHEN substr(upper({normalized}),1,1) BETWEEN 'A' AND 'Z' THEN substr(upper({normalized}),1,1) ELSE '#' END AS bucket,
+                       row_number() OVER (ORDER BY {order}) - 1 AS pos
+                FROM {} r {join_meta}
+                LEFT JOIN library_settings s ON s.{}=r.id AND s.media_type='{}'
+                LEFT JOIN quality_profiles p ON p.id=s.quality_profile_id AND p.media_type=s.media_type
+                WHERE {filter}
+            )
+            SELECT bucket, min(pos) FROM ordered GROUP BY bucket ORDER BY bucket",
+            ctx.domain.table(),
+            ctx.domain.target(),
+            ctx.domain.name()
+        );
+        let mut jump_rows = tx.query(&jump_sql, values.clone()).await?;
+        let mut map = BTreeMap::new();
+        while let Some(row) = jump_rows.next().await? {
+            let bucket: String = row.get(0)?;
+            let pos: i64 = row.get(1)?;
+            if let Ok(offset) = u32::try_from(pos) {
+                map.insert(bucket, offset);
+            }
+        }
+        (!map.is_empty()).then_some(map)
+    } else {
+        None
+    };
     let mut items = fetch(
         &tx,
         ctx.domain,
@@ -1296,6 +1418,7 @@ async fn list<const STATISTICS: bool>(
         total,
         limit,
         offset,
+        letter_offsets,
     };
     budget(&result)?;
     Ok(Json(result))
@@ -1487,9 +1610,9 @@ pub(crate) async fn fetch(
         "r.id,r.metadata_id,m.title,m.year,NULL,m.tmdb_id,m.imdb_id,r.path,EXISTS(SELECT 1 FROM artwork_sources a WHERE a.domain='movie' AND a.owner_id=m.tmdb_id AND a.cover_type='poster'),r.monitored"
     };
     let runtime = if d == Domain::Tv {
-        "r.runtime,NULL,r.tvmaze_id,r.episode_order,r.dvd_mapping IS NOT NULL"
+        "r.runtime,NULL,r.tvmaze_id,r.episode_order,r.dvd_mapping IS NOT NULL,r.overview"
     } else {
-        "m.runtime,EXISTS(SELECT 1 FROM collection_movie_refreshes f WHERE f.movie_id=r.id),NULL,m.translations_json"
+        "m.runtime,EXISTS(SELECT 1 FROM collection_movie_refreshes f WHERE f.movie_id=r.id),NULL,m.translations_json,NULL,m.overview"
     };
     let sql = format!(
         "SELECT {core},s.quality_profile_id,p.name,s.series_type,s.season_folder,s.use_scene_numbering,s.monitor_new_items,s.minimum_availability,s.added,{runtime} FROM {} r {} LEFT JOIN library_settings s ON s.{}=r.id AND s.media_type='{}' LEFT JOIN quality_profiles p ON p.id=s.quality_profile_id AND p.media_type=s.media_type WHERE {filter} ORDER BY {order} LIMIT ? OFFSET ?",
@@ -1550,6 +1673,9 @@ pub(crate) async fn fetch(
             imdb_id: r.get(6)?,
             path: r.get(7)?,
             poster,
+            overview: r
+                .get::<Option<String>>(23)?
+                .filter(|s| !s.trim().is_empty()),
             fanart: None,
             monitored: r.get::<i64>(9)? != 0,
             settings: Settings {

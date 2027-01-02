@@ -154,11 +154,12 @@ async fn movie_configuration_draft_binding_and_dispatch_are_refused_before_io() 
         app.request("POST", DRAFT, &json!({"source":null,"config":invalid}), 400)
             .await;
     }
+    // Reasoning: Tribler now accepts add_paused and first queue priority (#900);
+    // seed_ratio_percent (Deluge-only) and rTorrent-only priorities remain rejected.
     for (field, value) in [
-        ("add_paused", json!(true)),
-        ("recent_priority", json!("first")),
-        ("older_priority", json!("first")),
         ("seed_ratio_percent", json!(150)),
+        ("recent_priority", json!("very_low")),
+        ("older_priority", json!("low")),
     ] {
         let mut invalid = input.clone();
         invalid["settings"]["tv"][field] = value;

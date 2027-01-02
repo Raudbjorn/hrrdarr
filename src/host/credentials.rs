@@ -375,6 +375,27 @@ pub(super) fn is_ping(path: &str) -> bool {
     matches!(path, "/ping" | "/sonarr/ping" | "/radarr/ping")
 }
 
+pub(super) fn is_signalr_rest(rest: &str) -> bool {
+    let rest = rest.strip_suffix('/').unwrap_or(rest);
+    rest.eq_ignore_ascii_case("/signalr/messages")
+        || rest.eq_ignore_ascii_case("/signalr/messages/negotiate")
+}
+
+pub(super) fn signalr_application(path: &str) -> Option<&'static str> {
+    for app in ["sonarr", "radarr"] {
+        if let Some(rest) = path.strip_prefix('/').and_then(|p| p.strip_prefix(app))
+            && is_signalr_rest(rest)
+        {
+            return Some(app);
+        }
+    }
+    None
+}
+
+pub(super) fn is_signalr(path: &str) -> bool {
+    signalr_application(path).is_some()
+}
+
 fn application_for(path: &str) -> Option<KeyApplication> {
     if let Some(rest) = path.strip_prefix("/api/v1/") {
         return (rest != "auth" && !rest.starts_with("auth/")).then_some(KeyApplication::Native);
@@ -391,7 +412,7 @@ fn application_for(path: &str) -> Option<KeyApplication> {
                 || rest.starts_with("/MediaCover/")
                 || rest.starts_with("/logfile/")
                 || rest.starts_with("/updatelogfile/")
-                || matches!(rest, "/signalr/messages" | "/signalr/messages/negotiate")
+                || is_signalr_rest(rest)
                 || crate::v3::calendar_paths(domain).contains(&rest))
         {
             return Some(app);

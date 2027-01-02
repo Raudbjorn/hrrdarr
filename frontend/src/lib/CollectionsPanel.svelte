@@ -7,29 +7,89 @@
   // Superseded reads are ignored, writes are serialised through one write state, and the
   // refresh poll never overlaps itself and stops on unmount.
   import { onMount } from 'svelte';
-  import type { CollectionPatch, CollectionRefreshCommand, MovieCollection, QualityProfileSummary, RootFolder, Tag } from './api.generated';
+  import type {
+    CollectionMovie,
+    CollectionPatch,
+    CollectionRefreshCommand,
+    CollectionSort,
+    MovieCollection,
+    QualityProfileSummary,
+    RootFolder,
+    Tag,
+  } from './api.generated';
   import type { Result, SettingsWriteState } from './api';
   import {
-    addImportListExclusion, bulkUpdateCollections, deleteImportListExclusion, getCollection, getCollectionRefresh, listCollectionRefreshes, listCollections, listQualityProfiles,
-    listRootFolders, listTags, startCollectionRefresh, updateCollection,
+    addImportListExclusion,
+    bulkUpdateCollections,
+    deleteImportListExclusion,
+    getCollection,
+    getCollectionRefresh,
+    listCollectionRefreshes,
+    listCollections,
+    listQualityProfiles,
+    listRootFolders,
+    listTags,
+    startCollectionRefresh,
+    updateCollection,
   } from './api';
   import {
-    AVAILABILITIES, AVAILABILITY_LABELS, POLL_INTERVAL_MS, POLL_MAX_MS, countsLabel, membersLoaded, draftDirty, draftOf, isActive, lastSyncLabel,
-    libraryMonitorPatch, listQuery, monitorPatch, pageCount, nextSearchPollDelay, pendingSearchesLabel, policyPatch, policySummary, refreshSummary, SEARCH_POLL_MIN_MS, searchesOutstanding, searchRequestText, visibleSelection, statusText, toggleId,
-    artworkSrc, downloadedPercent, exclusionAction, exclusionInput, memberStateText, progressLabel, ratingsLabel, titleLines,
-    type MonitorFilter, type PolicyDraft,
+    AVAILABILITIES,
+    AVAILABILITY_LABELS,
+    COLLECTION_FILTERS,
+    COLLECTION_SORTS,
+    POLL_INTERVAL_MS,
+    POLL_MAX_MS,
+    SEARCH_POLL_MIN_MS,
+    artworkSrc,
+    countsLabel,
+    downloadedPercent,
+    draftDirty,
+    draftOf,
+    exclusionAction,
+    exclusionInput,
+    isActive,
+    lastSyncLabel,
+    libraryMonitorPatch,
+    listQuery,
+    loadCollectionOverviewOptions,
+    memberStateText,
+    membersLoaded,
+    monitorPatch,
+    nextSearchPollDelay,
+    pageCount,
+    pendingSearchesLabel,
+    policyPatch,
+    policySummary,
+    progressLabel,
+    ratingsLabel,
+    refreshSummary,
+    saveCollectionOverviewOptions,
+    searchRequestText,
+    searchesOutstanding,
+    titleLines,
+    toggleId,
+    visibleSelection,
+    type CollectionLayout,
+    type CollectionOverviewOptions,
+    type MonitorFilter,
+    type PolicyDraft,
   } from './collections-view';
   import ArtworkImage from './ArtworkImage.svelte';
   import CollectionBulkSettings from './CollectionBulkSettings.svelte';
+  import CollectionsFooter from '../features/collections/CollectionsFooter.svelte';
+  import CollectionsOptionsDialog from '../features/collections/CollectionsOptionsDialog.svelte';
   import { thumbnailPath } from './artwork';
-  import type { CollectionMovie } from './api.generated';
 
   // A collection another workspace asked to open; taken once, so a later visit starts normally.
-  let { target = null, ontaken, onadd }: { onadd:(collection:MovieCollection,movie:CollectionMovie)=>void; target?: number | null; ontaken?: () => void } = $props();
+  let { target = null, ontaken, onadd }: { onadd: (collection: MovieCollection, movie: CollectionMovie) => void; target?: number | null; ontaken?: () => void } = $props();
   const LOOKUP_MAX_PAGES = 10;
 
   let items = $state<MovieCollection[]>([]), total = $state(0), page = $state(0);
-  let filter = $state<MonitorFilter>('all'), queryText = $state(''), appliedText = $state('');
+  let filter = $state<MonitorFilter>('all'), sort = $state<CollectionSort>('title'), descending = $state(false);
+  let layout = $state<CollectionLayout>('overview');
+  let viewOptions = $state<CollectionOverviewOptions>(loadCollectionOverviewOptions());
+  let optionsDialog = $state<ReturnType<typeof CollectionsOptionsDialog>>();
+  let queryText = $state(''), appliedText = $state('');
   let loading = $state(false), loadedOnce = $state(false), listError = $state('');
   let selected = $state<number[]>([]);
   let profiles = $state<QualityProfileSummary[]>([]), roots = $state<RootFolder[]>([]), tags = $state<Tag[]>([]), lookupError = $state('');
@@ -51,6 +111,11 @@
   const members = $derived(detail?.movies ?? []);
   const inLibrary = $derived(members.filter(m => m.movie_id !== null));
   const missing = $derived(members.filter(m => m.movie_id === null));
+
+  function updateViewOptions(next: CollectionOverviewOptions) {
+    viewOptions = next;
+    saveCollectionOverviewOptions(next);
+  }
 
   async function loadAll<T>(fetchPage: (offset: number) => Promise<Result<{ items: T[]; total: number }>>): Promise<Result<T[]>> {
     const out: T[] = [];
@@ -74,7 +139,7 @@
   async function loadList() {
     const version = ++listVersion;
     loading = true; listError = '';
-    const result = await listCollections(listQuery(filter, appliedText, page));
+    const result = await listCollections(listQuery(filter, appliedText, page, sort, descending));
     if (!alive || version !== listVersion) return;
     loading = false;
     if (!result.ok) { listError = `Collections could not be loaded: ${result.error}`; return; }
@@ -206,7 +271,7 @@
     if (write !== 'idle') return;
     const listAt = listVersion, detailAt = detailVersion, id = detailId;
     const [list, one] = await Promise.all([
-      listCollections(listQuery(filter, appliedText, page)),
+      listCollections(listQuery(filter, appliedText, page, sort, descending)),
       id === null ? Promise.resolve(null) : getCollection(id),
     ]);
     if (!alive || write !== 'idle') return;
@@ -241,20 +306,31 @@
   <h2>{tr("Collections")}</h2>
   <p>{tr("Movie collections group related movies. Monitoring a collection needs a quality profile, a root folder and a minimum availability; it adds missing movies marked in cinemas or released by a complete refresh from the past 15 days. Refresh again for newer release information. A refresh also updates collection artwork. Excluding a movie keeps collections and import lists from adding it. With “Search on add”, each movie a collection adds is searched automatically on every enabled movie indexer, using the same availability and delay rules as other background searches; a search that cannot start yet keeps retrying and shows why.")}</p>
 
-  <div role="group" aria-label={tr("Refresh collections")}>
+  <div class="toolbar-row" role="group" aria-label={tr("Refresh collections")}>
     <button onclick={() => startRefresh()} disabled={refreshRunning}>{tr("Refresh collections")}</button>
+    <div class="actions" role="group" aria-label={tr("Collection view")}>
+      <button type="button" aria-pressed={layout === 'overview'} onclick={() => { layout = 'overview'; }}>{tr("Overview")}</button>
+      <button type="button" aria-pressed={layout === 'list'} onclick={() => { layout = 'list'; }}>{tr("List")}</button>
+    </div>
+    <button type="button" onclick={event => optionsDialog?.open(event.currentTarget)}>{tr("View options")}</button>
     {#if refreshStarting}<p role="status">{tr("Starting refresh…")}</p>{/if}
     {#if refresh}<p role="status" aria-live="polite" data-refresh-status={refresh.status}>{refreshSummary(refresh)}{#if watching} {tr("Checking again every")} {POLL_INTERVAL_MS / 1000} s.{/if}</p>{/if}
     {#if refreshError}<p role="alert">{refreshError}</p>{/if}
   </div>
 
-  <form role="search" aria-label="Filter collections" onsubmit={applyFilter}>
+  <form class="filter-form" role="search" aria-label="Filter collections" onsubmit={applyFilter}>
     <label>Search collections <input type="search" bind:value={queryText} maxlength="100" /></label>
-    <label>{tr("Show")}
-      <select bind:value={filter} onchange={() => applyFilter()}>
-        <option value="all">{tr("All collections")}</option><option value="monitored">{tr("Monitored")}</option><option value="unmonitored">{tr("Unmonitored")}</option>
-      </select>
-    </label>
+    <label>{tr("Show")}<select bind:value={filter} onchange={() => applyFilter()}>
+        {#each COLLECTION_FILTERS as option (option.value)}
+          <option value={option.value}>{tr(option.label)}</option>
+        {/each}
+      </select></label>
+    <label>{tr("Sort by")}<select bind:value={sort} onchange={() => applyFilter()}>
+        {#each COLLECTION_SORTS as option (option.value)}
+          <option value={option.value}>{tr(option.label)}</option>
+        {/each}
+      </select></label>
+    <button type="button" aria-pressed={descending} onclick={() => { descending = !descending; applyFilter(); }}>{tr("Descending")}</button>
     <button>{tr("Search")}</button>
   </form>
 
@@ -265,7 +341,7 @@
   {#if write === 'busy'}<p role="status">{tr("Saving…")}</p>{/if}
   {#if write === 'uncertain'}<button onclick={reconcile}>{tr("Reload collections")}</button>{/if}
 
-  <div role="group" aria-label={tr("Bulk actions")}>
+  <div class="bulk-bar" role="group" aria-label={tr("Bulk actions")}>
     <label><input type="checkbox" checked={allSelected} disabled={items.length === 0} onchange={e => selectAll(e.currentTarget.checked)} /> {tr("Select all on this page")}</label>
     <button disabled={!idle || selected.length === 0} onclick={() => bulk(true)}>{tr("Monitor selected")}</button>
     <button disabled={!idle || selected.length === 0} onclick={() => bulk(false)}>{tr("Unmonitor selected")}</button>
@@ -284,27 +360,83 @@
     {#if items.length === 0}
       <p role="status">{appliedText || filter !== 'all' ? tr('No collections match this filter.') : tr('No collections yet. Collections appear as movies with collection metadata are added or refreshed.')}</p>
     {:else}
-      <ul aria-label={tr("Collection list")}>
+      <ul
+        class:collection-grid={layout === 'overview'}
+        class:collection-compact={layout === 'list'}
+        class="size-{viewOptions.posterSize}"
+        aria-label={tr("Collection list")}
+      >
         {#each items as c (c.id)}
-          <li>
-            <input type="checkbox" aria-label={tr('Select {0}', { 0: c.title })} checked={selected.includes(c.id)} onchange={e => setSelected(c.id, e.currentTarget.checked)} />
-            {#if artworkSrc(c.poster)}<span class="thumb"><ArtworkImage path={thumbnailPath(artworkSrc(c.poster))} attempt={artworkAttempt} alt="" fallback="" /></span>{/if}
-            <strong>{c.title}</strong>{#if c.translated_title}<span class="secondary"> ({c.translated_title})</span>{/if}
-            <label><input type="checkbox" aria-label={tr('Monitor {0}', { 0: c.title })} checked={c.monitored} disabled={!idle} onchange={e => toggleMonitor(c, e.currentTarget.checked, e.currentTarget)} /> {tr("Monitored")}</label>
-            <span>{countsLabel(c)}</span>
-            {#if membersLoaded(c)} · <span>{progressLabel(c.progress)}</span>
-            {:else if c.tmdb_id !== null}
-              <button aria-label={tr('Refresh {0}', { 0: c.title })} disabled={refreshRunning} onclick={() => startRefresh(c.id)}>{tr("Refresh")}</button>
-            {/if}{#if c.searches_pending > 0} · <span>{pendingSearchesLabel(c)}</span>{/if} · <span>{lastSyncLabel(c.last_info_sync)}</span> · <span>{policySummary(c, profileNames)}</span>
-            <button aria-expanded={detailId === c.id} onclick={() => openDetail(c.id)}>{detailId === c.id ? tr('Hide') : tr('Details for')} {c.title}</button>
+          {@const cardPercent = downloadedPercent(c.progress)}
+          <li class:collection-card={layout === 'overview'}>
+            {#if layout === 'overview'}
+              <div class="card-select">
+                <input type="checkbox" aria-label={tr('Select {0}', { 0: c.title })} checked={selected.includes(c.id)} onchange={e => setSelected(c.id, e.currentTarget.checked)} />
+              </div>
+              <div class="card-poster" aria-hidden="true">
+                {#if artworkSrc(c.poster)}
+                  <ArtworkImage path={thumbnailPath(artworkSrc(c.poster))} attempt={artworkAttempt} alt="" fallback="" />
+                {:else}
+                  <span class="poster-initials">{c.title.slice(0, 2).toUpperCase()}</span>
+                {/if}
+              </div>
+              <div class="card-body">
+                <div class="card-header">
+                  <div>
+                    <strong>{c.title}</strong>{#if c.translated_title}<span class="secondary"> ({c.translated_title})</span>{/if}
+                  </div>
+                  <label class="monitor-toggle">
+                    <input type="checkbox" aria-label={tr('Monitor {0}', { 0: c.title })} checked={c.monitored} disabled={!idle} onchange={e => toggleMonitor(c, e.currentTarget.checked, e.currentTarget)} />
+                    {tr("Monitored")}
+                  </label>
+                </div>
+                {#if viewOptions.showOverview && c.overview}
+                  <p class="card-overview">{c.overview}</p>
+                {/if}
+                <p class="card-meta">
+                  <span>{countsLabel(c)}</span>
+                  {#if !membersLoaded(c) && c.tmdb_id !== null}
+                    <button aria-label={tr('Refresh {0}', { 0: c.title })} disabled={refreshRunning} onclick={() => startRefresh(c.id)}>{tr("Refresh")}</button>
+                  {/if}
+                  {#if c.searches_pending > 0} · <span>{pendingSearchesLabel(c)}</span>{/if}
+                </p>
+                {#if membersLoaded(c) && viewOptions.showProgress}
+                  <div class="card-progress">
+                    <progress max="100" value={cardPercent} aria-label={tr('{0} progress', { 0: c.title })}>{cardPercent}%</progress>
+                    <span>{progressLabel(c.progress)}</span>
+                  </div>
+                {/if}
+                <p class="card-meta">
+                  {#if viewOptions.showLastSync}<span>{lastSyncLabel(c.last_info_sync)}</span>{/if}
+                  {#if viewOptions.showLastSync && viewOptions.showPolicy} · {/if}
+                  {#if viewOptions.showPolicy}<span>{policySummary(c, profileNames)}</span>{/if}
+                </p>
+                <div class="card-actions">
+                  <button aria-expanded={detailId === c.id} onclick={() => openDetail(c.id)}>{detailId === c.id ? tr('Hide') : tr('Details for')} {c.title}</button>
+                </div>
+              </div>
+            {:else}
+              <input type="checkbox" aria-label={tr('Select {0}', { 0: c.title })} checked={selected.includes(c.id)} onchange={e => setSelected(c.id, e.currentTarget.checked)} />
+              {#if artworkSrc(c.poster)}<span class="thumb"><ArtworkImage path={thumbnailPath(artworkSrc(c.poster))} attempt={artworkAttempt} alt="" fallback="" /></span>{/if}
+              <strong>{c.title}</strong>{#if c.translated_title}<span class="secondary"> ({c.translated_title})</span>{/if}
+              <label><input type="checkbox" aria-label={tr('Monitor {0}', { 0: c.title })} checked={c.monitored} disabled={!idle} onchange={e => toggleMonitor(c, e.currentTarget.checked, e.currentTarget)} /> {tr("Monitored")}</label>
+              <span>{countsLabel(c)}</span>
+              {#if membersLoaded(c)} · <span>{progressLabel(c.progress)}</span>
+              {:else if c.tmdb_id !== null}
+                <button aria-label={tr('Refresh {0}', { 0: c.title })} disabled={refreshRunning} onclick={() => startRefresh(c.id)}>{tr("Refresh")}</button>
+              {/if}{#if c.searches_pending > 0} · <span>{pendingSearchesLabel(c)}</span>{/if} · <span>{lastSyncLabel(c.last_info_sync)}</span> · <span>{policySummary(c, profileNames)}</span>
+              <button aria-expanded={detailId === c.id} onclick={() => openDetail(c.id)}>{detailId === c.id ? tr('Hide') : tr('Details for')} {c.title}</button>
+            {/if}
           </li>
         {/each}
       </ul>
-      <nav aria-label={tr("Collection pages")}>
+      <nav class="pager" aria-label={tr("Collection pages")}>
         <button disabled={page === 0 || loading} onclick={() => goTo(page - 1)}>{tr("Previous page")}</button>
         <span>{tr("Page")} {page + 1} of {pages} ({total} collection{total === 1 ? '' : 's'})</span>
         <button disabled={page + 1 >= pages || loading} onclick={() => goTo(page + 1)}>{tr("Next page")}</button>
       </nav>
+
+      <CollectionsFooter {items} {total} />
     {/if}
   {/if}
 
@@ -374,7 +506,7 @@
             {#if m.ratings.length}<span class="ratings"> · {ratingsLabel(m.ratings)}</span>{/if}
             {#if m.overview}<p class="overview">{m.overview}</p>{/if}
             {#if m.movie_id === null && m.state === 'available' && m.tmdb_id}
-              <p><button type="button" disabled={!idle || dirty} onclick={()=>onadd(detail!,m)}>{tr("Add")} {m.title}</button>
+              <p><button type="button" disabled={!idle || dirty} onclick={() => onadd(detail!, m)}>{tr("Add")} {m.title}</button>
               {#if dirty}{tr("Save or discard collection changes before adding a movie.")}{/if}</p>
             {:else if m.state === 'announced'}
               <p>{tr("Not available to add until it reaches cinemas or is released.")}</p>
@@ -408,18 +540,72 @@
       {/if}
     </section>
   {/if}
+
+  <CollectionsOptionsDialog bind:this={optionsDialog} options={viewOptions} onchange={updateViewOptions} />
 </section>
 
 <style>
-  .thumb { display: inline-block; width: 2rem; height: 3rem; vertical-align: middle; border-radius: .2rem; overflow: hidden; }
-  .collection-head { display: flex; gap: 1rem; align-items: flex-start; }
+  .toolbar-row, .filter-form, .bulk-bar, .pager {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.65rem;
+    align-items: end;
+    max-width: none;
+    margin-block: 0.65rem;
+  }
+  .toolbar-row, .bulk-bar, .pager { align-items: center; }
+  .collection-grid {
+    list-style: none;
+    padding: 0;
+    margin: 0.85rem 0;
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 24rem), 1fr));
+    gap: 0.85rem;
+  }
+  .collection-card {
+    display: grid;
+    grid-template-columns: auto auto minmax(0, 1fr);
+    gap: 0.75rem;
+    align-items: start;
+    padding: 0.85rem;
+    border: 1px solid #cbd5de;
+    border-radius: 6px;
+    background: #fff;
+  }
+  .card-poster {
+    width: 4.75rem;
+    aspect-ratio: 2 / 3;
+    border-radius: 4px;
+    overflow: hidden;
+    background: #e4edf5;
+    display: grid;
+    place-items: center;
+    color: #275475;
+    font-weight: 700;
+  }
+  .size-small .card-poster { width: 3.5rem; }
+  .size-large .card-poster { width: 6.25rem; }
+  .poster-initials { font-size: 1.25rem; }
+  .card-body { min-width: 0; display: grid; gap: 0.35rem; }
+  .card-header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 0.4rem; }
+  .monitor-toggle { font-size: 0.88rem; }
+  .card-overview { margin: 0; font-size: 0.88rem; display: -webkit-box; -webkit-line-clamp: 3; line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+  .card-meta { margin: 0; font-size: 0.85rem; color: var(--muted, #485f72); display: flex; flex-wrap: wrap; gap: 0.35rem; align-items: center; }
+  .card-progress { display: flex; flex-wrap: wrap; align-items: center; gap: 0.45rem; font-size: 0.82rem; font-weight: 600; }
+  .card-actions { display: flex; flex-wrap: wrap; gap: 0.45rem; margin-top: 0.25rem; }
+  .collection-compact { list-style: none; padding: 0; display: grid; gap: 0.5rem; }
+  .collection-compact li { padding: 0.5rem; border-bottom: 1px solid #d7e0e7; display: flex; flex-wrap: wrap; gap: 0.45rem; align-items: center; }
+  .thumb { display: inline-block; width: 2rem; height: 3rem; vertical-align: middle; border-radius: 0.2rem; overflow: hidden; }
+  .collection-head { display: flex; gap: 1rem; align-items: flex-start; margin-top: 1rem; }
   .collection-head > div { min-width: 0; overflow-wrap: anywhere; }
-  .poster { display: block; width: 6rem; height: 9rem; flex: 0 0 6rem; border-radius: .25rem; overflow: hidden; }
-  .progress { display: flex; gap: .5rem; align-items: center; flex-wrap: wrap; }
-  .members { list-style: none; padding: 0; display: grid; gap: .75rem; }
-  .members li { display: flex; gap: .75rem; align-items: flex-start; min-width: 0; }
-  .member-poster { display: block; width: 3rem; height: 4.5rem; flex: 0 0 3rem; border-radius: .2rem; overflow: hidden; }
+  .poster { display: block; width: 6rem; height: 9rem; flex: 0 0 6rem; border-radius: 0.25rem; overflow: hidden; }
+  .progress { display: flex; gap: 0.5rem; align-items: center; flex-wrap: wrap; }
+  .members { list-style: none; padding: 0; display: grid; gap: 0.75rem; }
+  .members li { display: flex; gap: 0.75rem; align-items: flex-start; min-width: 0; }
+  .member-poster { display: block; width: 3rem; height: 4.5rem; flex: 0 0 3rem; border-radius: 0.2rem; overflow: hidden; }
   .member-body { min-width: 0; overflow-wrap: anywhere; }
-  .member-body p { margin-block: .25rem; }
-  .secondary, .ratings { color:var(--muted, #526574); }
+  .member-body p { margin-block: 0.25rem; }
+  .secondary, .ratings { color: var(--muted, #526574); }
+  :global(html[data-theme='dark']) .collection-card { background: #192632; border-color: #495d6f; }
+  :global(html[data-theme='dark']) .card-poster { background: #223648; color: #e6eef5; }
 </style>

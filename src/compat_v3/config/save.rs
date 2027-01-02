@@ -262,6 +262,66 @@ pub(super) async fn update(
     Ok((status, saved))
 }
 
+async fn apply_usability(c: &Connection, app: &Application, v: &mut Fields) -> Result<()> {
+    let domain = app.domain;
+    let language_id = match v.remove("uiLanguage") {
+        None => None,
+        Some(raw) => Some(serde_json::from_value::<i32>(raw).map_err(Failure::value)?),
+    };
+    let mode = match v.remove("enableColorImpairedMode") {
+        None => None,
+        Some(raw) => Some(raw.as_bool().ok_or_else(invalid)?),
+    };
+    if language_id.is_none() && mode.is_none() {
+        return Err(invalid());
+    }
+    let next_language = match language_id {
+        None => None,
+        Some(id) => Some(
+            crate::localization::InterfaceLanguage::from_v3_id(domain, id).ok_or_else(invalid)?,
+        ),
+    };
+    complete(v)?;
+    let current_mode = c
+        .query(
+            "SELECT color_impaired FROM ui_accessibility_settings WHERE media_type=?",
+            [app.media()],
+        )
+        .await?
+        .next()
+        .await?
+        .ok_or_else(unavailable)?
+        .get::<i64>(0)?
+        == 1;
+    let mode_changed = mode.is_some_and(|next| next != current_mode);
+    if let Some(next) = mode
+        && mode_changed
+        && c.execute(
+            "UPDATE ui_accessibility_settings SET color_impaired=? WHERE media_type=?",
+            params![next, app.media()],
+        )
+        .await?
+            != 1
+    {
+        return Err(unavailable());
+    }
+    let current_language = crate::library::ui_interface_language(c, domain)
+        .await
+        .map_err(native_error)?;
+    if let Some(lang) = next_language
+        && lang != current_language
+    {
+        crate::library::set_ui_language(c, domain, lang)
+            .await
+            .map_err(native_error)?;
+    } else if mode_changed {
+        crate::library::advance_ui_revision(c)
+            .await
+            .map_err(native_error)?;
+    }
+    Ok(())
+}
+
 fn parse_file_date(tv: bool, raw: &str) -> Result<&'static str> {
     match (tv, raw) {
         (_, "none") => Ok("none"),
@@ -407,11 +467,32 @@ async fn apply(c: &Connection, app: &Application, section: Section, v: &mut Fiel
                 .map_err(native_error)?;
         }
         Section::Lists => {
-            let (level, tag, active) = list_settings(c, app).await?;
-            let level = field(v, "listSyncLevel", level)?;
-            // All library mutations require native per-list preview and consent.
-            if !matches!(level.as_str(), "disabled" | "logOnly") {
+            let (current_level, tag, active) = list_settings(c, app).await?;
+            let sync_level: Option<String> = field(v, "listSyncLevel", None)?;
+            let clean_level: Option<String> = field(v, "cleanLibraryLevel", None)?;
+            if let (Some(sync), Some(clean)) = (&sync_level, &clean_level)
+                && sync != clean
+            {
                 return Err(invalid());
+            }
+            let property = if clean_level.is_some() && sync_level.is_none() {
+                "cleanLibraryLevel"
+            } else {
+                "listSyncLevel"
+            };
+            let level = sync_level.or(clean_level).unwrap_or(current_level);
+            // All library mutations require native per-list preview and consent.
+            match level.as_str() {
+                "disabled" | "logOnly" => {}
+                "keepAndUnmonitor" | "keepAndTag" | "removeAndKeep" | "removeAndDelete" => {
+                    return Err(Failure::because(
+                        StatusCode::BAD_REQUEST,
+                        "consent_required",
+                        "Destructive import list cleanup requires native per-list preview and explicit consent in hrrdarr",
+                        Some(property),
+                    ));
+                }
+                _ => return Err(invalid()),
             }
             let tag = if app.is_tv() {
                 field(v, "listSyncTag", tag)?
@@ -443,25 +524,7 @@ async fn apply(c: &Connection, app: &Application, section: Section, v: &mut Fiel
             )
             .await?;
         }
-        Section::Usability => {
-            unchanged(v, "uiLanguage", ui_language_id(c, domain).await?)?;
-            let mode = v
-                .remove("enableColorImpairedMode")
-                .and_then(|v| v.as_bool())
-                .ok_or_else(invalid)?;
-            if c.execute(
-                "UPDATE ui_accessibility_settings SET color_impaired=? WHERE media_type=?",
-                params![mode, app.media()],
-            )
-            .await?
-                != 1
-            {
-                return Err(unavailable());
-            }
-            crate::library::advance_ui_revision(c)
-                .await
-                .map_err(native_error)?;
-        }
+        Section::Usability => apply_usability(c, app, v).await?,
         Section::Indexers => {
             use crate::providers::indexer_options;
             let mut options = indexer_options::read(c, domain)
