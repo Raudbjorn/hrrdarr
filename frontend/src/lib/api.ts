@@ -1489,8 +1489,8 @@ export const releaseChecks=(manual=false)=>request<ReleaseChecks>(
 export const installRelease=(version:string)=>request<boolean>(
   '/api/v1/system/updates/install',{version},'POST',true);
 export const diagnosticLog=(stream:DiagnosticLog)=>request<LogCatalog>(`/api/v1/system/logs/${stream}`,undefined,undefined,true);
-export const logPath=(stream:DiagnosticLog)=>`/api/v1/system/logs/${stream}/${stream}.txt`;
-export const readLog=(stream:DiagnosticLog)=>send<string>(logPath(stream),{cache:'no-store'},undefined,true,REQUEST_TIMEOUT_MS,true);
+export const logPath=(stream:DiagnosticLog,filename?:string)=>`/api/v1/system/logs/${stream}/${encodeURIComponent(filename??`${stream}.txt`)}`;
+export const readLog=(stream:DiagnosticLog,filename?:string)=>send<string>(logPath(stream,filename),{cache:'no-store'},undefined,true,REQUEST_TIMEOUT_MS,true);
 export const clearDiagnostics=(stream:DiagnosticLog|'events',body:LogClear)=>
   request<void>(stream==='events'?'/api/v1/system/events':`/api/v1/system/logs/${stream}`,body,'DELETE',true);
 

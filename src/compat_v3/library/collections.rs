@@ -141,7 +141,7 @@ async fn resource(
         .retain(|_, value| !value.is_null());
     Ok(row)
 }
-pub(super) async fn read(
+pub(in crate::v3) async fn read(
     State(app): State<Application>,
     path: Option<Path<String>>,
     raw: RawQuery,
