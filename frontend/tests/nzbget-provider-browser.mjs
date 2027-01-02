@@ -64,7 +64,8 @@ page.on('dialog',dialog=>{errors.push(`Unexpected dialog: ${dialog.message()}`);
 // Secrets typed into the UI must never appear in an API response body.
 const secrets=[PASSWORD_ORIGINAL,PASSWORD_ROTATED];
 const leaks=[];page.on('response',async response=>{if(!new URL(response.url()).pathname.startsWith('/api/'))return;try{const body=await response.text();if(secrets.some(s=>body.includes(s)))leaks.push(new URL(response.url()).pathname);}catch{}});
-const editor=page.getByRole('article',{name:'Provider editor'}),activity=page.getByRole('region',{name:'Activity',exact:true});
+// Reasoning: #907 moved Download refresh & command history to Settings -> Providers and unified Activity Queue (#908).
+const editor=page.getByRole('article',{name:'Provider editor'}),activity=page.getByRole('region',{name:'Download client handling and refresh settings',exact:true});
 async function screenshot(name){const path=join(screenshotDirectory,`nzbget-${name}-${screenshotRun}.png`);await page.screenshot({path,fullPage:true});screenshots.push(path);}
 async function api(method,path,data,status=200){const r=await page.request[method](origin+path,{...(data===undefined?{}:{data}),timeout:40000});const text=await r.text();assert.equal(r.status(),status,text);assert.ok(!secrets.some(s=>text.includes(s)),`Secret echoed by ${path}`);return status===204?null:JSON.parse(text);}
 async function until(read,accept,label,timeoutMs=30000){const end=Date.now()+timeoutMs;let last;while(Date.now()<end){last=await read();if(accept(last))return last;await page.waitForTimeout(100);}assert.fail(`${label}: ${JSON.stringify(last)}`);}
@@ -199,11 +200,12 @@ try{
  assert.equal((await api('get','/api/v1/providers')).total,before+1,'Draft must not create a provider');
  // 4. Activity refresh for each domain renders only that category's queue and history.
  await disableSchedules(stored);
- await navigate(page, 'Queue');await idle(activity);
+ await navigate(page, 'Providers');await idle(activity);
  const clientSelect=activity.getByLabel(/^Download client/);await ready(clientSelect);
  assert.equal(await clientSelect.getByRole('option',{name:'NZBGet browser client',exact:true}).count(),1,'NZBGet client must be selectable in Activity');
- await clientSelect.selectOption(created.id);await idle(activity);
  for(const [domain,category,own,other] of [['tv','tv-ng',[1,2],[3,4,5,6]],['movies','movies-ng',[3,4],[1,2,5,6]]]){
+  await navigate(page, 'Providers');await idle(activity);
+  await activity.getByLabel(/^Download client/).selectOption(created.id);await idle(activity);
   await activity.getByLabel(/^Refresh media/).selectOption(domain);await idle(activity);
   const refresh=activity.getByRole('button',{name:'Refresh downloads',exact:true});await ready(refresh);
   const mark=mock.observations.length;
@@ -218,15 +220,17 @@ try{
   assert.deepEqual(rpcCalls(calls),['status','listgroups','history'],`Refresh ${domain} reads status, queue and history`);
   assert.equal(snapshot.total,2);
   assert.deepEqual(snapshot.items.map(i=>[i.download.domain,i.download.category,i.download.name,i.download.status,i.association]).sort(),[[domain,category,names[domain].active,'downloading',null],[domain,category,names[domain].done,'completed',null]].sort());
-  await activity.getByRole('button',{name:'Reload activity',exact:true}).click();await idle(activity);
-  // The overview also renders these jobs; check the explicitly selected scope here.
-  const table=activity.getByRole('region',{name:'Download refresh',exact:true}).getByRole('table');
-  for(const name of [names[domain].active,names[domain].done]){const row=table.getByRole('row').filter({hasText:name});await row.waitFor();await row.getByText(new RegExp(`^${domain} / ${category}\\s*$`)).waitFor();}
+  await activity.getByRole('button',{name:'Reload download handling',exact:true}).click();await idle(activity);
+  await activity.getByText(command.id,{exact:true}).waitFor();
+  assert.equal(await activity.locator('p.error').count(),0,'Download handling must render without errors');
+  await navigate(page, 'Queue');
+  await page.getByLabel('Queue media').selectOption(domain);
+  const table=page.getByRole('table',{name:'Activity queue',exact:true});
+  for(const name of [names[domain].active,names[domain].done]){const row=table.getByRole('row').filter({hasText:name});await row.waitFor();await row.getByText(`${domain==='tv'?'TV':'Movies'} · ${category}`,{exact:true}).waitFor();}
   for(const foreign of ['Foreign.Job.2020','Foreign.Done.2020'])assert.equal(await table.getByRole('row').filter({hasText:foreign}).count(),0,'Foreign jobs must not render');
-  await activity.getByText(new RegExp(`Command ${command.id}`)).waitFor();
   await screenshot(`activity-${domain}`);
  }
- assert.equal(await activity.locator('p.error').count(),0,'Activity must render without errors');
+ assert.equal(await page.locator('p.error').count(),0,'Activity must render without errors');
  assertReadOnly();assert.deepEqual(leaks,[],'Secret leaked into an API response');assert.deepEqual(errors,[]);
  console.log(JSON.stringify({screenshots,mock_requests:mock.observations.length,provider_busy_retries:busyRetries,methods:[...new Set(mock.observations.map(o=>o.rpc))].sort()}));
  console.log('PASS NZBGet ProviderPanel: UI create with per-domain categories, NZBGet priorities and add-paused (shared category rejected client-side without contacting the client), username/password credentials, server readback and reload round trip, saved Test success / missing category / authentication failure with credential replacement, movie-only edit preserving TV and credentials, draft Test without persistence, and Activity refresh listing only each domain category queue and history. Owned 127.0.0.1 mock only; no live NZBGet.');

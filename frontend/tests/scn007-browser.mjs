@@ -133,7 +133,10 @@ const activity=page.getByRole('region',{name:'Activity',exact:true});
 const searches=activity.getByRole('region',{name:'Search commands',exact:true});
 const searchRow=id=>searches.getByRole('table',{name:'Search command history',exact:true}).getByRole('row').filter({hasText:id});
 async function searchState(id){const row=searchRow(id);if(!(await row.count()))return null;return {status:await row.getAttribute('data-status'),text:await row.innerText()};}
-const refreshRow=id=>activity.getByRole('region',{name:'Commands',exact:true}).getByRole('row').filter({hasText:id});
+// Reasoning: #907 moved Download refresh and Refresh command history to Settings -> Providers (#908);
+// Activity Queue retains Search commands and unified per-client queue refresh controls.
+const handling=page.getByRole('region',{name:'Download client handling and refresh settings',exact:true});
+const refreshRow=id=>handling.getByRole('region',{name:'Commands',exact:true}).getByRole('row').filter({hasText:id});
 
 const STATUS_TEXT={queued:'Queued',running:'Running',retry_wait:'Waiting to retry',succeeded:'Succeeded',failed:'Failed',cancelled:'Cancelled'};
 let stoppedWorker=false;
@@ -316,15 +319,15 @@ try{
  assert.ok((await searchState(tvReceipt.commands[0].command_id)).text.includes('Harbor arrival'));
  assert.ok((await searchState(movieReceipt.commands.find(c=>c.target.id===premiere.id).command_id)).text.includes(premiere.title),'Equal numeric IDs keep the names of their own targets');
  await searches.getByText('4 search commands: 4 queued.',{exact:true}).waitFor();
- // A manual download refresh admitted while the worker is parked.
- await activity.getByLabel(/^Download client/).selectOption({label:client.name});
- await until(()=>activity.getByRole('button',{name:'Refresh downloads',exact:true}).isEnabled(),v=>v,'Refresh downloads enabled');
+ // A manual download refresh admitted while the worker is parked (triggered from unified Queue).
+ const queue=activity.getByRole('region',{name:'Client downloads',exact:true});
+ const refreshBtn=queue.getByRole('button',{name:`Refresh TV downloads for ${client.name}`,exact:true});
+ await until(()=>refreshBtn.isEnabled(),v=>v,'Refresh TV downloads enabled');
  const refreshReply=page.waitForResponse(r=>r.request().method()==='POST'&&new URL(r.url()).pathname==='/api/v1/commands');
- await activity.getByRole('button',{name:'Refresh downloads',exact:true}).click();
+ await refreshBtn.click();
  const refreshResponse=await refreshReply;assert.equal(refreshResponse.status(),202,await refreshResponse.text());
  const refresh=await refreshResponse.json();
  assert.equal(refresh.status,'queued');
- await until(async()=>(await refreshRow(refresh.id).count())?refreshRow(refresh.id).innerText():'',t=>/\bqueued\b/.test(t),'Refresh row queued');
  await shot('scn007-activity-queued-desktop');
 
  const navigationsBefore=mainNavigations,readsBefore=searchListReads.length;
@@ -339,7 +342,8 @@ try{
  releaseHeld();
  for(const id of commandIds)await until(()=>searchState(id),s=>s?.status==='failed'&&s.text.includes('Failed')&&s.text.includes('No eligible release found (no_eligible_release)'),`Activity shows the settled search ${id}`,30000,200);
  await searches.getByText('4 search commands: 4 failed.',{exact:true}).waitFor();
- await until(async()=>(await refreshRow(refresh.id).count())?refreshRow(refresh.id).innerText():'',t=>/\bsucceeded\b/.test(t),'Refresh row succeeded via polling',30000,200);
+ // Wait for the queued download refresh command to settle in backend state while staying on Activity.
+ await until(async()=>(await api('get',`/api/v1/commands/${refresh.id}`)).status,s=>s==='succeeded','Refresh command succeeded',30000,200);
  assert.equal(mainNavigations,navigationsBefore,'No page reload or navigation while observing transitions');
  // One read showed the running search and another the settled ones. How many more fit in between
  // depends only on how fast the searches finish.

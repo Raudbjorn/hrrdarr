@@ -70,7 +70,8 @@ page.on('dialog',dialog=>{errors.push(`Unexpected dialog: ${dialog.message()}`);
 // Secrets typed into the UI must never appear in an API response body.
 const secrets=[PASSWORD_ORIGINAL,PASSWORD_ROTATED];
 const leaks=[];page.on('response',async response=>{if(!new URL(response.url()).pathname.startsWith('/api/'))return;try{const body=await response.text();if(secrets.some(s=>body.includes(s)))leaks.push(new URL(response.url()).pathname);}catch{}});
-const editor=page.getByRole('article',{name:'Provider editor'}),activity=page.getByRole('region',{name:'Activity',exact:true});
+// Reasoning: #907 moved Download refresh & command history to Settings -> Providers and unified Activity Queue (#908).
+const editor=page.getByRole('article',{name:'Provider editor'}),activity=page.getByRole('region',{name:'Download client handling and refresh settings',exact:true});
 async function screenshot(name){const path=join(screenshotDirectory,`transmission-${name}-${screenshotRun}.png`);await page.screenshot({path,fullPage:true});screenshots.push(path);}
 async function api(method,path,data,status=200){const r=await page.request[method](origin+path,{...(data===undefined?{}:{data}),timeout:40000});const text=await r.text();assert.equal(r.status(),status,text);assert.ok(!secrets.some(s=>text.includes(s)),`Secret echoed by ${path}`);return status===204?null:JSON.parse(text);}
 async function until(read,accept,label,timeoutMs=30000){const end=Date.now()+timeoutMs;let last;while(Date.now()<end){last=await read();if(accept(last))return last;await page.waitForTimeout(100);}assert.fail(`${label}: ${JSON.stringify(last)}`);}
@@ -237,11 +238,12 @@ try{
  await disableSchedules(stored);
  const ambient=mock.observations.filter(o=>o.rpc==='torrent-get'&&o.ids!==null).length;
  seedTorrents('tv-tx','/srv/tx/films');
- await navigate(page, 'Queue');await idle(activity);
+ await navigate(page, 'Providers');await idle(activity);
  const clientSelect=activity.getByLabel(/^Download client/);await ready(clientSelect);
  assert.equal(await clientSelect.getByRole('option',{name:'Transmission browser client',exact:true}).count(),1,'Transmission client must be selectable in Activity');
- await clientSelect.selectOption(created.id);await idle(activity);
  for(const [domain,category,own,other] of [['tv','tv-tx',[hash('a'),hash('b')],[hash('c'),hash('d'),hash('e')]],['movies','',[hash('c'),hash('d')],[hash('a'),hash('b'),hash('e')]]]){
+  await navigate(page, 'Providers');await idle(activity);
+  await activity.getByLabel(/^Download client/).selectOption(created.id);await idle(activity);
   await activity.getByLabel(/^Refresh media/).selectOption(domain);await idle(activity);
   const refresh=activity.getByRole('button',{name:'Refresh downloads',exact:true});await ready(refresh);
   mark=mock.observations.length;
@@ -259,15 +261,17 @@ try{
   assert.equal(snapshot.total,2);
   assert.deepEqual(snapshot.items.map(i=>[i.download.hash,i.download.domain,i.download.category,i.download.name,i.download.status,i.association]).sort(),[[own[0],domain,category,names[domain].active,'downloading',null],[own[1],domain,category,names[domain].done,'completed',null]].sort());
   assert.ok(snapshot.items.every(i=>!other.includes(i.download.hash)),'Snapshot must stay within its domain placement');
-  await activity.getByRole('button',{name:'Reload activity',exact:true}).click();await idle(activity);
-  // The overview also renders these jobs; check the explicitly selected scope here.
-  const table=activity.getByRole('region',{name:'Download refresh',exact:true}).getByRole('table');
-  for(const name of [names[domain].active,names[domain].done]){const row=table.getByRole('row').filter({hasText:name});await row.waitFor();await row.getByText(new RegExp(`^${domain} / ${category}\\s*$`)).waitFor();}
+  await activity.getByRole('button',{name:'Reload download handling',exact:true}).click();await idle(activity);
+  await activity.getByText(command.id,{exact:true}).waitFor();
+  assert.equal(await activity.locator('p.error').count(),0,'Download handling must render without errors');
+  await navigate(page, 'Queue');
+  await page.getByLabel('Queue media').selectOption(domain);
+  const table=page.getByRole('table',{name:'Activity queue',exact:true});
+  for(const name of [names[domain].active,names[domain].done]){const row=table.getByRole('row').filter({hasText:name});await row.waitFor();await row.getByText(new RegExp(`^${domain==='tv'?'TV':'Movies'} · ${category}\\s*$`)).waitFor();}
   assert.equal(await table.getByRole('row').filter({hasText:'Foreign.Torrent.2020'}).count(),0,'Foreign torrent must not render');
-  await activity.getByText(new RegExp(`Command ${command.id}`)).waitFor();
   await screenshot(`activity-${domain}`);
  }
- assert.equal(await activity.locator('p.error').count(),0,'Activity must render without errors');
+ assert.equal(await page.locator('p.error').count(),0,'Activity must render without errors');
  assertReadOnly();assert.deepEqual(leaks,[],'Secret leaked into an API response');assert.deepEqual(errors,[]);
  console.log(JSON.stringify({screenshots,mock_requests:mock.observations.length,session_rotations:mock.sessions,automatic_full_reads_before_activity:ambient,provider_busy_retries:busyRetries,methods:[...new Set(mock.observations.map(o=>o.rpc))].sort()}));
  console.log('PASS Transmission ProviderPanel: UI create from host/port/SSL/URL base with TV category-label and movie directory placements, priorities and add-paused (shared label and relative directory rejected client-side without contacting the client), server readback and page-reload round trip with write-only password; saved Test with one 409 session handshake, queue-disabled warning, rotated-password authentication alert, credential-only replace, movie-only edit preserving TV scope and credentials; API-only draft tests (overlap problem, unsaved draft) without persistence; Activity refresh for both domains listed placements then read only that domain on the owned mock and rendered real snapshots excluding a foreign torrent. Only session-get/torrent-get reached the mock.');

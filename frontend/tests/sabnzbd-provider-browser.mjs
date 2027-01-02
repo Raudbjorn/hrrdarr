@@ -68,7 +68,8 @@ const errors=[];page.on('pageerror',error=>errors.push(error.message));
 page.on('dialog',dialog=>{errors.push(`Unexpected dialog: ${dialog.message()}`);void dialog.dismiss();});
 // Secrets typed into the UI must never appear in an API response body.
 const leaks=[];page.on('response',async response=>{if(!new URL(response.url()).pathname.startsWith('/api/'))return;try{const body=await response.text();if(secrets.some(secret=>body.includes(secret)))leaks.push(new URL(response.url()).pathname);}catch{}});
-const editor=page.getByRole('article',{name:'Provider editor'}),activity=page.getByRole('region',{name:'Activity',exact:true});
+// Reasoning: #907 moved Download refresh & command history to Settings -> Providers and unified Activity Queue (#908).
+const editor=page.getByRole('article',{name:'Provider editor'}),activity=page.getByRole('region',{name:'Download client handling and refresh settings',exact:true});
 async function screenshot(name){const path=join(screenshotDirectory,`sabnzbd-${name}-${screenshotRun}.png`);await page.screenshot({path,fullPage:true});screenshots.push(path);}
 async function api(method,path,data,status=200){const r=await page.request[method](origin+path,{...(data===undefined?{}:{data}),timeout:40000});const text=await r.text();assert.equal(r.status(),status,text);assert.ok(!text.includes(KEY_ORIGINAL)&&!text.includes(KEY_ROTATED),`Secret echoed by ${path}`);return status===204?null:JSON.parse(text);}
 async function until(read,accept,label,timeoutMs=30000){const end=Date.now()+timeoutMs;let last;while(Date.now()<end){last=await read();if(accept(last))return last;await page.waitForTimeout(100);}assert.fail(`${label}: ${JSON.stringify(last)}`);}
@@ -225,11 +226,12 @@ try{
  await disableSchedules(stored);
  const ambient=mock.observations.filter(o=>o.limit==='500').length;
  seedJobs('tv','tv-sab');seedJobs('movies','movies-sab-new');
- await navigate(page, 'Queue');await idle(activity);
+ await navigate(page, 'Providers');await idle(activity);
  const clientSelect=activity.getByLabel(/^Download client/);await ready(clientSelect);
  assert.equal(await clientSelect.getByRole('option',{name:'SABnzbd browser client',exact:true}).count(),1,'SABnzbd client must be selectable in Activity');
- await clientSelect.selectOption(created.id);await idle(activity);
  for(const [domain,cat,other] of [['tv','tv-sab','movies-sab-new'],['movies','movies-sab-new','tv-sab']]){
+  await navigate(page, 'Providers');await idle(activity);
+  await activity.getByLabel(/^Download client/).selectOption(created.id);await idle(activity);
   await activity.getByLabel(/^Refresh media/).selectOption(domain);await idle(activity);
   const refresh=activity.getByRole('button',{name:'Refresh downloads',exact:true});await ready(refresh);
   mark=mock.observations.length;
@@ -244,14 +246,16 @@ try{
   assert.equal(snapshot.total,2);
   assert.deepEqual(snapshot.items.map(i=>[i.download.domain,i.download.category,i.download.name,i.download.status,i.association]).sort(),[[domain,cat,names[domain].history,'completed',null],[domain,cat,names[domain].queue,'downloading',null]].sort());
   assert.ok(snapshot.items.every(i=>i.download.category!==other),'Snapshot must stay within its domain category');
-  await activity.getByRole('button',{name:'Reload activity',exact:true}).click();await idle(activity);
-  // The overview also renders these jobs; check the explicitly selected scope here.
-  const table=activity.getByRole('region',{name:'Download refresh',exact:true}).getByRole('table');
-  for(const name of [names[domain].queue,names[domain].history]){const row=table.getByRole('row').filter({hasText:name});await row.waitFor();await row.getByText(`${domain} / ${cat}`,{exact:true}).waitFor();}
-  await activity.getByText(new RegExp(`Command ${command.id}`)).waitFor();
+  await activity.getByRole('button',{name:'Reload download handling',exact:true}).click();await idle(activity);
+  await activity.getByText(command.id,{exact:true}).waitFor();
+  assert.equal(await activity.locator('p.error').count(),0,'Download handling must render without errors');
+  await navigate(page, 'Queue');
+  await page.getByLabel('Queue media').selectOption(domain);
+  const table=page.getByRole('table',{name:'Activity queue',exact:true});
+  for(const name of [names[domain].queue,names[domain].history]){const row=table.getByRole('row').filter({hasText:name});await row.waitFor();await row.getByText(`${domain==='tv'?'TV':'Movies'} · ${cat}`,{exact:true}).waitFor();}
   await screenshot(`activity-${domain}`);
  }
- assert.equal(await activity.locator('p.error').count(),0,'Activity must render without errors');
+ assert.equal(await page.locator('p.error').count(),0,'Activity must render without errors');
  assertReadOnly();assert.deepEqual(leaks,[],'Secret leaked into an API response');assert.deepEqual(errors,[]);
  console.log(JSON.stringify({screenshots,mock_requests:mock.observations.length,automatic_refresh_reads_before_activity:ambient,provider_busy_retries:busyRetries,modes:[...new Set(mock.observations.map(o=>o.mode))].sort()}));
  console.log('PASS SABnzbd ProviderPanel: UI create with distinct TV/movie categories and priorities (shared category rejected client-side), server readback and page-reload round trip with write-only key; saved Test success, stale-key authentication alert, credential-only replace, movie-only edit preserving TV scope and credentials, missing-category alert and recovery; API-only draft tests without persistence; Activity refresh for both domains read scoped queue/history on the owned mock and rendered real snapshots. No addurl or other mutation reached the mock.');

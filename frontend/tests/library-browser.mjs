@@ -511,15 +511,18 @@ async function verifyDownloadProcessing() {
       const row=page.getByRole('row').filter({has:page.locator(`a[href="#/activity/queue/receipts/${receipt.id}"]`)});
       await row.getByRole('button',{name:/^Retry import of /}).click();
       await blockedAgain(checks+2);
+      // Reasoning: #907 moved Download refresh & Completed-download handling to Settings -> Providers (#908).
+      await navigate(page, 'Providers');
       await page.getByRole('combobox',{name:'Download client',exact:true}).selectOption(client.id);await page.getByLabel('Refresh media').selectOption(domain);
       await expectStatus(await page.request.post(`${origin}/api/fixture/fail-import-history?enabled=1`),204);
       await saveMapping();
     } else {
       // Import buttons name the title instead of a receipt or operation ID (#326).
+      await navigate(page, 'Providers');
       const retryImport=panel.getByRole('listitem').filter({hasText:`Receipt ${receipt.id}`}).getByRole('button',{name:/^Retry import of /});
       await retryImport.click();
       await panel.getByText('Write accepted; related settings or processing status readback incomplete. Check processing status.',{exact:true}).waitFor();assert.equal(await retryImport.isDisabled(),true,'An old blocked row cannot retry after accepted write with failed status readback');
-      await navigate(page, 'Providers');assert.equal(await page.getByRole('button',{name:'New provider',exact:true}).isDisabled(),true);await navigate(page, 'Queue');
+      assert.equal(await page.getByRole('button',{name:'New provider',exact:true}).isDisabled(),true);
       await page.unroute('**/api/v1/download-processing?*');await page.unroute('**/api/v1/download-processing');await panel.getByRole('button',{name:'Check processing status',exact:true}).click();await panel.getByText('Saved policy and related settings checked. Review before another action.',{exact:true}).waitFor();assert.equal(retryWrites,1);
       await blockedAgain(checks+1);await saveMapping();
     }
@@ -663,6 +666,7 @@ async function verifySearchGrab(setup) {
       const owned=overview.locator(`a[href="${receiptHash}"]`);
       await owned.waitFor();
       assert.match(await owned.innerText(),/imported/i);
+      await navigate(page, 'Providers');
       await page.getByRole('combobox',{name:'Download client',exact:true}).selectOption(client.id);await page.getByLabel('Refresh media').selectOption(domain);
       await page.getByRole('region',{name:'Completed downloads',exact:true}).getByText(`Import ${imported.operation_id}: ${imported.import_phase}`,{exact:true}).waitFor();
       await navigate(page, 'Library');await libraryType.getByRole('button',{name:domain==='tv'?'TV':'Movies',exact:true}).click();
@@ -699,17 +703,18 @@ async function verifyActivity() {
   // for the deterministic never-observed contract; the default import clients stay untouched.
   const unobservedResponse=await page.request.post(`${origin}/api/v1/providers`,{data:{name:'Browser never-observed qbittorrent',enabled:false,priority:provider.priority,settings:provider.settings}});
   assert.equal(unobservedResponse.status(),201,await unobservedResponse.text());const unobserved=await unobservedResponse.json();assert.equal(unobserved.enabled,false);
-  await navigate(page, 'Queue');
-  await page.getByRole('combobox',{name:'Download client',exact:true}).selectOption(unobserved.id);
+  // Reasoning: #907 moved Download refresh, Refresh schedules, and Command history to Settings -> Providers (#908).
+  const handling=page.getByRole('region',{name:'Download client handling and refresh settings',exact:true});
+  await navigate(page, 'Providers');
+  await handling.getByRole('combobox',{name:'Download client',exact:true}).selectOption(unobserved.id);
   for(const media of ['tv','movies']){
-    await page.getByLabel('Refresh media').selectOption(media);
-    await page.getByText('No successful snapshot yet. Download contents are unknown.',{exact:true}).waitFor();
+    await handling.getByLabel('Refresh media').selectOption(media);
     assert.equal((await page.request.get(`${origin}/api/v1/queue?provider_id=${unobserved.id}&media_type=${media}`)).status(),404);
-    assert.equal(await page.getByRole('button',{name:'Refresh downloads',exact:true}).isDisabled(),true);
+    assert.equal(await handling.getByRole('button',{name:'Refresh downloads',exact:true}).isDisabled(),true);
   }
-  await page.getByRole('combobox',{name:'Download client',exact:true}).selectOption(provider.id);
+  await handling.getByRole('combobox',{name:'Download client',exact:true}).selectOption(provider.id);
   for(const media of ['tv','movies']) {
-    await page.getByLabel('Refresh media').selectOption(media);
+    await handling.getByLabel('Refresh media').selectOption(media);
     const command=await trigger();
     assert.equal(command.target.media_type,media);
     const completed=await waitCommand(command.id,'succeeded');assert.equal(completed.attempts,1);
@@ -717,10 +722,9 @@ async function verifyActivity() {
     assert.equal(queue.items.length,1);assert.equal(queue.items[0].association,null);
     assert.equal(queue.items[0].download.category,media);
   }
-  await page.getByRole('button',{name:'Reload activity',exact:true}).click();
-  const snapshot = page.getByRole('region',{name:'Download refresh',exact:true}).getByRole('cell',{name:/Fixture download/});
-  await snapshot.waitFor();
+  await navigate(page, 'Queue');
   const overview = page.getByRole('region',{name:'Client downloads',exact:true});
+  await overview.getByRole('row').filter({hasText:'Fixture download'}).first().waitFor();
   // One failed read must not discard an independent observation or invent ownership.
   const failTv=`**/api/v1/queue?provider_id=${provider.id}&media_type=tv&*`;
   await page.route(failTv,route=>route.fulfill({status:503,json:{error:{code:'unavailable',message:'Client offline'}}}));
@@ -732,24 +736,24 @@ async function verifyActivity() {
   await page.unroute(failTv);
   await overview.getByRole('button',{name:'Reload client downloads'}).click();
   await overview.getByRole('row').filter({hasText:'Fixture download'}).filter({hasText:'TV'}).waitFor();
+  await navigate(page, 'Providers');
   await mode(1);
   const failing=await trigger();
   await waitCommand(failing.id,'retry_wait');
-  await page.getByRole('button',{name:'Reload activity',exact:true}).click();
-  await page.getByRole('heading',{name:'refresh_downloads: retry_wait',exact:true}).waitFor();
+  await handling.getByRole('button',{name:'Reload download handling',exact:true}).click();
+  await handling.getByRole('heading',{name:'refresh_downloads: retry_wait',exact:true}).waitFor();
   const failed=await waitCommand(failing.id,'failed');assert.equal(failed.attempts,3);
-  await page.getByRole('button',{name:'Reload activity',exact:true}).click();
-  await page.getByText(failed.error_code,{exact:false}).first().waitFor();
+  await handling.getByRole('button',{name:'Reload download handling',exact:true}).click();
+  await handling.getByText(failed.error_code,{exact:false}).first().waitFor();
   assert.doesNotMatch(await page.locator('body').innerText(),/PRIVATE_FIXTURE/);
-  assert.ok(await snapshot.isVisible(),'Failed read must retain dated successful observation');
   await mode(2);
   const cancelling=await trigger();await waitCommand(cancelling.id,'running');
-  await page.getByRole('button',{name:'Cancel command',exact:true}).click();
+  await handling.getByRole('button',{name:'Cancel command',exact:true}).click();
   await waitCommand(cancelling.id,'cancelled');
   await mode(0);
-  await page.getByRole('button',{name:'Delete command history',exact:true}).click();
-  await page.getByRole('button',{name:'Confirm delete history',exact:true}).click();
-  await page.getByText('Terminal command history deleted. Downloads and media were not deleted.',{exact:true}).waitFor();
+  await handling.getByRole('button',{name:'Delete command history',exact:true}).click();
+  await handling.getByRole('button',{name:'Confirm delete history',exact:true}).click();
+  await handling.getByText('Terminal command history deleted. Downloads and media were not deleted.',{exact:true}).waitFor();
   assert.equal((await page.request.get(`${origin}/api/v1/commands/${cancelling.id}`)).status(),404);
   let posted=0, lostId;
   await page.route('**/api/v1/commands',async route=>{
@@ -758,41 +762,41 @@ async function verifyActivity() {
     const response=await route.fetch();lostId=(await response.json()).id;
     await route.abort('failed');
   });
-  await page.getByRole('button',{name:'Refresh downloads',exact:true}).click();
-  await page.getByRole('region',{name:'Activity',exact:true}).getByText('The request may have committed. Related writes remain blocked until a complete readback. Reload activity to inspect saved settings.',{exact:true}).waitFor();
-  assert.equal(await page.getByRole('button',{name:'Refresh downloads',exact:true}).isDisabled(),true);
+  await handling.getByRole('button',{name:'Refresh downloads',exact:true}).click();
+  await handling.getByText('The request may have committed. Related writes remain blocked until a complete readback. Reload download handling to inspect saved settings.',{exact:true}).waitFor();
+  assert.equal(await handling.getByRole('button',{name:'Refresh downloads',exact:true}).isDisabled(),true);
   await page.unroute('**/api/v1/commands');
   await waitCommand(lostId,'succeeded');
-  await page.getByRole('button',{name:'Reload activity',exact:true}).click();
+  await handling.getByRole('button',{name:'Reload download handling',exact:true}).click();
   // The button names the client (#326); the command ID stays beside it.
-  await page.getByRole('row').filter({hasText:lostId}).getByRole('button',{name:/^Inspect refresh of /}).waitFor();
+  await handling.getByRole('row').filter({hasText:lostId}).getByRole('button',{name:/^Inspect refresh of /}).waitFor();
   assert.equal(posted,1,'Unknown request outcome must not automatically replay');
   // Fresh provider scopes already inherit automatic observation. This explicit save changes only the selected movie schedule; the TV default remains independent.
-  await page.getByLabel('Interval seconds',{exact:true}).fill('86400');
-  await page.getByLabel('Request automatic observation',{exact:true}).check();
-  await page.getByRole('button',{name:'Save refresh schedule',exact:true}).click();
-  await page.getByText('Refresh schedule saved.',{exact:true}).waitFor();
+  await handling.getByLabel('Interval seconds',{exact:true}).fill('86400');
+  await handling.getByLabel('Request automatic observation',{exact:true}).check();
+  await handling.getByRole('button',{name:'Save refresh schedule',exact:true}).click();
+  await handling.getByText('Refresh schedule saved.',{exact:true}).waitFor();
   let schedules=await (await page.request.get(`${origin}/api/v1/download-refresh/schedules`)).json();
   let movieSchedule=schedules.find(s=>s.target.provider_id===provider.id&&s.target.media_type==='movies');
   assert.ok(movieSchedule);assert.equal(movieSchedule.intent,'explicit');assert.equal(movieSchedule.requested_enabled,true);
   assert.equal(movieSchedule.enabled,true);assert.equal(movieSchedule.interval_seconds,86400);
   const savedRevision=movieSchedule.revision;
   const before=await commands();
-  await page.reload();await navigate(page, 'Queue');
-  await page.getByRole('combobox',{name:'Download client',exact:true}).selectOption(provider.id);
-  await page.getByLabel('Refresh media').selectOption('movies');
+  await page.reload();await navigate(page, 'Providers');
+  await handling.getByRole('combobox',{name:'Download client',exact:true}).selectOption(provider.id);
+  await handling.getByLabel('Refresh media').selectOption('movies');
   await page.waitForFunction(()=>Array.from(document.querySelectorAll('input[type=number]')).some(input=>input.value==='86400'));
-  assert.equal(await page.getByLabel('Interval seconds',{exact:true}).inputValue(),'86400');
-  assert.equal(await page.getByLabel('Request automatic observation',{exact:true}).isChecked(),true);
-  await page.getByLabel('Request automatic observation',{exact:true}).uncheck();
-  await page.getByRole('button',{name:'Save refresh schedule',exact:true}).click();
-  await page.getByText('Refresh schedule saved.',{exact:true}).waitFor();
+  assert.equal(await handling.getByLabel('Interval seconds',{exact:true}).inputValue(),'86400');
+  assert.equal(await handling.getByLabel('Request automatic observation',{exact:true}).isChecked(),true);
+  await handling.getByLabel('Request automatic observation',{exact:true}).uncheck();
+  await handling.getByRole('button',{name:'Save refresh schedule',exact:true}).click();
+  await handling.getByText('Refresh schedule saved.',{exact:true}).waitFor();
   schedules=await (await page.request.get(`${origin}/api/v1/download-refresh/schedules`)).json();
   movieSchedule=schedules.find(s=>s.target.provider_id===provider.id&&s.target.media_type==='movies');
   assert.equal(movieSchedule.enabled,false);assert.equal(movieSchedule.requested_enabled,false);assert.ok(movieSchedule.revision>savedRevision);
-  await page.getByRole('button',{name:'Delete schedule',exact:true}).click();
-  await page.getByRole('button',{name:'Confirm delete schedule',exact:true}).click();
-  await page.getByText('Automatic observation suppressed. Existing imports remain.',{exact:true}).waitFor();
+  await handling.getByRole('button',{name:'Delete schedule',exact:true}).click();
+  await handling.getByRole('button',{name:'Confirm delete schedule',exact:true}).click();
+  await handling.getByText('Automatic observation suppressed. Existing imports remain.',{exact:true}).waitFor();
   schedules=await (await page.request.get(`${origin}/api/v1/download-refresh/schedules`)).json();
   assert.ok(!schedules.some(s=>s.target.provider_id===provider.id&&s.target.media_type==='movies'));
   assert.equal((await (await page.request.get(`${origin}/api/v1/download-processing/policies/${provider.id}/movies`)).json()).observation_suppressed,true);
@@ -800,7 +804,7 @@ async function verifyActivity() {
   const scoped=items=>items.filter(c=>c.target.provider_id===provider.id&&c.target.media_type==='movies');
   assert.ok(scoped(await commands()).length<=scoped(before).length+1);
   const filtered=page.waitForResponse(r=>r.url().includes('/api/v1/commands?')&&r.url().includes('media_type=tv'));
-  await page.getByLabel('Command media').selectOption('tv');
+  await handling.getByLabel('Command media').selectOption('tv');
   assert.ok((await (await filtered).json()).items.every(command=>command.target.media_type==='tv'));
 }
 

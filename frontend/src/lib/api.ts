@@ -715,7 +715,7 @@ const validBlocklistIdentity = (id:BlocklistIdentity) => 'receipt_id' in id ? va
 const invalidBlocklist = <T>(): Promise<Result<T>> => Promise.resolve({ok:false,error:'Invalid blocklist identity or selection.'});
 export const listBlocklist = (query:BlocklistQuery = {}) => {
   const params=new URLSearchParams({limit:String(query.limit??25),offset:String(query.offset??0)});
-  for(const field of ['media_type','series_ids','movie_ids','protocols','sort','sort_direction'] as const) if(query[field]!==undefined) params.set(field,String(query[field]));
+  for(const field of ['media_type','series_ids','movie_ids','protocols','q','sort','sort_direction'] as const) if(query[field]!==undefined) params.set(field,String(query[field]));
   return request<ApiPage<BlocklistEntry>>(`/api/v1/blocklist?${params}`,undefined,undefined,true);
 };
 export const deleteBlocklistEntry = (id:BlocklistIdentity) => validBlocklistIdentity(id) ? request<void>(`/api/v1/blocklist/${'receipt_id' in id ? `failures/${id.receipt_id}` : `${id.application}/${id.fingerprint}/${id.source_id}`}`,undefined,'DELETE',true) : invalidBlocklist<void>();
