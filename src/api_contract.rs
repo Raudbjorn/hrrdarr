@@ -372,6 +372,7 @@ pub fn render() -> String {
         crate::library::LibrarySavedFilter,
         crate::library::LibraryFilterInput,
         crate::library::LibraryFilterDelete,
+        crate::library::SeriesAlternateTitle,
         crate::library::SeriesFacts,
         crate::library::LibraryItem,
         crate::library::LibraryPage,

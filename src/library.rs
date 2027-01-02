@@ -428,6 +428,14 @@ pub struct Season {
     pub statistics: Statistics,
 }
 #[derive(Debug, Serialize, ts_rs::TS)]
+pub struct SeriesAlternateTitle {
+    pub title: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub scene_season: Option<i64>,
+    pub source: String,
+}
+#[derive(Debug, Serialize, ts_rs::TS)]
 pub struct SeriesFacts {
     pub overview: Option<String>,
     pub first_aired: Option<String>,
@@ -435,6 +443,9 @@ pub struct SeriesFacts {
     pub network: Option<String>,
     pub status: Option<String>,
     pub genres: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub alternate_titles: Option<Vec<SeriesAlternateTitle>>,
 }
 #[derive(Debug, Serialize, ts_rs::TS)]
 #[ts(rename = "LibraryItem")]
@@ -466,6 +477,9 @@ pub struct LibraryItem {
     pub imdb_id: Option<String>,
     pub path: String,
     pub poster: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub fanart: Option<String>,
     pub monitored: bool,
     pub settings: Settings,
     pub statistics: Statistics,
@@ -1316,6 +1330,24 @@ async fn detail(
             [id],
         ).await?.next().await?.ok_or_else(missing)?;
         item.imdb_id = row.get(5)?;
+        let mut seen_aliases = BTreeSet::new();
+        let alternate_titles: Vec<SeriesAlternateTitle> =
+            crate::metadata::scene::list_aliases(&tx, id)
+                .await?
+                .into_iter()
+                .filter(|entry| {
+                    seen_aliases.insert((
+                        entry.alias.clone(),
+                        entry.scene_season,
+                        entry.source.clone(),
+                    ))
+                })
+                .map(|entry| SeriesAlternateTitle {
+                    title: entry.alias,
+                    scene_season: entry.scene_season,
+                    source: entry.source,
+                })
+                .collect();
         item.series_facts = Some(SeriesFacts {
             overview: row.get(0)?,
             first_aired: row.get(1)?,
@@ -1334,7 +1366,26 @@ async fn detail(
                 })?
                 .unwrap_or_default(),
             next_airing: row.get(6)?,
+            alternate_titles: (!alternate_titles.is_empty()).then_some(alternate_titles),
         });
+    }
+    let (fanart_kind, fanart_owner) = match ctx.domain {
+        Domain::Tv => ("series", item.tvdb_id),
+        Domain::Movies => ("movie", item.tmdb_id),
+    };
+    if let Some(owner_id) = fanart_owner {
+        let has_fanart = tx
+            .query(
+                "SELECT EXISTS(SELECT 1 FROM artwork_sources WHERE domain=?1 AND owner_id=?2 AND cover_type='fanart')",
+                libsql::params![fanart_kind, owner_id],
+            )
+            .await?
+            .next()
+            .await?
+            .is_some_and(|r| r.get::<i64>(0).unwrap_or(0) != 0);
+        if has_fanart {
+            item.fanart = crate::collections::artwork_path(fanart_kind, Some(owner_id), "fanart");
+        }
     }
     tx.commit().await?;
     Ok(Json(item))
@@ -1499,6 +1550,7 @@ pub(crate) async fn fetch(
             imdb_id: r.get(6)?,
             path: r.get(7)?,
             poster,
+            fanart: None,
             monitored: r.get::<i64>(9)? != 0,
             settings: Settings {
                 episode_order: if d == Domain::Tv { r.get(21)? } else { None },
