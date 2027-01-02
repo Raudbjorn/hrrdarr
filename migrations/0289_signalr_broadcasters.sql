@@ -260,10 +260,91 @@ CREATE TRIGGER live_movie_collection_members_insert AFTER INSERT ON movie_collec
 BEGIN
  INSERT INTO live_changes(scope,entity,action,resource_id) VALUES('movies','collection','updated',NEW.collection_id);
 END;
+CREATE TRIGGER live_movie_collection_members_update AFTER UPDATE ON movie_collection_members
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_id) VALUES('movies','collection','updated',NEW.collection_id);
+END;
 CREATE TRIGGER live_movie_collection_members_delete AFTER DELETE ON movie_collection_members
 WHEN EXISTS(SELECT 1 FROM movie_collections WHERE id=OLD.collection_id)
 BEGIN
  INSERT INTO live_changes(scope,entity,action,resource_id) VALUES('movies','collection','updated',OLD.collection_id);
+END;
+CREATE TRIGGER live_movies_collection_insert AFTER INSERT ON movies
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_id)
+ SELECT DISTINCT 'movies','collection','updated',collection_id
+ FROM movie_collection_members WHERE metadata_id=NEW.metadata_id;
+END;
+CREATE TRIGGER live_movies_collection_update AFTER UPDATE OF metadata_id ON movies
+WHEN OLD.metadata_id IS NOT NEW.metadata_id
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_id)
+ SELECT DISTINCT 'movies','collection','updated',collection_id
+ FROM movie_collection_members WHERE metadata_id IN (OLD.metadata_id,NEW.metadata_id);
+END;
+CREATE TRIGGER live_movies_collection_delete AFTER DELETE ON movies
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_id)
+ SELECT DISTINCT 'movies','collection','updated',collection_id
+ FROM movie_collection_members WHERE metadata_id=OLD.metadata_id;
+END;
+CREATE TRIGGER live_movie_import_exclusions_collection_insert AFTER INSERT ON movie_import_exclusions
+WHEN NEW.excluded=1
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_id)
+ SELECT DISTINCT 'movies','collection','updated',m.collection_id
+ FROM movie_collection_members m JOIN movie_metadata d ON d.id=m.metadata_id
+ WHERE d.tmdb_id=NEW.tmdb_id;
+END;
+CREATE TRIGGER live_movie_import_exclusions_collection_update AFTER UPDATE OF excluded ON movie_import_exclusions
+WHEN OLD.excluded IS NOT NEW.excluded
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_id)
+ SELECT DISTINCT 'movies','collection','updated',m.collection_id
+ FROM movie_collection_members m JOIN movie_metadata d ON d.id=m.metadata_id
+ WHERE d.tmdb_id=NEW.tmdb_id;
+END;
+CREATE TRIGGER live_movie_import_exclusions_collection_delete AFTER DELETE ON movie_import_exclusions
+WHEN OLD.excluded=1
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_id)
+ SELECT DISTINCT 'movies','collection','updated',m.collection_id
+ FROM movie_collection_members m JOIN movie_metadata d ON d.id=m.metadata_id
+ WHERE d.tmdb_id=OLD.tmdb_id;
+END;
+CREATE TRIGGER live_import_list_exclusions_collection_insert AFTER INSERT ON import_list_exclusions
+WHEN NEW.media_type='movies'
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_id)
+ SELECT DISTINCT 'movies','collection','updated',m.collection_id
+ FROM movie_collection_members m JOIN movie_metadata d ON d.id=m.metadata_id
+ WHERE d.tmdb_id=NEW.external_id;
+END;
+CREATE TRIGGER live_import_list_exclusions_collection_update AFTER UPDATE ON import_list_exclusions
+WHEN (OLD.media_type='movies' OR NEW.media_type='movies')
+  AND (OLD.external_id IS NOT NEW.external_id OR OLD.media_type IS NOT NEW.media_type)
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_id)
+ SELECT DISTINCT 'movies','collection','updated',m.collection_id
+ FROM movie_collection_members m JOIN movie_metadata d ON d.id=m.metadata_id
+ WHERE (OLD.media_type='movies' AND d.tmdb_id=OLD.external_id)
+    OR (NEW.media_type='movies' AND d.tmdb_id=NEW.external_id);
+END;
+CREATE TRIGGER live_import_list_exclusions_collection_delete AFTER DELETE ON import_list_exclusions
+WHEN OLD.media_type='movies'
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_id)
+ SELECT DISTINCT 'movies','collection','updated',m.collection_id
+ FROM movie_collection_members m JOIN movie_metadata d ON d.id=m.metadata_id
+ WHERE d.tmdb_id=OLD.external_id;
+END;
+CREATE TRIGGER live_movie_metadata_collection_update AFTER UPDATE ON movie_metadata
+WHEN OLD.title IS NOT NEW.title OR OLD.status IS NOT NEW.status
+  OR OLD.year IS NOT NEW.year OR OLD.tmdb_id IS NOT NEW.tmdb_id
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_id)
+ SELECT DISTINCT 'movies','collection','updated',collection_id
+ FROM movie_collection_members WHERE metadata_id=NEW.id;
 END;
 
 -- Additional queue mutation sources (fanned out to queue, queue/details, queue/status in signalr.rs)
@@ -722,4 +803,23 @@ BEGIN
  INSERT INTO live_changes(scope,entity,action,resource_id) VALUES('tv','calendar','sync',NULL);
  INSERT INTO live_changes(scope,entity,action,resource_id) VALUES('tv','wanted/missing','sync',NULL);
  INSERT INTO live_changes(scope,entity,action,resource_id) VALUES('tv','wanted/cutoff','sync',NULL);
+END;
+
+-- File metadata edits (quality, language, release group, etc.) update episodefile/moviefile and wanted/cutoff
+CREATE TRIGGER live_file_metadata_insert AFTER INSERT ON file_metadata
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_id)
+ VALUES(NEW.media_type,CASE NEW.media_type WHEN 'tv' THEN 'episodefile' ELSE 'moviefile' END,'updated',coalesce(NEW.episode_file_id,NEW.movie_file_id));
+END;
+CREATE TRIGGER live_file_metadata_update AFTER UPDATE ON file_metadata
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_id)
+ VALUES(NEW.media_type,CASE NEW.media_type WHEN 'tv' THEN 'episodefile' ELSE 'moviefile' END,'updated',coalesce(NEW.episode_file_id,NEW.movie_file_id));
+END;
+CREATE TRIGGER live_file_metadata_delete AFTER DELETE ON file_metadata
+WHEN (OLD.media_type='tv' AND EXISTS(SELECT 1 FROM episode_files WHERE id=OLD.episode_file_id))
+  OR (OLD.media_type='movies' AND EXISTS(SELECT 1 FROM movie_files WHERE id=OLD.movie_file_id))
+BEGIN
+ INSERT INTO live_changes(scope,entity,action,resource_id)
+ VALUES(OLD.media_type,CASE OLD.media_type WHEN 'tv' THEN 'episodefile' ELSE 'moviefile' END,'updated',coalesce(OLD.episode_file_id,OLD.movie_file_id));
 END;

@@ -344,10 +344,14 @@ async fn signalr_broadcasts_catalog_providers_and_collections_with_isolation() {
     );
     assert_quiet(&mut ws_movies, "radarr after tv metadata").await;
 
-    // 4. Radarr collections (Movie only, create + delete).
-    c.execute(
-        "INSERT INTO movie_collections(id,tmdb_id,title) VALUES(31,90031,'Harbor Trilogy')",
-        (),
+    // 4. Radarr collections (Movie only: create, member exclusion/library changes, delete).
+    c.execute_batch(
+        "BEGIN;
+         INSERT INTO movie_collections(id,tmdb_id,title,graph_complete) VALUES(31,90031,'Harbor Trilogy',1);
+         INSERT INTO movie_metadata(id,tmdb_id,title,year,status) VALUES(50,90050,'Harbor Part 2',2025,'released');
+         INSERT INTO movie_collection_members(collection_id,metadata_id,origin,release_status)
+           VALUES(31,50,'graph','released');
+         COMMIT;",
     )
     .await
     .unwrap();
@@ -356,14 +360,117 @@ async fn signalr_broadcasts_catalog_providers_and_collections_with_isolation() {
         (
             name.as_str(),
             &body["resource"]["id"],
-            &body["resource"]["title"]
+            &body["resource"]["title"],
+            &body["resource"]["missingMovies"],
+            &body["resource"]["movies"][0]["isExisting"],
+            &body["resource"]["movies"][0]["isExcluded"]
         ),
-        ("collection", &json!(31), &json!("Harbor Trilogy"))
+        (
+            "collection",
+            &json!(31),
+            &json!("Harbor Trilogy"),
+            &json!(1),
+            &json!(false),
+            &json!(false)
+        )
     );
     assert_quiet(&mut ws_tv, "sonarr after radarr collection").await;
-    c.execute("DELETE FROM movie_collections WHERE id=31", ())
+
+    // Excluding and un-excluding a collection member broadcasts updated collection flags and counts.
+    let excl_resp = fx
+        .http
+        .post(format!("{}/radarr/api/v3/exclusions", fx.origin))
+        .header("x-api-key", &fx.radarr_key)
+        .header("content-type", "application/json")
+        .body(json!({"tmdbId":90050,"movieTitle":"Harbor Part 2","movieYear":2025}).to_string())
+        .send()
         .await
         .unwrap();
+    assert_eq!(excl_resp.status(), StatusCode::CREATED);
+    let excl: Value = serde_json::from_slice(&excl_resp.bytes().await.unwrap()).unwrap();
+    let excl_id = excl["id"].as_i64().unwrap();
+    let (name, body) = next_event(&mut ws_movies).await;
+    assert_eq!(
+        (
+            name.as_str(),
+            &body["resource"]["id"],
+            &body["resource"]["missingMovies"],
+            &body["resource"]["movies"][0]["isExcluded"]
+        ),
+        ("collection", &json!(31), &json!(0), &json!(true))
+    );
+    assert_eq!(
+        fx.http
+            .delete(format!("{}/radarr/api/v3/exclusions/{excl_id}", fx.origin))
+            .header("x-api-key", &fx.radarr_key)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::OK
+    );
+    let (name, body) = next_event(&mut ws_movies).await;
+    assert_eq!(
+        (
+            name.as_str(),
+            &body["resource"]["id"],
+            &body["resource"]["missingMovies"],
+            &body["resource"]["movies"][0]["isExcluded"]
+        ),
+        ("collection", &json!(31), &json!(1), &json!(false))
+    );
+
+    // Adding and removing a collection member movie updates isExisting and missingMovies.
+    c.execute(
+        "INSERT INTO movies(id,metadata_id,path) VALUES(50,50,'/movies/HarborPart2')",
+        (),
+    )
+    .await
+    .unwrap();
+    let col_add = collect_until(
+        &mut ws_movies,
+        &[
+            "movie",
+            "collection",
+            "calendar",
+            "wanted/missing",
+            "wanted/cutoff",
+        ],
+    )
+    .await;
+    assert_eq!(col_add["collection"][0]["resource"]["missingMovies"], 0);
+    assert_eq!(
+        col_add["collection"][0]["resource"]["movies"][0]["isExisting"],
+        true
+    );
+    c.execute("DELETE FROM movies WHERE id=50", ())
+        .await
+        .unwrap();
+    let col_del = collect_until(
+        &mut ws_movies,
+        &[
+            "movie",
+            "collection",
+            "calendar",
+            "wanted/missing",
+            "wanted/cutoff",
+        ],
+    )
+    .await;
+    assert_eq!(col_del["collection"][0]["resource"]["missingMovies"], 1);
+    assert_eq!(
+        col_del["collection"][0]["resource"]["movies"][0]["isExisting"],
+        false
+    );
+
+    c.execute_batch(
+        "BEGIN;
+         DELETE FROM movie_collection_members WHERE collection_id=31;
+         DELETE FROM movie_collections WHERE id=31;
+         COMMIT;",
+    )
+    .await
+    .unwrap();
     let (name, body) = next_event(&mut ws_movies).await;
     assert_eq!(
         (name.as_str(), &body["action"], &body["resource"]["id"]),
@@ -601,6 +708,34 @@ async fn signalr_broadcasts_commands_queue_tasks_calendar_wanted_and_health() {
     );
     assert_quiet(&mut ws_movies, "radarr after tv profile cutoff edit").await;
 
+    c.execute_batch(
+        "BEGIN;
+         INSERT INTO episode_files(id,series_id,path) VALUES(11,1,'/tv/Harbor/S01E01.mkv');
+         UPDATE episodes SET episode_file_id=11 WHERE id=11;
+         COMMIT;",
+    )
+    .await
+    .unwrap();
+    let _ = collect_until(&mut ws_tv, &["episodefile", "wanted/cutoff"]).await;
+
+    // Real V3 file-editor quality update on TV updates file_metadata -> broadcasts episodefile + wanted/cutoff.
+    let tv_file_put = fx
+        .http
+        .put(format!("{}/sonarr/api/v3/episodefile/11", fx.origin))
+        .header("x-api-key", &fx.sonarr_key)
+        .header("content-type", "application/json")
+        .body(json!({"id":11,"quality":{"quality":{"id":4}}}).to_string())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(tv_file_put.status(), StatusCode::OK);
+    let tv_q_edit = collect_until(&mut ws_tv, &["episodefile", "wanted/cutoff"]).await;
+    assert_eq!(
+        tv_q_edit["episodefile"][0]["resource"]["quality"]["quality"]["id"],
+        4
+    );
+    assert_quiet(&mut ws_movies, "radarr after tv episodefile quality edit").await;
+
     c.execute(
         "INSERT INTO movie_files(id,movie_id,path) VALUES(21,1,'/movies/HarborFilm/Harbor.Film.mkv')",
         (),
@@ -614,6 +749,21 @@ async fn signalr_broadcasts_commands_queue_tasks_calendar_wanted_and_health() {
     .await;
     assert_eq!(mv_sched["moviefile"][0]["resource"]["id"], 21);
     assert_quiet(&mut ws_tv, "sonarr after moviefile").await;
+
+    // Real V3 file-editor quality update on Movie updates file_metadata -> broadcasts moviefile + wanted/cutoff.
+    v3_put(
+        &fx,
+        "/radarr/api/v3/moviefile/21",
+        &fx.radarr_key,
+        json!({"id":21,"quality":{"quality":{"id":4}}}),
+    )
+    .await;
+    let mv_q_edit = collect_until(&mut ws_movies, &["moviefile", "wanted/cutoff"]).await;
+    assert_eq!(
+        mv_q_edit["moviefile"][0]["resource"]["quality"]["quality"]["id"],
+        4
+    );
+    assert_quiet(&mut ws_tv, "sonarr after moviefile quality edit").await;
 
     // 6. Health (TV-scoped update does not leak to Radarr).
     c.execute(
