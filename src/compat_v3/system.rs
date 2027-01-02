@@ -77,7 +77,9 @@ pub(super) async fn status(State(app): State<Application>) -> Result {
         "isOsx":cfg!(target_os="macos"),
         "isWindows":cfg!(target_os="windows"),
         "authentication":"external",
-        "databaseType":app.db.database_type(),
+        // Both V3 DatabaseType enums describe the engine family. Remote libSQL
+        // speaks SQLite too. Native status reports the transport and libSql name.
+        "databaseType":"sqLite",
         "databaseVersion":sqlite,
         "migrationVersion":version,
         "urlBase":app.prefix(),
