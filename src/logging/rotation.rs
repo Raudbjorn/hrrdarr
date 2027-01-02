@@ -331,6 +331,105 @@ impl RotatingDir {
         read_private_file(dir_fd, filename)
     }
 
+    /// Snapshots `(st_dev, st_ino) -> st_size` for every private regular log
+    /// file currently in `stream` without mutating, rotating, or unlinking files.
+    pub fn snapshot_offsets(&self, stream: DiskStream) -> io::Result<HashMap<(u64, u64), u64>> {
+        {
+            let mut handles = self
+                .handles
+                .lock()
+                .map_err(|_| io::Error::other("log writer lock poisoned"))?;
+            for (tier, open) in handles.iter_mut() {
+                if tier.stream() == stream {
+                    let _ = open.file.flush();
+                }
+            }
+        }
+        let dir_fd = self.dir_for(stream);
+        let mut offsets = HashMap::new();
+        for name in self.read_dir_names(stream)? {
+            if parse_valid_filename(stream, &name).is_none() {
+                continue;
+            }
+            let Ok(stat) = rfs::statat(dir_fd, name.as_str(), AtFlags::SYMLINK_NOFOLLOW) else {
+                continue;
+            };
+            if !is_private_regular(&stat) {
+                continue;
+            }
+            offsets.insert(
+                (stat.st_dev, stat.st_ino),
+                u64::try_from(stat.st_size).unwrap_or(0),
+            );
+        }
+        Ok(offsets)
+    }
+
+    /// Removes only the pre-cutoff byte prefixes of files matching `cutoffs`
+    /// by `(st_dev, st_ino)`: files entirely within `cutoff` are unlinked,
+    /// files with post-cutoff bytes appended are atomically rewritten in `0600`
+    /// mode keeping only `bytes[cutoff..]`, and newly created files are untouched.
+    pub fn prune_cutoffs(
+        &self,
+        stream: DiskStream,
+        cutoffs: &HashMap<(u64, u64), u64>,
+    ) -> io::Result<usize> {
+        if cutoffs.is_empty() {
+            return Ok(0);
+        }
+        let mut handles = self
+            .handles
+            .lock()
+            .map_err(|_| io::Error::other("log writer lock poisoned"))?;
+        handles.retain(|tier, _| tier.stream() != stream);
+        let dir_fd = self.dir_for(stream);
+        let mut targets = Vec::new();
+        for name in self.read_dir_names(stream)? {
+            if parse_valid_filename(stream, &name).is_none() {
+                continue;
+            }
+            let stat = rfs::statat(dir_fd, name.as_str(), AtFlags::SYMLINK_NOFOLLOW)?;
+            if !is_private_regular(&stat) {
+                return Err(io::Error::other(
+                    "refused to prune non-private or symlinked log file",
+                ));
+            }
+            if let Some(&cutoff) = cutoffs.get(&(stat.st_dev, stat.st_ino)) {
+                let file_size = u64::try_from(stat.st_size).unwrap_or(0);
+                targets.push((name, cutoff, file_size));
+            }
+        }
+        let mut affected = 0usize;
+        for (name, cutoff, file_size) in targets {
+            if cutoff == 0 {
+                continue;
+            }
+            if file_size <= cutoff {
+                match rfs::unlinkat(dir_fd, name.as_str(), AtFlags::empty()) {
+                    Ok(()) => affected += 1,
+                    Err(rustix::io::Errno::NOENT) => {}
+                    Err(err) => return Err(io::Error::from(err)),
+                }
+                continue;
+            }
+            let Some(raw) = read_private_bytes(dir_fd, &name)? else {
+                continue;
+            };
+            let cut = usize::try_from(cutoff).unwrap_or(raw.len()).min(raw.len());
+            if cut >= raw.len() {
+                match rfs::unlinkat(dir_fd, name.as_str(), AtFlags::empty()) {
+                    Ok(()) => affected += 1,
+                    Err(rustix::io::Errno::NOENT) => {}
+                    Err(err) => return Err(io::Error::from(err)),
+                }
+            } else {
+                atomic_rewrite_private(dir_fd, &name, &raw[cut..])?;
+                affected += 1;
+            }
+        }
+        Ok(affected)
+    }
+
     /// Closes open writer handles for `stream` and removes every valid private
     /// regular log file belonging to `stream`. Refuses symlinks/non-regular slots.
     pub fn prune(&self, stream: DiskStream) -> io::Result<usize> {
@@ -406,7 +505,7 @@ impl RotatingDir {
     }
 }
 
-fn read_private_file(dir_fd: &OwnedFd, filename: &str) -> io::Result<Option<String>> {
+fn read_private_bytes(dir_fd: &OwnedFd, filename: &str) -> io::Result<Option<Vec<u8>>> {
     let fd = match rfs::openat(
         dir_fd,
         filename,
@@ -439,7 +538,12 @@ fn read_private_file(dir_fd: &OwnedFd, filename: &str) -> io::Result<Option<Stri
             "log file exceeds maximum readable size",
         ));
     }
-    Ok(Some(String::from_utf8_lossy(&bytes).into_owned()))
+    Ok(Some(bytes))
+}
+
+fn read_private_file(dir_fd: &OwnedFd, filename: &str) -> io::Result<Option<String>> {
+    Ok(read_private_bytes(dir_fd, filename)?
+        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned()))
 }
 
 fn file_has_matching_line(

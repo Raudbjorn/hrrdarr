@@ -1024,18 +1024,15 @@ async fn execute_clear(
         }
     }
 
-    // Commit SQLite BEFORE releasing the disk prune gate so SQLite's writer
-    // lock is never held during filesystem unlinking and any rollback aborts
-    // the prune via `CommittedPrune::drop`.
+    // Commit SQLite BEFORE executing the disk prune so SQLite's writer lock is
+    // never held during filesystem I/O, the disk worker never blocks on DB
+    // commit latency, and any rollback leaves disk files untouched.
     tx.commit().await?;
-    if let Some(mut prune) = reserved_prune {
-        if !prune.release() {
-            return Err(unavailable());
-        }
+    if let Some(prune) = reserved_prune {
         let permit = prune_permit;
         tokio::task::spawn_blocking(move || {
             let _permit = permit;
-            prune.wait_released()
+            prune.commit_and_prune()
         })
         .await
         .map_err(|_| unavailable())?

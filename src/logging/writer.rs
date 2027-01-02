@@ -1,16 +1,17 @@
 //! Bounded FIFO disk writer thread shared by `LogStore`.
 //! Owns all disk writes, reads, listings, and generation-guarded prunes so
-//! filesystem I/O is serialized, bounded, cancellable, and race-free.
+//! filesystem I/O is serialized, bounded, cancellable, and race-free without
+//! ever blocking the worker thread on database commit latency.
 use super::{
     RingState, line_visible_to_scope,
     rotation::{DiskLogFile, DiskStream, DiskTier, RotatingDir},
 };
 use std::{
-    collections::VecDeque,
+    collections::{HashMap, VecDeque},
     io,
     sync::{
         Arc, Condvar, Mutex,
-        atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering},
+        atomic::{AtomicU8, AtomicU64, Ordering},
         mpsc,
     },
     thread::JoinHandle,
@@ -21,15 +22,10 @@ const WRITER_WRITE_CAPACITY: usize = 1024;
 const WRITER_CONTROL_CAPACITY: usize = 32;
 const DISK_OP_TIMEOUT: Duration = Duration::from_secs(5);
 const FLUSH_TIMEOUT: Duration = Duration::from_secs(10);
-const GATE_POLL_INTERVAL: Duration = Duration::from_millis(50);
 
 const STATE_PENDING: u8 = 0;
 const STATE_RUNNING: u8 = 1;
 const STATE_CANCELLED: u8 = 2;
-
-const GATE_PENDING: u8 = 0;
-const GATE_COMMITTED: u8 = 1;
-const GATE_ABORTED: u8 = 2;
 
 #[cfg(test)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -38,67 +34,71 @@ pub enum PruneOutcome {
     Conflict,
 }
 
-/// Two-phase commit gate pairing a short SQLite `Immediate` transaction with a
-/// queued FIFO disk prune. Dropping without calling `release()` atomically aborts
-/// the queued prune so disk files are never deleted when SQLite rolls back.
+type CutoffMap = HashMap<(u64, u64), u64>;
+
+/// Non-blocking two-phase disk prune reservation paired with a short SQLite
+/// `Immediate` transaction.
+///
+/// The FIFO worker immediately captures `(st_dev, st_ino) -> byte_offset` at
+/// the reserved generation and keeps serving writes, reads, and listings for
+/// both streams while `tx.commit().await` runs. Dropping this handle on DB
+/// rollback touches nothing on disk; calling `commit_and_prune()` after
+/// `tx.commit()` removes only the pre-cutoff bytes/files and preserves every
+/// record written after reservation.
 pub struct CommittedPrune {
-    gate: Arc<(Mutex<u8>, Condvar)>,
-    reply_rx: Option<mpsc::Receiver<io::Result<usize>>>,
-    decided: bool,
+    queue: Arc<(Mutex<QueueState>, Condvar)>,
+    ring: Arc<Mutex<RingState>>,
+    stream: DiskStream,
+    cutoff_rx: mpsc::Receiver<io::Result<CutoffMap>>,
 }
 
 impl CommittedPrune {
-    fn new(gate: Arc<(Mutex<u8>, Condvar)>, reply_rx: mpsc::Receiver<io::Result<usize>>) -> Self {
-        Self {
-            gate,
-            reply_rx: Some(reply_rx),
-            decided: false,
-        }
-    }
-
-    fn signal(&mut self, value: u8) -> bool {
-        if self.decided {
-            return false;
-        }
-        self.decided = true;
-        let (lock, cv) = &*self.gate;
-        if let Ok(mut state) = lock.lock()
-            && *state == GATE_PENDING
-        {
-            *state = value;
-            cv.notify_all();
-            return true;
-        }
-        false
-    }
-
-    /// Synchronously releases the queued disk prune right after `tx.commit()`
-    /// succeeds (in-memory condvar notify only; never blocks on I/O).
-    pub fn release(&mut self) -> bool {
-        self.signal(GATE_COMMITTED)
-    }
-
-    /// Waits up to `DISK_OP_TIMEOUT` for an already-released disk prune to finish.
-    pub fn wait_released(mut self) -> io::Result<usize> {
-        let Some(rx) = self.reply_rx.take() else {
+    /// Executes the paired disk prune after SQLite `tx.commit()` succeeds,
+    /// waiting up to `DISK_OP_TIMEOUT` for cutoff capture and file pruning.
+    pub fn commit_and_prune(self) -> io::Result<usize> {
+        let cutoffs = self
+            .cutoff_rx
+            .recv_timeout(DISK_OP_TIMEOUT)
+            .map_err(|err| match err {
+                mpsc::RecvTimeoutError::Timeout => io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "log prune cutoff capture timed out",
+                ),
+                mpsc::RecvTimeoutError::Disconnected => {
+                    io::Error::other("log writer terminated during prune cutoff capture")
+                }
+            })??;
+        if cutoffs.is_empty() {
             return Ok(0);
-        };
-        rx.recv_timeout(DISK_OP_TIMEOUT).map_err(|err| match err {
-            mpsc::RecvTimeoutError::Timeout => {
-                io::Error::new(io::ErrorKind::TimedOut, "log disk prune timed out")
-            }
-            mpsc::RecvTimeoutError::Disconnected => {
-                io::Error::other("log writer terminated during committed prune")
-            }
-        })?
-    }
-}
-
-impl Drop for CommittedPrune {
-    fn drop(&mut self) {
-        if !self.decided {
-            let _ = self.signal(GATE_ABORTED);
         }
+        let (reply_tx, reply_rx) = mpsc::channel();
+        {
+            let mut ring_guard = self
+                .ring
+                .lock()
+                .map_err(|_| io::Error::other("log ring lock poisoned"))?;
+            let next_gen = ring_guard.disk_generation(self.stream).saturating_add(1);
+            push_control_to_queue(
+                &self.queue,
+                WriterCommand::PruneCutoffs {
+                    stream: self.stream,
+                    cutoffs,
+                    generation: next_gen,
+                    reply: reply_tx,
+                },
+            )?;
+            ring_guard.set_disk_generation(self.stream, next_gen);
+        }
+        reply_rx
+            .recv_timeout(DISK_OP_TIMEOUT)
+            .map_err(|err| match err {
+                mpsc::RecvTimeoutError::Timeout => {
+                    io::Error::new(io::ErrorKind::TimedOut, "log disk prune timed out")
+                }
+                mpsc::RecvTimeoutError::Disconnected => {
+                    io::Error::other("log writer terminated during committed prune")
+                }
+            })?
     }
 }
 
@@ -125,10 +125,15 @@ enum WriterCommand {
         state: Arc<AtomicU8>,
         reply: mpsc::Sender<io::Result<Option<String>>>,
     },
-    PruneCommitted {
+    CaptureClearCutoff {
         stream: DiskStream,
         generation: u64,
-        gate: Arc<(Mutex<u8>, Condvar)>,
+        reply: mpsc::Sender<io::Result<CutoffMap>>,
+    },
+    PruneCutoffs {
+        stream: DiskStream,
+        cutoffs: CutoffMap,
+        generation: u64,
         reply: mpsc::Sender<io::Result<usize>>,
     },
     #[cfg(test)]
@@ -162,9 +167,31 @@ struct QueueState {
     closed: bool,
 }
 
+fn push_control_to_queue(
+    queue: &(Mutex<QueueState>, Condvar),
+    cmd: WriterCommand,
+) -> io::Result<()> {
+    let (lock, cv) = queue;
+    let mut state = lock
+        .lock()
+        .map_err(|_| io::Error::other("log writer queue poisoned"))?;
+    if state.closed {
+        return Err(io::Error::other("log writer closed"));
+    }
+    if state.pending_controls >= WRITER_CONTROL_CAPACITY {
+        return Err(io::Error::new(
+            io::ErrorKind::WouldBlock,
+            "log diagnostics queue full",
+        ));
+    }
+    state.items.push_back(cmd);
+    state.pending_controls += 1;
+    cv.notify_one();
+    Ok(())
+}
+
 pub(super) struct DiskWriter {
     queue: Arc<(Mutex<QueueState>, Condvar)>,
-    closed: Arc<AtomicBool>,
     applied_app_gen: Arc<AtomicU64>,
     applied_update_gen: Arc<AtomicU64>,
     handle: Option<JoinHandle<()>>,
@@ -187,28 +214,18 @@ impl DiskWriter {
             }),
             Condvar::new(),
         ));
-        let closed = Arc::new(AtomicBool::new(false));
         let applied_app_gen = Arc::new(AtomicU64::new(initial_app_gen));
         let applied_update_gen = Arc::new(AtomicU64::new(initial_update_gen));
         let worker_queue = queue.clone();
-        let worker_closed = closed.clone();
         let worker_app = applied_app_gen.clone();
         let worker_upd = applied_update_gen.clone();
         let handle = std::thread::Builder::new()
             .name("hrrdarr-log-writer".into())
             .spawn(move || {
-                run_worker(
-                    dir,
-                    ring,
-                    worker_queue,
-                    worker_closed,
-                    worker_app,
-                    worker_upd,
-                );
+                run_worker(dir, ring, worker_queue, worker_app, worker_upd);
             })?;
         Ok(Self {
             queue,
-            closed,
             applied_app_gen,
             applied_update_gen,
             handle: Some(handle),
@@ -251,23 +268,7 @@ impl DiskWriter {
     }
 
     fn push_control(&self, cmd: WriterCommand) -> io::Result<()> {
-        let (lock, cv) = &*self.queue;
-        let mut state = lock
-            .lock()
-            .map_err(|_| io::Error::other("log writer queue poisoned"))?;
-        if state.closed {
-            return Err(io::Error::other("log writer closed"));
-        }
-        if state.pending_controls >= WRITER_CONTROL_CAPACITY {
-            return Err(io::Error::new(
-                io::ErrorKind::WouldBlock,
-                "log diagnostics queue full",
-            ));
-        }
-        state.items.push_back(cmd);
-        state.pending_controls += 1;
-        cv.notify_one();
-        Ok(())
+        push_control_to_queue(&self.queue, cmd)
     }
 
     fn wait_control<T>(
@@ -350,12 +351,12 @@ impl DiskWriter {
         )?
     }
 
-    /// Pure in-memory validation and FIFO reservation for a two-phase native
-    /// diagnostics clear. Performs zero disk I/O so it is safe to call inside a
-    /// short SQLite `Immediate` transaction before `tx.commit()`.
+    /// Pure in-memory validation and non-blocking FIFO cutoff reservation for a
+    /// two-phase native diagnostics clear. Performs zero disk I/O inside SQLite's
+    /// transaction and never pauses the disk worker while `tx.commit()` runs.
     pub(super) fn reserve_prune_if_generation(
         &self,
-        ring: &Mutex<RingState>,
+        ring: &Arc<Mutex<RingState>>,
         stream: DiskStream,
         expected_gen: u64,
     ) -> io::Result<Option<CommittedPrune>> {
@@ -367,16 +368,19 @@ impl DiskWriter {
             return Ok(None);
         }
         let next_gen = expected_gen.saturating_add(1);
-        let gate = Arc::new((Mutex::new(GATE_PENDING), Condvar::new()));
-        let (reply_tx, reply_rx) = mpsc::channel();
-        self.push_control(WriterCommand::PruneCommitted {
+        let (cutoff_tx, cutoff_rx) = mpsc::channel();
+        self.push_control(WriterCommand::CaptureClearCutoff {
             stream,
             generation: next_gen,
-            gate: gate.clone(),
-            reply: reply_tx,
+            reply: cutoff_tx,
         })?;
         ring_guard.set_disk_generation(stream, next_gen);
-        Ok(Some(CommittedPrune::new(gate, reply_rx)))
+        Ok(Some(CommittedPrune {
+            queue: self.queue.clone(),
+            ring: ring.clone(),
+            stream,
+            cutoff_rx,
+        }))
     }
 
     /// Stamps `generation` under `ring` and pushes `PruneScoped` into the FIFO
@@ -411,7 +415,6 @@ impl DiskWriter {
 
 impl Drop for DiskWriter {
     fn drop(&mut self) {
-        self.closed.store(true, Ordering::Release);
         let (lock, cv) = &*self.queue;
         if let Ok(mut state) = lock.lock() {
             state.closed = true;
@@ -434,26 +437,6 @@ fn try_begin_control(state: &AtomicU8) -> bool {
         .is_ok()
 }
 
-fn wait_for_gate(gate: &(Mutex<u8>, Condvar), closed: &AtomicBool) -> bool {
-    let (lock, cv) = gate;
-    let Ok(mut state) = lock.lock() else {
-        return false;
-    };
-    while *state == GATE_PENDING {
-        if closed.load(Ordering::Acquire) {
-            *state = GATE_ABORTED;
-            return false;
-        }
-        let Ok((guard, _)) =
-            cv.wait_timeout_while(state, GATE_POLL_INTERVAL, |s| *s == GATE_PENDING)
-        else {
-            return false;
-        };
-        state = guard;
-    }
-    *state == GATE_COMMITTED
-}
-
 fn advance_applied(slot: &AtomicU64, generation: u64) {
     slot.fetch_max(generation, Ordering::Release);
 }
@@ -462,7 +445,6 @@ fn run_worker(
     dir: RotatingDir,
     #[cfg_attr(not(test), allow(unused_variables))] ring: Arc<Mutex<RingState>>,
     queue: Arc<(Mutex<QueueState>, Condvar)>,
-    closed: Arc<AtomicBool>,
     applied_app_gen: Arc<AtomicU64>,
     applied_update_gen: Arc<AtomicU64>,
 ) {
@@ -538,19 +520,24 @@ fn run_worker(
                 let result = read_with_scope(&dir, stream, &filename, scope_filter.as_deref());
                 let _ = reply.send(result);
             }
-            WriterCommand::PruneCommitted {
+            WriterCommand::CaptureClearCutoff {
                 stream,
                 generation,
-                gate,
                 reply,
             } => {
-                if wait_for_gate(&gate, &closed) {
-                    let result = dir.prune_filtered(stream, None);
-                    advance_applied(applied_for(stream), generation);
-                    let _ = reply.send(result);
-                } else {
-                    advance_applied(applied_for(stream), generation);
-                }
+                let result = dir.snapshot_offsets(stream);
+                advance_applied(applied_for(stream), generation);
+                let _ = reply.send(result);
+            }
+            WriterCommand::PruneCutoffs {
+                stream,
+                cutoffs,
+                generation,
+                reply,
+            } => {
+                let result = dir.prune_cutoffs(stream, &cutoffs);
+                advance_applied(applied_for(stream), generation);
+                let _ = reply.send(result);
             }
             #[cfg(test)]
             WriterCommand::PruneIfGeneration {
@@ -683,7 +670,7 @@ fn handle_prune_scoped(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::DirBuilderExt;
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 
     #[test]
     fn timed_out_wait_control_cancels_pending_prune_and_preserves_files() -> io::Result<()> {
@@ -692,16 +679,21 @@ mod tests {
         let rot =
             RotatingDir::open_existing_private(&dir, super::super::RotationConfig::default())?;
         rot.write_line(
+            DiskTier::Info,
+            "2027-01-01T00:00:00.000Z|Info|system|hrrdarr::http|before-clear",
+        )?;
+        rot.write_line(
             DiskTier::Update,
             "2027-01-01T00:00:00.000Z|Info|system|hrrdarr::update|keep",
         )?;
         let mut init_ring = RingState::default();
+        init_ring.set_disk_generation(DiskStream::Application, 1);
         init_ring.set_disk_generation(DiskStream::Update, 1);
         let ring = Arc::new(Mutex::new(init_ring));
-        let writer = DiskWriter::start(rot, ring.clone(), 0, 1)?;
+        let writer = DiskWriter::start(rot, ring.clone(), 1, 1)?;
 
-        // Hold the worker thread on a barrier, queue a real STATE_PENDING prune
-        // behind it, and exercise `wait_control`'s timeout cancellation path.
+        // 1. Hold worker on a barrier, queue a real STATE_PENDING prune, and
+        // exercise `wait_control`'s timeout cancellation path.
         let barrier = Arc::new(std::sync::Barrier::new(2));
         writer.push_control(WriterCommand::TestBarrier(barrier.clone()))?;
         let (reply_tx, reply_rx) = mpsc::channel();
@@ -716,34 +708,71 @@ mod tests {
             .expect_err("pending prune behind stalled worker must time out");
         assert_eq!(err.kind(), io::ErrorKind::TimedOut);
         assert_eq!(cmd_state.load(Ordering::Acquire), STATE_CANCELLED);
-
-        // Release the worker and verify the cancelled prune is skipped cleanly.
         barrier.wait();
         writer.flush();
         let (files, generation) = writer.list(DiskStream::Update, None)?;
         assert_eq!(files.len(), 1);
         assert_eq!(generation, 1);
 
-        // Also verify dropping a `CommittedPrune` (DB rollback) skips disk deletion,
-        // while a delayed commit across multiple gate poll intervals still releases and prunes.
-        let reserved = writer
+        // 2. Dropping a `CommittedPrune` (DB rollback) touches nothing on disk.
+        let aborted = writer
             .reserve_prune_if_generation(&ring, DiskStream::Update, 1)?
             .expect("reservation should succeed for matching generation");
-        drop(reserved);
+        drop(aborted);
         writer.flush();
         let (files_after_abort, gen_after_abort) = writer.list(DiskStream::Update, None)?;
         assert_eq!(files_after_abort.len(), 1);
         assert_eq!(gen_after_abort, 2);
 
-        let mut slow_commit = writer
-            .reserve_prune_if_generation(&ring, DiskStream::Update, 2)?
-            .expect("second reservation should succeed");
-        std::thread::sleep(GATE_POLL_INTERVAL * 3);
-        assert!(slow_commit.release());
-        assert_eq!(slow_commit.wait_released()?, 1);
-        let (files_after_commit, gen_after_commit) = writer.list(DiskStream::Update, None)?;
-        assert!(files_after_commit.is_empty());
-        assert_eq!(gen_after_commit, 3);
+        // 3. An undecided `CommittedPrune` NEVER stalls the worker: writes,
+        // reads, and flushes for BOTH streams succeed immediately while the
+        // commit is pending, and committing later strips only pre-cutoff bytes.
+        let pending_app = writer
+            .reserve_prune_if_generation(&ring, DiskStream::Application, 1)?
+            .expect("app reservation should succeed");
+        {
+            let mut state = ring.lock().unwrap();
+            let next_app = state.disk_generation(DiskStream::Application) + 1;
+            assert!(writer.enqueue_batch(
+                &[(
+                    DiskTier::Info,
+                    "2027-01-01T00:00:05.000Z|Info|system|hrrdarr::http|after-reserve".into(),
+                )],
+                next_app,
+            ));
+            state.set_disk_generation(DiskStream::Application, next_app);
+            let next_upd = state.disk_generation(DiskStream::Update) + 1;
+            assert!(writer.enqueue_batch(
+                &[(
+                    DiskTier::Update,
+                    "2027-01-01T00:00:05.000Z|Info|system|hrrdarr::update|concurrent-upd".into(),
+                )],
+                next_upd,
+            ));
+            state.set_disk_generation(DiskStream::Update, next_upd);
+        }
+        // Worker stays responsive without waiting for `pending_app`.
+        writer.flush();
+        let upd_text = writer
+            .read(DiskStream::Update, "update.txt", None)?
+            .expect("update log readable while app clear commit is pending");
+        assert!(upd_text.contains("concurrent-upd"));
+
+        // Completing the slow commit strips only `before-clear` and preserves
+        // `after-reserve` in a 0600 file.
+        assert_eq!(pending_app.commit_and_prune()?, 1);
+        let app_text = writer
+            .read(DiskStream::Application, "hrrdarr.txt", None)?
+            .expect("post-reserve log must survive committed cutoff prune");
+        assert!(!app_text.contains("before-clear"));
+        assert!(app_text.contains("after-reserve"));
+        assert_eq!(
+            std::fs::symlink_metadata(dir.join("hrrdarr.txt"))?
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
 
         drop(writer);
         std::fs::remove_dir_all(dir)?;
