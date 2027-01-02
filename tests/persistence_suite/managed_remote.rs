@@ -37,7 +37,7 @@ async fn managed_remote_lifecycle() -> Result<(), Error> {
         let dir = std::env::temp_dir().join(format!("hrrdarr-sqld-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir(&dir)?;
         let addr = std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?;
-        let _fixture = Fixture(
+        let fixture = Fixture(
             Command::new("sqld")
                 .env_clear()
                 .args(["--http-listen-addr", &addr.to_string(), "-d"])
@@ -132,8 +132,55 @@ async fn managed_remote_lifecycle() -> Result<(), Error> {
             listener.local_addr()?,
             archive.backup.id
         );
-        let router = backup::router(db.clone());
+        let addr = listener.local_addr()?;
+        let router = backup::router_with_limits(
+            db.clone(),
+            backup::ApiLimits {
+                restore_budget: Duration::from_secs(3),
+                ..Default::default()
+            },
+        );
         let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        if !upgrade {
+            // Stall responses from this disposable server, then prove restore can reacquire both locks.
+            let http = reqwest::Client::builder()
+                .timeout(Duration::from_secs(15))
+                .build()?;
+            let zip = http
+                .get(route.replace("/restore", "/download"))
+                .send()
+                .await?
+                .error_for_status()?
+                .bytes()
+                .await?;
+            let signal = |sig: &str| {
+                Command::new("kill")
+                    .arg(sig)
+                    .arg(fixture.0.id().to_string())
+                    .status()
+            };
+            assert!(signal("-STOP")?.success());
+            let limits = BackupLimits {
+                budget: Duration::from_secs(1),
+                ..BackupLimits::command()
+            };
+            let failure = tokio::time::timeout(
+                Duration::from_secs(10),
+                backup::create_backup(&db, BackupType::Manual, limits),
+            )
+            .await?
+            .unwrap_err();
+            assert_eq!(failure.0, "backup_timeout");
+            let response = http
+                .post(format!("http://{addr}/api/v1/system/restore/upload"))
+                .header("Content-Type", "application/zip")
+                .body(zip)
+                .send()
+                .await?;
+            assert_eq!(response.status(), 503);
+            assert!(response.text().await?.contains("backup_timeout"));
+            assert!(signal("-CONT")?.success());
+        }
         let response = reqwest::Client::new()
             .post(route)
             .timeout(Duration::from_secs(30))

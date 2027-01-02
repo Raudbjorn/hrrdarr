@@ -723,7 +723,10 @@ async fn run(
     let started = Instant::now();
     let deadline = started + limits.budget;
     let created_at = now();
-    let (folder, retention_days, aliases) = destination(db, deadline).await?;
+    let (folder, retention_days, aliases) =
+        tokio::time::timeout_at(deadline.into(), destination(db, deadline))
+            .await
+            .map_err(|_| TIMEOUT)??;
     let prepare_folder = folder.clone();
     let (type_dir, staging) =
         tokio::task::spawn_blocking(move || prepare(&prepare_folder, backup_type))
@@ -733,20 +736,25 @@ async fn run(
     let snapshot = staging.path().join(DATABASE_NAME);
     match source {
         Source::Live => {
-            let conn = db.open().await.map_err(|_| STORAGE)?;
-            let pages = |sql: &'static str| {
-                let conn = conn.clone();
-                async move {
-                    conn.query(sql, ())
-                        .await?
-                        .next()
-                        .await?
-                        .ok_or(libsql::Error::QueryReturnedNoRows)?
-                        .get::<i64>(0)
-                }
-            };
-            let bytes = pages("PRAGMA page_count").await.map_err(|_| SNAPSHOT)?
-                * pages("PRAGMA page_size").await.map_err(|_| SNAPSHOT)?;
+            let (conn, bytes) = tokio::time::timeout_at(deadline.into(), async {
+                let conn = db.open().await.map_err(|_| STORAGE)?;
+                let pages = |sql: &'static str| {
+                    let conn = conn.clone();
+                    async move {
+                        conn.query(sql, ())
+                            .await?
+                            .next()
+                            .await?
+                            .ok_or(libsql::Error::QueryReturnedNoRows)?
+                            .get::<i64>(0)
+                    }
+                };
+                let bytes = pages("PRAGMA page_count").await.map_err(|_| SNAPSHOT)?
+                    * pages("PRAGMA page_size").await.map_err(|_| SNAPSHOT)?;
+                Ok::<_, BackupFailure>((conn, bytes))
+            })
+            .await
+            .map_err(|_| TIMEOUT)??;
             if bytes.max(0) as u64 > limits.max_database_bytes {
                 return Err(TOO_LARGE);
             }

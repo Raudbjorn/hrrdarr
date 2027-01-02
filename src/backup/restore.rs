@@ -595,7 +595,9 @@ pub(crate) async fn stage(
         .to_path_buf();
     let paths = Paths::new(&db_path).map_err(|_| io_failure())?;
     let deadline = Instant::now() + limits.restore_budget;
-    let _guard = RESTORE_LOCK.lock().await;
+    let _guard = tokio::time::timeout_at(deadline.into(), RESTORE_LOCK.lock())
+        .await
+        .map_err(|_| budget())?;
     let _process_lock = paths.lock().map_err(|_| io_failure())?;
     let pending = paths.pending();
     if fs::symlink_metadata(&pending).is_ok() {
@@ -688,8 +690,12 @@ pub(crate) async fn stage(
         SnapshotError::Unreadable => invalid_archive("The backup database cannot be opened"),
     })?;
     if db.local_path().is_none() {
-        let conn = db.open().await.map_err(|_| io_failure())?;
-        let (version, history_sql) = db::migration_history(&conn).await.map_err(|_| history())?;
+        let (version, history_sql) = tokio::time::timeout_at(deadline.into(), async {
+            let conn = db.open().await.map_err(|_| io_failure())?;
+            db::migration_history(&conn).await.map_err(|_| history())
+        })
+        .await
+        .map_err(|_| budget())??;
         if version != history_sql.len()
             || version != facts.schema_version
             || history_sql
