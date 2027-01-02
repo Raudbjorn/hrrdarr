@@ -86,12 +86,10 @@ try {
   assert.equal(rows.length,2);
   assert.ok(rows.every(r=>r.status==='cancelled' && r.cancelled===expected.length));
   await panel.getByLabel('Search scope').selectOption({label:'Season 1'});
+  const autoAccepted=page.waitForResponse(r=>r.url().endsWith('/api/v1/search/commands')&&r.request().method()==='POST');
   await button('Interactive season search').click();
-  const manual=panel.getByRole('region',{name:'Search and download'});
-  await manual.getByLabel('Download search indexer').selectOption({label:'Group torznab'});
-  const accepted=page.waitForResponse(r=>r.url().endsWith('/api/v1/search/commands')&&r.request().method()==='POST');
-  await button('Search to choose a download').click();
-  const response=await accepted;
+  const manual=panel.getByRole('region',{name:'Release search',exact:true});
+  const response=await autoAccepted;
   assert.equal(response.status(),202);
   const command=await response.json();
   assert.equal(command.mode,'interactive');
@@ -100,6 +98,7 @@ try {
   const payload=response.request().postDataJSON();
   delete payload.season;
   await api('POST','/api/v1/search/commands',payload,409);
+  assert.equal(await manual.getByLabel('Search indexer').inputValue(),'all');
   assert.deepEqual(await history(),rows);
   assert.deepEqual(errors,[]);
   console.log('PASS actual series/season group HTTP admission, eligible membership, progress, cancellation, rejected missing source, reload, explicit same-key retry and lost response recovery. Worker stopped. No live dispatch.');

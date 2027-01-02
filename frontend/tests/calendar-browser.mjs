@@ -114,7 +114,7 @@ try{
  const releasePanel=cal.getByRole('region',{name:'Release search',exact:true});
  // The empty state also contains the Manage providers link.
  await releasePanel.getByText(/^No providers configured\./).waitFor();
- assert.ok(await releasePanel.getByRole('button',{name:'Find releases'}).isDisabled());
+ assert.ok(await releasePanel.getByRole('button',{name:'Interactive search'}).isDisabled());
  await cal.getByRole('button',{name:'Close release search'}).click();
  assert.ok(await releases.evaluate(button=>button===document.activeElement));
  await page.keyboard.press('Escape');

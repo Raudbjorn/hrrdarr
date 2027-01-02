@@ -161,7 +161,7 @@
         <p role="status">{tr("No episodes in this season.")}</p>
       {:else}
         <ReleaseSearchPanel target={{media_type:'episode',id:page.data.items[0].id}}
-          season={selected} label={searchScope(selected)} {onsettings}/>
+          season={selected} label={searchScope(selected)} initialSearch="interactive" {onsettings}/>
       {/if}
     {/await}
   {/if}

@@ -15,7 +15,7 @@ const page=await browser.newPage();page.setDefaultTimeout(20000);
 const errors=[];page.on('pageerror',error=>errors.push(error.message));
 page.on('dialog',dialog=>{errors.push(`Unexpected dialog: ${dialog.message()}`);void dialog.dismiss();});
 const editor=page.getByRole('article',{name:'Provider editor'});
-const search=page.getByRole('region',{name:'Search and download',exact:true}),rss=page.getByRole('region',{name:'RSS automation',exact:true});
+const search=page.getByRole('region',{name:'Release search',exact:true}),rss=page.getByRole('region',{name:'RSS automation',exact:true});
 async function request(base,method,path,data,status=200){
  const response=await page.request[method](base+path,{...(data===undefined?{}:{data}),timeout:10000});
  assert.equal(response.status(),status,await response.text());return status===204?null:response.json();
@@ -63,7 +63,7 @@ async function openSearch(domain,indexer,clientId='',external=202){
  // Library titles are links (#327): they navigate, so new-tab clicks and address copying must work.
  await page.getByRole('complementary',{name:'Library collection'}).getByRole('link',{name:new RegExp(`^Search ${domain==='tv'?'series':'movie'} ${external}`)}).click();
  await page.getByRole('button',{name:domain==='tv'?'Search releases for Search pilot':'Search movie releases',exact:true}).click();
- await ready(search.getByLabel(/^Download search indexer/));await search.getByLabel(/^Download search indexer/).selectOption(indexer.id);
+ await ready(search.getByLabel(/^Search indexer/));await search.getByLabel(/^Search indexer/).selectOption(indexer.id);
  await ready(search.getByLabel(/^Search download client/));await search.getByLabel(/^Search download client/).selectOption(clientId);
  assert.equal(await search.getByLabel(/^Search download client/).inputValue(),clientId);
 }

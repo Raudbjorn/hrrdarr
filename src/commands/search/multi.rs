@@ -212,7 +212,7 @@ pub(super) async fn usable_for_target(
         if !crate::providers::indexer_matches_owner(c, source.indexer_id, media, owner).await? {
             continue;
         }
-        if selection_kind == rss::SelectionKind::Default {
+        if selection_kind == rss::SelectionKind::Default && mode == SearchMode::Automatic {
             match client
                 .selection_plan(
                     c,

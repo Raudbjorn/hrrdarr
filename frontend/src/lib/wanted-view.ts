@@ -82,9 +82,16 @@ export function cutoffLabel(item: TvWantedItem | MovieWantedItem): string {
 
 export function searchBody(
   requestId: string, kind: WantedKind, selection: WantedSelection,
-  indexer: { id: string; revision: number }, client: ClientSelection,
+  indexer: { id: string; revision: number } | null | undefined, client: ClientSelection,
 ): WantedSearchInput {
-  return { request_id: requestId, kind, selection, indexer_id: indexer.id, indexer_revision: indexer.revision, client_selection: client, priority: 'normal' };
+  return {
+    request_id: requestId,
+    kind,
+    selection,
+    ...(indexer ? { indexer_id: indexer.id, indexer_revision: indexer.revision } : {}),
+    client_selection: client,
+    priority: 'normal',
+  };
 }
 
 export function selectedIds(selection: ReadonlySet<number>): number[] {

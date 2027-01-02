@@ -19,6 +19,8 @@ pub(super) struct ParsedRequest {
     pub episode_ids: Vec<i64>,
     pub replace: bool,
     pub release_group: Option<String>,
+    pub indexer_flags: Option<i64>,
+    pub release_type: Option<i64>,
     pub download_id: Option<String>,
     pub source: String,
     pub mode: Mode,
@@ -36,6 +38,8 @@ impl ParsedRequest {
                 false,
                 None,
                 None,
+                None,
+                None,
                 r.source,
                 r.mode,
                 r.destination,
@@ -47,6 +51,8 @@ impl ParsedRequest {
                 r.episode_ids,
                 r.replace,
                 r.release_group,
+                r.indexer_flags,
+                r.release_type,
                 r.download_id,
                 r.source,
                 r.mode,
@@ -58,6 +64,8 @@ impl ParsedRequest {
                 MediaTarget::Episode(r.episode_id),
                 None,
                 false,
+                None,
+                None,
                 None,
                 None,
                 r.source,
@@ -80,11 +88,37 @@ impl ParsedRequest {
         episode_ids: Option<Vec<i64>>,
         replace: bool,
         release_group: Option<String>,
+        indexer_flags: Option<i64>,
+        release_type: Option<i64>,
         download_id: Option<String>,
         source: String,
         mode: Mode,
         destination: String,
     ) -> Result<Self> {
+        let tv = matches!(target, MediaTarget::Episode(_));
+        if let Some(ref group) = release_group
+            && (group.len() > 1024 || group.contains('\0'))
+        {
+            return Err(Error::bad(
+                "release_group must contain at most 1024 bytes and no NUL",
+            ));
+        }
+        if let Some(flags) = indexer_flags {
+            let max = if tv { 511 } else { 4095 };
+            if !(0..=max).contains(&flags) {
+                return Err(Error::bad("indexer_flags is outside the domain catalog"));
+            }
+        }
+        if let Some(rt) = release_type {
+            if !tv {
+                return Err(Error::bad(
+                    "release_type is only valid for TV episode imports",
+                ));
+            }
+            if !(0..=3).contains(&rt) {
+                return Err(Error::bad("release_type must be between 0 and 3"));
+            }
+        }
         let resolved_episodes = match (&target, episode_ids) {
             (MediaTarget::Movie(_), Some(_)) => {
                 return Err(Error::bad(
@@ -127,6 +161,8 @@ impl ParsedRequest {
             episode_ids: resolved_episodes,
             replace,
             release_group,
+            indexer_flags,
+            release_type,
             download_id,
             source,
             mode,

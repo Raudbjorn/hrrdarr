@@ -12,7 +12,7 @@ const errors=[];page.on('pageerror',error=>errors.push(error.message));
 page.on('dialog',dialog=>{errors.push(`Unexpected dialog: ${dialog.message()}`);void dialog.dismiss();});
 const editor=page.getByRole('article',{name:'Provider editor'});
 const rss=page.getByRole('region',{name:'RSS automation',exact:true});
-const search=page.getByRole('region',{name:'Search and download',exact:true});
+const search=page.getByRole('region',{name:'Release search',exact:true});
 async function api(method,path,data,status=200){
  const response=await page.request[method](origin+path,{...(data===undefined?{}:{data}),timeout:10000});
  assert.equal(response.status(),status,await response.text());return status===204?null:response.json();
@@ -49,7 +49,7 @@ async function openSearch(domain){
  // Library titles are links (#327): they navigate, so new-tab clicks and address copying must work.
  await page.getByRole('complementary',{name:'Library collection'}).getByRole('link',{name:new RegExp(`^Fixture ${domain==='tv'?'series':'movie'}`)}).click();
  await page.getByRole('button',{name:domain==='tv'?'Search releases for Pilot':'Search movie releases',exact:true}).click();
- await ready(search.getByLabel(/^Download search indexer/));
+ await ready(search.getByLabel(/^Search indexer/));
 }
 async function openRss(domain){
  await navigate(page, 'RSS');
@@ -62,7 +62,7 @@ async function checkSelection(panel,indexerLabel,clientLabel,bound,unbound,clien
  // Binding constrains server-side default resolution; explicit user intent can override it.
  assert.equal(await select.inputValue(),'');
  await panel.getByText(/Default selection uses this indexer/).waitFor();
- const actions=panel===rss?['Run RSS now','Save RSS schedule']:['Search to choose a download','Search and download best match'];
+ const actions=panel===rss?['Run RSS now','Save RSS schedule']:['Interactive search','Search and download best match'];
  for(const name of actions)await ready(panel.getByRole('button',{name,exact:true}));
  await select.selectOption(client.alternativeId);assert.equal(await select.inputValue(),client.alternativeId);
  for(const name of actions)await ready(panel.getByRole('button',{name,exact:true}));
@@ -103,9 +103,9 @@ try{
   const saved=page.waitForResponse(r=>r.request().method()==='POST'&&new URL(r.url()).pathname==='/api/v1/rss/schedules');
   await rss.getByRole('button',{name:'Save RSS schedule',exact:true}).click();const response=await saved;assert.equal(response.status(),200);
   const schedule=await response.json();assert.equal(schedule.target.client_id,null);assert.equal(schedule.target.selection_kind,'default');assert.equal(schedule.target.media_type,domain);assert.equal(schedule.enabled,false);
-  await openSearch(domain);await checkSelection(search,'Download search indexer','Search download client',bound,unbound,client,true);
+  await openSearch(domain);await checkSelection(search,'Search indexer','Search download client',bound,unbound,client,true);
   const accepted=page.waitForResponse(r=>r.request().method()==='POST'&&new URL(r.url()).pathname==='/api/v1/search/commands');
-  await search.getByRole('button',{name:'Search to choose a download',exact:true}).click();const responseSearch=await accepted;assert.equal(responseSearch.status(),202);
+  await search.getByRole('button',{name:'Interactive search',exact:true}).click();const responseSearch=await accepted;assert.equal(responseSearch.status(),202);
   const command=await responseSearch.json();assert.equal(command.source.client_id,null);assert.equal(command.source.selection_kind,'default');assert.equal(command.source.media_type,domain);
  }
  await updateProvider(client.id,{enabled:false});await edit(bound);
@@ -119,7 +119,7 @@ try{
   }
   for(const domain of ['tv','movies']){
    await openRss(domain);await checkSelection(rss,'RSS indexer','RSS download client',bound,unbound,client,false);
-   await openSearch(domain);await checkSelection(search,'Download search indexer','Search download client',bound,unbound,client,false);
+   await openSearch(domain);await checkSelection(search,'Search indexer','Search download client',bound,unbound,client,false);
   }
  }
  // A removed client remains visible until the user explicitly clears each binding.

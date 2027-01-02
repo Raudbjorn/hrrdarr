@@ -38,13 +38,19 @@ function path(v: unknown): v is string {
 function request(v: unknown): v is ExtendedManualImportRequest {
   if (!object(v) || !keys(v, ['target', 'source', 'destination', 'mode',
     ...(Object.hasOwn(v,'quality_id') ? ['quality_id'] : []), ...(Object.hasOwn(v,'languages') ? ['languages'] : []),
-    ...(Object.hasOwn(v,'episode_ids') ? ['episode_ids'] : []), ...(Object.hasOwn(v,'replace') ? ['replace'] : [])])
+    ...(Object.hasOwn(v,'episode_ids') ? ['episode_ids'] : []), ...(Object.hasOwn(v,'replace') ? ['replace'] : []),
+    ...(Object.hasOwn(v,'release_group') ? ['release_group'] : []), ...(Object.hasOwn(v,'indexer_flags') ? ['indexer_flags'] : []),
+    ...(Object.hasOwn(v,'release_type') ? ['release_type'] : []), ...(Object.hasOwn(v,'download_id') ? ['download_id'] : [])])
     || !object(v.target) || !keys(v.target, ['media_type', 'id']) || !member(v.target.media_type, ['episode', 'movie'])
     || !positive(v.target.id) || !path(v.source) || !path(v.destination)
     || !(v.quality_id === undefined || integer(v.quality_id))
     || !(v.languages === undefined || (Array.isArray(v.languages) && v.languages.length <= 64
       && v.languages.every(integer) && new Set(v.languages).size === v.languages.length))
     || !(v.replace === undefined || typeof v.replace === 'boolean')
+    || !(v.release_group === undefined || text(v.release_group, 1024))
+    || !(v.indexer_flags === undefined || (integer(v.indexer_flags) && v.indexer_flags <= (v.target.media_type === 'episode' ? 511 : 4095)))
+    || !(v.release_type === undefined || (v.target.media_type === 'episode' && integer(v.release_type) && v.release_type <= 3))
+    || !(v.download_id === undefined || text(v.download_id, 256))
     || !member(v.mode, ['copy', 'move', 'hardlink'])) return false;
   if (v.episode_ids !== undefined) {
     if (v.target.media_type !== 'episode' || !Array.isArray(v.episode_ids) || v.episode_ids.length < 1

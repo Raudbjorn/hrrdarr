@@ -516,6 +516,7 @@
     <label>{tr("Source file")}<textarea bind:this={sourceField} bind:value={source} required maxlength="4096" rows="2" disabled={busy}></textarea></label>
     <PathPicker label={tr('Browse source files')} path={source} files disabled={busy} choose={value=>{source=value;}} />
     <label>{tr("Destination file")}<textarea bind:value={destination} required maxlength="4096" rows="2" disabled={busy}></textarea></label>
+    <PathPicker label={tr('Browse destination folders')} path={destination ? destination.slice(0, destination.lastIndexOf('/')) || '/' : ''} disabled={busy} choose={value=>{const fileName=source.slice(source.lastIndexOf('/')+1);destination=fileName?`${value.replace(/\/+$/,'')}/${fileName}`:value;}} />
     <label>{tr("Transfer mode")}<select bind:value={mode} disabled={busy}><option value="copy">{tr("Copy (keep source)")}</option><option value="move">{tr("Move (retire source after import)")}</option><option value="hardlink">{tr("Hardlink (same filesystem)")}</option></select></label>
     {#if draftTarget?.media_type === 'episode' && otherEpisodes.length}
       <fieldset disabled={busy}>

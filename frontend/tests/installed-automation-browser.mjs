@@ -427,13 +427,19 @@ async function grab(item, indexer, client) {
   const manual = item.category === manualDomain;
   step(item.category + (manual ? ' interactive selection with lost acknowledgements' : ' best-match acquisition'));
   await button(page, tv ? 'Search releases for Search pilot' : 'Search movie releases').click();
-  const panel = page.getByRole('region', { name: 'Search and download', exact: true });
-  await panel.getByLabel('Download search indexer').selectOption(indexer);
+  const panel = page.getByRole('region', { name: 'Release search', exact: true });
+  await panel.getByText(/Selected search from .*: succeeded\./).waitFor({ timeout: 30000 });
+  const indexerSelect = panel.getByLabel(/^Search indexer/);
+  await page.waitForFunction(() => {
+    const sel = document.querySelector('section[aria-label="Release search"] select');
+    return !!sel && !sel.disabled;
+  });
+  await indexerSelect.selectOption(indexer);
   await panel.getByLabel('Search download client').selectOption(client);
   if (manual)
     await loseAcknowledgement(
       panel,
-      button(panel, 'Search to choose a download'),
+      button(panel, 'Interactive search'),
       '**/api/v1/search/commands',
     );
   else await submit(button(panel, 'Search and download best match'), '/api/v1/search/commands', 202);

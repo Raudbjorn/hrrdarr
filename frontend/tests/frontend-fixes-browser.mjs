@@ -108,11 +108,8 @@ try {
 
   // ===== 3b. App-level unresolved write UUID banner (SearchGrabPanel, ImportPanel, SettingsWriteState) =====
   state.providersMode = 'single';
-  await page.getByRole('button', { name: 'Search movie releases', exact: true }).click();
-  const grabSection = page.getByRole('region', { name: 'Search and download', exact: true });
-  await grabSection.getByLabel(/^Download search indexer/).selectOption(INDEXER_ID);
   state.searchWriteFail502 = true;
-  await grabSection.getByRole('button', { name: 'Search to choose a download', exact: true }).click();
+  await page.getByRole('button', { name: 'Search movie releases', exact: true }).click();
   const banner = page.getByTestId('unresolved-write-banner');
   await banner.waitFor();
   const searchBannerRow = banner.locator('[data-unresolved-key^="search:movie:412"]');
