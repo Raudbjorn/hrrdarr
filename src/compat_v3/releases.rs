@@ -388,25 +388,32 @@ async fn wait_for_searches(
 async fn rss(app: &Application, client: Option<Extension<RefreshClient>>) -> Result<Response> {
     let c = app.db.connect().await?;
     let mut rows = c.query(
-        "SELECT r.id,r.indexer_id,p.name,i.protocol,r.title,r.status,r.decision_reasons_json,
+        "SELECT r.id,r.indexer_id,coalesce(p.name,''),coalesce(i.protocol,ci.protocol,'torrent'),r.title,r.status,r.decision_reasons_json,
                 r.series_id,r.movie_id,(SELECT json_group_array(episode_id) FROM rss_candidate_episodes WHERE candidate_id=r.id)
-         FROM rss_candidates r JOIN providers p ON p.id=r.indexer_id
-         JOIN provider_implementations i ON i.implementation=p.implementation
+         FROM rss_candidates r
+         LEFT JOIN providers p ON p.id=r.indexer_id
+         LEFT JOIN provider_implementations i ON i.implementation=p.implementation
+         LEFT JOIN providers cp ON cp.id=r.client_id
+         LEFT JOIN provider_implementations ci ON ci.implementation=cp.implementation
          WHERE r.media_type=? AND r.search_result_id IS NULL AND r.status!='cancelled'
            AND (r.status='pending' OR r.created_at>=unixepoch()-86400)
          ORDER BY r.created_at DESC,r.id LIMIT ?",
         params![app.media(), MAX_RESULTS as i64],
     ).await?;
     let mut offers = Vec::new();
+    let mut configured = Vec::new();
     let mut keys = Vec::new();
     while let Some(row) = rows.next().await? {
         let provider = Uuid::parse_str(&row.get::<String>(1)?).map_err(|_| unavailable())?;
-        keys.push(ids::digest(&provider)?);
+        if !provider.is_nil() {
+            configured.push(offers.len());
+            keys.push(ids::digest(&provider)?);
+        }
         let rejected = row.get::<String>(5)? == "rejected";
         let reasons: Vec<String> =
             serde_json::from_str(&row.get::<String>(6)?).map_err(|_| unavailable())?;
         let delayed = reasons.iter().any(|r| r == "configured_delay");
-        let mut offer = json!({"guid":row.get::<String>(0)?,"indexer":row.get::<String>(2)?,
+        let mut offer = json!({"guid":row.get::<String>(0)?,"indexerId":0,"indexer":row.get::<String>(2)?,
             "protocol":row.get::<String>(3)?,"title":row.get::<String>(4)?,
             "approved":!rejected && !delayed,"rejected":rejected,"temporarilyRejected":delayed,
             "downloadAllowed":false,"rejections":reasons.iter().map(|r| rejection(r)).collect::<Vec<_>>(),
@@ -420,7 +427,7 @@ async fn rss(app: &Application, client: Option<Extension<RefreshClient>>) -> Res
         }
         offers.push(offer);
     }
-    if !keys.is_empty() {
+    if !offers.is_empty() {
         if !app.is_tv() {
             let qualities = crate::qualities::fetch(&c, app.media(), false)
                 .await
@@ -431,11 +438,13 @@ async fn rss(app: &Application, client: Option<Extension<RefreshClient>>) -> Res
                 .map(|v| &v.0);
             movies::describe(&c, client, None, &qualities, &mut offers, 0).await?;
         }
-        for (offer, id) in offers
-            .iter_mut()
-            .zip(ids::resolve(app, ids::Resource::Provider, &keys).await?)
-        {
-            offer["indexerId"] = json!(id);
+        if !keys.is_empty() {
+            for (index, id) in configured
+                .into_iter()
+                .zip(ids::resolve(app, ids::Resource::Provider, &keys).await?)
+            {
+                offers[index]["indexerId"] = json!(id);
+            }
         }
     }
     Ok(Json(offers).into_response())

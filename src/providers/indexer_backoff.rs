@@ -9,7 +9,10 @@ const BACKOFF_SECONDS: [i64; 9] = [60, 300, 900, 1800, 3600, 10800, 21600, 43200
 #[derive(Clone, Copy)]
 pub(super) enum Observation {
     Success,
-    Failure { minimum_seconds: u32 },
+    Failure {
+        minimum_seconds: u32,
+        cloudflare: bool,
+    },
 }
 
 pub(super) fn observation<T>(
@@ -33,8 +36,16 @@ pub(super) fn observation<T>(
             }),
         ) => Some(Observation::Failure {
             minimum_seconds: retry_after_seconds.unwrap_or(60).clamp(1, 86400),
+            cloudflare: false,
         }),
-        Err(_) => Some(Observation::Failure { minimum_seconds: 0 }),
+        Err(I::Transport(H::CloudflareChallenge)) => Some(Observation::Failure {
+            minimum_seconds: 0,
+            cloudflare: true,
+        }),
+        Err(_) => Some(Observation::Failure {
+            minimum_seconds: 0,
+            cloudflare: false,
+        }),
     }
 }
 
@@ -139,7 +150,10 @@ pub(super) async fn apply(
     };
     let changed = match observation {
         Observation::Success => c.execute("DELETE FROM indexer_status WHERE provider_id=? AND media_type=? AND config_revision=?",params![provider.id.to_string(),media_name(media),provider.revision]).await? > 0,
-        Observation::Failure { minimum_seconds } => {
+        Observation::Failure {
+            minimum_seconds,
+            cloudflare,
+        } => {
             let previous = c.query("SELECT failure_count,initial_failure_at,last_failure_at FROM indexer_status WHERE provider_id=? AND media_type=? AND config_revision=?",params![provider.id.to_string(),media_name(media),provider.revision]).await?.next().await?;
             let (count, initial, timestamp) = match previous {
                 Some(row) => ((row.get::<i64>(0)? + 1).min(BACKOFF_SECONDS.len() as i64),row.get::<i64>(1)?,timestamp.max(row.get::<i64>(2)?)),
@@ -149,7 +163,8 @@ pub(super) async fn apply(
             let until = timestamp.checked_add(duration).filter(|v| *v <= MAX_INTEGER).ok_or_else(corrupt)?;
             let threshold = initial.checked_add(LONG_TERM_SECONDS).ok_or_else(corrupt)?;
             let next_health_at = if threshold > timestamp { until.min(threshold) } else if threshold == timestamp { timestamp + 1 } else { until };
-            c.execute("INSERT INTO indexer_status(provider_id,media_type,config_revision,failure_count,initial_failure_at,last_failure_at,disabled_until,next_health_at) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(provider_id,media_type) DO UPDATE SET config_revision=excluded.config_revision,failure_count=excluded.failure_count,initial_failure_at=excluded.initial_failure_at,last_failure_at=excluded.last_failure_at,disabled_until=excluded.disabled_until,next_health_at=excluded.next_health_at",params![provider.id.to_string(),media_name(media),provider.revision,count,initial,timestamp,until,next_health_at]).await?;
+            let error_code = cloudflare.then_some("cloudflare_challenge");
+            c.execute("INSERT INTO indexer_status(provider_id,media_type,config_revision,failure_count,initial_failure_at,last_failure_at,disabled_until,next_health_at,last_error_code) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(provider_id,media_type) DO UPDATE SET config_revision=excluded.config_revision,failure_count=excluded.failure_count,initial_failure_at=excluded.initial_failure_at,last_failure_at=excluded.last_failure_at,disabled_until=excluded.disabled_until,next_health_at=excluded.next_health_at,last_error_code=excluded.last_error_code",params![provider.id.to_string(),media_name(media),provider.revision,count,initial,timestamp,until,next_health_at,error_code]).await?;
             true
         }
     };
@@ -207,6 +222,7 @@ mod tests {
             I::Transport(H::Timeout),
             I::Transport(H::Redirect),
             I::Transport(H::ResponseTooLarge),
+            I::Transport(H::CloudflareChallenge),
         ] {
             assert!(matches!(
                 observation(&Err::<(), _>(error)),
@@ -214,11 +230,19 @@ mod tests {
             ));
         }
         assert!(matches!(
+            observation(&Err::<(), _>(I::Transport(H::CloudflareChallenge))),
+            Some(Observation::Failure {
+                minimum_seconds: 0,
+                cloudflare: true,
+            })
+        ));
+        assert!(matches!(
             observation(&Err::<(), _>(I::RateLimited {
                 retry_after_seconds: Some(u32::MAX)
             })),
             Some(Observation::Failure {
-                minimum_seconds: 86400
+                minimum_seconds: 86400,
+                cloudflare: false,
             })
         ));
     }
@@ -235,7 +259,10 @@ mod tests {
                 &tx,
                 &provider,
                 MediaDomain::Tv,
-                Some(Observation::Failure { minimum_seconds: 0 }),
+                Some(Observation::Failure {
+                    minimum_seconds: 0,
+                    cloudflare: false,
+                }),
                 100 + n,
             )
             .await
@@ -263,6 +290,7 @@ mod tests {
             MediaDomain::Movies,
             Some(Observation::Failure {
                 minimum_seconds: 7200,
+                cloudflare: false,
             }),
             200,
         )
@@ -308,7 +336,10 @@ mod tests {
                 &db,
                 &provider,
                 MediaDomain::Tv,
-                Some(Observation::Failure { minimum_seconds: 0 })
+                Some(Observation::Failure {
+                    minimum_seconds: 0,
+                    cloudflare: false,
+                })
             )
             .await
             .is_err()

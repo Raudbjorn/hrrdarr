@@ -534,7 +534,9 @@ async fn release_push_replays_one_background_receipt_per_domain() {
         assert_eq!(request(&wire, "POST", &path, invalid).await.0, 404);
         let mut invalid = body.clone();
         invalid.as_object_mut().unwrap().remove("magnetUrl");
-        invalid["downloadUrl"] = json!("http://other.invalid/PRIVATE_RSS_LOCATOR");
+        // Reasoning: #891 allows SSRF-safe public cross-origin push URLs; link-local addresses
+        // remain refused by the explicit push host policy.
+        invalid["downloadUrl"] = json!("http://169.254.169.254/PRIVATE_RSS_LOCATOR");
         // A refused push is answered as a rejected release, which is all that pushers read (#389).
         let (code, refused) = request(&wire, "POST", &path, invalid).await;
         assert_eq!((code, &refused[0]["rejected"]), (200, &json!(true)));
@@ -734,14 +736,17 @@ async fn pushers_without_ids_are_matched_by_title() {
             assert_eq!(row[0]["approved"], true, "{row}");
         }
         foreign["magnetUrl"] = json!("");
-        foreign["downloadUrl"] = json!("http://tracker.invalid/PRIVATE_RSS_LOCATOR");
+        // Reasoning: #891 allows SSRF-safe public cross-origin push URLs; link-local/private
+        // addresses outside configured indexer origins are blocked by the host policy.
+        foreign["downloadUrl"] = json!("http://169.254.169.254/PRIVATE_RSS_LOCATOR");
         let (code, row) = request(&wire, "POST", &path, foreign.clone()).await;
         assert_eq!(code, 200, "{row}");
         assert!(
             row[0]["rejections"][0]
                 .as_str()
                 .unwrap()
-                .contains("not on the server")
+                .contains("host policy"),
+            "{row}"
         );
         // An unknown name still finds the indexer that serves the address. Nothing was sent to a
         // client yet, so this offer waits next to the first one.

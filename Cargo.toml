@@ -12,6 +12,7 @@ lettre = { version = "=0.11.26", default-features = false, features = ["builder"
 base64 = { version = "=0.22.1", default-features = false, features = ["alloc"] }
 fancy-regex = "=0.19.2"
 flate2 = { version = "=1.1.11", default-features = false, features = ["rust_backend"] }
+brotli-decompressor = { version = "=6.4.3", default-features = false, features = ["std"] }
 futures-util = { version = "=0.3.34", default-features = false }
 html-escape = { version = "=0.2.15", default-features = false }
 icu_normalizer = { version = "=2.3.0", default-features = false, features = ["compiled_data"] }
@@ -51,3 +52,4 @@ rustix = { version = "=0.38.44", features = ["event"] }
 # tokio feature for the whole build; production code does not need it.
 tokio = { version = "1", features = ["process", "test-util"] }
 tokio-tungstenite = "=0.29.0"
+brotli = { version = "=9.1.6", default-features = false, features = ["std"] }

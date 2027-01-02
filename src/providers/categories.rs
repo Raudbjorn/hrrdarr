@@ -200,6 +200,7 @@ mod tests {
             db: db.clone(),
             key: None,
             transport: Arc::new(http::HttpClient::new()),
+            push_host_policy: Arc::new(http::PushHostPolicy::default()),
         };
         let started = Arc::new(Semaphore::new(0));
         let release = Arc::new(Semaphore::new(0));

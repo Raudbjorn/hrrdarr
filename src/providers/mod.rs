@@ -114,6 +114,7 @@ pub(crate) struct Context {
     db: Arc<Database>,
     key: Option<Arc<CredentialKey>>,
     transport: Arc<std::result::Result<http::HttpClient, http::HttpError>>,
+    push_host_policy: Arc<http::PushHostPolicy>,
     backoff_started: std::time::Instant,
     selection_cursor: Arc<std::sync::Mutex<[Option<String>; 2]>>,
 }
@@ -139,6 +140,7 @@ pub fn router_with_validation(
         db,
         key,
         transport: Arc::new(http::HttpClient::with_validation(policy)),
+        push_host_policy: Arc::new(http::PushHostPolicy::from_env()),
         backoff_started: std::time::Instant::now(),
         selection_cursor: Arc::new(std::sync::Mutex::new([None, None])),
     };
@@ -195,6 +197,16 @@ impl RefreshClient {
         Self(self.0.clone(), Some(Arc::new(HealthStatusCache::default())))
     }
 
+    pub fn with_push_host_policy(&self, policy: http::PushHostPolicy) -> Self {
+        let mut context = self.0.clone();
+        context.push_host_policy = Arc::new(policy);
+        Self(context, self.1.clone())
+    }
+
+    pub(crate) fn push_host_policy(&self) -> &http::PushHostPolicy {
+        self.0.push_host_policy.as_ref()
+    }
+
     pub(crate) async fn inspect_client_setting(
         &self,
         provider_id: &str,
@@ -242,7 +254,8 @@ impl RefreshClient {
             .as_ref()
             .as_ref()
             .map_err(|e| QbitError::Http(*e))?
-            .operation(provider.id)?;
+            .operation(provider.id)?
+            .with_timeout(provider.http_timeout());
         op.guard_revision(&self.0.db, &provider, None);
         let settings = &provider.settings;
         let credentials = credentials.as_ref();
@@ -542,6 +555,7 @@ fn communication_error(error: qbittorrent::QbitError) -> CommunicationProbeError
         | Q::Unstable => Unevaluated("check_failed"),
         Q::Http(
             H::Authentication
+            | H::CloudflareChallenge
             | H::RateLimited { .. }
             | H::Redirect
             | H::Transport
@@ -626,7 +640,8 @@ impl RefreshClient {
                     retry_after_seconds,
                 } => CommunicationProbeError::Cooldown(retry_after_seconds.unwrap_or(60)),
                 _ => Unevaluated("check_failed"),
-            })?;
+            })?
+            .with_timeout(provider.http_timeout());
         let work = async {
             let result = refresh_items(
                 provider.id,
@@ -826,7 +841,8 @@ impl RefreshClient {
             .map_err(|e| refresh_error(http_error(*e).0))?;
         let operation = transport
             .operation(provider.id)
-            .map_err(|e| refresh_error(http_error(e).0))?;
+            .map_err(|e| refresh_error(http_error(e).0))?
+            .with_timeout(provider.http_timeout());
         let work = async {
             let status = match &provider.settings {
                 settings if settings.is_blackhole() => blackhole::status(settings, domain).await,
@@ -960,7 +976,8 @@ impl RefreshClient {
             .map_err(|e| refresh_error(http_error(*e).0))?;
         let operation = transport
             .operation(provider.id)
-            .map_err(|e| refresh_error(http_error(e).0))?;
+            .map_err(|e| refresh_error(http_error(e).0))?
+            .with_timeout(provider.http_timeout());
         let work = async {
             let result = match &provider.settings {
                 settings if settings.is_blackhole() => {
@@ -1170,7 +1187,8 @@ impl RefreshClient {
         } else {
             transport.indexer_operation(indexer.id)
         }
-        .map_err(|e| preparation_error(e.into()))?;
+        .map_err(|e| preparation_error(e.into()))?
+        .with_timeout(indexer.http_timeout());
         operation.guard_revision(&context.db, &indexer, None);
         indexer_backoff::admit(&context.db, &indexer, media)
             .await
@@ -1273,7 +1291,8 @@ impl RefreshClient {
             .map_err(|e| PreparationError::release(refresh_error(http_error(*e).0)))?;
         let operation = transport
             .operation(provider.id)
-            .map_err(|e| PreparationError::release(refresh_error(http_error(e).0)))?;
+            .map_err(|e| PreparationError::release(refresh_error(http_error(e).0)))?
+            .with_timeout(provider.http_timeout());
         let work = async {
             // Tribler accepts only magnets and must reject a URL before any fetch.
             if let Some(owner) = owner {
@@ -1400,8 +1419,13 @@ impl RefreshClient {
             .map_err(|e| before_add(refresh_error(http_error(*e).0)))?;
         let mut operation = transport
             .operation(provider.id)
-            .map_err(|e| before_add(refresh_error(http_error(e).0)))?;
-        operation.guard_revision(&context.db, &provider, Some(indexer));
+            .map_err(|e| before_add(refresh_error(http_error(e).0)))?
+            .with_timeout(provider.http_timeout());
+        operation.guard_revision(
+            &context.db,
+            &provider,
+            (!indexer.0.is_nil()).then_some(indexer),
+        );
         operation.journal_add(receipt);
         let work = async {
             let result = match (&provider.settings, prepared) {
@@ -1549,7 +1573,8 @@ impl RefreshClient {
             .map_err(|e| refresh_error(http_error(*e).0))?;
         let operation = transport
             .operation(provider.id)
-            .map_err(|e| refresh_error(http_error(e).0))?;
+            .map_err(|e| refresh_error(http_error(e).0))?
+            .with_timeout(provider.http_timeout());
         let work = async {
             let result = match &provider.settings {
                 settings if settings.is_blackhole() => {
@@ -1683,7 +1708,8 @@ impl RefreshClient {
         } else {
             transport.indexer_operation(provider.id)
         }
-        .map_err(|e| refresh_error(http_error(e).0))?;
+        .map_err(|e| refresh_error(http_error(e).0))?
+        .with_timeout(provider.http_timeout());
         operation.guard_revision(&context.db, &provider, None);
         operation.observe_dispatch(issued);
         let work = async {
@@ -1746,7 +1772,8 @@ impl RefreshClient {
             .map_err(|e| refresh_error(http_error(*e).0))?;
         let operation = transport
             .operation(id)
-            .map_err(|e| refresh_error(http_error(e).0))?;
+            .map_err(|e| refresh_error(http_error(e).0))?
+            .with_timeout(provider.http_timeout());
         let work = async {
             let result = refresh_items(
                 provider.id,
@@ -1940,6 +1967,14 @@ fn validate(input: &ProviderInput) -> Result<()> {
     if !(1..=100).contains(&input.priority) {
         return Err(invalid("Priority: use a number from 1 to 100"));
     }
+    if input
+        .http_timeout_seconds
+        .is_some_and(|seconds| !(1..=http::MAX_HTTP_TIMEOUT_SECONDS).contains(&seconds))
+    {
+        return Err(invalid(
+            "HTTP timeout: use a whole number of seconds from 1 to 300",
+        ));
+    }
     input.settings.validate()?;
     // Older versions accepted an ignored queue position. Keep those configurations
     // readable so they can be corrected, but refuse to save or test them anew.
@@ -1980,9 +2015,9 @@ async fn read_configuration(
     include_credentials: bool,
 ) -> Result<(Provider, Option<Vec<u8>>)> {
     let sql = if include_credentials {
-        "SELECT implementation,name,enabled,priority,revision,endpoint,credentials,credentials IS NOT NULL FROM providers WHERE id=?"
+        "SELECT p.implementation,p.name,p.enabled,p.priority,p.revision,p.endpoint,p.credentials,p.credentials IS NOT NULL,h.timeout_seconds FROM providers p LEFT JOIN provider_http_options h ON h.provider_id=p.id WHERE p.id=?"
     } else {
-        "SELECT implementation,name,enabled,priority,revision,endpoint,NULL,credentials IS NOT NULL FROM providers WHERE id=?"
+        "SELECT p.implementation,p.name,p.enabled,p.priority,p.revision,p.endpoint,NULL,p.credentials IS NOT NULL,h.timeout_seconds FROM providers p LEFT JOIN provider_http_options h ON h.provider_id=p.id WHERE p.id=?"
     };
     let row = conn
         .query(sql, [id])
@@ -2393,6 +2428,16 @@ async fn read_configuration(
         .as_ref()
         .map_or(TestStatus::NeverTested, |t| t.status);
 
+    let http_timeout_seconds = row
+        .get::<Option<i64>>(8)?
+        .map(|seconds| u16::try_from(seconds).map_err(|_| corrupt()))
+        .transpose()?;
+    if http_timeout_seconds
+        .is_some_and(|seconds| !(1..=http::MAX_HTTP_TIMEOUT_SECONDS).contains(&seconds))
+    {
+        return Err(corrupt());
+    }
+
     Ok((
         Provider {
             id: Uuid::parse_str(id).map_err(|_| corrupt())?,
@@ -2400,6 +2445,7 @@ async fn read_configuration(
             name: row.get(1)?,
             enabled: row.get::<i64>(2)? == 1,
             priority: row.get::<i64>(3)?.try_into().map_err(|_| corrupt())?,
+            http_timeout_seconds,
             settings,
             has_credentials: row.get::<i64>(7)? != 0,
             test_supported: true,
@@ -2430,6 +2476,26 @@ pub(crate) async fn validate_client_bindings(
         {
             return Err(bad());
         }
+    }
+    Ok(())
+}
+
+async fn write_http_options(
+    conn: &Connection,
+    id: &str,
+    timeout_seconds: Option<u16>,
+) -> Result<()> {
+    conn.execute(
+        "DELETE FROM provider_http_options WHERE provider_id=?",
+        [id],
+    )
+    .await?;
+    if let Some(seconds) = timeout_seconds {
+        conn.execute(
+            "INSERT INTO provider_http_options(provider_id,timeout_seconds) VALUES(?,?)",
+            params![id, i64::from(seconds)],
+        )
+        .await?;
     }
     Ok(())
 }
@@ -3058,6 +3124,7 @@ pub(crate) async fn create_with_options(
     let mut changes = HealthConfigurationChanges::default();
     changes.capture(&tx, &id, None, Some(&input.settings)).await?;
     tx.execute("INSERT INTO providers(id,implementation,name,enabled,priority,revision,settings_version,endpoint,credentials) VALUES(?,?,?,?,?,1,1,?,?)",params![id.clone(),input.settings.implementation(),input.name,i64::from(input.enabled),i64::from(input.priority),input.settings.endpoint(),secret]).await?;
+    write_http_options(&tx, &id, input.http_timeout_seconds).await?;
     write_scopes(&tx, &id, &input.settings).await?;
     context.save_mounted(&tx,&id,tags,preferences).await?;
     crate::completed_download_handling::reconcile(&tx, Some(&id), None).await.map_err(|e| Error::Plain(e.0,e.1,"Completed download handling reconciliation failed"))?;
@@ -3138,6 +3205,7 @@ pub(crate) async fn update_with_options(
     if moved {
         tx.execute("INSERT INTO moved_clients(provider_id,revision) SELECT id,revision FROM providers WHERE id=? ON CONFLICT(provider_id) DO UPDATE SET revision=excluded.revision",[id.clone()]).await?;
     }
+    write_http_options(&tx, &id, input.config.http_timeout_seconds).await?;
     write_scopes(&tx, &id, &input.config.settings).await?;
     context.save_mounted(&tx,&id,tags,preferences).await?;
     if matches!(input.config.credentials, Change::Missing) {
@@ -3160,7 +3228,9 @@ async fn keep_test(tx: &Connection, id: &str, old: &Provider) -> Result<()> {
     };
     let (new, _) = read(tx, id).await?;
     let text = |settings: &ProviderSettings| serde_json::to_string(settings).map_err(|_| corrupt());
-    if text(&new.settings)? != text(&old.settings)? {
+    if text(&new.settings)? != text(&old.settings)?
+        || new.http_timeout_seconds != old.http_timeout_seconds
+    {
         return Ok(());
     }
     let status = match test.status {
@@ -3496,6 +3566,14 @@ fn http_error(error: http::HttpError) -> (Error, &'static str) {
                 "Provider rejected authentication",
             ),
             "authentication",
+        ),
+        H::CloudflareChallenge => (
+            Error::Plain(
+                StatusCode::BAD_GATEWAY,
+                "cloudflare_challenge",
+                "Provider request was blocked by a Cloudflare challenge",
+            ),
+            "cloudflare_challenge",
         ),
         H::RateLimited {
             retry_after_seconds,
@@ -3833,7 +3911,8 @@ async fn run_test(
     } else {
         transport.operation(provider.id)
     }
-    .map_err(|e| http_error(e).0)?;
+    .map_err(|e| http_error(e).0)?
+    .with_timeout(provider.http_timeout());
     operation.guard_revision(&context.db, &provider, None);
     let work = async {
         let (result, observation, client_observation) =
@@ -4145,7 +4224,8 @@ async fn search(
         .map_err(|e| http_error(*e).0)?;
     let mut operation = transport
         .indexer_operation(provider.id)
-        .map_err(|e| http_error(e).0)?;
+        .map_err(|e| http_error(e).0)?
+        .with_timeout(provider.http_timeout());
     operation.guard_revision(&context.db, &provider, None);
     let work = async {
         indexer_backoff::admit(&context.db, &provider, indexer_backoff::domain(&input)).await?;
@@ -4329,7 +4409,8 @@ async fn downloads(
         .map_err(|e| http_error(*e).0)?;
     let operation = transport
         .operation(provider.id)
-        .map_err(|e| http_error(e).0)?;
+        .map_err(|e| http_error(e).0)?
+        .with_timeout(provider.http_timeout());
     let work = async {
         let result = match &provider.settings {
             ProviderSettings::NzbVortex { .. } => {
@@ -4397,7 +4478,8 @@ async fn files(
         .map_err(|e| http_error(*e).0)?;
     let operation = transport
         .operation(provider.id)
-        .map_err(|e| http_error(e).0)?;
+        .map_err(|e| http_error(e).0)?
+        .with_timeout(provider.http_timeout());
     let work = async {
         let result =
             qbittorrent::files(&operation, &provider.settings, credentials.as_ref(), &input).await;

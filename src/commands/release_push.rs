@@ -50,33 +50,54 @@ fn text_ok(value: &str, limit: usize) -> bool {
         && !value.chars().any(char::is_control)
 }
 
-// The download client may contact tracker URLs. Only the configured origin is trusted.
-fn wire_magnet(url: &url::Url, endpoint: &str) -> Result<String> {
-    let origin = url::Url::parse(endpoint).map_err(|_| bad())?.origin();
+pub(crate) struct WirePush {
+    pub(crate) digest: String,
+    pub(crate) protocol: Protocol,
+}
+
+const MAX_MAGNET_TRACKERS: usize = 32;
+
+// Preserve safe cross-origin tracker URLs while stripping web seeds, userinfo,
+// fragments, and SSRF-denied/non-public hosts outside the explicit host policy.
+fn wire_magnet(
+    url: &url::Url,
+    endpoint: Option<&url::Url>,
+    host_policy: &crate::providers::http::PushHostPolicy,
+) -> Result<String> {
     let mut magnet = url::Url::parse("magnet:").map_err(|_| bad())?;
+    let mut trackers = 0usize;
     for (key, value) in url.query_pairs() {
-        if key == "xt"
-            || (key == "tr"
-                && url::Url::parse(&value).is_ok_and(|tracker| {
-                    matches!(tracker.scheme(), "https" | "http")
-                        && tracker.origin() == origin
-                        && tracker.username().is_empty()
-                        && tracker.password().is_none()
-                        && tracker.fragment().is_none()
-                }))
+        if key == "xt" {
+            magnet.query_pairs_mut().append_pair(&key, &value);
+        } else if key == "tr"
+            && trackers < MAX_MAGNET_TRACKERS
+            && url::Url::parse(&value)
+                .is_ok_and(|tracker| host_policy.allows_magnet_tracker(&tracker, endpoint))
         {
             magnet.query_pairs_mut().append_pair(&key, &value);
+            trackers += 1;
         }
     }
-    Ok(magnet.into())
+    let rendered: String = magnet.into();
+    if rendered.len() > 4096 {
+        return Err(bad());
+    }
+    Ok(rendered)
 }
 
 #[test]
-fn wire_magnets_keep_topics_and_only_configured_trackers() {
-    let input = url::Url::parse("magnet:?dn=A+B&xt=urn:btih:00&tr=https://a/announce&tr=http://a/announce&tr=https://b&tr=https://user@a&ws=https://a").unwrap();
+fn wire_magnets_preserve_safe_cross_origin_trackers_and_strip_ssrf_and_web_seeds() {
+    let endpoint = url::Url::parse("https://a.example/api").unwrap();
+    let policy = crate::providers::http::PushHostPolicy::default();
+    let input = url::Url::parse(
+        "magnet:?dn=A+B&xt=urn:btih:00&tr=https://a.example/announce&tr=https://tracker.other.example/announce&tr=udp://tracker.opentrackr.org:1337/announce&tr=http://127.0.0.1/announce&tr=http://169.254.169.254/announce&tr=http://10.0.0.1/announce&tr=https://user@a.example/announce&ws=https://a.example",
+    )
+    .unwrap();
+    // Reasoning: #891 preserves SSRF-safe cross-origin http/https/udp &tr= trackers on pushed
+    // magnets while stripping web seeds, userinfo, loopback, private, and link-local tracker URLs.
     assert_eq!(
-        wire_magnet(&input, "https://a/api").unwrap(),
-        "magnet:?xt=urn%3Abtih%3A00&tr=https%3A%2F%2Fa%2Fannounce"
+        wire_magnet(&input, Some(&endpoint), &policy).unwrap(),
+        "magnet:?xt=urn%3Abtih%3A00&tr=https%3A%2F%2Fa.example%2Fannounce&tr=https%3A%2F%2Ftracker.other.example%2Fannounce&tr=udp%3A%2F%2Ftracker.opentrackr.org%3A1337%2Fannounce"
     );
 }
 
@@ -86,7 +107,8 @@ impl PushRelease {
         from_wire: bool,
         media: MediaDomain,
         protocol: Protocol,
-        endpoint: &str,
+        endpoint: Option<&str>,
+        host_policy: &crate::providers::http::PushHostPolicy,
     ) -> Result<indexer::Release> {
         if !text_ok(&self.guid, 2048)
             || !text_ok(&self.title, 1024)
@@ -112,25 +134,37 @@ impl PushRelease {
             return Err(bad());
         }
         let url = url::Url::parse(&self.download_url).map_err(|_| bad())?;
+        let endpoint_url = endpoint
+            .map(url::Url::parse)
+            .transpose()
+            .map_err(|_| bad())?;
         let torrent = protocol == Protocol::Torrent;
         let magnet_url = if torrent && url.scheme() == "magnet" {
             if from_wire {
-                self.download_url = wire_magnet(&url, endpoint)?;
+                self.download_url = wire_magnet(&url, endpoint_url.as_ref(), host_policy)?;
             } else if url.query_pairs().any(|(k, _)| k != "xt") {
                 return Err(bad());
             }
             qbittorrent::magnet_hashes(&self.download_url).map_err(|_| bad())?;
             Some(self.download_url.clone())
         } else {
-            let origin = url::Url::parse(endpoint).map_err(|_| bad())?.origin();
-            if !matches!(url.scheme(), "http" | "https")
-                || url.origin() != origin
-                || !url.username().is_empty()
-                || url.password().is_some()
-                || url.fragment().is_some()
-                || (!torrent && self.seeders.is_some())
-            {
+            if !torrent && self.seeders.is_some() {
                 return Err(bad());
+            }
+            if from_wire {
+                if !host_policy.allows_download(&url, endpoint_url.as_ref()) {
+                    return Err(bad());
+                }
+            } else {
+                let origin = endpoint_url.ok_or_else(bad)?.origin();
+                if !matches!(url.scheme(), "http" | "https")
+                    || url.origin() != origin
+                    || !url.username().is_empty()
+                    || url.password().is_some()
+                    || url.fragment().is_some()
+                {
+                    return Err(bad());
+                }
             }
             None
         };
@@ -198,7 +232,7 @@ pub(crate) async fn submit(
     db: Arc<Database>,
     client: RefreshClient,
     input: ReleasePushInput,
-    wire_digest: Option<String>,
+    wire: Option<WirePush>,
 ) -> Result<(StatusCode, Json<RssCandidate>)> {
     let ReleasePushInput {
         request_id,
@@ -229,14 +263,14 @@ pub(crate) async fn submit(
     if !valid || request_id.is_nil() {
         return Err(bad());
     }
-    let from_wire = wire_digest.is_some();
-    let hash = if let Some(digest) = wire_digest {
-        digest
+    let from_wire = wire.is_some();
+    let (hash, wire_protocol) = if let Some(wire) = wire {
+        (wire.digest, Some(wire.protocol))
     } else {
         let mut bytes = serde_json::to_vec(&(source, &target, &release)).map_err(|_| bad())?;
         let hash = digest(&bytes);
         bytes.fill(0);
-        hash
+        (hash, None)
     };
     // Decisions list the episodes in this order. The digest above keeps the caller's.
     if let ReleaseTarget::Tv { episode_ids, .. } = &mut target {
@@ -249,27 +283,44 @@ pub(crate) async fn submit(
 
     // Prepare potentially expensive matching evidence before taking the writer.
     // The writer rechecks the source revision, ownership and current policy.
-    let config = c
-        .query(
-            "SELECT p.endpoint,s.multi_languages FROM providers p JOIN provider_scopes s ON s.provider_id=p.id
-         WHERE p.id=? AND p.revision=? AND s.media_type=? AND (
-             EXISTS(SELECT 1 FROM json_each(s.categories) WHERE value=?) OR
-             EXISTS(SELECT 1 FROM json_each(s.anime_categories) WHERE value=?))",
-            params![
-                source.indexer_id.to_string(),
-                source.indexer_revision,
-                domain(source.media_type),
-                i64::from(release.category),
-                i64::from(release.category)
-            ],
-        )
-        .await?
-        .next()
-        .await?
-        .ok_or(Error(StatusCode::CONFLICT, "release_category_mismatch"))?;
-    let protocol = indexer_protocol(&c, source.indexer_id)
-        .await?
-        .ok_or_else(bad)?;
+    let (endpoint, protocol, languages): (Option<String>, Protocol, Vec<u32>) = if from_wire
+        && source.indexer_id.is_nil()
+    {
+        if source.indexer_revision != 1 {
+            return Err(bad());
+        }
+        (None, wire_protocol.ok_or_else(bad)?, Vec::new())
+    } else {
+        let config = c
+                .query(
+                    "SELECT p.endpoint,s.multi_languages FROM providers p JOIN provider_scopes s ON s.provider_id=p.id
+                 WHERE p.id=? AND p.revision=? AND s.media_type=? AND (
+                     (? AND (s.categories IS NULL OR s.categories='[]')) OR
+                     EXISTS(SELECT 1 FROM json_each(s.categories) WHERE value=?) OR
+                     EXISTS(SELECT 1 FROM json_each(s.anime_categories) WHERE value=?))",
+                    params![
+                        source.indexer_id.to_string(),
+                        source.indexer_revision,
+                        domain(source.media_type),
+                        i64::from(from_wire),
+                        i64::from(release.category),
+                        i64::from(release.category)
+                    ],
+                )
+                .await?
+                .next()
+                .await?
+                .ok_or(Error(StatusCode::CONFLICT, "release_category_mismatch"))?;
+        let protocol = indexer_protocol(&c, source.indexer_id)
+            .await?
+            .ok_or_else(bad)?;
+        let endpoint = config.get::<String>(0)?;
+        let languages: Vec<u32> =
+            serde_json::from_str(&config.get::<String>(1)?).map_err(|_| bad())?;
+        // A live libsql row pins the read snapshot. Drop before acquiring the writer.
+        drop(config);
+        (Some(endpoint), protocol, languages)
+    };
     let fingerprint = digest(release.guid.as_bytes());
     release.title = crate::text::show_direction_controls(&release.title).into_owned();
     let title = release.title.clone();
@@ -277,12 +328,9 @@ pub(crate) async fn submit(
         from_wire,
         source.media_type,
         protocol,
-        &config.get::<String>(0)?,
+        endpoint.as_deref(),
+        client.push_host_policy(),
     )?;
-    let languages: Vec<u32> = serde_json::from_str(&config.get::<String>(1)?).map_err(|_| bad())?;
-    // A live libsql row pins the read snapshot. A concurrent push can commit
-    // during evaluation, so release it before acquiring the writer for replay.
-    drop(config);
     if !languages.is_empty() {
         indexer::apply_multi_languages(
             &mut release.metadata,
@@ -314,10 +362,10 @@ pub(crate) async fn submit(
         if let Some(receipt) = replay(&tx, request_id, &hash).await? {
             return Ok((StatusCode::OK, bounded(receipt)?));
         }
-        if protocol_mismatch(&tx, source).await? {
+        if push_protocol_mismatch(&tx, source, protocol).await? {
             return Err(protocol_rejection());
         }
-        if !valid_target(&tx, source, IndexerOperation::Rss).await? {
+        if !valid_push_target(&tx, source, Some(protocol)).await? {
             return Err(Error(StatusCode::CONFLICT, "provider_changed"));
         }
         let identity = super::super::search::push_identity(&tx, &target).await?;
@@ -341,6 +389,31 @@ pub(crate) async fn submit(
         Ok((StatusCode::ACCEPTED, bounded(public_candidate(&tx,id).await?)?))
     }.await;
     finish(tx, outcome).await
+}
+
+async fn push_protocol_mismatch(c: &Connection, t: RssTarget, protocol: Protocol) -> Result<bool> {
+    if !t.indexer_id.is_nil() {
+        return protocol_mismatch(c, t).await;
+    }
+    let Some(client) = t.client_id else {
+        return Ok(false);
+    };
+    let expected = match protocol {
+        Protocol::Torrent => "torrent",
+        Protocol::Usenet => "usenet",
+    };
+    let row = c
+        .query(
+            "SELECT k.protocol FROM providers b JOIN provider_implementations k ON k.implementation=b.implementation WHERE b.id=? AND k.kind='download_client'",
+            [client.to_string()],
+        )
+        .await?
+        .next()
+        .await?;
+    Ok(match row {
+        Some(row) => row.get::<String>(0)? != expected,
+        None => false,
+    })
 }
 
 pub(crate) async fn replay_wire(c: &Connection, hash: &str) -> Result<Option<RssCandidate>> {

@@ -14,6 +14,7 @@ mod freebox_protocol;
 mod hadouken_automation;
 mod hadouken_protocol;
 mod hadouken_replay;
+mod http_resilience;
 mod indexer_breadth;
 mod indexer_protocol;
 mod nzbget_automation;

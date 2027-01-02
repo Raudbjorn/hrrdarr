@@ -147,6 +147,7 @@ async fn project(
     };
     let mut source = None;
     let mut stored_seed = native::SeedCriteria::default();
+    let mut stored_timeout = None;
     let mut has_credentials = false;
     let mut shared_enabled = None;
     if let Some(id) = body.id.filter(|id| *id != 0) {
@@ -166,6 +167,7 @@ async fn project(
         }
         has_credentials = p.has_credentials;
         priority = p.priority;
+        stored_timeout = p.http_timeout_seconds;
         if settings[if app.is_tv() { "movies" } else { "tv" }].is_object() {
             shared_enabled = Some(p.enabled);
         }
@@ -457,6 +459,7 @@ async fn project(
         name: body.name,
         enabled,
         priority: body.priority.unwrap_or(priority),
+        http_timeout_seconds: stored_timeout,
         credentials,
         settings: serde_json::from_value(settings).map_err(Failure::value)?,
     };

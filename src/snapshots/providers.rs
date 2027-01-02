@@ -891,6 +891,7 @@ pub(super) fn read(
                     name: text(row, "Name")?.into(),
                     enabled: false,
                     priority: u8::try_from(integer(row, "Priority")?).map_err(|_| INVALID)?,
+                    http_timeout_seconds: None,
                     settings: config,
                     credentials: credentials.map_or(Change::Null, Change::Value),
                 },

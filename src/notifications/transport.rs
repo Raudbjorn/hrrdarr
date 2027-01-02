@@ -250,6 +250,15 @@ pub fn validate_url(raw: &str) -> Result<url::Url, SendError> {
     Ok(url)
 }
 
+#[derive(Debug)]
+pub(crate) struct DeniedAddressError;
+impl std::fmt::Display for DeniedAddressError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("no permitted address")
+    }
+}
+impl std::error::Error for DeniedAddressError {}
+
 pub(crate) struct PolicyResolver(pub(crate) fn(IpAddr) -> bool);
 impl reqwest::dns::Resolve for PolicyResolver {
     fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
@@ -263,7 +272,9 @@ impl reqwest::dns::Resolve for PolicyResolver {
                 })??;
             let allowed: Vec<SocketAddr> = found.filter(|a| !denied(a.ip())).collect();
             if allowed.is_empty() {
-                return Err("no permitted address".into());
+                return Err(
+                    Box::new(DeniedAddressError) as Box<dyn std::error::Error + Send + Sync>
+                );
             }
             Ok(Box::new(allowed.into_iter()) as reqwest::dns::Addrs)
         })

@@ -125,8 +125,13 @@ pub(crate) async fn execute(
     context: Context,
     input: ProviderDraftInput,
 ) -> Result<Json<ProviderDraftResult>> {
-    // Includes preflight and the existing operation deadline; does not extend either nested bound.
-    execute_for(context, input, Duration::from_secs(35)).await
+    // Includes preflight and the operation deadline; expands when a provider sets a longer HTTP timeout.
+    let budget = input
+        .config
+        .http_timeout_seconds
+        .map(|s| Duration::from_secs(u64::from(s).saturating_mul(2) + 15))
+        .unwrap_or_else(|| Duration::from_secs(35));
+    execute_for(context, input, budget).await
 }
 async fn execute_for(
     context: Context,
@@ -160,7 +165,8 @@ async fn execute_inner(
                 .as_ref()
                 .map_or_else(Uuid::new_v4, |provider| provider.id),
         )
-        .map_err(|e| http_error(e).0)?;
+        .map_err(|e| http_error(e).0)?
+        .with_timeout(input.config.http_timeout());
     // A multi-request probe may outlive its source. Fence the next send, not just the result.
     if let Some(provider) = &prepared.source {
         operation.guard_revision(&context.db, provider, None);
@@ -227,6 +233,7 @@ mod tests {
             db: db.clone(),
             key: None,
             transport: Arc::new(http::HttpClient::new()),
+            push_host_policy: Arc::new(http::PushHostPolicy::default()),
         };
         let input = || {
             serde_json::from_value::<ProviderDraftInput>(serde_json::json!({"source":null,"config":{"name":"draft","enabled":false,"priority":1,"settings":{"implementation":"qbittorrent","endpoint":endpoint,"tv":{"category":"tv","imported_category":null,"recent_priority":0,"older_priority":0},"movies":null}}})).unwrap()

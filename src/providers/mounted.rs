@@ -137,6 +137,7 @@ impl Context {
         let mut changed = input.name != old.name
             || input.enabled != old.enabled
             || input.priority != old.priority
+            || input.http_timeout_seconds != old.http_timeout_seconds
             || !input.credentials.is_missing()
             || serde_json::to_value(&input.settings).map_err(|_| corrupt())?
                 != serde_json::to_value(&old.settings).map_err(|_| corrupt())?;

@@ -1,4 +1,7 @@
 //! Bounded transport for provider operations. URLs, headers and bodies never enter errors.
+#[path = "http_policy.rs"]
+pub(crate) mod policy;
+pub use policy::PushHostPolicy;
 use std::{
     collections::HashMap,
     sync::{
@@ -28,6 +31,10 @@ const MIN_REQUEST_INTERVAL: Duration = Duration::from_millis(100);
 const PTP_REQUEST_INTERVAL: Duration = Duration::from_secs(4);
 const OPERATION_TIMEOUT: Duration = Duration::from_secs(30);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
+const READ_TIMEOUT: Duration = Duration::from_secs(10);
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+pub const MAX_HTTP_TIMEOUT_SECONDS: u16 = 300;
+const MAX_OPERATION_TIMEOUT: Duration = Duration::from_secs(600);
 const MAX_REDIRECTS: usize = 5;
 const MAX_URL_BYTES: usize = 16 * 1024;
 pub const MAX_RESPONSE_BYTES: usize = super::MAX_REFRESH_BYTES;
@@ -80,6 +87,7 @@ pub enum HttpError {
         timeout: bool,
     },
     Authentication,
+    CloudflareChallenge,
     RateLimited {
         retry_after_seconds: Option<u32>,
     },
@@ -154,6 +162,8 @@ struct RevisionGuard<'a> {
 
 pub struct HttpOperation<'a> {
     max_response_bytes: usize,
+    request_timeout: Duration,
+    read_timeout: Duration,
     client: &'a HttpClient,
     issued: Option<&'a AtomicBool>,
     revision_guard: Option<RevisionGuard<'a>>,
@@ -162,39 +172,90 @@ pub struct HttpOperation<'a> {
     _provider: OwnedSemaphorePermit,
     deadline: Instant,
 }
-fn non_public(ip: std::net::IpAddr) -> bool {
-    use std::net::IpAddr;
-    let ip = ip.to_canonical();
-    if crate::notifications::transport::ip_denied(ip) || ip.is_loopback() {
-        return true;
-    }
-    match ip {
-        IpAddr::V4(addr) => {
-            addr.is_private()
-                || addr.is_documentation()
-                || matches!(
-                    addr.octets(),
-                    [0 | 240..=255, ..]
-                        | [100, 64..=127, ..]
-                        | [192, 0, 0, _]
-                        | [192, 88, 99, _]
-                        | [198, 18..=19, ..]
-                )
+
+#[cfg(test)]
+use policy::non_public;
+
+struct TestPublicResolver {
+    public_routes: Vec<(String, std::net::IpAddr)>,
+    rebind_hosts: Vec<(String, std::net::IpAddr)>,
+}
+
+impl reqwest::dns::Resolve for TestPublicResolver {
+    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        let host = name.as_str().trim_end_matches('.').to_ascii_lowercase();
+        if let Some((_, ip)) = self.public_routes.iter().find(|(h, _)| h == &host) {
+            let addr = std::net::SocketAddr::new(*ip, 0);
+            return Box::pin(
+                async move { Ok(Box::new(std::iter::once(addr)) as reqwest::dns::Addrs) },
+            );
         }
-        // Permit global unicast only, excluding special-use, documentation and 6to4.
-        IpAddr::V6(addr) => {
-            !matches!(addr.segments(), [0x2000..=0x3fff, ..])
-                || matches!(
-                    addr.segments(),
-                    [0x2001, 0..=0x1ff | 0xdb8, ..] | [0x2002 | 0x3fff, ..]
-                )
+        if let Some((_, ip)) = self.rebind_hosts.iter().find(|(h, _)| h == &host) {
+            let ip = *ip;
+            return Box::pin(async move {
+                if policy::non_public(ip) {
+                    return Err(
+                        Box::new(crate::notifications::transport::DeniedAddressError)
+                            as Box<dyn std::error::Error + Send + Sync>,
+                    );
+                }
+                let addr = std::net::SocketAddr::new(ip, 0);
+                Ok(Box::new(std::iter::once(addr)) as reqwest::dns::Addrs)
+            });
         }
+        crate::notifications::transport::PolicyResolver(policy::non_public).resolve(name)
     }
 }
 
 impl HttpClient {
     pub fn new() -> Result<Self, HttpError> {
         Self::with_validation(CertificateValidation::Enabled)
+    }
+
+    /// Test seam: maps synthetic public hostnames to loopback fixtures while preserving
+    /// production SSRF redirect validation and DNS-rebinding rejection for every other host.
+    #[doc(hidden)]
+    pub fn with_test_public_hosts(
+        public_routes: &[(&str, std::net::IpAddr)],
+        rebind_hosts: &[(&str, std::net::IpAddr)],
+    ) -> Result<Self, HttpError> {
+        let resolver = Arc::new(TestPublicResolver {
+            public_routes: public_routes
+                .iter()
+                .map(|(h, ip)| (h.trim_end_matches('.').to_ascii_lowercase(), *ip))
+                .collect(),
+            rebind_hosts: rebind_hosts
+                .iter()
+                .map(|(h, ip)| (h.trim_end_matches('.').to_ascii_lowercase(), *ip))
+                .collect(),
+        });
+        let builder = || {
+            crate::proxy::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .retry(reqwest::retry::never())
+                .referer(false)
+                .connection_verbose(false)
+                .timeout(Duration::from_secs(u64::from(MAX_HTTP_TIMEOUT_SECONDS)))
+                .connect_timeout(CONNECT_TIMEOUT)
+                .pool_max_idle_per_host(2)
+                .pool_idle_timeout(Duration::from_secs(30))
+                .user_agent(concat!("hrrdarr/", env!("CARGO_PKG_VERSION")))
+        };
+        let client = builder()
+            .dns_resolver(resolver.clone())
+            .build()
+            .map_err(|_| HttpError::Transport)?;
+        let public_dns = builder()
+            .dns_resolver(resolver)
+            .build()
+            .map_err(|_| HttpError::Transport)?;
+        Ok(Self {
+            client,
+            public_dns,
+            exception: None,
+            gate: Arc::new(Semaphore::new(MAX_OPERATIONS)),
+            lanes: Mutex::new(HashMap::new()),
+        })
     }
 
     pub(super) fn with_validation(policy: CertificateValidation) -> Result<Self, HttpError> {
@@ -204,9 +265,8 @@ impl HttpClient {
                 .retry(reqwest::retry::never())
                 .referer(false)
                 .connection_verbose(false)
-                .timeout(REQUEST_TIMEOUT)
-                .connect_timeout(Duration::from_secs(5))
-                .read_timeout(Duration::from_secs(10))
+                .timeout(Duration::from_secs(u64::from(MAX_HTTP_TIMEOUT_SECONDS)))
+                .connect_timeout(CONNECT_TIMEOUT)
                 .pool_max_idle_per_host(2)
                 .pool_idle_timeout(Duration::from_secs(30))
                 .user_agent(concat!("hrrdarr/", env!("CARGO_PKG_VERSION")))
@@ -231,7 +291,7 @@ impl HttpClient {
         let public_dns = builder()
             .tls_danger_accept_invalid_certs(policy == CertificateValidation::DisabledEverywhere)
             .dns_resolver(Arc::new(crate::notifications::transport::PolicyResolver(
-                non_public,
+                policy::non_public,
             )))
             .build()
             .map_err(|_| HttpError::Transport)?;
@@ -317,6 +377,8 @@ impl HttpClient {
         }
         Ok(HttpOperation {
             max_response_bytes: MAX_RESPONSE_BYTES,
+            request_timeout: REQUEST_TIMEOUT,
+            read_timeout: READ_TIMEOUT,
             client: self,
             issued: None,
             revision_guard: None,
@@ -338,6 +400,33 @@ impl<'a> HttpOperation<'a> {
     pub(crate) fn with_response_limit(mut self, bytes: usize) -> Self {
         self.max_response_bytes = bytes;
         self
+    }
+
+    pub fn with_timeout(mut self, timeout: Option<Duration>) -> Self {
+        if let Some(timeout) = timeout {
+            let clamped = timeout.clamp(
+                Duration::from_secs(1),
+                Duration::from_secs(u64::from(MAX_HTTP_TIMEOUT_SECONDS)),
+            );
+            self.request_timeout = clamped;
+            self.read_timeout = clamped;
+            let budget = clamped.saturating_mul(2).min(MAX_OPERATION_TIMEOUT);
+            self.deadline = Instant::now() + budget + STATUS_RESERVE;
+        }
+        self
+    }
+
+    fn select_sender(&self, url: &url::Url, require_public_dns: bool) -> &'a reqwest::Client {
+        if require_public_dns {
+            &self.client.public_dns
+        } else if url.scheme() == "https"
+            && let Some((policy, client)) = &self.client.exception
+            && (*policy == CertificateValidation::DisabledEverywhere || local_destination(url))
+        {
+            client
+        } else {
+            &self.client.client
+        }
     }
 
     /// No local validation, unsupported operation or cancelled pacing wait counts as a send.
@@ -564,16 +653,15 @@ impl<'a> HttpOperation<'a> {
         }
         // Signed indexer downloads need the same TLS policy, but DNS names must
         // still pass the locator resolver even when validation is disabled.
-        let sender = if query.is_none() && url.domain().is_some() {
-            &self.client.public_dns
-        } else if url.scheme() == "https"
-            && let Some((policy, client)) = &self.client.exception
-            && (*policy == CertificateValidation::DisabledEverywhere || local_destination(&url))
-        {
-            client
-        } else {
-            &self.client.client
-        };
+        let torrent = matches!(body, HttpRequestBody::TorrentDownload);
+        let download = torrent || matches!(body, HttpRequestBody::Download);
+        if download && policy::is_denied_literal_ip(&url) {
+            return Err(HttpError::InvalidRequest);
+        }
+        let follow = download || matches!(body, HttpRequestBody::Read);
+        let initial_public_dns = query.is_none() && url.domain().is_some();
+        let mut public_seen = policy::is_public_host(&url);
+        let mut hop_sender = self.select_sender(&url, initial_public_dns);
         if let Some(query) = query {
             if url.query().is_some() || query.len() > 64 {
                 return Err(HttpError::InvalidRequest);
@@ -586,174 +674,29 @@ impl<'a> HttpOperation<'a> {
         if url.as_str().len() > MAX_URL_BYTES {
             return Err(HttpError::InvalidRequest);
         }
-        let mut header_map = reqwest::header::HeaderMap::new();
-        if headers.len() > 16 {
-            return Err(HttpError::InvalidRequest);
-        }
-        for (name, value) in headers {
-            let name = reqwest::header::HeaderName::from_bytes(name.as_bytes())
-                .map_err(|_| HttpError::InvalidRequest)?;
-            if !matches!(
-                name.as_str(),
-                "cookie"
-                    | "referer"
-                    | "origin"
-                    | "authorization"
-                    | "apiuser"
-                    | "apikey"
-                    | "x-api-key"
-                    | "x-fbx-app-auth"
-                    | SESSION_HEADER
-            ) || header_map.contains_key(&name)
-                || value.len() > 4096
-            {
-                return Err(HttpError::InvalidRequest);
-            }
-            if matches!(name.as_str(), "referer" | "origin") {
-                let source = url::Url::parse(value).map_err(|_| HttpError::InvalidRequest)?;
-                if source.origin() != url.origin()
-                    || !source.username().is_empty()
-                    || source.password().is_some()
-                    || source.query().is_some()
-                    || source.fragment().is_some()
-                {
-                    return Err(HttpError::InvalidRequest);
-                }
-            }
-            let mut value = reqwest::header::HeaderValue::from_str(value)
-                .map_err(|_| HttpError::InvalidRequest)?;
-            value.set_sensitive(true);
-            header_map.insert(name, value);
-        }
+        let header_map = build_request_headers(headers, &url)?;
         // PTP's ApiUser/ApiKey applies to both listings and authenticated torrent downloads.
         let interval = if header_map.contains_key("apiuser") && header_map.contains_key("apikey") {
             interval.max(PTP_REQUEST_INTERVAL)
         } else {
             interval
         };
-        let length_limit = if matches!(
-            body,
-            HttpRequestBody::Json(_)
-                | HttpRequestBody::JsonPut(_)
-                | HttpRequestBody::JsonPatch(_)
-                | HttpRequestBody::JsonDelete(_)
-                | HttpRequestBody::Xml(_)
-        ) {
-            MAX_JSON_BYTES as u64
-        } else {
-            MAX_MULTIPART_BYTES
-        };
-        let json = |request: reqwest::RequestBuilder, bytes: Vec<u8>| {
-            if bytes.is_empty() || bytes.len() > MAX_JSON_BYTES {
-                return Err(HttpError::InvalidRequest);
-            }
-            Ok(request
-                .header(reqwest::header::CONTENT_TYPE, "application/json")
-                .body(bytes))
-        };
-        let torrent = matches!(body, HttpRequestBody::TorrentDownload);
-        let download = torrent || matches!(body, HttpRequestBody::Download);
-        let follow = download || matches!(body, HttpRequestBody::Read);
         let limit = if download {
             self.max_response_bytes.min(MAX_BODY_BYTES)
         } else {
             self.max_response_bytes
         };
-        let mut request = match body {
-            HttpRequestBody::Empty
-            | HttpRequestBody::Read
-            | HttpRequestBody::Download
-            | HttpRequestBody::TorrentDownload => self.client.client.get(url),
-            HttpRequestBody::TorrentPost(bytes) => {
-                if bytes.len() > MAX_BODY_BYTES {
-                    return Err(HttpError::InvalidRequest);
-                }
-                self.client
-                    .client
-                    .post(url)
-                    .header(reqwest::header::CONTENT_TYPE, "application/octet-stream")
-                    .body(bytes)
-            }
-            HttpRequestBody::Form(fields) => {
-                validate_fields(&fields)?;
-                let encoded = url::form_urlencoded::Serializer::new(String::new())
-                    .extend_pairs(&fields)
-                    .finish();
-                if encoded.len() > MAX_FIELD_BYTES {
-                    return Err(HttpError::InvalidRequest);
-                }
-                self.client
-                    .client
-                    .post(url)
-                    .header(
-                        reqwest::header::CONTENT_TYPE,
-                        "application/x-www-form-urlencoded",
-                    )
-                    .body(encoded)
-            }
-            HttpRequestBody::Multipart {
-                fields,
-                file_name,
-                field_name,
-                file,
-            } => {
-                validate_fields(&fields)?;
-                if file.len() > MAX_BODY_BYTES
-                    || !safe_part_name(&file_name, 128)
-                    || !safe_part_name(&field_name, 64)
-                {
-                    return Err(HttpError::InvalidRequest);
-                }
-                let mime = if file_name.ends_with(".nzb") {
-                    "application/x-nzb"
-                } else {
-                    "application/x-bittorrent"
-                };
-                let part = reqwest::multipart::Part::bytes(file)
-                    .file_name(file_name)
-                    .mime_str(mime)
-                    .map_err(|_| HttpError::InvalidRequest)?;
-                let mut form = reqwest::multipart::Form::new().part(field_name, part);
-                for (name, value) in fields {
-                    form = form.text(name, value);
-                }
-                self.client.client.post(url).multipart(form)
-            }
-            HttpRequestBody::Json(bytes) => json(self.client.client.post(url), bytes)?,
-            HttpRequestBody::JsonPut(bytes) => json(self.client.client.put(url), bytes)?,
-            HttpRequestBody::JsonPatch(bytes) => json(self.client.client.patch(url), bytes)?,
-            HttpRequestBody::JsonDelete(bytes) => json(self.client.client.delete(url), bytes)?,
-            HttpRequestBody::Xml(bytes) => {
-                if bytes.is_empty() || bytes.len() > MAX_JSON_BYTES {
-                    return Err(HttpError::InvalidRequest);
-                }
-                self.client
-                    .client
-                    .post(url)
-                    .header(reqwest::header::CONTENT_TYPE, "text/xml")
-                    .body(bytes)
-            }
-        }
-        .headers(header_map)
-        .header(reqwest::header::ACCEPT_ENCODING, "gzip, deflate")
-        .build()
-        .map_err(|_| HttpError::InvalidRequest)?;
-        if request
-            .headers()
-            .get(reqwest::header::CONTENT_LENGTH)
-            .is_some_and(|value| {
-                value
-                    .to_str()
-                    .ok()
-                    .and_then(|value| value.parse::<u64>().ok())
-                    .is_none_or(|size| size > length_limit)
-            })
-        {
-            return Err(HttpError::InvalidRequest);
-        }
+        let mut request = build_http_request(
+            &self.client.client,
+            url,
+            body,
+            header_map,
+            self.request_timeout,
+        )?;
         let mut dispatched = false;
         let work = async {
             let mut redirects = 0;
+            let mut cross_origin_seen = false;
             let mut response = loop {
                 self.reserve_dispatch(interval).await?;
                 dispatched = true;
@@ -766,16 +709,19 @@ impl<'a> HttpOperation<'a> {
                     issued.store(true, Ordering::SeqCst);
                 }
                 let headers = follow.then(|| request.headers().clone());
-                let response = sender.execute(request).await.map_err(|error| {
+                let response = hop_sender.execute(request).await.map_err(|error| {
                     if let Some(evidence) = certificate_trust_failure {
                         evidence.store(is_certificate_trust_failure(&error), Ordering::Relaxed);
+                    }
+                    if redirects > 0 && policy::is_denied_address_error(&error) {
+                        return HttpError::Redirect;
                     }
                     classify(error)
                 })?;
                 if !response.status().is_redirection() {
                     break response;
                 }
-                let headers = headers.ok_or(HttpError::Redirect)?;
+                let mut headers = headers.ok_or(HttpError::Redirect)?;
                 if redirects == MAX_REDIRECTS
                     || !matches!(response.status().as_u16(), 301 | 302 | 303 | 307 | 308)
                 {
@@ -793,97 +739,25 @@ impl<'a> HttpOperation<'a> {
                         session_id: None,
                     });
                 }
-                restrict_locator(response.url(), &next).map_err(|_| HttpError::Redirect)?;
-                request = sender
+                let cross_origin = next.origin() != response.url().origin();
+                public_seen = policy::validate_redirect_hop(response.url(), &next, public_seen)?;
+                if cross_origin {
+                    cross_origin_seen = true;
+                    policy::strip_cross_origin_headers(&mut headers);
+                }
+                let require_public_dns = (query.is_none() || (cross_origin_seen && public_seen))
+                    && next.domain().is_some();
+                hop_sender = self.select_sender(&next, require_public_dns);
+                request = hop_sender
                     .get(next)
                     .headers(headers)
+                    .timeout(self.request_timeout)
                     .build()
                     .map_err(|_| HttpError::Redirect)?;
                 redirects += 1;
             };
-            let status = response.status();
-            if status.as_u16() == 401 || status.as_u16() == 403 {
-                if certificate_trust_failure.is_some() {
-                    return Ok(HttpResponse {
-                        status: status.as_u16(),
-                        magnet: None,
-                        body: Vec::new(),
-                        set_cookies: Vec::new(),
-                        session_id: None,
-                    });
-                }
-                return Err(HttpError::Authentication);
-            }
-            if status.as_u16() == 429 {
-                return Err(self.rate_limit(
-                    response
-                        .headers()
-                        .get(reqwest::header::RETRY_AFTER)
-                        .and_then(|v| v.to_str().ok())
-                        .and_then(retry_after),
-                ));
-            }
-            let mut encodings = response
-                .headers()
-                .get_all(reqwest::header::CONTENT_ENCODING)
-                .iter();
-            let encoding = match encodings.next().map(|v| v.as_bytes()) {
-                None => None,
-                Some(v) if v.eq_ignore_ascii_case(b"identity") => None,
-                Some(v) if v.eq_ignore_ascii_case(b"gzip") => Some(Compression::Gzip),
-                Some(v) if v.eq_ignore_ascii_case(b"deflate") => Some(Compression::Deflate),
-                _ => return Err(HttpError::InvalidResponse),
-            };
-            if encodings.next().is_some() {
-                return Err(HttpError::InvalidResponse);
-            }
-            if response.content_length().is_some_and(|n| n > limit as u64) {
-                return Err(HttpError::ResponseTooLarge);
-            }
-            let mut set_cookies = Vec::new();
-            for value in response.headers().get_all(reqwest::header::SET_COOKIE) {
-                if set_cookies.len() >= 8 || value.as_bytes().len() > 4096 {
-                    return Err(HttpError::InvalidResponse);
-                }
-                set_cookies.push(
-                    value
-                        .to_str()
-                        .map_err(|_| HttpError::InvalidResponse)?
-                        .to_owned(),
-                );
-            }
-            let session_id = match response.headers().get(SESSION_HEADER) {
-                None => None,
-                Some(value) => {
-                    let value = value.to_str().map_err(|_| HttpError::InvalidResponse)?;
-                    if value.is_empty()
-                        || value.len() > MAX_SESSION_ID_BYTES
-                        || !value.bytes().all(|b| b.is_ascii_graphic())
-                    {
-                        return Err(HttpError::InvalidResponse);
-                    }
-                    Some(value.to_owned())
-                }
-            };
-            let mut bytes = Vec::new();
-            while let Some(chunk) = response.chunk().await.map_err(classify)? {
-                if chunk.len() > limit - bytes.len() {
-                    return Err(HttpError::ResponseTooLarge);
-                }
-                bytes.extend_from_slice(&chunk);
-            }
-            if let Some(encoding) = encoding {
-                bytes = tokio::task::spawn_blocking(move || decode(&bytes, encoding, limit))
-                    .await
-                    .map_err(|_| HttpError::LocalUnavailable { timeout: false })??;
-            }
-            Ok(HttpResponse {
-                status: status.as_u16(),
-                magnet: None,
-                body: bytes,
-                set_cookies,
-                session_id,
-            })
+            self.finish_response(&mut response, limit, certificate_trust_failure)
+                .await
         };
         tokio::time::timeout_at(self.deadline - STATUS_RESERVE, work)
             .await
@@ -894,6 +768,87 @@ impl<'a> HttpOperation<'a> {
                     HttpError::LocalUnavailable { timeout: true }
                 }
             })?
+    }
+
+    async fn finish_response(
+        &self,
+        response: &mut reqwest::Response,
+        limit: usize,
+        certificate_trust_failure: Option<&AtomicBool>,
+    ) -> Result<HttpResponse, HttpError> {
+        let status = response.status();
+        if status.as_u16() == 401 {
+            if certificate_trust_failure.is_some() {
+                return Ok(HttpResponse {
+                    status: 401,
+                    magnet: None,
+                    body: Vec::new(),
+                    set_cookies: Vec::new(),
+                    session_id: None,
+                });
+            }
+            return Err(HttpError::Authentication);
+        }
+        if !status.is_success() && policy::has_cloudflare_mitigated_header(response.headers()) {
+            return Err(HttpError::CloudflareChallenge);
+        }
+        if status.as_u16() == 429 {
+            return Err(self.rate_limit(
+                response
+                    .headers()
+                    .get(reqwest::header::RETRY_AFTER)
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(retry_after),
+            ));
+        }
+        if status.as_u16() == 403 {
+            if is_cloudflare_403_response(response, self.read_timeout).await? {
+                return Err(HttpError::CloudflareChallenge);
+            }
+            if certificate_trust_failure.is_some() {
+                return Ok(HttpResponse {
+                    status: 403,
+                    magnet: None,
+                    body: Vec::new(),
+                    set_cookies: Vec::new(),
+                    session_id: None,
+                });
+            }
+            return Err(HttpError::Authentication);
+        }
+        let resp_headers = response.headers().clone();
+        let encoding = parse_content_encoding(&resp_headers)?;
+        if response.content_length().is_some_and(|n| n > limit as u64) {
+            return Err(HttpError::ResponseTooLarge);
+        }
+        let set_cookies = parse_set_cookies(&resp_headers)?;
+        let session_id = parse_session_id(&resp_headers)?;
+        let mut bytes = Vec::new();
+        while let Some(chunk) = tokio::time::timeout(self.read_timeout, response.chunk())
+            .await
+            .map_err(|_| HttpError::Timeout)?
+            .map_err(classify)?
+        {
+            if chunk.len() > limit - bytes.len() {
+                return Err(HttpError::ResponseTooLarge);
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        if let Some(encoding) = encoding {
+            bytes = tokio::task::spawn_blocking(move || decode(&bytes, encoding, limit))
+                .await
+                .map_err(|_| HttpError::LocalUnavailable { timeout: false })??;
+        }
+        if status.as_u16() == 503 && policy::is_cloudflare_challenge_body(&resp_headers, &bytes) {
+            return Err(HttpError::CloudflareChallenge);
+        }
+        Ok(HttpResponse {
+            status: status.as_u16(),
+            magnet: None,
+            body: bytes,
+            set_cookies,
+            session_id,
+        })
     }
 
     async fn reserve_dispatch(&self, interval: Duration) -> Result<(), HttpError> {
@@ -971,9 +926,268 @@ fn redirect_target(response: &reqwest::Response) -> Result<url::Url, HttpError> 
     Ok(url)
 }
 
+#[derive(Clone, Copy)]
 enum Compression {
     Gzip,
     Deflate,
+    Brotli,
+}
+
+fn build_request_headers(
+    headers: &[(String, String)],
+    url: &url::Url,
+) -> Result<reqwest::header::HeaderMap, HttpError> {
+    let mut header_map = reqwest::header::HeaderMap::new();
+    if headers.len() > 16 {
+        return Err(HttpError::InvalidRequest);
+    }
+    for (name, value) in headers {
+        let name = reqwest::header::HeaderName::from_bytes(name.as_bytes())
+            .map_err(|_| HttpError::InvalidRequest)?;
+        if !matches!(
+            name.as_str(),
+            "cookie"
+                | "referer"
+                | "origin"
+                | "authorization"
+                | "apiuser"
+                | "apikey"
+                | "x-api-key"
+                | "x-fbx-app-auth"
+                | SESSION_HEADER
+        ) || header_map.contains_key(&name)
+            || value.len() > 4096
+        {
+            return Err(HttpError::InvalidRequest);
+        }
+        if matches!(name.as_str(), "referer" | "origin") {
+            let source = url::Url::parse(value).map_err(|_| HttpError::InvalidRequest)?;
+            if source.origin() != url.origin()
+                || !source.username().is_empty()
+                || source.password().is_some()
+                || source.query().is_some()
+                || source.fragment().is_some()
+            {
+                return Err(HttpError::InvalidRequest);
+            }
+        }
+        let mut value =
+            reqwest::header::HeaderValue::from_str(value).map_err(|_| HttpError::InvalidRequest)?;
+        value.set_sensitive(true);
+        header_map.insert(name, value);
+    }
+    Ok(header_map)
+}
+
+fn build_http_request(
+    client: &reqwest::Client,
+    url: url::Url,
+    body: HttpRequestBody,
+    header_map: reqwest::header::HeaderMap,
+    request_timeout: Duration,
+) -> Result<reqwest::Request, HttpError> {
+    let length_limit = if matches!(
+        body,
+        HttpRequestBody::Json(_)
+            | HttpRequestBody::JsonPut(_)
+            | HttpRequestBody::JsonPatch(_)
+            | HttpRequestBody::JsonDelete(_)
+            | HttpRequestBody::Xml(_)
+    ) {
+        MAX_JSON_BYTES as u64
+    } else {
+        MAX_MULTIPART_BYTES
+    };
+    let json = |request: reqwest::RequestBuilder, bytes: Vec<u8>| {
+        if bytes.is_empty() || bytes.len() > MAX_JSON_BYTES {
+            return Err(HttpError::InvalidRequest);
+        }
+        Ok(request
+            .header(reqwest::header::CONTENT_TYPE, "application/json")
+            .body(bytes))
+    };
+    let request = match body {
+        HttpRequestBody::Empty
+        | HttpRequestBody::Read
+        | HttpRequestBody::Download
+        | HttpRequestBody::TorrentDownload => client.get(url),
+        HttpRequestBody::TorrentPost(bytes) => {
+            if bytes.len() > MAX_BODY_BYTES {
+                return Err(HttpError::InvalidRequest);
+            }
+            client
+                .post(url)
+                .header(reqwest::header::CONTENT_TYPE, "application/octet-stream")
+                .body(bytes)
+        }
+        HttpRequestBody::Form(fields) => {
+            validate_fields(&fields)?;
+            let encoded = url::form_urlencoded::Serializer::new(String::new())
+                .extend_pairs(&fields)
+                .finish();
+            if encoded.len() > MAX_FIELD_BYTES {
+                return Err(HttpError::InvalidRequest);
+            }
+            client
+                .post(url)
+                .header(
+                    reqwest::header::CONTENT_TYPE,
+                    "application/x-www-form-urlencoded",
+                )
+                .body(encoded)
+        }
+        HttpRequestBody::Multipart {
+            fields,
+            file_name,
+            field_name,
+            file,
+        } => {
+            validate_fields(&fields)?;
+            if file.len() > MAX_BODY_BYTES
+                || !safe_part_name(&file_name, 128)
+                || !safe_part_name(&field_name, 64)
+            {
+                return Err(HttpError::InvalidRequest);
+            }
+            let mime = if file_name.ends_with(".nzb") {
+                "application/x-nzb"
+            } else {
+                "application/x-bittorrent"
+            };
+            let part = reqwest::multipart::Part::bytes(file)
+                .file_name(file_name)
+                .mime_str(mime)
+                .map_err(|_| HttpError::InvalidRequest)?;
+            let mut form = reqwest::multipart::Form::new().part(field_name, part);
+            for (name, value) in fields {
+                form = form.text(name, value);
+            }
+            client.post(url).multipart(form)
+        }
+        HttpRequestBody::Json(bytes) => json(client.post(url), bytes)?,
+        HttpRequestBody::JsonPut(bytes) => json(client.put(url), bytes)?,
+        HttpRequestBody::JsonPatch(bytes) => json(client.patch(url), bytes)?,
+        HttpRequestBody::JsonDelete(bytes) => json(client.delete(url), bytes)?,
+        HttpRequestBody::Xml(bytes) => {
+            if bytes.is_empty() || bytes.len() > MAX_JSON_BYTES {
+                return Err(HttpError::InvalidRequest);
+            }
+            client
+                .post(url)
+                .header(reqwest::header::CONTENT_TYPE, "text/xml")
+                .body(bytes)
+        }
+    }
+    .headers(header_map)
+    .header(reqwest::header::ACCEPT_ENCODING, "gzip, deflate, br")
+    .timeout(request_timeout)
+    .build()
+    .map_err(|_| HttpError::InvalidRequest)?;
+    if request
+        .headers()
+        .get(reqwest::header::CONTENT_LENGTH)
+        .is_some_and(|value| {
+            value
+                .to_str()
+                .ok()
+                .and_then(|value| value.parse::<u64>().ok())
+                .is_none_or(|size| size > length_limit)
+        })
+    {
+        return Err(HttpError::InvalidRequest);
+    }
+    Ok(request)
+}
+
+fn parse_content_encoding(
+    headers: &reqwest::header::HeaderMap,
+) -> Result<Option<Compression>, HttpError> {
+    let mut encodings = headers.get_all(reqwest::header::CONTENT_ENCODING).iter();
+    let encoding = match encodings.next().map(|v| v.as_bytes().trim_ascii()) {
+        None => None,
+        Some(v) if v.eq_ignore_ascii_case(b"identity") => None,
+        Some(v) if v.eq_ignore_ascii_case(b"gzip") => Some(Compression::Gzip),
+        Some(v) if v.eq_ignore_ascii_case(b"deflate") => Some(Compression::Deflate),
+        Some(v) if v.eq_ignore_ascii_case(b"br") => Some(Compression::Brotli),
+        _ => return Err(HttpError::InvalidResponse),
+    };
+    if encodings.next().is_some() {
+        return Err(HttpError::InvalidResponse);
+    }
+    Ok(encoding)
+}
+
+fn parse_set_cookies(headers: &reqwest::header::HeaderMap) -> Result<Vec<String>, HttpError> {
+    let mut set_cookies = Vec::new();
+    for value in headers.get_all(reqwest::header::SET_COOKIE) {
+        if set_cookies.len() >= 8 || value.as_bytes().len() > 4096 {
+            return Err(HttpError::InvalidResponse);
+        }
+        set_cookies.push(
+            value
+                .to_str()
+                .map_err(|_| HttpError::InvalidResponse)?
+                .to_owned(),
+        );
+    }
+    Ok(set_cookies)
+}
+
+fn parse_session_id(headers: &reqwest::header::HeaderMap) -> Result<Option<String>, HttpError> {
+    match headers.get(SESSION_HEADER) {
+        None => Ok(None),
+        Some(value) => {
+            let value = value.to_str().map_err(|_| HttpError::InvalidResponse)?;
+            if value.is_empty()
+                || value.len() > MAX_SESSION_ID_BYTES
+                || !value.bytes().all(|b| b.is_ascii_graphic())
+            {
+                return Err(HttpError::InvalidResponse);
+            }
+            Ok(Some(value.to_owned()))
+        }
+    }
+}
+
+async fn is_cloudflare_403_response(
+    response: &mut reqwest::Response,
+    read_timeout: Duration,
+) -> Result<bool, HttpError> {
+    let headers = response.headers().clone();
+    let encoding = parse_content_encoding(&headers).ok().flatten();
+    let mut raw = Vec::new();
+    while raw.len() < policy::CLOUDFLARE_SNIPPET_BYTES {
+        let Some(chunk) = tokio::time::timeout(read_timeout, response.chunk())
+            .await
+            .map_err(|_| HttpError::Timeout)?
+            .map_err(classify)?
+        else {
+            break;
+        };
+        let remaining = policy::CLOUDFLARE_SNIPPET_BYTES - raw.len();
+        raw.extend_from_slice(&chunk[..chunk.len().min(remaining)]);
+    }
+    let body = if let Some(encoding) = encoding {
+        let limit = policy::CLOUDFLARE_SNIPPET_BYTES;
+        tokio::task::spawn_blocking(move || decode_prefix(&raw, encoding, limit).unwrap_or(raw))
+            .await
+            .map_err(|_| HttpError::LocalUnavailable { timeout: false })?
+    } else {
+        raw
+    };
+    Ok(policy::is_cloudflare_challenge_body(&headers, &body))
+}
+
+fn decode_prefix(body: &[u8], encoding: Compression, limit: usize) -> Option<Vec<u8>> {
+    use std::io::Read;
+    let mut plain = Vec::new();
+    let decoder: Box<dyn Read + '_> = match encoding {
+        Compression::Gzip => Box::new(flate2::read::MultiGzDecoder::new(body)),
+        Compression::Deflate => Box::new(flate2::read::ZlibDecoder::new(body)),
+        Compression::Brotli => Box::new(brotli_decompressor::Decompressor::new(body, 4096)),
+    };
+    let _ = decoder.take(limit as u64).read_to_end(&mut plain);
+    (!plain.is_empty()).then_some(plain)
 }
 
 fn decode(body: &[u8], encoding: Compression, limit: usize) -> Result<Vec<u8>, HttpError> {
@@ -982,6 +1196,7 @@ fn decode(body: &[u8], encoding: Compression, limit: usize) -> Result<Vec<u8>, H
     let decoder: Box<dyn Read + '_> = match encoding {
         Compression::Gzip => Box::new(flate2::read::MultiGzDecoder::new(body)),
         Compression::Deflate => Box::new(flate2::read::ZlibDecoder::new(body)),
+        Compression::Brotli => Box::new(brotli_decompressor::Decompressor::new(body, 4096)),
     };
     decoder
         .take(limit as u64 + 1)
@@ -1445,11 +1660,22 @@ mod tests {
                 get(|| async { (StatusCode::TEMPORARY_REDIRECT, [("location", "/loop")]) }),
             )
             .route(
-                "/external",
+                "/ssrf-link-local",
+                // Reasoning: #891 allows SSRF-safe cross-origin redirects on reads/downloads;
+                // link-local and private IP redirects remain blocked with HttpError::Redirect.
                 get(|| async {
                     (
                         StatusCode::MOVED_PERMANENTLY,
-                        [("location", "//other.invalid/download")],
+                        [("location", "http://169.254.169.254/latest/meta-data")],
+                    )
+                }),
+            )
+            .route(
+                "/ssrf-private",
+                get(|| async {
+                    (
+                        StatusCode::FOUND,
+                        [("location", "http://10.0.0.1/internal")],
                     )
                 }),
             )
@@ -1472,7 +1698,8 @@ mod tests {
                     |uri: axum::http::Uri, headers: axum::http::HeaderMap| async move {
                         assert_eq!(uri.query(), Some("token=A%2fb;raw"));
                         assert_eq!(headers["cookie"], "private");
-                        assert_eq!(headers["accept-encoding"], "gzip, deflate");
+                        // Reasoning: #891 advertises Brotli (`br`) alongside gzip and deflate.
+                        assert_eq!(headers["accept-encoding"], "gzip, deflate, br");
                         let mut encoder =
                             flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
                         encoder.write_all(&vec![b'a'; MAX_BODY_BYTES + 1]).unwrap();
@@ -1488,6 +1715,32 @@ mod tests {
                     encoder.write_all(b"deflated").unwrap();
                     ([("content-encoding", "deflate")], encoder.finish().unwrap())
                 }),
+            )
+            .route(
+                "/brotli",
+                get(|| async {
+                    let mut out = Vec::new();
+                    {
+                        let mut encoder = brotli::CompressorWriter::new(&mut out, 4096, 4, 22);
+                        encoder.write_all(b"brotli-decoded").unwrap();
+                    }
+                    ([("content-encoding", "br")], out)
+                }),
+            )
+            .route(
+                "/brotli-bomb",
+                get(|| async {
+                    let mut out = Vec::new();
+                    {
+                        let mut encoder = brotli::CompressorWriter::new(&mut out, 4096, 4, 22);
+                        encoder.write_all(&vec![b'b'; MAX_BODY_BYTES + 1]).unwrap();
+                    }
+                    ([("content-encoding", "br")], out)
+                }),
+            )
+            .route(
+                "/brotli-bad",
+                get(|| async { ([("content-encoding", "br")], b"not-valid-brotli".to_vec()) }),
             );
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = url::Url::parse(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
@@ -1495,7 +1748,7 @@ mod tests {
         let client = HttpClient::new().unwrap();
         let operation = client.operation(Uuid::new_v4()).unwrap();
         let headers = [("cookie".into(), "private".into())];
-        for path in ["loop", "external", "bad"] {
+        for path in ["loop", "ssrf-link-local", "ssrf-private", "bad"] {
             assert!(
                 matches!(
                     operation
@@ -1536,7 +1789,95 @@ mod tests {
                 .unwrap(),
             b"deflated"
         );
+        assert_eq!(
+            operation
+                .get(base.join("brotli").unwrap().as_str(), &[])
+                .await
+                .unwrap(),
+            b"brotli-decoded"
+        );
+        assert_eq!(
+            operation
+                .get_locator(&base.join("brotli-bomb").unwrap(), &[])
+                .await
+                .unwrap_err(),
+            HttpError::ResponseTooLarge
+        );
+        assert_eq!(
+            operation
+                .get(base.join("brotli-bad").unwrap().as_str(), &[])
+                .await
+                .unwrap_err(),
+            HttpError::InvalidResponse
+        );
         server.abort();
+    }
+
+    #[test]
+    fn redirect_ssrf_guard_and_push_host_policy_rules() {
+        let public_a = url::Url::parse("https://tracker.example/api").unwrap();
+        let public_b = url::Url::parse("https://cdn.example/dl/file.torrent").unwrap();
+        assert_eq!(
+            policy::validate_redirect_hop(&public_a, &public_b, true),
+            Ok(true)
+        );
+        for blocked in [
+            "http://127.0.0.1:8080/secret",
+            "http://[::1]:8080/secret",
+            "http://localhost/secret",
+            "http://sub.localhost/secret",
+            "http://169.254.169.254/latest/meta-data",
+            "http://[fe80::1]/",
+            "http://[fd00:ec2::254]/",
+            "http://10.0.0.1/internal",
+            "http://172.16.0.1/internal",
+            "http://192.168.1.1/router",
+            "http://100.64.0.1/cgnat",
+            "http://[fc00::1]/ula",
+            "http://[::ffff:127.0.0.1]/mapped",
+            "http://0.0.0.0/unspec",
+            "ftp://cdn.example/file",
+        ] {
+            let target = url::Url::parse(blocked).unwrap();
+            assert_eq!(
+                policy::validate_redirect_hop(&public_a, &target, true),
+                Err(HttpError::Redirect),
+                "{blocked}"
+            );
+        }
+        // Local -> public marks public_seen = true, so a later hop back to loopback is rejected.
+        let local_a = url::Url::parse("http://127.0.0.1:9117/api").unwrap();
+        let local_b = url::Url::parse("http://127.0.0.1:9118/dl").unwrap();
+        assert_eq!(
+            policy::validate_redirect_hop(&local_a, &local_b, false),
+            Ok(false)
+        );
+        assert_eq!(
+            policy::validate_redirect_hop(&local_a, &public_b, false),
+            Ok(true)
+        );
+        assert_eq!(
+            policy::validate_redirect_hop(&public_b, &local_a, true),
+            Err(HttpError::Redirect)
+        );
+        // PushHostPolicy default allows public cross-origin hosts and rejects loopback/private/link-local.
+        let default_policy = PushHostPolicy::default();
+        assert!(default_policy.allows_download(&public_b, Some(&local_a)));
+        assert!(default_policy.allows_download(&local_a.join("/dl").unwrap(), Some(&local_a)));
+        assert!(!default_policy.allows_download(&local_b, Some(&local_a)));
+        assert!(
+            !default_policy
+                .allows_download(&url::Url::parse("http://169.254.169.254/dl").unwrap(), None)
+        );
+        assert!(
+            !default_policy.allows_download(&url::Url::parse("http://10.0.0.5/dl").unwrap(), None)
+        );
+        // Explicit host policy permits named local host:port while still refusing link-local.
+        let custom = PushHostPolicy::from_entries(["127.0.0.1:9118", "proxy.lan"]).unwrap();
+        assert!(custom.allows_download(&local_b, None));
+        assert!(!custom.allows_download(&local_a, None));
+        assert!(PushHostPolicy::from_entries(["169.254.169.254"]).is_err());
+        assert!(PushHostPolicy::from_entries(["*"]).is_err());
     }
 
     #[tokio::test]

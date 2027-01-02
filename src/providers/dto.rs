@@ -466,10 +466,19 @@ pub struct ProviderInput {
     pub name: String,
     pub enabled: bool,
     pub priority: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub http_timeout_seconds: Option<u16>,
     pub settings: ProviderSettings,
     #[serde(default, deserialize_with = "change")]
     #[ts(as="Option<Credentials>",optional=nullable)]
     pub credentials: Change<Credentials>,
+}
+impl ProviderInput {
+    pub(crate) fn http_timeout(&self) -> Option<std::time::Duration> {
+        self.http_timeout_seconds
+            .map(|seconds| std::time::Duration::from_secs(u64::from(seconds)))
+    }
 }
 #[derive(Deserialize, ts_rs::TS)]
 #[serde(deny_unknown_fields)]
@@ -485,11 +494,20 @@ pub struct Provider {
     pub name: String,
     pub enabled: bool,
     pub priority: u8,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub http_timeout_seconds: Option<u16>,
     pub settings: ProviderSettings,
     pub has_credentials: bool,
     pub test_supported: bool,
     pub test_status: TestStatus,
     pub last_test: Option<ProviderTestObservation>,
+}
+impl Provider {
+    pub(crate) fn http_timeout(&self) -> Option<std::time::Duration> {
+        self.http_timeout_seconds
+            .map(|seconds| std::time::Duration::from_secs(u64::from(seconds)))
+    }
 }
 #[derive(Clone, Copy, Serialize, ts_rs::TS)]
 #[serde(rename_all = "snake_case")]
