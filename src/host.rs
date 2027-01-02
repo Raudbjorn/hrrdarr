@@ -50,6 +50,30 @@ pub enum HostAuthentication {
 }
 #[derive(Clone, Copy, Debug, Serialize, TS)]
 #[serde(rename_all = "snake_case")]
+pub enum HostAuthMethod {
+    None,
+    Forms,
+    Basic,
+    Oidc,
+    External,
+}
+#[derive(Clone, Copy, Debug, Serialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum HostAuthRequired {
+    Enabled,
+    DisabledForLocalAddresses,
+}
+#[derive(Clone, Debug, Serialize, TS)]
+pub struct HostOidcStatus {
+    pub configured: bool,
+    pub issuer: Option<String>,
+    pub origin: Option<String>,
+    pub client_id: Option<String>,
+    pub subject_configured: bool,
+    pub secret_configured: bool,
+}
+#[derive(Clone, Copy, Debug, Serialize, TS)]
+#[serde(rename_all = "snake_case")]
 pub enum HostMutability {
     Deployment,
 }
@@ -68,6 +92,15 @@ pub struct HostCapabilities {
 #[derive(Clone, Debug, Serialize, TS)]
 pub struct HostSettings {
     pub authentication: HostAuthentication,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub auth_method: Option<HostAuthMethod>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub auth_required: Option<HostAuthRequired>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub oidc: Option<HostOidcStatus>,
     pub configured_bind: String,
     pub bound_address: String,
     pub bind_source: HostSettingSource,
@@ -127,6 +160,8 @@ impl HostConfig {
             rotation.max_archive_files = raw.parse().map_err(|_| "invalid_log_max_files")?;
         }
         config.log_rotation = rotation.validate()?;
+        // The remaining OIDC fields may be stored in host preferences. Validate the
+        // complete configuration after resolving environment overrides against that row.
         config.sign_in = auth::SignIn::from_env()?;
         config.sign_in.set_url_base(&config.choices.active.url_base);
         config.deployment = Some(Arc::new(crate::health::deployment::Settings::from_env(
@@ -474,6 +509,9 @@ impl HostConfig {
             authentication: auth
                 .as_ref()
                 .map_or(HostAuthentication::None, auth::Auth::host_authentication),
+            auth_method: auth.as_ref().map(auth::Auth::host_auth_method),
+            auth_required: auth.as_ref().map(auth::Auth::host_auth_required),
+            oidc: auth.as_ref().map(auth::Auth::host_oidc_status),
             configured_bind: self.bind.to_string(),
             bound_address: bound.to_string(),
             bind_source: self.bind_source,

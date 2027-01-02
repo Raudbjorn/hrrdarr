@@ -1,9 +1,10 @@
 <script lang="ts">
-  import { useTranslation } from './i18n';
+  import { INTERFACE_LANGUAGES, useTranslation } from './i18n';
   import DisplayControls from './DisplayControls.svelte';
-  import {columns,sortKeys} from './display';
-  import type { UiSettings, MediaDomain } from './api.generated';
-  import { certificationCountries, getUiSettings, saveUiSettings, type Result } from './api';
+  import { columns, defaultDisplay, HEADER_COLORS, sortKeys } from './display';
+  import type { HeaderColor, InterfaceLanguage, Theme, UiSettings, MediaDomain } from './api.generated';
+  import { getUiSettings, saveUiSettings, type Result } from './api';
+  import { hashFor } from './routes';
   import { tick, untrack } from 'svelte';
 
   const tr = useTranslation();
@@ -11,13 +12,23 @@
   let { initialSettings, onapply }: { initialSettings: Result<UiSettings>; onapply: (value: UiSettings) => void } = $props();
   const initial = untrack(() => initialSettings);
   const domains: MediaDomain[] = ['tv','movies'];
-  let draft = $state(initial.ok ? structuredClone(initial.data) : null);
+  let draft = $state(initial.ok ? structuredClone($state.snapshot(initial.data)) : null);
   let error = $state(initial.ok ? '' : initial.error);
   let saving = $state(false);
   let busy = $state(false), stale = $state(false), dirty = $state(false), notice = $state('');
   let conflict = $state(false);
   let failure = $state<HTMLParagraphElement>();
   let pending = $state({ tv:'', movies:'' });
+
+  $effect(() => {
+    if (!initialSettings.ok || dirty || busy) return;
+    if (!draft || initialSettings.data.revision > draft.revision) {
+      draft = structuredClone($state.snapshot(initialSettings.data));
+      error = '';
+      stale = false;
+      conflict = false;
+    }
+  });
 
   function setCalendar(domain: MediaDomain, checked: boolean) {
     if (!draft) return;
@@ -28,6 +39,48 @@
     edit();
   }
   function edit() { dirty = true; notice = ''; }
+  const globalTheme = $derived<Theme>(
+    draft?.library.theme ?? draft?.library.tv.display?.theme ?? draft?.library.movies.display?.theme ?? 'light',
+  );
+  const globalLanguage = $derived<InterfaceLanguage>(
+    draft?.library.language ?? draft?.library.tv.display?.language ?? draft?.library.movies.display?.language ?? 'en',
+  );
+  const globalHeaderColor = $derived<HeaderColor>(draft?.library.header_color ?? 'default');
+  function setGlobalTheme(next: Theme) {
+    if (!draft) return;
+    draft.library.theme = next;
+    for (const d of domains) {
+      if (draft.library[d].display) draft.library[d].display.theme = next;
+    }
+    edit();
+  }
+  function setGlobalLanguage(next: InterfaceLanguage) {
+    if (!draft) return;
+    draft.library.language = next;
+    for (const d of domains) {
+      if (draft.library[d].display) draft.library[d].display.language = next;
+    }
+    edit();
+  }
+  function setGlobalHeaderColor(next: HeaderColor) {
+    if (!draft) return;
+    draft.library.header_color = next;
+    edit();
+  }
+  function updateDomainDisplay(domain: MediaDomain, nextDisplay: NonNullable<UiSettings['library']['tv']['display']>) {
+    if (!draft) return;
+    const shared = draft.library.language;
+    if (shared && nextDisplay.language !== shared) {
+      // Preserve the other library's effective language when switching to scoped choices.
+      for (const d of domains) {
+        const display = draft.library[d].display ?? defaultDisplay(d);
+        draft.library[d].display = { ...display, language: shared };
+      }
+      delete draft.library.language;
+    }
+    draft.library[domain].display = { ...nextDisplay, theme: globalTheme };
+    edit();
+  }
   function add(domain: MediaDomain) {
     if (!draft) return;
     const value = pending[domain].trim();
@@ -81,7 +134,35 @@
 {#if draft}
   <fieldset disabled={busy || stale} oninput={edit}>
     <legend>{tr("Library preferences")}</legend>
-    <label>{tr("Starting library")}<select bind:value={draft.library.default_domain}><option value="tv">{tr("TV")}</option><option value="movies">{tr("Movies")}</option></select></label>
+    <fieldset class="global-prefs">
+      <legend>{tr("Global appearance and language")}</legend>
+      <p class="hint">{tr("Theme, header color, and interface language apply across both TV and Movies.")}</p>
+      <div class="fields">
+        <label>{tr("Theme")}
+          <select value={globalTheme} onchange={event => setGlobalTheme(event.currentTarget.value as Theme)}>
+            <option value="light">{tr("Light")}</option>
+            <option value="dark">{tr("Dark")}</option>
+            <option value="system">{tr("Use system theme")}</option>
+          </select>
+        </label>
+        <label>{tr("Header color")}
+          <select value={globalHeaderColor} onchange={event => setGlobalHeaderColor(event.currentTarget.value as HeaderColor)}>
+            {#each HEADER_COLORS as option (option.value)}
+              <option value={option.value}>{tr(option.label)}</option>
+            {/each}
+          </select>
+        </label>
+        <label>{tr("Interface language")}
+          <select value={draft.library.language ?? ''} onchange={event => setGlobalLanguage(event.currentTarget.value as InterfaceLanguage)}>
+            <option value="" disabled>{tr("Per library")}</option>
+            {#each INTERFACE_LANGUAGES as option (option.code)}
+              <option value={option.code} lang={option.code}>{option.nativeName}</option>
+            {/each}
+          </select>
+        </label>
+        <label>{tr("Starting library")}<select bind:value={draft.library.default_domain}><option value="tv">{tr("TV")}</option><option value="movies">{tr("Movies")}</option></select></label>
+      </div>
+    </fieldset>
     {#each domains as domain}
       {@const view = draft.library[domain]}
       <fieldset>
@@ -92,19 +173,18 @@
           <label>{tr("Sort by")}<select bind:value={view.sort}>{#each sortKeys(domain) as key}<option value={key}>{tr(columns[key])}</option>{/each}</select></label>
           <label><input type="checkbox" bind:checked={view.descending}/>{tr("Descending")}</label>
         </div>
-        <DisplayControls {domain} value={view.display} onchange={display=>{view.display=display;edit();}} />
+        <DisplayControls
+          {domain}
+          value={{ ...(view.display ?? defaultDisplay(domain)), theme: globalTheme, language: draft.library.language ?? view.display?.language ?? 'en' }}
+          interfaceLanguage={globalLanguage}
+          onchange={display => updateDomainDisplay(domain, display)}
+        />
         <label><input type="checkbox"
           checked={draft.color_impaired_domains?.includes(domain) ?? false}
           onchange={event=>setCalendar(domain,event.currentTarget.checked)}/>
           {tr(domain === 'tv' ? 'Show high-contrast Calendar labels for TV' : 'Show high-contrast Calendar labels for movies')}</label>
         {#if domain==='movies'}
-          <label>{tr("Movie certification country")}
-            <select value={draft.certification_country ?? 'us'}
-              onchange={event=>{if(draft){draft.certification_country=event.currentTarget.value;edit();}}}>
-              {#each Object.entries(certificationCountries) as [code,name]}<option value={code}>{name}</option>{/each}
-            </select>
-          </label>
-          <p>{tr("Applies to future metadata lookups and refreshes. Existing ratings stay unchanged until refreshed.")}</p>
+          <p class="hint">{tr("Movie certification country is configured under")} <a href={hashFor('metadata')}>{tr("Settings → Metadata")}</a>.</p>
         {/if}
         <form onsubmit={event=>{event.preventDefault();add(domain);}}>
           <label>{tr("Title contains")}<input maxlength="120" bind:value={pending[domain]} /></label>
@@ -125,4 +205,5 @@
   legend{font-weight:650}label{min-width:0}li{margin:.4rem 0}
   .fields,form{display:flex;align-items:end;gap:.75rem;flex-wrap:wrap}
   label{flex:1 1 8rem}form label{flex-basis:14rem}
+  .hint{margin:.3rem 0 .6rem;font-size:.9rem;color:var(--muted, #485f72)}
 </style>

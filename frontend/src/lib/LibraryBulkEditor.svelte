@@ -72,7 +72,7 @@
       <label>{tr("Season folders")}<select aria-describedby="bulk-season-help" bind:value={folder}>
         <option value="">{tr("Keep current")}</option><option value={true}>{tr("Use folders")}</option><option value={false}>{tr("Do not use folders")}</option>
       </select></label>
-    <small id="bulk-season-help">{tr("Season folders apply to Rename with a saved folder format. Automatic imports use the series folder.")}</small>
+    <small id="bulk-season-help">{tr("Automatic imports and Rename place episodes in season and specials folders when a saved folder format is set.")}</small>
     {:else}
       <label>{tr("Minimum availability")}<select bind:value={availability}>
         <option value="">{tr("Keep current")}</option><option value="tba">{tr("To be announced")}</option>

@@ -588,6 +588,34 @@ async fn usage_names_what_depends_on_a_path_within_its_domain() -> Result<(), Er
     assert_eq!(movies["import_lists"], json!(["Popular"]));
     assert_eq!(movies["collections"], json!(["Saga"]));
     assert_eq!(usage("movies", "relative").await.0, 400);
+    let (status_code, status_body) =
+        request(&client, &base, "GET", "/system/status", Value::Null).await;
+    assert_eq!(status_code, 200, "{status_body}");
+    assert_eq!(status_body["runtime_name"], "Rust");
+    assert!(
+        status_body["runtime_version"]
+            .as_str()
+            .is_some_and(|v| !v.is_empty())
+    );
+    assert!(
+        status_body["branch"]
+            .as_str()
+            .is_some_and(|v| !v.is_empty())
+    );
+    assert!(
+        status_body["database_version"]
+            .as_str()
+            .is_some_and(|v| !v.is_empty())
+    );
+    assert!(
+        status_body["migration_version"]
+            .as_i64()
+            .is_some_and(|v| v > 0)
+    );
+    assert!(status_body["is_docker"].is_boolean());
+    // Operator-only paths must remain absent on unauthenticated/non-operator calls.
+    assert!(status_body.get("app_data").is_none());
+    assert!(status_body.get("startup_path").is_none());
     server.abort();
     Ok(())
 }

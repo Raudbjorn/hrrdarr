@@ -177,6 +177,7 @@ pub(super) async fn missing_required_absolute_single(
         scene_season: None,
         scene_episode: None,
         scene_absolute: None,
+        scene_coordinates: Vec::new(),
         unverified_scene: false,
     };
     missing_required_absolute_number(c, series_id, series_type, &[member], now).await

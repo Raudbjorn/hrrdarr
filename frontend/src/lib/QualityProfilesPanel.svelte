@@ -5,7 +5,8 @@
   import type { MediaDomain, QualityProfilePage, QualityProfileInput, QualityDefinition, CustomFormat, CustomFormatChoice, QualityProfileLeafInput } from './api.generated';
   import type { SettingsWriteState } from './api';
   import { listQualityProfiles, getQualityProfile, getQualityProfileSchema, listQualityDefinitions, createQualityProfile, updateQualityProfile, deleteQualityProfile, listCustomFormats, listLanguages } from './api';
-  import { fromInput, toInput, reorder, addGroup, dissolve, moveLeaf, setAllowed, validateDraft, type Draft } from './profile-draft';
+  import { fromInput, toInput, addGroup, validateDraft, type Draft } from './profile-draft';
+  import QualityProfileItemsEditor from '../features/settings/QualityProfileItemsEditor.svelte';
 
   const tr = useTranslation();
   let { onchange = (_domain: MediaDomain) => {}, catalogVersions = {tv:0,movies:0}, relatedWrites = {tv:'idle',movies:'idle'}, onwritestate = (_domain:MediaDomain,_state:SettingsWriteState)=>{} } = $props<{ onchange?: (domain: MediaDomain) => void; catalogVersions?: Record<MediaDomain,number>; relatedWrites?: Record<MediaDomain,SettingsWriteState>; onwritestate?: (domain:MediaDomain,state:SettingsWriteState)=>void }>();
@@ -106,18 +107,13 @@
     const leaf = template?.items.flatMap(i => i.kind === 'group' ? i.items : [i]).find(l => l.quality_id === qualityId);
     if (leaf && !used.has(qualityId)) { const single = fromInput({name:'',items:[{...leaf,kind:'quality'}]}); draft.roots.push(single.roots[0]); dirty = true; addQuality = ''; }
   }
-  function childAllowed(rootIndex: number) {
-    if (!draft) return; const item = draft.roots[rootIndex].item;
-    if (item.kind === 'group') item.allowed = item.items.some(l => l.allowed);
-    dirty = true;
-  }
   onMount(() => { void load(); return () => { alive = false; ++epoch; }; });
 </script>
 <svelte:window onbeforeunload={event => confirmUnload(event, dirty || busy || uncertain)} />
 
 <section aria-label={tr("Quality profiles")} class="profiles">
   <h2>{tr("Quality profiles")}</h2>
-  <p>{tr("Configure TV and movie quality preferences separately. Higher entries in this editor are lower priority; move qualities down to prefer them.")}</p>
+  <p>{tr("Configure TV and movie quality preferences separately. Higher entries in this editor have higher priority; move or drag qualities up to prefer them.")}</p>
   <nav aria-label={tr("Profile media type")}><button disabled={busy || loading || uncertain} aria-pressed={domain === 'tv'} onclick={() => changeDomain('tv')}>{tr("TV")}</button><button disabled={busy || loading || uncertain} aria-pressed={domain === 'movies'} onclick={() => changeDomain('movies')}>{tr("Movies")}</button></nav>
   {#if error}<p role="alert">{tr(error)}</p>{/if}
   {#if notice}<p role="status">{tr(notice)}</p>{/if}
@@ -144,28 +140,17 @@
         <h3>{tr("Qualities and groups")}</h3>
         <label>{tr("Add missing quality")} <select bind:value={addQuality}><option value="">{tr("Choose quality")}</option>{#each catalog.filter(c => !used.has(c.quality.id)) as definition}<option value={String(definition.quality.id)}>{definition.title}</option>{/each}</select></label><button type="button" onclick={insertQuality}>{tr("Add quality")}</button>
         <label>{tr("New group name")} <input bind:value={groupName} /></label><button type="button" disabled={!groupName.trim()} onclick={() => {addGroup(draft!,groupName); groupName=''; dirty=true;}}>{tr("Create group")}</button>
-        <ol>
-          {#each draft.roots as root,index (root.key)}
-            <li class="quality-row">
-              <label><input type="checkbox" checked={root.item.allowed} onchange={event => {setAllowed(root,event.currentTarget.checked); dirty=true;}} /> {tr("Allow")} {root.item.kind === 'quality' ? title(root.item.quality_id) : root.item.name}</label>
-              <button type="button" disabled={index === 0} aria-label={tr('Move {0} up', { 0: root.item.kind === 'quality' ? title(root.item.quality_id) : root.item.name })} onclick={() => {draft!.roots=reorder(draft!.roots,index,-1);dirty=true;}}>↑</button>
-              <button type="button" disabled={index === draft.roots.length-1} aria-label={tr('Move {0} down', { 0: root.item.kind === 'quality' ? title(root.item.quality_id) : root.item.name })} onclick={() => {draft!.roots=reorder(draft!.roots,index,1);dirty=true;}}>↓</button>
-              {#if root.item.kind === 'group'}
-                <label>{tr("Group name")} <input bind:value={root.item.name} /></label><button type="button" onclick={() => {dissolve(draft!,index);dirty=true;}}>{tr("Dissolve")} {root.item.name}</button>
-                <ol>{#each root.item.items as leaf,child (leaf.quality_id)}<li>
-                  <label><input type="checkbox" checked={leaf.allowed} onchange={event => {leaf.allowed=event.currentTarget.checked;childAllowed(index);}} /> {tr("Allow")} {title(leaf.quality_id)}</label>
-                  <button type="button" disabled={child === 0} aria-label={tr('Move {0} up in group', { 0: title(leaf.quality_id) })} onclick={() => {if(root.item.kind==='group') root.item.items=reorder(root.item.items,child,-1);dirty=true;}}>↑</button>
-                  <button type="button" disabled={child === root.item.items.length-1} aria-label={tr('Move {0} down in group', { 0: title(leaf.quality_id) })} onclick={() => {if(root.item.kind==='group') root.item.items=reorder(root.item.items,child,1);dirty=true;}}>↓</button>
-                  {@render sizes(leaf)}{@render move(index,child,leaf.quality_id)}
-                </li>{/each}</ol>
-              {:else}{@render sizes(root.item)}{@render move(index,null,root.item.quality_id)}{/if}
-            </li>
-          {/each}
-        </ol>
+        <QualityProfileItemsEditor
+          {draft}
+          {domain}
+          {catalog}
+          disabled={busy || loading || uncertain || stale || relatedWrites[domain] !== 'idle'}
+          ondirty={() => { dirty = true; }}
+        />
         {#if draft.policy}
           <h3>{tr("Upgrade policy")}</h3>
           <label><input type="checkbox" bind:checked={draft.policy.upgrade_allowed} /> {tr("Allow upgrades")}</label>
-          <label>{tr("Quality cutoff")} <select aria-label={tr("Quality cutoff")} bind:value={draft.cutoff}><option value="">{tr("Select allowed quality or group")}</option>{#each draft.roots.filter(r => r.item.allowed) as root}<option value={root.key}>{root.item.kind==='group' ? root.item.name : title(root.item.quality_id)}</option>{/each}</select></label>
+          <label>{tr("Quality cutoff")} <select aria-label={tr("Quality cutoff")} bind:value={draft.cutoff}><option value="">{tr("Select allowed quality or group")}</option>{#each [...draft.roots].reverse().filter(r => r.item.allowed) as root}<option value={root.key}>{root.item.kind==='group' ? root.item.name : title(root.item.quality_id)}</option>{/each}</select></label>
           {#if domain === 'movies'}<label>{tr("Movie language")} <select bind:value={draft.policy.language_id}>{#each languages as language}<option value={language.value}>{language.label}</option>{/each}</select></label>{/if}
           <label>{tr("Minimum custom format score")} <input type="number" step="1" bind:value={draft.policy.min_format_score} /></label>
           <label>{tr("Custom format upgrade cutoff")} <input type="number" step="1" bind:value={draft.policy.cutoff_format_score} /></label>
@@ -183,20 +168,6 @@
   {/if}
 </section>
 
-{#snippet sizes(leaf: QualityProfileLeafInput)}
-  {@const globalDef = catalog.find(d => d.quality.id === leaf.quality_id)}
-  {@const hasOverride = leaf.min_size != null || leaf.preferred_size != null || leaf.max_size != null}
-  <fieldset class="sizes"><legend>{title(leaf.quality_id)} {tr("size limits (MB/min, 0–")}{domain==='tv' ? 1000 : 2000}{tr("; blank uses global limits)")}</legend>
-    {#if globalDef}<small class="global-sizes">{tr("Global defaults: min")} {globalDef.min_size ?? 'unset'} {tr("· preferred")} {globalDef.preferred_size ?? 'unset'} {tr("· max")} {globalDef.max_size ?? 'unset'} MB/min</small>{/if}
-    <label>{tr("Minimum")} <input aria-label={tr('{0} minimum size', { 0: title(leaf.quality_id) })} type="number" min="0" max={domain==='tv'?1000:2000} step="any" placeholder={globalDef?.min_size != null ? String(globalDef.min_size) : ''} value={leaf.min_size ?? ''} oninput={e=>{leaf.min_size=e.currentTarget.value===''?null:Number(e.currentTarget.value);dirty=true;}} /></label>
-    <label>{tr("Preferred")} <input aria-label={tr('{0} preferred size', { 0: title(leaf.quality_id) })} type="number" min="0" max={domain==='tv'?1000:2000} step="any" placeholder={globalDef?.preferred_size != null ? String(globalDef.preferred_size) : ''} value={leaf.preferred_size ?? ''} oninput={e=>{leaf.preferred_size=e.currentTarget.value===''?null:Number(e.currentTarget.value);dirty=true;}} /></label>
-    <label>{tr("Maximum")} <input aria-label={tr('{0} maximum size', { 0: title(leaf.quality_id) })} type="number" min="0" max={domain==='tv'?1000:2000} step="any" placeholder={globalDef?.max_size != null ? String(globalDef.max_size) : ''} value={leaf.max_size ?? ''} oninput={e=>{leaf.max_size=e.currentTarget.value===''?null:Number(e.currentTarget.value);dirty=true;}} /></label>
-    {#if hasOverride}<button type="button" onclick={()=>{leaf.min_size=null;leaf.preferred_size=null;leaf.max_size=null;dirty=true;}}>{tr("Reset")} {title(leaf.quality_id)} {tr("sizes to global")}</button>{/if}
-  </fieldset>
-{/snippet}
-{#snippet move(index: number, child: number | null, quality: number)}
-  <label>{tr("Move")} {title(quality)} to <select aria-label={tr('Move {0} to', { 0: title(quality) })} value="" onchange={event=>{if(event.currentTarget.value){moveLeaf(draft!,index,child,event.currentTarget.value);dirty=true;}}}><option value="">{tr("Choose destination")}</option>{#if child !== null}<option value="root">{tr("Top level (end)")}</option>{/if}{#each draft?.roots ?? [] as target,targetIndex}{#if target.item.kind==='group' && targetIndex!==index}<option value={target.key}>{target.item.name}</option>{/if}{/each}</select></label>
-{/snippet}
 <style>
-  .profiles{max-width:1100px;margin:1rem auto}label{display:block;margin:.5rem 0}button{margin:.2rem}input,select{margin-left:.4rem}fieldset{border:1px solid #777;padding:1rem;margin:.7rem 0}.quality-row{padding:.6rem;border-bottom:1px solid #777}.sizes{display:flex;flex-wrap:wrap;gap:.6rem}.sizes label{display:inline-block}[role=alert]{color:var(--danger, #b42318)}
+  .profiles{max-width:1100px;margin:1rem auto}label{display:block;margin:.5rem 0}button{margin:.2rem}input,select{margin-left:.4rem}fieldset{border:1px solid #777;padding:1rem;margin:.7rem 0}[role=alert]{color:var(--danger, #b42318)}
 </style>

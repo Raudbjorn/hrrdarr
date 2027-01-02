@@ -103,7 +103,8 @@ try {
     await a.host.getByText('No restart required').waitFor();
     assert.equal(await a.group('Bind address').getByText('127.0.0.1:0', { exact: true }).count(), 2);
     assert.equal(writes[0].stored.bind, '127.0.0.1:8800');
-    assert.equal(Object.keys(writes[0].stored).length, 8);
+    // Reasoning (#908): HostValues now stores all 21 host, security/OIDC, proxy, and logging/analytics preferences.
+    assert.equal(Object.keys(writes[0].stored).length, 21);
 
     phase = 'retain a stale draft after a competing administrator save';
     const b = await open(origin);
