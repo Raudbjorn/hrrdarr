@@ -361,6 +361,7 @@ exit 1
                 &self.key,
                 &json!({"format":1,"product":"hrrdarr","channel":"stable","version":version,
                 "target":format!("{}-unknown-linux-gnu",std::env::consts::ARCH),
+                "release_date":"2027-01-01T00:00:00Z","changes":{"new":["Signed upgrade"]},
                 "binary_sha256":hash("hrrdarr")?,"web_sha256":hash("web.tar.gz")?}),
             );
             Ok(())
@@ -425,6 +426,14 @@ exit 1
     -> Result<(), Error> {
         timeout(Duration::from_secs(150), async {
             let mut fixture = Install::new()?;
+            let keys = [
+                uuid::Uuid::new_v4().simple().to_string(),
+                uuid::Uuid::new_v4().simple().to_string(),
+            ];
+            fixture
+                .command
+                .env("HRRDARR_SONARR_API_KEY", &keys[0])
+                .env("HRRDARR_RADARR_API_KEY", &keys[1]);
             let binary = fixture.source.join("hrrdarr");
             fs::write(&binary, TRIAL)?;
             fixture.sign(VERSION)?;
@@ -525,7 +534,46 @@ exit 1
                     session.report().await?["history"][0]["result"]["state"],
                     "available"
                 );
-                assert_eq!(session.install(install.clone()).await?, 202);
+                // Each V3 application must select the signed offer and reach the same
+                // failed-trial rollback path as a native installation.
+                let (mount, key) = if interrupted {
+                    ("radarr", &keys[1])
+                } else {
+                    ("sonarr", &keys[0])
+                };
+                let api = format!("{}/{mount}/api/v3", session.origin);
+                let offers: Value = serde_json::from_slice(
+                    &session
+                        .http
+                        .get(format!("{api}/update"))
+                        .header("x-api-key", key)
+                        .send()
+                        .await?
+                        .error_for_status()?
+                        .bytes()
+                        .await?,
+                )?;
+                let offer = &offers[0];
+                assert_eq!(offer["version"], VERSION);
+                assert_eq!(offer["branch"], "stable");
+                assert_eq!(offer["releaseDate"], "2027-01-01T00:00:00Z");
+                assert_eq!(offer["changes"]["new"][0], "Signed upgrade");
+                assert_eq!(offer["hash"].as_str().unwrap().len(), 64);
+                assert_eq!(offer["latest"], true);
+                assert_eq!(offer["installable"], true);
+                assert_eq!(offers[1]["installed"], true);
+                let response = session
+                    .http
+                    .post(format!("{api}/command"))
+                    .header("x-api-key", key)
+                    .header("origin", &session.origin)
+                    .header("cookie", &session.cookie)
+                    .header("x-csrf-token", &session.csrf)
+                    .header("content-type", "application/json")
+                    .body(json!({"name":"ApplicationUpdate","version":VERSION}).to_string())
+                    .send()
+                    .await?;
+                assert_eq!(response.status(), 201);
                 loop {
                     let line = lines.next_line().await?.ok_or("no trial reached")?;
                     if line == "event=fixture_trial" {
@@ -681,4 +729,63 @@ exit 1
         };
         timeout(Duration::from_secs(180), exercise).await?
     }
+}
+
+#[tokio::test]
+async fn server_flags_apply_before_database_open() -> Result<(), Error> {
+    let dir = Scratch(std::env::temp_dir().join(format!("hrr-cli-{}", uuid::Uuid::new_v4())));
+    std::fs::create_dir(&dir.0)?;
+    let mut command = Command::new(env!("CARGO_BIN_EXE_hrrdarr"));
+    command.env_clear().current_dir(&dir.0).kill_on_drop(true);
+    let version = command.arg("--version").output().await?;
+    assert!(version.status.success());
+    assert!(String::from_utf8(version.stdout)?.contains(env!("CARGO_PKG_VERSION")));
+    for (args, valid) in [
+        (&["--help"][..], true),
+        (&["--port", "65536"], false),
+        (&["--unknown"], false),
+    ] {
+        let out = Command::new(env!("CARGO_BIN_EXE_hrrdarr"))
+            .args(args)
+            .env_clear()
+            .current_dir(&dir.0)
+            .kill_on_drop(true)
+            .output()
+            .await?;
+        assert_eq!(out.status.success(), valid);
+    }
+    assert!(std::fs::read_dir(&dir.0)?.next().is_none());
+    std::fs::create_dir(dir.0.join("data"))?;
+    let port = TcpListener::bind("127.0.0.1:0").await?.local_addr()?.port();
+    let mut worker = Command::new(env!("CARGO_BIN_EXE_hrrdarr"))
+        .args([
+            "--data",
+            "data",
+            "--host",
+            "127.0.0.1",
+            "--port",
+            &port.to_string(),
+            "--nobrowser",
+        ])
+        .env_clear()
+        .current_dir(&dir.0)
+        .env("HOME", &dir.0)
+        .env("HRRDARR_BIND", "127.0.0.2:0")
+        .stdout(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()?;
+    let mut lines = BufReader::new(worker.stdout.take().unwrap()).lines();
+    timeout(Duration::from_secs(90), async {
+        while let Some(line) = lines.next_line().await? {
+            if line.contains(&format!("listening on http://127.0.0.1:{port}")) {
+                return Ok::<_, Error>(());
+            }
+        }
+        Err("server did not bind requested endpoint".into())
+    })
+    .await??;
+    worker.kill().await?;
+    assert!(dir.0.join("data/hrrdarr.db").is_file());
+    assert!(!dir.0.join("hrrdarr.db").exists());
+    Ok(())
 }

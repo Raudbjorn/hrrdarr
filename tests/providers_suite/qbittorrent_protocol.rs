@@ -1683,6 +1683,7 @@ async fn detail_seed_facts_keep_domains_unknowns_and_properties_fallback_separat
                 qbittorrent::details(&operation, &settings, Some(&credentials), &target, h)
                     .await
                     .unwrap();
+            assert_eq!(detail.force_start, Some(false));
             assert_eq!(detail.seed_policy.ready, Some(true));
             assert_eq!(detail.seed_policy.client_removes_on_limit(), Some(true));
             if h == MOVIE_HASH {
@@ -4421,6 +4422,36 @@ async fn live_client_confirms_every_add_and_control() {
             )
             .await
             .unwrap_or_else(|error| panic!("round {round}: {label}: {error:?}"));
+            // Independent readback catches a stubbed control even if it returns success.
+            let probe = client.operation(Uuid::new_v4()).unwrap();
+            let observed =
+                qbittorrent::details(&probe, &settings, Some(&credentials), &target, &hash).await;
+            if label == "remove" {
+                assert!(matches!(observed, Err(QbitError::NotFound)));
+                continue;
+            }
+            let details = observed.unwrap();
+            match label {
+                "limits" => {
+                    assert_eq!(
+                        details.seed_policy.ratio.raw,
+                        qbittorrent::SeedLimit::Limited(1.5)
+                    );
+                    assert_eq!(
+                        details.seed_policy.seeding_minutes.raw,
+                        qbittorrent::SeedLimit::Limited(30)
+                    );
+                }
+                "force start" => assert_eq!(details.force_start, Some(true)),
+                "pause" => assert_eq!(details.item.status, DownloadStatus::Paused),
+                "resume" => assert!(
+                    matches!(
+                        details.item.status,
+                        DownloadStatus::Downloading | DownloadStatus::Queued
+                    ) || details.item.diagnostic == Some(qbittorrent::DownloadDiagnostic::Stalled)
+                ),
+                _ => panic!("missing control assertion: {label}"),
+            }
         }
     }
 }

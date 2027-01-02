@@ -243,7 +243,8 @@ async fn manual_preview_reprocesses_only_the_selected_paths_without_transferring
         ("Housekeeping", 201),
         ("ClearBlocklist", 201),
         ("ProcessMonitoredDownloads", 201),
-        ("ApplicationCheckUpdate", 503),
+        // Operator authorization precedes checker availability on a bare V3 router.
+        ("ApplicationCheckUpdate", 403),
     ] {
         let reply = http
             .post(&command)

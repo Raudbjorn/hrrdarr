@@ -188,10 +188,21 @@ pub(in crate::v3) async fn start(
             Some("name"),
         ));
     }
-    if let Some(response) = batches::start(&app, &name, fields.clone(), client, checker).await {
+    if let Some(response) = batches::start(
+        &app,
+        &name,
+        fields.clone(),
+        client,
+        checker.clone(),
+        operator.is_some(),
+    )
+    .await
+    {
         return response;
     }
-    if let Some(response) = extra::start(&app, &name, fields.clone(), operator, control).await {
+    if let Some(response) =
+        extra::start(&app, &name, fields.clone(), operator, control, checker).await
+    {
         return response;
     }
     if name.eq_ignore_ascii_case(if app.is_tv() {

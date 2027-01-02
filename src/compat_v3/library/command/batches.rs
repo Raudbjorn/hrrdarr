@@ -134,8 +134,18 @@ pub(super) async fn start(
     mut fields: Fields,
     client: Option<axum::Extension<RefreshClient>>,
     checker: Option<axum::Extension<Arc<Checker>>>,
+    operator: bool,
 ) -> Option<Result<axum::response::Response>> {
     let (name, _, action) = known(app, name)?;
+    // A manual check can download both signed artifacts and replace the shared cache.
+    if matches!(action, Action::ReleaseCheck) && !operator {
+        return Some(Err(Failure::because(
+            StatusCode::FORBIDDEN,
+            "operator_required",
+            "Only an operator can start an update check",
+            Some("name"),
+        )));
+    }
     // Selected-file ManualImport with explicit targets runs through durable manual_import_commands
     // in `extra` (supporting multi-episode membership, quality/language overrides, and cancel);
     // folder/path-only ManualImport remains a high-priority downloaded scan here.

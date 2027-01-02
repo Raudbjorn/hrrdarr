@@ -1,5 +1,6 @@
-//! Local release checks and explicit, version-bound installation requests.
+//! Signed release checks and explicit, version-bound installation requests.
 //! Only the operator's deployment configuration can select the source or key.
+mod feed;
 mod schedule;
 mod stage;
 mod web;
@@ -104,6 +105,7 @@ enum ReleaseCheckResult {
 }
 
 pub(crate) struct Source {
+    feed: Option<url::Url>,
     directory: PathBuf,
     database: PathBuf,
     channel: String,
@@ -131,6 +133,7 @@ impl Source {
             return Err(BAD_CONFIGURATION);
         }
         Ok(Self {
+            feed: feed::configured()?,
             directory,
             database: database
                 .ok_or("Release checks require a local database.")?
@@ -165,7 +168,12 @@ impl Source {
                 _ => return Err(BAD_DIRECTORY),
             }
         }
-        Ok(dir.into())
+        let dir = File::from(dir);
+        if self.feed.is_some() {
+            feed::cache(&dir)
+        } else {
+            Ok(dir)
+        }
     }
 
     fn manifest(&self, dir: &File) -> Checked<Manifest> {
@@ -184,6 +192,15 @@ impl Source {
             serde_json::from_slice(&input).map_err(|_| "Invalid release manifest.")?;
         if let Some(changes) = &manifest.changes
             && !changes.validate()
+        {
+            return Err("Invalid release manifest.");
+        }
+        if manifest
+            .release_date
+            .as_ref()
+            .is_some_and(|d| chrono::DateTime::parse_from_rfc3339(d).is_err())
+            || hex32(&manifest.binary_sha256).is_none()
+            || hex32(&manifest.web_sha256).is_none()
         {
             return Err("Invalid release manifest.");
         }
@@ -254,6 +271,7 @@ struct Manifest {
     version: String,
     binary_sha256: String,
     web_sha256: String,
+    release_date: Option<String>,
     #[serde(default)]
     changes: Option<ReleaseChanges>,
 }
@@ -379,11 +397,13 @@ impl Checker {
         });
         let checker = self.clone();
         tokio::spawn(async move {
-            let (result, manifest) = match tokio::task::spawn_blocking(move || source.verify())
+            let (result, manifest) = match tokio::task::spawn_blocking(move || source.check())
                 .await
                 .unwrap_or(Err("Release check interrupted."))
             {
-                Ok(manifest) if manifest.version == VERSION => (ReleaseCheckResult::Current, None),
+                Ok(manifest) if manifest.version == VERSION => {
+                    (ReleaseCheckResult::Current, Some(Arc::new(manifest)))
+                }
                 Ok(manifest) => {
                     let changes = manifest.changes.clone().filter(|entry| !entry.is_empty());
                     (
@@ -470,7 +490,7 @@ pub(crate) async fn mount(
     app: Router,
     database: &Arc<crate::db::Database>,
     channel: &str,
-) -> Result<Router, crate::db::Error> {
+) -> Result<(Router, Arc<Checker>), crate::db::Error> {
     let checker =
         Checker::start(Source::configured(database.local_path(), channel), database).await?;
     let routes = Router::new()
@@ -478,7 +498,7 @@ pub(crate) async fn mount(
         .route("/api/v1/system/updates/install", post(install))
         .layer(DefaultBodyLimit::max(1024))
         .with_state(checker.clone());
-    Ok(app.merge(routes).layer(Extension(checker)))
+    Ok((app.merge(routes), checker))
 }
 
 pub(super) async fn installable(
@@ -490,7 +510,12 @@ pub(super) async fn installable(
     };
     {
         let report = checker.report.borrow();
-        if report.checking || report.history.first().is_none_or(|c| c.manifest.is_none()) {
+        if report.checking
+            || report
+                .history
+                .first()
+                .is_none_or(|c| !matches!(c.result, ReleaseCheckResult::Available { .. }))
+        {
             return false;
         }
     }
@@ -570,33 +595,10 @@ async fn install(
         .and_then(|v| v.as_str())
         .filter(|v| input.len() == 1 && numeric(v).is_some())
         .ok_or_else(bad)?;
-    let conflict = || refusal(StatusCode::CONFLICT);
-    let control = control.ok_or_else(conflict)?.0;
-    let source = checker.source.clone().ok_or_else(conflict)?;
-    let db = checker
-        .db
-        .upgrade()
-        .ok_or_else(|| refusal(StatusCode::SERVICE_UNAVAILABLE))?;
-    control
-        .check_target(&db, source.clone())
+    checker
+        .request_install(control, Some(version))
         .await
-        .map_err(|_| conflict())?;
-    let manifest = {
-        let report = checker.report.borrow();
-        if report.checking {
-            return Err(conflict());
-        }
-        report
-            .history
-            .first()
-            .and_then(|check| check.manifest.clone())
-            .filter(|m| m.version == version)
-            .ok_or_else(conflict)?
-    };
-    let status = control.install(Package { source, manifest }).await;
-    if !status.is_success() {
-        return Err(refusal(status));
-    }
+        .map_err(refusal)?;
     Ok((StatusCode::ACCEPTED, Json(true)))
 }
 
@@ -630,156 +632,73 @@ async fn check(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use tokio::time::advance;
+mod tests;
 
-    fn invalid_source() -> Source {
-        Source {
-            directory: PathBuf::from("/"),
-            database: env::current_exe().unwrap(),
-            channel: "stable".into(),
-            key: [0; 32],
-        }
+impl Checker {
+    pub(crate) async fn latest(
+        self: &Arc<Self>,
+        control: Option<Extension<Control>>,
+    ) -> Option<serde_json::Value> {
+        // The watcher records even a complete start/settle cycle during the filesystem probe.
+        let updates = self.report.subscribe();
+        let available = installable(Some(Extension(self.clone())), control).await;
+        self.latest_view(updates.borrow(), available)
     }
 
-    #[tokio::test(start_paused = true)]
-    async fn scheduled_checks_repeat_after_six_hours_and_share_the_manual_slot() {
-        // A deliberately unusable directory makes every attempt terminate
-        // without reading a package, including the periodic retry.
-        let root = env::temp_dir().join(format!("release-clock-{}", Uuid::new_v4()));
-        std::fs::create_dir(&root).unwrap();
-        let path = root.join("db");
-        let db = Arc::new(crate::db::Database::open_local(&path).await.unwrap());
-        let checker = Checker::start(Ok(invalid_source()), &db).await.unwrap();
-        let mut updates = checker.report.subscribe();
-        updates.wait_for(|s| s.history.len() == 1).await.unwrap();
-        advance(INTERVAL - Duration::from_secs(1)).await;
-        assert_eq!(updates.borrow().history.len(), 1);
-        advance(Duration::from_secs(1)).await;
-        updates.wait_for(|s| s.history.len() == 2).await.unwrap();
-        checker.request(true).await.unwrap();
-        checker.request(true).await.unwrap();
-        updates.wait_for(|s| !s.checking).await.unwrap();
-        let state = updates.borrow();
-        assert_eq!(state.history.len(), 3);
-        assert!(state.history[0].manual);
-        assert!(!state.history[1].manual);
-        assert!(state.history.iter().all(|v| matches!(
-            v.result,
-            ReleaseCheckResult::Failed {
-                reason: BAD_DIRECTORY
+    fn latest_view(
+        &self,
+        report: watch::Ref<'_, ReleaseChecks>,
+        available: bool,
+    ) -> Option<serde_json::Value> {
+        let manifest = report.history.first()?.manifest.as_ref()?;
+        let installed = manifest.version == VERSION;
+        let url = self
+            .source
+            .as_ref()?
+            .feed
+            .as_ref()
+            .map(|base| feed::asset(base, "hrrdarr").to_string());
+        Some(serde_json::json!({
+            "id": if installed {1} else {2}, "version":manifest.version,
+            "branch":manifest.channel, "releaseDate":manifest.release_date,
+            "changes":manifest.changes.clone().unwrap_or_default(), "url":url,
+            "latest":true, "hash":manifest.binary_sha256, "installed":installed,
+            "installable":available && !installed && !report.checking && !report.has_changed()
+        }))
+    }
+
+    pub(crate) async fn request_install(
+        &self,
+        control: Option<Extension<Control>>,
+        version: Option<&str>,
+    ) -> Result<(), StatusCode> {
+        let conflict = || StatusCode::CONFLICT;
+        let control = control.ok_or_else(conflict)?.0;
+        let source = self.source.clone().ok_or_else(conflict)?;
+        let db = self
+            .db
+            .upgrade()
+            .ok_or_else(|| StatusCode::SERVICE_UNAVAILABLE)?;
+        control
+            .check_target(&db, source.clone())
+            .await
+            .map_err(|_| conflict())?;
+        let manifest = {
+            let report = self.report.borrow();
+            if report.checking {
+                return Err(conflict());
             }
-        )));
-        drop(state);
-        drop(updates);
-        drop(checker);
-        // Restart revalidates files for installation, but keeps a future deadline and
-        // records the interrupted attempt independently of the new verification.
-        let due = chrono::Utc::now().timestamp() + 3600;
-        let interrupted = Uuid::new_v4().to_string();
-        {
-            let c = db.connect().await.unwrap();
-            c.execute("UPDATE release_check_runs SET next_run_at=?", [due])
-                .await
-                .unwrap();
-            // The next interruption evicts the last settled deadline at the 32-row limit.
-            c.execute(
-                "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<31)
-                 INSERT INTO release_check_runs(id,status,started_at,completed_at,priority)
-                 SELECT printf('%036d',i),'failed',1,2,0 FROM n",
-                (),
-            )
-            .await
-            .unwrap();
-            c.execute(
-                "INSERT INTO release_check_runs(id,started_at,priority) VALUES(?,1,1)",
-                [interrupted.clone()],
-            )
-            .await
-            .unwrap();
+            report
+                .history
+                .first()
+                .and_then(|check| check.manifest.clone())
+                .filter(|m| m.version != VERSION && version.is_none_or(|v| m.version == v))
+                .ok_or_else(conflict)?
+        };
+        let status = control.install(Package { source, manifest }).await;
+        if !status.is_success() {
+            return Err(status);
         }
-        drop(db);
-        let db = Arc::new(crate::db::Database::open_local(&path).await.unwrap());
-        let checker = Checker::start(Ok(invalid_source()), &db).await.unwrap();
-        let mut updates = checker.report.subscribe();
-        updates.wait_for(|s| s.history.len() == 1).await.unwrap();
-        let c = db.connect().await.unwrap();
-        let row=c.query("SELECT status,detail,next_run_at,(SELECT next_run_at FROM release_check_runs ORDER BY rowid DESC LIMIT 1),
-            (SELECT count(*) FROM release_check_runs)
-            FROM release_check_runs WHERE id=?",[interrupted]).await.unwrap().next().await.unwrap().unwrap();
-        assert_eq!(row.get::<String>(0).unwrap(), "failed");
-        assert_eq!(row.get::<String>(1).unwrap(), "Release check interrupted.");
-        assert_eq!(row.get::<i64>(2).unwrap(), due);
-        assert_eq!(row.get::<i64>(3).unwrap(), due);
-        assert_eq!(row.get::<i64>(4).unwrap(), 32);
-        drop(c);
-        drop(checker);
-        drop(db);
-        std::fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn reject_nested_release_source_and_noncanonical_input() {
-        let mut source = invalid_source();
-        source.directory = source.database.parent().unwrap().to_owned();
-        assert_eq!(source.open_directory().unwrap_err(), BAD_DIRECTORY);
-        source.directory.push("releases");
-        assert_eq!(source.open_directory().unwrap_err(), BAD_DIRECTORY);
-        assert!(numeric("1.+2.3").is_none());
-        assert!(numeric("1.2.3.4").is_none());
-        assert!(numeric("1.10.0") > numeric("1.9.1"));
-        assert!(hex32(&"+f".repeat(32)).is_none());
-    }
-
-    #[test]
-    fn release_changes_validate_bounds_and_deserialize_in_manifest() {
-        let valid = ReleaseChanges {
-            new: vec!["Added rotated log file browser".into()],
-            fixed: vec!["Fixed Quality Profile display order".into()],
-        };
-        assert!(valid.validate());
-
-        let blank = ReleaseChanges {
-            new: vec!["   ".into()],
-            fixed: vec![],
-        };
-        assert!(!blank.validate());
-
-        let control = ReleaseChanges {
-            new: vec![],
-            fixed: vec!["line\nbreak".into()],
-        };
-        assert!(!control.validate());
-
-        let too_many = ReleaseChanges {
-            new: (0..65).map(|i| format!("item {i}")).collect(),
-            fixed: vec![],
-        };
-        assert!(!too_many.validate());
-
-        let manifest: Manifest = serde_json::from_str(
-            r#"{
-                "product": "hrrdarr",
-                "format": 1,
-                "channel": "stable",
-                "target": "x86_64-unknown-linux-gnu",
-                "version": "0.2.0",
-                "binary_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-                "web_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-                "changes": {
-                    "new": ["Charts"],
-                    "fixed": ["Sliders"]
-                }
-            }"#,
-        )
-        .unwrap();
-        assert_eq!(
-            manifest.changes,
-            Some(ReleaseChanges {
-                new: vec!["Charts".into()],
-                fixed: vec!["Sliders".into()],
-            })
-        );
+        Ok(())
     }
 }

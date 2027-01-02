@@ -12,6 +12,7 @@ COPY Cargo.toml Cargo.lock rust-toolchain.toml build.rs ./
 COPY migrations/ migrations/
 COPY src/ src/
 COPY frontend/src/lib/is.json frontend/src/lib/is.json
+COPY frontend/src/lib/locales/ frontend/src/lib/locales/
 RUN cargo build --locked --release --bin hrrdarr -j 2
 
 FROM scratch AS bundle
