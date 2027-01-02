@@ -67,6 +67,10 @@ test('detectInterfaceLanguage and validDisplay accept all 16 supported languages
   assert.equal(detectInterfaceLanguage('ja-JP'), 'ja');
   assert.equal(detectInterfaceLanguage('ko-KR'), 'ko');
   assert.equal(detectInterfaceLanguage('xx-YY'), 'en');
+  assert.equal(detectInterfaceLanguage(['ar-SA', 'de-DE', 'en-US']), 'de');
+  assert.equal(detectInterfaceLanguage(['en-US', 'de-DE']), 'en');
+  assert.equal(detectInterfaceLanguage(['xx-YY', 'pt-PT']), 'pt-br');
+  assert.equal(detectInterfaceLanguage(['xx-YY', 'zz-ZZ']), 'en');
 
   for (const domain of ['tv', 'movies']) {
     for (const code of INTERFACE_LANGUAGE_CODES) {

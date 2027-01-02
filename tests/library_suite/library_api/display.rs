@@ -233,11 +233,34 @@ async fn all_required_interface_languages_persist_and_drive_v3() -> Result<(), E
             .1["uiLanguage"],
         30
     );
+    assert_eq!(
+        request(addr, "GET", "/radarr/api/v3/config/ui/1", "")
+            .await
+            .1["movieInfoLanguage"],
+        30
+    );
     let persisted = request(addr, "GET", endpoint, "").await.1;
     assert_eq!(persisted["library"]["tv"]["display"]["language"], "de");
     assert_eq!(
         persisted["library"]["movies"]["display"]["language"],
         "pt-br"
+    );
+    // An idempotent V3 PUT with unchanged uiLanguage must not advance native UI revision.
+    let rev_before = persisted["revision"].clone();
+    assert_eq!(
+        request(
+            addr,
+            "PUT",
+            "/sonarr/api/v3/config/ui/1",
+            &json!({"uiLanguage": 4}).to_string()
+        )
+        .await
+        .0,
+        202
+    );
+    assert_eq!(
+        request(addr, "GET", endpoint, "").await.1["revision"],
+        rev_before
     );
     server.abort();
     Ok(())

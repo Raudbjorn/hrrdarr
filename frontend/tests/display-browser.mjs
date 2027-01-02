@@ -120,10 +120,12 @@ try {
   await page.goto(origin+'/#/settings/ui');
   const darkAxe=await page.evaluate(async()=>window.axe.run(document.querySelector('main')||document.body,{runOnly:{type:'tag',values:['wcag2a','wcag2aa','wcag21a','wcag21aa','wcag22aa']}}));
   assert.deepEqual(darkAxe.violations,[],`dark axe violations: ${JSON.stringify(darkAxe.violations)}`);
-  // Untranslated secondary panel copy falls back to English in German mode.
+  // Untranslated secondary panel copy falls back to exact English in German mode.
   await page.goto(origin+'/#/settings/tags');
   await page.getByRole('heading',{name:'Tags'}).waitFor();
-  assert.ok((await page.locator('main').innerText()).trim().length>0);
+  await page.getByText('Labels use lowercase letters, digits and hyphens. Creating an existing label returns that tag. TV and movie tags are separate.',{exact:true}).waitFor();
+  await page.getByRole('button',{name:'Reload tags',exact:true}).waitFor();
+  await page.getByRole('navigation',{name:'Arbeitsbereich'}).waitFor();
   assert.deepEqual(errors,[]);
   console.log('Scoped display, 16 interface languages, English fallback, axe-core AA, theme, columns, locale, time-zone and calendar choices survived reload.');
 } finally { await browser.close(); }

@@ -282,10 +282,23 @@ async fn apply_usability(c: &Connection, app: &Application, v: &mut Fields) -> R
         ),
     };
     complete(v)?;
-    if let Some(mode) = mode
+    let current_mode = c
+        .query(
+            "SELECT color_impaired FROM ui_accessibility_settings WHERE media_type=?",
+            [app.media()],
+        )
+        .await?
+        .next()
+        .await?
+        .ok_or_else(unavailable)?
+        .get::<i64>(0)?
+        == 1;
+    let mode_changed = mode.is_some_and(|next| next != current_mode);
+    if let Some(next) = mode
+        && mode_changed
         && c.execute(
             "UPDATE ui_accessibility_settings SET color_impaired=? WHERE media_type=?",
-            params![mode, app.media()],
+            params![next, app.media()],
         )
         .await?
             != 1
@@ -301,7 +314,7 @@ async fn apply_usability(c: &Connection, app: &Application, v: &mut Fields) -> R
         crate::library::set_ui_language(c, domain, lang)
             .await
             .map_err(native_error)?;
-    } else {
+    } else if mode_changed {
         crate::library::advance_ui_revision(c)
             .await
             .map_err(native_error)?;

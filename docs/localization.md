@@ -43,8 +43,10 @@ Both `/sonarr/api/v3/localization` (plus TV-only `/sonarr/api/v3/localization/{i
 
 ## Verification
 
-- Rust unit invariants: `cargo test --locked --lib localization` and `library::display`
+Reproducible checks executed for PR [#929](https://github.com/Raudbjorn/hrrdarr/pull/929) (issue [#888](https://github.com/Raudbjorn/hrrdarr/issues/888)):
+
+- Rust unit invariants: `cargo test --locked --lib localization`, `cargo test --locked --lib library::display`, and `cargo test --locked --lib metadata::description::tests::norwegian_bokmal_reconciles_with_no_for_titles_and_plots`
 - Native UI settings & V3 language IDs: `cargo test --locked --test library_suite display`
 - V3 `/sonarr` and `/radarr` localization contracts: `cargo test --locked --test v3_contract localization`
-- Frontend unit, fallback, interpolation and SSR tests: `npm --prefix frontend test`
+- Frontend contract, unit, fallback, interpolation and SSR tests: `npm --prefix frontend run check && npm --prefix frontend test && npm --prefix frontend run build`
 - Connected Playwright + `axe-core` WCAG 2.2 AA browser journey: `node frontend/tests/run-ui-fixture.mjs display`

@@ -1,6 +1,11 @@
 <script lang="ts">
   import { detectInterfaceLanguage, provideLanguage } from './lib/i18n';
-  const tr = provideLanguage(() => detectInterfaceLanguage(typeof navigator !== 'undefined' ? navigator.language : undefined));
+  const startupLanguage = detectInterfaceLanguage(
+    typeof navigator !== 'undefined'
+      ? (navigator.languages?.length ? navigator.languages : [navigator.language])
+      : undefined,
+  );
+  const tr = provideLanguage(() => startupLanguage);
   import { onMount, tick } from 'svelte';
   import App from './App.svelte';
   import { authStatus, enableInstalledSession, forgetSessionProof, getUiSettings, pendingProof, rememberPendingProof, sessionProofKey, sharedProof, shareSessionProof, resetOwner, setupOwner, signIn, signInBasic, signOut, startOidc } from './lib/api';
@@ -10,6 +15,9 @@
   const { installed }: { installed: boolean } = $props();
   type Stage = 'checking' | 'unavailable' | 'setup' | 'reset' | 'login' | 'loading' | 'ready' | 'leaving';
   let stage = $state<Stage>('checking');
+  $effect(() => {
+    if (stage !== 'ready') document.documentElement.lang = startupLanguage;
+  });
   let username = $state('');
   let password = $state('');
   let hasSession = $state(false);

@@ -199,8 +199,36 @@ async fn localization_covers_all_required_languages_and_canonical_keys_for_both_
                 }
             }
             if lang != InterfaceLanguage::En {
-                assert_ne!(strings["Settings"], "Settings", "{app} {}", lang.code());
-                assert_ne!(strings["Library"], "Library", "{app} {}", lang.code());
+                let (expected_settings, expected_library) = match lang {
+                    InterfaceLanguage::Is => ("Stillingar", "Safn"),
+                    InterfaceLanguage::Da => ("Indstillinger", "Bibliotek"),
+                    InterfaceLanguage::Nb => ("Innstillinger", "Bibliotek"),
+                    InterfaceLanguage::Sv => ("Inställningar", "Bibliotek"),
+                    InterfaceLanguage::Fi => ("Asetukset", "Kirjasto"),
+                    InterfaceLanguage::De => ("Einstellungen", "Bibliothek"),
+                    InterfaceLanguage::Es => ("Ajustes", "Biblioteca"),
+                    InterfaceLanguage::Fr => ("Paramètres", "Bibliothèque"),
+                    InterfaceLanguage::It => ("Impostazioni", "Libreria"),
+                    InterfaceLanguage::Nl => ("Instellingen", "Bibliotheek"),
+                    InterfaceLanguage::Pl => ("Ustawienia", "Biblioteka"),
+                    InterfaceLanguage::PtBr => ("Configurações", "Biblioteca"),
+                    InterfaceLanguage::Ja => ("設定", "ライブラリ"),
+                    InterfaceLanguage::Ko => ("설정", "라이브러리"),
+                    InterfaceLanguage::ZhCn => ("设置", "媒体库"),
+                    InterfaceLanguage::En => unreachable!(),
+                };
+                assert_eq!(
+                    strings["Settings"],
+                    expected_settings,
+                    "{app} {}",
+                    lang.code()
+                );
+                assert_eq!(
+                    strings["Library"],
+                    expected_library,
+                    "{app} {}",
+                    lang.code()
+                );
                 assert_ne!(strings["Save"], "Save", "{app} {}", lang.code());
                 assert_ne!(strings["Calendar"], "Calendar", "{app} {}", lang.code());
             }
@@ -229,9 +257,31 @@ async fn localization_covers_all_required_languages_and_canonical_keys_for_both_
         .await;
     }
 
-    // Verify untranslated derived keys cleanly fall back to English on both mounts.
+    // Verify an untranslated derived key absent from de.json translates in Icelandic and
+    // falls back to its exact English label in German on both /sonarr and /radarr.
+    let de_pack: std::collections::BTreeMap<String, String> =
+        serde_json::from_str(include_str!("../../../frontend/src/lib/locales/de.json")).unwrap();
+    let (fallback_key, fallback_en) = en_map
+        .iter()
+        .find_map(|(k, v)| {
+            let label = v.as_str()?;
+            (!de_pack.contains_key(label)).then_some((k.clone(), label.to_owned()))
+        })
+        .expect("expected a derived V3 key absent from de.json");
     for (app, domain) in [("sonarr", MediaDomain::Tv), ("radarr", MediaDomain::Movies)] {
         let api = format!("{base}/{app}/api/v3");
+        write(
+            client.put(format!("{api}/config/ui/1")),
+            json!({"uiLanguage": InterfaceLanguage::Is.v3_id(domain).unwrap()}),
+            202,
+        )
+        .await;
+        let is_body = response(&client, &format!("{api}/localization"), 200).await;
+        assert_ne!(
+            is_body["strings"][&fallback_key],
+            fallback_en.as_str(),
+            "{app}: expected Icelandic translation for {fallback_key}"
+        );
         write(
             client.put(format!("{api}/config/ui/1")),
             json!({"uiLanguage": InterfaceLanguage::De.v3_id(domain).unwrap()}),
@@ -242,11 +292,10 @@ async fn localization_covers_all_required_languages_and_canonical_keys_for_both_
         let de_map = de_body["strings"].as_object().unwrap();
         assert_eq!(de_map["Settings"], "Einstellungen");
         assert_eq!(de_map["DownloadClients"], "Download-Clients");
-        assert!(
-            en_map
-                .iter()
-                .any(|(k, v)| de_map.get(k) == Some(v) && k != "RSS" && k != "OK"),
-            "{app}: expected untranslated derived keys to fall back to English"
+        assert_eq!(
+            de_map.get(&fallback_key).and_then(Value::as_str),
+            Some(fallback_en.as_str()),
+            "{app}: expected English fallback for untranslated key {fallback_key}"
         );
     }
     Ok(())

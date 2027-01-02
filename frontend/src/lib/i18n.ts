@@ -72,15 +72,28 @@ export function isInterfaceLanguage(value: unknown): value is InterfaceLanguage 
   return typeof value === 'string' && LANGUAGE_SET.has(value);
 }
 
-export function detectInterfaceLanguage(raw?: string): InterfaceLanguage {
-  if (!raw) return 'en';
+function matchInterfaceLanguage(raw?: string): InterfaceLanguage | undefined {
+  if (!raw) return undefined;
   const normalized = raw.trim().toLowerCase().replaceAll('_', '-');
   if (isInterfaceLanguage(normalized)) return normalized;
   const base = normalized.split('-')[0];
   if (base === 'no') return 'nb';
   if (base === 'pt') return 'pt-br';
   if (base === 'zh') return 'zh-cn';
-  return isInterfaceLanguage(base) ? base : 'en';
+  return isInterfaceLanguage(base) ? base : undefined;
+}
+
+export function detectInterfaceLanguage(
+  raw?: string | readonly (string | undefined)[],
+): InterfaceLanguage {
+  if (Array.isArray(raw)) {
+    for (const candidate of raw) {
+      const matched = matchInterfaceLanguage(candidate);
+      if (matched) return matched;
+    }
+    return 'en';
+  }
+  return matchInterfaceLanguage(typeof raw === 'string' ? raw : undefined) ?? 'en';
 }
 
 export function translate(language: InterfaceLanguage | undefined, text: string, values?: Values): string {

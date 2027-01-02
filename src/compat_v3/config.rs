@@ -418,7 +418,16 @@ async fn settings(
                 .await?
                 .ok_or_else(unavailable)?
                 .get::<i64>(0)?;
-            json!({"id":1,"uiLanguage":ui_language_id(&tx, app.domain).await?,"enableColorImpairedMode":mode==1})
+            let mut ui = json!({"id":1,"uiLanguage":ui_language_id(&tx, app.domain).await?,"enableColorImpairedMode":mode==1});
+            if !app.is_tv() {
+                let info_code = crate::library::movie_info_language(&tx)
+                    .await
+                    .map_err(|_| unavailable())?;
+                let info_id =
+                    crate::languages::iso_language_id(MediaDomain::Movies, &info_code).unwrap_or(1);
+                ui["movieInfoLanguage"] = json!(info_id);
+            }
+            ui
         }
         Section::Lists => {
             // Per-list consent has no global representation. While a grant
@@ -498,9 +507,10 @@ async fn settings(
         section,
         Section::Downloads | Section::Media | Section::Usability
     ) {
-        item.as_object_mut()
-            .ok_or_else(unavailable)?
-            .extend(reference_fields(section, &app));
+        let obj = item.as_object_mut().ok_or_else(unavailable)?;
+        for (key, value) in reference_fields(section, &app) {
+            obj.entry(key).or_insert(value);
+        }
     }
     Ok(Json(item))
 }
