@@ -511,21 +511,35 @@ async fn check(tv: bool) -> Result<(), Error> {
             .mode(0o700)
             .create(root.join("owned"))?;
     }
-    assert_eq!(field(template("TorrentBlackhole"), "readOnly"), false);
+    // Reasoning: TorrentBlackhole readOnly and magnetFileExtension are now configurable
+    // and default to readOnly=true / ".magnet" (#900).
+    assert_eq!(field(template("TorrentBlackhole"), "readOnly"), true);
+    assert_eq!(
+        field(template("TorrentBlackhole"), "magnetFileExtension"),
+        ".magnet"
+    );
     let hole=write(client.post(&clients_url),json!({"implementation":"TorrentBlackhole","name":"Watched","enable":false,
         "fields":[{"name":"torrentFolder","value":incoming},{"name":"watchFolder","value":outgoing},{"name":"saveMagnetFiles","value":false},{"name":"category","value":"owned"}]}),201).await;
-    assert_eq!(field(&hole, "readOnly"), false);
+    assert_eq!(field(&hole, "readOnly"), true);
     test_success(&client, &clients_url, tv, &hole).await;
     let detail = format!("{clients_url}/{}", hole["id"]);
     assert_eq!(write(client.put(&detail), hole.clone(), 202).await, hole);
-    let mut unsupported = hole.clone();
-    unsupported["fields"]
-        .as_array_mut()
-        .unwrap()
-        .iter_mut()
-        .find(|f| f["name"] == "readOnly")
-        .unwrap()["value"] = json!(true);
-    write(client.put(&detail), unsupported, 400).await;
+    let mut editable = hole.clone();
+    for (name, val) in [
+        ("readOnly", json!(false)),
+        ("magnetFileExtension", json!(".mgn")),
+    ] {
+        editable["fields"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|f| f["name"] == name)
+            .unwrap()["value"] = val;
+    }
+    let updated = write(client.put(&detail), editable.clone(), 202).await;
+    assert_eq!(field(&updated, "readOnly"), false);
+    assert_eq!(field(&updated, "magnetFileExtension"), ".mgn");
+    test_success(&client, &clients_url, tv, &updated).await;
     assert_eq!(client.delete(&detail).send().await?.status(), 200);
     let port = reqwest::Url::parse(&base)?.port().unwrap();
     for (implementation, field_name, default) in [

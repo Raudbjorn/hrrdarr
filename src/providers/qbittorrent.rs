@@ -1930,6 +1930,14 @@ fn verify_tags(torrent: &Value, requested: &[String]) -> Result<()> {
     Ok(())
 }
 pub use super::{DownloadContentLayout as ContentLayout, DownloadInitialState as InitialState};
+#[derive(Default, Clone)]
+pub struct FloodReleaseMetadata {
+    pub quality: Option<String>,
+    pub languages: Vec<String>,
+    pub release_group: Option<String>,
+    pub year: Option<i64>,
+    pub indexer_id: uuid::Uuid,
+}
 #[derive(Default)]
 pub struct QbitOptions {
     pub tags: Vec<String>,
@@ -1940,6 +1948,7 @@ pub struct QbitOptions {
     /// limits, and are left out where it has none.
     pub preferred_ratio: Option<f64>,
     pub preferred_minutes: Option<i64>,
+    pub flood_metadata: Option<FloodReleaseMetadata>,
 }
 /// A caller must persist target + identity + intent before invoking these external mutations.
 /// Category membership proves domain, not association with a particular episode/movie.
@@ -2899,6 +2908,9 @@ pub struct SubmissionIdentity {
     // the client's own task configuration is the only place it can be applied.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) freebox_stop_ratio: Option<u32>,
+    // The release age that selected Tribler queue placement is unavailable after dispatch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) tribler_first: Option<bool>,
     /// The user said that the download is theirs, so later edits of the client no longer matter.
     #[serde(skip)]
     adopted: bool,
@@ -2919,6 +2931,7 @@ impl Clone for SubmissionIdentity {
             payload_sha256: self.payload_sha256.clone(),
             freebox_first: self.freebox_first,
             freebox_stop_ratio: self.freebox_stop_ratio,
+            tribler_first: self.tribler_first,
             adopted: self.adopted,
         }
     }
@@ -3066,6 +3079,7 @@ impl SubmissionIdentity {
             payload_sha256,
             freebox_first: None,
             freebox_stop_ratio: None,
+            tribler_first: None,
             adopted: false,
         }
     }
@@ -3208,6 +3222,7 @@ pub async fn prepare(
         payload_sha256: digest_hex(&ring::digest::SHA256, payload),
         freebox_first: None,
         freebox_stop_ratio: None,
+        tribler_first: None,
         adopted: false,
     };
     Ok(PreparedDownload {

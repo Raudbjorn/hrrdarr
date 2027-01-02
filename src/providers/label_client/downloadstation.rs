@@ -89,12 +89,28 @@ pub(crate) struct DownloadStationWire<'o, 'a> {
     sid: Option<String>,
     /// Default download destination, without leading or trailing slash (a shared folder path).
     root: String,
+    /// Optional explicit shared-folder destinations per configured category, trimmed of slashes.
+    scopes: Vec<(String, Option<String>)>,
     /// Torrent operations use the discovered v2 task API. NZB uploads use their own v1 contract.
     torrent_path: Option<String>,
     /// Task id and path from the scoped lookup in this operation.
     observed: Option<(String, String)>,
 }
 impl<'o, 'a> DownloadStationWire<'o, 'a> {
+    pub(crate) fn with_scopes(mut self, scopes: Vec<(String, Option<String>)>) -> Self {
+        self.scopes = scopes
+            .into_iter()
+            .map(|(label, dir)| (label, dir.map(|d| d.trim_matches('/').to_owned())))
+            .collect();
+        self
+    }
+    fn domain_parent(&self, label: &str) -> String {
+        self.scopes
+            .iter()
+            .find(|(cat, _)| cat == label)
+            .and_then(|(_, custom)| custom.clone())
+            .unwrap_or_else(|| format!("{}/{label}", self.root))
+    }
     pub(crate) async fn create_task_folder(&mut self, parent: String, hash: &str) -> Result<()> {
         if !valid_hash(hash)
             || !parent
@@ -139,6 +155,7 @@ impl<'o, 'a> DownloadStationWire<'o, 'a> {
             password: password.clone(),
             sid: None,
             root: String::new(),
+            scopes: Vec::new(),
             torrent_path: None,
             observed: None,
         })
@@ -228,6 +245,16 @@ impl<'o, 'a> DownloadStationWire<'o, 'a> {
         file_name: String,
         file: Vec<u8>,
     ) -> Result<Value> {
+        self.upload_with_fields(destination, file_name, file, &[])
+            .await
+    }
+    async fn upload_with_fields(
+        &self,
+        destination: String,
+        file_name: String,
+        file: Vec<u8>,
+        extra: &[(&str, String)],
+    ) -> Result<Value> {
         let (path, version) = self.task_endpoint();
         let mut fields = vec![
             ("api".to_owned(), TASK_API.to_owned()),
@@ -238,6 +265,7 @@ impl<'o, 'a> DownloadStationWire<'o, 'a> {
         if let Some(sid) = &self.sid {
             fields.push(("_sid".to_owned(), sid.clone()));
         }
+        fields.extend(extra.iter().map(|(k, v)| ((*k).to_owned(), v.clone())));
         let response = self
             .operation
             .request(
@@ -504,7 +532,7 @@ impl<'o, 'a> DownloadStationWire<'o, 'a> {
             {
                 return Err(QbitError::ScopeConflict);
             }
-            if let Some((id, torrent)) = task(row, &self.root)? {
+            if let Some((id, torrent)) = task(row, &self.root, &self.scopes)? {
                 if !hashes.insert(torrent.hash.clone()) {
                     return Err(QbitError::ScopeConflict);
                 }
@@ -534,7 +562,8 @@ impl<'o, 'a> DownloadStationWire<'o, 'a> {
         let [row] = rows.as_mut_slice() else {
             return Err(QbitError::ScopeConflict);
         };
-        let (actual, torrent) = task(row, &self.root)?.ok_or(QbitError::ScopeConflict)?;
+        let (actual, torrent) =
+            task(row, &self.root, &self.scopes)?.ok_or(QbitError::ScopeConflict)?;
         if &actual != id
             || torrent.hash != hash
             || &torrent.save_path != path
@@ -560,7 +589,11 @@ fn status_state(status: &str, size: u64, done: u64) -> RawState {
     }
 }
 /// `Some((task id, torrent))` for BitTorrent tasks whose hash can be determined.
-fn task(row: &Value, root: &str) -> Result<Option<(String, RawTorrent)>> {
+fn task(
+    row: &Value,
+    root: &str,
+    scopes: &[(String, Option<String>)],
+) -> Result<Option<(String, RawTorrent)>> {
     // NZB destinations also end in a 40-digit hex marker. Only BT tasks own torrent hashes.
     if !row["type"]
         .as_str()
@@ -601,11 +634,24 @@ fn task(row: &Value, root: &str) -> Result<Option<(String, RawTorrent)>> {
         .filter(|hash| valid_hash(hash))
         .map(str::to_owned)
         .or_else(|| magnet_hashes(uri).ok()?.into_iter().find(|s| valid_hash(s)));
-    let folder = destination
-        .strip_prefix(root)
-        .and_then(|s| s.strip_prefix('/'))
-        .and_then(|s| s.split_once('/'))
-        .filter(|(label, hash)| safe_segment(label) && valid_hash(hash));
+    let custom_folder = scopes.iter().find_map(|(label, custom)| {
+        let dir = custom.as_deref()?;
+        let tail = destination.strip_prefix(dir)?.strip_prefix('/')?;
+        valid_hash(tail).then_some((label.as_str(), tail))
+    });
+    let folder = custom_folder.or_else(|| {
+        destination
+            .strip_prefix(root)
+            .and_then(|s| s.strip_prefix('/'))
+            .and_then(|s| s.split_once('/'))
+            .filter(|(label, hash)| {
+                safe_segment(label)
+                    && valid_hash(hash)
+                    && !scopes
+                        .iter()
+                        .any(|(cat, custom)| cat == label && custom.is_some())
+            })
+    });
     let (label, hash) = match (folder, source) {
         (Some((label, expected)), Some(hash)) => {
             if expected != hash || label.bytes().any(|b| b.is_ascii_uppercase()) {
@@ -662,6 +708,9 @@ pub(crate) fn bytes(value: Option<&Value>) -> Result<u64> {
 }
 
 impl Wire for DownloadStationWire<'_, '_> {
+    fn nested_directory(&self) -> bool {
+        true
+    }
     fn redact(&self, mut value: String) -> String {
         for secret in [
             Some(&self.username),
@@ -683,6 +732,25 @@ impl Wire for DownloadStationWire<'_, '_> {
         if !self.root.split('/').all(safe_segment) {
             return Err(QbitError::InvalidRequest);
         }
+        let parents: Vec<String> = self
+            .scopes
+            .iter()
+            .map(|(label, custom)| {
+                custom
+                    .clone()
+                    .unwrap_or_else(|| format!("{}/{label}", self.root))
+            })
+            .collect();
+        for (i, a) in parents.iter().enumerate() {
+            if !a.split('/').all(safe_segment) {
+                return Err(QbitError::InvalidRequest);
+            }
+            for b in &parents[i + 1..] {
+                if crate::providers::usenet_downloadstation::overlap(a, b) {
+                    return Err(QbitError::ScopeConflict);
+                }
+            }
+        }
         self.tasks().await?;
         Ok(info)
     }
@@ -691,7 +759,11 @@ impl Wire for DownloadStationWire<'_, '_> {
         default_dir: String,
         scope: &crate::providers::TorrentLabelScope,
     ) -> String {
-        format!("{default_dir}/{}", scope.category)
+        scope
+            .directory
+            .as_deref()
+            .map(|dir| format!("/{}", dir.trim_matches('/')))
+            .unwrap_or_else(|| format!("{default_dir}/{}", scope.category))
     }
     async fn list(&mut self, _label: Option<&str>) -> Result<Vec<RawTorrent>> {
         Ok(self.tasks().await?.into_iter().map(|(_, t)| t).collect())
@@ -753,24 +825,32 @@ impl Wire for DownloadStationWire<'_, '_> {
         if !safe_segment(label) {
             return Err(QbitError::InvalidRequest);
         }
-        self.create_task_folder(format!("/{}/{label}", self.root), hash)
-            .await
+        let parent = self.domain_parent(label);
+        self.create_task_folder(format!("/{parent}"), hash).await
     }
     async fn add(&mut self, request: &AddRequest<'_>) -> Result<AddReply> {
-        let destination = format!("{}/{}/{}", self.root, request.label, request.hash);
+        let parent = self.domain_parent(request.label);
+        let destination = format!("{parent}/{}", request.hash);
+        let mut seed_fields = Vec::new();
+        if let Some(ratio) = request.ratio_limit {
+            let percent = (ratio * 100.0).round() as u64;
+            seed_fields.push(("seeding_ratio", percent.to_string()));
+        }
+        if let Some(minutes) = request.seeding_minutes {
+            seed_fields.push(("seeding_interval", minutes.to_string()));
+        }
         let data = match request.source {
             AddSource::Magnet(uri) => {
-                self.task_call(
-                    "create",
-                    &[("uri", uri.clone()), ("destination", destination)],
-                )
-                .await?
+                let mut params = vec![("uri", uri.clone()), ("destination", destination)];
+                params.extend(seed_fields);
+                self.task_call("create", &params).await?
             }
             AddSource::Torrent { bytes, .. } => {
-                self.upload(
+                self.upload_with_fields(
                     destination,
                     format!("hrrdarr-{}.torrent", request.hash),
                     bytes.clone(),
+                    &seed_fields,
                 )
                 .await?
             }

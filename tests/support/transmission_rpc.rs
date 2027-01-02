@@ -1179,8 +1179,15 @@ pub async fn provider_configuration(client_kind: Client) {
         assert_eq!(code, 400, "{v}");
     }
     if vuze {
+        // Reasoning: Vuze now accepts imported_category on category placement (#900)
+        // via torrent-set-location, while directory placement + imported_category and
+        // arbitrary labels remain rejected.
+        let mut with_imported = rpc_settings(&origin, client_kind);
+        with_imported["tv"]["imported_category"] = json!("shows-done");
+        let (code, created) = create(with_imported, login.clone()).await;
+        assert_eq!(code, 201, "{created}");
+        assert_eq!(created["settings"]["tv"]["imported_category"], "shows-done");
         for (media, field, value) in [
-            ("tv", "imported_category", json!("shows-done")),
             ("movies", "imported_category", json!("movies-done")),
             ("tv", "labels", json!(["shows"])),
         ] {
