@@ -173,6 +173,13 @@ enum WriterCommand {
         state: Arc<AtomicU8>,
         reply: mpsc::Sender<io::Result<usize>>,
     },
+    PruneExpired {
+        cutoff_unix: i64,
+        app_generation: u64,
+        update_generation: u64,
+        state: Arc<AtomicU8>,
+        reply: mpsc::Sender<io::Result<usize>>,
+    },
     #[cfg(test)]
     TestBarrier(Arc<std::sync::Barrier>),
 }
@@ -486,6 +493,36 @@ impl DiskWriter {
         }
         Self::wait_control(reply_rx, &cmd_state, DISK_OP_TIMEOUT)?
     }
+
+    pub(super) fn prune_expired(
+        &self,
+        ring: &Mutex<RingState>,
+        cutoff_unix: i64,
+    ) -> io::Result<usize> {
+        let (reply_tx, reply_rx) = mpsc::channel();
+        let cmd_state = Arc::new(AtomicU8::new(STATE_PENDING));
+        {
+            let mut ring_guard = ring
+                .lock()
+                .map_err(|_| io::Error::other("log ring lock poisoned"))?;
+            let app_generation = ring_guard
+                .disk_generation(DiskStream::Application)
+                .saturating_add(1);
+            let update_generation = ring_guard
+                .disk_generation(DiskStream::Update)
+                .saturating_add(1);
+            self.push_control(WriterCommand::PruneExpired {
+                cutoff_unix,
+                app_generation,
+                update_generation,
+                state: cmd_state.clone(),
+                reply: reply_tx,
+            })?;
+            ring_guard.set_disk_generation(DiskStream::Application, app_generation);
+            ring_guard.set_disk_generation(DiskStream::Update, update_generation);
+        }
+        Self::wait_control(reply_rx, &cmd_state, DISK_OP_TIMEOUT)?
+    }
 }
 
 impl Drop for DiskWriter {
@@ -740,6 +777,35 @@ fn run_worker(
                     &mut pending_cutoffs,
                 );
                 advance_applied(applied_for(stream), generation);
+                let _ = reply.send(result);
+            }
+            WriterCommand::PruneExpired {
+                cutoff_unix,
+                app_generation,
+                update_generation,
+                state,
+                reply,
+            } => {
+                if !try_begin_control(&state) {
+                    advance_applied(&applied_app_gen, app_generation);
+                    advance_applied(&applied_update_gen, update_generation);
+                    continue;
+                }
+                let result = (|| -> io::Result<usize> {
+                    let app = dir.prune_expired_archives_with_cutoffs(
+                        DiskStream::Application,
+                        cutoff_unix,
+                        Some(&mut pending_cutoffs),
+                    )?;
+                    let upd = dir.prune_expired_archives_with_cutoffs(
+                        DiskStream::Update,
+                        cutoff_unix,
+                        Some(&mut pending_cutoffs),
+                    )?;
+                    Ok(app + upd)
+                })();
+                advance_applied(&applied_app_gen, app_generation);
+                advance_applied(&applied_update_gen, update_generation);
                 let _ = reply.send(result);
             }
             #[cfg(test)]

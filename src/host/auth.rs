@@ -252,10 +252,12 @@ const SESSION: Limits = Limits {
     idle: 8 * HOUR,
     max: 7 * DAY,
 };
+pub(crate) const KEPT_SESSION_IDLE_SECONDS: i64 = 30 * DAY;
+pub(crate) const KEPT_SESSION_MAX_SECONDS: i64 = 180 * DAY;
 /// With "keep me signed in".
 const KEPT_SESSION: Limits = Limits {
-    idle: 30 * DAY,
-    max: 180 * DAY,
+    idle: KEPT_SESSION_IDLE_SECONDS,
+    max: KEPT_SESSION_MAX_SECONDS,
 };
 /// The stored use of a kept session may lag this many seconds behind the real one.
 const SAVE_USE_EVERY: i64 = HOUR;

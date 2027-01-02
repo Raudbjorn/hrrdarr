@@ -29,18 +29,18 @@ async fn scalar(c: &Connection, sql: &str) -> Result<i64, Error> {
         .get(0)?)
 }
 
-async fn build_pre_0294(dir: &Path, path: &Path) -> Result<libsql::Database, Error> {
+async fn build_before(dir: &Path, path: &Path, migration: &str) -> Result<libsql::Database, Error> {
     let reference = Database::open_local(dir.join("reference.db")).await?;
     let rc = reference.connect().await?;
     let target: i64 = rc
         .query(
-            "SELECT version FROM schema_migrations WHERE name='metadata_parity'",
-            (),
+            "SELECT version FROM schema_migrations WHERE name=?1",
+            [migration],
         )
         .await?
         .next()
         .await?
-        .ok_or("metadata_parity migration missing")?
+        .ok_or("target migration missing")?
         .get(0)?;
     let raw = libsql::Builder::new_local(path).build().await?;
     let c = raw.connect()?;
@@ -157,7 +157,7 @@ async fn upgrade_from_pre_0294_backfills_dvd_season_type_rolls_back_and_reopens(
 -> Result<(), Error> {
     let scratch = Scratch::new("meta-parity-upgrade");
     let path = scratch.db();
-    let raw = build_pre_0294(&scratch.0, &path).await?;
+    let raw = build_before(&scratch.0, &path, "metadata_parity").await?;
     let c = raw.connect()?;
     c.execute_batch(
         "INSERT INTO series(id,tvdb_id,title,path,episode_order) VALUES(1,101,'DVD Show','/tv/dvd','dvd'),(2,102,'Aired Show','/tv/aired','aired');
@@ -240,6 +240,38 @@ async fn upgrade_from_pre_0294_backfills_dvd_season_type_rolls_back_and_reopens(
         scalar(
             &c,
             "SELECT count(*) FROM series WHERE id=1 AND season_type='dvd'"
+        )
+        .await?,
+        1
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn upgrade_from_0294_preserves_catalog_translations_and_release_hashes() -> Result<(), Error>
+{
+    let scratch = Scratch::new("metadata-snapshot-upgrade");
+    let path = scratch.db();
+    let raw = build_before(&scratch.0, &path, "housekeeping_snapshots_parity").await?;
+    let c = raw.connect()?;
+    // The 0295 file table rebuild must accept the full 0294 hash width.
+    c.execute_batch(
+        "INSERT INTO series(id,tvdb_id,title,path,tv_rage_id) VALUES(1,101,'Signal','/tv/Signal',42);
+         INSERT INTO series_translations(series_id,language,title) VALUES(1,'deu','Signal DE');
+         INSERT INTO episode_files(id,series_id,path) VALUES(1,1,'/tv/Signal/s01e01.mkv');
+         INSERT INTO file_metadata(media_type,episode_file_id,release_hash) VALUES('tv',1,hex(zeroblob(64)));",
+    ).await?;
+    drop(c);
+    drop(raw);
+    let db = Database::open_local(&path).await?;
+    let c = db.connect().await?;
+    c.execute("INSERT INTO snapshot_series_translations(series_id,language_id,title) VALUES(1,4,'Imported title')", ()).await?;
+    assert_eq!(scalar(&c, "SELECT count(*) FROM series_translations WHERE series_id=1 AND language='deu' AND title='Signal DE'").await?, 1);
+    assert_eq!(scalar(&c, "SELECT count(*) FROM file_metadata WHERE episode_file_id=1 AND release_hash=hex(zeroblob(64))").await?, 1);
+    assert_eq!(
+        scalar(
+            &c,
+            "SELECT count(*) FROM series WHERE id=1 AND tv_rage_id=42"
         )
         .await?,
         1

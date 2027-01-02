@@ -10,6 +10,16 @@ enum Work {
     EpisodeFiles,
     MovieCatalog,
     Collections,
+    UnusedTags,
+    OrphanedHistory,
+    OrphanedBlocklist,
+    OrphanedPending,
+    OrphanedMetadataAux,
+    OrphanedSidecars,
+    CfProfileConsistency,
+    CleanTitles,
+    ExpiredAuth,
+    ExtendedRetention,
     Artwork,
 }
 
@@ -70,6 +80,58 @@ fn groups(task: &str) -> Result<Vec<Group>> {
                 media: "movies",
                 work: Work::Collections,
             });
+            for media in DOMAINS {
+                groups.push(Group {
+                    name: "tags",
+                    media,
+                    work: Work::UnusedTags,
+                });
+                groups.push(Group {
+                    name: "orphaned_history",
+                    media,
+                    work: Work::OrphanedHistory,
+                });
+                groups.push(Group {
+                    name: "blocklist_entries",
+                    media,
+                    work: Work::OrphanedBlocklist,
+                });
+                groups.push(Group {
+                    name: "pending_releases",
+                    media,
+                    work: Work::OrphanedPending,
+                });
+                groups.push(Group {
+                    name: "metadata_aux",
+                    media,
+                    work: Work::OrphanedMetadataAux,
+                });
+                groups.push(Group {
+                    name: "sidecar_files",
+                    media,
+                    work: Work::OrphanedSidecars,
+                });
+                groups.push(Group {
+                    name: "cf_profile_consistency",
+                    media,
+                    work: Work::CfProfileConsistency,
+                });
+                groups.push(Group {
+                    name: "clean_titles",
+                    media,
+                    work: Work::CleanTitles,
+                });
+            }
+            groups.push(Group {
+                name: "auth_records",
+                media: "system",
+                work: Work::ExpiredAuth,
+            });
+            groups.push(Group {
+                name: "command_and_event_retention",
+                media: "system",
+                work: Work::ExtendedRetention,
+            });
             // After the catalog groups, so sources of rows removed above become orphans. The
             // retention window keeps them for a while; files go in `purge_retired` afterwards.
             groups.push(Group {
@@ -83,6 +145,11 @@ fn groups(task: &str) -> Result<Vec<Group>> {
     Ok(groups)
 }
 
+struct BatchOutcome {
+    affected: u64,
+    more: bool,
+}
+
 impl Group {
     fn limit(&self, policy: &Policy) -> i64 {
         // A metadata row cascades at most 500 credits and 64 alternate
@@ -93,33 +160,63 @@ impl Group {
         }
     }
 
-    async fn apply(&self, c: &Connection, policy: &Policy, at: i64) -> Result<u64> {
+    async fn apply(&self, c: &Connection, policy: &Policy, at: i64) -> Result<BatchOutcome> {
         let limit = self.limit(policy);
-        match self.work {
-            Work::History(table) => command_batch(c, table, self.media, policy, at).await,
-            Work::Receipts => Ok(c
-                .execute(
+        if matches!(self.work, Work::CleanTitles) {
+            let outcome = titles::recompute_clean_titles(c, self.media, limit).await?;
+            return Ok(BatchOutcome {
+                affected: outcome.updated,
+                more: outcome.more,
+            });
+        }
+        let affected = match self.work {
+            Work::History(table) => command_batch(c, table, self.media, policy, at).await?,
+            Work::Receipts => {
+                c.execute(
                     "DELETE FROM wanted_search_receipts WHERE request_id IN (
                 SELECT request_id FROM wanted_search_receipts WHERE media_type=? AND expires_at<=?
                 ORDER BY expires_at,request_id LIMIT ?)",
                     params![self.media, at, limit],
                 )
-                .await?),
-            Work::Offers => {
-                super::super::search::expire_offers(c, at, Some(self.media), limit).await
+                .await?
             }
-            Work::Previews => Ok(c
-                .execute(
+            Work::Offers => {
+                super::super::search::expire_offers(c, at, Some(self.media), limit).await?
+            }
+            Work::Previews => {
+                c.execute(
                     "DELETE FROM list_cleanup_previews WHERE list_id IN (
                 SELECT p.list_id FROM list_cleanup_previews p JOIN import_lists l ON l.id=p.list_id
                 WHERE p.expires_at<=? AND l.media_type=? ORDER BY p.expires_at,p.list_id LIMIT ?)",
                     params![at, self.media, limit],
                 )
-                .await?),
-            Work::MovieCatalog => Ok(c
-                .execute(include_str!("movie_catalog.sql"), [limit])
-                .await?),
-            Work::Artwork => Ok(crate::artwork::retire_orphans(c, at, limit).await?),
+                .await?
+            }
+            Work::MovieCatalog => {
+                c.execute(include_str!("movie_catalog.sql"), [limit])
+                    .await?
+            }
+            Work::UnusedTags => cleaners::unused_tags(c, self.media, limit).await?,
+            Work::OrphanedHistory => cleaners::orphaned_history(c, self.media, limit).await?,
+            Work::OrphanedBlocklist => {
+                cleaners::orphaned_blocklist(c, self.media, at, limit).await?
+            }
+            Work::OrphanedPending => {
+                cleaners::orphaned_pending(c, self.media, policy, at, limit).await?
+            }
+            Work::OrphanedMetadataAux => {
+                cleaners::orphaned_metadata_aux(c, self.media, limit).await?
+            }
+            Work::OrphanedSidecars => cleaners::orphaned_sidecars(c, self.media, limit).await?,
+            Work::CfProfileConsistency => {
+                cleaners::cf_profile_consistency(c, self.media, limit).await?
+            }
+            Work::CleanTitles => unreachable!(),
+            Work::ExpiredAuth => cleaners::expired_auth_records(c, policy, at, limit).await?,
+            Work::ExtendedRetention => {
+                cleaners::extended_command_and_event_retention(c, policy, at, limit).await?
+            }
+            Work::Artwork => crate::artwork::retire_orphans(c, at, limit).await?,
             Work::EpisodeFiles | Work::Collections => {
                 let sql = match self.work {
                     Work::EpisodeFiles => include_str!("episode_files.sql"),
@@ -154,9 +251,13 @@ impl Group {
                         count += 1;
                     }
                 }
-                Ok(count)
+                count
             }
-        }
+        };
+        Ok(BatchOutcome {
+            affected,
+            more: affected >= limit as u64,
+        })
     }
 
     async fn batch(
@@ -166,7 +267,7 @@ impl Group {
         at: i64,
         receipt: Option<&str>,
         previous: u64,
-    ) -> Result<Option<u64>> {
+    ) -> Result<Option<BatchOutcome>> {
         let tx = c
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .await?;
@@ -184,13 +285,13 @@ impl Group {
             {
                 return Ok(None);
             }
-            let affected = self.apply(&tx, policy, at).await?;
+            let outcome = self.apply(&tx, policy, at).await?;
             if let Some(id) = receipt
-                && affected > 0
+                && outcome.affected > 0
             {
                 let summary = format!(
                     "{} rows processed. Last batch used {} ({}).",
-                    previous + affected,
+                    previous + outcome.affected,
                     self.name,
                     self.media
                 );
@@ -200,7 +301,7 @@ impl Group {
                 )
                 .await?;
             }
-            Ok(Some(affected))
+            Ok(Some(outcome))
         }
         .await;
         finish(tx, result).await
@@ -244,9 +345,9 @@ pub(super) async fn run(
                 .batch(c, policy, at, receipt, report.deleted() + current.deleted)
                 .await
             {
-                Ok(Some(affected)) => {
-                    current.deleted += affected;
-                    full = affected >= group.limit(policy) as u64;
+                Ok(Some(outcome)) => {
+                    current.deleted += outcome.affected;
+                    full = outcome.more;
                     if !full {
                         break;
                     }

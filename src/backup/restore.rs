@@ -216,7 +216,11 @@ struct Opened {
     manifest: BackupManifest,
 }
 
-fn open_archive(path: &Path, max_bytes: u64) -> Result<Opened, Error> {
+fn open_archive(
+    path: &Path,
+    max_archive_bytes: u64,
+    max_database_bytes: u64,
+) -> Result<Opened, Error> {
     let mut file = open_untrusted(path).map_err(|e| {
         if e.kind() == io::ErrorKind::NotFound {
             super::not_found()
@@ -228,7 +232,7 @@ fn open_archive(path: &Path, max_bytes: u64) -> Result<Opened, Error> {
     if !meta.is_file() {
         return Err(invalid_archive("The backup archive is not a regular file"));
     }
-    if meta.len() > max_bytes.min(archive::MAX_ARCHIVE_BYTES) {
+    if meta.len() > max_archive_bytes.min(archive::MAX_ARCHIVE_BYTES) {
         return Err(too_large());
     }
     let entries = archive::entries(&mut file, meta.len(), &ENTRY_NAMES).map_err(map_archive)?;
@@ -252,6 +256,9 @@ fn open_archive(path: &Path, max_bytes: u64) -> Result<Opened, Error> {
         .iter()
         .find(|e| e.name == DATABASE_NAME)
         .ok_or_else(|| invalid_archive("The backup database is missing"))?;
+    if database.size > max_database_bytes.min(archive::MAX_ARCHIVE_BYTES) {
+        return Err(too_large());
+    }
     if database.size != manifest.files[0].size {
         return Err(checksum());
     }
@@ -264,7 +271,7 @@ fn open_archive(path: &Path, max_bytes: u64) -> Result<Opened, Error> {
 
 /// Reads and checks only the manifest (used for listing details).
 pub(crate) fn read_manifest(path: &Path) -> Result<BackupManifest, Error> {
-    open_archive(path, archive::MAX_ARCHIVE_BYTES).map(|o| o.manifest)
+    open_archive(path, archive::MAX_ARCHIVE_BYTES, archive::MAX_ARCHIVE_BYTES).map(|o| o.manifest)
 }
 
 /// Streams the database entry, verifying CRC, size and manifest SHA-256; `sink` receives bytes.
@@ -302,10 +309,11 @@ fn stream_database(
 /// Full archive verification without extraction (used before a backup is published).
 pub(crate) fn verify_archive(
     path: &Path,
-    max_bytes: u64,
+    max_archive_bytes: u64,
+    max_database_bytes: u64,
     deadline: Instant,
 ) -> Result<BackupManifest, Error> {
-    let mut opened = open_archive(path, max_bytes)?;
+    let mut opened = open_archive(path, max_archive_bytes, max_database_bytes)?;
     stream_database(&mut opened, deadline, &mut |_| Ok(()))?;
     Ok(opened.manifest)
 }
@@ -317,7 +325,7 @@ fn extract(
     max_bytes: u64,
     deadline: Instant,
 ) -> Result<BackupManifest, Error> {
-    let mut opened = open_archive(archive_path, max_bytes)?;
+    let mut opened = open_archive(archive_path, max_bytes, max_bytes)?;
     let target = staging.join(DATABASE_NAME);
     let mut out =
         io::BufWriter::with_capacity(CHUNK, create_private(&target).map_err(|_| io_failure())?);

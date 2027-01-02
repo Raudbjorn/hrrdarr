@@ -312,7 +312,7 @@ async fn plan(conn: &Connection, lineage: SourceLineage) -> Result<Vec<String>, 
             ],
             "movies" => &["native_last_search_at"],
             "seasons" => &["title"],
-            "movie_alternative_titles" => &["source_id", "source_type", "year"],
+            "movie_alternative_titles" => &["clean_title", "source_id", "source_type", "year"],
             "library_refresh_schedules" => &[
                 "changed_checked_at",
                 "changed_ids_json",
@@ -333,11 +333,14 @@ async fn plan(conn: &Connection, lineage: SourceLineage) -> Result<Vec<String>, 
                 "air_time",
                 "anilist_ids",
                 "certification",
+                "clean_title",
                 "dvd_mapping",
                 "episode_order",
                 "first_aired",
+                "images_json",
                 "imdb_id",
                 "last_aired",
+                "last_info_sync",
                 "mal_ids",
                 "original_title",
                 "overview",
@@ -345,6 +348,8 @@ async fn plan(conn: &Connection, lineage: SourceLineage) -> Result<Vec<String>, 
                 "ratings_votes",
                 "season_type",
                 "season_types_json",
+                "sort_title",
+                "title_slug",
                 "tmdb_id",
                 "tv_rage_id",
                 "tvmaze_id",
@@ -375,9 +380,13 @@ async fn plan(conn: &Connection, lineage: SourceLineage) -> Result<Vec<String>, 
             "administrator_sessions" => &["oidc_sid_digest"],
             // 0291 adds optional TorrentRss parser hints on indexer_release_options.
             "indexer_release_options" => &["parse_seeders_in_description", "size_element_name"],
-            // Early PR #32 databases have the older markers. Imports before 0236 and 0237 did not
-            // read these settings.
-            "snapshot_imports" => &["extra_files_version", "use_hardlinks_version"],
+            // Early PR #32 databases have the older markers. Imports before 0236, 0237, and 0295
+            // did not read these settings or expanded entities.
+            "snapshot_imports" => &[
+                "extended_snapshot_version",
+                "extra_files_version",
+                "use_hardlinks_version",
+            ],
             // Filled in after the copy.
             "download_processing_policies" => &["mode_override"],
             // 0176 marks only refusals recorded after it.
@@ -389,15 +398,19 @@ async fn plan(conn: &Connection, lineage: SourceLineage) -> Result<Vec<String>, 
             "wanted_search_receipts" => &["deferred", "skipped_held"],
             // 0113 cannot infer a historical movie certification; 0166 descriptive facts arrive
             // with the next metadata refresh, as do the 0189 regional certifications and plots,
-            // and 0294 website/youtube_trailer_id/popularity.
+            // and 0294/0295 extended movie metadata.
             "movie_metadata" => &[
                 "certification",
+                "clean_title",
+                "images_json",
+                "last_info_sync",
                 "localized_plots_json",
                 "original_title",
                 "overview",
                 "popularity",
                 "ratings_json",
                 "regional_certifications_json",
+                "sort_title",
                 "translations_json",
                 "website",
                 "youtube_trailer_id",
@@ -427,8 +440,8 @@ async fn plan(conn: &Connection, lineage: SourceLineage) -> Result<Vec<String>, 
             "recycle_bin_cleanup_commands" => &["busy_deferrals", "waiting_since"],
             // No historical evidence distinguishes outages from missing collections.
             "collection_refresh_commands" => &["unavailable", "collection_id"],
-            // 0166 collection translations arrive with the next collection refresh.
-            "movie_collections" => &["translations_json", "refresh_failed"],
+            // 0166 collection translations arrive with the next collection refresh; 0295 adds clean_title.
+            "movie_collections" => &["clean_title", "translations_json", "refresh_failed"],
             // 0106 leaves release status unknown for historical memberships; 0166 graph facts
             // arrive with the next collection refresh.
             "movie_collection_members" => &[

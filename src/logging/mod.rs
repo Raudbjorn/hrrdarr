@@ -552,6 +552,13 @@ impl LogStore {
         writer.prune_scoped(&self.ring, stream, scope_filter)
     }
 
+    pub fn prune_expired_disk_logs(&self, cutoff_unix: i64) -> io::Result<usize> {
+        let Some(writer) = &self.disk else {
+            return Ok(0);
+        };
+        writer.prune_expired(&self.ring, cutoff_unix)
+    }
+
     pub fn flush(&self) {
         if let Some(writer) = &self.disk {
             writer.flush();
@@ -559,10 +566,25 @@ impl LogStore {
     }
 }
 
+static GLOBAL_LOG_STORE: std::sync::OnceLock<Arc<LogStore>> = std::sync::OnceLock::new();
+
 /// Installs the global `tracing` subscriber for the running process. Safe to
 /// call once at startup; returns `false` if a global subscriber was already set.
 pub fn install_global(store: Arc<LogStore>, stderr: bool) -> bool {
-    tracing::subscriber::set_global_default(LogSubscriber::new(store, stderr)).is_ok()
+    let installed =
+        tracing::subscriber::set_global_default(LogSubscriber::new(store.clone(), stderr)).is_ok();
+    if installed {
+        let _ = GLOBAL_LOG_STORE.set(store);
+    }
+    installed
+}
+
+/// Prunes aged rotated disk log archives through the installed global log store, if any.
+pub fn prune_global_expired_logs(cutoff_unix: i64) -> io::Result<usize> {
+    let Some(store) = GLOBAL_LOG_STORE.get() else {
+        return Ok(0);
+    };
+    store.prune_expired_disk_logs(cutoff_unix)
 }
 
 /// Builds a scoped `tracing::Dispatch` for isolated tests or task trees.

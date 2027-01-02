@@ -165,7 +165,11 @@ try {
   assert.equal(reopened.offset,'0');
   assert.equal(reopened.descending,'true');
   assert.equal(reopened.sort,'progress');
-  assert.equal(reopened.q,'tv download');
+  // Unified Queue searches associated titles and statuses locally. Sending q would
+  // prefilter the snapshot and discard those matches before the UI sees them.
+  assert.equal(reopened.q,undefined);
+  assert.equal(await page.getByLabel('Search client downloads').inputValue(),'tv download');
+  assert.equal(await page.getByRole('rowheader',{name:/tv download/}).count(),25);
   await narrow();
   await page.goBack();
   await page.getByText('1 of 30 events on this page match.').waitFor();

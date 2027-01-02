@@ -30,14 +30,18 @@ credentials cannot be used until the key is supplied (or credentials are re-ente
 ## Archive format
 
 `hrrdarr_backup_<YYYYMMDDTHHMMSSZ>_<8 hex>.zip` under `<folder>/{manual,scheduled,update}/`. It is
-a standard stored (uncompressed) ZIP that ordinary tools list and extract, holding exactly:
+a standard deflate-compressed (method 8) ZIP archive that switches automatically to ZIP64 when any
+entry size, central directory size, or offset reaches 4 GiB (up to a 64 GiB ceiling). Ordinary ZIP
+tools can list and extract it, and the restore reader remains backward-compatible with legacy
+stored (method 0, non-ZIP64) hrrdarr archives. Every archive holds exactly:
 
 - `manifest.json`: `format` (1), `application`, `application_version`, `backup_type`,
   `created_at`, `backend` (`local-libsql`), `sqlite_version`, `schema_version`, the full
   `migrations` prefix (`version`, `name`, SHA-256 `checksum` of each migration's SQL),
   `files` (`database.db` size and SHA-256), `includes`, `excludes`, and `secrets`
   (`encrypted_credentials`, `key_included: false`, `key_source`).
-  `encrypted_credentials` is the number of `providers`, `notifications` and `import_lists` rows
+  `encrypted_credentials` is the number of `providers`, `notifications`, `import_lists`,
+  `import_list_oauth_connections` and `notification_oauth_connections` rows
   whose `credentials` column is non-NULL in the archived snapshot. A table absent from an older
   accepted history counts as zero; any other failure to read the count fails the backup
   (`snapshot_invalid`, logged as `event=backup_credential_inventory_failed`) instead of publishing
@@ -46,12 +50,48 @@ a standard stored (uncompressed) ZIP that ordinary tools list and extract, holdi
 - `database.db`: a self-contained rollback-journal SQLite file.
 
 The reader accepts only this strict layout: the two allow-listed entry names once each,
-contiguous records, CRC-32 and sizes cross-checked between local and central records, no
-compression/encryption/ZIP64/extra fields/trailing data. Entry names are compared with constants
-and never used as paths, so archive paths cannot escape staging. Without ZIP64 an archive is at
-most 4 GiB − 1 byte. Larger databases fail with `backup_too_large`.
+contiguous records, stored (method 0) or raw deflate (method 8), optional ZIP64 extra fields
+(`0x0001`) and ZIP64 EOCD/locator records, CRC-32 and sizes cross-checked between local and
+central records, and no encryption, data descriptors, unknown extra fields, or trailing data.
+Decompression enforces exact declared uncompressed byte counts and compressed stream boundaries
+to reject zip bombs and truncated or trailing streams. Entry names are compared with constants
+and never used as paths, so archive paths cannot escape staging. Archives and databases beyond
+the 64 GiB ceiling fail with `backup_too_large`.
 `src/backup/archive.rs` implements the container. V3 uses Axum's multipart
 feature to accept a single file from a form. Native uploads keep their raw body format.
+
+## Provider-key recovery kit
+
+Unencrypted database backups never include `HRRDARR_PROVIDER_KEY` (`manifest.secrets.key_included`
+is always `false`). Operators can export and recover the provider key explicitly using a
+passphrase-protected recovery kit sealed with Argon2id (64 MiB, 3 iterations, parallelism 1) and
+AES-256-GCM bound to the key fingerprint and KDF parameters:
+
+- `POST /api/v1/system/backups/recovery-kit/export`: accepts `{"passphrase": "..."}` (12 to 1024
+  non-NUL bytes, non-blank), seals the configured `HRRDARR_PROVIDER_KEY` alongside non-secret
+  database metadata (`database_name`, `backup_folder`, `encrypted_credentials`), and returns
+  `{kit, encrypted_credentials}` with `Cache-Control: no-store`. Always requires an authenticated
+  administrator session (plus `X-CSRF-Token` and same-origin `Origin`); API keys alone and
+  unauthenticated API-only listeners receive 403 (`operator_authentication_required`), directing
+  API-only deployments to the offline CLI. Plaintext keys and passphrases are never logged or
+  returned.
+- `POST /api/v1/system/backups/recovery-kit/verify`: requires an authenticated administrator
+  session, decrypts a recovery kit with the supplied passphrase, checks whether its fingerprint
+  matches the active instance key, and verifies that the recovered key unlocks every sealed row in
+  `providers`, `notifications`, `import_lists`, `import_list_oauth_connections`, and
+  `notification_oauth_connections` without returning or logging plaintext credentials or key bytes.
+  Both export and verify share one process-wide Argon2id derivation permit (held until the blocking
+  KDF finishes, even if the caller disconnects), returning 429 `recovery_kit_busy` under contention.
+- Offline CLI `hrrdarr export-provider-key <output-kit.json> [--database <db>]`: reads
+  `HRRDARR_PROVIDER_KEY` from the environment and the passphrase from `HRRDARR_RECOVERY_PASSPHRASE`
+  (or stdin with terminal echo disabled on interactive Unix terminals), optionally verifies all
+  sealed database credentials (including OAuth connections), and creates `<output-kit.json>` with
+  mode `0600` (`O_CREAT | O_EXCL | O_NOFOLLOW`).
+- Offline CLI `hrrdarr recover-provider-key <kit.json> [--env-out <env-file>] [--verify-db <db>]`:
+  decrypts `<kit.json>` offline, optionally verifies all sealed credentials (including OAuth
+  connections) in a restored database, and writes `HRRDARR_PROVIDER_KEY=<hex>` to `<env-file>`
+  (`0600`, `O_EXCL | O_NOFOLLOW`) without printing the plaintext key or passphrase to stdout or
+  stderr.
 
 ## Creating a backup
 
@@ -194,8 +234,8 @@ earlier credentials back into effect.
 - `POST /api/v1/system/backups/{id}/restore` stages a listed backup.
 - `POST /api/v1/system/restore/upload` stages an uploaded archive sent as the raw request body
   (`Content-Type: application/zip` or `application/octet-stream`; anything else is 415). A
-  declared length over 4 GiB − 1 is refused before reading (413); the streamed body is bounded
-  independently.
+  declared length over the 64 GiB archive ceiling is refused before reading (413); the streamed
+  body and extracted uncompressed database size are bounded independently.
 - `GET /api/v1/system/restore` → `{pending}`; `DELETE /api/v1/system/restore` cancels (204/404).
 
 Staging validates everything before anything is published: archive structure and CRCs, manifest
@@ -357,18 +397,22 @@ uploads, cancellation and deletion on an installed scratch instance.
 
 - Restores were applied by restarting the process in tests, never by a supervisor or service
   manager; hrrdarr does not restart itself after staging.
-- Decrypting restored credentials with the environment key was not exercised by a provider call;
-  the tests prove the restored ciphertext is byte-identical and that no key material is archived.
+- Provider-key recovery tests prove a key recovered from an encrypted recovery kit unlocks sealed
+  `providers`, `notifications`, `import_lists`, `import_list_oauth_connections`, and
+  `notification_oauth_connections` rows in a restored database, without making live outbound calls
+  to external indexers, download clients, or notification targets.
 - Backup authenticity: checksums detect corruption and inconsistent edits, but an attacker who can
-  rewrite both the database and the manifest can produce an archive that validates. Archives are
-  not encrypted or signed; protect the backup folder (`0700`/`0600` are applied to what hrrdarr
-  creates, not to a pre-existing configured folder).
+  rewrite both the database and the manifest can produce an archive that validates. Database ZIP
+  archives themselves remain unencrypted (protect the backup folder; `0700`/`0600` are applied to
+  what hrrdarr creates, not to a pre-existing configured folder); only provider-key recovery kits
+  are Argon2id + AES-256-GCM encrypted.
 - Overlap checks follow symlinks but not bind mounts or other mount aliases, and cannot close the
   window between the last check and the filesystem call ([Folder aliases](#folder-aliases)).
   Download uses the listed path and follows a symlink swapped in after listing; the folder is
   assumed to be writable only by hrrdarr.
-- Very large databases: the command's 35 s budget and the 4 GiB format limit were not measured on
-  real large libraries; such backups fail rather than run in the background.
+- Very large databases: the command's 35 s budget and physical `>4 GiB` disk I/O were not measured
+  on real multi-gigabyte libraries (ZIP64 parsing beyond 4 GiB is verified via a synthetic virtual
+  stream test alongside real forced-ZIP64 round-trip and restore tests).
 - Disk-full, `fsync` failure and power loss were reasoned about, not injected; the resume path was
   tested by simulating the on-disk state of one interrupted step.
 - Remote/Turso storage has no backup support. Multiple instances sharing one backup folder were not

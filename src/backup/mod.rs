@@ -13,6 +13,7 @@
 mod aliases;
 pub(crate) mod archive;
 mod engine;
+pub mod recovery_kit;
 mod restore;
 pub mod upgrade;
 
@@ -33,6 +34,11 @@ use std::{
 use tokio::sync::Semaphore;
 
 pub use engine::{BackupFailure, BackupLimits, Published, create_backup, publish_update};
+pub use recovery_kit::{
+    RecoveryKeyMaterial, RecoveryKit, RecoveryKitConfig, RecoveryKitExportRequest,
+    RecoveryKitExportResponse, RecoveryKitVerifyRequest, RecoveryKitVerifyResponse,
+    open_recovery_kit, seal_recovery_kit,
+};
 pub(crate) use restore::lock_for_reset;
 pub use restore::{RestoreOutcome, apply_pending_restore};
 
@@ -51,6 +57,10 @@ const MAX_REVISION: i64 = 9_007_199_254_740_991;
 const MAX_PATH_BYTES: usize = 4096;
 const REQUEST_SECONDS: u64 = 10;
 static INVENTORY_WORK: Semaphore = Semaphore::const_new(1);
+/// Process-wide bound on Argon2id recovery-kit derivations across both export and verify
+/// endpoints. The permit moves into `spawn_blocking` and stays held until Argon2 finishes,
+/// even if the HTTP caller disconnects or times out.
+static RECOVERY_KDF_WORK: Semaphore = Semaphore::const_new(1);
 /// Resolved-ancestry checks in flight, process-wide. A resolution blocked on a stalled mount keeps
 /// its permit until the syscall returns, so later saves and backups wait (until their deadline)
 /// instead of each stranding another blocking thread.
@@ -554,17 +564,46 @@ impl Default for ApiLimits {
 pub(crate) struct ApiState {
     pub(crate) db: Arc<Database>,
     pub(crate) limits: ApiLimits,
+    pub(crate) recovery_key: Option<Arc<RecoveryKeyMaterial>>,
 }
 
 pub fn router(db: Arc<Database>) -> Router {
-    router_with_limits(db, ApiLimits::default())
+    router_with_limits_and_recovery_key(db, ApiLimits::default(), None)
+}
+
+pub fn router_with_recovery_key(
+    db: Arc<Database>,
+    recovery_key: Option<Arc<RecoveryKeyMaterial>>,
+) -> Router {
+    router_with_limits_and_recovery_key(db, ApiLimits::default(), recovery_key)
 }
 
 #[doc(hidden)]
 pub fn router_with_limits(db: Arc<Database>, limits: ApiLimits) -> Router {
-    let state = ApiState { db, limits };
+    router_with_limits_and_recovery_key(db, limits, None)
+}
+
+#[doc(hidden)]
+pub fn router_with_limits_and_recovery_key(
+    db: Arc<Database>,
+    limits: ApiLimits,
+    recovery_key: Option<Arc<RecoveryKeyMaterial>>,
+) -> Router {
+    let state = ApiState {
+        db,
+        limits,
+        recovery_key,
+    };
     let small = Router::new()
         .route("/api/v1/system/backups", get(list))
+        .route(
+            "/api/v1/system/backups/recovery-kit/export",
+            post(export_recovery_kit),
+        )
+        .route(
+            "/api/v1/system/backups/recovery-kit/verify",
+            post(verify_recovery_kit),
+        )
         .route(
             "/api/v1/system/backups/{id}",
             get(detail).delete(delete_one),
@@ -576,8 +615,8 @@ pub fn router_with_limits(db: Arc<Database>, limits: ApiLimits) -> Router {
             "/api/v1/system/backup-settings",
             get(fetch_settings).put(update_settings),
         )
-        // A legal 4096-byte path can expand sixfold when JSON escaped.
-        .layer(DefaultBodyLimit::max(32 * 1024))
+        // A legal 4096-byte path can expand sixfold when JSON escaped; recovery kit JSON fits cleanly.
+        .layer(DefaultBodyLimit::max(64 * 1024))
         .with_state(state.clone());
     // Uploads are streamed to private staging with their own bound, never buffered whole.
     let upload = Router::new()
@@ -808,6 +847,174 @@ pub(crate) async fn restore_upload(
     }
     let staged = restore::stage(&state.db, restore::Source::Upload { body }, state.limits).await?;
     Ok((StatusCode::ACCEPTED, Json(staged)))
+}
+
+fn acquire_recovery_kdf_permit() -> Result<tokio::sync::SemaphorePermit<'static>> {
+    RECOVERY_KDF_WORK.try_acquire().map_err(|_| {
+        Error(
+            StatusCode::TOO_MANY_REQUESTS,
+            "recovery_kit_busy",
+            "Another recovery kit key derivation is in progress; retry shortly",
+        )
+    })
+}
+
+fn require_recovery_operator(
+    operator: Option<axum::Extension<crate::import_lists::cleanup::AuthenticatedOperator>>,
+) -> Result<()> {
+    if operator.is_none() {
+        return Err(Error(
+            StatusCode::FORBIDDEN,
+            "operator_authentication_required",
+            "Recovery kit HTTP endpoints require an authenticated administrator session; use the offline CLI in API-only mode",
+        ));
+    }
+    Ok(())
+}
+
+async fn export_recovery_kit(
+    State(state): State<ApiState>,
+    operator: Option<axum::Extension<crate::import_lists::cleanup::AuthenticatedOperator>>,
+    body: std::result::Result<Json<RecoveryKitExportRequest>, JsonRejection>,
+) -> Result<Response> {
+    require_recovery_operator(operator)?;
+    let Json(mut input) =
+        body.map_err(|_| invalid("Body must contain a valid passphrase for the recovery kit"))?;
+    let Some(key) = state.recovery_key.clone() else {
+        return Err(Error(
+            StatusCode::CONFLICT,
+            "provider_key_not_configured",
+            "HRRDARR_PROVIDER_KEY is not configured on this instance",
+        ));
+    };
+    if recovery_kit::validate_passphrase(&input.passphrase).is_err() {
+        return Err(Error(
+            StatusCode::BAD_REQUEST,
+            "invalid_recovery_kit_request",
+            "Passphrase must be 12 to 1024 non-NUL bytes and not blank",
+        ));
+    }
+    let permit = acquire_recovery_kdf_permit()?;
+    let c = state.db.connect().await?;
+    let stored = read_settings(&c).await?;
+    let encrypted_credentials = engine::count_encrypted_credentials(&c).await?;
+    let database_name = state
+        .db
+        .local_path()
+        .and_then(|p| p.file_name())
+        .and_then(|n| n.to_str())
+        .map(str::to_owned);
+    let config = RecoveryKitConfig {
+        database_name,
+        backup_folder: stored.folder,
+        encrypted_credentials: Some(encrypted_credentials),
+    };
+    let passphrase = std::mem::take(&mut input.passphrase);
+    let kit = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        let mut passphrase = passphrase;
+        let result = recovery_kit::seal_recovery_kit(&key, &passphrase, config);
+        // Zeroize passphrase bytes after Argon2 derivation.
+        for b in unsafe { passphrase.as_bytes_mut() } {
+            unsafe { std::ptr::write_volatile(b, 0) };
+        }
+        std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
+        result
+    })
+    .await
+    .map_err(|_| storage())?
+    .map_err(|_| {
+        Error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "recovery_kit_export_failed",
+            "Recovery kit export failed",
+        )
+    })?;
+    println!(
+        "event=provider_key_kit_exported fingerprint={}",
+        kit.key_fingerprint
+    );
+    let mut response = Json(RecoveryKitExportResponse {
+        kit,
+        encrypted_credentials,
+    })
+    .into_response();
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    Ok(response)
+}
+
+async fn verify_recovery_kit(
+    State(state): State<ApiState>,
+    operator: Option<axum::Extension<crate::import_lists::cleanup::AuthenticatedOperator>>,
+    body: std::result::Result<Json<RecoveryKitVerifyRequest>, JsonRejection>,
+) -> Result<Response> {
+    require_recovery_operator(operator)?;
+    let Json(mut input) =
+        body.map_err(|_| invalid("Body must contain a recovery kit and passphrase"))?;
+    if recovery_kit::validate_passphrase(&input.passphrase).is_err() {
+        return Err(Error(
+            StatusCode::BAD_REQUEST,
+            "invalid_recovery_kit_request",
+            "Passphrase must be 12 to 1024 non-NUL bytes and not blank",
+        ));
+    }
+    let permit = acquire_recovery_kdf_permit()?;
+    let kit = input.kit;
+    let passphrase = std::mem::take(&mut input.passphrase);
+    let recovered = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        let mut passphrase = passphrase;
+        let result = recovery_kit::open_recovery_kit(&kit, &passphrase);
+        for b in unsafe { passphrase.as_bytes_mut() } {
+            unsafe { std::ptr::write_volatile(b, 0) };
+        }
+        std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
+        result
+    })
+    .await
+    .map_err(|_| storage())?
+    .map_err(|_| {
+        Error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "recovery_kit_invalid",
+            "Recovery kit could not be decrypted or verified",
+        )
+    })?;
+    let matches_active_key = state
+        .recovery_key
+        .as_deref()
+        .is_some_and(|k| k.fingerprint() == recovered.key_fingerprint);
+    let cred_key = recovered.key.to_credential_key().map_err(|_| {
+        Error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "recovery_kit_invalid",
+            "Recovery kit contains invalid key material",
+        )
+    })?;
+    let c = state.db.connect().await?;
+    let credentials_verified = recovery_kit::verify_connection_credentials(&c, &cred_key)
+        .await
+        .map_err(|_| {
+            Error(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "recovery_kit_key_mismatch",
+                "Recovery kit key cannot unlock stored credentials in this database",
+            )
+        })?;
+    let mut response = Json(RecoveryKitVerifyResponse {
+        valid: true,
+        key_fingerprint: recovered.key_fingerprint,
+        matches_active_key,
+        credentials_verified,
+        config: recovered.config,
+    })
+    .into_response();
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    Ok(response)
 }
 
 async fn pending(State(state): State<ApiState>) -> Result<Json<RestoreStatus>> {

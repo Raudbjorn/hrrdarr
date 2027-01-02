@@ -91,7 +91,7 @@ impl Provider {
     }
     /// Sealing contexts: distinct from the notification's own secrets (sealed under its
     /// implementation name), from each other and between providers.
-    fn token_context(self) -> &'static str {
+    pub(crate) fn token_context(self) -> &'static str {
         match self {
             Self::Trakt => "trakt-oauth-tokens",
             Self::X => "x-oauth-tokens",

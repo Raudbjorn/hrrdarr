@@ -2,6 +2,7 @@ pub(crate) static IMPORT_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::cons
 mod backup_restore;
 mod blocklist_snapshots;
 mod file_snapshots;
+mod housekeeping_parity;
 mod library_snapshots;
 mod libsql_capabilities;
 mod metadata_parity_schema;
@@ -13,4 +14,5 @@ mod schema_migrations;
 mod snapshot_collections;
 mod snapshot_history;
 mod snapshot_import;
+mod snapshots_and_recovery;
 mod storage_engine;

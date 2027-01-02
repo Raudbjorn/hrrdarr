@@ -226,6 +226,27 @@ impl CredentialKey {
             .is_none_or(|name| name.trim().is_empty()))
     }
 
+    /// Recovery verification checks only whether a sealed envelope decrypts; secrets stay internal.
+    pub(crate) fn can_open_provider(&self, id: &str, implementation: &str, value: &[u8]) -> bool {
+        self.open(id, implementation, value).is_ok()
+    }
+    pub(crate) fn can_open_notification(
+        &self,
+        id: &str,
+        implementation: &str,
+        value: &[u8],
+    ) -> bool {
+        self.open_notification(id, implementation, value).is_ok()
+    }
+    pub(crate) fn can_open_import_list(
+        &self,
+        id: &str,
+        implementation: &str,
+        value: &[u8],
+    ) -> bool {
+        self.open_import_list(id, implementation, value).is_ok()
+    }
+
     pub(super) fn open(
         &self,
         id: &str,

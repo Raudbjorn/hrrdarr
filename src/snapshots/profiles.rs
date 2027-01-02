@@ -344,7 +344,20 @@ pub(super) async fn prepare(
     // Empty-catalog profiles were already supported: never resurrect their deleted mappings.
     let backfill_cf = prior == Some(1) && !cf_activated && !profiles.catalog.definitions.is_empty();
     let old = prior == Some(0) || backfill_cf;
-    conn.execute("INSERT INTO snapshot_imports(application,fingerprint,schema_version,episode_metadata_version,series_runtime_version) VALUES(?,?,?,1,1) ON CONFLICT DO NOTHING",params![app,report.fingerprint.clone(),report.schema_version]).await?;
+    let has_extended = conn
+        .query(
+            "SELECT 1 FROM pragma_table_info('snapshot_imports') WHERE name='extended_snapshot_version'",
+            (),
+        )
+        .await?
+        .next()
+        .await?
+        .is_some();
+    if has_extended {
+        conn.execute("INSERT INTO snapshot_imports(application,fingerprint,schema_version,episode_metadata_version,series_runtime_version,extended_snapshot_version) VALUES(?,?,?,1,1,1) ON CONFLICT DO NOTHING",params![app,report.fingerprint.clone(),report.schema_version]).await?;
+    } else {
+        conn.execute("INSERT INTO snapshot_imports(application,fingerprint,schema_version,episode_metadata_version,series_runtime_version) VALUES(?,?,?,1,1) ON CONFLICT DO NOTHING",params![app,report.fingerprint.clone(),report.schema_version]).await?;
+    }
     let format_ids =
         super::custom_formats::write(conn, &profiles.catalog, report, cf_activated).await?;
     let mut available = std::collections::BTreeSet::new();

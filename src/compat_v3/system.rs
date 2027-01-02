@@ -282,6 +282,7 @@ pub(super) fn backup_state(
     Ok(State(backup::ApiState {
         db: app.db.clone(),
         limits: backup::ApiLimits::default(),
+        recovery_key: None,
     }))
 }
 

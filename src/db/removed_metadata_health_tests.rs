@@ -479,7 +479,7 @@ async fn removed_health_real45_upgrade_backup_late_failure_reopen() -> Result<()
     crate::db::upgrade_defaults::seasons(&mut upgraded[1]);
     // 0166 appends movie original title, overview, ratings and translations,
     // all unknown until the next movie refresh. So are the regional certifications and localized
-    // plots that 0189 appends.
+    // plots that 0189 appends, and the 0294/0295 rich movie metadata fields.
     for row in &mut upgraded[4] {
         row.extend(std::iter::repeat_n(Value::Null, 6));
     }

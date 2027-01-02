@@ -369,6 +369,40 @@ pub(super) async fn retired(c: &Connection, limit: i64) -> libsql::Result<Vec<(i
     Ok(out)
 }
 
+pub(super) struct LiveCacheEntry {
+    pub(super) id: i64,
+    pub(super) file_name: String,
+    pub(super) length: u64,
+    pub(super) sha256: String,
+    pub(super) mime: String,
+}
+
+/// Returns up to `limit` live (`retired=0`) cache entries ordered after `after_id` for integrity auditing.
+pub(super) async fn live_batch(
+    c: &Connection,
+    after_id: i64,
+    limit: i64,
+) -> libsql::Result<Vec<LiveCacheEntry>> {
+    let mut rows = c
+        .query(
+            "SELECT id,file_name,byte_length,content_sha256,mime FROM artwork_cache
+             WHERE retired=0 AND id>?1 ORDER BY id LIMIT ?2",
+            params![after_id, limit],
+        )
+        .await?;
+    let mut out = Vec::new();
+    while let Some(row) = rows.next().await? {
+        out.push(LiveCacheEntry {
+            id: row.get(0)?,
+            file_name: row.get(1)?,
+            length: u64::try_from(row.get::<i64>(2)?).unwrap_or(0),
+            sha256: row.get(3)?,
+            mime: row.get(4)?,
+        });
+    }
+    Ok(out)
+}
+
 pub(super) async fn forget(c: &Connection, id: i64) -> libsql::Result<()> {
     c.execute("DELETE FROM artwork_cache WHERE id=? AND retired=1", [id])
         .await?;

@@ -221,7 +221,18 @@ pub(crate) async fn worker_tick(db: &Database, policy: &Policy, at: i64) -> Resu
         if let Err(e) = failures::release_orphans(db).await {
             eprintln!("event=orphaned_downloads_failed level=ERROR error={}", e.1);
         }
-        // File removal stays outside the pass's transactions; a failure retries next pass.
+        // File audit/removal stays outside the pass's transactions; a failure retries next pass.
+        if pass.task == "housekeeping" {
+            if let Err(e) =
+                crate::artwork::audit_corrupt_cache(db, crate::artwork::PURGE_BATCH).await
+            {
+                eprintln!("event=artwork_cache_audit_failed level=ERROR error={e}");
+            }
+            let log_cutoff = at.saturating_sub(policy.retention_seconds);
+            if let Err(e) = crate::logging::prune_global_expired_logs(log_cutoff) {
+                eprintln!("event=log_retention_prune_failed level=ERROR error={e}");
+            }
+        }
         if let Err(e) = crate::artwork::purge_retired(db, crate::artwork::PURGE_BATCH).await {
             eprintln!("event=artwork_cache_purge_failed level=ERROR error={e}");
         }

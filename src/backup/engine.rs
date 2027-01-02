@@ -395,14 +395,19 @@ fn write_archive(
     file.sync_all().map_err(|_| ARCHIVE)?;
     drop(file);
     // Publish only what the restore path itself accepts (structure, CRCs, manifest, checksums).
-    let verified = super::restore::verify_archive(&partial, limits.max_archive_bytes, deadline)
-        .map_err(|e| {
-            if e.1 == "backup_timeout" {
-                TIMEOUT
-            } else {
-                ARCHIVE
-            }
-        })?;
+    let verified = super::restore::verify_archive(
+        &partial,
+        limits.max_archive_bytes,
+        limits.max_database_bytes,
+        deadline,
+    )
+    .map_err(|e| {
+        if e.1 == "backup_timeout" {
+            TIMEOUT
+        } else {
+            ARCHIVE
+        }
+    })?;
     if &verified != manifest {
         return Err(ARCHIVE);
     }
@@ -612,12 +617,10 @@ const CREDENTIAL_TABLES: [(&str, &str); 5] = [
 /// migration is not recorded) counts as zero; a table whose migration is recorded but which is
 /// missing, and any other read failure, is an error, so a manifest never claims zero after a
 /// failed inventory. Only counts are read; no credential value leaves the database.
-async fn encrypted_credentials(path: PathBuf) -> Result<u64, libsql::Error> {
-    let copy = libsql::Builder::new_local(&path)
-        .flags(libsql::OpenFlags::SQLITE_OPEN_READ_ONLY)
-        .build()
-        .await?;
-    let c = copy.connect()?;
+/// Sealed credential rows in an open database connection.
+pub(crate) async fn count_encrypted_credentials(
+    c: &libsql::Connection,
+) -> Result<u64, libsql::Error> {
     let count = |sql: &'static str, arg: &'static str| {
         let c = c.clone();
         async move {
@@ -661,6 +664,15 @@ async fn encrypted_credentials(path: PathBuf) -> Result<u64, libsql::Error> {
         }
     }
     Ok(total)
+}
+
+async fn encrypted_credentials(path: PathBuf) -> Result<u64, libsql::Error> {
+    let copy = libsql::Builder::new_local(&path)
+        .flags(libsql::OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .build()
+        .await?;
+    let c = copy.connect()?;
+    count_encrypted_credentials(&c).await
 }
 
 /// Settings and the resolved folder, with the media-overlap guard (lexical, then resolved
