@@ -29,6 +29,52 @@ const MAX_SEARCH_CHARS: usize = 128;
 const MAX_STARTS: i64 = 64;
 pub(crate) const APP_FILE: &str = "application.txt";
 pub(crate) const UPDATE_FILE: &str = "update.txt";
+// Composite `through` packs both the structured/disk generation and DB max ID
+// inside a single JS-safe positive i64 (< Number.MAX_SAFE_INTEGER) when
+// structured/disk state is active, while keeping bare DB IDs when inactive.
+const COMPOSITE_THROUGH_TAG: i64 = 1_i64 << 50;
+const WATERMARK_BITS: u32 = 25;
+const WATERMARK_MASK: i64 = (1_i64 << WATERMARK_BITS) - 1;
+static LOG_IO_PERMITS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(8);
+
+async fn run_log_io<T, F>(task: F) -> Result<T, Error>
+where
+    T: Send + 'static,
+    F: FnOnce() -> T + Send + 'static,
+{
+    let _permit = LOG_IO_PERMITS.try_acquire().map_err(|_| unavailable())?;
+    tokio::task::spawn_blocking(task)
+        .await
+        .map_err(|_| unavailable())
+}
+
+fn encode_through(store_gen: i64, db_through: i64) -> Result<i64, Error> {
+    if store_gen == 0 {
+        return Ok(db_through);
+    }
+    if store_gen < 0 || db_through < 0 || store_gen > WATERMARK_MASK || db_through > WATERMARK_MASK
+    {
+        return Err(unavailable());
+    }
+    Ok(COMPOSITE_THROUGH_TAG | (store_gen << WATERMARK_BITS) | db_through)
+}
+
+fn decode_through(through: i64) -> Result<(i64, i64), Error> {
+    if through <= 0 {
+        return Err(invalid());
+    }
+    if through >= COMPOSITE_THROUGH_TAG {
+        let payload = through - COMPOSITE_THROUGH_TAG;
+        let store_gen = (payload >> WATERMARK_BITS) & WATERMARK_MASK;
+        let db_through = payload & WATERMARK_MASK;
+        if store_gen == 0 {
+            return Err(invalid());
+        }
+        Ok((store_gen, db_through))
+    } else {
+        Ok((0, through))
+    }
+}
 
 pub async fn record_startup(db: &Database) -> Result<(), libsql::Error> {
     let c = db.connect().await?;
@@ -437,9 +483,9 @@ pub(crate) async fn events(
         ("id", false) => "id DESC",
         _ => return Err(invalid()),
     };
-    let structured_raw = db
+    let (structured_raw, events_gen) = db
         .log_store()
-        .map(|store| store.entries())
+        .map(|store| store.entries_with_generation())
         .unwrap_or_default();
     let search = term.trim().to_ascii_lowercase();
     let c = db.connect().await?;
@@ -495,7 +541,6 @@ pub(crate) async fn events(
     }
     drop(rows);
     tx.commit().await?;
-    let max_structured_id = structured_raw.last().map_or(0, |e| e.id);
     for entry in structured_raw {
         let projected = from_structured(entry);
         if matches_structured_filter(&projected, &q, &view) && matches_search(&projected, &search) {
@@ -519,7 +564,7 @@ pub(crate) async fn events(
         .take(usize::from(limit))
         .collect();
     let through = if unfiltered {
-        db_through.max(max_structured_id)
+        encode_through(events_gen, db_through)?
     } else {
         0
     };
@@ -556,12 +601,10 @@ pub(crate) async fn catalog(
     drop(rows);
 
     let (disk_files, disk_gen) = if let Some(store) = db.log_store().cloned() {
-        let listed = tokio::task::spawn_blocking(move || store.list_files(disk_stream))
-            .await
+        let owned_scope = scope.map(str::to_owned);
+        run_log_io(move || store.list_files_with_generation(disk_stream, owned_scope.as_deref()))
+            .await?
             .map_err(|_| unavailable())?
-            .map_err(|_| unavailable())?;
-        let generation = db.log_store().map_or(0, |s| s.disk_generation(disk_stream));
-        (listed, generation)
     } else {
         (Vec::new(), 0)
     };
@@ -599,7 +642,7 @@ pub(crate) async fn catalog(
         db_records
     };
     let through = if has_disk_files {
-        db_through.max(disk_gen)
+        encode_through(disk_gen, db_through)?
     } else {
         db_through
     };
@@ -650,14 +693,22 @@ pub(crate) async fn contents(
     {
         let owned_name = filename.to_owned();
         let owned_scope = scope.map(str::to_owned);
-        let disk_result = tokio::task::spawn_blocking(move || {
-            store.read_file(disk_stream, &owned_name, owned_scope.as_deref())
-        })
-        .await
-        .map_err(|_| unavailable())?;
+        let disk_result =
+            run_log_io(move || store.read_file(disk_stream, &owned_name, owned_scope.as_deref()))
+                .await?;
         match disk_result {
             Ok(Some(text)) => return Ok(text_response(filename, download, text)),
             Ok(None) => {}
+            Err(err)
+                if matches!(
+                    err.kind(),
+                    std::io::ErrorKind::TimedOut
+                        | std::io::ErrorKind::WouldBlock
+                        | std::io::ErrorKind::InvalidData
+                ) =>
+            {
+                return Err(unavailable());
+            }
             Err(_) => return Err(missing()),
         }
     }
@@ -726,63 +777,88 @@ async fn clear(
     if operator.is_none() {
         return Err(Error(StatusCode::FORBIDDEN));
     }
-    if !input.confirm || input.through <= 0 {
+    if !input.confirm {
         return Err(invalid());
     }
+    let (expected_store_gen, expected_db_through) = decode_through(input.through)?;
     let (table, column) = stream.storage();
-    if input.through >= crate::logging::LOG_ENTRY_ID_BASE {
-        let Some(store) = db.log_store().cloned() else {
+
+    // Validate and update the DB watermark inside an Immediate transaction, then
+    // validate and clear the paired structured/disk stream before committing so
+    // any stale boundary on either source rolls back cleanly with HTTP 409.
+    let c = db.connect().await?;
+    let tx = c
+        .transaction_with_behavior(libsql::TransactionBehavior::Immediate)
+        .await?;
+    let db_cleared = if expected_db_through == 0 {
+        let current_max: i64 = tx
+            .query(
+                &format!("SELECT coalesce(max(id),0) FROM {table} WHERE {column}=1"),
+                (),
+            )
+            .await?
+            .next()
+            .await?
+            .ok_or_else(unavailable)?
+            .get(0)?;
+        if current_max != 0 {
             return Err(Error(StatusCode::CONFLICT));
-        };
-        match stream {
-            Stream::Events => {
-                if !store.clear_entries(Some(input.through), None) {
+        }
+        0
+    } else {
+        let count = tx
+            .execute(
+                &format!(
+                    "UPDATE {table} SET {column}=0 WHERE {column}=1 AND id<=?1 AND (SELECT max(id) FROM {table} WHERE {column}=1)=?1"
+                ),
+                [expected_db_through],
+            )
+            .await?;
+        if count == 0 {
+            return Err(Error(StatusCode::CONFLICT));
+        }
+        count
+    };
+
+    match stream {
+        Stream::Events => {
+            if let Some(store) = db.log_store() {
+                let ok = if expected_store_gen == 0 {
+                    store.confirm_empty_entries()
+                } else {
+                    store.clear_entries_if_generation(expected_store_gen)
+                };
+                if !ok {
                     return Err(Error(StatusCode::CONFLICT));
                 }
-                db.connect()
-                    .await?
-                    .execute("UPDATE system_events SET visible=0 WHERE visible=1", ())
-                    .await?;
-            }
-            Stream::Application | Stream::Update => {
-                let disk_stream = stream.disk_stream().ok_or_else(missing)?;
-                if store.disk_generation(disk_stream) != input.through {
-                    return Err(Error(StatusCode::CONFLICT));
-                }
-                let removed =
-                    tokio::task::spawn_blocking(move || store.prune_disk(disk_stream, None))
-                        .await
-                        .map_err(|_| unavailable())?
-                        .map_err(|_| unavailable())?;
-                let cleared = db
-                    .connect()
-                    .await?
-                    .execute(
-                        &format!("UPDATE {table} SET {column}=0 WHERE {column}=1"),
-                        (),
-                    )
-                    .await?;
-                if removed == 0 && cleared == 0 {
-                    return Err(Error(StatusCode::CONFLICT));
-                }
+            } else if expected_store_gen > 0 {
+                return Err(Error(StatusCode::CONFLICT));
             }
         }
-        return Ok(StatusCode::NO_CONTENT);
+        Stream::Application | Stream::Update => {
+            let disk_stream = stream.disk_stream().ok_or_else(missing)?;
+            if let Some(store) = db.log_store().cloned() {
+                let outcome = run_log_io(move || {
+                    store.prune_disk_if_generation(disk_stream, expected_store_gen)
+                })
+                .await?
+                .map_err(|_| unavailable())?;
+                match outcome {
+                    crate::logging::PruneOutcome::Conflict => {
+                        return Err(Error(StatusCode::CONFLICT));
+                    }
+                    crate::logging::PruneOutcome::Pruned(0) if db_cleared == 0 => {
+                        return Err(Error(StatusCode::CONFLICT));
+                    }
+                    crate::logging::PruneOutcome::Pruned(_) => {}
+                }
+            } else if expected_store_gen > 0 {
+                return Err(Error(StatusCode::CONFLICT));
+            }
+        }
     }
-    // The comparison and clear are one write. An event arriving since the
-    // operator opened the confirmation prevents clearing the newer stream.
-    let count=db.connect().await?.execute(&format!(
- "UPDATE {table} SET {column}=0 WHERE {column}=1 AND id<=?1 AND (SELECT max(id) FROM {table} WHERE {column}=1)=?1"
- ),[input.through]).await?;
-    if count == 0 {
-        return Err(Error(StatusCode::CONFLICT));
-    }
-    if let (Some(disk_stream), Some(store)) = (stream.disk_stream(), db.log_store().cloned()) {
-        tokio::task::spawn_blocking(move || store.prune_disk(disk_stream, None))
-            .await
-            .map_err(|_| unavailable())?
-            .map_err(|_| unavailable())?;
-    }
+
+    tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }
 pub fn router(db: Arc<Database>) -> Router {

@@ -9,7 +9,7 @@ use hrrdarr::db::Database;
 use serde_json::{Value, json};
 use std::{
     io::Read,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -713,6 +713,98 @@ async fn trace_level_disk_logging_rotates_with_private_permissions_and_excludes_
         assert!(
             !combined.contains(secret),
             "secret reached trace diagnostics or rotated disk logs: {secret}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn relative_database_paths_start_with_private_default_logs() {
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+
+    for (case, db_env, expected_log_rel) in [
+        ("bare", "hrrdarr.db", "logs"),
+        ("nested", "data/instance.db", "data/logs"),
+    ] {
+        let directory =
+            std::env::temp_dir().join(format!("hrrdarr-rel-db-{case}-{}", uuid::Uuid::new_v4()));
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&directory)
+            .unwrap();
+        let _scratch = Scratch(directory.clone());
+        if let Some(parent) = Path::new(db_env).parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::DirBuilder::new()
+                .mode(0o700)
+                .create(directory.join(parent))
+                .unwrap();
+        }
+        let output_path = directory.join("output");
+        let output_file = std::fs::File::create(&output_path).unwrap();
+        let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_hrrdarr"))
+            .env_clear()
+            .env("HRRDARR_DATABASE_PATH", db_env)
+            .env("HRRDARR_PROVIDER_KEY", "33".repeat(32))
+            .env("HRRDARR_BIND", "127.0.0.1:0")
+            .env("HRRDARR_LOG_LEVEL", "info")
+            .current_dir(&directory)
+            .stdout(output_file.try_clone().unwrap())
+            .stderr(output_file)
+            .spawn()
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let base = loop {
+            if let Some(status) = child.try_wait().unwrap() {
+                panic!(
+                    "relative db case {case} exited early ({status}): {}",
+                    std::fs::read_to_string(&output_path).unwrap_or_default()
+                );
+            }
+            let text = std::fs::read_to_string(&output_path).unwrap_or_default();
+            if let Some(addr) = text
+                .lines()
+                .find_map(|l| l.strip_prefix("hrrdarr listening on ").map(str::to_owned))
+            {
+                break addr;
+            }
+            assert!(Instant::now() < deadline, "{case} startup timeout");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        };
+
+        let (code, catalog) =
+            request(&base, "GET", "/api/v1/system/logs/application", Value::Null).await;
+        assert_eq!(code, 200, "{case}: {catalog}");
+        assert!(
+            catalog["files"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|f| f["filename"] == "hrrdarr.txt"),
+            "{case}: {catalog}"
+        );
+        let _ = child.kill();
+        let _ = child.wait();
+
+        let log_dir = directory.join(expected_log_rel);
+        assert_eq!(
+            std::fs::symlink_metadata(&log_dir)
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o700,
+            "{case} log dir mode"
+        );
+        let active = log_dir.join("hrrdarr.txt");
+        assert_eq!(
+            std::fs::symlink_metadata(&active)
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600,
+            "{case} active log file mode"
         );
     }
 }

@@ -417,6 +417,11 @@ async fn dispatch(
     };
     let mut response = batches::save_extra(&tx, app, body, admission).await?;
     tx.commit().await?;
+    if canonical == "ClearLog"
+        && let Some(store) = app.db.log_store()
+    {
+        let _ = store.clear_entries(Some(app.media()));
+    }
     if matches!(
         action,
         ExtraAction::DeleteLogFiles | ExtraAction::DeleteUpdateLogFiles

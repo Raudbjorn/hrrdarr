@@ -203,9 +203,12 @@ impl HostConfig {
     }
 
     /// Explicitly configure log rotation size and generation bounds.
-    pub fn with_log_rotation(mut self, rotation: crate::logging::RotationConfig) -> Self {
-        self.log_rotation = rotation;
-        self
+    pub fn with_log_rotation(
+        mut self,
+        rotation: crate::logging::RotationConfig,
+    ) -> Result<Self, &'static str> {
+        self.log_rotation = rotation.validate()?;
+        Ok(self)
     }
 
     pub fn log_level(&self) -> crate::logging::LogLevel {
@@ -226,7 +229,10 @@ impl HostConfig {
             return Ok(Some(existing.clone()));
         }
         let configured_level = self.log_level();
-        let rotation = self.log_rotation;
+        let rotation = self
+            .log_rotation
+            .validate()
+            .map_err(|msg| std::io::Error::new(std::io::ErrorKind::InvalidInput, msg))?;
         let explicit_dir = match &self.log_dir {
             Some(dir) => Some(dir.clone()),
             None => environment_value("HRRDARR_LOG_DIR")?.map(PathBuf::from),
@@ -244,12 +250,21 @@ impl HostConfig {
                 .await??,
             )
         } else if configured_level != crate::logging::LogLevel::Off {
-            if let Some(parent) = db.local_path().and_then(|p| p.parent()) {
-                let parent = parent.to_path_buf();
+            if let Some(local_path) = db.local_path() {
+                let parent = match local_path.parent() {
+                    Some(p) if !p.as_os_str().is_empty() => p.to_path_buf(),
+                    _ => PathBuf::from("."),
+                };
                 Some(
                     tokio::task::spawn_blocking(move || {
+                        let abs_parent = if parent.is_absolute() {
+                            parent
+                        } else {
+                            std::env::current_dir()?.join(parent)
+                        };
+                        let canonical_parent = std::fs::canonicalize(&abs_parent)?;
                         crate::logging::LogStore::open_or_create_under(
-                            &parent,
+                            &canonical_parent,
                             "logs",
                             configured_level,
                             rotation,

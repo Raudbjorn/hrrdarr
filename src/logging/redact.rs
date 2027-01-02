@@ -284,6 +284,41 @@ fn redact_auth_schemes(input: &str) -> String {
     out
 }
 
+fn consume_json_container(bytes: &[u8], start: usize) -> usize {
+    let mut idx = start;
+    let mut depth = 0usize;
+    while idx < bytes.len() {
+        match bytes[idx] {
+            b'"' => {
+                idx += 1;
+                while idx < bytes.len() && bytes[idx] != b'"' {
+                    if bytes[idx] == b'\\' && idx + 1 < bytes.len() {
+                        idx += 2;
+                    } else {
+                        idx += 1;
+                    }
+                }
+                if idx < bytes.len() {
+                    idx += 1;
+                }
+            }
+            b'{' | b'[' => {
+                depth += 1;
+                idx += 1;
+            }
+            b'}' | b']' => {
+                idx += 1;
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return idx;
+                }
+            }
+            _ => idx += 1,
+        }
+    }
+    bytes.len()
+}
+
 fn redact_json_secrets(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     let mut pos = 0;
@@ -335,6 +370,10 @@ fn redact_json_secrets(input: &str) -> String {
                     continue;
                 }
                 if look < bytes.len() && matches!(bytes[look], b'{' | b'[') {
+                    look = consume_json_container(bytes, look);
+                    out.push('"');
+                    out.push_str(REDACTED);
+                    out.push('"');
                     pos = look;
                     continue;
                 }
@@ -456,15 +495,22 @@ mod tests {
         assert!(!cookie.contains("secret-cookie-123"));
         assert!(cookie.contains("Cookie: [REDACTED]"));
 
-        let json_body = r#"{"apiKey": "JSON_SECRET", "password":"PW_SECRET", "token": 987654, "secret": null, "auth": {"cookie": "NESTED_COOKIE"}, "name":"Safe"}"#;
+        let json_body = r#"{"apiKey": "JSON_SECRET", "password":["ARRAY_SECRET","SECOND_SECRET"], "token": 987654, "secret": null, "auth": {"value": "NESTED_SECRET", "nested": ["a}b", {"k":"v"}]}, "name":"Safe"}"#;
         let scrubbed_json = redact_text(json_body);
         assert!(!scrubbed_json.contains("JSON_SECRET"));
-        assert!(!scrubbed_json.contains("PW_SECRET"));
+        assert!(!scrubbed_json.contains("ARRAY_SECRET"));
+        assert!(!scrubbed_json.contains("SECOND_SECRET"));
         assert!(!scrubbed_json.contains("987654"));
-        assert!(!scrubbed_json.contains("NESTED_COOKIE"));
+        assert!(!scrubbed_json.contains("NESTED_SECRET"));
+        assert!(scrubbed_json.contains(r#""password":"[REDACTED]""#));
+        assert!(scrubbed_json.contains(r#""auth": "[REDACTED]""#));
         assert!(scrubbed_json.contains(r#""token": "[REDACTED]""#));
         assert!(scrubbed_json.contains(r#""secret": null"#));
         assert!(scrubbed_json.contains(r#""name":"Safe""#));
+
+        let truncated_json = redact_text(r#"{"password":["UNCLOSED_SECRET"#);
+        assert!(!truncated_json.contains("UNCLOSED_SECRET"));
+        assert!(truncated_json.contains(r#""password":"[REDACTED]""#));
 
         let kv = redact_text("failed sid=COOKIE_VAL password=\"QUOTED_PW\" code=timeout");
         assert!(!kv.contains("COOKIE_VAL"));

@@ -104,14 +104,15 @@ async fn scoped_logs_sort_before_pagination_and_keep_stable_ties() -> Result<(),
 
 fn seed_rotated_logs(store: &hrrdarr::logging::LogStore) {
     use hrrdarr::logging::{LogLevel, NewLogEntry};
-    for i in 0..6 {
+    let pad = "x".repeat(1600);
+    for i in 0..9 {
         store.record(NewLogEntry {
             scope: "tv".into(),
             level: LogLevel::Info,
             component: "hrrdarr::providers::indexer".into(),
             method: Some("raw_search".into()),
             message: format!(
-                "tv search pass {i} https://user:PW_SECRET@tracker.invalid/api?apikey=KEY_SECRET_{i}&t=tvsearch"
+                "tv search pass {i} https://user:PW_SECRET@tracker.invalid/api?apikey=KEY_SECRET_{i}&t=tvsearch {pad}"
             ),
             exception: None,
             exception_type: None,
@@ -124,7 +125,7 @@ fn seed_rotated_logs(store: &hrrdarr::logging::LogStore) {
             level: LogLevel::Warn,
             component: "hrrdarr::providers::download".into(),
             method: Some("submit_download".into()),
-            message: format!("movie client retry {i} Cookie: SID=COOKIE_SECRET_{i}"),
+            message: format!("movie client retry {i} {pad} Cookie: SID=COOKIE_SECRET_{i}"),
             exception: None,
             exception_type: None,
             command_id: None,
@@ -168,11 +169,8 @@ fn seed_rotated_logs(store: &hrrdarr::logging::LogStore) {
         library_id: None,
         subject: None,
     });
-    for i in 0..5 {
-        store.record_update(
-            LogLevel::Info,
-            &format!("Update check iteration {i} padding-to-force-update-log-rotation-xxxxxxxxxx"),
-        );
+    for i in 0..8 {
+        store.record_update(LogLevel::Info, &format!("Update check iteration {i} {pad}"));
     }
     store.flush();
 }
@@ -341,9 +339,10 @@ async fn v3_rotated_disk_logs_direct_mappers_and_delete_cleanup_for_both_domains
         .with_log_dir(log_dir.clone())
         .with_log_level(LogLevel::Trace)
         .with_log_rotation(RotationConfig {
-            max_file_bytes: 256,
+            max_file_bytes: 8192,
             max_archive_files: 3,
         })
+        .map_err(std::io::Error::other)?
         .apply_with_identity(
             hrrdarr::commands::router(db.clone()).merge(diagnostics::router(db.clone())),
             addr,
@@ -436,7 +435,17 @@ async fn v3_rotated_disk_logs_direct_mappers_and_delete_cleanup_for_both_domains
             .unwrap()
             .contains("deleted")
     );
-    assert!(store.list_files(DiskStream::Application)?.is_empty());
+    // Sonarr's scoped DeleteLogFiles hides TV/system disk logs from Sonarr
+    // while preserving Radarr's sibling-domain history on disk in 0600 files.
+    assert_eq!(
+        response(
+            &clients[0],
+            &format!("{origin}/sonarr/api/v3/log/file"),
+            200
+        )
+        .await,
+        json!([])
+    );
     assert_eq!(
         clients[0]
             .get(format!("{origin}/sonarr/logfile/hrrdarr.txt"))
@@ -445,9 +454,49 @@ async fn v3_rotated_disk_logs_direct_mappers_and_delete_cleanup_for_both_domains
             .status(),
         404
     );
+    let radarr_after_sonarr_delete = response(
+        &clients[1],
+        &format!("{origin}/radarr/api/v3/log/file"),
+        200,
+    )
+    .await;
+    assert!(
+        !radarr_after_sonarr_delete.as_array().unwrap().is_empty(),
+        "Radarr disk logs must survive Sonarr DeleteLogFiles"
+    );
+    let mut radarr_surviving = String::new();
+    for file in radarr_after_sonarr_delete.as_array().unwrap() {
+        let name = file["filename"].as_str().unwrap();
+        if !name.starts_with("hrrdarr") {
+            continue;
+        }
+        let resp = clients[1]
+            .get(format!("{origin}/radarr/logfile/{name}"))
+            .send()
+            .await?;
+        assert_eq!(resp.status(), 200, "{name}");
+        radarr_surviving.push_str(&resp.text().await?);
+    }
+    assert!(
+        radarr_surviving.contains("movie client retry"),
+        "Radarr structured disk history must survive Sonarr DeleteLogFiles"
+    );
+    assert!(!radarr_surviving.contains("tv search pass"));
+    for file in store.list_files(DiskStream::Application)? {
+        let mode = std::fs::symlink_metadata(log_dir.join(&file.filename))?
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(
+            mode, 0o600,
+            "{} must stay 0600 after scoped prune",
+            file.filename
+        );
+    }
     assert!(!store.list_files(DiskStream::Update)?.is_empty());
 
-    // Emit another movie entry and confirm ClearLog on Radarr also prunes disk files cleanly.
+    // Emit another movie entry and confirm ClearLog on Radarr prunes remaining
+    // movie disk files, DB records, and in-memory events cleanly.
     store.record(NewLogEntry {
         scope: "movies".into(),
         level: LogLevel::Info,
@@ -471,7 +520,38 @@ async fn v3_rotated_disk_logs_direct_mappers_and_delete_cleanup_for_both_domains
         .send()
         .await?;
     assert_eq!(clear_log.status(), 201);
+    assert_eq!(
+        response(&clients[1], &format!("{origin}/radarr/api/v3/log"), 200).await["totalRecords"],
+        0
+    );
+    assert_eq!(
+        response(
+            &clients[1],
+            &format!("{origin}/radarr/api/v3/log/file"),
+            200
+        )
+        .await,
+        json!([])
+    );
+    // Clearing Sonarr as well removes the 404 probe line logged under `tv`,
+    // unlinking the now-empty shared application disk files completely.
+    let clear_sonarr = clients[0]
+        .post(&sonarr_cmd)
+        .headers(operator.clone())
+        .header("content-type", "application/json")
+        .body(json!({"name": "ClearLog"}).to_string())
+        .send()
+        .await?;
+    assert_eq!(clear_sonarr.status(), 201);
     assert!(store.list_files(DiskStream::Application)?.is_empty());
+    assert_eq!(
+        clients[1]
+            .get(format!("{origin}/radarr/logfile/hrrdarr.txt"))
+            .send()
+            .await?
+            .status(),
+        404
+    );
 
     let upd_cleared = clients[1]
         .post(&radarr_cmd)

@@ -203,14 +203,17 @@ and restart before reconnecting the proxy.
 For multi-generation rotated disk logs, set `HRRDARR_LOG_DIR` to an existing
 absolute directory owned by the service user with mode `0700` (symlinks refused),
 or enable `log_level` on a local database to use a private `logs/` directory
-beside the database file. The writer maintains `hrrdarr.txt` (info/warn/error),
+beside the database file (relative database paths are resolved against the
+working directory). The writer maintains `hrrdarr.txt` (info/warn/error),
 `hrrdarr.debug.txt` (when `debug` or `trace` is active), `hrrdarr.trace.txt`
 (when `trace` is active), and `update/update.txt`, each with `0600` permissions
 and strict symlink/hard-link refusal. Size and archive retention default to
 1 MiB (`HRRDARR_LOG_MAX_BYTES`, range 4 KiB to 100 MiB) and 5 rotated
 generations (`HRRDARR_LOG_MAX_FILES`, range 1 to 50). Disk writes are bounded
-and non-blocking; if the 1,024-entry queue fills or disk I/O fails, stderr still
-receives redacted events.
+and non-blocking: if `HRRDARR_LOG_DIR` is set while `log_level` remains `off`,
+the service runs in disk-only `info` mode with stderr quiet; when `log_level` is
+set above `off`, stderr also receives redacted events independently of disk-queue
+drops or disk I/O errors.
 
 After restart, indexers, download clients, metadata, lists, artwork, notifications
 and OIDC use this proxy. Failed connections do not retry directly. Trust the proxy

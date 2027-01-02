@@ -370,9 +370,10 @@ async fn native_diagnostics_exposes_structured_context_rotated_disk_files_and_pr
         .with_log_dir(log_dir.clone())
         .with_log_level(LogLevel::Trace)
         .with_log_rotation(RotationConfig {
-            max_file_bytes: 256,
+            max_file_bytes: hrrdarr::logging::MIN_MAX_FILE_BYTES,
             max_archive_files: 2,
         })
+        .map_err(std::io::Error::other)?
         .apply_with_identity(diagnostics::router(db.clone()), bound, db.clone())
         .await?;
     let _server = Server(tokio::spawn(async move {
@@ -386,13 +387,14 @@ async fn native_diagnostics_exposes_structured_context_rotated_disk_files_and_pr
 
     diagnostics::record_startup(&db).await?;
     let store = db.log_store().expect("log store attached").clone();
+    let pad = "p".repeat(1200);
     for i in 0..5 {
         store.record(NewLogEntry {
             scope: "tv".into(),
             level: LogLevel::Info,
             component: "hrrdarr::providers::indexer".into(),
             method: Some("raw_search".into()),
-            message: format!("native indexer pass {i} apikey=NATIVE_SECRET_{i}"),
+            message: format!("native indexer pass {i} apikey=NATIVE_SECRET_{i} {pad}"),
             exception: None,
             exception_type: None,
             command_id: None,
@@ -427,7 +429,7 @@ async fn native_diagnostics_exposes_structured_context_rotated_disk_files_and_pr
     for i in 0..4 {
         store.record_update(
             LogLevel::Info,
-            &format!("native update log entry {i} padding-to-rotate-update-log-file-xxxxxxxxxxxx"),
+            &format!("native update log entry {i} {pad}"),
         );
     }
     store.flush();
@@ -490,8 +492,69 @@ async fn native_diagnostics_exposes_structured_context_rotated_disk_files_and_pr
     assert!(!text.contains("NATIVE_SECRET_"));
     assert!(text.contains("[REDACTED]"));
 
-    // Clearing the application log catalog prunes disk files and DB records together.
-    let through = catalog["through"].clone();
+    // Stale confirmation on events must return 409 when a DB-only event arrives
+    // after the operator fetched a composite `through` watermark.
+    let events_before = get(&client, &events_url).await;
+    db.connect()
+        .await?
+        .execute(
+            "INSERT INTO system_events(scope,source,state,level) VALUES('system','health','issue','warn')",
+            (),
+        )
+        .await?;
+    assert_eq!(
+        clear(&client, &events_url, &events_before["through"], true).await,
+        409
+    );
+    assert!(!store.entries().is_empty());
+    let events_fresh = get(&client, &events_url).await;
+    assert_eq!(
+        clear(&client, &events_url, &events_fresh["through"], true).await,
+        204
+    );
+    assert!(store.entries().is_empty());
+    // Clearing events must leave rotated disk files intact.
+    assert!(!store.list_files(DiskStream::Application)?.is_empty());
+
+    // Stale confirmation on the application disk catalog must return 409 when
+    // either a new DB logged event or a new disk log record arrives.
+    let app_before_db = get(&client, &app_url).await;
+    db.connect()
+        .await?
+        .execute(
+            "INSERT INTO system_events(scope,source,state,level) VALUES('system','health','restored','info')",
+            (),
+        )
+        .await?;
+    assert_eq!(
+        clear(&client, &app_url, &app_before_db["through"], true).await,
+        409
+    );
+    assert!(!store.list_files(DiskStream::Application)?.is_empty());
+
+    let app_before_disk = get(&client, &app_url).await;
+    store.record(NewLogEntry {
+        scope: "tv".into(),
+        level: LogLevel::Info,
+        component: "hrrdarr::worker".into(),
+        method: Some("tick".into()),
+        message: "newer disk record arriving after catalog snapshot".into(),
+        exception: None,
+        exception_type: None,
+        command_id: None,
+        library_id: None,
+        subject: None,
+    });
+    store.flush();
+    assert_eq!(
+        clear(&client, &app_url, &app_before_disk["through"], true).await,
+        409
+    );
+    assert!(!store.list_files(DiskStream::Application)?.is_empty());
+
+    // Clearing with the fresh composite watermark prunes disk files and DB records together.
+    let app_fresh = get(&client, &app_url).await;
+    let through = app_fresh["through"].clone();
     assert_eq!(clear(&client, &app_url, &through, true).await, 204);
     assert_eq!(clear(&client, &app_url, &through, true).await, 409);
     assert!(store.list_files(DiskStream::Application)?.is_empty());

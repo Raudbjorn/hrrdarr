@@ -103,11 +103,13 @@ component, ID and UTC timestamp.
 The two log catalogs (`application` and `update`) list real rotated disk log
 files (`hrrdarr.txt`, `hrrdarr.0.txt`, ..., `hrrdarr.debug.txt`,
 `hrrdarr.trace.txt`, and `update.txt`, `update.0.txt`, ...) when disk logging is
-configured, alongside the bounded DB projection (`application.txt` / `update.txt`)
-when DB log rows exist. GET the catalog route followed by `/{filename}` to read
-or append `?download=true` for an attachment. Filenames are validated against a
-strict allowlist; symlinks, hard links, non-`0600` files, and traversal inputs
-are refused.
+configured. For application logs, the bounded DB projection (`application.txt`)
+remains listed alongside `hrrdarr*.txt` whenever logged DB event rows exist; for
+update logs, the DB version-observation projection shares the `update.txt`
+filename and serves as a fallback when no active disk `update.txt` file exists.
+GET the catalog route followed by `/{filename}` to read or append `?download=true`
+for an attachment. Filenames are validated against a strict allowlist; symlinks,
+hard links, non-`0600` files, and traversal inputs are refused.
 
 ## Clearing a view
 

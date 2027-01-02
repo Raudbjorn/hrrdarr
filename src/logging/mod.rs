@@ -3,6 +3,7 @@
 pub mod redact;
 pub mod rotation;
 mod subscriber;
+mod writer;
 
 pub use rotation::{
     DEFAULT_MAX_ARCHIVE_FILES, DEFAULT_MAX_FILE_BYTES, DiskLogFile, DiskStream, DiskTier,
@@ -10,6 +11,7 @@ pub use rotation::{
     parse_valid_filename,
 };
 pub use subscriber::LogSubscriber;
+pub use writer::PruneOutcome;
 
 use std::{
     collections::VecDeque,
@@ -18,11 +20,10 @@ use std::{
     path::Path,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicU8, AtomicU64, Ordering},
-        mpsc::{self, SyncSender},
+        atomic::{AtomicU8, Ordering},
     },
-    thread::JoinHandle,
 };
+use writer::DiskWriter;
 
 /// Base ID separating structured in-memory log entries from SQLite `system_events`
 /// autoincrement IDs while staying well inside `i32::MAX` for V3 wire responses.
@@ -33,7 +34,6 @@ pub const LOG_ENTRY_ID_BASE: i64 = 1_000_000_000;
 #[derive(Clone, Copy, Debug)]
 pub struct SuppressDiskHttpLog;
 const MAX_RING_ENTRIES: usize = 4096;
-const DISK_QUEUE_CAPACITY: usize = 1024;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 #[repr(u8)]
@@ -180,95 +180,34 @@ impl StructuredLogEntry {
     }
 }
 
-enum WriterCommand {
-    Write(DiskTier, String),
-    Flush(mpsc::Sender<()>),
-    Prune(DiskStream, mpsc::Sender<io::Result<usize>>),
+pub(super) struct RingState {
+    entries: VecDeque<StructuredLogEntry>,
+    next_id: i64,
+    events_generation: i64,
+    app_disk_generation: i64,
+    update_disk_generation: i64,
 }
 
-struct DiskWriter {
-    dir: Arc<RotatingDir>,
-    tx: Option<SyncSender<WriterCommand>>,
-    handle: Option<JoinHandle<()>>,
-    dropped: AtomicU64,
-}
-
-impl DiskWriter {
-    fn start(dir: RotatingDir) -> io::Result<Self> {
-        let dir = Arc::new(dir);
-        let worker_dir = dir.clone();
-        let (tx, rx) = mpsc::sync_channel::<WriterCommand>(DISK_QUEUE_CAPACITY);
-        let handle = std::thread::Builder::new()
-            .name("hrrdarr-log-writer".into())
-            .spawn(move || {
-                for cmd in rx {
-                    match cmd {
-                        WriterCommand::Write(tier, line) => {
-                            if let Err(err) = worker_dir.write_line(tier, &line) {
-                                eprintln!("event=disk_log_write_failed kind={:?}", err.kind());
-                            }
-                        }
-                        WriterCommand::Flush(done) => {
-                            let _ = done.send(());
-                        }
-                        WriterCommand::Prune(stream, reply) => {
-                            let _ = reply.send(worker_dir.prune(stream));
-                        }
-                    }
-                }
-            })?;
-        Ok(Self {
-            dir,
-            tx: Some(tx),
-            handle: Some(handle),
-            dropped: AtomicU64::new(0),
-        })
-    }
-
-    fn enqueue(&self, tier: DiskTier, line: String) {
-        if let Some(tx) = &self.tx
-            && tx.try_send(WriterCommand::Write(tier, line)).is_err()
-        {
-            self.dropped.fetch_add(1, Ordering::Relaxed);
+impl RingState {
+    pub(super) fn disk_generation(&self, stream: DiskStream) -> i64 {
+        match stream {
+            DiskStream::Application => self.app_disk_generation,
+            DiskStream::Update => self.update_disk_generation,
         }
     }
 
-    fn flush(&self) {
-        if let Some(tx) = &self.tx {
-            let (done_tx, done_rx) = mpsc::channel();
-            if tx.send(WriterCommand::Flush(done_tx)).is_ok() {
-                let _ = done_rx.recv();
+    pub(super) fn bump_disk_generation(&mut self, stream: DiskStream) -> i64 {
+        match stream {
+            DiskStream::Application => {
+                self.app_disk_generation = self.app_disk_generation.saturating_add(1);
+                self.app_disk_generation
+            }
+            DiskStream::Update => {
+                self.update_disk_generation = self.update_disk_generation.saturating_add(1);
+                self.update_disk_generation
             }
         }
     }
-
-    fn prune(&self, stream: DiskStream) -> io::Result<usize> {
-        let Some(tx) = &self.tx else {
-            return self.dir.prune(stream);
-        };
-        let (reply_tx, reply_rx) = mpsc::channel();
-        tx.send(WriterCommand::Prune(stream, reply_tx))
-            .map_err(|_| io::Error::other("log writer unavailable"))?;
-        reply_rx
-            .recv()
-            .map_err(|_| io::Error::other("log writer terminated during prune"))?
-    }
-}
-
-impl Drop for DiskWriter {
-    fn drop(&mut self) {
-        drop(self.tx.take());
-        if let Some(handle) = self.handle.take() {
-            let _ = handle.join();
-        }
-    }
-}
-
-struct RingState {
-    entries: VecDeque<StructuredLogEntry>,
-    next_id: i64,
-    app_disk_generation: i64,
-    update_disk_generation: i64,
 }
 
 impl Default for RingState {
@@ -276,8 +215,9 @@ impl Default for RingState {
         Self {
             entries: VecDeque::new(),
             next_id: LOG_ENTRY_ID_BASE + 1,
-            app_disk_generation: LOG_ENTRY_ID_BASE,
-            update_disk_generation: LOG_ENTRY_ID_BASE,
+            events_generation: 0,
+            app_disk_generation: 0,
+            update_disk_generation: 0,
         }
     }
 }
@@ -286,7 +226,7 @@ pub struct LogStore {
     level: AtomicU8,
     config: RotationConfig,
     disk: Option<DiskWriter>,
-    ring: Mutex<RingState>,
+    ring: Arc<Mutex<RingState>>,
 }
 
 impl LogStore {
@@ -296,7 +236,7 @@ impl LogStore {
             level: AtomicU8::new(level as u8),
             config: RotationConfig::default(),
             disk: None,
-            ring: Mutex::new(RingState::default()),
+            ring: Arc::new(Mutex::new(RingState::default())),
         })
     }
 
@@ -329,22 +269,25 @@ impl LogStore {
     ) -> io::Result<Arc<Self>> {
         let existing_app = rotating.list(DiskStream::Application)?;
         let existing_upd = rotating.list(DiskStream::Update)?;
-        let mut ring = RingState::default();
+        let mut ring_state = RingState::default();
         if !existing_app.is_empty() {
-            ring.app_disk_generation += 1;
+            ring_state.app_disk_generation = 1;
         }
         if !existing_upd.is_empty() {
-            ring.update_disk_generation += 1;
+            ring_state.update_disk_generation = 1;
         }
         if let Ok(Some(text)) = rotating.read(DiskStream::Application, "hrrdarr.txt") {
-            hydrate_ring(&mut ring, &text);
+            hydrate_ring(&mut ring_state, &text);
         }
-        let writer = DiskWriter::start(rotating)?;
+        let init_app_gen = ring_state.app_disk_generation;
+        let init_upd_gen = ring_state.update_disk_generation;
+        let ring = Arc::new(Mutex::new(ring_state));
+        let writer = DiskWriter::start(rotating, ring.clone(), init_app_gen, init_upd_gen)?;
         Ok(Arc::new(Self {
             level: AtomicU8::new(level as u8),
             config,
             disk: Some(writer),
-            ring: Mutex::new(ring),
+            ring,
         }))
     }
 
@@ -402,31 +345,37 @@ impl LogStore {
             return line;
         }
 
+        let mut tier_writes: Vec<(DiskTier, String)> = Vec::new();
+        if self.disk.is_some() {
+            if raw.level <= LogLevel::Info {
+                tier_writes.push((DiskTier::Info, line.clone()));
+            }
+            if active >= LogLevel::Debug && raw.level <= LogLevel::Debug {
+                tier_writes.push((DiskTier::Debug, line.clone()));
+            }
+            if active >= LogLevel::Trace {
+                tier_writes.push((DiskTier::Trace, line.clone()));
+            }
+        }
+
         if let Ok(mut state) = self.ring.lock() {
             let id = state.next_id;
             state.next_id = state.next_id.saturating_add(1);
-            if self.disk.is_some() {
-                state.app_disk_generation = state.app_disk_generation.saturating_add(1);
-            }
+            state.events_generation = state.events_generation.saturating_add(1);
             if state.entries.len() >= MAX_RING_ENTRIES {
                 state.entries.pop_front();
             }
             let mut stored = entry;
             stored.id = id;
             state.entries.push_back(stored);
-        }
 
-        if let Some(writer) = &self.disk
-            && raw.level != LogLevel::Off
-        {
-            if raw.level <= LogLevel::Info {
-                writer.enqueue(DiskTier::Info, line.clone());
-            }
-            if active >= LogLevel::Debug && raw.level <= LogLevel::Debug {
-                writer.enqueue(DiskTier::Debug, line.clone());
-            }
-            if active >= LogLevel::Trace {
-                writer.enqueue(DiskTier::Trace, line.clone());
+            if let Some(writer) = &self.disk
+                && !tier_writes.is_empty()
+            {
+                let next_gen = state.app_disk_generation.saturating_add(1);
+                if writer.enqueue_batch(&tier_writes, next_gen) {
+                    state.app_disk_generation = next_gen;
+                }
             }
         }
         line
@@ -450,11 +399,13 @@ impl LogStore {
             subject: None,
         };
         let line = format_disk_line(&now, &entry);
-        if let Ok(mut state) = self.ring.lock() {
-            state.update_disk_generation = state.update_disk_generation.saturating_add(1);
-        }
-        if let Some(writer) = &self.disk {
-            writer.enqueue(DiskTier::Update, line);
+        if let Some(writer) = &self.disk
+            && let Ok(mut state) = self.ring.lock()
+        {
+            let next_gen = state.update_disk_generation.saturating_add(1);
+            if writer.enqueue_batch(&[(DiskTier::Update, line)], next_gen) {
+                state.update_disk_generation = next_gen;
+            }
         }
     }
 
@@ -465,36 +416,49 @@ impl LogStore {
             .unwrap_or_default()
     }
 
-    pub fn max_entry_id(&self) -> i64 {
+    /// Atomically snapshots the in-memory ring entries alongside their exact
+    /// generation counter (`0` when the ring is currently empty).
+    pub fn entries_with_generation(&self) -> (Vec<StructuredLogEntry>, i64) {
         self.ring
             .lock()
-            .ok()
-            .and_then(|state| state.entries.back().map(|e| e.id))
-            .unwrap_or(0)
-    }
-
-    pub fn disk_generation(&self, stream: DiskStream) -> i64 {
-        self.ring
-            .lock()
-            .map(|state| match stream {
-                DiskStream::Application => state.app_disk_generation,
-                DiskStream::Update => state.update_disk_generation,
+            .map(|state| {
+                let entries: Vec<_> = state.entries.iter().cloned().collect();
+                let generation = if entries.is_empty() {
+                    0
+                } else {
+                    state.events_generation
+                };
+                (entries, generation)
             })
-            .unwrap_or(0)
+            .unwrap_or_default()
     }
 
-    /// Clears all in-memory visible entries up to `through` if `through` matches
-    /// the current highest visible entry ID (or when `through` is `None` for force clear).
-    pub fn clear_entries(&self, expected_through: Option<i64>, scope: Option<&str>) -> bool {
+    pub fn confirm_empty_entries(&self) -> bool {
+        self.ring
+            .lock()
+            .map(|state| state.entries.is_empty())
+            .unwrap_or(false)
+    }
+
+    /// Clears all in-memory entries if and only if the ring is non-empty and
+    /// its generation exactly matches `expected_gen`.
+    pub fn clear_entries_if_generation(&self, expected_gen: i64) -> bool {
         let Ok(mut state) = self.ring.lock() else {
             return false;
         };
-        if let Some(expected) = expected_through {
-            let current = state.entries.back().map(|e| e.id).unwrap_or(0);
-            if current == 0 || current != expected {
-                return false;
-            }
+        if state.entries.is_empty() || state.events_generation != expected_gen {
+            return false;
         }
+        state.entries.clear();
+        state.events_generation = state.events_generation.saturating_add(1);
+        true
+    }
+
+    /// Clears in-memory entries matching `scope` (`None` clears all entries).
+    pub fn clear_entries(&self, scope: Option<&str>) -> bool {
+        let Ok(mut state) = self.ring.lock() else {
+            return false;
+        };
         let before = state.entries.len();
         match scope {
             None => state.entries.clear(),
@@ -502,15 +466,28 @@ impl LogStore {
                 .entries
                 .retain(|e| e.scope != domain && e.scope != "system"),
         }
-        before != state.entries.len()
+        if before != state.entries.len() {
+            state.events_generation = state.events_generation.saturating_add(1);
+            true
+        } else {
+            false
+        }
     }
 
     pub fn list_files(&self, stream: DiskStream) -> io::Result<Vec<DiskLogFile>> {
+        self.list_files_with_generation(stream, None)
+            .map(|(files, _)| files)
+    }
+
+    pub fn list_files_with_generation(
+        &self,
+        stream: DiskStream,
+        scope_filter: Option<&str>,
+    ) -> io::Result<(Vec<DiskLogFile>, i64)> {
         let Some(writer) = &self.disk else {
-            return Ok(Vec::new());
+            return Ok((Vec::new(), 0));
         };
-        writer.flush();
-        writer.dir.list(stream)
+        writer.list(stream, scope_filter)
     }
 
     pub fn read_file(
@@ -522,45 +499,34 @@ impl LogStore {
         let Some(writer) = &self.disk else {
             return Ok(None);
         };
-        writer.flush();
-        let Some(raw) = writer.dir.read(stream, filename)? else {
-            return Ok(None);
-        };
-        let Some(domain) = scope_filter else {
-            return Ok(Some(raw));
-        };
-        let mut filtered = String::with_capacity(raw.len());
-        for line in raw.lines() {
-            if line_visible_to_scope(line, domain) {
-                filtered.push_str(line);
-                filtered.push('\n');
-            }
-        }
-        Ok(Some(filtered))
+        writer.read(stream, filename, scope_filter)
     }
 
-    pub fn prune_disk(&self, stream: DiskStream, scope_filter: Option<&str>) -> io::Result<usize> {
-        let removed = if let Some(writer) = &self.disk {
-            writer.prune(stream)?
-        } else {
-            0
+    /// Generation-guarded disk prune for native diagnostics clears. Does not
+    /// touch in-memory event entries (which are cleared via `/api/v1/system/events`).
+    pub fn prune_disk_if_generation(
+        &self,
+        stream: DiskStream,
+        expected_gen: i64,
+    ) -> io::Result<PruneOutcome> {
+        let Some(writer) = &self.disk else {
+            return Ok(if expected_gen == 0 {
+                PruneOutcome::Pruned(0)
+            } else {
+                PruneOutcome::Conflict
+            });
         };
-        if removed > 0
-            && let Ok(mut state) = self.ring.lock()
-        {
-            match stream {
-                DiskStream::Application => {
-                    state.app_disk_generation = state.app_disk_generation.saturating_add(1);
-                }
-                DiskStream::Update => {
-                    state.update_disk_generation = state.update_disk_generation.saturating_add(1);
-                }
-            }
-        }
-        if stream == DiskStream::Application {
-            let _ = self.clear_entries(None, scope_filter);
-        }
-        Ok(removed)
+        writer.prune_if_generation(stream, expected_gen)
+    }
+
+    /// Scoped disk prune for V3 `ClearLog` / `DeleteLogFiles` / `DeleteUpdateLogFiles`.
+    /// When `scope_filter` is `Some(domain)`, sibling-domain lines remain preserved
+    /// in private `0600` files while lines visible to `domain` are removed.
+    pub fn prune_disk(&self, stream: DiskStream, scope_filter: Option<&str>) -> io::Result<usize> {
+        let Some(writer) = &self.disk else {
+            return Ok(0);
+        };
+        writer.prune_scoped(stream, scope_filter)
     }
 
     pub fn flush(&self) {
@@ -635,6 +601,7 @@ fn hydrate_ring(ring: &mut RingState, text: &str) {
         }
         let id = ring.next_id;
         ring.next_id = ring.next_id.saturating_add(1);
+        ring.events_generation = ring.events_generation.saturating_add(1);
         if ring.entries.len() >= MAX_RING_ENTRIES {
             ring.entries.pop_front();
         }
