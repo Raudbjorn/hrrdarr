@@ -93,7 +93,6 @@ pub struct HostPreferences {
 pub(super) struct Choices {
     env: BTreeMap<&'static str, String>,
     pub(super) active: HostValues,
-    probe: bool,
     native_tls: bool,
 }
 
@@ -105,7 +104,7 @@ impl std::fmt::Debug for Choices {
 
 type Valid<T> = Result<T, &'static str>;
 
-fn validate(values: &HostValues, stored: bool, probe: bool, native_tls: bool) -> Valid<HostConfig> {
+fn validate(values: &HostValues, stored: bool, native_tls: bool) -> Valid<HostConfig> {
     let parsed = HostConfig::from_values_with_trusted_networks(
         (!values.bind.is_empty()).then_some(&values.bind),
         Some(&values.allowed_hosts),
@@ -148,7 +147,7 @@ fn validate(values: &HostValues, stored: bool, probe: bool, native_tls: bool) ->
         return Err("invalid_update_channel");
     }
     if !values.proxy.is_empty() {
-        crate::health::deployment::proxy_url(&values.proxy, stored || probe)?;
+        crate::health::deployment::proxy_url(&values.proxy)?;
     }
     let clean_text =
         |value: &str, max: usize| value.len() <= max && !value.chars().any(char::is_control);
@@ -280,7 +279,7 @@ impl Choices {
         let mut candidate = self.active.clone();
         candidate.url_base = base.to_owned();
         candidate.bind.clear();
-        validate(&candidate, true, self.probe, self.native_tls)?;
+        validate(&candidate, true, self.native_tls)?;
         self.env.insert("url_base", base.to_owned());
         self.active.url_base = base.to_owned();
         Ok(())
@@ -346,12 +345,11 @@ impl Choices {
                 self.env.insert(field, value);
             }
         }
-        self.probe = std::env::var_os("HRRDARR_HEALTH_URL").is_some();
         self.active = self.resolve(&HostValues::default()).0;
         // A stored allowlist may supply the other half of an environment TLS policy.
         let mut input = self.active.clone();
         input.bind.clear();
-        validate(&input, true, self.probe, self.native_tls)?;
+        validate(&input, true, self.native_tls)?;
         Ok(())
     }
     fn resolve(&self, stored: &HostValues) -> (HostValues, HostSources) {
@@ -453,9 +451,9 @@ impl Choices {
         )
     }
     fn view(&self, revision: i64, stored: HostValues) -> Valid<HostPreferences> {
-        validate(&stored, true, self.probe, self.native_tls)?;
+        validate(&stored, true, self.native_tls)?;
         let (effective, sources) = self.resolve(&stored);
-        validate(&effective, false, self.probe, self.native_tls)?;
+        validate(&effective, false, self.native_tls)?;
         Ok(HostPreferences {
             revision,
             stored,
@@ -520,7 +518,7 @@ impl HostWrite {
         if !changed {
             return Ok(None);
         }
-        validate(&self.stored, true, false, false)?;
+        validate(&self.stored, true, false)?;
         Ok(Some((
             self.revision,
             serde_json::to_string(&self.stored).map_err(|_| "invalid_host_value")?,
@@ -532,12 +530,7 @@ impl HostConfig {
     pub async fn load_preferences(&mut self, db: &Database) -> Result<(), crate::db::Error> {
         let row = read(db).await?;
         let next = self.choices.view(row.revision, row.stored)?;
-        let parsed = validate(
-            &next.effective,
-            false,
-            self.choices.probe,
-            self.choices.native_tls,
-        )?;
+        let parsed = validate(&next.effective, false, self.choices.native_tls)?;
         self.bind = parsed.bind;
         self.allowed_hosts = parsed.allowed_hosts;
         self.trusted_networks = parsed.trusted_networks;
@@ -909,13 +902,17 @@ async fn dispatch(
 }
 
 #[test]
-fn disabling_a_stored_proxy_allows_removing_the_health_endpoint() {
+fn stored_proxy_works_without_a_health_url_and_can_be_disabled() {
     let mut choices = Choices::new(None, None, None);
     let mut stored = HostValues {
         proxy: "http://127.0.0.1:8118".to_owned(),
         ..Default::default()
     };
-    assert!(choices.view(1, stored.clone()).is_err());
+    // Without a health URL the deployment check tests TCP reachability.
+    assert_eq!(
+        choices.view(1, stored.clone()).unwrap().effective.proxy,
+        stored.proxy
+    );
     choices.env.insert("proxy", String::new());
     let disabled = choices.view(1, stored.clone()).unwrap();
     assert!(disabled.effective.proxy.is_empty());

@@ -64,7 +64,7 @@ fn endpoint(value: &str) -> Result<Url, &'static str> {
     Ok(url)
 }
 
-pub(crate) fn proxy_url(raw: &str, _has_probe: bool) -> Result<Url, &'static str> {
+pub(crate) fn proxy_url(raw: &str) -> Result<Url, &'static str> {
     crate::proxy::origin(raw).map_err(|_| INVALID)
 }
 
@@ -77,7 +77,7 @@ impl Settings {
         self.proxy = if value.is_empty() {
             None
         } else {
-            Some(proxy_url(value, self.ping.is_some())?)
+            Some(proxy_url(value)?)
         };
         Ok(())
     }
@@ -91,7 +91,7 @@ impl Settings {
         let proxy = environment_value("HRRDARR_PROXY")?
             .as_deref()
             .filter(|v| !v.is_empty())
-            .map(|v| proxy_url(v, ping.is_some()))
+            .map(proxy_url)
             .transpose()?;
         if package
             .as_deref()
@@ -665,8 +665,7 @@ mod tests {
         std::fs::create_dir(&root).unwrap();
         let db = Database::open_local(root.join("db")).await.unwrap();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let origin =
-            proxy_url(&format!("http://{}", listener.local_addr().unwrap()), false).unwrap();
+        let origin = proxy_url(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
         assert!(proxy_reachable(&origin).await);
         drop(listener);
         let settings = Settings {
