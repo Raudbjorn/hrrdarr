@@ -228,6 +228,9 @@
     {#if row.status === 'queued' || row.status === 'imported'}
       <span class="badge ok">{row.status === 'imported' ? tr('Imported') : tr('Queued')}</span>
       {#if row.statusMessage}<small>{row.statusMessage}</small>{/if}
+    {:else if row.status === 'uncertain'}
+      <span class="badge warn">{tr('Check status')}</span>
+      {#if row.statusMessage}<small role="alert">{row.statusMessage}</small>{/if}
     {:else if row.status === 'failed'}
       <span class="badge err">{tr('Failed')}</span>
       {#if row.statusMessage}<small role="alert">{row.statusMessage}</small>{/if}

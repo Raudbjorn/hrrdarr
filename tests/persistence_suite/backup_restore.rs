@@ -1999,7 +1999,26 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
         let previous_rqbit;
         let previous_durability;
         let live_triggers;
+        let previous_manual_receipts;
         let undo = match name.as_str() {
+            "manual_import_receipt_batches" => {
+                let prev = include_str!("../../migrations/0283_manual_import_receipts.sql");
+                let start = prev
+                    .find("CREATE VIEW manual_import_complete_coverage AS")
+                    .unwrap();
+                previous_manual_receipts = format!(
+                    "DROP TRIGGER manual_receipt_after_complete;
+                     DROP VIEW manual_import_complete_coverage;
+                     DROP TRIGGER manual_import_receipt_member_retained;
+                     DROP TRIGGER manual_import_receipt_member_immutable;
+                     DROP TRIGGER manual_import_receipt_member_admit;
+                     DROP INDEX manual_import_receipt_members_operation;
+                     DROP TABLE manual_import_receipt_members;
+                     {}",
+                    &prev[start..]
+                );
+                &previous_manual_receipts
+            }
             "live_changes" => {
                 // Most 0285 triggers belong to existing tables and survive dropping live_changes.
                 live_triggers = include_str!("../../migrations/0285_live_changes.sql")

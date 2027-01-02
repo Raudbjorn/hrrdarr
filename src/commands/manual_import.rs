@@ -293,8 +293,54 @@ async fn create(
         if count + input.operation_ids.len() as i64 > MAX_COMMANDS {
             return Err(Error(StatusCode::TOO_MANY_REQUESTS, "command_history_full"));
         }
+        let mut receipt_bindings: Vec<(String, Uuid, String)> = Vec::new();
         for operation_id in &input.operation_ids {
             validate_admission(&tx, *operation_id).await?;
+            if let Some((candidate_id, media_type)) =
+                crate::import::planned_receipt(&tx, &operation_id.to_string())
+                    .await
+                    .map_err(|_| {
+                        Error(
+                            StatusCode::SERVICE_UNAVAILABLE,
+                            "manual_import_journal_unavailable",
+                        )
+                    })?
+            {
+                let observed = tx
+                    .query(
+                        "SELECT 1 FROM rss_candidates WHERE id=? AND status='observed' AND media_type=?",
+                        params![candidate_id.clone(), media_type.clone()],
+                    )
+                    .await?
+                    .next()
+                    .await?
+                    .is_some();
+                if !observed {
+                    return Err(Error(StatusCode::CONFLICT, "manual_import_receipt_invalid"));
+                }
+                let rss_conflict = tx
+                    .query(
+                        "SELECT 1 FROM rss_candidate_imports WHERE candidate_id=?",
+                        [candidate_id.clone()],
+                    )
+                    .await?
+                    .next()
+                    .await?
+                    .is_some();
+                if rss_conflict {
+                    return Err(Error(StatusCode::CONFLICT, "manual_import_receipt_conflict"));
+                }
+                receipt_bindings.push((candidate_id, *operation_id, media_type));
+            }
+        }
+        // Register every receipt-bound operation atomically before any command runs so
+        // manual_import_complete_coverage defers completion until ALL batch files finish.
+        for (candidate_id, operation_id, media_type) in receipt_bindings {
+            tx.execute(
+                "INSERT INTO manual_import_receipt_members(candidate_id,operation_id,media_type) VALUES(?,?,?) ON CONFLICT(candidate_id,operation_id) DO NOTHING",
+                params![candidate_id, operation_id.to_string(), media_type],
+            )
+            .await?;
         }
         let batch_id = Uuid::new_v4();
         let mut rows = Vec::with_capacity(input.operation_ids.len());

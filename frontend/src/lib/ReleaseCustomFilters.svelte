@@ -4,6 +4,7 @@
   import {
     CUSTOM_FILTER_FIELDS,
     CUSTOM_FILTER_OPERATORS,
+    MAX_CUSTOM_RELEASE_PRESETS,
     loadCustomReleaseFilters,
     saveCustomReleaseFilters,
     type CustomFilterField,
@@ -82,12 +83,17 @@
       error = 'Add at least one non-empty rule before saving.';
       return;
     }
+    const existing = presets.some(p => p.name.toLowerCase() === name.toLowerCase());
+    if (!existing && presets.length >= MAX_CUSTOM_RELEASE_PRESETS) {
+      error = `At most ${MAX_CUSTOM_RELEASE_PRESETS} saved release filters are allowed. Remove one before saving another.`;
+      return;
+    }
     const next = [
       ...presets.filter(p => p.name.toLowerCase() !== name.toLowerCase()),
       { name, match, rules: cleanRules },
     ].sort((a, b) => a.name.localeCompare(b.name));
     if (!saveCustomReleaseFilters(next)) {
-      error = 'Browser storage is unavailable. Rules still apply in this session.';
+      error = 'Could not save filter preset (storage unavailable or size limit exceeded). Rules still apply in this session.';
       return;
     }
     presets = next;

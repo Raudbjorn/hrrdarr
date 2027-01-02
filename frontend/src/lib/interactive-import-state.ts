@@ -3,6 +3,7 @@ import type {
   Episode,
   ExtendedManualImportRequest,
   FilesystemMediaFile,
+  ManualImportReconciliation,
   MediaDomain,
   Mode,
 } from './api.generated';
@@ -43,14 +44,32 @@ export interface InteractiveImportRow {
   indexerFlags: number;
   releaseType: number | null;
   replaceExisting: boolean;
-  status: 'ready' | 'previewing' | 'queued' | 'imported' | 'failed';
+  selectionGen: number;
+  status: 'ready' | 'previewing' | 'queued' | 'imported' | 'uncertain' | 'failed';
   operationId: string | null;
   statusMessage: string;
 }
 
+export interface PendingInteractiveOperation {
+  operationId: string;
+  key: string;
+  fileName: string;
+  destination: string;
+}
+
+export interface PendingInteractiveBatch {
+  domain: MediaDomain;
+  folder: string;
+  downloadId: string | null;
+  operations: PendingInteractiveOperation[];
+  recordedAt: string;
+}
+
 export const INTERACTIVE_IMPORT_FOLDERS_KEY = 'hrrdarr.interactive-import.folders.v1';
+export const INTERACTIVE_IMPORT_PENDING_KEY = 'hrrdarr.interactive-import.pending.v1';
 export const MAX_RECENT_FOLDERS = 15;
 export const MAX_FAVORITE_FOLDERS = 25;
+export const MAX_INTERACTIVE_IMPORT_BATCH = 100;
 
 const encoder = new TextEncoder();
 
@@ -149,10 +168,134 @@ export function toggleFavorite(folders: SavedImportFolders, rawPath: string): Sa
   return { ...folders, favorites: [...folders.favorites, path].sort((a, b) => a.localeCompare(b)) };
 }
 
+const TECHNICAL_GROUP_TOKENS = new Set([
+  'dl', 'ray', 'rip', 'disk', 'hd', 'r', 'ts', 'tc', 'wp',
+  'web', 'webdl', 'webrip', 'bluray', 'bdrip', 'brrip', 'brdisk',
+  'hdtv', 'sdtv', 'pdtv', 'dvdrip', 'dvdscr', 'hdcam', 'hdts',
+  'x264', 'x265', 'h264', 'h265', 'hevc', 'av1', 'xvid', 'divx',
+  'remux', 'bdmv', 'rawhd', 'dvd5', 'dvd9', 'dvdr', 'camrip', 'telesync', 'telecine', 'workprint',
+  '360p', '480p', '480i', '540p', '576p', '576i', '720p', '960p', '1080p', '1080i', '1440p', '2160p', 'fhd', 'uhd',
+  'hdr', 'hdr10', 'hdr10plus', 'dv', 'atmos', 'ddp', 'dd', 'aac', 'ac3', 'eac3', 'dts', 'dtshd', 'dtsx', 'flac', 'truehd', 'lpcm',
+  'proper', 'repack', 'rerip', 'real', 'internal', '10bit', '8bit',
+]);
+
+function isTechnicalGroupPart(part: string): boolean {
+  const lower = part.toLowerCase();
+  if (TECHNICAL_GROUP_TOKENS.has(lower)) return true;
+  if (/^\d{3,4}[pi]$/.test(lower)) return true;
+  return false;
+}
+
 export function extractReleaseGroup(fileName: string): string {
   const stem = fileName.replace(/\.[^.]+$/, '').trim();
   const match = /-([A-Za-z0-9][A-Za-z0-9._]{0,31})(?:\[[^\]]*\])?$/.exec(stem);
-  return match ? match[1] : '';
+  if (!match) return '';
+  const candidate = match[1];
+  if (!/[A-Za-z]/.test(candidate)) return '';
+  const parts = candidate.split(/[._-]/);
+  if (parts.some(p => !p || isTechnicalGroupPart(p))) return '';
+  return candidate;
+}
+
+export function isDefiniteAdmissionRejection(status: number | undefined): boolean {
+  return status !== undefined && [400, 404, 409, 413, 429].includes(status);
+}
+
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export function decodePendingBatch(raw: string | null): PendingInteractiveBatch | null {
+  if (!raw || raw.length > 65_536) return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  if (!parsed || typeof parsed !== 'object') return null;
+  const data = parsed as Partial<PendingInteractiveBatch>;
+  if (data.domain !== 'tv' && data.domain !== 'movies') return null;
+  const folder = normalizeFolderPath(String(data.folder ?? ''));
+  if (!folder || !Array.isArray(data.operations) || !data.operations.length) return null;
+  const ops: PendingInteractiveOperation[] = [];
+  const seen = new Set<string>();
+  for (const op of data.operations) {
+    if (!op || typeof op !== 'object') continue;
+    const row = op as Partial<PendingInteractiveOperation>;
+    if (typeof row.operationId !== 'string' || !UUID_PATTERN.test(row.operationId)) continue;
+    if (seen.has(row.operationId)) continue;
+    if (typeof row.key !== 'string' || !row.key || typeof row.fileName !== 'string' || !row.fileName) continue;
+    seen.add(row.operationId);
+    ops.push({
+      operationId: row.operationId,
+      key: row.key,
+      fileName: row.fileName,
+      destination: typeof row.destination === 'string' ? row.destination : '',
+    });
+    if (ops.length >= MAX_INTERACTIVE_IMPORT_BATCH) break;
+  }
+  if (!ops.length) return null;
+  return {
+    domain: data.domain,
+    folder,
+    downloadId: typeof data.downloadId === 'string' && data.downloadId ? data.downloadId : null,
+    operations: ops,
+    recordedAt: typeof data.recordedAt === 'string' ? data.recordedAt : '',
+  };
+}
+
+export function loadPendingBatch(): PendingInteractiveBatch | null {
+  try {
+    return decodePendingBatch(localStorage.getItem(INTERACTIVE_IMPORT_PENDING_KEY));
+  } catch {
+    return null;
+  }
+}
+
+export interface ReconciledRowOutcome {
+  key: string;
+  operationId: string;
+  status: InteractiveImportRow['status'];
+  selected: boolean;
+  statusMessage: string;
+  keepOperationId: boolean;
+  category: 'complete' | 'active' | 'recovery' | 'not_admitted';
+}
+
+export function classifyReconciliation(
+  batch: PendingInteractiveBatch,
+  reconciliations: readonly ManualImportReconciliation[],
+): ReconciledRowOutcome[] {
+  const byOp = new Map(reconciliations.map(item => [item.operation_id, item]));
+  return batch.operations.map(op => {
+    const rec = byOp.get(op.operationId);
+    const st = rec?.operation?.status;
+    if (st === 'complete') {
+      return { key: op.key, operationId: op.operationId, status: 'imported', selected: false, statusMessage: 'Import complete', keepOperationId: true, category: 'complete' };
+    }
+    if (rec?.active_command || (st && st !== 'preview' && !rec?.operation?.error_code && !rec?.operation?.recovery_required)) {
+      return { key: op.key, operationId: op.operationId, status: 'queued', selected: false, statusMessage: `Server status: ${rec?.active_command?.status ?? st}`, keepOperationId: true, category: 'active' };
+    }
+    if (rec?.operation?.recovery_required || rec?.operation?.error_code || rec?.operation?.path_failure_code) {
+      const code = rec.operation.path_failure_code ?? rec.operation.error_code ?? 'recovery_required';
+      return { key: op.key, operationId: op.operationId, status: 'failed', selected: false, statusMessage: `Needs recovery (${code})`, keepOperationId: true, category: 'recovery' };
+    }
+    return { key: op.key, operationId: op.operationId, status: 'ready', selected: true, statusMessage: 'Not queued on server; ready for explicit re-authorization', keepOperationId: !!rec?.operation, category: 'not_admitted' };
+  });
+}
+
+export function persistPendingBatch(batch: PendingInteractiveBatch | null): boolean {
+  try {
+    if (!batch || !batch.operations.length) {
+      localStorage.removeItem(INTERACTIVE_IMPORT_PENDING_KEY);
+      return true;
+    }
+    const raw = JSON.stringify(batch);
+    if (raw.length > 65_536) return false;
+    localStorage.setItem(INTERACTIVE_IMPORT_PENDING_KEY, raw);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 export function suggestedDestination(ownerPath: string, fileName: string): string {

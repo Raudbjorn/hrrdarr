@@ -38,12 +38,20 @@
     domain,
     formats,
     history = [],
+    historyLoaded = true,
+    historyComplete = true,
+    historyTotal = 0,
+    historyError = '',
     children,
   }: {
     items: T[];
     domain?: MediaDomain;
     formats?: ReadonlyMap<number, string>;
     history?: readonly NamedHistoryEvent[];
+    historyLoaded?: boolean;
+    historyComplete?: boolean;
+    historyTotal?: number;
+    historyError?: string;
     children: Snippet<[T]>;
   } = $props();
 
@@ -194,7 +202,9 @@
       <select aria-label={tr('History filter')} bind:value={historyFilter} onchange={() => { offset = 0; }}>
         <option value="">{tr('All history')}</option>
         <option value="any">{tr('In history')}</option>
-        <option value="none">{tr('Never grabbed')}</option>
+        {#if historyLoaded}
+          <option value="none">{historyComplete ? tr('Never grabbed') : tr('Not in loaded history')}</option>
+        {/if}
         <option value="grabbed">{tr('Grabbed')}</option>
         <option value="imported">{tr('Imported')}</option>
         <option value="failed">{tr('Failed')}</option>
@@ -215,6 +225,14 @@
   </div>
 
   <ReleaseCustomFilters bind:rules={customRules} bind:match={customMatch} onchange={() => { offset = 0; }} />
+
+  {#if historyError}
+    <p role="note" class="muted">{tr('Release history unavailable:')} {historyError}</p>
+  {:else if historyLoaded && !historyComplete}
+    <p role="note" class="muted">
+      {tr('Showing latest')} {history.length} / {historyTotal} {tr('history events; releases without a badge may have older history.')}
+    </p>
+  {/if}
 
   <p role="status">{sorted.length} / {items.length} {tr('releases')}</p>
   {#if sorted.length}
@@ -283,12 +301,12 @@
                   <span>—</span>
                 {/if}
               </td>
-              <td title={hist.time ? `${hist.label} · ${formatInstant(hist.time)}` : undefined}>
+              <td title={hist.time ? `${hist.label} · ${formatInstant(hist.time)}` : !historyLoaded ? tr('History unavailable') : historyComplete ? tr('No history recorded') : tr('Not in loaded history')}>
                 {#if hist.status !== 'none'}
                   <span class={`badge hist-${hist.status}`}>{tr(hist.label)}</span>
                   {#if hist.time}<small class="muted">{age(hist.time)}</small>{/if}
                 {:else}
-                  <span>—</span>
+                  <span>{historyLoaded ? '—' : '?'}</span>
                 {/if}
               </td>
               <td title={formatInstant(release.published_at)}>{age(release.published_at)}</td>

@@ -803,7 +803,7 @@ export const startTvSearchGroup = (input:TvSearchGroupInput) => validOperation(i
 export const cancelTvSearchGroup = (id:string) => validOperation(id)
   ? request<TvSearchGroup>(`${tvGroups}/${id}/cancel`,{},'POST',true) : invalid<TvSearchGroup>();
 export const cancelSearchCommand = (id:string) => validOperation(id) ? request<SearchCommand>(`/api/v1/search/commands/${id}/cancel`,{},'POST',true) : invalidProvider<SearchCommand>();
-export const listSearchResults = (id:string,offset=0) => validOperation(id) ? request<ApiPage<SearchResult>>(`/api/v1/search/commands/${id}/results?limit=25&offset=${offset}`,undefined,undefined,true) : invalidProvider<ApiPage<SearchResult>>();
+export const listSearchResults = (id:string,offset=0,limit=25) => validOperation(id) ? request<ApiPage<SearchResult>>(`/api/v1/search/commands/${id}/results?limit=${Math.max(1,Math.min(100,Math.trunc(limit)))}&offset=${offset}`,undefined,undefined,true) : invalidProvider<ApiPage<SearchResult>>();
 export type { SearchGrabInput };
 export const grabSearchResult = (id:string, input: SearchGrabInput = {}) => validOperation(id) ? request<RssCandidate>(`/api/v1/search/results/${id}/grab`,input,'POST',true) : invalidProvider<RssCandidate>();
 export const deleteSearchCommand = (id:string) => validOperation(id) ? request<void>(`/api/v1/search/commands/${id}`,undefined,'DELETE',true) : invalidProvider<void>();

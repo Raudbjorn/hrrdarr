@@ -1083,6 +1083,36 @@ pub(crate) async fn stopped_before_stage(c: &Connection, operation: String) -> R
     blocking(move || plan.stage_absent(&operation)).await
 }
 
+/// Returns `(candidate_id, media_type)` (`"tv"` or `"movies"`) if a manual import operation's
+/// preview plan binds a download receipt.
+pub(crate) async fn planned_receipt(
+    c: &Connection,
+    opid: &str,
+) -> Result<Option<(String, String)>> {
+    let Some(row) = c
+        .query(
+            "SELECT o.media_type,j.plan_json FROM operations o JOIN import_journal j ON j.operation_id=o.id WHERE o.id=?",
+            [opid],
+        )
+        .await?
+        .next()
+        .await?
+    else {
+        return Ok(None);
+    };
+    let domain: String = row.get(0)?;
+    let receipt_domain = match domain.as_str() {
+        "episode" => "tv".to_owned(),
+        "movie" => "movies".to_owned(),
+        _ => return Err(Error::internal()),
+    };
+    let plan_json: String = row.get(1)?;
+    let plan: Plan = serde_json::from_str(&plan_json).map_err(|_| Error::internal())?;
+    Ok(plan
+        .download_id
+        .map(|candidate_id| (candidate_id, receipt_domain)))
+}
+
 pub async fn status(db: Arc<Database>, opid: &str) -> Result<Operation> {
     let c = db.connect().await?;
     status_in(&c, opid).await
@@ -1929,10 +1959,29 @@ async fn commit(
         }
         tx.execute("INSERT INTO import_history(operation_id,media_type,episode_id,movie_id,episode_file_id,movie_file_id,source,destination,size,sha256)VALUES(?,?,?,?,?,?,?,?,?,?)",params![opid,domain,episode,movie,file_episode,file_movie,plan.source.clone(),plan.destination.clone(),size,stage.sha256.clone().ok_or_else(Error::internal)?]).await?;
         if let Some(candidate_id) = &plan.download_id {
-            tx.execute(
-                "INSERT OR IGNORE INTO manual_import_receipts(candidate_id,operation_id,media_type) VALUES(?,?,?)",
-                params![candidate_id.clone(), opid, domain],
-            ).await?;
+            let receipt_domain = match t {
+                MediaTarget::Episode(_) => "tv",
+                MediaTarget::Movie(_) => "movies",
+            };
+            let eligible = tx
+                .query(
+                    "SELECT 1 FROM rss_candidates r WHERE r.id=? AND r.status='observed' AND r.media_type=? AND NOT EXISTS(SELECT 1 FROM rss_candidate_imports i WHERE i.candidate_id=r.id)",
+                    params![candidate_id.clone(), receipt_domain],
+                )
+                .await?
+                .next()
+                .await?
+                .is_some();
+            if eligible {
+                tx.execute(
+                    "INSERT INTO manual_import_receipt_members(candidate_id,operation_id,media_type) VALUES(?,?,?) ON CONFLICT(candidate_id,operation_id) DO NOTHING",
+                    params![candidate_id.clone(), opid, receipt_domain],
+                ).await?;
+                tx.execute(
+                    "INSERT INTO manual_import_receipts(candidate_id,operation_id,media_type) VALUES(?,?,?) ON CONFLICT(candidate_id) DO NOTHING",
+                    params![candidate_id.clone(), opid, receipt_domain],
+                ).await?;
+            }
         }
         if let Some(fid) = file_episode
             && tx

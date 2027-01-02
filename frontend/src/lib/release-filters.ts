@@ -117,10 +117,13 @@ const HISTORY_LABELS: Record<ReleaseHistoryStatus, string> = {
   deleted: 'Deleted',
 };
 
+const RECOGNIZED_FILE_EXT =
+  /\.(mkv|mp4|m4v|avi|mov|wmv|ts|m2ts|mpg|mpeg|webm|flv|vob|iso|srt|sub|ass|ssa|idx|nfo|nzb|torrent|rar|zip|7z|par2)$/i;
+
 function normalizeTitleKey(raw: string | null | undefined): string {
   if (!raw) return '';
   const base = raw.slice(Math.max(raw.lastIndexOf('/'), raw.lastIndexOf('\\')) + 1);
-  return base.replace(/\.[a-z0-9]{2,4}$/i, '').trim().toLowerCase();
+  return base.replace(RECOGNIZED_FILE_EXT, '').trim().toLowerCase();
 }
 
 function historyEventEntry(event: NamedHistoryEvent): { status: ReleaseHistoryStatus; titles: string[]; time: string | null } {
@@ -377,11 +380,12 @@ export function matchesReleaseFilters(
 }
 
 const PRESET_KEY = 'hrrdarr.release-filters.v1';
-const MAX_PRESETS = 24;
-const MAX_RULES = 12;
+export const MAX_CUSTOM_RELEASE_PRESETS = 24;
+export const MAX_CUSTOM_RELEASE_RULES = 12;
+export const MAX_CUSTOM_RELEASE_STORAGE_CHARS = 65_536;
 
 export function decodeCustomPresets(raw: string | null): CustomReleaseFilterPreset[] {
-  if (!raw || raw.length > 32_768) return [];
+  if (!raw || raw.length > MAX_CUSTOM_RELEASE_STORAGE_CHARS) return [];
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);
@@ -397,7 +401,7 @@ export function decodeCustomPresets(raw: string | null): CustomReleaseFilterPres
     const name = typeof row.name === 'string' ? row.name.trim() : '';
     if (!name || name.length > 64 || seen.has(name.toLowerCase())) continue;
     const match = row.match === 'any' ? 'any' : 'all';
-    if (!Array.isArray(row.rules) || !row.rules.length || row.rules.length > MAX_RULES) continue;
+    if (!Array.isArray(row.rules) || !row.rules.length || row.rules.length > MAX_CUSTOM_RELEASE_RULES) continue;
     const rules: CustomReleaseRule[] = [];
     for (const r of row.rules) {
       if (!r || typeof r !== 'object') continue;
@@ -408,7 +412,7 @@ export function decodeCustomPresets(raw: string | null): CustomReleaseFilterPres
     if (!rules.length) continue;
     seen.add(name.toLowerCase());
     out.push({ name, match, rules });
-    if (out.length >= MAX_PRESETS) break;
+    if (out.length >= MAX_CUSTOM_RELEASE_PRESETS) break;
   }
   return out;
 }
@@ -422,8 +426,16 @@ export function loadCustomReleaseFilters(): CustomReleaseFilterPreset[] {
 }
 
 export function saveCustomReleaseFilters(presets: readonly CustomReleaseFilterPreset[]): boolean {
+  if (presets.length > MAX_CUSTOM_RELEASE_PRESETS) return false;
+  let serialized: string;
   try {
-    localStorage.setItem(PRESET_KEY, JSON.stringify(presets.slice(0, MAX_PRESETS)));
+    serialized = JSON.stringify(presets);
+  } catch {
+    return false;
+  }
+  if (serialized.length > MAX_CUSTOM_RELEASE_STORAGE_CHARS) return false;
+  try {
+    localStorage.setItem(PRESET_KEY, serialized);
     return true;
   } catch {
     return false;

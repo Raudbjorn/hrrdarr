@@ -3,11 +3,15 @@ import test from 'node:test';
 import {
   addRecentFolder,
   buildInteractiveImportRequest,
+  classifyReconciliation,
+  decodePendingBatch,
   decodeSavedFolders,
   deleteRecentFolder,
   extractReleaseGroup,
   formatBitmaskLabels,
   formatEpisodeSelection,
+  isDefiniteAdmissionRejection,
+  MAX_INTERACTIVE_IMPORT_BATCH,
   MAX_RECENT_FOLDERS,
   normalizeFolderPath,
   resolveLanguageIds,
@@ -139,6 +143,7 @@ test('buildInteractiveImportRequest validates and emits TV multi-episode and Mov
     indexerFlags: 32,
     releaseType: 1, // ignored for movies
     replaceExisting: false,
+    selectionGen: 0,
   };
   assert.deepEqual(buildInteractiveImportRequest('movies', movieRow, 'move'), {
     target: { media_type: 'movie', id: 7 },
@@ -150,4 +155,45 @@ test('buildInteractiveImportRequest validates and emits TV multi-episode and Mov
     release_group: 'NTb',
     indexer_flags: 32,
   });
+});
+
+test('extractReleaseGroup ignores technical suffixes like WEB-DL and Blu-Ray while keeping real groups', () => {
+  assert.equal(extractReleaseGroup('Harbor.S01E01.1080p.WEB-DL.mkv'), '');
+  assert.equal(extractReleaseGroup('Arrival.2016.1080p.Blu-Ray.mkv'), '');
+  assert.equal(extractReleaseGroup('Harbor.S01E01.1080p.WEB-DL-NTb.mkv'), 'NTb');
+  assert.equal(extractReleaseGroup('Arrival.2016.2160p.REMUX-FraMeSToR.mkv'), 'FraMeSToR');
+  assert.equal(extractReleaseGroup('Show.S01E01.1080p.x264-10bit.mkv'), '');
+});
+
+test('pending batch recovery distinguishes definite rejection from unknown outcomes and reconciles rows', () => {
+  assert.equal(MAX_INTERACTIVE_IMPORT_BATCH, 100);
+  assert.equal(isDefiniteAdmissionRejection(409), true);
+  assert.equal(isDefiniteAdmissionRejection(400), true);
+  assert.equal(isDefiniteAdmissionRejection(500), false);
+  assert.equal(isDefiniteAdmissionRejection(undefined), false);
+
+  const op1 = '00000000-0000-4000-8000-000000000001';
+  const op2 = '00000000-0000-4000-8000-000000000002';
+  const batch = decodePendingBatch(
+    JSON.stringify({
+      domain: 'tv',
+      folder: '/downloads/pack',
+      downloadId: '00000000-0000-4000-8000-000000000099',
+      operations: [
+        { operationId: op1, key: '/downloads/pack/ep1.mkv', fileName: 'ep1.mkv', destination: '/tv/Show/ep1.mkv' },
+        { operationId: op2, key: '/downloads/pack/ep2.mkv', fileName: 'ep2.mkv', destination: '/tv/Show/ep2.mkv' },
+        { operationId: 'not-a-uuid', key: '/bad', fileName: 'bad.mkv', destination: '/tv/bad.mkv' },
+      ],
+      recordedAt: '2026-12-01T00:00:00Z',
+    }),
+  );
+  assert.equal(batch?.operations.length, 2);
+  const outcomes = classifyReconciliation(batch, [
+    { operation_id: op1, operation: { id: op1, status: 'complete', error_code: null, path_failure_code: null, recovery_required: false }, active_command: null },
+    { operation_id: op2, operation: { id: op2, status: 'preview', error_code: null, path_failure_code: null, recovery_required: false }, active_command: null },
+  ]);
+  assert.deepEqual(outcomes.map(o => [o.status, o.selected, o.category]), [
+    ['imported', false, 'complete'],
+    ['ready', true, 'not_admitted'],
+  ]);
 });

@@ -56,6 +56,11 @@
     initialSearch = 'interactive',
     formats = new Map<number, string>(),
     history = [],
+    historyLoaded = true,
+    historyComplete = true,
+    historyTotal = 0,
+    historyError = '',
+    onrefreshhistory,
     releaseSummary,
   }: {
     initialSearch?: SearchMode | false;
@@ -63,6 +68,11 @@
     season?: number;
     formats?: ReadonlyMap<number, string>;
     history?: readonly NamedHistoryEvent[];
+    historyLoaded?: boolean;
+    historyComplete?: boolean;
+    historyTotal?: number;
+    historyError?: string;
+    onrefreshhistory?: () => void;
     releaseSummary: Snippet<[EvaluatedRelease]>;
   } = $props();
 
@@ -85,6 +95,11 @@
   let commands = $state<ApiPage<SearchCommand> | null>(null);
   let selected = $state<SearchCommand | null>(null);
   let results = $state<EnrichedOffer[] | null>(null);
+  let resultsCommandId = $state<string | null>(null);
+  let resultsFetchedCount = $state(-1);
+  let resultsTotal = $state(0);
+  let resultsTruncated = $state(false);
+  let lastObservedReceiptSig = '';
   let overrideResultId = $state<string | null>(null);
   let commandOffset = $state(0);
   let reading = $state(false);
@@ -162,12 +177,18 @@
     }
     if (!command.fetch_complete) {
       results = [];
+      resultsCommandId = command.id;
+      resultsFetchedCount = command.fetched;
+      resultsTotal = 0;
+      resultsTruncated = false;
       return true;
     }
     const cached = results?.filter(item => item.command_id === command.id);
     if (
       !refresh &&
-      cached?.length === command.fetched &&
+      cached &&
+      resultsCommandId === command.id &&
+      resultsFetchedCount === command.fetched &&
       cached.every(item => item.expires_at * 1000 > Date.now())
     ) {
       results = cached.map(item => ({ ...item, command }));
@@ -175,13 +196,17 @@
     }
     const items: EnrichedOffer[] = [];
     const fallbackIndexer = providerLabel(command.indexer_name, 'indexer');
-    for (let offset = 0; offset < 1000; ) {
-      const offers = await listSearchResults(command.id, offset);
+    let total = 0;
+    let truncated = false;
+    const MAX_SERVER_OFFSET = 10_000;
+    for (let offset = 0; offset <= MAX_SERVER_OFFSET; ) {
+      const offers = await listSearchResults(command.id, offset, 100);
       if (!alive) return false;
       if (!offers.ok) {
         error = offers.error;
         return false;
       }
+      total = offers.data.total;
       items.push(
         ...offers.data.items.map(item => ({
           ...item,
@@ -190,10 +215,19 @@
           command,
         })),
       );
-      offset += offers.data.limit;
-      if (offset >= offers.data.total || !offers.data.limit) break;
+      if (!offers.data.items.length || !offers.data.limit) break;
+      offset += offers.data.items.length;
+      if (offset >= total) break;
+      if (offset > MAX_SERVER_OFFSET) {
+        truncated = true;
+        break;
+      }
     }
     results = items;
+    resultsCommandId = command.id;
+    resultsFetchedCount = command.fetched;
+    resultsTotal = total;
+    resultsTruncated = truncated || (total > items.length && items.length > 0);
     return true;
   }
 
@@ -294,6 +328,11 @@
         }
         if (selected?.id !== id) results = null;
         selected = command;
+        const receiptSig = `${command.selected_candidate_id ?? ''}:${command.selected_candidate_status ?? ''}`;
+        if (reconcile || (receiptSig !== ':' && receiptSig !== lastObservedReceiptSig)) {
+          lastObservedReceiptSig = receiptSig;
+          onrefreshhistory?.();
+        }
         retryMissing = false;
         if (document.hidden) {
           reading = false;
@@ -701,7 +740,10 @@
       </div>
 
       {#if results}
-        <RankedReleases items={results} {domain} {formats} {history}>
+        {#if resultsTruncated}
+          <p role="status" class="muted">{tr('Showing first')} {results.length} / {resultsTotal} {tr('retained releases.')}</p>
+        {/if}
+        <RankedReleases items={results} {domain} {formats} {history} {historyLoaded} {historyComplete} {historyTotal} {historyError}>
           {#snippet children(result)}
             {@render releaseSummary(result)}
             {#if result.selected_candidate_id}

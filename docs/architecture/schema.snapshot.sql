@@ -1352,6 +1352,13 @@ CREATE TABLE manual_import_commands (
  CHECK(status!='retry_wait' OR attempts<3),
  CHECK((status IN ('failed','retry_wait') AND error_code IS NOT NULL) OR (status NOT IN ('failed','retry_wait') AND error_code IS NULL))
 );
+CREATE TABLE manual_import_receipt_members (
+    candidate_id TEXT NOT NULL REFERENCES rss_candidates(id) ON DELETE RESTRICT,
+    operation_id TEXT NOT NULL UNIQUE REFERENCES import_journal(operation_id) ON DELETE RESTRICT,
+    media_type TEXT NOT NULL CHECK(media_type IN ('tv','movies')),
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (candidate_id, operation_id)
+) STRICT;
 CREATE TABLE manual_import_receipts (
     candidate_id TEXT PRIMARY KEY NOT NULL REFERENCES rss_candidates(id) ON DELETE RESTRICT,
     operation_id TEXT NOT NULL UNIQUE REFERENCES import_journal(operation_id) ON DELETE RESTRICT,
@@ -3035,6 +3042,7 @@ CREATE UNIQUE INDEX manual_import_commands_active ON manual_import_commands(oper
 CREATE INDEX manual_import_commands_batch ON manual_import_commands(batch_id,created_at,id);
 CREATE INDEX manual_import_commands_history ON manual_import_commands(created_at,id);
 CREATE INDEX manual_import_commands_ready ON manual_import_commands(status,next_attempt_at,priority,created_at,id);
+CREATE INDEX manual_import_receipt_members_operation ON manual_import_receipt_members(operation_id);
 CREATE INDEX manual_import_receipts_operation ON manual_import_receipts(operation_id);
 CREATE INDEX metadata_files_media ON metadata_files(media_path) WHERE media_path IS NOT NULL;
 CREATE INDEX metadata_files_owner ON metadata_files(media_type,owner_id);
@@ -4469,12 +4477,20 @@ CREATE TRIGGER manual_import_receipt_admit BEFORE INSERT ON manual_import_receip
  SELECT CASE WHEN EXISTS(SELECT 1 FROM rss_candidate_imports WHERE candidate_id=NEW.candidate_id) THEN RAISE(ABORT,'manual receipt conflicts with RSS import') END;
 END;
 CREATE TRIGGER manual_import_receipt_immutable BEFORE UPDATE ON manual_import_receipts BEGIN SELECT RAISE(ABORT,'manual receipt is immutable'); END;
+CREATE TRIGGER manual_import_receipt_member_admit BEFORE INSERT ON manual_import_receipt_members BEGIN
+ SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM rss_candidates r WHERE r.id=NEW.candidate_id AND r.status='observed' AND r.media_type=NEW.media_type) THEN RAISE(ABORT,'manual receipt requires observed receipt') END;
+ SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM operations o JOIN import_journal j ON j.operation_id=o.id WHERE o.id=NEW.operation_id AND j.phase IN ('preview','staging','staged','published','committed') AND ((o.media_type='episode' AND NEW.media_type='tv') OR (o.media_type='movie' AND NEW.media_type='movies'))) THEN RAISE(ABORT,'manual receipt requires manual journal') END;
+ SELECT CASE WHEN EXISTS(SELECT 1 FROM rss_candidate_imports WHERE candidate_id=NEW.candidate_id) THEN RAISE(ABORT,'manual receipt conflicts with RSS import') END;
+END;
+CREATE TRIGGER manual_import_receipt_member_immutable BEFORE UPDATE ON manual_import_receipt_members BEGIN SELECT RAISE(ABORT,'manual receipt member is immutable'); END;
+CREATE TRIGGER manual_import_receipt_member_retained BEFORE DELETE ON manual_import_receipt_members BEGIN SELECT RAISE(ABORT,'manual receipt member must be retained'); END;
 CREATE TRIGGER manual_import_receipt_retained BEFORE DELETE ON manual_import_receipts BEGIN SELECT RAISE(ABORT,'manual receipt must be retained'); END;
 CREATE TRIGGER manual_receipt_after_complete AFTER UPDATE OF phase ON import_journal
-WHEN NEW.phase='complete' AND OLD.phase IS NOT 'complete' AND EXISTS(SELECT 1 FROM manual_import_receipts r WHERE r.operation_id=NEW.operation_id)
+WHEN NEW.phase='complete' AND OLD.phase IS NOT 'complete' AND EXISTS(SELECT 1 FROM manual_import_receipt_members r WHERE r.operation_id=NEW.operation_id)
 BEGIN
  INSERT INTO client_controls(candidate_id,automatic,action)
- SELECT r.candidate_id,1,'mark_imported' FROM manual_import_receipts r
+ SELECT r.candidate_id,1,'mark_imported' FROM manual_import_receipt_members r
+ JOIN manual_import_complete_coverage cov ON cov.candidate_id=r.candidate_id
  JOIN rss_candidates c ON c.id=r.candidate_id AND c.status='observed'
  JOIN providers p ON p.id=c.client_id AND p.revision=c.client_revision AND p.enabled=1
  JOIN provider_scopes s ON s.provider_id=p.id AND s.media_type=c.media_type
@@ -6796,7 +6812,10 @@ LEFT JOIN import_journal j ON j.operation_id=c.operation_id
 WHERE c.selected=1 AND (p.status IN ('queued','running','retry_wait') OR
  (j.phase!='complete' AND NOT(c.disposition='cancelled' AND j.phase='preview' AND j.path_failure_code IS NULL AND j.error_code IS NULL)));
 CREATE VIEW manual_import_complete_coverage AS
- SELECT candidate_id FROM manual_import_receipts r JOIN import_journal j ON j.operation_id=r.operation_id WHERE j.phase='complete';
+ SELECT m.candidate_id FROM manual_import_receipt_members m
+ JOIN import_journal j ON j.operation_id=m.operation_id
+ GROUP BY m.candidate_id
+ HAVING count(*)>0 AND count(*)=sum(CASE WHEN j.phase='complete' THEN 1 ELSE 0 END);
 CREATE VIEW moving_owners AS SELECT media_type,owner_id,root_id,old_path,new_path FROM library_moves WHERE phase IN ('queued','moving','attention');
 CREATE VIEW moving_paths AS SELECT old_path AS path FROM moving_owners UNION ALL SELECT new_path FROM moving_owners;
 CREATE VIEW release_payload_usage AS SELECT

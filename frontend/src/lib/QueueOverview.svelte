@@ -8,6 +8,7 @@
   import { controlDownload, removeExternal } from './api';
   import PendingReleases from './PendingReleases.svelte';
   import InteractiveImportModal from './InteractiveImportModal.svelte';
+  import PathPicker from './PathPicker.svelte';
   import SavedViews from './SavedViews.svelte';
   import { importReasons, refusedByProfile } from './release-reasons';
   import { reason, statusLabel } from './download-status';
@@ -314,6 +315,7 @@
                   {#if allowed(snapshot,item,'import') && item.processing !== 'blocked'}
                     {#if !item.receipt_id}
                       <label>{tr("Local file or folder for")} {item.download.name}<input disabled={marking} bind:value={paths[id]} placeholder="/downloads/…" /></label>
+                      <PathPicker path={paths[id] ?? ''} label={tr('Browse local path for {0}', { 0: item.download.name })} files allowFolder disabled={disabled || busy || marking} choose={value => { paths[id] = value; }} />
                     {/if}
                     <button disabled={disabled || busy || marking || (!item.receipt_id && !paths[id]?.trim())} onclick={() => batch(snapshot,[item],'import')}>{tr("Import")}</button>
                   {/if}
@@ -346,6 +348,7 @@
   {#if interactiveImport}
     <InteractiveImportModal
       domain={interactiveImport.domain}
+      allowDomainSwitch={!interactiveImport.downloadId}
       initialFolder={interactiveImport.folder ?? ''}
       downloadId={interactiveImport.downloadId ?? null}
       title={interactiveImport.title ?? ''}

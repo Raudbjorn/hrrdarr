@@ -541,6 +541,7 @@ await withMockApp(
       assert.equal(state.searchInputs.length, beforeCount + 1, `${domain} interactive search must auto-run on open`);
       assert.equal(state.searchInputs.at(-1).mode, 'interactive');
       assert.equal(state.searchInputs.at(-1).indexer_id, undefined, 'Auto-run must query all enabled indexers');
+      assert.equal(state.searchInputs.at(-1).indexers, undefined, 'Auto-run must omit explicit indexers list');
       assert.equal(await panel.getByRole('heading', { name: 'Review only' }).count(), 0);
 
       // Verify new columns render Protocol, Languages, Indexer flags, History, CF score/badges, Rejections.
@@ -569,6 +570,7 @@ await withMockApp(
       assert.equal(state.searchInputs.length, autoBefore + 1);
       assert.equal(state.searchInputs.at(-1).mode, 'automatic');
       assert.equal(state.searchInputs.at(-1).indexer_id, undefined);
+      assert.equal(state.searchInputs.at(-1).indexers, undefined);
     }
 
     // 2. Auto-run from Wanted & Calendar (switch back to TV workspace first)

@@ -55,7 +55,8 @@
         if(!items.length || offset>=total)break;
       }
       indexerStatus=indexers.length?'':'Enable automatic search on an indexer first.';
-      options.indexer=indexers.length?'all':null;
+      if (!indexers.length) options.indexer = null;
+      else if (options.indexer === null) options.indexer = 'all';
     }
     indexers=[];
     options.indexer=null;

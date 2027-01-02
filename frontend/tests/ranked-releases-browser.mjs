@@ -196,6 +196,7 @@ try {
     assert.equal(createdInputs.length, 1);
     assert.equal(createdInputs[0].mode, 'interactive');
     assert.equal(createdInputs[0].indexer_id, undefined);
+    assert.equal(createdInputs[0].indexers, undefined);
     // Automatic multi-indexer search is enabled for All enabled indexers.
     assert.equal(await panel.getByRole('button', { name: 'Search and download best match', exact: true }).isEnabled(), true);
     assert.deepEqual(await panel.locator('tbody td:first-child strong').allTextContents(), ['Repack', 'Original']);

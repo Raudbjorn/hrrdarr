@@ -34,7 +34,46 @@
   let formats = $state(new Map<number, string>());
   let formatError = $state('');
   let history = $state<NamedHistoryEvent[]>([]);
+  let historyLoaded = $state(false);
+  let historyComplete = $state(false);
+  let historyTotal = $state(0);
+  let historyError = $state('');
+  let historyEpoch = 0;
   let alive = true;
+
+  async function loadHistory() {
+    const epoch = ++historyEpoch;
+    const collected: NamedHistoryEvent[] = [];
+    let total = 0;
+    const baseQuery =
+      target.media_type === 'episode'
+        ? { media_type: 'tv' as const, episode_id: target.id, limit: 100 }
+        : { media_type: 'movies' as const, movie_id: target.id, limit: 100 };
+    for (let page = 0; page < 5; page++) {
+      const response = await getHistory({ ...baseQuery, offset: page * 100 });
+      if (!alive || epoch !== historyEpoch) return;
+      if (!response.ok) {
+        historyError = response.error;
+        if (page === 0) {
+          historyLoaded = false;
+          historyComplete = false;
+        } else {
+          history = collected;
+          historyLoaded = true;
+          historyComplete = false;
+        }
+        return;
+      }
+      collected.push(...response.data.items);
+      total = response.data.total;
+      if (!response.data.items.length || collected.length >= total) break;
+    }
+    history = collected;
+    historyTotal = total;
+    historyLoaded = true;
+    historyComplete = collected.length >= total;
+    historyError = '';
+  }
 
   function matched(found: ReleaseTarget | null) {
     if (!found) return 'no library target';
@@ -58,16 +97,10 @@
       if (response.ok) formats = new Map(response.data.map(f => [f.id, f.name]));
       else formatError = response.error;
     });
-    const historyQuery =
-      target.media_type === 'episode'
-        ? { media_type: 'tv' as const, episode_id: target.id, limit: 50, offset: 0 }
-        : { media_type: 'movies' as const, movie_id: target.id, limit: 50, offset: 0 };
-    void getHistory(historyQuery).then(response => {
-      if (!alive) return;
-      if (response.ok) history = response.data.items;
-    });
+    void loadHistory();
     return () => {
       alive = false;
+      ++historyEpoch;
     };
   });
 </script>
@@ -114,7 +147,19 @@
     <button type="button" onclick={() => onsettings(domain)}>{tr('Open background delay settings')}</button>
   </div>
   {#if formatError}<p role="alert">{tr('Format names unavailable.')} {formatError}</p>{/if}
-  <SearchGrabPanel {initialSearch} {target} {season} {formats} {history} {releaseSummary} />
+  <SearchGrabPanel
+    {initialSearch}
+    {target}
+    {season}
+    {formats}
+    {history}
+    {historyLoaded}
+    {historyComplete}
+    {historyTotal}
+    {historyError}
+    onrefreshhistory={() => void loadHistory()}
+    {releaseSummary}
+  />
 </section>
 
 <style>

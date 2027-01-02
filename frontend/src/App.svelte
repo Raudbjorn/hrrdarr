@@ -1295,10 +1295,7 @@
       title={interactiveImport.title ?? ''}
       onclose={() => { interactiveImport = null; }}
       oncomplete={({ domain: d }) => {
-        if (selected && selected.media_type === d) {
-          void load(page?.offset ?? 0);
-          void select(selected.id, episodeOffset);
-        }
+        refreshAfterScan({ domain: d, owners: selected && selected.media_type === d ? [selected.id] : null });
       }}
     />
   {/if}

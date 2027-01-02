@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { compareOffers, columns } from '../src/lib/release-order.ts';
 import {
+  MAX_CUSTOM_RELEASE_PRESETS,
+  MAX_CUSTOM_RELEASE_STORAGE_CHARS,
   decodeCustomPresets,
   decodeIndexerFlags,
   evaluateCustomRule,
@@ -9,6 +11,7 @@ import {
   matchesReleaseFilters,
   releaseLanguages,
   resolveReleaseProtocol,
+  saveCustomReleaseFilters,
 } from '../src/lib/release-filters.ts';
 
 function makeOffer(overrides = {}) {
@@ -180,4 +183,60 @@ test('built-in filters and custom release rules evaluate AND/OR conditions and v
   );
   assert.equal(presets.length, 1);
   assert.equal(presets[0].name, 'High Score');
+});
+
+test('history matching preserves dotted release groups like .NTb while stripping recognized media extensions', () => {
+  const history = [
+    { origin: 'native_import', source: '/downloads/Harbor.S01E01.1080p.WEB-DL.NTb.mkv', destination: '/tv/Harbor/S01E01.mkv', imported_at: '2026-12-01T12:00:00Z' },
+  ];
+  assert.equal(matchReleaseHistory('Harbor.S01E01.1080p.WEB-DL.NTb', history).status, 'imported');
+  assert.equal(matchReleaseHistory('Harbor.S01E01.1080p.WEB-DL.GROUP', history).status, 'none');
+});
+
+test('saveCustomReleaseFilters rejects >24 presets and oversized payloads without corrupting storage', () => {
+  const backing = new Map();
+  const prev = globalThis.localStorage;
+  globalThis.localStorage = {
+    getItem: k => backing.get(k) ?? null,
+    setItem: (k, v) => { backing.set(k, String(v)); },
+    removeItem: k => { backing.delete(k); },
+  };
+  try {
+    const valid24 = Array.from({ length: MAX_CUSTOM_RELEASE_PRESETS }, (_, i) => ({
+      name: `Preset ${i + 1}`,
+      match: 'all',
+      rules: [{ field: 'title', operator: 'contains', value: `v${i}` }],
+    }));
+    assert.equal(saveCustomReleaseFilters(valid24), true);
+    assert.equal(decodeCustomPresets(backing.get('hrrdarr.release-filters.v1')).length, MAX_CUSTOM_RELEASE_PRESETS);
+
+    // 25th preset must be rejected instead of truncating the 24th.
+    const over25 = [...valid24, { name: 'Preset 25', match: 'all', rules: [{ field: 'title', operator: 'contains', value: 'x' }] }];
+    assert.equal(saveCustomReleaseFilters(over25), false);
+    assert.equal(decodeCustomPresets(backing.get('hrrdarr.release-filters.v1')).length, MAX_CUSTOM_RELEASE_PRESETS);
+
+    // Maximum UI-permitted payload (24 presets x 12 rules x 120-char values) saves AND reloads all 24 cleanly.
+    const maxValid = Array.from({ length: MAX_CUSTOM_RELEASE_PRESETS }, (_, i) => ({
+      name: `Max ${i + 1} ${'x'.repeat(50)}`,
+      match: 'all',
+      rules: Array.from({ length: 12 }, () => ({ field: 'title', operator: 'contains', value: 'a'.repeat(120) })),
+    }));
+    assert.ok(JSON.stringify(maxValid).length <= MAX_CUSTOM_RELEASE_STORAGE_CHARS);
+    assert.equal(saveCustomReleaseFilters(maxValid), true);
+    assert.equal(decodeCustomPresets(backing.get('hrrdarr.release-filters.v1')).length, MAX_CUSTOM_RELEASE_PRESETS);
+
+    // Oversized serialized payload (> MAX_CUSTOM_RELEASE_STORAGE_CHARS) is rejected before writing.
+    const oversized = Array.from({ length: MAX_CUSTOM_RELEASE_PRESETS }, (_, i) => ({
+      name: `Huge ${i + 1}`,
+      match: 'all',
+      rules: Array.from({ length: 12 }, () => ({ field: 'title', operator: 'contains', value: 'z'.repeat(250) })),
+    }));
+    assert.ok(JSON.stringify(oversized).length > MAX_CUSTOM_RELEASE_STORAGE_CHARS);
+    assert.equal(saveCustomReleaseFilters(oversized), false);
+    // Existing 24 valid presets remain intact.
+    assert.equal(decodeCustomPresets(backing.get('hrrdarr.release-filters.v1')).length, MAX_CUSTOM_RELEASE_PRESETS);
+  } finally {
+    if (prev === undefined) delete globalThis.localStorage;
+    else globalThis.localStorage = prev;
+  }
 });
