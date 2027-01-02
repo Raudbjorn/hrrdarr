@@ -18,8 +18,21 @@
   import TagsPanel from './lib/TagsPanel.svelte';
   import LibraryTagsPanel from './lib/LibraryTagsPanel.svelte';
   import CreateTags from './lib/CreateTags.svelte';
-  import type { UiSettings, LibraryLayout, LibrarySavedFilter, LibrarySort, MetadataRefreshTarget } from './lib/api.generated';
+  import type { UiSettings, LibraryFilterPreset, LibraryLayout, LibrarySavedFilter, LibrarySort, MetadataRefreshTarget } from './lib/api.generated';
   import {extraColumns} from './lib/display';
+  import {
+    LIBRARY_EDITOR_CHUNK_SIZE,
+    LIBRARY_SEASON_CHUNK_SIZE,
+    formatBulkPartialFailure,
+    runChunked,
+  } from './lib/bulk-runner';
+  import {
+    effectiveColumns,
+    loadLibraryViewOptions,
+    overviewColumnsFor,
+    saveLibraryViewOptions,
+    type LibraryViewOptions,
+  } from './lib/library-index-state';
   import { showTimesIn } from './lib/instant';
   import { createMetadataCommand, type Result as UiResult } from './lib/api';
   import UiSettingsPanel from './lib/UiSettingsPanel.svelte';
@@ -119,7 +132,7 @@
   function openHealthSettings(domain: MediaDomain) {
     healthSettingsRequest = { domain, nonce: ++healthSettingsNonce };
     healthNavigation = `Opening ${domain} completed-download settings…`;
-    navigate('activity');
+    navigate('providers');
   }
   let providerVersion = $state(0);
   let activityWrite = $state<SettingsWriteState>('idle');
@@ -133,6 +146,7 @@
         ? 'uncertain'
         : 'idle',
   );
+  let cdhWrite = $state<SettingsWriteState>('idle');
   let searchTarget: MediaTarget | null = $state(null);
   let view = $state<ViewId | 'settings-index' | 'not-found'>('library'), notFoundPath = $state('');
   let route = $state<Route>({kind:'view',view:'library'});
@@ -355,8 +369,14 @@
     unresolvedWrites.sync(activityWrite === 'uncertain', {
       key: 'settings:activity',
       kind: 'settings',
-      summary: 'Activity or download-handling write outcome unknown.',
+      summary: 'Activity queue write outcome unknown.',
       routeHash: hashFor('activity'),
+    });
+    unresolvedWrites.sync(cdhWrite === 'uncertain', {
+      key: 'settings:download-handling',
+      kind: 'settings',
+      summary: 'Completed-download handling or refresh schedule write outcome unknown.',
+      routeHash: hashFor('providers'),
     });
     unresolvedWrites.sync(fileWrite === 'uncertain', {
       key: 'library:files',
@@ -423,8 +443,8 @@
   });
   let domain: MediaDomain = $state(untrack(() => preferences?.default_domain ?? 'tv')), page: LibraryPage | null = $state(null), selected: LibraryItem | null = $state(null);
   const display = $derived(preferences?.[domain].display);
-  const appLanguage = $derived(preferences?.language ?? preferences?.tv.display?.language ?? preferences?.movies.display?.language);
-  const appTheme = $derived(preferences?.theme ?? preferences?.tv.display?.theme ?? preferences?.movies.display?.theme);
+  const appLanguage = $derived(preferences?.language ?? display?.language);
+  const appTheme = $derived(preferences?.theme ?? display?.theme);
   const headerColor = $derived(preferences?.header_color ?? 'default');
   const tr = provideLanguage(() => appLanguage);
   $effect(() => { document.documentElement.lang = appLanguage ?? 'en'; });
@@ -442,8 +462,26 @@
     return () => { media.removeEventListener('change', apply); delete document.documentElement.dataset.theme; };
   });
   let layout=$state<LibraryLayout>('table');
+  let preset=$state<LibraryFilterPreset>('all');
   let savedFilter=$state<LibrarySavedFilter|null>(null);
   let filter=$state(''), sort=$state<LibrarySort>('title'), descending=$state(false);
+  let viewOptionsByDomain=$state<Record<MediaDomain, LibraryViewOptions>>({
+    tv: loadLibraryViewOptions('tv'),
+    movies: loadLibraryViewOptions('movies'),
+  });
+  const activeViewOptions = $derived(viewOptionsByDomain[domain]);
+  function updateViewOptions(next: LibraryViewOptions) {
+    const scope = domain;
+    const prev = viewOptionsByDomain[scope];
+    viewOptionsByDomain = { ...viewOptionsByDomain, [scope]: next };
+    saveLibraryViewOptions(scope, next);
+    const colsChanged = JSON.stringify(prev.columnsOverride) !== JSON.stringify(next.columnsOverride);
+    const limitChanged = prev.pageSizeOverride !== next.pageSizeOverride;
+    const overviewChanged = layout === 'overview' && JSON.stringify(overviewColumnsFor(scope, prev)) !== JSON.stringify(overviewColumnsFor(scope, next));
+    if (colsChanged || limitChanged || overviewChanged) {
+      void load(limitChanged ? 0 : page?.offset ?? 0);
+    }
+  }
   function resetView() {
     const defaults = preferences?.[domain];
     layout = defaults?.layout ?? 'table';
@@ -459,8 +497,21 @@
     void load();
   }
   function libraryQuery() {
-    return {q:filter, saved_filter:savedFilter?.id, filter_revision:savedFilter?.revision, sort, descending,
-      columns:extraColumns(preferences?.[domain].display?.columns ?? []).join(','), limit:preferences?.[domain].limit ?? 25};
+    const opts = viewOptionsByDomain[domain];
+    const baseCols = extraColumns(effectiveColumns(domain, preferences?.[domain].display?.columns, opts));
+    const mergedCols = layout === 'overview'
+      ? [...new Set([...baseCols, ...overviewColumnsFor(domain, opts)])]
+      : baseCols;
+    return {
+      q: filter,
+      preset: preset !== 'all' ? preset : undefined,
+      saved_filter: savedFilter?.id,
+      filter_revision: savedFilter?.revision,
+      sort,
+      descending,
+      columns: mergedCols.join(','),
+      limit: opts.pageSizeOverride ?? preferences?.[domain].limit ?? 25,
+    };
   }
   let rootId=$state<number|null>(null), newProfileId=$state<number|null>(null), rootLocked=$state(false);
   let newMonitored=$state(true), createFolder=$state(false), openSearch=$state(false);
@@ -613,8 +664,9 @@
   const tagRelatedWithDelay=$derived<Record<MediaDomain,SettingsWriteState>>({tv:delayWrites.tv!=='idle'?delayWrites.tv:tagRelatedWrites.tv,movies:delayWrites.movies!=='idle'?delayWrites.movies:tagRelatedWrites.movies});
   const tagRelatedWithProfiles=$derived<Record<MediaDomain,SettingsWriteState>>({tv:releaseWrites.tv!=='idle'?releaseWrites.tv:tagRelatedWithDelay.tv,movies:releaseWrites.movies!=='idle'?releaseWrites.movies:tagRelatedWithDelay.movies});
   const profileUsageVersion=$derived({tv:delayUsageVersion.tv+releaseUsageVersion.tv+providerVersion,movies:delayUsageVersion.movies+releaseUsageVersion.movies+providerVersion});
-  const tagRelatedWithProviders=$derived<Record<MediaDomain,SettingsWriteState>>({tv:providerWrite!=='idle'?providerWrite:tagRelatedWithProfiles.tv,movies:providerWrite!=='idle'?providerWrite:tagRelatedWithProfiles.movies});
+  const tagRelatedWithProviders=$derived<Record<MediaDomain,SettingsWriteState>>({tv:providerWrite!=='idle'?providerWrite:cdhWrite!=='idle'?cdhWrite:tagRelatedWithProfiles.tv,movies:providerWrite!=='idle'?providerWrite:cdhWrite!=='idle'?cdhWrite:tagRelatedWithProfiles.movies});
   const providerRelatedWrite=$derived(activityWrite!=='idle'?activityWrite:tagWrites.tv!=='idle'?tagWrites.tv:tagWrites.movies);
+  const activityRelatedWrite=$derived(providerWrite!=='idle'?providerWrite:cdhWrite);
   let adding = $state(false), term = $state(''), results: LookupResult[] = $state([]), choice: LookupResult | null = $state(null), path = $state(''), searching = $state(false), searched = $state(false);
   let episodeOrder = $state('aired'), newEpisodeOrder = $state('aired');
   let seriesType = $state(''), seasonFolder = $state(''), sceneNumbering = $state(''), newItems = $state(''), availability = $state('');
@@ -653,6 +705,8 @@
   const pendingListEdits = new Map<number, {monitored:boolean; settings?:LibraryItem['settings']}>();
   let pendingDetailFlag:boolean|undefined;
   let bulkError=$state('');
+  let bulkProgress=$state('');
+  let bulkStopRequested=$state(false);
   async function load(offset = 0) {
     pendingListEdits.clear();
     const version = ++listVersion, scope = domain; loading = true; error = '';
@@ -671,6 +725,13 @@
   }
   function applySavedFilter(next:LibrarySavedFilter|null) {
     savedFilter=next;
+    if (next) preset='all';
+    page=null;
+    void load();
+  }
+  function applyPreset(next:LibraryFilterPreset) {
+    preset=next;
+    if (next!=='all') savedFilter=null;
     page=null;
     void load();
   }
@@ -714,67 +775,154 @@
     refreshProgress = `${accepted} of ${titles.length} ${scope === 'tv' ? 'TV' : 'movie'} metadata refresh requests confirmed. Open a title to check command status.`;
     refreshingTitles = false;
   }
-  async function monitorTitles(ids:number[], patch:LibraryPatch | LibraryUpdate[], owners:LibraryItem[]=page?.items ?? []) {
-    const seasonEdit=Array.isArray(patch);
-    if (seasonEdit && domain!=='tv') return false;
-    const settingsEdit=seasonEdit || Object.keys(patch).some(key=>key!=='monitored');
+  async function monitorTitles(
+    ids: number[],
+    patch: LibraryPatch | LibraryUpdate[],
+    owners: LibraryItem[] = page?.items ?? [],
+  ): Promise<{ ok: boolean; remainingIds?: number[] }> {
+    const seasonEdit = Array.isArray(patch);
+    if (seasonEdit && domain !== 'tv') return { ok: false };
+    const settingsEdit = seasonEdit || Object.keys(patch).some(key => key !== 'monitored');
     if (libraryLocked || !ids.length || !page || (settingsEdit && (settingsDirty || seasonDirty || detailLoading)) ||
-        !ids.every(id=>owners.some(item=>item.id===id && item.media_type===domain))) return false;
+        !ids.every(id => owners.some(item => item.id === id && item.media_type === domain))) return { ok: false };
     ++importReadEpoch;
-    const scope=domain;
-    saving=true; error=''; notice=''; bulkError='';
+    const scope = domain;
+    saving = true;
+    error = '';
+    notice = '';
+    bulkError = '';
+    bulkProgress = '';
+    bulkStopRequested = false;
     // A lost or mismatched receipt can follow a committed season change.
     // Re-read the open owner without discarding a new draft or changing scope.
     async function reloadSeasonDetail() {
-      if (seasonEdit && alive && domain===scope && !settingsDirty && !seasonDirty &&
+      if (seasonEdit && alive && domain === scope && !settingsDirty && !seasonDirty &&
           !detailLoading && selected && ids.includes(selected.id)) await select(selected.id);
     }
-    const result=seasonEdit ? await saveSelectedSeasons(patch) : await editLibrary(scope,{ids,patch});
-    saving=false;
-    if(!result.ok) {
-      bulkError=result.error;
-      await reloadSeasonDetail();
-      if (scope!==domain) return false;
-      if (result.status===undefined || result.status>=500) {
-        await load(page?.offset??0);
-        if (scope===domain && settingsEdit) {
-          bulkError=`${result.error} The save may have completed. Check the selected titles before retrying.`;
-        }
+
+    function applyUpdatedRows(rows: LibraryItem[]) {
+      const updated = new Map(rows.map(item => [item.id, item]));
+      if (loading) for (const item of rows) {
+        pendingListEdits.set(item.id, {
+          ...pendingListEdits.get(item.id),
+          monitored: item.monitored,
+          ...(settingsEdit ? { settings: item.settings } : {}),
+        });
       }
-      return false;
+      if (detailLoading && selectionOwner && updated.has(selectionOwner.id))
+        pendingDetailFlag = updated.get(selectionOwner.id)!.monitored;
+      if (page) page = { ...page, items: page.items.map(item => updated.get(item.id) ?? item) };
+      return updated;
     }
-    if(scope!==domain)return false;
+
+    const chunkSize = seasonEdit ? LIBRARY_SEASON_CHUNK_SIZE : LIBRARY_EDITOR_CHUNK_SIZE;
+    if (ids.length <= chunkSize) {
+      const result = seasonEdit ? await saveSelectedSeasons(patch) : await editLibrary(scope, { ids, patch });
+      saving = false;
+      if (!result.ok) {
+        bulkError = result.error;
+        await reloadSeasonDetail();
+        if (scope !== domain) return { ok: false };
+        if (result.status === undefined || result.status >= 500) {
+          await load(page?.offset ?? 0);
+          if (scope === domain && settingsEdit) {
+            bulkError = `${result.error} The save may have completed. Check the selected titles before retrying.`;
+          }
+        }
+        return { ok: false };
+      }
+      if (scope !== domain) return { ok: false };
+      ++importReadEpoch;
+      if (!Array.isArray(result.data) || result.data.length !== ids.length ||
+          !ids.every(id => result.data.some(item => item?.id === id && item.media_type === scope))) {
+        bulkError = 'The editor returned unexpected titles. Reload the library to verify the changes.';
+        await reloadSeasonDetail();
+        return { ok: false };
+      }
+      const updated = applyUpdatedRows(result.data);
+      if (selected && updated.has(selected.id)) {
+        if (settingsEdit) await select(selected.id);
+        else selected = { ...selected, monitored: updated.get(selected.id)!.monitored };
+      }
+      if ((savedFilter || preset !== 'all') && scope === domain) await load();
+      notice = seasonEdit ? `Saved seasons for ${result.data.length} selected series.` :
+        settingsEdit && !patch.episode_monitor ? `Saved settings for ${result.data.length} selected titles.` : `Updated monitoring for ${result.data.length} selected titles.`;
+      return { ok: true };
+    }
+
+    // Multi-batch chunked execution for selections above backend single-transaction limits.
+    const noun = seasonEdit ? 'series' : 'titles';
+    const allUpdated: LibraryItem[] = [];
+    const run = seasonEdit
+      ? await runChunked({
+          items: patch,
+          chunkSize: LIBRARY_SEASON_CHUNK_SIZE,
+          isCurrent: () => alive && scope === domain,
+          isCancelled: () => bulkStopRequested,
+          onProgress: next => {
+            bulkProgress = `Saving seasons batch ${next.activeChunk} of ${next.totalChunks} (${next.completedItems} of ${next.totalItems} series)…`;
+          },
+          execute: async chunk => {
+            const res = await saveSelectedSeasons(chunk);
+            if (!res.ok) return { ok: false, error: res.error, uncertain: res.status === undefined || res.status >= 500 };
+            const expected = chunk.map(item => item.id);
+            if (!Array.isArray(res.data) || res.data.length !== expected.length ||
+                !expected.every(id => res.data.some(item => item?.id === id && item.media_type === scope))) {
+              return { ok: false, error: 'The editor returned unexpected titles.', uncertain: true };
+            }
+            allUpdated.push(...res.data);
+            applyUpdatedRows(res.data);
+            return { ok: true, data: res.data };
+          },
+        })
+      : await runChunked({
+          items: ids,
+          chunkSize: LIBRARY_EDITOR_CHUNK_SIZE,
+          isCurrent: () => alive && scope === domain,
+          isCancelled: () => bulkStopRequested,
+          onProgress: next => {
+            bulkProgress = `Saving batch ${next.activeChunk} of ${next.totalChunks} (${next.completedItems} of ${next.totalItems} titles)…`;
+          },
+          execute: async chunk => {
+            const res = await editLibrary(scope, { ids: chunk, patch });
+            if (!res.ok) return { ok: false, error: res.error, uncertain: res.status === undefined || res.status >= 500 };
+            if (!Array.isArray(res.data) || res.data.length !== chunk.length ||
+                !chunk.every(id => res.data.some(item => item?.id === id && item.media_type === scope))) {
+              return { ok: false, error: 'The editor returned unexpected titles.', uncertain: true };
+            }
+            allUpdated.push(...res.data);
+            applyUpdatedRows(res.data);
+            return { ok: true, data: res.data };
+          },
+        });
+    saving = false;
+    bulkProgress = '';
+    if (!alive || scope !== domain) return { ok: false };
     ++importReadEpoch;
-    if (!Array.isArray(result.data) || result.data.length!==ids.length ||
-        !ids.every(id=>result.data.some(item=>item?.id===id && item.media_type===scope))) {
-      bulkError='The editor returned unexpected titles. Reload the library to verify the changes.';
+    const updatedMap = new Map(allUpdated.map(item => [item.id, item]));
+    if (selected && updatedMap.has(selected.id)) {
+      if (settingsEdit) await select(selected.id);
+      else selected = { ...selected, monitored: updatedMap.get(selected.id)!.monitored };
+    }
+    if ((savedFilter || preset !== 'all') && scope === domain) await load();
+    if (run.failedChunks.length || run.cancelled) {
+      bulkError = formatBulkPartialFailure(seasonEdit ? 'Saved seasons for' : 'Updated', noun, run);
+      if (run.uncertain) await load(page?.offset ?? 0);
       await reloadSeasonDetail();
-      return false;
+      const remainingIds = seasonEdit
+        ? (run.remainingItems as LibraryUpdate[]).map(item => item.id)
+        : (run.remainingItems as number[]);
+      return { ok: false, remainingIds };
     }
-    const updated=new Map(result.data.map(item=>[item.id,item]));
-    if(loading)for(const item of result.data) {
-      // An older GET may still own the page order and statistics. Preserve
-      // settings acknowledged during that read, even across a later flag edit.
-      pendingListEdits.set(item.id,{
-        ...pendingListEdits.get(item.id),
-        monitored:item.monitored,
-        ...(settingsEdit ? {settings:item.settings} : {}),
-      });
-    }
-    if(detailLoading && selectionOwner && updated.has(selectionOwner.id))
-      pendingDetailFlag=updated.get(selectionOwner.id)!.monitored;
-    if(page)page={...page,items:page.items.map(item=>updated.get(item.id)??item)};
-    if(selected && updated.has(selected.id)){
-      if(settingsEdit) await select(selected.id);
-      else selected={...selected,monitored:updated.get(selected.id)!.monitored};
-    }
-    if(savedFilter && scope===domain) await load();
-    notice=seasonEdit ? `Saved seasons for ${result.data.length} selected series.` :
-      settingsEdit && !patch.episode_monitor ? `Saved settings for ${result.data.length} selected titles.` : `Updated monitoring for ${result.data.length} selected titles.`;
-    return true;
+    notice = seasonEdit
+      ? `Saved seasons for ${allUpdated.length} selected series across ${run.succeeded.length} batches.`
+      : settingsEdit && !patch.episode_monitor
+        ? `Saved settings for ${allUpdated.length} selected titles across ${run.succeeded.length} batches.`
+        : `Updated monitoring for ${allUpdated.length} selected titles across ${run.succeeded.length} batches.`;
+    return { ok: true };
   }
   function changeDomain(next: MediaDomain) {
-    filter='';savedFilter=null;searchAddedId=null;bulkError='';
+    filter='';preset='all';savedFilter=null;searchAddedId=null;bulkError='';bulkProgress='';
     domain=next; resetView(); ++profileVersion; profiles=null; profilesError=''; profilesLoading=false;
     ++searchVersion; page=null; adding=false; results=[]; choice=null;
     searching=false; searched=false; resetDestination(); void load();
@@ -1132,10 +1280,10 @@
   {#if view === 'collections'}<CollectionsPanel onadd={addMember} target={collectionTarget} ontaken={()=>collectionTarget=null} />{/if}
   {#if view === 'autotagging'}<AutoTaggingPanel target={autoTagTarget} ontaken={()=>autoTagTarget=null} />{/if}
   {#if view === 'wanted-missing' || view === 'wanted-cutoff'}<WantedPanel kind={view === 'wanted-cutoff' ? 'cutoff' : 'missing'} onkind={(next) => navigate(next === 'cutoff' ? 'wanted-cutoff' : 'wanted-missing')} onsettings={openDelay} />{/if}
-  {#if visited.indexers}<div hidden={view!=='indexers'}><ProviderPanel mode="indexers" relatedWrite={providerRelatedWrite} {tagVersions} onwrite={state=>indexersWrite=state} onchange={()=>providerVersion++}/></div>{/if}
-  {#if visited['download-clients']}<div hidden={view!=='download-clients'}><ProviderPanel mode="download-clients" relatedWrite={providerRelatedWrite} {tagVersions} onwrite={state=>downloadClientsWrite=state} onchange={()=>providerVersion++}/></div>{/if}
-  {#if visited.providers}<div hidden={view!=='providers'}><ProviderPanel mode="all" relatedWrite={providerRelatedWrite} {tagVersions} onwrite={state=>legacyProvidersWrite=state} onchange={()=>providerVersion++}/></div>{/if}
-  {#if visited.activity}<div hidden={view!=='activity'||route.kind==='receipt'}><ActivityPanel request={healthSettingsRequest} onnavigate={(nonce,accepted)=>{if(nonce===healthSettingsRequest?.nonce)healthNavigation=accepted?'':'Requested settings navigation was declined or its readback failed. Return to Health to request it again.';}} active={view==='activity'&&route.kind!=='receipt'} relatedWrite={providerWrite} {providerVersion} onwrite={state=>activityWrite=state}/></div>{/if}
+  {#if visited.indexers}<div hidden={view!=='indexers'}><ProviderPanel mode="indexers" active={view==='indexers'} {providerVersion} relatedWrite={providerRelatedWrite} {tagVersions} onwrite={state=>indexersWrite=state} onchange={()=>providerVersion++}/></div>{/if}
+  {#if visited['download-clients']}<div hidden={view!=='download-clients'}><ProviderPanel mode="download-clients" active={view==='download-clients'} {providerVersion} relatedWrite={providerRelatedWrite} {tagVersions} onwrite={state=>downloadClientsWrite=state} onchange={()=>providerVersion++}/></div>{/if}
+  {#if visited.providers}<div hidden={view!=='providers'}><ProviderPanel active={view==='providers'} request={healthSettingsRequest} onnavigate={(nonce,accepted)=>{if(nonce===healthSettingsRequest?.nonce)healthNavigation=accepted?'':'Requested settings navigation was declined or its readback failed. Return to Health to request it again.';}} relatedWrite={providerRelatedWrite} {tagVersions} {providerVersion} onwrite={state=>legacyProvidersWrite=state} oncdhwrite={state=>cdhWrite=state} onchange={()=>providerVersion++}/></div>{/if}
+  {#if visited.activity}<div hidden={view!=='activity'||route.kind==='receipt'}><ActivityPanel active={view==='activity'&&route.kind!=='receipt'} relatedWrite={activityRelatedWrite} {providerVersion} onwrite={state=>activityWrite=state}/></div>{/if}
   {#if visited.health}<div hidden={view!=='health'}><HealthPanel active={view==='health'} onsettings={openHealthSettings}/></div>{/if}
   {#if view==='events'||view==='logs'||view==='update-logs'||view==='updates'}
     {#key view}<SystemDiagnostics {view} onrss={next=>rssDomain=next}/>{/key}
@@ -1144,7 +1292,7 @@
   {#if view==='tasks'}<SystemTasks/>{/if}
   {#if view==='setup'}<SetupWizard onsaved={applyPreferences} onproviders={()=>providerVersion++} onclose={hash=>{transition(hash);}} />{/if}
   {#if view==='backup'}<BackupPanel/>{/if}
-  {#if healthNavigation&&view==='activity'}<p role="status">{healthNavigation}</p>{/if}
+  {#if healthNavigation&&view==='providers'}<p role="status">{healthNavigation}</p>{/if}
   {#if view === 'blocklist'}<BlocklistPanel />{/if}
   {#if visited['custom-formats']}<div hidden={view !== 'custom-formats'}><CustomFormatPanel /></div>{/if}
   {#if visited.qualities}<div hidden={view !== 'qualities'}><QualityDefinitionsPanel relatedWrites={profileWrites} onwritestate={(scope,state) => {qualityWrites[scope]=state;}} onchange={(scope) => {qualityCatalogVersions[scope]++;}} /></div>{/if}
@@ -1414,7 +1562,9 @@
       {/if}
     </article>
     {#key domain}
-      <LibraryList {domain} columns={display?.columns} {page} {loading} locked={libraryLocked} ontags={editSelectionTags} onmove={moveSelection} onremove={items=>removal?.choose(items)} presetLocked={fileDirty||settingsDirty||seasonDirty||detailLoading||profileWrites[domain]!=='idle'} selected={selected?.id}
+      <LibraryList {domain} columns={display?.columns} serverPageSize={preferences?.[domain].limit ?? 25} viewOptions={activeViewOptions} onviewoptions={updateViewOptions} {page} {preset} onpreset={applyPreset} {loading} locked={libraryLocked} ontags={editSelectionTags} onmove={moveSelection} onremove={items=>removal?.choose(items)} presetLocked={fileDirty||settingsDirty||seasonDirty||detailLoading||profileWrites[domain]!=='idle'} selected={selected?.id}
+        onmanualimport={() => openInteractiveImport(null, domain === 'tv' ? tr('Manual Import · TV') : tr('Manual Import · Movies'))}
+        {bulkProgress} onstopbulk={() => { bulkStopRequested = true; }}
         onfilewrite={busy=>{selectionFileWriting=busy;if(busy)++importReadEpoch;}} onfileschanged={refreshAfterScan}
         {savedFilter} onfilter={applySavedFilter} bind:query={filter} bind:sort bind:descending bind:layout filters={preferences?.[domain].filters ?? []} onload={load} onmonitor={monitorTitles} onrefresh={refreshTitles} {refreshingTitles} />
     {/key}

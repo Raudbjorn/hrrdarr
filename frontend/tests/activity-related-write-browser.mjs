@@ -13,7 +13,8 @@ try {
   const errors=[];page.on('pageerror',error=>errors.push(error.message));
   page.on('dialog',dialog=>{errors.push(`Unexpected dialog: ${dialog.message()}`);void dialog.dismiss();});
   const editor=page.getByRole('article',{name:'Provider editor'});
-  const activity=page.getByRole('region',{name:'Activity',exact:true});
+  // Reasoning: #907 moved refresh command history and CDH settings to Settings -> Providers (#908).
+  const handling=page.getByRole('region',{name:'Download client handling and refresh settings',exact:true});
   const api=async(method,path,data,status=200)=>{
     const response=await page.request[method](origin+path,{...(data===undefined?{}:{data}),timeout:10000});
     assert.equal(response.status(),status,await response.text());return response.json();
@@ -21,12 +22,10 @@ try {
   const scope=category=>({category,imported_category:null,recent_priority:0,older_priority:0});
   const client=await api('post','/api/v1/providers',{name:'Related write client',enabled:true,priority:1,settings:{implementation:'qbittorrent',endpoint:remote,tv:scope('tv'),movies:scope('movies')},credentials:{kind:'username_password',username:'fixture-user',password:'fixture-good'}},201);
   await page.goto(origin);
-  // Visit Activity once so it is mounted, then leave it hidden.
-  await navigate(page, 'Queue');
-  const total=async()=>{const text=await activity.getByText(/^\d+ matching commands$/).textContent();return Number(text.split(' ')[0]);};
-  await activity.getByText(/^\d+ matching commands$/).waitFor();
-  // Start a provider save and hold its PUT so the provider write stays busy.
   await navigate(page, 'Providers');
+  const total=async()=>{const text=await handling.getByText(/^\d+ matching commands$/).textContent();return Number(text.split(' ')[0]);};
+  await handling.getByText(/^\d+ matching commands$/).waitFor();
+  // Start a provider save and hold its PUT so the provider write stays busy.
   const list=page.getByRole('complementary',{name:'Saved providers'});
   await list.getByRole('button',{name:'Refresh providers',exact:true}).click();
   await list.getByRole('button',{name:new RegExp(`^${client.name.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')} `)}).click();
@@ -38,19 +37,17 @@ try {
   await page.route(pattern,route=>route.request().method()==='PUT'?release(route):route.fallback());
   await editor.getByRole('button',{name:'Save and enable',exact:true}).click();
   const heldRoute=await held;
-  // While the write is busy, open Activity: read() returns early because of the related write.
-  await navigate(page, 'Queue');
   await page.waitForTimeout(500);
   const before=await total();
   // The write fails with a conflict: providerVersion does not change.
   await heldRoute.fulfill({status:409,contentType:'application/json',body:JSON.stringify({error:'provider_revision_conflict',message:'Provider changed'})});
   await page.unroute(pattern);
-  // A new command created outside the UI must appear through Activity's own polling, no reload.
+  // A new command created outside the UI must appear through DownloadHandlingSettings's own polling, no reload.
   const created=await api('post','/api/v1/commands',{name:'refresh_downloads',target:{provider_id:client.id,media_type:'tv'},provider_revision:client.revision,priority:'normal'},202);
   assert.ok(created.id);
   const deadline=Date.now()+15000;let after=before;
   while(Date.now()<deadline){after=await total();if(after>before)break;await page.waitForTimeout(250);}
-  assert.ok(after>before,`Activity stopped polling after a failed related write (before ${before}, after ${after})`);
+  assert.ok(after>before,`Download handling stopped polling after a failed related write (before ${before}, after ${after})`);
   // Nothing was renamed on the server.
   const stored=await api('get',`/api/v1/providers/${client.id}`);
   assert.equal(stored.name,client.name);

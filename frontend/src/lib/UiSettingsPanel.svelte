@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { useTranslation } from './i18n';
+  import { INTERFACE_LANGUAGES, useTranslation } from './i18n';
   import DisplayControls from './DisplayControls.svelte';
   import { columns, defaultDisplay, HEADER_COLORS, sortKeys } from './display';
   import type { HeaderColor, InterfaceLanguage, Theme, UiSettings, MediaDomain } from './api.generated';
@@ -69,11 +69,16 @@
   }
   function updateDomainDisplay(domain: MediaDomain, nextDisplay: NonNullable<UiSettings['library']['tv']['display']>) {
     if (!draft) return;
-    draft.library[domain].display = {
-      ...nextDisplay,
-      theme: globalTheme,
-      language: globalLanguage,
-    };
+    const shared = draft.library.language;
+    if (shared && nextDisplay.language !== shared) {
+      // Preserve the other library's effective language when switching to scoped choices.
+      for (const d of domains) {
+        const display = draft.library[d].display ?? defaultDisplay(d);
+        draft.library[d].display = { ...display, language: shared };
+      }
+      delete draft.library.language;
+    }
+    draft.library[domain].display = { ...nextDisplay, theme: globalTheme };
     edit();
   }
   function add(domain: MediaDomain) {
@@ -148,9 +153,11 @@
           </select>
         </label>
         <label>{tr("Interface language")}
-          <select value={globalLanguage} onchange={event => setGlobalLanguage(event.currentTarget.value as InterfaceLanguage)}>
-            <option value="en" lang="en">English</option>
-            <option value="is" lang="is">Íslenska</option>
+          <select value={draft.library.language ?? ''} onchange={event => setGlobalLanguage(event.currentTarget.value as InterfaceLanguage)}>
+            <option value="" disabled>{tr("Per library")}</option>
+            {#each INTERFACE_LANGUAGES as option (option.code)}
+              <option value={option.code} lang={option.code}>{option.nativeName}</option>
+            {/each}
           </select>
         </label>
         <label>{tr("Starting library")}<select bind:value={draft.library.default_domain}><option value="tv">{tr("TV")}</option><option value="movies">{tr("Movies")}</option></select></label>
@@ -161,14 +168,14 @@
       <fieldset>
         <legend>{domain==='tv'?tr('TV series'):tr('Movies')}</legend>
         <div class="fields">
-          <label>{tr("View")}<select bind:value={view.layout}><option value="table">{tr("Table")}</option><option value="posters">{tr("Posters")}</option></select></label>
+          <label>{tr("View")}<select bind:value={view.layout}><option value="table">{tr("Table")}</option><option value="posters">{tr("Posters")}</option><option value="overview">{tr("Overview")}</option></select></label>
           <label>{tr("Titles per page")}<select bind:value={view.limit}>{#each [10,25,50,100] as size}<option value={size}>{size}</option>{/each}</select></label>
           <label>{tr("Sort by")}<select bind:value={view.sort}>{#each sortKeys(domain) as key}<option value={key}>{tr(columns[key])}</option>{/each}</select></label>
           <label><input type="checkbox" bind:checked={view.descending}/>{tr("Descending")}</label>
         </div>
         <DisplayControls
           {domain}
-          value={view.display ?? { ...defaultDisplay(domain), theme: globalTheme, language: globalLanguage }}
+          value={{ ...(view.display ?? defaultDisplay(domain)), theme: globalTheme, language: draft.library.language ?? view.display?.language ?? 'en' }}
           interfaceLanguage={globalLanguage}
           onchange={display => updateDomainDisplay(domain, display)}
         />

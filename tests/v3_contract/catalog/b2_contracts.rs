@@ -109,6 +109,199 @@ async fn localization_serves_english_and_icelandic_and_scopes_detail_route() -> 
 }
 
 #[tokio::test]
+async fn localization_covers_all_required_languages_and_canonical_keys_for_both_mounts()
+-> Result<(), Error> {
+    use hrrdarr::localization::{CANONICAL_V3_KEYS, InterfaceLanguage};
+
+    let sandbox =
+        Sandbox(std::env::temp_dir().join(format!("v3-loc-all-{}", uuid::Uuid::new_v4())));
+    std::fs::create_dir(&sandbox.0)?;
+    let db = Arc::new(Database::open_local(sandbox.0.join("instance.db")).await?);
+    let router = Router::new()
+        .merge(hrrdarr::library::router(db.clone()))
+        .nest("/sonarr", v3::router(db.clone(), MediaDomain::Tv))
+        .nest("/radarr", v3::router(db, MediaDomain::Movies));
+    let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let base = format!("http://{}", socket.local_addr()?);
+    let _server = Listener(tokio::spawn(async move {
+        axum::serve(socket, router).await.unwrap()
+    }));
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(15))
+        .no_proxy()
+        .build()?;
+
+    let en_strings = response(&client, &format!("{base}/sonarr/api/v3/localization"), 200).await;
+    let en_map = en_strings["strings"].as_object().unwrap();
+    for &(key, english) in CANONICAL_V3_KEYS {
+        assert_eq!(
+            en_map.get(key).and_then(Value::as_str),
+            Some(english),
+            "English canonical key {key}"
+        );
+    }
+
+    for (app, peer, domain, bad_domain_id) in [
+        ("sonarr", "radarr", MediaDomain::Tv, 30),
+        ("radarr", "sonarr", MediaDomain::Movies, 33),
+    ] {
+        let api = format!("{base}/{app}/api/v3");
+        let peer_api = format!("{base}/{peer}/api/v3");
+        // Reject unsupported and sibling-domain language IDs without altering state.
+        for bad_id in [0, -1, 999, bad_domain_id] {
+            write(
+                client.put(format!("{api}/config/ui/1")),
+                json!({"uiLanguage": bad_id}),
+                400,
+            )
+            .await;
+        }
+        let peer_before =
+            response(&client, &format!("{peer_api}/localization/language"), 200).await;
+
+        for &lang in InterfaceLanguage::ALL {
+            let lang_id = lang.v3_id(domain).unwrap();
+            let saved = write(
+                client.put(format!("{api}/config/ui/1")),
+                json!({"uiLanguage": lang_id}),
+                202,
+            )
+            .await;
+            assert_eq!(saved["uiLanguage"], lang_id, "{app} {}", lang.code());
+            assert_eq!(
+                response(&client, &format!("{api}/localization/language"), 200).await,
+                json!({"identifier": lang.code()}),
+                "{app} {}",
+                lang.code()
+            );
+            assert_eq!(
+                response(&client, &format!("{peer_api}/localization/language"), 200).await,
+                peer_before,
+                "changing {app} language must not mutate {peer}"
+            );
+
+            let body = response(&client, &format!("{api}/localization"), 200).await;
+            assert_eq!(body["id"], 0);
+            let strings = body["strings"].as_object().unwrap();
+            assert_eq!(strings.len(), en_map.len(), "{app} {}", lang.code());
+            for &(key, english) in CANONICAL_V3_KEYS {
+                let value = strings
+                    .get(key)
+                    .and_then(Value::as_str)
+                    .unwrap_or_else(|| panic!("{app} {} missing {key}", lang.code()));
+                assert!(
+                    !value.trim().is_empty(),
+                    "{app} {} blank {key}",
+                    lang.code()
+                );
+                if lang == InterfaceLanguage::En {
+                    assert_eq!(value, english, "{app} en {key}");
+                }
+            }
+            if lang != InterfaceLanguage::En {
+                let (expected_settings, expected_library) = match lang {
+                    InterfaceLanguage::Is => ("Stillingar", "Safn"),
+                    InterfaceLanguage::Da => ("Indstillinger", "Bibliotek"),
+                    InterfaceLanguage::Nb => ("Innstillinger", "Bibliotek"),
+                    InterfaceLanguage::Sv => ("Inställningar", "Bibliotek"),
+                    InterfaceLanguage::Fi => ("Asetukset", "Kirjasto"),
+                    InterfaceLanguage::De => ("Einstellungen", "Bibliothek"),
+                    InterfaceLanguage::Es => ("Ajustes", "Biblioteca"),
+                    InterfaceLanguage::Fr => ("Paramètres", "Bibliothèque"),
+                    InterfaceLanguage::It => ("Impostazioni", "Libreria"),
+                    InterfaceLanguage::Nl => ("Instellingen", "Bibliotheek"),
+                    InterfaceLanguage::Pl => ("Ustawienia", "Biblioteka"),
+                    InterfaceLanguage::PtBr => ("Configurações", "Biblioteca"),
+                    InterfaceLanguage::Ja => ("設定", "ライブラリ"),
+                    InterfaceLanguage::Ko => ("설정", "라이브러리"),
+                    InterfaceLanguage::ZhCn => ("设置", "媒体库"),
+                    InterfaceLanguage::En => unreachable!(),
+                };
+                assert_eq!(
+                    strings["Settings"],
+                    expected_settings,
+                    "{app} {}",
+                    lang.code()
+                );
+                assert_eq!(
+                    strings["Library"],
+                    expected_library,
+                    "{app} {}",
+                    lang.code()
+                );
+                assert_ne!(strings["Save"], "Save", "{app} {}", lang.code());
+                assert_ne!(strings["Calendar"], "Calendar", "{app} {}", lang.code());
+            }
+            if domain == MediaDomain::Tv {
+                assert_eq!(
+                    response(&client, &format!("{api}/localization/1"), 200).await,
+                    body
+                );
+            } else {
+                assert_eq!(
+                    client
+                        .get(format!("{api}/localization/1"))
+                        .send()
+                        .await?
+                        .status(),
+                    404
+                );
+            }
+        }
+        // Reset back to English before checking the sibling mount.
+        write(
+            client.put(format!("{api}/config/ui/1")),
+            json!({"uiLanguage": 1}),
+            202,
+        )
+        .await;
+    }
+
+    // Verify an untranslated derived key absent from de.json translates in Icelandic and
+    // falls back to its exact English label in German on both /sonarr and /radarr.
+    let de_pack: std::collections::BTreeMap<String, String> =
+        serde_json::from_str(include_str!("../../../frontend/src/lib/locales/de.json")).unwrap();
+    let (fallback_key, fallback_en) = en_map
+        .iter()
+        .find_map(|(k, v)| {
+            let label = v.as_str()?;
+            (!de_pack.contains_key(label)).then_some((k.clone(), label.to_owned()))
+        })
+        .expect("expected a derived V3 key absent from de.json");
+    for (app, domain) in [("sonarr", MediaDomain::Tv), ("radarr", MediaDomain::Movies)] {
+        let api = format!("{base}/{app}/api/v3");
+        write(
+            client.put(format!("{api}/config/ui/1")),
+            json!({"uiLanguage": InterfaceLanguage::Is.v3_id(domain).unwrap()}),
+            202,
+        )
+        .await;
+        let is_body = response(&client, &format!("{api}/localization"), 200).await;
+        assert_ne!(
+            is_body["strings"][&fallback_key],
+            fallback_en.as_str(),
+            "{app}: expected Icelandic translation for {fallback_key}"
+        );
+        write(
+            client.put(format!("{api}/config/ui/1")),
+            json!({"uiLanguage": InterfaceLanguage::De.v3_id(domain).unwrap()}),
+            202,
+        )
+        .await;
+        let de_body = response(&client, &format!("{api}/localization"), 200).await;
+        let de_map = de_body["strings"].as_object().unwrap();
+        assert_eq!(de_map["Settings"], "Einstellungen");
+        assert_eq!(de_map["DownloadClients"], "Download-Clients");
+        assert_eq!(
+            de_map.get(&fallback_key).and_then(Value::as_str),
+            Some(fallback_en.as_str()),
+            "{app}: expected English fallback for untranslated key {fallback_key}"
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn custom_format_exhaustive_individual_conditions_round_trip() -> Result<(), Error> {
     let sandbox = Sandbox(std::env::temp_dir().join(format!("v3-cf-all-{}", uuid::Uuid::new_v4())));
     std::fs::create_dir(&sandbox.0)?;

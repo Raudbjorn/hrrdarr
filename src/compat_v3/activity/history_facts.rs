@@ -72,12 +72,12 @@ impl Facts {
         })
     }
 
-    pub(super) fn series(&self, index: usize) -> Result<i32> {
-        wire_id(
-            self.rows[&index]["series"]
-                .as_i64()
-                .ok_or_else(unavailable)?,
-        )
+    pub(super) fn series(&self, index: usize) -> Result<Option<i32>> {
+        // A retained episode event can outlive its parent without capturing a series ID.
+        self.rows[&index]["series"]
+            .as_i64()
+            .map(wire_id)
+            .transpose()
     }
 
     pub(super) fn fill(

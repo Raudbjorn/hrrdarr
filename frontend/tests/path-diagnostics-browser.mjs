@@ -40,7 +40,8 @@ await page.route('**/*',route=>{
 });
 const manual=page.getByRole('region',{name:'Manual import',exact:true});
 const health=page.getByRole('region',{name:'Health',exact:true});
-const activity=page.getByRole('region',{name:'Activity',exact:true});
+// Reasoning: #907 moved Completed downloads / Download refresh controls to Settings -> Providers (#908).
+const activity=page.getByRole('region',{name:'Download client handling and refresh settings',exact:true});
 const processing=page.getByRole('region',{name:'Completed downloads',exact:true});
 const manualRow=id=>manual.getByRole('article').filter({has:page.getByText(id,{exact:true})});
 async function receipt(id){
@@ -182,7 +183,7 @@ async function processingProjectionOverlays(owners,operations){
  for(const domain of ['tv','movies'])rows.set(domain,{receipt_id:domain==='tv'?'11111111-1111-4111-8111-111111111111':'22222222-2222-4222-8222-222222222222',target:domain==='tv'?{media_type:'tv',series_id:owners.tv.id,episode_ids:[operations.tv.target.id]}:{media_type:'movies',movie_id:owners.movies.id},provider_id:provider.id,provider_revision:provider.revision,remote_id:'a'.repeat(40),policy_revision:1,status:'importing',preflight_attempts:1,total_preflight_attempts:1,next_attempt_at:1,operation_id:operations[domain].id,import_phase:'staging',resume_requested:false,retirement_state:null,recycle_state:null,recovery_bytes_retained:false,error_code:null,reasons:['hc021_unresolved_attempt'],created_at:1,updated_at:1,path_failure_code:'unresolved_attempt',recovery_required:false});
  const match=url=>url.pathname==='/api/v1/download-processing'&&url.searchParams.get('provider_id')===provider.id;
  await page.route(match,route=>{assert.equal(route.request().method(),'GET');const domain=new URL(route.request().url()).searchParams.get('media_type');return route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({items:[rows.get(domain)],total:1,limit:25,offset:0})});});
- await navigate(page, 'Queue');
+ await navigate(page, 'Providers');
  await ready(activity.getByLabel('Download client'));await activity.getByLabel('Download client').selectOption(provider.id);
  const count=writes.length;
  async function read(){const button=processing.getByRole('button',{name:'Check processing status',exact:true});await ready(button);await button.click();await until(()=>button.isEnabled(),Boolean,'Processing projection readback did not settle');}

@@ -108,6 +108,30 @@ pub(super) async fn admit(db: &Database, provider: &Provider, media: MediaDomain
     admit_observed(db, provider, media).await.map(|_| ())
 }
 
+/// Read-only per-release check (`BlockedIndexerSpecification`): true when `indexer` is currently
+/// in active revision-fenced backoff for `media` at `timestamp`.
+pub(crate) async fn is_blocked(
+    c: &Connection,
+    indexer: Uuid,
+    media: MediaDomain,
+    timestamp: i64,
+) -> std::result::Result<bool, libsql::Error> {
+    if indexer.is_nil() {
+        return Ok(false);
+    }
+    Ok(c.query(
+        "SELECT 1 FROM indexer_status s
+         JOIN providers p ON p.id=s.provider_id AND p.revision=s.config_revision
+         WHERE s.provider_id=?1 AND s.media_type=?2 AND s.disabled_until>?3
+         LIMIT 1",
+        params![indexer.to_string(), media_name(media), timestamp],
+    )
+    .await?
+    .next()
+    .await?
+    .is_some())
+}
+
 pub(super) async fn admit_observed(
     db: &Database,
     provider: &Provider,

@@ -168,6 +168,7 @@ fn definition(
             Some(Value::Integer(1)) => Some(NewItems::None),
             _ => return Err(INVALID),
         },
+        tag_existing: tv.then_some(crate::import_lists::model::TagExisting::None),
         series_type: match row.get("SeriesType") {
             None => None,
             Some(Value::Integer(0)) => Some(SeriesType::Standard),

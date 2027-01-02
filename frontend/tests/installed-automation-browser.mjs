@@ -474,13 +474,15 @@ async function grab(item, indexer, client) {
   step('find the ' + item.category + ' receipt through Queue');
   await page.getByRole('link', { name: 'Back to Queue' }).click();
   await page.reload();
-  // The submission may be confirmed before the periodic queue snapshot
-  // includes this transfer. Refresh the matching client through Activity.
-  await page.getByLabel('Refresh media').selectOption(item.category);
-  const refresh = page.getByRole('region', { name: 'Download refresh', exact: true });
-  await refresh.getByLabel('Download client').selectOption(client);
-  await submit(button(refresh, 'Refresh downloads'), '/api/v1/commands', 202);
+  // Reasoning: #907 unified Queue into one table with per-scope refresh controls and moved
+  // the separate Download refresh settings panel to Settings -> Providers (#908).
   const queue = page.getByRole('region', { name: 'Client downloads' });
+  const scopeMedia = item.category === 'tv' ? 'TV' : 'Movies';
+  await submit(
+    queue.getByRole('button', { name: `Refresh ${scopeMedia} downloads for Loopback qbittorrent`, exact: true }),
+    '/api/v1/commands',
+    202,
+  );
   const row = queue.getByRole('row').filter({ hasText: item.name });
   const receipt = row.getByRole('link');
   await receipt.waitFor({ timeout: 30000 });
@@ -607,14 +609,18 @@ async function readback(item) {
   step('confirm the exact ' + item.category + ' destination through History');
   await receipt.getByRole('link', { name: 'View History' }).click();
   await page.reload();
-  // Reasoning: commit a3333e67 (#330) changed native_import originLabel from "Native import"
-  // to "Recorded by hrrdarr" while keeping eventLabel "File imported".
-  await page.getByRole('list', { name: 'History events' })
-    .getByRole('listitem')
+  // Reasoning: #907 removed the duplicate <ol aria-label="History events"> list from History;
+  // full event/path metadata now opens in the accessible <dialog> HistoryDetailsModal.
+  const historyRow = page.getByRole('table', { name: 'History summary', exact: true })
+    .getByRole('row')
     .filter({ hasText: 'File imported' })
     .filter({ hasText: 'Recorded by hrrdarr' })
-    .getByText(join(item.fileFolder, item.name), { exact: true })
-    .waitFor();
+    .filter({ hasText: item.name });
+  await historyRow.getByRole('button', { name: /^Details for File imported:/ }).click();
+  const detailDialog = page.getByRole('dialog');
+  await detailDialog.getByText(join(item.fileFolder, item.name), { exact: true }).waitFor();
+  await detailDialog.getByRole('button', { name: 'Close', exact: true }).click();
+  await detailDialog.waitFor({ state: 'hidden' });
   await page.goBack();
   await receipt
     .getByRole('link', { name: tv ? 'View series files' : 'View movie files', exact: true })

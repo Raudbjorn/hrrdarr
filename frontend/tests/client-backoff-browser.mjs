@@ -8,7 +8,8 @@ for(const value of [origin,remote])assert.equal(new URL(value).hostname,'127.0.0
 const browser=await launchChromium();
 const page=await browser.newPage();page.setDefaultTimeout(20000);
 const errors=[];page.on('pageerror',error=>errors.push(error.message));page.on('dialog',dialog=>{errors.push(`Unexpected dialog: ${dialog.message()}`);void dialog.dismiss();});
-const health=page.getByRole('region',{name:'Health',exact:true}),activity=page.getByRole('region',{name:'Activity',exact:true}),editor=page.getByRole('article',{name:'Provider editor'});
+// Reasoning: #907 moved Download refresh, schedules, and command history from Activity Queue to Settings -> Providers (#908).
+const health=page.getByRole('region',{name:'Health',exact:true}),activity=page.getByRole('region',{name:'Download client handling and refresh settings',exact:true}),editor=page.getByRole('article',{name:'Provider editor'});
 async function api(method,path,data,status=200){const r=await page.request[method](origin+path,{...(data===undefined?{}:{data}),timeout:10000});assert.equal(r.status(),status,await r.text());return status===204?null:r.json();}
 const get=path=>api('get',path);
 async function until(read,accept,label){const end=Date.now()+25000;while(Date.now()<end){const value=await read();if(accept(value))return value;await page.waitForTimeout(100);}assert.fail(label);}
@@ -61,7 +62,7 @@ try{
  const before={tv:await command(pending.tv),movies:await command(pending.movies),schedules:await get('/api/v1/download-refresh/schedules'),observations:await observations(),state:await state()};
  assert.ok(before.observations.length<256,'Fixture observation capacity must remain unsaturated');
  for(const domain of ['tv','movies']){assert.equal(before[domain].origin,'automatic');assert.equal(before[domain].manual_bypass,false);assert.equal(before[domain].attempts,0);assert.equal(before[domain].suppression_reason,'download_client_backoff');}
- await navigate(page, 'Queue');await idle(activity);
+ await navigate(page, 'Providers');await idle(activity);
  for(const label of ['TV','Movies'])await activity.getByRole('button',{name:`${provider.name} · ${label}`,exact:true}).waitFor();
  await activity.getByLabel(/^Download client/).selectOption(provider.id);await idle(activity);
  for(const domain of ['tv','movies']){

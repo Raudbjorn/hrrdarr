@@ -633,6 +633,13 @@ impl Engine {
             .await?;
             return Ok(());
         }
+        if list.media_type == MediaDomain::Tv
+            && let Some(mode @ (super::model::TagExisting::Add | super::model::TagExisting::Sync)) =
+                list.tag_existing
+            && !list.tag_ids.is_empty()
+        {
+            reconcile_tv_tags(&c, list_id, mode, &list.tag_ids).await?;
+        }
         finish(&c, run_id, list_id, Ok(())).await
     }
 
@@ -693,7 +700,19 @@ impl Engine {
             Err(_) => return Outcome::Failed("storage_unavailable"),
         }
         match existing_library_id(&c, media, external).await {
-            Ok(Some(id)) => return Outcome::Existing(id),
+            Ok(Some(id)) => {
+                if media == MediaDomain::Tv
+                    && matches!(
+                        list.tag_existing,
+                        Some(super::model::TagExisting::Add | super::model::TagExisting::Sync)
+                    )
+                    && !list.tag_ids.is_empty()
+                    && add_existing_tv_tags(&c, id, &list.tag_ids).await.is_err()
+                {
+                    return Outcome::Failed("storage_unavailable");
+                }
+                return Outcome::Existing(id);
+            }
             Ok(None) => {}
             Err(_) => return Outcome::Failed("storage_unavailable"),
         }
@@ -936,6 +955,66 @@ impl AddTarget {
         }
         patch
     }
+}
+
+async fn add_existing_tv_tags(c: &Connection, series_id: i64, tag_ids: &[i64]) -> Result<()> {
+    let tx = c
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .await?;
+    for &tag_id in tag_ids {
+        tx.execute(
+            "INSERT OR IGNORE INTO series_tags(series_id,tag_id) VALUES(?,?)",
+            params![series_id, tag_id],
+        )
+        .await?;
+    }
+    tx.commit().await?;
+    Ok(())
+}
+
+async fn reconcile_tv_tags(
+    c: &Connection,
+    list_id: &str,
+    mode: super::model::TagExisting,
+    tag_ids: &[i64],
+) -> Result<()> {
+    let tx = c
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .await?;
+    // Apply list tags to every live series represented by the snapshot, including
+    // series previously added by this list whose cached `added` rows skip pending_items.
+    for &tag_id in tag_ids {
+        tx.execute(
+            "INSERT OR IGNORE INTO series_tags(series_id,tag_id)
+             SELECT DISTINCT i.library_id,?1
+             FROM import_list_items i
+             JOIN series s ON s.id=i.library_id
+             WHERE i.list_id=?2 AND i.library_id IS NOT NULL",
+            params![tag_id, list_id],
+        )
+        .await?;
+    }
+    if mode == super::model::TagExisting::Sync {
+        // Never treat unresolved, failed, or pending snapshot entries as confirmed departures.
+        let incomplete: i64 = super::store::scalar(
+            &tx,
+            "SELECT count(*) FROM import_list_items WHERE list_id=?1 AND state IN ('pending','failed','unresolved')",
+            [list_id.to_owned()],
+        )
+        .await?;
+        if incomplete == 0 {
+            for &tag_id in tag_ids {
+                tx.execute(
+                    "DELETE FROM series_tags WHERE tag_id=?1
+                     AND series_id NOT IN (SELECT library_id FROM import_list_items WHERE list_id=?2 AND library_id IS NOT NULL)",
+                    params![tag_id, list_id],
+                )
+                .await?;
+            }
+        }
+    }
+    tx.commit().await?;
+    Ok(())
 }
 
 async fn existing_library_id(

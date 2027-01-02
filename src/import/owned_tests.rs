@@ -41,7 +41,10 @@ pub(super) async fn fixture(
     )
     .await
     .unwrap();
-    let input = fixture_at(dir, &c, movie, 1).await;
+    // SameEpisodesImportSpecification rejects automatic single-episode replacement of a shared
+    // multi-episode file; when `shared` is true this fixture sets `import_anyway=1` so tests can
+    // exercise owned::retire's `shared_retained` safety fallback under an explicit waiver.
+    let input = fixture_at_with_waiver(dir, &c, movie, 1, !movie && shared).await;
     if !movie {
         if shared {
             c.execute("INSERT INTO episodes(id,series_id,season,number,title,episode_file_id)VALUES(2,1,1,2,'Second',1)",()).await.unwrap();
@@ -58,6 +61,16 @@ pub(super) async fn fixture(
 
 /// Add a distinct target and observed receipt to the same fixture command and policy.
 pub(super) async fn fixture_at(dir: &Scratch, c: &Connection, movie: bool, id: i64) -> OwnedImport {
+    fixture_at_with_waiver(dir, c, movie, id, false).await
+}
+
+async fn fixture_at_with_waiver(
+    dir: &Scratch,
+    c: &Connection,
+    movie: bool,
+    id: i64,
+    import_anyway: bool,
+) -> OwnedImport {
     let domain = if movie { "movies" } else { "tv" };
     let suffix = if id == 1 {
         String::new()
@@ -178,7 +191,12 @@ pub(super) async fn fixture_at(dir: &Scratch, c: &Connection, movie: bool, id: i
     )
     .await
     .unwrap();
-    c.execute("INSERT INTO download_processing(candidate_id,policy_revision,status,next_attempt_at,created_at,updated_at)VALUES(?,1,'queued',100,100,100)",[candidate.clone()]).await.unwrap();
+    c.execute(
+        "INSERT INTO download_processing(candidate_id,policy_revision,status,next_attempt_at,created_at,updated_at,import_anyway)VALUES(?,1,'queued',100,100,100,?)",
+        params![candidate.clone(), i64::from(import_anyway)],
+    )
+    .await
+    .unwrap();
     c.execute("UPDATE download_processing SET status='checking',preflight_attempts=1,total_preflight_attempts=1 WHERE candidate_id=?",[candidate.clone()]).await.unwrap();
     c.execute("INSERT INTO remote_path_mappings(media_type,host,remote_path,remote_kind,remote_key,local_path)VALUES(?1,'fixture.invalid',?2,'posix',?2,?3)",params![domain,format!("/downloads{suffix}"),downloads]).await.unwrap();
     OwnedImport {

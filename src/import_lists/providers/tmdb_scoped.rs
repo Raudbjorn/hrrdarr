@@ -171,9 +171,9 @@ fn valid_account(id: &str) -> bool {
 
 #[derive(serde::Serialize)]
 pub(crate) struct AccountList {
-    id: i64,
-    name: String,
-    item_count: u64,
+    pub(crate) id: i64,
+    pub(crate) name: String,
+    pub(crate) item_count: u64,
 }
 
 pub(crate) async fn account_lists(

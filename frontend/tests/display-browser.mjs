@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import axe from 'axe-core';
 import {launchChromium} from './playwright.mjs';
 
 const origin=process.env.UI_URL;
@@ -7,6 +8,7 @@ assert.equal(new URL(JSON.parse(process.env.UI_FIXTURE_JSON).api).hostname,'127.
 const browser=await launchChromium();
 try {
   const page=await browser.newPage({timezoneId:'America/New_York',viewport:{width:390,height:844}});
+  await page.addInitScript({content:axe.source});
   const errors=[];
   page.on('pageerror',err=>errors.push(err.message));
   page.setDefaultTimeout(12000);
@@ -101,6 +103,47 @@ try {
   assert.equal(await page.locator('html').getAttribute('data-theme'),'dark');
   assert.equal(await page.locator('header.masthead').getAttribute('data-header-color'),'blue');
   await page.getByRole('link',{name:'Dagatal',exact:true}).waitFor();
+  // Global appearance remains in effect until a scoped language is explicitly edited.
+  await page.goto(origin+'/#/settings/ui');
+  const globalFields=page.locator('fieldset').filter({has: page.locator('option[value="blue"]')}).last();
+  await globalFields.locator('select').filter({has:page.locator('option[value="light"]')}).selectOption('light');
+  await globalFields.locator('select').filter({has:page.locator('option[value="pt-br"]')}).selectOption('en');
+  await page.locator('button.primary:visible').last().click();
+  await page.getByText('Library preferences saved.').waitFor();
+  // Verify all supported locales remain available per library.
+  const tvGroup=page.getByRole('group',{name:'TV series',exact:true});
+  const moviesGroup=page.getByRole('group',{name:'Movies',exact:true});
+  for (const group of [tvGroup,moviesGroup]) {
+    if (!await group.locator('details').evaluate(el=>el.open)) {
+      await group.getByText('Display and Calendar',{exact:true}).click();
+    }
+  }
+  const tvLangOptions=await tvGroup.getByRole('combobox',{name:/^Interface language/}).locator('option').evaluateAll(opts=>opts.map(o=>o.value));
+  assert.deepEqual(tvLangOptions,['en','is','da','nb','sv','fi','de','es','fr','it','nl','pl','pt-br','ja','ko','zh-cn']);
+  await tvGroup.getByRole('combobox',{name:/^Interface language/}).selectOption('de');
+  await moviesGroup.getByRole('combobox',{name:/^Interface language/}).selectOption('pt-br');
+  await page.getByRole('button',{name:'Save UI settings'}).click();
+  await page.getByText('Preferências da biblioteca salvas.').waitFor();
+  assert.equal(await page.locator('html').getAttribute('lang'),'pt-br');
+  await page.getByRole('navigation',{name:'Área de trabalho'}).waitFor();
+  // Run axe-core WCAG 2.2 AA audit on main in light theme (Movies = pt-br) and dark theme (TV = de).
+  const lightAxe=await page.evaluate(async()=>window.axe.run(document.querySelector('main')||document.body,{runOnly:{type:'tag',values:['wcag2a','wcag2aa','wcag21a','wcag21aa','wcag22aa']}}));
+  assert.deepEqual(lightAxe.violations,[],`light axe violations: ${JSON.stringify(lightAxe.violations)}`);
+  await page.goto(origin+'/#/tv/series');
+  assert.equal(await page.locator('html').getAttribute('lang'),'de');
+  await page.getByRole('navigation',{name:'Arbeitsbereich'}).waitFor();
+  await page.getByRole('link',{name:'Kalender',exact:true}).waitFor();
+  await page.goto(origin+'/#/settings/ui');
+  // The theme is global, so switch the audit surface to dark explicitly.
+  await page.evaluate(()=>document.documentElement.dataset.theme='dark');
+  const darkAxe=await page.evaluate(async()=>window.axe.run(document.querySelector('main')||document.body,{runOnly:{type:'tag',values:['wcag2a','wcag2aa','wcag21a','wcag21aa','wcag22aa']}}));
+  assert.deepEqual(darkAxe.violations,[],`dark axe violations: ${JSON.stringify(darkAxe.violations)}`);
+  // Untranslated secondary panel copy falls back to exact English in German mode.
+  await page.goto(origin+'/#/settings/tags');
+  await page.getByRole('heading',{name:'Tags'}).waitFor();
+  await page.getByText('Labels use lowercase letters, digits and hyphens. Creating an existing label returns that tag. TV and movie tags are separate.',{exact:true}).waitFor();
+  await page.getByRole('button',{name:'Reload tags',exact:true}).waitFor();
+  await page.getByRole('navigation',{name:'Arbeitsbereich'}).waitFor();
   assert.deepEqual(errors,[]);
-  console.log('Global theme/language/header color and scoped display/columns/locale/time-zone/calendar choices survived reload.');
+  console.log('Scoped display, 16 interface languages, English fallback, axe-core AA, theme, columns, locale, time-zone and calendar choices survived reload.');
 } finally { await browser.close(); }

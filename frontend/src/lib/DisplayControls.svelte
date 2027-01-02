@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { useTranslation } from './i18n';
+  import { INTERFACE_LANGUAGES, useTranslation } from './i18n';
   import type { InterfaceLanguage, LibraryDisplay, MediaDomain, MovieRuntimeFormat } from './api.generated';
   import { columns, columnKeys, defaultDisplay, locales, MOVIE_RUNTIME_FORMATS, zones } from './display';
   import { RELEASE_LABELS, RELEASE_TYPES, WEEKDAYS } from './calendar-view';
@@ -20,6 +20,13 @@
 <details>
   <summary>{tr("Display and Calendar")}</summary>
   <div class="fields">
+    <label>{tr("Interface language")} ({domain === 'tv' ? tr('TV series') : tr('Movies')})
+      <select value={display.language} onchange={e=>update({language:e.currentTarget.value as InterfaceLanguage})}>
+        {#each INTERFACE_LANGUAGES as option (option.code)}
+          <option value={option.code} lang={option.code}>{option.nativeName}</option>
+        {/each}
+      </select>
+    </label>
     {#if domain === 'movies'}
       <label>{tr("Movie information language")}
         <select value={display.movie_info_language ?? ''} onchange={e=>update({movie_info_language:e.currentTarget.value || undefined})}>
@@ -76,7 +83,7 @@
       </select>
     </label>
   </div>
-  <p>{tr("Theme, header color, and interface language apply globally across TV and Movies. Calendar uses the selected zone for air times. Movie releases always keep their release date.")}</p>
+  <p>{tr("Choose a separate interface language for this library or use the global selector to update both libraries. Calendar uses the selected zone for air times. Movie releases always keep their release date.")}</p>
   <fieldset>
     <legend>{tr("Visible library columns")}</legend>
     {#each columnKeys(domain) as key}
