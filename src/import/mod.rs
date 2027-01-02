@@ -1953,7 +1953,10 @@ async fn commit(
         };
         if let Some(facts)=facts { let (scope,column,fid)=match t {MediaTarget::Episode(_)=>("tv","episode_file_id",file_episode),MediaTarget::Movie(_)=>("movies","movie_file_id",file_movie)};
             tx.execute(&format!("UPDATE file_metadata SET quality_id=?,revision_json=? WHERE media_type=? AND {column}=?"),params![facts.quality_id,facts.revision_json,scope,fid]).await?;
-            if let Some(evidence)=facts.evidence {tx.execute(&format!("UPDATE file_metadata SET original_release_title=?,languages_json=?,release_group=?,indexer_flags=?,release_type=? WHERE media_type=? AND {column}=?"),params![evidence.title,evidence.languages.as_ref().map(json).transpose()?,evidence.release_group,evidence.indexer_flags,evidence.release_type,scope,fid]).await?;}
+            if let Some(evidence)=facts.evidence {
+                let hash = crate::search::parser::release_hash(&evidence.title).map(str::to_owned);
+                tx.execute(&format!("UPDATE file_metadata SET original_release_title=?,languages_json=?,release_group=?,indexer_flags=?,release_type=?,release_hash=coalesce(?,release_hash) WHERE media_type=? AND {column}=?"),params![evidence.title,evidence.languages.as_ref().map(json).transpose()?,evidence.release_group,evidence.indexer_flags,evidence.release_type,hash,scope,fid]).await?;
+            }
             if let Some(fid)=file_movie {tx.execute("UPDATE movie_files SET edition=? WHERE id=?",params![facts.edition,fid]).await?;}
             tx.execute(&format!("UPDATE file_metadata SET media_info_json=? WHERE media_type=? AND {column}=?"),params![info.clone(),scope,fid]).await?;
         }
@@ -1965,7 +1968,8 @@ async fn commit(
             let stem=basename.rsplit_once('.').map_or(basename,|(s,_)|if s.is_empty(){basename}else{s});
             let tv=matches!(t,MediaTarget::Episode(_));
             let (scope,column,fid)=if tv {("tv","episode_file_id",file_episode)}else{("movies","movie_file_id",file_movie)};
-            tx.execute(&format!("UPDATE file_metadata SET original_release_title=? WHERE media_type=? AND {column}=?"),params![stem,scope,fid]).await?;
+            let hash = crate::search::parser::release_hash(stem).map(str::to_owned);
+            tx.execute(&format!("UPDATE file_metadata SET original_release_title=?,release_hash=coalesce(?,release_hash) WHERE media_type=? AND {column}=?"),params![stem,hash,scope,fid]).await?;
             if let Ok(parsed)=crate::search::parser::parse(stem,tv){
                 let evidence=crate::custom_formats::parsed(stem,&parsed,tv,Some(stage.size()));
                 let quality=if let Some(name)=parsed.quality_name {tx.query("SELECT quality_id FROM quality_definitions WHERE media_type=? AND name=?",params![scope,name]).await?.next().await?.map(|r|r.get::<i64>(0)).transpose()?}else{None};

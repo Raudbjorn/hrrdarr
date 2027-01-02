@@ -66,7 +66,7 @@ async fn cdh_upgrade40_false_intent_rollback_reopen_and_capacity_recovery() -> R
         .await?,
         1
     );
-    c.execute_batch("INSERT INTO series(id,tvdb_id,title,path)VALUES(1,101,'TV','/tv');INSERT INTO seasons VALUES(1,1,1);INSERT INTO episodes(id,series_id,season,number,title)VALUES(1,1,1,1,'Pilot');INSERT INTO operations(id,media_type,episode_id,source,mode,destination,status,message)VALUES('kept-operation','episode',1,'/source','copy','/tv/new.mkv','preview','fixture');INSERT INTO import_journal(operation_id,plan_json,phase)VALUES('kept-operation','{ \"immutable\": true }','preview');").await?;
+    c.execute_batch("INSERT INTO series(id,tvdb_id,title,path)VALUES(1,101,'TV','/tv');INSERT INTO seasons(series_id,number,monitored) VALUES(1,1,1);INSERT INTO episodes(id,series_id,season,number,title)VALUES(1,1,1,1,'Pilot');INSERT INTO operations(id,media_type,episode_id,source,mode,destination,status,message)VALUES('kept-operation','episode',1,'/source','copy','/tv/new.mkv','preview','fixture');INSERT INTO import_journal(operation_id,plan_json,phase)VALUES('kept-operation','{ \"immutable\": true }','preview');").await?;
     let indexer = uuid::Uuid::new_v4().to_string();
     c.execute("INSERT INTO providers(id,implementation,name,enabled,priority,revision,settings_version,endpoint)VALUES(?,'torznab','synthetic indexer',1,1,1,1,'http://127.0.0.1:9')",[indexer.clone()]).await?;
     c.execute("INSERT INTO provider_scopes(provider_id,implementation,media_type,categories,anime_categories,anime_standard_format_search)VALUES(?,'torznab','tv','[5000]','[]',0)",[indexer.clone()]).await?;

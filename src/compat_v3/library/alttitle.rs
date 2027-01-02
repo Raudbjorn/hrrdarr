@@ -39,7 +39,7 @@ pub(in crate::v3) async fn read(
     };
     let mut rows = tx
         .query(
-            "SELECT metadata_id,title FROM movie_alternative_titles WHERE ?1 IS NULL OR metadata_id=?1 ORDER BY metadata_id,title LIMIT ?2",
+            "SELECT metadata_id,title,source_type,source_id,year FROM movie_alternative_titles WHERE ?1 IS NULL OR metadata_id=?1 ORDER BY metadata_id,title LIMIT ?2",
             libsql::params![metadata, MAX_ITEMS as i64 + 1],
         )
         .await?;
@@ -62,12 +62,15 @@ pub(in crate::v3) async fn read(
             return Err(unavailable());
         }
         let title: String = row.get(1)?;
+        let source_type: String = row.get(2)?;
+        let source_id: i64 = row.get(3)?;
+        let year: Option<i64> = row.get(4)?;
         let hash = ids::digest(&(metadata, &title))?;
         if expected.as_ref().is_some_and(|wanted| wanted != &hash) {
             continue;
         }
         let (titles, hashes) = groups.entry(metadata).or_insert_with(|| (vec![], vec![]));
-        titles.push(title);
+        titles.push((title, source_type, source_id, year));
         hashes.push(hash);
     }
     drop(rows);
@@ -78,11 +81,16 @@ pub(in crate::v3) async fn read(
             Some(id) => vec![id],
             None => ids::resolve(&app, ids::Resource::AltTitle(metadata.into()), &hashes).await?,
         };
-        for (title, key) in titles.into_iter().zip(assigned) {
-            out.push(
-                json!({"id":key, "movieMetadataId":metadata,"title":title,"sourceType":"tmdb",
-              "cleanTitle":crate::search::parser::normalize(&title)}),
-            )?;
+        for ((title, source_type, source_id, year), key) in titles.into_iter().zip(assigned) {
+            out.push(json!({
+                "id": key,
+                "movieMetadataId": metadata,
+                "title": title,
+                "sourceType": source_type,
+                "sourceId": source_id,
+                "year": year,
+                "cleanTitle": crate::search::parser::normalize(&title),
+            }))?;
         }
     }
     out.finish(id)

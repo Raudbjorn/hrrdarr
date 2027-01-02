@@ -18,6 +18,7 @@ mod host_tls_oidc;
 mod import_api;
 mod metadata_consumers;
 mod metadata_lookup;
+mod metadata_parity;
 mod notifications_api;
 mod operator;
 mod runtime_logging;

@@ -90,7 +90,7 @@ async fn both_snapshot_adapters_reconcile_without_data_loss_or_secret_disclosure
     let old = fixture(&files, "old.db", OLD_MOVIES).await;
     let db = Database::open_local(files.0.join("library.db")).await?;
     let c = db.connect().await?;
-    c.execute_batch("INSERT INTO series(id,tvdb_id,title,path) VALUES(1,123,'Existing','/existing'); INSERT INTO seasons VALUES(1,1,1); INSERT INTO episodes(id,series_id,season,number,title) VALUES(1,1,1,1,'Existing');").await?;
+    c.execute_batch("INSERT INTO series(id,tvdb_id,title,path) VALUES(1,123,'Existing','/existing'); INSERT INTO seasons(series_id,number,monitored) VALUES(1,1,1); INSERT INTO episodes(id,series_id,season,number,title) VALUES(1,1,1,1,'Existing');").await?;
     let preview = snapshots::import(&db, Application::Sonarr, tv.clone(), true).await?;
     assert!(!preview.applied);
     assert!(preview.mapped > 0);

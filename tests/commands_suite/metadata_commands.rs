@@ -84,7 +84,11 @@ async fn remote(
         "refresh must only read external services"
     );
     // The independent scene sweep shares this origin and runs again on startup.
-    if matches!(uri.path(), "/map/all" | "/map/allNames") {
+    // Reasoning (#895): sweep also checks Sonarr Cloud scene/daily endpoints on the same mock origin.
+    if matches!(
+        uri.path(),
+        "/map/all" | "/map/allNames" | "/v1/scenemapping" | "/v1/dailyseries"
+    ) {
         return StatusCode::NOT_FOUND.into_response();
     }
     s.calls.lock().unwrap().push(uri.to_string());

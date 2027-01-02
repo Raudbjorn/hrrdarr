@@ -78,7 +78,7 @@ async fn committed_import_history_is_typed_filtered_bounded_and_retained() {
     )
     .await
     .unwrap();
-    c.execute_batch("INSERT INTO seasons VALUES(1,0,1),(1,1,1);INSERT INTO episodes(id,series_id,season,number,title) VALUES(1,1,1,1,'One'),(2,1,0,1,'Special'),(3,1,1,2,'Failed');").await.unwrap();
+    c.execute_batch("INSERT INTO seasons(series_id,number,monitored) VALUES(1,0,1),(1,1,1);INSERT INTO episodes(id,series_id,season,number,title) VALUES(1,1,1,1,'One'),(2,1,0,1,'Special'),(3,1,1,2,'Failed');").await.unwrap();
     for id in 1..=2 {
         let root = movies.join(id.to_string());
         std::fs::create_dir(&root).unwrap();

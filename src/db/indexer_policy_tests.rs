@@ -149,6 +149,12 @@ async fn indexer_policy_upgrade43_rollback_defaults_false_reopen_and_registry() 
             }
             if *table == "series" {
                 crate::db::upgrade_defaults::series(&mut expected);
+            } else if *table == "episodes" {
+                // Reasoning (#895): 0290 appends three nullable special-placement columns.
+                crate::db::upgrade_defaults::episodes(&mut expected);
+            } else if *table == "movie_metadata" {
+                // Reasoning (#895): 0290 appends nullable website, youtube_trailer_id, popularity.
+                crate::db::upgrade_defaults::movie_metadata(&mut expected);
             }
             assert_eq!(
                 rows(&c, &format!("SELECT * FROM {table} ORDER BY rowid")).await?,

@@ -619,13 +619,13 @@ export type DownloadedScanQuery = { status?: CommandStatus, limit?: number, offs
 
 export type DuplicateRoute = { method: string, path: string, count: number, };
 
-export type Episode = { id: number, series_id: number, season: number, number: number, title: string, monitored: boolean, episode_file_id: number | null, has_file: boolean, file_path: string | null, quality_name: string | null, tvdb_id: number | null, air_date: string | null, air_date_utc: string | null, last_search_time: string | null, runtime: number | null, finale_type: string | null, overview: string | null, absolute_episode_number: number | null, scene_absolute_episode_number: number | null, scene_episode_number: number | null, scene_season_number: number | null, unverified_scene_numbering: boolean | null, series?: EpisodeSeriesProjection, episode_file?: EpisodeFileProjection, images?: Array<EpisodeCover> | null, };
+export type Episode = { id: number, series_id: number, season: number, number: number, title: string, monitored: boolean, episode_file_id: number | null, has_file: boolean, file_path: string | null, quality_name: string | null, tvdb_id: number | null, air_date: string | null, air_date_utc: string | null, last_search_time: string | null, runtime: number | null, finale_type: string | null, overview: string | null, absolute_episode_number: number | null, scene_absolute_episode_number: number | null, scene_episode_number: number | null, scene_season_number: number | null, unverified_scene_numbering: boolean | null, aired_after_season_number?: number, aired_before_season_number?: number, aired_before_episode_number?: number, series?: EpisodeSeriesProjection, episode_file?: EpisodeFileProjection, images?: Array<EpisodeCover> | null, };
 
 export type EpisodeCover = { coverType: EpisodeCoverType, url?: string | null, remoteUrl?: string | null, };
 
 export type EpisodeCoverType = "unknown" | "poster" | "banner" | "fanart" | "screenshot" | "headshot" | "clearlogo";
 
-export type EpisodeDetails = { tvdb_id: number, season: number, number: number, title: string, air_date: string | null, air_date_utc: string | null, absolute_episode_number: number | null, runtime: number | null, overview: string | null, finale_type: string | null, };
+export type EpisodeDetails = { tvdb_id: number, season: number, number: number, title: string, air_date: string | null, air_date_utc: string | null, absolute_episode_number: number | null, runtime: number | null, overview: string | null, finale_type: string | null, aired_after_season_number: number | null, aired_before_season_number: number | null, aired_before_episode_number: number | null, };
 
 export type EpisodeFileProjection = { id: number, series_id: number, path: string, };
 
@@ -685,9 +685,9 @@ export type FileDeletionEffect = "recycled" | "deleted" | "already_missing";
 
 export type FileDeletionMode = "recycle" | "permanent";
 
-export type FileEditor = { file_ids: Array<number>, quality?: FileQualityInput | null, languages?: Array<number> | null, release_group?: string | null, edition?: string | null, indexer_flags?: number | null, release_type?: number | null, scene_name?: string | null, };
+export type FileEditor = { file_ids: Array<number>, quality?: FileQualityInput | null, languages?: Array<number> | null, release_group?: string | null, edition?: string | null, indexer_flags?: number | null, release_type?: number | null, scene_name?: string | null, release_hash?: string | null, };
 
-export type FilePatch = { quality?: FileQualityInput | null, languages?: Array<number> | null, release_group?: string | null, edition?: string | null, indexer_flags?: number | null, release_type?: number | null, scene_name?: string | null, };
+export type FilePatch = { quality?: FileQualityInput | null, languages?: Array<number> | null, release_group?: string | null, edition?: string | null, indexer_flags?: number | null, release_type?: number | null, scene_name?: string | null, release_hash?: string | null, };
 
 export type FileQuality = { quality_id: number, revision: FileRevision | null, };
 
@@ -699,7 +699,7 @@ export type FileResource = TvFileResource | MovieFileResource;
 
 export type FileRevision = { version: number, real: number, is_repack: boolean, };
 
-export type FileUpdate = { id: number, quality?: FileQualityInput | null, languages?: Array<number> | null, release_group?: string | null, edition?: string | null, indexer_flags?: number | null, release_type?: number | null, scene_name?: string | null, };
+export type FileUpdate = { id: number, quality?: FileQualityInput | null, languages?: Array<number> | null, release_group?: string | null, edition?: string | null, indexer_flags?: number | null, release_type?: number | null, scene_name?: string | null, release_hash?: string | null, };
 
 export type FilesystemContents = { path: string, parent: string | null, directories: Array<FilesystemEntry>, files: Array<FilesystemEntry>, };
 
@@ -1166,7 +1166,7 @@ export type LibraryLayout = "table" | "posters";
 
 export type LibraryPage = { items: Array<LibraryItem>, total: number, limit: number, offset: number, };
 
-export type LibraryPatch = { episode_order?: string, episode_monitor?: EpisodeMonitoringPreset | null, tags?: TagAssignment, monitored?: boolean, quality_profile_id?: number | null, series_type?: SeriesType | null, season_folder?: boolean | null, use_scene_numbering?: boolean | null, monitor_new_items?: MonitorNewItems | null, minimum_availability?: MinimumAvailability | null, seasons?: Array<LibrarySeasonInput> | null, };
+export type LibraryPatch = { episode_order?: string, season_type?: string, episode_monitor?: EpisodeMonitoringPreset | null, tags?: TagAssignment, monitored?: boolean, quality_profile_id?: number | null, series_type?: SeriesType | null, season_folder?: boolean | null, use_scene_numbering?: boolean | null, monitor_new_items?: MonitorNewItems | null, minimum_availability?: MinimumAvailability | null, seasons?: Array<LibrarySeasonInput> | null, };
 
 export type LibraryPreferences = { default_domain: MediaDomain, tv: LibraryView, movies: LibraryView, };
 
@@ -1174,11 +1174,11 @@ export type LibraryQuery = { limit?: number, offset?: number, ids?: string, incl
 
 export type LibrarySavedFilter = { id: number, label: string, view: string, revision: string, criteria: Array<string>, conditions: Array<LibraryFilterCondition>, unsupported: string | null, };
 
-export type LibrarySeason = { number: number, monitored: boolean, statistics: LibraryStatistics, };
+export type LibrarySeason = { number: number, monitored: boolean, title?: string, statistics: LibraryStatistics, };
 
 export type LibrarySeasonInput = { number: number, monitored: boolean, };
 
-export type LibrarySettings = { episode_order: string | null, dvd_available: boolean, quality_profile_id: number | null, profile_name: string | null, series_type: string | null, season_folder: boolean | null, use_scene_numbering: boolean | null, monitor_new_items: string | null, minimum_availability: string | null, added: string | null, };
+export type LibrarySettings = { episode_order: string | null, season_type?: string, dvd_available: boolean, quality_profile_id: number | null, profile_name: string | null, series_type: string | null, season_folder: boolean | null, use_scene_numbering: boolean | null, monitor_new_items: string | null, minimum_availability: string | null, added: string | null, };
 
 export type LibrarySort = "title" | "year" | "added" | "profile" | "monitoring" | "files" | "status" | "path" | "size" | "genres" | "rating" | "certification" | "original_language" | "tags" | "release_groups" | "qualities" | "languages" | "missing" | "network" | "next_airing" | "previous_airing" | "seasons" | "latest_season" | "episodes" | "progress" | "average_size" | "studio" | "collection" | "in_cinemas" | "digital_release" | "physical_release" | "release_date" | "original_title" | "wanted" | "has_file" | "available" | "cutoff_unmet" | "tmdb_rating" | "imdb_rating" | "rotten_tomatoes_rating" | "trakt_rating";
 
@@ -1280,7 +1280,11 @@ export type MetadataCommandName = "refresh_series" | "refresh_movie";
 
 export type MetadataCommandQuery = { media_type?: MediaDomain, series_id?: number, movie_id?: number, status?: CommandStatus, limit?: number, offset?: number, };
 
-export type MetadataLookupQuery = { term: string, };
+export type MetadataFallbackMode = "proxy_only" | "proxy_with_fallback" | "direct_only";
+
+export type MetadataLookupQuery = { term: string, season_type?: string, };
+
+export type MetadataOriginStatus = { tv_origin: string, movie_origin: string, xem_origin: string, sonarr_services_origin: string, fallback_mode: MetadataFallbackMode, tvdb_api_key_configured: boolean, tmdb_api_key_configured: boolean, };
 
 export type MetadataRefreshSchedule = { media_type: MediaDomain, interval_seconds: number, next_run_at: number | null, run_id: string | null, started_at: number | null, completed_at: number | null, last_result: CommandStatus | null, refreshed: number, failed: number, skipped: number, };
 
@@ -1299,6 +1303,8 @@ export type MoveConfirmation = { preview_id: string, confirm: boolean, };
 export type MoveItem = { owner_id: number, source: string, destination: string, recovery: string | null, file_count: number, bytes: number, phase: string, error_code: string | null, };
 
 export type MovePreview = { owner_ids: Array<number>, destination_root_id: number, apply_naming: boolean, folder_name?: string, };
+
+export type MovieAlternativeTitle = { title: string, source_type: string, source_id: number, year: number | null, };
 
 export type MovieCalendarEntry = { event_id: string, target: MediaTarget, metadata_id: number, title: string, overview: string | null, year: number | null, tmdb_id: number | null, imdb_id: string | null, release_type: MovieReleaseType, date: string, released_at: string, monitored: boolean, has_file: boolean, cutoff_unmet: boolean, status: string | null, studio: string | null, runtime_minutes: number | null, };
 
@@ -1340,7 +1346,7 @@ ratings: Array<MovieRating> | null,
  */
 translations: Array<TitleTranslation> | null, };
 
-export type MovieDetails = { certification: string | null, studio: string | null, genres: Array<string> | null, keywords: Array<string> | null, tmdb_id: number, title: string, year: number | null, imdb_id: string | null, runtime: number | null, status: string | null, in_cinemas: string | null, digital_release: string | null, physical_release: string | null, secondary_year: number | null, original_language: number | null, alternative_titles: Array<string> | null, credits: Array<CreditDetails> | null, collection: CollectionAssociation,
+export type MovieDetails = { certification: string | null, studio: string | null, genres: Array<string> | null, keywords: Array<string> | null, tmdb_id: number, title: string, year: number | null, imdb_id: string | null, runtime: number | null, status: string | null, in_cinemas: string | null, digital_release: string | null, physical_release: string | null, secondary_year: number | null, original_language: number | null, website: string | null, youtube_trailer_id: string | null, popularity: number | null, alternative_titles: Array<string> | null, alternative_title_records?: Array<MovieAlternativeTitle>, credits: Array<CreditDetails> | null, collection: CollectionAssociation,
 /**
  * Original title, overview, ratings and title translations; each group is sparse.
  */
@@ -1358,7 +1364,7 @@ language: string, overview: string | null,
 /**
  * For the configured certification country.
  */
-certification: string | null, studio: string | null, runtime: number | null, status: string | null, in_cinemas: string | null, digital_release: string | null, physical_release: string | null, genres: Array<string>,
+certification: string | null, studio: string | null, runtime: number | null, status: string | null, in_cinemas: string | null, digital_release: string | null, physical_release: string | null, website?: string, youtube_trailer_id?: string, popularity?: number, genres: Array<string>,
 /**
  * Sorted by source; empty when the provider supplied none or the movie was never refreshed.
  */
@@ -1368,7 +1374,7 @@ ratings: Array<MovieRating>,
  */
 poster: string | null, fanart: string | null, };
 
-export type MovieFileResource = { movie_id: number, edition: string | null, original_file_path: string | null, id: number, path: string, relative_path: string | null, quality: FileQuality | null, languages: Array<number> | null, size: number | null, date_added: string | null, release_group: string | null, indexer_flags: number | null, scene_name: string | null, media_info: MediaInfo | null, custom_formats: Array<number> | null, custom_format_score: number | null, quality_cutoff_not_met: boolean | null, };
+export type MovieFileResource = { movie_id: number, edition: string | null, original_file_path: string | null, id: number, path: string, relative_path: string | null, quality: FileQuality | null, languages: Array<number> | null, size: number | null, date_added: string | null, release_group: string | null, indexer_flags: number | null, scene_name: string | null, release_hash?: string, media_info: MediaInfo | null, custom_formats: Array<number> | null, custom_format_score: number | null, quality_cutoff_not_met: boolean | null, };
 
 export type MovieIndexerScope = { enable_rss?: boolean, enable_automatic_search?: boolean, enable_interactive_search?: boolean, download_client_id?: string | null, categories: Array<number>, remove_year?: boolean, minimum_seeders?: number | null, required_flags?: Array<number>, multi_languages?: Array<number>, fail_downloads?: Array<number>, reject_blocklisted_hashes?: boolean, };
 
@@ -2095,11 +2101,13 @@ export type SearchResult = { id: string, command_id: string, indexer_id?: string
 
 export type SeasonPackUpgrade = "all" | "threshold" | "any";
 
+export type SeasonType = { name: string, type: string, seasonNumbers: Array<number>, episodeCount: number, };
+
 export type SelectionKind = "legacy_fixed" | "default" | "explicit";
 
 export type SeriesAlternateTitle = { title: string, scene_season?: number, source: string, };
 
-export type SeriesDetails = { overview: string | null, first_aired: string | null, certification: string | null, rating: number | null, tmdb_id: number | null, runtime: number | null, network: string | null, original_country: string | null, status: string | null, genres: Array<string> | null, original_language: number | null, tvdb_id: number, title: string, year: number | null, imdb_id: string | null, seasons: Array<number>, episodes: Array<EpisodeDetails>, };
+export type SeriesDetails = { overview: string | null, first_aired: string | null, last_aired: string | null, air_time: string | null, original_title: string | null, certification: string | null, rating: number | null, ratings_votes: number | null, tmdb_id: number | null, tv_rage_id: number | null, tvmaze_id: number | null, mal_ids: Array<number> | null, anilist_ids: Array<number> | null, season_type: string | null, season_types: Array<SeasonType> | null, translations: Array<SeriesTranslation> | null, runtime: number | null, network: string | null, original_country: string | null, status: string | null, genres: Array<string> | null, original_language: number | null, tvdb_id: number, title: string, year: number | null, imdb_id: string | null, seasons: Array<number>, episodes: Array<EpisodeDetails>, };
 
 export type SeriesFacts = { overview: string | null, first_aired: string | null, next_airing: string | null, network: string | null, status: string | null, genres: Array<string>, alternate_titles?: Array<SeriesAlternateTitle>, };
 
@@ -2110,6 +2118,8 @@ export type SeriesFileDeleteCommand = { id: string, series_id: number, priority:
 export type SeriesFileDeleteCommandInput = { series_id: number, priority?: CommandPriority, };
 
 export type SeriesLookupAdd = { tvdb_id: number, path: string, root_folder_id?: number, create_folder?: boolean, settings?: LibraryPatch, };
+
+export type SeriesTranslation = { language: string, title: string, overview: string | null, };
 
 export type SeriesType = "standard" | "daily" | "anime";
 
@@ -2227,7 +2237,7 @@ export type TransmissionTestWarning = "labels_unsupported" | "queue_disabled";
 
 export type TvCalendarEntry = { event_id: string, target: MediaTarget, series_id: number, tvdb_id: number | null, series_title: string, series_type: SeriesType | null, series_status: string | null, series_monitored: boolean, network: string | null, season: number, season_monitored: boolean | null, number: number, absolute_episode_number: number | null, title: string, overview: string | null, finale_type: string | null, monitored: boolean, effective_monitored: boolean, air_date: string | null, starts_at: string, runtime_minutes: number | null, runtime_source: CalendarRuntimeSource | null, ends_at: string | null, has_file: boolean, cutoff_unmet: boolean, };
 
-export type TvFileResource = { series_id: number, season_number: number | null, release_type: number | null, id: number, path: string, relative_path: string | null, quality: FileQuality | null, languages: Array<number> | null, size: number | null, date_added: string | null, release_group: string | null, indexer_flags: number | null, scene_name: string | null, media_info: MediaInfo | null, custom_formats: Array<number> | null, custom_format_score: number | null, quality_cutoff_not_met: boolean | null, };
+export type TvFileResource = { series_id: number, season_number: number | null, release_type: number | null, id: number, path: string, relative_path: string | null, quality: FileQuality | null, languages: Array<number> | null, size: number | null, date_added: string | null, release_group: string | null, indexer_flags: number | null, scene_name: string | null, release_hash?: string, media_info: MediaInfo | null, custom_formats: Array<number> | null, custom_format_score: number | null, quality_cutoff_not_met: boolean | null, };
 
 export type TvFolderPreview = { series_id: number, revision: number, naming_revision: number, language: string, title: string, folder: string | null, };
 

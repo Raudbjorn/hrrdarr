@@ -1350,7 +1350,7 @@ async fn local_daily_and_absolute_files_follow_catalog_rules_and_recover_after_r
     )
     .await
     .unwrap();
-    c.execute_batch("INSERT INTO seasons VALUES(99,1,1);INSERT INTO episodes(series_id,season,number,title)VALUES(99,1,1,'One'),(99,1,2,'Two');").await.unwrap();
+    c.execute_batch("INSERT INTO seasons(series_id,number,monitored) VALUES(99,1,1);INSERT INTO episodes(series_id,season,number,title)VALUES(99,1,1,'One'),(99,1,2,'Two');").await.unwrap();
     let multi_file = format!("{multi_path}/Show.S01E01E02.mkv");
     write_file(&multi_file, b"multi-preserved");
     assert_eq!(execute_rescan(&db, 99).await.files_adopted, Some(1));
@@ -1424,7 +1424,7 @@ async fn local_reconciliation_revalidates_metadata_and_rolls_back_rebinding_as_o
     )
     .await
     .unwrap();
-    c.execute_batch("INSERT INTO seasons VALUES(1,1,1);INSERT INTO library_settings(media_type,series_id,series_type,use_scene_numbering)VALUES('tv',1,'daily',0);INSERT INTO episodes(id,series_id,season,number,title,air_date,absolute_episode_number)VALUES(1,1,1,1,'One','2020-01-02',23),(2,1,1,2,'Two','2020-01-03',24);").await.unwrap();
+    c.execute_batch("INSERT INTO seasons(series_id,number,monitored) VALUES(1,1,1);INSERT INTO library_settings(media_type,series_id,series_type,use_scene_numbering)VALUES('tv',1,'daily',0);INSERT INTO episodes(id,series_id,season,number,title,air_date,absolute_episode_number)VALUES(1,1,1,1,'One','2020-01-02',23),(2,1,1,2,'Two','2020-01-03',24);").await.unwrap();
     let filename = format!("{path}/Show.2020.01.02.mkv");
     write_file(&filename, b"same-file");
     let walk = WalkFile {
@@ -1711,7 +1711,7 @@ async fn unreadable_names_and_formats_are_reported_as_what_they_are() {
     let c = connection(&db).await.unwrap();
     c.execute_batch(&format!(
         "INSERT INTO series(id,title,path) VALUES(1,'Show','{series}');
-         INSERT INTO seasons VALUES(1,1,1);
+         INSERT INTO seasons(series_id,number,monitored) VALUES(1,1,1);
          INSERT INTO episodes(id,series_id,season,number,title) VALUES(1,1,1,1,'One');
          INSERT INTO episode_files(id,series_id,path) VALUES(7,1,'{series}/Show.S01E01.wmv');
          UPDATE episodes SET episode_file_id=7 WHERE id=1;

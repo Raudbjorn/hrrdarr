@@ -19,7 +19,8 @@ async fn v3_deletion_needs_no_parameters_and_journals_each_file() -> Result<(), 
         [show.to_str().unwrap()],
     )
     .await?;
-    c.execute_batch("INSERT INTO seasons VALUES(1,1,1)").await?;
+    c.execute_batch("INSERT INTO seasons(series_id,number,monitored) VALUES(1,1,1)")
+        .await?;
     for id in 1i64..=3 {
         let tv = show.join(format!("{id}.mkv"));
         let folder = movies.join(id.to_string());
@@ -160,7 +161,8 @@ async fn v3_file_bodies_carry_the_facts_and_edits_answer_the_reference_way() -> 
         [show.to_str().unwrap()],
     )
     .await?;
-    c.execute_batch("INSERT INTO seasons VALUES(1,1,1)").await?;
+    c.execute_batch("INSERT INTO seasons(series_id,number,monitored) VALUES(1,1,1)")
+        .await?;
     c.execute_batch(
         "INSERT INTO episodes(id,series_id,season,number,title) VALUES(1,1,1,1,'Part')",
     )

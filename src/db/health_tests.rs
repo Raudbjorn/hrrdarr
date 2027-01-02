@@ -537,7 +537,7 @@ async fn health_constraints_membership_capacity_and_bounded_diagnostics() -> Res
         1025
     );
     // Real validated search rows fill the shared pool; terminal health history is free.
-    c.execute_batch("INSERT INTO series(id,tvdb_id,title,path)VALUES(1,1,'TV','/tv');INSERT INTO seasons VALUES(1,1,1);INSERT INTO episodes(id,series_id,season,number,title)VALUES(1,1,1,1,'One');").await?;
+    c.execute_batch("INSERT INTO series(id,tvdb_id,title,path)VALUES(1,1,'TV','/tv');INSERT INTO seasons(series_id,number,monitored) VALUES(1,1,1);INSERT INTO episodes(id,series_id,season,number,title)VALUES(1,1,1,1,'One');").await?;
     let provider = super::refresh_tests::provider(&c).await?;
     let indexer = super::refresh_tests::search_indexer(&c, "tv").await?;
     let tx = c.transaction().await?;

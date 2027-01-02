@@ -196,6 +196,16 @@ async fn upgrade76_preserves_both_domains_unknowns_and_multiple_memberships() ->
         row.push_str(&"|Null".repeat(6));
         // 0268 defaults to aired order without a DVD mapping; 0271 leaves cast unknown.
         row.push_str("|Text(\"aired\")|Null|Null");
+        // Reasoning (#895): 0290 defaults season_type='official' and appends 8 nullable columns.
+        row.push_str("|Text(\"official\")");
+        row.push_str(&"|Null".repeat(8));
+    }
+    // Reasoning (#895): 0290 appends nullable seasons.title [1] and 3 episode placement columns [2].
+    for row in &mut before[1] {
+        row.push_str("|Null");
+    }
+    for row in &mut before[EPISODE_ROWS] {
+        row.push_str(&"|Null".repeat(3));
     }
     drop(c);
     drop(raw);

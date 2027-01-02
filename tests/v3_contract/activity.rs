@@ -27,7 +27,7 @@ async fn seed(db: &Database, implementation: &str) -> Result<(), Error> {
     let conn = db.connect().await?;
     conn.execute_batch(r#"
 INSERT INTO series(id,title,path) VALUES(2,'TV','/tv');
-INSERT INTO seasons VALUES(2,1,1);
+INSERT INTO seasons(series_id,number,monitored) VALUES(2,1,1);
 INSERT INTO episodes(id,series_id,season,number,title) VALUES(1,2,1,1,'Episode');
 INSERT INTO movie_metadata(id,title) VALUES(1,'Movie');
 INSERT INTO movies(id,metadata_id,path) VALUES(1,1,'/film');
@@ -532,7 +532,7 @@ async fn check(tv: bool) -> Result<(), Error> {
     );
     // The newest event sorts second by title; page one must not be sorted in isolation.
     c.execute_batch("INSERT INTO series(id,title,path) VALUES(3,'A Zebra','/zebra');
-        INSERT INTO seasons VALUES(3,1,1);
+        INSERT INTO seasons(series_id,number,monitored) VALUES(3,1,1);
         INSERT INTO episodes(id,series_id,season,number,title) VALUES(3,3,1,1,'Zebra');
         INSERT INTO snapshot_history_events(application,fingerprint,source_id,media_type,episode_id,movie_id,occurred_at,event_type,source_event_type,source_title,quality_id,quality_revision_json,languages_json)
         SELECT application,fingerprint,2,media_type,CASE WHEN episode_id IS NOT NULL THEN 3 END,

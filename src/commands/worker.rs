@@ -485,6 +485,16 @@ async fn step(
             Ok(false) => {}
             Err(error) => eprintln!("event=list_cleanup_removal_failed code={}", error.code),
         }
+        if let Ok(timestamp) = now()
+            && let Err(error) = Box::pin(metadata::prepare_due_incremental(
+                db,
+                metadata_client,
+                timestamp,
+            ))
+            .await
+        {
+            eprintln!("event=metadata_incremental_prepare_error code={}", error.1);
+        }
         let Some(command) = Box::pin(claim(db)).await? else {
             // Metadata sidecars are written only when no command waits, so they never delay one.
             // Each target the pass handles renews this step's idle deadline.

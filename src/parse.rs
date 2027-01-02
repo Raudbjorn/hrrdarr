@@ -964,6 +964,38 @@ async fn match_episodes(
     if unverified {
         return Ok(Vec::new());
     }
+    if scene
+        && result.is_empty()
+        && let Some(numbers) = wanted
+    {
+        let mut seen = std::collections::BTreeSet::new();
+        for &ep_num in numbers {
+            for (tvdb_season, tvdb_ep) in crate::metadata::scene_cloud::lookup_scene_coordinates(
+                conn, series_id, season, ep_num,
+            )
+            .await?
+            {
+                if !seen.insert((tvdb_season, tvdb_ep)) {
+                    continue;
+                }
+                if let Some(row) = conn
+                    .query(
+                        "SELECT id,season,number FROM episodes WHERE series_id=? AND season=? AND number=? LIMIT 1",
+                        params![series_id, tvdb_season, tvdb_ep],
+                    )
+                    .await?
+                    .next()
+                    .await?
+                {
+                    result.push(MatchedEpisode {
+                        id: row.get(0)?,
+                        season: row.get(1)?,
+                        number: row.get(2)?,
+                    });
+                }
+            }
+        }
+    }
     Ok(result)
 }
 async fn episodes_by_id(

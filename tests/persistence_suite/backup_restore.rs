@@ -265,7 +265,7 @@ async fn seed(db: &Database) {
         .execute_batch(
             r#"
         INSERT INTO series(id,tvdb_id,title,path,monitored) VALUES(1,4401,'Backup Harbor','/fictional/tv/Backup Harbor',1);
-        INSERT INTO seasons VALUES(1,1,1);
+        INSERT INTO seasons(series_id,number,monitored) VALUES(1,1,1);
         INSERT INTO episode_files VALUES(7,1,'/fictional/tv/Backup Harbor/S01E01.mkv');
         INSERT INTO episodes(id,series_id,season,number,title,episode_file_id,monitored) VALUES(1,1,1,1,'Backup pilot',7,1);
         INSERT INTO movie_metadata(id,tmdb_id,title,year) VALUES(1,9901,'Backup Movie',2021);

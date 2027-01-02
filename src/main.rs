@@ -254,7 +254,7 @@ async fn run() -> Result<(), ProcessFailure> {
     host.install_outbound_proxy()
         .map_err(|e| ProcessFailure::at("host_configuration", e))?;
     let metadata = match metadata_origin {
-        None => MetadataClient::new(),
+        None => MetadataClient::from_env(),
         Some(origin) => MetadataClient::with_origins(&origin, &origin)
             .inspect(|_| println!("event=metadata_fixture_enabled")),
     }

@@ -1518,7 +1518,7 @@ mod tests {
              CREATE TABLE movies(id INTEGER PRIMARY KEY,metadata_id INTEGER,monitored INTEGER);
              CREATE TABLE movie_files(id INTEGER PRIMARY KEY,movie_id INTEGER);
              INSERT INTO series VALUES(1,100,'Series',1,NULL,NULL,'continuing');
-             INSERT INTO seasons VALUES(1,1,1);
+             INSERT INTO seasons(series_id,number,monitored) VALUES(1,1,1);
              INSERT INTO library_settings(media_type,series_id,series_type) VALUES('tv',1,'standard');
              INSERT INTO episodes(id,series_id,season,number,title,monitored,air_date,air_date_utc) VALUES(1,1,1,1,'Episode',1,'2026-10-31','2026-10-31T23:59:59.9995Z');
              INSERT INTO movie_metadata(id,title,year,digital_release) VALUES(1,'Movie',2026,'2026-10-31T23:59:59.9995Z');

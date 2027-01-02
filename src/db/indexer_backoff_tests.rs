@@ -74,7 +74,7 @@ async fn published_torrent_rss_history_upgrades_without_losing_populated_data() 
     let feed = uuid::Uuid::new_v4().to_string();
     c.execute("INSERT INTO providers(id,implementation,name,enabled,priority,revision,settings_version,endpoint)VALUES(?,'torrentrss','Published feed',1,1,1,1,'http://127.0.0.1:9/feed')", [feed.clone()]).await?;
     c.execute("INSERT INTO provider_scopes(provider_id,implementation,media_type,enable_automatic_search,enable_interactive_search,minimum_seeders)VALUES(?,'torrentrss','tv',0,0,3)", [feed]).await?;
-    c.execute_batch("INSERT INTO series(id,title,path)VALUES(1,'TV','/tv'); INSERT INTO seasons VALUES(1,1,1); INSERT INTO episodes(id,series_id,season,number,title)VALUES(1,1,1,1,'Pilot'); INSERT INTO movie_metadata(id,title)VALUES(1,'Movie'); INSERT INTO movies(id,metadata_id,path)VALUES(1,1,'/movies');").await?;
+    c.execute_batch("INSERT INTO series(id,title,path)VALUES(1,'TV','/tv'); INSERT INTO seasons(series_id,number,monitored) VALUES(1,1,1); INSERT INTO episodes(id,series_id,season,number,title)VALUES(1,1,1,1,'Pilot'); INSERT INTO movie_metadata(id,title)VALUES(1,'Movie'); INSERT INTO movies(id,metadata_id,path)VALUES(1,1,'/movies');").await?;
     integrity(&c).await?;
     let history_before = rows(&c, "schema_migrations").await?;
     let providers_before = rows(&c, "providers").await?;
@@ -142,7 +142,7 @@ async fn indexer_backoff_upgrade49_rollback_and_reopen_preserve_existing_state()
     let id = indexer(&c, "torznab").await?;
     indexer(&c, "newznab").await?;
     super::refresh_tests::provider(&c).await?;
-    c.execute_batch("INSERT INTO series(id,title,path)VALUES(1,'TV','/tv'); INSERT INTO seasons VALUES(1,1,1); INSERT INTO episodes(id,series_id,season,number,title)VALUES(1,1,1,1,'Pilot'); INSERT INTO movie_metadata(id,title)VALUES(1,'Movie'); INSERT INTO movies(id,metadata_id,path)VALUES(1,1,'/movies');").await?;
+    c.execute_batch("INSERT INTO series(id,title,path)VALUES(1,'TV','/tv'); INSERT INTO seasons(series_id,number,monitored) VALUES(1,1,1); INSERT INTO episodes(id,series_id,season,number,title)VALUES(1,1,1,1,'Pilot'); INSERT INTO movie_metadata(id,title)VALUES(1,'Movie'); INSERT INTO movies(id,metadata_id,path)VALUES(1,1,'/movies');").await?;
     let tables = [
         "providers",
         "provider_scopes",
@@ -223,6 +223,12 @@ async fn indexer_backoff_upgrade49_rollback_and_reopen_preserve_existing_state()
                 }
                 if *table == "series" {
                     crate::db::upgrade_defaults::series(&mut expected);
+                } else if *table == "episodes" {
+                    // Reasoning (#895): 0290 appends three nullable special-placement columns.
+                    crate::db::upgrade_defaults::episodes(&mut expected);
+                } else if *table == "movie_metadata" {
+                    // Reasoning (#895): 0290 appends nullable website, youtube_trailer_id, popularity.
+                    crate::db::upgrade_defaults::movie_metadata(&mut expected);
                 }
                 assert_eq!(actual, expected);
             } else {

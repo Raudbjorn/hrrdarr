@@ -2019,24 +2019,59 @@ mod tests {
         std::fs::create_dir(&dir).unwrap();
         let path = dir.join("db");
         {
-            let db = Database::open_local(&path).await.unwrap();
-            let c = db.connect().await.unwrap();
-            // Simulate a 0287 database with one kept local session and one kept OIDC session.
-            let drop_signalr = include_str!("../../migrations/0289_signalr_broadcasters.sql")
-                .lines()
-                .filter_map(|line| line.strip_prefix("CREATE TRIGGER "))
-                .map(|sql| format!("DROP TRIGGER {};", sql.split_whitespace().next().unwrap()))
-                .collect::<String>();
-            c.execute_batch(&format!(
-                "{drop_signalr}
-                 DROP INDEX v3_command_batch_members_command;
-                 ALTER TABLE live_changes DROP COLUMN resource_key;
-                 DROP TABLE oidc_logout_jti;
-                 ALTER TABLE administrator_sessions DROP COLUMN oidc_sid_digest;
-                 DELETE FROM schema_migrations WHERE name IN ('oidc_session_sid', 'signalr_broadcasters');"
-            ))
-            .await
-            .unwrap();
+            // Reasoning (#895): build a true pre-0288 database from the canonical migration
+            // prefix before `oidc_session_sid`, so later migrations (0289+) do not leave a
+            // gap in `schema_migrations` when reopening triggers 0288..latest.
+            let ref_db = Database::open_local(dir.join("ref.db")).await.unwrap();
+            let rc = ref_db.connect().await.unwrap();
+            let target_version: i64 = rc
+                .query(
+                    "SELECT version FROM schema_migrations WHERE name='oidc_session_sid'",
+                    (),
+                )
+                .await
+                .unwrap()
+                .next()
+                .await
+                .unwrap()
+                .unwrap()
+                .get(0)
+                .unwrap();
+            let raw = libsql::Builder::new_local(&path).build().await.unwrap();
+            let c = raw.connect().unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+            }
+            c.execute_batch("PRAGMA foreign_keys=OFF;CREATE TABLE schema_migrations(version INTEGER PRIMARY KEY,name TEXT NOT NULL,checksum TEXT NOT NULL,sql TEXT NOT NULL,applied_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);")
+                .await
+                .unwrap();
+            let mut rows = rc
+                .query(
+                    "SELECT version,name,checksum,sql FROM schema_migrations WHERE version<? ORDER BY version",
+                    [target_version],
+                )
+                .await
+                .unwrap();
+            let tx = c.transaction().await.unwrap();
+            while let Some(r) = rows.next().await.unwrap() {
+                let sql: String = r.get(3).unwrap();
+                tx.execute_batch(&sql).await.unwrap();
+                tx.execute(
+                    "INSERT INTO schema_migrations(version,name,checksum,sql) VALUES(?,?,?,?)",
+                    params![
+                        r.get::<i64>(0).unwrap(),
+                        r.get::<String>(1).unwrap(),
+                        r.get::<String>(2).unwrap(),
+                        sql
+                    ],
+                )
+                .await
+                .unwrap();
+            }
+            tx.commit().await.unwrap();
+            c.execute("PRAGMA foreign_keys=ON", ()).await.unwrap();
             let local_tok = sha256_hex(b"local-tok");
             let local_proof = sha256_hex(b"local-proof");
             let oidc_tok = sha256_hex(b"oidc-tok");

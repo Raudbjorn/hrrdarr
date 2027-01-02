@@ -170,7 +170,7 @@ impl MetadataClient {
             let operation = self.http.operation(Uuid::from_u128(2))?;
             let response = operation
                 .request(
-                    &format!("{}movie/bulk", self.movies),
+                    &format!("{}movie/bulk", self.config.movie_origin),
                     &[],
                     &[],
                     HttpRequestBody::Json(body),

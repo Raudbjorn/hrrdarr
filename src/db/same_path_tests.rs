@@ -23,7 +23,7 @@ async fn same_path_schema27_upgrade_rollback_exchange_and_commit_guards() -> Res
         )
         .await?;
     }
-    c.execute_batch("INSERT INTO series(id,tvdb_id,title,path)VALUES(1,101,'TV','/tv'),(2,102,'Other','/other');INSERT INTO seasons VALUES(1,1,1);INSERT INTO episode_files(id,series_id,path)VALUES(1,1,'/tv/old.mkv');INSERT INTO episodes(id,series_id,season,number,title,episode_file_id)VALUES(1,1,1,1,'One',1),(2,1,1,2,'Two',1);INSERT INTO movie_metadata(id,tmdb_id,title)VALUES(1,101,'Movie');INSERT INTO movies(id,metadata_id,path)VALUES(1,1,'/movies');INSERT INTO movie_files(id,movie_id,path)VALUES(1,1,'/movies/old.mkv');").await?;
+    c.execute_batch("INSERT INTO series(id,tvdb_id,title,path)VALUES(1,101,'TV','/tv'),(2,102,'Other','/other');INSERT INTO seasons(series_id,number,monitored) VALUES(1,1,1);INSERT INTO episode_files(id,series_id,path)VALUES(1,1,'/tv/old.mkv');INSERT INTO episodes(id,series_id,season,number,title,episode_file_id)VALUES(1,1,1,1,'One',1),(2,1,1,2,'Two',1);INSERT INTO movie_metadata(id,tmdb_id,title)VALUES(1,101,'Movie');INSERT INTO movies(id,metadata_id,path)VALUES(1,1,'/movies');INSERT INTO movie_files(id,movie_id,path)VALUES(1,1,'/movies/old.mkv');").await?;
     let client = super::refresh_tests::provider(&c).await?;
     let indexer = uuid::Uuid::new_v4().to_string();
     c.execute("INSERT INTO providers(id,implementation,name,enabled,priority,revision,settings_version,endpoint)VALUES(?,'torznab','Indexer',1,1,1,1,'http://127.0.0.1:1/')",[indexer.clone()]).await?;

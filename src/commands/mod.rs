@@ -45,6 +45,7 @@ pub mod rename;
 pub mod rescan;
 pub mod rss;
 pub mod scene_refresh;
+pub use scene_refresh::sync_sonarr_cloud;
 pub mod search;
 pub mod series_file_delete;
 pub mod tasks;

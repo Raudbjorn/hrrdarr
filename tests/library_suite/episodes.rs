@@ -105,7 +105,7 @@ async fn episode_metadata_backfills_only_exact_old_snapshot_without_overwriting_
         .await?;
     }
     c.execute_batch("INSERT INTO series(id,tvdb_id,title,year,path,monitored)VALUES(10,777,'Test',2024,'/tv/Test',1);
-        INSERT INTO seasons VALUES(10,1,1); INSERT INTO episode_files VALUES(30,10,'/tv/Test/Season 1/Leap.mkv');
+        INSERT INTO seasons(series_id,number,monitored) VALUES(10,1,1); INSERT INTO episode_files VALUES(30,10,'/tv/Test/Season 1/Leap.mkv');
         INSERT INTO episodes(id,series_id,season,number,title,episode_file_id,monitored)VALUES(20,10,1,1,'Leap',30,1);").await?;
     c.execute("INSERT INTO snapshot_imports(application,fingerprint,schema_version)VALUES('sonarr',?1,233)",params![fingerprint.clone()]).await?;
     for (table, source_id, destination_id) in [

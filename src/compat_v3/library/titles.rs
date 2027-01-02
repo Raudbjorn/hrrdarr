@@ -188,13 +188,26 @@ pub(super) async fn described(
     if app.is_tv() {
         let mut rows = tx
             .query(
-                &format!("SELECT r.id,r.overview,r.certification,r.rating,r.tmdb_id FROM series r WHERE {filter}"),
+                &format!("SELECT r.id,r.overview,r.certification,r.rating,r.ratings_votes,r.tmdb_id,r.season_types_json FROM series r WHERE {filter}"),
                 values,
             )
             .await?;
         while let Some(row) = rows.next().await? {
-            let tmdb = row.get::<Option<i64>>(4)?.map(wire_id).transpose()?;
-            let facts = json!({"overview":row.get::<Option<String>>(1)?,"certification":row.get::<Option<String>>(2)?,"ratings":{"votes":0,"value":row.get::<Option<f64>>(3)?.unwrap_or(0.0)},"tmdbId":tmdb.unwrap_or(0)});
+            let tmdb = row.get::<Option<i64>>(5)?.map(wire_id).transpose()?;
+            let season_types = row
+                .get::<Option<String>>(6)?
+                .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+                .unwrap_or_else(|| json!([]));
+            let facts = json!({
+                "overview": row.get::<Option<String>>(1)?,
+                "certification": row.get::<Option<String>>(2)?,
+                "ratings": {
+                    "votes": row.get::<Option<i64>>(4)?.unwrap_or(0),
+                    "value": row.get::<Option<f64>>(3)?.unwrap_or(0.0),
+                },
+                "tmdbId": tmdb.unwrap_or(0),
+                "seasonTypes": season_types,
+            });
             if let Some(known) = out.get_mut(&row.get(0)?) {
                 merge(known, facts)?;
             }
@@ -202,7 +215,7 @@ pub(super) async fn described(
     } else {
         let mut rows = tx
             .query(
-                &format!("SELECT m.id,t.title FROM movies m JOIN movie_alternative_titles t ON t.metadata_id=m.metadata_id WHERE {filter} ORDER BY m.id,t.title"),
+                &format!("SELECT m.id,t.title,t.source_type,t.source_id,t.year FROM movies m JOIN movie_alternative_titles t ON t.metadata_id=m.metadata_id WHERE {filter} ORDER BY m.id,t.title"),
                 values,
             )
             .await?;
@@ -211,7 +224,15 @@ pub(super) async fn described(
                 .get_mut(&row.get(0)?)
                 .and_then(|v| v["alternateTitles"].as_array_mut())
             {
-                names.push(json!({"title":row.get::<String>(1)?,"sourceType":"tmdb"}));
+                let mut entry = json!({
+                    "title": row.get::<String>(1)?,
+                    "sourceType": row.get::<String>(2)?,
+                    "sourceId": row.get::<i64>(3)?,
+                });
+                if let Some(year) = row.get::<Option<i64>>(4)? {
+                    entry["year"] = json!(year);
+                }
+                names.push(entry);
             }
         }
     }

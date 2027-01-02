@@ -436,7 +436,7 @@ async fn download_refresh_storage_caps_allow_explicit_retention_and_replacement(
     // Pad the pool with genuinely active rows (search_commands has no per-target uniqueness, so
     // this needs only one indexer/episode, not 1024 distinct providers) to prove the cap still
     // rejects admission once the pool is truly full, and still frees up once a slot goes terminal.
-    tx.execute_batch("INSERT INTO series(id,tvdb_id,title,path) VALUES(1,101,'Pad','/pad');INSERT INTO seasons VALUES(1,1,1);INSERT INTO episodes(id,series_id,season,number,title) VALUES(1,1,1,1,'One');").await?;
+    tx.execute_batch("INSERT INTO series(id,tvdb_id,title,path) VALUES(1,101,'Pad','/pad');INSERT INTO seasons(series_id,number,monitored) VALUES(1,1,1);INSERT INTO episodes(id,series_id,season,number,title) VALUES(1,1,1,1,'One');").await?;
     let indexer = search_indexer(&tx, "tv").await?;
     let active = scalar(&tx, &format!("SELECT {POOL_ACTIVE_SQL}")).await?;
     let padding = pad_search_commands(&tx, &indexer, &extra, "tv", 1024 - active).await?;

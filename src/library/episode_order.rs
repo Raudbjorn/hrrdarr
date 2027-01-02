@@ -8,13 +8,63 @@ pub(super) async fn record(
     c: &Connection,
     id: i64,
     detail: &SeriesDetails,
+    season_type: &str,
     dvd: bool,
 ) -> libsql::Result<()> {
     let mapping = detail
         .dvd_mapping
         .as_ref()
         .map(|map| serde_json::to_string(map).expect("integer episode coordinates"));
-    c.execute("UPDATE series SET episode_order=?1,dvd_mapping=?2 WHERE id=?3 AND (episode_order<>?1 OR dvd_mapping IS NOT ?2)", params![if dvd { "dvd" } else { "aired" }, mapping, id]).await?;
+    let episode_order = if dvd || season_type == "dvd" {
+        "dvd"
+    } else {
+        "aired"
+    };
+    c.execute(
+        "UPDATE series SET episode_order=?1,season_type=?2,dvd_mapping=?3 WHERE id=?4 AND (episode_order<>?1 OR season_type<>?2 OR dvd_mapping IS NOT ?3)",
+        params![episode_order, season_type, mapping, id],
+    )
+    .await?;
+    Ok(())
+}
+
+/// Persists a SkyHook v2 `season_type` on `series` (e.g. `official`, `dvd`, `absolute`,
+/// `alternate`, `regional`). When switching between `official` and `dvd` on a series that
+/// still holds a legacy `dvd_mapping`, applies local renumbering immediately; otherwise
+/// persists the selected `season_type` for the next catalog refresh and retires in-flight
+/// refresh jobs captured under the old order.
+pub(super) async fn select_season_type(c: &Connection, id: i64, season_type: &str) -> Result<()> {
+    if !crate::metadata::valid_order(season_type) {
+        return Err(bad("Invalid season type"));
+    }
+    let row = c
+        .query(
+            "SELECT season_type,episode_order,dvd_mapping FROM series WHERE id=?",
+            [id],
+        )
+        .await?
+        .next()
+        .await?
+        .ok_or_else(conflict)?;
+    let current_season_type = row.get::<String>(0)?;
+    let current_order = row.get::<String>(1)?;
+    let has_mapping = row.get::<Option<String>>(2)?.is_some();
+    drop(row);
+    if current_season_type == season_type {
+        return Ok(());
+    }
+    let target_order = if season_type == "dvd" { "dvd" } else { "aired" };
+    if has_mapping && matches!(season_type, "official" | "dvd") && current_order != target_order {
+        select(c, id, target_order).await?;
+    }
+    c.execute(
+        "UPDATE series SET season_type=?1,episode_order=?2 WHERE id=?3",
+        params![season_type, target_order, id],
+    )
+    .await?;
+    crate::commands::metadata::invalidate_tv_season_type(c, id)
+        .await
+        .map_err(|_| conflict())?;
     Ok(())
 }
 
@@ -95,9 +145,10 @@ pub(super) async fn select(c: &Connection, id: i64, order: &str) -> Result<()> {
             .await?;
         }
     }
+    let season_type = if order == "dvd" { "dvd" } else { "official" };
     c.execute(
-        "UPDATE series SET episode_order=? WHERE id=?",
-        params![order, id],
+        "UPDATE series SET episode_order=?,season_type=? WHERE id=?",
+        params![order, season_type, id],
     )
     .await?;
     Ok(())
