@@ -1803,14 +1803,14 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn migration_0286_ends_pre_upgrade_oidc_sessions_and_keeps_local_sessions() {
-        let dir = std::env::temp_dir().join(format!("hrrdarr-m0286-{}", Uuid::new_v4()));
+    async fn migration_0287_ends_pre_upgrade_oidc_sessions_and_keeps_local_sessions() {
+        let dir = std::env::temp_dir().join(format!("hrrdarr-m0287-{}", Uuid::new_v4()));
         std::fs::create_dir(&dir).unwrap();
         let path = dir.join("db");
         {
             let db = Database::open_local(&path).await.unwrap();
             let c = db.connect().await.unwrap();
-            // Simulate a 0285 database with one kept local session and one kept OIDC session.
+            // Simulate a 0286 database with one kept local session and one kept OIDC session.
             c.execute_batch(
                 "ALTER TABLE administrator_sessions DROP COLUMN oidc_sid_digest;
                  DELETE FROM schema_migrations WHERE name='oidc_session_sid';",
@@ -1836,7 +1836,7 @@ mod tests {
             .await
             .unwrap();
         }
-        // Reopening applies migration 0286: OIDC row is deleted, local row survives.
+        // Reopening applies migration 0287: OIDC row is deleted, local row survives.
         let db = Database::open_local(&path).await.unwrap();
         let c = db.connect().await.unwrap();
         let mut rows = c

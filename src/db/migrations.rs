@@ -930,7 +930,11 @@ pub(super) const MIGRATIONS: &[(&str, &str)] = &[
         include_str!("../../migrations/0285_live_changes.sql"),
     ),
     (
+        "provider_http_and_cloudflare",
+        include_str!("../../migrations/0286_provider_http_and_cloudflare.sql"),
+    ),
+    (
         "oidc_session_sid",
-        include_str!("../../migrations/0286_oidc_session_sid.sql"),
+        include_str!("../../migrations/0287_oidc_session_sid.sql"),
     ),
 ];

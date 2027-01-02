@@ -1,6 +1,7 @@
 //! Invert the public projection onto native settings. Keep unexposed options
 //! and exact connection paths on edit. Never move a stored secret to a new URL.
 use super::*;
+use crate::library::Change;
 use axum::extract::Query;
 use native::{
     ProviderInput,
@@ -457,6 +458,7 @@ async fn project(
         name: body.name,
         enabled,
         priority: body.priority.unwrap_or(priority),
+        http_timeout_seconds: Change::Missing,
         credentials,
         settings: serde_json::from_value(settings).map_err(Failure::value)?,
     };

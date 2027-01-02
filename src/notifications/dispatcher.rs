@@ -582,6 +582,14 @@ impl Dispatcher {
             .await?;
             tx.commit().await?;
         }
+        if created > 0 {
+            tracing::debug!(
+                target: "hrrdarr::notifications",
+                method = "fan_out",
+                deliveries_created = created as u64,
+                "notification deliveries fanned out"
+            );
+        }
         Ok(created)
     }
 
@@ -760,15 +768,48 @@ impl Dispatcher {
         }
         tx.commit().await?;
         if changed == 1 {
+            let count = if event == "held" {
+                claim.attempts
+            } else {
+                attempts
+            };
             eprintln!(
                 "event=notification_{event} delivery={} attempts={} class={error}",
-                claim.id,
-                if event == "held" {
-                    claim.attempts
-                } else {
-                    attempts
-                }
+                claim.id, count
             );
+            match event {
+                "delivered" => tracing::info!(
+                    target: "hrrdarr::notifications",
+                    method = "deliver",
+                    delivery_id = claim.id,
+                    attempts = count,
+                    "notification delivered"
+                ),
+                "retry" => tracing::warn!(
+                    target: "hrrdarr::notifications",
+                    method = "deliver",
+                    delivery_id = claim.id,
+                    attempts = count,
+                    error_code = error,
+                    "notification delivery scheduled for retry"
+                ),
+                "failed" => tracing::error!(
+                    target: "hrrdarr::notifications",
+                    method = "deliver",
+                    delivery_id = claim.id,
+                    attempts = count,
+                    error_code = error,
+                    exception = error,
+                    "notification delivery failed"
+                ),
+                _ => tracing::debug!(
+                    target: "hrrdarr::notifications",
+                    method = "deliver",
+                    delivery_id = claim.id,
+                    reason = error,
+                    "notification delivery held"
+                ),
+            }
         } else {
             eprintln!(
                 "event=notification_attempt_stopped delivery={} reason=lease_lost",

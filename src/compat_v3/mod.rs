@@ -109,6 +109,8 @@ fn accepts_query(path: &str) -> bool {
         || decision::accepts_query(path)
         || path == "/api/v3/log"
         || path.starts_with("/api/v3/log/file/")
+        || path.starts_with("/logfile/")
+        || path.starts_with("/updatelogfile/")
         || path == "/api/v3/importlist/movie"
         || path == "/api/v3/config/naming/examples"
         || matches!(
@@ -334,6 +336,10 @@ pub(crate) fn router_with_inventory(
     let paths = Arc::new(inventory);
     let mut app = Router::new()
         .route(alias, get(calendar_feed))
+        .route("/logfile/{filename}", get(diagnostics::app_text))
+        .route("/logfile/{filename}/", get(diagnostics::app_text))
+        .route("/updatelogfile/{filename}", get(diagnostics::update_text))
+        .route("/updatelogfile/{filename}/", get(diagnostics::update_text))
         .route(
             RESTART,
             post(|control, query| async move {

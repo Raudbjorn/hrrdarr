@@ -250,6 +250,7 @@ pub struct Database {
     pub(crate) url_base: std::sync::OnceLock<String>,
     pub(crate) unfiltered_host: std::sync::atomic::AtomicBool,
     pub(crate) deployment: std::sync::OnceLock<std::sync::Arc<crate::health::deployment::Settings>>,
+    pub(crate) log_store: std::sync::OnceLock<std::sync::Arc<crate::logging::LogStore>>,
     pub(crate) update_available: std::sync::atomic::AtomicBool,
     // At most two release evaluations at once; see `search::restrictions::operation`.
     pub(crate) release_operations: std::sync::Arc<tokio::sync::Semaphore>,
@@ -314,6 +315,7 @@ impl Database {
             url_base: Default::default(),
             unfiltered_host: std::sync::atomic::AtomicBool::new(false),
             deployment: Default::default(),
+            log_store: Default::default(),
             update_available: Default::default(),
             release_operations: std::sync::Arc::new(tokio::sync::Semaphore::new(2)),
             path: Some(path.clone()),
@@ -350,6 +352,7 @@ impl Database {
             url_base: Default::default(),
             unfiltered_host: std::sync::atomic::AtomicBool::new(false),
             deployment: Default::default(),
+            log_store: Default::default(),
             update_available: Default::default(),
             release_operations: std::sync::Arc::new(tokio::sync::Semaphore::new(2)),
             path: None,
@@ -451,6 +454,19 @@ impl Database {
     /// The owned local database file; `None` for remote storage.
     pub fn local_path(&self) -> Option<&Path> {
         self.path.as_deref()
+    }
+
+    pub fn attach_log_store(
+        &self,
+        store: std::sync::Arc<crate::logging::LogStore>,
+    ) -> Result<(), &'static str> {
+        self.log_store
+            .set(store)
+            .map_err(|_| "log store already initialized")
+    }
+
+    pub fn log_store(&self) -> Option<&std::sync::Arc<crate::logging::LogStore>> {
+        self.log_store.get()
     }
 }
 

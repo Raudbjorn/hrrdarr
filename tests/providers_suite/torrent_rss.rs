@@ -147,6 +147,7 @@ struct Remote {
     presence_requests: AtomicUsize,
     add_requests: AtomicUsize,
     redirected: AtomicBool,
+    auth_headers_seen: AtomicUsize,
     leaked_to_client: AtomicBool,
     started: tokio::sync::Notify,
     resume: tokio::sync::Notify,
@@ -268,7 +269,9 @@ async fn remote(
             DTD => r#"<?xml version="1.0"?><!DOCTYPE rss [<!ENTITY a "aaaaaaaaaa"><!ENTITY b "&a;&a;&a;&a;&a;&a;&a;&a;">]><rss><channel><title>&b;</title></channel></rss>"#.into_response(),
             HTML => "<html><body>Please log in</body></html>".into_response(),
             SERVER_ERROR => (StatusCode::INTERNAL_SERVER_ERROR, "boom").into_response(),
-            REDIRECT => (StatusCode::FOUND, [("location", "http://127.0.0.1:1/elsewhere")], "").into_response(),
+            // Reasoning: #891 allows loopback cross-origin redirects; a link-local target
+            // exercises the SSRF redirect guard and preserves 502 redirect_rejected coverage.
+            REDIRECT => (StatusCode::FOUND, [("location", "http://169.254.169.254/elsewhere")], "").into_response(),
             RATE_LIMITED => (StatusCode::TOO_MANY_REQUESTS, [("retry-after", "120")], "slow down").into_response(),
             mode => feed_xml(kind, mode, &endpoint).into_response(),
         };
@@ -295,6 +298,13 @@ async fn remote(
     }
     if uri.path() == "/torrent" || ptp {
         s.torrent_requests.fetch_add(1, Ordering::SeqCst);
+        if headers.contains_key("cookie")
+            || headers.contains_key("apiuser")
+            || headers.contains_key("apikey")
+            || headers.contains_key("authorization")
+        {
+            s.auth_headers_seen.fetch_add(1, Ordering::SeqCst);
+        }
         let authorized = if ptp {
             authorized_ptp() && uri.query() == Some("action=download&id=71")
         } else {
@@ -1424,7 +1434,14 @@ async fn private_downloads_reject_foreign_origins_and_redirects_without_forwardi
         };
         assert_eq!(receipts["items"][0]["error_code"], expected, "{receipts}");
         assert_eq!(state.redirected.load(Ordering::SeqCst), redirect);
-        assert_eq!(foreign.torrent_requests.load(Ordering::SeqCst), 0);
+        // Reasoning: #891 follows cross-origin download redirects while stripping sensitive
+        // auth/cookie headers across origin boundaries; initial foreign-origin feed enclosures
+        // still fail before any request, and redirected hops must never carry auth headers.
+        assert_eq!(
+            foreign.torrent_requests.load(Ordering::SeqCst),
+            usize::from(redirect)
+        );
+        assert_eq!(foreign.auth_headers_seen.load(Ordering::SeqCst), 0);
         assert_eq!(
             state.torrent_requests.load(Ordering::SeqCst),
             usize::from(redirect)

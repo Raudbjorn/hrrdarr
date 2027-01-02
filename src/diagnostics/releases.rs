@@ -392,6 +392,26 @@ impl Checker {
                 report.history.truncate(HISTORY);
             });
             println!("event=release_check state={state} manual={manual}");
+            if let Some(db) = checker.db.upgrade()
+                && let Some(store) = db.log_store()
+            {
+                let lvl = if state == "failed" {
+                    crate::logging::LogLevel::Warn
+                } else {
+                    crate::logging::LogLevel::Info
+                };
+                store.record_update(
+                    lvl,
+                    &format!("Release check completed state={state} manual={manual}"),
+                );
+            }
+            tracing::info!(
+                target: "hrrdarr::worker",
+                method = "release_check",
+                state,
+                manual,
+                "release check completed"
+            );
         });
     }
     pub(crate) fn enabled(&self) -> bool {
