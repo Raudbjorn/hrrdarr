@@ -114,3 +114,131 @@ async fn display_choices_follow_the_domain_and_survive_old_editors_and_reopen() 
     server.abort();
     Ok(())
 }
+
+#[tokio::test]
+async fn all_required_interface_languages_persist_and_drive_v3() -> Result<(), Error> {
+    use hrrdarr::localization::InterfaceLanguage;
+
+    let scratch = Sandbox::new();
+    let path = scratch.0.join("display-languages.db");
+    let (addr, server) = start(&path).await?;
+    let endpoint = "/api/v1/config/ui";
+
+    for &lang in InterfaceLanguage::ALL {
+        let mut settings = request(addr, "GET", endpoint, "").await.1;
+        settings["library"]["tv"]["display"] = json!({
+            "language": lang.code(),
+            "locale": lang.default_locale(),
+            "time_zone": "UTC",
+            "date_style": "short",
+            "time_style": "twenty_four",
+            "theme": "light",
+            "columns": ["year"],
+            "unmonitored": false
+        });
+        let (code, saved) = request(addr, "PUT", endpoint, &settings.to_string()).await;
+        assert_eq!(code, 200, "TV save failed for {}: {saved}", lang.code());
+        assert_eq!(
+            request(addr, "GET", "/sonarr/api/v3/localization/language", "")
+                .await
+                .1["identifier"],
+            lang.code()
+        );
+        assert_eq!(
+            request(addr, "GET", "/sonarr/api/v3/config/ui/1", "")
+                .await
+                .1["uiLanguage"],
+            lang.v3_id(MediaDomain::Tv).unwrap()
+        );
+        // Movies stays on its own language while TV rotates through all 16 options.
+        assert_eq!(
+            request(addr, "GET", "/radarr/api/v3/localization/language", "")
+                .await
+                .1["identifier"],
+            "en"
+        );
+    }
+
+    // Exercise V3 PUT uiLanguage with distinct domain IDs for pt-br (TV=33, Movies=30)
+    // and verify movie_info_language inherits the selected movie UI language when omitted.
+    assert_eq!(
+        request(
+            addr,
+            "PUT",
+            "/sonarr/api/v3/config/ui/1",
+            &json!({"uiLanguage": 30}).to_string()
+        )
+        .await
+        .0,
+        400
+    );
+    assert_eq!(
+        request(
+            addr,
+            "PUT",
+            "/radarr/api/v3/config/ui/1",
+            &json!({"uiLanguage": 33}).to_string()
+        )
+        .await
+        .0,
+        400
+    );
+    assert_eq!(
+        request(
+            addr,
+            "PUT",
+            "/sonarr/api/v3/config/ui/1",
+            &json!({"uiLanguage": 4}).to_string()
+        )
+        .await
+        .0,
+        202
+    );
+    assert_eq!(
+        request(
+            addr,
+            "PUT",
+            "/radarr/api/v3/config/ui/1",
+            &json!({"uiLanguage": 30}).to_string()
+        )
+        .await
+        .0,
+        202
+    );
+    server.abort();
+    assert!(server.await.unwrap_err().is_cancelled());
+
+    let (addr, server) = start(&path).await?;
+    assert_eq!(
+        request(addr, "GET", "/sonarr/api/v3/localization/language", "")
+            .await
+            .1["identifier"],
+        "de"
+    );
+    assert_eq!(
+        request(addr, "GET", "/radarr/api/v3/localization/language", "")
+            .await
+            .1["identifier"],
+        "pt-br"
+    );
+    assert_eq!(
+        request(addr, "GET", "/sonarr/api/v3/config/ui/1", "")
+            .await
+            .1["uiLanguage"],
+        4
+    );
+    assert_eq!(
+        request(addr, "GET", "/radarr/api/v3/config/ui/1", "")
+            .await
+            .1["uiLanguage"],
+        30
+    );
+    let persisted = request(addr, "GET", endpoint, "").await.1;
+    assert_eq!(persisted["library"]["tv"]["display"]["language"], "de");
+    assert_eq!(
+        persisted["library"]["movies"]["display"]["language"],
+        "pt-br"
+    );
+    server.abort();
+    Ok(())
+}

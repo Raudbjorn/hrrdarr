@@ -1,6 +1,6 @@
 <script lang="ts">
-  import { provideLanguage } from './lib/i18n';
-  const tr = provideLanguage(() => typeof navigator !== 'undefined' && navigator.language.split('-')[0] === 'is' ? 'is' : 'en');
+  import { detectInterfaceLanguage, provideLanguage } from './lib/i18n';
+  const tr = provideLanguage(() => detectInterfaceLanguage(typeof navigator !== 'undefined' ? navigator.language : undefined));
   import { onMount, tick } from 'svelte';
   import App from './App.svelte';
   import { authStatus, enableInstalledSession, forgetSessionProof, getUiSettings, pendingProof, rememberPendingProof, sessionProofKey, sharedProof, shareSessionProof, resetOwner, setupOwner, signIn, signInBasic, signOut, startOidc } from './lib/api';

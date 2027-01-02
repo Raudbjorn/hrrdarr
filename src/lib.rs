@@ -44,6 +44,7 @@ pub mod naming;
 pub mod parse;
 
 pub mod languages;
+pub mod localization;
 
 mod custom_filters;
 pub mod custom_formats;

@@ -135,22 +135,22 @@ pub(super) fn no_arguments(RawQuery(query): RawQuery) -> Result<()> {
 }
 
 async fn ui_language_id(c: &libsql::Connection, domain: MediaDomain) -> Result<i32> {
-    let code = crate::library::ui_language(c, domain)
+    let language = crate::library::ui_interface_language(c, domain)
         .await
         .map_err(|_| unavailable())?;
-    crate::languages::iso_language_id(domain, code).ok_or_else(unavailable)
+    language.v3_id(domain).ok_or_else(unavailable)
 }
 
-async fn language(app: &Application) -> Result<&'static str> {
+async fn language(app: &Application) -> Result<crate::localization::InterfaceLanguage> {
     let c = app.db.connect().await?;
-    crate::library::ui_language(&c, app.domain)
+    crate::library::ui_interface_language(&c, app.domain)
         .await
         .map_err(|_| unavailable())
 }
 
 async fn locale(State(app): State<Application>, query: RawQuery) -> Result {
     no_arguments(query)?;
-    Ok(Json(json!({"identifier":language(&app).await?})))
+    Ok(Json(json!({"identifier":language(&app).await?.code()})))
 }
 async fn localization(
     State(app): State<Application>,
@@ -161,46 +161,7 @@ async fn localization(
     if let Some(Path(raw)) = path {
         parse_id(&raw)?;
     }
-    let mut strings = json!({
-        "Activity":"Activity","Add":"Add","Apply":"Apply","Backup":"Backup",
-        "Calendar":"Calendar","Cancel":"Cancel","Close":"Close","Delete":"Delete",
-        "DownloadClients":"Download clients","Edit":"Edit","Enabled":"Enabled",
-        "General":"General","Health":"Health","History":"History","Indexers":"Indexers",
-        "ImportLists":"Import lists","Language":"Language","Library":"Library",
-        "MediaManagement":"Media management","Metadata":"Metadata","Movies":"Movies",
-        "Name":"Name","Notifications":"Notifications","Profiles":"Profiles",
-        "Quality":"Quality","Queue":"Queue","Refresh":"Refresh","RootFolders":"Root folders",
-        "Save":"Save","Search":"Search","Series":"Series","Settings":"Settings",
-        "System":"System","Tags":"Tags","Tasks":"Tasks","Title":"Title","Wanted":"Wanted"
-    });
-    let icelandic = language(&app).await? == "is";
-    let labels: std::collections::BTreeMap<String, String> =
-        serde_json::from_str(include_str!("../../frontend/src/lib/is.json"))
-            .map_err(|_| unavailable())?;
-    let entries = strings.as_object_mut().ok_or_else(unavailable)?;
-    // Preserve established wire spellings when several native labels normalize to one key.
-    for label in labels.keys() {
-        if !label.starts_with(|c: char| c.is_ascii_uppercase())
-            || label.split_whitespace().count() > 5
-            || !label
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b' ')
-        {
-            continue;
-        }
-        let mut key = String::new();
-        for word in label.split_whitespace() {
-            key.push((word.as_bytes()[0] as char).to_ascii_uppercase());
-            key.push_str(&word[1..]);
-        }
-        entries.entry(key).or_insert_with(|| json!(label));
-    }
-    if icelandic {
-        for label in entries.values_mut() {
-            let english = label.as_str().ok_or_else(unavailable)?;
-            *label = json!(labels.get(english).ok_or_else(unavailable)?);
-        }
-    }
+    let strings = crate::localization::v3_strings(language(&app).await?);
     Ok(Json(json!({"id":0,"strings":strings})))
 }
 

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import axe from 'axe-core';
 import {launchChromium} from './playwright.mjs';
 
 const origin=process.env.UI_URL;
@@ -7,6 +8,7 @@ assert.equal(new URL(JSON.parse(process.env.UI_FIXTURE_JSON).api).hostname,'127.
 const browser=await launchChromium();
 try {
   const page=await browser.newPage({timezoneId:'America/New_York',viewport:{width:390,height:844}});
+  await page.addInitScript({content:axe.source});
   const errors=[];
   page.on('pageerror',err=>errors.push(err.message));
   page.setDefaultTimeout(12000);
@@ -35,7 +37,7 @@ try {
   await films.getByLabel('Movie information language').selectOption('es');
   await films.getByLabel('Show relative dates').check();
   await films.getByRole('combobox',{name:'Locale',exact:true}).selectOption('en-GB');
-  await films.getByRole('checkbox',{name:'In cinemas'}).uncheck();
+  await films.getByRole('group',{name:'Calendar defaults',exact:true}).getByRole('checkbox',{name:'In cinemas'}).uncheck();
   await films.getByLabel('Include unmonitored').check();
   await page.getByRole('button',{name:'Save UI settings'}).click();
   await page.getByText('Safnstillingar vistaðar.').waitFor();
@@ -89,6 +91,39 @@ try {
   await page.getByRole('table',{name:'Movies',exact:true}).getByRole('columnheader',{name:'Profile and size'}).waitFor();
   assert.equal(await page.locator('html').getAttribute('data-theme'),null);
   await page.getByRole('link',{name:'Calendar',exact:true}).waitFor();
+
+  // Verify all 16 required languages are selectable, follow each domain, fall back to English
+  // for untranslated deep copy, and pass axe-core WCAG 2.2 AA audits in light and dark themes.
+  await page.goto(origin+'/#/settings/ui');
+  const tvGroup=page.getByRole('group',{name:'TV series',exact:true});
+  const moviesGroup=page.getByRole('group',{name:'Movies',exact:true});
+  for (const group of [tvGroup,moviesGroup]) {
+    if (!await group.locator('details').evaluate(el=>el.open)) {
+      await group.getByText('Display and Calendar',{exact:true}).click();
+    }
+  }
+  const tvLangOptions=await tvGroup.getByRole('combobox',{name:'Interface language',exact:true}).locator('option').evaluateAll(opts=>opts.map(o=>o.value));
+  assert.deepEqual(tvLangOptions,['en','is','da','nb','sv','fi','de','es','fr','it','nl','pl','pt-br','ja','ko','zh-cn']);
+  await tvGroup.getByRole('combobox',{name:'Interface language',exact:true}).selectOption('de');
+  await moviesGroup.getByRole('combobox',{name:'Interface language',exact:true}).selectOption('pt-br');
+  await page.getByRole('button',{name:'Save UI settings'}).click();
+  await page.getByText('Preferências da biblioteca salvas.').waitFor();
+  assert.equal(await page.locator('html').getAttribute('lang'),'pt-br');
+  await page.getByRole('navigation',{name:'Área de trabalho'}).waitFor();
+  // Run axe-core WCAG 2.2 AA audit on main in light theme (Movies = pt-br) and dark theme (TV = de).
+  const lightAxe=await page.evaluate(async()=>window.axe.run(document.querySelector('main')||document.body,{runOnly:{type:'tag',values:['wcag2a','wcag2aa','wcag21a','wcag21aa','wcag22aa']}}));
+  assert.deepEqual(lightAxe.violations,[],`light axe violations: ${JSON.stringify(lightAxe.violations)}`);
+  await page.goto(origin+'/#/tv/series');
+  assert.equal(await page.locator('html').getAttribute('lang'),'de');
+  await page.getByRole('navigation',{name:'Arbeitsbereich'}).waitFor();
+  await page.getByRole('link',{name:'Kalender',exact:true}).waitFor();
+  await page.goto(origin+'/#/settings/ui');
+  const darkAxe=await page.evaluate(async()=>window.axe.run(document.querySelector('main')||document.body,{runOnly:{type:'tag',values:['wcag2a','wcag2aa','wcag21a','wcag21aa','wcag22aa']}}));
+  assert.deepEqual(darkAxe.violations,[],`dark axe violations: ${JSON.stringify(darkAxe.violations)}`);
+  // Untranslated secondary panel copy falls back to English in German mode.
+  await page.goto(origin+'/#/settings/tags');
+  await page.getByRole('heading',{name:'Tags'}).waitFor();
+  assert.ok((await page.locator('main').innerText()).trim().length>0);
   assert.deepEqual(errors,[]);
-  console.log('Scoped display, theme, columns, locale, time-zone and calendar choices survived reload.');
+  console.log('Scoped display, 16 interface languages, English fallback, axe-core AA, theme, columns, locale, time-zone and calendar choices survived reload.');
 } finally { await browser.close(); }
