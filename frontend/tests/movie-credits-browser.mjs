@@ -74,6 +74,12 @@ async function choose(media, title) {
   await page.getByRole('complementary', {name: 'Library collection'}).getByRole('link', {name: new RegExp(`^${title}`)}).click();
   await page.getByRole('article', {name: 'Library detail'}).getByRole('heading', {name: title, exact: true}).waitFor();
 }
+async function openCastTab() {
+  // Reasoning (#904): Movie detail organizes credits and alternative titles under the unified Cast & Crew tab.
+  const tab = page.getByRole('tab', {name: 'Cast & Crew', exact: true});
+  await tab.waitFor();
+  if ((await tab.getAttribute('aria-selected')) !== 'true') await tab.click();
+}
 async function reloadCredits() {const button = panel.getByRole('button', {name: 'Reload movie credits', exact: true}); await ready(button); await button.click(); await until(() => panel.getAttribute('aria-busy'), value => value === 'false', 'Credits reload did not settle');}
 async function showAll() {const button = panel.getByRole('button', {name: 'Show all cast and crew', exact: true}); if (await button.count()) await button.click();}
 async function cardCount(count, all = true) {if (all) await panel.locator('li[data-credit-id]').first().waitFor().then(showAll);await until(() => panel.locator('li[data-credit-id]').count(), value => value === count, 'Wrong displayed credit count');}
@@ -89,6 +95,7 @@ async function actualRefresh(value, status = 'succeeded') {
   if (status === 'succeeded') {
     const before = writes.length;
     const reload = refresh.getByRole('button', {name: 'Reload library details', exact: true}); await ready(reload); await reload.click();
+    await openCastTab();
     await ready(panel.getByRole('button', {name: 'Reload movie credits', exact: true}));
     assert.equal(writes.length, before, 'Reload library details must be read-only');
   }
@@ -98,6 +105,7 @@ const librarySettings = value => Object.fromEntries(['id','tmdb_id','path','moni
 try {
   await mode(6); await page.goto(origin);
   const first = await add('movies', 'Fixture', 'Fixture movie', join(scratch, 'movies'), 'in_cinemas');
+  await openCastTab();
   await titles.getByText('No alternative titles recorded.').waitFor();
   const initial = await credits(first.id); assert.equal(initial.total, 105); assert.equal(initial.items.length, 105);
   assert.equal(initial.items.filter(row => row.type === 'cast').length, 102); assert.equal(initial.items.filter(row => row.type === 'crew').length, 3);
@@ -106,6 +114,7 @@ try {
   const aliases = url => /^\/api\/v1\/movies\/\d+\/alternative-titles$/.test(url.pathname) && url.pathname !== `/api/v1/movies/${first.id}/alternative-titles`;
   await page.route(aliases, route=>route.abort(), {times:1});
   const second = await add('movies', 'Search 202', 'Search movie 202', join(scratch, 'search-movies-202'));
+  await openCastTab();
   await panel.getByText('No credits available for this movie.', {exact: true}).waitFor();
   await titles.getByRole('alert').waitFor();
   const alias = 'Alt <b>movie</b>';
@@ -118,7 +127,7 @@ try {
   const beforeViewing = writes.length;
   const settings = librarySettings(await get(`/api/v1/movies/${first.id}`));
   const file = await readFile(join(scratch, 'incoming/movie.mkv'));
-  await choose('movies', 'Fixture movie'); await cardCount(11, false);
+  await choose('movies', 'Fixture movie'); await openCastTab(); await cardCount(11, false);
   // The page answers "do I have it?" and offers the search before anything else; credits come last.
   const detail = page.getByRole('article', {name: 'Library detail'});
   await detail.locator('[data-fact="file-status"]').getByText('No file yet', {exact: true}).waitFor();
@@ -180,7 +189,7 @@ try {
   }
   // Delay an actual response; switching to another movie or TV must discard it.
   for (const [media, title] of [['movies', 'Search movie 202'], ['tv', 'Fixture series']]) {
-    await choose('movies', 'Fixture movie'); await cardCount(104);
+    await choose('movies', 'Fixture movie'); await openCastTab(); await cardCount(104);
     let captured; const held = new Promise(resolve => {captured = resolve;});
     await page.route(creditUrl, async route => {const response = await route.fetch(); captured({route, response});});
     await panel.getByRole('button', {name: 'Reload movie credits', exact: true}).click();
@@ -188,7 +197,7 @@ try {
     const old = await Promise.race([held, new Promise((_, reject) => {timer = setTimeout(() => reject(new Error('No delayed credits request')), 20000);})]).finally(() => clearTimeout(timer));
     await panel.getByText('Loading movie credits…', {exact: true}).waitFor();
     await choose(media, title);
-    if (media === 'movies') await panel.getByText('No credits available for this movie.', {exact: true}).waitFor();
+    if (media === 'movies') { await openCastTab(); await panel.getByText('No credits available for this movie.', {exact: true}).waitFor(); }
     else assert.equal(await panel.count(), 0);
     const delivered = page.waitForResponse(response => creditUrl(new URL(response.url())));
     await old.route.fulfill({response: old.response}); await (await delivered).finished(); await page.unroute(creditUrl);
@@ -198,7 +207,7 @@ try {
     if (media === 'tv') assert.equal(await panel.count(), 0);
   }
   assert.equal(writes.length, beforeViewing, 'Viewing, navigation, credit reload and retry must not write');
-  await choose('movies', 'Fixture movie'); await cardCount(104);
+  await choose('movies', 'Fixture movie'); await openCastTab(); await cardCount(104);
   await actualRefresh(7); await cardCount(1);
   await panel.getByRole('link', {name: 'Replacement name (TMDb)', exact: true}).waitFor(); await panel.getByText('Replacement role', {exact: true}).waitFor();
   const replacement = await credits(first.id); assert.equal(replacement.items[0].id, originalId);
