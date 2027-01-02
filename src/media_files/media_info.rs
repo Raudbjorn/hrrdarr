@@ -278,7 +278,21 @@ fn channels(layout: Option<&str>, count: Option<i64>) -> Option<f64> {
         .or_else(|| count.map(|v| v as f64))
 }
 
-pub(crate) fn normalize(raw: &str, media: &str) -> Result<(Option<String>, bool)> {
+/// Only the bounded local probe can supply public titles. Snapshot titles are
+/// arbitrary free text and belong exclusively to the private source archive.
+pub(crate) fn normalize_snapshot(raw: &str, media: &str) -> Result<(Option<String>, bool)> {
+    normalize_with_titles(raw, media, false)
+}
+
+pub(super) fn normalize(raw: &str, media: &str) -> Result<(Option<String>, bool)> {
+    normalize_with_titles(raw, media, true)
+}
+
+fn normalize_with_titles(
+    raw: &str,
+    media: &str,
+    include_titles: bool,
+) -> Result<(Option<String>, bool)> {
     if raw.len() > MAX_JSON_BYTES {
         return Err("Media-info JSON exceeds 64 KiB");
     }
@@ -332,11 +346,20 @@ pub(crate) fn normalize(raw: &str, media: &str) -> Result<(Option<String>, bool)
     let mut known = common.to_vec();
     known.extend(audio);
     let mut unsupported = extras(o, &known);
+    let mut private_title = false;
+    let mut title = |fields: &Map<String, Value>, key: &str| {
+        if include_titles {
+            text(fields, key)
+        } else {
+            private_title |= fields.get(key).is_some_and(|value| !value.is_null());
+            Ok(None)
+        }
+    };
     let mut info = MediaInfo {
         schema_revision: revision,
         container_format: text(o, "containerFormat")?,
-        container_title: text(o, "containerTitle")?,
-        video_title: text(o, "videoTitle")?,
+        container_title: title(o, "containerTitle")?,
+        video_title: title(o, "videoTitle")?,
         video_multi_view_count: integer(o, "videoMultiViewCount", i32::MAX.into())?,
         video_colour_primaries: text(o, "videoColourPrimaries")?,
         video_transfer_characteristics: text(o, "videoTransferCharacteristics")?,
@@ -384,7 +407,7 @@ pub(crate) fn normalize(raw: &str, media: &str) -> Result<(Option<String>, bool)
                     ],
                 );
                 mapped.push(AudioStream {
-                    title: text(a, "title")?,
+                    title: title(a, "title")?,
                     language: text(a, "language")?,
                     format: text(a, "format")?,
                     codec_id: text(a, "codecId")?,
@@ -420,7 +443,7 @@ pub(crate) fn normalize(raw: &str, media: &str) -> Result<(Option<String>, bool)
                     &["title", "language", "format", "forced", "hearingImpaired"],
                 );
                 mapped.push(SubtitleStream {
-                    title: text(s, "title")?,
+                    title: title(s, "title")?,
                     language: text(s, "language")?,
                     format: text(s, "format")?,
                     forced: boolean(s, "forced")?,
@@ -456,7 +479,7 @@ pub(crate) fn normalize(raw: &str, media: &str) -> Result<(Option<String>, bool)
     if normalized.len() > MAX_JSON_BYTES {
         return Err("Normalized media info exceeds 64 KiB");
     }
-    Ok((Some(normalized), unsupported))
+    Ok((Some(normalized), unsupported || private_title))
 }
 
 pub(super) fn public(raw: Option<String>) -> Result<Option<MediaInfo>> {

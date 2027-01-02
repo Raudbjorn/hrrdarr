@@ -722,7 +722,7 @@ fn add_file_metadata(plan: &mut Plan, row: &Record, media: &'static str, id: i64
                         return Err(ImportError("invalid source media info"));
                     };
                     let (normalized, unknown) =
-                        crate::media_files::media_info::normalize(raw, media)
+                        crate::media_files::media_info::normalize_snapshot(raw, media)
                             .map_err(ImportError)?;
                     if unknown {
                         unsupported.push("MediaInfo.unsupported_fields_or_values".into());

@@ -511,12 +511,15 @@ async fn schema5_file_metadata_activation_is_private_atomic_and_idempotent() -> 
 async fn radarr_243_retains_streams_without_publishing_private_titles() -> Result<(), Error> {
     let _guard = crate::IMPORT_LOCK.lock().await;
     let s = Sandbox::new();
+    // All four free-text fields must stay private even though local probes can
+    // publish them. Keep the same stream facts so stripping a whole stream fails.
     let sql = format!(
         r#"{MOVIES}
         UPDATE VersionInfo SET Version=243;
         UPDATE MovieFiles SET MediaInfo='{{
             "schemaRevision":16,"videoHdrFormat":2,
-            "audioStreams":[{{"format":"aac","language":"eng","channels":2}},{{"language":"isl","channels":6}}],
+            "containerTitle":"SENTINEL_MEDIA_PRIVATE","videoTitle":"SENTINEL_MEDIA_PRIVATE",
+            "audioStreams":[{{"format":"aac","language":"eng","channels":2,"title":"SENTINEL_MEDIA_PRIVATE"}},{{"language":"isl","channels":6}}],
             "subtitleStreams":[{{"title":"SENTINEL_MEDIA_PRIVATE"}},{{"language":"isl","forced":true,"hearingImpaired":false}}]
         }}';"#
     );

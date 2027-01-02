@@ -742,7 +742,7 @@ async fn relative_database_paths_start_with_private_default_logs() {
         }
         let output_path = directory.join("output");
         let output_file = std::fs::File::create(&output_path).unwrap();
-        let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_hrrdarr"))
+        let child = std::process::Command::new(env!("CARGO_BIN_EXE_hrrdarr"))
             .env_clear()
             .env("HRRDARR_DATABASE_PATH", db_env)
             .env("HRRDARR_PROVIDER_KEY", "33".repeat(32))
@@ -753,9 +753,16 @@ async fn relative_database_paths_start_with_private_default_logs() {
             .stderr(output_file)
             .spawn()
             .unwrap();
-        let deadline = Instant::now() + Duration::from_secs(20);
+        let mut process = Process {
+            child,
+            directory: directory.clone(),
+        };
+        // Each case migrates a fresh database before binding. A loaded CI runner
+        // can take over 20 seconds on the nested case. Keep the startup wait
+        // bounded and reap the server on timeout as well as on success.
+        let deadline = Instant::now() + Duration::from_secs(60);
         let base = loop {
-            if let Some(status) = child.try_wait().unwrap() {
+            if let Some(status) = process.child.try_wait().unwrap() {
                 panic!(
                     "relative db case {case} exited early ({status}): {}",
                     std::fs::read_to_string(&output_path).unwrap_or_default()
@@ -783,8 +790,7 @@ async fn relative_database_paths_start_with_private_default_logs() {
                 .any(|f| f["filename"] == "hrrdarr.txt"),
             "{case}: {catalog}"
         );
-        let _ = child.kill();
-        let _ = child.wait();
+        drop(process);
 
         let log_dir = directory.join(expected_log_rel);
         assert_eq!(
