@@ -1097,3 +1097,37 @@ async fn signalr_hubs_follow_commits_and_revoke_scoped_access() {
         assert!(closed, "{app} socket did not close after key rotation");
     }
 }
+
+#[test]
+fn managed_reset_requires_existing_identity_and_excludes_pending_restore() {
+    use std::os::unix::fs::PermissionsExt;
+    let root =
+        Scratch(std::env::temp_dir().join(format!("hrrdarr-reset-{}", uuid::Uuid::new_v4())));
+    std::fs::create_dir(&root.0).unwrap();
+    let path = root.0.join("worker");
+    let issue = || {
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_hrrdarr"))
+            .env_clear()
+            .args(["issue-admin-reset", "--managed"])
+            .env("HRRDARR_REMOTE_WORKER_FILE", &path)
+            .env("TURSO_DATABASE_URL", "http://127.0.0.1:0")
+            .env("TURSO_AUTH_TOKEN", "fixture-only-marker")
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+        assert!(output.stdout.is_empty());
+        assert!(!String::from_utf8_lossy(&output.stderr).contains("fixture-only-marker"));
+        assert!(!path.with_added_extension("reset").exists());
+        String::from_utf8(output.stderr).unwrap()
+    };
+    assert!(issue().contains("io_NotFound"));
+    assert!(!path.exists());
+    let identity = uuid::Uuid::new_v4().to_string();
+    std::fs::write(&path, &identity).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let pending = root.0.join(".worker.restore-pending");
+    std::fs::create_dir(&pending).unwrap();
+    assert!(issue().contains("io_ResourceBusy"));
+    assert!(pending.exists());
+    assert!(std::fs::read_to_string(path).unwrap() == identity);
+}

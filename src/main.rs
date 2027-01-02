@@ -162,12 +162,26 @@ async fn run() -> Result<(), ProcessFailure> {
         let [_, path] = args.as_slice() else {
             return Err(ProcessFailure::at(
                 "administrator_reset",
-                "expected an explicit local database path",
+                "expected a local database path or --managed",
             ));
         };
-        hrrdarr::host::auth::issue_reset(std::path::Path::new(path))
-            .await
-            .map_err(|e| ProcessFailure::at("administrator_reset", e))?;
+        if path == "--managed" {
+            let (Some(worker), Ok(url), Ok(token)) = (
+                env::var_os("HRRDARR_REMOTE_WORKER_FILE"),
+                env::var("TURSO_DATABASE_URL"),
+                env::var("TURSO_AUTH_TOKEN"),
+            ) else {
+                return Err(ProcessFailure::at(
+                    "administrator_reset",
+                    "managed reset requires worker identity and both Turso settings",
+                ));
+            };
+            hrrdarr::host::auth::issue_managed_reset(std::path::Path::new(&worker), url, token)
+                .await
+        } else {
+            hrrdarr::host::auth::issue_reset(std::path::Path::new(path)).await
+        }
+        .map_err(|e| ProcessFailure::at("administrator_reset", e))?;
         println!("event=administrator_reset_issued");
         return Ok(());
     }

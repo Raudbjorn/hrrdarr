@@ -569,16 +569,44 @@ const RESET_SECONDS: i64 = 15 * 60;
 /// Only the offline operator command can issue a local reset. The database lock
 /// prevents a running server from accepting a partially published request.
 pub async fn issue_reset(path: &Path) -> Result<(), crate::db::Error> {
+    issue_reset_for(path, None).await
+}
+
+/// Use the installed worker binding. Recovery must never bootstrap an empty identity.
+pub async fn issue_managed_reset(
+    identity: &Path,
+    url: String,
+    token: String,
+) -> Result<(), crate::db::Error> {
+    issue_reset_for(identity, Some((url, token))).await
+}
+
+async fn issue_reset_for(
+    path: &Path,
+    managed: Option<(String, String)>,
+) -> Result<(), crate::db::Error> {
     let meta = tokio::fs::symlink_metadata(path).await?;
-    if !meta.is_file() || meta.uid() != rustix::process::geteuid().as_raw() || meta.nlink() != 1 {
-        return Err("expected an existing locally owned database".into());
+    if !meta.is_file()
+        || meta.uid() != rustix::process::geteuid().as_raw()
+        || meta.nlink() != 1
+        || (managed.is_some() && meta.len() == 0)
+    {
+        return Err("expected an existing locally owned database or worker identity".into());
     }
     let db_path = path.to_path_buf();
     let _restore =
         tokio::task::spawn_blocking(move || crate::backup::lock_for_reset(&db_path)).await??;
-    let db = Database::open_local(path).await?;
+    // Check for pending restores before either opener can apply one. Keep the
+    // restore guard and exclusive database/worker lock through token publication.
+    let db = match managed {
+        Some((url, token)) => Database::open_managed_remote(url, token, path.to_owned()).await?,
+        None => Database::open_local(path).await?,
+    };
     let c = db.connect().await?;
-    let target = path.with_added_extension("reset");
+    let target = db
+        .backup_path()
+        .ok_or("missing reset identity")?
+        .with_added_extension("reset");
     let secret = token();
     let digest = sha256_hex(secret.as_bytes());
     let tx = c

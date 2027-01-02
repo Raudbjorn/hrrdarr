@@ -238,9 +238,17 @@ Resolve any staged restore first. A pending restore blocks both issuing and
 using a reset token. If a restore starts after issuance, recovery leaves the
 token file and staged archive intact. Review the pending restore before
 restarting. If you cancel the restore, retry with the same unexpired token.
-Stop the service and run `hrrdarr issue-admin-reset /absolute/path/to/library.db` as
-the database owner. Use the path to the existing local installation. This creates
-a private `library.db.reset` file and leaves the current login and API keys active.
+Stop the service and run the recovery command as the service account.
+
+- For local storage, run `hrrdarr issue-admin-reset /absolute/path/to/library.db`
+  with the existing database path. The private token file is `library.db.reset`.
+- For [managed remote storage](docs/storage-engine.md#managed-remote-libsql), run
+  `hrrdarr issue-admin-reset --managed` with the service's existing
+  `HRRDARR_REMOTE_WORKER_FILE`, `TURSO_DATABASE_URL` and `TURSO_AUTH_TOKEN`
+  environment settings. The command locks the existing worker identity and
+  writes a private token beside it with `.reset` appended to its filename.
+
+Issuing a token leaves the current login and API keys active.
 Restart on loopback with [direct local access](docs/host-api.md#general-settings).
 If you use proxy TLS, disconnect the proxy first. Temporarily set `HRRDARR_TLS=off`
 and allow the loopback host for this restart. Include the configured URL base.
