@@ -66,6 +66,16 @@ test('forms authentication is reflected in host settings without contradictory d
   assert.doesNotMatch(view.limits.join(' '),/no credential authentication/);
 });
 
+test('external authentication and active native TLS are reflected in host settings',()=>{
+  const raw=base();
+  const view=ready({...raw,authentication:'external',capabilities:{...raw.capabilities,persisted_edits:true,tls:true,url_base:true}});
+  assert.match(view.authentication,/External authentication/);
+  assert.equal(view.supportsKeys,true);
+  assert.ok(!view.unavailable.includes('API key'));
+  assert.ok(!view.unavailable.includes('Built-in TLS termination'));
+  assert.ok(!view.unavailable.includes('SSL / TLS'));
+});
+
 const defaults = {
   bind:'127.0.0.1:0', allowed_hosts:'', trusted_networks:'', proxy:'', url_base:'',
   tls:'off', certificate_validation:'enabled', log_level:'off', update_channel:'stable',

@@ -1,6 +1,8 @@
 //! The operator binds one external (issuer, subject) to the installed administrator.
+mod backchannel;
 use super::*;
 use axum::response::Redirect;
+pub(super) use backchannel::logout as backchannel_logout;
 use openidconnect::{
     AuthorizationCode, ClientId, ClientSecret, CsrfToken, EndpointMaybeSet, EndpointNotSet,
     EndpointSet, HttpRequest, HttpResponse, IssuerUrl, Nonce, PkceCodeChallenge, PkceCodeVerifier,
@@ -15,6 +17,7 @@ use url::Url;
 const FLOW_COOKIE: &str = "__Host-hrrdarr_oidc";
 const FLOW_SECONDS: u64 = 300;
 const MAX_DOCUMENT_BYTES: usize = 512 * 1024;
+const MAX_JTI_CACHE: usize = 256;
 type Client = CoreClient<
     EndpointSet,
     EndpointNotSet,
@@ -25,18 +28,21 @@ type Client = CoreClient<
 >;
 
 #[derive(Clone)]
-pub(super) struct Config {
+pub(crate) struct Config {
     pub(super) url_base: String,
     issuer: IssuerUrl,
     origin: String,
     client_id: ClientId,
     secret: ClientSecret,
     subject: String,
+    /// Test-only CA root for loopback HTTPS OIDC fixtures; always `None` from environment.
+    ca_cert_der: Option<Vec<u8>>,
 }
 
 pub(super) struct Provider {
     config: Config,
     pending: Mutex<VecDeque<Flow>>,
+    seen_jti: Mutex<VecDeque<(String, i64)>>,
 }
 
 struct Flow {
@@ -107,7 +113,29 @@ impl Config {
             client_id: ClientId::new(id),
             secret: ClientSecret::new(secret),
             subject,
+            ca_cert_der: None,
         }))
+    }
+
+    #[doc(hidden)]
+    pub(crate) fn for_test(
+        issuer: &str,
+        origin: &str,
+        client_id: &str,
+        secret: &str,
+        subject: &str,
+        ca_cert_der: Vec<u8>,
+    ) -> Result<Self, &'static str> {
+        let mut parsed = Self::parse([
+            Some(issuer.into()),
+            Some(origin.into()),
+            Some(client_id.into()),
+            Some(secret.into()),
+            Some(subject.into()),
+        ])?
+        .ok_or("invalid_oidc_configuration")?;
+        parsed.ca_cert_der = Some(ca_cert_der);
+        Ok(parsed)
     }
 }
 
@@ -116,13 +144,42 @@ impl Provider {
         Self {
             config,
             pending: Mutex::default(),
+            seen_jti: Mutex::default(),
         }
     }
 
-    async fn discover(&self) -> Result<CoreProviderMetadata, Response> {
-        CoreProviderMetadata::discover_async(self.config.issuer.clone(), &Self::send)
-            .await
-            .map_err(|_| unavailable())
+    pub(super) fn issuer_str(&self) -> &str {
+        self.config.issuer.as_str()
+    }
+
+    pub(super) fn client_id_str(&self) -> &str {
+        self.config.client_id.as_str()
+    }
+
+    pub(super) fn subject_str(&self) -> &str {
+        &self.config.subject
+    }
+
+    pub(super) async fn record_jti(&self, jti: &str, expires_at: i64, now: i64) -> bool {
+        let mut seen = self.seen_jti.lock().await;
+        seen.retain(|(_, exp)| *exp > now);
+        if seen.iter().any(|(existing, _)| existing == jti) {
+            return false;
+        }
+        while seen.len() >= MAX_JTI_CACHE {
+            seen.pop_front();
+        }
+        seen.push_back((jti.to_owned(), expires_at));
+        true
+    }
+
+    pub(super) async fn discover(&self) -> Result<CoreProviderMetadata, Response> {
+        let ca = self.config.ca_cert_der.clone();
+        CoreProviderMetadata::discover_async(self.config.issuer.clone(), &move |req| {
+            Self::send_with_ca(req, ca.clone())
+        })
+        .await
+        .map_err(|_| unavailable())
     }
 
     pub(super) async fn healthy(&self) -> bool {
@@ -136,7 +193,10 @@ impl Provider {
         self.pending.lock().await.clear();
     }
 
-    async fn send(request: HttpRequest) -> io::Result<HttpResponse> {
+    async fn send_with_ca(
+        request: HttpRequest,
+        ca_cert_der: Option<Vec<u8>>,
+    ) -> io::Result<HttpResponse> {
         // OIDC configuration is parsed before stored host preferences are loaded.
         static HTTP: std::sync::LazyLock<Result<reqwest::Client, reqwest::Error>> =
             std::sync::LazyLock::new(|| {
@@ -146,9 +206,22 @@ impl Provider {
                     .timeout(Duration::from_secs(10))
                     .build()
             });
-        let http = HTTP
-            .as_ref()
-            .map_err(|_| io::Error::other("invalid_oidc_configuration"))?;
+        let owned;
+        let http = if let Some(der) = ca_cert_der {
+            let cert = reqwest::Certificate::from_der(&der).map_err(io::Error::other)?;
+            owned = reqwest::Client::builder()
+                .no_proxy()
+                .https_only(true)
+                .redirect(reqwest::redirect::Policy::none())
+                .timeout(Duration::from_secs(10))
+                .tls_certs_only([cert])
+                .build()
+                .map_err(io::Error::other)?;
+            &owned
+        } else {
+            HTTP.as_ref()
+                .map_err(|_| io::Error::other("invalid_oidc_configuration"))?
+        };
         let (parts, body) = request.into_parts();
         let url = Url::parse(&parts.uri.to_string()).map_err(io::Error::other)?;
         if !secure(&url) {
@@ -281,7 +354,12 @@ impl Provider {
             .into_response())
     }
 
-    fn verify(&self, client: &Client, nonce: &Nonce, token: &CoreIdToken) -> Result<(), Response> {
+    fn verify(
+        &self,
+        client: &Client,
+        nonce: &Nonce,
+        token: &CoreIdToken,
+    ) -> Result<Option<String>, Response> {
         let claims = token
             .claims(&client.id_token_verifier(), nonce)
             .map_err(|_| denied())?;
@@ -293,14 +371,14 @@ impl Provider {
         {
             return Err(denied());
         }
-        Ok(())
+        Ok(extract_verified_sid(&token.to_string()))
     }
     async fn exchange<F>(
         &self,
         flow: Flow,
         code: String,
         send: impl Fn(HttpRequest) -> F,
-    ) -> Result<(u64, String, bool), Response>
+    ) -> Result<(u64, String, bool, Option<String>), Response>
     where
         F: Future<Output = io::Result<HttpResponse>>,
     {
@@ -312,7 +390,7 @@ impl Provider {
             .request_async(&send)
             .await
             .map_err(|_| denied())?;
-        self.verify(
+        let sid = self.verify(
             &flow.client,
             &flow.nonce,
             response.id_token().ok_or_else(denied)?,
@@ -320,7 +398,7 @@ impl Provider {
         if flow.expires <= Instant::now() {
             return Err(denied());
         }
-        Ok((flow.generation, flow.proof, flow.keep))
+        Ok((flow.generation, flow.proof, flow.keep, sid))
     }
 
     async fn take(&self, headers: &HeaderMap, state: &str) -> Option<Flow> {
@@ -357,6 +435,9 @@ pub(super) async fn start(
     Query(Keep { keep }): Query<Keep>,
     headers: HeaderMap,
 ) -> Result<Response, Response> {
+    if auth.0.method == AuthMethod::External {
+        return Err(forbidden());
+    }
     let provider = auth.0.oidc.as_ref().ok_or_else(forbidden)?;
     if !provider.accepts(&ctx)
         || headers.get(ORIGIN).and_then(|v| v.to_str().ok()) != Some(&provider.config.origin)
@@ -384,6 +465,9 @@ pub(super) async fn callback(
     headers: HeaderMap,
     query: Result<Query<Callback>, axum::extract::rejection::QueryRejection>,
 ) -> Result<Response, Response> {
+    if auth.0.method == AuthMethod::External {
+        return Err(forbidden());
+    }
     let provider = auth.0.oidc.as_ref().ok_or_else(forbidden)?;
     if !provider.accepts(&ctx) {
         return Err(forbidden());
@@ -430,7 +514,12 @@ async fn complete(
         .clone()
         .try_acquire_owned()
         .map_err(|_| limited())?;
-    let (issued_for, proof, keep) = provider.exchange(flow, input.code, Provider::send).await?;
+    let ca = provider.config.ca_cert_der.clone();
+    let (issued_for, proof, keep, sid) = provider
+        .exchange(flow, input.code, move |req| {
+            Provider::send_with_ca(req, ca.clone())
+        })
+        .await?;
     let generation = auth.0.credentials.read().await;
     if *generation != issued_for {
         return Err(denied());
@@ -440,6 +529,7 @@ async fn complete(
         proof,
         keep,
         external: true,
+        sid,
     };
     let mut session = auth.issue(grant, ctx).await?;
     let mut redirect = Redirect::to(&format!("{}/", provider.config.url_base)).into_response();
@@ -457,6 +547,16 @@ async fn complete(
         ),
     );
     Ok(redirect)
+}
+
+fn extract_verified_sid(jwt: &str) -> Option<String> {
+    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as B64};
+    let payload = jwt.split('.').nth(1)?;
+    let bytes = B64.decode(payload).ok()?;
+    let value: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+    let sid = value.get("sid")?.as_str()?;
+    (!sid.is_empty() && sid.len() <= 512 && !sid.chars().any(char::is_control))
+        .then(|| sid.to_owned())
 }
 
 #[cfg(test)]
@@ -622,7 +722,7 @@ mod tests {
         // Supply the token endpoint in memory. Only a signed result for the local
         // account can release the same proof returned to the initiating tab.
         let id = signed("operator", nonce, "test-client", now + 60);
-        let (generation, returned, keep) = provider
+        let (generation, returned, keep, _sid) = provider
             .exchange(flow, token(), |request| {
                 assert_eq!(request.uri(), "https://issuer.test/token");
                 assert_eq!(request.method(), axum::http::Method::POST);

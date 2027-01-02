@@ -86,6 +86,7 @@ impl TrustedNetworks {
         &self,
         request: &mut Request,
         authority: Option<String>,
+        native_tls: bool,
     ) -> Result<EffectiveRequestContext, &'static str> {
         let peer = request
             .extensions()
@@ -94,8 +95,7 @@ impl TrustedNetworks {
         let mut context = EffectiveRequestContext {
             transport_peer: peer,
             client_ip: peer.map(|peer| normalize_ip(peer.ip())),
-            // The native listener is HTTP. Only a trusted proxy can report upstream HTTPS.
-            scheme: "http".into(),
+            scheme: if native_tls { "https" } else { "http" }.into(),
             authority,
             forwarded_hops: 0,
         };
@@ -131,8 +131,15 @@ impl TrustedNetworks {
         context: &mut EffectiveRequestContext,
     ) -> Result<(), &'static str> {
         let invalid = "invalid_forwarded_headers";
-        if request.headers().contains_key("forwarded") {
+        let has_rfc7239 = request.headers().contains_key("forwarded");
+        let has_x_headers = HEADERS
+            .iter()
+            .any(|name| request.headers().contains_key(*name));
+        if has_rfc7239 && has_x_headers {
             return Err(invalid);
+        }
+        if has_rfc7239 {
+            return self.apply_rfc7239(request, context);
         }
         let mut byte_count = 0usize;
         let mut lists = Vec::with_capacity(3);
@@ -224,6 +231,246 @@ impl TrustedNetworks {
         }
         Ok(())
     }
+
+    fn apply_rfc7239(
+        &self,
+        request: &Request,
+        context: &mut EffectiveRequestContext,
+    ) -> Result<(), &'static str> {
+        let invalid = "invalid_forwarded_headers";
+        let mut byte_count = 0usize;
+        let mut hops = Vec::new();
+        for value in request.headers().get_all("forwarded") {
+            byte_count += value.as_bytes().len();
+            if byte_count > MAX_HEADER_BYTES {
+                return Err(invalid);
+            }
+            let text = value.to_str().map_err(|_| invalid)?;
+            if text.bytes().any(|b| b.is_ascii_control()) {
+                return Err(invalid);
+            }
+            parse_rfc7239_header(text, &mut hops)?;
+        }
+        if hops.is_empty() {
+            return Err(invalid);
+        }
+        for hop in hops.iter().rev() {
+            let Some(current) = context.client_ip else {
+                return Err(invalid);
+            };
+            if !self.trusts(current) {
+                break;
+            }
+            context.client_ip = Some(hop.client_ip);
+            if let Some(host) = &hop.authority {
+                context.authority = Some(host.clone());
+            }
+            if let Some(proto) = hop.scheme {
+                context.scheme = proto.into();
+            }
+            context.forwarded_hops += 1;
+        }
+        Ok(())
+    }
+}
+
+struct Rfc7239Hop {
+    client_ip: IpAddr,
+    authority: Option<String>,
+    scheme: Option<&'static str>,
+}
+
+fn is_tchar(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric()
+        || matches!(
+            byte,
+            b'!' | b'#'
+                | b'$'
+                | b'%'
+                | b'&'
+                | b'\''
+                | b'*'
+                | b'+'
+                | b'-'
+                | b'.'
+                | b'^'
+                | b'_'
+                | b'`'
+                | b'|'
+                | b'~'
+        )
+}
+
+fn parse_rfc7239_header(input: &str, out: &mut Vec<Rfc7239Hop>) -> Result<(), &'static str> {
+    let invalid = "invalid_forwarded_headers";
+    let bytes = input.as_bytes();
+    let mut pos = 0usize;
+    loop {
+        while pos < bytes.len() && bytes[pos] == b' ' {
+            pos += 1;
+        }
+        if pos >= bytes.len() || out.len() >= MAX_HOPS {
+            return Err(invalid);
+        }
+        let hop = parse_rfc7239_element(bytes, &mut pos)?;
+        out.push(hop);
+        while pos < bytes.len() && bytes[pos] == b' ' {
+            pos += 1;
+        }
+        if pos == bytes.len() {
+            return Ok(());
+        }
+        if bytes[pos] != b',' {
+            return Err(invalid);
+        }
+        pos += 1;
+    }
+}
+
+fn parse_rfc7239_element(bytes: &[u8], pos: &mut usize) -> Result<Rfc7239Hop, &'static str> {
+    let invalid = "invalid_forwarded_headers";
+    let mut seen_for = None;
+    let mut seen_host = None;
+    let mut seen_proto = None;
+    let mut seen_by = false;
+    let mut seen_names = BTreeSet::new();
+    let mut pairs = 0usize;
+    loop {
+        while *pos < bytes.len() && bytes[*pos] == b' ' {
+            *pos += 1;
+        }
+        let name_start = *pos;
+        while *pos < bytes.len() && is_tchar(bytes[*pos]) {
+            *pos += 1;
+        }
+        if *pos == name_start || *pos >= bytes.len() || bytes[*pos] != b'=' {
+            return Err(invalid);
+        }
+        let name = std::str::from_utf8(&bytes[name_start..*pos])
+            .map_err(|_| invalid)?
+            .to_ascii_lowercase();
+        if !seen_names.insert(name.clone()) {
+            return Err(invalid);
+        }
+        *pos += 1;
+        let value = parse_rfc7239_value(bytes, pos)?;
+        pairs += 1;
+        match name.as_str() {
+            "for" => {
+                let ip = parse_rfc7239_for(&value).ok_or(invalid)?;
+                seen_for = Some(ip);
+            }
+            "host" => {
+                let authority = parse_authority(&value)
+                    .map(format_authority)
+                    .ok_or(invalid)?;
+                seen_host = Some(authority);
+            }
+            "proto" => {
+                let scheme = if value.eq_ignore_ascii_case("http") {
+                    "http"
+                } else if value.eq_ignore_ascii_case("https") {
+                    "https"
+                } else {
+                    return Err(invalid);
+                };
+                seen_proto = Some(scheme);
+            }
+            "by" => {
+                if seen_by || value.is_empty() || value.len() > 64 {
+                    return Err(invalid);
+                }
+                seen_by = true;
+            }
+            _ => {
+                if value.len() > 256 {
+                    return Err(invalid);
+                }
+            }
+        }
+        while *pos < bytes.len() && bytes[*pos] == b' ' {
+            *pos += 1;
+        }
+        if *pos == bytes.len() || bytes[*pos] == b',' {
+            break;
+        }
+        if bytes[*pos] != b';' {
+            return Err(invalid);
+        }
+        *pos += 1;
+    }
+    if pairs == 0 {
+        return Err(invalid);
+    }
+    let client_ip = seen_for.ok_or(invalid)?;
+    Ok(Rfc7239Hop {
+        client_ip,
+        authority: seen_host,
+        scheme: seen_proto,
+    })
+}
+
+fn parse_rfc7239_value(bytes: &[u8], pos: &mut usize) -> Result<String, &'static str> {
+    let invalid = "invalid_forwarded_headers";
+    if *pos >= bytes.len() {
+        return Err(invalid);
+    }
+    if bytes[*pos] == b'"' {
+        *pos += 1;
+        let mut out = String::new();
+        while *pos < bytes.len() {
+            let b = bytes[*pos];
+            *pos += 1;
+            if b == b'"' {
+                return Ok(out);
+            }
+            if b == b'\\' {
+                if *pos >= bytes.len() {
+                    return Err(invalid);
+                }
+                let escaped = bytes[*pos];
+                *pos += 1;
+                if !(0x20..=0x7e).contains(&escaped) {
+                    return Err(invalid);
+                }
+                out.push(escaped as char);
+            } else if (0x20..=0x7e).contains(&b) {
+                out.push(b as char);
+            } else {
+                return Err(invalid);
+            }
+        }
+        Err(invalid)
+    } else {
+        let start = *pos;
+        while *pos < bytes.len() && is_tchar(bytes[*pos]) {
+            *pos += 1;
+        }
+        if *pos == start {
+            return Err(invalid);
+        }
+        std::str::from_utf8(&bytes[start..*pos])
+            .map(str::to_owned)
+            .map_err(|_| invalid)
+    }
+}
+
+/// RFC 7239 Section 6: IPv4 (`192.0.2.1` or `192.0.2.1:4711`) or bracketed IPv6 (`[2001:db8::1]`
+/// or `[2001:db8::1]:4711`). Bare unbracketed IPv6, `unknown`, and obfuscated `_node` fail closed.
+fn parse_rfc7239_for(value: &str) -> Option<IpAddr> {
+    if value.len() > 64 || value.contains('%') {
+        return None;
+    }
+    if let Ok(ip) = value.parse::<std::net::Ipv4Addr>() {
+        return Some(IpAddr::V4(ip));
+    }
+    if let Ok(addr) = value.parse::<std::net::SocketAddrV4>() {
+        return Some(IpAddr::V4(*addr.ip()));
+    }
+    if value.starts_with('[') {
+        return parse_address(value);
+    }
+    None
 }
 
 pub(super) fn format_authority((host, port): (String, Option<u16>)) -> String {
@@ -306,5 +553,46 @@ mod tests {
             parse_address("[::ffff:192.0.2.1]:1234"),
             Some("192.0.2.1".parse().unwrap())
         );
+    }
+
+    #[test]
+    fn rfc7239_parser_validates_syntax_quoting_and_bounds() {
+        let mut hops = Vec::new();
+        parse_rfc7239_header(
+            r#"for=198.51.100.1;host="external.example:443";proto=HTTPS;by=10.0.0.1, FOR="[2001:db8::1]:8443";Host="[::1]:443";Proto="http""#,
+            &mut hops,
+        )
+        .unwrap();
+        assert_eq!(hops.len(), 2);
+        assert_eq!(hops[0].client_ip, "198.51.100.1".parse::<IpAddr>().unwrap());
+        assert_eq!(hops[0].authority.as_deref(), Some("external.example:443"));
+        assert_eq!(hops[0].scheme, Some("https"));
+        assert_eq!(hops[1].client_ip, "2001:db8::1".parse::<IpAddr>().unwrap());
+        assert_eq!(hops[1].authority.as_deref(), Some("[::1]:443"));
+        assert_eq!(hops[1].scheme, Some("http"));
+
+        for invalid in [
+            "",
+            "for=203.0.113.1,",
+            ",for=203.0.113.1",
+            "for=203.0.113.1,,for=10.0.0.1",
+            "proto=https;host=external.example",
+            "for=unknown",
+            "for=_hidden",
+            "for=2001:db8::1",
+            r#"for="2001:db8::1""#,
+            "for=203.0.113.1;for=10.0.0.1",
+            "for=203.0.113.1;proto=ftp",
+            r#"for="203.0.113.1"#,
+            "for=203.0.113.1;",
+            "for = 203.0.113.1",
+            r#"for="[fe80::1%eth0]""#,
+        ] {
+            let mut out = Vec::new();
+            assert!(
+                parse_rfc7239_header(invalid, &mut out).is_err(),
+                "{invalid}"
+            );
+        }
     }
 }

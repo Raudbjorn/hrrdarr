@@ -312,6 +312,7 @@ async fn run() -> Result<(), ProcessFailure> {
         }
     };
     let trial_host = host.clone();
+    let tls_acceptor = host.tls_acceptor();
     let app = host
         .apply_with_identity(app, bound, state.db.clone())
         .await
@@ -327,7 +328,12 @@ async fn run() -> Result<(), ProcessFailure> {
         .await
         .map_err(|e| ProcessFailure::at("trial_readiness", e))?;
     let app = hrrdarr::v3::any_case(app, trial_host.url_base());
-    println!("hrrdarr listening on http://{bound}");
+    let scheme = if tls_acceptor.is_some() {
+        "https"
+    } else {
+        "http"
+    };
+    println!("hrrdarr listening on {scheme}://{bound}");
     if state.db.permits_local_imports() {
         hrrdarr::import::log_probe_capability().await;
     }
@@ -369,13 +375,24 @@ async fn run() -> Result<(), ProcessFailure> {
         )
     });
     let (drain, stopping) = tokio::sync::oneshot::channel();
-    let server = axum::serve(
-        listener,
-        app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
-    )
-    .with_graceful_shutdown(async move {
+    let make_service = app.into_make_service_with_connect_info::<std::net::SocketAddr>();
+    let shutdown = async move {
         let _ = drain.send(stop.await);
-    });
+    };
+    let server = async move {
+        if let Some(tls) = tls_acceptor {
+            axum::serve(
+                hrrdarr::host::tls::TlsListener::new(listener, tls).into_serve_listener(),
+                make_service,
+            )
+            .with_graceful_shutdown(shutdown)
+            .await
+        } else {
+            axum::serve(listener, make_service)
+                .with_graceful_shutdown(shutdown)
+                .await
+        }
+    };
     let workers = async move {
         let upgrade = stopping.await.ok().flatten();
         tokio::join!(

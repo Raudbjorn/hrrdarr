@@ -144,9 +144,26 @@ async fn serve(app: &Application, key: KeyRevision, socket: &mut WebSocket) -> H
 type Change = (i64, String, String, Option<i32>);
 async fn changes(app: &Application, key: KeyRevision, cursor: i64) -> HubResult<Vec<Change>> {
     let c = app.db.connect().await?;
-    let valid=c.query("SELECT 1 FROM application_credentials WHERE application=? AND revision=? AND key_digest IS NOT NULL AND EXISTS(SELECT 1 FROM administrator WHERE singleton=1 AND password_hash IS NOT NULL)",libsql::params![app.application_path().trim_start_matches('/'),key.0]).await?.next().await?;
-    if valid.is_none() {
-        return Err("key no longer active".into());
+    match key.source {
+        crate::host::credentials::KeySource::Environment => {}
+        crate::host::credentials::KeySource::Database { require_admin } => {
+            let sql = if require_admin {
+                "SELECT 1 FROM application_credentials WHERE application=? AND revision=? AND key_digest IS NOT NULL AND EXISTS(SELECT 1 FROM administrator WHERE singleton=1 AND password_hash IS NOT NULL)"
+            } else {
+                "SELECT 1 FROM application_credentials WHERE application=? AND revision=? AND key_digest IS NOT NULL AND NOT EXISTS(SELECT 1 FROM administrator WHERE singleton=1 AND setup_digest IS NOT NULL)"
+            };
+            let valid = c
+                .query(
+                    sql,
+                    libsql::params![app.application_path().trim_start_matches('/'), key.revision],
+                )
+                .await?
+                .next()
+                .await?;
+            if valid.is_none() {
+                return Err("key no longer active".into());
+            }
+        }
     }
     let mut rows=c.query("SELECT sequence,entity,action,resource_id FROM live_changes WHERE sequence>? AND scope IN (?, 'system') ORDER BY sequence LIMIT 32",libsql::params![cursor,app.media()]).await?;
     let mut result = Vec::new();

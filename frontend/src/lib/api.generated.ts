@@ -771,7 +771,7 @@ export type HistoryReleaseFacts = { quality: string | null, languages: Array<str
 
 export type HostApplyMode = "process_restart";
 
-export type HostAuthentication = "none" | "forms";
+export type HostAuthentication = "none" | "forms" | "external";
 
 export type HostCapabilities = { persisted_edits: boolean, tls: boolean, url_base: boolean, trusted_forwarding: boolean, };
 
