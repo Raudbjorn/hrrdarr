@@ -99,7 +99,8 @@
         <DoughnutChart
           title={domain === 'tv' ? tr('Series by status') : tr('Movies by status')}
           unit={tr('titles')}
-          slices={data.statuses.map(group => ({
+          slices={data.statuses.map((group, idx) => ({
+            id: group.id ?? `status:${idx}:${group.name ?? ''}`,
             label: group.name ?? tr('Unknown status'),
             value: group.titles,
             detail: group.bytes === null ? tr('Unknown') : formatBytes(group.bytes),
@@ -108,7 +109,8 @@
         <BarChart
           title={domain === 'tv' ? tr('TV titles by quality profile') : tr('Movies by quality profile')}
           showTable
-          entries={data.profiles.map(group => ({
+          entries={data.profiles.map((group, idx) => ({
+            id: group.id ?? `profile-unassigned:${idx}`,
             label: group.name ?? tr('No profile'),
             value: group.titles,
             valueLabel: `${group.titles} ${group.titles === 1 ? tr('title') : tr('titles')}`,
@@ -118,7 +120,8 @@
         <BarChart
           title={domain === 'tv' ? tr('TV files by quality') : tr('Movie files by quality')}
           showTable
-          entries={data.qualities.map(group => ({
+          entries={data.qualities.map((group, idx) => ({
+            id: group.id ?? `quality-unknown:${idx}`,
             label: group.name ?? tr('Unknown quality'),
             value: group.files,
             valueLabel: `${group.files} ${group.files === 1 ? tr('file') : tr('files')}`,
@@ -142,7 +145,8 @@
             <div class="breakdown-chart">
               <BarChart
                 title={`${label} ${tr('distribution')}`}
-                entries={data[key].map(group => ({
+                entries={data[key].map((group, idx) => ({
+                  id: group.id ?? `${key}-null:${idx}`,
                   label: group.name ?? fallback,
                   value: key === 'qualities' ? group.files : group.titles,
                   valueLabel: key === 'qualities'

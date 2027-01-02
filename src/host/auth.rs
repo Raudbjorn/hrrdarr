@@ -117,6 +117,10 @@ impl SignIn {
     }
 
     pub(super) fn from_env() -> Result<Self, &'static str> {
+        Self::from_env_with_deferred_oidc(false)
+    }
+
+    pub(super) fn from_env_with_deferred_oidc(defer_oidc: bool) -> Result<Self, &'static str> {
         let method = match super::environment_value("HRRDARR_AUTH_METHOD")?.as_deref() {
             None => AuthMethod::Default,
             Some("forms") => AuthMethod::Forms,
@@ -139,7 +143,11 @@ impl SignIn {
             Some("true") => true,
             _ => return Err("invalid_basic_login_configuration"),
         };
-        let oidc = oidc::Config::from_env()?;
+        let oidc = if defer_oidc {
+            None
+        } else {
+            oidc::Config::from_env()?
+        };
         let api_keys = credentials::EnvKeys::from_env()?;
         if method == AuthMethod::Basic {
             basic = true;
@@ -153,8 +161,68 @@ impl SignIn {
             session_limits: None,
             url_base: String::new(),
         };
-        sign_in.validate()?;
+        if !defer_oidc {
+            sign_in.validate()?;
+        }
         Ok(sign_in)
+    }
+
+    pub(super) fn apply_preferences(
+        &mut self,
+        method_str: &str,
+        required_str: &str,
+        oidc_issuer: &str,
+        oidc_origin: &str,
+        oidc_client_id: &str,
+        oidc_subject: &str,
+        url_base: &str,
+    ) -> Result<(), &'static str> {
+        let env_basic = match super::environment_value("HRRDARR_BASIC_LOGIN")?.as_deref() {
+            None | Some("false") => false,
+            Some("true") => true,
+            _ => return Err("invalid_basic_login_configuration"),
+        };
+        let method = match method_str {
+            "" => AuthMethod::Default,
+            "forms" => AuthMethod::Forms,
+            "basic" => AuthMethod::Basic,
+            "oidc" => AuthMethod::Oidc,
+            "external" => AuthMethod::External,
+            _ => return Err("invalid_auth_configuration"),
+        };
+        let required = match required_str {
+            "" | "enabled" => AuthRequired::Enabled,
+            "disabled_for_local_addresses" => AuthRequired::DisabledForLocalAddresses,
+            _ => return Err("invalid_auth_configuration"),
+        };
+        let basic = env_basic || method == AuthMethod::Basic;
+        let has_resolved_oidc = !oidc_issuer.is_empty()
+            || !oidc_origin.is_empty()
+            || !oidc_client_id.is_empty()
+            || !oidc_subject.is_empty();
+        // Preserve test-injected OIDC configs when no stored/env OIDC fields are set;
+        // otherwise validate any resolved fields together with HRRDARR_OIDC_CLIENT_SECRET
+        // so an orphaned env secret fails closed at startup.
+        let oidc = if has_resolved_oidc {
+            oidc::Config::from_resolved(oidc_issuer, oidc_origin, oidc_client_id, oidc_subject)?
+        } else if self.oidc.is_some() {
+            self.oidc.clone()
+        } else {
+            oidc::Config::from_resolved("", "", "", "")?
+        };
+        let mut next = Self {
+            method,
+            required,
+            basic,
+            oidc,
+            api_keys: self.api_keys.clone(),
+            session_limits: self.session_limits,
+            url_base: String::new(),
+        };
+        next.set_url_base(url_base);
+        next.validate()?;
+        *self = next;
+        Ok(())
     }
 
     #[doc(hidden)]

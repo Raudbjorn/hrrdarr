@@ -30,7 +30,7 @@
           <span class="badge badge-new">{tr('New')}</span>
         </h4>
         <ul>
-          {#each changes?.new ?? [] as item (item)}
+          {#each changes?.new ?? [] as item, idx (`new:${idx}`)}
             <li>{item}</li>
           {/each}
         </ul>
@@ -42,7 +42,7 @@
           <span class="badge badge-fixed">{tr('Fixed')}</span>
         </h4>
         <ul>
-          {#each changes?.fixed ?? [] as item (item)}
+          {#each changes?.fixed ?? [] as item, idx (`fixed:${idx}`)}
             <li>{item}</li>
           {/each}
         </ul>

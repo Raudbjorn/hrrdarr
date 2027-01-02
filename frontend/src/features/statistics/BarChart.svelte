@@ -4,6 +4,7 @@
   const tr = useTranslation();
 
   export type BarEntry = {
+    id?: string | number;
     label: string;
     value: number;
     valueLabel?: string;
@@ -22,14 +23,32 @@
     showTable?: boolean;
   } = $props();
 
-  const visible = $derived(
-    [...entries]
+  const positive = $derived(
+    entries
+      .map((entry, idx) => ({
+        ...entry,
+        key: entry.id !== undefined ? `id:${entry.id}` : `idx:${idx}:${entry.label}`,
+      }))
       .filter((e) => e.value > 0)
-      .sort((a, b) => b.value - a.value)
-      .slice(0, maxBars),
+      .sort((a, b) => b.value - a.value),
   );
+  const totalVal = $derived(positive.reduce((sum, e) => sum + e.value, 0));
+  const visible = $derived.by(() => {
+    if (positive.length <= maxBars) return positive;
+    const head = positive.slice(0, maxBars);
+    const tail = positive.slice(maxBars);
+    const otherValue = tail.reduce((sum, e) => sum + e.value, 0);
+    return [
+      ...head,
+      {
+        key: '__other__',
+        label: tr('Other ({0} categories)', { 0: tail.length }),
+        value: otherValue,
+        valueLabel: String(otherValue),
+      },
+    ];
+  });
   const maxVal = $derived(visible.reduce((m, e) => Math.max(m, e.value), 0));
-  const totalVal = $derived(visible.reduce((sum, e) => sum + e.value, 0));
 </script>
 
 <figure class="bar-card" aria-label={title}>
@@ -38,7 +57,7 @@
     <p class="empty">{tr('No chart data recorded.')}</p>
   {:else}
     <ul class="bars" aria-label={`${title} ${tr('bar chart')}`}>
-      {#each visible as item (item.label)}
+      {#each visible as item (item.key)}
         {@const pct = maxVal > 0 ? Math.max(2, Math.round((item.value / maxVal) * 100)) : 0}
         {@const share = totalVal > 0 ? Math.round((item.value / totalVal) * 1000) / 10 : 0}
         <li class="bar-row">
@@ -67,7 +86,7 @@
             </tr>
           </thead>
           <tbody>
-            {#each visible as item (item.label)}
+            {#each positive as item (item.key)}
               {@const share = totalVal > 0 ? Math.round((item.value / totalVal) * 1000) / 10 : 0}
               <tr>
                 <th scope="row">{item.label}</th>

@@ -275,9 +275,17 @@ const apiHandler = ({ route, req, url, pathname, method }) => {
     return fulfillJson(route, prof);
   }
 
-  // Providers & schema
+  // Providers & schema (respect server-side kind filter + pagination)
   if (pathname === '/api/v1/providers') {
-    return fulfillJson(route, { items: state.providers, total: state.providers.length, limit: 50, offset: 0 });
+    const kind = url.searchParams.get('kind');
+    const offset = Number(url.searchParams.get('offset') ?? 0);
+    const limit = Number(url.searchParams.get('limit') ?? 25);
+    const filtered = kind === 'indexer'
+      ? state.providers.filter((p) => p.settings.implementation === 'torznab')
+      : kind === 'download_client'
+        ? state.providers.filter((p) => p.settings.implementation === 'qbittorrent')
+        : state.providers;
+    return fulfillJson(route, { items: filtered.slice(offset, offset + limit), total: filtered.length, limit, offset });
   }
   if (pathname === '/api/v1/providers/schema') {
     const kind = url.searchParams.get('kind');
@@ -372,7 +380,19 @@ const apiHandler = ({ route, req, url, pathname, method }) => {
     });
   }
 
-  // System Updates with New / Fixed changelog
+  // System Events
+  if (pathname === '/api/v1/system/events') {
+    return fulfillJson(route, {
+      items: [{
+        id: 1, recorded_at: 1800000000, scope: 'tv', source: 'health', level: 'warning',
+        message: 'No indexers available with RSS sync enabled', subject: 'IndexerRssCheck',
+        library_id: null, command_id: null, error_code: null,
+      }],
+      offset: 0, limit: 50, through: 1, total: 1,
+    });
+  }
+
+  // System Updates with New / Fixed changelog (includes duplicate note to prove index-key stability)
   if (pathname === '/api/v1/system/updates') {
     return fulfillJson(route, { version: '0.1.0', operator_managed: false, installable: true, observations: [{ version: '0.1.0', observed_at: 1800000000 }] });
   }
@@ -386,7 +406,7 @@ const apiHandler = ({ route, req, url, pathname, method }) => {
           state: 'available',
           version: '0.2.0',
           changes: {
-            new: ['Added rotated log file browser', 'Added Statistics doughnut and bar charts'],
+            new: ['Added rotated log file browser', 'Added Statistics doughnut and bar charts', 'Added rotated log file browser'],
             fixed: ['Fixed Quality Profile priority display order'],
           },
         },
@@ -442,15 +462,27 @@ const apiHandler = ({ route, req, url, pathname, method }) => {
     });
   }
 
-  // Statistics (TV + Movies)
+  // Statistics (TV + Movies) — include 10 TV profiles (2 sharing display label) to verify BarChart >8 denominator + Other + unique keys
   if (pathname === '/api/v1/tv/statistics') {
+    const tenProfiles = [
+      { id: 1, name: 'TV Priority Profile', titles: 1, files: 1, bytes: 1_000_000_000 },
+      { id: 2, name: 'No profile', titles: 1, files: 1, bytes: 1_000_000_000 },
+      { id: null, name: null, titles: 1, files: 1, bytes: 1_000_000_000 },
+      { id: 3, name: 'Profile 3', titles: 1, files: 1, bytes: 1_000_000_000 },
+      { id: 4, name: 'Profile 4', titles: 1, files: 1, bytes: 1_000_000_000 },
+      { id: 5, name: 'Profile 5', titles: 1, files: 1, bytes: 1_000_000_000 },
+      { id: 6, name: 'Profile 6', titles: 1, files: 1, bytes: 1_000_000_000 },
+      { id: 7, name: 'Profile 7', titles: 1, files: 1, bytes: 1_000_000_000 },
+      { id: 8, name: 'Profile 8', titles: 1, files: 1, bytes: 1_000_000_000 },
+      { id: 9, name: 'Profile 9', titles: 1, files: 1, bytes: 1_000_000_000 },
+    ];
     return fulfillJson(route, {
-      media_type: 'tv', titles: 4, monitored: 3, episodes: 40, seasons: 6, completed_seasons: 4, completed_series: 2,
+      media_type: 'tv', titles: 10, monitored: 8, episodes: 40, seasons: 6, completed_seasons: 4, completed_series: 2,
       monitored_episodes: 35, downloaded_episodes: 28, missing_episodes: 7, unaired_episodes: 5, files: 28, bytes: 42_000_000_000,
-      statuses: [{ id: null, name: 'Continuing', titles: 3, files: 20, bytes: 30_000_000_000 }, { id: null, name: 'Ended', titles: 1, files: 8, bytes: 12_000_000_000 }],
-      series_types: [{ id: null, name: 'Standard', titles: 4, files: 28, bytes: 42_000_000_000 }],
-      roots: [{ id: 1, name: '/media/tv', titles: 4, files: 28, bytes: 42_000_000_000 }],
-      profiles: [{ id: 1, name: 'TV Priority Profile', titles: 4, files: 28, bytes: 42_000_000_000 }],
+      statuses: [{ id: null, name: 'Continuing', titles: 7, files: 20, bytes: 30_000_000_000 }, { id: null, name: 'Ended', titles: 3, files: 8, bytes: 12_000_000_000 }],
+      series_types: [{ id: null, name: 'Standard', titles: 10, files: 28, bytes: 42_000_000_000 }],
+      roots: [{ id: 1, name: '/media/tv', titles: 10, files: 28, bytes: 42_000_000_000 }],
+      profiles: tenProfiles,
       qualities: [{ id: 3, name: 'WEBDL-1080p', titles: 4, files: 22, bytes: 36_000_000_000 }, { id: 1, name: 'SDTV', titles: 2, files: 6, bytes: 6_000_000_000 }],
       tags: [{ id: 1, name: 'hd', titles: 3, files: 22, bytes: 36_000_000_000 }],
     });
@@ -619,10 +651,14 @@ await withMockApp('settings-system-ux', () => launchChromium(), apiHandler, asyn
   await page.goto(`${origin}/#/system/updates`);
   const notes = page.getByRole('region', { name: 'Release changes for 0.2.0', exact: true });
   await notes.getByText('New', { exact: true }).waitFor();
-  await notes.getByText('Added rotated log file browser', { exact: true }).waitFor();
+  assert.equal(await notes.getByText('Added rotated log file browser', { exact: true }).count(), 2);
   await notes.getByText('Fixed', { exact: true }).waitFor();
   await notes.getByText('Fixed Quality Profile priority display order', { exact: true }).waitFor();
   await assertAxeClean(page, 'System Updates');
+
+  await page.goto(`${origin}/#/system/events`);
+  await page.getByText(/No indexers available with RSS sync enabled/).waitFor();
+  await assertAxeClean(page, 'System Events');
 
   for (const [hash, label, baseName] of [
     ['#/system/logs/files', 'Application log files', 'application'],
@@ -648,13 +684,19 @@ await withMockApp('settings-system-ux', () => launchChromium(), apiHandler, asyn
   await about.getByText(/Rust 1\.98\.1/).waitFor();
   await assertAxeClean(page, 'System Status');
 
-  // 8. Statistics: accessible Doughnut & Bar charts + data-table fallbacks (TV & Movies) + axe
+  // 8. Statistics: accessible Doughnut & Bar charts + full denominator & Other bucket + data-table fallbacks (TV & Movies) + axe
   await page.goto(`${origin}/#/statistics`);
   const tvCharts = page.getByRole('region', { name: 'TV library charts', exact: true });
   await tvCharts.getByRole('img', { name: /Episode coverage:/ }).waitFor();
   await tvCharts.getByRole('img', { name: /Series by status:/ }).waitFor();
   await tvCharts.getByText('Data table: Episode coverage', { exact: true }).click();
   await tvCharts.getByRole('table', { name: 'Episode coverage data table', exact: true }).waitFor();
+  // Verify >8 categories compute shares against total (10% each, not 12.5%), show Other (2 categories) at 20%, and retain all 10 in table.
+  const tvProfilesChart = tvCharts.locator('figure[aria-label="TV titles by quality profile"]');
+  await tvProfilesChart.getByText('1 title (10%)', { exact: false }).first().waitFor();
+  await tvProfilesChart.getByText('Other (2 categories)', { exact: true }).waitFor();
+  await tvProfilesChart.getByText('Data table: TV titles by quality profile', { exact: true }).click();
+  assert.equal(await tvProfilesChart.getByRole('table', { name: 'TV titles by quality profile data table', exact: true }).locator('tbody tr').count(), 10);
   const movieCharts = page.getByRole('region', { name: 'Movie library charts', exact: true });
   await movieCharts.getByRole('img', { name: /Movie monitoring:/ }).waitFor();
   await movieCharts.getByRole('img', { name: /Movies by status:/ }).waitFor();

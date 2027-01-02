@@ -207,11 +207,50 @@ fn validate(values: &HostValues, stored: bool, probe: bool, native_tls: bool) ->
     {
         return Err("invalid_oidc_subject");
     }
-    if !clean_text(&values.proxy_username, 256) {
+    if !clean_text(&values.proxy_username, 255) || values.proxy_username.contains(':') {
         return Err("invalid_proxy_username");
     }
-    if !clean_text(&values.proxy_bypass_filter, 4096) {
+    if !clean_text(&values.proxy_bypass_filter, 4096)
+        || crate::proxy::validate_bypass_list(&values.proxy_bypass_filter).is_err()
+    {
         return Err("invalid_proxy_bypass_filter");
+    }
+    if !stored {
+        let oidc_fields = [
+            !values.oidc_issuer.is_empty(),
+            !values.oidc_origin.is_empty(),
+            !values.oidc_client_id.is_empty(),
+            !values.oidc_subject.is_empty(),
+        ];
+        let any_oidc = oidc_fields.iter().any(|&v| v);
+        let all_oidc = oidc_fields.iter().all(|&v| v);
+        if values.authentication_method == "oidc" && !all_oidc {
+            return Err("invalid_oidc_configuration");
+        }
+        if any_oidc && !all_oidc {
+            return Err("invalid_oidc_configuration");
+        }
+        if values.authentication_method == "external" && any_oidc {
+            return Err("invalid_auth_configuration");
+        }
+        if any_oidc
+            && environment_value("HRRDARR_OIDC_CLIENT_SECRET")
+                .map_err(|_| "invalid_oidc_configuration")?
+                .is_none_or(|v| v.trim().is_empty())
+        {
+            return Err("invalid_oidc_configuration");
+        }
+        if !values.proxy_username.is_empty() {
+            let env_proxy = environment_value("HRRDARR_PROXY")
+                .map_err(|_| "invalid_proxy_configuration")?
+                .is_some_and(|v| !v.is_empty());
+            let env_password = environment_value("HRRDARR_PROXY_PASSWORD")
+                .map_err(|_| "invalid_proxy_configuration")?
+                .is_some_and(|v| !v.is_empty());
+            if !env_proxy || !env_password {
+                return Err("invalid_proxy_configuration");
+            }
+        }
     }
     for (flag, code) in [
         (
@@ -273,7 +312,7 @@ impl Choices {
             ("oidc_client_id", "HRRDARR_OIDC_CLIENT_ID"),
             ("oidc_subject", "HRRDARR_OIDC_SUBJECT"),
             ("proxy_username", "HRRDARR_PROXY_USERNAME"),
-            ("proxy_bypass_filter", "HRRDARR_PROXY_BYPASS_FILTER"),
+            ("proxy_bypass_filter", "HRRDARR_PROXY_BYPASS"),
             (
                 "proxy_bypass_local_addresses",
                 "HRRDARR_PROXY_BYPASS_LOCAL_ADDRESSES",
@@ -369,7 +408,7 @@ impl Choices {
         let (proxy_bypass_local_addresses, pl_s) = pick(
             "proxy_bypass_local_addresses",
             &stored.proxy_bypass_local_addresses,
-            "true",
+            "false",
         );
         let (analytics_enabled, ae_s) =
             pick("analytics_enabled", &stored.analytics_enabled, "false");
@@ -472,16 +511,31 @@ impl HostConfig {
         self.allowed_hosts_source = next.sources.allowed_hosts;
         self.trusted_networks_source = next.sources.trusted_networks;
         self.choices.active = next.effective;
-        self.sign_in.set_url_base(&self.choices.active.url_base);
+        self.sign_in.apply_preferences(
+            &self.choices.active.authentication_method,
+            &self.choices.active.authentication_required,
+            &self.choices.active.oidc_issuer,
+            &self.choices.active.oidc_origin,
+            &self.choices.active.oidc_client_id,
+            &self.choices.active.oidc_subject,
+            &self.choices.active.url_base,
+        )?;
         if let Some(settings) = &mut self.deployment {
-            Arc::make_mut(settings).set_proxy(&self.choices.active.proxy)?;
+            let dep = Arc::make_mut(settings);
+            dep.set_sign_in(self.sign_in.clone());
+            dep.set_proxy(&self.choices.active.proxy)?;
         }
         Ok(())
     }
 
     /// Install once, after loading stored settings and before constructing any network clients.
     pub fn install_outbound_proxy(&self) -> Result<(), &'static str> {
-        crate::proxy::install(&self.choices.active.proxy)
+        let user = (!self.choices.active.proxy_username.is_empty())
+            .then_some(self.choices.active.proxy_username.as_str());
+        let bypass = (!self.choices.active.proxy_bypass_filter.is_empty())
+            .then_some(self.choices.active.proxy_bypass_filter.as_str());
+        let bypass_local = self.choices.active.proxy_bypass_local_addresses == "true";
+        crate::proxy::install_with(&self.choices.active.proxy, user, bypass, bypass_local)
     }
 
     pub fn certificate_validation(&self) -> crate::providers::http::CertificateValidation {

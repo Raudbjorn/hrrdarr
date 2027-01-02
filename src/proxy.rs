@@ -6,6 +6,8 @@ use url::Url;
 
 const INVALID: &str = "invalid_proxy_configuration";
 static ROUTE: OnceLock<Option<ConfiguredRoute>> = OnceLock::new();
+pub(crate) const LOCAL_BYPASS_ENTRIES: &str =
+    "localhost,.localhost,127.0.0.0/8,::1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,169.254.0.0/16,fc00::/7,fe80::/10";
 
 struct ConfiguredRoute {
     proxy: Proxy,
@@ -101,6 +103,51 @@ fn validate_uri(url: &Url) -> Result<(), &'static str> {
     Ok(())
 }
 
+pub(crate) fn validate_bypass_list(list: &str) -> Result<(), &'static str> {
+    if list.is_empty() {
+        return Ok(());
+    }
+    if list.len() > 8192 {
+        return Err(INVALID);
+    }
+    for entry in list.split(',').map(str::trim) {
+        if entry.is_empty() {
+            return Err(INVALID);
+        }
+        if entry.parse::<ipnet::IpNet>().is_err()
+            && entry.parse::<std::net::IpAddr>().is_err()
+            && !entry
+                .strip_prefix('.')
+                .unwrap_or(entry)
+                .split('.')
+                .all(|label| {
+                    !label.is_empty()
+                        && label
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+                })
+        {
+            return Err(INVALID);
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn merge_bypass_rules(filter: Option<&str>, bypass_local: bool) -> Option<String> {
+    let mut parts = Vec::new();
+    if let Some(list) = filter.filter(|s| !s.is_empty()) {
+        parts.push(list);
+    }
+    if bypass_local {
+        parts.push(LOCAL_BYPASS_ENTRIES);
+    }
+    if parts.is_empty() {
+        None
+    } else {
+        Some(parts.join(","))
+    }
+}
+
 fn configured(
     mut url: Url,
     user: Option<&str>,
@@ -127,36 +174,28 @@ fn configured(
     }
     let mut proxy = Proxy::all(url).map_err(|_| INVALID)?;
     if let Some(list) = bypass.filter(|s| !s.is_empty()) {
-        if list.len() > 8192 {
-            return Err(INVALID);
-        }
-        for entry in list.split(',').map(str::trim) {
-            if entry.parse::<ipnet::IpNet>().is_err()
-                && entry.parse::<std::net::IpAddr>().is_err()
-                && !entry
-                    .strip_prefix('.')
-                    .unwrap_or(entry)
-                    .split('.')
-                    .all(|label| {
-                        !label.is_empty()
-                            && label
-                                .bytes()
-                                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-                    })
-            {
-                return Err(INVALID);
-            }
-        }
+        validate_bypass_list(list)?;
         proxy = proxy.no_proxy(NoProxy::from_string(&list.to_ascii_lowercase()));
     }
     Ok(proxy)
 }
 
-fn login() -> Result<(Option<String>, Option<String>), &'static str> {
-    let user = environment_value("HRRDARR_PROXY_USERNAME")?;
+fn login(resolved_user: Option<&str>) -> Result<(Option<String>, Option<String>), &'static str> {
+    let env_user = environment_value("HRRDARR_PROXY_USERNAME")?;
+    let user = env_user.or_else(|| {
+        resolved_user
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned)
+    });
     let password = environment_value("HRRDARR_PROXY_PASSWORD")?;
-    // Mutable stored settings must never redirect deployment secrets.
-    if (user.is_some() || password.is_some())
+    // Mutable stored settings must never redirect deployment secrets: require an
+    // environment-pinned proxy origin whenever a proxy password is supplied.
+    if password.is_some() && environment_value("HRRDARR_PROXY")?.is_none_or(|v| v.is_empty()) {
+        return Err(INVALID);
+    }
+    if user.is_some()
+        && password.is_none()
+        && environment_value("HRRDARR_PROXY_USERNAME")?.is_some()
         && environment_value("HRRDARR_PROXY")?.is_none_or(|v| v.is_empty())
     {
         return Err(INVALID);
@@ -164,18 +203,36 @@ fn login() -> Result<(Option<String>, Option<String>), &'static str> {
     Ok((user, password))
 }
 
-pub(crate) fn install(raw: &str) -> Result<(), &'static str> {
-    let (user, password) = login()?;
-    let bypass = environment_value("HRRDARR_PROXY_BYPASS")?;
+pub(crate) fn install_with(
+    raw: &str,
+    resolved_user: Option<&str>,
+    resolved_bypass: Option<&str>,
+    bypass_local: bool,
+) -> Result<(), &'static str> {
+    let (user, password) = login(resolved_user)?;
+    let env_bypass = environment_value("HRRDARR_PROXY_BYPASS")?;
+    let base_bypass = env_bypass.as_deref().or_else(|| {
+        resolved_bypass.filter(|s| !s.is_empty())
+    });
+    let effective_bypass = merge_bypass_rules(base_bypass, bypass_local);
     let route = if raw.is_empty() {
         None
     } else {
         let url = origin(raw)?;
-        let delegation = DnsDelegation::from_proxy(&url, bypass.as_deref());
-        let proxy = configured(url, user.as_deref(), password.as_deref(), bypass.as_deref())?;
+        let delegation = DnsDelegation::from_proxy(&url, effective_bypass.as_deref());
+        let proxy = configured(
+            url,
+            user.as_deref(),
+            password.as_deref(),
+            effective_bypass.as_deref(),
+        )?;
         Some(ConfiguredRoute { proxy, delegation })
     };
     ROUTE.set(route).map_err(|_| INVALID)
+}
+
+pub(crate) fn install(raw: &str) -> Result<(), &'static str> {
+    install_with(raw, None, None, false)
 }
 
 pub(crate) fn builder() -> ClientBuilder {
@@ -194,7 +251,7 @@ pub(crate) fn dns_delegation() -> DnsDelegation {
 }
 
 pub(crate) fn probe(url: &Url) -> Result<Proxy, &'static str> {
-    let (user, password) = login()?;
+    let (user, password) = login(None)?;
     configured(url.clone(), user.as_deref(), password.as_deref(), None)
 }
 

@@ -51,7 +51,14 @@
     if (next !== domain && dirty && !window.confirm(tr('Discard unsaved completed-download handling changes?'))) {
       return;
     }
+    const switching = next !== domain;
     domain = next;
+    if (switching) {
+      // Clear previous library's draft immediately and mark stale until the target library loads.
+      enabled = settings[next]?.enabled ?? true;
+      dirty = false;
+      stale = true;
+    }
     loading = true;
     error = '';
     notice = '';
@@ -60,6 +67,7 @@
     if (!alive || version !== epoch) return;
     loading = false;
     if (!result.ok) {
+      stale = true;
       error = result.error;
       return;
     }

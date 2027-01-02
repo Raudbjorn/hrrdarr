@@ -17,6 +17,8 @@
   const pollMs = 2000, reconnectMs = 4000, pollLimitMs = 5 * 60_000;
   let page = $state<ApiPage<SystemTask>>();
   let recentCommands = $state<Command[]>([]);
+  let commandsError = $state('');
+  let commandsLoaded = $state(false);
   let task = $state<SystemTask>();
   let selected = $state('');
   let busy = $state(false);
@@ -98,7 +100,13 @@
       if (!mounted) return;
       error = list.ok ? '' : 'Could not load schedules. ' + list.error + (page ? ' Previous schedules may be stale.' : '');
       if (list.ok) page = list.data;
-      if (cmds.ok) recentCommands = cmds.data.items;
+      if (cmds.ok) {
+        recentCommands = cmds.data.items;
+        commandsError = '';
+        commandsLoaded = true;
+      } else {
+        commandsError = 'Could not load queued commands. ' + cmds.error + (commandsLoaded ? ' Displayed commands may be stale.' : '');
+      }
       task = detail?.ok ? detail.data : undefined;
       if (detail && !detail.ok) error += ' Could not load task details. ' + detail.error;
     }
@@ -243,6 +251,7 @@
   <QueuedTasksTable
     tasks={page.items}
     commands={recentCommands}
+    {commandsError}
     trackedKey={tracked}
     trackedRun={command}
     canManage={canManageProcess()}

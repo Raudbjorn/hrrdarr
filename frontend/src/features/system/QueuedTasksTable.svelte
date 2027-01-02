@@ -25,6 +25,7 @@
   let {
     tasks = [],
     commands = [],
+    commandsError = '',
     trackedKey = '',
     trackedRun = undefined,
     canManage = false,
@@ -35,6 +36,7 @@
   }: {
     tasks?: SystemTask[];
     commands?: Command[];
+    commandsError?: string;
     trackedKey?: string;
     trackedRun?: SystemTaskRun;
     canManage?: boolean;
@@ -53,28 +55,8 @@
     const seen = new Set<string>();
     const items: QueuedTaskRow[] = [];
 
-    for (const task of tasks) {
-      if (!task.command) continue;
-      seen.add(task.command.id);
-      items.push({
-        id: task.command.id,
-        name: task.name,
-        source: 'task',
-        taskKey: task.key,
-        scope: task.media_type ?? 'system',
-        status: task.command.status,
-        priority: task.command.priority,
-        progress: task.command.progress,
-        startedAt: task.command.started_at,
-        completedAt: task.command.completed_at,
-        detail: task.command.detail,
-        cancellable: task.command.cancellable && task.command.completed_at === null,
-        task,
-        run: task.command,
-      });
-    }
-
-    if (trackedKey && trackedRun && !seen.has(trackedRun.id)) {
+    // Insert the live-polled tracked run first so fresh progress/status always wins over stale schedule snapshots.
+    if (trackedKey && trackedRun) {
       const matched = tasks.find((t) => t.key === trackedKey);
       seen.add(trackedRun.id);
       items.push({
@@ -92,6 +74,27 @@
         cancellable: trackedRun.cancellable && trackedRun.completed_at === null,
         task: matched,
         run: trackedRun,
+      });
+    }
+
+    for (const task of tasks) {
+      if (!task.command || seen.has(task.command.id)) continue;
+      seen.add(task.command.id);
+      items.push({
+        id: task.command.id,
+        name: task.name,
+        source: 'task',
+        taskKey: task.key,
+        scope: task.media_type ?? 'system',
+        status: task.command.status,
+        priority: task.command.priority,
+        progress: task.command.progress,
+        startedAt: task.command.started_at,
+        completedAt: task.command.completed_at,
+        detail: task.command.detail,
+        cancellable: task.command.cancellable && task.command.completed_at === null,
+        task,
+        run: task.command,
       });
     }
 
@@ -185,6 +188,9 @@
       </button>
     </div>
   </div>
+  {#if commandsError}
+    <p class="error" role="alert">{commandsError}</p>
+  {/if}
 
   {#if filteredRows.length}
     <div class="table-wrap">

@@ -3508,15 +3508,21 @@ async fn list(
         (_, Some(_)) => return Err(bad()),
         (_, None) => (None, "?2 IS NULL".to_owned()),
     };
+    let kind_filter = query.kind.map(|k| match k {
+        ProviderKind::Indexer => "indexer",
+        ProviderKind::DownloadClient => "download_client",
+    });
     let filter = format!("FROM providers p WHERE {tags} AND
         (?1 IS NULL OR EXISTS(SELECT 1 FROM provider_scopes s WHERE s.provider_id=p.id AND s.media_type=?1))
         AND (?3=0 OR (p.enabled=1 AND p.implementation IN
-            (SELECT implementation FROM provider_implementations WHERE kind='download_client')))");
+            (SELECT implementation FROM provider_implementations WHERE kind='download_client')))
+        AND (?4 IS NULL OR p.implementation IN
+            (SELECT implementation FROM provider_implementations WHERE kind=?4))");
     let clients = i64::from(query.enabled_clients);
     let total = tx
         .query(
             &format!("SELECT count(*) {filter}"),
-            params![domain, owner, clients],
+            params![domain, owner, clients, kind_filter],
         )
         .await?
         .next()
@@ -3530,6 +3536,7 @@ async fn list(
                 domain,
                 owner,
                 clients,
+                kind_filter,
                 i64::from(query.limit),
                 i64::from(query.offset)
             ],

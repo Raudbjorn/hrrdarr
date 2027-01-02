@@ -68,6 +68,9 @@ pub(crate) fn proxy_url(raw: &str, has_probe: bool) -> Result<Url, &'static str>
 }
 
 impl Settings {
+    pub(crate) fn set_sign_in(&mut self, sign_in: SignIn) {
+        self.sign_in = sign_in;
+    }
     pub(crate) fn set_proxy(&mut self, value: &str) -> Result<(), &'static str> {
         self.proxy = if value.is_empty() {
             None

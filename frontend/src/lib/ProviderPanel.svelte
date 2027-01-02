@@ -240,23 +240,13 @@
   async function load(offset=0,refresh=false):Promise<void> {
     const version=++listVersion;
     loading=true;listError='';requestedOffset=offset;
-    const result=await listProviders(offset);
+    const kindFilter = mode==='indexers'?'indexer':mode==='download-clients'?'download_client':undefined;
+    const result=await listProviders(offset, undefined, kindFilter);
     if(!alive||version!==listVersion)return;
     if(!result.ok){listError=result.error;loading=false;return;}
-    let next=result.data;
-    if(mode==='all'&&next.offset>0&&next.offset>=next.total){
+    const next=result.data;
+    if(next.offset>0&&next.offset>=next.total){
       return load(Math.max(0,Math.ceil(next.total/next.limit)-1)*next.limit,refresh);
-    }
-    if(mode!=='all'&&offset===0&&next.total>next.items.length){
-      const collected=[...next.items];
-      for(let nextOffset=next.items.length,pages=0;nextOffset<next.total&&pages<10;pages++){
-        const extra=await listProviders(nextOffset);
-        if(!alive||version!==listVersion)return;
-        if(!extra.ok||!extra.data.items.length)break;
-        collected.push(...extra.data.items);
-        nextOffset+=extra.data.items.length;
-      }
-      next={...next,items:collected};
     }
     page=next;
     if(selected&&!uncertain){
@@ -678,11 +668,11 @@
   {/if}
   <div class="providers-workspace">
     <aside aria-label={mode==='indexers'?tr('Saved indexers'):mode==='download-clients'?tr('Saved download clients'):tr('Saved providers')}>
-      <button disabled={loading||busy||batchWrite!=='idle'} onclick={() => load(mode==='all'?(page?.offset??0):0,true)}>{mode==='indexers'?tr('Refresh indexers'):mode==='download-clients'?tr('Refresh download clients'):tr('Refresh providers')}</button>
+      <button disabled={loading||busy||batchWrite!=='idle'} onclick={() => load(page?.offset??0,true)}>{mode==='indexers'?tr('Refresh indexers'):mode==='download-clients'?tr('Refresh download clients'):tr('Refresh providers')}</button>
       {#if loading}<p role="status">{tr("Loading providers…")}</p>{/if}
       {#if listError}<p role="alert" class="error">{listError}</p><button disabled={loading||busy} onclick={()=>load(requestedOffset,true)}>{tr("Retry providers")}</button>{/if}
       {#if page}
-        <p>{mode==='all'?page.total:visibleItems.length} {tr("configured")}</p>
+        <p>{page.total} {tr("configured")}</p>
         <ul>
           {#each visibleItems as provider (provider.id)}
             <li><button disabled={clientListLocked} aria-current={selected?.id === provider.id ? 'true' : undefined} onclick={() => select(provider.id)}>
@@ -693,7 +683,7 @@
             </button></li>
           {:else}<li>{mode==='indexers'?tr('No indexers yet. Add an indexer to begin.'):mode==='download-clients'?tr('No download clients yet. Add a download client to begin.'):tr('No providers yet. Add an indexer or download client to begin.')}</li>{/each}
         </ul>
-        {#if mode==='all' && page.total>page.limit}
+        {#if page.total>page.limit}
           <div class="pagination">
             <button disabled={busy||loading||batchWrite!=='idle'||page.offset===0} onclick={()=>load(Math.max(0,page!.offset-page!.limit))}>{tr("Previous providers")}</button>
             <button disabled={busy||loading||batchWrite!=='idle'||page.offset+page.limit>=page.total} onclick={()=>load(page!.offset+page!.limit)}>{tr("Next providers")}</button>

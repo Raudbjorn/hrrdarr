@@ -95,6 +95,23 @@ impl Config {
             read("HRRDARR_OIDC_SUBJECT")?,
         ])
     }
+
+    pub(super) fn from_resolved(
+        issuer: &str,
+        origin: &str,
+        client_id: &str,
+        subject: &str,
+    ) -> Result<Option<Self>, &'static str> {
+        let non_empty = |v: &str| (!v.is_empty()).then(|| v.to_owned());
+        let secret = super::super::environment_value("HRRDARR_OIDC_CLIENT_SECRET")?;
+        Self::parse([
+            non_empty(issuer),
+            non_empty(origin),
+            non_empty(client_id),
+            secret,
+            non_empty(subject),
+        ])
+    }
     fn parse(values: [Option<String>; 5]) -> Result<Option<Self>, &'static str> {
         const INVALID: &str = "invalid_oidc_configuration";
         if values.iter().all(Option::is_none) {

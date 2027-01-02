@@ -238,18 +238,18 @@ export const HOST_FIELDS: Record<HostField, Field> = {
     hint: 'HTTP, HTTPS or SOCKS (4, 4a, 5, 5h) origin without credentials. Requires HRRDARR_HEALTH_URL.',
   },
   proxy_username: {
-    label: 'Proxy username', max: 256, envVar: 'HRRDARR_PROXY_USERNAME', group: 'proxy',
-    hint: 'Optional username for authenticated outbound proxies. Keep proxy passwords in server environment secrets rather than plaintext config.',
+    label: 'Proxy username', max: 255, envVar: 'HRRDARR_PROXY_USERNAME', group: 'proxy',
+    hint: 'Optional username for authenticated outbound proxies (no colons). Requires HRRDARR_PROXY and HRRDARR_PROXY_PASSWORD on the server.',
   },
   proxy_bypass_filter: {
-    label: 'Proxy bypass filter', max: 4096, envVar: 'HRRDARR_PROXY_BYPASS_FILTER', group: 'proxy',
-    hint: 'Comma-separated hostnames, domains, or CIDR ranges that bypass the outbound proxy.',
+    label: 'Proxy bypass filter', max: 4096, envVar: 'HRRDARR_PROXY_BYPASS', group: 'proxy',
+    hint: 'Comma-separated domain suffixes (e.g. .internal), IP literals, or CIDR ranges that bypass the outbound proxy.',
   },
   proxy_bypass_local_addresses: {
     label: 'Bypass proxy for local addresses', max: 8, envVar: 'HRRDARR_PROXY_BYPASS_LOCAL_ADDRESSES', group: 'proxy',
-    options: ['true', 'false'],
-    optionLabels: { true: 'Yes (bypass local addresses)', false: 'No (proxy local addresses too)' },
-    hint: 'Skip the outbound proxy for localhost and private network addresses.',
+    options: ['false', 'true'],
+    optionLabels: { false: 'No (proxy local addresses unless listed above)', true: 'Yes (bypass localhost and private RFC1918/ULA ranges)' },
+    hint: 'Append localhost and private loopback/LAN CIDR rules to the installed outbound proxy bypass list on restart.',
   },
   certificate_validation: {
     label: 'Provider certificate validation', max: 24, envVar: 'HRRDARR_CERTIFICATE_VALIDATION', group: 'proxy',
@@ -299,12 +299,26 @@ function validHttpsUrl(value: string, originOnly: boolean) {
   return true;
 }
 
+function validBypassList(value: string) {
+  if (!value) return true;
+  if (value.length > 4096) return false;
+  return value.split(',').every(raw => {
+    const entry = raw.trim();
+    if (!entry) return false;
+    if (networkProblem(entry) === '') return true;
+    const host = entry.startsWith('.') ? entry.slice(1) : entry;
+    const labels = host.split('.');
+    return labels.every(label => label.length > 0 && /^[a-z0-9_-]+$/i.test(label));
+  });
+}
+
 function completeValues(value: HostValues): boolean {
   return !!value && Object.keys(value).length === hostFields.length && hostFields.every(key => {
     const text = value[key], field = HOST_FIELDS[key];
     return typeof text === 'string' && text.length <= field.max && !/[\x00-\x1f\x7f]/.test(text)
       && (!text || !field.options || field.options.includes(text));
-  }) && validProxy(value.proxy) && validHttpsUrl(value.oidc_issuer, false) && validHttpsUrl(value.oidc_origin, true)
+  }) && validProxy(value.proxy) && !value.proxy_username.includes(':') && validBypassList(value.proxy_bypass_filter)
+    && validHttpsUrl(value.oidc_issuer, false) && validHttpsUrl(value.oidc_origin, true)
     && (!value.oidc_client_id || value.oidc_client_id.trim().length > 0)
     && (!value.oidc_subject || value.oidc_subject.trim().length > 0);
 }
@@ -367,6 +381,8 @@ export function hostWriteError(input: HostWrite, current?: HostPreferences): str
   }
   const v = input.stored;
   if (v && typeof v.proxy === 'string' && !validProxy(v.proxy)) return 'Use a proxy origin without credentials, a path, query or fragment.';
+  if (v && typeof v.proxy_username === 'string' && v.proxy_username.includes(':')) return 'Proxy username cannot contain colons.';
+  if (v && typeof v.proxy_bypass_filter === 'string' && !validBypassList(v.proxy_bypass_filter)) return 'Proxy bypass filter must be comma-separated domain suffixes, IP addresses, or CIDR ranges (wildcards like * are not supported).';
   if (v && typeof v.oidc_issuer === 'string' && !validHttpsUrl(v.oidc_issuer, false)) return 'OIDC issuer URL must be an HTTPS URL without credentials, query parameters, or fragments.';
   if (v && typeof v.oidc_origin === 'string' && !validHttpsUrl(v.oidc_origin, true)) return 'OIDC application origin must be an HTTPS origin such as https://media.example without a path.';
   if (!completeValues(v)) return 'Use valid values for all host settings.';

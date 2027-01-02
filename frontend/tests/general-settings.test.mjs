@@ -83,7 +83,7 @@ const defaults = {
   tls:'off', launch_browser:'false',
   authentication_method:'forms', authentication_required:'enabled',
   oidc_issuer:'', oidc_origin:'', oidc_client_id:'', oidc_subject:'',
-  proxy:'', proxy_username:'', proxy_bypass_filter:'', proxy_bypass_local_addresses:'true',
+  proxy:'', proxy_username:'', proxy_bypass_filter:'', proxy_bypass_local_addresses:'false',
   certificate_validation:'enabled', log_level:'off', update_channel:'stable', analytics_enabled:'false',
 };
 const blank = Object.fromEntries(Object.keys(defaults).map(key => [key, '']));
@@ -124,7 +124,7 @@ test('validate all values including stored choices shadowed by environment overr
     instance_name:'My Media Box',
     bind:'[::1]:65535',allowed_hosts:'host.local,127.0.0.1,[::1]',trusted_networks:'::1,10.0.0.0/8',
     tls:'proxy',proxy:'https://proxy.local:8443',proxy_username:'proxyuser',
-    proxy_bypass_filter:'*.local,10.0.0.0/8',proxy_bypass_local_addresses:'true',
+    proxy_bypass_filter:'.local,10.0.0.0/8',proxy_bypass_local_addresses:'true',
     authentication_method:'oidc',authentication_required:'disabled_for_local_addresses',
     oidc_issuer:'https://idp.example',oidc_origin:'https://media.example',
     oidc_client_id:'hrrdarr-client',oidc_subject:'admin-sub-1',
@@ -143,6 +143,7 @@ test('validate all values including stored choices shadowed by environment overr
     {oidc_issuer:'http://idp.example'},{oidc_issuer:'https://idp.example?q=1'},
     {oidc_origin:'https://media.example/subpath'},{oidc_client_id:'   '},{oidc_subject:'   '},
     {proxy_bypass_local_addresses:'maybe'},{analytics_enabled:'yes'},{launch_browser:'1'},
+    {proxy_username:'bad:user'},{proxy_bypass_filter:'*.wildcard.example'},
   ]) assert.ok(check(fields));
   // A refused list names the first bad entry and what to change; only a long list mentions the limit.
   for (const [change, message] of [

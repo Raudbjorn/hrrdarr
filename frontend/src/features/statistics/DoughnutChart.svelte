@@ -4,6 +4,7 @@
   const tr = useTranslation();
 
   export type ChartSlice = {
+    id?: string | number;
     label: string;
     value: number;
     detail?: string;
@@ -48,6 +49,7 @@
       const length = fraction * circumference;
       const segment = {
         ...slice,
+        key: slice.id !== undefined ? `id:${slice.id}` : `idx:${index}:${slice.label}`,
         index,
         color: PALETTE[index % PALETTE.length],
         fraction,
@@ -82,7 +84,7 @@
         <title>{title}</title>
         <desc>{summaryText}</desc>
         <circle class="ring-bg" cx="80" cy="80" r={radius} fill="none" stroke-width="24" />
-        {#each segments as seg (seg.label)}
+        {#each segments as seg (seg.key)}
           <circle
             cx="80"
             cy="80"
@@ -105,7 +107,7 @@
       </svg>
 
       <ul class="legend" aria-label={tr('{0} legend', { 0: title })}>
-        {#each segments as seg (seg.label)}
+        {#each segments as seg (seg.key)}
           <li>
             <button
               type="button"
@@ -140,7 +142,7 @@
             </tr>
           </thead>
           <tbody>
-            {#each segments as seg (seg.label)}
+            {#each segments as seg (seg.key)}
               <tr>
                 <th scope="row">{seg.label}</th>
                 <td>{seg.value}</td>
