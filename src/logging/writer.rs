@@ -7,7 +7,7 @@ use super::{
     rotation::{DiskLogFile, DiskStream, DiskTier, PendingCutoffs, RotatingDir},
 };
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::VecDeque,
     io,
     sync::{
         Arc, Condvar, Mutex,
@@ -23,6 +23,10 @@ const WRITER_CONTROL_CAPACITY: usize = 32;
 const DISK_OP_TIMEOUT: Duration = Duration::from_secs(5);
 const FLUSH_TIMEOUT: Duration = Duration::from_secs(10);
 const COMMIT_RETRY_INTERVAL: Duration = Duration::from_millis(250);
+
+const RECOVERY_APP_ID: u64 = u64::MAX;
+const RECOVERY_UPDATE_ID: u64 = u64::MAX - 1;
+const MAX_NORMAL_RESERVATION_ID: u64 = u64::MAX - 2;
 
 const STATE_PENDING: u8 = 0;
 const STATE_RUNNING: u8 = 1;
@@ -154,6 +158,7 @@ enum WriterCommand {
         stream: DiskStream,
         generation: u64,
         aborted: Arc<AtomicBool>,
+        reply: mpsc::Sender<io::Result<()>>,
     },
     CommitClear {
         reservation_id: u64,
@@ -374,62 +379,83 @@ impl DiskWriter {
         )?
     }
 
-    /// Pure in-memory validation and non-blocking FIFO cutoff reservation for a
-    /// two-phase native diagnostics clear. Pre-reserves the follow-up commit
-    /// slot before SQLite commits so `commit_and_prune()` can never return
-    /// `WouldBlock`, performs zero disk I/O inside SQLite's transaction, and
-    /// never stalls the disk worker while `tx.commit()` runs.
+    /// Validates the expected generation, pre-reserves the follow-up commit
+    /// control slot (`reserved_commits`), and awaits worker confirmation that
+    /// `capture_cutoffs` succeeded before returning `CommittedPrune`. Called
+    /// outside SQLite's transaction so capture failures never leave a partial
+    /// DB commit, SQLite's writer lock is never held across disk I/O, and the
+    /// disk worker never blocks on DB commit latency.
     pub(super) fn reserve_prune_if_generation(
         &self,
         ring: &Arc<Mutex<RingState>>,
         stream: DiskStream,
         expected_gen: u64,
     ) -> io::Result<Option<CommittedPrune>> {
-        let mut ring_guard = ring
-            .lock()
-            .map_err(|_| io::Error::other("log ring lock poisoned"))?;
-        let applied = self.applied_generation(stream);
-        if applied != expected_gen || ring_guard.disk_generation(stream) != expected_gen {
-            return Ok(None);
-        }
-        let next_gen = expected_gen.saturating_add(1);
+        let (capture_tx, capture_rx) = mpsc::channel();
         let aborted = Arc::new(AtomicBool::new(false));
         let reservation_id = {
-            let (lock, cv) = &*self.queue;
-            let mut state = lock
+            let mut ring_guard = ring
                 .lock()
-                .map_err(|_| io::Error::other("log writer queue poisoned"))?;
-            if state.closed {
-                return Err(io::Error::other("log writer closed"));
+                .map_err(|_| io::Error::other("log ring lock poisoned"))?;
+            let applied = self.applied_generation(stream);
+            if applied != expected_gen || ring_guard.disk_generation(stream) != expected_gen {
+                return Ok(None);
             }
-            if state.pending_controls + state.reserved_commits + 2 > WRITER_CONTROL_CAPACITY {
-                return Err(io::Error::new(
-                    io::ErrorKind::WouldBlock,
-                    "log diagnostics queue full",
-                ));
-            }
-            let id = state.next_reservation_id;
-            state.next_reservation_id = id.wrapping_add(1).max(1);
-            state.items.push_back(WriterCommand::CaptureClearCutoff {
-                reservation_id: id,
-                stream,
-                generation: next_gen,
-                aborted: aborted.clone(),
-            });
-            state.pending_controls += 1;
-            state.reserved_commits += 1;
-            cv.notify_one();
+            let next_gen = expected_gen.saturating_add(1);
+            let id = {
+                let (lock, cv) = &*self.queue;
+                let mut state = lock
+                    .lock()
+                    .map_err(|_| io::Error::other("log writer queue poisoned"))?;
+                if state.closed {
+                    return Err(io::Error::other("log writer closed"));
+                }
+                if state.pending_controls + state.reserved_commits + 2 > WRITER_CONTROL_CAPACITY {
+                    return Err(io::Error::new(
+                        io::ErrorKind::WouldBlock,
+                        "log diagnostics queue full",
+                    ));
+                }
+                let id = state.next_reservation_id;
+                state.next_reservation_id = if id >= MAX_NORMAL_RESERVATION_ID {
+                    1
+                } else {
+                    id + 1
+                };
+                state.items.push_back(WriterCommand::CaptureClearCutoff {
+                    reservation_id: id,
+                    stream,
+                    generation: next_gen,
+                    aborted: aborted.clone(),
+                    reply: capture_tx,
+                });
+                state.pending_controls += 1;
+                state.reserved_commits += 1;
+                cv.notify_one();
+                id
+            };
+            ring_guard.set_disk_generation(stream, next_gen);
             id
         };
-        ring_guard.set_disk_generation(stream, next_gen);
-        Ok(Some(CommittedPrune {
+        let prune = CommittedPrune {
             queue: self.queue.clone(),
             ring: ring.clone(),
             stream,
             reservation_id,
             aborted,
             armed: true,
-        }))
+        };
+        match capture_rx.recv_timeout(DISK_OP_TIMEOUT) {
+            Ok(Ok(())) => Ok(Some(prune)),
+            Ok(Err(err)) => Err(err),
+            Err(mpsc::RecvTimeoutError::Timeout) => Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "log prune cutoff capture timed out",
+            )),
+            Err(mpsc::RecvTimeoutError::Disconnected) => Err(io::Error::other(
+                "log writer terminated during prune cutoff capture",
+            )),
+        }
     }
 
     /// Stamps `generation` under `ring` and pushes `PruneScoped` into the FIFO
@@ -490,15 +516,47 @@ fn advance_applied(slot: &AtomicU64, generation: u64) {
     slot.fetch_max(generation, Ordering::Release);
 }
 
-fn retry_failed_commits(
-    dir: &RotatingDir,
-    pending_cutoffs: &mut PendingCutoffs,
-    pending_retries: &mut Vec<(u64, DiskStream)>,
-) {
-    pending_retries.retain(|&(reservation_id, stream)| {
-        dir.prune_cutoffs(stream, reservation_id, pending_cutoffs)
-            .is_err()
-    });
+fn recovery_id_for(stream: DiskStream) -> u64 {
+    match stream {
+        DiskStream::Application => RECOVERY_APP_ID,
+        DiskStream::Update => RECOVERY_UPDATE_ID,
+    }
+}
+
+#[derive(Default)]
+struct PendingRetries {
+    app: bool,
+    update: bool,
+}
+
+impl PendingRetries {
+    fn is_empty(&self) -> bool {
+        !self.app && !self.update
+    }
+
+    fn mark(&mut self, stream: DiskStream) {
+        match stream {
+            DiskStream::Application => self.app = true,
+            DiskStream::Update => self.update = true,
+        }
+    }
+
+    fn retry_all(&mut self, dir: &RotatingDir, pending_cutoffs: &mut PendingCutoffs) {
+        if self.app
+            && dir
+                .prune_cutoffs(DiskStream::Application, RECOVERY_APP_ID, pending_cutoffs)
+                .is_ok()
+        {
+            self.app = false;
+        }
+        if self.update
+            && dir
+                .prune_cutoffs(DiskStream::Update, RECOVERY_UPDATE_ID, pending_cutoffs)
+                .is_ok()
+        {
+            self.update = false;
+        }
+    }
 }
 
 fn run_worker(
@@ -508,8 +566,7 @@ fn run_worker(
     applied_update_gen: Arc<AtomicU64>,
 ) {
     let mut pending_cutoffs = PendingCutoffs::default();
-    let mut capture_errors: HashMap<u64, io::ErrorKind> = HashMap::new();
-    let mut pending_retries: Vec<(u64, DiskStream)> = Vec::new();
+    let mut pending_retries = PendingRetries::default();
     let mut last_retry_at = Instant::now();
     loop {
         let (cancelled, cmd, timed_out) = {
@@ -548,7 +605,7 @@ fn run_worker(
             }
             if cancelled.is_empty() && cmd.is_none() && !timed_out {
                 drop(state);
-                retry_failed_commits(&dir, &mut pending_cutoffs, &mut pending_retries);
+                pending_retries.retry_all(&dir, &mut pending_cutoffs);
                 return;
             }
             (cancelled, cmd, timed_out)
@@ -556,8 +613,6 @@ fn run_worker(
 
         for res_id in cancelled {
             pending_cutoffs.cancel(res_id);
-            capture_errors.remove(&res_id);
-            pending_retries.retain(|&(id, _)| id != res_id);
         }
 
         if !pending_retries.is_empty()
@@ -573,7 +628,7 @@ fn run_worker(
                 )
                 || last_retry_at.elapsed() >= COMMIT_RETRY_INTERVAL)
         {
-            retry_failed_commits(&dir, &mut pending_cutoffs, &mut pending_retries);
+            pending_retries.retry_all(&dir, &mut pending_cutoffs);
             last_retry_at = Instant::now();
         }
 
@@ -637,14 +692,15 @@ fn run_worker(
                 stream,
                 generation,
                 aborted,
+                reply,
             } => {
-                if !aborted.load(Ordering::Acquire)
-                    && let Err(err) =
-                        dir.capture_cutoffs(stream, reservation_id, &mut pending_cutoffs)
-                {
-                    capture_errors.insert(reservation_id, err.kind());
-                }
+                let result = if aborted.load(Ordering::Acquire) {
+                    Ok(())
+                } else {
+                    dir.capture_cutoffs(stream, reservation_id, &mut pending_cutoffs)
+                };
                 advance_applied(applied_for(stream), generation);
+                let _ = reply.send(result);
             }
             WriterCommand::CommitClear {
                 reservation_id,
@@ -652,17 +708,17 @@ fn run_worker(
                 generation,
                 reply,
             } => {
-                let result = if let Some(kind) = capture_errors.remove(&reservation_id) {
-                    pending_cutoffs.cancel(reservation_id);
-                    Err(io::Error::new(kind, "log prune cutoff capture failed"))
-                } else {
-                    let res = dir.prune_cutoffs(stream, reservation_id, &mut pending_cutoffs);
-                    if res.is_err() && !pending_retries.contains(&(reservation_id, stream)) {
-                        pending_retries.push((reservation_id, stream));
-                        last_retry_at = Instant::now();
-                    }
-                    res
-                };
+                let result = dir.prune_cutoffs(stream, reservation_id, &mut pending_cutoffs);
+                if result.is_err()
+                    && pending_cutoffs.coalesce_into_recovery(
+                        stream,
+                        reservation_id,
+                        recovery_id_for(stream),
+                    )
+                {
+                    pending_retries.mark(stream);
+                    last_retry_at = Instant::now();
+                }
                 advance_applied(applied_for(stream), generation);
                 let _ = reply.send(result);
             }

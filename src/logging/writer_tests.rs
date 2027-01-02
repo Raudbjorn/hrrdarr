@@ -354,14 +354,39 @@ fn failed_committed_prune_is_preserved_and_retried_until_recovery() -> io::Resul
         .expect_err("read-only log dir must fail suffix rewrite");
     assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
 
-    // Restore directory writeability: the next read/flush must recover the
-    // preserved committed prune, stripping only pre-cutoff bytes in 0600 mode.
+    // While the directory remains non-writable (0o500), a second sequential
+    // clear can still capture existing logs and append to the existing 0600
+    // file, then fail on commit and coalesce its larger cutoff into the single
+    // O(1)-bounded per-stream recovery slot without losing either boundary.
+    let gen_after_fail = ring
+        .lock()
+        .unwrap()
+        .disk_generation(DiskStream::Application);
+    let committed_two = writer
+        .reserve_prune_if_generation(&ring, DiskStream::Application, gen_after_fail)?
+        .expect("second reservation should succeed in 0o500 dir");
+    enqueue_line(
+        &writer,
+        &ring,
+        DiskTier::Info,
+        "2027-01-01T00:00:10.000Z|Info|system|hrrdarr::http|after-second-reserve",
+    );
+    writer.flush();
+    let err2 = committed_two
+        .commit_and_prune()
+        .expect_err("second commit in read-only dir must also fail");
+    assert_eq!(err2.kind(), io::ErrorKind::PermissionDenied);
+
+    // Restore directory writeability: the next read/flush must recover BOTH
+    // coalesced committed prunes, stripping both pre-cutoff records while
+    // keeping only `after-second-reserve` in 0600 mode.
     std::fs::set_permissions(&dir.0, std::fs::Permissions::from_mode(0o700))?;
     let recovered = writer
         .read(DiskStream::Application, "hrrdarr.txt", None)?
-        .expect("post-reserve record must survive recovered prune");
+        .expect("post-second-reserve record must survive recovered prune");
     assert!(!recovered.contains("before-failed-prune"));
-    assert!(recovered.contains("after-reserve-keep"));
+    assert!(!recovered.contains("after-reserve-keep"));
+    assert!(recovered.contains("after-second-reserve"));
     assert_eq!(
         std::fs::symlink_metadata(dir.0.join("hrrdarr.txt"))?
             .permissions()
@@ -369,5 +394,33 @@ fn failed_committed_prune_is_preserved_and_retried_until_recovery() -> io::Resul
             & 0o777,
         0o600
     );
+    Ok(())
+}
+
+#[test]
+fn failed_capture_rejects_reservation_before_db_commit_and_releases_slot() -> io::Result<()> {
+    let dir = TempDir::private()?;
+    let rot = RotatingDir::open_existing_private(&dir.0, RotationConfig::default())?;
+    rot.write_line(
+        DiskTier::Info,
+        "2027-01-01T00:00:00.000Z|Info|system|hrrdarr::http|existing",
+    )?;
+    let mut init_ring = RingState::default();
+    init_ring.set_disk_generation(DiskStream::Application, 1);
+    let ring = Arc::new(Mutex::new(init_ring));
+    let writer = DiskWriter::start(rot, 1, 0)?;
+
+    // Tamper the active log file mode so capture_cutoffs refuses it.
+    std::fs::set_permissions(
+        dir.0.join("hrrdarr.txt"),
+        std::fs::Permissions::from_mode(0o644),
+    )?;
+    let err = writer
+        .reserve_prune_if_generation(&ring, DiskStream::Application, 1)
+        .err()
+        .expect("capture failure must surface before DB commit");
+    assert_eq!(err.kind(), io::ErrorKind::Other);
+    writer.flush();
+    assert_eq!(writer.queue.0.lock().unwrap().reserved_commits, 0);
     Ok(())
 }

@@ -185,6 +185,27 @@ impl PendingCutoffs {
         }
     }
 
+    /// Coalesces any remaining unpruned cutoffs belonging to `reservation_id`
+    /// into `recovery_id` (retaining `max` per pinned file) so failed committed
+    /// clears stay strictly O(1)-bounded per stream without losing cleanup.
+    pub fn coalesce_into_recovery(
+        &mut self,
+        stream: DiskStream,
+        reservation_id: u64,
+        recovery_id: u64,
+    ) -> bool {
+        let mut any = false;
+        self.map_for_mut(stream).retain(|_, pinned| {
+            if let Some(cutoff) = pinned.cutoffs.remove(&reservation_id) {
+                let slot = pinned.cutoffs.entry(recovery_id).or_insert(0);
+                *slot = (*slot).max(cutoff);
+                any = true;
+            }
+            !pinned.cutoffs.is_empty()
+        });
+        any
+    }
+
     pub(super) fn remove_file(&mut self, stream: DiskStream, key: (u64, u64)) {
         self.map_for_mut(stream).remove(&key);
     }

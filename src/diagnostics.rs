@@ -935,24 +935,37 @@ async fn execute_clear(
         None
     };
 
-    // Reserve a blocking-pool permit up front when a disk prune will run so
-    // semaphore saturation returns 503 before committing SQLite.
-    let prune_permit = if matches!(stream, Stream::Application | Stream::Update)
-        && expected_store_gen > 0
-        && db.log_store().is_some()
-    {
-        Some(
-            LOG_IO_PERMITS
+    // Reserve a blocking-pool permit and confirm FD-pinned cutoff capture
+    // OUTSIDE SQLite's transaction when a disk prune will run, so capture
+    // failures (e.g. EMFILE/tampered files) or queue saturation return 503
+    // before SQLite commits while never holding SQLite's writer lock across
+    // disk I/O. Dropping `reserved_prune` on any DB conflict/error cancels the
+    // reservation without touching disk.
+    let (prune_permit, reserved_prune) =
+        if matches!(stream, Stream::Application | Stream::Update) && expected_store_gen > 0 {
+            let disk_stream = stream.disk_stream().ok_or_else(missing)?;
+            let Some(store) = db.log_store().cloned() else {
+                return Err(Error(StatusCode::CONFLICT));
+            };
+            let permit = LOG_IO_PERMITS
                 .clone()
                 .try_acquire_owned()
-                .map_err(|_| unavailable())?,
-        )
-    } else {
-        None
-    };
+                .map_err(|_| unavailable())?;
+            let reserved = tokio::task::spawn_blocking(move || {
+                store.reserve_disk_prune_if_generation(disk_stream, expected_store_gen)
+            })
+            .await
+            .map_err(|_| unavailable())?
+            .map_err(|_| unavailable())?;
+            let Some(gate) = reserved else {
+                return Err(Error(StatusCode::CONFLICT));
+            };
+            (Some(permit), Some(gate))
+        } else {
+            (None, None)
+        };
 
-    // Short SQLite `Immediate` transaction: performs zero disk I/O. Paired ring
-    // checks and FIFO disk-prune reservation are pure in-memory operations.
+    // Short SQLite `Immediate` transaction: performs zero disk I/O.
     let c = db.connect().await?;
     let tx = c
         .transaction_with_behavior(libsql::TransactionBehavior::Immediate)
@@ -985,7 +998,6 @@ async fn execute_clear(
         }
     }
 
-    let mut reserved_prune: Option<crate::logging::CommittedPrune> = None;
     match stream {
         Stream::Events => {
             if let Some(store) = db.log_store() {
@@ -1002,24 +1014,14 @@ async fn execute_clear(
             }
         }
         Stream::Application | Stream::Update => {
-            let disk_stream = stream.disk_stream().ok_or_else(missing)?;
-            if let Some(store) = db.log_store() {
-                if expected_store_gen == 0 {
-                    let observed = observed_empty_disk_gen.unwrap_or(0);
-                    if !store.confirm_disk_generation_unchanged(disk_stream, observed) {
-                        return Err(Error(StatusCode::CONFLICT));
-                    }
-                } else {
-                    let reserved = store
-                        .reserve_disk_prune_if_generation(disk_stream, expected_store_gen)
-                        .map_err(|_| unavailable())?;
-                    let Some(gate) = reserved else {
-                        return Err(Error(StatusCode::CONFLICT));
-                    };
-                    reserved_prune = Some(gate);
+            if expected_store_gen == 0
+                && let Some(store) = db.log_store()
+            {
+                let disk_stream = stream.disk_stream().ok_or_else(missing)?;
+                let observed = observed_empty_disk_gen.unwrap_or(0);
+                if !store.confirm_disk_generation_unchanged(disk_stream, observed) {
+                    return Err(Error(StatusCode::CONFLICT));
                 }
-            } else if expected_store_gen > 0 {
-                return Err(Error(StatusCode::CONFLICT));
             }
         }
     }
