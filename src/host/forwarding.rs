@@ -258,6 +258,7 @@ impl TrustedNetworks {
         if hops.is_empty() {
             return Err(invalid);
         }
+        let mut selected: Option<&Rfc7239Hop> = None;
         for hop in hops.iter().rev() {
             let Some(current) = context.client_ip else {
                 return Err(invalid);
@@ -266,13 +267,19 @@ impl TrustedNetworks {
                 break;
             }
             context.client_ip = Some(hop.client_ip);
+            selected = Some(hop);
+            context.forwarded_hops += 1;
+        }
+        // Take authority and scheme only from the final consumed hop (falling back to the
+        // pre-forwarding request values when omitted) so an inner proxy hop cannot leak its
+        // own host or proto onto an outer hop that did not report them.
+        if let Some(hop) = selected {
             if let Some(host) = &hop.authority {
                 context.authority = Some(host.clone());
             }
             if let Some(proto) = hop.scheme {
                 context.scheme = proto.into();
             }
-            context.forwarded_hops += 1;
         }
         Ok(())
     }

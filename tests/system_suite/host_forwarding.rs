@@ -507,6 +507,37 @@ async fn rfc7239_forwarded_honors_trusted_chain_quotes_ipv6_and_multiple_headers
     assert_eq!(value["context"]["scheme"], "https");
     assert_eq!(value["context"]["forwarded_hops"], 2);
 
+    // Partial outer hop must not inherit proto or host from an inner proxy-to-proxy hop.
+    let (code, value) = request(
+        &server,
+        "allowed.example",
+        &[(
+            "forwarded",
+            "for=203.0.113.7;host=external.example, for=10.1.2.3;host=allowed.example;proto=https",
+        )],
+    )
+    .await;
+    assert_eq!(code, 200, "{value}");
+    assert_eq!(value["context"]["client_ip"], "203.0.113.7");
+    assert_eq!(value["context"]["authority"], "external.example");
+    assert_eq!(value["context"]["scheme"], "http");
+    assert_eq!(value["context"]["forwarded_hops"], 2);
+
+    let (code, value) = request(
+        &server,
+        "allowed.example",
+        &[(
+            "forwarded",
+            "for=203.0.113.7;proto=https, for=10.1.2.3;host=evil.example;proto=http",
+        )],
+    )
+    .await;
+    assert_eq!(code, 200, "{value}");
+    assert_eq!(value["context"]["client_ip"], "203.0.113.7");
+    assert_eq!(value["context"]["authority"], "allowed.example");
+    assert_eq!(value["context"]["scheme"], "https");
+    assert_eq!(value["context"]["forwarded_hops"], 2);
+
     // Disallowed forwarded host from a trusted proxy still fails host filtering.
     let (code, value) = request(
         &server,

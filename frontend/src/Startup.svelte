@@ -256,7 +256,7 @@
 </div>
 
 {#if stage === 'ready' && initialSettings}
-  <App {initialSettings} account={installed ? { username, session: hasSession, renamed: name => { username = name; }, logout: () => void logout(), logoutEverywhere: () => void logout(true), signIn: hasSession ? undefined : () => { ++generation; initialSettings = undefined; stage = 'login'; message = ''; } } : undefined} />
+  <App {initialSettings} account={installed ? { username, session: hasSession, renamed: name => { ++sessionRefresh; username = name; }, logout: () => void logout(), logoutEverywhere: () => void logout(true), signIn: hasSession ? undefined : () => { ++generation; initialSettings = undefined; stage = 'login'; message = ''; } } : undefined} />
 {:else if stage === 'loading'}
   <p role="status">{tr("Loading library preferences…")}</p>
   <button type="button" onclick={skipPreferences}>{tr("Continue with defaults")}</button>
