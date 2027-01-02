@@ -1,3 +1,4 @@
+import { answerConfirm } from './playwright.mjs';
 import assert from 'node:assert/strict';
 import { catalogDirectory } from './workspace.mjs';
 import {launchChromium} from './playwright.mjs';
@@ -102,8 +103,8 @@ try {
   await conflict.waitFor();
   assert.equal(await conflict.getAttribute('href'),'#/movies/1');
 
-  page.once("dialog",dialog=>dialog.accept());
   await home.click();
+  await answerConfirm(page);
   await button("Add movie").waitFor();
   await page.evaluate(value=>localStorage.setItem('hrrdarr.import.collection.v2',JSON.stringify(value)),receipt);
   const recovery=page.waitForRequest(r=>r.url().endsWith('/manual-import/commands/reconcile'));

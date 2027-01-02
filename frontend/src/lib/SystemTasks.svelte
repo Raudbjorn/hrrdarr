@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { refreshOn } from './realtime';
+  import { confirmAction } from './confirm-dialog.ts';
   import { useTranslation } from './i18n';
   import { formatSeconds } from './instant';
   import { onMount, tick } from 'svelte';
@@ -75,11 +77,11 @@
     timer = window.setTimeout(() => void refresh(true), commandError ? reconnectMs : pollMs);
   }
 
-  async function refresh(poll = false, offset = page?.offset ?? 0) {
+  async function refresh(poll = false, offset = page?.offset ?? 0, background = false) {
     if (busy) return;
     window.clearTimeout(timer);
     busy = true;
-    if (!poll) deadline = Date.now() + pollLimitMs;
+    if (!poll && !background) deadline = Date.now() + pollLimitMs;
     if (commandId) {
       const result = await getSystemTaskRun(tracked, commandId);
       if (!mounted) return;
@@ -123,10 +125,19 @@
     if (mounted) heading?.focus();
   }
 
+  async function confirmWrite(question: string) {
+    // Reserve the reader/writer slot while the dialog is open, including during a poll.
+    busy = true;
+    window.clearTimeout(timer);
+    if (await confirmAction(question) && mounted && canManageProcess()) return true;
+    busy = false;
+    if (mounted) schedule();
+    return false;
+  }
+
   async function cancelQueuedCommand(id: string) {
     if (busy || !canManageProcess()) return;
-    if (!window.confirm('Cancel queued command ' + id + '?')) return;
-    busy = true;
+    if (!await confirmWrite('Cancel queued command ' + id + '?')) return;
     notice = '';
     const result = await cancelCommand(id);
     if (!mounted) return;
@@ -138,10 +149,8 @@
   async function submit(row: SystemTask, cancel?: SystemTaskRun) {
     if (busy || !canManageProcess() || (cancel ? !cancel.cancellable || cancel.completed_at !== null : !row.can_run)) return;
     const question = cancel ? 'Cancel ' + row.name + ' command ' + cancel.id + '? Work already completed will be kept.' : confirmation(row);
-    if (!window.confirm(question)) return;
-    busy = true;
+    if (!await confirmWrite(question)) return;
     notice = '';
-    window.clearTimeout(timer);
     track(row.key, cancel);
     const result = await (cancel ? cancelSystemTask(row.key, cancel) : runSystemTask(row));
     if (result.ok) track(row.key, result.data);
@@ -167,8 +176,9 @@
         commandId = id;
       }
     } catch { storageWarning = true; }
+    const unsubscribe = refreshOn(['system/task', 'command'], () => refresh(false, page?.offset ?? 0, true), 30_000);
     void refresh();
-    return () => { mounted = false; window.clearTimeout(timer); };
+    return () => { unsubscribe(); mounted = false; window.clearTimeout(timer); };
   });
 </script>
 

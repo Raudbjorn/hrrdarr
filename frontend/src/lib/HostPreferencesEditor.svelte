@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { confirmAction } from './confirm-dialog.ts';
   import { useTranslation } from './i18n';
   import { confirmUnload } from './confirmation';
   import { onMount } from 'svelte';
@@ -37,7 +38,7 @@
   }
 
   async function load() {
-    if (busy || (dirty && !window.confirm('Replace this draft with the latest saved host settings?'))) return;
+    if (busy || (dirty && !await confirmAction('Replace this draft with the latest saved host settings?'))) return;
     busy = 'Loading host settings…';
     notice = '';
     const result = await getHostPreferences();
@@ -55,7 +56,7 @@
     const input = { revision: saved.revision, stored: { ...draft } };
     const changedAccess = connectivity.some(key =>
       saved!.sources[key] !== 'environment' && input.stored[key] !== saved!.stored[key]);
-    if (changedAccess && !window.confirm('Save connection changes? After restart, you may need a different address or proxy to reach this service.')) return;
+    if (changedAccess && !await confirmAction('Save connection changes? After restart, you may need a different address or proxy to reach this service.')) return;
     busy = 'Saving host settings…';
     notice = error = '';
     const result = await saveHostPreferences(input);
@@ -147,7 +148,7 @@
         </fieldset>
       {/each}
       {#if validation}<p role="alert">{validation}</p>{/if}
-      <button class="primary" disabled={!dirty || !!busy || blocked || !!validation}>{tr("Save host settings")}</button>
+      <button aria-keyshortcuts="Control+s Meta+s" class="primary" disabled={!dirty || !!busy || blocked || !!validation}>{tr("Save host settings")}</button>
     </form>
   {/if}
   {#if error}<p role="alert" class="error">{tr(error)}</p>{/if}

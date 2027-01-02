@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { confirmAction } from './confirm-dialog.ts';
   import { useTranslation } from './i18n';
   import { confirmation } from './confirmation';
   import { onDestroy, untrack } from 'svelte';
@@ -57,7 +58,7 @@
     qualityId = ''; revisionMode = 'unknown'; revisionVersion = ''; revisionReal = ''; repack = false;
     languageIds = []; group = ''; sceneName = ''; edition = ''; flags = []; releaseType = '';
   }
-  function discard(): boolean { return !dirty || window.confirm('Discard unsaved file metadata changes?'); }
+  async function discard(): Promise<boolean> { return !dirty || await confirmAction('Discard unsaved file metadata changes?'); }
 
   // Parent admission owns changing the library selection. Null during a parent refresh is not a reset.
   $effect(() => {
@@ -139,15 +140,15 @@
   }
   async function refresh() {
     if (uncertain) { await reconcile(); return; }
-    if (locked || !discard()) return;
+    if (locked || !await discard()) return;
     clearDraft(); await load();
   }
   async function changePage(next: number) {
-    if (locked || !discard()) return;
+    if (locked || !await discard()) return;
     clearDraft(); selected = []; inspected = null; offset = next; await load();
   }
-  function begin(files: MediaFileResource[]) {
-    if (locked || !catalogs || !files.length || !discard()) return;
+  async function begin(files: MediaFileResource[]) {
+    if (locked || !catalogs || !files.length || !await discard()) return;
     clearDraft(); editing = structuredClone($state.snapshot(files)); error = ''; notice = '';
     // Single-file values are convenience prefills only: every field still starts at Keep unchanged.
     if (files.length === 1) {
@@ -214,7 +215,7 @@
     if (locked || !reconciled) return;
     clearDraft(); notice = 'Current metadata retained. Select files to start a new edit.';
   }
-  function closeEdit() { if (!locked && discard()) { clearDraft(); error = ''; } }
+  async function closeEdit() { if (!locked && await discard()) { clearDraft(); error = ''; } }
   async function askDelete(opener: HTMLButtonElement, files: MediaFileResource[]) {
     if (!owner || locked || editing.length || !files.length || files.length > MAX_DELETE_FILES) return;
     const captured = { ...owner }, token = ++epoch; preparing = true; error = ''; notice = '';
@@ -464,7 +465,7 @@
               {/if}
             </div>
           {/each}
-          <button type="submit" disabled={!dirty}>{tr("Save file metadata")}</button>
+          <button aria-keyshortcuts="Control+s Meta+s" type="submit" disabled={!dirty}>{tr("Save file metadata")}</button>
         </fieldset>
         {#if reconciled}
           <section aria-label={tr("Current file metadata readback")}><h4>{tr("Current values after readback")}</h4>

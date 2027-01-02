@@ -1,3 +1,4 @@
+import { confirmAction } from './confirm-dialog.ts';
 import type { MediaDomain, RootFolder, RootUsage } from './api.generated';
 import { rootUsage } from './api.ts';
 import { formatBytes } from './backup-view.ts';
@@ -32,5 +33,5 @@ export function removalEffects(usage: RootUsage): string[] {
 export async function confirmNewRoot(domain: MediaDomain, path: string): Promise<boolean> {
   const usage = await rootUsage(domain, path.trim());
   const warning = usage.ok ? overlapWarning(usage.data) : '';
-  return !warning || window.confirm(`${warning}\n\nAdd it anyway?`);
+  return !warning || await confirmAction(`${warning}\n\nAdd it anyway?`);
 }

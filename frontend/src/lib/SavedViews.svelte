@@ -1,4 +1,5 @@
 <script lang="ts" generics="T">
+  import { confirmAction } from './confirm-dialog.ts';
   import { useTranslation } from './i18n';
   import {untrack} from 'svelte';
   import {MAX_VIEW_NAMES, readViews, viewName, type NamedView} from './saved-views';
@@ -91,10 +92,10 @@
     apply(options);
     notice='Saved filters applied.';
   }
-  function forget(){
+  async function forget(){
     error=notice='';
     if(disabled||(!chosen&&!damaged)||!fresh())return;
-    if(!window.confirm(damaged?'Remove the invalid filters for this list?':'Remove “'+selected+'” from this browser?'))return;
+    if(!await confirmAction(damaged?'Remove the invalid filters for this list?':'Remove “'+selected+'” from this browser?'))return;
     store(views.filter(row=>row.name!==selected),'','Saved filters removed.');
   }
 </script>
@@ -113,7 +114,7 @@
         </label>
       {/if}
       <label>{label} {tr("filter name")}<input maxlength="64" bind:value={name}/></label>
-      <button type="button" onclick={()=>save(false)}>{tr("Save filters")}</button>
+      <button aria-keyshortcuts="Control+s Meta+s" type="button" onclick={()=>save(false)}>{tr("Save filters")}</button>
       {#if chosen}<button type="button" onclick={()=>save(true)}>{tr("Update saved filter")}</button>{/if}
       <button type="button" onclick={restore}>{tr("Apply saved filters")}</button>
     {/if}

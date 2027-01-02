@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { confirmAction } from './confirm-dialog.ts';
   import { useTranslation } from './i18n';
   import { onMount, untrack, tick } from 'svelte';
   import type { ApiPage, DownloadProcessing, MediaDomain, ProcessingMode, ProcessingPolicy, Provider } from './api.generated';
@@ -32,7 +33,7 @@
     reading=false;if(records.ok)rows=records.data;else error=records.error;poll();return records.ok;
   }
   async function reconcile(){
-    if(saving||reading||writeReadback||relatedWrite==='busy'||(dirty&&!window.confirm('Replace the import policy draft with saved settings?')))return;
+    if(saving||reading||writeReadback||relatedWrite==='busy'||(dirty&&!await confirmAction('Replace the import policy draft with saved settings?')))return;
     // A navigation/settings read owns the same boundary. Do not offer a click that
     // onreload would discard, or let a periodic status read race explicit reconciliation.
     writeReadback=true;clearTimeout(timer);
@@ -83,7 +84,7 @@
         <label>{tr("Completed-download imports")}<select aria-label={tr("Completed-download imports")} bind:value={override}><option value="inherit">{tr("Use domain setting")}</option><option value="on">{tr("Explicitly on")}</option><option value="off">Explicitly off</option></select></label>
         <label>{tr("Import transfer")}<select aria-label={tr("Import transfer")} bind:value={mode}><option value="">{tr("Use default")}{policy.mode_override===null?` (${TRANSFER[policy.mode]})`:''}</option><option value="copy">{tr("Copy")}</option><option value="hardlink">{tr("Hardlink")}</option>{#if policy.move_supported}<option value="move">{tr("Move")}</option>{/if}</select></label>
         <p>{policy.move_supported?tr('By default, a completed Usenet download is moved into the library when it is in the folder hrrdarr named for it. Files elsewhere are copied, and those in a watch folder are linked or copied.'):'The default is set in Media management under Import policy. A torrent keeps seeding with either Copy or Hardlink.'} {tr("When a file cannot be linked or moved, it is copied. Disabling processing stops new imports; already-started operations continue recovery.")}</p>
-        <button disabled={stale || override==='on' && (!provider.enabled||!provider.settings[media])}>{tr("Save import policy")}</button><p>{dirty?tr('Unsaved changes. '):''}{tr("Choose “Use domain setting” and save to reset this override, retaining the transfer mode.")}</p>
+        <button aria-keyshortcuts="Control+s Meta+s" disabled={stale || override==='on' && (!provider.enabled||!provider.settings[media])}>{tr("Save import policy")}</button><p>{dirty?tr('Unsaved changes. '):''}{tr("Choose “Use domain setting” and save to reset this override, retaining the transfer mode.")}</p>
       </fieldset>
     </form>
     {#if policy.provider_revision!==provider.revision}<p role="alert">{tr("The saved policy uses an older provider revision. Review and save it for the current provider.")}</p>{/if}

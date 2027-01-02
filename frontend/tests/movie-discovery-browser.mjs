@@ -1,3 +1,4 @@
+import { answerConfirm } from './playwright.mjs';
 import assert from 'node:assert/strict';
 import {launchChromium} from './playwright.mjs';
 
@@ -101,8 +102,8 @@ try {
   await page.getByText(/1 available/).waitFor();
   await button('Select this page').click();
   assert.equal(await button('Add selected movies').isDisabled(),true);
-  page.once('dialog',dialog=>dialog.accept());
   await button('Exclude selected movies').click();
+  await answerConfirm(page);
   await page.getByText(/Movie selection changed/).waitFor();
   assert.equal(await button('Exclude selected movies').count(),0);
   stale=false;
@@ -132,8 +133,8 @@ try {
   assert.deepEqual(writes[1],{action:'add',movies:movies.slice(0,2),revision:4,quality_profile_id:9,root_folder_id:8,minimum_availability:'announced',monitored:true,tags:[4],search_on_add:true});
   await page.getByText(/1 available/).waitFor();
   await button('Select this page').click();
-  page.once('dialog',dialog=>dialog.accept());
   await button('Exclude selected movies').click();
+  await answerConfirm(page);
   await page.getByText(/No new movies/).waitFor();
   assert.deepEqual(writes[2],{action:'exclude',movies:movies.slice(2),revision:4});
   // A refresh queued elsewhere (here an automatic one) is followed, and discovery reloads after it.
@@ -210,8 +211,8 @@ if (process.env.UI_FIXTURE_JSON) {
     await button('Refresh discovery').click();
     await page.getByText(/1 available/).waitFor();
     await button('Select this page').click();
-    page.once('dialog',dialog=>dialog.accept());
     await button('Exclude selected movies').click();
+    await answerConfirm(page);
     await page.getByText(/No new movies/).waitFor();
     await page.getByText('Excluded 1 movie from import lists.').waitFor();
     const added=(await api('get','movies?limit=100')).items.filter(movie=>[202,203].includes(movie.tmdb_id));

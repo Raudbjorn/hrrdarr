@@ -1,3 +1,4 @@
+import { answerConfirm } from './playwright.mjs';
 import assert from 'node:assert/strict';
 import { launchChromium } from './playwright.mjs';
 
@@ -234,8 +235,8 @@ try {
     await page.getByRole('button',{name:'Cancel filter edit'}).click();
     conflict=false;
     await page.getByRole('button',{name:'Edit list filter'}).click();
-    page.once('dialog',dialog=>dialog.accept());
     await page.getByRole('button',{name:'Delete list filter'}).click();
+    await answerConfirm(page);
     await page.getByText('List filter deleted.').waitFor();
     assert.deepEqual(writes.at(-1),{method:'DELETE',path:path+'/3',revision:'d'.repeat(64),payload:null});
   }

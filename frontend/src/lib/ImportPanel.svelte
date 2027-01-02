@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { confirmAction } from './confirm-dialog.ts';
   import PathPicker from './PathPicker.svelte';
   import { useTranslation } from './i18n';
   import { formatSeconds } from './instant';
@@ -152,7 +153,7 @@
     quality=''; languages=[]; extraEpisodeIds=[]; replaceExisting=false; source = ''; destination = ''; mode = 'copy'; keptTarget = '';
   }
   async function chooseFile(file: FilesystemMediaFile, match: ImportMatch) {
-    if (busy || (draftDirty && !window.confirm('Replace the current unpreviewed form with this file?'))) return;
+    if (busy || (draftDirty && !await confirmAction('Replace the current unpreviewed form with this file?'))) return;
     busy = true;
     error = notice = '';
     const library = await getLibrary(match.owner.domain, match.owner.id);
@@ -169,9 +170,9 @@
     await tick();
     sourceField.focus();
   }
-  function discardAndChange() {
+  async function discardAndChange() {
     if (busy || !target) return;
-    if (draftDirty && !window.confirm('Discard this unpreviewed import form and use the selected target?')) return;
+    if (draftDirty && !await confirmAction('Discard this unpreviewed import form and use the selected target?')) return;
     captureTarget();
     sourceField.focus();
   }
@@ -340,9 +341,9 @@
     // Local request validation uses a disposable UUID only as a validator; it is never stored or sent.
     const prepared = createManualImportEntry('00000000-0000-4000-8000-000000000000',request,draftLabel,draftOwner);
     if (!prepared.ok) {error=prepared.error;return;}
-    if (replaceExisting && !window.confirm(`Replace the existing file for ${draftLabel}${episodeList && episodeList.length > 1 ? ` (${episodeList.length} episodes)` : ''}? The original file is preserved until the new import commits, then retired according to your recycle bin settings.`)) return;
+    if (replaceExisting && !await confirmAction(`Replace the existing file for ${draftLabel}${episodeList && episodeList.length > 1 ? ` (${episodeList.length} episodes)` : ''}? The original file is preserved until the new import commits, then retired according to your recycle bin settings.`)) return;
     if(importNameMismatch(source,draftTarget,draftLabel) &&
-      !window.confirm(`The filename does not match the selected target.\nFile: ${source.slice(source.lastIndexOf('/')+1)}\nTarget: ${draftLabel}\nPreview this import anyway?`))return;
+      !await confirmAction(`The filename does not match the selected target.\nFile: ${source.slice(source.lastIndexOf('/')+1)}\nTarget: ${draftLabel}\nPreview this import anyway?`))return;
     const capturedLabel=draftLabel, capturedOwner=draftOwner;
     busy=true;invalidate([]);error='';notice='';
     const response=await previewManualImport(request);
@@ -451,9 +452,9 @@
       if(!entries.length && !draftDirty)draftTarget=null;
     }
   }
-  function edit(e:ManualImportEntry) {
+  async function edit(e:ManualImportEntry) {
     if(busy || e.authorized || !canForget(e))return;
-    if(draftDirty && !window.confirm('Discard the current unpreviewed form and edit this preview request?'))return;
+    if(draftDirty && !await confirmAction('Discard the current unpreviewed form and edit this preview request?'))return;
     if(!save(entries.filter(row=>row.operationId!==e.operationId),false))return;
     invalidate([e.operationId]);dropViews(e);
     selected=selected.filter(id=>id!==e.operationId);draftTarget={...e.request.target};draftOwner=e.owner;draftLabel=e.label;

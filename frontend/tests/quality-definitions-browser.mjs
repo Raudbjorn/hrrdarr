@@ -1,9 +1,10 @@
+import { watchConfirms } from './playwright.mjs';
 // Owned fixture only: UI_URL points to Vite proxying the printed loopback API origin.
 import assert from 'node:assert/strict';
 import { navigate } from './workspace.mjs';
 const { launchChromium } = await import('./playwright.mjs');
 const origin=process.env.UI_URL;assert.ok(origin);assert.equal(new URL(origin).hostname,'127.0.0.1');
-const browser=await launchChromium();const page=await browser.newPage();page.setDefaultTimeout(15000);page.on('dialog',d=>d.accept());
+const browser=await launchChromium();const page=await browser.newPage();page.setDefaultTimeout(15000);void watchConfirms(page);
 const errors=[];page.on('pageerror',e=>errors.push(e.message));
 const panel=page.getByRole('region',{name:'Global quality settings',exact:true});const profiles=page.getByRole('region',{name:'Quality profiles',exact:true});
 async function read(path){const response=await page.request.get(`${origin}/api/v1/${path}`);assert.equal(response.status(),200);return response.json();}

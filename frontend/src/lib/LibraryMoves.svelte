@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { confirmAction } from './confirm-dialog.ts';
   import { useTranslation } from './i18n';
   import { onDestroy, tick } from 'svelte';
   import { getFolderRenamePreview, listMoves, listRootFolders, previewMove, readMove, submitMove, validUuid } from './api';
@@ -274,8 +275,8 @@
   async function observe(id: string, action?: 'cancel' | 'retry' | 'submit') {
     if (busy || !validUuid(id) || (action && locked)) return;
     if (action === 'submit' && (!consent || !ready || batch?.id !== id)) return;
-    if (action === 'retry' && !window.confirm('Retry all folders needing attention after checking the source, destination and recovery locations?')) return;
-    if (action === 'cancel' && !window.confirm('Cancel queued folders? Transfers already moving will continue.')) return;
+    if (action === 'retry' && !await confirmAction('Retry all folders needing attention after checking the source, destination and recovery locations?')) return;
+    if (action === 'cancel' && !await confirmAction('Cancel queued folders? Transfers already moving will continue.')) return;
     if (id !== receipt) reset();
     receipt = id;
     preview = consent = false;
