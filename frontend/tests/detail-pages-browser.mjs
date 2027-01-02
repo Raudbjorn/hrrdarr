@@ -473,6 +473,28 @@ await withMockApp(
     if (/^\/api\/v1\/tv\/scene-refresh\/\d+$/.test(pathname)) {
       return fulfillJson(route, { series_id: 1, status: 'idle', last_refreshed_at: null, last_error: null });
     }
+    if (pathname === '/api/v1/tv/rescan-commands' && method === 'POST') {
+      return fulfillJson(
+        route,
+        {
+          commands: [
+            {
+              id: uuid(950),
+              media_type: 'tv',
+              series_id: 1,
+              movie_id: null,
+              status: 'succeeded',
+              matched: 1,
+              unmatched: [],
+              created_at: 1700000000,
+              completed_at: 1700000001,
+              error_code: null,
+            },
+          ],
+        },
+        202,
+      );
+    }
     if (pathname === '/api/v1/metadata-refresh/commands' || pathname.includes('rename') || pathname.includes('rescan') || pathname.includes('downloaded-scan-commands')) {
       return fulfillJson(route, emptyPage());
     }
@@ -582,6 +604,20 @@ await withMockApp(
     assert.equal(state.searchInputs.length, beforeInteractive + 1);
     assert.equal(state.searchInputs.at(-1).mode, 'interactive');
     assert.equal(state.searchInputs.at(-1).season, 2);
+
+    // Same-series refresh (e.g. after folder scan / 10s poll replacing `selected`) must preserve
+    // collapsed season state and keep the open interactive season search mounted.
+    await episodeRegion.locator('.season-card[data-season="1"] summary.season-summary').click();
+    assert.equal(await episodeRegion.getByRole('button', { name: 'Details for Season One Ep 1', exact: true }).isHidden(), true);
+    const refreshDone = page.waitForResponse(
+      r => r.url().includes('/api/v1/tv/series/1') && r.request().method() === 'GET',
+    );
+    await detail.getByRole('button', { name: 'Scan folder for files', exact: true }).click();
+    assert.equal((await refreshDone).status(), 200);
+    await episodeRegion.getByRole('region', { name: 'Release search', exact: true }).waitFor();
+    assert.equal(await episodeRegion.getByRole('button', { name: 'Details for Season One Ep 1', exact: true }).isHidden(), true, 'Same-series refresh must not reset collapsed season state');
+    await episodeRegion.locator('.season-card[data-season="1"] summary.season-summary').click();
+
     await episodeRegion.getByRole('button', { name: 'Close interactive search Season 2', exact: true }).click();
 
     // Collapsible accordions collapse/expand cleanly.

@@ -193,15 +193,17 @@ export async function fetchSeasonContinuation({
   initialOffset,
   targetCount,
   startLimitIndex = 0,
+  maxRequests = MAX_ADAPTIVE_REQUESTS,
   isCurrent,
 }: {
   fetchSeasonPage: EpisodePageFetcher;
   initialOffset: number;
   targetCount?: number;
   startLimitIndex?: number;
+  maxRequests?: number;
   isCurrent: () => boolean;
 }): Promise<
-  | { ok: true; items: Episode[]; total: number; limitIndex: number }
+  | { ok: true; items: Episode[]; total: number; limitIndex: number; complete: boolean }
   | { ok: false; error: string; aborted?: boolean }
 > {
   const collected: Episode[] = [];
@@ -209,7 +211,8 @@ export async function fetchSeasonContinuation({
   let offset = Math.max(0, Math.floor(initialOffset));
   let total = offset;
   let limitIndex = startLimitIndex;
-  const maxPages = targetCount === undefined ? 1 : MAX_ADAPTIVE_REQUESTS;
+  const maxPages = targetCount === undefined ? 1 : Math.max(1, Math.floor(maxRequests));
+  let complete = false;
 
   for (let pages = 0; pages < maxPages; pages++) {
     const step = await fetchAdaptiveEpisodePage(fetchSeasonPage, offset, limitIndex, isCurrent);
@@ -226,22 +229,33 @@ export async function fetchSeasonContinuation({
       }
     }
     offset += rows.length;
-    if (!rows.length || !added || offset >= total) break;
-    if (targetCount !== undefined && offset >= targetCount) break;
+    if (!rows.length || !added || offset >= total) {
+      complete = true;
+      break;
+    }
+    if (targetCount !== undefined && offset >= targetCount) {
+      complete = true;
+      break;
+    }
   }
+  if (targetCount === undefined) complete = true;
 
-  return { ok: true, items: collected, total, limitIndex };
+  return { ok: true, items: collected, total, limitIndex, complete };
 }
 
 /**
  * Preserves and refreshes seasons that the user explicitly expanded via continuation controls
- * when a periodic/post-import refresh reloads the initial bounded episode window.
+ * when a periodic/post-import refresh reloads the initial bounded episode window. If bounded
+ * replay reaches its request cap before covering `desiredCount`, previously loaded rows for that
+ * season beyond the refreshed portion are retained rather than dropped.
  */
 export async function refreshSeriesEpisodeCoverage({
   initialItems,
   initialTotal,
   limitIndex,
   continuedSeasons,
+  previousItems = [],
+  maxSeasonRequests = MAX_ADAPTIVE_REQUESTS,
   fetchSeasonPage,
   isCurrent,
 }: {
@@ -249,6 +263,8 @@ export async function refreshSeriesEpisodeCoverage({
   initialTotal: number;
   limitIndex: number;
   continuedSeasons: ReadonlyMap<number, number>;
+  previousItems?: readonly Episode[];
+  maxSeasonRequests?: number;
   fetchSeasonPage: (season: number, offset: number, limit: number) => Promise<Result<ApiPage<Episode>>>;
   isCurrent: () => boolean;
 }): Promise<
@@ -266,11 +282,17 @@ export async function refreshSeriesEpisodeCoverage({
       initialOffset: loadedInSeason,
       targetCount: desiredCount,
       startLimitIndex: currentLimitIndex,
+      maxRequests: maxSeasonRequests,
       isCurrent,
     });
     if (!continuation.ok) return continuation;
     currentLimitIndex = continuation.limitIndex;
     merged = mergeSeasonEpisodes(merged, continuation.items);
+    if (!continuation.complete && previousItems.length > 0) {
+      const priorSeason = previousItems.filter(ep => ep.season === seasonNumber);
+      // Keep fresh rows authoritative on ID match while preserving unreached prior tail rows.
+      merged = mergeSeasonEpisodes(priorSeason, merged);
+    }
   }
 
   return {

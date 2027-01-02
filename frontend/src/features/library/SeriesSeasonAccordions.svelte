@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from 'svelte';
   import { useTranslation } from '../../lib/i18n';
   import type { Episode, LibraryItem, MediaDomain } from '../../lib/api.generated';
   import { listSeasonEpisodes } from '../../lib/api';
@@ -70,6 +71,8 @@
   } = $props();
 
   const seasonGroups = $derived(buildSeasonGroups(series.seasons, episodes, episodeDescending));
+  const seriesId = $derived(series.id);
+  let lastSeriesId: number | null = null;
   let openSeasons = $state<Record<number, boolean>>({});
   let interactiveSeason = $state<number | null>(null);
   let interactiveLoading = $state<number | null>(null);
@@ -79,14 +82,18 @@
   let interactiveToken = 0;
 
   $effect(() => {
-    void series.id;
-    openSeasons = {};
-    interactiveSeason = null;
-    interactiveLoading = null;
-    interactiveEpisodeBySeason = {};
-    interactiveErrorBySeason = {};
-    loadingMoreSeason = null;
-    ++interactiveToken;
+    const id = seriesId;
+    if (id === lastSeriesId) return;
+    lastSeriesId = id;
+    untrack(() => {
+      openSeasons = {};
+      interactiveSeason = null;
+      interactiveLoading = null;
+      interactiveEpisodeBySeason = {};
+      interactiveErrorBySeason = {};
+      loadingMoreSeason = null;
+      ++interactiveToken;
+    });
   });
 
   function setAllSeasonsOpen(open: boolean) {

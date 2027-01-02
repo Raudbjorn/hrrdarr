@@ -267,4 +267,29 @@ test('refreshSeriesEpisodeCoverage preserves and refreshes continued season rows
   assert.equal(refreshed.items.length, 16);
   assert.equal(refreshed.items.filter(ep => ep.season === 2).length, 6);
   assert.equal(refreshed.items.find(ep => ep.id === 105)?.has_file, true);
+
+  // When bounded replay hits its page cap before desiredCount, previously loaded tail rows stay intact.
+  const prior = [...initial, ...season2All.map(ep => ({ ...ep, title: `${ep.title} prior` }))];
+  const bounded = await refreshSeriesEpisodeCoverage({
+    initialItems: initial,
+    initialTotal: 16,
+    limitIndex: 0,
+    continuedSeasons: new Map([[2, 6]]),
+    previousItems: prior,
+    maxSeasonRequests: 1,
+    fetchSeasonPage: async (_season, offset, limit) => {
+      if (limit > 2) {
+        return { ok: false, status: 409, code: 'pagination_required', error: 'Too large' };
+      }
+      return {
+        ok: true,
+        data: { items: season2All.slice(offset, offset + limit), total: season2All.length, offset, limit },
+      };
+    },
+    isCurrent: () => true,
+  });
+  assert.equal(bounded.ok, true);
+  assert.equal(bounded.items.filter(ep => ep.season === 2).length, 6, 'Unreached prior tail rows must not be dropped');
+  assert.equal(bounded.items.find(ep => ep.id === 100)?.title, 'S2E1 updated', 'Refreshed prefix must update');
+  assert.equal(bounded.items.find(ep => ep.id === 105)?.title, 'S2E6 updated prior', 'Unreached tail must remain');
 });

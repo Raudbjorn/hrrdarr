@@ -500,6 +500,7 @@
     descending: boolean,
     isCurrent: () => boolean,
     preserveContinuations: ReadonlyMap<number, number> = new Map(),
+    previousItems: readonly Episode[] = [],
   ) {
     const initial = await fetchSeriesEpisodePages({
       fetchPage: (offset, limit) => listEpisodes(seriesId, offset, descending, limit),
@@ -514,6 +515,7 @@
       initialTotal: initial.total,
       limitIndex: initial.limitIndex,
       continuedSeasons: preserveContinuations,
+      previousItems,
       fetchSeasonPage: (season, offset, limit) => listSeasonEpisodes(seriesId, season, offset, descending, limit),
       isCurrent,
     });
@@ -525,6 +527,7 @@
     const seriesId = selected.id;
     const version = detailVersion;
     const offset = episodes.filter(ep => ep.season === seasonNumber).length;
+    ++importReadEpoch;
     const response = await fetchSeasonContinuation({
       fetchSeasonPage: (nextOffset, limit) => listSeasonEpisodes(seriesId, seasonNumber, nextOffset, episodeDescending, limit),
       initialOffset: offset,
@@ -535,6 +538,7 @@
       if (!response.aborted) error = response.error;
       return;
     }
+    ++importReadEpoch;
     seriesPageLimitIndex = response.limitIndex;
     episodes = mergeSeasonEpisodes(episodes, response.items);
     const seasonLoaded = episodes.filter(ep => ep.season === seasonNumber).length;
@@ -998,9 +1002,10 @@
     const owner=background ? selected?.id ?? null : importDetailOwner?.domain===scope && selected?.id===importDetailOwner.id?selected.id:null;
     importRefreshing=true; importRefreshError='';
     const continuations = owner !== null && scope === 'tv' ? new Map(continuedSeasons) : new Map<number, number>();
+    const priorEpisodes = owner !== null && scope === 'tv' ? [...episodes] : [];
     const [collection,item,rows,filesChanged]=await Promise.all([
       listLibrary(scope,page?.offset??0,libraryQuery()), owner===null?null:getLibrary(scope,owner),
-      owner===null || scope!=='tv'?null:loadSeriesEpisodes(owner,episodeDescending,()=>alive && scope===domain && detail===detailVersion && writes===importReadEpoch,continuations),
+      owner===null || scope!=='tv'?null:loadSeriesEpisodes(owner,episodeDescending,()=>alive && scope===domain && detail===detailVersion && writes===importReadEpoch,continuations,priorEpisodes),
       background && owner!==null ? filePanel?.pollFiles() : false,
     ]);
     if(!alive)return;
