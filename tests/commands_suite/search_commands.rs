@@ -250,7 +250,8 @@ async fn serve(app: axum::Router) -> (String, Server) {
 async fn request(base: &str, method: &str, path: &str, body: Value) -> (u16, Value) {
     let response = reqwest::Client::builder()
         .no_proxy()
-        .timeout(Duration::from_secs(6))
+        // V3 grab can wait behind background work on shared CI runners.
+        .timeout(Duration::from_secs(20))
         .build()
         .unwrap()
         .request(method.parse().unwrap(), format!("{base}{path}"))
