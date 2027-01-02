@@ -47,6 +47,46 @@ pub(crate) async fn absolute_candidates(
     absolute_hits(c, series_id, false, episode).await
 }
 
+/// Batched equivalent of `absolute_candidates` for multi-episode absolute ranges (at most two
+/// queries regardless of range size), preserving unique-scene precedence, unverified-scene
+/// refusal, and ordinary-column fallback per requested episode.
+pub(crate) async fn absolute_range_candidates(
+    c: &Connection,
+    series_id: i64,
+    scene: bool,
+    episodes: &[i64],
+) -> super::Result<std::collections::BTreeMap<i64, AbsoluteMatches>> {
+    let unique: Vec<i64> = episodes
+        .iter()
+        .copied()
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    if unique.is_empty() {
+        return Ok(std::collections::BTreeMap::new());
+    }
+    if !scene {
+        return absolute_hits_batch(c, series_id, false, &unique).await;
+    }
+    let mut scene_hits = absolute_hits_batch(c, series_id, true, &unique).await?;
+    let mut resolved = std::collections::BTreeMap::new();
+    let mut fallback = Vec::new();
+    for number in &unique {
+        if let Some(hits) = scene_hits.remove(number)
+            && hits.ids.len() == 1
+        {
+            resolved.insert(*number, hits);
+        } else {
+            fallback.push(*number);
+        }
+    }
+    if !fallback.is_empty() {
+        let plain = absolute_hits_batch(c, series_id, false, &fallback).await?;
+        resolved.extend(plain);
+    }
+    Ok(resolved)
+}
+
 /// Which profile rules an import does not apply. Identity, naming and file checks always apply.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Waiver {
@@ -600,6 +640,50 @@ async fn absolute_hits(
         ids,
         unverified_scene,
     })
+}
+
+async fn absolute_hits_batch(
+    c: &Connection,
+    series_id: i64,
+    scene: bool,
+    numbers: &[i64],
+) -> super::Result<std::collections::BTreeMap<i64, AbsoluteMatches>> {
+    let column = if scene {
+        "scene_absolute_episode_number"
+    } else {
+        "absolute_episode_number"
+    };
+    let body = serde_json::to_string(numbers).map_err(|_| SearchError("episode_match_limit"))?;
+    let mut rows = c
+        .query(
+            &format!(
+                "SELECT {column}, id, unverified_scene_numbering FROM episodes
+                 WHERE series_id=?1 AND {column} IN (SELECT value FROM json_each(?2))
+                 ORDER BY id LIMIT 10001"
+            ),
+            params![series_id, body],
+        )
+        .await?;
+    let mut result: std::collections::BTreeMap<i64, AbsoluteMatches> =
+        std::collections::BTreeMap::new();
+    let mut scanned = 0usize;
+    while let Some(row) = rows.next().await? {
+        scanned += 1;
+        if scanned > 10_000 {
+            return Err(SearchError("episode_match_limit"));
+        }
+        let number = row.get::<i64>(0)?;
+        let entry = result.entry(number).or_insert_with(|| AbsoluteMatches {
+            ids: Vec::new(),
+            unverified_scene: false,
+        });
+        if entry.ids.len() == 1000 {
+            return Err(SearchError("episode_match_limit"));
+        }
+        entry.ids.push(row.get::<i64>(1)?);
+        entry.unverified_scene |= scene && row.get::<Option<i64>>(2)? == Some(1);
+    }
+    Ok(result)
 }
 
 /// Absolute (anime) matching, mirroring Sonarr's ParsingService.GetAnimeEpisodes:
@@ -2182,7 +2266,9 @@ fn scan_members(
         return Err(SearchError("episode_match_missing"));
     }
     let result: Vec<_> = selected.into_iter().map(|i| catalog[i].clone()).collect();
-    if result.iter().any(|m| m.season != result[0].season) {
+    // Each media file remains restricted to a single season, while a pack folder (such as a
+    // cross-season anime absolute range `01-24`) may authorize individual single-season files.
+    if !folder && result.iter().any(|m| m.season != result[0].season) {
         return Err(SearchError("cross_season_file"));
     }
     Ok(result)
@@ -4096,5 +4182,78 @@ mod scan_tests {
         .unwrap();
         assert!(destination.destination.contains("01-2049"));
         c.execute_batch("ROLLBACK").await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn cross_season_anime_range_folder_allows_single_season_files_and_rejects_cross_season_file()
+     {
+        let (_s, _db, c) = fixture().await;
+        c.execute_batch(
+            "UPDATE library_settings SET series_type='anime' WHERE series_id=1;
+             UPDATE quality_profile_items SET allowed=1 WHERE profile_id=1;
+             UPDATE episodes SET absolute_episode_number=1 WHERE id=1;
+             UPDATE episodes SET absolute_episode_number=2 WHERE id=2;
+             DELETE FROM episodes WHERE id=3;
+             INSERT INTO episodes(id,series_id,season,number,title,runtime,air_date_utc,absolute_episode_number) VALUES
+                (3,1,2,1,'S2E1',45,'2020-01-03T00:00:00Z',3),
+                (4,1,2,2,'S2E2',45,'2020-01-04T00:00:00Z',4);",
+        )
+        .await
+        .unwrap();
+        let authority = ScanAuthority::Local {
+            owner: ScanOwner::Tv { series_id: 1 },
+        };
+        // Individual files inside a cross-season absolute range pack folder pass validation.
+        for basename in [
+            "[Sub] Harbor - 01 [1080p] WEB-DL.mkv",
+            "[Sub] Harbor - 03 [1080p] WEB-DL.mkv",
+        ] {
+            let file = ScanFileInput {
+                folder_name: Some("[Sub] Harbor - 01-04 [1080p] WEB-DL"),
+                ..input(basename)
+            };
+            let p = eligible(assess(&c, &authority, file).await);
+            assert_eq!(p.members.len(), 1, "{basename}");
+        }
+        // A single file claiming episodes from two seasons is still rejected as cross_season_file.
+        let cross_file = ScanFileInput {
+            folder_name: Some("[Sub] Harbor - 01-04 [1080p] WEB-DL"),
+            ..input("[Sub] Harbor - 02-03 [1080p] WEB-DL.mkv")
+        };
+        assert_eq!(
+            warm_scan_file(&c, &authority, cross_file)
+                .await
+                .err()
+                .unwrap()
+                .0,
+            "cross_season_file"
+        );
+    }
+
+    #[tokio::test]
+    async fn batched_absolute_range_candidates_preserve_scene_precedence_and_fallback() {
+        let (_s, _db, c) = fixture().await;
+        c.execute_batch(
+            "DELETE FROM episodes WHERE series_id=1;
+             INSERT INTO episodes(id,series_id,season,number,title,runtime,absolute_episode_number,scene_absolute_episode_number,unverified_scene_numbering) VALUES
+                (1,1,1,1,'Verified',45,1,10,0),
+                (2,1,1,2,'Unverified',45,2,20,1),
+                (3,1,1,3,'DupSceneA',45,3,30,0),
+                (4,1,1,4,'DupSceneB',45,4,30,0),
+                (5,1,1,5,'Plain30',45,30,NULL,0);",
+        )
+        .await
+        .unwrap();
+        let hits = absolute_range_candidates(&c, 1, true, &[10, 20, 30, 99])
+            .await
+            .unwrap();
+        assert_eq!(hits[&10].ids, vec![1]);
+        assert!(!hits[&10].unverified_scene);
+        assert_eq!(hits[&20].ids, vec![2]);
+        assert!(hits[&20].unverified_scene);
+        // Duplicate scene 30 falls back to unique ordinary absolute 30 (episode 5).
+        assert_eq!(hits[&30].ids, vec![5]);
+        assert!(!hits[&30].unverified_scene);
+        assert!(!hits.contains_key(&99));
     }
 }

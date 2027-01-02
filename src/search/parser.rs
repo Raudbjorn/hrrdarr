@@ -979,12 +979,14 @@ fn scan_numbers(raw: &str) -> Result<Vec<i64>, &'static str> {
             break;
         }
         range = match bytes[cursor] {
-            b'-' => true,
+            b'-' | b'~' => true,
             b'+' | b'e' | b'x' => false,
             _ => return Err("invalid_numbering"),
         };
         cursor += 1;
-        if cursor < bytes.len() && matches!(bytes[cursor], b'e' | b'x') {
+        if range && raw[cursor..].starts_with("ep") {
+            cursor += 2;
+        } else if cursor < bytes.len() && matches!(bytes[cursor], b'e' | b'x') {
             cursor += 1;
         }
         if cursor == bytes.len() {

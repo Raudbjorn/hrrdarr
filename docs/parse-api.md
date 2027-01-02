@@ -97,12 +97,12 @@ the candidates.
 `src/naming/destination.rs`'s destination resolver does): every `movies`/`movie_metadata`
 row (bounded scan, `LIMIT 10001`) is normalized and compared against the parsed title.
 - Zero title matches: `movie` is `null`.
-- Exactly one title match: that movie is returned **regardless of year** — a deliberate
-  simplification versus `search::decision::evaluate`/`search::downloaded::evaluate`, both of
-  which require `parsed.year` to agree with `d.year` **or** `d.secondary_year` even for a
-  single candidate. This diagnostic endpoint does not consult `secondary_year` at all and
-  does not re-check year on an already-unique title match; flagged to the lead as a
-  documented divergence, not an oversight.
+- Exactly one eligible title match: that movie is returned **regardless of year** — a
+  deliberate simplification versus `search::decision::evaluate`/`search::downloaded::evaluate`,
+  both of which require `parsed.year` to agree with `d.year` **or** `d.secondary_year` even
+  for a single candidate. This diagnostic endpoint does not re-check year on an already-unique
+  eligible match (while duplicate-title candidates are disambiguated by `year` or
+  `secondary_year` below); flagged to the lead as a documented divergence, not an oversight.
 - External IDs (`imdb_id` from `tt\d+` / `{imdb-tt...}` and `tmdb_id` from `{tmdb-...}` /
   `tmdb-...`) are checked first and disambiguate even yearless movie releases or folder
   names; conflicting IDs never match.
@@ -164,10 +164,11 @@ title) over a real `axum::serve` listener via `reqwest`, the same pattern
 - Ambiguous TV series titles have no disambiguation path at all (no TV-side equivalent of
   the movie `year` filter); this is a real gap versus the movie route, not by design so much
   as by the data available, and is called out to the lead above.
-- Movie matching does not consult `secondary_year`, and does not re-check year on an
-  already-unique title match, both unlike `search::decision`/`search::downloaded`; a movie
-  could be reported as matched here even though the real decision engine would reject it on
-  year, or vice versa.
+- Movie matching does not re-check year on an already-unique eligible title match, unlike
+  `search::decision`/`search::downloaded` (which require `parsed.year` to match `year` or
+  `secondary_year` even for a single candidate); duplicate-title candidates are still
+  disambiguated by `year` or `secondary_year`. A movie could be reported as matched here even
+  though the real decision engine would reject it on year, or vice versa.
 - TV episode resolution mirrors the decision engine's coordinate choice (ordinary, scene,
   daily, absolute) but not its whole-release policy: it does not apply monitoring, quality,
   release-type or completeness vetoes, so a resolved episode set here is not a grab

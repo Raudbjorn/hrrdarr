@@ -6,7 +6,6 @@ pub(super) struct MovieIds {
     pub(super) tmdb_id: Option<u32>,
     pub(super) skip_indices: Vec<usize>,
     pub(super) first_index: Option<usize>,
-    pub(super) first_end: Option<usize>,
 }
 
 pub(super) struct MovieIdentity {
@@ -75,7 +74,6 @@ pub(super) fn extract_movie_ids(lower: &[String]) -> Result<MovieIds, &'static s
     let mut tmdb_id: Option<u32> = None;
     let mut skip_indices = Vec::new();
     let mut first_index = None;
-    let mut first_end = None;
     let mut i = 0;
     while i < lower.len() {
         let tok = lower[i].as_str();
@@ -86,7 +84,6 @@ pub(super) fn extract_movie_ids(lower: &[String]) -> Result<MovieIds, &'static s
             imdb_id = Some(id);
             skip_indices.push(i);
             first_index.get_or_insert(i);
-            first_end.get_or_insert(i + 1);
             i += 1;
             continue;
         }
@@ -97,7 +94,6 @@ pub(super) fn extract_movie_ids(lower: &[String]) -> Result<MovieIds, &'static s
             tmdb_id = Some(id);
             skip_indices.push(i);
             first_index.get_or_insert(i);
-            first_end.get_or_insert(i + 1);
             i += 1;
             continue;
         }
@@ -113,7 +109,6 @@ pub(super) fn extract_movie_ids(lower: &[String]) -> Result<MovieIds, &'static s
             skip_indices.push(i);
             skip_indices.push(i + 1);
             first_index.get_or_insert(i);
-            first_end.get_or_insert(i + 2);
             i += 2;
             continue;
         }
@@ -128,7 +123,6 @@ pub(super) fn extract_movie_ids(lower: &[String]) -> Result<MovieIds, &'static s
             skip_indices.push(i);
             skip_indices.push(i + 1);
             first_index.get_or_insert(i);
-            first_end.get_or_insert(i + 2);
             i += 2;
             continue;
         }
@@ -139,7 +133,6 @@ pub(super) fn extract_movie_ids(lower: &[String]) -> Result<MovieIds, &'static s
         tmdb_id,
         skip_indices,
         first_index,
-        first_end,
     })
 }
 
@@ -193,16 +186,13 @@ pub(super) fn parse_movie_identity(
     if !has_id && technical == tokens.len() {
         return Err("missing_movie_year");
     }
-    let (boundary, identity_end) = match (ids.first_index, ids.first_end) {
-        (Some(id_idx), Some(id_end))
-            if id_idx > 0
-                && id_idx < technical
-                && (id_idx..technical).all(|k| ids.skip_indices.contains(&k) || k >= id_end) =>
+    // Only use an ID token as the title boundary when every token between it and technical
+    // metadata is also an ID token; interior IDs (`The {tmdb-603} Matrix 1080p`) keep later words.
+    let (boundary, identity_end) = match ids.first_index {
+        Some(id_idx)
+            if id_idx < technical && (id_idx..technical).all(|k| ids.skip_indices.contains(&k)) =>
         {
-            (id_idx, id_end)
-        }
-        (Some(0), Some(id_end)) if technical == tokens.len() && id_end == tokens.len() => {
-            (0, id_end)
+            (id_idx, technical)
         }
         _ => (technical, technical),
     };

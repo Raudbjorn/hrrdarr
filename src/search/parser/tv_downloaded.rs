@@ -187,7 +187,7 @@ fn scan_downloaded_season_episodes(
         return Err("ambiguous_numbering");
     }
     let b = boundary.unwrap();
-    if pack && let Some((part, width)) = partial_season_part(&lower[end..]) {
+    if pack && let Some((part, width)) = partial_season_part(&lower[end..])? {
         return Ok(Some(DownloadedTvMatch {
             boundary: b,
             end: end + width,
@@ -272,22 +272,56 @@ fn scan_downloaded_daily(
     })
 }
 
-fn scan_downloaded_absolute(
+fn parse_downloaded_spaced_range(
+    lower: &[String],
+    start: usize,
+    scan_numbers: ScanNumbersFn,
+) -> Result<Option<(Vec<i64>, usize)>, &'static str> {
+    let Some(raw) = lower.get(start) else {
+        return Ok(None);
+    };
+    let (Some(sep), Some(end_raw)) = (
+        lower.get(start + 1).map(String::as_str),
+        lower.get(start + 2),
+    ) else {
+        return Ok(None);
+    };
+    if !matches!(sep, "-" | "~")
+        || !raw.bytes().all(|b| b.is_ascii_digit())
+        || end_raw.ends_with('p')
+    {
+        return Ok(None);
+    }
+    let (end_base, _) = super::version_suffix(end_raw);
+    let end_digits = end_base.strip_prefix("ep").unwrap_or(end_base);
+    if end_digits.is_empty()
+        || !end_digits.bytes().all(|b| b.is_ascii_digit())
+        || (end_digits.len() == 4
+            && end_digits
+                .parse::<i64>()
+                .is_ok_and(|y| (1900..=2099).contains(&y)))
+    {
+        return Ok(None);
+    }
+    let (Ok(a), Ok(b)) = (raw.parse::<i64>(), end_digits.parse::<i64>()) else {
+        return Ok(None);
+    };
+    if b <= a {
+        return Ok(None);
+    }
+    let numbers = scan_numbers(&format!("{raw}-{end_digits}"))?;
+    Ok(Some((numbers, start + 3)))
+}
+
+fn downloaded_absolute_at(
     value: &str,
     tokens: &[&str],
     lower: &[String],
-    technical: usize,
-    has_leading_group: bool,
+    start: usize,
     scan_numbers: ScanNumbersFn,
 ) -> Result<Option<DownloadedTvMatch>, &'static str> {
-    let numbered = |s: &&str| s.as_bytes().first().is_some_and(u8::is_ascii_digit);
-    let dash = tokens
-        .windows(2)
-        .position(|pair| pair[0] == "-" && numbered(&pair[1]))
-        .or_else(|| tokens.iter().position(|s| *s == "-"));
-    let start = if let Some(i) = dash { i + 1 } else { 0 };
+    let title_end = start.saturating_sub(1);
     if let Some((decimal, canonical)) = parse_decimal_special(value, tokens, lower, start) {
-        let title_end = if start > 0 { start - 1 } else { 0 };
         return Ok(Some(DownloadedTvMatch {
             boundary: title_end,
             end: start + 2,
@@ -301,6 +335,21 @@ fn scan_downloaded_absolute(
             },
         }));
     }
+    if let Some((numbers, end)) = parse_downloaded_spaced_range(lower, start, scan_numbers)? {
+        let compatible = (numbers.len() <= MAX_ABSOLUTE_RANGE).then(|| Numbering::Absolute {
+            episodes: numbers.clone(),
+            special_episode: None,
+        });
+        return Ok(Some(DownloadedTvMatch {
+            boundary: title_end,
+            end,
+            compatible,
+            complete: DownloadedNumbering::Absolute {
+                episodes: numbers,
+                special_episode: None,
+            },
+        }));
+    }
     if let Some(raw) = lower
         .get(start)
         .filter(|s| s.as_bytes().first().is_some_and(u8::is_ascii_digit) && !s.ends_with('p'))
@@ -310,7 +359,6 @@ fn scan_downloaded_absolute(
             episodes: numbers.clone(),
             special_episode: None,
         });
-        let title_end = if start > 0 { start - 1 } else { 0 };
         return Ok(Some(DownloadedTvMatch {
             boundary: title_end,
             end: start + 1,
@@ -321,10 +369,55 @@ fn scan_downloaded_absolute(
             },
         }));
     }
-    Ok(
-        scan_dashless_absolute(value, tokens, lower, technical, has_leading_group)
-            .map(downloaded_from_tv_match),
-    )
+    Ok(None)
+}
+
+fn scan_downloaded_absolute(
+    value: &str,
+    tokens: &[&str],
+    lower: &[String],
+    technical: usize,
+    has_leading_group: bool,
+    scan_numbers: ScanNumbersFn,
+) -> Result<Option<DownloadedTvMatch>, &'static str> {
+    let numbered = |s: &&str| s.as_bytes().first().is_some_and(u8::is_ascii_digit);
+    let dash = tokens
+        .windows(2)
+        .position(|pair| pair[0] == "-" && numbered(&pair[1]))
+        .or_else(|| tokens.iter().position(|s| *s == "-"));
+    if let Some(i) = dash
+        && let Some(found) = downloaded_absolute_at(value, tokens, lower, i + 1, scan_numbers)?
+    {
+        return Ok(Some(found));
+    }
+    // Keep title-less decimal specials (`[Sub] 12.5 [1080p]`, `12.5.mkv`) ahead of dashless so
+    // `12.5` is not read as title `12`, episode `5`.
+    if dash.is_none()
+        && let Some((decimal, canonical)) = parse_decimal_special(value, tokens, lower, 0)
+    {
+        return Ok(Some(DownloadedTvMatch {
+            boundary: 0,
+            end: 2,
+            compatible: Some(Numbering::Absolute {
+                episodes: Vec::new(),
+                special_episode: Some(decimal),
+            }),
+            complete: DownloadedNumbering::Absolute {
+                episodes: Vec::new(),
+                special_episode: Some(canonical),
+            },
+        }));
+    }
+    // Try title-aware dashless parsing before the title-less token-0 fallback so numeric titles
+    // (`[Sub] 86 01 [1080p]`, `24 Hours 10 1080p`) keep their titles intact.
+    if let Some(found) = scan_dashless_absolute(value, tokens, lower, technical, has_leading_group)
+    {
+        return Ok(Some(downloaded_from_tv_match(found)));
+    }
+    if dash.is_none() {
+        return downloaded_absolute_at(value, tokens, lower, 0, scan_numbers);
+    }
+    Ok(None)
 }
 
 pub(super) fn parse_downloaded_tv(

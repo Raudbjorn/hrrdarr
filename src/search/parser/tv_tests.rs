@@ -228,13 +228,53 @@ fn tv_anime_ranges_and_dashless_table() {
         assert_eq!(parsed.quality_name.as_deref(), quality, "{input}");
         assert_eq!(parsed.revision.unwrap().version, version, "{input}");
     }
+    for (input, title, episodes) in [
+        ("[Sub] Show 01 [1080p]", "Show", vec![1]),
+        ("[Sub] Show - 01~12 [1080p]", "Show", (1..=12).collect()),
+        ("[Sub] Show - 01 - 12 [1080p]", "Show", (1..=12).collect()),
+        ("[Sub] Show - 01 ~ 12 [1080p]", "Show", (1..=12).collect()),
+        ("[Sub] 86 01 [1080p]", "86", vec![1]),
+        ("24 Hours 10 1080p", "24 Hours", vec![10]),
+        ("01", "", vec![1]),
+        ("01-03", "", vec![1, 2, 3]),
+        ("01~03", "", vec![1, 2, 3]),
+    ] {
+        let dl = parse_downloaded(input, true).unwrap_or_else(|e| panic!("dl {input}: {e}"));
+        assert_eq!(dl.parsed.title, title, "dl {input}");
+        assert_eq!(
+            dl.numbering,
+            Some(DownloadedNumbering::Absolute {
+                episodes,
+                special_episode: None,
+            }),
+            "dl {input}"
+        );
+    }
+    let dl_v2 = parse_downloaded("[Sub] Show - 01 - 12v2 [1080p]", true).unwrap();
+    assert_eq!(dl_v2.parsed.revision.unwrap().version, 2);
     assert_eq!(
-        parse_downloaded("[Sub] Show 01 [1080p]", true)
-            .unwrap()
-            .numbering,
+        dl_v2.numbering,
         Some(DownloadedNumbering::Absolute {
-            episodes: vec![1],
+            episodes: (1..=12).collect(),
             special_episode: None,
+        })
+    );
+    let dl_large = parse_downloaded("[Sub] Show - 01 - 200 [1080p]", true).unwrap();
+    assert_eq!(dl_large.parsed.numbering, None);
+    assert_eq!(
+        dl_large.numbering,
+        Some(DownloadedNumbering::Absolute {
+            episodes: (1..=200).collect(),
+            special_episode: None,
+        })
+    );
+    let dl_titleless_dec = parse_downloaded("[Sub] 12.5 [1080p]", true).unwrap();
+    assert_eq!(dl_titleless_dec.parsed.title, "");
+    assert_eq!(
+        dl_titleless_dec.numbering,
+        Some(DownloadedNumbering::Absolute {
+            episodes: vec![],
+            special_episode: Some("12.5".into()),
         })
     );
 }
@@ -479,6 +519,28 @@ fn tv_partial_seasons_and_split_episodes_table() {
             "dl {input}"
         );
     }
+    // Invalid numeric partial-season suffixes must reject rather than become full-season packs.
+    for invalid_partial in [
+        "Harbor.S01.Part.0.720p.HDTV",
+        "Harbor.S01.Part0.720p.HDTV",
+        "Harbor.Season.1.Part.1000.1080p.WEB-DL",
+    ] {
+        assert_eq!(
+            parse(invalid_partial, true).unwrap_err(),
+            "unsupported_numbering",
+            "{invalid_partial}"
+        );
+        assert_eq!(
+            parse_downloaded(invalid_partial, true).unwrap_err(),
+            "unsupported_numbering",
+            "dl {invalid_partial}"
+        );
+    }
+    // Unrelated words starting with `part` still parse as a full season.
+    assert_eq!(
+        parse("Harbor.S01.Party.720p.HDTV", true).unwrap().numbering,
+        Some(Numbering::Season { season: 1 })
+    );
     // Episode titles starting with `A` must remain regular episodes, never split episodes.
     assert_eq!(
         parse("Harbor.S01E01.A.New.Hope.1080p.WEB-DL", true)
@@ -579,6 +641,24 @@ fn tv_daily_formats_and_daily_part_table() {
         (
             "Harbor.2024.02.03.2025.1080p.HDTV",
             "2024-02-03",
+            None,
+            Some("HDTV-1080p"),
+        ),
+        (
+            "Harbor.1949.02.03.1080p.HDTV",
+            "1949-02-03",
+            None,
+            Some("HDTV-1080p"),
+        ),
+        (
+            "Harbor.1949-02-03.1080p.HDTV",
+            "1949-02-03",
+            None,
+            Some("HDTV-1080p"),
+        ),
+        (
+            "Harbor.03.02.1949.1080p.HDTV",
+            "1949-02-03",
             None,
             Some("HDTV-1080p"),
         ),

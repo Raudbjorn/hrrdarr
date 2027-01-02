@@ -417,10 +417,15 @@ pub(crate) async fn evaluate_with_pending(
                 ),
                 parser::Numbering::Daily { .. } => continue,
                 parser::Numbering::Absolute { episodes, .. } => {
+                    let by_ep =
+                        downloaded::absolute_range_candidates(c, id, scene, episodes).await?;
                     let mut all_ids = Vec::with_capacity(episodes.len());
                     let mut ok = true;
                     for ep in episodes {
-                        let hits = downloaded::absolute_candidates(c, id, scene, *ep).await?;
+                        let Some(hits) = by_ep.get(ep) else {
+                            ok = false;
+                            break;
+                        };
                         if hits.unverified_scene {
                             scene_refusal.get_or_insert("scene_mapping_unverified");
                             ok = false;

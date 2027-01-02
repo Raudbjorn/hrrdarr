@@ -103,6 +103,24 @@ fn movie_id_extraction_table() {
             Some("Directors Cut"),
             Some("Bluray-1080p"),
         ),
+        (
+            "The {tmdb-603} Matrix 1080p",
+            "The Matrix",
+            None,
+            None,
+            Some(603),
+            None,
+            Some("HDTV-1080p"),
+        ),
+        (
+            "The {tmdb-603} Matrix",
+            "The Matrix",
+            None,
+            None,
+            Some(603),
+            None,
+            None,
+        ),
     ] {
         let parsed = parse(input, false).unwrap_or_else(|e| panic!("{input}: {e}"));
         assert_eq!(parsed.title, title, "{input}");

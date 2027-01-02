@@ -6,6 +6,14 @@ fn edition_phrase_in_movie_title_keeps_distinct_scan_owner_keys() {
         owner_key("The.Final.Cut.2004.1080p.WEB-DL", false),
         owner_key("The.2004.1080p.WEB-DL", false)
     );
+    assert_ne!(
+        owner_key("Harbor.tmdb-201.1080p.WEB-DL", false),
+        owner_key("Harbor.tmdb-202.1080p.WEB-DL", false)
+    );
+    assert_ne!(
+        owner_key("Harbor.tt0000201.1080p.WEB-DL", false),
+        owner_key("Harbor.tt0000202.1080p.WEB-DL", false)
+    );
 }
 
 struct Scratch(std::path::PathBuf);
@@ -1040,4 +1048,111 @@ async fn historical_hash_progress_renews_both_deadlines_and_stalled_reads_are_ca
     assert!(started.elapsed() >= DISCOVERY_DEADLINE * 2);
     assert!(updates.changed().await.is_ok());
     assert!(verifier.unwrap().is_closed());
+}
+
+#[tokio::test]
+async fn untracked_movie_scan_resolves_distinct_id_tagged_remakes_and_id_only_direct_file() {
+    let (db, scratch) = seeded().await;
+    db.connect()
+        .await
+        .unwrap()
+        .execute_batch(
+            "UPDATE movie_metadata SET tmdb_id=201,imdb_id='tt0000201' WHERE id=1;
+             INSERT INTO movie_metadata(id,tmdb_id,imdb_id,title,year,runtime,original_language)
+                VALUES
+                    (2,202,'tt0000202','Harbor',1982,100,1),
+                    (3,203,'tt0000203','Solo',2019,100,1);
+             INSERT INTO movies(id,metadata_id,path)
+                VALUES(2,2,'/fictional/movie-1982'),(3,3,'/fictional/solo');
+             INSERT INTO library_settings(media_type,movie_id,quality_profile_id,minimum_availability)
+                VALUES('movies',2,2,'released'),('movies',3,2,'released');",
+        )
+        .await
+        .unwrap();
+
+    // Two ID-tagged files with identical title and no year in one folder must not share cache.
+    let dir = scratch.0.join("incoming");
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::write(dir.join("Harbor.tmdb-201.1080p.WEB-DL.flv"), wav()).unwrap();
+    std::fs::write(dir.join("Harbor.tmdb-202.1080p.WEB-DL.flv"), wav()).unwrap();
+    let folder_scan = Uuid::new_v4();
+    enqueue(
+        &db,
+        MediaDomain::Movies,
+        input(folder_scan, &dir, ScanMode::Copy),
+    )
+    .await
+    .unwrap();
+    run(&db, actual_claim(&db, folder_scan).await.unwrap())
+        .await
+        .unwrap();
+    let mut rows = connection(&db)
+        .await
+        .unwrap()
+        .query(
+            "SELECT relative_path,movie_id,disposition,reasons_json FROM downloaded_scan_children WHERE command_id=? ORDER BY relative_path",
+            [folder_scan.hyphenated().to_string()],
+        )
+        .await
+        .unwrap();
+    let mut seen = Vec::new();
+    while let Some(row) = rows.next().await.unwrap() {
+        seen.push((
+            row.get::<String>(0).unwrap(),
+            row.get::<Option<i64>>(1).unwrap(),
+            row.get::<String>(2).unwrap(),
+            row.get::<String>(3).unwrap(),
+        ));
+    }
+    assert_eq!(seen.len(), 2, "{seen:?}");
+    assert_eq!(seen[0].1, Some(1), "{seen:?}");
+    assert_eq!(seen[1].1, Some(2), "{seen:?}");
+    for (rel, _, disposition, reasons) in &seen {
+        assert!(
+            !reasons.contains("filename_target_mismatch")
+                && !reasons.contains("missing_owner_identification"),
+            "{rel}: disposition={disposition} reasons={reasons}"
+        );
+    }
+
+    // Direct untracked file scan with only an ID tag (empty title) resolves its movie owner.
+    let id_only = scratch.0.join("tmdb-203.1080p.WEB-DL.flv");
+    std::fs::write(&id_only, wav()).unwrap();
+    let file_scan = Uuid::new_v4();
+    enqueue(
+        &db,
+        MediaDomain::Movies,
+        input(file_scan, &id_only, ScanMode::Copy),
+    )
+    .await
+    .unwrap();
+    run(&db, actual_claim(&db, file_scan).await.unwrap())
+        .await
+        .unwrap();
+    let row = connection(&db)
+        .await
+        .unwrap()
+        .query(
+            "SELECT movie_id,disposition,reasons_json FROM downloaded_scan_children WHERE command_id=?",
+            [file_scan.hyphenated().to_string()],
+        )
+        .await
+        .unwrap()
+        .next()
+        .await
+        .unwrap()
+        .unwrap();
+    let movie_id = row.get::<Option<i64>>(0).unwrap();
+    let disposition = row.get::<String>(1).unwrap();
+    let reasons = row.get::<String>(2).unwrap();
+    assert_eq!(
+        movie_id,
+        Some(3),
+        "id-only direct file must resolve movie 3: disposition={disposition} reasons={reasons}"
+    );
+    assert!(
+        !reasons.contains("missing_owner_identification")
+            && !reasons.contains("filename_target_mismatch"),
+        "id-only direct file must identify owner: disposition={disposition} reasons={reasons}"
+    );
 }

@@ -140,21 +140,39 @@ pub(super) fn is_episode_token(token: &str) -> bool {
 }
 
 /// Parses partial season suffixes such as `Part.1`, `Part1`, `Pt.2`, `- Part 1`.
-pub(super) fn partial_season_part(rest: &[String]) -> Option<(i64, usize)> {
+/// Distinguishes an absent suffix (`Ok(None)`) from an explicit out-of-range numeric part (`Err`).
+pub(super) fn partial_season_part(rest: &[String]) -> Result<Option<(i64, usize)>, &'static str> {
     let offset = usize::from(rest.first().is_some_and(|s| s == "-"));
-    let word = rest.get(offset)?;
-    let tail = word
+    let Some(word) = rest.get(offset) else {
+        return Ok(None);
+    };
+    let Some(tail) = word
         .strip_prefix("part")
-        .or_else(|| word.strip_prefix("pt"))?;
+        .or_else(|| word.strip_prefix("pt"))
+    else {
+        return Ok(None);
+    };
     if !tail.is_empty() {
         let (digits, _) = version_suffix(tail);
-        let part = number(digits).filter(|p| (1..=999).contains(p))?;
-        return Some((part, offset + 1));
+        if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) {
+            let part = number(digits)
+                .filter(|p| (1..=999).contains(p))
+                .ok_or("unsupported_numbering")?;
+            return Ok(Some((part, offset + 1)));
+        }
+        return Ok(None);
     }
-    let next = rest.get(offset + 1)?;
+    let Some(next) = rest.get(offset + 1) else {
+        return Ok(None);
+    };
     let (digits, _) = version_suffix(next);
-    let part = number(digits).filter(|p| (1..=999).contains(p))?;
-    Some((part, offset + 2))
+    if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) {
+        let part = number(digits)
+            .filter(|p| (1..=999).contains(p))
+            .ok_or("unsupported_numbering")?;
+        return Ok(Some((part, offset + 2)));
+    }
+    Ok(None)
 }
 
 /// Episodes written apart from their season: `S01 E07`, `S01.E07.E08`, `S01 - E07`, `S01 E01a`.
@@ -267,7 +285,7 @@ fn scan_explicit_season_episode(lower: &[String]) -> Result<Option<TvMatch>, &'s
                     };
                     end = i + 1 + width;
                     boundary = strip_pack_prefix(lower, boundary);
-                } else if let Some((part, width)) = partial_season_part(rest) {
+                } else if let Some((part, width)) = partial_season_part(rest)? {
                     n = Numbering::PartialSeason {
                         season: start,
                         part,
@@ -402,7 +420,7 @@ pub(super) fn scan_word_season_or_complete(
                     },
                 }));
             }
-            if let Some((part, width)) = partial_season_part(tail) {
+            if let Some((part, width)) = partial_season_part(tail)? {
                 return Ok(Some(TvMatch {
                     boundary: i,
                     identity_end: i + 2 + width,

@@ -42,7 +42,7 @@ pub(super) enum DailyHit {
     None,
 }
 
-fn parse_valid_date(year: &str, month: &str, day: &str) -> DailyHit {
+fn parse_valid_date(year: &str, month: &str, day: &str, compact: bool) -> DailyHit {
     let all_digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
     if year.len() != 4 || !(1..=2).contains(&month.len()) || !(1..=2).contains(&day.len()) {
         return DailyHit::None;
@@ -53,7 +53,7 @@ fn parse_valid_date(year: &str, month: &str, day: &str) -> DailyHit {
     let Ok(y) = year.parse::<i64>() else {
         return DailyHit::None;
     };
-    if !(1950..=2199).contains(&y) {
+    if compact && !(1900..=2199).contains(&y) {
         return DailyHit::None;
     }
     let text = format!("{year}-{month}-{day}");
@@ -68,7 +68,7 @@ fn parse_valid_date(year: &str, month: &str, day: &str) -> DailyHit {
 }
 
 pub(super) fn daily_part_suffix(rest: &[String]) -> Option<(i64, usize)> {
-    if let Some((part, width)) = partial_season_part(rest) {
+    if let Ok(Some((part, width))) = partial_season_part(rest) {
         return Some((part, width));
     }
     let first = rest.first()?;
@@ -112,7 +112,7 @@ pub(super) fn daily_date_at(
         } else {
             None
         };
-        return match parse_valid_date(&base[0..4], &base[5..7], &base[8..10]) {
+        return match parse_valid_date(&base[0..4], &base[5..7], &base[8..10], false) {
             DailyHit::Valid { date, .. } => DailyHit::Valid {
                 date,
                 width: 1,
@@ -123,7 +123,7 @@ pub(super) fn daily_date_at(
     }
     // 2. DD-MM-YYYY
     if base.len() == 10 && base.as_bytes()[2] == b'-' && base.as_bytes()[5] == b'-' {
-        return match parse_valid_date(&base[6..10], &base[3..5], &base[0..2]) {
+        return match parse_valid_date(&base[6..10], &base[3..5], &base[0..2], false) {
             DailyHit::Valid { date, .. } => DailyHit::Valid {
                 date,
                 width: 1,
@@ -148,7 +148,7 @@ pub(super) fn daily_date_at(
         && (base.len() == 8 || inline_part.is_some())
         && !(index >= technical && is_square_bracketed(value, tokens[index]))
     {
-        return match parse_valid_date(&compact[0..4], &compact[4..6], &compact[6..8]) {
+        return match parse_valid_date(&compact[0..4], &compact[4..6], &compact[6..8], true) {
             DailyHit::Valid { date, .. } => DailyHit::Valid {
                 date,
                 width: 1,
@@ -163,7 +163,7 @@ pub(super) fn daily_date_at(
     {
         let (c_base, _) = version_suffix(c);
         if a.len() == 4 && (1..=2).contains(&b.len()) && (1..=2).contains(&c_base.len()) {
-            return match parse_valid_date(a, b, c_base) {
+            return match parse_valid_date(a, b, c_base, false) {
                 DailyHit::Valid { date, .. } => DailyHit::Valid {
                     date,
                     width: 3,
@@ -173,7 +173,7 @@ pub(super) fn daily_date_at(
             };
         }
         if a.len() == 2 && b.len() == 2 && c_base.len() == 4 {
-            return match parse_valid_date(c_base, b, a) {
+            return match parse_valid_date(c_base, b, a, false) {
                 DailyHit::Valid { date, .. } => DailyHit::Valid {
                     date,
                     width: 3,
@@ -298,7 +298,10 @@ fn parse_absolute_expr(
         lower.get(start + 1).map(String::as_str),
         lower.get(start + 2),
     ) && matches!(sep, "-" | "~")
-        && let Some(b) = number(version_suffix(b_raw).0)
+        && let Some(b) = number({
+            let (base, _) = version_suffix(b_raw);
+            base.strip_prefix("ep").unwrap_or(base)
+        })
         && b > a
         && b - a < MAX_ABSOLUTE_RANGE as i64
     {
