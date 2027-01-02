@@ -73,6 +73,32 @@
   const profileName = $derived(visibleProfile?.name ?? profileNameCache);
   const ready = $derived(!!movie && root !== null && profile !== null && !!directory && !saving && !invalidated);
 
+  function selectRoot(raw: string) {
+    if (!raw) {
+      root = null;
+      rootPathCache = undefined;
+      return;
+    }
+    const id = Number(raw);
+    if (!Number.isSafeInteger(id)) return;
+    root = id;
+    const match = roots.find(r => r.id === id);
+    if (match) rootPathCache = match.path;
+  }
+
+  function selectProfile(raw: string) {
+    if (!raw) {
+      profile = null;
+      profileNameCache = undefined;
+      return;
+    }
+    const id = Number(raw);
+    if (!Number.isSafeInteger(id)) return;
+    profile = id;
+    const match = profiles.find(p => p.id === id);
+    if (match) profileNameCache = match.name;
+  }
+
   export async function open(target: DiscoveryMovie, initial: AddDefaults, trigger?: HTMLElement | null) {
     opener = trigger ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null);
     movie = target;
@@ -154,15 +180,15 @@
         <label>
           {tr('Root folder')}
           <select
-            bind:value={root}
+            value={root === null ? '' : String(root)}
             required
-            onchange={() => { rootPathCache = roots.find(r => r.id === root)?.path; }}
+            onchange={e => selectRoot(e.currentTarget.value)}
           >
-            <option value={null}>{tr('Choose a root')}</option>
+            <option value="">{tr('Choose a root')}</option>
             {#if root !== null && !visibleRoot && rootPathCache}
-              <option value={root}>{rootPathCache}</option>
+              <option value={String(root)}>{rootPathCache}</option>
             {/if}
-            {#each roots as item (item.id)}<option value={item.id}>{item.path}</option>{/each}
+            {#each roots as item (item.id)}<option value={String(item.id)}>{item.path}</option>{/each}
           </select>
         </label>
         {#if rootsPage && rootsPage.total > rootsPage.limit && onLoadRoots}
@@ -174,15 +200,15 @@
         <label>
           {tr('Quality profile')}
           <select
-            bind:value={profile}
+            value={profile === null ? '' : String(profile)}
             required
-            onchange={() => { profileNameCache = profiles.find(p => p.id === profile)?.name; }}
+            onchange={e => selectProfile(e.currentTarget.value)}
           >
-            <option value={null}>{tr('Choose a profile')}</option>
+            <option value="">{tr('Choose a profile')}</option>
             {#if profile !== null && !visibleProfile && profileNameCache}
-              <option value={profile}>{profileNameCache}</option>
+              <option value={String(profile)}>{profileNameCache}</option>
             {/if}
-            {#each profiles as item (item.id)}<option value={item.id}>{item.name}</option>{/each}
+            {#each profiles as item (item.id)}<option value={String(item.id)}>{item.name}</option>{/each}
           </select>
         </label>
         {#if profilesPage && profilesPage.total > profilesPage.limit && onLoadProfiles}

@@ -12,6 +12,8 @@ ALTER TABLE movie_discovery_candidates ADD COLUMN certification TEXT
     CHECK(certification IS NULL OR (typeof(certification)='text' AND length(CAST(certification AS BLOB)) BETWEEN 1 AND 256
     AND length(trim(certification))>0 AND instr(certification,char(0))=0
     AND certification NOT GLOB '*['||char(1)||'-'||char(31)||char(127)||'-'||char(159)||']*'));
+ALTER TABLE movie_discovery_candidates ADD COLUMN certification_country TEXT
+    CHECK(certification_country IS NULL OR certification_country IN ('au','br','ca','fr','de','gb','in','ie','it','nz','ro','es','us'));
 ALTER TABLE movie_discovery_candidates ADD COLUMN studio TEXT
     CHECK(studio IS NULL OR (typeof(studio)='text' AND length(CAST(studio AS BLOB)) BETWEEN 1 AND 1024
     AND length(trim(studio,char(9,10,11,12,13,32,133,160,5760,8192,8193,8194,8195,8196,8197,8198,8199,8200,8201,8202,8232,8233,8239,8287,12288)))>0

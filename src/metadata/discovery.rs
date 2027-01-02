@@ -31,9 +31,13 @@ pub struct DiscoveryCandidate {
     pub runtime: Option<i64>,
     pub in_cinemas: Option<String>,
     pub status: Option<String>,
-    pub certification: Option<String>,
+    /// `None` means the provider omitted certification groups; `Some(None)` means certification
+    /// metadata was supplied for this country with no rating (clearing any stale value).
+    pub certification: Option<Option<String>>,
+    pub certification_country: String,
     pub studio: Option<String>,
     pub genres: Option<Vec<String>>,
+    /// `None` means ratings were omitted; `Some(vec![])` is an explicit unrated replacement.
     pub ratings: Option<Vec<description::MovieRating>>,
 }
 impl std::fmt::Debug for DiscoveryCandidate {
@@ -179,22 +183,27 @@ impl ListMovie {
                         _ => None,
                     })
             };
-        let selected_cert = match self.certifications {
-            Some(values) if values.len() <= 256 => values
-                .into_iter()
-                .find(|v| v.country.eq_ignore_ascii_case(country))
-                .and_then(|v| v.certification),
-            None if country.eq_ignore_ascii_case("us") => self.certification,
-            _ => None,
+        let (cert_supplied, selected_cert) = match self.certifications {
+            Some(values) if values.len() <= 256 => (
+                true,
+                values
+                    .into_iter()
+                    .find(|v| v.country.eq_ignore_ascii_case(country))
+                    .and_then(|v| v.certification),
+            ),
+            None if country.eq_ignore_ascii_case("us") => {
+                let supplied = self.certification.is_some();
+                (supplied, self.certification)
+            }
+            _ => (false, None),
         };
-        let cert = certification(selected_cert).ok().flatten();
+        let cert = cert_supplied.then(|| certification(selected_cert).ok().flatten());
         let studio = canonical_scalar(self.studio).ok().flatten();
         let genres = canonical_set(self.genres)
             .ok()
             .flatten()
             .filter(|list| !list.is_empty());
-        let ratings = description::ratings(self.movie_ratings.as_ref(), self.ratings.as_deref())
-            .filter(|list| !list.is_empty());
+        let ratings = description::ratings(self.movie_ratings.as_ref(), self.ratings.as_deref());
         Ok(DiscoveryCandidate {
             tmdb_id: self.tmdb_id,
             title: self.title,
@@ -207,6 +216,7 @@ impl ListMovie {
             in_cinemas,
             status,
             certification: cert,
+            certification_country: country.to_ascii_lowercase(),
             studio,
             genres,
             ratings,

@@ -216,7 +216,15 @@ const FEED: &str = "WITH listed AS (
  coalesce(d.runtime, f.runtime) AS runtime,
  coalesce(d.in_cinemas, f.in_cinemas) AS in_cinemas,
  coalesce(d.status, f.status) AS status,
- coalesce(d.certification, f.certification) AS certification,
+ coalesce(
+   d.certification,
+   CASE
+     WHEN f.certification_country IS NULL
+       OR f.certification_country = coalesce((SELECT country FROM movie_certification_settings WHERE id=1), 'us')
+       THEN f.certification
+     ELSE NULL
+   END
+ ) AS certification,
  coalesce(d.studio, f.studio) AS studio,
  coalesce(d.genres_json, f.genres_json) AS genres_json,
  (

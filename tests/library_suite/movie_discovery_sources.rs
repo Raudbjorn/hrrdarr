@@ -981,6 +981,46 @@ async fn discovery_extended_sorts_custom_filters_and_rich_fields() -> Result<(),
         .await;
     assert_eq!(H::ids(&filtered), [701], "{filtered}");
 
+    // Changing certification country invalidates stale US certifications, and explicitly empty
+    // ratings (`[]`) clear previously cached scores instead of keeping stale values.
+    {
+        let c = h.db.connect().await?;
+        c.execute(
+            "UPDATE movie_certification_settings SET country='gb' WHERE id=1",
+            (),
+        )
+        .await?;
+    }
+    h.peer.lock().unwrap()["popular"] = json!([
+        {
+            "tmdbId": 701,
+            "title": "Alpha Cinema",
+            "year": 2024,
+            "certifications": [{"country": "US", "certification": "PG-13"}],
+            "movieRatings": {}
+        }
+    ]);
+    let run2 = h.refresh_feed("succeeded").await;
+    assert_eq!(run2["popular"], 1, "{run2}");
+    let after_change = h.get("/api/v1/movies/discover?q=Alpha").await;
+    assert_eq!(H::ids(&after_change), [701], "{after_change}");
+    assert!(
+        after_change["items"][0]["certification"].is_null(),
+        "stale US certification must not survive switch to GB: {after_change}"
+    );
+    assert!(
+        after_change["items"][0]["rating"].is_null(),
+        "explicitly empty ratings must clear previous score: {after_change}"
+    );
+    assert_eq!(
+        H::ids(&h.get("/api/v1/movies/discover?certification=PG-13").await),
+        Vec::<i64>::new()
+    );
+    assert_eq!(
+        H::ids(&h.get("/api/v1/movies/discover?min_rating=7.0").await),
+        Vec::<i64>::new()
+    );
+
     assert_eq!(
         h.call("GET", "/api/v1/movies/discover?status=bogus", None)
             .await

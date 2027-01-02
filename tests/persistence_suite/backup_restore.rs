@@ -2009,6 +2009,7 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
                  ALTER TABLE movie_discovery_candidates DROP COLUMN in_cinemas;
                  ALTER TABLE movie_discovery_candidates DROP COLUMN status;
                  ALTER TABLE movie_discovery_candidates DROP COLUMN certification;
+                 ALTER TABLE movie_discovery_candidates DROP COLUMN certification_country;
                  ALTER TABLE movie_discovery_candidates DROP COLUMN studio;
                  ALTER TABLE movie_discovery_candidates DROP COLUMN genres_json;
                  ALTER TABLE movie_discovery_candidates DROP COLUMN ratings_json;"

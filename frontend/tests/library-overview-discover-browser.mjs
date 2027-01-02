@@ -355,11 +355,21 @@ await withMockApp('iss905', () => launchChromium(), async ({ route, req, url, pa
   }
   if (pathname.endsWith('/root-folders')) {
     const media = pathname.includes('/tv/') ? 'tv' : 'movies';
-    return fulfillJson(route, { items: [{ id: media === 'tv' ? 1 : 2, media_type: media, path: media === 'tv' ? '/tv-new' : '/movies', accessible: true, writable: true }], total: 1, limit: 50, offset: 0 });
+    if (media === 'movies') {
+      const offset = Number(url.searchParams.get('offset'));
+      const items = [2, 3, 4].slice(offset, offset + 2).map(id => ({ id, path: ['/movies', '/movies-alt', '/movies-other'][id - 2], media_type: media, accessible: true, writable: true }));
+      return fulfillJson(route, { media_type: media, items, total: 3, limit: 2, offset });
+    }
+    return fulfillJson(route, { items: [{ id: 1, media_type: media, path: '/tv-new', accessible: true, writable: true }], total: 1, limit: 50, offset: 0 });
   }
   if (pathname.endsWith('/quality-profiles')) {
     const media = pathname.includes('/tv/') ? 'tv' : 'movies';
-    return fulfillJson(route, { media_type: media, items: [{ id: media === 'tv' ? 1 : 2, name: media === 'tv' ? 'HD-1080p' : 'UHD-2160p' }], total: 1, limit: 50, offset: 0 });
+    if (media === 'movies') {
+      const offset = Number(url.searchParams.get('offset'));
+      const items = [2, 3, 4].slice(offset, offset + 2).map(id => ({ id, name: ['UHD-2160p', 'HD-720p', 'HD-1080p'][id - 2] }));
+      return fulfillJson(route, { media_type: media, items, total: 3, limit: 2, offset });
+    }
+    return fulfillJson(route, { media_type: media, items: [{ id: 1, name: 'HD-1080p' }], total: 1, limit: 50, offset: 0 });
   }
   if (pathname.endsWith('/tags')) {
     const media = pathname.includes('/tv/') ? 'tv' : 'movies';
@@ -591,9 +601,25 @@ await withMockApp('iss905', () => launchChromium(), async ({ route, req, url, pa
   const addDialog = page.getByRole('dialog');
   await addDialog.getByRole('heading', { name: /Add movie: Aurora Rising/ }).waitFor();
   await runAxe(page, 'Discover Quick Add Modal');
+  // Once the selected IDs leave the page, their labels and destination must still match.
+  const rootSelect = addDialog.getByRole('combobox', { name: 'Root folder' });
+  const profileSelect = addDialog.getByRole('combobox', { name: 'Quality profile' });
+  await rootSelect.selectOption({ label: 'Choose a root' });
+  assert.equal(await addDialog.getByRole('button', { name: 'Add movie', exact: true }).isDisabled(), true);
+  await rootSelect.selectOption({ label: '/movies-alt' });
+  await profileSelect.selectOption({ label: 'HD-720p' });
+  await addDialog.getByRole('button', { name: 'Next roots' }).click();
+  await addDialog.getByRole('button', { name: 'Next profiles' }).click();
+  await rootSelect.locator('option[value="4"]').waitFor({ state: 'attached' });
+  await profileSelect.locator('option[value="4"]').waitFor({ state: 'attached' });
+  assert.equal(await rootSelect.locator('option:checked').textContent(), '/movies-alt');
+  assert.equal(await profileSelect.locator('option:checked').textContent(), 'HD-720p');
+  assert.equal(await addDialog.locator('.dest code').textContent(), '/movies-alt/Aurora Rising (2025)');
   await addDialog.getByRole('button', { name: 'Add movie', exact: true }).click();
   await page.getByText(/Added 1 movie to the library/).waitFor();
   assert.equal(log.discoveryWrites.at(-1).action, 'add');
+  assert.equal(log.discoveryWrites.at(-1).root_folder_id, 3);
+  assert.equal(log.discoveryWrites.at(-1).quality_profile_id, 3);
 
   // Per-row Exclude dialog
   await page.getByRole('button', { name: 'Exclude Cinder Harbour', exact: true }).click();
