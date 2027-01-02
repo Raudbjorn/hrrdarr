@@ -937,4 +937,8 @@ pub(super) const MIGRATIONS: &[(&str, &str)] = &[
         "manual_import_receipt_batches",
         include_str!("../../migrations/0287_manual_import_receipt_batches.sql"),
     ),
+    (
+        "signalr_broadcasters",
+        include_str!("../../migrations/0288_signalr_broadcasters.sql"),
+    ),
 ];

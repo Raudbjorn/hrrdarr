@@ -835,7 +835,7 @@ async fn notification_schema(State(app): State<Application>, query: RawQuery) ->
     Ok(Json(Value::Array(rows)))
 }
 
-async fn notifications(
+pub(super) async fn notifications(
     State(app): State<Application>,
     path: Option<Path<String>>,
     query: RawQuery,
@@ -1084,7 +1084,7 @@ async fn import_list_schema(State(app): State<Application>, query: RawQuery) -> 
     Ok(Json(Value::Array(items)))
 }
 
-async fn import_lists(
+pub(super) async fn import_lists(
     State(app): State<Application>,
     path: Option<Path<String>>,
     query: RawQuery,
@@ -1204,7 +1204,7 @@ async fn metadata_schema(State(app): State<Application>, query: RawQuery) -> Res
             .collect::<Result<Vec<_>>>()?,
     )))
 }
-async fn metadata_consumers(
+pub(super) async fn metadata_consumers(
     State(app): State<Application>,
     path: Option<Path<String>>,
     query: RawQuery,

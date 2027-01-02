@@ -5,6 +5,7 @@ mod catalog;
 mod clients;
 mod library;
 mod providers;
+mod signalr;
 mod system;
 use std::collections::BTreeSet;
 
