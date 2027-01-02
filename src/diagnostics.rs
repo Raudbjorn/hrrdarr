@@ -1029,10 +1029,14 @@ async fn execute_clear(
     // commit latency, and any rollback leaves disk files untouched.
     tx.commit().await?;
     if let Some(prune) = reserved_prune {
+        // Enqueue the uncancellable `CommitClear` immediately (non-blocking
+        // in-memory handoff into the pre-reserved slot) before waiting on the
+        // blocking pool, so blocking-pool delay can never stall disk pruning.
+        let waiter = prune.enqueue_commit().map_err(|_| unavailable())?;
         let permit = prune_permit;
         tokio::task::spawn_blocking(move || {
             let _permit = permit;
-            prune.commit_and_prune()
+            waiter.wait()
         })
         .await
         .map_err(|_| unavailable())?

@@ -11,7 +11,7 @@ pub use rotation::{
     parse_valid_filename,
 };
 pub use subscriber::LogSubscriber;
-pub use writer::CommittedPrune;
+pub use writer::{CommitWaiter, CommittedPrune};
 
 use std::{
     collections::VecDeque,
@@ -290,7 +290,7 @@ impl LogStore {
         let init_app_gen = ring_state.app_disk_generation;
         let init_upd_gen = ring_state.update_disk_generation;
         let ring = Arc::new(Mutex::new(ring_state));
-        let writer = DiskWriter::start(rotating, ring.clone(), init_app_gen, init_upd_gen)?;
+        let writer = DiskWriter::start(rotating, init_app_gen, init_upd_gen)?;
         Ok(Arc::new(Self {
             level: AtomicU8::new(level as u8),
             config,
