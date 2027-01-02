@@ -20,6 +20,27 @@ export function reorder<T>(items: T[], index: number, delta: number): T[] {
   if (next < 0 || next >= items.length) return items;
   const copy = [...items]; [copy[index], copy[next]] = [copy[next], copy[index]]; return copy;
 }
+export function moveItem<T>(items: T[], from: number, to: number): T[] {
+  if (from === to || from < 0 || from >= items.length || to < 0 || to >= items.length) return items;
+  const copy = [...items];
+  const [moved] = copy.splice(from, 1);
+  copy.splice(to, 0, moved);
+  return copy;
+}
+/** Moves a root item by visual delta (-1 = higher priority / toward top, +1 = lower priority / toward bottom). */
+export function reorderDisplay<T>(items: T[], wireIndex: number, visualDelta: -1 | 1): T[] {
+  return reorder(items, wireIndex, visualDelta === -1 ? 1 : -1);
+}
+export function moveLeafToRootAt(draft: Draft, sourceGroupIndex: number, childIndex: number, targetWireIndex: number): void {
+  const group = draft.roots[sourceGroupIndex];
+  if (!group || group.item.kind !== 'group') return;
+  if (childIndex < 0 || childIndex >= group.item.items.length) return;
+  group.item.items.forEach(l => l.allowed = group.item.allowed && l.allowed);
+  const [leaf] = group.item.items.splice(childIndex, 1);
+  group.item.allowed = group.item.items.some(l => l.allowed);
+  const clamped = Math.max(0, Math.min(draft.roots.length, targetWireIndex));
+  draft.roots.splice(clamped, 0, { key: key(), item: { kind: 'quality', ...leaf } });
+}
 export function addGroup(draft: Draft, name: string): void {
   draft.roots.push({ key: key(), item: { kind: 'group', name, allowed: false, items: [] } });
 }

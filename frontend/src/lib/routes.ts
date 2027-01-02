@@ -4,7 +4,7 @@ export type ViewId =
   | 'setup'
   | 'events' | 'logs' | 'update-logs' | 'updates' | 'tasks'
   | 'discover' | 'metadatasource' | 'statistics' | 'ui' | 'status'
-  | 'library' | 'health' | 'providers' | 'activity' | 'blocklist' | 'rss' | 'qualities' | 'profiles'
+  | 'library' | 'health' | 'providers' | 'indexers' | 'download-clients' | 'activity' | 'blocklist' | 'rss' | 'qualities' | 'profiles'
   | 'naming' | 'import-existing' | 'custom-formats' | 'tags' | 'media-management' | 'general' | 'history'
   | 'wanted-missing' | 'wanted-cutoff' | 'calendar' | 'collections' | 'autotagging' | 'notifications' | 'metadata' | 'import-lists' | 'backup';
 
@@ -48,6 +48,8 @@ export const VIEW_PATHS: Readonly<Record<ViewId, string>> = {
   collections: '/collections',
   autotagging: '/settings/autotagging',
   providers: '/settings/providers',
+  indexers: '/settings/indexers',
+  'download-clients': '/settings/downloadclients',
   qualities: '/settings/quality',
   profiles: '/settings/profiles',
   naming: '/settings/naming',
@@ -69,7 +71,8 @@ export type SettingsSection = { view: ViewId; label: string; description: string
 
 /** Only sections that exist as views in this build. */
 export const SETTINGS_SECTIONS: readonly SettingsSection[] = [
-  { view: 'providers', label: 'Providers', description: 'Indexers and download clients' },
+  { view: 'indexers', label: 'Indexers', description: 'Indexers and global indexer options' },
+  { view: 'download-clients', label: 'Download clients', description: 'Download clients, completed download handling and remote path mappings' },
   { view: 'qualities', label: 'Quality', description: 'Quality definitions' },
   { view: 'profiles', label: 'Profiles', description: 'Quality, delay and release profiles' },
   { view: 'naming', label: 'Naming', description: 'Episode and movie file naming' },

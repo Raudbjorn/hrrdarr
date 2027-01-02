@@ -689,10 +689,27 @@ test('a Discover add outlasts its metadata lookups and is sent once', async () =
   assert.equal(requests, 1);
 });
 
-test('UI settings accept older responses and reject malformed locale and Calendar options', async () => {
+test('UI settings accept older responses and reject malformed locale, appearance and Calendar options', async () => {
   const view = {limit:25, layout:'table', sort:'title', descending:false, filters:[]};
   const legacy = {revision:2, library:{default_domain:'movies', tv:view, movies:view}};
-  const current = {...legacy, certification_country:'gb', color_impaired_domains:['tv','movies']};
+  const current = {
+    ...legacy,
+    certification_country:'gb',
+    color_impaired_domains:['tv','movies'],
+    library:{
+      ...legacy.library,
+      theme:'dark',
+      language:'is',
+      header_color:'blue',
+      movies:{
+        ...view,
+        display:{
+          language:'is', locale:'en-GB', time_zone:'UTC', date_style:'short', time_style:'twenty_four',
+          theme:'dark', columns:['year'], unmonitored:false, movie_runtime_format:'minutes',
+        },
+      },
+    },
+  };
   for (const value of [legacy,current]) {
     await withFetch(async () => json(value), async () => {
       assert.deepEqual(await getUiSettings(), {ok:true,data:value});
@@ -700,7 +717,9 @@ test('UI settings accept older responses and reject malformed locale and Calenda
     });
   }
   for (const extra of [{certification_country:'xx'}, {certification_country:['gb']},
-    {color_impaired_domains:'movies'}, {color_impaired_domains:['tv','tv']}, {color_impaired_domains:['series']}]) {
+    {color_impaired_domains:'movies'}, {color_impaired_domains:['tv','tv']}, {color_impaired_domains:['series']},
+    {library:{...legacy.library, header_color:'neon'}}, {library:{...legacy.library, theme:'sepia'}},
+    {library:{...legacy.library, tv:{...view, display:{language:'en',locale:'en-US',time_zone:'UTC',date_style:'short',time_style:'twenty_four',theme:'light',columns:['year'],unmonitored:false,movie_runtime_format:'minutes'}}}}]) {
     await withFetch(async () => json({...legacy,...extra}), async () => {
       assert.equal((await getUiSettings()).ok, false);
       assert.equal((await saveUiSettings(current)).ok, false);

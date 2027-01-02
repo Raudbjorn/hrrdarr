@@ -174,8 +174,12 @@ if (process.env.UI_FIXTURE_JSON) {
     await folder.waitFor();
     assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'Translated title and folder fit on mobile');
     await page.setViewportSize({width:1280,height:900});
-    await page.goto(origin+'/#/settings/ui');
+    // Reasoning (#908): Movie certification country moved from UI settings to Metadata options (#/settings/metadata).
+    await page.goto(origin+'/#/settings/metadata');
     await page.getByLabel('Movie certification country').selectOption('gb');
+    await page.getByRole('button',{name:'Save metadata options'}).click();
+    await page.getByText('Metadata options saved.').waitFor();
+    await page.goto(origin+'/#/settings/ui');
     await page.getByLabel('Show high-contrast Calendar labels for movies').check();
     await page.getByRole('button',{name:'Save UI settings'}).click();
     await page.getByText('Library preferences saved.').waitFor();

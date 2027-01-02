@@ -4,6 +4,13 @@ export function workspaceLink(page, name) {
 }
 
 export async function navigate(page, name) {
+  if (name === 'Providers') {
+    // Reasoning (#908): Workspace navigation now splits Indexers (#/settings/indexers) and
+    // Download clients (#/settings/downloadclients), while #/settings/providers stays active
+    // as a compatibility alias for unified provider workflows and existing browser journeys.
+    await page.evaluate(() => { location.hash = '#/settings/providers'; });
+    return;
+  }
   const link = workspaceLink(page, name);
   const collapsed = page.locator('details:not([open]) > summary').filter({ hasText: /^\s*Workspace\s*$/ });
   // setViewportSize resolves before matchMedia delivers its change. Let the

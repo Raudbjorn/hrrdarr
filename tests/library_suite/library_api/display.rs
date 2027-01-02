@@ -116,6 +116,112 @@ async fn display_choices_follow_the_domain_and_survive_old_editors_and_reopen() 
 }
 
 #[tokio::test]
+async fn global_theme_language_header_color_and_movie_runtime_format_persist_and_validate()
+-> Result<(), Error> {
+    let scratch = Sandbox::new();
+    let path = scratch.0.join("display-global.db");
+    let (addr, server) = start(&path).await?;
+    let endpoint = "/api/v1/config/ui";
+    let mut settings = request(addr, "GET", endpoint, "").await.1;
+
+    // Invalid global and movie-runtime values must fail closed with 400.
+    for (field, bad) in [
+        ("theme", json!("neon")),
+        ("language", json!("unsupported")),
+        ("header_color", json!("chartreuse")),
+    ] {
+        let mut invalid = settings.clone();
+        invalid["library"][field] = bad;
+        assert_eq!(
+            request(addr, "PUT", endpoint, &invalid.to_string()).await.0,
+            400,
+            "global {field}"
+        );
+    }
+    let valid_display = json!({
+        "language": "en",
+        "locale": "en-GB",
+        "time_zone": "America/New_York",
+        "date_style": "full",
+        "time_style": "twelve",
+        "theme": "light",
+        "columns": [],
+        "unmonitored": false
+    });
+    let mut tv_runtime = settings.clone();
+    tv_runtime["library"]["tv"]["display"] = valid_display.clone();
+    tv_runtime["library"]["tv"]["display"]["movie_runtime_format"] = json!("minutes");
+    assert_eq!(
+        request(addr, "PUT", endpoint, &tv_runtime.to_string())
+            .await
+            .0,
+        400
+    );
+    let mut bad_movie_runtime = settings.clone();
+    bad_movie_runtime["library"]["movies"]["display"] = valid_display.clone();
+    bad_movie_runtime["library"]["movies"]["display"]["movie_runtime_format"] = json!("seconds");
+    assert_eq!(
+        request(addr, "PUT", endpoint, &bad_movie_runtime.to_string())
+            .await
+            .0,
+        400
+    );
+
+    settings["library"]["theme"] = json!("dark");
+    settings["library"]["language"] = json!("is");
+    settings["library"]["header_color"] = json!("purple");
+    settings["library"]["movies"]["display"] = valid_display;
+    settings["library"]["movies"]["display"]["movie_runtime_format"] = json!("minutes");
+    let (code, saved) = request(addr, "PUT", endpoint, &settings.to_string()).await;
+    assert_eq!(code, 200, "{saved}");
+    assert_eq!(saved["library"]["theme"], "dark");
+    assert_eq!(saved["library"]["language"], "is");
+    assert_eq!(saved["library"]["header_color"], "purple");
+    assert_eq!(
+        saved["library"]["movies"]["display"]["movie_runtime_format"],
+        "minutes"
+    );
+
+    // An older client that omits the new global keys must not clobber them.
+    let mut legacy_write = saved.clone();
+    for key in ["theme", "language", "header_color"] {
+        legacy_write["library"].as_object_mut().unwrap().remove(key);
+    }
+    legacy_write["library"]["tv"]["limit"] = json!(50);
+    let (code, preserved) = request(addr, "PUT", endpoint, &legacy_write.to_string()).await;
+    assert_eq!(code, 200, "{preserved}");
+    assert_eq!(preserved["library"]["theme"], "dark");
+    assert_eq!(preserved["library"]["language"], "is");
+    assert_eq!(preserved["library"]["header_color"], "purple");
+    server.abort();
+    assert!(server.await.unwrap_err().is_cancelled());
+
+    // Reopen and confirm global language drives both Sonarr and Radarr V3 localization.
+    let (addr, server) = start(&path).await?;
+    let reopened = request(addr, "GET", endpoint, "").await.1;
+    assert_eq!(reopened["library"]["theme"], "dark");
+    assert_eq!(reopened["library"]["language"], "is");
+    assert_eq!(reopened["library"]["header_color"], "purple");
+    assert_eq!(
+        reopened["library"]["movies"]["display"]["movie_runtime_format"],
+        "minutes"
+    );
+    for app in ["sonarr", "radarr"] {
+        let lang = request(
+            addr,
+            "GET",
+            &format!("/{app}/api/v3/localization/language"),
+            "",
+        )
+        .await
+        .1;
+        assert_eq!(lang["identifier"], "is", "{app}");
+    }
+    server.abort();
+    Ok(())
+}
+
+#[tokio::test]
 async fn overview_layout_presets_and_jump_bar_offsets_cover_tv_and_movies() -> Result<(), Error> {
     let scratch = Sandbox::new();
     let path = scratch.0.join("overview.db");

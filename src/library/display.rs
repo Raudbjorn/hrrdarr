@@ -3,6 +3,25 @@ use super::*;
 use crate::calendar::MovieReleaseType;
 pub(crate) use crate::localization::InterfaceLanguage;
 
+#[derive(Clone, Copy, Serialize, Deserialize, ts_rs::TS)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum HeaderColor {
+    Default,
+    Blue,
+    Slate,
+    Purple,
+    Green,
+    Amber,
+    Red,
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize, ts_rs::TS)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum MovieRuntimeFormat {
+    HoursMinutes,
+    Minutes,
+}
+
 #[derive(Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "snake_case")]
 enum DateStyle {
@@ -29,9 +48,9 @@ enum TimeStyle {
     TwentyFour,
 }
 
-#[derive(Serialize, Deserialize, ts_rs::TS)]
+#[derive(Clone, Copy, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "snake_case")]
-enum Theme {
+pub(super) enum Theme {
     Light,
     Dark,
     System,
@@ -40,10 +59,13 @@ enum Theme {
 #[derive(Serialize, Deserialize, ts_rs::TS)]
 #[serde(deny_unknown_fields)]
 pub(super) struct LibraryDisplay {
-    language: InterfaceLanguage,
+    pub(super) language: InterfaceLanguage,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     movie_info_language: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    movie_runtime_format: Option<MovieRuntimeFormat>,
     locale: String,
     time_zone: String,
     date_style: DateStyle,
@@ -80,6 +102,7 @@ impl LibraryDisplay {
         Self {
             language,
             movie_info_language: None,
+            movie_runtime_format: None,
             locale: language.default_locale().into(),
             time_zone: "local".into(),
             date_style: DateStyle::Full,
@@ -138,6 +161,9 @@ impl LibraryDisplay {
         {
             return Err(bad("Choose each library column once"));
         }
+        if self.movie_runtime_format.is_some() && domain != Domain::Movies {
+            return Err(bad("Movie runtime format applies to movies only"));
+        }
         if let Some(code) = &self.movie_info_language
             && (domain != Domain::Movies
                 || crate::metadata::description::language(code).as_ref() != Some(code))
@@ -161,15 +187,20 @@ impl LibraryDisplay {
 }
 
 pub(crate) async fn movie_info_language(c: &Connection) -> Result<String> {
-    let display = read_ui_settings(c).await?.library.movies.display;
-    Ok(match display {
-        Some(LibraryDisplay {
-            movie_info_language: Some(code),
-            ..
-        }) => code,
-        Some(LibraryDisplay { language, .. }) => language.code().into(),
-        None => "en".into(),
-    })
+    let settings = read_ui_settings(c).await?;
+    let display = settings.library.movies.display;
+    if let Some(LibraryDisplay {
+        movie_info_language: Some(code),
+        ..
+    }) = display
+    {
+        return Ok(code);
+    }
+    let language = settings
+        .library
+        .language
+        .or_else(|| display.map(|d| d.language));
+    Ok(language.unwrap_or(InterfaceLanguage::En).code().into())
 }
 
 pub(crate) async fn ui_interface_language(
@@ -181,7 +212,11 @@ pub(crate) async fn ui_interface_language(
         Domain::Tv => settings.library.tv,
         Domain::Movies => settings.library.movies,
     };
-    Ok(view.display.map_or(InterfaceLanguage::En, |d| d.language))
+    Ok(settings
+        .library
+        .language
+        .or_else(|| view.display.map(|d| d.language))
+        .unwrap_or(InterfaceLanguage::En))
 }
 
 pub(crate) async fn set_ui_language(
@@ -190,6 +225,18 @@ pub(crate) async fn set_ui_language(
     language: InterfaceLanguage,
 ) -> Result<()> {
     let mut current = read_ui_settings(c).await?;
+    // A scoped V3 change preserves the other domain's effective language.
+    if let Some(global) = current.library.language.take() {
+        for (scope, other) in [
+            (Domain::Tv, &mut current.library.tv),
+            (Domain::Movies, &mut current.library.movies),
+        ] {
+            other
+                .display
+                .get_or_insert_with(|| LibraryDisplay::default_for(scope, global))
+                .language = global;
+        }
+    }
     let view = match domain {
         Domain::Tv => &mut current.library.tv,
         Domain::Movies => &mut current.library.movies,

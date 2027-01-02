@@ -802,11 +802,8 @@
   {#if error}
     <p role="alert">{tr('Cannot read enabled clients:')} {tr(error)}</p>
   {:else if !scopes.length}
-    {#if busy}
-      <p role="status">{tr('Reading client downloads…')}</p>
-    {:else}
-      <p>{tr('No enabled download clients.')} <a href={hashFor('providers')}>{tr('Configure a client')}</a></p>
-    {/if}
+    {#if busy}<p role="status">{tr("Reading client downloads…")}</p>
+    {:else}<p>{tr("No enabled download clients.")} <a href={hashFor('download-clients')}>{tr("Configure a client")}</a></p>{/if}
   {:else}
     <p class="queue-note">
       {tr('Reload reads saved results. Refresh checks the client and can start enabled imports. Actions depend on client support and transfer state. A download can be removed until its import starts, and again after it is imported or has failed.')}

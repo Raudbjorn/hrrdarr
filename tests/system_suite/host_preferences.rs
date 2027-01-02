@@ -434,3 +434,96 @@ async fn a_url_base_scopes_the_session_cookie() -> Result<(), Error> {
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn extended_host_preferences_validate_persist_and_expose_non_secret_host_metadata()
+-> Result<(), Error> {
+    let (tmp, db) = fixture().await?;
+    let (_server, base) = serve(&db, None, Some("")).await?;
+    let op = operator(&base, &tmp.0.join("host.db")).await?;
+    let url = format!("{base}{PREFERENCES}");
+    let host_info = json_reply(op.get(format!("{base}{HOST}")), 200).await?;
+    assert_eq!(host_info["auth_method"], "forms");
+    assert_eq!(host_info["auth_required"], "enabled");
+    assert_eq!(host_info["oidc"]["configured"], false);
+    assert_eq!(host_info["oidc"]["secret_configured"], false);
+
+    let initial = json_reply(op.get(&url), 200).await?;
+    let mut write = json!({"revision": initial["revision"], "stored": initial["stored"]});
+    for (field, bad) in [
+        ("instance_name", json!("bad\nname")),
+        ("authentication_method", json!("kerberos")),
+        ("authentication_required", json!("sometimes")),
+        ("oidc_issuer", json!("http://insecure.example")),
+        ("oidc_origin", json!("https://media.example/subpath")),
+        ("oidc_client_id", json!("   ")),
+        ("proxy_username", json!("bad\ruser")),
+        ("proxy_bypass_filter", json!("bad\nfilter")),
+        ("proxy_bypass_filter", json!("*.internal")),
+        ("proxy_bypass_local_addresses", json!("yes")),
+        ("analytics_enabled", json!("1")),
+        ("launch_browser", json!("always")),
+    ] {
+        let mut invalid = write.clone();
+        invalid["stored"][field] = bad;
+        assert_eq!(
+            put(&op, &url, &invalid).send().await?.status(),
+            400,
+            "{field}"
+        );
+    }
+
+    write["stored"]["instance_name"] = json!("Living Room Media");
+    write["stored"]["authentication_method"] = json!("oidc");
+    write["stored"]["authentication_required"] = json!("disabled_for_local_addresses");
+    write["stored"]["oidc_issuer"] = json!("https://idp.example/realms/home");
+    write["stored"]["oidc_origin"] = json!("https://media.example");
+    write["stored"]["oidc_client_id"] = json!("hrrdarr-web");
+    write["stored"]["oidc_subject"] = json!("owner-sub-1");
+    // An unpinned proxy cannot receive deployment credentials. Use a supported suffix rule.
+    let mut unpinned = write.clone();
+    unpinned["stored"]["proxy_username"] = json!("proxy-user");
+    assert_eq!(put(&op, &url, &unpinned).send().await?.status(), 400);
+    write["stored"]["proxy_bypass_filter"] = json!(".internal,10.0.0.0/8");
+    write["stored"]["proxy_bypass_local_addresses"] = json!("false");
+    write["stored"]["analytics_enabled"] = json!("true");
+    write["stored"]["launch_browser"] = json!("true");
+
+    let saved = json_reply(put(&op, &url, &write), 200).await?;
+    assert_eq!(saved["stored"]["instance_name"], "Living Room Media");
+    assert_eq!(saved["stored"]["authentication_method"], "oidc");
+    assert_eq!(
+        saved["stored"]["authentication_required"],
+        "disabled_for_local_addresses"
+    );
+    assert_eq!(
+        saved["stored"]["oidc_issuer"],
+        "https://idp.example/realms/home"
+    );
+    assert_eq!(saved["stored"]["proxy_bypass_local_addresses"], "false");
+    assert_eq!(saved["stored"]["analytics_enabled"], "true");
+    assert_eq!(saved["stored"]["launch_browser"], "true");
+    assert_eq!(saved["restart_required"], true);
+    assert_eq!(get(&op, &url).await, saved);
+    Ok(())
+}
+
+#[tokio::test]
+async fn saved_basic_and_local_policy_are_applied_on_restart() -> Result<(), Error> {
+    let (tmp, db) = fixture().await?;
+    let (server, base) = serve(&db, None, Some("")).await?;
+    let op = operator(&base, &tmp.0.join("host.db")).await?;
+    let url = format!("{base}{PREFERENCES}");
+    let initial = get(&op, &url).await;
+    let mut write = json!({"revision": initial["revision"], "stored": initial["stored"]});
+    write["stored"]["authentication_method"] = json!("basic");
+    write["stored"]["authentication_required"] = json!("disabled_for_local_addresses");
+    let saved = json_reply(put(&op, &url, &write), 200).await?;
+    assert_eq!(saved["active"]["authentication_method"], "forms");
+    drop(server);
+    let (_server, base) = serve(&db, None, Some("")).await?;
+    let current = json_reply(op.get(format!("{base}{HOST}")), 200).await?;
+    assert_eq!(current["auth_method"], "basic");
+    assert_eq!(current["auth_required"], "disabled_for_local_addresses");
+    Ok(())
+}

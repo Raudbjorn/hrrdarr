@@ -1,9 +1,25 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {fromInput,toInput,reorder,addGroup,moveLeaf,dissolve,setAllowed,validateDraft} from '../src/lib/profile-draft.ts';
+import {fromInput,toInput,reorder,reorderDisplay,moveItem,moveLeafToRootAt,addGroup,moveLeaf,dissolve,setAllowed,validateDraft} from '../src/lib/profile-draft.ts';
 const leaf = id => ({kind:'quality',quality_id:id,allowed:true,min_size:null,max_size:null,preferred_size:null});
 const policy = {upgrade_allowed:true,cutoff:{kind:'group',position:1},min_format_score:0,cutoff_format_score:0,min_upgrade_format_score:1,language_id:null,format_items:[]};
 const input = () => ({name:'HD',items:[leaf(1),{kind:'group',name:'Web',allowed:true,items:[leaf(3),leaf(5)]}],policy});
+test('highest-priority-first visual reorder maps visual up/down to higher/lower wire indices',()=>{
+ const d=fromInput({name:'Order',items:[leaf(1),leaf(2),leaf(3)],policy:null});
+ // Visual up (-1) promotes wire index 0 (lowest) to index 1 (higher priority).
+ d.roots=reorderDisplay(d.roots,0,-1);
+ assert.deepEqual(d.roots.map(r=>r.item.quality_id),[2,1,3]);
+ // Visual down (+1) demotes wire index 2 (highest) to index 1.
+ d.roots=reorderDisplay(d.roots,2,1);
+ assert.deepEqual(d.roots.map(r=>r.item.quality_id),[2,3,1]);
+ // Drag-drop moveItem and moveLeafToRootAt preserve exact wire positions.
+ d.roots=moveItem(d.roots,0,2);
+ assert.deepEqual(d.roots.map(r=>r.item.quality_id),[3,1,2]);
+ const g=fromInput(input());
+ moveLeafToRootAt(g,1,0,0);
+ assert.equal(g.roots[0].item.quality_id,3);
+ assert.deepEqual(g.roots[2].item.items.map(l=>l.quality_id),[5]);
+});
 test('group cutoff follows root reordering and dissolution demands an explicit new choice',()=>{
  const d=fromInput(input()); d.roots=reorder(d.roots,1,-1);
  assert.deepEqual(toInput(d).policy.cutoff,{kind:'group',position:0});

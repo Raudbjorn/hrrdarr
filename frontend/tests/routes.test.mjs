@@ -9,11 +9,19 @@ import {activeNavHref,parseHash,hashFor,libraryHash,scanHash,slugHash,permalinkH
 // TV lookup language is distinct from local metadata consumers.
 // Tasks has its own System route so sign-in can restore an interrupted command.
 // Setup is addressable so it can be run again from Settings.
-const EXPECTED_VIEWS=['setup','tasks','events','logs','update-logs','updates','discover','metadatasource','library','statistics','ui','status','health','backup','providers','activity','blocklist','rss','qualities','profiles','naming','import-existing','custom-formats','tags','media-management','general','history','wanted-missing','wanted-cutoff','calendar','collections','autotagging','notifications','metadata','import-lists'];
+// Reasoning (#908): split #/settings/indexers and #/settings/downloadclients into dedicated
+// views while retaining #/settings/providers as a compatibility alias.
+const EXPECTED_VIEWS=['setup','tasks','events','logs','update-logs','updates','discover','metadatasource','library','statistics','ui','status','health','backup','providers','indexers','download-clients','activity','blocklist','rss','qualities','profiles','naming','import-existing','custom-formats','tags','media-management','general','history','wanted-missing','wanted-cutoff','calendar','collections','autotagging','notifications','metadata','import-lists'];
 
 test('table covers exactly the existing views',()=>{
   assert.deepEqual([...VIEW_IDS].sort(),[...EXPECTED_VIEWS].sort());
   assert.equal(hashFor('tasks'),'#/system/tasks');
+  assert.equal(hashFor('indexers'),'#/settings/indexers');
+  assert.equal(hashFor('download-clients'),'#/settings/downloadclients');
+  assert.equal(hashFor('providers'),'#/settings/providers');
+  assert.deepEqual(parseHash('#/settings/indexers'),{kind:'view',view:'indexers'});
+  assert.deepEqual(parseHash('#/settings/downloadclients'),{kind:'view',view:'download-clients'});
+  assert.deepEqual(parseHash('#/settings/providers'),{kind:'view',view:'providers'});
 });
 
 test('every view round-trips and has a unique path',()=>{
@@ -137,6 +145,9 @@ test('settings index lists only implemented views and no unavailable section',()
   // The local metadata writer is now a navigable settings section.
   assert.deepEqual(parseHash('#/settings/metadata'),{kind:'view',view:'metadata'});
   assert.ok(SETTINGS_SECTIONS.some(s=>s.view==='metadata'&&s.label==='Metadata'));
+  assert.ok(SETTINGS_SECTIONS.some(s=>s.view==='indexers'&&s.label==='Indexers'));
+  assert.ok(SETTINGS_SECTIONS.some(s=>s.view==='download-clients'&&s.label==='Download clients'));
+  assert.equal(SETTINGS_SECTIONS.some(s=>s.view==='providers'),false);
   // Logs and updates moved to System. Settings must not advertise broken routes.
   assert.deepEqual(UNAVAILABLE_SECTIONS,[]);
   for(const [name,path] of [['events','events'],['logs','logs/files'],['update-logs','logs/files/update'],['updates','updates']]){

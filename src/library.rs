@@ -694,6 +694,15 @@ impl Default for LibraryView {
 #[serde(deny_unknown_fields)]
 struct LibraryPreferences {
     default_domain: Domain,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    theme: Option<display::Theme>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    language: Option<display::InterfaceLanguage>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    header_color: Option<display::HeaderColor>,
     tv: LibraryView,
     movies: LibraryView,
 }
@@ -794,6 +803,9 @@ async fn read_ui_settings(c: &Connection) -> Result<UiSettings> {
             revision: 0,
             library: LibraryPreferences {
                 default_domain: Domain::Tv,
+                theme: None,
+                language: None,
+                header_color: None,
                 tv: LibraryView::default(),
                 movies: LibraryView::default(),
             },
@@ -891,13 +903,39 @@ pub(crate) async fn advance_ui_revision(c: &Connection) -> Result<()> {
 }
 
 async fn write_ui_settings(c: &Connection, mut settings: UiSettings) -> Result<UiSettings> {
-    // Older editors omit display settings. Merge only inside the revision-checked write.
+    // Older editors omit display and global appearance settings. Merge only inside the revision-checked write.
     let library = &mut settings.library;
-    if settings.revision != 0 && (library.tv.display.is_none() || library.movies.display.is_none())
+    if settings.revision != 0
+        && (library.tv.display.is_none()
+            || library.movies.display.is_none()
+            || library.theme.is_none()
+            || library.language.is_none()
+            || library.header_color.is_none())
     {
         let old = read_ui_settings(c).await?.library;
+        // An explicit language edit in a pair of scoped displays switches out of
+        // global mode. Legacy writes that omit the key and leave languages alone
+        // must retain the global setting.
+        let scoped_edit = library.language.is_none()
+            && library.tv.display.is_some()
+            && library.movies.display.is_some()
+            && [(&library.tv, &old.tv), (&library.movies, &old.movies)]
+                .iter()
+                .any(|(new, previous)| {
+                    new.display.as_ref().map(|d| d.language)
+                        != previous
+                            .display
+                            .as_ref()
+                            .map(|d| d.language)
+                            .or(old.language)
+                });
         library.tv.display = library.tv.display.take().or(old.tv.display);
         library.movies.display = library.movies.display.take().or(old.movies.display);
+        library.theme = library.theme.take().or(old.theme);
+        if !scoped_edit {
+            library.language = library.language.or(old.language);
+        }
+        library.header_color = library.header_color.take().or(old.header_color);
     }
     let json = serde_json::to_string(library).map_err(|_| bad("Invalid library preferences"))?;
     let changed = if settings.revision == 0 {
