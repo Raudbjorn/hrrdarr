@@ -11,7 +11,7 @@ pub use rotation::{
     parse_valid_filename,
 };
 pub use subscriber::LogSubscriber;
-pub use writer::PruneOutcome;
+pub use writer::CommittedPrune;
 
 use std::{
     collections::VecDeque,
@@ -203,6 +203,7 @@ impl RingState {
         }
     }
 
+    #[cfg(test)]
     pub(super) fn bump_disk_generation(&mut self, stream: DiskStream) -> u64 {
         match stream {
             DiskStream::Application => {
@@ -509,21 +510,36 @@ impl LogStore {
         writer.read(stream, filename, scope_filter)
     }
 
-    /// Generation-guarded disk prune for native diagnostics clears. Does not
-    /// touch in-memory event entries (which are cleared via `/api/v1/system/events`).
-    pub fn prune_disk_if_generation(
+    /// Pure in-memory validation and FIFO reservation for a two-phase native
+    /// diagnostics clear. Call inside a short SQLite `Immediate` transaction
+    /// before `tx.commit()` (zero disk I/O), then call `release_and_wait()`
+    /// after `tx.commit()` succeeds (or drop on rollback to abort disk deletion).
+    pub fn reserve_disk_prune_if_generation(
         &self,
         stream: DiskStream,
         expected_gen: u64,
-    ) -> io::Result<PruneOutcome> {
+    ) -> io::Result<Option<CommittedPrune>> {
         let Some(writer) = &self.disk else {
-            return Ok(if expected_gen == 0 {
-                PruneOutcome::Pruned(0)
-            } else {
-                PruneOutcome::Conflict
-            });
+            return Ok(None);
         };
-        writer.prune_if_generation(stream, expected_gen)
+        writer.reserve_prune_if_generation(&self.ring, stream, expected_gen)
+    }
+
+    /// Pure in-memory check that no disk write or prune has advanced `stream`
+    /// beyond `observed_empty_gen` since an empty `list_files_with_generation`.
+    pub fn confirm_disk_generation_unchanged(
+        &self,
+        stream: DiskStream,
+        observed_empty_gen: u64,
+    ) -> bool {
+        let Some(writer) = &self.disk else {
+            return observed_empty_gen == 0;
+        };
+        let Ok(state) = self.ring.lock() else {
+            return false;
+        };
+        writer.applied_generation(stream) == observed_empty_gen
+            && state.disk_generation(stream) == observed_empty_gen
     }
 
     /// Scoped disk prune for V3 `ClearLog` / `DeleteLogFiles` / `DeleteUpdateLogFiles`.
