@@ -834,7 +834,7 @@ Controller differences remain explicit. Listing requires a target and uses polli
 | api.081 | Movie | R `Movies/AlternativeTitleController.cs` | library | api.049 | 6 | Verified | `GET alttitle`; `GET alttitle/{id}` |
 | api.082 | Movie | R `Collections/CollectionController.cs` | library | api.036 | 6 | Verified | `GET,PUT collection`; `GET,PUT collection/{id}` |
 | api.083 | Movie | R `Credits/CreditController.cs` | library | api.037 | 6 | Verified | `GET credit`; `GET credit/{id}` |
-| api.084 | Movie | R `ExtraFiles/ExtraFileController.cs` | library | api.038 | 6 | Verified | [#911](https://github.com/Raudbjorn/hrrdarr/issues/911) `movie_companions_are_read_only_and_scoped_to_the_movie_mount` offline inventory · `GET extrafile` |
+| api.084 | Movie | R `ExtraFiles/ExtraFileController.cs` | library | api.038 | 6 | Verified | `GET extrafile` |
 | api.085 | Movie | R `FileSystem/FileSystemController.cs` | library | api.011 | 6 | Verified | `GET filesystem`; `GET filesystem/mediafiles`; `GET filesystem/type` |
 | api.086 | Movie | R `ManualImport/ManualImportController.cs` | library | api.018 | 6 | Verified | `GET,POST manualimport` |
 | api.087 | Movie | R `MediaCovers/MediaCoverController.cs` | library | api.019 | 6 | Verified | `GET mediacover/{movieId}/{filename}` |
@@ -911,6 +911,8 @@ The scanner infers language tags from filenames and limits the other category to
 The [panel contract test](../frontend/tests/extra-files.test.mjs) includes the `zhtw` alias and regional tags.
 The [file panel journey](../frontend/tests/file-metadata-browser.mjs) opens and refreshes TV and
 movie listings with colliding file IDs. V3 IDs describe a directory snapshot.
+The V3 test `movie_companions_are_read_only_and_scoped_to_the_movie_mount` checks offline
+inventory for [#911](https://github.com/Raudbjorn/hrrdarr/issues/911).
 Migration 0300 extends the 0295 snapshot tables with local discovery and size. Imports,
 rescans and the rename journal maintain [title-relative companion records](../src/media_files/extras/inventory.rs).
 Video deletion retires local records, leaving snapshot metadata detached. These records do not
