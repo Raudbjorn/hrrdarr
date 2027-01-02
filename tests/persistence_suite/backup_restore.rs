@@ -2018,6 +2018,17 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
                 );
                 &previous_v3_companion
             }
+            "discovery_candidate_metadata" => {
+                "ALTER TABLE movie_discovery_candidates DROP COLUMN overview;
+                 ALTER TABLE movie_discovery_candidates DROP COLUMN runtime;
+                 ALTER TABLE movie_discovery_candidates DROP COLUMN in_cinemas;
+                 ALTER TABLE movie_discovery_candidates DROP COLUMN status;
+                 ALTER TABLE movie_discovery_candidates DROP COLUMN certification;
+                 ALTER TABLE movie_discovery_candidates DROP COLUMN certification_country;
+                 ALTER TABLE movie_discovery_candidates DROP COLUMN studio;
+                 ALTER TABLE movie_discovery_candidates DROP COLUMN genres_json;
+                 ALTER TABLE movie_discovery_candidates DROP COLUMN ratings_json;"
+            }
             "indexer_policies_and_rss_detection" => {
                 let src = include_str!("../../migrations/0291_indexer_policies_and_rss_detection.sql");
                 let end = src.find("DROP TRIGGER indexer_status_insert;").unwrap();

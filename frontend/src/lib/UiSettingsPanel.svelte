@@ -87,7 +87,7 @@
       <fieldset>
         <legend>{domain==='tv'?tr('TV series'):tr('Movies')}</legend>
         <div class="fields">
-          <label>{tr("View")}<select bind:value={view.layout}><option value="table">{tr("Table")}</option><option value="posters">{tr("Posters")}</option></select></label>
+          <label>{tr("View")}<select bind:value={view.layout}><option value="table">{tr("Table")}</option><option value="posters">{tr("Posters")}</option><option value="overview">{tr("Overview")}</option></select></label>
           <label>{tr("Titles per page")}<select bind:value={view.limit}>{#each [10,25,50,100] as size}<option value={size}>{size}</option>{/each}</select></label>
           <label>{tr("Sort by")}<select bind:value={view.sort}>{#each sortKeys(domain) as key}<option value={key}>{tr(columns[key])}</option>{/each}</select></label>
           <label><input type="checkbox" bind:checked={view.descending}/>{tr("Descending")}</label>

@@ -40,7 +40,9 @@ export function summarize(detail: RenameCommandDetail): string {
   return `Rename finished. ${counts}`;
 }
 
-export type RunOutcome = { ok: true; detail: RenameCommandDetail } | { ok: false; error: string; commandId?: string };
+export type RunOutcome =
+  | { ok: true; detail: RenameCommandDetail }
+  | { ok: false; error: string; commandId?: string; uncertain?: boolean };
 export const POLL_MS = 750;
 export const POLL_LIMIT = 800; // about ten minutes; the command itself keeps running if exceeded
 /**
@@ -55,17 +57,28 @@ export async function runRename(
   sleep: (ms: number) => Promise<void> = ms => new Promise(r => setTimeout(r, ms)),
 ): Promise<RunOutcome> {
   const created = await createRenameCommand(input);
-  if (!created.ok) return { ok: false, error: created.error };
+  if (!created.ok) {
+    return {
+      ok: false,
+      error: created.error,
+      uncertain: !created.status || created.status >= 500,
+    };
+  }
   onUpdate(created.data);
   const id = created.data.id;
   for (let i = 0; i < POLL_LIMIT && alive(); i++) {
     const read = await getRenameCommand(id);
     if (!alive()) break;
-    if (!read.ok) return { ok: false, error: read.error, commandId: id };
+    if (!read.ok) return { ok: false, error: read.error, commandId: id, uncertain: true };
     onUpdate(read.data);
     if (isTerminal(read.data)) return { ok: true, detail: read.data };
     await sleep(POLL_MS);
   }
-  return { ok: false, error: alive() ? 'Rename is still running; check its status later.' : 'Stopped waiting for the rename.', commandId: id };
+  return {
+    ok: false,
+    error: alive() ? 'Rename is still running; check its status later.' : 'Stopped waiting for the rename.',
+    commandId: id,
+    uncertain: true,
+  };
 }
 export const cancelRename = cancelRenameCommand;

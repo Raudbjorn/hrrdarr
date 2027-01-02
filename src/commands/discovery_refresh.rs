@@ -298,6 +298,15 @@ struct Row {
     imdb_id: Option<String>,
     poster_url: Option<String>,
     fanart_url: Option<String>,
+    overview: Option<String>,
+    runtime: Option<i64>,
+    in_cinemas: Option<String>,
+    status: Option<String>,
+    certification: Option<String>,
+    certification_country: Option<String>,
+    studio: Option<String>,
+    genres_json: Option<String>,
+    ratings_json: Option<String>,
     trending: Option<i64>,
     popular: Option<i64>,
     recommendation: Option<i64>,
@@ -310,11 +319,50 @@ impl Row {
         self.imdb_id = movie.imdb_id.clone();
         self.poster_url = movie.poster_url.clone();
         self.fanart_url = movie.fanart_url.clone();
+        if movie.overview.is_some() {
+            self.overview = movie.overview.clone();
+        }
+        if movie.runtime.is_some() {
+            self.runtime = movie.runtime;
+        }
+        if movie.in_cinemas.is_some() {
+            self.in_cinemas = movie.in_cinemas.clone();
+        }
+        if movie.status.is_some() {
+            self.status = movie.status.clone();
+        }
+        if self.certification_country.as_deref() != Some(movie.certification_country.as_str()) {
+            self.certification = None;
+            self.certification_country = Some(movie.certification_country.clone());
+        }
+        if let Some(cert) = &movie.certification {
+            self.certification = cert.clone();
+            self.certification_country = Some(movie.certification_country.clone());
+        }
+        if movie.studio.is_some() {
+            self.studio = movie.studio.clone();
+        }
+        if let Some(genres) = &movie.genres
+            && let Ok(encoded) = serde_json::to_string(genres)
+            && encoded.len() <= 65_536
+        {
+            self.genres_json = Some(encoded);
+        }
+        if let Some(ratings) = &movie.ratings {
+            if ratings.is_empty() {
+                self.ratings_json = Some("[]".into());
+            } else if let Ok(encoded) = serde_json::to_string(ratings)
+                && encoded.len() <= 8_192
+            {
+                self.ratings_json = Some(encoded);
+            }
+        }
     }
 }
 /// Sources fetched by one run; `None` keeps that source's previous snapshot.
 #[derive(Default)]
 struct Fetched {
+    country: String,
     trending: Option<Vec<DiscoveryCandidate>>,
     popular: Option<Vec<DiscoveryCandidate>>,
     recommendations: Option<Vec<(DiscoveryCandidate, i64)>>,
@@ -352,17 +400,32 @@ async fn recommended(c: &Connection) -> Result<Vec<(i64, i64)>> {
     }
     Ok(ids)
 }
+async fn certification_country(c: &Connection) -> Result<String> {
+    let mut rows = c
+        .query(
+            "SELECT country FROM movie_certification_settings WHERE id=1",
+            (),
+        )
+        .await?;
+    Ok(rows
+        .next()
+        .await?
+        .and_then(|r| r.get::<String>(0).ok())
+        .unwrap_or_else(|| "us".into()))
+}
 async fn fetch(
     c: &Connection,
     client: &MetadataClient,
     started: std::time::Instant,
 ) -> Result<Fetched> {
+    let country = certification_country(c).await?;
     let mut fetched = Fetched {
-        trending: source("trending", client.trending_movies().await),
+        country: country.clone(),
+        trending: source("trending", client.trending_movies_for(&country).await),
         ..Default::default()
     };
     if started.elapsed() < RUN_BUDGET {
-        fetched.popular = source("popular", client.popular_movies().await);
+        fetched.popular = source("popular", client.popular_movies_for(&country).await);
     }
     fetched.contacted = fetched.trending.is_some() || fetched.popular.is_some();
     let ranked = recommended(c).await?;
@@ -376,7 +439,10 @@ async fn fetch(
             complete = false;
             break;
         }
-        match source("recommendations", client.bulk_movies(chunk).await) {
+        match source(
+            "recommendations",
+            client.bulk_movies_for(chunk, &country).await,
+        ) {
             Some(movies) => {
                 fetched.contacted = true;
                 resolved.extend(movies);
@@ -453,7 +519,7 @@ async fn candidate_artwork(c: &Connection, tmdb_id: i64, row: &Row) -> Result<()
 async fn store(c: &Connection, fetched: &Fetched, timestamp: i64) -> Result<()> {
     let mut rows = c
         .query(
-            "SELECT tmdb_id,title,year,imdb_id,poster_url,fanart_url,trending_rank,popular_rank,recommendation_rank,recommended_by FROM movie_discovery_candidates ORDER BY tmdb_id LIMIT ?",
+            "SELECT tmdb_id,title,year,imdb_id,poster_url,fanart_url,trending_rank,popular_rank,recommendation_rank,recommended_by,overview,runtime,in_cinemas,status,certification,certification_country,studio,genres_json,ratings_json FROM movie_discovery_candidates ORDER BY tmdb_id LIMIT ?",
             [MAX_SNAPSHOT_ROWS + 1],
         )
         .await?;
@@ -471,6 +537,15 @@ async fn store(c: &Connection, fetched: &Fetched, timestamp: i64) -> Result<()> 
                 popular: r.get(7)?,
                 recommendation: r.get(8)?,
                 recommended_by: r.get(9)?,
+                overview: r.get(10)?,
+                runtime: r.get(11)?,
+                in_cinemas: r.get(12)?,
+                status: r.get(13)?,
+                certification: r.get(14)?,
+                certification_country: r.get(15)?,
+                studio: r.get(16)?,
+                genres_json: r.get(17)?,
+                ratings_json: r.get(18)?,
             },
         );
     }
@@ -481,6 +556,12 @@ async fn store(c: &Connection, fetched: &Fetched, timestamp: i64) -> Result<()> 
     // Clear every refreshed source first, then merge its new entries. Facts come from the most
     // recent fetch; within one run trending wins over popular, popular over recommendations.
     for row in snapshot.values_mut() {
+        if !fetched.country.is_empty()
+            && row.certification_country.as_deref() != Some(fetched.country.as_str())
+        {
+            row.certification = None;
+            row.certification_country = Some(fetched.country.clone());
+        }
         if fetched.trending.is_some() {
             row.trending = None;
         }
@@ -519,7 +600,7 @@ async fn store(c: &Connection, fetched: &Fetched, timestamp: i64) -> Result<()> 
     for (tmdb_id, row) in snapshot {
         candidate_artwork(c, tmdb_id, &row).await?;
         c.execute(
-            "INSERT INTO movie_discovery_candidates(tmdb_id,title,year,imdb_id,poster_url,fanart_url,trending_rank,popular_rank,recommendation_rank,recommended_by) VALUES(?,?,?,?,?,?,?,?,?,?)",
+            "INSERT INTO movie_discovery_candidates(tmdb_id,title,year,imdb_id,poster_url,fanart_url,trending_rank,popular_rank,recommendation_rank,recommended_by,overview,runtime,in_cinemas,status,certification,certification_country,studio,genres_json,ratings_json) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             params![
                 tmdb_id,
                 row.title,
@@ -530,7 +611,16 @@ async fn store(c: &Connection, fetched: &Fetched, timestamp: i64) -> Result<()> 
                 row.trending,
                 row.popular,
                 row.recommendation,
-                row.recommended_by
+                row.recommended_by,
+                row.overview,
+                row.runtime,
+                row.in_cinemas,
+                row.status,
+                row.certification,
+                row.certification_country,
+                row.studio,
+                row.genres_json,
+                row.ratings_json
             ],
         )
         .await?;

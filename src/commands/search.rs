@@ -570,6 +570,74 @@ pub(super) async fn season_pack_rule(
     Ok(())
 }
 
+/// `SingleEpisodeSearchMatchSpecification` (TV): rejects full-season pack releases when a
+/// search targets a single episode rather than a season/series search group or multi-episode
+/// Wanted season batch.
+pub(super) async fn single_episode_search_rule(
+    c: &Connection,
+    command: Uuid,
+    decision: &mut ReleaseDecision,
+) -> Result<()> {
+    if !matches!(
+        decision.parsed.as_ref().and_then(|p| p.numbering.as_ref()),
+        Some(crate::search::parser::Numbering::Season { .. })
+    ) {
+        return Ok(());
+    }
+    let Some(row) = c
+        .query(
+            "SELECT media_type, requested_episode_id, interactive_season
+             FROM search_commands WHERE id=?1",
+            [command.to_string()],
+        )
+        .await?
+        .next()
+        .await?
+    else {
+        return Ok(());
+    };
+    let media: String = row.get(0)?;
+    let episode_id: Option<i64> = row.get(1)?;
+    let season: Option<i64> = row.get(2)?;
+    if media != "tv" || episode_id.is_none() || season.is_some() {
+        return Ok(());
+    }
+    drop(row);
+    if c.query(
+        "SELECT 1 FROM tv_search_members WHERE command_id=?1 LIMIT 1",
+        [command.to_string()],
+    )
+    .await?
+    .next()
+    .await?
+    .is_some()
+    {
+        return Ok(());
+    }
+    let wanted_batch = c
+        .query(
+            "SELECT count(*)
+             FROM wanted_search_receipt_targets cur
+             JOIN wanted_search_receipts wr ON wr.request_id=cur.request_id AND wr.media_type='tv'
+             JOIN episodes ce ON ce.id=cur.target_id
+             JOIN wanted_search_receipt_targets sib ON sib.request_id=cur.request_id
+             JOIN episodes se ON se.id=sib.target_id AND se.series_id=ce.series_id AND se.season=ce.season
+             WHERE cur.command_id=?1 AND ce.season>=1",
+            [command.to_string()],
+        )
+        .await?
+        .next()
+        .await?
+        .map(|r| r.get::<i64>(0))
+        .transpose()?
+        .unwrap_or(0);
+    if wanted_batch >= 2 {
+        return Ok(());
+    }
+    decision.deny("full_season_release");
+    Ok(())
+}
+
 #[cfg(test)]
 async fn evaluate(
     c: &Connection,
@@ -621,6 +689,7 @@ async fn evaluate_for_source(
         &mut decision,
     )
     .await?;
+    single_episode_search_rule(c, command.id, &mut decision).await?;
     crate::search::deny_held(c, &mut decision)
         .await
         .map_err(|e| decision_error(e, "invalid_release"))?;
@@ -661,6 +730,9 @@ async fn evaluate_with_override_for_source(
     ));
     if spec.target.is_none() && !matches_target(&command.target, &decision.target) {
         decision.deny("requested_target_mismatch")
+    }
+    if spec.target.is_none() {
+        single_episode_search_rule(c, command.id, &mut decision).await?;
     }
     if release.facts.torrent.is_none()
         && rss::indexer_protocol(c, source.indexer_id).await?
@@ -2246,6 +2318,10 @@ fn manual_policy_reason(reason: &str) -> bool {
             | "revision_too_old"
             | "repack_upgrade_disabled"
             | "repack_group_mismatch"
+            | "already_imported"
+            | "grabbed_recently"
+            | "episode_file_contains_more_episodes"
+            | "full_season_release"
     )
 }
 

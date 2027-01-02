@@ -245,6 +245,18 @@ fn rejection(code: &str) -> String {
         "target_conflict" => "Another download of this title is not finished yet.".into(),
         "cutoff_met" => "The current file meets the cutoff.".into(),
         "size_outside_profile" => "The size is outside the profile limits.".into(),
+        "already_imported" => "This release has already been imported.".into(),
+        "grabbed_recently" => "A similar or better release was grabbed recently.".into(),
+        "episode_file_contains_more_episodes" => {
+            "The existing file covers additional episodes not included in this release.".into()
+        }
+        "full_season_release" => {
+            "Full season releases are not accepted for single-episode searches.".into()
+        }
+        "multi_season_pack" => "Multi-season packs are not supported.".into(),
+        "partial_season_pack" => "Partial season packs are not supported.".into(),
+        "split_episode" => "Split-episode releases are not supported.".into(),
+        "indexer_blocked" => "The indexer is temporarily disabled due to recent failures.".into(),
         _ => format!("Release rejected because of {}.", code.replace('_', " ")),
     }
 }
