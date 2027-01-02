@@ -193,10 +193,27 @@ async fn project(
     for name in fields.keys() {
         if !allowed.iter().any(|f| f["name"] == name.as_str())
             && !(name == "category" && key == "flood")
+            && !(name == "movieDirectory" && !app.is_tv() && key == "downloadstation")
         {
             return Err(invalid());
         }
     }
+    if !app.is_tv()
+        && key == "downloadstation"
+        && fields
+            .get("tvDirectory")
+            .is_some_and(|v| !v.is_null() && v != "")
+        && fields
+            .get("movieDirectory")
+            .is_some_and(|v| !v.is_null() && v != "")
+    {
+        return Err(invalid());
+    }
+    let has_movie_dir = !app.is_tv()
+        && key == "downloadstation"
+        && fields
+            .get("movieDirectory")
+            .is_some_and(|v| !v.is_null() && v != "");
     let seed = providers::seed::read(&mut fields, stored_seed)?;
     let credentials = credentials::read(&mut fields, key, app.is_tv(), has_credentials)?;
     let inherits_secret = has_credentials && matches!(credentials, crate::library::Change::Missing);
@@ -376,21 +393,66 @@ async fn project(
                 "add_paused"
             }
             "tags" | "postImportTags" if key == "flood" => {
-                // A native scope owns one active tag and at most one post-import tag.
                 let active = name == "tags";
-                v = match v.as_array().map(Vec::as_slice) {
-                    Some([tag]) if tag.is_string() => tag.clone(),
-                    Some([]) if !active => Value::Null,
-                    None if !active && v.is_null() => Value::Null,
+                let parsed: Option<Vec<Value>> = match v {
+                    Value::Array(tags) => {
+                        if tags.iter().any(|t| !t.is_string()) {
+                            return Err(invalid());
+                        }
+                        Some(tags)
+                    }
+                    Value::Null if !active => None,
                     _ => return Err(invalid()),
                 };
-                if active {
-                    "category"
-                } else {
-                    "imported_category"
+                match (active, parsed) {
+                    (true, Some(mut tags)) if !tags.is_empty() => {
+                        let first = tags.remove(0);
+                        scope["category"] = first;
+                        scope["extra_tags"] = Value::Array(tags);
+                    }
+                    (false, None) => {
+                        scope["imported_category"] = Value::Null;
+                        scope["extra_imported_tags"] = json!([]);
+                    }
+                    (false, Some(mut tags)) => {
+                        if tags.is_empty() {
+                            scope["imported_category"] = Value::Null;
+                            scope["extra_imported_tags"] = json!([]);
+                        } else {
+                            let first = tags.remove(0);
+                            scope["imported_category"] = first;
+                            scope["extra_imported_tags"] = Value::Array(tags);
+                        }
+                    }
+                    _ => return Err(invalid()),
                 }
+                continue;
             }
-            "additionalTags" if v == json!([]) => continue,
+            "additionalTags" if key == "flood" => {
+                v = indexer_selection(v)?;
+                "additional_tags"
+            }
+            "destination" if key == "flood" => {
+                if v == "" {
+                    v = Value::Null;
+                }
+                "directory"
+            }
+            "directory" if key == "aria2" => {
+                if v == "" {
+                    v = Value::Null;
+                }
+                "directory"
+            }
+            "tvDirectory" | "movieDirectory" if key == "downloadstation" => {
+                if name == "tvDirectory" && has_movie_dir {
+                    continue;
+                }
+                if v == "" {
+                    v = Value::Null;
+                }
+                "directory"
+            }
             "tvDirectory" if key == "usenetdownloadstation" => {
                 if v == "" {
                     v = Value::Null;
@@ -412,13 +474,6 @@ async fn project(
                     v = Value::Null;
                 }
                 "directory"
-            }
-            // These clients isolate domains via a native label, not an arbitrary directory.
-            "directory" | "destination" | "tvDirectory"
-                if (v.is_null() || v == "")
-                    && matches!(key, "aria2" | "flood" | "downloadstation") =>
-            {
-                continue;
             }
             "initialState" | "contentLayout" => {
                 let (field, options) = if name == "initialState" {

@@ -470,12 +470,26 @@ impl Session {
 /// How one configured domain is placed on, and recognised in, a shared client.
 struct Owner<'a> {
     directory: String,
+    imported_directory: Option<String>,
     label: Option<&'a str>,
     imported: Option<&'a str>,
 }
 impl<'a> Owner<'a> {
+    fn directories(&self) -> impl Iterator<Item = &str> {
+        std::iter::once(self.directory.as_str()).chain(self.imported_directory.as_deref())
+    }
     fn category(&self, directory: &str, labels: &[&str]) -> Result<Option<&'a str>> {
         let inside = within(directory, &self.directory);
+        if let Some(imported_dir) = &self.imported_directory {
+            let inside_imported = within(directory, imported_dir);
+            if inside && inside_imported {
+                return Err(QbitError::ScopeConflict);
+            }
+            if inside_imported {
+                return Ok(self.imported);
+            }
+            return Ok(inside.then_some(self.label.unwrap_or("")));
+        }
         let Some(active) = self.label else {
             return Ok(inside.then_some(""));
         };
@@ -507,8 +521,9 @@ struct Owners<'a> {
 fn owner<'a>(
     scope: &'a TransmissionScope,
     session: &Session,
+    vuze: bool,
 ) -> std::result::Result<Owner<'a>, TransmissionTestFailure> {
-    if scope.imported_category.is_some() && !session.labels_supported {
+    if scope.imported_category.is_some() && !session.labels_supported && !vuze {
         return Err(QbitError::UnsupportedFeature.into());
     }
     Ok(match &scope.placement {
@@ -522,12 +537,21 @@ fn owner<'a>(
             }
             Owner {
                 directory: join(base, category),
+                imported_directory: vuze
+                    .then(|| {
+                        scope
+                            .imported_category
+                            .as_deref()
+                            .map(|imp| join(base, imp))
+                    })
+                    .flatten(),
                 label: Some(category),
                 imported: scope.imported_category.as_deref(),
             }
         }
         TorrentPlacement::Directory { directory } => Owner {
             directory: directory.clone(),
+            imported_directory: None,
             label: None,
             imported: None,
         },
@@ -538,15 +562,20 @@ impl<'a> Owners<'a> {
         settings: &'a ProviderSettings,
         session: &Session,
     ) -> std::result::Result<Self, TransmissionTestFailure> {
+        let vuze = matches!(settings, ProviderSettings::Vuze { .. });
         let (ProviderSettings::Transmission { tv, movies, .. }
         | ProviderSettings::Vuze { tv, movies, .. }) = settings
         else {
             return Err(QbitError::ScopeConflict.into());
         };
-        let tv = tv.as_ref().map(|s| owner(s, session)).transpose()?;
-        let movies = movies.as_ref().map(|s| owner(s, session)).transpose()?;
+        let tv = tv.as_ref().map(|s| owner(s, session, vuze)).transpose()?;
+        let movies = movies
+            .as_ref()
+            .map(|s| owner(s, session, vuze))
+            .transpose()?;
         if let (Some(a), Some(b)) = (&tv, &movies)
-            && (within(&a.directory, &b.directory) || within(&b.directory, &a.directory))
+            && a.directories()
+                .any(|da| b.directories().any(|db| within(da, db) || within(db, da)))
         {
             return Err(TransmissionTestFailure {
                 error: QbitError::ScopeConflict,
@@ -1310,11 +1339,20 @@ pub async fn details(
         });
     }
     if rpc.vuze {
+        let owner = owners.get(domain)?;
+        let root = if owner.imported == Some(category) {
+            owner
+                .imported_directory
+                .as_deref()
+                .unwrap_or(&owner.directory)
+        } else {
+            &owner.directory
+        };
         super::vuze::normalize_output(
             &mut save_path,
             text(&torrent, "name", 1024)?,
             &mut result,
-            &owners.get(domain)?.directory,
+            root,
         )?;
     }
     Ok(TransmissionDetails {
@@ -1397,7 +1435,7 @@ pub async fn control(
     if expected.len() != 40 {
         return Err(QbitError::InvalidRequest);
     }
-    let (method, mut arguments) = match &action {
+    let (mut method, mut arguments) = match &action {
         Control::Pause => ("torrent-stop", json!({})),
         Control::Resume => ("torrent-start", json!({})),
         Control::Remove { delete_files } => (
@@ -1430,6 +1468,7 @@ pub async fn control(
         .await?
         .ok_or(QbitError::NotFound)?;
     let mut requested_labels = Vec::new();
+    let mut target_location: Option<String> = None;
     if change_category {
         let imported = configured
             .imported_category
@@ -1445,14 +1484,26 @@ pub async fn control(
             // were just observed, so no second write is needed.
             return Ok(());
         }
-        requested_labels = labels(&before)?;
-        let active = requested_labels
-            .iter_mut()
-            .find(|label| label.eq_ignore_ascii_case(category))
-            .ok_or(QbitError::ScopeConflict)?;
-        *active = imported;
-        arguments["labels"] = json!(requested_labels);
-        requested_labels.sort_unstable();
+        if rpc.vuze {
+            let location = owners
+                .get(domain)?
+                .imported_directory
+                .clone()
+                .ok_or(QbitError::UnsupportedFeature)?;
+            method = "torrent-set-location";
+            arguments["location"] = json!(location);
+            arguments["move"] = json!(true);
+            target_location = Some(location);
+        } else {
+            requested_labels = labels(&before)?;
+            let active = requested_labels
+                .iter_mut()
+                .find(|label| label.eq_ignore_ascii_case(category))
+                .ok_or(QbitError::ScopeConflict)?;
+            *active = imported;
+            arguments["labels"] = json!(requested_labels);
+            requested_labels.sort_unstable();
+        }
     }
     rpc.call(method, arguments)
         .await
@@ -1497,11 +1548,18 @@ pub async fn control(
         }
         Control::MarkImported | Control::ChangeCategory => {
             let (row, category) = after.as_ref().ok_or(QbitError::MutationUnknown)?;
-            let mut observed = labels(row).map_err(|_| QbitError::MutationUnknown)?;
-            observed.sort_unstable();
-            Some(*category) == configured.imported_category.as_deref()
-                && row["downloadDir"] == before["downloadDir"]
-                && observed == requested_labels
+            if let Some(location) = &target_location {
+                Some(*category) == configured.imported_category.as_deref()
+                    && row["downloadDir"]
+                        .as_str()
+                        .is_some_and(|dir| within(dir, location))
+            } else {
+                let mut observed = labels(row).map_err(|_| QbitError::MutationUnknown)?;
+                observed.sort_unstable();
+                Some(*category) == configured.imported_category.as_deref()
+                    && row["downloadDir"] == before["downloadDir"]
+                    && observed == requested_labels
+            }
         }
         _ => false,
     };
