@@ -338,6 +338,11 @@ pub(crate) async fn rescanned(
             None if policy.extra_extensions().any(|s| s == ext) => ExtraFileKind::Other,
             None => continue,
         };
+        // Import and rescan must agree even if movie.mkv shares a stem with movie.nfo.
+        if media == MediaDomain::Movies && movie_level(&path, &kind) {
+            store(&tx, &d, Association::Movie(owner), &path, Some(size), &kind).await?;
+            continue;
+        }
         // Match the longest stem in this directory. An ambiguous stem has no owner.
         let mut prefix = stem;
         let association = loop {
@@ -352,8 +357,7 @@ pub(crate) async fn rescanned(
                 break id.map(Association::File);
             }
             let Some((next, _)) = prefix.rsplit_once('.').filter(|(_, s)| !s.contains('/')) else {
-                break (media == MediaDomain::Movies && movie_level(&path, &kind))
-                    .then_some(Association::Movie(owner));
+                break None;
             };
             prefix = next;
         };
@@ -447,6 +451,23 @@ mod tests {
         assert_eq!(items.len(), 2);
         assert!(items.iter().all(|item| item.language_tags.is_empty()));
         // The schema accepts one file per movie. Shared extras must survive its replacement.
+        // Seed the title-owned NFO as import does, then rescan a video of the same name.
+        c.execute(
+            "UPDATE movie_files SET path='/film/movie.mkv' WHERE id=1",
+            (),
+        )
+        .await
+        .unwrap();
+        store(
+            &c,
+            &domain("movies").unwrap(),
+            Association::Movie(1),
+            "movie.nfo",
+            Some(4),
+            &ExtraFileKind::Metadata,
+        )
+        .await
+        .unwrap();
         rescanned(
             &c,
             MediaDomain::Movies,
@@ -455,15 +476,17 @@ mod tests {
             vec![
                 ("poster.jpg".into(), 1),
                 ("Subs/en.srt".into(), 2),
-                ("One.is.srt".into(), 3),
+                ("movie.is.srt".into(), 3),
+                ("movie.nfo".into(), 4),
             ],
         )
         .await
         .unwrap();
-        assert_eq!(read(&c, MediaDomain::Movies, 1).await.unwrap().len(), 3);
+        assert_eq!(read(&c, MediaDomain::Movies, 1).await.unwrap().len(), 4);
         c.execute_batch("DELETE FROM movie_files WHERE id=1; INSERT INTO movie_files(id,movie_id,path) VALUES(2,1,'/film/Replacement.mkv');").await.unwrap();
         let items = read(&c, MediaDomain::Movies, 2).await.unwrap();
-        assert_eq!(items.len(), 2);
+        assert_eq!(items.len(), 3);
+        assert!(items.iter().any(|item| item.relative_path == "movie.nfo"));
         assert!(items.iter().any(|item| item.relative_path == "poster.jpg"));
         assert!(
             items
