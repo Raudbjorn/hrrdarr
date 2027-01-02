@@ -993,7 +993,7 @@ async fn match_episodes(
                 .query(
                     "SELECT DISTINCT e.id,e.season,e.number,coalesce(e.unverified_scene_numbering,0)
                      FROM series_scene_coordinates sc
-                     JOIN episodes e ON e.series_id=sc.series_id AND e.season=sc.tvdb_season AND e.number=sc.tvdb_episode
+                     JOIN episodes e ON e.id=sc.episode_id
                      WHERE sc.series_id=?1 AND sc.scene_season=?2
                      ORDER BY e.season,e.number LIMIT 1001",
                     params![series_id, season],

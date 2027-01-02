@@ -255,12 +255,19 @@ pub(crate) async fn replace_scene_coordinates(
     series_id: i64,
     source: &str,
     index: &CoordinateIndex,
+    accepted: &BTreeMap<(u16, u16), (i64, Option<i64>)>,
 ) -> std::result::Result<usize, libsql::Error> {
-    let mut desired: Vec<(i64, i64, Option<i64>, i64, i64, Option<i64>, String)> = index
+    let mut desired: Vec<_> = index
         .stored_rows()
         .take(MAX_COORDINATES_PER_SERIES)
-        .map(|row| {
-            (
+        .filter_map(|row| {
+            let &(id, absolute) = accepted.get(&(row.tvdb.season, row.tvdb.episode))?;
+            if let (Some(a), Some(b)) = (row.tvdb.absolute, absolute)
+                && i64::from(a) != b
+            {
+                return None;
+            }
+            Some((
                 i64::from(row.tvdb.season),
                 i64::from(row.tvdb.episode),
                 row.tvdb.absolute.map(i64::from),
@@ -268,14 +275,15 @@ pub(crate) async fn replace_scene_coordinates(
                 i64::from(row.scene.episode),
                 row.scene.absolute.map(i64::from),
                 row.slot.as_str().to_owned(),
-            )
+                id,
+            ))
         })
         .collect();
     desired.sort();
     desired.dedup();
     let mut rows = c
         .query(
-            "SELECT tvdb_season,tvdb_episode,tvdb_absolute,scene_season,scene_episode,scene_absolute,slot
+            "SELECT tvdb_season,tvdb_episode,tvdb_absolute,scene_season,scene_episode,scene_absolute,slot,episode_id
              FROM series_scene_coordinates WHERE series_id=? AND source=?
              ORDER BY tvdb_season,tvdb_episode,scene_season,scene_episode,slot",
             params![series_id, source],
@@ -291,6 +299,7 @@ pub(crate) async fn replace_scene_coordinates(
             row.get::<i64>(4)?,
             row.get::<Option<i64>>(5)?,
             row.get::<String>(6)?,
+            row.get::<i64>(7)?,
         ));
     }
     drop(rows);
@@ -303,18 +312,18 @@ pub(crate) async fn replace_scene_coordinates(
         params![series_id, source],
     )
     .await?;
-    for (ts, te, ta, ss, se, sa, slot) in &desired {
+    for (ts, te, ta, ss, se, sa, slot, id) in &desired {
         c.execute(
-            "INSERT INTO series_scene_coordinates(series_id,tvdb_season,tvdb_episode,tvdb_absolute,scene_season,scene_episode,scene_absolute,slot,source)
-             VALUES(?,?,?,?,?,?,?,?,?)",
-            params![series_id, *ts, *te, *ta, *ss, *se, *sa, slot.as_str(), source],
+            "INSERT INTO series_scene_coordinates(series_id,tvdb_season,tvdb_episode,tvdb_absolute,scene_season,scene_episode,scene_absolute,slot,source,episode_id)
+             VALUES(?,?,?,?,?,?,?,?,?,?)",
+            params![series_id, *ts, *te, *ta, *ss, *se, *sa, slot.as_str(), source,*id],
         )
         .await?;
     }
     Ok(desired.len())
 }
 
-/// Loads all persisted scene coordinate mappings for a series: `(tvdb_season, tvdb_episode)` ->
+/// Loads all persisted scene coordinate mappings for a series: `(season, number)` ->
 /// list of `(scene_season, scene_episode)` across both primary `scene` and alternate `scene_2`.
 pub(crate) async fn series_scene_coordinate_map(
     c: &Connection,
@@ -322,10 +331,10 @@ pub(crate) async fn series_scene_coordinate_map(
 ) -> std::result::Result<BTreeMap<(i64, i64), Vec<(i64, i64)>>, libsql::Error> {
     let mut rows = c
         .query(
-            "SELECT DISTINCT tvdb_season,tvdb_episode,scene_season,scene_episode
-             FROM series_scene_coordinates
-             WHERE series_id=?
-             ORDER BY tvdb_season,tvdb_episode,scene_season,scene_episode
+            "SELECT DISTINCT e.season,e.number,sc.scene_season,sc.scene_episode
+             FROM series_scene_coordinates sc JOIN episodes e ON e.id=sc.episode_id
+             WHERE sc.series_id=?
+             ORDER BY e.season,e.number,sc.scene_season,sc.scene_episode
              LIMIT 20000",
             [series_id],
         )
@@ -357,8 +366,7 @@ pub(crate) async fn resolve_scene_episodes(
                  OR EXISTS (
                      SELECT 1 FROM series_scene_coordinates sc
                      WHERE sc.series_id=e.series_id
-                       AND sc.tvdb_season=e.season
-                       AND sc.tvdb_episode=e.number
+                       AND sc.episode_id=e.id
                        AND sc.scene_season=?2
                        AND sc.scene_episode=?3
                  )

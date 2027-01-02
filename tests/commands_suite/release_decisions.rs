@@ -972,8 +972,8 @@ async fn both_domain_decisions_and_real_search_consumer() {
         vec!["no_library_match"]
     );
     // An alternate scene coordinate in another season is a valid automation target.
-    c.execute_batch("INSERT INTO series_scene_coordinates(series_id,tvdb_season,tvdb_episode,scene_season,scene_episode,slot)
-        VALUES(1,1,1,5,7,'scene_2');").await.unwrap();
+    c.execute_batch("INSERT INTO series_scene_coordinates(episode_id,series_id,tvdb_season,tvdb_episode,scene_season,scene_episode,slot)
+        VALUES(1,1,1,1,5,7,'scene_2');").await.unwrap();
     let alternate = search::evaluate(
         &c,
         MediaDomain::Tv,
