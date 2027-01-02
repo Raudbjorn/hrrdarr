@@ -212,6 +212,7 @@ impl SignIn {
             basic,
             oidc,
             api_keys: self.api_keys.clone(),
+            v3_api_key_admin: self.v3_api_key_admin,
             session_limits: self.session_limits,
             url_base: String::new(),
         };
