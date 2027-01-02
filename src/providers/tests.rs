@@ -326,7 +326,7 @@ mod communication_error_tests {
                 "implementation": "qbittorrent",
                 "endpoint": endpoint,
                 "tv": { "category": "tv", "imported_category": null, "recent_priority": 0, "older_priority": 0 },
-                "movies": null
+                "movies": { "category": "movies", "imported_category": null, "recent_priority": 0, "older_priority": 0 }
             }
         }))
         .await;
@@ -339,7 +339,7 @@ mod communication_error_tests {
                 "implementation": "torznab",
                 "endpoint": format!("{endpoint}/api"),
                 "tv": { "categories": [5030], "anime_categories": [] },
-                "movies": null
+                "movies": { "categories": [2000] }
             }
         }))
         .await;
@@ -352,7 +352,7 @@ mod communication_error_tests {
                 "implementation": "torznab",
                 "endpoint": format!("{endpoint}/api"),
                 "tv": { "categories": [5030], "anime_categories": [] },
-                "movies": null
+                "movies": { "categories": [2000] }
             }
         }))
         .await;
@@ -383,7 +383,8 @@ mod communication_error_tests {
         assert!(matches!(prepared, download::PreparedSubmission::Torrent(_)));
 
         // Conversely, an indexer configured with a 1s timeout fails cleanly under its own budget
-        // and records indexer backoff even when the download client has a longer timeout.
+        // and records indexer backoff even when the download client has a longer timeout (exercising
+        // the Movie domain alongside the TV grab above).
         c.execute(
             "UPDATE provider_http_options SET timeout_seconds=10 WHERE provider_id=?",
             [client_id.to_string()],
@@ -394,7 +395,7 @@ mod communication_error_tests {
             .prepare_download(
                 &client_id.to_string(),
                 1,
-                crate::db::MediaTarget::Episode(1),
+                crate::db::MediaTarget::Movie(1),
                 make_source(),
                 SeedLimits::default(),
                 Some(download::LocatorOwner {
@@ -411,7 +412,7 @@ mod communication_error_tests {
         assert_eq!(failure.error.code, "refresh_timeout");
         let backoff_failures: i64 = c
             .query(
-                "SELECT failure_count FROM indexer_status WHERE provider_id=? AND media_type='tv'",
+                "SELECT failure_count FROM indexer_status WHERE provider_id=? AND media_type='movies'",
                 [fast_indexer_id.to_string()],
             )
             .await

@@ -1131,7 +1131,6 @@ impl RefreshClient {
     }
     async fn run_until_deadline<T, F: std::future::Future<Output = T>>(
         deadline: tokio::time::Instant,
-        heartbeat_worker: bool,
         work: F,
     ) -> Option<T> {
         tokio::pin!(work);
@@ -1143,11 +1142,11 @@ impl RefreshClient {
         loop {
             tokio::select! {
                 biased;
+                _ = &mut sleep => return None,
                 value = &mut work => return Some(value),
-                _ = heartbeat.tick(), if heartbeat_worker => {
+                _ = heartbeat.tick() => {
                     let _ = crate::import::WORKER_HASH.try_with(|w| w.send_replace(()));
                 },
-                _ = &mut sleep => return None,
             }
         }
     }
@@ -1217,39 +1216,60 @@ impl RefreshClient {
         .map_err(|e| preparation_error(e.into()))?
         .with_timeout(indexer_timeout);
         operation.guard_revision(&context.db, &indexer, None);
-        let fetched = async {
-            indexer_backoff::admit(&context.db, &indexer, media)
-                .await
-                .map_err(lookup)?;
-            match operation.get_torrent(&url, &headers).await {
-                Ok(resolved) => {
+        let admitted_backoff = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            indexer_backoff::admit_observed(&context.db, &indexer, media),
+        )
+        .await
+        .map_err(|_| PreparationError::release(RefreshError::new("refresh_timeout", true)))?
+        .map_err(lookup)?;
+        let outcome =
+            Self::run_until_deadline(operation.deadline(), operation.get_torrent(&url, &headers))
+                .await;
+        match outcome {
+            Some(Ok(resolved)) => {
+                tokio::time::timeout(
+                    std::time::Duration::from_secs(5),
                     indexer_backoff::record(
                         &context.db,
                         &indexer,
                         media,
-                        Some(indexer_backoff::Observation::Success),
-                    )
-                    .await
-                    .map_err(lookup)?;
-                    Ok(resolved)
-                }
-                Err(error) => {
-                    let observation = indexer_backoff::observation(&Err::<(), _>(error.into()));
-                    indexer_backoff::record(&context.db, &indexer, media, observation)
-                        .await
-                        .map_err(lookup)?;
-                    Err(preparation_error(error.into()))
-                }
+                        Some(indexer_backoff::Observation::SuccessIfUnchanged(
+                            admitted_backoff,
+                        )),
+                    ),
+                )
+                .await
+                .map_err(|_| PreparationError::release(RefreshError::new("refresh_timeout", true)))?
+                .map_err(lookup)?;
+                *source = resolved;
+                Ok(())
             }
-        };
-        *source = Self::run_until_deadline(
-            operation.deadline(),
-            indexer_timeout.is_some_and(|t| t > std::time::Duration::from_secs(15)),
-            fetched,
-        )
-        .await
-        .ok_or_else(|| PreparationError::release(RefreshError::new("refresh_timeout", true)))??;
-        Ok(())
+            Some(Err(error)) => {
+                let observation = indexer_backoff::observation(&Err::<(), _>(error.into()));
+                tokio::time::timeout(
+                    std::time::Duration::from_secs(5),
+                    indexer_backoff::record(&context.db, &indexer, media, observation),
+                )
+                .await
+                .map_err(|_| PreparationError::release(RefreshError::new("refresh_timeout", true)))?
+                .map_err(lookup)?;
+                Err(preparation_error(error.into()))
+            }
+            None => {
+                let observation =
+                    indexer_backoff::observation(&Err::<(), _>(http::HttpError::Timeout.into()));
+                let _ = tokio::time::timeout(
+                    std::time::Duration::from_secs(5),
+                    indexer_backoff::record(&context.db, &indexer, media, observation),
+                )
+                .await;
+                Err(PreparationError::release(RefreshError::new(
+                    "refresh_timeout",
+                    true,
+                )))
+            }
+        }
     }
 
     pub(crate) async fn prepare_download(
@@ -1420,13 +1440,9 @@ impl RefreshClient {
             }
             Ok(prepared)
         };
-        Self::run_until_deadline(
-            operation.deadline(),
-            client_timeout.is_some_and(|t| t > std::time::Duration::from_secs(15)),
-            work,
-        )
-        .await
-        .ok_or_else(|| PreparationError::release(RefreshError::new("refresh_timeout", true)))?
+        Self::run_until_deadline(operation.deadline(), work)
+            .await
+            .ok_or_else(|| PreparationError::release(RefreshError::new("refresh_timeout", true)))?
     }
     pub(crate) async fn submit_download(
         &self,
@@ -1588,9 +1604,9 @@ impl RefreshClient {
                 .map_err(|e| preserve_phase(refresh_error(http_error(e).0)))?;
             result
         };
-        let outcome = tokio::time::timeout_at(operation.deadline(), work)
+        let outcome = Self::run_until_deadline(operation.deadline(), work)
             .await
-            .map_err(|_| RefreshError::new("refresh_timeout", true))?;
+            .ok_or_else(|| RefreshError::new("refresh_timeout", true))?;
         match &outcome {
             Ok(_) => tracing::info!(
                 target: "hrrdarr::providers::download",
@@ -1804,9 +1820,9 @@ impl RefreshClient {
             .map_err(refresh_error)?;
             result.map_err(|e| refresh_error(indexer_error(e, &operation).0))
         };
-        let outcome = tokio::time::timeout_at(operation.deadline(), work)
+        let outcome = Self::run_until_deadline(operation.deadline(), work)
             .await
-            .map_err(|_| RefreshError::new("refresh_timeout", true))?;
+            .ok_or_else(|| RefreshError::new("refresh_timeout", true))?;
         let scope = match indexer_backoff::domain(request) {
             MediaDomain::Tv => "tv",
             MediaDomain::Movies => "movies",
@@ -1889,9 +1905,9 @@ impl RefreshClient {
                 .map_err(|e| refresh_error(http_error(e).0))?;
             result
         };
-        let outcome = tokio::time::timeout_at(operation.deadline(), work)
+        let outcome = Self::run_until_deadline(operation.deadline(), work)
             .await
-            .map_err(|_| RefreshError::new("refresh_timeout", true))?;
+            .ok_or_else(|| RefreshError::new("refresh_timeout", true))?;
         let scope = match domain {
             MediaDomain::Tv => "tv",
             MediaDomain::Movies => "movies",

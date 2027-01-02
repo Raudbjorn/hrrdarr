@@ -816,14 +816,10 @@ impl<'a> HttpOperation<'a> {
                     SenderMode::Default
                 };
                 // Remote-resolving proxies (HTTP/HTTPS, socks4a, socks5h) receive the hostname and
-                // bypass PolicyResolver. Fail closed on guarded cross-origin hostname redirects
-                // rather than letting the proxy resolve an unverified internal name.
-                if matches!(
-                    next_mode,
-                    SenderMode::PublicDns | SenderMode::AllowlistedDns
-                ) && cross_origin_seen
-                    && self.client.dns_delegation.delegates_dns(&next)
-                {
+                // bypass PolicyResolver. Fail closed on any cross-origin hostname redirect
+                // (including SenderMode::Default port switches on loopback/localhost) rather than
+                // letting the proxy resolve an unverified internal destination.
+                if cross_origin_seen && self.client.dns_delegation.delegates_dns(&next) {
                     return Err(HttpError::Redirect);
                 }
                 hop_sender = self.select_sender(&next, next_mode);
@@ -2250,7 +2246,7 @@ mod tests {
         let internal_hits = Arc::new(AtomicUsize::new(0));
         let hits = internal_hits.clone();
         let proxy_server = tokio::spawn(async move {
-            for _ in 0..3 {
+            for _ in 0..5 {
                 let Ok((mut stream, _)) = proxy_listener.accept().await else {
                     break;
                 };
@@ -2262,13 +2258,17 @@ mod tests {
                 }
                 let text = String::from_utf8_lossy(&req);
                 let first = text.lines().next().unwrap_or("");
-                let response = if first.contains("internal-name") {
+                let response = if first.contains("internal-name")
+                    || first.contains("localhost:8002")
+                {
                     hits.fetch_add(1, Ordering::SeqCst);
                     "HTTP/1.1 200 OK\r\nContent-Length: 6\r\nConnection: close\r\n\r\nsecret"
                 } else if first.contains("/same-origin") {
                     "HTTP/1.1 302 Found\r\nLocation: http://provider.example/final\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
                 } else if first.contains("/final") {
                     "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
+                } else if first.contains("localhost:8001") {
+                    "HTTP/1.1 302 Found\r\nLocation: http://localhost:8002/secret\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
                 } else {
                     "HTTP/1.1 302 Found\r\nLocation: http://internal-name:8080/secret\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
                 };
@@ -2321,6 +2321,20 @@ mod tests {
             op.get("http://provider.example/cross-origin", &[])
                 .await
                 .unwrap_err(),
+            HttpError::Redirect
+        );
+        drop(op);
+
+        // Query-bearing loopback/localhost redirect to another port (SenderMode::Default) also
+        // fails closed under a remote-DNS proxy so the proxy never resolves local services.
+        let op = client.operation(Uuid::new_v4()).unwrap();
+        assert_eq!(
+            op.get(
+                "http://localhost:8001/api",
+                &[("t".into(), "tvsearch".into())]
+            )
+            .await
+            .unwrap_err(),
             HttpError::Redirect
         );
         assert_eq!(internal_hits.load(Ordering::SeqCst), 0);
