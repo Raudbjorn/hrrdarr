@@ -203,11 +203,12 @@ async fn upgrade76_preserves_both_domains_unknowns_and_multiple_memberships() ->
         row.push_str(&"|Null".repeat(5));
     }
     // Reasoning (#895): 0294 appends nullable seasons.title [1] and 3 episode placement columns [2].
+    // 0305 leaves season banner_url and episode credits_json unknown until refresh.
     for row in &mut before[1] {
-        row.push_str("|Null");
+        row.push_str("|Null|Null");
     }
     for row in &mut before[EPISODE_ROWS] {
-        row.push_str(&"|Null".repeat(3));
+        row.push_str(&"|Null".repeat(4));
     }
     drop(c);
     drop(raw);

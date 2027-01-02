@@ -412,9 +412,18 @@ async fn upgrade_witness(
     // Reasoning (#895): 0294 appends metadata columns to seasons, episodes, file_metadata,
     // movie_alternative_titles, and library_refresh_schedules. Strip only those exact additive
     // column definitions so all schema-44 DDL remains verified byte-for-byte.
-    // 0295 also appends movie_alternative_titles.clean_title.
+    // 0295 also appends movie_alternative_titles.clean_title. 0305 adds
+    // credits_json and banner_url to the episode and season DDL in this witness.
     for stmt in include_str!("../../migrations/0294_metadata_parity.sql")
         .split(';')
+        .chain(
+            include_str!("../../migrations/0305_kodi_sidecars.sql")
+                .split(';')
+                .filter(|stmt| {
+                    stmt.contains("ADD COLUMN credits_json")
+                        || stmt.contains("ADD COLUMN banner_url")
+                }),
+        )
         .chain(
             include_str!("../../migrations/0295_housekeeping_snapshots_parity.sql")
                 .split(';')
@@ -773,8 +782,9 @@ async fn foundation_real_runner_upgrade_backup_reopen_preserves_predecessor() ->
     for row in &mut upgrade_before[6] {
         row.push_str("|Null|Null");
     }
+    // 0305 adds banner_url after the nullable season title without inventing artwork.
     for row in &mut upgrade_before[9] {
-        row.push_str("|Null");
+        row.push_str("|Null|Null");
     }
     // 0176 marks retained commands as not refused for their size.
     for row in &mut upgrade_before[15] {
@@ -863,7 +873,13 @@ async fn foundation_real_runner_upgrade_backup_reopen_preserves_predecessor() ->
         0
     );
     assert_eq!(scalar(&c, "SELECT count(*) FROM series WHERE network IS NULL AND original_country IS NULL AND status IS NULL AND genres_json IS NULL").await?, 1);
-    assert_eq!(scalar(&c, "SELECT count(*) FROM movie_metadata WHERE studio IS NULL AND genres_json IS NULL AND keywords_json IS NULL").await?, 3);
+    // The predecessor projection omits the new sparse facts. 0305 must not
+    // synthesize movie metadata or episode credits for an existing catalog.
+    assert_eq!(scalar(&c, "SELECT count(*) FROM movie_metadata WHERE studio IS NULL AND genres_json IS NULL AND keywords_json IS NULL AND kodi_json IS NULL").await?, 3);
+    assert_eq!(
+        scalar(&c, "SELECT count(credits_json) FROM episodes").await?,
+        0
+    );
     assert_eq!(
         scalar(
             &c,
