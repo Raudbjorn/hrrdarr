@@ -4,6 +4,9 @@
 //! - Deflate-compressed backups, legacy stored backup backward compatibility, ZIP64 round-trip and
 //!   restore, and encrypted provider-key recovery kits (HTTP + offline CLI) proving restored
 //!   credentials unlock cleanly without plaintext key leaks.
+#[allow(dead_code)]
+#[path = "../system_suite/operator.rs"]
+mod operator;
 use hrrdarr::{
     backup::{
         self, ApiLimits, BackupLimits, BackupType, RecoveryKeyMaterial, RestoreOutcome,
@@ -93,14 +96,14 @@ CREATE TABLE Series(
   Id INTEGER, TvdbId INTEGER, Title TEXT, CleanTitle TEXT, SortTitle TEXT, TitleSlug TEXT,
   TvRageId INTEGER, Year INTEGER, Path TEXT, Monitored INTEGER, Seasons TEXT,
   AirTime TEXT, LastInfoSync TEXT, Ratings TEXT, Images TEXT, Overview TEXT, Status INTEGER,
-  Runtime INTEGER, Network TEXT, Genres TEXT
+  Runtime INTEGER, Network TEXT, Genres TEXT, Actors TEXT
 );
 INSERT INTO Series VALUES(
   1, 121361, 'Star Show', 'starshow', 'star show', 'star-show',
   4455, 2024, '/tv/Star Show', 1, '[{"seasonNumber":1,"monitored":true}]',
   '21:00', '2025-05-01T12:00:00Z', '{"votes":420,"value":8.5}',
   '[{"coverType":"poster","remoteUrl":"https://artworks.thetvdb.com/banners/star.jpg"}]',
-  'Space drama', 0, 45, 'SciFi', '["Drama","Sci-Fi"]'
+  'Space drama', 0, 45, 'SciFi', '["Drama","Sci-Fi"]', '[{"name":"Ada","character":"Pilot"}]'
 );
 CREATE TABLE Episodes(
   Id INTEGER, SeriesId INTEGER, SeasonNumber INTEGER, EpisodeNumber INTEGER,
@@ -205,6 +208,13 @@ INSERT INTO DownloadHistory VALUES(
 "#;
 
 async fn assert_sonarr_state(db: &Database) {
+    let actors = scalar_opt_text(db, "SELECT actors_json FROM series WHERE tvdb_id=121361")
+        .await
+        .unwrap();
+    assert_eq!(
+        serde_json::from_str::<Vec<(String, String)>>(&actors).unwrap(),
+        [("Ada".to_owned(), "Pilot".to_owned())]
+    );
     assert_eq!(
         scalar_opt_text(db, "SELECT clean_title FROM series WHERE tvdb_id=121361")
             .await
@@ -505,6 +515,14 @@ async fn expanded_snapshots_import_idempotently_across_sonarr_radarr_and_combine
     assert_eq!(applied.conflicts, 0);
     assert_sonarr_state(&sonarr_db).await;
 
+    // Simulate a snapshot previously imported before the new fields were supported.
+    sonarr_db.connect().await?.execute_batch("UPDATE snapshot_imports SET extended_snapshot_version=0; UPDATE series SET clean_title=NULL;").await?;
+    let replay = snapshots::import(&sonarr_db, Application::Sonarr, sonarr_bytes.clone(), false)
+        .await
+        .unwrap();
+    assert!(replay.applied && replay.conflicts == 0);
+    assert_sonarr_state(&sonarr_db).await;
+
     let rerun = snapshots::import(&sonarr_db, Application::Sonarr, sonarr_bytes.clone(), false)
         .await
         .unwrap();
@@ -594,9 +612,31 @@ async fn compressed_backups_and_provider_key_recovery_kit_unlock_restored_creden
     ));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let addr = listener.local_addr()?;
-    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    let client = reqwest::Client::new();
+    let app = hrrdarr::host::HostConfig::from_values(None, None)?
+        .for_installed_ui()
+        .apply_with_identity(app, addr, db.clone())
+        .await?;
+    let server = tokio::spawn(async move {
+        axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        )
+        .await
+        .unwrap()
+    });
     let origin = format!("http://{addr}");
+    let client = operator::operator(&origin, &db_path).await?;
+    // A native API key alone must never grant access to the provider key.
+    let keyed = operator::keyed(&client, &origin, "native").await?;
+    for action in ["export", "verify"] {
+        let denied = post_json(
+            &keyed,
+            &format!("{origin}/api/v1/system/backups/recovery-kit/{action}"),
+            &json!({"passphrase": PASSPHRASE}),
+        )
+        .await;
+        assert_eq!(denied.status().as_u16(), 403);
+    }
 
     let created = post_json(
         &client,

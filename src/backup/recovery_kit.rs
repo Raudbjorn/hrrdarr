@@ -681,6 +681,59 @@ pub async fn run_recover_cli(args: &[std::ffi::OsString]) -> Result<(), &'static
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn recovery_verifies_both_oauth_stores_without_static_credentials() {
+        let db = libsql::Builder::new_local(":memory:")
+            .build()
+            .await
+            .unwrap();
+        let c = db.connect().unwrap();
+        c.execute_batch(
+            "CREATE TABLE import_lists(id TEXT, implementation TEXT, credentials BLOB);
+            CREATE TABLE notifications(id TEXT, implementation TEXT, credentials BLOB);
+            CREATE TABLE import_list_oauth_connections(list_id TEXT, credentials BLOB);
+            CREATE TABLE notification_oauth_connections(notification_id TEXT, credentials BLOB);
+            INSERT INTO import_lists VALUES('l','trakt',NULL);
+            INSERT INTO notifications VALUES('n','trakt',NULL);",
+        )
+        .await
+        .unwrap();
+        let key = CredentialKey::from_hex(&"5a".repeat(32)).unwrap();
+        let wrong = CredentialKey::from_hex(&"6b".repeat(32)).unwrap();
+        let list = key
+            .seal_import_list(
+                "l",
+                crate::import_lists::authorization::Provider::Trakt.token_context(),
+                b"test",
+            )
+            .unwrap();
+        let notification = key
+            .seal_notification(
+                "n",
+                crate::notifications::authorization::Provider::Trakt.token_context(),
+                b"test",
+            )
+            .unwrap();
+        c.execute(
+            "INSERT INTO import_list_oauth_connections VALUES('l',?1)",
+            [list],
+        )
+        .await
+        .unwrap();
+        assert!(verify_connection_credentials(&c, &wrong).await.is_err());
+        c.execute(
+            "INSERT INTO notification_oauth_connections VALUES('n',?1)",
+            [notification],
+        )
+        .await
+        .unwrap();
+        assert_eq!(verify_connection_credentials(&c, &key).await.unwrap(), 2);
+        c.execute("DELETE FROM import_list_oauth_connections", ())
+            .await
+            .unwrap();
+        assert!(verify_connection_credentials(&c, &wrong).await.is_err());
+    }
+
     #[test]
     fn recovery_kit_round_trips_and_rejects_wrong_passphrase_or_tampering() {
         let hex_key = "5a".repeat(32);

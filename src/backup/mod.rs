@@ -846,7 +846,7 @@ pub(crate) async fn restore_upload(
     Ok((StatusCode::ACCEPTED, Json(staged)))
 }
 
-async fn acquire_recovery_kdf_permit() -> Result<tokio::sync::SemaphorePermit<'static>> {
+fn acquire_recovery_kdf_permit() -> Result<tokio::sync::SemaphorePermit<'static>> {
     RECOVERY_KDF_WORK.try_acquire().map_err(|_| {
         Error(
             StatusCode::TOO_MANY_REQUESTS,
@@ -891,7 +891,7 @@ async fn export_recovery_kit(
             "Passphrase must be 12 to 1024 non-NUL bytes and not blank",
         ));
     }
-    let permit = acquire_recovery_kdf_permit().await?;
+    let permit = acquire_recovery_kdf_permit()?;
     let c = state.db.connect().await?;
     let stored = read_settings(&c).await?;
     let encrypted_credentials = engine::count_encrypted_credentials(&c).await?;
@@ -957,7 +957,7 @@ async fn verify_recovery_kit(
             "Passphrase must be 12 to 1024 non-NUL bytes and not blank",
         ));
     }
-    let permit = acquire_recovery_kdf_permit().await?;
+    let permit = acquire_recovery_kdf_permit()?;
     let kit = input.kit;
     let passphrase = std::mem::take(&mut input.passphrase);
     let recovered = tokio::task::spawn_blocking(move || {
