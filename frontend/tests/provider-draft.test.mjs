@@ -345,6 +345,19 @@ test('tracker-specific filters survive edits without crossing media or provider 
   assert.ok(!('anime_standard_format_search' in trackerScope(draft,info,'movies').scope));
   assert.ok(!('anime_standard_format_search' in trackerScope(draft,hd,'tv').scope));
  }
+ // Saved API/V3 policies and RSS parser hints survive UI draft round-trips without being cleared.
+ const savedFeed={enable_rss:true,minimum_seeders:5,allow_zero_size:false,download_client_id:'c-1',multi_languages:[1,2],fail_downloads:[0],reject_blocklisted_hashes:true,reject_blocked_extensions:true,parse_seeders_in_description:true,size_element_name:'customSize'};
+ const feedDraft=trackerDraft(savedFeed,FEED_INFO);
+ assert.deepEqual(feedScope(feedDraft,'tv').scope,savedFeed);
+ assert.ok(!('reject_blocked_extensions' in feedScope(feedDraft,'movies').scope));
+ const savedTracker={enable_rss:true,enable_automatic_search:true,enable_interactive_search:true,minimum_seeders:3,categories:[],download_client_id:'c-1',multi_languages:[2],fail_downloads:[1],reject_blocklisted_hashes:true,reject_blocked_extensions:true};
+ const nyaaDraft=trackerDraft(savedTracker,TRACKERS.nyaa);
+ assert.deepEqual(trackerScope(nyaaDraft,TRACKERS.nyaa,'tv').scope,savedTracker);
+ assert.ok(!('reject_blocked_extensions' in trackerScope(nyaaDraft,TRACKERS.nyaa,'movies').scope));
+ const fanzubDraft=trackerDraft({...savedTracker,reject_blocklisted_hashes:true,reject_blocked_extensions:true},TRACKERS.fanzub);
+ assert.ok(!('reject_blocklisted_hashes' in trackerScope(fanzubDraft,TRACKERS.fanzub,'tv').scope));
+ assert.ok(!('reject_blocked_extensions' in trackerScope(fanzubDraft,TRACKERS.fanzub,'tv').scope));
+ assert.equal(trackerScope(fanzubDraft,TRACKERS.fanzub,'tv').scope.download_client_id,'c-1');
 });
 
 test('tracker credentials are built from write-only fields only',()=>{

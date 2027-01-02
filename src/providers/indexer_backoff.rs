@@ -6,9 +6,19 @@ const LONG_TERM_SECONDS: i64 = 21_600;
 const MAX_INTEGER: i64 = 9_007_199_254_740_991;
 const BACKOFF_SECONDS: [i64; 9] = [60, 300, 900, 1800, 3600, 10800, 21600, 43200, 86400];
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) struct AdmittedBackoff {
+    failure_count: i64,
+    last_failure_at: i64,
+    disabled_until: i64,
+}
+
 #[derive(Clone, Copy)]
 pub(super) enum Observation {
     Success,
+    /// Clears backoff only if the status row is unchanged since admission, preventing an
+    /// in-flight fetch from erasing a failure recorded concurrently after admission.
+    SuccessIfUnchanged(Option<AdmittedBackoff>),
     Failure {
         minimum_seconds: u32,
         cloudflare: bool,
@@ -95,15 +105,31 @@ pub(super) fn now() -> Result<i64> {
 }
 
 pub(super) async fn admit(db: &Database, provider: &Provider, media: MediaDomain) -> Result<()> {
+    admit_observed(db, provider, media).await.map(|_| ())
+}
+
+pub(super) async fn admit_observed(
+    db: &Database,
+    provider: &Provider,
+    media: MediaDomain,
+) -> Result<Option<AdmittedBackoff>> {
     let c = db.connect().await?;
-    let row = c.query("SELECT disabled_until FROM indexer_status WHERE provider_id=? AND media_type=? AND config_revision=?", params![provider.id.to_string(),media_name(media),provider.revision]).await?.next().await?;
+    let row = c.query("SELECT failure_count,last_failure_at,disabled_until FROM indexer_status WHERE provider_id=? AND media_type=? AND config_revision=?", params![provider.id.to_string(),media_name(media),provider.revision]).await?.next().await?;
     if let Some(row) = row {
-        let remaining = row.get::<i64>(0)? - now()?;
+        let failure_count = row.get::<i64>(0)?;
+        let last_failure_at = row.get::<i64>(1)?;
+        let disabled_until = row.get::<i64>(2)?;
+        let remaining = disabled_until - now()?;
         if remaining > 0 {
             return Err(Error::RateLimited(remaining.min(MAX_SECONDS) as u32));
         }
+        return Ok(Some(AdmittedBackoff {
+            failure_count,
+            last_failure_at,
+            disabled_until,
+        }));
     }
-    Ok(())
+    Ok(None)
 }
 
 pub(super) async fn record(
@@ -137,6 +163,8 @@ pub(super) async fn apply(
     };
     let changed = match observation {
         Observation::Success => c.execute("DELETE FROM indexer_status WHERE provider_id=? AND media_type=? AND config_revision=?",params![provider.id.to_string(),media_name(media),provider.revision]).await? > 0,
+        Observation::SuccessIfUnchanged(None) => false,
+        Observation::SuccessIfUnchanged(Some(admitted)) => c.execute("DELETE FROM indexer_status WHERE provider_id=? AND media_type=? AND config_revision=? AND failure_count=? AND last_failure_at=? AND disabled_until=?",params![provider.id.to_string(),media_name(media),provider.revision,admitted.failure_count,admitted.last_failure_at,admitted.disabled_until]).await? > 0,
         Observation::Failure {
             minimum_seconds,
             cloudflare,
@@ -487,5 +515,118 @@ mod tests {
         release.notify_one();
         server.abort();
         let _ = server.await;
+    }
+
+    #[tokio::test]
+    async fn fenced_success_preserves_newer_failure_and_clears_unchanged_expired_backoff() {
+        let (_scratch, db, provider) = fixture("http://127.0.0.1:9/api").await;
+        let c = db.connect().await.unwrap();
+        let tx = c
+            .transaction_with_behavior(libsql::TransactionBehavior::Immediate)
+            .await
+            .unwrap();
+        // No backoff row existed at admission; a concurrent failure recorded after admission
+        // must remain intact when the earlier fetch succeeds.
+        apply(
+            &tx,
+            &provider,
+            MediaDomain::Tv,
+            Some(Observation::Failure {
+                minimum_seconds: 60,
+                cloudflare: false,
+            }),
+            1_000,
+        )
+        .await
+        .unwrap();
+        apply(
+            &tx,
+            &provider,
+            MediaDomain::Tv,
+            Some(Observation::SuccessIfUnchanged(None)),
+            1_000,
+        )
+        .await
+        .unwrap();
+        assert!(
+            tx.query("SELECT 1 FROM indexer_status", ())
+                .await
+                .unwrap()
+                .next()
+                .await
+                .unwrap()
+                .is_some()
+        );
+        // An unchanged expired row observed at admission is cleared even within the same second.
+        let observed = AdmittedBackoff {
+            failure_count: 1,
+            last_failure_at: 1_000,
+            disabled_until: 1_060,
+        };
+        apply(
+            &tx,
+            &provider,
+            MediaDomain::Tv,
+            Some(Observation::SuccessIfUnchanged(Some(observed))),
+            1_000,
+        )
+        .await
+        .unwrap();
+        assert!(
+            tx.query("SELECT 1 FROM indexer_status", ())
+                .await
+                .unwrap()
+                .next()
+                .await
+                .unwrap()
+                .is_none()
+        );
+        // When a second concurrent failure advances the row after admission, the stale
+        // admitted snapshot cannot clear it.
+        apply(
+            &tx,
+            &provider,
+            MediaDomain::Tv,
+            Some(Observation::Failure {
+                minimum_seconds: 60,
+                cloudflare: false,
+            }),
+            1_000,
+        )
+        .await
+        .unwrap();
+        apply(
+            &tx,
+            &provider,
+            MediaDomain::Tv,
+            Some(Observation::Failure {
+                minimum_seconds: 60,
+                cloudflare: false,
+            }),
+            1_000,
+        )
+        .await
+        .unwrap();
+        apply(
+            &tx,
+            &provider,
+            MediaDomain::Tv,
+            Some(Observation::SuccessIfUnchanged(Some(observed))),
+            1_000,
+        )
+        .await
+        .unwrap();
+        let remaining_count: i64 = tx
+            .query("SELECT failure_count FROM indexer_status", ())
+            .await
+            .unwrap()
+            .next()
+            .await
+            .unwrap()
+            .unwrap()
+            .get(0)
+            .unwrap();
+        assert_eq!(remaining_count, 2);
+        tx.commit().await.unwrap();
     }
 }

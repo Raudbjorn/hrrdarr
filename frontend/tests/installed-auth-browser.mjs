@@ -40,7 +40,7 @@ try {
       mutability:'deployment',apply_mode:'process_restart',capabilities:{persisted_edits:false,tls:false,url_base:false,trusted_forwarding:true}
     });
     if (path === '/api/v1/auth/keys') return json({items:['native','sonarr','radarr'].map(application=>({
-      application, revision:application==='native'?revision:0, configured:application==='native' && revision>0,
+      application, revision:application==='native'?revision:0, configured:application==='native' && revision>0, managed_by_environment:false,
     }))});
     if (path === '/api/v1/auth/keys/native/rotate') {
       if (request.headers()['x-csrf-token'] !== 'fixture-csrf' || request.postDataJSON().expected_revision !== revision) return json({},403);
@@ -178,9 +178,82 @@ try {
   assert.ok(calls.every(path=>!path.startsWith('/api/v1/auth/')));
   assert.deepEqual(errors,[]);
   await checkOidc();
-  console.log('Installed setup, mobile keyboard navigation, reload, sign-out, sign-in, expiry, offline OIDC and unmarked startup passed.');
+  await checkMixedEnvKeysAndCrossTabSession();
+  console.log('Installed setup, mobile keyboard navigation, reload, sign-out, sign-in, expiry, offline OIDC, env-managed keys, cross-tab session refresh and unmarked startup passed.');
 } finally {
   await browser.close();
+}
+
+async function checkMixedEnvKeysAndCrossTabSession() {
+  const page = await browser.newPage({viewport:{width:375,height:790}});
+  page.setDefaultTimeout(5000);
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  let hasSession = false;
+  let activeProof = 'bypass-proof';
+  await page.route('**/*', async route => {
+    const request = route.request(), url = new URL(request.url()), path = url.pathname;
+    if (url.origin !== origin) return route.abort();
+    if (path === '/') {
+      return route.fulfill({contentType:'text/html',body:html.replace('<head>', '<head><meta name="hrrdarr-auth" content="required">')});
+    }
+    if (/^\/assets\/[\w.-]+\.(css|js)$/.test(path)) {
+      return route.fulfill({body:await readFile(new URL(path.slice(1),root)),contentType:path.endsWith('.css')?'text/css':'text/javascript'});
+    }
+    if (!path.startsWith('/api/')) return route.fulfill({status:404});
+    const json = (data,code=200) => route.fulfill({status:code,json:data});
+    if (path === '/api/v1/auth/status') {
+      return json({
+        basic:false, oidc:false, configured:true, authenticated:true,
+        session:hasSession, username:'owner', csrf_token:activeProof,
+      });
+    }
+    if (path === '/api/v1/config/host') return json({
+      authentication:'forms',configured_bind:'127.0.0.1:8760',bound_address:'127.0.0.1:8760',bind_source:'default',
+      allowed_hosts:[],allowed_hosts_source:'default',filtering_enabled:false,trusted_networks:[],trusted_networks_source:'default',forwarding_enabled:false,
+      mutability:'deployment',apply_mode:'process_restart',capabilities:{persisted_edits:false,tls:false,url_base:false,trusted_forwarding:true}
+    });
+    if (path === '/api/v1/auth/keys') return json({items:[
+      {application:'native',revision:0,configured:false,managed_by_environment:false},
+      {application:'sonarr',revision:0,configured:true,managed_by_environment:true},
+      {application:'radarr',revision:1,configured:true,managed_by_environment:false},
+    ]});
+    if (path === '/api/v1/config/ui') {
+      const view = {layout:'table',limit:25,sort:'title',descending:false,filters:[]};
+      return json({revision:1,library:{default_domain:'tv',tv:view,movies:view}});
+    }
+    return json({items:[],total:0,limit:25,offset:0});
+  });
+
+  await page.goto(origin + '/#/settings/general');
+  // Under local-address bypass (session: false), Sign out is hidden and env-managed Sonarr
+  // revision-0 renders cleanly alongside manageable Native and Radarr rows.
+  await page.getByText('Active (managed by deployment environment)').waitFor();
+  assert.equal(await page.getByRole('button',{name:'Sign out',exact:true}).count(), 0);
+  assert.equal(await page.getByRole('button',{name:'Sign in',exact:true}).count(), 1);
+  assert.equal(await page.getByRole('button',{name:'Rotate Sonarr key',exact:true}).count(), 0);
+  assert.equal(await page.getByRole('button',{name:'Revoke Sonarr key',exact:true}).count(), 0);
+  assert.equal(await page.getByRole('button',{name:'Generate Native key',exact:true}).count(), 1);
+  assert.equal(await page.getByRole('button',{name:'Rotate Radarr key',exact:true}).count(), 1);
+
+  // Open an in-progress UI state, then simulate another tab signing in with password and
+  // publishing a new proof to localStorage; hasSession refreshes without discarding UI state.
+  await page.getByRole('button',{name:'Generate Native key',exact:true}).click();
+  await page.getByText('Confirm Native key generation?',{exact:true}).waitFor();
+  hasSession = true;
+  activeProof = 'session-proof-2';
+  await page.evaluate(nextProof => {
+    const key = Object.keys(localStorage).find(k => k.includes('hrrdarr') || k.includes('proof') || k.includes('session'))
+      ?? Object.keys(localStorage)[0];
+    localStorage.setItem(key, nextProof);
+    window.dispatchEvent(new StorageEvent('storage', { key, newValue: nextProof, storageArea: localStorage }));
+  }, activeProof);
+  await page.getByRole('button',{name:'Sign out',exact:true}).waitFor();
+  await page.getByRole('button',{name:'Sign out everywhere',exact:true}).waitFor();
+  assert.equal(await page.getByRole('button',{name:'Sign in',exact:true}).count(), 0);
+  assert.equal(await page.getByText('Confirm Native key generation?',{exact:true}).count(), 1);
+  assert.deepEqual(errors, []);
+  await page.close();
 }
 
 // Intercept every request, including both navigation steps. This checks the

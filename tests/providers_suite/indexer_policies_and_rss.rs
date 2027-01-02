@@ -55,6 +55,11 @@ async fn api_json(base: &str, method: &str, path: &str, body: Value) -> (u16, Va
     let text = resp.text().await.unwrap();
     (status, serde_json::from_str(&text).unwrap_or(Value::Null))
 }
+async fn get_json(base: &str, path: &str) -> Value {
+    let (code, body) = api_json(base, "GET", path, Value::Null).await;
+    assert_eq!(code, 200, "{path}: {body}");
+    body
+}
 fn test_key() -> Arc<providers::CredentialKey> {
     Arc::new(providers::CredentialKey::from_hex(&"42".repeat(32)).unwrap())
 }
@@ -196,7 +201,6 @@ async fn non_znab_indexers_persist_and_validate_policies_across_domains() {
         ("torrentpotato", true, false, true),
     ];
 
-    let mut created_ids = Vec::new();
     for (imp, torrent, tv, movies) in specs {
         let client_id = if torrent { qbit_id } else { sab_id };
         let tv_scope = if tv {
@@ -213,17 +217,7 @@ async fn non_znab_indexers_persist_and_validate_policies_across_domains() {
             &api,
             "POST",
             "/api/v1/providers",
-            json!({
-                "name": format!("Policy {imp}"),
-                "enabled": true,
-                "priority": 10,
-                "settings": {
-                    "implementation": imp,
-                    "endpoint": format!("http://127.0.0.1:9/{imp}"),
-                    "tv": tv_scope,
-                    "movies": mv_scope
-                }
-            }),
+            json!({"name": format!("Policy {imp}"), "enabled": true, "priority": 10, "settings": {"implementation": imp, "endpoint": format!("http://127.0.0.1:9/{imp}"), "tv": tv_scope, "movies": mv_scope}}),
         )
         .await;
         assert_eq!(code, 201, "{imp}: {created}");
@@ -242,13 +236,6 @@ async fn non_znab_indexers_persist_and_validate_policies_across_domains() {
                 }
             }
         }
-        created_ids.push((
-            imp,
-            torrent,
-            tv,
-            movies,
-            created["id"].as_str().unwrap().to_owned(),
-        ));
     }
 
     // Verify V3 projection exposes downloadClientId and policy fields for every created indexer.
@@ -586,9 +573,7 @@ async fn torrent_rss_detection_multi_languages_durable_backoff_and_health() {
     assert_eq!(status_count(&conn, &id).await, 0);
     run_health_check(&api).await;
     for mount in ["sonarr", "radarr"] {
-        let (code, issues) =
-            api_json(&api, "GET", &format!("/{mount}/api/v3/health"), Value::Null).await;
-        assert_eq!(code, 200);
+        let issues = get_json(&api, &format!("/{mount}/api/v3/health")).await;
         assert!(
             !issues.as_array().unwrap().iter().any(|r| matches!(
                 r["source"].as_str(),
@@ -641,14 +626,7 @@ async fn native_provider_transport_preferences_roundtrip_and_validation() {
 
     // Reflected in both Sonarr and Radarr V3 downloadclient projections.
     for mount in ["sonarr", "radarr"] {
-        let (code, rows) = api_json(
-            &api,
-            "GET",
-            &format!("/{mount}/api/v3/downloadclient"),
-            Value::Null,
-        )
-        .await;
-        assert_eq!(code, 200);
+        let rows = get_json(&api, &format!("/{mount}/api/v3/downloadclient")).await;
         assert_eq!(rows[0]["removeCompletedDownloads"], false, "{mount}");
         assert_eq!(rows[0]["removeFailedDownloads"], false, "{mount}");
     }
@@ -738,6 +716,50 @@ async fn native_provider_transport_preferences_roundtrip_and_validation() {
     assert_eq!(code, 200, "{cleared}");
     assert!(cleared.get("seed_criteria").is_none());
     assert_eq!(cleared["season_search_maximum_single_episode_age"], 0);
+
+    // Divergent TV vs Movie preferences (configured per domain) survive unchanged native GET -> PUT round-trips.
+    let conn = db.connect().await.unwrap();
+    conn.execute("INSERT OR REPLACE INTO transport_preferences(provider_id,media_type,season_search_age,remove_completed,remove_failed) VALUES (?,'tv',NULL,0,1),(?,'movies',NULL,1,0)", libsql::params![client_id, client_id]).await.unwrap();
+    conn.execute("INSERT OR REPLACE INTO indexer_seed_criteria(provider_id,media_type,ratio,minutes,pack_goal,pack_ratio,pack_minutes) VALUES (?,'tv',2.0,60,0,NULL,NULL),(?,'movies',4.0,120,0,NULL,NULL)", libsql::params![idx_id, idx_id]).await.unwrap();
+    let c_get = get_json(&api, &format!("/api/v1/providers/{client_id}")).await;
+    assert!(
+        c_get.get("remove_completed_downloads").is_none()
+            && c_get.get("remove_failed_downloads").is_none()
+    );
+    assert_eq!(api_json(&api, "PUT", &format!("/api/v1/providers/{client_id}"), json!({"revision": c_get["revision"], "name": "Native QBit Renamed", "enabled": true, "priority": 1, "settings": c_get["settings"]})).await.0, 200);
+    let tv_dc = get_json(&api, "/sonarr/api/v3/downloadclient").await;
+    let mv_dc = get_json(&api, "/radarr/api/v3/downloadclient").await;
+    assert_eq!(
+        (
+            &tv_dc[0]["removeCompletedDownloads"],
+            &tv_dc[0]["removeFailedDownloads"]
+        ),
+        (&json!(false), &json!(true))
+    );
+    assert_eq!(
+        (
+            &mv_dc[0]["removeCompletedDownloads"],
+            &mv_dc[0]["removeFailedDownloads"]
+        ),
+        (&json!(true), &json!(false))
+    );
+    let i_get = get_json(&api, &format!("/api/v1/providers/{idx_id}")).await;
+    assert!(i_get.get("seed_criteria").is_none());
+    assert_eq!(api_json(&api, "PUT", &format!("/api/v1/providers/{idx_id}"), json!({"revision": i_get["revision"], "name": "Native Nyaa Renamed", "enabled": true, "priority": 5, "settings": i_get["settings"]})).await.0, 200);
+    assert_eq!(
+        v3_field(
+            &get_json(&api, "/sonarr/api/v3/indexer").await[0],
+            "seedCriteria.seedRatio"
+        ),
+        2.0
+    );
+    assert_eq!(
+        v3_field(
+            &get_json(&api, "/radarr/api/v3/indexer").await[0],
+            "seedCriteria.seedRatio"
+        ),
+        4.0
+    );
 
     // 3. Invalid preference combinations rejected with 400.
     for (label, body) in [

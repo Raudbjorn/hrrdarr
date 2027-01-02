@@ -2,12 +2,11 @@
   import { useTranslation } from './i18n';
   import { onMount, tick } from 'svelte';
   import { listApplicationKeys, revokeApplicationKey, rotateApplicationKey } from './api';
-  import type { ApplicationKeyIssued, ApplicationKeyStatus, KeyApplication } from './api.generated';
+  import type { ApplicationKeyIssued, ApplicationKeyStatus } from './api.generated';
+  import { applicationKeyLabels as labels, parseApplicationKeyList } from './application-keys';
 
   const tr = useTranslation();
 
-  const labels: Record<KeyApplication, string> = { native: 'Native', sonarr: 'Sonarr', radarr: 'Radarr' };
-  const apps = Object.keys(labels) as KeyApplication[];
   type Change = { row: ApplicationKeyStatus; action: 'generation' | 'rotation' | 'revocation' };
   let rows = $state.raw<ApplicationKeyStatus[]>([]);
   let pending = $state.raw<Change | null>(null);
@@ -57,19 +56,13 @@
     const result = await listApplicationKeys();
     if (!alive) return;
     busy = false;
-    const items = result.ok ? result.data?.items : null;
-    if (!Array.isArray(items) || items.length !== apps.length ||
-        !apps.every(app => items.some(row => row?.application === app &&
-          Number.isSafeInteger(row.revision) && row.revision >= 0 &&
-          typeof row.configured === 'boolean' && (!row.configured || row.revision > 0)))) {
+    const parsed = parseApplicationKeyList(result.ok ? result.data?.items : null);
+    if (!parsed) {
       error = 'Could not verify application key status. No keys have been changed by this request.';
       return;
     }
     // Retain only the public status fields.
-    rows = apps.map(application => {
-      const { revision, configured } = items.find(row => row.application === application)!;
-      return { application, revision, configured };
-    });
+    rows = parsed;
   }
 
   function select(button: HTMLButtonElement, row: ApplicationKeyStatus, action: Change['action']) {
@@ -95,7 +88,7 @@
     }
     const next = result.data;
     if (action === 'revocation') {
-      if (!('configured' in next) || next.configured !== false) return uncertain();
+      if (!('configured' in next) || next.configured !== false || next.managed_by_environment !== false) return uncertain();
       notice = `${labels[application]} key revoked.`;
     } else {
       if (!('key' in next) || typeof next.key !== 'string' || !/^[a-f0-9]{32}$/.test(next.key)) return uncertain();
@@ -103,7 +96,7 @@
       hideTimer = setTimeout(hide, 60_000);
     }
     rows = rows.map(row => row.application === application
-      ? { application, revision: next.revision, configured: action !== 'revocation' } : row);
+      ? { application, revision: next.revision, configured: action !== 'revocation', managed_by_environment: false } : row);
   }
 
   onMount(() => {
@@ -121,15 +114,26 @@
   {#each rows as row (row.application)}
     {@const label = labels[row.application]}
     <div class="key-row">
-      <div><strong>{label}</strong><small>{row.configured ? tr('Active') : tr('No active key')} {tr("· revision")} {row.revision}</small></div>
-      <div class="actions">
-        <button type="button" disabled={busy || !!pending || !!issued} onclick={event => select(event.currentTarget, row, row.configured ? 'rotation' : 'generation')}>
-          {row.configured ? tr('Rotate') : tr('Generate')} {label} {tr("key")}
-        </button>
-        {#if row.configured}
-          <button type="button" disabled={busy || !!pending || !!issued} onclick={event => select(event.currentTarget, row, 'revocation')}>{tr("Revoke")} {label} {tr("key")}</button>
-        {/if}
+      <div>
+        <strong>{label}</strong>
+        <small>
+          {#if row.managed_by_environment}
+            {tr('Active (managed by deployment environment)')}
+          {:else}
+            {row.configured ? tr('Active') : tr('No active key')} {tr("· revision")} {row.revision}
+          {/if}
+        </small>
       </div>
+      {#if !row.managed_by_environment}
+        <div class="actions">
+          <button type="button" disabled={busy || !!pending || !!issued} onclick={event => select(event.currentTarget, row, row.configured ? 'rotation' : 'generation')}>
+            {row.configured ? tr('Rotate') : tr('Generate')} {label} {tr("key")}
+          </button>
+          {#if row.configured}
+            <button type="button" disabled={busy || !!pending || !!issued} onclick={event => select(event.currentTarget, row, 'revocation')}>{tr("Revoke")} {label} {tr("key")}</button>
+          {/if}
+        </div>
+      {/if}
     </div>
   {/each}
   {#if pending}

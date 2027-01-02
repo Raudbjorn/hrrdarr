@@ -709,3 +709,63 @@ fn explicit_size_element_name_overrides_and_validates() {
     assert_eq!((parsed.items.len(), parsed.warnings.len()), (1, 1));
     assert_eq!(parsed.items[0].metadata.size_bytes, Some(4096));
 }
+
+#[test]
+fn detector_handles_multibyte_unicode_separators_and_mixed_structured_feeds() {
+    let base = url::Url::parse(BASE).unwrap();
+    // Multibyte UTF-8 characters adjacent to trailing counts must never panic on char boundaries.
+    let unicode_xml = wrap(
+        "<item><title>Show.S01E01</title><pubDate>2024-01-01T12:00:00Z</pubDate>\
+         <link>https://tracker.example/dl/u1.torrent</link>\
+         <description>\u{2605}12 seeders \u{2014}9 leechers</description></item>\
+         <item><title>Show.S01E02</title><pubDate>2024-01-01T12:01:00Z</pubDate>\
+         <link>https://tracker.example/dl/u2.torrent</link>\
+         <description>\u{00e9}12 seeders</description></item>",
+    );
+    let detected =
+        TorrentRssSettingsDetector::detect(&unicode_xml, &TorrentRssParserSettings::default())
+            .unwrap();
+    assert!(detected.parse_seeders_in_description);
+    let parsed = parse_feed_with(
+        &unicode_xml,
+        &base,
+        MediaDomain::Tv,
+        FeedOptions {
+            parse_seeders_in_description: detected.parse_seeders_in_description,
+            ..FeedOptions::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(parsed.items[0].metadata.seeders, Some(12));
+    assert_eq!(parsed.items[0].metadata.leechers, Some(9));
+    // Non-ASCII letter before digits must not be misparsed as a trailing count.
+    assert_eq!(parsed.items[1].metadata.seeders, None);
+
+    // A structured seeder count on one item must not suppress description fallback on another item.
+    let mixed_xml = wrap(
+        r#"<item><title>Show.S01E01</title><pubDate>2024-01-01T12:00:00Z</pubDate>
+        <link>https://tracker.example/dl/m1.torrent</link>
+        <nyaa:seeders>20</nyaa:seeders>
+        <description>Seeders: 3</description></item>
+        <item><title>Show.S01E02</title><pubDate>2024-01-01T12:01:00Z</pubDate>
+        <link>https://tracker.example/dl/m2.torrent</link>
+        <description>Seeders: 1 / Leechers: 0</description></item>"#,
+    );
+    let mixed_detected =
+        TorrentRssSettingsDetector::detect(&mixed_xml, &TorrentRssParserSettings::default())
+            .unwrap();
+    assert!(mixed_detected.parse_seeders_in_description);
+    let mixed_parsed = parse_feed_with(
+        &mixed_xml,
+        &base,
+        MediaDomain::Tv,
+        FeedOptions {
+            parse_seeders_in_description: mixed_detected.parse_seeders_in_description,
+            ..FeedOptions::default()
+        },
+    )
+    .unwrap();
+    // Structured item preserves 20; unstructured item parses description count 1.
+    assert_eq!(mixed_parsed.items[0].metadata.seeders, Some(20));
+    assert_eq!(mixed_parsed.items[1].metadata.seeders, Some(1));
+}

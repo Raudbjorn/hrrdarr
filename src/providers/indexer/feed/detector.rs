@@ -43,10 +43,8 @@ impl TorrentRssSettingsDetector {
         }
         let channel = child(root, "channel")?.ok_or(IndexerError::InvalidResponse)?;
         let mut detected = configured.clone();
-        let mut saw_structured_seeders = false;
-        let mut saw_description_seeders = false;
-        let mut saw_structured_size = false;
-        let mut saw_description_size = false;
+        let mut saw_missing_structured_description_seeders = false;
+        let mut saw_missing_structured_description_size = false;
 
         for (index, item) in channel
             .children()
@@ -56,36 +54,42 @@ impl TorrentRssSettingsDetector {
             if index >= FEED_MAX_ITEMS {
                 return Err(IndexerError::InvalidResponse);
             }
-            if has_structured_size(item) {
-                saw_structured_size = true;
-            } else if detected.size_element_name.is_none()
+            let item_has_size = has_structured_size(item);
+            if !item_has_size
+                && detected.size_element_name.is_none()
                 && let Some(name) = detect_size_element(item)
             {
                 detected.size_element_name = Some(name);
             }
-            if has_structured_seeders(item) {
-                saw_structured_seeders = true;
-            }
-            if let Ok(Some(desc)) = field_text(item, &[""], "description") {
-                if !saw_description_seeders && description_seeders(&desc).seeders.is_some() {
-                    saw_description_seeders = true;
+            let item_has_custom_size = detected
+                .size_element_name
+                .as_deref()
+                .and_then(|name| size_element_text(item, name).ok().flatten())
+                .and_then(|value| byte_size(&value).ok())
+                .is_some_and(|n| n > 0);
+            let item_has_seeders = has_structured_seeders(item);
+            if (!item_has_seeders || (!item_has_size && !item_has_custom_size))
+                && let Ok(Some(desc)) = field_text(item, &[""], "description")
+            {
+                if !item_has_seeders
+                    && !saw_missing_structured_description_seeders
+                    && description_seeders(&desc).seeders.is_some()
+                {
+                    saw_missing_structured_description_seeders = true;
                 }
-                if !saw_description_size && description_size(&desc).is_some() {
-                    saw_description_size = true;
+                if !item_has_size
+                    && !item_has_custom_size
+                    && !saw_missing_structured_description_size
+                    && description_size(&desc).is_some()
+                {
+                    saw_missing_structured_description_size = true;
                 }
             }
         }
-        if !detected.parse_seeders_in_description
-            && !saw_structured_seeders
-            && saw_description_seeders
-        {
+        if !detected.parse_seeders_in_description && saw_missing_structured_description_seeders {
             detected.parse_seeders_in_description = true;
         }
-        if !detected.parse_size_in_description
-            && !saw_structured_size
-            && detected.size_element_name.is_none()
-            && saw_description_size
-        {
+        if !detected.parse_size_in_description && saw_missing_structured_description_size {
             detected.parse_size_in_description = true;
         }
         Ok(detected)
@@ -295,7 +299,7 @@ fn parse_count_prefix(s: &str) -> Option<(u32, usize)> {
     if digits.is_empty() {
         return None;
     }
-    if bytes.get(i).is_some_and(u8::is_ascii_alphanumeric) {
+    if s[i..].chars().next().is_some_and(char::is_alphanumeric) {
         return None;
     }
     let value = digits.parse::<u32>().ok()?;
@@ -316,13 +320,17 @@ fn skip_sep(s: &str, require_punct: bool) -> Option<&str> {
 }
 
 fn word_boundary_before(text: &str, pos: usize) -> bool {
-    pos == 0
-        || !text.as_bytes()[pos - 1].is_ascii_alphanumeric() && text.as_bytes()[pos - 1] != b'_'
+    text[..pos]
+        .chars()
+        .next_back()
+        .is_none_or(|c| !c.is_alphanumeric() && c != '_')
 }
 
 fn word_boundary_after(text: &str, end: usize) -> bool {
-    end >= text.len()
-        || !text.as_bytes()[end].is_ascii_alphanumeric() && text.as_bytes()[end] != b'_'
+    text[end..]
+        .chars()
+        .next()
+        .is_none_or(|c| !c.is_alphanumeric() && c != '_')
 }
 
 fn find_labeled_count(lower: &str, labels: &[(&str, bool)]) -> Option<u32> {
@@ -359,10 +367,12 @@ fn find_trailing_count(lower: &str, labels: &[&str]) -> Option<u32> {
             if prefix.is_empty() {
                 continue;
             }
-            let token_start = prefix
-                .rfind(|c: char| !(c.is_ascii_digit() || c == ','))
-                .map_or(0, |i| i + 1);
-            if token_start > 0 && prefix.as_bytes()[token_start - 1].is_ascii_alphanumeric() {
+            let prev = prefix
+                .char_indices()
+                .rev()
+                .find(|&(_, c)| !(c.is_ascii_digit() || c == ','));
+            let token_start = prev.map_or(0, |(i, c)| i + c.len_utf8());
+            if prev.is_some_and(|(_, c)| c.is_alphanumeric()) {
                 continue;
             }
             if let Some((n, consumed)) = parse_count_prefix(&prefix[token_start..])

@@ -2003,7 +2003,7 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
         let previous_indexer_policies;
         let undo = match name.as_str() {
             "indexer_policies_and_rss_detection" => {
-                let src = include_str!("../../migrations/0288_indexer_policies_and_rss_detection.sql");
+                let src = include_str!("../../migrations/0289_indexer_policies_and_rss_detection.sql");
                 let end = src.find("DROP TRIGGER indexer_status_insert;").unwrap();
                 let scopes_prev = src[..end]
                     .replace(
@@ -2033,6 +2033,10 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
                      END;"
                 );
                 &previous_indexer_policies
+            }
+            "oidc_session_sid" => {
+                "DROP TABLE oidc_logout_jti;
+                 ALTER TABLE administrator_sessions DROP COLUMN oidc_sid_digest;"
             }
             "manual_import_receipt_batches" => {
                 let prev = include_str!("../../migrations/0283_manual_import_receipts.sql");

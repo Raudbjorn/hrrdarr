@@ -5,7 +5,67 @@ use std::sync::OnceLock;
 use url::Url;
 
 const INVALID: &str = "invalid_proxy_configuration";
-static ROUTE: OnceLock<Option<Proxy>> = OnceLock::new();
+static ROUTE: OnceLock<Option<ConfiguredRoute>> = OnceLock::new();
+
+struct ConfiguredRoute {
+    proxy: Proxy,
+    delegation: DnsDelegation,
+}
+
+#[derive(Clone, Default)]
+pub(crate) struct DnsDelegation {
+    remote_dns: bool,
+    bypass_domains: Vec<String>,
+}
+
+impl DnsDelegation {
+    pub(crate) fn from_proxy(url: &Url, bypass: Option<&str>) -> Self {
+        let remote_dns = matches!(url.scheme(), "http" | "https" | "socks4a" | "socks5h");
+        let bypass_domains = bypass
+            .filter(|s| !s.is_empty())
+            .map(|list| {
+                list.split(',')
+                    .map(str::trim)
+                    .filter(|entry| {
+                        !entry.is_empty()
+                            && entry.parse::<ipnet::IpNet>().is_err()
+                            && entry.parse::<std::net::IpAddr>().is_err()
+                    })
+                    .map(|entry| {
+                        entry
+                            .strip_prefix('.')
+                            .unwrap_or(entry)
+                            .to_ascii_lowercase()
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        Self {
+            remote_dns,
+            bypass_domains,
+        }
+    }
+
+    /// True when `reqwest` forwards `url`'s hostname to a remote-resolving proxy rather than
+    /// resolving it locally through `PolicyResolver`.
+    pub(crate) fn delegates_dns(&self, url: &Url) -> bool {
+        if !self.remote_dns {
+            return false;
+        }
+        let Some(domain) = url.domain() else {
+            return false;
+        };
+        // Match hyper-util NoProxy domain rules without stripping trailing dots so a proxied
+        // hostname is never misclassified as locally bypassed.
+        let bypassed = self.bypass_domains.iter().any(|entry| {
+            domain.eq_ignore_ascii_case(entry)
+                || (domain.len() > entry.len()
+                    && domain.as_bytes()[domain.len() - entry.len() - 1] == b'.'
+                    && domain[domain.len() - entry.len()..].eq_ignore_ascii_case(entry))
+        });
+        !bypassed
+    }
+}
 
 pub(crate) fn origin(raw: &str) -> Result<Url, &'static str> {
     let mut url = Url::parse(raw).map_err(|_| INVALID)?;
@@ -110,12 +170,10 @@ pub(crate) fn install(raw: &str) -> Result<(), &'static str> {
     let route = if raw.is_empty() {
         None
     } else {
-        Some(configured(
-            origin(raw)?,
-            user.as_deref(),
-            password.as_deref(),
-            bypass.as_deref(),
-        )?)
+        let url = origin(raw)?;
+        let delegation = DnsDelegation::from_proxy(&url, bypass.as_deref());
+        let proxy = configured(url, user.as_deref(), password.as_deref(), bypass.as_deref())?;
+        Some(ConfiguredRoute { proxy, delegation })
     };
     ROUTE.set(route).map_err(|_| INVALID)
 }
@@ -123,9 +181,16 @@ pub(crate) fn install(raw: &str) -> Result<(), &'static str> {
 pub(crate) fn builder() -> ClientBuilder {
     let client = Client::builder().no_proxy();
     match ROUTE.get() {
-        Some(Some(proxy)) => client.proxy(proxy.clone()),
+        Some(Some(route)) => client.proxy(route.proxy.clone()),
         _ => client,
     }
+}
+
+pub(crate) fn dns_delegation() -> DnsDelegation {
+    ROUTE
+        .get()
+        .and_then(|route| route.as_ref().map(|entry| entry.delegation.clone()))
+        .unwrap_or_default()
 }
 
 pub(crate) fn probe(url: &Url) -> Result<Proxy, &'static str> {
@@ -280,6 +345,28 @@ mod tests {
                 configured(url, Some("user"), Some("secret"), None).is_ok(),
                 !scheme.starts_with("socks4")
             );
+        }
+    }
+
+    #[test]
+    fn dns_delegation_distinguishes_remote_proxies_and_bypass_rules() {
+        let internal = Url::parse("http://internal-name:8080/secret").unwrap();
+        let bypassed = Url::parse("http://cdn.direct.example/file.torrent").unwrap();
+        let trailing_dot = Url::parse("http://direct.example./file.torrent").unwrap();
+        let literal_ip = Url::parse("http://93.184.216.34/file.torrent").unwrap();
+
+        for scheme in ["http", "https", "socks4a", "socks5h"] {
+            let proxy = origin(&format!("{scheme}://127.0.0.1:8080")).unwrap();
+            let delegation = DnsDelegation::from_proxy(&proxy, Some(".direct.example,10.0.0.0/8"));
+            assert!(delegation.delegates_dns(&internal), "{scheme}");
+            assert!(!delegation.delegates_dns(&bypassed), "{scheme}");
+            assert!(delegation.delegates_dns(&trailing_dot), "{scheme}");
+            assert!(!delegation.delegates_dns(&literal_ip), "{scheme}");
+        }
+        for scheme in ["socks4", "socks5"] {
+            let proxy = origin(&format!("{scheme}://127.0.0.1:1080")).unwrap();
+            let delegation = DnsDelegation::from_proxy(&proxy, None);
+            assert!(!delegation.delegates_dns(&internal), "{scheme}");
         }
     }
 }

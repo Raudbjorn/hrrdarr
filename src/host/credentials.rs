@@ -1,10 +1,14 @@
 //! Explicitly issued application keys. Only their application-bound digest
 //! and a revision survive the issuing response. All administration routes
 //! live behind the administrator session and mutation-origin checks.
-use super::{auth::Auth, host_error};
+use super::{
+    EffectiveRequestContext,
+    auth::{Auth, Forwarded},
+    host_error,
+};
 use crate::db::{Database, sha256_hex};
 use axum::{
-    Json, Router,
+    Extension, Json, Router,
     extract::{DefaultBodyLimit, Path, State},
     http::{HeaderMap, StatusCode},
     response::Response,
@@ -52,11 +56,68 @@ impl KeyApplication {
     }
 }
 
+/// Optional deployment-provided scoped V3 API key digests for headless/API-only mode.
+#[derive(Clone, Default)]
+pub(crate) struct EnvKeys {
+    sonarr: Option<String>,
+    radarr: Option<String>,
+}
+
+impl std::fmt::Debug for EnvKeys {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EnvKeys")
+            .field("sonarr", &self.sonarr.is_some())
+            .field("radarr", &self.radarr.is_some())
+            .finish()
+    }
+}
+
+impl EnvKeys {
+    pub(super) fn from_env() -> Result<Self, &'static str> {
+        let sonarr = super::environment_value("HRRDARR_SONARR_API_KEY")?;
+        let radarr = super::environment_value("HRRDARR_RADARR_API_KEY")?;
+        Self::from_values(sonarr.as_deref(), radarr.as_deref())
+    }
+
+    pub(super) fn from_values(
+        sonarr: Option<&str>,
+        radarr: Option<&str>,
+    ) -> Result<Self, &'static str> {
+        let parse =
+            |app: KeyApplication, raw: Option<&str>| -> Result<Option<String>, &'static str> {
+                let Some(key) = raw else {
+                    return Ok(None);
+                };
+                if key.len() != ISSUED_KEY_CHARS || !key.bytes().all(|b| b.is_ascii_hexdigit()) {
+                    return Err("invalid_api_key_configuration");
+                }
+                Ok(Some(app.digest(key)))
+            };
+        Ok(Self {
+            sonarr: parse(KeyApplication::Sonarr, sonarr)?,
+            radarr: parse(KeyApplication::Radarr, radarr)?,
+        })
+    }
+
+    fn digest(&self, application: KeyApplication) -> Option<&str> {
+        match application {
+            KeyApplication::Sonarr => self.sonarr.as_deref(),
+            KeyApplication::Radarr => self.radarr.as_deref(),
+            KeyApplication::Native => None,
+        }
+    }
+
+    fn has(&self, application: KeyApplication) -> bool {
+        self.digest(application).is_some()
+    }
+}
+
 #[derive(Serialize, TS)]
 pub(crate) struct ApplicationKeyStatus {
     application: KeyApplication,
     revision: i64,
     configured: bool,
+    managed_by_environment: bool,
 }
 #[derive(Serialize, TS)]
 pub(crate) struct ApplicationKeyList {
@@ -92,6 +153,14 @@ fn unavailable() -> Response {
     )
 }
 
+fn managed_by_environment() -> Response {
+    host_error(
+        StatusCode::CONFLICT,
+        "application_key_managed_by_environment",
+        "Application key is managed by the deployment environment",
+    )
+}
+
 async fn list(State(auth): State<Auth>) -> Result<Json<ApplicationKeyList>, Response> {
     tokio::time::timeout(DB_TIMEOUT, async {
         let c=auth.database().connect().await.map_err(|_|unavailable())?;
@@ -99,10 +168,13 @@ async fn list(State(auth): State<Auth>) -> Result<Json<ApplicationKeyList>, Resp
         let mut rows=c.query(sql,()).await.map_err(|_|unavailable())?;
         let mut items=Vec::with_capacity(3);
         while let Some(row)=rows.next().await.map_err(|_|unavailable())?{
+            let application=KeyApplication::parse(&row.get::<String>(0).map_err(|_|unavailable())?).ok_or_else(unavailable)?;
+            let managed_by_environment=auth.env_keys().has(application);
             items.push(ApplicationKeyStatus{
-                application:KeyApplication::parse(&row.get::<String>(0).map_err(|_|unavailable())?).ok_or_else(unavailable)?,
+                application,
                 revision:row.get(1).map_err(|_|unavailable())?,
-                configured:row.get::<i64>(2).map_err(|_|unavailable())?==1,
+                configured:row.get::<i64>(2).map_err(|_|unavailable())?==1 || managed_by_environment,
+                managed_by_environment,
             });
         }
         if items.len()!=3{return Err(unavailable());}
@@ -112,6 +184,8 @@ async fn list(State(auth): State<Auth>) -> Result<Json<ApplicationKeyList>, Resp
 
 async fn change(
     auth: &Auth,
+    ctx: &EffectiveRequestContext,
+    proxied: Forwarded,
     headers: &HeaderMap,
     application: KeyApplication,
     input: ApplicationKeyChange,
@@ -124,16 +198,29 @@ async fn change(
             "Invalid application key revision",
         ));
     }
-    let _guard = auth.key_write(headers).await?;
+    let _guard = auth.key_write(ctx, proxied, headers).await?;
+    if auth.env_keys().has(application) {
+        return Err(managed_by_environment());
+    }
+    let sql = if auth.requires_local_admin() {
+        "UPDATE application_credentials SET revision=revision+1,key_digest=?1
+         WHERE application=?2 AND revision=?3 AND (?1 IS NOT NULL OR key_digest IS NOT NULL)
+         AND EXISTS(SELECT 1 FROM administrator WHERE singleton=1 AND password_hash IS NOT NULL)"
+    } else {
+        "UPDATE application_credentials SET revision=revision+1,key_digest=?1
+         WHERE application=?2 AND revision=?3 AND (?1 IS NOT NULL OR key_digest IS NOT NULL)"
+    };
     let changed = tokio::time::timeout(DB_TIMEOUT, async {
-        let c=auth.database().connect().await?;
+        let c = auth.database().connect().await?;
         c.execute(
-            "UPDATE application_credentials SET revision=revision+1,key_digest=?1
-             WHERE application=?2 AND revision=?3 AND (?1 IS NOT NULL OR key_digest IS NOT NULL)
-             AND EXISTS(SELECT 1 FROM administrator WHERE singleton=1 AND password_hash IS NOT NULL)",
-            params![digest,application.name(),input.expected_revision]
-        ).await
-    }).await.map_err(|_|unavailable())?.map_err(|_|unavailable())?;
+            sql,
+            params![digest, application.name(), input.expected_revision],
+        )
+        .await
+    })
+    .await
+    .map_err(|_| unavailable())?
+    .map_err(|_| unavailable())?;
     if changed != 1 {
         return Err(host_error(
             StatusCode::CONFLICT,
@@ -154,6 +241,8 @@ fn new_key() -> Result<String, Response> {
 
 async fn rotate(
     State(auth): State<Auth>,
+    Extension(ctx): Extension<EffectiveRequestContext>,
+    Extension(proxied): Extension<Forwarded>,
     headers: HeaderMap,
     Path(application): Path<KeyApplication>,
     Json(input): Json<ApplicationKeyChange>,
@@ -161,6 +250,8 @@ async fn rotate(
     let key = new_key()?;
     let revision = change(
         &auth,
+        &ctx,
+        proxied,
         &headers,
         application,
         input,
@@ -175,15 +266,18 @@ async fn rotate(
 }
 async fn revoke(
     State(auth): State<Auth>,
+    Extension(ctx): Extension<EffectiveRequestContext>,
+    Extension(proxied): Extension<Forwarded>,
     headers: HeaderMap,
     Path(application): Path<KeyApplication>,
     Json(input): Json<ApplicationKeyChange>,
 ) -> Result<Json<ApplicationKeyStatus>, Response> {
-    let revision = change(&auth, &headers, application, input, None).await?;
+    let revision = change(&auth, &ctx, proxied, &headers, application, input, None).await?;
     Ok(Json(ApplicationKeyStatus {
         application,
         revision,
         configured: false,
+        managed_by_environment: false,
     }))
 }
 
@@ -194,9 +288,16 @@ async fn revoke(
 pub(crate) struct OperatorKeyReset {
     auth: Auth,
     application: KeyApplication,
+    ctx: EffectiveRequestContext,
+    proxied: Forwarded,
 }
 impl OperatorKeyReset {
-    pub(super) fn for_path(auth: &Auth, path: &str) -> Option<Self> {
+    pub(super) fn for_path(
+        auth: &Auth,
+        ctx: &EffectiveRequestContext,
+        proxied: Forwarded,
+        path: &str,
+    ) -> Option<Self> {
         let application = match path {
             "/sonarr/api/v3/command" => KeyApplication::Sonarr,
             "/radarr/api/v3/command" => KeyApplication::Radarr,
@@ -205,6 +306,8 @@ impl OperatorKeyReset {
         Some(Self {
             auth: auth.clone(),
             application,
+            ctx: ctx.clone(),
+            proxied,
         })
     }
     /// Replaces this application's key whatever its revision, like the pinned command. The
@@ -212,18 +315,33 @@ impl OperatorKeyReset {
     pub(crate) async fn reset(&self, headers: &HeaderMap) -> Result<(i64, String), Response> {
         let key = new_key()?;
         let digest = self.application.digest(&key);
-        let _guard = self.auth.key_write(headers).await?;
+        let _guard = self
+            .auth
+            .key_write(&self.ctx, self.proxied, headers)
+            .await?;
+        if self.auth.env_keys().has(self.application) {
+            return Err(managed_by_environment());
+        }
+        let sql = if self.auth.requires_local_admin() {
+            "UPDATE application_credentials SET revision=revision+1,key_digest=?1
+             WHERE application=?2 AND revision<?3
+             AND EXISTS(SELECT 1 FROM administrator WHERE singleton=1 AND password_hash IS NOT NULL)
+             RETURNING revision"
+        } else {
+            "UPDATE application_credentials SET revision=revision+1,key_digest=?1
+             WHERE application=?2 AND revision<?3
+             RETURNING revision"
+        };
         let revision = tokio::time::timeout(DB_TIMEOUT, async {
             let c = self.auth.database().connect().await?;
-            let mut rows = c.query(
-                "UPDATE application_credentials SET revision=revision+1,key_digest=?1
-                 WHERE application=?2 AND revision<?3
-                 AND EXISTS(SELECT 1 FROM administrator WHERE singleton=1 AND password_hash IS NOT NULL)
-                 RETURNING revision",
-                params![digest, self.application.name(), MAX_REVISION],
-            ).await?;
+            let mut rows = c
+                .query(sql, params![digest, self.application.name(), MAX_REVISION])
+                .await?;
             rows.next().await?.map(|r| r.get::<i64>(0)).transpose()
-        }).await.map_err(|_| unavailable())?.map_err(|_| unavailable())?;
+        })
+        .await
+        .map_err(|_| unavailable())?
+        .map_err(|_| unavailable())?;
         let revision = revision.ok_or_else(|| {
             host_error(
                 StatusCode::CONFLICT,
@@ -282,13 +400,24 @@ fn application_for(path: &str) -> Option<KeyApplication> {
     None
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum KeySource {
+    Database { require_admin: bool },
+    Environment,
+}
+
 #[derive(Clone, Copy)]
-pub(crate) struct KeyRevision(pub i64);
+pub(crate) struct KeyRevision {
+    pub(crate) revision: i64,
+    pub(crate) source: KeySource,
+}
 
 pub(super) async fn authorize(
     db: &Database,
+    env_keys: &EnvKeys,
     path: &str,
     headers: &HeaderMap,
+    require_admin: bool,
 ) -> Result<Option<KeyRevision>, Response> {
     let Some(application) = application_for(path) else {
         return Ok(None);
@@ -315,15 +444,37 @@ pub(super) async fn authorize(
         return Ok(None);
     }
     let supplied = application.digest(key);
+    if let Some(expected) = env_keys.digest(application) {
+        return Ok(
+            bool::from(expected.as_bytes().ct_eq(supplied.as_bytes())).then_some(KeyRevision {
+                revision: 0,
+                source: KeySource::Environment,
+            }),
+        );
+    }
+    let sql = if require_admin {
+        "SELECT key_digest,revision FROM application_credentials
+         WHERE application=? AND key_digest IS NOT NULL
+         AND EXISTS(SELECT 1 FROM administrator WHERE singleton=1 AND password_hash IS NOT NULL)"
+    } else {
+        "SELECT key_digest,revision FROM application_credentials
+         WHERE application=? AND key_digest IS NOT NULL"
+    };
     let stored = tokio::time::timeout(DB_TIMEOUT, async {
-        let c=db.connect().await?;
-        let sql="SELECT key_digest,revision FROM application_credentials
-             WHERE application=? AND key_digest IS NOT NULL
-             AND EXISTS(SELECT 1 FROM administrator WHERE singleton=1 AND password_hash IS NOT NULL)";
-        let mut rows=c.query(sql,[application.name()]).await?;
-        rows.next().await?.map(|r|Ok::<_,libsql::Error>((r.get::<String>(0)?,r.get::<i64>(1)?))).transpose()
-    }).await.map_err(|_|unavailable())?.map_err(|_|unavailable())?;
+        let c = db.connect().await?;
+        let mut rows = c.query(sql, [application.name()]).await?;
+        rows.next()
+            .await?
+            .map(|r| Ok::<_, libsql::Error>((r.get::<String>(0)?, r.get::<i64>(1)?)))
+            .transpose()
+    })
+    .await
+    .map_err(|_| unavailable())?
+    .map_err(|_| unavailable())?;
     Ok(stored.and_then(|(expected, revision)| {
-        bool::from(expected.as_bytes().ct_eq(supplied.as_bytes())).then_some(KeyRevision(revision))
+        bool::from(expected.as_bytes().ct_eq(supplied.as_bytes())).then_some(KeyRevision {
+            revision,
+            source: KeySource::Database { require_admin },
+        })
     }))
 }

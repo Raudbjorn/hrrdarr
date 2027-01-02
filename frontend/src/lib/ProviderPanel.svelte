@@ -317,7 +317,7 @@
     } else if (isTrackerImplementation(implementation)||implementation==='torrentrss') {
       const info=implementation==='torrentrss'?FEED_INFO:TRACKERS[implementation];
       if ((tv&&!info.tv)||(movies&&!info.movies)) {error = `${info.label} does not serve that media scope.`; return null;}
-      const build=(domain:MediaDomain)=>implementation==='torrentrss'?feedScope(trk[domain]):trackerScope(trk[domain],info,domain);
+      const build=(domain:MediaDomain)=>implementation==='torrentrss'?feedScope(trk[domain],domain):trackerScope(trk[domain],info,domain);
       const tvScope=tv?build('tv'):null, movieScope=movies?build('movies'):null;
       if(tvScope&&'problem' in tvScope){error=`TV: ${tvScope.problem}`;return null;}
       if(movieScope&&'problem' in movieScope){error=`Movie: ${movieScope.problem}`;return null;}
