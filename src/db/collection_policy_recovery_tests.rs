@@ -79,7 +79,7 @@ async fn fixture(upgrade: Upgrade) -> Result<Fixture, Error> {
     c.execute("PRAGMA foreign_keys=ON", ()).await?;
     c.execute_batch(POPULATE).await?;
     // Exactly what Database::backup() writes before any pending migration runs.
-    let backup = super::backup(&c, &db).await?;
+    let backup = super::backup(&c, &db, false).await?;
     advance(&c, 53, 82).await?;
     // A local edit made after the backup, through the PR #31 inline policy columns.
     c.execute(
