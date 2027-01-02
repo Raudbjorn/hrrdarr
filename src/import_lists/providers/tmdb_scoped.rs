@@ -120,7 +120,7 @@ fn common(mut fields: Vec<Field>) -> Vec<Field> {
             "access_token",
             "Read access token",
             FieldKind::Text,
-            "TMDb bearer token with read access to this source.",
+            "TMDb bearer token with read access to this source. Read-token lists fall back to HRRDARR_TMDB_ACCESS_TOKEN; account lists require a user grant token.",
         )
         .required()
         .secret(),

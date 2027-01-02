@@ -528,6 +528,10 @@ async fn unsupported_or_unacknowledged_controls_are_not_reported_as_applied() {
             seeding_minutes: Some(60),
             ..Default::default()
         },
+        QbitOptions {
+            inactive_seeding_minutes: Some(30),
+            ..Default::default()
+        },
     ] {
         assert!(matches!(
             prepare(

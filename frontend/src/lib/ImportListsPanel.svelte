@@ -179,6 +179,7 @@
   let tmdbApp=$state(''),tmdbRequest=$state(''),useGrant=$state(false);
   const canGrant=$derived(!editing && (impl?.implementation==='tmdb_tv_account'||impl?.implementation==='tmdb_movie_user'));
   const grantMode=$derived(canGrant && useGrant);
+  const tmdbEnvReady=$derived(impl?.oauth_setup?.provider==='tmdb' && impl.oauth_setup.env_configured===true);
   const grantField=(name:string)=>name==='account_id'||name==='access_token';
   let tmdbAccount=$state(''),tmdbChoices=$state.raw<TmdbListChoice[]|null>(null);
   function resetGrant(){tmdbApp='';tmdbRequest='';useGrant=false;tmdbAccount='';tmdbChoices=null;peerChoices=null;}
@@ -208,9 +209,10 @@
     tmdbChoices=result.data;
   }
   async function startGrant(){
-    if(writeLocked||draftBlocked||!grantMode||!tmdbApp)return;
+    const token=tmdbApp.trim();
+    if(writeLocked||draftBlocked||!grantMode||(!token&&!tmdbEnvReady))return;
     testing=true;error='';tmdbRequest='';
-    const result=await startTmdbGrant(tmdbApp);
+    const result=await startTmdbGrant(token||undefined);
     if(!alive)return;
     testing=false;
     if(!result.ok){error=result.error;return;}
@@ -243,7 +245,7 @@
     const target:PendingWrite=editing?{kind:'update',id:editing.id,name:editing.name,revision:editing.revision}:{kind:'create',name:input.name,media:input.media_type,existingIds:lists.map(l=>l.id)};
     write='busy';error='';notice='';
     const result=editing?await updateImportList(editing.id,input):
-      grantMode?await createTmdbList(tmdbApp,tmdbRequest,input):await createImportList(input);
+      grantMode?await createTmdbList(tmdbApp.trim()||undefined,tmdbRequest,input):await createImportList(input);
     // Approval is single use. Reconcile uncertain writes before starting another.
     tmdbRequest='';
     if(!alive)return;
@@ -761,9 +763,9 @@
           <label class="inline"><input type="checkbox" checked={useGrant} onchange={e=>{resetGrant();useGrant=e.currentTarget.checked;}}/> {tr("Authorize a new TMDb account")}</label>
           {#if grantMode}
             <label>{tr("TMDb application read token")}
-              <input type="password" autocomplete="new-password" maxlength="1024" bind:value={tmdbApp} oninput={()=>tmdbRequest=''}/>
+              <input type="password" autocomplete="new-password" maxlength="1024" placeholder={tmdbEnvReady?tr('Optional (using HRRDARR_TMDB_ACCESS_TOKEN)'):''} bind:value={tmdbApp} oninput={()=>tmdbRequest=''}/>
             </label>
-            <button type="button" disabled={draftBlocked||!tmdbApp} onclick={startGrant}>{tr("Request TMDb approval")}</button>
+            <button type="button" disabled={draftBlocked||(!tmdbApp.trim()&&!tmdbEnvReady)} onclick={startGrant}>{tr("Request TMDb approval")}</button>
             {#if tmdbRequest}
               <a target="_blank" rel="noopener noreferrer" href={`https://www.themoviedb.org/auth/access?request_token=${encodeURIComponent(tmdbRequest)}`}>{tr("Approve on TMDb (opens a new tab)")}</a>
               <p role="status">{tr("Approve the request, then return here and save this list. Test the saved list to check access.")}</p>

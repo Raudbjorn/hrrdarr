@@ -264,11 +264,9 @@ impl Wire for HadoukenWire<'_, '_> {
             AddSource::Torrent { bytes, .. } => ("file", super::transmission::base64(bytes)),
             AddSource::Url(_) => return Err(QbitError::InvalidRequest),
         };
+        let options = json!({"label": r.label, "paused": r.paused});
         let reply = self
-            .rpc(
-                "webui.addTorrent",
-                json!([kind,data,{"label":r.label,"paused":r.paused}]),
-            )
+            .rpc("webui.addTorrent", json!([kind, data, options]))
             .await?;
         // URL submission has no required return hash. An explicit null success
         // still needs the shared post-add hash, label and pause-state readback.

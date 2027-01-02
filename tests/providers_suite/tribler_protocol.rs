@@ -38,9 +38,12 @@ pub(super) struct Fixture {
     pub requests: usize,
     pub paths: Vec<String>,
     pub adds: Vec<Value>,
+    pub patches: Vec<(String, Value)>,
     pub deletes: Vec<(String, Value)>,
     pub files: Vec<String>,
     pub lose_add_reply: bool,
+    pub fail_next_patch: bool,
+    pub next_add_hash: Option<String>,
     wrong_delete_hash: bool,
 }
 
@@ -87,15 +90,58 @@ impl Daemon {
                     if headers.get("x-api-key").and_then(|h| h.to_str().ok()) != Some(KEY) {
                         return (StatusCode::UNAUTHORIZED, KEY).into_response();
                     }
-                    assert!(uri.query().is_none());
+                    let is_binary_torrent_put = method == Method::PUT
+                        && uri.path() == "/prefix/api/downloads"
+                        && headers
+                            .get("content-type")
+                            .and_then(|v| v.to_str().ok())
+                            == Some("applications/x-bittorrent");
+                    if !is_binary_torrent_put {
+                        assert!(uri.query().is_none(), "unexpected query on {uri}");
+                    }
                     let result = match (method, uri.path()) {
                         (Method::GET, "/prefix/api/settings") => json!({
                             "settings": {"libtorrent": {"download_defaults": {"saveas": "/output/"}}}
                         }),
                         (Method::GET, "/prefix/api/downloads") => json!({"downloads": f.rows}),
                         (Method::PUT, "/prefix/api/downloads") => {
-                            let payload: Value = serde_json::from_slice(&bytes).unwrap();
-                            let mut row = job(&HASH.to_ascii_uppercase());
+                            let payload: Value = if is_binary_torrent_put {
+                                assert!(
+                                    bytes.starts_with(b"d"),
+                                    "binary Tribler upload must send raw bencoded .torrent bytes"
+                                );
+                                let mut map = serde_json::Map::new();
+                                map.insert(
+                                    "content_type".into(),
+                                    json!("applications/x-bittorrent"),
+                                );
+                                map.insert("torrent_bytes_len".into(), json!(bytes.len()));
+                                for (k, v) in
+                                    url::form_urlencoded::parse(uri.query().unwrap_or("").as_bytes())
+                                {
+                                    map.insert(k.into_owned(), json!(v.into_owned()));
+                                }
+                                Value::Object(map)
+                            } else {
+                                let json_body: Value = serde_json::from_slice(&bytes).unwrap();
+                                if json_body
+                                    .get("uri")
+                                    .and_then(Value::as_str)
+                                    .is_none_or(str::is_empty)
+                                {
+                                    return (
+                                        StatusCode::BAD_REQUEST,
+                                        Json(json!({"error": {"handled": true, "message": "uri parameter missing"}})),
+                                    )
+                                        .into_response();
+                                }
+                                json_body
+                            };
+                            let added_hash = f
+                                .next_add_hash
+                                .take()
+                                .unwrap_or_else(|| HASH.to_owned());
+                            let mut row = job(&added_hash.to_ascii_uppercase());
                             row["destination"] = payload["destination"].clone();
                             f.rows.push(row);
                             f.adds.push(payload);
@@ -103,7 +149,49 @@ impl Daemon {
                                 // The upstream committed the PUT, but its gateway lost the reply.
                                 return StatusCode::BAD_GATEWAY.into_response();
                             }
-                            json!({"started": true, "infohash": HASH})
+                            json!({"started": true, "infohash": added_hash})
+                        }
+                        (Method::PATCH, path) => {
+                            let hash = path.strip_prefix("/prefix/api/downloads/").unwrap();
+                            let payload: Value = serde_json::from_slice(&bytes).unwrap();
+                            if f.fail_next_patch {
+                                f.fail_next_patch = false;
+                                return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+                            }
+                            // Tribler update_download supports queue_position (not priority).
+                            if payload.get("priority").is_some() {
+                                return (
+                                    StatusCode::BAD_REQUEST,
+                                    Json(json!({"error": {"handled": true, "message": "unsupported priority parameter"}})),
+                                )
+                                    .into_response();
+                            }
+                            if let Some(pos) =
+                                payload.get("queue_position").and_then(Value::as_str)
+                                && !matches!(
+                                    pos,
+                                    "queue_top" | "queue_bottom" | "queue_up" | "queue_down"
+                                )
+                            {
+                                return (
+                                    StatusCode::BAD_REQUEST,
+                                    Json(json!({"error": {"handled": true, "message": "invalid value for queue_position"}})),
+                                )
+                                    .into_response();
+                            }
+                            f.patches.push((hash.into(), payload.clone()));
+                            if let Some(row) = f.rows.iter_mut().find(|r| {
+                                r["infohash"].as_str().unwrap().eq_ignore_ascii_case(hash)
+                            }) {
+                                if payload.get("state").and_then(Value::as_str) == Some("stop") {
+                                    row["status"] = json!("STOPPED");
+                                } else if payload.get("state").and_then(Value::as_str)
+                                    == Some("resume")
+                                {
+                                    row["status"] = json!("SEEDING");
+                                }
+                            }
+                            json!({"modified": true, "infohash": hash})
                         }
                         (Method::GET, path) if path.ends_with("/files") => {
                             f.files.push(path.to_owned());
@@ -155,26 +243,8 @@ async fn tv_only_magnets_scoped_to_the_daemon_category() {
     let operation = || client.operation(Uuid::new_v4()).unwrap();
     assert!(test_connection(&operation(), &config, None).await.is_err());
     assert!(test_connection(&operation(), &invalid, auth).await.is_err());
-    for source in [
-        AddSource::Torrent {
-            filename: "a.torrent".into(),
-            bytes: b"d4:infod6:lengthi1e4:name1:xee".to_vec(),
-        },
-        AddSource::Url(format!("{}/must-not-fetch.torrent", daemon.origin)),
-    ] {
-        assert!(matches!(
-            prepare(
-                &operation(),
-                &config,
-                MediaTarget::Episode(7),
-                source,
-                false,
-                Default::default()
-            )
-            .await,
-            Err(QbitError::UnsupportedFeature)
-        ));
-    }
+    // Reasoning: Tribler now accepts .torrent metainfo uploads alongside magnets (#900),
+    // while movie scopes remain rejected (Sonarr-only).
     assert!(matches!(
         prepare(
             &operation(),
@@ -232,10 +302,44 @@ async fn tv_only_magnets_scoped_to_the_daemon_category() {
             .name,
         format!("{TITLE}.mkv")
     );
-    for action in [
-        Control::Pause,
-        Control::Resume,
+    // Reasoning: Tribler now supports Pause, Resume, and Priority via PATCH /api/downloads/{hash} (#900),
+    // while MarkImported and post-add ShareLimits remain unsupported.
+    control(&operation(), &config, auth, &tv, HASH, Control::Pause)
+        .await
+        .unwrap();
+    control(&operation(), &config, auth, &tv, HASH, Control::Resume)
+        .await
+        .unwrap();
+    control(
+        &operation(),
+        &config,
+        auth,
+        &tv,
+        HASH,
         Control::Priority { first: true },
+    )
+    .await
+    .unwrap();
+    control(
+        &operation(),
+        &config,
+        auth,
+        &tv,
+        HASH,
+        Control::Priority { first: false },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        state.lock().unwrap().patches,
+        [
+            (HASH.to_owned(), json!({"state": "stop"})),
+            (HASH.to_owned(), json!({"state": "resume"})),
+            (HASH.to_owned(), json!({"queue_position": "queue_top"})),
+            (HASH.to_owned(), json!({"queue_position": "queue_bottom"})),
+        ]
+    );
+    for action in [
         Control::MarkImported,
         Control::ShareLimits {
             ratio: 1.0,

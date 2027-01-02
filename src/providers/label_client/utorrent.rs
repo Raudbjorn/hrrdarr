@@ -490,6 +490,24 @@ impl Wire for UtorrentWire<'_, '_> {
             if !visible.label.is_empty() {
                 return Ok(AddReply::Duplicate);
             }
+            // Apply seed limits before writing the scope label so an interrupted or failed
+            // setprops leaves the torrent unlabelled and unconfirmable during reconciliation.
+            if request.ratio_limit.is_some() || request.seeding_minutes.is_some() {
+                let mut props: Vec<(&str, String)> =
+                    vec![("s", "seed_override".into()), ("v", "1".into())];
+                if let Some(ratio) = request.ratio_limit {
+                    let permille = (ratio * 1000.0).round() as u64;
+                    props.push(("s", "seed_ratio".into()));
+                    props.push(("v", permille.to_string()));
+                }
+                if let Some(minutes) = request.seeding_minutes {
+                    let seconds = minutes.saturating_mul(60);
+                    props.push(("s", "seed_time".into()));
+                    props.push(("v", seconds.to_string()));
+                }
+                let refs: Vec<(&str, &str)> = props.iter().map(|(k, v)| (*k, v.as_str())).collect();
+                self.action("setprops", hash, &refs).await?;
+            }
             self.action("setprops", hash, &[("s", "label"), ("v", request.label)])
                 .await?;
             let labelled = self.get(hash).await?.ok_or(QbitError::MutationUnknown)?;

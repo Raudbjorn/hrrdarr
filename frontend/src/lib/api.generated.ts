@@ -665,9 +665,9 @@ export type FailureRecoveryAction = "retry" | "release";
 
 export type FailureRecoveryInput = { receipt: MarkFailedInput, action: FailureRecoveryAction, };
 
-export type FeedDomainTest = { media_type: MediaDomain, parsed: number, rejected: number, below_minimum_seeders: number, };
+export type FeedDomainTest = { media_type: MediaDomain, parsed: number, rejected: number, below_minimum_seeders: number, detected_size_element_name?: string, detected_seeders_in_description?: boolean, };
 
-export type FeedScope = { enable_rss?: boolean, minimum_seeders?: number | null, allow_zero_size?: boolean, required_flags?: Array<number>, };
+export type FeedScope = { enable_rss?: boolean, download_client_id?: string | null, minimum_seeders?: number | null, allow_zero_size?: boolean, parse_seeders_in_description?: boolean, size_element_name?: string | null, required_flags?: Array<number>, multi_languages?: Array<number>, fail_downloads?: Array<number>, reject_blocklisted_hashes?: boolean, reject_blocked_extensions?: boolean, };
 
 export type FeedTest = { domains: Array<FeedDomainTest>, };
 
@@ -909,6 +909,10 @@ domain_min_interval_minutes: Array<ImportListDomainMinimum>, fields: Array<Impor
  */
 authorization: string | null,
 /**
+ * Developer-application registration guidance and environment-variable default status.
+ */
+oauth_setup?: ImportListOAuthSetupGuide,
+/**
  * Why the service can no longer be read. A saved list stays, but no new one can be added.
  */
 discontinued: string | null, };
@@ -982,6 +986,8 @@ search_commands_admitted: number | null, };
 export type ImportListItemPage = { items: Array<ImportListItem>, total: number, limit: number, offset: number, };
 
 export type ImportListMonitor = "all" | "none" | "first_season" | "last_season" | "future" | "recent" | "missing" | "existing" | "pilot" | "monitor_specials" | "unmonitor_specials" | "movie_and_collection";
+
+export type ImportListOAuthSetupGuide = { provider: string, registration_url: string, env_vars: Array<string>, env_configured: boolean, instructions: string, };
 
 export type ImportListRef = { id: string, revision: number, };
 
@@ -1684,7 +1690,7 @@ export type ProcessingQuery = { provider_id?: string, media_type?: MediaDomain, 
 
 export type ProcessingStatus = "queued" | "checking" | "importing" | "imported" | "blocked" | "cancelled";
 
-export type Provider = { id: string, revision: number, name: string, enabled: boolean, priority: number, http_timeout_seconds?: number | null, settings: ProviderSettings, has_credentials: boolean, test_supported: boolean, test_status: TestStatus, last_test: ProviderTestObservation | null, };
+export type Provider = { id: string, revision: number, name: string, enabled: boolean, priority: number, http_timeout_seconds?: number | null, remove_completed_downloads?: boolean | null, remove_failed_downloads?: boolean | null, season_search_maximum_single_episode_age?: number | null, seed_criteria?: SeedCriteria | null, settings: ProviderSettings, has_credentials: boolean, test_supported: boolean, test_status: TestStatus, last_test: ProviderTestObservation | null, };
 
 export type ProviderBatchItem = { provider_id: string, revision: number, outcome: ProviderBatchOutcome, };
 
@@ -1716,7 +1722,7 @@ export type ProviderFilter = { media_type: MediaDomain, kind: ProviderKind, };
 
 export type ProviderImplementation = "newznab" | "nzbget" | "qbittorrent" | "sabnzbd" | "usenetdownloadstation" | "nzbvortex" | "torrentblackhole" | "usenetblackhole" | "pneumatic" | "torrentrss" | "nyaa" | "fanzub" | "iptorrents" | "torrentleech" | "broadcasthenet" | "filelist" | "hdbits" | "passthepopcorn" | "torrentpotato" | "torznab" | "transmission" | "vuze" | "deluge" | "rtorrent" | "utorrent" | "aria2" | "flood" | "downloadstation" | "rqbit" | "freebox" | "hadouken" | "tribler";
 
-export type ProviderInput = { name: string, enabled: boolean, priority: number, http_timeout_seconds?: number | null, settings: ProviderSettings, credentials?: ProviderCredentials | null, };
+export type ProviderInput = { name: string, enabled: boolean, priority: number, http_timeout_seconds?: number | null, remove_completed_downloads?: boolean | null, remove_failed_downloads?: boolean | null, season_search_maximum_single_episode_age?: number | null, seed_criteria?: SeedCriteria | null, settings: ProviderSettings, credentials?: ProviderCredentials | null, };
 
 export type ProviderKind = "indexer" | "download_client";
 
@@ -1742,7 +1748,7 @@ export type ProviderSelection = { media_type: MediaDomain, kind: ProviderKind, i
 
 export type ProviderSelectionItem = { id: string, revision: number, };
 
-export type ProviderSettings = { "implementation": "torrentblackhole", handoff_folder: string, watch_folder: string, save_magnet_files: boolean, tv: UsenetScope | null, movies: UsenetScope | null, } | { "implementation": "usenetblackhole", handoff_folder: string, watch_folder: string, tv: UsenetScope | null, movies: UsenetScope | null, } | { "implementation": "pneumatic", handoff_folder: string, watch_folder: string, tv: UsenetScope | null, movies: UsenetScope | null, } | { "implementation": "torznab", endpoint: string, tv: TvIndexerScope | null, movies: MovieIndexerScope | null, } | { "implementation": "newznab", endpoint: string, tv: TvIndexerScope | null, movies: MovieIndexerScope | null, } | { "implementation": "qbittorrent", endpoint: string, tv: DownloadScope | null, movies: DownloadScope | null, } | { "implementation": "sabnzbd", endpoint: string, tv: UsenetScope | null, movies: UsenetScope | null, } | { "implementation": "usenetdownloadstation", endpoint: string, tv: UsenetScope | null, movies: UsenetScope | null, } | { "implementation": "nzbvortex", endpoint: string, tv: UsenetScope | null, movies: UsenetScope | null, } | { "implementation": "nzbget", endpoint: string, tv: NzbgetScope | null, movies: NzbgetScope | null, } | { "implementation": "transmission", endpoint: string, tv: TransmissionScope | null, movies: TransmissionScope | null, } | { "implementation": "vuze", endpoint: string, tv: TransmissionScope | null, movies: TransmissionScope | null, } | { "implementation": "nyaa", endpoint: string, tv: TrackerScope | null, movies: TrackerScope | null, } | { "implementation": "fanzub", endpoint: string, tv: TrackerScope | null, movies: TrackerScope | null, } | { "implementation": "iptorrents", endpoint: string, tv: TrackerScope | null, movies: TrackerScope | null, } | { "implementation": "torrentleech", endpoint: string, tv: TrackerScope | null, movies: TrackerScope | null, } | { "implementation": "broadcasthenet", endpoint: string, tv: TrackerScope | null, movies: TrackerScope | null, } | { "implementation": "filelist", endpoint: string, tv: TrackerScope | null, movies: TrackerScope | null, } | { "implementation": "hdbits", endpoint: string, tv: TrackerScope | null, movies: TrackerScope | null, } | { "implementation": "passthepopcorn", endpoint: string, tv: TrackerScope | null, movies: TrackerScope | null, } | { "implementation": "torrentpotato", endpoint: string, tv: TrackerScope | null, movies: TrackerScope | null, } | { "implementation": "deluge", endpoint: string, tv: TorrentLabelScope | null, movies: TorrentLabelScope | null, } | { "implementation": "rtorrent", endpoint: string, tv: TorrentLabelScope | null, movies: TorrentLabelScope | null, } | { "implementation": "utorrent", endpoint: string, tv: TorrentLabelScope | null, movies: TorrentLabelScope | null, } | { "implementation": "aria2", endpoint: string, tv: TorrentLabelScope | null, movies: TorrentLabelScope | null, } | { "implementation": "flood", endpoint: string, tv: TorrentLabelScope | null, movies: TorrentLabelScope | null, } | { "implementation": "downloadstation", endpoint: string, tv: TorrentLabelScope | null, movies: TorrentLabelScope | null, } | { "implementation": "freebox", endpoint: string, directory: string | null, tv: TorrentLabelScope | null, movies: TorrentLabelScope | null, } | { "implementation": "hadouken", endpoint: string, tv: TorrentLabelScope | null, movies: TorrentLabelScope | null, } | { "implementation": "tribler", endpoint: string, anonymity_level: number, safe_seeding: boolean, directory: string | null, tv: TorrentLabelScope | null, movies: TorrentLabelScope | null, } | { "implementation": "rqbit", endpoint: string, download_root: string, tv: TorrentLabelScope | null, movies: TorrentLabelScope | null, } | { "implementation": "torrentrss", endpoint: string, tv: FeedScope | null, movies: FeedScope | null, };
+export type ProviderSettings = { "implementation": "torrentblackhole", handoff_folder: string, watch_folder: string, save_magnet_files: boolean, magnet_file_extension?: string, read_only?: boolean, tv: UsenetScope | null, movies: UsenetScope | null, } | { "implementation": "usenetblackhole", handoff_folder: string, watch_folder: string, tv: UsenetScope | null, movies: UsenetScope | null, } | { "implementation": "pneumatic", handoff_folder: string, watch_folder: string, tv: UsenetScope | null, movies: UsenetScope | null, } | { "implementation": "torznab", endpoint: string, tv: TvIndexerScope | null, movies: MovieIndexerScope | null, } | { "implementation": "newznab", endpoint: string, tv: TvIndexerScope | null, movies: MovieIndexerScope | null, } | { "implementation": "qbittorrent", endpoint: string, tv: DownloadScope | null, movies: DownloadScope | null, } | { "implementation": "sabnzbd", endpoint: string, tv: UsenetScope | null, movies: UsenetScope | null, } | { "implementation": "usenetdownloadstation", endpoint: string, tv: UsenetScope | null, movies: UsenetScope | null, } | { "implementation": "nzbvortex", endpoint: string, tv: UsenetScope | null, movies: UsenetScope | null, } | { "implementation": "nzbget", endpoint: string, tv: NzbgetScope | null, movies: NzbgetScope | null, } | { "implementation": "transmission", endpoint: string, tv: TransmissionScope | null, movies: TransmissionScope | null, } | { "implementation": "vuze", endpoint: string, tv: TransmissionScope | null, movies: TransmissionScope | null, } | { "implementation": "nyaa", endpoint: string, tv: TrackerScope | null, movies: TrackerScope | null, } | { "implementation": "fanzub", endpoint: string, tv: TrackerScope | null, movies: TrackerScope | null, } | { "implementation": "iptorrents", endpoint: string, tv: TrackerScope | null, movies: TrackerScope | null, } | { "implementation": "torrentleech", endpoint: string, tv: TrackerScope | null, movies: TrackerScope | null, } | { "implementation": "broadcasthenet", endpoint: string, tv: TrackerScope | null, movies: TrackerScope | null, } | { "implementation": "filelist", endpoint: string, tv: TrackerScope | null, movies: TrackerScope | null, } | { "implementation": "hdbits", endpoint: string, tv: TrackerScope | null, movies: TrackerScope | null, } | { "implementation": "passthepopcorn", endpoint: string, tv: TrackerScope | null, movies: TrackerScope | null, } | { "implementation": "torrentpotato", endpoint: string, tv: TrackerScope | null, movies: TrackerScope | null, } | { "implementation": "deluge", endpoint: string, tv: TorrentLabelScope | null, movies: TorrentLabelScope | null, } | { "implementation": "rtorrent", endpoint: string, tv: TorrentLabelScope | null, movies: TorrentLabelScope | null, } | { "implementation": "utorrent", endpoint: string, tv: TorrentLabelScope | null, movies: TorrentLabelScope | null, } | { "implementation": "aria2", endpoint: string, tv: TorrentLabelScope | null, movies: TorrentLabelScope | null, } | { "implementation": "flood", endpoint: string, tv: TorrentLabelScope | null, movies: TorrentLabelScope | null, } | { "implementation": "downloadstation", endpoint: string, tv: TorrentLabelScope | null, movies: TorrentLabelScope | null, } | { "implementation": "freebox", endpoint: string, directory: string | null, tv: TorrentLabelScope | null, movies: TorrentLabelScope | null, } | { "implementation": "hadouken", endpoint: string, tv: TorrentLabelScope | null, movies: TorrentLabelScope | null, } | { "implementation": "tribler", endpoint: string, anonymity_level: number, safe_seeding: boolean, directory: string | null, tv: TorrentLabelScope | null, movies: TorrentLabelScope | null, } | { "implementation": "rqbit", endpoint: string, download_root?: string | null, tv: TorrentLabelScope | null, movies: TorrentLabelScope | null, } | { "implementation": "torrentrss", endpoint: string, tv: FeedScope | null, movies: FeedScope | null, };
 
 export type ProviderTemplate = { implementation: ProviderImplementation, supported_media: Array<MediaDomain>, enabled: boolean, priority: number, defaults: ProviderDefaults, presets: Array<ProviderPreset>, };
 
@@ -1752,7 +1758,7 @@ export type ProviderTestOutcome = IndexerTest | FeedTest | ClientTest | SabnzbdT
 
 export type ProviderTestResult = { unresolved_folders: Array<[MediaDomain, string | null]>, provider_id: string, revision: number, tested_at: number, result: ProviderTestOutcome, };
 
-export type ProviderUpdate = { revision: number, name: string, enabled: boolean, priority: number, http_timeout_seconds?: number | null, settings: ProviderSettings, credentials?: ProviderCredentials | null, };
+export type ProviderUpdate = { revision: number, name: string, enabled: boolean, priority: number, http_timeout_seconds?: number | null, remove_completed_downloads?: boolean | null, remove_failed_downloads?: boolean | null, season_search_maximum_single_episode_age?: number | null, seed_criteria?: SeedCriteria | null, settings: ProviderSettings, credentials?: ProviderCredentials | null, };
 
 export type PushRelease = { guid: string, title: string, published_at: string,
 /**
@@ -2105,6 +2111,12 @@ export type SearchResult = { id: string, command_id: string, indexer_id?: string
 
 export type SeasonPackUpgrade = "all" | "threshold" | "any";
 
+export type SeedCriteria = { ratio?: number | null, minutes?: number | null,
+/**
+ * Use the season pack limits for season packs (TV only).
+ */
+pack_goal?: boolean, pack_ratio?: number | null, pack_minutes?: number | null, };
+
 export type SelectionKind = "legacy_fixed" | "default" | "explicit";
 
 export type SeriesAlternateTitle = { title: string, scene_season?: number, source: string, };
@@ -2221,13 +2233,13 @@ export type TitleTranslation = {
  */
 language: string, title: string, };
 
-export type TorrentLabelScope = { imported_category?: string, directory?: string, completed_directory?: string, utorrent_initial_state?: string, seed_ratio_percent?: number, category: string, recent_priority?: TorrentQueuePriority, older_priority?: TorrentQueuePriority, add_paused?: boolean, tags?: Array<number>, };
+export type TorrentLabelScope = { imported_category?: string, directory?: string, completed_directory?: string, utorrent_initial_state?: string, seed_ratio_percent?: number, extra_tags?: Array<string>, extra_imported_tags?: Array<string>, additional_tags?: Array<number>, category: string, recent_priority?: TorrentQueuePriority, older_priority?: TorrentQueuePriority, add_paused?: boolean, tags?: Array<number>, };
 
 export type TorrentPlacement = { "strategy": "category", category: string, } | { "strategy": "directory", directory: string, };
 
-export type TorrentQueuePriority = "last" | "first";
+export type TorrentQueuePriority = "last" | "first" | "very_low" | "low";
 
-export type TrackerScope = { enable_rss?: boolean, enable_automatic_search?: boolean | null, enable_interactive_search?: boolean | null, minimum_seeders?: number | null, categories?: Array<number>, anime_categories?: Array<number>, codecs?: Array<number>, mediums?: Array<number>, required_flags?: Array<number>, anime_standard_format_search?: boolean, };
+export type TrackerScope = { enable_rss?: boolean, enable_automatic_search?: boolean | null, enable_interactive_search?: boolean | null, download_client_id?: string | null, minimum_seeders?: number | null, categories?: Array<number>, anime_categories?: Array<number>, codecs?: Array<number>, mediums?: Array<number>, required_flags?: Array<number>, anime_standard_format_search?: boolean, multi_languages?: Array<number>, fail_downloads?: Array<number>, reject_blocklisted_hashes?: boolean, reject_blocked_extensions?: boolean, };
 
 export type TransmissionScope = { imported_category?: string, placement: TorrentPlacement, recent_priority?: TorrentQueuePriority, older_priority?: TorrentQueuePriority, add_paused?: boolean, tags?: Array<number>, };
 

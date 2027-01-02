@@ -181,7 +181,7 @@ fn fields() -> Vec<Field> {
             "client_id",
             "Client ID",
             FieldKind::Text,
-            "Trakt application client id; sent as trakt-api-key.",
+            "Trakt application client id; sent as trakt-api-key. Optional when HRRDARR_TRAKT_CLIENT_ID is configured.",
         )
         .required()
         .secret(),
@@ -189,7 +189,7 @@ fn fields() -> Vec<Field> {
             "client_secret",
             "Client secret",
             FieldKind::Text,
-            "Optional Trakt application client secret, sent only to Trakt's authorization endpoints (device code, device polls and refreshes).",
+            "Optional Trakt application client secret (or HRRDARR_TRAKT_CLIENT_SECRET), sent only to Trakt's authorization endpoints (device code, device polls and refreshes).",
         )
         .secret(),
         field(

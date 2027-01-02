@@ -96,6 +96,7 @@ async fn importlist_arr(
 ) -> Result {
     let field = match action {
         "getProfiles" => PeerField::Profiles,
+        "getLanguageProfiles" if app.is_tv() => PeerField::LanguageProfiles,
         "getTags" => PeerField::Tags,
         "getRootFolders" => PeerField::Roots,
         _ => return Err(invalid()),

@@ -33,12 +33,14 @@ A native torrent settings object can look like this.
   "handoff_folder": "/downloads/requests",
   "watch_folder": "/downloads/completed",
   "save_magnet_files": true,
+  "magnet_file_extension": ".magnet",
+  "read_only": true,
   "tv": { "category": "tv" },
   "movies": { "category": "movies" }
 }
 ```
 
-For NZBs, choose `usenetblackhole` and omit `save_magnet_files`. An unused domain must be `null`. Optional scope tags participate in normal client selection. The clients do not support queue priorities or imported categories. Torrent magnet output requires explicit opt-in and uses `.magnet`. Otherwise supply torrent metainfo. Usenet submits NZB documents. The adapter uses the existing bounded HTTP transport for locators.
+For NZBs, choose `usenetblackhole` and omit `save_magnet_files`, `magnet_file_extension` and `read_only`. An unused domain must be `null`. Optional scope tags participate in normal client selection. The clients do not support queue priorities or imported categories. Torrent magnet output requires explicit opt-in and defaults to `.magnet`; `magnet_file_extension` accepts any leading-dot ASCII alphanumeric extension up to 16 bytes except reserved/executable suffixes (`.torrent`, `.receipt`, `.claim`, `.nzb`, `.strm`, `.exe`, `.bat`, `.cmd`, `.sh`, `.com`, `.scr`, `.msi`, `.ps1`). `read_only` defaults to `true`; when set to `false`, connection tests also verify write access on the watch category directory. Otherwise supply torrent metainfo. Usenet submits NZB documents. The adapter uses the existing bounded HTTP transport for locators.
 
 ## Recovery and limits
 
@@ -50,4 +52,4 @@ Changing `save_magnet_files` only affects new submissions. Existing receipts rem
 
 Keep hidden receipts intact. An interruption can leave a claim or a published file without its receipt. Recovery is read-only and only accepts a claim whose device, inode and payload digest match the private record; a claim alone stays ambiguous and is never republished. Review it against the downloader and the database before intervening. A missing mount is visible as a failure rather than a silent success, and a request or media file that already exists is reported as a conflict. After an edit or a replacement of the folders, the client still lists every receipt that is in its handoff folder, and looks for the output in the current watch folder. Move the hidden receipts and the unfinished output along with the folders. Receipts that stay behind are no longer listed, and their downloads count as deleted. A submission that was not confirmed before the change needs the user to [adopt it](rss.md#execution-and-recovery): the token of the receipt covers the provider, target, payload and original folders, and the record must equal the one in the database. A refresh is bounded to 1,000 receipts and 10,000 total entries. Each job can contain up to 2,048 files. There is no automated receipt pruning.
 
-Snapshot reconstruction imports compatible folder pairs as disabled configurations. Both source paths must end in the same supported category component. Unsupported layouts and custom magnet extensions stay in the reconciliation report. Imported clients match finished jobs by name like new ones; a downloader configured to preserve the token-directory convention keeps working.
+Snapshot reconstruction imports compatible folder pairs as disabled configurations, preserving `readOnly` and valid `magnetFileExtension` settings. Both source paths must end in the same supported category component. Unsupported layouts and invalid magnet extensions stay in the reconciliation report. Imported clients match finished jobs by name like new ones; a downloader configured to preserve the token-directory convention keeps working.
