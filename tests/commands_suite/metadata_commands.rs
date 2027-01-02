@@ -885,6 +885,18 @@ async fn cancellation_stale_identity_and_remote_failures_never_publish_partial_m
 }
 
 // Read every stored column except the two lifecycle facts this command may change.
+async fn seed_clean_titles(db: &Database) {
+    let c = db.connect().await.unwrap();
+    // Precompute the same titles as the concurrent housekeeping pass so the
+    // full-row comparison still catches any writes from a refresh.
+    c.execute_batch(
+        "UPDATE series SET clean_title='series0' WHERE id=1;
+        UPDATE movie_metadata SET clean_title='movie0' WHERE id=1;",
+    )
+    .await
+    .unwrap();
+}
+
 async fn preserved_metadata(db: &Database) -> Vec<Vec<Vec<libsql::Value>>> {
     let c = db.connect().await.unwrap();
     let mut snapshot = vec![];
@@ -971,14 +983,7 @@ async fn actual_404_publication_is_captured_atomic_and_preserves_library_rows() 
     let (base, server, refresh) = app(db.clone(), client.clone()).await;
     let targets = seed(&base, &scratch).await;
     let c = db.connect().await.unwrap();
-    // Precompute the same titles as the concurrent housekeeping pass so the
-    // full-row comparison still catches any writes from a failed refresh.
-    c.execute_batch(
-        "UPDATE series SET clean_title='series0' WHERE id=1;
-        UPDATE movie_metadata SET clean_title='movie0' WHERE id=1;",
-    )
-    .await
-    .unwrap();
+    seed_clean_titles(&db).await;
     // Movie library ID collides with TV ID, but its metadata ID deliberately differs.
     // Keep metadata 1 as a decoy: updating movie.id instead of captured metadata_id must fail.
     c.execute_batch("UPDATE movie_metadata SET tmdb_id=103,status='announced' WHERE id=1;
@@ -1114,6 +1119,7 @@ async fn successful_refresh_after_actual_404_restores_both_lifecycles() {
     let db = Arc::new(Database::open_local(scratch.0.join("db")).await.unwrap());
     let (base, server, refresh) = app(db.clone(), client.clone()).await;
     let targets = seed(&base, &scratch).await;
+    seed_clean_titles(&db).await;
     let runtime = commands::start_with_metadata(db.clone(), refresh, client.clone())
         .await
         .unwrap();
