@@ -312,6 +312,9 @@ async fn plan(conn: &Connection, lineage: SourceLineage) -> Result<Vec<String>, 
             ],
             "movies" => &["native_last_search_at"],
             "seasons" => &["title"],
+            "completed_download_handling_settings" => {
+                &["retry_failed", "retry_interactive", "poll_minutes"]
+            }
             "movie_alternative_titles" => &["clean_title", "source_id", "source_type", "year"],
             "library_refresh_schedules" => &[
                 "changed_checked_at",

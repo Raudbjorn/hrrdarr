@@ -299,29 +299,6 @@ fn reference_fields(section: Section, app: &Application) -> serde_json::Map<Stri
             }
             fields
         }
-        Section::Usability => {
-            let mut fields = json!({
-                "firstDayOfWeek":0,"calendarWeekColumnHeader":"ddd M/D",
-                "shortDateFormat":"MMM D YYYY","longDateFormat":"dddd, MMMM D YYYY",
-                "timeFormat":"h(:mm)a","showRelativeDates":true,"theme":"auto"
-            });
-            if tv {
-                fields["timeZone"] = json!("");
-            } else {
-                fields["movieRuntimeFormat"] = json!("hoursMinutes");
-                fields["movieInfoLanguage"] = json!(1);
-            }
-            fields
-        }
-        Section::Downloads => {
-            let mut fields = json!({
-                "autoRedownloadFailed":true,"autoRedownloadFailedFromInteractiveSearch":true
-            });
-            if !tv {
-                fields["checkForFinishedDownloadInterval"] = json!(1);
-            }
-            fields
-        }
         // Only synthetic fields belong here. Persisted fields also use this map as a PUT exclusion list.
         Section::Media if !tv => json!({"pathsDefaultStatic":false}),
         _ => return serde_json::Map::new(),
@@ -332,8 +309,19 @@ fn reference_fields(section: Section, app: &Application) -> serde_json::Map<Stri
     fields
 }
 
-fn host_view(app: &Application, revision: i64, interval: i64, retention: i64) -> Value {
+async fn host_view(
+    c: &libsql::Connection,
+    app: &Application,
+    revision: i64,
+    interval: i64,
+    retention: i64,
+) -> Result<Value> {
     let mut host = Value::Object(reference_fields(Section::Host, app));
+    if let Some(Value::Object(runtime)) = app.db.v3_host.get() {
+        for (key, value) in runtime {
+            host[key] = value.clone();
+        }
+    }
     host["id"] = json!(1);
     host["backupRevision"] = json!(revision);
     host["backupInterval"] = json!(interval);
@@ -345,7 +333,11 @@ fn host_view(app: &Application, revision: i64, interval: i64, retention: i64) ->
         }
         host["logSizeLimit"] = json!(store.config().size_limit_mib());
     }
-    host
+    crate::host::preferences::read_on(c)
+        .await
+        .map_err(|_| unavailable())?
+        .project(&mut host);
+    Ok(host)
 }
 
 fn file_date_to_wire(tv: bool, stored: &str) -> &'static str {
@@ -388,11 +380,13 @@ async fn settings(
                 .await
                 .map_err(|_| unavailable())?;
             host_view(
+                &tx,
                 &app,
                 policy.revision,
                 policy.interval_days,
                 policy.retention_days,
             )
+            .await?
         }
         Section::Metadata => {
             let country = tx
@@ -427,6 +421,9 @@ async fn settings(
                     crate::languages::iso_language_id(MediaDomain::Movies, &info_code).unwrap_or(1);
                 ui["movieInfoLanguage"] = json!(info_id);
             }
+            crate::library::display::v3_read(&tx, app.domain, &mut ui)
+                .await
+                .map_err(|_| unavailable())?;
             ui
         }
         Section::Lists => {
@@ -449,8 +446,14 @@ async fn settings(
             let completed = crate::completed_download_handling::read(&tx, app.domain)
                 .await
                 .map_err(|_| unavailable())?;
-            json!({"id":1,"enableCompletedDownloadHandling":completed.enabled,
-                "downloadClientWorkingFolders":policy.download_client_working_folders})
+            let row=tx.query("SELECT retry_failed,retry_interactive,poll_minutes FROM completed_download_handling_settings WHERE media_type=?",[app.media()]).await?.next().await?.ok_or_else(unavailable)?;
+            let mut config = json!({"id":1,"enableCompletedDownloadHandling":completed.enabled,
+                "autoRedownloadFailed":row.get::<bool>(0)?,"autoRedownloadFailedFromInteractiveSearch":row.get::<bool>(1)?,
+                "downloadClientWorkingFolders":policy.download_client_working_folders});
+            if !app.is_tv() {
+                config["checkForFinishedDownloadInterval"] = json!(row.get::<i64>(2)?);
+            }
+            config
         }
         Section::Media => {
             use crate::revision_policy::{self, Mode};

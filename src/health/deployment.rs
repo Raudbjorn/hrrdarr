@@ -12,6 +12,8 @@ use std::{path::Path, sync::atomic::Ordering, time::Duration};
 use tokio::sync::OnceCell;
 use url::Url;
 
+mod notifications;
+
 const MIN_SECRET_CHARS: usize = 20;
 const DAY: i64 = 86_400;
 const INVALID: &str = "invalid_health_configuration";
@@ -26,6 +28,7 @@ pub(crate) struct Settings {
     automatic: bool,
     built_at: Option<i64>,
     ping: Option<Url>,
+    notifications: Option<Url>,
     proxy: Option<Url>,
     proxy_username: String,
 }
@@ -61,10 +64,7 @@ fn endpoint(value: &str) -> Result<Url, &'static str> {
     Ok(url)
 }
 
-pub(crate) fn proxy_url(raw: &str, has_probe: bool) -> Result<Url, &'static str> {
-    if !has_probe {
-        return Err(INVALID);
-    }
+pub(crate) fn proxy_url(raw: &str) -> Result<Url, &'static str> {
     crate::proxy::origin(raw).map_err(|_| INVALID)
 }
 
@@ -77,7 +77,7 @@ impl Settings {
         self.proxy = if value.is_empty() {
             None
         } else {
-            Some(proxy_url(value, self.ping.is_some())?)
+            Some(proxy_url(value)?)
         };
         Ok(())
     }
@@ -91,7 +91,7 @@ impl Settings {
         let proxy = environment_value("HRRDARR_PROXY")?
             .as_deref()
             .filter(|v| !v.is_empty())
-            .map(|v| proxy_url(v, ping.is_some()))
+            .map(proxy_url)
             .transpose()?;
         if package
             .as_deref()
@@ -114,6 +114,10 @@ impl Settings {
             branch,
             automatic,
             built_at: Some(built_at),
+            notifications: environment_value("HRRDARR_HEALTH_NOTIFICATIONS_URL")?
+                .as_deref()
+                .map(notifications::source)
+                .transpose()?,
             ping,
             proxy,
             proxy_username: String::new(),
@@ -285,7 +289,11 @@ async fn update(
             return Ok(problem);
         }
     }
-    Ok(update_available(settings.built_at, now, available))
+    Ok(update_available(
+        settings.built_at.or_else(|| build_timestamp(None).ok()),
+        now,
+        available,
+    ))
 }
 
 fn branch_valid(branch: &str) -> bool {
@@ -344,6 +352,74 @@ async fn ping(url: &Url, proxy: Option<&Url>, username: &str) -> Result<(u16, Op
     Ok((response.status().as_u16(), date))
 }
 
+async fn proxy_reachable(url: &Url) -> bool {
+    let Some(host) = url.host() else {
+        return false;
+    };
+    let Some(port) = url.port_or_known_default() else {
+        return false;
+    };
+    let address = match host {
+        url::Host::Domain(host) => host.to_owned(),
+        url::Host::Ipv4(ip) => ip.to_string(),
+        url::Host::Ipv6(ip) => ip.to_string(),
+    };
+    matches!(
+        tokio::time::timeout(
+            Duration::from_secs(4),
+            tokio::net::TcpStream::connect((address.as_str(), port))
+        )
+        .await,
+        Ok(Ok(_))
+    )
+}
+
+// These local timestamps are lower bounds only. No external request is implicit.
+async fn clock_behind(db: &Database, settings: &Settings, now: i64) -> Result<bool, &'static str> {
+    let build = settings
+        .built_at
+        .or_else(|| build_timestamp(None).ok())
+        .unwrap_or_default();
+    let c = db.connect().await.map_err(|_| "storage_error")?;
+    let previous = c
+        .query("SELECT max(checked_at) FROM health_checks", ())
+        .await
+        .map_err(|_| "storage_error")?
+        .next()
+        .await
+        .map_err(|_| "storage_error")?
+        .ok_or("storage_error")?
+        .get::<Option<i64>>(0)
+        .map_err(|_| "storage_error")?;
+    Ok(previous.unwrap_or_default().max(build).saturating_sub(now) >= DAY)
+}
+
+async fn update_status(
+    db: &Database,
+    settings: &Settings,
+    now: i64,
+) -> Result<Option<Finding>, &'static str> {
+    let finding = update(settings, db.update_available.load(Ordering::Acquire), now).await?;
+    if finding.is_some() {
+        return Ok(finding);
+    }
+    // A receipt can report a failed verification after restart, never authorize an installation.
+    let c = db.connect().await.map_err(|_| "storage_error")?;
+    let failed=c.query("SELECT status FROM release_check_runs WHERE completed_at IS NOT NULL ORDER BY rowid DESC LIMIT 1",()).await.map_err(|_|"storage_error")?
+        .next().await.map_err(|_|"storage_error")?.map(|r|r.get::<String>(0)).transpose().map_err(|_|"storage_error")?.as_deref()==Some("failed");
+    Ok(failed.then_some((
+        Warning,
+        "update_check_failed",
+        "The last release verification failed. Review System updates.",
+    )))
+}
+
+pub(super) fn notifications_enabled(db: &Database) -> bool {
+    db.deployment
+        .get()
+        .is_some_and(|s| s.notifications.is_some())
+}
+
 impl Probes {
     pub(super) async fn evaluate(&self, db: &Database, id: &HealthIdentity) -> Outcome {
         if id.scope != HealthScope::System {
@@ -353,15 +429,13 @@ impl Probes {
         let settings = db.deployment.get().map(|s| s.as_ref()).unwrap_or(&defaults);
         let now = super::now().map_err(|_| "check_failed")?;
         let result = match id.check_key.as_str() {
-            "api_key" => token_severity(credentials::ISSUED_KEY_CHARS, false).map(|severity| {
-                issue(
-                    id,
-                    "ApiKeyValidationCheck",
-                    severity,
-                    "api_key_short",
-                    "Rotate the short API key.",
-                )
-            }),
+            "api_key" => {
+                let c = db.connect().await.map_err(|_| "storage_error")?;
+                credentials::needs_rotation(&settings.sign_in,&c).await.map_err(|_|"storage_error")?.then(||issue(id,"ApiKeyValidationCheck",Warning,"api_key_invalid","Check application key configuration. Use distinct, randomly generated keys for each application."))
+            }
+            "server_notification" => {
+                return notifications::fetch(settings.notifications.as_ref(), id).await;
+            }
             "password_reset_token" => {
                 let c = db.connect().await.map_err(|_| "storage_error")?;
                 return reset(&c, id, now).await;
@@ -408,9 +482,7 @@ impl Probes {
             "update" => {
                 let problem = *self
                     .update
-                    .get_or_init(|| {
-                        update(settings, db.update_available.load(Ordering::Acquire), now)
-                    })
+                    .get_or_init(|| update_status(db, settings, now))
                     .await;
                 problem?.map(|(level, reason, message)| {
                     issue(id, "UpdateCheck", level, reason, message)
@@ -432,10 +504,24 @@ impl Probes {
                     "Unable to discover a usable identity provider. Review the configured issuer and connectivity."))
             }
             "proxy" | "system_time" => {
-                let Some(url) = &settings.ping else {
-                    return Ok(None);
-                };
                 let proxy = id.check_key == "proxy";
+                let Some(url) = &settings.ping else {
+                    if proxy {
+                        let Some(origin) = &settings.proxy else {
+                            return Ok(None);
+                        };
+                        return Ok((!proxy_reachable(origin).await).then(|| {
+                            issue(
+                                id,
+                                "ProxyCheck",
+                                Error,
+                                "proxy_unreachable",
+                                "Unable to connect to the configured proxy.",
+                            )
+                        }));
+                    }
+                    return Ok(clock_behind(db,settings,now).await?.then(||issue(id,"SystemTimeCheck",Error,"system_time","The system clock is at least one day behind this build or a previous health observation.")));
+                };
                 if proxy && settings.proxy.is_none() {
                     return Ok(None);
                 }
@@ -444,7 +530,7 @@ impl Probes {
                     .get_or_init(|| ping(url, settings.proxy.as_ref(), &settings.proxy_username))
                     .await;
                 if proxy {
-                    matches!(reply, Err(()) | Ok((400, _))).then(|| {
+                    matches!(reply, Err(()) | Ok((400 | 407 | 500..=599, _))).then(|| {
                         issue(id, "ProxyCheck", Error, "proxy_ping",
                             "The configured proxy cannot reach the health endpoint. Check its address and settings.")
                     })
@@ -571,5 +657,69 @@ mod tests {
         task.abort();
         let _ = task.await;
         assert_eq!(ping(&target, Some(&proxy), "").await, Err(()));
+    }
+
+    #[tokio::test]
+    async fn deployment_checks_without_ping_use_local_evidence_and_clear() {
+        let root = std::env::temp_dir().join(format!("hrr-health-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&root).unwrap();
+        let db = Database::open_local(root.join("db")).await.unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = proxy_url(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
+        assert!(proxy_reachable(&origin).await);
+        drop(listener);
+        let settings = Settings {
+            proxy: Some(origin),
+            built_at: Some(super::super::now().unwrap() + 2 * DAY),
+            notifications: Some(endpoint("https://example.invalid/notice").unwrap()),
+            ..Default::default()
+        };
+        db.deployment.set(std::sync::Arc::new(settings)).unwrap();
+        super::super::startup(&db).await.unwrap();
+        let c = db.connect().await.unwrap();
+        assert!(c.query("SELECT 1 FROM health_checks WHERE check_key='server_notification' AND scope='system' AND pending_reasons>0",()).await.unwrap().next().await.unwrap().is_some());
+        c.execute("INSERT INTO release_check_runs(id,status,priority,started_at,completed_at) VALUES(?,'failed',0,1,2)",[uuid::Uuid::new_v4().to_string()]).await.unwrap();
+        let identity = |key: &str| HealthIdentity {
+            scope: HealthScope::System,
+            check_key: key.into(),
+        };
+        for (key, reason) in [
+            ("proxy", "proxy_unreachable"),
+            ("system_time", "system_time"),
+            ("update", "update_check_failed"),
+        ] {
+            let hit = Probes::default()
+                .evaluate(&db, &identity(key))
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(hit.reason, reason);
+            assert!(!hit.message.contains("127.0.0.1"));
+        }
+        c.execute("INSERT INTO release_check_runs(id,status,priority,started_at,completed_at) VALUES(?,'succeeded',0,3,4)",[uuid::Uuid::new_v4().to_string()]).await.unwrap();
+        for key in ["update", "api_key"] {
+            assert!(
+                Probes::default()
+                    .evaluate(&db, &identity(key))
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
+        }
+        assert!(
+            !clock_behind(
+                &db,
+                &Settings {
+                    built_at: Some(0),
+                    ..Default::default()
+                },
+                DAY
+            )
+            .await
+            .unwrap()
+        );
+        drop(c);
+        drop(db);
+        std::fs::remove_dir_all(root).unwrap();
     }
 }

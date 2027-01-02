@@ -24,15 +24,57 @@ const NAMED_SEGMENTS: usize = 5;
 fn published(uri: &Uri, base: &str) -> Option<Uri> {
     let rest = uri.path().strip_prefix(base)?.strip_prefix('/')?;
     let mut segments = rest.split('/').map(str::to_owned).collect::<Vec<_>>();
-    let mounted = matches!(segments[0].as_str(), "sonarr" | "radarr")
-        && segments
-            .get(1)
-            .is_some_and(|s| s.eq_ignore_ascii_case("api") || s.eq_ignore_ascii_case("signalr"));
-    if !mounted {
+    segments[0].make_ascii_lowercase();
+    if !matches!(segments[0].as_str(), "sonarr" | "radarr") {
         return None;
     }
-    for segment in segments.iter_mut().take(NAMED_SEGMENTS) {
-        segment.make_ascii_lowercase();
+    if let Some(mount) = segments.get_mut(1) {
+        mount.make_ascii_lowercase();
+    }
+    match segments.get(1).map(String::as_str) {
+        Some("mediacover" | "mediacoverproxy") => {
+            segments[1] = if segments[1] == "mediacover" {
+                "MediaCover"
+            } else {
+                "MediaCoverProxy"
+            }
+            .into();
+            for segment in &mut segments[2..] {
+                segment.make_ascii_lowercase();
+            }
+        }
+        Some("feed" | "signalr" | "docs") => {
+            for segment in &mut segments[2..] {
+                segment.make_ascii_lowercase();
+            }
+        }
+        Some("api") => {
+            for segment in segments.iter_mut().take(NAMED_SEGMENTS) {
+                segment.make_ascii_lowercase();
+            }
+            // Only fixed operation names fold. Preserve action parameters and file names.
+            if let [_, _, _, group, resource, operation, tail @ ..] = segments.as_mut_slice() {
+                if group == "config"
+                    && (resource == "naming" || resource == "mediamanagement")
+                    && operation.eq_ignore_ascii_case("examples")
+                {
+                    operation.make_ascii_lowercase();
+                }
+                if group == "system"
+                    && resource == "backup"
+                    && operation.eq_ignore_ascii_case("restore")
+                {
+                    operation.make_ascii_lowercase();
+                    if let Some(upload) = tail
+                        .first_mut()
+                        .filter(|s| s.eq_ignore_ascii_case("upload"))
+                    {
+                        upload.make_ascii_lowercase();
+                    }
+                }
+            }
+        }
+        _ => {}
     }
     let path = format!("{base}/{}", segments.join("/"));
     if path == uri.path() {
@@ -147,7 +189,28 @@ mod tests {
             ("", "/sonarr/api/v3/log/file/App.txt", None),
             ("", "/sonarr/api/v3/series", None),
             ("", "/api/v1/Movies", None),
-            ("", "/Radarr/api/v3/movie", None),
+            // The mount itself participates in case-insensitive routing before auth.
+            ("", "/Radarr/api/v3/movie", Some("/radarr/api/v3/movie")),
+            (
+                "",
+                "/Sonarr/API/V3/System/Backup/Restore/Upload",
+                Some("/sonarr/api/v3/system/backup/restore/upload"),
+            ),
+            (
+                "",
+                "/Radarr/API/V3/Config/Naming/Examples",
+                Some("/radarr/api/v3/config/naming/examples"),
+            ),
+            (
+                "",
+                "/Sonarr/Feed/V3/Calendar/Sonarr.ics",
+                Some("/sonarr/feed/v3/calendar/sonarr.ics"),
+            ),
+            (
+                "",
+                "/Radarr/MEDIACOVER/2/Poster.JPG",
+                Some("/radarr/MediaCover/2/poster.jpg"),
+            ),
             ("/media", "/radarr/api/v3/qualityProfile", None),
             (
                 "",

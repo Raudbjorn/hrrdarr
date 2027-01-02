@@ -382,6 +382,7 @@ pub fn render() -> String {
         crate::library::LibraryItem,
         crate::library::LibraryPage,
         crate::library::LibraryTotals,
+        crate::library::AggregateStatistics,
         crate::library::LibraryTotalsQuery,
         crate::library::UiSettings,
         crate::library::LegacySeries,

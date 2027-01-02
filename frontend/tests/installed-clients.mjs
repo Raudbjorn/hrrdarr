@@ -99,6 +99,12 @@ export async function checkInstalledRoutes(origin, keys, inspect, step, page) {
     assert.deepEqual(siblingBase, [401, 200]);
     assert.ok(advertised.delete('GET /api'));
     assert.ok(advertised.delete('GET /ping'));
+    // Application discovery and cover routes live outside the pinned V3 operations.
+    for (const route of ['/initialize.json', '/docs/v3/openapi.json', '/MediaCoverProxy/{id}/{filename}']) {
+      assert.ok(advertised.delete('GET ' + route));
+    }
+    assert.equal((await get(own, prefix + '/initialize.json')).appName, app.name);
+    assert.ok((await get(own, prefix + '/docs/v3/openapi.json')).paths['/system/status'].get);
     const feed = '/feed/v3/calendar/' + app.name + '.ics';
     // Both subscriptions are mounted now. A 404 is a regression, even
     // though these routes are separate from the 454 OpenAPI operations.

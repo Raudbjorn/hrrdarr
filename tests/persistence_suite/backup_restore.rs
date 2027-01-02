@@ -2081,6 +2081,11 @@ async fn upgrade_publishes_an_update_backup_that_restores_and_remigrates() -> Re
         let previous_indexer_policies;
         let previous_download_client_parity;
         let undo = match name.as_str() {
+            "download_preferences" => {
+                "ALTER TABLE completed_download_handling_settings DROP COLUMN poll_minutes;
+                 ALTER TABLE completed_download_handling_settings DROP COLUMN retry_interactive;
+                 ALTER TABLE completed_download_handling_settings DROP COLUMN retry_failed;"
+            }
             "housekeeping_snapshots_parity" => {
                 "DROP TABLE housekeeping_cursors;
                  DROP TABLE download_history;

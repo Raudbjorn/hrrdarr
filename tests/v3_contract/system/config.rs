@@ -54,6 +54,13 @@ pub(super) async fn round_trip(
         return;
     }
     let url = format!("{route}/1");
+    if section == "ui" {
+        for _ in 0..2 {
+            let saved = write(client.put(&url), json!({"theme":"dark"}), 202).await;
+            assert_eq!(saved["theme"], "dark");
+        }
+        write(client.put(&url), item.clone(), 202).await;
+    }
     let mut body = item.clone();
     body[ignored] = replacement;
     // Media policy fields are persisted, so a fresh GET must reflect edits and sparse updates.
@@ -75,7 +82,10 @@ pub(super) async fn round_trip(
         assert_eq!(response(client, route, 200).await, body);
         assert_eq!(write(client.put(&url), item.clone(), 202).await, *item);
     } else {
-        assert_eq!(write(client.put(&url), body.clone(), 202).await, *item);
+        // These fields now drive native preferences and retry policy in this domain.
+        assert_eq!(write(client.put(&url), body.clone(), 202).await, body);
+        assert_eq!(response(client, route, 200).await, body);
+        assert_eq!(write(client.put(&url), item.clone(), 202).await, *item);
     }
     body["unknownSetting"] = json!(false);
     write(client.put(&url), body, 400).await;

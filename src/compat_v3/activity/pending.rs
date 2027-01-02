@@ -15,6 +15,8 @@ pub(super) struct Pending {
     pub episode: Option<i64>,
     pub season: Option<i64>,
     pub indexer: Option<String>,
+    pub client: Option<String>,
+    pub download_id: Option<String>,
     pub created: i64,
     pub size: Option<i64>,
     pub status: &'static str,
@@ -44,10 +46,11 @@ pub(super) async fn load(
         None => ("r.status='pending'", String::new()),
     };
     let sql = format!("SELECT r.id,r.title,r.series_id,e.episode_id,r.movie_id,p.implementation,
-      EXISTS(SELECT 1 FROM json_each(r.decision_reasons_json) WHERE value='configured_delay'),r.status,x.season,p.name,r.created_at,r.size_bytes
+      EXISTS(SELECT 1 FROM json_each(r.decision_reasons_json) WHERE value='configured_delay'),r.status,x.season,p.name,r.created_at,r.size_bytes,client.name,r.observed_hash
       FROM rss_candidates r
       LEFT JOIN rss_candidate_episodes e ON e.candidate_id=r.id
       LEFT JOIN episodes x ON x.id=e.episode_id
+      LEFT JOIN providers client ON client.id=r.client_id AND client.revision=r.client_revision
       LEFT JOIN providers p ON p.id=r.indexer_id AND p.revision=r.indexer_revision
       WHERE r.media_type=?1 AND {selection}
       AND r.search_result_id IS NULL AND r.attempts=0 AND r.submission_identity_json IS NULL
@@ -56,7 +59,7 @@ pub(super) async fn load(
       AND ((r.media_type='movies' AND r.movie_id IS NOT NULL) OR
            (r.media_type='tv' AND e.episode_id IS NOT NULL AND NOT EXISTS
                 (SELECT 1 FROM rss_candidate_episodes o WHERE o.candidate_id=r.id AND o.episode_id<e.episode_id)))
-      ORDER BY r.id LIMIT 1025");
+      ORDER BY r.id LIMIT {limit}",limit=crate::providers::MAX_REFRESH_ITEMS+1);
     let mut rows = if requested.is_some() {
         c.query(&sql, params![app.media(), ids]).await?
     } else {
@@ -64,7 +67,7 @@ pub(super) async fn load(
     };
     let mut result = vec![];
     while let Some(row) = rows.next().await? {
-        if result.len() >= 1024 {
+        if result.len() >= crate::providers::MAX_REFRESH_ITEMS {
             return Err(unavailable());
         }
         let id: Uuid = row.get::<String>(0)?.parse().map_err(|_| unavailable())?;
@@ -94,6 +97,8 @@ pub(super) async fn load(
             indexer: row.get(9)?,
             created: row.get(10)?,
             size: row.get(11)?,
+            client: row.get(12)?,
+            download_id: row.get(13)?,
             protocol,
             status: if row.get::<bool>(6)? {
                 "delay"

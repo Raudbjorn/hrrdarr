@@ -1410,13 +1410,14 @@ async fn movie_discovery_scopes_snapshots_and_commits_only_current_batches() -> 
     )
     .await?;
     // #726: the array includes catalog facts and can be posted back with a root
-    // instead of a path. Artwork points to the cache, never the private source.
+    // instead of a path. Only admitted public artwork can supply a remote URL.
     c.execute_batch(
         "INSERT INTO movie_metadata(tmdb_id,title,year,runtime,status,genres_json,overview,studio,in_cinemas)
          VALUES(10,'Other',2020,111,'in_cinemas','[\"Drama\"]','Plot','Studio','2020-01-01 00:00:00');
          UPDATE movie_metadata SET ratings_json='[{\"source\":\"imdb\",\"value\":7.9,\"votes\":2000,\"type\":\"user\"}]' WHERE tmdb_id=10;
          INSERT INTO artwork_sources(domain,owner_id,cover_type,remote_url,observed_at)
-         VALUES('movie',10,'poster','https://private.invalid/art',1);
+         VALUES('movie',10,'fanart','https://private.invalid/art',1),
+               ('movie',10,'poster','https://image.tmdb.org/t/p/original/other.jpg',1);
          INSERT INTO movie_collections(tmdb_id,title) VALUES(88,'Saga');
          INSERT INTO movie_collection_members(collection_id,metadata_id)
          SELECT c.id,m.id FROM movie_collections c,movie_metadata m WHERE c.tmdb_id=88 AND m.tmdb_id=10;",
@@ -1433,12 +1434,20 @@ async fn movie_discovery_scopes_snapshots_and_commits_only_current_batches() -> 
     assert_eq!(movie["status"], "inCinemas");
     assert_eq!(movie["studio"], "Studio");
     assert_eq!(movie["ratings"]["imdb"]["votes"], 2000);
-    assert_eq!(movie["popularity"], 0.0);
+    // An absent popularity measurement is distinct from a measured zero.
+    assert_eq!(movie.get("popularity"), Some(&serde_json::Value::Null));
     assert_eq!(movie["inCinemas"], "2020-01-01T00:00:00Z");
     assert_eq!(movie["collection"]["tmdbId"], 88);
-    // Radarr discovery clients fetch covers with their own V3 credentials.
-    assert_eq!(movie["remotePoster"], "/radarr/MediaCover/movie/10/poster");
-    assert_eq!(movie["images"][0]["url"], movie["remotePoster"]);
+    // Discovery distinguishes the authenticated cache route from the public poster source.
+    assert_eq!(
+        movie["images"][0]["url"],
+        "/radarr/MediaCover/movie/10/poster"
+    );
+    assert_eq!(
+        movie["remotePoster"],
+        "https://image.tmdb.org/t/p/original/other.jpg"
+    );
+    assert_eq!(movie["images"][0]["remoteUrl"], movie["remotePoster"]);
     assert!(!movie.to_string().contains("private.invalid"));
     let (status, last) = request(addr, "GET", &format!("{feed}?limit=1&offset=1000"), "").await;
     assert_eq!(status, 200);

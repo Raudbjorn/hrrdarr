@@ -933,7 +933,8 @@ const QUEUE_SQL:&str="
         CASE WHEN EXISTS(SELECT 1 FROM download_failures f WHERE f.candidate_id=r.id AND f.imported_operation IS NOT NULL) THEN 'imported' ELSE d.status END,d.error_code,x.season,
         CASE WHEN s.media_type='tv' THEN x.episode_file_id IS NOT NULL
              ELSE EXISTS(SELECT 1 FROM movie_files m WHERE m.movie_id=r.movie_id) END,r.id,
-        coalesce(sc.imported_category,opts.imported_category) IS NOT NULL
+        coalesce(sc.imported_category,opts.imported_category) IS NOT NULL,
+        (SELECT source_path FROM downloaded_scan_commands WHERE id=d.scan_command_id AND media_type=s.media_type)
  FROM download_refresh_snapshots s
  JOIN providers p ON p.id=s.provider_id AND p.enabled=1 AND p.revision=s.provider_revision
  JOIN provider_scopes sc ON sc.provider_id=p.id AND sc.media_type=s.media_type
@@ -1015,6 +1016,16 @@ async fn queue(State(app): State<Application>, path: MatchedPath, query: Filters
     let details = route(&path).ends_with("/details");
     queue_impl(&app, status_only, details, query).await
 }
+fn queue_filter(raw: &str, choices: &[&str]) -> Result<String> {
+    let value = raw.trim();
+    choices
+        .iter()
+        .enumerate()
+        .find(|(id, name)| value.eq_ignore_ascii_case(name) || value == id.to_string())
+        .map(|(_, name)| name.to_string())
+        .ok_or_else(bad)
+}
+
 async fn queue_impl(app: &Application, status_only: bool, details: bool, query: Filters) -> Result {
     use crate::providers::qbittorrent::{DownloadItem, DownloadStatus as Status};
     let owners = if app.is_tv() { "seriesIds" } else { "movieIds" };
@@ -1085,28 +1096,36 @@ async fn queue_impl(app: &Application, status_only: bool, details: bool, query: 
             }) {
                 include_unknown = raw.to_ascii_lowercase().parse().map_err(|_| bad())?;
             }
-            status_filter = args.take("status");
-            protocol_filter = args.take("protocol");
-            if status_filter.as_deref().is_some_and(|values| {
-                values.split(',').any(|v| {
-                    !matches!(
-                        v,
-                        "queued"
-                            | "delay"
-                            | "downloading"
-                            | "completed"
-                            | "paused"
-                            | "failed"
-                            | "warning"
-                            | "unknown"
-                    )
+            status_filter = args
+                .take("status")
+                .map(|values| {
+                    values
+                        .split(',')
+                        .map(|value| {
+                            queue_filter(
+                                value,
+                                &[
+                                    "unknown",
+                                    "queued",
+                                    "paused",
+                                    "downloading",
+                                    "completed",
+                                    "failed",
+                                    "warning",
+                                    "delay",
+                                    "downloadClientUnavailable",
+                                    "fallback",
+                                ],
+                            )
+                        })
+                        .collect::<Result<Vec<_>>>()
+                        .map(|values| values.join(","))
                 })
-            }) || protocol_filter
-                .as_deref()
-                .is_some_and(|v| !matches!(v, "torrent" | "usenet" | "unknown"))
-            {
-                return Err(bad());
-            }
+                .transpose()?;
+            protocol_filter = args
+                .take("protocol")
+                .map(|value| queue_filter(&value, &["unknown", "usenet", "torrent"]))
+                .transpose()?;
         }
     }
     args.finish()?;
@@ -1177,6 +1196,7 @@ async fn queue_impl(app: &Application, status_only: bool, details: bool, query: 
             "status":status,"protocol":protocol,"downloadId":download_id(&item.hash),"statusMessages":[],
             "trackedDownloadStatus":match status{"warning"=>"warning","failed"=>"error",_=>"ok"},
             "downloadClientHasPostImportCategory":row.get::<bool>(17)?});
+        record["outputPath"] = json!(row.get::<Option<String>>(18)?);
         let processing: Option<String> = row.get(12)?;
         let error: Option<String> = row.get(13)?;
         let state = tracked_state(
@@ -1252,6 +1272,8 @@ async fn queue_impl(app: &Application, status_only: bool, details: bool, query: 
         }
         let mut record = json!({"title":pending.title,"protocol":pending.protocol,"status":pending.status,"statusMessages":[],"trackedDownloadStatus":"ok",
             "indexer":pending.indexer,"added":time(pending.created),"size":pending.size,"sizeleft":pending.size});
+        record["downloadClient"] = json!(pending.client);
+        record["downloadId"] = json!(pending.download_id);
         if let Some(id) = pending.episode {
             record["episodeId"] = json!(wire_id(id)?);
             record["seasonNumber"] = json!(pending.season);
@@ -1298,17 +1320,10 @@ async fn queue_impl(app: &Application, status_only: bool, details: bool, query: 
         (if page.asc { cmp } else { cmp.reverse() }).then_with(|| a.cmp(b))
     });
     let total = items.len();
-    if details && total > 1000 {
-        return Err(Failure::new(StatusCode::PAYLOAD_TOO_LARGE));
-    }
     let mut selected = items
         .into_iter()
         .skip(page.offset as usize)
-        .take(if details {
-            1000
-        } else {
-            usize::from(page.limit)
-        })
+        .take(page.wanted())
         .map(|(key, record, _, release)| (key, record, release))
         .collect::<Vec<_>>();
     let facts = if project {

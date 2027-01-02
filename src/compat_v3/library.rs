@@ -647,6 +647,29 @@ async fn membership_page(
     };
     let count = items.len();
     let ids = items.iter().map(|item| item.id).collect::<Vec<_>>();
+    // Use the same nearest configured ancestor as the native statistics rollup.
+    let mut roots = BTreeMap::new();
+    let paths = items
+        .iter()
+        .map(|item| item.path.as_str())
+        .collect::<Vec<_>>();
+    let mut rows = tx
+        .query(
+            &format!(
+                "WITH titles AS (SELECT value AS path FROM json_each(?1))
+        SELECT t.path,f.path FROM titles t JOIN root_folders f ON f.id=({})",
+                native::STATISTICS_ROOT
+            ),
+            libsql::params![
+                serde_json::to_string(&paths).map_err(|_| unavailable())?,
+                app.media()
+            ],
+        )
+        .await?;
+    while let Some(row) = rows.next().await? {
+        roots.insert(row.get::<String>(0)?, row.get::<String>(1)?);
+    }
+    drop(rows);
     let mut facts = titles::stored(tx, app.domain, ids.clone()).await?;
     let mut airings = if app.is_tv() {
         titles::airings(tx, ids.clone()).await?
@@ -673,11 +696,33 @@ async fn membership_page(
         titles::described(tx, app, items.iter().map(|item| item.id).collect()).await?;
     let mut movies = BTreeMap::new();
     let mut dates = BTreeMap::new();
+    let mut collections = BTreeMap::new();
     if !app.is_tv() && !items.is_empty() {
         let ids = items.iter().map(|item| item.id).collect::<Vec<_>>();
         let (filter, values) = select("m.id", ids.clone());
-        let mut rows=tx.query(&format!("SELECT m.id,d.in_cinemas,d.digital_release,d.physical_release,d.original_title,d.overview,d.certification,d.ratings_json FROM movies m JOIN movie_metadata d ON d.id=m.metadata_id WHERE {filter}"),values).await?;
+        let mut rows=tx.query(&format!("SELECT m.id,d.in_cinemas,d.digital_release,d.physical_release,d.original_title,d.overview,d.certification,d.ratings_json,c.id,c.tmdb_id,c.title,
+        d.youtube_trailer_id,d.website,d.popularity,d.keywords_json,d.secondary_year,datetime(m.native_last_search_at,'unixepoch')
+        FROM movies m JOIN movie_metadata d ON d.id=m.metadata_id
+        LEFT JOIN movie_collections c ON c.id=(SELECT min(collection_id) FROM movie_collection_members WHERE metadata_id=d.id) WHERE {filter}"),values).await?;
         while let Some(row) = rows.next().await? {
+            if let Some(id) = row.get::<Option<i64>>(8)? {
+                collections.insert(row.get::<i64>(0)?,json!({"id":wire_id(id)?,"tmdbId":row.get::<Option<i64>>(9)?.map(wire_id).transpose()?,"title":row.get::<String>(10)?}));
+            }
+            let keywords = row
+                .get::<Option<String>>(14)?
+                .map(|v| serde_json::from_str::<Vec<String>>(&v))
+                .transpose()
+                .map_err(|_| unavailable())?
+                .unwrap_or_default();
+            let extra = json!({"youTubeTrailerId":row.get::<Option<String>>(11)?,"website":row.get::<Option<String>>(12)?,
+            "popularity":row.get::<Option<f64>>(13)?,"keywords":keywords,"secondaryYear":row.get::<Option<i64>>(15)?,
+            "lastSearchTime":instant(row.get(16)?)});
+            titles::merge(
+                described
+                    .get_mut(&row.get::<i64>(0)?)
+                    .ok_or_else(unavailable)?,
+                extra,
+            )?;
             dates.insert(
                 row.get::<i64>(0)?,
                 [
@@ -717,6 +762,15 @@ async fn membership_page(
             options.exclude_local_covers,
         );
         let mut row = json!({"id":wire,"title":item.title,"year":item.year,"path":item.path,"monitored":item.monitored,"tags":tags,"qualityProfileId":s.quality_profile_id.map(wire_id).transpose()?,"added":instant(s.added.clone()),"runtime":item.runtime,"images":images});
+        let path = std::path::Path::new(&item.path);
+        row["rootFolderPath"] = json!(roots.get(&item.path));
+        row[if app.is_tv() { "folder" } else { "folderName" }] =
+            json!(path.file_name().and_then(|s| s.to_str()));
+        if app.is_tv() {
+            row["seasonCount"] = json!(item.statistics.season_count);
+        } else {
+            row["statistics"] = json!({"movieFileCount":item.statistics.file_count,"sizeOnDisk":item.statistics.size_on_disk});
+        }
         let fields = if app.is_tv() {
             let seasons = item
                 .seasons
@@ -757,6 +811,13 @@ async fn membership_page(
                 .as_deref()
                 .map(|m| if m == "in_cinemas" { "inCinemas" } else { m });
             let mut fields = json!({"inCinemas":instant(cinema),"digitalRelease":instant(digital),"physicalRelease":instant(physical),"tmdbId":item.tmdb_id.map(wire_id).transpose()?,"imdbId":item.imdb_id,"minimumAvailability":minimum,"isAvailable":item.is_available,"hasFile":file.is_some(),"movieFileId":file.as_ref().map_or(json!(0),|f|f["id"].clone()),"movieFile":file,"sizeOnDisk":item.statistics.size_on_disk,"ratings":v3_ratings(&ratings.as_deref().and_then(crate::metadata::description::parse_ratings).unwrap_or_default())});
+            fields["releaseDate"] = fields["digitalRelease"].clone();
+            if fields["releaseDate"].is_null() {
+                fields["releaseDate"] = fields["physicalRelease"].clone();
+            }
+            if let Some(collection) = collections.remove(&item.id) {
+                fields["collection"] = collection;
+            }
             // Radarr omits unknown descriptive facts rather than sending null.
             for (key, value) in [
                 ("originalTitle", original),
@@ -770,6 +831,12 @@ async fn membership_page(
             fields
         };
         titles::merge(&mut row, fields)?;
+        if let Some(poster) = row["images"]
+            .as_array()
+            .and_then(|images| images.iter().find(|img| img["coverType"] == "poster"))
+        {
+            row["remotePoster"] = poster["remoteUrl"].clone();
+        }
         let known = facts.remove(&item.id).ok_or_else(unavailable)?;
         titles::merge(&mut row, titles::facts(app.domain, &known)?)?;
         titles::merge(
@@ -778,6 +845,7 @@ async fn membership_page(
         )?;
         titles::merge(&mut row, titles::forms(app.domain, &item.title, external))?;
         if app.is_tv() {
+            row["language"] = row["originalLanguage"]["name"].clone();
             row["imdbId"] = json!(known.imdb_id);
             let around = airings.remove(&item.id);
             titles::merge(

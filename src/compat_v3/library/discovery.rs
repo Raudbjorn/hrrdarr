@@ -30,15 +30,15 @@ pub(in crate::v3) async fn feed(State(app): State<Application>, raw: RawQuery) -
         .await
         .map_err(Failure::native)?;
     // Read descriptions and artwork in the same snapshot as the candidates. Only
-    // expose cache routes, never the private provider URLs behind them.
+    // expose HTTPS raster URLs admitted by the shared artwork policy.
     let selected = movies.iter().map(|m| m.tmdb_id).collect::<Vec<_>>();
     let mut rows = tx
         .query(
             "SELECT d.status,d.genres_json,d.original_language,d.studio,d.overview,d.runtime,
                 d.in_cinemas,d.digital_release,d.physical_release,d.certification,d.ratings_json,
                 c.tmdb_id,c.title,
-                (SELECT json_group_array(cover_type ORDER BY cover_type) FROM artwork_sources
-                 WHERE domain='movie' AND owner_id=i.value)
+                (SELECT json_group_array(json_array(cover_type,remote_url) ORDER BY cover_type) FROM artwork_sources
+                 WHERE domain='movie' AND owner_id=i.value),d.popularity,d.website,d.youtube_trailer_id,d.secondary_year,d.keywords_json
          FROM json_each(?) i LEFT JOIN movie_metadata d ON d.tmdb_id=i.value
          LEFT JOIN movie_collections c ON c.id=(SELECT min(collection_id)
              FROM movie_collection_members WHERE metadata_id=d.id)
@@ -64,20 +64,23 @@ pub(in crate::v3) async fn feed(State(app): State<Application>, raw: RawQuery) -
             &mut item,
             titles::forms(app.domain, &movie.title, Some(movie.tmdb_id)),
         )?;
-        let covers: Vec<String> =
+        let covers: Vec<(String, String)> =
             serde_json::from_str(&row.get::<String>(13)?).map_err(|_| unavailable())?;
         let mut images = Vec::new();
         let mut poster = None;
-        for cover in covers {
+        for (cover, raw) in covers {
+            let Some(remote) = crate::artwork::raster_source(&raw) else {
+                continue;
+            };
             let url = format!(
                 "{}/MediaCover/movie/{}/{cover}",
                 app.prefix(),
                 movie.tmdb_id
             );
             if cover == "poster" {
-                poster = Some(url.clone());
+                poster = Some(remote.clone());
             }
-            images.push(json!({"coverType":cover,"url":url,"remoteUrl":url}));
+            images.push(json!({"coverType":cover,"url":url,"remoteUrl":remote}));
         }
         let ratings = row
             .get::<Option<String>>(10)?
@@ -99,8 +102,9 @@ pub(in crate::v3) async fn feed(State(app): State<Application>, raw: RawQuery) -
                 "physicalRelease":instant(row.get(8)?),"certification":row.get::<Option<String>>(9)?,
                 "ratings":v3_ratings(&ratings),"images":images,"remotePoster":poster,
                 "collection":collection.map(|id| json!({"tmdbId":id,"title":collection_title})),
-                // The snapshot stores chart ranks, not TMDB popularity scores.
-                "popularity":0.0
+                "popularity":row.get::<Option<f64>>(14)?,"website":row.get::<Option<String>>(15)?,
+                "youTubeTrailerId":row.get::<Option<String>>(16)?,"secondaryYear":row.get::<Option<i64>>(17)?,
+                "keywords":row.get::<Option<String>>(18)?.map(|raw|serde_json::from_str::<Vec<String>>(&raw)).transpose().map_err(|_|unavailable())?.unwrap_or_default()
             }),
         )?;
         // List identities are resolved after the read transaction. Reserve space

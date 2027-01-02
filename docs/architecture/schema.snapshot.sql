@@ -269,7 +269,7 @@ CREATE TABLE completed_download_handling_settings (
  revision INTEGER NOT NULL CHECK(typeof(revision)='integer' AND revision BETWEEN 1 AND 9007199254740991),
  locally_edited INTEGER NOT NULL CHECK(locally_edited IN (0,1)),
  reconciliation_pending INTEGER NOT NULL CHECK(reconciliation_pending IN (0,1))
-);
+, retry_failed INTEGER NOT NULL DEFAULT 1 CHECK(retry_failed IN (0,1)), retry_interactive INTEGER NOT NULL DEFAULT 1 CHECK(retry_interactive IN (0,1)), poll_minutes INTEGER NOT NULL DEFAULT 1 CHECK(poll_minutes BETWEEN 1 AND 1440));
 CREATE TABLE custom_filters (
     id INTEGER PRIMARY KEY AUTOINCREMENT CHECK (id BETWEEN 1 AND 2147483647),
     media_type TEXT NOT NULL CHECK (media_type IN ('tv', 'movies')),

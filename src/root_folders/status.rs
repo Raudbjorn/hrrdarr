@@ -159,7 +159,10 @@ async fn inventory(
         };
         let mut rows = c
             .query(
-                "SELECT media_type,id,path FROM root_folders WHERE (?1 IS NULL OR media_type=?1) ORDER BY id LIMIT ?2",
+                "SELECT media_type,id,path FROM (
+                   SELECT media_type,id,path,0 AS staging FROM root_folders WHERE (?1 IS NULL OR media_type=?1)
+                   UNION ALL SELECT media_type,id,local_path,1 FROM remote_path_mappings WHERE media_type=?1
+                 ) ORDER BY staging,id LIMIT ?2",
                 libsql::params![domain.map(|d|super::domain_name(d).to_owned()), (MAX_ROOTS + 1) as i64],
             )
             .await?;

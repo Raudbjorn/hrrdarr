@@ -273,7 +273,23 @@ pub(crate) async fn rss(c: &Connection, media: MediaDomain) -> Result<Admission>
     Ok(out)
 }
 
-/// Read the queue of every download client the domain follows.
+// Process already-observed completions. Only Refresh requests a new client listing.
+pub(crate) async fn process_downloads(c: &Connection, media: MediaDomain) -> Result<Admission> {
+    let count=c.execute("INSERT INTO download_processing(candidate_id,policy_revision,status,next_attempt_at,created_at,updated_at)
+        SELECT r.id,p.revision,'queued',?1,?1,?1 FROM download_refresh_snapshots s
+        CROSS JOIN json_each(s.items_json) j
+        CROSS JOIN tracked_downloads r ON r.client_id=s.provider_id AND r.media_type=s.media_type
+           AND r.tracking_revision=s.provider_revision AND r.observed_hash=json_extract(j.value,'$.hash')
+        JOIN download_processing_policies p ON p.provider_id=r.client_id AND p.media_type=r.media_type AND p.enabled=1 AND p.provider_revision=r.tracking_revision
+        WHERE s.media_type=?2 AND r.status='observed' AND json_extract(j.value,'$.completed')=1
+          AND NOT EXISTS(SELECT 1 FROM download_failures WHERE candidate_id=r.id)
+          AND NOT EXISTS(SELECT 1 FROM download_processing WHERE candidate_id=r.id)
+          AND NOT EXISTS(SELECT 1 FROM downloaded_scan_commands WHERE candidate_id=r.id)",params![now()?,domain(media)]).await?;
+    Ok(Admission::nothing(&format!(
+        "Queued {count} completed downloads for processing"
+    )))
+}
+
 pub(crate) async fn downloads(c: &Connection, media: MediaDomain) -> Result<Admission> {
     let mut rows = c
         .query(

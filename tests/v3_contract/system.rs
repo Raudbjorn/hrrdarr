@@ -291,6 +291,8 @@ async fn check(tv: bool) -> Result<(), Error> {
     // would leak the first tree or produce an empty movie inventory.
     assert_eq!(disks.as_array().unwrap().len(), 1);
     assert_eq!(disks[0]["path"], path);
+    assert_eq!(disks[0]["id"], 1);
+    assert!(!disks[0]["label"].as_str().unwrap().is_empty());
     assert!(disks[0]["totalSpace"].as_u64().unwrap() > 0);
     let roots = response(&client, &format!("{api}/rootfolder"), 200).await;
     assert_eq!(roots.as_array().unwrap().len(), 1);

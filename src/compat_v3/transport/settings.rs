@@ -783,12 +783,7 @@ pub(in crate::v3) async fn action(
         .into_iter()
         .enumerate()
         .map(|(order, option)| {
-            let label = standard
-                .iter()
-                .find(|entry| entry.id == option.id)
-                .map(|entry| entry.label.clone())
-                .unwrap_or_else(|| option.id.to_string());
-            json!({"name":label,"value":option.id,"order":order,"parentValue":option.parent_id})
+            json!({"name":option.label,"value":option.id,"order":order,"parentValue":option.parent_id})
         })
         .collect::<Vec<_>>();
     Ok(Json(json!({"options":options})))

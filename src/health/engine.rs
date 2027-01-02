@@ -20,6 +20,10 @@ pub(crate) async fn startup(db: &Database) -> Result<()> {
     let tx = c
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .await?;
+    if deployment::notifications_enabled(db) {
+        // Preserve the optional identity on later restarts so cached issues can clear normally.
+        tx.execute("INSERT INTO health_checks(scope,check_key,startup,scheduled,compatibility_type) VALUES('system','server_notification',1,1,'ServerSideNotificationService') ON CONFLICT(scope,check_key) DO NOTHING",()).await?;
+    }
     let result = startup_at(&tx, now()?, Uuid::new_v4()).await;
     finish(tx, result).await
 }

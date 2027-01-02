@@ -111,7 +111,8 @@ async fn complete_host_writes_require_an_operator_and_compare_the_whole_revision
         ("trusted_networks", "127.0.0.1/33"),
         ("url_base", "/app/../other"),
         ("url_base", "/app/"),
-        ("proxy", "http://127.0.0.1:8000"),
+        // Stored HTTP proxy origins are supported. Paths are forbidden.
+        ("proxy", "http://127.0.0.1:8000/path"),
         ("tls", "direct"),
         ("certificate_validation", "disabled"),
         // Trace now emits a redacted request ID, so use an unsupported level here.

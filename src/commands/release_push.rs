@@ -38,6 +38,7 @@ pub(crate) struct PushRelease {
 pub(crate) fn router(db: Arc<Database>, client: RefreshClient) -> Router {
     Router::new()
         .route("/api/v1/release-push", post(push))
+        .route("/api/v1/release-push/{id}", get(receipt))
         .layer(DefaultBodyLimit::max(8192))
         .layer(axum::middleware::from_fn(deadline))
         .with_state((db, client))
@@ -240,6 +241,26 @@ impl PushRelease {
             },
         })
     }
+}
+
+async fn receipt(
+    State((db, _)): State<(Arc<Database>, RefreshClient)>,
+    Path(id): Path<Uuid>,
+    q: std::result::Result<Query<Empty>, QueryRejection>,
+) -> Result<Json<RssCandidate>> {
+    q.map_err(|_| bad())?;
+    let c = db.connect().await?;
+    let row = c
+        .query(
+            "SELECT candidate_id FROM release_push_receipts WHERE request_id=?",
+            [id.to_string()],
+        )
+        .await?
+        .next()
+        .await?
+        .ok_or(Error(StatusCode::NOT_FOUND, "release_push_not_found"))?;
+    let candidate = Uuid::parse_str(&row.get::<String>(0)?).map_err(|_| bad())?;
+    bounded(public_candidate(&c, candidate).await?)
 }
 
 async fn push(

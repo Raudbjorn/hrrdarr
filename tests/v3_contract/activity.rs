@@ -419,6 +419,12 @@ async fn check(tv: bool) -> Result<(), Error> {
     ))
     .await;
     assert_eq!(matched["records"], json!([job]));
+    for filter in ["status=3&protocol=2", "status=Downloading&protocol=TORRENT"] {
+        assert_eq!(
+            read(&format!("queue?{unknown}=true&{filter}")).await["records"],
+            matched["records"]
+        );
+    }
     for filter in ["status=failed", "protocol=usenet"] {
         let empty = read(&format!("queue?{unknown}=true&{filter}")).await;
         assert_eq!(empty["totalRecords"], 0);
@@ -601,6 +607,19 @@ async fn check(tv: bool) -> Result<(), Error> {
         assert_eq!(bulk(ids).send().await?.status(), 200);
         assert_eq!(read("blocklist").await["totalRecords"], 0);
     }
+    // Page size is bounded independently of the total number of client observations.
+    c.execute_batch("INSERT INTO commands(id,name,provider_id,media_type,provider_revision,priority,status,attempts,next_attempt_at,created_at,items_observed)
+        SELECT CASE WHEN media_type='tv' THEN '55555555-5555-4555-8555-555555555555' ELSE '66666666-6666-4666-8666-666666666666' END,
+        'refresh_downloads',provider_id,media_type,1,0,'queued',0,0,101,0 FROM download_refresh_snapshots;
+        UPDATE commands SET status='running',attempts=1,started_at=101 WHERE created_at=101 AND name='refresh_downloads';
+        UPDATE commands SET status='succeeded',completed_at=101,items_observed=1001 WHERE created_at=101 AND name='refresh_downloads';
+        WITH RECURSIVE ids(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM ids WHERE n<1001)
+        UPDATE download_refresh_snapshots AS s SET observed_at=101,
+        command_id=(SELECT id FROM commands WHERE created_at=101 AND media_type=s.media_type AND name='refresh_downloads'),
+        items_json=(SELECT json_group_array(json_set(json_extract(s.items_json,'$[0]'),'$.hash',printf('%040x',n))) FROM ids);").await?;
+    let last = read(&format!("{queue}page=2&pageSize=1000")).await;
+    assert_eq!(last["totalRecords"], 1001);
+    assert_eq!(last["records"].as_array().unwrap().len(), 1);
     Ok(())
 }
 

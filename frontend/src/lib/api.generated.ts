@@ -14,6 +14,8 @@ username?: string,
  */
 new_password?: string, };
 
+export type AggregateStatistics = { tv: LibraryTotals, movies: LibraryTotals, };
+
 export type ApiErrorDetail = { code: string, message: string, };
 
 export type ApiErrorEnvelope = { error: ApiErrorDetail, };
@@ -1176,7 +1178,7 @@ export type LibraryBulk = { items: Array<LibraryUpdate>, };
 
 export type LibraryCreate = { title?: string | null, year?: number | null, tvdb_id?: number | null, tmdb_id?: number | null, imdb_id?: string | null, metadata_id?: number | null, path: string, settings?: LibraryPatch, };
 
-export type LibraryDisplay = { language: InterfaceLanguage, movie_info_language?: string, movie_runtime_format?: MovieRuntimeFormat, locale: string, time_zone: string, date_style: DateStyle, first_day_of_week?: number, week_column_header?: WeekColumnHeader, show_relative_dates?: boolean, time_style: TimeStyle, theme: Theme, columns: Array<LibrarySort>, unmonitored: boolean, specials?: boolean, premieres_only?: boolean, all_day?: boolean, release_types?: Array<MovieReleaseType>, };
+export type LibraryDisplay = { language: InterfaceLanguage, movie_info_language?: string, movie_runtime_format?: MovieRuntimeFormat, short_date_format?: string, long_date_format?: string, time_format?: string, calendar_format?: string, locale: string, time_zone: string, date_style: DateStyle, first_day_of_week?: number, week_column_header?: WeekColumnHeader, show_relative_dates?: boolean, time_style: TimeStyle, theme: Theme, columns: Array<LibrarySort>, unmonitored: boolean, specials?: boolean, premieres_only?: boolean, all_day?: boolean, release_types?: Array<MovieReleaseType>, };
 
 export type LibraryEditor = { ids: Array<number>, patch: LibraryPatch, };
 

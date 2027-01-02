@@ -40,6 +40,11 @@ async fn statistics_partition_roots_without_counting_shared_files_twice() -> Res
 
     let (status, tv) = request(addr, "GET", "/api/v1/tv/statistics", "").await;
     assert_eq!(status, 200, "{tv}");
+    let (code, aggregate) = request(addr, "GET", "/api/v1/library/statistics", "").await;
+    assert_eq!(code, 200);
+    assert_eq!(aggregate["tv"], tv);
+    assert_eq!(aggregate["movies"]["titles"], 2);
+    assert_eq!(aggregate["movies"]["bytes"], 218);
     assert_eq!(tv["titles"], 105);
     assert_eq!(tv["files"], 2);
     assert!(tv["bytes"].is_null());

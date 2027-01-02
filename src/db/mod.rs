@@ -280,6 +280,7 @@ pub struct Database {
     // Deployment-only diagnostic for the host serving this instance. No host
     // configuration, authentication details or listener addresses are persisted.
     pub(crate) url_base: std::sync::OnceLock<String>,
+    pub(crate) v3_host: std::sync::OnceLock<serde_json::Value>,
     pub(crate) unfiltered_host: std::sync::atomic::AtomicBool,
     pub(crate) deployment: std::sync::OnceLock<std::sync::Arc<crate::health::deployment::Settings>>,
     pub(crate) log_store: std::sync::OnceLock<std::sync::Arc<crate::logging::LogStore>>,
@@ -345,6 +346,7 @@ impl Database {
             backup: None,
             permit_id: next_permit_id(),
             url_base: Default::default(),
+            v3_host: Default::default(),
             unfiltered_host: std::sync::atomic::AtomicBool::new(false),
             deployment: Default::default(),
             log_store: Default::default(),
@@ -382,6 +384,7 @@ impl Database {
             backup: None,
             permit_id: next_permit_id(),
             url_base: Default::default(),
+            v3_host: Default::default(),
             unfiltered_host: std::sync::atomic::AtomicBool::new(false),
             deployment: Default::default(),
             log_store: Default::default(),
